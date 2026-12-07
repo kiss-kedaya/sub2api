@@ -124,6 +124,19 @@ func openAIDeterministicClientErrorType(status int) string {
 // upstreamMsg 由调用方传入，调用方已做过 sanitizeUpstreamErrorMessage 与
 // redactAgentIdentitySensitiveBody；这里不重复清洗，也不回落读取原始 body 的
 // message，避免绕开那两道脱敏。
+// writeOpenAIContextLengthExceededError writes the OpenAI Responses shape for a
+// prompt that does not fit the model's context window, so clients can tell it
+// apart from other rejected requests (for example to compact and resend).
+func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, message string) {
+	c.JSON(statusCode, gin.H{
+		"error": gin.H{
+			"type":    "invalid_request_error",
+			"code":    "context_length_exceeded",
+			"message": ClientUpstreamErrorMessageForContext(c, message),
+		},
+	})
+}
+
 func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte, upstreamMsg string) {
 	status, errType, errCode, message := WrapUpstreamErrorForClientWithContext(c, statusCode, body)
 	if strings.TrimSpace(upstreamMsg) != "" {

@@ -1227,13 +1227,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
-							reqLog.Warn("openai.pool_mode_same_account_retry",
+							retryFields := appendUpstreamRetryAfterField([]zap.Field{
 								zap.Int64("account_id", account.ID),
 								zap.Int("upstream_status", failoverErr.StatusCode),
 								zap.Int("retry_limit", retryLimit),
 								zap.Int("retry_count", sameAccountRetryCount[account.ID]),
 								zap.Duration("retry_delay", retryDelay),
-							)
+							}, failoverErr)
+							reqLog.Warn("openai.pool_mode_same_account_retry", retryFields...)
 							retainedUsage.retain(openAISettleUsage(result, submitResponsesUsage))
 							select {
 							case <-c.Request.Context().Done():
@@ -1284,6 +1285,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					} else if account.ProxyID != nil {
 						failoverSwitchFields = append(failoverSwitchFields, zap.Int64p("proxy_id", account.ProxyID))
 					}
+					failoverSwitchFields = appendUpstreamRetryAfterField(failoverSwitchFields, failoverErr)
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 					retainedUsage.retain(openAISettleUsage(result, submitResponsesUsage))
 					continue
@@ -1586,7 +1588,6 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		reqLog.Info("openai_messages.deepseek_images_removed", zap.Int("image_parts", removed))
 	}
 	bindOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body)
-	routingModel := service.NormalizeOpenAICompatRequestedModel(reqModel)
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
 	reqStream := gjson.GetBytes(body, "stream").Bool()
 
@@ -1603,6 +1604,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	// 解析渠道级模型映射
 	channelMappingMsg, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
+	// Schedule by the channel-mapped model, matching Responses and Chat Completions.
+	routingModel := service.NormalizeOpenAICompatRequestedModel(openAIChannelForwardModel(channelMappingMsg, reqModel))
 
 	// 绑定错误透传服务，允许 service 层在非 failover 错误场景复用规则。
 	if h.errorPassthroughService != nil {
@@ -2007,13 +2010,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							sameAccountRetryCount[account.ID]++
 							retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
-							reqLog.Warn("openai_messages.pool_mode_same_account_retry",
+							retryFields := appendUpstreamRetryAfterField([]zap.Field{
 								zap.Int64("account_id", account.ID),
 								zap.Int("upstream_status", failoverErr.StatusCode),
 								zap.Int("retry_limit", retryLimit),
 								zap.Int("retry_count", sameAccountRetryCount[account.ID]),
 								zap.Duration("retry_delay", retryDelay),
-							)
+							}, failoverErr)
+							reqLog.Warn("openai_messages.pool_mode_same_account_retry", retryFields...)
 							retainedUsage.retain(openAISettleUsage(result, submitMessagesUsage))
 							select {
 							case <-c.Request.Context().Done():
@@ -2048,12 +2052,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 						h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
 					}
-					reqLog.Warn("openai_messages.upstream_failover_switching",
+					switchFields := appendUpstreamRetryAfterField([]zap.Field{
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
 						zap.Int("switch_count", switchCount),
 						zap.Int("max_switches", maxAccountSwitches),
-					)
+					}, failoverErr)
+					reqLog.Warn("openai_messages.upstream_failover_switching", switchFields...)
 					retainedUsage.retain(openAISettleUsage(result, submitMessagesUsage))
 					continue
 				}
@@ -3434,7 +3439,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 必须尽早注册，确保任何 early return 都能释放已获取的并发槽位。
 	defer releaseTurnSlots()
 
-	userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKeyFromGin(c, subject.UserID, subject.Concurrency, apiKey.ID)
+	userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(c, subject, apiKey.ID)
 	if err != nil {
 		reqLog.Warn("openai.websocket_user_slot_acquire_failed", zap.Error(err))
 		closeErr := openAIWSUserSlotAcquireError(err)
@@ -3450,7 +3455,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if currentUserRelease != nil {
 			return true
 		}
-		userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKeyFromGin(c, subject.UserID, subject.Concurrency, apiKey.ID)
+		userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlot(c, subject, apiKey.ID)
 		if err != nil {
 			reqLog.Warn("openai.websocket_user_slot_reacquire_failed", zap.Error(err))
 			closeErr := openAIWSUserSlotAcquireError(err)
@@ -3532,22 +3537,22 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	var nextInitialTurn atomic.Int64
 	nextInitialTurn.Store(1)
 	waitForWSSameAccountRetry := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
-		if account == nil || failoverErr == nil || failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero() {
+		if account == nil || !wsSameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 			return false
 		}
-		retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
-		if service.PreferAlternativeUpstream(c.Request.Context()) || !sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) || h.gatewayService.AccountCircuitOpen(account.ID) {
+		if service.PreferAlternativeUpstream(c.Request.Context()) || h.gatewayService.AccountCircuitOpen(account.ID) {
 			return false
 		}
 		recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 		sameAccountRetryCount[account.ID]++
 		retryDelay := sameAccountRetryWait(failoverErr, sameAccountRetryCount[account.ID])
-		reqLog.Warn("openai.websocket.same_account_retry",
+		wsRetryFields := appendUpstreamRetryAfterField([]zap.Field{
 			zap.Int64("account_id", account.ID),
 			zap.Int("upstream_status", failoverErr.StatusCode),
 			zap.Int("retry_count", sameAccountRetryCount[account.ID]),
 			zap.Duration("retry_delay", retryDelay),
-		)
+		}, failoverErr)
+		reqLog.Warn("openai.websocket.same_account_retry", wsRetryFields...)
 		select {
 		case <-ctx.Done():
 			return false
@@ -3592,12 +3597,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 			return false
 		}
-		reqLog.Warn("openai.websocket_upstream_failover_switching",
+		wsSwitchFields := appendUpstreamRetryAfterField([]zap.Field{
 			zap.Int64("account_id", account.ID),
 			zap.Int("upstream_status", failoverErr.StatusCode),
 			zap.Int("switch_count", switchCount),
 			zap.Int("max_switches", maxAccountSwitches),
-		)
+		}, failoverErr)
+		reqLog.Warn("openai.websocket_upstream_failover_switching", wsSwitchFields...)
 		if ctx.Err() != nil {
 			return false
 		}
@@ -4151,7 +4157,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turnUser != nil && turnUser.Concurrency > 0 {
 						turnUserConcurrency = turnUser.Concurrency
 					}
-					userReleaseFunc, userAcquired, err := h.concurrencyHelper.TryAcquireUserSlotForAPIKeyWithLimit(c, subject.UserID, turnUserConcurrency, turnKey.ID, turnKey.ConcurrencyLimit)
+					userReleaseFunc, userAcquired, err := h.acquireOpenAIWSUserSlotWithLimit(c, subject.UserID, turnUserConcurrency, turnKey.ID, turnKey.ConcurrencyLimit)
 					if err != nil {
 						releaseReservedOnErr()
 						return openAIWSUserSlotAcquireError(err)
@@ -4763,6 +4769,10 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
+	if failoverErr.Reason == service.OpenAIAlphaSearchRejectedReason && !streamStarted {
+		h.gatewayService.WriteAlphaSearchResponse(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody)
+		return
+	}
 	if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason {
 		// The request/account capability mismatch was detected locally before any
 		// upstream call, so it must not be recorded as an upstream HTTP failure.
@@ -5290,6 +5300,50 @@ func blockedModelAllowlistCandidate(group *service.Group, candidates []string) s
 		}
 	}
 	return ""
+}
+
+// openAIWSUserSlotWait bounds how long a WebSocket turn waits for a user
+// concurrency slot (below the 5m Codex stream idle timeout).
+var openAIWSUserSlotWait = 60 * time.Second
+
+func classifyOpenAIWSUserSlotError(ctx context.Context, err error) (bool, error) {
+	if err == nil {
+		return true, nil
+	}
+	var concurrencyErr *ConcurrencyError
+	var queueFullErr *WaitQueueFullError
+	if (errors.As(err, &concurrencyErr) && concurrencyErr.SlotType == "user") ||
+		errors.As(err, &queueFullErr) ||
+		(ctx != nil && ctx.Err() != nil) {
+		return false, nil
+	}
+	return false, err
+}
+
+func (h *OpenAIGatewayHandler) acquireOpenAIWSUserSlot(c *gin.Context, subject middleware2.AuthSubject, apiKeyID int64) (func(), bool, error) {
+	releaseFunc, err := h.concurrencyHelper.AcquireUserSlotForAPIKeyFromGinWithWait(c, subject.UserID, subject.Concurrency, apiKeyID, openAIWSUserSlotWait)
+	if err == nil {
+		return releaseFunc, true, nil
+	}
+	var ctx context.Context
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	acquired, outErr := classifyOpenAIWSUserSlotError(ctx, err)
+	return nil, acquired, outErr
+}
+
+func (h *OpenAIGatewayHandler) acquireOpenAIWSUserSlotWithLimit(c *gin.Context, userID int64, maxConcurrency int, apiKeyID int64, apiKeyLimit int) (func(), bool, error) {
+	releaseFunc, err := h.concurrencyHelper.AcquireUserSlotForAPIKeyWithLimitAndWait(c, userID, maxConcurrency, apiKeyID, apiKeyLimit, openAIWSUserSlotWait)
+	if err == nil {
+		return releaseFunc, true, nil
+	}
+	var ctx context.Context
+	if c != nil && c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	acquired, outErr := classifyOpenAIWSUserSlotError(ctx, err)
+	return nil, acquired, outErr
 }
 
 func closeOpenAIClientWS(conn service.GatewayClientWebSocket, status coderws.StatusCode, reason string) {

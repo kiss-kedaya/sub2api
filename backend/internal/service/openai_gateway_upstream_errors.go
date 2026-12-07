@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,6 +194,23 @@ func isOpenAIRequestScopedCapacityShed(upstreamMsg string, upstreamBody []byte) 
 	return isOpenAIUpstreamCapacityShedEvent(upstreamBody) ||
 		isOpenAICapacityShedMessage(upstreamMsg) ||
 		(!gjson.ValidBytes(upstreamBody) && isOpenAICapacityShedMessage(string(upstreamBody)))
+}
+
+const openAIRequestScopedRetryMaxDelay = 8 * time.Second
+
+func openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter time.Duration) bool {
+	return upstreamRetryAfter <= 0 || upstreamRetryAfter <= openAIRequestScopedRetryMaxDelay
+}
+
+func openAIRequestScopedRetryDelay(responseHeaders http.Header, responseBody []byte) time.Duration {
+	delay, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+	if !ok || delay <= 0 {
+		return 0
+	}
+	if delay > openAIRequestScopedRetryMaxDelay {
+		return openAIRequestScopedRetryMaxDelay
+	}
+	return delay
 }
 
 func isOpenAIContextWindowError(upstreamMsg string, upstreamBody []byte) bool {
@@ -572,12 +590,21 @@ func newOpenAIUpstreamFailoverError(
 		retryableOnSameAccount = false
 		requestScopedCapacity = false
 	}
+	var upstreamRetryAfter time.Duration
+	if requestScopedCapacity {
+		upstreamRetryAfter, _ = parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+	}
+	capacitySameAccountRetry := requestScopedCapacity && openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter)
 	failoverErr := &UpstreamFailoverError{
 		StatusCode:             statusCode,
 		ResponseBody:           responseBody,
 		ResponseHeaders:        responseHeaders.Clone(),
-		RetryableOnSameAccount: retryableOnSameAccount || requestScopedCapacity,
+		RetryableOnSameAccount: retryableOnSameAccount || capacitySameAccountRetry,
 		RequestScopedTransient: requestScopedCapacity || class.Kind == UpstreamFailureWAF || requestBodyBudget,
+		UpstreamRetryAfter:     upstreamRetryAfter,
+	}
+	if requestScopedCapacity {
+		failoverErr.SameAccountRetryDelay = openAIRequestScopedRetryDelay(responseHeaders, responseBody)
 	}
 	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
@@ -650,6 +677,11 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 	retryableOnSameAccount bool,
 ) *UpstreamFailoverError {
 	oauth429Retry := s.shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account, statusCode, shouldDisable, classificationHeaders, responseBody)
+	if oauth429Retry && isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody) {
+		if upstreamRetryAfter, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody); ok && !openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
+			oauth429Retry = false
+		}
+	}
 	failoverErr := newOpenAIUpstreamFailoverError(
 		statusCode,
 		responseHeaders,
@@ -1057,6 +1089,19 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		clientUpstreamMsg = rawUpstreamMsg
 	}
 	if clientFailure {
+		// xAI reports an oversized prompt as a flat invalid-argument body that the
+		// shared extractor cannot read; keep the explicit reason as the OpenAI code
+		// and the context window Grok Build needs to compact and resend.
+		if account != nil && account.Platform == PlatformGrok {
+			if exceeded, ok := detectGrokContextLengthExceeded(resp.StatusCode, body); ok {
+				setOpsUpstreamError(c, resp.StatusCode, exceeded.Message, upstreamDetail)
+				if window := grokContextWindowForClient(resp.Header, exceeded.Window); window > 0 {
+					c.Header(grokContextWindowHeader, strconv.FormatInt(window, 10))
+				}
+				writeOpenAIContextLengthExceededError(c, resp.StatusCode, exceeded.Message)
+				return nil, fmt.Errorf("upstream error: %d context_length_exceeded message=%s", resp.StatusCode, exceeded.Message)
+			}
+		}
 		writeOpenAIUpstreamClientError(c, resp.StatusCode, body, clientUpstreamMsg)
 		// Unhydratable replayed ciphertext is a payload problem, not account
 		// health: the client still sees the upstream 400, but callers must not

@@ -645,6 +645,13 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		}
 		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, summary)
 	default:
+		// Bedrock 内容过滤是请求级的确定性结果，按请求错误返回，客户端不应原样重试。
+		if account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, body) && upstreamMsg != "" {
+			statusCode = http.StatusBadRequest
+			errType = "invalid_request_error"
+			errMsg = upstreamMsg
+			break
+		}
 		statusCode, errType, _, errMsg = WrapUpstreamErrorForClientWithContext(c, resp.StatusCode, body)
 		if !IsUpstreamFinancialError(resp.StatusCode, body) && !IsUpstreamRequestBodyBudgetExhausted(body) {
 			if ContextShouldRedactUpstreamErrors(c) {

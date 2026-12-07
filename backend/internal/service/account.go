@@ -1007,6 +1007,11 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被
 	// model_mapping 白名单错误排除出候选集，导致 no available accounts / 404（issue #4936）。
 	if a.IsOpenAIPassthroughEnabled() {
+		// OAuth / Setup Token 透传的出口恒为 chatgpt.com/backend-api/codex，异族厂商模型必然
+		// 返回不可重试的 400，调度阶段直接跳过；API Key 透传的上游由 base_url 决定，不受此限。
+		if a.IsOpenAIOAuthLike() && !isOpenAIOAuthServableModel(requestedModel) {
+			return false
+		}
 		return true
 	}
 	// Anthropic 自动透传（api_key + extra.anthropic_passthrough=true）与 OpenAI 透传
@@ -1027,7 +1032,7 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 	}
 	mapping := a.GetModelMapping()
 	if len(mapping) == 0 {
-		if a.IsOpenAIOAuth() {
+		if a.IsOpenAIOAuthLike() {
 			return isOpenAIOAuthServableModel(requestedModel)
 		}
 		if a.IsCNProvider() {

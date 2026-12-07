@@ -206,6 +206,38 @@ func TestAccountUsageService_GetOpenAIUsage_DoesNotPromoteCodexExtraToRateLimit(
 	}
 }
 
+func TestAccountUsageService_GetOpenAIUsage_PreservesSnapshotObservationTime(t *testing.T) {
+	t.Parallel()
+	observedAt := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	for _, stamp := range []string{observedAt.Format(time.RFC3339), "", "invalid"} {
+		t.Run(stamp, func(t *testing.T) {
+			account := &Account{
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeOAuth,
+				Extra: map[string]any{
+					"codex_5h_used_percent":  10.0,
+					"codex_7d_used_percent":  100.0,
+					"codex_usage_updated_at": stamp,
+				},
+			}
+			usage, err := (&AccountUsageService{}).getOpenAIUsage(context.Background(), account, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stamp == observedAt.Format(time.RFC3339) {
+				if usage.UpdatedAt == nil || !usage.UpdatedAt.Equal(observedAt) {
+					t.Fatalf("cached snapshot must keep its observation time %v, got %v", observedAt, usage.UpdatedAt)
+				}
+			} else if usage.UpdatedAt != nil {
+				t.Fatalf("unknown observation time must not become the request time: %v", usage.UpdatedAt)
+			}
+			if usage.Source != "passive" || usage.Error != "" {
+				t.Fatalf("snapshot read should be passive, not a failed refresh: %#v", usage)
+			}
+		})
+	}
+}
+
 func TestBuildCodexUsageProgressFromExtra_ZerosExpiredWindow(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 3, 16, 12, 0, 0, 0, time.UTC)

@@ -214,6 +214,22 @@ func (a *Account) modelRateLimitResetAt(scope string) *time.Time {
 	return &resetAt
 }
 
+func (a *Account) modelRateLimitReason(scope string) string {
+	if a == nil || a.Extra == nil || scope == "" {
+		return ""
+	}
+	rawLimits, ok := a.Extra[modelRateLimitsKey].(map[string]any)
+	if !ok {
+		return ""
+	}
+	rawLimit, ok := rawLimits[scope].(map[string]any)
+	if !ok {
+		return ""
+	}
+	reason, _ := rawLimit["reason"].(string)
+	return strings.TrimSpace(reason)
+}
+
 func setAccountModelRateLimitSnapshot(account *Account, scope string, resetAt time.Time, reason string, now time.Time) {
 	if account == nil || strings.TrimSpace(scope) == "" {
 		return
@@ -244,4 +260,31 @@ func setAccountModelRateLimitSnapshot(account *Account, scope string, resetAt ti
 	nextLimits[scope] = payload
 	nextExtra[modelRateLimitsKey] = nextLimits
 	account.Extra = nextExtra
+}
+
+// clearAccountModelRateLimitSnapshot 从本账号对象的 Extra 快照中删除指定 scope，
+// 采用写时复制，不修改可能共享的旧 map。
+func clearAccountModelRateLimitSnapshot(account *Account, scope string) {
+	if account == nil || strings.TrimSpace(scope) == "" {
+		return
+	}
+	oldLimits, ok := account.Extra[modelRateLimitsKey].(map[string]any)
+	if !ok {
+		return
+	}
+	if _, exists := oldLimits[scope]; !exists {
+		return
+	}
+	limits := make(map[string]any, len(oldLimits))
+	for k, v := range oldLimits {
+		if k != scope {
+			limits[k] = v
+		}
+	}
+	extra := make(map[string]any, len(account.Extra))
+	for k, v := range account.Extra {
+		extra[k] = v
+	}
+	extra[modelRateLimitsKey] = limits
+	account.Extra = extra
 }

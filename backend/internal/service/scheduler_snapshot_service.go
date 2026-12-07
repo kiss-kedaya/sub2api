@@ -726,18 +726,21 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.C
 		return nil, useMixed, ctxErr
 	}
 	accounts, _ := value.([]Account)
+	if len(accounts) == 0 {
+		return []Account{}, useMixed, nil
+	}
 	if readOnly {
-		if len(accounts) == 0 {
-			return []Account{}, useMixed, nil
+		out := make([]Account, 0, len(accounts))
+		for i := range accounts {
+			if accounts[i].IsSchedulable() {
+				out = append(out, accounts[i])
+			}
 		}
-		out := make([]Account, len(accounts))
-		copy(out, accounts)
 		return out, useMixed, nil
 	}
 	// singleflight publishes the same result value to every waiter. Keep that
-	// shared value immutable: gateway request paths may update nested Extra or
-	// Credentials values while handling rate limits and token refreshes.
-	return cloneSnapshotAccounts(accounts), useMixed, nil
+	// shared value immutable and filter out timed-blocked accounts on read.
+	return cloneSchedulableSnapshotAccounts(accounts), useMixed, nil
 }
 
 // publishSnapshot wraps the fenced cache write so successful local rebuilds
@@ -823,13 +826,15 @@ func prepareDecodedSnapshotAccountsFromSlice(accounts []Account) []*Account {
 	return out
 }
 
-func cloneSnapshotAccounts(accounts []Account) []Account {
+func cloneSchedulableSnapshotAccounts(accounts []Account) []Account {
 	if len(accounts) == 0 {
-		return nil
+		return []Account{}
 	}
-	out := make([]Account, len(accounts))
+	out := make([]Account, 0, len(accounts))
 	for i := range accounts {
-		out[i] = cloneSnapshotAccount(&accounts[i])
+		if accounts[i].IsSchedulable() {
+			out = append(out, cloneSnapshotAccount(&accounts[i]))
+		}
 	}
 	return out
 }
@@ -2624,42 +2629,28 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 	if s.accountRepo == nil {
 		return nil, ErrSchedulerCacheNotReady
 	}
-	groupID := bucket.GroupID
-	if s.isRunModeSimple() {
-		groupID = 0
+	var groupID *int64
+	if !s.isRunModeSimple() && bucket.GroupID > 0 {
+		groupID = &bucket.GroupID
 	}
-
+	platforms := []string{bucket.Platform}
 	if useMixed {
-		platforms := []string{bucket.Platform, PlatformAntigravity}
-		var accounts []Account
-		var err error
-		if groupID > 0 {
-			accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatforms(ctx, groupID, platforms)
-		} else if s.isRunModeSimple() {
-			accounts, err = s.accountRepo.ListSchedulableByPlatforms(ctx, platforms)
-		} else {
-			accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, platforms)
-		}
-		if err != nil {
-			return nil, err
-		}
-		filtered := make([]Account, 0, len(accounts))
-		for _, acc := range accounts {
-			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
-				continue
-			}
-			filtered = append(filtered, acc)
-		}
-		return filtered, nil
+		platforms = append(platforms, PlatformAntigravity)
 	}
-
-	if groupID > 0 {
-		return s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, groupID, bucket.Platform)
+	// Cache the configured pool (active + schedulable) including cooling-down
+	// accounts so timed blocks expire automatically without waiting for rebuild.
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, platforms, s.isRunModeSimple())
+	if err != nil || !useMixed {
+		return accounts, err
 	}
-	if s.isRunModeSimple() {
-		return s.accountRepo.ListSchedulableByPlatform(ctx, bucket.Platform)
+	filtered := make([]Account, 0, len(accounts))
+	for _, acc := range accounts {
+		if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+			continue
+		}
+		filtered = append(filtered, acc)
 	}
-	return s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, bucket.Platform)
+	return filtered, nil
 }
 
 func (s *SchedulerSnapshotService) loadAccountsForRebuild(
@@ -2835,7 +2826,7 @@ func derefAccountsReadOnly(accounts []*Account) []Account {
 	}
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
-		if account == nil {
+		if account == nil || !account.IsSchedulable() {
 			continue
 		}
 		out = append(out, *account)
@@ -2849,7 +2840,7 @@ func derefAccounts(accounts []*Account) []Account {
 	}
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
-		if account == nil {
+		if account == nil || !account.IsSchedulable() {
 			continue
 		}
 		out = append(out, cloneSnapshotAccount(account))

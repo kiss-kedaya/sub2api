@@ -77,6 +77,8 @@ func ClassifyUpstreamFailure(statusCode int, headers http.Header, body []byte, e
 		return UpstreamFailureClass{Kind: UpstreamFailureAuth, Failover: true, PunishAccount: true}
 	case http.StatusForbidden:
 		return UpstreamFailureClass{Kind: UpstreamFailureAuth, Failover: true, PunishAccount: true}
+	case http.StatusRequestTimeout:
+		return UpstreamFailureClass{Kind: UpstreamFailureServer, Failover: true}
 	case http.StatusTooManyRequests, 529:
 		return UpstreamFailureClass{Kind: UpstreamFailureRateLimit, Failover: true, SameAccountRetry: true}
 	case http.StatusBadRequest:

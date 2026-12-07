@@ -40,7 +40,7 @@ type schedulerCancellationAccountRepo struct {
 	getByIDCalls int
 }
 
-func (r *schedulerCancellationAccountRepo) ListSchedulableUngroupedByPlatform(ctx context.Context, _ string) ([]Account, error) {
+func (r *schedulerCancellationAccountRepo) ListModelAvailabilityCandidates(ctx context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
 	r.listCalls++
 	return nil, ctx.Err()
 }
@@ -110,11 +110,11 @@ type schedulerSharedFallbackRepo struct {
 	once    sync.Once
 }
 
-func (r *schedulerSharedFallbackRepo) ListSchedulableUngroupedByPlatform(ctx context.Context, _ string) ([]Account, error) {
+func (r *schedulerSharedFallbackRepo) ListModelAvailabilityCandidates(ctx context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
 	r.once.Do(func() { close(r.started) })
 	select {
 	case <-r.release:
-		return []Account{{ID: 42, Platform: PlatformOpenAI, Status: StatusActive}}, nil
+		return []Account{{ID: 42, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true}}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

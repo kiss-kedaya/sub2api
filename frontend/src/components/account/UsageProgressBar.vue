@@ -26,7 +26,7 @@
       </span>
 
       <UProgress
-        :model-value="utilization"
+        :model-value="utilizationUnknown ? 0 : utilization"
         :max="100"
         :color="barColor"
         size="sm"
@@ -55,6 +55,7 @@ const props = withDefaults(
   defineProps<{
     label: string
     utilization: number // Percentage (0-100+)
+    utilizationUnknown?: boolean
     resetsAt?: string | null
     color: 'indigo' | 'emerald' | 'purple' | 'amber'
     windowStats?: WindowStats | null
@@ -104,6 +105,7 @@ const labelSizeClass = computed(() =>
 // Usage level from the thresholds: high = error, elevated = warning, otherwise normal.
 // Remaining-capacity bars count down, so their thresholds are reversed.
 const level = computed<'error' | 'warning' | 'normal'>(() => {
+  if (props.utilizationUnknown) return 'normal'
   if (props.remainingCapacity) {
     if (props.utilization <= 20) return 'error'
     if (props.utilization <= 50) return 'warning'
@@ -125,6 +127,7 @@ const textClass = computed(() => {
 
 // Display percentage (cap at 999% for readability)
 const displayPercent = computed(() => {
+  if (props.utilizationUnknown) return '—'
   const percent = Math.round(
     props.remainingCapacity
       ? Math.min(Math.max(props.utilization, 0), 100)
@@ -134,6 +137,7 @@ const displayPercent = computed(() => {
 })
 
 const shouldShowResetTime = computed(() => {
+  if (props.utilizationUnknown) return false
   if (props.resetsAt) return true
   return Boolean(props.showNowWhenIdle && props.utilization <= 0)
 })

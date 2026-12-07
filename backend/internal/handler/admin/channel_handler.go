@@ -914,7 +914,7 @@ func RespondChannelSyncPricingModels(c *gin.Context, pricingService *service.Pri
 		return
 	}
 
-	models := pricingService.ListModelNamesByProvider(provider)
+	models := pricingService.ListModelNamesForPlatform(platform, provider)
 	response.Success(c, gin.H{"models": models})
 }
 
