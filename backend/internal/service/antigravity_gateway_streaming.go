@@ -139,13 +139,14 @@ func (cw *antigravityClientWriter) markDisconnected() {
 
 // handleStreamReadError 处理上游读取错误的通用逻辑。
 // 返回 (clientDisconnect, handled)：handled=true 表示错误已处理，调用方应返回已收集的 usage。
+// 客户端仍在线时的 context.DeadlineExceeded 属于上游超时，绝不归类为 clientDisconnect。
 func handleStreamReadError(err error, clientDisconnected bool, prefix string) (disconnect bool, handled bool) {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		logger.LegacyPrintf("service.antigravity_gateway", "Context canceled during streaming (%s), returning collected usage", prefix)
-		return true, true
-	}
 	if clientDisconnected {
 		logger.LegacyPrintf("service.antigravity_gateway", "Upstream read error after client disconnect (%s): %v, returning collected usage", prefix, err)
+		return true, true
+	}
+	if errors.Is(err, context.Canceled) {
+		logger.LegacyPrintf("service.antigravity_gateway", "Context canceled during streaming (%s), returning collected usage", prefix)
 		return true, true
 	}
 	return false, false
@@ -277,6 +278,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 		errorEventSent = true
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
 		flusher.Flush()
+		MarkResponseCommitted(c)
 	}
 
 	for {
@@ -1531,6 +1533,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 		errorEventSent = true
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
 		flusher.Flush()
+		MarkResponseCommitted(c)
 	}
 
 	// finishUsage 是获取 processor 最终 usage 的辅助函数

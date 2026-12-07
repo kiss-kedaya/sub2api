@@ -499,7 +499,17 @@ func (u *anthropicUpstreamCall) departedClient(err error) bool {
 	if errors.As(err, &failoverErr) {
 		return false
 	}
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		for _, clientCtx := range u.clients {
+			if errors.Is(clientCtx.Err(), context.DeadlineExceeded) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (u *anthropicUpstreamCall) close() {

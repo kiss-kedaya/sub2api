@@ -1080,6 +1080,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return false
 		}
 		flusher.Flush()
+		MarkResponseCommitted(c)
 		if !clientOutputCommitted {
 			clientOutputCommitted = true
 			TriggerRequestBodyRelease(ctx, c, account)
@@ -1422,8 +1423,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					markClientGone("request context ended")
 					return goneResult(ev.err)
 				}
-				// 检测 context 取消（上游 context 被租约方取消等）
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
+				// 客户端未断开却收到 context.DeadlineExceeded：属于上游/传输超时而非客户端断开，
+				// 交由下方上游读错误路径处理（尚未写任何输出时走 failover 不计费，已写输出按真实产出结算）。
+				if errors.Is(ev.err, context.Canceled) {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
 				}
 				// 客户端未断开，正常的错误处理

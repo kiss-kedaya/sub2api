@@ -139,7 +139,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 				if clientErr == nil && c != nil && c.Request != nil {
 					clientErr = c.Request.Context().Err()
 				}
-				if attemptTrace.dispatched() {
+				if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
 					return geminiClientGoneForwardResult(
 						"gemini_usage.client_gone_estimated", account, originalChatBody, originalModel, mappedModel, clientStream, startTime,
 					), clientErr

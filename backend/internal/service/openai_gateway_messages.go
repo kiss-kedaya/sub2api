@@ -1920,8 +1920,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		}
 		if err := scanner.Err(); err != nil {
 			handleScanErr(err)
-			gone := clientDisconnected || watch.Gone() ||
-				errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+			// Only treat client disconnect or explicit cancellation as client-gone;
+			// an upstream DeadlineExceeded while the client is still attached must
+			// stay eligible for pre-output failover.
+			gone := clientDisconnected || watch.Gone() || errors.Is(err, context.Canceled)
 			return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 				"OpenAI messages stream disconnected before completion",
 				!gone && !clientOutputStarted,
@@ -2000,8 +2002,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			}
 			if ev.err != nil {
 				handleScanErr(ev.err)
-				gone := clientDisconnected || watch.Gone() ||
-					errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded)
+				gone := clientDisconnected || watch.Gone() || errors.Is(ev.err, context.Canceled)
 				return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 					"OpenAI messages stream disconnected before completion",
 					!gone && !clientOutputStarted,

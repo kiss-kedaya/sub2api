@@ -227,7 +227,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 							if clientErr == nil && c != nil && c.Request != nil {
 								clientErr = c.Request.Context().Err()
 							}
-							if fallbackTrace.dispatched() {
+							if geminiClientCancelDispatched(ctx, c, err, fallbackTrace) {
 								return geminiClientGoneForwardResult(
 									"antigravity_usage.client_gone_estimated", account, body, originalModel, fallbackModel, stream, startTime,
 								), clientErr

@@ -3066,7 +3066,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, true)
 			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// 客户端仍在线且尚未写出任何输出时，上游自身的 DeadlineExceeded 应走下方 failover 换号。
+		if errors.Is(err, context.Canceled) ||
+			(errors.Is(err, context.DeadlineExceeded) && (clientDisconnected || openAIClientGone(ctx, requestCtx) || openAIStreamClientOutputStarted(c, clientOutputStarted))) {
 			if !clientDisconnected {
 				s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
 			}
