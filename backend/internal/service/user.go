@@ -68,11 +68,11 @@ type User struct {
 	BalanceDisabled bool
 
 	// UserGroupRPMOverride 来自 auth cache snapshot 的 (user, group) RPM 覆盖值。
-	// nil = 该 API Key 对应的 (user, group) 无 override；非 nil 时 checkRPM 直接使用。
-	// UserGroupRPMOverrideLoaded 为 true 时，nil 也表示已确认没有 override，
-	// 避免每请求查 DB。字段不持久化到数据库。
-	UserGroupRPMOverride       *int
-	UserGroupRPMOverrideLoaded bool
+	// 仅当 UserGroupRPMOverrideGroupID > 0 且等于目标 group.ID 时才对应该分组生效；
+	// 其余分组（或未确认时 GroupID == 0）由 checkRPM 回源查询 DB，防止跨分组串用。
+	// 字段不持久化到数据库。
+	UserGroupRPMOverride        *int
+	UserGroupRPMOverrideGroupID int64
 
 	APIKeys       []APIKey
 	Subscriptions []UserSubscription

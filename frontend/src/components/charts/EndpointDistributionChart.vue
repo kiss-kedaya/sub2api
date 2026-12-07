@@ -57,7 +57,7 @@
         </span>
       </template>
       <template #expanded>
-        <UserBreakdownSubTable :items="breakdownItems" :loading="breakdownLoading" />
+        <UserBreakdownSubTable :items="breakdownItems" :loading="breakdownLoading" :show-account-cost="showAccountCost" />
       </template>
     </DistributionPanel>
     <div v-else class="flex h-48 items-center justify-center text-sm text-muted">
@@ -98,6 +98,7 @@ const props = withDefaults(
     showMetricToggle?: boolean
     showSourceToggle?: boolean
     enableBreakdown?: boolean
+    showAccountCost?: boolean
     startDate?: string
     endDate?: string
     filters?: Record<string, any>
@@ -111,7 +112,8 @@ const props = withDefaults(
     source: 'inbound',
     showMetricToggle: false,
     showSourceToggle: false,
-    enableBreakdown: true
+    enableBreakdown: true,
+    showAccountCost: true
   }
 )
 
@@ -170,6 +172,9 @@ const columns = computed<TableColumn<EndpointStat>[]>(() => [
   { id: 'requests', header: rightHeader(t('admin.dashboard.requests')), cell: ({ row }) => numberCell(formatNumber(row.original.requests)) },
   { id: 'tokens', header: rightHeader(t('admin.dashboard.tokens')), cell: ({ row }) => numberCell(formatTokens(row.original.total_tokens)) },
   { id: 'actual', header: rightHeader(t('admin.dashboard.actual')), cell: ({ row }) => numberCell(`$${formatCost(row.original.actual_cost)}`, 'text-success') },
+  ...(props.showAccountCost
+    ? [{ id: 'account', header: rightHeader(t('admin.dashboard.accountCost')), cell: ({ row }: { row: { original: EndpointStat } }) => numberCell(`$${formatCost(row.original.account_cost ?? 0)}`, 'text-warning') }]
+    : []),
   { id: 'standard', header: rightHeader(t('admin.dashboard.standard')), cell: ({ row }) => numberCell(`$${formatCost(row.original.cost)}`, 'text-dimmed') }
 ])
 

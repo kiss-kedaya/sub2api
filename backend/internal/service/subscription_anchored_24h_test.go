@@ -704,8 +704,8 @@ func TestGroupDailyResetMode_ValidationNormalizationDuplicateAndAuthSnapshot(t *
 	legacyRestored := apiKeySvc.snapshotToAPIKey("test-key", snap)
 	require.Equal(t, DailyResetModeCalendar, legacyRestored.Group.DailyResetMode)
 
-	// Rolling-upgrade safety: v28 rejects legacy v27 snapshots that omit daily_reset_mode.
-	require.Equal(t, 29, APIKeyAuthCacheSchemaVersion)
+	// Rolling-upgrade safety: v28+ rejects legacy v27 snapshots that omit daily_reset_mode.
+	require.Equal(t, 30, APIKeyAuthCacheSchemaVersion)
 	legacyV27Entry := &APIKeyAuthCacheEntry{
 		Snapshot: &APIKeyAuthSnapshot{
 			Version:  27,

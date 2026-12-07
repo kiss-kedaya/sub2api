@@ -172,7 +172,7 @@ func TestBillingCacheService_CheckRPM_ConfirmedNilOverrideSkipsDatabase(t *testi
 	repo := &rpmOverrideRepoStub{err: errors.New("unexpected database lookup")}
 	svc := newBillingServiceForRPM(t, cache, repo)
 
-	user := &User{ID: 1, UserGroupRPMOverrideLoaded: true}
+	user := &User{ID: 1, UserGroupRPMOverrideGroupID: 10}
 	group := &Group{ID: 10, RPMLimit: 2}
 
 	require.NoError(t, svc.checkRPM(context.Background(), user, group))

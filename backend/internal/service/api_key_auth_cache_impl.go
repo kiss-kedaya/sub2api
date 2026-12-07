@@ -842,17 +842,12 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		override, err := s.userGroupRateRepo.GetRPMOverrideByUserAndGroup(ctx, apiKey.UserID, *apiKey.GroupID)
 		if err == nil {
 			snapshot.User.UserGroupRPMOverride = override
-			snapshot.User.UserGroupRPMOverrideLoaded = true
+			snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
 		} else {
-			// Mark the optional override as resolved even when the control-plane
-			// lookup is temporarily unavailable.  Leaving this bit false causes
-			// every request that hits the auth snapshot to repeat the same
-			// PostgreSQL query in BillingCacheService.checkRPM, turning a transient
-			// database error into a per-request retry storm.  The auth snapshot TTL
-			// and invalidation path provide a bounded retry window; during that
-			// window the existing group/user RPM limits remain enforced (fail-open
-			// only for the missing optional override, matching the old error path).
-			snapshot.User.UserGroupRPMOverrideLoaded = true
+			// Mark the optional override as resolved for THIS group even when the
+			// control-plane lookup is temporarily unavailable, preventing a per-request
+			// DB retry storm while keeping other groups isolated via GroupID matching.
+			snapshot.User.UserGroupRPMOverrideGroupID = *apiKey.GroupID
 		}
 	}
 	if apiKey.Group != nil {
@@ -1018,7 +1013,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			TotalRecharged:                    snapshot.User.TotalRecharged,
 			RPMLimit:                          snapshot.User.RPMLimit,
 			UserGroupRPMOverride:              snapshot.User.UserGroupRPMOverride,
-			UserGroupRPMOverrideLoaded:        snapshot.User.UserGroupRPMOverrideLoaded,
+			UserGroupRPMOverrideGroupID:       snapshot.User.UserGroupRPMOverrideGroupID,
 			SubsiteID:                         cloneInt64Pointer(snapshot.User.SubsiteID),
 			BalanceDisabled:                   snapshot.User.BalanceDisabled,
 		},

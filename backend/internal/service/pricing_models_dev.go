@@ -619,8 +619,10 @@ func mergeMissingAdvancedPricingFields(dst, fb *LiteLLMModelPricing) bool {
 	changed := false
 
 	// Zero-price & partial-quote protection: never let an unpriced $0/$0 entry or
-	// omitted input/output side zero out a known paid model.
-	if !dst.TokenPricingAbsent && dst.InputCostPerToken == 0 && dst.OutputCostPerToken == 0 &&
+	// omitted input/output side zero out a known paid model, while still honoring
+	// explicit $0 overrides from pricing.override_file.
+	if !dst.TokenPricingAbsent && !dst.priceOverrides.input && !dst.priceOverrides.output &&
+		dst.InputCostPerToken == 0 && dst.OutputCostPerToken == 0 &&
 		!fb.TokenPricingAbsent && (fb.InputCostPerToken > 0 || fb.OutputCostPerToken > 0) {
 		dst.InputCostPerToken = fb.InputCostPerToken
 		dst.OutputCostPerToken = fb.OutputCostPerToken

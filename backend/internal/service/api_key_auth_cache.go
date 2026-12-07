@@ -4,7 +4,7 @@ import "time"
 
 // APIKeyAuthCacheSchemaVersion namespaces L2 entries as well as validating
 // payloads. Different rolling-release writers must not replace each other.
-const APIKeyAuthCacheSchemaVersion = 29
+const APIKeyAuthCacheSchemaVersion = 30
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
@@ -73,10 +73,10 @@ type APIKeyAuthUserSnapshot struct {
 	// UserGroupRPMOverride 该 API Key 对应的 (user, group) 专属 RPM 覆盖值。
 	// nil = 无 override；0 = 不限流；>0 = 专属上限。
 	UserGroupRPMOverride *int `json:"user_group_rpm_override,omitempty"`
-	// UserGroupRPMOverrideLoaded distinguishes a confirmed nil override from a
-	// failed lookup. Without this bit, every cached key with no override would
-	// trigger a PostgreSQL lookup on every /v1 request.
-	UserGroupRPMOverrideLoaded bool `json:"user_group_rpm_override_loaded"`
+	// UserGroupRPMOverrideGroupID scopes UserGroupRPMOverride to the specific
+	// group ID resolved when building this snapshot (0 = unresolved). Prevents
+	// fallback/smart-route requests targeting another group from reusing it.
+	UserGroupRPMOverrideGroupID int64 `json:"user_group_rpm_override_group_id,omitempty"`
 
 	// SubsiteID preserves permanent user->subsite attribution on cached gateway
 	// requests so multi-tenant rate resolution and spread billing never fall

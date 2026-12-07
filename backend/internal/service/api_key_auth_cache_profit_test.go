@@ -105,14 +105,14 @@ func TestAPIKeyAuthSnapshotCarriesConfirmedNilRPMOverride(t *testing.T) {
 	snapshot := svc.snapshotFromAPIKey(context.Background(), apiKey)
 	require.NotNil(t, snapshot)
 	require.Nil(t, snapshot.User.UserGroupRPMOverride)
-	require.True(t, snapshot.User.UserGroupRPMOverrideLoaded)
+	require.Equal(t, groupID, snapshot.User.UserGroupRPMOverrideGroupID)
 
 	materialized, used, err := svc.applyAuthCacheEntry(apiKey.Key, &APIKeyAuthCacheEntry{Snapshot: snapshot})
 	require.NoError(t, err)
 	require.True(t, used)
 	require.NotNil(t, materialized.User)
 	require.Nil(t, materialized.User.UserGroupRPMOverride)
-	require.True(t, materialized.User.UserGroupRPMOverrideLoaded)
+	require.Equal(t, groupID, materialized.User.UserGroupRPMOverrideGroupID)
 }
 
 func TestAPIKeyAuthSnapshotMarksRPMOverrideResolvedAfterLookupFailure(t *testing.T) {
@@ -125,8 +125,8 @@ func TestAPIKeyAuthSnapshotMarksRPMOverrideResolvedAfterLookupFailure(t *testing
 	require.NotNil(t, snapshot)
 	require.Nil(t, snapshot.User.UserGroupRPMOverride)
 	// A transient lookup failure must not make every request repeat the same
-	// optional override query; auth-cache TTL/invalidation bounds the retry.
-	require.True(t, snapshot.User.UserGroupRPMOverrideLoaded)
+	// optional override query for that group; auth-cache TTL/invalidation bounds retry.
+	require.Equal(t, groupID, snapshot.User.UserGroupRPMOverrideGroupID)
 }
 
 // 旧版本快照（v16 及更早，无利润字段保真保证）必须被淘汰回源，不得复用。

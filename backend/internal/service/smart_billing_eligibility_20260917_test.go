@@ -64,7 +64,7 @@ func smartRouteEligibilityFixture() (*BillingCacheService, *smartRouteEligibilit
 	key.User.RPMLimit = 1
 	zero := 0
 	key.User.UserGroupRPMOverride = &zero
-	key.User.UserGroupRPMOverrideLoaded = true
+	key.User.UserGroupRPMOverrideGroupID = key.Group.ID
 	now := time.Now()
 	cache := &smartRouteEligibilityCache{
 		balance: 10,

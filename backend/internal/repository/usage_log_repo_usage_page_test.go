@@ -194,10 +194,10 @@ func TestUsageStatsScopes(t *testing.T) {
 	t.Run("endpoints: grouped by inbound endpoint only, busiest first, no totals", func(t *testing.T) {
 		db, mock, captured := newCapturingSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"endpoint", "requests", "tokens", "cost", "actual"}).
-			AddRow("/v1/chat/completions", int64(3), int64(30), 0.3, 0.2).
-			AddRow("/v1/messages", int64(9), int64(90), 0.9, 0.8).
-			AddRow("/v1/embeddings", int64(3), int64(5), 0.1, 0.1))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"endpoint", "requests", "tokens", "cost", "actual", "account"}).
+			AddRow("/v1/chat/completions", int64(3), int64(30), 0.3, 0.2, 0.0).
+			AddRow("/v1/messages", int64(9), int64(90), 0.9, 0.8, 0.0).
+			AddRow("/v1/embeddings", int64(3), int64(5), 0.1, 0.1, 0.0))
 		filters := base
 		filters.StatsScope = usagestats.StatsScopeEndpoints
 
