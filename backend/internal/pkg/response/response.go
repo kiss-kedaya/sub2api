@@ -211,9 +211,8 @@ func ParsePagination(c *gin.Context) (page, pageSize int) {
 	}
 
 	pageSize = ClampPageSize(c, pageSize)
-	// Pagination repositories calculate (page-1)*pageSize. Reject values that
-	// would overflow int before they reach an offset calculation.
-	if page > 1 && page-1 > math.MaxInt/pageSize {
+	// Reject page values where offset=(page-1)*pageSize or offset+pageSize would overflow int.
+	if page > math.MaxInt/pageSize {
 		page = 1
 	}
 	return page, pageSize
@@ -264,13 +263,11 @@ func ClampPageSize(c *gin.Context, pageSize int) int {
 	return min(pageSize, maxSize)
 }
 
-// parseInt accepts digits only. strconv.Atoi would also take a leading sign or
-// surrounding whitespace, which these query parameters must not allow.
+// parseInt accepts unsigned decimal digits within the positive range of native int.
 func parseInt(s string) (int, error) {
-	for _, char := range s {
-		if char < '0' || char > '9' {
-			return 0, strconv.ErrSyntax
-		}
+	value, err := strconv.ParseUint(s, 10, strconv.IntSize-1)
+	if err != nil {
+		return 0, err
 	}
-	return strconv.Atoi(s)
+	return int(value), nil
 }

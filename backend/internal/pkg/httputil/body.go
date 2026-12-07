@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ipnotice"
@@ -19,12 +21,14 @@ import (
 )
 
 const (
+	requestBodyReadInitCap    = 4 << 10
 	requestBodyReadMaxInitCap = 1 << 20
 	requestBodyReadChunkSize  = 64 << 10
 	jsonUTF8BOMLen            = 3
 	// maxDecompressedBodySize limits the decompressed request body to 64 MB
 	// to prevent decompression bomb attacks.
-	maxDecompressedBodySize = 64 << 20
+	maxDecompressedBodySize  = 64 << 20
+	maxRequestZstdWindowSize = 8 << 20
 )
 
 // PrereadBody 回填已读取完成的请求体：作为 io.ReadCloser 可被再次顺序消费
@@ -75,40 +79,64 @@ func (p *PrereadBody) Release() {
 	p.reader = bytes.NewReader(nil)
 }
 
+// requestBodyBuffer carries only allocations owned by the current helper.
+// Borrowed input (notably PrereadBody) has no charge to release: its original
+// owner may still retain it even if normalization creates a replacement.
+type requestBodyBuffer struct {
+	data    []byte
+	charged int64
+}
+
+func (b *requestBodyBuffer) release(ctx context.Context) {
+	charged := b.charged
+	*b = requestBodyBuffer{}
+	releaseRequestBodyMemory(ctx, charged)
+}
+
 // ReadRequestBodyWithPrealloc reads request body with preallocated buffer based
 // on content length, transparently decoding any Content-Encoding the upstream
 // client used to compress the body (zstd, gzip, deflate).
 // 已由 PrereadBody 回填的请求体直接返回其完整切片（零拷贝），不检查内部
 // reader 是否已被消费——见 PrereadBody 的文档说明。
 func ReadRequestBodyWithPrealloc(req *http.Request) (body []byte, readErr error) {
-	body, _, readErr = readRequestBodyReplayed(req)
-	return body, readErr
+	buf, _, err := readRequestBodyReplayedWithBudget(req)
+	return buf.data, err
 }
 
-// readRequestBodyReplayed is ReadRequestBodyWithPrealloc. replayUntouched reports that the notice
-// replay normalization ran and handed back the very slice it was given.
-func readRequestBodyReplayed(req *http.Request) (body []byte, replayUntouched bool, readErr error) {
+// readRequestBodyReplayedWithBudget reads the request body under any request
+// memory budget attached to req.Context(). replayUntouched reports that the
+// notice replay normalization ran and handed back the very slice it was given.
+func readRequestBodyReplayedWithBudget(req *http.Request) (buf requestBodyBuffer, replayUntouched bool, readErr error) {
 	defer func() {
 		if readErr == nil && req != nil {
-			requestcapture.FromContext(req.Context()).ClientRequest(body, req.Header.Get("Content-Type"), req.Header)
-			requestcapture.SmallFromContext(req.Context()).ClientRequest(body, req.Header)
+			requestcapture.FromContext(req.Context()).ClientRequest(buf.data, req.Header.Get("Content-Type"), req.Header)
+			requestcapture.SmallFromContext(req.Context()).ClientRequest(buf.data, req.Header)
 		}
 		if readErr == nil && req != nil && req.URL != nil {
-			read := body
-			body = ipnotice.NormalizeReplay(read, ipnotice.ReplayProtocolForPath(req.URL.Path))
-			replayUntouched = sameSlice(read, body)
+			read := buf.data
+			buf.data = ipnotice.NormalizeReplay(read, ipnotice.ReplayProtocolForPath(req.URL.Path))
+			replayUntouched = sameSlice(read, buf.data)
 		}
 	}()
 	if req == nil || req.Body == nil {
-		return nil, false, nil
+		return requestBodyBuffer{}, false, nil
+	}
+	ctx := req.Context()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return requestBodyBuffer{}, false, ctxErr
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
-		return preread.Bytes(), false, nil
+		return requestBodyBuffer{data: preread.Bytes()}, false, nil
 	}
 
-	raw, err := readRequestBodyChunks(req.Body, req.ContentLength)
+	startedAt := time.Now()
+	raw, err := readRequestBodyChunksWithBudget(ctx, req.Body, req.ContentLength)
 	if err != nil {
-		return nil, false, err
+		var bodyReadErr *RequestBodyReadError
+		if errors.As(err, &bodyReadErr) {
+			bodyReadErr.Elapsed = time.Since(startedAt)
+		}
+		return requestBodyBuffer{}, false, err
 	}
 
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
@@ -116,14 +144,15 @@ func readRequestBodyReplayed(req *http.Request) (body []byte, replayUntouched bo
 		return raw, false, nil
 	}
 
-	decoded, err := decompressRequestBody(enc, raw)
+	defer raw.release(ctx)
+	decoded, err := decompressRequestBodyWithBudget(ctx, enc, raw.data)
 	if err != nil {
-		return nil, false, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
+		return requestBodyBuffer{}, false, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
 	}
 
 	req.Header.Del("Content-Encoding")
 	req.Header.Del("Content-Length")
-	req.ContentLength = int64(len(decoded))
+	req.ContentLength = int64(len(decoded.data))
 
 	return decoded, false, nil
 }
@@ -180,89 +209,153 @@ func releaseEOFProbe(probe *[1]byte) {
 	eofProbePool.Put(probe)
 }
 
-// readRequestBodyChunks reads the request body into a standalone exact-sized
-// slice. Known bounded Content-Length values use a single direct allocation;
-// unknown (chunked/HTTP2) or large lengths gather fixed-size pooled chunks and
-// assemble one exact-sized result before returning all chunks to the pool.
-func readRequestBodyChunks(reader io.Reader, contentLength int64) ([]byte, error) {
+// readRequestBodyChunksWithBudget reads the request body into a standalone
+// exact-sized slice while charging allocations against any request memory
+// budget in ctx. Known bounded Content-Length values use a single direct
+// allocation; unknown (chunked/HTTP2) or large lengths gather pooled chunks
+// with progressive budget slices (4 KiB -> 64 KiB) and assemble one exact-sized
+// result before returning all chunks to the pool and refunding temporary budget.
+func readRequestBodyChunksWithBudget(ctx context.Context, reader io.Reader, contentLength int64) (requestBodyBuffer, error) {
 	if contentLength > 0 && contentLength <= int64(requestBodyReadMaxInitCap) {
-		return readRequestBodyExactHint(reader, int(contentLength))
+		return readRequestBodyExactHintWithBudget(ctx, reader, int(contentLength))
 	}
-	return readRequestBodyPooledChunks(reader, nil, nil, 0)
+	return readRequestBodyPooledChunksWithBudget(ctx, reader, nil, nil, 0)
 }
 
-func readRequestBodyExactHint(reader io.Reader, expected int) ([]byte, error) {
+func readRequestBodyExactHintWithBudget(ctx context.Context, reader io.Reader, expected int) (result requestBodyBuffer, err error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr}
+	}
+	if err := reserveRequestBodyMemory(ctx, int64(expected)); err != nil {
+		return requestBodyBuffer{}, err
+	}
+	reserved := int64(expected)
+	defer func() {
+		releaseRequestBodyMemory(ctx, reserved-result.charged)
+	}()
+
 	buf := make([]byte, expected)
-	n, err := readFullOrEOF(reader, buf)
-	if err != nil {
-		if err != io.EOF {
-			return nil, err
+	n, readErr := readFullOrEOFWithContext(ctx, reader, buf)
+	if readErr != nil {
+		if readErr != io.EOF {
+			return requestBodyBuffer{}, &RequestBodyReadError{Err: readErr, BytesRead: int64(n)}
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(n)}
 		}
 		if n == 0 {
-			return []byte{}, nil
+			return requestBodyBuffer{data: []byte{}}, nil
 		}
 		if n == expected {
-			return buf, nil
+			return requestBodyBuffer{data: buf, charged: int64(cap(buf))}, nil
 		}
 		// Declared Content-Length exceeded the actual body; shrink so callers
 		// never pin an oversized backing array.
+		if err := reserveRequestBodyMemory(ctx, int64(n)); err != nil {
+			return requestBodyBuffer{}, err
+		}
+		reserved += int64(n)
 		exact := make([]byte, n)
 		copy(exact, buf[:n])
-		return exact, nil
+		return requestBodyBuffer{data: exact, charged: int64(cap(exact))}, nil
 	}
 
 	// Probe for EOF or a trailing byte using a pooled 1-byte buffer (0 heap
 	// allocs on pool hit and negligible 1-byte alloc on cold/post-GC miss).
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(n)}
+	}
 	probe := acquireEOFProbe()
 	probeRead, probeErr := readSomeOrEOF(reader, probe[:])
 	if probeErr != nil && probeErr != io.EOF {
 		releaseEOFProbe(probe)
-		return nil, probeErr
+		return requestBodyBuffer{}, &RequestBodyReadError{Err: probeErr, BytesRead: int64(n + probeRead)}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		releaseEOFProbe(probe)
+		return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(n + probeRead)}
 	}
 	if probeRead == 0 {
 		releaseEOFProbe(probe)
-		return buf, nil
+		return requestBodyBuffer{data: buf, charged: int64(cap(buf))}, nil
 	}
 	extraByte := probe[0]
 	releaseEOFProbe(probe)
 	if probeErr == io.EOF {
+		if err := reserveRequestBodyMemory(ctx, int64(len(buf)+1)); err != nil {
+			return requestBodyBuffer{}, err
+		}
+		reserved += int64(len(buf) + 1)
 		body := make([]byte, len(buf)+1)
 		copy(body, buf)
 		body[len(buf)] = extraByte
-		return body, nil
+		return requestBodyBuffer{data: body, charged: int64(cap(body))}, nil
 	}
 	firstChunk := acquireBodyReadChunk()
 	firstChunk[0] = extraByte
-	return readRequestBodyPooledChunks(reader, buf, firstChunk, 1)
+	res, err := readRequestBodyPooledChunksWithBudget(ctx, reader, buf, firstChunk, 1)
+	// readRequestBodyPooledChunksWithBudget owns res.charged; release our own
+	// prefix reservation explicitly so defer does not double-count res.charged.
+	releaseRequestBodyMemory(ctx, reserved)
+	reserved = 0
+	if err != nil {
+		return requestBodyBuffer{}, err
+	}
+	return res, nil
 }
 
-func readRequestBodyPooledChunks(reader io.Reader, prefix []byte, firstChunk *bodyReadChunk, firstFilled int) ([]byte, error) {
+func readRequestBodyPooledChunksWithBudget(ctx context.Context, reader io.Reader, prefix []byte, firstChunk *bodyReadChunk, firstFilled int) (result requestBodyBuffer, err error) {
 	var stackChunks [32]filledBodyChunk
 	chunks := stackChunks[:0]
 	total := len(prefix)
+	var reserved int64
 
 	defer func() {
 		for _, item := range chunks {
 			releaseBodyReadChunk(item.chunk)
 		}
+		releaseRequestBodyMemory(ctx, reserved-result.charged)
 	}()
 
 	chunk := firstChunk
 	n := firstFilled
+	chunkCap := requestBodyReadInitCap
+	if chunk != nil {
+		if err := reserveRequestBodyMemory(ctx, int64(chunkCap)); err != nil {
+			releaseBodyReadChunk(chunk)
+			return requestBodyBuffer{}, err
+		}
+		reserved += int64(chunkCap)
+	}
 	for {
 		if chunk == nil {
+			if err := reserveRequestBodyMemory(ctx, int64(chunkCap)); err != nil {
+				return requestBodyBuffer{}, err
+			}
+			reserved += int64(chunkCap)
 			chunk = acquireBodyReadChunk()
 			n = 0
 		}
-		var err error
-		for n < len(chunk) && err == nil {
+		target := chunk[:chunkCap]
+		var readErr error
+		for n < len(target) && readErr == nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				releaseBodyReadChunk(chunk)
+				return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(total + n)}
+			}
 			var read int
-			read, err = reader.Read(chunk[n:])
+			read, readErr = reader.Read(target[n:])
 			n += read
 		}
-		if err != nil && err != io.EOF {
+		// Report the read error before the context: on HTTP/1 a read deadline
+		// also cancels the request context, which would hide the timeout.
+		if readErr != nil && readErr != io.EOF {
 			releaseBodyReadChunk(chunk)
-			return nil, err
+			return requestBodyBuffer{}, &RequestBodyReadError{Err: readErr, BytesRead: int64(total + n)}
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			releaseBodyReadChunk(chunk)
+			return requestBodyBuffer{}, &RequestBodyReadError{Err: ctxErr, BytesRead: int64(total + n)}
 		}
 		if n > 0 {
 			chunks = append(chunks, filledBodyChunk{chunk: chunk, n: n})
@@ -273,23 +366,36 @@ func readRequestBodyPooledChunks(reader io.Reader, prefix []byte, firstChunk *bo
 		chunk = nil
 		n = 0
 
-		if err == io.EOF {
+		if readErr == io.EOF {
 			if total == 0 {
-				return []byte{}, nil
+				return requestBodyBuffer{data: []byte{}}, nil
 			}
+			if err := reserveRequestBodyMemory(ctx, int64(total)); err != nil {
+				return requestBodyBuffer{}, err
+			}
+			reserved += int64(total)
 			body := make([]byte, total)
 			offset := copy(body, prefix)
 			for _, item := range chunks {
 				offset += copy(body[offset:], item.chunk[:item.n])
 			}
-			return body, nil
+			return requestBodyBuffer{data: body, charged: int64(cap(body))}, nil
+		}
+		if chunkCap < requestBodyReadChunkSize {
+			chunkCap *= 2
+			if chunkCap > requestBodyReadChunkSize {
+				chunkCap = requestBodyReadChunkSize
+			}
 		}
 	}
 }
 
-func readFullOrEOF(reader io.Reader, dst []byte) (int, error) {
+func readFullOrEOFWithContext(ctx context.Context, reader io.Reader, dst []byte) (int, error) {
 	n := 0
 	for n < len(dst) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return n, ctxErr
+		}
 		read, err := reader.Read(dst[n:])
 		n += read
 		if err != nil {
@@ -311,20 +417,29 @@ func readSomeOrEOF(reader io.Reader, dst []byte) (int, error) {
 // ReadLenientJSONRequestBodyWithPrealloc reads a request body and normalizes
 // JSON string control bytes before strict validation.
 func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedBytes int64) ([]byte, error) {
-	read, replayUntouched, err := readRequestBodyReplayed(req)
+	if req == nil {
+		return nil, nil
+	}
+	ctx := req.Context()
+	readBuf, replayUntouched, err := readRequestBodyReplayedWithBudget(req)
 	if err != nil {
 		return nil, err
 	}
-	body, err := NormalizeLenientJSONRequestBody(read, maxNormalizedBytes)
+	origData := readBuf.data
+	normalized, err := normalizeLenientJSONRequestBody(ctx, origData, maxNormalizedBytes)
+	if err != nil || normalized.charged > 0 {
+		readBuf.release(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if req != nil && req.URL != nil {
+	body := normalized.data
+	if req.URL != nil {
 		// The replay normalization is a function of the bytes and the path alone. It already ran
 		// on exactly these bytes and left them untouched, so running it again could only repeat that
 		// answer; it is needed again only when the lenient pass changed the body (a body that was
 		// not valid JSON because of raw control bytes is only valid now).
-		if !replayUntouched || !sameSlice(read, body) {
+		if !replayUntouched || !sameSlice(origData, body) {
 			body = ipnotice.NormalizeReplay(body, ipnotice.ReplayProtocolForPath(req.URL.Path))
 		}
 	}
@@ -362,7 +477,10 @@ func acquireRequestZstdDecoder(raw []byte) (*pooledRequestZstdDecoder, error) {
 	p.br.Reset(raw)
 	var err error
 	if p.dec == nil {
-		p.dec, err = zstd.NewReader(&p.br, zstd.WithDecoderConcurrency(1))
+		p.dec, err = zstd.NewReader(&p.br,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxWindow(maxRequestZstdWindowSize),
+			zstd.WithDecoderMaxMemory(maxDecompressedBodySize))
 	} else {
 		err = p.dec.Reset(&p.br)
 	}
@@ -470,77 +588,91 @@ func releaseRequestZlibReader(p *pooledRequestZlibReader) {
 }
 
 func decompressRequestBody(encoding string, raw []byte) ([]byte, error) {
+	buf, err := decompressRequestBodyWithBudget(context.Background(), encoding, raw)
+	return buf.data, err
+}
+
+func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw []byte) (requestBodyBuffer, error) {
 	switch encoding {
 	case "zstd":
+		if err := reserveRequestBodyMemory(ctx, maxRequestZstdWindowSize); err != nil {
+			return requestBodyBuffer{}, err
+		}
+		defer releaseRequestBodyMemory(ctx, maxRequestZstdWindowSize)
 		p, err := acquireRequestZstdDecoder(raw)
 		if err != nil {
-			return nil, err
+			return requestBodyBuffer{}, err
 		}
 		defer releaseRequestZstdDecoder(p)
-		return readDecompressedRequestBody(p.dec)
+		return readDecompressedRequestBodyWithBudget(ctx, p.dec)
 	case "gzip", "x-gzip":
 		p, err := acquireRequestGzipReader(raw)
 		if err != nil {
-			return nil, err
+			return requestBodyBuffer{}, err
 		}
 		defer releaseRequestGzipReader(p)
-		return readDecompressedRequestBody(p.gr)
+		return readDecompressedRequestBodyWithBudget(ctx, p.gr)
 	case "deflate":
 		p, err := acquireRequestZlibReader(raw)
 		if err != nil {
-			return nil, err
+			return requestBodyBuffer{}, err
 		}
 		defer releaseRequestZlibReader(p)
-		return readDecompressedRequestBody(p.zr)
+		return readDecompressedRequestBodyWithBudget(ctx, p.zr)
 	default:
-		return nil, errors.New("unsupported Content-Encoding")
+		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
 }
 
 func readDecompressedRequestBody(reader io.Reader) ([]byte, error) {
+	buf, err := readDecompressedRequestBodyWithBudget(context.Background(), reader)
+	return buf.data, err
+}
+
+func readDecompressedRequestBodyWithBudget(ctx context.Context, reader io.Reader) (requestBodyBuffer, error) {
 	// Probe past the boundary: LimitReader would accept a truncated body and
 	// skip the checksum when the decoded payload exactly fills the limit.
 	bounded := http.MaxBytesReader(nil, io.NopCloser(reader), maxDecompressedBodySize)
-	return readRequestBodyPooledChunks(bounded, nil, nil, 0)
+	return readRequestBodyPooledChunksWithBudget(ctx, bounded, nil, nil, 0)
 }
 
 // NormalizeLenientJSONRequestBody escapes raw control bytes that broken
 // OpenAI-compatible clients sometimes place inside JSON strings.
 func NormalizeLenientJSONRequestBody(body []byte, maxNormalizedBytes int64) ([]byte, error) {
+	normalized, err := normalizeLenientJSONRequestBody(context.Background(), body, maxNormalizedBytes)
+	return normalized.data, err
+}
+
+func normalizeLenientJSONRequestBody(ctx context.Context, body []byte, maxNormalizedBytes int64) (requestBodyBuffer, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return requestBodyBuffer{}, ctxErr
+	}
 	if maxNormalizedBytes <= 0 {
 		maxNormalizedBytes = maxDecompressedBodySize
 	}
 
 	body = trimUTF8BOM(body)
 	if len(body) == 0 {
-		return body, nil
+		return requestBodyBuffer{data: body}, nil
 	}
 	if int64(len(body)) > maxNormalizedBytes {
-		return nil, &http.MaxBytesError{Limit: maxNormalizedBytes}
+		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxNormalizedBytes}
 	}
 	// Most compact requests need no repair. Skip string-state tracking when
 	// there are no raw control bytes; strict JSON validation stays with callers.
 	if !containsJSONControlByte(body) {
-		return body, nil
+		return requestBodyBuffer{data: body}, nil
 	}
 
-	var out []byte
+	normalizedSize := int64(len(body))
 	inString := false
 	escaped := false
-	for i, b := range body {
+	for _, b := range body {
 		if inString && isJSONControlByte(b) {
-			if out == nil {
-				capHint := len(body) + 6
-				if int64(capHint) > maxNormalizedBytes {
-					capHint = int(maxNormalizedBytes)
-				}
-				out = make([]byte, 0, capHint)
-				out = append(out, body[:i]...)
+			if maxNormalizedBytes-normalizedSize < 5 {
+				return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxNormalizedBytes}
 			}
-			if int64(len(out)+6) > maxNormalizedBytes {
-				return nil, &http.MaxBytesError{Limit: maxNormalizedBytes}
-			}
-			out = appendJSONUnicodeEscape(out, b)
+			normalizedSize += 5
 			escaped = false
 			continue
 		}
@@ -553,18 +685,41 @@ func NormalizeLenientJSONRequestBody(body []byte, maxNormalizedBytes int64) ([]b
 		case b == '"':
 			inString = !inString
 		}
-
-		if out != nil {
-			if int64(len(out)+1) > maxNormalizedBytes {
-				return nil, &http.MaxBytesError{Limit: maxNormalizedBytes}
-			}
-			out = append(out, b)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return requestBodyBuffer{}, ctxErr
+	}
+	if normalizedSize == int64(len(body)) {
+		return requestBodyBuffer{data: body}, nil
+	}
+	if err := reserveRequestBodyMemory(ctx, normalizedSize); err != nil {
+		return requestBodyBuffer{}, err
+	}
+	// Allocate once after counting expansion, so escaped control bytes cannot
+	// bypass the ingress budget through append's geometric capacity growth.
+	out := make([]byte, 0, int(normalizedSize))
+	inString, escaped = false, false
+	for _, b := range body {
+		if inString && isJSONControlByte(b) {
+			out = appendJSONUnicodeEscape(out, b)
+			escaped = false
+			continue
 		}
+		switch {
+		case escaped:
+			escaped = false
+		case inString && b == '\\':
+			escaped = true
+		case b == '"':
+			inString = !inString
+		}
+		out = append(out, b)
 	}
-	if out != nil {
-		return out, nil
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		releaseRequestBodyMemory(ctx, normalizedSize)
+		return requestBodyBuffer{}, ctxErr
 	}
-	return body, nil
+	return requestBodyBuffer{data: out, charged: normalizedSize}, nil
 }
 
 func trimUTF8BOM(body []byte) []byte {

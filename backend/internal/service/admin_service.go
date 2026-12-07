@@ -787,6 +787,17 @@ type adminServiceImpl struct {
 	subsiteService *SubsiteService
 	// 团队仓库，用于校验团队 Key 分组绑定与用户删号前名下团队防护；可为 nil
 	teamRepo TeamRepository
+	// 平台限额仓库，用于在后台创建普通用户时初始化默认平台限额；可为 nil
+	userPlatformQuotaRepo UserPlatformQuotaRepository
+}
+
+// SetUserPlatformQuotaRepository wires optional UserPlatformQuotaRepository for initializing
+// default platform quotas when admins create regular users.
+func (s *adminServiceImpl) SetUserPlatformQuotaRepository(repo UserPlatformQuotaRepository) {
+	if s == nil {
+		return
+	}
+	s.userPlatformQuotaRepo = repo
 }
 
 // SetTeamRepository wires optional TeamRepository for team-scoped admin validations.

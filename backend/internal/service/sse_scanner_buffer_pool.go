@@ -6,6 +6,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
 // sseActivityReader updates lastReadAt whenever bytes arrive from the upstream
@@ -71,7 +74,19 @@ func readSSELineStringLimited(reader *bufio.Reader, maxBytes int) (string, error
 	if len(line) == 0 {
 		return "", err
 	}
-	return string(line), err
+	// readSSELineLimited always returns a freshly owned slice, so hand it over
+	// without a second allocation/copy.
+	return unsafe.String(unsafe.SliceData(line), len(line)), err
+}
+
+// resolveGeminiSSELineLimit returns the effective single-line byte cap for
+// Gemini SSE readers: respects a smaller configured gateway.max_line_size
+// while keeping the 16 MiB upper cap (sseScannerTokenMax) against OOM.
+func resolveGeminiSSELineLimit(cfg *config.Config) int {
+	if cfg != nil && cfg.Gateway.MaxLineSize > 0 && cfg.Gateway.MaxLineSize < sseScannerTokenMax {
+		return cfg.Gateway.MaxLineSize
+	}
+	return sseScannerTokenMax
 }
 
 func attachSSEScannerBuffer(scanner *bufio.Scanner, scratch []byte, maxToken int) {

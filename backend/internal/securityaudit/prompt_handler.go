@@ -3,6 +3,7 @@ package securityaudit
 import (
 	"context"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 
@@ -100,12 +101,17 @@ func (h *PromptAdminHandler) ListEvents(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	pageSize = response.ClampPageSize(c, pageSize)
+	if page > math.MaxInt/pageSize {
+		response.ErrorFrom(c, infraerrors.BadRequest("prompt_audit_invalid_pagination", "分页参数无效"))
+		return
+	}
 	filter, err := eventFilterFromQuery(c)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	result, err := h.service.ListEvents(c.Request.Context(), filter, page, response.ClampPageSize(c, pageSize))
+	result, err := h.service.ListEvents(c.Request.Context(), filter, page, pageSize)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

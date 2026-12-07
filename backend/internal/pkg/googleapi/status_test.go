@@ -7,6 +7,7 @@ import (
 
 func TestHTTPStatusToGoogleStatusPreservesRetryableUnavailable(t *testing.T) {
 	for status, want := range map[int]string{
+		http.StatusRequestTimeout:      "DEADLINE_EXCEEDED",
 		http.StatusTooManyRequests:     "RESOURCE_EXHAUSTED",
 		http.StatusServiceUnavailable:  "UNAVAILABLE",
 		http.StatusInternalServerError: "INTERNAL",

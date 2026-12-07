@@ -87,18 +87,18 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 	mediaTool := toolPath == service.DeepSeekToolsPathASR || toolPath == service.DeepSeekToolsPathTTS || toolPath == service.DeepSeekToolsPathOCR
 	body, err := readDeepSeekToolBody(c, toolPath)
 	if err != nil {
-		if maxErr, ok := extractMaxBytesError(err); ok {
-			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(maxErr.Limit))
-			return
-		}
 		// Validation failures carry a client-facing message; transport read
-		// errors keep the generic text instead of exposing internals.
-		message := "Failed to read request body"
+		// errors go through the shared read-failure classification.
 		var invalid *deepSeekToolBodyError
 		if errors.As(err, &invalid) {
-			message = invalid.message
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", invalid.message)
+			return
 		}
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
+		if handleRequestBodyReadError(c, reqLog, err) {
+			return
+		}
+		status, message := requestBodyReadFailure(reqLog, c.Request, err)
+		h.errorResponse(c, status, "invalid_request_error", message)
 		return
 	}
 	if len(body) == 0 {
