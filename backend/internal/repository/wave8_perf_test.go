@@ -196,10 +196,10 @@ func TestWave8LoadAccountUsageStats_ParallelHistoryAndBreakdown(t *testing.T) {
 		WithArgs(int64(7), start, end).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"dim", "dim_key", "requests", "input_tokens", "output_tokens",
-			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost",
+			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost", "account_cost",
 		}).
-			AddRow(int64(1), "claude-sonnet", int64(3), int64(150), int64(300), int64(0), int64(0), int64(450), 0.75, 0.6).
-			AddRow(int64(2), "/v1/messages", int64(3), int64(150), int64(300), int64(0), int64(0), int64(450), 0.75, 0.6))
+			AddRow(int64(1), "claude-sonnet", int64(3), int64(150), int64(300), int64(0), int64(0), int64(450), 0.75, 0.6, 0.55).
+			AddRow(int64(2), "/v1/messages", int64(3), int64(150), int64(300), int64(0), int64(0), int64(450), 0.75, 0.6, 0.55))
 	mock.ExpectRollback()
 
 	resp, err := repo.loadAccountUsageStatsWithMode(context.Background(), 7, start, end, true)
