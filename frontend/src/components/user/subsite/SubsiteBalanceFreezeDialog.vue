@@ -133,6 +133,7 @@ watch(
       reason.value = ''
     }
   },
+  { immediate: true },
 )
 
 async function handleSubmit() {

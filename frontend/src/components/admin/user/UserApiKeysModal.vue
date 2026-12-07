@@ -172,17 +172,7 @@ const groupSelectorKeyId = ref<number | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 
 
-watch([() => props.show, () => props.user?.id], ([show], _, onCleanup) => {
-  onCleanup(() => { requestVersion++ })
-  closeGroupSelector()
-  apiKeys.value = []
-  page.value = 1
-  total.value = 0
-  if (show && props.user) {
-    load()
-    loadGroups()
-  }
-})
+// Loaded via immediate watcher below once load/loadGroups are initialized.
 
 const load = async () => {
   const targetUser = props.user
@@ -235,7 +225,6 @@ const loadGroups = async () => {
   }
 }
 
-
 // UPopover handles placement, outside clicks and Escape; only one key's picker is open at a time.
 const openGroupSelector = (key: ApiKey) => {
   groupSelectorKeyId.value = key.id
@@ -244,6 +233,22 @@ const openGroupSelector = (key: ApiKey) => {
 const closeGroupSelector = () => {
   groupSelectorKeyId.value = null
 }
+
+watch(
+  [() => props.show, () => props.user?.id],
+  ([show], _, onCleanup) => {
+    onCleanup(() => { requestVersion++ })
+    closeGroupSelector()
+    apiKeys.value = []
+    page.value = 1
+    total.value = 0
+    if (show && props.user) {
+      load()
+      loadGroups()
+    }
+  },
+  { immediate: true }
+)
 
 /**
  * 候选分组数量：后端 route_group_count 优先；旧服务不返回时按 group_ids 去重，

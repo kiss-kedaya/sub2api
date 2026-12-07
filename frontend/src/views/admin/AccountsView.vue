@@ -4,7 +4,7 @@
       <template #actions>
         <AdminPageHeader :title="t('admin.accounts.title')" :description="t('admin.accounts.description')">
           <template #actions>
-            <UButton icon="i-lucide-plus" :label="t('admin.accounts.createAccount')" @click="showCreate = true" />
+            <UButton icon="i-lucide-plus" :label="t('admin.accounts.createAccount')" v-on="createAccountModal.prefetchHandlers" @click="showCreate = true" />
           </template>
         </AdminPageHeader>
       </template>
@@ -434,6 +434,7 @@
               <AdminRowAction
                 :label="t('common.edit')"
                 icon="edit"
+                v-on="editAccountModal.prefetchHandlers"
                 @pointerenter="scheduleAccountDetailPrefetch(row)"
                 @focus="prefetchAccountDetail(row)"
                 @click="handleEdit(row)"
@@ -441,8 +442,8 @@
               <AdminRowAction
                 :label="t('common.more')"
                 icon="more"
-                @pointerenter="scheduleAccountDetailPrefetch(row)"
-                @focus="prefetchAccountDetail(row)"
+                @pointerenter="handleRowMoreIntent(row)"
+                @focus="handleRowMoreFocus(row)"
                 @click="openMenu(row, $event)"
               />
             </div>
@@ -651,7 +652,7 @@
       :target="bulkEditTarget ?? undefined"
       :proxies="proxies"
       :groups="groups"
-      @close="showBulkEdit = false"
+      @close="closeBulkEditModal"
       @updated="handleBulkUpdated"
     />
       <TempUnschedStatusModal v-if="showTempUnsched" :show="showTempUnsched" :account="tempUnschedAcc" @close="showTempUnsched = false" @reset="handleTempUnschedReset" />
@@ -676,7 +677,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch, defineAsyncComponent } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'vue'
 import { createReusableTemplate, useIntervalFn } from '@vueuse/core'
 import {
   UPSTREAM_DEFAULT_GROUP_KEY,
@@ -704,7 +705,7 @@ import DataTable from '@/components/common/DataTable.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import EditAccountModalShell from '@/components/account/EditAccountModalShell.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
@@ -729,32 +730,89 @@ import { shouldConfirmImmediateSchedulableToggle } from '@/utils/schedulableTime
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
-// 弹窗只在点开时才需要：异步组件 + 模板里的 v-if 一起用，才能既拆出
-// AccountsView 的 829KB 主块，又不让它们在页面挂载时就预取。
-const CreateAccountModal = defineAsyncComponent(() => import('@/components/account/CreateAccountModal.vue'))
-// 218KB / 4.7k lines: parsing it on the first click is what made 编辑 feel stuck.
-// The loader is kept separate so the chunk can be fetched while the list is idle.
-const loadEditAccountModal = () => import('@/components/account/EditAccountModal.vue')
-// The editor chunk is fetched on idle, but a cold click must still paint a
-// dialog immediately instead of waiting for 218KB to parse.
-const EditAccountModal = defineAsyncComponent({
-  loader: loadEditAccountModal,
-  loadingComponent: EditAccountModalShell,
-  delay: 0
-})
-const BulkEditAccountModal = defineAsyncComponent(() => import('@/components/account/BulkEditAccountModal.vue'))
-const SyncFromCrsModal = defineAsyncComponent(() => import('@/components/account/SyncFromCrsModal.vue'))
-const TempUnschedStatusModal = defineAsyncComponent(() => import('@/components/account/TempUnschedStatusModal.vue'))
-const ReAuthAccountModal = defineAsyncComponent(() => import('@/components/admin/account/ReAuthAccountModal.vue'))
-const AccountTestModal = defineAsyncComponent(() => import('@/components/admin/account/AccountTestModal.vue'))
-const AccountBatchTestModal = defineAsyncComponent(() => import('@/components/admin/account/AccountBatchTestModal.vue'))
-const AccountStatsModal = defineAsyncComponent(() => import('@/components/admin/account/AccountStatsModal.vue'))
-const ScheduledTestsPanel = defineAsyncComponent(() => import('@/components/admin/account/ScheduledTestsPanel.vue'))
-const ImportDataModal = defineAsyncComponent(() => import('@/components/admin/account/ImportDataModal.vue'))
-const CustomUsageConfigModal = defineAsyncComponent(() => import('@/components/account/CustomUsageConfigModal.vue'))
-const ErrorPassthroughRulesModal = defineAsyncComponent(() => import('@/components/admin/ErrorPassthroughRulesModal.vue'))
-const TLSFingerprintProfilesModal = defineAsyncComponent(() => import('@/components/admin/TLSFingerprintProfilesModal.vue'))
-const BalanceAlertConfigModal = defineAsyncComponent(() => import('@/components/account/BalanceAlertConfigModal.vue'))
+// 弹窗只在点开时才需要：异步组件 + 模板里的 v-if + 0ms 骨架壳 + 悬停/空闲预热，
+// 既拆出 AccountsView 的主块，又让首次冷点击立即可见、不出现无响应卡顿。
+const createAccountModal = defineAsyncModal(
+  () => import('@/components/account/CreateAccountModal.vue'),
+  { name: 'CreateAccountModal', titleKey: 'admin.accounts.createAccount', width: 'wide' }
+)
+const CreateAccountModal = createAccountModal.component
+const editAccountModal = defineAsyncModal(
+  () => import('@/components/account/EditAccountModal.vue'),
+  {
+    name: 'EditAccountModal',
+    titleKey: 'admin.accounts.editAccount',
+    loadingTextKey: 'admin.accounts.editLoading',
+    width: 'wide',
+    shellTestId: 'edit-account-shell'
+  }
+)
+const EditAccountModal = editAccountModal.component
+const bulkEditAccountModal = defineAsyncModal(
+  () => import('@/components/account/BulkEditAccountModal.vue'),
+  { name: 'BulkEditAccountModal', titleKey: 'admin.accounts.bulkEdit.title', width: 'wide' }
+)
+const BulkEditAccountModal = bulkEditAccountModal.component
+const syncFromCrsModal = defineAsyncModal(
+  () => import('@/components/account/SyncFromCrsModal.vue'),
+  { name: 'SyncFromCrsModal', width: 'wide' }
+)
+const SyncFromCrsModal = syncFromCrsModal.component
+const tempUnschedStatusModal = defineAsyncModal(
+  () => import('@/components/account/TempUnschedStatusModal.vue'),
+  { name: 'TempUnschedStatusModal', width: 'normal' }
+)
+const TempUnschedStatusModal = tempUnschedStatusModal.component
+const reAuthAccountModal = defineAsyncModal(
+  () => import('@/components/admin/account/ReAuthAccountModal.vue'),
+  { name: 'ReAuthAccountModal', width: 'wide' }
+)
+const ReAuthAccountModal = reAuthAccountModal.component
+const accountTestModal = defineAsyncModal(
+  () => import('@/components/admin/account/AccountTestModal.vue'),
+  { name: 'AccountTestModal', titleKey: 'admin.accounts.testAccountConnection', width: 'extra-wide' }
+)
+const AccountTestModal = accountTestModal.component
+const accountBatchTestModal = defineAsyncModal(
+  () => import('@/components/admin/account/AccountBatchTestModal.vue'),
+  { name: 'AccountBatchTestModal', width: 'extra-wide' }
+)
+const AccountBatchTestModal = accountBatchTestModal.component
+const accountStatsModal = defineAsyncModal(
+  () => import('@/components/admin/account/AccountStatsModal.vue'),
+  { name: 'AccountStatsModal', titleKey: 'admin.accounts.usageStatistics', width: 'extra-wide' }
+)
+const AccountStatsModal = accountStatsModal.component
+const scheduledTestsPanel = defineAsyncModal(
+  () => import('@/components/admin/account/ScheduledTestsPanel.vue'),
+  { name: 'ScheduledTestsPanel', width: 'wide' }
+)
+const ScheduledTestsPanel = scheduledTestsPanel.component
+const importDataModal = defineAsyncModal(
+  () => import('@/components/admin/account/ImportDataModal.vue'),
+  { name: 'ImportDataModal', width: 'normal' }
+)
+const ImportDataModal = importDataModal.component
+const customUsageConfigModal = defineAsyncModal(
+  () => import('@/components/account/CustomUsageConfigModal.vue'),
+  { name: 'CustomUsageConfigModal', width: 'wide' }
+)
+const CustomUsageConfigModal = customUsageConfigModal.component
+const errorPassthroughRulesModal = defineAsyncModal(
+  () => import('@/components/admin/ErrorPassthroughRulesModal.vue'),
+  { name: 'ErrorPassthroughRulesModal', width: 'wide' }
+)
+const ErrorPassthroughRulesModal = errorPassthroughRulesModal.component
+const tlsFingerprintProfilesModal = defineAsyncModal(
+  () => import('@/components/admin/TLSFingerprintProfilesModal.vue'),
+  { name: 'TLSFingerprintProfilesModal', width: 'wide' }
+)
+const TLSFingerprintProfilesModal = tlsFingerprintProfilesModal.component
+const balanceAlertConfigModal = defineAsyncModal(
+  () => import('@/components/account/BalanceAlertConfigModal.vue'),
+  { name: 'BalanceAlertConfigModal', width: 'normal' }
+)
+const BalanceAlertConfigModal = balanceAlertConfigModal.component
 import { resolveBatchTestAccounts } from '@/utils/accountModelTest'
 import { buildGrokUsageRefreshKey, buildOpenAIUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
@@ -2435,6 +2493,18 @@ const consumeAccountEditQuery = () => {
 }
 
 watch(() => route?.query?.account, consumeAccountEditQuery, { immediate: true })
+const handleRowMoreIntent = (account: Pick<AccountListItem, 'id'>) => {
+  scheduleAccountDetailPrefetch(account)
+  void accountTestModal.preload()
+  void accountStatsModal.preload()
+}
+
+const handleRowMoreFocus = (account: Pick<AccountListItem, 'id'>) => {
+  prefetchAccountDetail(account)
+  void accountTestModal.preload()
+  void accountStatsModal.preload()
+}
+
 const openMenu = (a: Account, e: MouseEvent) => {
   menu.acc = a
   const target = e.currentTarget as HTMLElement
@@ -2826,7 +2896,15 @@ const collectSelectionMetadata = (rows: Account[]) => {
   return { selectedPlatforms, selectedTypes }
 }
 
+let bulkEditFilterSeq = 0
+const closeBulkEditModal = () => {
+  bulkEditFilterSeq += 1
+  showBulkEdit.value = false
+  bulkEditTarget.value = null
+}
+
 const openBulkEditSelected = () => {
+  bulkEditFilterSeq += 1
   bulkEditTarget.value = {
     mode: 'selected',
     accountIds: [...selIds.value],
@@ -2837,20 +2915,39 @@ const openBulkEditSelected = () => {
 }
 
 const openBulkEditFiltered = async () => {
+  const seq = ++bulkEditFilterSeq
   const filters = buildBulkEditFilterSnapshot()
-  const preview = await adminAPI.accounts.list(1, 100, filters)
-  const { selectedPlatforms, selectedTypes } = collectSelectionMetadata(preview.items)
+  const { selectedPlatforms: initialPlatforms, selectedTypes: initialTypes } = collectSelectionMetadata(accounts.value)
   bulkEditTarget.value = {
     mode: 'filtered',
     filters,
-    previewCount: preview.total,
-    selectedPlatforms,
-    selectedTypes
+    previewCount: pagination.total,
+    selectedPlatforms: initialPlatforms,
+    selectedTypes: initialTypes
   }
   showBulkEdit.value = true
+  try {
+    const preview = await adminAPI.accounts.list(1, 100, filters)
+    if (seq !== bulkEditFilterSeq || !showBulkEdit.value) return
+    const { selectedPlatforms, selectedTypes } = collectSelectionMetadata(preview.items)
+    bulkEditTarget.value = {
+      mode: 'filtered',
+      filters,
+      previewCount: preview.total,
+      selectedPlatforms,
+      selectedTypes
+    }
+  } catch (error) {
+    if (seq !== bulkEditFilterSeq) return
+    console.error('Failed to preview filtered accounts for bulk edit:', error)
+    appStore.showError(extractApiErrorMessage(error, t('common.error')))
+    showBulkEdit.value = false
+    bulkEditTarget.value = null
+  }
 }
 
 const handleBulkUpdated = () => {
+  bulkEditFilterSeq += 1
   showBulkEdit.value = false
   bulkEditTarget.value = null
   clearSelection()
@@ -3046,26 +3143,52 @@ const handleExportData = async () => {
   }
 }
 const accountExportStepUp = useStepUp()
-const closeTestModal = () => { showTest.value = false; testingAcc.value = null }
+let testRequestSeq = 0
+let statsRequestSeq = 0
+const closeTestModal = () => { testRequestSeq += 1; showTest.value = false; testingAcc.value = null }
 const batchTestAccounts = computed(() => resolveBatchTestAccounts(selIds.value, accounts.value))
 const openBatchTestModal = () => {
   if (selIds.value.length === 0) return
   showBatchTest.value = true
 }
 const closeBatchTestModal = () => { showBatchTest.value = false }
-const closeStatsModal = () => { showStats.value = false; statsAcc.value = null }
+const closeStatsModal = () => { statsRequestSeq += 1; showStats.value = false; statsAcc.value = null }
 const closeReAuthModal = () => { showReAuth.value = false; reAuthAcc.value = null }
 const handleTest = async (a: AccountListItem) => {
-  const account = await loadAccountDetails(a)
-  if (!account) return
-  testingAcc.value = account
+  const seq = ++testRequestSeq
+  const prefetched = takePrefetchedAccountDetail(a.id)
+  if (prefetched) {
+    testingAcc.value = prefetched
+    showTest.value = true
+    return
+  }
+  testingAcc.value = null
   showTest.value = true
+  const account = await loadAccountDetails(a)
+  if (seq !== testRequestSeq) return
+  if (!account) {
+    showTest.value = false
+    return
+  }
+  testingAcc.value = account
 }
 const handleViewStats = async (a: AccountListItem) => {
-  const account = await loadAccountDetails(a)
-  if (!account) return
-  statsAcc.value = account
+  const seq = ++statsRequestSeq
+  const prefetched = takePrefetchedAccountDetail(a.id)
+  if (prefetched) {
+    statsAcc.value = prefetched
+    showStats.value = true
+    return
+  }
+  statsAcc.value = null
   showStats.value = true
+  const account = await loadAccountDetails(a)
+  if (seq !== statsRequestSeq) return
+  if (!account) {
+    showStats.value = false
+    return
+  }
+  statsAcc.value = account
 }
 const handleSchedule = async (a: Account) => {
   scheduleAcc.value = a
@@ -3337,16 +3460,12 @@ const handleScroll = (event: Event) => {
   menu.show = false
 }
 
-// The edit modal is the biggest lazily loaded chunk on this page. Fetch it while the
-// list is idle so the first 编辑 click only mounts it instead of parsing it too.
-let warmModalTimer: ReturnType<typeof setTimeout> | null = null
-const warmAccountModals = () => {
-  if (typeof window === 'undefined') return
-  const warm = () => { void loadEditAccountModal().catch(() => {}) }
-  const requestIdle = (window as Window & { requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number }).requestIdleCallback
-  if (requestIdle) requestIdle(warm, { timeout: 3000 })
-  else warmModalTimer = setTimeout(warm, 1500)
-}
+// Prewarm the heaviest account modals during browser idle slices (respecting saveData
+// and cleaning up timers/idle callbacks automatically on unmount) so first clicks open instantly.
+const idleAccountModalsPrewarm = useIdleModalPrewarm(
+  [createAccountModal, editAccountModal, bulkEditAccountModal],
+  { delayMs: 800, stepGapMs: 150, timeoutMs: 3000 }
+)
 
 // The bulk bar renders twice (toolbar actions, footer selection helpers); both share these handlers.
 const bulkActionListeners = {
@@ -3400,7 +3519,7 @@ onMounted(async () => {
     console.error('Failed to load groups:', groupsResult.reason)
   }
   window.addEventListener('scroll', handleScroll, true)
-  warmAccountModals()
+  idleAccountModalsPrewarm.start()
 
   if (autoRefreshEnabled.value) {
     autoRefreshCountdown.value = autoRefreshIntervalSeconds.value
@@ -3416,10 +3535,7 @@ onUnmounted(() => {
     clearTimeout(accountDetailPrefetchTimer)
     accountDetailPrefetchTimer = null
   }
-  if (warmModalTimer !== null) {
-    clearTimeout(warmModalTimer)
-    warmModalTimer = null
-  }
+  idleAccountModalsPrewarm.cancel()
   upstreamBillingRateAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)

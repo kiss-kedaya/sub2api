@@ -97,6 +97,7 @@
     </div>
 
     <MonitorFormDialog
+      v-if="showDialog"
       :show="showDialog"
       :monitor="editing"
       @close="closeDialog"
@@ -104,12 +105,14 @@
     />
 
     <MonitorTemplateManagerDialog
+      v-if="showTemplateManager"
       :show="showTemplateManager"
       @close="showTemplateManager = false"
       @updated="reload"
     />
 
     <MonitorRunResultDialog
+      v-if="showRunResult"
       :show="showRunResult"
       :results="runResults"
       @close="showRunResult = false"
@@ -153,11 +156,29 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import MonitorFiltersBar from '@/components/admin/monitor/MonitorFiltersBar.vue'
-import MonitorFormDialog from '@/components/admin/monitor/MonitorFormDialog.vue'
-import MonitorTemplateManagerDialog from '@/components/admin/monitor/MonitorTemplateManagerDialog.vue'
-import MonitorRunResultDialog from '@/components/admin/monitor/MonitorRunResultDialog.vue'
 import MonitorPrimaryModelCell from '@/components/admin/monitor/MonitorPrimaryModelCell.vue'
 import MonitorActionsCell from '@/components/admin/monitor/MonitorActionsCell.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const monitorFormDialog = defineAsyncModal(
+  () => import('@/components/admin/monitor/MonitorFormDialog.vue'),
+  { name: 'MonitorFormDialog', width: 'wide' },
+)
+const MonitorFormDialog = monitorFormDialog.component
+const monitorTemplateManagerDialog = defineAsyncModal(
+  () => import('@/components/admin/monitor/MonitorTemplateManagerDialog.vue'),
+  { name: 'MonitorTemplateManagerDialog', width: 'wide' },
+)
+const MonitorTemplateManagerDialog = monitorTemplateManagerDialog.component
+const monitorRunResultDialog = defineAsyncModal(
+  () => import('@/components/admin/monitor/MonitorRunResultDialog.vue'),
+  { name: 'MonitorRunResultDialog', width: 'normal' },
+)
+const MonitorRunResultDialog = monitorRunResultDialog.component
+const idleMonitorModalsPrewarm = useIdleModalPrewarm([
+  monitorFormDialog,
+  monitorTemplateManagerDialog,
+])
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import MonitorSettingsPanel from '@/features/channel-monitor-v2/MonitorSettingsPanel.vue'
@@ -345,12 +366,19 @@ async function confirmDelete() {
 }
 
 watch(adminMonitorTab, (tab) => {
-  if (tab === 'legacy' && monitors.value.length === 0) void reload()
+  if (tab === 'legacy') {
+    if (monitors.value.length === 0) void reload()
+    idleMonitorModalsPrewarm.start()
+  }
 })
 onMounted(() => {
-  if (adminMonitorTab.value === 'legacy') void reload()
+  if (adminMonitorTab.value === 'legacy') {
+    void reload()
+    idleMonitorModalsPrewarm.start()
+  }
 })
 onUnmounted(() => {
+  idleMonitorModalsPrewarm.cancel()
   if (searchTimeout) clearTimeout(searchTimeout)
   abortController?.abort()
 })

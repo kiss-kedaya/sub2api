@@ -359,8 +359,13 @@ export default {
         noEligibleAccounts: '请选择 API Key 账号',
         batchLimit: '每次最多探测 20 个账号',
         batchCompleted: '已完成 {count} 个账号的倍率探测',
-        batchPartial: '倍率探测部分完成：成功 {success} 个，失败 {failed} 个'
+        batchPartial: '倍率探测部分完成：成功 {success} 个，失败 {failed} 个',
+        rateSyncAnomalyBadge: '倍率异常',
+        rateSyncAnomalyOverride: '确认并应用'
       },
+      viewModels: '查看可用模型',
+      saveAndTest: '保存并测试连接',
+      originChangeSecretWarning: '若修改了上游 Base URL 的域名/来源，必须重新输入 API Key 或凭据才能保存。',
       allPrivacyModes: '全部Privacy状态',
       privacyUnset: '未设置',
       privacyTrainingOff: '已关闭训练数据共享',
@@ -736,6 +741,8 @@ export default {
         deleteSuccess: '已成功删除 {count} 个账号',
         enableScheduling: '批量启用调度',
         disableScheduling: '批量停止调度',
+        enableAccount: '批量启用账号',
+        disableAccount: '批量禁用账号',
         resetStatus: '批量重置状态',
         refreshToken: '批量刷新令牌',
         probeUpstreamBilling: '探测上游倍率',

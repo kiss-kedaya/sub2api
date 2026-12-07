@@ -93,18 +93,6 @@ const typeOptions = computed(() => [
   { value: 'subscription', label: t('admin.users.typeSubscription') }
 ])
 
-// Watch modal open
-watch([() => props.show, () => props.user?.id], ([show], _, onCleanup) => {
-  onCleanup(() => { requestVersion++ })
-  history.value = []
-  total.value = 0
-  totalRecharged.value = 0
-  if (show && props.user) {
-    typeFilter.value = ''
-    loadHistory(1)
-  }
-})
-
 const loadHistory = async (page: number) => {
   if (!props.user) return
   const version = ++requestVersion
@@ -128,6 +116,22 @@ const loadHistory = async (page: number) => {
     if (version === requestVersion) loading.value = false
   }
 }
+
+// Watch modal open
+watch(
+  [() => props.show, () => props.user?.id],
+  ([show], _, onCleanup) => {
+    onCleanup(() => { requestVersion++ })
+    history.value = []
+    total.value = 0
+    totalRecharged.value = 0
+    if (show && props.user) {
+      typeFilter.value = ''
+      loadHistory(1)
+    }
+  },
+  { immediate: true }
+)
 
 // Helper: check if admin type
 const isAdminType = (type: string) => type === 'admin_balance' || type === 'admin_concurrency'

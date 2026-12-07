@@ -5411,12 +5411,34 @@ func (r *accountRepository) listSubsiteScopedAccounts(ctx context.Context, q *db
 }
 
 func (r *accountRepository) ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {
+	return r.ListBySubsiteIDWithFilters(ctx, subsiteID, params, service.SubsiteAccountListFilter{
+		Platform:     platform,
+		AccountType:  accountType,
+		Status:       status,
+		Search:       search,
+		UpstreamHost: service.AccountListUpstreamHostFromContext(ctx),
+	})
+}
+
+func (r *accountRepository) ListBySubsiteIDWithFilters(ctx context.Context, subsiteID int64, params pagination.PaginationParams, filter service.SubsiteAccountListFilter) ([]service.Account, *pagination.PaginationResult, error) {
 	if subsiteID <= 0 {
 		return []service.Account{}, paginationResultFromTotal(0, params), nil
 	}
-	q := r.accountListFilteredBaseQuery(platform, accountType, status, search, 0, "").
+	if upstreamHost := service.NormalizeAccountUpstreamHostFilter(filter.UpstreamHost); upstreamHost != "" {
+		ctx = service.WithAccountListUpstreamHost(ctx, upstreamHost)
+	}
+	q := r.accountListFilteredBaseQuery(filter.Platform, filter.AccountType, filter.Status, filter.Search, 0, "").
 		Where(dbaccount.SubsiteIDEQ(subsiteID))
-	return r.listSubsiteScopedAccounts(ctx, q, params, search)
+	if filter.GroupID == service.AccountListGroupUngrouped {
+		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))
+	} else if filter.GroupID > 0 {
+		q = q.Where(dbaccount.HasAccountGroupsWith(
+			dbaccountgroup.GroupIDEQ(filter.GroupID),
+			dbaccountgroup.HasGroupWith(dbgroup.SubsiteIDEQ(subsiteID)),
+		))
+	}
+	q = r.applyAccountUpstreamHostFilter(ctx, q)
+	return r.listSubsiteScopedAccounts(ctx, q, params, filter.Search)
 }
 
 func (r *accountRepository) ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {

@@ -22,10 +22,24 @@ import type { DropdownMenuItem } from '@nuxt/ui'
 import type { Account } from '@/types'
 import { supportsCustomUsage } from '@/utils/customUsage'
 import { supportsAccountQuota } from '@/utils/accountQuota'
+import {
+  resolveAccountTableCapabilities,
+  type AccountMode,
+  type AccountTableCapabilities,
+} from './accountCapabilities'
 
-const props = defineProps<{ show: boolean; account: Account | null; anchorRect: DOMRect | null }>()
-const emit = defineEmits(['custom-usage', 'close', 'test', 'stats', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow', 'delete'])
+const props = withDefaults(defineProps<{
+  show: boolean
+  account: Account | null
+  anchorRect: DOMRect | null
+  mode?: AccountMode
+  capabilities?: Partial<AccountTableCapabilities>
+}>(), {
+  mode: 'admin',
+})
+const emit = defineEmits(['custom-usage', 'close', 'test', 'view-models', 'stats', 'schedule', 'duplicate', 'reauth', 'refresh-token', 'recover-state', 'reset-quota', 'set-privacy', 'create-spark-shadow', 'delete'])
 const { t } = useI18n()
+const caps = computed(() => resolveAccountTableCapabilities(props.capabilities, props.mode))
 
 const open = computed(() => props.show && !!props.anchorRect && !!props.account)
 
@@ -87,7 +101,7 @@ const hasQuotaLimit = computed(() => {
   )
 })
 
-type MenuEvent = 'custom-usage' | 'test' | 'stats' | 'schedule' | 'duplicate' | 'reauth' | 'refresh-token' | 'recover-state' | 'reset-quota' | 'set-privacy' | 'create-spark-shadow' | 'delete'
+type MenuEvent = 'custom-usage' | 'test' | 'view-models' | 'stats' | 'schedule' | 'duplicate' | 'reauth' | 'refresh-token' | 'recover-state' | 'reset-quota' | 'set-privacy' | 'create-spark-shadow' | 'delete'
 const fire = (event: MenuEvent) => () => {
   if (props.account) emit(event, props.account)
 }
@@ -95,40 +109,46 @@ const fire = (event: MenuEvent) => () => {
 const items = computed<DropdownMenuItem[][]>(() => {
   const account = props.account
   if (!account) return []
+  const c = caps.value
   const general: DropdownMenuItem[] = [
     { label: t('admin.accounts.testConnection'), icon: 'i-lucide-play', onSelect: fire('test') }
   ]
-  if (supportsCustomUsage(account)) {
+  if (c.allowViewModels) {
+    general.push({ label: t('admin.accounts.viewModels'), icon: 'i-lucide-cpu', onSelect: fire('view-models') })
+  }
+  if (c.allowCustomUsage && supportsCustomUsage(account)) {
     general.push({ label: t('admin.accounts.customUsage.title'), icon: 'i-lucide-gauge', onSelect: fire('custom-usage') })
   }
-  general.push(
-    { label: t('admin.accounts.viewStats'), icon: 'i-lucide-chart-column', onSelect: fire('stats') },
-    { label: t('admin.scheduledTests.schedule'), icon: 'i-lucide-calendar-clock', onSelect: fire('schedule') }
-  )
+  if (c.allowStats) {
+    general.push({ label: t('admin.accounts.viewStats'), icon: 'i-lucide-chart-column', onSelect: fire('stats') })
+  }
+  if (c.allowSchedule) {
+    general.push({ label: t('admin.scheduledTests.schedule'), icon: 'i-lucide-calendar-clock', onSelect: fire('schedule') })
+  }
   if (canDuplicate.value) {
     general.push({ label: t('admin.accounts.duplicateAccount'), icon: 'i-lucide-copy', onSelect: fire('duplicate') })
   }
 
   const credentials: DropdownMenuItem[] = []
   // 影子账号不持凭据:重授权/刷新 token 对其无效(后端拒绝),故隐藏(外审 G4)。
-  if ((account.type === 'oauth' || account.type === 'setup-token') && !isShadow.value) {
+  if (c.allowOAuthCredActions && (account.type === 'oauth' || account.type === 'setup-token') && !isShadow.value) {
     credentials.push(
       { label: t('admin.accounts.reAuthorize'), icon: 'i-lucide-link', onSelect: fire('reauth') },
       { label: t('admin.accounts.refreshToken'), icon: 'i-lucide-refresh-cw', onSelect: fire('refresh-token') }
     )
   }
-  if (isOpenAIOAuthParent.value) {
+  if (c.allowSparkShadow && isOpenAIOAuthParent.value) {
     credentials.push({ label: t('admin.accounts.createSparkShadow'), icon: 'i-lucide-sparkles', onSelect: fire('create-spark-shadow') })
   }
-  if (supportsPrivacy.value) {
+  if (c.allowPrivacyAction && supportsPrivacy.value) {
     credentials.push({ label: t('admin.accounts.setPrivacy'), icon: 'i-lucide-shield', onSelect: fire('set-privacy') })
   }
 
   const recovery: DropdownMenuItem[] = []
-  if (hasRecoverableState.value) {
+  if (c.allowRecoverState && hasRecoverableState.value) {
     recovery.push({ label: t('admin.accounts.recoverState'), icon: 'i-lucide-heart-pulse', onSelect: fire('recover-state') })
   }
-  if (hasQuotaLimit.value) {
+  if (c.allowResetQuota && hasQuotaLimit.value) {
     recovery.push({ label: t('admin.accounts.resetQuota'), icon: 'i-lucide-rotate-ccw', onSelect: fire('reset-quota') })
   }
 

@@ -567,14 +567,90 @@ func (s *SubsiteConsoleService) ListOwnerSelfOperatedAccounts(
 	params pagination.PaginationParams,
 	platform, accountType, status, search string,
 ) ([]Account, *pagination.PaginationResult, error) {
+	return s.ListOwnerSelfOperatedAccountsWithFilters(ctx, subsite, params, SubsiteAccountListFilter{
+		Platform:    platform,
+		AccountType: accountType,
+		Status:      status,
+		Search:      search,
+	})
+}
+
+func (s *SubsiteConsoleService) ListOwnerSelfOperatedAccountsWithFilters(
+	ctx context.Context,
+	subsite *Subsite,
+	params pagination.PaginationParams,
+	filter SubsiteAccountListFilter,
+) ([]Account, *pagination.PaginationResult, error) {
 	if s == nil || subsite == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	if filter.GroupID < 0 && filter.GroupID != AccountListGroupUngrouped {
+		return nil, nil, infraerrors.BadRequest("INVALID_GROUP_FILTER", "invalid group filter")
+	}
+	// Fail-closed tenant isolation: any positive group_id must belong to this subsite.
+	if filter.GroupID > 0 {
+		if _, gErr := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, filter.GroupID); gErr != nil {
+			return nil, nil, ErrSubsiteSelfOperatedIsolation
+		}
+	}
+	filter.Platform = strings.TrimSpace(filter.Platform)
+	filter.AccountType = strings.TrimSpace(filter.AccountType)
+	filter.Status = strings.TrimSpace(filter.Status)
+	filter.Search = strings.TrimSpace(filter.Search)
+	filter.UpstreamHost = NormalizeAccountUpstreamHostFilter(filter.UpstreamHost)
+	if filter.UpstreamHost != "" {
+		ctx = WithAccountListUpstreamHost(ctx, filter.UpstreamHost)
+	}
+	if filtered, ok := s.accountRepo.(SubsiteFilteredAccountRepository); ok && filtered != nil {
+		return filtered.ListBySubsiteIDWithFilters(ctx, subsite.ID, params, filter)
+	}
+	if filter.GroupID != 0 || filter.UpstreamHost != "" {
 		return nil, nil, ErrServiceUnavailable
 	}
 	scoped := s.scopedAccountRepo()
 	if scoped == nil {
 		return nil, nil, ErrServiceUnavailable
 	}
-	return scoped.ListBySubsiteID(ctx, subsite.ID, params, platform, accountType, status, search)
+	return scoped.ListBySubsiteID(ctx, subsite.ID, params, filter.Platform, filter.AccountType, filter.Status, filter.Search)
+}
+
+// LoadOwnerSelfOperatedAccountsConcurrency fetches live current_concurrency counts
+// via concurrencySvc.GetAccountsLoadBatch. Returns (nil, false) on nil service or
+// transient error so callers degrade gracefully.
+func (s *SubsiteConsoleService) LoadOwnerSelfOperatedAccountsConcurrency(
+	ctx context.Context,
+	accounts []Account,
+) (map[int64]int, bool) {
+	if s == nil || s.concurrencySvc == nil || len(accounts) == 0 {
+		return nil, false
+	}
+	loadReq := make([]AccountWithConcurrency, 0, len(accounts))
+	for i := range accounts {
+		if accounts[i].ID <= 0 {
+			continue
+		}
+		loadReq = append(loadReq, AccountWithConcurrency{
+			ID:             accounts[i].ID,
+			MaxConcurrency: accounts[i].EffectiveLoadFactor(),
+		})
+	}
+	if len(loadReq) == 0 {
+		return nil, false
+	}
+	loadMap, err := s.concurrencySvc.GetAccountsLoadBatch(ctx, loadReq)
+	if err != nil {
+		slog.Warn("subsite_self_operated_accounts_load_batch_failed", "error", err)
+		return nil, false
+	}
+	counts := make(map[int64]int, len(loadReq))
+	for _, req := range loadReq {
+		if info := loadMap[req.ID]; info != nil {
+			counts[req.ID] = info.CurrentConcurrency
+		} else {
+			counts[req.ID] = 0
+		}
+	}
+	return counts, true
 }
 
 func (s *SubsiteConsoleService) GetOwnerSelfOperatedAccount(ctx context.Context, subsite *Subsite, accountID int64) (*Account, error) {
@@ -1220,6 +1296,7 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 	if err != nil {
 		return nil, fmt.Errorf("clone account extra configuration: %w", err)
 	}
+	stripSelfOperatedAdminOnlyExtraKeys(extra)
 	if operationID != "" {
 		if extra == nil {
 			extra = make(map[string]any, 1)
@@ -2367,6 +2444,32 @@ func (s *SubsiteConsoleService) AdminUpdateSelfOperatedAccountStatus(
 	return account, nil
 }
 
+func stripSelfOperatedAdminOnlyExtraKeys(extra map[string]any) {
+	if len(extra) == 0 {
+		return
+	}
+	delete(extra, "enable_tls_fingerprint")
+	delete(extra, "tls_fingerprint_profile_id")
+	delete(extra, featureKeyWebSearchEmulation)
+	delete(extra, "mixed_scheduling")
+	delete(extra, GrokMediaEligibleExtraKey)
+	delete(extra, OpenAIAutoResetCreditEnabledExtraKey)
+	delete(extra, OpenAIAutoResetCredit5hThresholdExtraKey)
+	delete(extra, OpenAIAutoResetCredit7dThresholdExtraKey)
+	delete(extra, OpenAIAutoResetCredit5hDisabledExtraKey)
+	delete(extra, OpenAIAutoResetCredit7dDisabledExtraKey)
+	delete(extra, OpenAIAutoResetCreditExpiryEnabledExtraKey)
+	delete(extra, OpenAIAutoResetCreditExpiryMinutesExtraKey)
+	delete(extra, OpenAIAutoResetCreditStateExtraKey)
+	for k := range extra {
+		if strings.HasPrefix(k, "quota_notify_") ||
+			strings.HasPrefix(k, "auto_reset_credit_") ||
+			strings.HasPrefix(k, "openai_auto_reset_credit") {
+			delete(extra, k)
+		}
+	}
+}
+
 func stripSelfOperatedManagedExtraKeys(extra map[string]any) {
 	if len(extra) == 0 {
 		return
@@ -2378,10 +2481,10 @@ func stripSelfOperatedManagedExtraKeys(extra map[string]any) {
 	delete(extra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(extra, OllamaCloudUsageSnapshotExtraKey)
 	delete(extra, CustomUsageExtraKey)
-	delete(extra, OpenAIAutoResetCreditStateExtraKey)
 	delete(extra, ModelWhitelistAutoSyncExtraKey)
 	delete(extra, ModelWhitelistAutoSyncStateExtraKey)
 	delete(extra, UpstreamBalanceAlertStateExtraKey)
+	stripSelfOperatedAdminOnlyExtraKeys(extra)
 }
 
 // --- R4: Self-Operated Account Test, Model Sync & Safe Billing Probe ---
@@ -2681,7 +2784,21 @@ func (s *SubsiteConsoleService) ListOwnerSelfOperatedAccountBillingRates(
 	params pagination.PaginationParams,
 	platform, accountType, status, search string,
 ) ([]UpstreamBillingRateSnapshotItem, int64, error) {
-	items, pageRes, err := s.ListOwnerSelfOperatedAccounts(ctx, subsite, params, platform, accountType, status, search)
+	return s.ListOwnerSelfOperatedAccountBillingRatesWithFilters(ctx, subsite, params, SubsiteAccountListFilter{
+		Platform:    platform,
+		AccountType: accountType,
+		Status:      status,
+		Search:      search,
+	})
+}
+
+func (s *SubsiteConsoleService) ListOwnerSelfOperatedAccountBillingRatesWithFilters(
+	ctx context.Context,
+	subsite *Subsite,
+	params pagination.PaginationParams,
+	filter SubsiteAccountListFilter,
+) ([]UpstreamBillingRateSnapshotItem, int64, error) {
+	items, pageRes, err := s.ListOwnerSelfOperatedAccountsWithFilters(ctx, subsite, params, filter)
 	if err != nil {
 		return nil, 0, err
 	}

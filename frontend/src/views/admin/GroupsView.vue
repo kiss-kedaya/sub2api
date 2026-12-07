@@ -3769,6 +3769,7 @@
 
     <!-- Group Rate Multipliers Modal -->
     <GroupRateMultipliersModal
+      v-if="showRateMultipliersModal"
       :show="showRateMultipliersModal"
       :group="rateMultipliersGroup"
       @close="showRateMultipliersModal = false"
@@ -3776,6 +3777,7 @@
 
     <!-- Group RPM Overrides Modal -->
     <GroupRPMOverridesModal
+      v-if="showRPMOverridesModal"
       :show="showRPMOverridesModal"
       :group="rpmOverridesGroup"
       @close="showRPMOverridesModal = false"
@@ -3827,8 +3829,22 @@ import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import Icon from "@/components/icons/Icon.vue";
 import AdminPageHeader from "@/components/admin/page/AdminPageHeader.vue";
 import AdminRowAction from "@/components/admin/page/AdminRowAction.vue";
-import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
-import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
+import { defineAsyncModal, useIdleModalPrewarm } from "@/composables/useAsyncModal";
+
+const groupRateMultipliersModal = defineAsyncModal(
+  () => import("@/components/admin/group/GroupRateMultipliersModal.vue"),
+  { name: "GroupRateMultipliersModal", width: "wide" },
+);
+const GroupRateMultipliersModal = groupRateMultipliersModal.component;
+const groupRPMOverridesModal = defineAsyncModal(
+  () => import("@/components/admin/group/GroupRPMOverridesModal.vue"),
+  { name: "GroupRPMOverridesModal", width: "wide" },
+);
+const GroupRPMOverridesModal = groupRPMOverridesModal.component;
+const idleGroupModalsPrewarm = useIdleModalPrewarm([
+  groupRateMultipliersModal,
+  groupRPMOverridesModal,
+]);
 import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
@@ -7241,9 +7257,11 @@ onMounted(() => {
   document.addEventListener("click", handleClickOutside);
   window.addEventListener("resize", updateAllOpenAccountSearchDropdowns);
   window.addEventListener("scroll", updateAllOpenAccountSearchDropdowns, true);
+  idleGroupModalsPrewarm.start();
 });
 
 onUnmounted(() => {
+  idleGroupModalsPrewarm.cancel();
   usageSummaryDisposed = true;
   usageSummaryRequest?.abort();
   usageSummaryRequest = null;

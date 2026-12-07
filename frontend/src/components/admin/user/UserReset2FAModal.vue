@@ -171,6 +171,7 @@ watch(
     errorMessage.value = ''
     submitting.value = false
   },
+  { immediate: true },
 )
 
 function handleClose() {

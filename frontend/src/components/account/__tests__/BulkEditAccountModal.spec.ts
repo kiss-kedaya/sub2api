@@ -90,6 +90,19 @@ function mountModal(extraProps: Record<string, unknown> = {}) {
   })
 }
 
+async function expandAdvancedOptions(wrapper: ReturnType<typeof mountModal>) {
+  const trigger = wrapper.get('[data-testid="bulk-edit-advanced-options-toggle"]')
+  if (trigger.attributes('aria-expanded') !== 'true') {
+    await trigger.trigger('click')
+  }
+}
+
+async function mountModalExpanded(extraProps: Record<string, unknown> = {}) {
+  const wrapper = mountModal(extraProps)
+  await expandAdvancedOptions(wrapper)
+  return wrapper
+}
+
 describe('BulkEditAccountModal', () => {
   beforeEach(() => {
     vi.mocked(adminAPI.accounts.bulkUpdate).mockReset()
@@ -249,8 +262,19 @@ describe('BulkEditAccountModal', () => {
     expect(wrapper.findAll('[data-testid="grok-base-url-preset"]').length).toBe(0)
   })
 
-  it.each(['kimi', 'zhipu', 'deepseek', 'minimax'])('全部目标为 %s API Key 时展示请求头覆写', (platform) => {
+  it('高级选项折叠时延迟挂载，点击展开后渲染内部控件', async () => {
     const wrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['apikey']
+    })
+
+    expect(wrapper.find('#bulk-edit-openai-passthrough-enabled').exists()).toBe(false)
+    await expandAdvancedOptions(wrapper)
+    expect(wrapper.find('#bulk-edit-openai-passthrough-enabled').exists()).toBe(true)
+  })
+
+  it.each(['kimi', 'zhipu', 'deepseek', 'minimax'])('全部目标为 %s API Key 时展示请求头覆写', async (platform) => {
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: [platform],
       selectedTypes: ['apikey']
     })
@@ -258,8 +282,8 @@ describe('BulkEditAccountModal', () => {
     expect(wrapper.find('#bulk-edit-header-override-enabled').exists()).toBe(true)
   })
 
-  it.each(['kimi', 'zhipu', 'deepseek', 'minimax'])('目标为 %s OAuth 时不展示请求头覆写', (platform) => {
-    const wrapper = mountModal({
+  it.each(['kimi', 'zhipu', 'deepseek', 'minimax'])('目标为 %s OAuth 时不展示请求头覆写', async (platform) => {
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: [platform],
       selectedTypes: ['oauth']
     })
@@ -306,7 +330,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI 账号批量编辑可开启自动透传', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -325,7 +349,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI OAuth 批量编辑可开启 namespace 摊平兼容开关', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -344,7 +368,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('namespace 摊平开关不对 setup-token 等非 OAuth 选择展示', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth', 'setup-token']
     })
@@ -353,7 +377,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI OAuth 批量编辑应提交 OAuth 专属 WS mode 字段（含 http_bridge）', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -372,8 +396,8 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
-  it('OpenAI API Key 批量编辑不显示 WS mode 入口', () => {
-    const wrapper = mountModal({
+  it('OpenAI API Key 批量编辑不显示 WS mode 入口', async () => {
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -382,7 +406,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI OAuth 批量编辑应提交 codex_cli_only 字段', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -401,7 +425,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI OAuth 批量编辑应提交 codex_cli_only_allow_app_server 字段（需同时开启父开关）', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -424,7 +448,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('未同时开启父开关时不应写入 codex_cli_only_allow_app_server', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -439,7 +463,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI API Key 批量编辑应提交 API Key 专属 WS mode 字段', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -458,9 +482,9 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
-  it('OpenAI 支持类型展示长上下文设置，混合平台隐藏全部新增设置', () => {
+  it('OpenAI 支持类型展示长上下文设置，混合平台隐藏全部新增设置', async () => {
     for (const selectedTypes of [['oauth'], ['setup-token'], ['apikey'], ['oauth', 'setup-token', 'apikey']]) {
-      const wrapper = mountModal({
+      const wrapper = await mountModalExpanded({
         selectedPlatforms: ['openai'],
         selectedTypes
       })
@@ -468,7 +492,7 @@ describe('BulkEditAccountModal', () => {
       wrapper.unmount()
     }
 
-    const mixed = mountModal({
+    const mixed = await mountModalExpanded({
       selectedPlatforms: ['openai', 'anthropic'],
       selectedTypes: ['apikey']
     })
@@ -477,8 +501,8 @@ describe('BulkEditAccountModal', () => {
     expect(mixed.find('#bulk-edit-openai-responses-mode-enabled').exists()).toBe(false)
   })
 
-  it('端点能力与 Responses 路由仅对全部 OpenAI API Key 目标展示', () => {
-    const apiKey = mountModal({
+  it('端点能力与 Responses 路由仅对全部 OpenAI API Key 目标展示', async () => {
+    const apiKey = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -486,7 +510,7 @@ describe('BulkEditAccountModal', () => {
     expect(apiKey.find('#bulk-edit-openai-responses-mode-enabled').exists()).toBe(true)
     apiKey.unmount()
 
-    const oauth = mountModal({
+    const oauth = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -495,7 +519,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('长上下文设置独立启用并提交布尔值', async () => {
-    const enabledWrapper = mountModal({
+    const enabledWrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -511,7 +535,7 @@ describe('BulkEditAccountModal', () => {
     enabledWrapper.unmount()
 
     vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
-    const disabledWrapper = mountModal({
+    const disabledWrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['setup-token']
     })
@@ -525,7 +549,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('生图尺寸档位独立启用，全选时提交空列表表示不限', async () => {
-    const restricted = mountModal({
+    const restricted = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth', 'apikey']
     })
@@ -540,7 +564,7 @@ describe('BulkEditAccountModal', () => {
     restricted.unmount()
 
     vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
-    const unrestricted = mountModal({
+    const unrestricted = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -553,7 +577,7 @@ describe('BulkEditAccountModal', () => {
     })
     unrestricted.unmount()
 
-    const mixed = mountModal({
+    const mixed = await mountModalExpanded({
       selectedPlatforms: ['openai', 'anthropic'],
       selectedTypes: ['apikey']
     })
@@ -561,7 +585,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('端点能力默认值提交 null，表示恢复两个默认端点', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -576,7 +600,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('Responses 路由独立启用，auto 提交 null，强制模式提交明确值', async () => {
-    const autoWrapper = mountModal({
+    const autoWrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -589,7 +613,7 @@ describe('BulkEditAccountModal', () => {
     autoWrapper.unmount()
 
     vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
-    const forcedWrapper = mountModal({
+    const forcedWrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -603,7 +627,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('仅启用 Embeddings 时恢复 Responses 自动模式并精确提交联动字段', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -626,7 +650,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('关闭端点能力修改后 Responses 路由恢复独立可编辑', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -648,7 +672,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('目标变化后不提交已经隐藏的 OpenAI 设置', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -667,7 +691,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('至少保留一个端点能力', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -680,7 +704,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('关闭弹窗后重置新增设置的启用状态和值', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -701,7 +725,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('筛选全量模式固定展示影子继承说明并按 filters 提交', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       accountIds: [],
       selectedPlatforms: [],
       selectedTypes: [],
@@ -734,7 +758,7 @@ describe('BulkEditAccountModal', () => {
       long_context_inherited_count: 1,
       results: []
     } as any)
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -756,7 +780,7 @@ describe('BulkEditAccountModal', () => {
       long_context_inherited_count: 1,
       results: []
     } as any)
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -778,7 +802,7 @@ describe('BulkEditAccountModal', () => {
       reason: 'OPENAI_LONG_CONTEXT_PARENT_REQUIRED',
       message: 'select parent'
     })
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -791,7 +815,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI API Key 批量编辑可统一开启上游倍率自动探测', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -808,7 +832,7 @@ describe('BulkEditAccountModal', () => {
 
   it('非 OpenAI 平台的 API Key 批量编辑同样可开启上游倍率自动探测', async () => {
     // 探测已放宽到全部 API-key 平台，混合平台选择只要求类型全为 apikey。
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['grok', 'anthropic'],
       selectedTypes: ['apikey']
     })
@@ -824,7 +848,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI API Key 批量编辑可统一关闭上游倍率自动探测', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -840,8 +864,8 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
-  it('非 OpenAI API Key 目标不显示上游倍率自动探测批量开关', () => {
-    const wrapper = mountModal({
+  it('非 OpenAI API Key 目标不显示上游倍率自动探测批量开关', async () => {
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -850,7 +874,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('筛选结果批量编辑可统一开启上游倍率自动探测', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       accountIds: [],
       selectedPlatforms: [],
       selectedTypes: [],
@@ -875,7 +899,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('筛选 OpenAI 账号批量编辑应提交 Compact 模式和专属模型映射', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       accountIds: [],
       selectedPlatforms: [],
       selectedTypes: [],
@@ -913,7 +937,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('OpenAI 账号批量编辑可关闭自动透传', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['apikey']
     })
@@ -932,7 +956,7 @@ describe('BulkEditAccountModal', () => {
   })
 
   it('开启 OpenAI 自动透传时不再同时提交模型限制', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -996,7 +1020,7 @@ describe('BulkEditAccountModal', () => {
   // "No updates provided"。Create/Edit 那两个表单能删键，是因为它们提交完整 extra 对象、
   // 后端整体 SetExtra 覆盖——两种持久化语义不能共用同一套写法。
   it('OpenAI OAuth 批量编辑选择「关闭」时应显式提交 codex_fingerprint_mode=off（issue #6327）', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -1022,7 +1046,7 @@ describe('BulkEditAccountModal', () => {
 
   // 与兄弟字段 codex_cli_only 的写法对齐：关闭态同样落显式值，不靠省略表达。
   it('OpenAI OAuth 批量编辑显式 opt-in 模式仍原样提交', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })
@@ -1043,7 +1067,7 @@ describe('BulkEditAccountModal', () => {
 
   // 未勾选「编辑该项」时不得写入该键，否则批量编辑别的字段会顺手清掉账号的收敛设置。
   it('未勾选编辑该项时不写入 codex_fingerprint_mode', async () => {
-    const wrapper = mountModal({
+    const wrapper = await mountModalExpanded({
       selectedPlatforms: ['openai'],
       selectedTypes: ['oauth']
     })

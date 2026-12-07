@@ -50,7 +50,17 @@ type SubsiteConsoleService struct {
 	accountTestSvc           *AccountTestService
 	upstreamBillingProbeSvc  *UpstreamBillingProbeService
 	rateLimitSvc             *RateLimitService
+	concurrencySvc           SubsiteAccountLoadReader
 	paymentSvc               SubsitePaymentRefundService
+}
+
+// SetConcurrencyService attaches the live concurrency reader used to enrich
+// subsite self-operated account lists with current_concurrency.
+func (s *SubsiteConsoleService) SetConcurrencyService(svc SubsiteAccountLoadReader) {
+	if s == nil {
+		return
+	}
+	s.concurrencySvc = svc
 }
 
 // SetPaymentService attaches the platform PaymentService for subsite-scoped

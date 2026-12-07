@@ -69,6 +69,61 @@ func toSubsiteSelfOperatedGroupDTO(g *service.Group, includeBound bool) subsiteS
 	return out
 }
 
+type subsiteSelfOperatedAccountDTO struct {
+	*dto.Account
+	CurrentConcurrency *int `json:"current_concurrency,omitempty"`
+}
+
+func toSubsiteSelfOperatedAccountDTO(acc *service.Account, concurrencyMap map[int64]int, hasConcurrency bool) subsiteSelfOperatedAccountDTO {
+	out := subsiteSelfOperatedAccountDTO{
+		Account: dto.AccountFromService(acc),
+	}
+	if hasConcurrency && acc != nil {
+		v := concurrencyMap[acc.ID]
+		out.CurrentConcurrency = &v
+	}
+	return out
+}
+
+func parseSelfOperatedAccountListFilter(c *gin.Context) (pagination.PaginationParams, service.SubsiteAccountListFilter, error) {
+	page, pageSize := response.ParsePagination(c)
+	search := strings.TrimSpace(c.Query("search"))
+	if runes := []rune(search); len(runes) > 100 {
+		search = strings.TrimSpace(string(runes[:100]))
+	}
+	var groupID int64
+	groupRaw := strings.TrimSpace(c.Query("group_id"))
+	if groupRaw == "" {
+		groupRaw = strings.TrimSpace(c.Query("group"))
+	}
+	if groupRaw != "" {
+		if strings.EqualFold(groupRaw, "ungrouped") {
+			groupID = service.AccountListGroupUngrouped
+		} else {
+			parsedGroupID, parseErr := strconv.ParseInt(groupRaw, 10, 64)
+			if parseErr != nil || parsedGroupID < 0 {
+				return pagination.PaginationParams{}, service.SubsiteAccountListFilter{}, infraerrors.BadRequest("INVALID_GROUP_FILTER", "invalid group_id filter")
+			}
+			groupID = parsedGroupID
+		}
+	}
+	params := pagination.PaginationParams{
+		Page:      page,
+		PageSize:  pageSize,
+		SortBy:    strings.TrimSpace(c.Query("sort_by")),
+		SortOrder: strings.TrimSpace(c.Query("sort_order")),
+	}
+	filter := service.SubsiteAccountListFilter{
+		Platform:     strings.TrimSpace(c.Query("platform")),
+		AccountType:  strings.TrimSpace(c.Query("type")),
+		Status:       strings.TrimSpace(c.Query("status")),
+		Search:       search,
+		GroupID:      groupID,
+		UpstreamHost: service.NormalizeAccountUpstreamHostFilter(c.Query("upstream_host")),
+	}
+	return params, filter, nil
+}
+
 // --- Self-Operated Accounts CRUD ---
 
 // ListSelfOperatedAccounts GET /api/v1/subsite-admin/self-operated/accounts
@@ -77,29 +132,31 @@ func (h *SubsiteAdminHandler) ListSelfOperatedAccounts(c *gin.Context) {
 	if !ok {
 		return
 	}
-	page, pageSize := response.ParsePagination(c)
-	items, pageRes, err := h.consoleSvc.ListOwnerSelfOperatedAccounts(
+	params, filter, err := parseSelfOperatedAccountListFilter(c)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	items, pageRes, err := h.consoleSvc.ListOwnerSelfOperatedAccountsWithFilters(
 		c.Request.Context(),
 		subsite,
-		pagination.PaginationParams{Page: page, PageSize: pageSize},
-		strings.TrimSpace(c.Query("platform")),
-		strings.TrimSpace(c.Query("type")),
-		strings.TrimSpace(c.Query("status")),
-		strings.TrimSpace(c.Query("search")),
+		params,
+		filter,
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	out := make([]*dto.Account, 0, len(items))
+	concurrencyMap, hasConcurrency := h.consoleSvc.LoadOwnerSelfOperatedAccountsConcurrency(c.Request.Context(), items)
+	out := make([]subsiteSelfOperatedAccountDTO, 0, len(items))
 	for i := range items {
-		out = append(out, dto.AccountFromService(&items[i]))
+		out = append(out, toSubsiteSelfOperatedAccountDTO(&items[i], concurrencyMap, hasConcurrency))
 	}
 	var total int64
 	if pageRes != nil {
 		total = pageRes.Total
 	}
-	response.Paginated(c, out, total, page, pageSize)
+	response.Paginated(c, out, total, params.Page, params.PageSize)
 }
 
 // GetSelfOperatedAccount GET /api/v1/subsite-admin/self-operated/accounts/:id
@@ -117,7 +174,8 @@ func (h *SubsiteAdminHandler) GetSelfOperatedAccount(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, dto.AccountFromService(acc))
+	concurrencyMap, hasConcurrency := h.consoleSvc.LoadOwnerSelfOperatedAccountsConcurrency(c.Request.Context(), []service.Account{*acc})
+	response.Success(c, toSubsiteSelfOperatedAccountDTO(acc, concurrencyMap, hasConcurrency))
 }
 
 // CreateSelfOperatedAccount POST /api/v1/subsite-admin/self-operated/accounts
@@ -1150,19 +1208,16 @@ func (h *SubsiteAdminHandler) GetSelfOperatedAccountUpstreamBillingRates(c *gin.
 	if !ok {
 		return
 	}
-	page, pageSize := response.ParsePagination(c)
-	search := strings.TrimSpace(c.Query("search"))
-	if runes := []rune(search); len(runes) > 100 {
-		search = strings.TrimSpace(string(runes[:100]))
+	params, filter, err := parseSelfOperatedAccountListFilter(c)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
-	items, total, err := h.consoleSvc.ListOwnerSelfOperatedAccountBillingRates(
+	items, total, err := h.consoleSvc.ListOwnerSelfOperatedAccountBillingRatesWithFilters(
 		c.Request.Context(),
 		subsite,
-		pagination.PaginationParams{Page: page, PageSize: pageSize},
-		strings.TrimSpace(c.Query("platform")),
-		strings.TrimSpace(c.Query("type")),
-		strings.TrimSpace(c.Query("status")),
-		search,
+		params,
+		filter,
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1171,8 +1226,8 @@ func (h *SubsiteAdminHandler) GetSelfOperatedAccountUpstreamBillingRates(c *gin.
 	payload := admin.UpstreamBillingRatesResponse{
 		Items:    items,
 		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
+		Page:     params.Page,
+		PageSize: params.PageSize,
 	}
 	c.Header("Cache-Control", "private, no-cache")
 	etag := admin.BuildUpstreamBillingRatesETag(payload)

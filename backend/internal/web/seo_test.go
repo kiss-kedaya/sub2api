@@ -309,6 +309,23 @@ func TestSEO_IndexNowKeyServing(t *testing.T) {
 	require.Equal(t, "noindex, nofollow", unknownResp.Header().Get("X-Robots-Tag"))
 }
 
+func TestEmbeddedFrontend_BypassesAgentSetupPromptMarkdown(t *testing.T) {
+	srv := newTestSEOServer(t, map[string]any{
+		"site_name": "Gateway Pro",
+	})
+
+	// /agent-setup/prompt.md must pass through FrontendServer.Middleware() so Gin's
+	// markdown handler serves it instead of SPA HTML fallback.
+	promptResp := runSEORequest(srv, http.MethodGet, "/agent-setup/prompt.md", "gateway.example.com", nil, nil)
+	require.Equal(t, http.StatusNotFound, promptResp.Code)
+	require.NotContains(t, promptResp.Header().Get("Content-Type"), "text/html")
+
+	// /agent-setup SPA page itself remains served as HTML.
+	pageResp := runSEORequest(srv, http.MethodGet, "/agent-setup", "gateway.example.com", nil, nil)
+	require.Equal(t, http.StatusOK, pageResp.Code)
+	require.Contains(t, pageResp.Header().Get("Content-Type"), "text/html")
+}
+
 func extractBetween(s, start, end string) string {
 	i := strings.Index(s, start)
 	if i == -1 {

@@ -314,6 +314,7 @@ watch(
       reclaimMode.value = 'none'
     }
   },
+  { immediate: true },
 )
 
 async function handleSubmit() {

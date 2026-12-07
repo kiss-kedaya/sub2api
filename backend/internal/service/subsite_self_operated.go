@@ -288,11 +288,31 @@ type SubsiteSelfOperatedBatchGroupRepository interface {
 	BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action, fundingMode string) (*SubsiteBatchUpdateResult, error)
 }
 
+// SubsiteAccountListFilter captures optional read filters for subsite self-operated account queries.
+type SubsiteAccountListFilter struct {
+	Platform     string
+	AccountType  string
+	Status       string
+	Search       string
+	GroupID      int64 // 0 = all, AccountListGroupUngrouped = ungrouped, >0 = verified subsite-owned group ID
+	UpstreamHost string
+}
+
 // SubsiteScopedAccountRepository exposes subsite-scoped account queries without modifying AccountRepository.
 type SubsiteScopedAccountRepository interface {
 	ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]Account, *pagination.PaginationResult, error)
 	ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]Account, *pagination.PaginationResult, error)
 	GetByIDForSubsite(ctx context.Context, id, subsiteID int64) (*Account, error)
+}
+
+// SubsiteFilteredAccountRepository extends SubsiteScopedAccountRepository with group_id and upstream_host filtering.
+type SubsiteFilteredAccountRepository interface {
+	ListBySubsiteIDWithFilters(ctx context.Context, subsiteID int64, params pagination.PaginationParams, filter SubsiteAccountListFilter) ([]Account, *pagination.PaginationResult, error)
+}
+
+// SubsiteAccountLoadReader reads live account concurrency loads for subsite console views.
+type SubsiteAccountLoadReader interface {
+	GetAccountsLoadBatch(ctx context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error)
 }
 
 // SubsiteSelfOperatedBatchAccountRepository atomically executes batch mutations on owned self-operated accounts.
