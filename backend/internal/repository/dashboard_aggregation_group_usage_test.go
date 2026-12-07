@@ -165,6 +165,7 @@ func TestDashboardAggregationRepositoryRecomputeRangeRebuildsGroupRollupsBeforeC
 		`DELETE FROM usage_api_key_daily WHERE`,
 		`DELETE FROM usage_account_hourly WHERE`,
 		`DELETE FROM usage_account_hourly_dimensions WHERE`,
+		`DELETE FROM usage_group_hourly_dimensions WHERE`,
 		`DELETE FROM usage_subsite_hourly WHERE`,
 		`DELETE FROM usage_dashboard_daily WHERE`,
 		`DELETE FROM usage_dashboard_daily_users WHERE`,
