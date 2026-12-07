@@ -62,3 +62,31 @@ export function isUsableCanvasKey(key: ApiKey): boolean {
     && (!key.expires_at || new Date(key.expires_at).getTime() > Date.now())
     && !(key.quota > 0 && key.quota_used >= key.quota)
 }
+
+export type InfiniteCanvasAvailability = 'available' | 'not-installed'
+
+/**
+ * Probe same-origin /canvas/ availability before creating or rotating an API key
+ * or mounting the iframe. Only treats HTTP 404 as not-installed so reverse
+ * proxies that disallow HEAD (405) or transient network errors never lock out
+ * a working deployment.
+ */
+export async function probeInfiniteCanvasAvailability(
+  canvasBaseUrl: string,
+  fetchImpl: typeof fetch | undefined = typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined,
+): Promise<InfiniteCanvasAvailability> {
+  if (!fetchImpl || !canvasBaseUrl) return 'available'
+  try {
+    const response = await fetchImpl(canvasBaseUrl, {
+      method: 'HEAD',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+    if (response.status === 404) {
+      return 'not-installed'
+    }
+  } catch {
+    // Fail open when HEAD probing is blocked or unavailable in test environments.
+  }
+  return 'available'
+}

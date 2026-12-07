@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { ApiKey } from '@/types'
 import {
@@ -6,6 +6,7 @@ import {
   buildInfiniteCanvasImportUrl,
   findReusableCanvasKey,
   groupIdsEqual,
+  probeInfiniteCanvasAvailability,
   resolveHttpBaseUrl,
   resolveInfiniteCanvasBaseUrl,
   selectSmartRoutingGroupIds,
@@ -84,5 +85,28 @@ describe('findReusableCanvasKey', () => {
       { id: 3, name: 'other', status: 'active', key: 'nope' },
     ] as ApiKey[]
     expect(findReusableCanvasKey(keys)?.id).toBe(2)
+  })
+})
+
+describe('probeInfiniteCanvasAvailability', () => {
+  it('returns not-installed when HEAD /canvas/ responds with 404', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ status: 404 })
+    await expect(probeInfiniteCanvasAvailability('https://example.test/canvas/', fetchMock as unknown as typeof fetch))
+      .resolves.toBe('not-installed')
+    expect(fetchMock).toHaveBeenCalledWith('https://example.test/canvas/', {
+      method: 'HEAD',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+  })
+
+  it('treats 200, 405, and network errors as available (fail-open)', async () => {
+    const okFetch = vi.fn().mockResolvedValue({ status: 200 })
+    const disallowHeadFetch = vi.fn().mockResolvedValue({ status: 405 })
+    const errorFetch = vi.fn().mockRejectedValue(new Error('network'))
+
+    await expect(probeInfiniteCanvasAvailability('/canvas/', okFetch as unknown as typeof fetch)).resolves.toBe('available')
+    await expect(probeInfiniteCanvasAvailability('/canvas/', disallowHeadFetch as unknown as typeof fetch)).resolves.toBe('available')
+    await expect(probeInfiniteCanvasAvailability('/canvas/', errorFetch as unknown as typeof fetch)).resolves.toBe('available')
   })
 })

@@ -81,6 +81,11 @@ func InfiniteCanvasHandler() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		c.Header("X-Infinite-Canvas-Status", "not-installed")
+		if c.Request.Method == http.MethodHead {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
 		c.String(http.StatusNotFound, "Infinite Canvas is not installed on this host")
 		c.Abort()
 	}

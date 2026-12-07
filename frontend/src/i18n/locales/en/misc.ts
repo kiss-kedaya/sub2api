@@ -97,6 +97,11 @@ export default {
     keyRotated: 'The “Infinite Canvas” key was rotated; the old key no longer works',
     verifyHint: 'To protect your account, verify your identity before a new key is issued.',
     verifyLoading: 'Loading verification methods…',
+    notInstalledTitle: 'Infinite Canvas is not installed',
+    notInstalledDesc: 'Infinite Canvas is an optional standalone frontend module and is not bundled in the default Sub2API image. Please ask your site administrator to deploy it first.',
+    notInstalledAdminTitle: 'Administrator setup guide',
+    notInstalledAdminHint: 'Mount the Infinite Canvas static build (containing index.html) to INFINITE_CANVAS_STATIC_DIR (default /opt/infinite-canvas/html/canvas), set INFINITE_CANVAS_UPSTREAM to proxy a running canvas service, or serve /canvas/ from your reverse proxy.',
+    backToDashboard: 'Back to Dashboard',
   },
 
   // Custom Page (iframe embed)

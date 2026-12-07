@@ -95,6 +95,11 @@ export default {
     keyRotated: '已轮换「Infinite Canvas」密钥，旧密钥已失效',
     verifyHint: '为保护账号，生成新密钥前需要先验证你的身份。',
     verifyLoading: '正在加载可用的验证方式…',
+    notInstalledTitle: '当前站点未安装无限画布',
+    notInstalledDesc: '无限画布是可选的独立前端模块，默认未打包在主服务镜像中。请联系站点管理员完成部署后再使用。',
+    notInstalledAdminTitle: '管理员部署指引',
+    notInstalledAdminHint: '请将无限画布静态构建产物（含 index.html）挂载到 INFINITE_CANVAS_STATIC_DIR（默认 /opt/infinite-canvas/html/canvas），或配置环境变量 INFINITE_CANVAS_UPSTREAM 指向已运行的画布服务，或在反向代理层托管 /canvas/ 路径。',
+    backToDashboard: '返回仪表盘',
   },
 
   // Custom Page (iframe embed)

@@ -173,3 +173,24 @@ func TestInfiniteCanvasHandler_OverridesUpstreamFrameDeny(t *testing.T) {
 		require.Contains(t, csp, "frame-ancestors 'self'")
 	}
 }
+
+func TestInfiniteCanvasHandler_NotInstalledReturns404AndStatusHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("INFINITE_CANVAS_STATIC_DIR", t.TempDir())
+	t.Setenv("INFINITE_CANVAS_UPSTREAM", "")
+
+	r := gin.New()
+	r.Use(InfiniteCanvasHandler())
+
+	getRec := httptest.NewRecorder()
+	r.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/canvas/", nil))
+	require.Equal(t, http.StatusNotFound, getRec.Code)
+	require.Equal(t, "not-installed", getRec.Header().Get("X-Infinite-Canvas-Status"))
+	require.Equal(t, "Infinite Canvas is not installed on this host", getRec.Body.String())
+
+	headRec := httptest.NewRecorder()
+	r.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, "/canvas/", nil))
+	require.Equal(t, http.StatusNotFound, headRec.Code)
+	require.Equal(t, "not-installed", headRec.Header().Get("X-Infinite-Canvas-Status"))
+	require.Empty(t, headRec.Body.String())
+}
