@@ -500,6 +500,12 @@ func TestPassthroughIngressPrepareTurnPayloadBeforeTurnAndInitialTurnReplay(t *t
 				defer cancelWrite()
 				require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.payload)))
 
+				readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _, readErr := clientConn.Read(readCtx)
+				cancelRead()
+				require.Error(t, readErr, "malicious frame should trigger client close")
+				require.Equal(t, coderws.StatusPolicyViolation, coderws.CloseStatus(readErr))
+
 				select {
 				case gotErr := <-serverErr:
 					require.Error(t, gotErr)

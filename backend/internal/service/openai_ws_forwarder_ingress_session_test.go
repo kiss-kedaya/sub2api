@@ -4809,7 +4809,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_RejectsDuplicate
 		},
 	}
 
-	runSession := func(t *testing.T, frames []string) (error, int) {
+	runSession := func(t *testing.T, frames []string) (int, error) {
 		t.Helper()
 		captureConn := &openAIWSCaptureConn{
 			events: [][]byte{
@@ -4895,15 +4895,15 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_RejectsDuplicate
 			captureConn.mu.Lock()
 			writes := len(captureConn.writes)
 			captureConn.mu.Unlock()
-			return serverErr, writes
+			return writes, serverErr
 		case <-time.After(5 * time.Second):
 			t.Fatal("timeout waiting for ingress websocket rejection")
-			return nil, 0
+			return 0, nil
 		}
 	}
 
 	t.Run("turn1 duplicate type rejected before routing", func(t *testing.T) {
-		err, writes := runSession(t, []string{
+		writes, err := runSession(t, []string{
 			`{"type":"noop","type":"response.create","model":"gpt-5.4-mini","service_tier":"priority","input":[{"type":"input_text","text":"hi"}]}`,
 		})
 		var closeErr *OpenAIWSClientCloseError
@@ -4914,7 +4914,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_RejectsDuplicate
 	})
 
 	t.Run("turn2 duplicate model rejected before codex bridge json.Marshal collapse", func(t *testing.T) {
-		err, writes := runSession(t, []string{
+		writes, err := runSession(t, []string{
 			`{"type":"response.create","model":"gpt-5.4-mini","input":[{"type":"input_text","text":"turn1"}]}`,
 			`{"type":"response.create","model":"gpt-5.4-mini","model":"gpt-5.4-pro","input":[{"type":"input_text","text":"turn2"}]}`,
 		})
@@ -4926,7 +4926,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_RejectsDuplicate
 	})
 
 	t.Run("turn2 duplicate session key rejected", func(t *testing.T) {
-		err, writes := runSession(t, []string{
+		writes, err := runSession(t, []string{
 			`{"type":"response.create","model":"gpt-5.4-mini","input":[{"type":"input_text","text":"turn1"}]}`,
 			`{"type":"response.create","model":"gpt-5.4-mini","session":{"model":"gpt-5.4-mini"},"session":{"model":"gpt-5.4-pro"},"input":[{"type":"input_text","text":"turn2"}]}`,
 		})

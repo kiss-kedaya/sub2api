@@ -75,7 +75,11 @@ func ConflictingWSBillingField(body []byte) (string, bool) {
 	if !root.IsObject() {
 		return "", false
 	}
-	seen := make(map[string]struct{}, len(wsBillingConflictTopLevelKeys))
+	type seenTopEntry struct {
+		exactKey string
+		val      gjson.Result
+	}
+	seen := make(map[string]seenTopEntry, len(wsBillingConflictTopLevelKeys))
 	var field string
 	var conflict bool
 	root.ForEach(func(key, value gjson.Result) bool {
@@ -84,11 +88,21 @@ func ConflictingWSBillingField(body []byte) (string, bool) {
 			return true
 		}
 		folded := strings.ToLower(name)
-		if _, dup := seen[folded]; dup {
+		if prev, dup := seen[folded]; dup {
+			// model / type 允许完全同名且取值完全一致的字符串重复（与 ConflictingModelCandidates
+			// 及既有 passthrough 边界契约一致）；其余重复（值不同、含非字符串如 null/数字、大小写变体、
+			// 或 tools/tool_choice/session/service_tier/speed/reasoning/output_config 任意重复）一律拒绝。
+			if (folded == "model" || folded == "type") &&
+				prev.exactKey == name &&
+				prev.val.Type == gjson.String &&
+				value.Type == gjson.String &&
+				prev.val.Str == value.Str {
+				return true
+			}
 			field, conflict = folded, true
 			return false
 		}
-		seen[folded] = struct{}{}
+		seen[folded] = seenTopEntry{exactKey: name, val: value}
 		if !value.IsObject() {
 			return true
 		}

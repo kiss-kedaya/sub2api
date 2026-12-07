@@ -29,8 +29,13 @@ func TestOpenAIWSConflictingFrameField(t *testing.T) {
 			expect: true,
 		},
 		{
-			name:   "duplicate identical model rejected",
+			name:   "duplicate identical model exact case allowed",
 			body:   `{"type":"response.create","model":"alias","model":"alias"}`,
+			expect: false,
+		},
+		{
+			name:   "duplicate model case variant rejected",
+			body:   `{"type":"response.create","model":"alias","Model":"alias"}`,
 			field:  "model",
 			expect: true,
 		},

@@ -75,9 +75,25 @@ func TestConflictingWSBillingField(t *testing.T) {
 			expect: true,
 		},
 		{
-			name:   "duplicate model same value rejected for sjson mapping safety",
+			name:   "duplicate model exact identical string allowed",
 			body:   `{"type":"response.create","model":"alias-a","model":"alias-a"}`,
+			expect: false,
+		},
+		{
+			name:   "duplicate model case variant rejected even with identical value",
+			body:   `{"type":"response.create","model":"alias-a","Model":"alias-a"}`,
 			field:  "model",
+			expect: true,
+		},
+		{
+			name:   "duplicate type exact identical string allowed",
+			body:   `{"type":"response.create","type":"response.create","model":"gpt-5.4"}`,
+			expect: false,
+		},
+		{
+			name:   "duplicate type case variant rejected",
+			body:   `{"type":"response.create","Type":"response.create","model":"gpt-5.4"}`,
+			field:  "type",
 			expect: true,
 		},
 		{
