@@ -138,7 +138,7 @@ type snapshotFallbackProbeRepo struct {
 	calls   int
 }
 
-func (r *snapshotFallbackProbeRepo) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]Account, error) {
+func (r *snapshotFallbackProbeRepo) ListSchedulableUngroupedByPlatform(context.Context, string) ([]Account, error) {
 	r.mu.Lock()
 	r.calls++
 	r.mu.Unlock()
@@ -270,7 +270,7 @@ type snapshotFallbackProbeRepoWithMaps struct {
 	once    sync.Once
 }
 
-func (r *snapshotFallbackProbeRepoWithMaps) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]Account, error) {
+func (r *snapshotFallbackProbeRepoWithMaps) ListSchedulableUngroupedByPlatform(context.Context, string) ([]Account, error) {
 	r.once.Do(func() { close(r.started) })
 	<-r.release
 	return []Account{{

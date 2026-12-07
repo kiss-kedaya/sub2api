@@ -68,3 +68,21 @@ func TestBatchD_ClassifyOpenAIWSUserSlotError(t *testing.T) {
 	require.False(t, acquired)
 	require.ErrorIs(t, err, redisErr)
 }
+
+// WS same-account retry must charge the shared request failoverBudget so repeated
+// retries cannot bypass the >=1MiB 4-attempt ceiling.
+func TestBatchD_FailoverBudgetTrySpendBoundsWSSameAccountRetry(t *testing.T) {
+	budget := newFailoverBudgetForBodySize(retryGuardLargeBodyThresholdBytes)
+	now := time.Now()
+
+	// Large body cap is 4 total attempts: 3 retries succeed via trySpend, 4th failure
+	// returns false without double-spending so handleWSFailover records attempt 4/4.
+	require.True(t, budget.trySpend(now))
+	require.True(t, budget.trySpend(now))
+	require.True(t, budget.trySpend(now))
+	require.Equal(t, 3, budget.attempts)
+	require.False(t, budget.trySpend(now))
+	require.Equal(t, 3, budget.attempts)
+	require.Equal(t, failoverBudgetReasonAttempts, budget.spend(now))
+	require.Equal(t, 4, budget.attempts)
+}

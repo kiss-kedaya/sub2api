@@ -78,3 +78,50 @@ func TestCredentialsStorageParamsKeepEncryptionWhenSealingEnabled(t *testing.T) 
 	require.NoError(t, err)
 	require.JSONEq(t, plain, decrypted)
 }
+
+// OAuth CAS 写路径在静态加密关闭（即便仍保留解密密钥）时必须落明文并清空 credentials_cipher，
+// 避免封存行留着旧密文导致 GetByID 读回轮换前的旧 token。
+func TestUpdateOpenAIOAuthCredentialsIfUnchanged_ClearsCipherWhenSealingDisabled(t *testing.T) {
+	configureRepositoryAtRestSealing(t, false)
+	exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+	repo := newAccountRepositoryWithSQL(nil, exec, nil)
+
+	applied, err := repo.UpdateOpenAIOAuthCredentialsIfUnchanged(
+		context.Background(),
+		42,
+		map[string]any{"access_token": "old-at", "refresh_token": "old-rt"},
+		nil,
+		map[string]any{"access_token": "new-at", "refresh_token": "new-rt"},
+	)
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.Len(t, exec.execQueries, 1)
+	query := normalizeSQLWhitespace(exec.execQueries[0])
+	require.Contains(t, query, "AND $8::text IS NOT NULL")
+	require.Contains(t, query, "credentials_cipher = $8")
+	require.NotContains(t, query, "COALESCE($8, credentials_cipher)")
+	require.Nil(t, exec.execArgs[0][7], "sealing disabled must pass NULL credentials_cipher so stale cipher is cleared")
+}
+
+func TestUpdateOpenAIOAuthCredentialsIfUnchanged_WritesCipherWhenSealingEnabled(t *testing.T) {
+	configureRepositoryAtRest(t)
+	exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+	repo := newAccountRepositoryWithSQL(nil, exec, nil)
+
+	applied, err := repo.UpdateOpenAIOAuthCredentialsIfUnchanged(
+		context.Background(),
+		42,
+		map[string]any{"access_token": "old-at", "refresh_token": "old-rt"},
+		nil,
+		map[string]any{"access_token": "new-at", "refresh_token": "new-rt"},
+	)
+	require.NoError(t, err)
+	require.True(t, applied)
+	require.Len(t, exec.execQueries, 1)
+	ciphertext, ok := exec.execArgs[0][7].(string)
+	require.True(t, ok)
+	require.True(t, atrest.IsEncrypted(ciphertext))
+	decrypted, err := atrest.DecryptString(ciphertext)
+	require.NoError(t, err)
+	require.Contains(t, decrypted, `"refresh_token":"new-rt"`)
+}

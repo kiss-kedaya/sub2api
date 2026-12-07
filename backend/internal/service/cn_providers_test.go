@@ -106,6 +106,66 @@ func TestParseKimiUsageTiers_LimitZero(t *testing.T) {
 	require.Len(t, tiers, 0)
 }
 
+// TestParseKimiUsageTiers_InvalidWindowPreservesOldSnapshot 验证 Kimi 窗口字段非法时
+// 不清旧快照（防止 99% 已用窗口被畸形报文误清），真正缺席的窗口才清 nil。
+func TestParseKimiUsageTiers_InvalidWindowPreservesOldSnapshot(t *testing.T) {
+	t.Parallel()
+	// 5h 合法、weekly 真正缺席、monthly 的 limit_month_total 非法（used_ratio 越界）。
+	body := []byte(`{
+		"usages": {
+			"limit_5h": {"used_ratio": 0.25, "reset_time": "2026-11-20T15:00:00Z"},
+			"limit_month_total": {"used_ratio": 150, "reset_time": "2026-11-25T00:00:00Z"}
+		}
+	}`)
+	tiers, invalid := parseKimiUsageTiersDetailed(body)
+	require.Len(t, tiers, 1)
+	require.Equal(t, "5h", tiers[0].Window)
+	require.True(t, invalid["monthly"], "invalid monthly window must be flagged to preserve previous snapshot")
+	require.False(t, invalid["weekly"], "omitted weekly window must not be flagged invalid")
+
+	updates := cnQuotaExtraUpdates(PlatformKimi, tiers, time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC))
+	clearAbsentCNQuotaWindows(PlatformKimi, tiers, invalid, updates)
+
+	// 缺席的 weekly 被清成 nil，非法的 monthly 键不在 updates 中（保留旧 99% 快照）。
+	_, hasWeeklyClear := updates["kimi_weekly_used_percent"]
+	require.True(t, hasWeeklyClear)
+	require.Nil(t, updates["kimi_weekly_used_percent"])
+	_, hasMonthlyTouch := updates["kimi_monthly_used_percent"]
+	require.False(t, hasMonthlyTouch, "invalid monthly window must not wipe previous monthly snapshot")
+	_, hasMonthlyResetTouch := updates["kimi_monthly_reset_at"]
+	require.False(t, hasMonthlyResetTouch)
+}
+
+// TestParseKimiUsageTiers_MonthlySubwindowPairing 验证 limit_month_total 与 limit_month_code
+// 保持各自 (usage, reset) 成对，不会把高使用率错配成低使用率的更晚 reset；同高水位时才取较晚 reset。
+func TestParseKimiUsageTiers_MonthlySubwindowPairing(t *testing.T) {
+	t.Parallel()
+	// total 95% (Nov 20) vs code 10% (Nov 30) -> 保留 total 的 (95%, Nov 20)。
+	asymmetric := []byte(`{
+		"usages": {
+			"limit_month_total": {"used_ratio": 0.95, "reset_time": "2026-11-20T00:00:00Z"},
+			"limit_month_code": {"used_ratio": 0.10, "reset_time": "2026-11-30T00:00:00Z"}
+		}
+	}`)
+	tiers := parseKimiUsageTiers(asymmetric)
+	require.Len(t, tiers, 1)
+	require.Equal(t, "monthly", tiers[0].Window)
+	require.InDelta(t, 95.0, tiers[0].UsedPercent, 1e-9)
+	require.Equal(t, "2026-11-20T00:00:00Z", tiers[0].ResetAt)
+
+	// 同高水位（两者皆 100%）：取较晚的 reset（Nov 30）。
+	tied := []byte(`{
+		"usages": {
+			"limit_month_total": {"used_ratio": 1.0, "reset_time": "2026-11-20T00:00:00Z"},
+			"limit_month_code": {"used_ratio": 1.0, "reset_time": "2026-11-30T00:00:00Z"}
+		}
+	}`)
+	tiersTied := parseKimiUsageTiers(tied)
+	require.Len(t, tiersTied, 1)
+	require.InDelta(t, 100.0, tiersTied[0].UsedPercent, 1e-9)
+	require.Equal(t, "2026-11-30T00:00:00Z", tiersTied[0].ResetAt)
+}
+
 // TestParseZhipuTokenTiers_UnitClassification 显式 unit（3=5h / 6=weekly）优先分类，
 // 不能被 reset 时间排序覆盖（周期末尾周窗口会更早重置）。
 func TestParseZhipuTokenTiers_UnitClassification(t *testing.T) {

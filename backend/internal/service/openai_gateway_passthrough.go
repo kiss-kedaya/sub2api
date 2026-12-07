@@ -2296,7 +2296,8 @@ func openAIStreamFailedEventRetryableOnSameAccountWithHeaders(account *Account, 
 	// 容量降载是请求级信号：短时过载先在同账号上做有界重试；
 	// 若上游明确建议等待时长超过单次同号重试预算上限，非池模式账号直接切号。
 	if isOpenAIUpstreamCapacityShedEvent(payload) {
-		upstreamRetryAfter, _ := parseUpstreamRetryAfterDelay(headers, payload)
+		semanticStatus := openAIStreamFailureStatus(payload, message)
+		upstreamRetryAfter, _ := parseUpstreamRetryAfterDelay(headers, openAIRetryAfterBodyForStatus(semanticStatus, payload))
 		if openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
 			return true
 		}

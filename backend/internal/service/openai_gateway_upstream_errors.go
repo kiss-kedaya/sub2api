@@ -202,6 +202,15 @@ func openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter time.Duration) 
 	return upstreamRetryAfter <= 0 || upstreamRetryAfter <= openAIRequestScopedRetryMaxDelay
 }
 
+func openAIRetryAfterBodyForStatus(statusCode int, responseBody []byte) []byte {
+	// HTTP 429 JSON error bodies can carry account-level rate-limit reset durations
+	// rather than request-scoped capacity-shed backoff hints; inspect headers only on 429.
+	if statusCode == http.StatusTooManyRequests {
+		return nil
+	}
+	return responseBody
+}
+
 func openAIRequestScopedRetryDelay(responseHeaders http.Header, responseBody []byte) time.Duration {
 	delay, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
 	if !ok || delay <= 0 {
@@ -591,8 +600,9 @@ func newOpenAIUpstreamFailoverError(
 		requestScopedCapacity = false
 	}
 	var upstreamRetryAfter time.Duration
+	retryAfterBody := openAIRetryAfterBodyForStatus(statusCode, responseBody)
 	if requestScopedCapacity {
-		upstreamRetryAfter, _ = parseUpstreamRetryAfterDelay(responseHeaders, responseBody)
+		upstreamRetryAfter, _ = parseUpstreamRetryAfterDelay(responseHeaders, retryAfterBody)
 	}
 	capacitySameAccountRetry := requestScopedCapacity && openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter)
 	failoverErr := &UpstreamFailoverError{
@@ -604,7 +614,7 @@ func newOpenAIUpstreamFailoverError(
 		UpstreamRetryAfter:     upstreamRetryAfter,
 	}
 	if requestScopedCapacity {
-		failoverErr.SameAccountRetryDelay = openAIRequestScopedRetryDelay(responseHeaders, responseBody)
+		failoverErr.SameAccountRetryDelay = openAIRequestScopedRetryDelay(responseHeaders, retryAfterBody)
 	}
 	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
@@ -678,7 +688,7 @@ func (s *OpenAIGatewayService) newOpenAIAccountFailoverErrorWithClassificationHe
 ) *UpstreamFailoverError {
 	oauth429Retry := s.shouldRetryOpenAIOAuth429OnSameAccountWithResponse(account, statusCode, shouldDisable, classificationHeaders, responseBody)
 	if oauth429Retry && isOpenAIRequestScopedCapacityShed(upstreamMsg, responseBody) {
-		if upstreamRetryAfter, ok := parseUpstreamRetryAfterDelay(responseHeaders, responseBody); ok && !openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
+		if upstreamRetryAfter, ok := parseUpstreamRetryAfterDelay(responseHeaders, openAIRetryAfterBodyForStatus(statusCode, responseBody)); ok && !openAICapacityShedAllowsSameAccountRetry(upstreamRetryAfter) {
 			oauth429Retry = false
 		}
 	}

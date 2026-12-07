@@ -13,7 +13,7 @@ type panickingFallbackRepo struct {
 	AccountRepository
 }
 
-func (panickingFallbackRepo) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]Account, error) {
+func (panickingFallbackRepo) ListSchedulableUngroupedByPlatform(context.Context, string) ([]Account, error) {
 	panic("simulated db panic")
 }
 

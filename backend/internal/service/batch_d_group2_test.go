@@ -54,6 +54,10 @@ func (r *batchDGroup2Repo) UpdateSessionWindowEnd(_ context.Context, _ int64, _ 
 }
 
 func (r *batchDGroup2Repo) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]Account, error) {
+	panic("SchedulerSnapshotService must not call diagnostic ListModelAvailabilityCandidates")
+}
+
+func (r *batchDGroup2Repo) ListSchedulerSnapshotPoolAccounts(context.Context, *int64, []string, bool) ([]Account, error) {
 	return append([]Account(nil), r.modelCandidates...), nil
 }
 
@@ -160,6 +164,7 @@ func TestBatchD_SchedulerSnapshotRetainsCoolingAccountUntilExpiry(t *testing.T) 
 		Type:             AccountTypeOAuth,
 		Status:           StatusActive,
 		Schedulable:      true,
+		Credentials:      map[string]any{"access_token": "full-token-kept"},
 		RateLimitResetAt: &cooldownUntil,
 	}
 	cache := &decodeCacheProbe{hit: false}
@@ -171,6 +176,7 @@ func TestBatchD_SchedulerSnapshotRetainsCoolingAccountUntilExpiry(t *testing.T) 
 	require.NoError(t, err)
 	require.Empty(t, accounts, "cooling account must not be scheduled before reset_at")
 	require.Len(t, cache.accounts, 1, "cooling account must remain stored in snapshot cache")
+	require.Equal(t, "full-token-kept", cache.accounts[0].GetCredential("access_token"))
 
 	// After cooldown expires, snapshot automatically exposes the account without DB rebuild.
 	time.Sleep(100 * time.Millisecond)
@@ -178,4 +184,5 @@ func TestBatchD_SchedulerSnapshotRetainsCoolingAccountUntilExpiry(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, accounts, 1)
 	require.Equal(t, int64(404), accounts[0].ID)
+	require.Equal(t, "full-token-kept", accounts[0].GetCredential("access_token"))
 }

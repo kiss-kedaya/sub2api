@@ -3537,10 +3537,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	var nextInitialTurn atomic.Int64
 	nextInitialTurn.Store(1)
 	waitForWSSameAccountRetry := func(account *service.Account, failoverErr *service.UpstreamFailoverError) bool {
-		if account == nil || !wsSameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
+		if account == nil || failoverErr == nil || !failoverErr.ShouldRetryNextAccount() ||
+			!wsSameAccountRetryAllowed(account, failoverErr, sameAccountRetryCount[account.ID]) {
 			return false
 		}
 		if service.PreferAlternativeUpstream(c.Request.Context()) || h.gatewayService.AccountCircuitOpen(account.ID) {
+			return false
+		}
+		if !budget.trySpend(time.Now()) {
 			return false
 		}
 		recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)

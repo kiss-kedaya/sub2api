@@ -241,9 +241,10 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	}
 
 	var tiers []CNQuotaTier
+	var invalidWindows map[string]bool
 	switch provider {
 	case PlatformKimi:
-		tiers = parseKimiUsageTiers(bodyBytes)
+		tiers, invalidWindows = parseKimiUsageTiersDetailed(bodyBytes)
 	case PlatformZhipu:
 		tiers = parseZhipuTokenTiers(gjson.GetBytes(bodyBytes, "data"))
 		result.PlanLevel = strings.TrimSpace(gjson.GetBytes(bodyBytes, "data.level").String())
@@ -277,7 +278,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 
 	updates := cnQuotaExtraUpdates(provider, tiers, now)
 	if provider == PlatformKimi || provider == PlatformZhipu || provider == PlatformMiniMax {
-		clearAbsentCNQuotaWindows(provider, tiers, updates)
+		clearAbsentCNQuotaWindows(provider, tiers, invalidWindows, updates)
 	}
 	if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
 		slog.Warn("cn_quota_persist_failed", "account_id", account.ID, "provider", provider, "error", err)
@@ -366,6 +367,14 @@ func zhipuQuotaHost(baseURL string) string {
 	}
 }
 
+type kimiWindowParseState uint8
+
+const (
+	kimiWindowOmitted kimiWindowParseState = iota
+	kimiWindowValid
+	kimiWindowInvalid
+)
+
 // parseKimiUsageTiers 解析 Kimi For Coding 的 /usages 响应。
 //
 // Kimi 目前并存两种套餐形态：
@@ -375,19 +384,34 @@ func zhipuQuotaHost(baseURL string) string {
 //     utilization = (limit-remaining)/limit*100。
 //   - 新套餐（5h + 月度）：不再有顶层 usage，改用 usages.limit_5h /
 //     usages.limit_7d / usages.limit_month_total / usages.limit_month_code
-//     以 used_ratio（0-1）+ reset_time 上报。月度 total 与 code 任一耗尽都会
-//     限流，因此 monthly 取两者较大用量、较晚重置时间。
+//     以 used_ratio（0-1）+ reset_time 上报。月度 total 与 code 保持各自的
+//     (usage, reset) 成对，取更高使用率的窗口；同高水位时取较晚重置时间。
 //
 // 两者同时出现时 used_ratio 优先（比 counts 更贴近官方口径），顶层 usage 仅兜底；
 // usages.limit_5h 只在 limits[] 没有 detail 时补位，避免重复产出 5h 档。
 func parseKimiUsageTiers(body []byte) []CNQuotaTier {
+	tiers, _ := parseKimiUsageTiersDetailed(body)
+	return tiers
+}
+
+// parseKimiUsageTiersDetailed 同时返回「字段存在但校验失败（invalid）」的窗口集合，
+// 供 clearAbsentCNQuotaWindows 区分真正缺席（可清旧快照）与报文畸形（必须保留旧快照）。
+func parseKimiUsageTiersDetailed(body []byte) ([]CNQuotaTier, map[string]bool) {
 	var tiers []CNQuotaTier
+	var invalidWindows map[string]bool
+	markInvalid := func(window string) {
+		if invalidWindows == nil {
+			invalidWindows = make(map[string]bool, 3)
+		}
+		invalidWindows[window] = true
+	}
 
 	hasFiveHour := false
+	fiveHourInvalid := false
 	if limits := gjson.GetBytes(body, "limits"); limits.IsArray() {
 		limits.ForEach(func(_, item gjson.Result) bool {
 			detail := item.Get("detail")
-			if !detail.Exists() {
+			if !detail.Exists() || detail.Type == gjson.Null {
 				return true
 			}
 			// 字段节点存在不等于数值可信：limit/remaining 必须可解析、limit>0、
@@ -396,6 +420,7 @@ func parseKimiUsageTiers(body []byte) []CNQuotaTier {
 			limit, okLimit := cnParseF64(detail.Get("limit").Value())
 			remaining, okRemaining := cnParseF64(detail.Get("remaining").Value())
 			if !okLimit || !okRemaining || limit <= 0 || remaining < 0 || remaining > limit {
+				fiveHourInvalid = true
 				return true
 			}
 			util := (limit - remaining) / limit * 100
@@ -409,75 +434,106 @@ func parseKimiUsageTiers(body []byte) []CNQuotaTier {
 		})
 	}
 	if !hasFiveHour {
-		if tier, ok := kimiUsedRatioTier(body, "limit_5h", "5h"); ok {
+		if tier, state := kimiUsedRatioTierState(body, "limit_5h", "5h"); state == kimiWindowValid {
 			tiers = append(tiers, tier)
+			hasFiveHour = true
+		} else if state == kimiWindowInvalid {
+			fiveHourInvalid = true
 		}
+	}
+	if !hasFiveHour && fiveHourInvalid {
+		markInvalid("5h")
 	}
 
 	// 周窗口：usages.limit_7d 优先，顶层 usage（老套餐单计数）兜底。
-	if tier, ok := kimiUsedRatioTier(body, "limit_7d", "weekly"); ok {
+	hasWeekly := false
+	weeklyInvalid := false
+	if tier, state := kimiUsedRatioTierState(body, "limit_7d", "weekly"); state == kimiWindowValid {
 		tiers = append(tiers, tier)
-	} else if usage := gjson.GetBytes(body, "usage"); usage.Exists() {
-		limit, okLimit := cnParseF64(usage.Get("limit").Value())
-		remaining, okRemaining := cnParseF64(usage.Get("remaining").Value())
-		if okLimit && okRemaining && limit > 0 && remaining >= 0 && remaining <= limit {
-			tiers = append(tiers, CNQuotaTier{
-				Window:      "weekly",
-				UsedPercent: (limit - remaining) / limit * 100,
-				ResetAt:     cnNormalizeResetTime(usage.Get("resetTime").Value()),
-			})
+		hasWeekly = true
+	} else {
+		if state == kimiWindowInvalid {
+			weeklyInvalid = true
+		}
+		if usage := gjson.GetBytes(body, "usage"); usage.Exists() && usage.Type != gjson.Null {
+			limit, okLimit := cnParseF64(usage.Get("limit").Value())
+			remaining, okRemaining := cnParseF64(usage.Get("remaining").Value())
+			if okLimit && okRemaining && limit > 0 && remaining >= 0 && remaining <= limit {
+				tiers = append(tiers, CNQuotaTier{
+					Window:      "weekly",
+					UsedPercent: (limit - remaining) / limit * 100,
+					ResetAt:     cnNormalizeResetTime(usage.Get("resetTime").Value()),
+				})
+				hasWeekly = true
+			} else {
+				weeklyInvalid = true
+			}
 		}
 	}
+	if !hasWeekly && weeklyInvalid {
+		markInvalid("weekly")
+	}
 
-	// 月度限额（新套餐）：total 与 code 是两个独立的限流窗口，任一耗尽都会限流。
-	// 用量取两者较大值；重置时间取较晚者——取较早会在另一个窗口仍耗尽时提前
-	// 解除预停调（例如 total 到 11-26 才恢复、code 到 11-20 恢复）。宁可晚回池，
-	// 不可提前撞 429。
-	total, hasTotal := kimiUsedRatioTier(body, "limit_month_total", "monthly")
-	code, hasCode := kimiUsedRatioTier(body, "limit_month_code", "monthly")
-	if hasTotal || hasCode {
+	// 月度限额（新套餐）：total 与 code 是两个独立的限流窗口，任一子窗口字段非法时
+	// 保留旧月度快照，避免部分合法子窗口覆盖或清除原本已耗尽的月度快照。
+	total, totalState := kimiUsedRatioTierState(body, "limit_month_total", "monthly")
+	code, codeState := kimiUsedRatioTierState(body, "limit_month_code", "monthly")
+	if totalState == kimiWindowInvalid || codeState == kimiWindowInvalid {
+		markInvalid("monthly")
+	} else if totalState == kimiWindowValid || codeState == kimiWindowValid {
 		monthly := total
-		if !hasTotal {
+		if totalState != kimiWindowValid {
 			monthly = code
-		} else if hasCode {
-			if code.UsedPercent > monthly.UsedPercent {
-				monthly.UsedPercent = code.UsedPercent
-			}
-			if code.ResetAt != "" && (monthly.ResetAt == "" || code.ResetAt > monthly.ResetAt) {
-				monthly.ResetAt = code.ResetAt
-			}
+		} else if codeState == kimiWindowValid {
+			monthly = selectKimiMonthlyTier(total, code)
 		}
 		tiers = append(tiers, monthly)
 	}
 
-	return tiers
+	return tiers, invalidWindows
 }
 
-// kimiUsedRatioTier 解析 usages.<key>.{used_ratio,reset_time} 为窗口档位。
-// used_ratio 是 0-1 比例，输出换算为百分比；键缺失、不可解析或越界返回 false。
-func kimiUsedRatioTier(body []byte, key, window string) (CNQuotaTier, bool) {
+// selectKimiMonthlyTier 保持月度子窗口各自的 (UsedPercent, ResetAt) 成对，
+// 避免把高使用率窗口错配成低使用率窗口的更晚重置时间；仅在同高水位时取较晚 reset。
+func selectKimiMonthlyTier(total, code CNQuotaTier) CNQuotaTier {
+	if code.UsedPercent > total.UsedPercent {
+		return code
+	}
+	if total.UsedPercent > code.UsedPercent {
+		return total
+	}
+	chosen := total
+	if code.ResetAt != "" && (chosen.ResetAt == "" || code.ResetAt > chosen.ResetAt) {
+		chosen.ResetAt = code.ResetAt
+	}
+	return chosen
+}
+
+// kimiUsedRatioTierState 解析 usages.<key>.{used_ratio,reset_time} 为窗口档位，
+// 明确区分「未返回（omitted）」、「有效（valid）」与「字段非法（invalid）」。
+func kimiUsedRatioTierState(body []byte, key, window string) (CNQuotaTier, kimiWindowParseState) {
 	node := gjson.GetBytes(body, "usages."+key)
-	if !node.Exists() {
-		return CNQuotaTier{}, false
+	if !node.Exists() || node.Type == gjson.Null {
+		return CNQuotaTier{}, kimiWindowOmitted
 	}
 	ratioNode := node.Get("used_ratio")
 	if !ratioNode.Exists() {
-		return CNQuotaTier{}, false
+		return CNQuotaTier{}, kimiWindowInvalid
 	}
 	ratio, ok := cnParseF64(ratioNode.Value())
 	if !ok {
-		return CNQuotaTier{}, false
+		return CNQuotaTier{}, kimiWindowInvalid
 	}
 	// 必须落在上游声明区间 [0,1]：越界值（例如把百分数 65 直接塞进 used_ratio）
 	// 会算出 6500%，NaN/Inf 同理不可信。
 	if ratio < 0 || ratio > 1 {
-		return CNQuotaTier{}, false
+		return CNQuotaTier{}, kimiWindowInvalid
 	}
 	return CNQuotaTier{
 		Window:      window,
 		UsedPercent: ratio * 100,
 		ResetAt:     cnNormalizeResetTime(node.Get("reset_time").Value()),
-	}, true
+	}, kimiWindowValid
 }
 
 // parseMiniMaxUsageTiers 解析 MiniMax Token Plan / Coding Plan remains 响应。
@@ -710,11 +766,12 @@ func cnQuotaExtraUpdates(provider string, tiers []CNQuotaTier, now time.Time) ma
 	return updates
 }
 
-// clearAbsentCNQuotaWindows 把本次探测缺席的窗口显式写 nil（JSONB 合并语义下等于
+// clearAbsentCNQuotaWindows 把本次探测真正缺席的窗口显式写 nil（JSONB 合并语义下等于
 // 移除按键）：账号 extra 的更新走 `extra || $1`，只"不写"会保留旧值。上游改套餐
 // （Kimi 老套餐 7d → 新套餐月度）后旧窗口不再上报，不清理就会把切换前的用量永久
-// 冻结在快照里。
-func clearAbsentCNQuotaWindows(provider string, tiers []CNQuotaTier, updates map[string]any) {
+// 冻结在快照里；而字段存在但校验失败的窗口（invalidWindows）保留旧快照，防止
+// 上游偶发畸形字段误清 99% 已用窗口。
+func clearAbsentCNQuotaWindows(provider string, tiers []CNQuotaTier, invalidWindows map[string]bool, updates map[string]any) {
 	present := make(map[string]CNQuotaTier, len(tiers))
 	for _, tier := range tiers {
 		present[tier.Window] = tier
@@ -726,6 +783,9 @@ func clearAbsentCNQuotaWindows(provider string, tiers []CNQuotaTier, updates map
 	} {
 		tier, ok := present[window.name]
 		if !ok {
+			if invalidWindows[window.name] {
+				continue
+			}
 			updates[cnExtraKey(provider, window.used)] = nil
 			updates[cnExtraKey(provider, window.reset)] = nil
 			continue

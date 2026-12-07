@@ -1887,13 +1887,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 			}
 			if account != nil && account.Platform == PlatformOpenAI &&
-				!openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush {
+				!openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush &&
+				claimOpenAIPreOutputTimeoutFailover(c) {
 				failoverErr := s.newOpenAIStreamFailoverErrorWithModel(
 					c, account, false, upstreamRequestID, nil,
 					"OpenAI upstream stream idle timeout before model output", mappedModel, resp.Header,
 				)
 				// Only keepalive comments can have reached the client. Joining the
-				// first-output failover budget also bounds replay to one account switch.
+				// first-output failover budget bounds replay to one account switch.
 				failoverErr.SafeToFailoverAfterWrite = true
 				return resultWithUsage(), failoverErr
 			}

@@ -283,9 +283,10 @@ func TestWave2B_SchedulerSnapshotReadOnlyViewsSharePrewarmedMappingCacheRaceFree
 		hit: true,
 		accounts: []*Account{
 			{
-				ID:       101,
-				Platform: PlatformOpenAI,
-				Status:   StatusActive,
+				ID:          101,
+				Platform:    PlatformOpenAI,
+				Status:      StatusActive,
+				Schedulable: true,
 				Credentials: map[string]any{
 					"model_mapping": map[string]any{
 						"gpt-5.4":      "gpt-5.4",
@@ -298,9 +299,10 @@ func TestWave2B_SchedulerSnapshotReadOnlyViewsSharePrewarmedMappingCacheRaceFree
 				},
 			},
 			{
-				ID:       102,
-				Platform: PlatformAnthropic,
-				Status:   StatusActive,
+				ID:          102,
+				Platform:    PlatformAnthropic,
+				Status:      StatusActive,
+				Schedulable: true,
 				Credentials: map[string]any{
 					"model_mapping": map[string]any{
 						"claude-sonnet-4-5": "claude-sonnet-4-5",

@@ -80,3 +80,50 @@ func TestHandleSmartRetry_ExplicitRetryAfterOn429SwitchesWithCooldown(t *testing
 	require.Equal(t, "45", gotRetryAfter)
 	require.False(t, isBareAntigravity429(http.StatusTooManyRequests, headers, body))
 }
+
+func TestHandleSmartRetry_QuotaExhaustedOveragesTriedBeforeLongRetryAfter(t *testing.T) {
+	body := []byte(`{"error":{"code":429,"message":"Quota exhausted","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"QUOTA_EXHAUSTED","metadata":{"model":"gemini-3-flash"}}]}}`)
+	headers := http.Header{"Retry-After": []string{"3600"}}
+	upstream := &mockSmartRetryUpstream{
+		responses: []*http.Response{{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"parts":[{"text":"credits ok"}]}}]}`)),
+		}},
+		errors: []error{nil},
+	}
+	repo := &stubAntigravityAccountRepo{}
+	account := &Account{
+		ID:       10,
+		Type:     AccountTypeOAuth,
+		Platform: PlatformAntigravity,
+		Extra: map[string]any{
+			"allow_overages": true,
+		},
+	}
+	cooldownCalled := false
+	params := antigravityRetryLoopParams{
+		ctx:            context.Background(),
+		prefix:         "[test]",
+		account:        account,
+		accessToken:    "synthetic-test-token",
+		action:         "generateContent",
+		requestedModel: "gemini-3-flash",
+		body:           []byte(`{"model":"gemini-3-flash","request":{"contents":[]}}`),
+		httpUpstream:   upstream,
+		accountRepo:    repo,
+		handleError: func(_ context.Context, _ string, _ *Account, _ int, _ http.Header, _ []byte, _ string, _ int64, _ string, _ bool) *handleModelRateLimitResult {
+			cooldownCalled = true
+			return nil
+		},
+	}
+	resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: headers, Body: io.NopCloser(bytes.NewReader(body))}
+
+	result := (&AntigravityGatewayService{}).handleSmartRetry(params, resp, body, "https://ag-1.test", 0, []string{"https://ag-1.test"})
+	require.NotNil(t, result)
+	require.Nil(t, result.switchError, "credits overages must succeed before Retry-After>=7s switches away")
+	require.NotNil(t, result.resp)
+	require.Equal(t, http.StatusOK, result.resp.StatusCode)
+	require.Len(t, upstream.calls, 1)
+	require.False(t, cooldownCalled)
+}

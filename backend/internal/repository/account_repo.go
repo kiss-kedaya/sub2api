@@ -3000,6 +3000,26 @@ func (r *accountRepository) ListSchedulableByGroupIDAndPlatforms(ctx context.Con
 	})
 }
 
+// ListSchedulerSnapshotPoolAccounts returns complete service.Account records
+// (including credentials, extra, proxy, group bindings, status/schedulable, and
+// cooldown timestamps) for the persistently configured active+schedulable pool.
+// Transient cooldown/rate-limit/overload/temp-unschedulable/expiry windows are
+// intentionally NOT filtered out here so SchedulerSnapshotService can retain
+// cooling accounts in its snapshot cache and re-expose them on read once the
+// timed block expires. Unlike ListModelAvailabilityCandidates, this never
+// returns a diagnostic projection.
+func (r *accountRepository) ListSchedulerSnapshotPoolAccounts(
+	ctx context.Context,
+	groupID *int64,
+	platforms []string,
+	includeAllGroups bool,
+) ([]service.Account, error) {
+	if len(platforms) == 0 {
+		return []service.Account{}, nil
+	}
+	return r.listModelAvailabilityCandidatesEnt(ctx, groupID, platforms, includeAllGroups)
+}
+
 // ListModelAvailabilityCandidates returns the persistently configured account
 // pool used to decide whether a model is supported. Unlike scheduling queries,
 // it intentionally ignores transient runtime state (rate limits, overload,

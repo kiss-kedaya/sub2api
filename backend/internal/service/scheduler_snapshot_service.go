@@ -2625,32 +2625,79 @@ func (s *SchedulerSnapshotService) shouldLogOutboxLagWarning(active bool) bool {
 	return shouldLog
 }
 
+// schedulerSnapshotPoolLister is an optional AccountRepository extension that
+// loads full Account records (credentials, extra, proxy, groups, status,
+// schedulable, cooldown timestamps) for the persistently configured pool
+// including cooling-down accounts. Repositories that do not implement it (such
+// as legacy unit-test stubs) fall back to the ListSchedulable* methods.
+type schedulerSnapshotPoolLister interface {
+	ListSchedulerSnapshotPoolAccounts(ctx context.Context, groupID *int64, platforms []string, includeAllGroups bool) ([]Account, error)
+}
+
 func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
 	if s.accountRepo == nil {
 		return nil, ErrSchedulerCacheNotReady
 	}
-	var groupID *int64
-	if !s.isRunModeSimple() && bucket.GroupID > 0 {
-		groupID = &bucket.GroupID
+	groupID := bucket.GroupID
+	if s.isRunModeSimple() {
+		groupID = 0
 	}
-	platforms := []string{bucket.Platform}
-	if useMixed {
-		platforms = append(platforms, PlatformAntigravity)
-	}
-	// Cache the configured pool (active + schedulable) including cooling-down
-	// accounts so timed blocks expire automatically without waiting for rebuild.
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, platforms, s.isRunModeSimple())
-	if err != nil || !useMixed {
-		return accounts, err
-	}
-	filtered := make([]Account, 0, len(accounts))
-	for _, acc := range accounts {
-		if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
-			continue
+	if poolLister, ok := s.accountRepo.(schedulerSnapshotPoolLister); ok {
+		var groupIDPtr *int64
+		if groupID > 0 {
+			groupIDPtr = &groupID
 		}
-		filtered = append(filtered, acc)
+		platforms := []string{bucket.Platform}
+		if useMixed {
+			platforms = append(platforms, PlatformAntigravity)
+		}
+		// Cache the configured pool (active + schedulable) including cooling-down
+		// accounts so timed blocks expire automatically without waiting for rebuild.
+		accounts, err := poolLister.ListSchedulerSnapshotPoolAccounts(ctx, groupIDPtr, platforms, s.isRunModeSimple())
+		if err != nil || !useMixed {
+			return accounts, err
+		}
+		filtered := make([]Account, 0, len(accounts))
+		for _, acc := range accounts {
+			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+				continue
+			}
+			filtered = append(filtered, acc)
+		}
+		return filtered, nil
 	}
-	return filtered, nil
+
+	if useMixed {
+		platforms := []string{bucket.Platform, PlatformAntigravity}
+		var accounts []Account
+		var err error
+		if groupID > 0 {
+			accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatforms(ctx, groupID, platforms)
+		} else if s.isRunModeSimple() {
+			accounts, err = s.accountRepo.ListSchedulableByPlatforms(ctx, platforms)
+		} else {
+			accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, platforms)
+		}
+		if err != nil {
+			return nil, err
+		}
+		filtered := make([]Account, 0, len(accounts))
+		for _, acc := range accounts {
+			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+				continue
+			}
+			filtered = append(filtered, acc)
+		}
+		return filtered, nil
+	}
+
+	if groupID > 0 {
+		return s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, groupID, bucket.Platform)
+	}
+	if s.isRunModeSimple() {
+		return s.accountRepo.ListSchedulableByPlatform(ctx, bucket.Platform)
+	}
+	return s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, bucket.Platform)
 }
 
 func (s *SchedulerSnapshotService) loadAccountsForRebuild(

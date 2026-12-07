@@ -239,17 +239,21 @@ func credentialsCASMatchSQL(column, placeholder string) string {
 		END)`
 }
 
-// credentialsCASWriteSQL 生成写路径的 SET 表达式：按行现有状态保持封存与否，
-// 并把密文列刷新为同一次快照（placeholder 为空时保留原密文）。
+// credentialsCASWriteSQL 生成写路径的 SET 表达式：
+//   - 当本次写入带有有效密文（cipherPlaceholder 非 NULL）时，按行现有状态保持封存与否并刷新密文列；
+//   - 当静态加密写关闭（cipherPlaceholder 为 NULL）时，写完整明文并清掉 credentials_cipher，
+//     防止封存行保留旧密文导致后续 GetByID 读回轮换前的旧 token。
 func credentialsCASWriteSQL(column, placeholder, cipherPlaceholder string) string {
-	expr := `credentials = (CASE WHEN ` + column + ` ? '` + sealedCredentialsMarker + `'
+	if cipherPlaceholder != "" {
+		return `credentials = (CASE WHEN ` + column + ` ? '` + sealedCredentialsMarker + `' AND ` + cipherPlaceholder + `::text IS NOT NULL
+			THEN (` + placeholder + `::jsonb -> 'sealed')
+			ELSE (` + placeholder + `::jsonb -> 'plain')
+		END), credentials_cipher = ` + cipherPlaceholder
+	}
+	return `credentials = (CASE WHEN ` + column + ` ? '` + sealedCredentialsMarker + `'
 			THEN (` + placeholder + `::jsonb -> 'sealed')
 			ELSE (` + placeholder + `::jsonb -> 'plain')
 		END)`
-	if cipherPlaceholder != "" {
-		expr += `, credentials_cipher = COALESCE(` + cipherPlaceholder + `, credentials_cipher)`
-	}
-	return expr
 }
 
 // decryptCredentialsCipher 解密 credentials_cipher；空值返回 nil。

@@ -2941,7 +2941,7 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 			return true
 		}
 		slog.Info("upstream_model_not_found_pool_mode_cooldown_skipped", "account_id", account.ID, "model", modelKey, "reason", reason)
-		return true
+		return false
 	}
 	resetAt := time.Now().Add(cooldown)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, resetAt, reason); err != nil {

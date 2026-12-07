@@ -428,7 +428,11 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), defaultOpenAIRefreshPersistTimeout)
 	defer cancel()
-	credentials["_token_version"] = time.Now().UnixMilli()
+	nextTokenVersion := time.Now().UnixMilli()
+	if prev := attempted.GetCredentialAsInt64("_token_version"); nextTokenVersion <= prev {
+		nextTokenVersion = prev + 1
+	}
+	credentials["_token_version"] = nextTokenVersion
 	expected := attempted
 	replacement := credentials
 	for saveAttempt := 0; saveAttempt < 3; saveAttempt++ {
@@ -441,6 +445,14 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 			return nil, applied, &providerCycleContainmentRefreshError{err: fmt.Errorf("%w: durable account unavailable after OpenAI refresh", errOAuthRefreshCredentialPersist)}
 		}
 		if applied {
+			if current.GetCredential("refresh_token") == attempted.GetCredential("refresh_token") &&
+				current.GetCredential("access_token") == attempted.GetCredential("access_token") &&
+				current.GetCredentialAsInt64("_token_version") == attempted.GetCredentialAsInt64("_token_version") {
+				persistErr := &providerCycleContainmentRefreshError{
+					err: fmt.Errorf("%w: durable OpenAI credentials unchanged after CAS update", errOAuthRefreshCredentialPersist),
+				}
+				return nil, false, persistErr
+			}
 			return current, true, nil
 		}
 		if current.Platform != PlatformOpenAI || current.Type != AccountTypeOAuth ||

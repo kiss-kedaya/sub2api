@@ -582,10 +582,11 @@ func isOpenAIAlphaSearchRequestScoped400(upstreamMessage string, responseBody []
 
 func shouldApplyOpenAIAlphaSearchAccountErrorSideEffects(statusCode int, upstreamMessage string, responseBody []byte) bool {
 	switch statusCode {
-	case http.StatusUnauthorized, http.StatusNotFound, http.StatusMethodNotAllowed:
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusMethodNotAllowed:
+		// 400：工具端点的参数/能力拒绝不代表账号级故障；
 		// 401：工具端点的 access enforcement 不代表凭据全局失效；
 		// 404/405：端点不存在只说明该上游不支持独立搜索，账号本身健康。
-		// 两类都只换号，不写账号错误状态。
+		// 这几类都只换号或透传，不写账号错误状态。
 		return false
 	case http.StatusForbidden:
 		// 403 只有在明确是账号/工作区访问状态错误（停用、禁用等）时才是账号级证据。

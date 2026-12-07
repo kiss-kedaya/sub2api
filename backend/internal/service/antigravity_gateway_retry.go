@@ -112,15 +112,6 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 	if p.account.Platform == PlatformAntigravity {
 		retryAfter = time.Until(antigravity429RetryAt(resp.StatusCode, resp.Header, respBody))
 	}
-	if retryAfter >= antigravityRateLimitThreshold {
-		return s.cooldownAndSwitchAntigravity429(p, resp, respBody, true)
-	}
-
-	// "Resource has been exhausted" 是 URL 级别限流，切换 URL（仅 429）
-	if resp.StatusCode == http.StatusTooManyRequests && retryAfter <= 0 && isURLLevelRateLimit(respBody) && urlIdx < len(availableURLs)-1 {
-		logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (429): %s -> %s", p.prefix, baseURL, availableURLs[urlIdx+1])
-		return &smartRetryResult{action: smartRetryActionContinueURL}
-	}
 
 	category := antigravity429Unknown
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -132,8 +123,9 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 
 	// AI Credits 超量请求：
 	// 仅在上游明确返回免费配额耗尽时才允许切换到 credits。
+	// 必须排在 Retry-After >= 7s 冷却切号之前：上游在免费配额耗尽时常附带长 Retry-After，
+	// 若提前切号会跳过开启了 overages 的账号积分兜底。
 	if resp.StatusCode == http.StatusTooManyRequests &&
-		retryAfter <= 0 &&
 		category == antigravity429QuotaExhausted &&
 		p.account.IsOveragesEnabled() &&
 		!p.account.isCreditsExhausted() {
@@ -151,6 +143,16 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 				resp:   result.resp,
 			}
 		}
+	}
+
+	if retryAfter >= antigravityRateLimitThreshold {
+		return s.cooldownAndSwitchAntigravity429(p, resp, respBody, true)
+	}
+
+	// "Resource has been exhausted" 是 URL 级别限流，切换 URL（仅 429）
+	if resp.StatusCode == http.StatusTooManyRequests && retryAfter <= 0 && isURLLevelRateLimit(respBody) && urlIdx < len(availableURLs)-1 {
+		logger.LegacyPrintf("service.antigravity_gateway", "%s URL fallback (429): %s -> %s", p.prefix, baseURL, availableURLs[urlIdx+1])
+		return &smartRetryResult{action: smartRetryActionContinueURL}
 	}
 
 	// 免费配额耗尽（QUOTA_EXHAUSTED）：上游已明确该账号在配额重置前不可用（重置时间通常以小时计），
