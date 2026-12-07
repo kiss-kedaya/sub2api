@@ -520,6 +520,17 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	go func(scanBuf *sseScannerBuf64K) {
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				var acctID int64
+				if account != nil {
+					acctID = account.ID
+				}
+				logOpenAISSEReaderPanic("messages_anthropic_native", acctID, originalModel, recovered)
+				_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+			}
+		}()
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: scanner.Text()}) {
@@ -639,6 +650,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						flusher.Flush()
 					}
 					return buildResult(), nil
+				}
+				if errors.Is(ev.err, errOpenAISSEPanic) {
+					discardOrClosePartialEvent()
+					return finishIncomplete(errOpenAISSEPanic)
 				}
 				discardOrClosePartialEvent()
 				if clientDisconnected || watch.Gone() {

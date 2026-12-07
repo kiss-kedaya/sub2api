@@ -6538,6 +6538,16 @@
     "mode": "chat",
     "output_cost_per_token": 0.0001
   },
+  "minimax-m4": {
+    "cache_read_input_token_cost": 5e-08,
+    "input_cost_per_token": 8e-07,
+    "litellm_provider": "minimax",
+    "mode": "chat",
+    "output_cost_per_token": 3.1e-06,
+    "source": "https://platform.minimax.io/docs/guides/pricing-paygo",
+    "supports_prompt_caching": true,
+    "supports_reasoning": true
+  },
   "o1-2024-12-17": {
     "cache_read_input_token_cost": 7.5e-06,
     "input_cost_per_token": 1.5e-05,

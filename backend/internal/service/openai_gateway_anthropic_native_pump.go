@@ -51,6 +51,16 @@ func newAnthropicNativeLinePump(scanner *bufio.Scanner, interval time.Duration) 
 	}
 	go func() {
 		defer close(p.events)
+		// Must run before close(p.events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logOpenAISSEReaderPanic("anthropic_native_pump", 0, "", recovered)
+				select {
+				case p.events <- anthropicNativeLineEvent{err: errOpenAISSEPanic}:
+				case <-p.done:
+				}
+			}
+		}()
 		for scanner.Scan() {
 			select {
 			case p.events <- anthropicNativeLineEvent{line: scanner.Text()}:

@@ -894,37 +894,38 @@ func (s *GatewayService) TempUnscheduleRetryableError(ctx context.Context, accou
 
 // GatewayService handles API gateway operations
 type GatewayService struct {
-	accountRepo           AccountRepository
-	groupRepo             GroupRepository
-	usageLogRepo          UsageLogRepository
-	usageBillingRepo      UsageBillingRepository
-	userRepo              UserRepository
-	userSubRepo           UserSubscriptionRepository
-	userGroupRateRepo     UserGroupRateRepository
-	cache                 GatewayCache
-	digestStore           *DigestSessionStore
-	cfg                   *config.Config
-	schedulerSnapshot     *SchedulerSnapshotService
-	routeQuality          *GroupRouteQualityCache
-	billingService        *BillingService
-	rateLimitService      *RateLimitService
-	billingCacheService   *BillingCacheService
-	authCacheInvalidator  atomic.Pointer[APIKeyAuthCacheInvalidator]
-	identityService       *IdentityService
-	httpUpstream          HTTPUpstream
-	deferredService       *DeferredService
-	concurrencyService    *ConcurrencyService
-	claudeTokenProvider   *ClaudeTokenProvider
-	sessionLimitCache     SessionLimitCache // 会话数量限制缓存（Anthropic OAuth/SetupToken 及显式 max_sessions 的 API Key）
-	rpmCache              RPMCache          // RPM 计数缓存（Anthropic OAuth/SetupToken）
-	userGroupRateResolver *userGroupRateResolver
-	userGroupRateCache    *gocache.Cache
-	userGroupRateSF       singleflight.Group
-	modelsListCache       *gocache.Cache
-	modelsListCacheTTL    time.Duration
-	modelsListSF          singleflight.Group
-	platformsListCache    *gocache.Cache
-	platformsListCacheTTL time.Duration
+	accountRepo                AccountRepository
+	groupRepo                  GroupRepository
+	usageLogRepo               UsageLogRepository
+	usageBillingRepo           UsageBillingRepository
+	userRepo                   UserRepository
+	userSubRepo                UserSubscriptionRepository
+	userGroupRateRepo          UserGroupRateRepository
+	cache                      GatewayCache
+	digestStore                *DigestSessionStore
+	cfg                        *config.Config
+	schedulerSnapshot          *SchedulerSnapshotService
+	routeQuality               *GroupRouteQualityCache
+	billingService             *BillingService
+	rateLimitService           *RateLimitService
+	billingCacheService        *BillingCacheService
+	authCacheInvalidator       atomic.Pointer[APIKeyAuthCacheInvalidator]
+	identityService            *IdentityService
+	httpUpstream               HTTPUpstream
+	deferredService            *DeferredService
+	concurrencyService         *ConcurrencyService
+	claudeTokenProvider        *ClaudeTokenProvider
+	sessionLimitCache          SessionLimitCache // 会话数量限制缓存（Anthropic OAuth/SetupToken 及显式 max_sessions 的 API Key）
+	rpmCache                   RPMCache          // RPM 计数缓存（Anthropic OAuth/SetupToken）
+	userGroupRateResolver      *userGroupRateResolver
+	userGroupRateCache         *gocache.Cache
+	userGroupRateSF            singleflight.Group
+	modelsListCache            *gocache.Cache
+	modelsListCacheTTL         time.Duration
+	modelsListSF               singleflight.Group
+	modelAvailabilityDiagCache modelAvailabilityDiagnosisCache
+	platformsListCache         *gocache.Cache
+	platformsListCacheTTL      time.Duration
 	// usageQuotaFlushSF coalesces best-effort platform-quota persistence. Redis
 	// remains the request-time source; the durable write is intentionally bounded
 	// and cannot create one goroutine/transaction per completed request.

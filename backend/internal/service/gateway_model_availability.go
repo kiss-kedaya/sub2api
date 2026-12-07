@@ -36,12 +36,22 @@ type ModelAvailabilityDiagnosis struct {
 // model, so HasModelSupport short-circuits before this matters; callers still
 // guard because persisted rows can be inconsistent.
 func collectAvailableModelKeys(accounts []Account) []string {
-	set := make(map[string]struct{})
+	return collectFilteredAvailableModelKeys(accounts, false)
+}
+
+func collectFilteredAvailableModelKeys(accounts []Account, skipUnmixedAntigravity bool) []string {
+	var set map[string]struct{}
 	for i := range accounts {
+		if skipUnmixedAntigravity && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
+			continue
+		}
 		for key := range accounts[i].GetModelMapping() {
 			key = strings.TrimSpace(key)
 			if key == "" {
 				continue
+			}
+			if set == nil {
+				set = make(map[string]struct{})
 			}
 			set[key] = struct{}{}
 		}
@@ -125,31 +135,32 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 		includeGrouped = true
 	}
 
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
-	if err != nil {
-		// Conservative fallback: pretend everything is fine so the caller
-		// returns 503 (we don't want to flip to 404 just because a lookup
-		// hiccup'd).
-		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
-	}
+	key := newModelAvailabilityDiagnosisCacheKey(ctx, platform, requestedModel, queryGroupID, includeGrouped, true)
+	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
+		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
+		if err != nil {
+			// Conservative fallback: pretend everything is fine so the caller
+			// returns 503 (we don't want to flip to 404 just because a lookup
+			// hiccup'd). Do not cache the failure: the next request retries.
+			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
+		}
 
-	diag := ModelAvailabilityDiagnosis{}
-	eligible := make([]Account, 0, len(accounts))
-	for i := range accounts {
-		if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
-			continue
+		diag := ModelAvailabilityDiagnosis{}
+		for i := range accounts {
+			if useMixed && accounts[i].Platform == PlatformAntigravity && !accounts[i].IsMixedSchedulingEnabled() {
+				continue
+			}
+			diag.HasAccountsInPool = true
+			if s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel) {
+				diag.HasModelSupport = true
+				return diag, true
+			}
 		}
-		eligible = append(eligible, accounts[i])
-		diag.HasAccountsInPool = true
-		if s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel) {
-			diag.HasModelSupport = true
-			return diag
+		if diag.HasAccountsInPool {
+			diag.AvailableModels = collectFilteredAvailableModelKeys(accounts, useMixed)
 		}
-	}
-	if diag.HasAccountsInPool {
-		diag.AvailableModels = collectAvailableModelKeys(eligible)
-	}
-	return diag
+		return diag, true
+	})
 }
 
 func diagnoseModelAvailabilityFromSchedulerSnapshot(

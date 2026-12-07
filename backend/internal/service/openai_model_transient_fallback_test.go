@@ -178,7 +178,7 @@ func TestOpenAIModelTransientFallbackProxyQuarantine(t *testing.T) {
 			svc, _, ctx, groups := newOpenAITransientFallbackFixture(advanced, true, account)
 			pauseOpenAITransientModel(t, svc, account)
 			svc.openaiProxyStreamCircuit = newOpenAIProxyStreamCircuit(openAIProxyStreamCircuitSettings{failureThreshold: 1})
-			svc.openaiProxyStreamCircuit.recordFailure(proxyID, time.Now())
+			svc.openaiProxyStreamCircuit.recordFailure(circuitTestKey(account.ID, proxyID), time.Now())
 			require.True(t, svc.isOpenAIProxyStreamQuarantined(ctx, account))
 			selection, _, err := svc.SelectAccountWithScheduler(ctx, &groups[0].ID, "", "", "model-a", nil, OpenAIUpstreamTransportAny, false)
 			require.NoError(t, err)
