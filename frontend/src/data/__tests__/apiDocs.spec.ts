@@ -254,10 +254,16 @@ describe('public API documentation', () => {
     if (locale === 'zh') {
       expect(serialized).toContain('不会二次叠加扣费')
       expect(serialized).toContain('缓存命中')
+      expect(serialized).toContain('回退按普通输入单价计费')
+      expect(serialized).toContain('message.content 可能省略')
     } else {
       expect(serialized).toContain('never double-counted')
       expect(serialized).toContain('cache-hit')
+      expect(serialized).toContain('falls back to the ordinary input price')
+      expect(serialized).toContain('may omit message.content')
     }
+    const refusalExample = JSON.parse(page.sections.find(section => section.id === 'safety-refusal-formats')!.examples!.json!)
+    expect(refusalExample.messages_refusal.content).toEqual([{ type: 'text', text: '' }])
   })
 
   it('keeps media docs free of prices, real credentials, and private hosts', () => {

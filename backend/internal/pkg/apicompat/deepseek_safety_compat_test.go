@@ -267,6 +267,7 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 			Model: "deepseek-v4.1-flash",
 			Content: []AnthropicContentBlock{
 				{Type: "server_tool_use", ID: "srv_1", Name: "web_search", Input: json.RawMessage(`{"query":"test"}`)},
+				{Type: "server_tool_use", ID: "srv_2", Name: "web_fetch", Input: json.RawMessage(`{"url":"https://example.test"}`)},
 				{Type: "text", Text: ""},
 			},
 			StopReason:  AnthropicStopReasonPtr("refusal"),
@@ -276,14 +277,17 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		resWithExp := AnthropicToResponsesResponse(anthWithExpAndTool)
 		require.Equal(t, "incomplete", resWithExp.Status)
 		require.Equal(t, "content_filter", resWithExp.IncompleteDetails.Reason)
-		require.Len(t, resWithExp.Output, 2)
+		require.Len(t, resWithExp.Output, 2, "web_fetch must not be mis-mapped to web_search_call")
 		require.Equal(t, "web_search_call", resWithExp.Output[0].Type)
+		require.NotNil(t, resWithExp.Output[0].Action)
+		require.Equal(t, "search", resWithExp.Output[0].Action.Type)
+		require.Equal(t, "test", resWithExp.Output[0].Action.Query)
 		require.Equal(t, "message", resWithExp.Output[1].Type)
 		require.Len(t, resWithExp.Output[1].Content, 1)
 		require.Equal(t, "refusal", resWithExp.Output[1].Content[0].Type)
 		require.Equal(t, imageRefusal, resWithExp.Output[1].Content[0].Refusal)
 
-		// Streaming Anthropic -> Responses
+		// Streaming Anthropic -> Responses (verify wire JSON serialization of refusal parts & zero indices)
 		st := NewAnthropicEventToResponsesState()
 		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
 			Type:    "message_start",
@@ -313,6 +317,71 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		require.Equal(t, imageRefusal, terminal.Response.Output[0].Content[0].Refusal)
 		require.NotNil(t, terminal.Response.Usage.OutputTokensDetails)
 		require.Equal(t, 8, terminal.Response.Usage.OutputTokensDetails.SafetyTokens)
+
+		// Verify wire MarshalJSON for refusal events at zero output_index / content_index.
+		stZero := NewAnthropicEventToResponsesState()
+		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:    "message_start",
+			Message: &AnthropicResponse{ID: "msg_stream_zero", Model: "deepseek-v4.1-flash"},
+		}, stZero)
+		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:  "message_delta",
+			Delta: &AnthropicDelta{StopReason: "refusal", StopDetails: &AnthropicStopDetails{Type: "refusal", Explanation: &exp}},
+		}, stZero)
+		zeroEvts := AnthropicEventToResponsesEvents(&AnthropicStreamEvent{Type: "message_stop"}, stZero)
+		seenWire := map[string]map[string]any{}
+		for _, evt := range zeroEvts {
+			raw, err := json.Marshal(evt)
+			require.NoError(t, err)
+			var m map[string]any
+			require.NoError(t, json.Unmarshal(raw, &m))
+			seenWire[evt.Type] = m
+		}
+		partAdded := seenWire["response.content_part.added"]["part"].(map[string]any)
+		require.Equal(t, "refusal", partAdded["type"])
+		require.Equal(t, "", partAdded["refusal"])
+		partDone := seenWire["response.content_part.done"]["part"].(map[string]any)
+		require.Equal(t, "refusal", partDone["type"])
+		require.Equal(t, imageRefusal, partDone["refusal"])
+		refDelta := seenWire["response.refusal.delta"]
+		require.Contains(t, refDelta, "output_index")
+		require.Contains(t, refDelta, "content_index")
+		require.Equal(t, float64(0), refDelta["output_index"])
+		require.Equal(t, float64(0), refDelta["content_index"])
+		require.Equal(t, imageRefusal, refDelta["delta"])
+		refDone := seenWire["response.refusal.done"]
+		require.Contains(t, refDone, "output_index")
+		require.Contains(t, refDone, "content_index")
+		require.Equal(t, float64(0), refDone["output_index"])
+		require.Equal(t, float64(0), refDone["content_index"])
+		require.Equal(t, imageRefusal, refDone["refusal"])
+		itemDone := seenWire["response.output_item.done"]["item"].(map[string]any)
+		itemContent := itemDone["content"].([]any)[0].(map[string]any)
+		require.Equal(t, "refusal", itemContent["type"])
+		require.Equal(t, imageRefusal, itemContent["refusal"])
+		require.NotContains(t, itemContent, "text")
+
+		// Streaming web_search_call sets Action.Type == "search" and skips web_fetch.
+		stSearch := NewAnthropicEventToResponsesState()
+		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:    "message_start",
+			Message: &AnthropicResponse{ID: "msg_ws", Model: "deepseek-v4.1-flash"},
+		}, stSearch)
+		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:         "content_block_start",
+			ContentBlock: &AnthropicContentBlock{Type: "server_tool_use", ID: "srv_f", Name: "web_fetch", Input: json.RawMessage(`{"url":"https://example.test"}`)},
+		}, stSearch)
+		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{Type: "content_block_stop"}, stSearch)
+		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:         "content_block_start",
+			ContentBlock: &AnthropicContentBlock{Type: "server_tool_use", ID: "srv_s", Name: "web_search", Input: json.RawMessage(`{"query":"safety"}`)},
+		}, stSearch)
+		wsStopEvts := AnthropicEventToResponsesEvents(&AnthropicStreamEvent{Type: "content_block_stop"}, stSearch)
+		require.Len(t, wsStopEvts, 1)
+		require.Equal(t, "web_search_call", wsStopEvts[0].Item.Type)
+		require.NotNil(t, wsStopEvts[0].Item.Action)
+		require.Equal(t, "search", wsStopEvts[0].Item.Action.Type)
+		require.Equal(t, "safety", wsStopEvts[0].Item.Action.Query)
 	})
 
 	t.Run("Chat -> Responses non-streaming & streaming content_filter + refusal + safety_tokens", func(t *testing.T) {
@@ -376,6 +445,36 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		require.Equal(t, imageRefusal, terminal.Response.Output[0].Content[0].Refusal)
 		require.NotNil(t, terminal.Response.Usage.OutputTokensDetails)
 		require.Equal(t, 7, terminal.Response.Usage.OutputTokensDetails.SafetyTokens)
+
+		// Streaming Chat -> Responses with tool call followed by refusal must keep [tool, refusal] order.
+		stOrder := NewChatCompletionsToResponsesStreamState("deepseek-v4.1-flash")
+		_ = ChatCompletionsChunkToResponsesEvents(&ChatCompletionsChunk{
+			ID: "chatcmpl-ds-order",
+			Choices: []ChatChunkChoice{{
+				Delta: ChatDelta{
+					ToolCalls: []ChatToolCall{{
+						Index:    intPtr(0),
+						ID:       "call_order_1",
+						Type:     "function",
+						Function: ChatFunctionCall{Name: "lookup", Arguments: `{"q":"a"}`},
+					}},
+				},
+			}},
+		}, stOrder)
+		_ = ChatCompletionsChunkToResponsesEvents(&ChatCompletionsChunk{
+			ID: "chatcmpl-ds-order",
+			Choices: []ChatChunkChoice{{
+				Delta:        ChatDelta{Refusal: &ref},
+				FinishReason: &cf,
+			}},
+		}, stOrder)
+		orderEvts := FinalizeChatCompletionsResponsesStream(stOrder)
+		orderTerm := orderEvts[len(orderEvts)-1]
+		require.Equal(t, "response.incomplete", orderTerm.Type)
+		require.Len(t, orderTerm.Response.Output, 2)
+		require.Equal(t, "function_call", orderTerm.Response.Output[0].Type, "tool call at output_index=0 must precede refusal")
+		require.Equal(t, "message", orderTerm.Response.Output[1].Type, "refusal at output_index=1 must follow tool call")
+		require.Equal(t, "refusal", orderTerm.Response.Output[1].Content[0].Type)
 	})
 
 	t.Run("Responses -> Chat passes safety_tokens and backfills terminal refusal when no prior delta", func(t *testing.T) {
@@ -436,4 +535,32 @@ func TestBufferedResponseAccumulatorNeverReinjectsOnContentFilter(t *testing.T) 
 	}
 	acc.SupplementResponseOutput(resp)
 	require.Empty(t, resp.Output, "SupplementResponseOutput must NEVER re-inject cleared text/thinking on content_filter")
+
+	// When a content_filter response retains a function_call with empty arguments,
+	// SupplementResponseOutput must still repair arguments from streamed deltas.
+	accTool := NewBufferedResponseAccumulator()
+	accTool.ProcessEvent(&ResponsesStreamEvent{
+		Type:        "response.output_item.added",
+		OutputIndex: 0,
+		Item:        &ResponsesOutput{Type: "function_call", CallID: "call_cf_1", Name: "lookup"},
+	})
+	accTool.ProcessEvent(&ResponsesStreamEvent{
+		Type:        "response.function_call_arguments.delta",
+		OutputIndex: 0,
+		CallID:      "call_cf_1",
+		Delta:       `{"id":42}`,
+	})
+	respWithTool := &ResponsesResponse{
+		ID:                "resp_cf_tool",
+		Status:            "incomplete",
+		IncompleteDetails: &ResponsesIncompleteDetails{Reason: "content_filter"},
+		Output: []ResponsesOutput{{
+			Type:   "function_call",
+			CallID: "call_cf_1",
+			Name:   "lookup",
+		}},
+	}
+	accTool.SupplementResponseOutput(respWithTool)
+	require.Len(t, respWithTool.Output, 1)
+	require.Equal(t, `{"id":42}`, respWithTool.Output[0].Arguments)
 }

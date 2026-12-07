@@ -834,10 +834,10 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 	if resp == nil {
 		return
 	}
-	if resp.Status == "incomplete" && resp.IncompleteDetails != nil && resp.IncompleteDetails.Reason == "content_filter" {
-		return
-	}
 	if len(resp.Output) == 0 {
+		if resp.Status == "incomplete" && resp.IncompleteDetails != nil && resp.IncompleteDetails.Reason == "content_filter" {
+			return
+		}
 		if a.HasContent() {
 			resp.Output = a.BuildOutput()
 		}

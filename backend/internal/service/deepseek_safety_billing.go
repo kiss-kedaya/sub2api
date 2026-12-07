@@ -31,22 +31,25 @@ const (
 )
 
 type deepSeekSafetyRequestMeta struct {
-	RequestBody      []byte
-	OriginalModel    string
-	BillingModel     string
-	UpstreamModel    string
-	UpstreamEndpoint string
-	Stream           bool
-	StartTime        time.Time
-	ReasoningEffort  *string
-	ServiceTier      *string
-	Passthrough      bool
+	RequestBody          []byte
+	OriginalModel        string
+	BillingModel         string
+	UpstreamModel        string
+	UpstreamEndpoint     string
+	Stream               bool
+	HasStream            bool
+	EstimatedInputTokens int
+	StartTime            time.Time
+	ReasoningEffort      *string
+	ServiceTier          *string
+	Passthrough          bool
 }
 
 func stashDeepSeekSafetyRequestMeta(c *gin.Context, meta deepSeekSafetyRequestMeta) {
 	if c == nil {
 		return
 	}
+	meta.HasStream = true
 	c.Set(deepSeekSafetyRequestMetaContextKey, meta)
 }
 
@@ -122,7 +125,54 @@ func isDeepSeekSafetyInputBlocked400(account *Account, billingModel, upstreamMod
 	return isDeepSeekModelID(billingModel) || isDeepSeekModelID(upstreamModel)
 }
 
-func extractDeepSeekSafety400InputTokens(respBody, requestBody []byte, c *gin.Context, account *Account) (tokens int, upstreamReported bool) {
+// extractDeepSeekSafety400UsageInputTokens extracts total input tokens from a
+// 400 JSON error body's usage object when present, handling both:
+//   - Anthropic-style exclusive usage (input_tokens excludes cache_read /
+//     cache_creation, so total = input_tokens + cache_read + cache_creation), and
+//   - OpenAI/Responses/DeepSeek-style inclusive usage (prompt_tokens / input_tokens
+//     already include cached tokens; or prompt_cache_hit + prompt_cache_miss).
+func extractDeepSeekSafety400UsageInputTokens(respBody []byte) (int, bool) {
+	if len(respBody) == 0 || !gjson.ValidBytes(respBody) {
+		return 0, false
+	}
+	usageNode := gjson.GetBytes(respBody, "usage")
+	if !usageNode.Exists() || !usageNode.IsObject() {
+		usageNode = gjson.GetBytes(respBody, "response.usage")
+	}
+	if !usageNode.Exists() || !usageNode.IsObject() {
+		return 0, false
+	}
+	promptTokens := int(usageNode.Get("prompt_tokens").Int())
+	inputTokens := int(usageNode.Get("input_tokens").Int())
+	cacheRead := int(usageNode.Get("cache_read_input_tokens").Int())
+	cacheCreate := int(usageNode.Get("cache_creation_input_tokens").Int())
+	hit := int(usageNode.Get("prompt_cache_hit_tokens").Int())
+	miss := int(usageNode.Get("prompt_cache_miss_tokens").Int())
+	hasOpenAICachedDetails := usageNode.Get("input_tokens_details.cached_tokens").Exists() ||
+		usageNode.Get("prompt_tokens_details.cached_tokens").Exists()
+
+	if promptTokens > 0 {
+		return promptTokens, true
+	}
+	if hit > 0 || miss > 0 {
+		if total := max(hit, 0) + max(miss, 0); total > 0 {
+			return total, true
+		}
+	}
+	// Anthropic-style exclusive usage: input_tokens does NOT include
+	// cache_read_input_tokens or cache_creation_input_tokens.
+	if (cacheRead > 0 || cacheCreate > 0) && !hasOpenAICachedDetails {
+		total := max(inputTokens, 0) + max(cacheRead, 0) + max(cacheCreate, 0)
+		if total > 0 {
+			return total, true
+		}
+	}
+	if inputTokens > 0 {
+		if totalCache := max(cacheRead, 0) + max(cacheCreate, 0); inputTokens < totalCache {
+			return inputTokens + totalCache, true
+		}
+		return inputTokens, true
+	}
 	if usage, ok := extractOpenAIUsageFromJSONBytes(respBody); ok {
 		n := usage.InputTokens
 		if n <= 0 {
@@ -132,10 +182,20 @@ func extractDeepSeekSafety400InputTokens(respBody, requestBody []byte, c *gin.Co
 			return n, true
 		}
 	}
+	return 0, false
+}
+
+func extractDeepSeekSafety400InputTokens(respBody, requestBody []byte, c *gin.Context, account *Account, fallbackEstimatedTokens int) (tokens int, upstreamReported bool) {
+	if n, ok := extractDeepSeekSafety400UsageInputTokens(respBody); ok && n > 0 {
+		return n, true
+	}
 	if len(requestBody) > 0 {
 		if est := estimateRequestInputTokens(requestBody); est > 0 {
 			return est, false
 		}
+	}
+	if fallbackEstimatedTokens > 0 {
+		return fallbackEstimatedTokens, false
 	}
 	if stash := compatUpstreamStashFor(c, account); stash.estimatedInputTokens > 0 {
 		return stash.estimatedInputTokens, false
@@ -155,7 +215,7 @@ func buildDeepSeekSafety400BillingResult(
 	if len(reqBody) == 0 {
 		reqBody = requestBody
 	}
-	inputTokens, _ := extractDeepSeekSafety400InputTokens(respBody, reqBody, c, account)
+	inputTokens, _ := extractDeepSeekSafety400InputTokens(respBody, reqBody, c, account, meta.EstimatedInputTokens)
 
 	bodyModel := ""
 	if len(reqBody) > 0 && gjson.ValidBytes(reqBody) {
@@ -170,7 +230,7 @@ func buildDeepSeekSafety400BillingResult(
 		upstreamEndpoint = GetActualOpenAIUpstreamEndpoint(c)
 	}
 	stream := meta.Stream
-	if !stream && len(reqBody) > 0 && gjson.ValidBytes(reqBody) {
+	if !meta.HasStream && len(reqBody) > 0 && gjson.ValidBytes(reqBody) {
 		stream = gjson.GetBytes(reqBody, "stream").Bool()
 	}
 

@@ -887,7 +887,12 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			meta.BillingModel = firstNonEmpty(meta.BillingModel, billingModel)
 			meta.UpstreamModel = firstNonEmpty(meta.UpstreamModel, upstreamModel)
 			return s.handleDeepSeekSafetyInputBlocked400(c, resp, account, requestBody, body, meta, func(c *gin.Context, clientMsg string) {
-				writeOpenAIUpstreamClientError(c, http.StatusBadRequest, body, clientMsg)
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": gin.H{
+						"type":    "invalid_request_error",
+						"message": ClientUpstreamErrorMessageForContext(c, clientMsg),
+					},
+				})
 			})
 		}
 	}

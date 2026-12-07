@@ -74,10 +74,13 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 				Status:    "completed",
 			})
 		case "server_tool_use":
+			if block.Name != "web_search" {
+				continue
+			}
 			outputs = append(outputs, ResponsesOutput{
 				Type:   "web_search_call",
 				ID:     generateItemID(),
-				Action: &WebSearchAction{Query: extractWebSearchQuery(block.Input)},
+				Action: &WebSearchAction{Type: "search", Query: extractWebSearchQuery(block.Input)},
 				Status: "completed",
 			})
 		}
@@ -417,7 +420,7 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 		// 配套的 web_search_tool_result 块静默消费（结果已并入文本输出）。回程与
 		// Responses→Anthropic 的 resToAnthHandleWebSearchDone 双向对称，claude 客户端
 		// 回放会话时搜索历史不再被剥掉。
-		if evt.ContentBlock.Type == "web_search_tool_result" {
+		if evt.ContentBlock.Type == "web_search_tool_result" || evt.ContentBlock.Name != "web_search" {
 			return nil
 		}
 		events = append(events, closeCurrentResponsesItem(state)...)
@@ -746,7 +749,7 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 		}
 		item.Arguments = args
 	case "web_search_call":
-		item.Action = &WebSearchAction{Query: state.CurrentSummary}
+		item.Action = &WebSearchAction{Type: "search", Query: state.CurrentSummary}
 	case "reasoning":
 		if state.CurrentSummary != "" {
 			item.Content = []ResponsesContentPart{{Type: "reasoning_text", Text: state.CurrentSummary}}

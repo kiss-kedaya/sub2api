@@ -154,7 +154,7 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 		if clientErr := openAIClientErr(clientCtx); clientErr != nil {
 			return nil, clientErr
 		}
-		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
+		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel); foErr != nil {
 			return nil, foErr
 		}
 		if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
@@ -167,6 +167,7 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 				UpstreamModel:    upstreamModel,
 				UpstreamEndpoint: "/v1/messages",
 				Stream:           clientStream,
+				HasStream:        true,
 				StartTime:        startTime,
 				ReasoningEffort:  reasoningEffort,
 			}, func(c *gin.Context, clientMsg string) {

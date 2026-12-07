@@ -107,8 +107,13 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	respBody []byte,
 	upstreamMsg string,
 	upstreamModel string,
+	extraBillingModels ...string,
 ) *UpstreamFailoverError {
-	if isDeepSeekSafetyInputBlocked400(account, upstreamModel, upstreamModel, resp.StatusCode, respBody) {
+	billingModel := upstreamModel
+	if len(extraBillingModels) > 0 && strings.TrimSpace(extraBillingModels[0]) != "" {
+		billingModel = strings.TrimSpace(extraBillingModels[0])
+	}
+	if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
 		return nil
 	}
 	if IsGlobalIPBlacklistResponse(respBody) {

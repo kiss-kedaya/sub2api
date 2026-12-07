@@ -113,7 +113,9 @@ func routePath(r *http.Request) bool {
 	if path == "/v1/responses" || path == "/responses" {
 		return r.Method == "POST" || r.Method == "GET"
 	}
-	return r.Method == "POST" && (path == "/v1/messages" || path == "/messages" || path == "/v1/chat/completions" || path == "/chat/completions")
+	return r.Method == "POST" && (path == "/v1/messages" || path == "/messages" ||
+		path == "/anthropic/v1/messages" || path == "/anthropic/messages" ||
+		path == "/v1/chat/completions" || path == "/chat/completions")
 }
 func (m *Manager) Route(c *gin.Context, keyID int64, clientIP string) {
 	if m.runtime.Gateway || keyID <= 0 || !routePath(c.Request) {

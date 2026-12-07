@@ -2561,20 +2561,7 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 
 func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutput {
 	outputs := []ResponsesOutput{}
-	if state.FinishReason == "content_filter" {
-		if refusal := state.Refusal.String(); refusal != "" {
-			outputs = append(outputs, ResponsesOutput{
-				Type: "message",
-				ID:   nonEmpty(state.RefusalItemID, generateItemID()),
-				Role: "assistant",
-				Content: []ResponsesContentPart{{
-					Type:    "refusal",
-					Refusal: refusal,
-				}},
-				Status: "completed",
-			})
-		}
-	} else {
+	if state.FinishReason != "content_filter" {
 		if state.Reasoning.Len() > 0 {
 			outputs = append(outputs, ResponsesOutput{
 				Type: "reasoning",
@@ -2660,6 +2647,22 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			Arguments: arguments,
 			Status:    "completed",
 		})
+	}
+	// Preserve streamed item order: FinalizeChatCompletionsToResponsesStream
+	// allocates the refusal item's output_index after all streamed tool calls.
+	if state.FinishReason == "content_filter" {
+		if refusal := state.Refusal.String(); refusal != "" {
+			outputs = append(outputs, ResponsesOutput{
+				Type: "message",
+				ID:   nonEmpty(state.RefusalItemID, generateItemID()),
+				Role: "assistant",
+				Content: []ResponsesContentPart{{
+					Type:    "refusal",
+					Refusal: refusal,
+				}},
+				Status: "completed",
+			})
+		}
 	}
 	return outputs
 }

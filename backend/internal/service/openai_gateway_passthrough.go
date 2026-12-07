@@ -670,7 +670,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// 透传模式默认保持原样代理；容量错误以及 API-key 上游的瞬时
 			// 5xx 应先触发多账号 failover，且此时尚未写入下游响应。
 			// probeBody 已在上方任务探测时读取过一次，直接复用避免重复读取。
-			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody) {
+			if shouldFailoverOpenAIPassthroughResponse(account, resp.StatusCode, probeBody, reqModel, upstreamPassthroughModel) {
 				return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 			}
 			stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
@@ -732,20 +732,21 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
 					_ = resp.Body.Close()
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody) {
+					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody, reqModel, upstreamPassthroughModel) {
 						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 					}
 					stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
-						RequestBody:      body,
-						OriginalModel:    reqModel,
-						BillingModel:     reqModel,
-						UpstreamModel:    upstreamPassthroughModel,
-						UpstreamEndpoint: responsesEndpoint,
-						Stream:           reqStream,
-						StartTime:        startTime,
-						ReasoningEffort:  reasoningEffort,
-						ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, serviceTier),
-						Passthrough:      true,
+						RequestBody:          body,
+						OriginalModel:        reqModel,
+						BillingModel:         reqModel,
+						UpstreamModel:        upstreamPassthroughModel,
+						UpstreamEndpoint:     responsesEndpoint,
+						Stream:               reqStream,
+						EstimatedInputTokens: estimatedInputTokens,
+						StartTime:            startTime,
+						ReasoningEffort:      reasoningEffort,
+						ServiceTier:          resolvedOpenAIUpstreamServiceTier(c, serviceTier),
+						Passthrough:          true,
 					})
 					return s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 				}
@@ -829,20 +830,21 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
 					_ = resp.Body.Close()
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody) {
+					if shouldFailoverOpenAIPassthroughResponse(account, compactResp.StatusCode, compactBody, reqModel, upstreamPassthroughModel) {
 						return nil, s.handleFailoverErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 					}
 					stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
-						RequestBody:      body,
-						OriginalModel:    reqModel,
-						BillingModel:     reqModel,
-						UpstreamModel:    upstreamPassthroughModel,
-						UpstreamEndpoint: responsesEndpoint,
-						Stream:           reqStream,
-						StartTime:        startTime,
-						ReasoningEffort:  reasoningEffort,
-						ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, serviceTier),
-						Passthrough:      true,
+						RequestBody:          body,
+						OriginalModel:        reqModel,
+						BillingModel:         reqModel,
+						UpstreamModel:        upstreamPassthroughModel,
+						UpstreamEndpoint:     responsesEndpoint,
+						Stream:               reqStream,
+						EstimatedInputTokens: estimatedInputTokens,
+						StartTime:            startTime,
+						ReasoningEffort:      reasoningEffort,
+						ServiceTier:          resolvedOpenAIUpstreamServiceTier(c, serviceTier),
+						Passthrough:          true,
 					})
 					return s.handleErrorResponsePassthrough(ctx, compactResp, c, account, body, compactBody)
 				}
@@ -1134,7 +1136,7 @@ func stripOpenAILegacyResponsesBeta(headers http.Header) {
 	}
 }
 
-func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, responseBody []byte) bool {
+func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, responseBody []byte, models ...string) bool {
 	if account.IsCopilotSDKEnabled() {
 		return false
 	}
@@ -1144,7 +1146,14 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isOpenAIContextWindowError("", responseBody) {
 		return false
 	}
-	if statusCode == http.StatusBadRequest && isDeepSeekContentExistsRiskBody(responseBody) {
+	billingModel, upstreamModel := "", ""
+	if len(models) > 0 {
+		billingModel = models[0]
+	}
+	if len(models) > 1 {
+		upstreamModel = models[1]
+	}
+	if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, statusCode, responseBody) {
 		return false
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {

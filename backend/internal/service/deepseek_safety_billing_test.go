@@ -270,8 +270,10 @@ func TestDeepSeekSafetyContentExistsRisk400_DetectionAndZeroPenaltyGuards(t *tes
 	invalidLevelBody := []byte(`{"error":{"message":"safety_check: level must be low or high","type":"invalid_request_error","param":"","code":"invalid_request_error"}}`)
 
 	dsAcc := newDeepSeekSafetyTestAccount(APIProtocolResponses)
-	dsAcc.Extra["pool_mode"] = true
-	dsAcc.Extra["pool_mode_retry_statuses"] = []int{400, 429, 500}
+	dsAcc.Credentials["pool_mode"] = true
+	dsAcc.Credentials["pool_mode_retry_status_codes"] = []any{400, 429, 500}
+	require.True(t, dsAcc.IsPoolMode())
+	require.True(t, dsAcc.IsPoolModeRetryableStatus(http.StatusBadRequest))
 	openaiAcc := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
 	grokAcc := &Account{ID: 2, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
 	anthAcc := &Account{ID: 3, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true}
@@ -287,20 +289,35 @@ func TestDeepSeekSafetyContentExistsRisk400_DetectionAndZeroPenaltyGuards(t *tes
 	// Non-error echoed JSON field must never false-match.
 	require.False(t, isDeepSeekSafetyInputBlocked400(dsAcc, "deepseek-v4.1-flash", "deepseek-v4.1-flash", 400, []byte(`{"input":"Content Exists Risk","error":{"message":"invalid json"}}`)))
 
-	// Zero-failover guards (even with FailoverOn400=true and pool_mode!)
-	class := ClassifyUpstreamFailure(http.StatusBadRequest, nil, riskBody, nil)
-	require.Equal(t, UpstreamFailureClient, class.Kind)
-	require.False(t, class.Failover)
-	require.False(t, class.SameAccountRetry)
-	require.False(t, class.PunishAccount)
-	require.False(t, ShouldFailoverUpstreamResponse(http.StatusBadRequest, nil, riskBody, true))
-	require.False(t, PoolModeSameAccountRetry(dsAcc, http.StatusBadRequest, nil, riskBody))
-	require.False(t, shouldFailoverOpenAIPassthroughResponse(dsAcc, http.StatusBadRequest, riskBody))
-
+	// DeepSeek 400 zero-failover guards (even with FailoverOn400=true and pool_mode!)
+	compatRiskBody := []byte(`{"error":{"message":"Content Exists Risk in tool_result"}}`)
+	require.False(t, shouldFailoverOpenAIPassthroughResponse(dsAcc, http.StatusBadRequest, riskBody, "deepseek-v4.1-flash", "deepseek-v4.1-flash"))
+	require.False(t, shouldFailoverOpenAIPassthroughResponse(dsAcc, http.StatusBadRequest, compatRiskBody, "deepseek-v4.1-flash", "deepseek-v4.1-flash"))
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{FailoverOn400: true}}}
-	require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(dsAcc, http.StatusBadRequest, "Content Exists Risk", riskBody))
-	resp := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}}
-	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, dsAcc, resp, riskBody, "Content Exists Risk", "deepseek-v4.1-flash"))
+	resp400 := &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}}
+	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, dsAcc, resp400, riskBody, "Content Exists Risk", "deepseek-v4.1-flash", "deepseek-v4.1-flash"))
+	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, dsAcc, resp400, compatRiskBody, "Content Exists Risk", "deepseek-v4.1-flash", "deepseek-v4.1-flash"))
+
+	// Non-DeepSeek upstream returning "Content Exists Risk" on 400/403/502/503 MUST still fail over
+	// and MUST NOT be misclassified as a DeepSeek safety 400 or converted from 5xx to 400.
+	require.True(t, ShouldFailoverUpstreamResponse(http.StatusBadGateway, nil, riskBody, false))
+	require.True(t, ShouldFailoverUpstreamResponse(http.StatusBadRequest, nil, compatRiskBody, true))
+	require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(openaiAcc, http.StatusBadRequest, "Content Exists Risk", compatRiskBody))
+	require.NotNil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, openaiAcc, resp400, compatRiskBody, "Content Exists Risk", "gpt-5", "gpt-5"))
+	resp502 := &http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}}
+	require.NotNil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, openaiAcc, resp502, riskBody, "Content Exists Risk", "gpt-5", "gpt-5"))
+	require.NotNil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, dsAcc, resp502, riskBody, "Content Exists Risk", "deepseek-v4.1-flash", "deepseek-v4.1-flash"))
+	deactivated403 := []byte(`{"error":{"message":"Content Exists Risk","code":"deactivated_workspace"}}`)
+	require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(openaiAcc, http.StatusForbidden, "Content Exists Risk", deactivated403))
+	require.True(t, shouldFailoverOpenAIPassthroughResponse(openaiAcc, http.StatusForbidden, deactivated403, "gpt-5", "gpt-5"))
+	require.NotEqual(t, UpstreamFailureClient, ClassifyUpstreamFailure(http.StatusBadGateway, nil, riskBody, nil).Kind)
+	openaiPoolAcc := &Account{
+		ID: 4, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{"pool_mode": true, "pool_mode_retry_status_codes": []any{400}},
+	}
+	require.True(t, openaiPoolAcc.IsPoolMode())
+	require.True(t, openaiPoolAcc.IsPoolModeRetryableStatus(http.StatusBadRequest))
+	require.True(t, shouldFailoverOpenAIPassthroughResponse(openaiPoolAcc, http.StatusBadRequest, riskBody, "gpt-5", "gpt-5"))
 
 	// Zero sticky eviction and zero API-key health failure
 	cache := &failedAffinityCacheStub{}
@@ -311,8 +328,8 @@ func TestDeepSeekSafetyContentExistsRisk400_DetectionAndZeroPenaltyGuards(t *tes
 }
 
 func TestDeepSeekSafetyContentExistsRisk400_AllProtocolsBillableAndSanitized(t *testing.T) {
-	// Include secret/host noise in upstream error to verify zero leakage to client.
-	leakedRiskBody := `{"error":{"message":"Content Exists Risk (from https://internal-node.secret.local:8443/v1 request_id=abc123)","type":"invalid_request_error","code":"invalid_request_error"}}`
+	// Include secret/host/param/code noise in upstream error to verify zero leakage to client.
+	leakedRiskBody := `{"error":{"message":"Content Exists Risk (from https://internal-node.secret.local:8443/v1 request_id=abc123)","type":"invalid_request_error","param":"secret_internal_param","code":"internal_upstream_code"}}`
 	riskWithUsageBody := `{"error":{"message":"Content Exists Risk","type":"invalid_request_error"},"usage":{"prompt_tokens":321,"completion_tokens":0}}`
 	invalidLevelBody := `{"error":{"message":"safety_check: level must be low or high","type":"invalid_request_error"}}`
 
@@ -449,6 +466,9 @@ func TestDeepSeekSafetyContentExistsRisk400_AllProtocolsBillableAndSanitized(t *
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			require.Contains(t, rec.Body.String(), "Content Exists Risk")
 			require.NotContains(t, rec.Body.String(), "internal-node.secret.local", "must not leak upstream host")
+			require.NotContains(t, rec.Body.String(), "secret_internal_param", "must not leak raw upstream error.param")
+			require.NotContains(t, rec.Body.String(), "internal_upstream_code", "must not leak raw upstream error.code")
+			require.False(t, result.Stream, "non-streaming client request must preserve Stream=false even when upstream forces streaming")
 			require.True(t, acc.Schedulable)
 			require.Nil(t, acc.TempUnschedulableUntil)
 			require.Equal(t, StatusActive, acc.Status)
@@ -657,4 +677,119 @@ func TestDeepSeekSafetyContentExistsRisk400_FullBillingLedgerAndFallback(t *test
 		require.InDelta(t, wantCost, wallet.lastTeamActual, 1e-12)
 		wallet.mu.Unlock()
 	})
+}
+
+func TestDeepSeekSafety400InputTokenExtraction_AnthropicExclusiveAndEstimatedFallback(t *testing.T) {
+	// Anthropic-style exclusive usage: input_tokens excludes cache_read & cache_creation.
+	anth400 := []byte(`{"error":{"type":"invalid_request_error","message":"Content Exists Risk"},"usage":{"input_tokens":100,"cache_read_input_tokens":250,"cache_creation_input_tokens":50,"output_tokens":0}}`)
+	n, reported := extractDeepSeekSafety400InputTokens(anth400, nil, nil, nil, 0)
+	require.True(t, reported)
+	require.Equal(t, 400, n, "Anthropic exclusive usage must sum input_tokens + cache_read + cache_creation")
+
+	// OpenAI-style inclusive usage: input_tokens already includes cached_tokens.
+	openai400 := []byte(`{"error":{"type":"invalid_request_error","message":"Content Exists Risk"},"usage":{"input_tokens":350,"input_tokens_details":{"cached_tokens":250},"output_tokens":0}}`)
+	n2, reported2 := extractDeepSeekSafety400InputTokens(openai400, nil, nil, nil, 0)
+	require.True(t, reported2)
+	require.Equal(t, 350, n2, "OpenAI inclusive usage must not double-count cached_tokens")
+
+	// Released RequestBody (nil) must fall back to stashed EstimatedInputTokens rather than 0.
+	noUsage400 := []byte(`{"error":{"type":"invalid_request_error","message":"Content Exists Risk"}}`)
+	res := buildDeepSeekSafety400BillingResult(nil, nil, newDeepSeekSafetyTestAccount(APIProtocolResponses), nil, noUsage400, deepSeekSafetyRequestMeta{
+		OriginalModel:        "deepseek-v4.1-flash",
+		BillingModel:         "deepseek-v4.1-flash",
+		UpstreamModel:        "deepseek-v4.1-flash",
+		Stream:               false,
+		HasStream:            true,
+		EstimatedInputTokens: 432,
+	})
+	require.Equal(t, 432, res.Usage.InputTokens)
+	require.Equal(t, 432, res.Usage.CacheReadInputTokens)
+	require.False(t, res.Stream)
+}
+
+func TestDeepSeekSafetyHostedSearch_400RiskBillingAndContentFilterOutput(t *testing.T) {
+	t.Run("400 Content Exists Risk on hosted search continuation preserves billing and ErrDeepSeekContentExistsRisk", func(t *testing.T) {
+		risk400 := `{"error":{"message":"Content Exists Risk","type":"invalid_request_error"}}`
+		upstream := &hostedSearchUpstream{
+			modelResponses: [][]byte{
+				hostedSearchResponse("resp_search_1", 100, 20, hostedSearchCall()),
+				[]byte(risk400),
+			},
+			searchResponse: `{"results":[{"title":"Docs","url":"https://example.test/doc","summary":"summary"}]}`,
+		}
+		// Wrap upstream so the 2nd model round returns HTTP 400.
+		round := 0
+		wrapped := &hostedSearchStatusOverrideUpstream{
+			inner: upstream,
+			modelStatus: func(callIdx int) int {
+				round = callIdx
+				if callIdx == 1 {
+					return http.StatusBadRequest
+				}
+				return http.StatusOK
+			},
+		}
+		svc, c, rec, account, body := hostedSearchFixture(t, upstream, false, "auto", false)
+		svc.httpUpstream = wrapped
+		result, err := svc.Forward(context.Background(), c, account, body)
+		require.Equal(t, 1, round)
+		require.ErrorIs(t, err, ErrDeepSeekContentExistsRisk, "hosted search must preserve ErrDeepSeekContentExistsRisk")
+		require.NotNil(t, result)
+		require.False(t, result.NonBillableUpstreamError, "400 Content Exists Risk must stay billable (including prior search)")
+		require.Equal(t, 1, result.SearchCount)
+		require.Positive(t, result.Usage.CacheReadInputTokens)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), "Content Exists Risk")
+	})
+
+	t.Run("content_filter incomplete terminal serializes empty output array and strips draft message/reasoning", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		state := &deepSeekHostedSearchState{
+			c:      c,
+			stream: false,
+			outputs: []json.RawMessage{
+				json.RawMessage(`{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"secret thought"}]}`),
+				json.RawMessage(`{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"draft answer"}]}`),
+			},
+		}
+		writer := &deepSeekHostedRoundWriter{
+			ResponseWriter: c.Writer,
+			state:          state,
+			header:         http.Header{"Content-Type": {"application/json"}},
+			status:         http.StatusOK,
+			response:       []byte(`{"id":"resp_cf_hs","object":"response","status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}`),
+		}
+		require.NoError(t, state.writeFinal(writer))
+		require.True(t, gjson.Valid(rec.Body.String()))
+		require.Equal(t, "[]", gjson.Get(rec.Body.String(), "output").Raw, "content_filter output must be [] (never null and never leaked draft)")
+	})
+}
+
+type hostedSearchStatusOverrideUpstream struct {
+	inner       *hostedSearchUpstream
+	modelStatus func(callIdx int) int
+	modelCalls  int
+}
+
+func (u *hostedSearchStatusOverrideUpstream) Do(req *http.Request, proxy string, id int64, concurrency int) (*http.Response, error) {
+	isModel := !strings.HasSuffix(req.URL.Path, "/tools/search") && !strings.HasSuffix(req.URL.Path, "/tools/fetch")
+	idx := u.modelCalls
+	if isModel {
+		u.modelCalls++
+	}
+	resp, err := u.inner.Do(req, proxy, id, concurrency)
+	if err != nil {
+		return nil, err
+	}
+	if isModel && u.modelStatus != nil {
+		resp.StatusCode = u.modelStatus(idx)
+	}
+	return resp, nil
+}
+
+func (u *hostedSearchStatusOverrideUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxy, id, concurrency)
 }

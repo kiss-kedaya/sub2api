@@ -167,11 +167,11 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		if clientErr := openAIClientErr(clientCtx); clientErr != nil {
 			return nil, clientErr
 		}
-		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
+		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel); foErr != nil {
 			return nil, foErr
 		}
 		stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
-			RequestBody:      body,
+			RequestBody:      chatBody,
 			OriginalModel:    originalModel,
 			BillingModel:     billingModel,
 			UpstreamModel:    upstreamModel,
