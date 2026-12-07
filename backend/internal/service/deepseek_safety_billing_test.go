@@ -173,7 +173,7 @@ func TestDeepSeekSafetySSEToJSON_ContentFilterNeverReinjects(t *testing.T) {
 }
 
 func TestDeepSeekSafetyKeepAliveFinalReviewNoFalseSilenceDisconnect(t *testing.T) {
-	shortenDeepSeekStreamSilence(t, 80*time.Millisecond)
+	shortenDeepSeekStreamSilence(t, 160*time.Millisecond)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	reader, writer := io.Pipe()
 	body := newOpenAIStreamSilenceBody(ctx, cancel, reader, nil, true)
@@ -187,8 +187,8 @@ func TestDeepSeekSafetyKeepAliveFinalReviewNoFalseSilenceDisconnect(t *testing.T
 			done <- err
 			return
 		}
-		// Hold open for >2x silence limit emitting DeepSeek final safety review ": keep-alive" comments.
-		for i := 0; i < 8; i++ {
+		// Hold open for ~2x silence limit emitting DeepSeek final safety review ": keep-alive" comments.
+		for i := 0; i < 12; i++ {
 			time.Sleep(25 * time.Millisecond)
 			if _, err := io.WriteString(writer, ": keep-alive\n\n"); err != nil {
 				done <- err

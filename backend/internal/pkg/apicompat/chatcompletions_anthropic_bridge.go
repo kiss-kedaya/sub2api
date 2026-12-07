@@ -502,9 +502,19 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 			stopReason := chatFinishReasonToAnthropicStopReason(choice.FinishReason, out.Content)
 			out.StopReason = AnthropicStopReasonPtr(stopReason)
 			if stopReason == "refusal" {
-				if !containsAnthropicTextBlock(out.Content) {
-					out.Content = append(out.Content, AnthropicContentBlock{Type: "text", Text: ""})
+				// DeepSeek safety moderation clears thinking and draft text on
+				// refusal (including reasoning_content-only fallback drafts)
+				// while preserving executed tool blocks and emitting a single
+				// empty text block alongside stop_details.
+				preserved := make([]AnthropicContentBlock, 0, len(out.Content)+1)
+				for _, blk := range out.Content {
+					if blk.Type == "text" || blk.Type == "thinking" {
+						continue
+					}
+					preserved = append(preserved, blk)
 				}
+				preserved = append(preserved, AnthropicContentBlock{Type: "text", Text: ""})
+				out.Content = preserved
 				out.StopDetails = newAnthropicRefusalStopDetails(choice.Message.Refusal)
 			}
 			// "length" → "max_tokens" is handled by chatFinishReasonToAnthropicStopReason;

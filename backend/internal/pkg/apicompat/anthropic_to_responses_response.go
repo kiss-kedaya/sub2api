@@ -434,6 +434,12 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 		state.CurrentName = evt.ContentBlock.Name
 		// Input 是 server_tool_use 的 query 载荷（{"query": "..."}）。
 		state.CurrentSummary = extractWebSearchQuery(evt.ContentBlock.Input)
+
+	default:
+		// Any unrecognized block type is skipped as a unit so its subsequent
+		// deltas and content_block_stop never disturb an open prior item.
+		state.SkippingBlock = true
+		return nil
 	}
 
 	return events
@@ -470,7 +476,7 @@ func anthToResHandleContentBlockDelta(evt *AnthropicStreamEvent, state *Anthropi
 		})}
 
 	case "input_json_delta":
-		if evt.Delta.PartialJSON == "" {
+		if evt.Delta.PartialJSON == "" || state.CurrentItemType != "function_call" {
 			return nil
 		}
 		// A real delta supersedes whatever content_block_start carried; keeping

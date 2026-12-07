@@ -208,6 +208,51 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		require.NotNil(t, anth.Usage.OutputTokensDetails)
 		require.Equal(t, 9, anth.Usage.OutputTokensDetails.SafetyTokens)
 
+		// Reasoning-only content_filter refusal must strip thinking & draft text
+		// (never leaking reasoning_content fallback into HTTP 200 response),
+		// while preserving executed tool_use blocks and emitting one empty text block.
+		ccReasoningRefusal := &ChatCompletionsResponse{
+			ID:    "chatcmpl-ds-reasoning-refusal",
+			Model: "deepseek-v4.1-flash",
+			Choices: []ChatChoice{{
+				Index: 0,
+				Message: ChatMessage{
+					Role:             "assistant",
+					Content:          json.RawMessage(`""`),
+					ReasoningContent: "moderated hidden chain of thought",
+					Refusal:          imageRefusal,
+				},
+				FinishReason: "content_filter",
+			}},
+		}
+		anthReasoningRefusal := ChatCompletionsResponseToAnthropic(ccReasoningRefusal, "deepseek-v4.1-flash")
+		require.Equal(t, "refusal", AnthropicStopReasonString(anthReasoningRefusal.StopReason))
+		require.Len(t, anthReasoningRefusal.Content, 1)
+		require.Equal(t, "text", anthReasoningRefusal.Content[0].Type)
+		require.Equal(t, "", anthReasoningRefusal.Content[0].Text, "moderated reasoning_content must never leak into refusal text")
+		require.NotNil(t, anthReasoningRefusal.StopDetails)
+		require.Equal(t, imageRefusal, *anthReasoningRefusal.StopDetails.Explanation)
+
+		// Normal reasoning-only completion (finish_reason != content_filter) keeps reasoning fallback intact.
+		ccReasoningNormal := &ChatCompletionsResponse{
+			ID:    "chatcmpl-ds-reasoning-ok",
+			Model: "deepseek-v4.1-flash",
+			Choices: []ChatChoice{{
+				Index: 0,
+				Message: ChatMessage{
+					Role:             "assistant",
+					Content:          json.RawMessage(`""`),
+					ReasoningContent: "normal reasoning fallback",
+				},
+				FinishReason: "stop",
+			}},
+		}
+		anthReasoningNormal := ChatCompletionsResponseToAnthropic(ccReasoningNormal, "deepseek-v4.1-flash")
+		require.Equal(t, "end_turn", AnthropicStopReasonString(anthReasoningNormal.StopReason))
+		require.Len(t, anthReasoningNormal.Content, 2)
+		require.Equal(t, "thinking", anthReasoningNormal.Content[0].Type)
+		require.Equal(t, "normal reasoning fallback", anthReasoningNormal.Content[1].Text)
+
 		// Streaming
 		st := NewChatCompletionsToAnthropicStreamState("deepseek-v4.1-flash")
 		refDelta := imageRefusal
