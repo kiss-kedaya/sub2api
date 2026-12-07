@@ -84,6 +84,7 @@ func TestDefaultCriticalExcludeTableData_Invariants(t *testing.T) {
 		"public.usage_api_key_daily",
 		"public.usage_account_hourly",
 		"public.usage_account_hourly_dimensions",
+		"public.usage_group_hourly_dimensions",
 		"public.usage_subsite_hourly",
 		"public.usage_subsite_hourly_invalidations",
 	} {

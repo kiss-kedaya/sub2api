@@ -3129,11 +3129,21 @@ func (r *usageLogRepository) getEndpointStatsByColumnWithFilters(ctx context.Con
 
 // GetEndpointStatsWithFilters returns inbound endpoint statistics with optional filters.
 func (r *usageLogRepository) GetEndpointStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]EndpointStat, error) {
+	if r.rollupReadEnabled.Load() && groupID > 0 && userID == 0 && apiKeyID == 0 && accountID == 0 && strings.TrimSpace(model) == "" && requestType == nil && stream == nil && billingType == nil {
+		if stats, covered, err := r.getGroupEndpointStatsWithRollups(ctx, startTime, endTime, groupID, "inbound_endpoint"); err == nil && covered {
+			return stats, nil
+		}
+	}
 	return r.getEndpointStatsByColumnWithFilters(ctx, "inbound_endpoint", startTime, endTime, userID, apiKeyID, accountID, groupID, model, "", requestType, stream, billingType, "")
 }
 
 // GetUpstreamEndpointStatsWithFilters returns upstream endpoint statistics with optional filters.
 func (r *usageLogRepository) GetUpstreamEndpointStatsWithFilters(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]EndpointStat, error) {
+	if r.rollupReadEnabled.Load() && groupID > 0 && userID == 0 && apiKeyID == 0 && accountID == 0 && strings.TrimSpace(model) == "" && requestType == nil && stream == nil && billingType == nil {
+		if stats, covered, err := r.getGroupEndpointStatsWithRollups(ctx, startTime, endTime, groupID, "upstream_endpoint"); err == nil && covered {
+			return stats, nil
+		}
+	}
 	return r.getEndpointStatsByColumnWithFilters(ctx, "upstream_endpoint", startTime, endTime, userID, apiKeyID, accountID, groupID, model, "", requestType, stream, billingType, "")
 }
 
