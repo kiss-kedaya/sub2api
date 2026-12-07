@@ -280,3 +280,11 @@ func TestGroupModelTrendGroupAndEndpointStatsWithRollups(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestGroupHourlyDimensionsUpsertPrunesDeletedDimensionRowsAtomically(t *testing.T) {
+	require.Contains(t, usageGroupHourlyDimensionsUpsertSQL, "agg AS MATERIALIZED")
+	require.Contains(t, usageGroupHourlyDimensionsUpsertSQL, "DELETE FROM usage_group_hourly_dimensions t")
+	require.Contains(t, usageGroupHourlyDimensionsUpsertSQL, "WHERE t.bucket_start >= $2 AND t.bucket_start < $3")
+	require.Contains(t, usageGroupHourlyDimensionsUpsertSQL, "a.dimension_type = t.dimension_type")
+	require.Contains(t, usageGroupHourlyDimensionsUpsertSQL, "a.dimension_key = t.dimension_key")
+}
