@@ -936,7 +936,7 @@ func (r *breakerSnapshotRepo) ListSchedulableByGroupIDAndPlatform(_ context.Cont
 	return out, nil
 }
 
-func (r *breakerSnapshotRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, _ bool) ([]Account, error) {
+func (r *breakerSnapshotRepo) ListSchedulerSnapshotPoolAccounts(_ context.Context, groupID *int64, platforms []string, _ bool) ([]Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []Account
