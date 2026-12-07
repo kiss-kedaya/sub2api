@@ -283,6 +283,7 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/crypto/wallet/initialize":                "admin.crypto.wallet.initialize",
 	"POST /api/v1/admin/crypto/wallet/hot-mnemonic":              "admin.crypto.wallet.hot_mnemonic.import",
 	"POST /api/v1/admin/crypto/wallet/export-mnemonics":          "admin.crypto.wallet.mnemonics.export",
+	"POST /api/v1/admin/crypto/pool/top-up":                      "admin.crypto.pool.top_up",
 	"POST /api/v1/admin/crypto/security/setup":                   "admin.crypto.security.setup",
 	"POST /api/v1/admin/crypto/security/enable":                  "admin.crypto.security.enable",
 	"POST /api/v1/admin/crypto/security/verify":                  "admin.crypto.security.verify",

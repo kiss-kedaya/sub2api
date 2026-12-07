@@ -26,7 +26,11 @@
               <p class="gas-wallet__warning text-xs leading-relaxed text-muted">{{ t('admin.crypto.gasFundingWarning', { network: selectedNetwork?.label, symbol: selectedNetwork?.symbol }) }}</p>
               <p class="text-sm" role="status">
                 <span class="text-muted">{{ t('admin.crypto.gasFundingBalance') }}:</span>
-                <strong v-if="selectedBalance && !selectedBalance.error" class="ms-1 tabular-nums text-highlighted">{{ selectedBalance.balance }} {{ selectedNetwork?.symbol }}</strong>
+                <strong
+                  v-if="selectedBalance && !selectedBalance.error"
+                  class="ms-1 break-all tabular-nums text-highlighted"
+                  :title="`${selectedBalance.balance} ${selectedNetwork?.symbol ?? ''}`.trim()"
+                >{{ formatCryptoBalance(selectedBalance.balance) }} {{ selectedNetwork?.symbol }}</strong>
                 <span v-else class="ms-1 text-muted">{{ t(balanceLoading ? 'common.loading' : selectedBalance?.error_code === 'RPC_DISCOVERY_PENDING' ? 'admin.crypto.rpcDiscovering' : 'admin.crypto.hotWalletUnreachable') }}</span>
               </p>
               <p v-if="selectedBalance && !selectedBalance.error && !selectedBalance.enough" class="gas-wallet__warning text-xs text-warning">{{ t('admin.crypto.gasFundingLowBalance') }}</p>
@@ -49,6 +53,7 @@ import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { getHotWalletAddress, getHotWalletStatus, type HotWalletStatus } from '@/api/admin/crypto'
 import { useClipboard } from '@/composables/useClipboard'
+import { formatCryptoBalance } from '@/utils/cryptoSharedConfig'
 
 const props = withDefaults(defineProps<{ available: boolean; chains: string[]; revision?: number }>(), { revision: 0 })
 const { t } = useI18n()

@@ -41,10 +41,11 @@ type CryptoHandler struct {
 	privateKeyExporter cryptoAddressPrivateKeyExporter
 	operationNotifier  cryptoWalletOperationNotifier
 	depositConfirmer   cryptoDepositConfirmer
-	// signer and sweepGate are optional test seams for handler contract tests.
-	// In production sweepGate is wired from cryptopay.Service in the constructor.
-	signer    cryptoSignerService
-	sweepGate cryptoSweepGateReader
+	// signer, sweepGate and poolTopUpper are optional test seams for handler
+	// contract tests. In production they are backed by cryptopay.Service.
+	signer       cryptoSignerService
+	sweepGate    cryptoSweepGateReader
+	poolTopUpper cryptoPoolTopUpper
 	// reloader is an optional test seam; production applies config through service.
 	reloader                    cryptoConfigReloader
 	sharedOrders                cryptoAdminSharedOrderService
@@ -468,6 +469,18 @@ func (h *CryptoHandler) AdminInitializeWallet(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"saved": true}})
 }
 
+type cryptoPoolTopUpper interface {
+	TopUpAddressPool(context.Context, int) (*addresses.PoolStatus, error)
+}
+
+func (h *CryptoHandler) poolTopUpService() (cryptoPoolTopUpper, bool) {
+	if h.poolTopUpper != nil {
+		return h.poolTopUpper, true
+	}
+	svc, ok := any(h.service).(cryptoPoolTopUpper)
+	return svc, ok && h.service != nil
+}
+
 // AdminPoolStatus reports remaining unassigned addresses per family.
 // GET /api/v1/admin/crypto/pool
 func (h *CryptoHandler) AdminPoolStatus(c *gin.Context) {
@@ -478,6 +491,40 @@ func (h *CryptoHandler) AdminPoolStatus(c *gin.Context) {
 	st, err := h.addresses.PoolStatus(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": st})
+}
+
+// AdminTopUpPool derives a batch of new deposit addresses (default/max 500)
+// while the wallet vault is unlocked and returns the updated free pool counts.
+// POST /api/v1/admin/crypto/pool/top-up
+func (h *CryptoHandler) AdminTopUpPool(c *gin.Context) {
+	cryptoVaultHeaders(c)
+	svc, ok := h.poolTopUpService()
+	if !ok {
+		response.Error(c, http.StatusServiceUnavailable, "crypto channel unavailable")
+		return
+	}
+	var req struct {
+		Count int `json:"count"`
+	}
+	if !decodeCryptoRequest(c, &req, 4<<10, "invalid pool top-up request") {
+		return
+	}
+	if req.Count == 0 {
+		req.Count = cryptopay.SignerPoolTarget
+	}
+	if req.Count < 1 || req.Count > cryptopay.SignerPoolTarget {
+		response.BadRequest(c, "count must be between 1 and 500")
+		return
+	}
+	middleware2.SetAuditExtra(c, map[string]any{"count": req.Count})
+	st, err := svc.TopUpAddressPool(cryptoAuditContext(c), req.Count)
+	if writeCryptoSignerError(c, err) {
+		return
+	}
+	if response.ErrorFrom(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": st})
