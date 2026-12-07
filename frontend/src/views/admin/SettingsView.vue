@@ -5943,6 +5943,58 @@
         </SettingsSection>
 
         <SettingsSection
+          :title="t('admin.settings.features.aiTools.title')"
+          :description="t('admin.settings.features.aiTools.description')"
+        >
+          <SettingPanel hide-summary>
+            <SettingGroup>
+              <SettingRow
+                :label="t('admin.settings.features.aiTools.enabled')"
+                :hint="t('admin.settings.features.aiTools.enabledHint')"
+                :on="form.ai_tools_enabled">
+                <template #control>
+                  <Toggle v-model="form.ai_tools_enabled" data-testid="ai-tools-enabled-toggle" />
+                </template>
+              </SettingRow>
+            </SettingGroup>
+          </SettingPanel>
+        </SettingsSection>
+
+        <SettingsSection
+          :title="t('admin.settings.features.userProfile.title')"
+          :description="t('admin.settings.features.userProfile.description')"
+        >
+          <SettingPanel hide-summary>
+            <SettingGroup>
+              <SettingRow
+                :label="t('admin.settings.features.userProfile.personalApiKey')"
+                :hint="t('admin.settings.features.userProfile.personalApiKeyHint')"
+                :on="form.personal_api_key_enabled">
+                <template #control>
+                  <Toggle v-model="form.personal_api_key_enabled" data-testid="personal-api-key-enabled-toggle" />
+                </template>
+              </SettingRow>
+              <SettingRow
+                :label="t('admin.settings.features.userProfile.apiKeyCreateVerification')"
+                :hint="t('admin.settings.features.userProfile.apiKeyCreateVerificationHint')"
+                :on="form.api_key_create_verification_enabled">
+                <template #control>
+                  <Toggle v-model="form.api_key_create_verification_enabled" data-testid="api-key-create-verification-enabled-toggle" />
+                </template>
+              </SettingRow>
+              <SettingRow
+                :label="t('admin.settings.features.userProfile.barkNotify')"
+                :hint="t('admin.settings.features.userProfile.barkNotifyHint')"
+                :on="form.bark_notify_enabled">
+                <template #control>
+                  <Toggle v-model="form.bark_notify_enabled" data-testid="bark-notify-enabled-toggle" />
+                </template>
+              </SettingRow>
+            </SettingGroup>
+          </SettingPanel>
+        </SettingsSection>
+
+        <SettingsSection
           :title="t('admin.settings.features.modelPlaza.title')"
           :description="t('admin.settings.features.modelPlaza.description')"
         >
@@ -8223,6 +8275,10 @@ type SettingsForm = Omit<
   openai_advanced_scheduler_weight_session_sticky: string;
   teams_enabled: boolean;
   subsite_enabled: boolean;
+  ai_tools_enabled: boolean;
+  personal_api_key_enabled: boolean;
+  api_key_create_verification_enabled: boolean;
+  bark_notify_enabled: boolean;
   smtp_dispatch_strategy: "failover" | "weighted_round_robin";
   // 系统全局平台限额 map；form 内始终归一化为全 4 平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
@@ -8546,6 +8602,11 @@ const form = reactive<SettingsForm>({
   teams_enabled: true,
   // Subsite feature switch
   subsite_enabled: true,
+  // AI tools & user profile feature switches
+  ai_tools_enabled: true,
+  personal_api_key_enabled: true,
+  api_key_create_verification_enabled: true,
+  bark_notify_enabled: true,
   // Allow user view error requests
   allow_user_view_error_requests: false,
   // Allow user view masked usage ranking
@@ -10269,6 +10330,10 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       affiliate_enabled: form.affiliate_enabled,
       teams_enabled: form.teams_enabled,
       subsite_enabled: form.subsite_enabled,
+      ai_tools_enabled: form.ai_tools_enabled,
+      personal_api_key_enabled: form.personal_api_key_enabled,
+      api_key_create_verification_enabled: form.api_key_create_verification_enabled,
+      bark_notify_enabled: form.bark_notify_enabled,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
       usage_user_ranking_enabled: form.usage_user_ranking_enabled,
     };

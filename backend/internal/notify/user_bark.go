@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/Wei-Shaw/sub2api/internal/notify/bark"
 )
@@ -45,13 +46,45 @@ func (a *encryptorAdapter) DecryptString(ciphertext string) (string, error) {
 // UserBarkService reads per-user Bark settings and sends pushes.
 // The encrypted device key never leaves this layer in plaintext form.
 type UserBarkService struct {
-	db        *sql.DB
-	encryptor DeviceKeyEncryptor
-	newSender func(string) bark.Sender
+	db              *sql.DB
+	encryptor       DeviceKeyEncryptor
+	newSender       func(string) bark.Sender
+	checkerMu       sync.RWMutex
+	userPushEnabled func(context.Context) (bool, error)
 }
 
 func NewUserBarkService(db *sql.DB, encryptor DeviceKeyEncryptor) *UserBarkService {
 	return &UserBarkService{db: db, encryptor: encryptor, newSender: func(key string) bark.Sender { return bark.New(key) }}
+}
+
+// SetUserPushEnabledChecker wires an optional global feature check for user-targeted
+// Bark pushes (SendToUser). Admin-required security alerts (SendToUserRequired /
+// SendToAdmins) remain unaffected.
+func (s *UserBarkService) SetUserPushEnabledChecker(checker func(context.Context) (bool, error)) {
+	if s == nil {
+		return
+	}
+	s.checkerMu.Lock()
+	s.userPushEnabled = checker
+	s.checkerMu.Unlock()
+}
+
+func (s *UserBarkService) isUserPushEnabled(ctx context.Context) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	s.checkerMu.RLock()
+	checker := s.userPushEnabled
+	s.checkerMu.RUnlock()
+	if checker == nil {
+		return true, nil
+	}
+	return checker(ctx)
+}
+
+// IsUserPushEnabled reports whether user-targeted Bark push notifications are globally enabled.
+func (s *UserBarkService) IsUserPushEnabled(ctx context.Context) (bool, error) {
+	return s.isUserPushEnabled(ctx)
 }
 
 var (
@@ -99,11 +132,18 @@ func (s *UserBarkService) Status(ctx context.Context, userID int64) (configured,
 	return strings.TrimSpace(encrypted) != "", enabled, nil
 }
 
-// SendToUser delivers a push if the user has Bark enabled.
+// SendToUser delivers a push if user Bark notifications are globally enabled and the user has Bark enabled.
 func (s *UserBarkService) SendToUser(ctx context.Context, userID int64, n bark.Notification) error {
+	globalEnabled, err := s.isUserPushEnabled(ctx)
+	if err != nil {
+		return err
+	}
+	if !globalEnabled {
+		return nil
+	}
 	var encrypted string
 	var enabled bool
-	err := s.db.QueryRowContext(ctx,
+	err = s.db.QueryRowContext(ctx,
 		`SELECT bark_device_key_encrypted, bark_notify_enabled FROM users WHERE id = $1`,
 		userID).Scan(&encrypted, &enabled)
 	if err != nil {

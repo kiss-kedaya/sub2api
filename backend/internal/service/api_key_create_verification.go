@@ -66,6 +66,10 @@ var (
 	ErrAPIKeyCreateVerificationRelaxRequired = infraerrors.BadRequest(
 		"VERIFY_REQUIRED",
 		"Identity verification is required to lower this protection. / 降低这项保护需要先验证身份。")
+	// ErrAPIKeyCreateVerificationDisabled 管理员已关闭「创建 API Key 身份验证」功能。
+	ErrAPIKeyCreateVerificationDisabled = infraerrors.Forbidden(
+		"API_KEY_CREATE_VERIFICATION_DISABLED",
+		"API key create verification feature is disabled")
 )
 
 // UserSecurityPreferenceRepository 是 user_security_preferences（迁移 343）的持久化端口。
@@ -180,6 +184,19 @@ func apiKeyCreateVerificationRequired(mode string, f *APIKeyVerificationFactors)
 // 读偏好失败一律向上返回错误（fail-closed）：宁可这次创建失败，也不能在数据库抖动时
 // 把「on」悄悄当成 auto 放行。
 func (s *APIKeyVerificationService) applyCreateVerificationPolicy(ctx context.Context, userID int64, f *APIKeyVerificationFactors) error {
+	if s.settingService != nil {
+		enabled, err := s.settingService.IsAPIKeyCreateVerificationEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			f.CreateVerificationMode = APIKeyCreateVerificationAuto
+			f.CreateVerificationRequired = false
+			f.CreateVerificationConfigurable = false
+			f.CreateVerificationDefaultRequired = false
+			return nil
+		}
+	}
 	mode := APIKeyCreateVerificationAuto
 	if s.createPrefs != nil {
 		stored, err := s.createPrefs.GetAPIKeyCreateVerificationMode(ctx, userID)
@@ -214,6 +231,15 @@ func (s *APIKeyVerificationService) SetCreateVerificationMode(
 ) (*APIKeyCreateVerificationChange, error) {
 	if s == nil || s.userRepo == nil || s.createPrefs == nil || userID <= 0 {
 		return nil, ErrAPIKeyVerificationUnavailable
+	}
+	if s.settingService != nil {
+		enabled, err := s.settingService.IsAPIKeyCreateVerificationEnabled(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return nil, ErrAPIKeyCreateVerificationDisabled
+		}
 	}
 	target, ok := normalizeAPIKeyCreateVerificationMode(mode)
 	if !ok {

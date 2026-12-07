@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
 import { isRestrictedInSimpleMode } from '@/router/simpleMode'
+import { useAppStore } from '@/stores/app'
 
 const canUseBatchImage = ref(false)
 const refreshBatchImageAccess = vi.fn()
@@ -91,5 +93,25 @@ describe('user dashboard quick actions', () => {
     // keeps working; only guard-blocked destinations are removed.
     expect(hrefs(wrapper)).toEqual(['/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/batch-image'])
     wrapper.unmount()
+  })
+
+  it('hides AI tool quick actions and skips batch-image probing when ai_tools_enabled is false', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const appStore = useAppStore()
+    appStore.cachedPublicSettings = { ai_tools_enabled: false } as NonNullable<typeof appStore.cachedPublicSettings>
+    canUseBatchImage.value = true
+
+    const routes = ['/', '/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/batch-image', '/redeem']
+      .map(path => ({ path, component: Page }))
+    const router = createRouter({ history: createMemoryHistory(), routes })
+    await router.push('/')
+    const wrapper = mount(UserDashboardQuickActions, { global: { plugins: [pinia, router] } })
+    await flushPromises()
+
+    expect(refreshBatchImageAccess).not.toHaveBeenCalled()
+    expect(hrefs(wrapper)).toEqual(['/keys', '/connect/magpie', '/usage', '/redeem'])
+    wrapper.unmount()
+    setActivePinia(undefined)
   })
 })

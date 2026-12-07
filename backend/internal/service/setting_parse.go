@@ -273,10 +273,14 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyOpenAIAdvancedSchedulerWeightPreviousResponse:      "",
 		SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky:         "",
 
-		SettingKeyAllowUserViewErrorRequests: "false",
-		SettingKeyUsageUserRankingEnabled:    "false",
-		SettingKeyTeamsEnabled:               "true",
-		SettingKeySubsiteEnabled:             "true",
+		SettingKeyAllowUserViewErrorRequests:      "false",
+		SettingKeyUsageUserRankingEnabled:         "false",
+		SettingKeyTeamsEnabled:                    "true",
+		SettingKeySubsiteEnabled:                  "true",
+		SettingKeyAIToolsEnabled:                  "true",
+		SettingKeyPersonalAPIKeyEnabled:           "true",
+		SettingKeyAPIKeyCreateVerificationEnabled: "true",
+		SettingKeyBarkNotifyEnabled:               "true",
 	}
 
 	return s.settingRepo.SetMultiple(ctx, defaults)
@@ -1037,10 +1041,14 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 		}
 	}
 
-	result.AllowUserViewErrorRequests = settings[SettingKeyAllowUserViewErrorRequests] == "true" // default false
-	result.UsageUserRankingEnabled = settings[SettingKeyUsageUserRankingEnabled] == "true"       // default false
-	result.TeamsEnabled = !isFalseSettingValue(settings[SettingKeyTeamsEnabled])                 // default true
-	result.SubsiteEnabled = !isFalseSettingValue(settings[SettingKeySubsiteEnabled])             // default true
+	result.AllowUserViewErrorRequests = settings[SettingKeyAllowUserViewErrorRequests] == "true"                       // default false
+	result.UsageUserRankingEnabled = settings[SettingKeyUsageUserRankingEnabled] == "true"                             // default false
+	result.TeamsEnabled = !isFalseSettingValue(settings[SettingKeyTeamsEnabled])                                       // default true
+	result.SubsiteEnabled = !isFalseSettingValue(settings[SettingKeySubsiteEnabled])                                   // default true
+	result.AIToolsEnabled = !isFalseSettingValue(settings[SettingKeyAIToolsEnabled])                                   // default true
+	result.PersonalAPIKeyEnabled = !isFalseSettingValue(settings[SettingKeyPersonalAPIKeyEnabled])                     // default true
+	result.APIKeyCreateVerificationEnabled = !isFalseSettingValue(settings[SettingKeyAPIKeyCreateVerificationEnabled]) // default true
+	result.BarkNotifyEnabled = !isFalseSettingValue(settings[SettingKeyBarkNotifyEnabled])                             // default true
 
 	// Publish Grok default model_mapping options for accounts with empty mapping.
 	xai.SetRuntimeModelMappingOptions(xai.ModelMappingOptions{

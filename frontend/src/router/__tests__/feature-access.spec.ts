@@ -35,6 +35,7 @@ const appStore = vi.hoisted(() => ({
     invoice_enabled?: boolean
     teams_enabled?: boolean
     subsite_enabled?: boolean
+    ai_tools_enabled?: boolean
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -395,6 +396,42 @@ describe('feature route guard', () => {
       appStore.publicSettingsLoaded = true
       appStore.cachedPublicSettings = {}
       const { navigation, next } = runGuard({ ...(applyRecord()?.meta ?? {}) }, '/subsite-apply')
+      await navigation
+      expect(next).toHaveBeenCalledWith()
+    })
+  })
+
+  describe('#953 AI tools feature toggle route guards', () => {
+    const canvasRecord = () => routes.find((r) => r.path === '/infinite-canvas')
+    const batchImageRecord = () => routes.find((r) => r.path === '/batch-image')
+
+    it('marks /infinite-canvas and /batch-image with requiresAITools', () => {
+      expect(canvasRecord()?.meta?.requiresAITools).toBe(true)
+      expect(batchImageRecord()?.meta?.requiresAITools).toBe(true)
+    })
+
+    it.each(['/infinite-canvas', '/batch-image'])('redirects user away from %s when ai_tools_enabled is false', async (path) => {
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { ai_tools_enabled: false }
+      const record = routes.find((r) => r.path === path)
+      const { navigation, next } = runGuard({ ...(record?.meta ?? {}) }, path)
+      await navigation
+      expect(next).toHaveBeenCalledWith('/dashboard')
+    })
+
+    it('redirects admin away from /infinite-canvas to /admin/dashboard when ai_tools_enabled is false', async () => {
+      authStore.isAdmin = true
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { ai_tools_enabled: false }
+      const { navigation, next } = runGuard({ ...(canvasRecord()?.meta ?? {}) }, '/infinite-canvas')
+      await navigation
+      expect(next).toHaveBeenCalledWith('/admin/dashboard')
+    })
+
+    it('allows /infinite-canvas by default when ai_tools_enabled is true or omitted', async () => {
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = {}
+      const { navigation, next } = runGuard({ ...(canvasRecord()?.meta ?? {}) }, '/infinite-canvas')
       await navigation
       expect(next).toHaveBeenCalledWith()
     })

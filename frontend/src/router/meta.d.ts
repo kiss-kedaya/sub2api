@@ -80,6 +80,12 @@ declare module 'vue-router' {
     requiresSubsite?: boolean
 
     /**
+     * Whether this route requires the AI Tools feature to be enabled
+     * @default false
+     */
+    requiresAITools?: boolean
+
+    /**
      * Whether this route is restricted to the main site and silently redirected
      * on isolated tenant hosts before loading the view or its locale chunks.
      * @default false

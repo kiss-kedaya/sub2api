@@ -98,8 +98,10 @@ const destinations = computed((): Destination[] => {
     { path: '/connect/codex', label: t('nav.connectCodex'), brandIcon: 'codex', group: 'personal', keywords: ['codex', 'openai', 'responses', '接入'] },
     { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), brandIcon: 'deepseek-harness', group: 'personal', keywords: ['deepseek', 'dsh', 'harness', '接入'] },
     { path: '/connect/pi', label: t('nav.connectPi'), brandIcon: 'pi', group: 'personal', keywords: ['pi', 'coding agent', '接入'] },
-    { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', group: 'personal', keywords: ['canvas', '无限画布', '画布'] },
-    ...(!auth.isSimpleMode && canUseBatchImage.value ? [{ path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', group: 'personal' as const, keywords: ['batch', 'image', '批量生图', '图片'] }] : []),
+    ...(isFeatureFlagEnabled(FeatureFlags.aiTools)
+      ? [{ path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', group: 'personal' as const, keywords: ['canvas', '无限画布', '画布'] }]
+      : []),
+    ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.aiTools) && canUseBatchImage.value ? [{ path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', group: 'personal' as const, keywords: ['batch', 'image', '批量生图', '图片'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', group: 'personal' as const }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.teams) ? [{ path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', group: 'personal' as const, keywords: ['team', 'teams', 'workspace', 'members', '团队', '协作', '钱包'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/traffic', label: t('traffic.title'), icon: 'i-lucide-arrow-left-right', group: 'personal' as const, keywords: ['traffic', '流量', '请求'] }] : []),

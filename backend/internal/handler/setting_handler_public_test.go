@@ -90,6 +90,66 @@ func TestSettingHandler_GetPublicSettings_ExposesForceEmailOnThirdPartySignup(t 
 	require.True(t, resp.Data.ForceEmailOnThirdPartySignup)
 }
 
+func TestSettingHandler_GetPublicSettings_ExposesIssue953FeatureToggles(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// 1. Default values (unset in DB) must all be true for backwards compatibility.
+	defaultHandler := NewSettingHandler(service.NewSettingService(&settingHandlerPublicRepoStub{values: map[string]string{}}, &config.Config{}), "test-version")
+	recDefault := httptest.NewRecorder()
+	cDefault, _ := gin.CreateTestContext(recDefault)
+	cDefault.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	defaultHandler.GetPublicSettings(cDefault)
+	require.Equal(t, http.StatusOK, recDefault.Code)
+
+	var defaultResp struct {
+		Code int `json:"code"`
+		Data struct {
+			AIToolsEnabled                  bool `json:"ai_tools_enabled"`
+			PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
+			APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
+			BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recDefault.Body.Bytes(), &defaultResp))
+	require.Equal(t, 0, defaultResp.Code)
+	require.True(t, defaultResp.Data.AIToolsEnabled)
+	require.True(t, defaultResp.Data.PersonalAPIKeyEnabled)
+	require.True(t, defaultResp.Data.APIKeyCreateVerificationEnabled)
+	require.True(t, defaultResp.Data.BarkNotifyEnabled)
+
+	// 2. Explicitly disabled settings propagate to public settings.
+	disabledRepo := &settingHandlerPublicRepoStub{
+		values: map[string]string{
+			service.SettingKeyAIToolsEnabled:                  "false",
+			service.SettingKeyPersonalAPIKeyEnabled:           "false",
+			service.SettingKeyAPIKeyCreateVerificationEnabled: "false",
+			service.SettingKeyBarkNotifyEnabled:               "false",
+		},
+	}
+	disabledHandler := NewSettingHandler(service.NewSettingService(disabledRepo, &config.Config{}), "test-version")
+	recDisabled := httptest.NewRecorder()
+	cDisabled, _ := gin.CreateTestContext(recDisabled)
+	cDisabled.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	disabledHandler.GetPublicSettings(cDisabled)
+	require.Equal(t, http.StatusOK, recDisabled.Code)
+
+	var disabledResp struct {
+		Code int `json:"code"`
+		Data struct {
+			AIToolsEnabled                  bool `json:"ai_tools_enabled"`
+			PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
+			APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
+			BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recDisabled.Body.Bytes(), &disabledResp))
+	require.Equal(t, 0, disabledResp.Code)
+	require.False(t, disabledResp.Data.AIToolsEnabled)
+	require.False(t, disabledResp.Data.PersonalAPIKeyEnabled)
+	require.False(t, disabledResp.Data.APIKeyCreateVerificationEnabled)
+	require.False(t, disabledResp.Data.BarkNotifyEnabled)
+}
+
 func TestSettingHandler_GetPublicSettings_ExposesTencentCaptchaConfiguration(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

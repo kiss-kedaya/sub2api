@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
 import { reactive } from 'vue'
 
 const { list } = vi.hoisted(() => ({ list: vi.fn() }))
@@ -93,5 +94,21 @@ describe('batch image access session cache', () => {
     expect(await one).toBe(true); expect(await two).toBe(true)
     expect(await second.refreshBatchImageAccess()).toBe(true)
     expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns false without calling keysAPI when ai_tools_enabled is false', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const { useAppStore } = await import('@/stores/app')
+    const appStore = useAppStore()
+    appStore.cachedPublicSettings = { ai_tools_enabled: false } as NonNullable<typeof appStore.cachedPublicSettings>
+    list.mockResolvedValue(allowed)
+
+    const { useBatchImageAccess } = await import('../useBatchImageAccess')
+    const state = useBatchImageAccess()
+    expect(await state.refreshBatchImageAccess()).toBe(false)
+    expect(state.canUseBatchImage.value).toBe(false)
+    expect(list).not.toHaveBeenCalled()
+    setActivePinia(undefined)
   })
 })

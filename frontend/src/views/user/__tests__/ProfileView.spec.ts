@@ -260,4 +260,109 @@ describe('ProfileView', () => {
     expect(wrapper.get('[data-testid="profile-tab-panel-profile"]').isVisible()).toBe(true)
     expect(wrapper.get('[data-testid="profile-tab-panel-security"]').isVisible()).toBe(false)
   })
+
+  it('hides disabled personal API key, passkey, 2FA suggestion, create-key verification, Bark card, and empty notifications tab', async () => {
+    fetchPublicSettingsMock.mockResolvedValue({
+      contact_info: '',
+      balance_low_notify_enabled: false,
+      balance_low_notify_threshold: 0,
+      bark_notify_enabled: false,
+      personal_api_key_enabled: false,
+      passkey_enabled: false,
+      totp_enabled: false,
+      api_key_create_verification_enabled: false,
+      linuxdo_oauth_enabled: false,
+      wechat_oauth_enabled: false,
+      oidc_oauth_enabled: false,
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/profile', name: 'Profile', component: { template: '<div />' } }],
+    })
+    await router.push('/profile?tab=notifications')
+    await router.isReady()
+
+    const wrapper = mount(ProfileView, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          ProfileInfoCard: { template: '<div data-testid="profile-info-card" />' },
+          ProfileBalanceNotifyCard: { template: '<div data-testid="profile-balance-notify-card" />' },
+          ProfilePasswordForm: { template: '<div data-testid="profile-password-form" />' },
+          ProfileTotpCard: {
+            props: ['hideWhenDisabled'],
+            template: '<div data-testid="profile-totp-card" :data-hide-when-disabled="String(hideWhenDisabled)" />',
+          },
+          ProfilePasskeyCard: { template: '<div data-testid="profile-passkey-card" />' },
+          ProfileKeyVerificationCard: { template: '<div data-testid="profile-key-verification-card" />' },
+          ProfilePersonalApiKeyCard: { template: '<div data-testid="profile-personal-api-key-card" />' },
+          ProfileBarkCard: { template: '<div data-testid="profile-bark-card" />' },
+          TwoFactorSuggestionBanner: { template: '<div data-testid="two-factor-banner" />' },
+          Icon: true,
+        },
+      },
+    })
+
+    try {
+      await flushPromises()
+
+      // Disabled cards are omitted from the DOM
+      expect(wrapper.find('[data-testid="profile-personal-api-key-card"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="profile-passkey-card"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="profile-key-verification-card"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="profile-bark-card"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="two-factor-banner"]').exists()).toBe(false)
+
+      // TOTP card stays mounted with hideWhenDisabled=true so already-enrolled users can still manage/disable it
+      expect(wrapper.get('[data-testid="profile-totp-card"]').attributes('data-hide-when-disabled')).toBe('true')
+
+      // Notifications tab is hidden when both balance notify and Bark notify are disabled,
+      // and ?tab=notifications falls back to the profile tab.
+      expect(wrapper.find('#profile-tab-notifications').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="profile-tab-panel-profile"]').isVisible()).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps notifications tab visible when only balance low notify is enabled while Bark is disabled', async () => {
+    fetchPublicSettingsMock.mockResolvedValue({
+      contact_info: '',
+      balance_low_notify_enabled: true,
+      balance_low_notify_threshold: 5,
+      bark_notify_enabled: false,
+      personal_api_key_enabled: true,
+      passkey_enabled: true,
+      totp_enabled: true,
+      api_key_create_verification_enabled: true,
+    })
+
+    const wrapper = mount(ProfileView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          ProfileInfoCard: { template: '<div />' },
+          ProfileBalanceNotifyCard: { template: '<div data-testid="profile-balance-notify-card" />' },
+          ProfilePasswordForm: { template: '<div />' },
+          ProfileTotpCard: { template: '<div data-testid="profile-totp-card" />' },
+          ProfilePasskeyCard: { template: '<div data-testid="profile-passkey-card" />' },
+          ProfileKeyVerificationCard: { template: '<div data-testid="profile-key-verification-card" />' },
+          ProfilePersonalApiKeyCard: { template: '<div data-testid="profile-personal-api-key-card" />' },
+          ProfileBarkCard: { template: '<div data-testid="profile-bark-card" />' },
+          TwoFactorSuggestionBanner: { template: '<div data-testid="two-factor-banner" />' },
+          Icon: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(wrapper.find('#profile-tab-notifications').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="profile-balance-notify-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="profile-bark-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="profile-passkey-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="two-factor-banner"]').exists()).toBe(true)
+  })
 })

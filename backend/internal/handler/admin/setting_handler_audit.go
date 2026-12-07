@@ -667,6 +667,18 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.SubsiteEnabled != after.SubsiteEnabled {
 		changed = append(changed, "subsite_enabled")
 	}
+	if before.AIToolsEnabled != after.AIToolsEnabled {
+		changed = append(changed, "ai_tools_enabled")
+	}
+	if before.PersonalAPIKeyEnabled != after.PersonalAPIKeyEnabled {
+		changed = append(changed, "personal_api_key_enabled")
+	}
+	if before.APIKeyCreateVerificationEnabled != after.APIKeyCreateVerificationEnabled {
+		changed = append(changed, "api_key_create_verification_enabled")
+	}
+	if before.BarkNotifyEnabled != after.BarkNotifyEnabled {
+		changed = append(changed, "bark_notify_enabled")
+	}
 	if before.RiskControlEnabled != after.RiskControlEnabled {
 		changed = append(changed, "risk_control_enabled")
 	}

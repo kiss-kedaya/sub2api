@@ -54,6 +54,14 @@ func (h *APIKeyHandler) SetPasswordAttemptLimiter(limiter service.APIKeyPassword
 	h.verificationService.SetPasswordAttemptLimiter(limiter)
 }
 
+// SetVerificationSettingService 注入系统设置服务，供创建 API Key 身份验证全局开关读取。
+func (h *APIKeyHandler) SetVerificationSettingService(settingService *service.SettingService) {
+	if h == nil || h.verificationService == nil {
+		return
+	}
+	h.verificationService.SetSettingService(settingService)
+}
+
 // NewAPIKeyHandler creates a new APIKeyHandler
 func NewAPIKeyHandler(apiKeyService *service.APIKeyService, secretService *service.APIKeySecretService) *APIKeyHandler {
 	return &APIKeyHandler{

@@ -121,6 +121,22 @@ export default {
           enabled: 'Enable Subsite Feature',
           enabledHint: 'When off, subsite application/console entries and the admin subsite sidebar menu are hidden, and self-service application/console endpoints are disabled (existing active custom-domain subsites keep serving normally).',
         },
+        aiTools: {
+          title: 'AI Tools',
+          description: 'Control the console AI Tools entries (Infinite Canvas and Batch Image). Enabled by default.',
+          enabled: 'Enable AI Tools',
+          enabledHint: 'When off, Infinite Canvas and Batch Image are hidden from the sidebar, dashboard quick actions, and command search, and direct route visits are redirected.',
+        },
+        userProfile: {
+          title: 'Profile & Push Feature Switches',
+          description: 'Control Personal API Keys, API Key creation identity verification, and user Bark push notifications in Profile Settings. Enabled by default.',
+          personalApiKey: 'Enable Personal API Key',
+          personalApiKeyHint: 'When off, hides the Personal API Key card in Profile Settings and blocks uak_ management endpoints and authentication on the backend.',
+          apiKeyCreateVerification: 'Enable API Key Creation Verification',
+          apiKeyCreateVerificationHint: 'When off, hides the API Key creation verification card in Account Security and disables the create/rotate pre-verification gate.',
+          barkNotify: 'Enable Bark Push Notifications',
+          barkNotifyHint: 'When off, hides the Bark push notification card in Profile Notifications, blocks end-user Bark config endpoints, and skips user Bark push deliveries.',
+        },
         modelPlaza: {
           title: 'Model Plaza',
           description: 'A public page showcasing available models and pricing by group. Disabled by default.',

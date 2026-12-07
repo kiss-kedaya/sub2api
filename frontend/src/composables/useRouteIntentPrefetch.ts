@@ -170,6 +170,7 @@ export function useRouteIntentPrefetch(router: Router): void {
       if (meta.requiresRiskControl && settings?.risk_control_enabled === false) return true
       if (meta.requiresTeams && settings?.teams_enabled === false) return true
       if (meta.requiresSubsite && settings?.subsite_enabled === false) return true
+      if (meta.requiresAITools && settings?.ai_tools_enabled === false) return true
     }
 
     return false

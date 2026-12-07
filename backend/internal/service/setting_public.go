@@ -395,6 +395,10 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		SettingKeyUsageUserRankingEnabled,
 		SettingKeyTeamsEnabled,
 		SettingKeySubsiteEnabled,
+		SettingKeyAIToolsEnabled,
+		SettingKeyPersonalAPIKeyEnabled,
+		SettingKeyAPIKeyCreateVerificationEnabled,
+		SettingKeyBarkNotifyEnabled,
 		SettingKeyCryptoConfig,
 		SettingKeySubsiteSelfApplyEnabled,
 	}
@@ -554,7 +558,11 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		AllowUserViewErrorRequests: settings[SettingKeyAllowUserViewErrorRequests] == "true",
 		UsageUserRankingEnabled:    settings[SettingKeyUsageUserRankingEnabled] == "true",
 
-		TeamsEnabled: !isFalseSettingValue(settings[SettingKeyTeamsEnabled]),
+		TeamsEnabled:                    !isFalseSettingValue(settings[SettingKeyTeamsEnabled]),
+		AIToolsEnabled:                  !isFalseSettingValue(settings[SettingKeyAIToolsEnabled]),
+		PersonalAPIKeyEnabled:           !isFalseSettingValue(settings[SettingKeyPersonalAPIKeyEnabled]),
+		APIKeyCreateVerificationEnabled: !isFalseSettingValue(settings[SettingKeyAPIKeyCreateVerificationEnabled]),
+		BarkNotifyEnabled:               !isFalseSettingValue(settings[SettingKeyBarkNotifyEnabled]),
 
 		SubsiteEnabled:          !isFalseSettingValue(settings[SettingKeySubsiteEnabled]),
 		SubsiteSelfApplyEnabled: !isFalseSettingValue(settings[SettingKeySubsiteSelfApplyEnabled]),
@@ -1061,17 +1069,21 @@ type PublicSettingsInjectionPayload struct {
 	// monitors; fail-closed (absent/false = hidden). Admin UI always shows it.
 	// ChannelMonitorHideUserRanking hides the user ranking tab and /users payload
 	// from non-admin channel-monitor v2 viewers; default false (visible).
-	ChannelMonitorHideUserRanking bool `json:"channel_monitor_hide_user_ranking"`
-	ChannelMonitorShowQuota       bool `json:"channel_monitor_show_quota"`
-	AvailableChannelsEnabled      bool `json:"available_channels_enabled"`
-	ModelPlazaEnabled             bool `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth         bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled       bool `json:"plugin_management_enabled"`
-	AffiliateEnabled              bool `json:"affiliate_enabled"`
-	RiskControlEnabled            bool `json:"risk_control_enabled"`
-	AllowUserViewErrorRequests    bool `json:"allow_user_view_error_requests"`
-	UsageUserRankingEnabled       bool `json:"usage_user_ranking_enabled"`
-	TeamsEnabled                  bool `json:"teams_enabled"`
+	ChannelMonitorHideUserRanking   bool `json:"channel_monitor_hide_user_ranking"`
+	ChannelMonitorShowQuota         bool `json:"channel_monitor_show_quota"`
+	AvailableChannelsEnabled        bool `json:"available_channels_enabled"`
+	ModelPlazaEnabled               bool `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth           bool `json:"model_plaza_require_auth"`
+	PluginManagementEnabled         bool `json:"plugin_management_enabled"`
+	AffiliateEnabled                bool `json:"affiliate_enabled"`
+	RiskControlEnabled              bool `json:"risk_control_enabled"`
+	AllowUserViewErrorRequests      bool `json:"allow_user_view_error_requests"`
+	UsageUserRankingEnabled         bool `json:"usage_user_ranking_enabled"`
+	TeamsEnabled                    bool `json:"teams_enabled"`
+	AIToolsEnabled                  bool `json:"ai_tools_enabled"`
+	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
+	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
+	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
 
 	// Site theme: allowlisted names only; the frontend maps them to built-in palettes.
 	ThemePrimary     string  `json:"theme_primary"`
@@ -1192,6 +1204,10 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AllowUserViewErrorRequests:           settings.AllowUserViewErrorRequests,
 		UsageUserRankingEnabled:              settings.UsageUserRankingEnabled,
 		TeamsEnabled:                         settings.TeamsEnabled,
+		AIToolsEnabled:                       settings.AIToolsEnabled,
+		PersonalAPIKeyEnabled:                settings.PersonalAPIKeyEnabled,
+		APIKeyCreateVerificationEnabled:      settings.APIKeyCreateVerificationEnabled,
+		BarkNotifyEnabled:                    settings.BarkNotifyEnabled,
 
 		ThemePrimary:     settings.SiteTheme.Primary,
 		ThemeNeutral:     settings.SiteTheme.Neutral,

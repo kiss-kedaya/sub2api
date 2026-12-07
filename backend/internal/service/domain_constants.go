@@ -828,3 +828,15 @@ const (
 	SettingKeySubsiteEnabled = "subsite_enabled"
 	SubsiteEnabledDefault    = true
 )
+
+// Issue #953 feature switches (opt-out defaults to true for backwards compatibility).
+const (
+	SettingKeyAIToolsEnabled                  = "ai_tools_enabled"
+	AIToolsEnabledDefault                     = true
+	SettingKeyPersonalAPIKeyEnabled           = "personal_api_key_enabled"
+	PersonalAPIKeyEnabledDefault              = true
+	SettingKeyAPIKeyCreateVerificationEnabled = "api_key_create_verification_enabled"
+	APIKeyCreateVerificationEnabledDefault    = true
+	SettingKeyBarkNotifyEnabled               = "bark_notify_enabled"
+	BarkNotifyEnabledDefault                  = true
+)

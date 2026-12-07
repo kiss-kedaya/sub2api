@@ -590,6 +590,10 @@ const baseSettingsResponse = {
   account_quota_notify_emails: [],
   teams_enabled: true,
   subsite_enabled: true,
+  ai_tools_enabled: true,
+  personal_api_key_enabled: true,
+  api_key_create_verification_enabled: true,
+  bark_notify_enabled: true,
   // 平台限额嵌套字段（新后端契约）
   default_platform_quotas: {
     anthropic:   { daily: null, weekly: null, monthly: null },
@@ -3222,6 +3226,46 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         subsite_enabled: false,
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("renders Issue #953 AI tools and personal settings feature toggles and submits changes", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    const featuresTabButton = wrapper
+      .findAll("button")
+      .find((node) => node.text().includes("admin.settings.tabs.features"));
+    expect(featuresTabButton).toBeDefined();
+    await featuresTabButton!.trigger("mousedown");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="ai-tools-enabled-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="personal-api-key-enabled-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="api-key-create-verification-enabled-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="bark-notify-enabled-toggle"]').exists()).toBe(true);
+
+    expect(formOf(wrapper).ai_tools_enabled).toBe(true);
+    expect(formOf(wrapper).personal_api_key_enabled).toBe(true);
+    expect(formOf(wrapper).api_key_create_verification_enabled).toBe(true);
+    expect(formOf(wrapper).bark_notify_enabled).toBe(true);
+
+    formOf(wrapper).ai_tools_enabled = false;
+    formOf(wrapper).personal_api_key_enabled = false;
+    formOf(wrapper).api_key_create_verification_enabled = false;
+    formOf(wrapper).bark_notify_enabled = false;
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ai_tools_enabled: false,
+        personal_api_key_enabled: false,
+        api_key_create_verification_enabled: false,
+        bark_notify_enabled: false,
       }),
     );
     wrapper.unmount();

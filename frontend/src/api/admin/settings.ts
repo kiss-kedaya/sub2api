@@ -766,6 +766,12 @@ export interface SystemSettings {
   // Subsite feature switch
   subsite_enabled?: boolean;
 
+  // AI tools & user profile feature switches
+  ai_tools_enabled?: boolean;
+  personal_api_key_enabled?: boolean;
+  api_key_create_verification_enabled?: boolean;
+  bark_notify_enabled?: boolean;
+
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
@@ -1007,6 +1013,10 @@ export interface UpdateSettingsRequest {
   risk_control_enabled?: boolean;
   teams_enabled?: boolean;
   subsite_enabled?: boolean;
+  ai_tools_enabled?: boolean;
+  personal_api_key_enabled?: boolean;
+  api_key_create_verification_enabled?: boolean;
+  bark_notify_enabled?: boolean;
 
   // Cyber session block
   cyber_session_block_enabled?: boolean;

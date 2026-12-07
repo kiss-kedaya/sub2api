@@ -6,6 +6,8 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/notify/bark"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
 )
 
 // passthroughEncryptor keeps test values readable; real deployments use AES.
@@ -85,3 +87,36 @@ var errTestDecrypt = &testError{"decrypt failed"}
 type testError struct{ msg string }
 
 func (e *testError) Error() string { return e.msg }
+
+func TestUserBarkService_GlobalToggleBlocksUserPushPreservesAdminPush(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	svc := NewUserBarkService(db, passthroughEncryptor{})
+	svc.SetUserPushEnabledChecker(func(context.Context) (bool, error) { return false, nil })
+
+	// 1. User-targeted SendToUser is a no-op without querying DB.
+	require.NoError(t, svc.SendToUser(ctx, 7, bark.Notification{Title: "low balance"}))
+
+	// 2. Notification hub Bark channel reports ErrNotificationChannelDisabled for user targets.
+	ch := NewBarkNotificationChannel(svc)
+	err = ch.SendNotification(ctx, service.NotificationMessage{
+		Target: service.NotificationUserTarget(7),
+		Title:  "low balance",
+		Body:   "balance is low",
+	})
+	require.ErrorIs(t, err, service.ErrNotificationChannelDisabled)
+
+	// 3. PushAdapter.BarkReadyForUser returns false without querying DB.
+	adapter := NewPushAdapter(svc)
+	require.False(t, adapter.BarkReadyForUser(ctx, 7))
+
+	// 4. Primary admin operational push (SendToAdmins) still queries DB and is unaffected.
+	mock.ExpectQuery(`SELECT bark_device_key_encrypted FROM users`).
+		WithArgs(int64(1), "admin").
+		WillReturnRows(sqlmock.NewRows([]string{"bark_device_key_encrypted"}))
+	require.NoError(t, svc.SendToAdmins(ctx, bark.Notification{Title: "ops alert"}))
+	require.NoError(t, mock.ExpectationsWereMet())
+}

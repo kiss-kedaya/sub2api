@@ -48,6 +48,13 @@ func (c *BarkNotificationChannel) SendNotification(ctx context.Context, msg serv
 	if !ok {
 		return service.ErrNotificationChannelDisabled
 	}
+	enabled, err := c.svc.IsUserPushEnabled(ctx)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return service.ErrNotificationChannelDisabled
+	}
 	return c.svc.SendToUser(ctx, userID, notification)
 }
 

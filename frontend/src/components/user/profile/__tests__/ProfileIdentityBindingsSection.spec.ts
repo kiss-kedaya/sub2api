@@ -874,4 +874,41 @@ describe('ProfileIdentityBindingsSection', () => {
     await vi.dynamicImportSettled()
     expect(errorSpy).toHaveBeenCalled()
   })
+
+  it('hides disabled unbound third-party login channels while keeping bound disabled channels visible', () => {
+    const wrapper = mount(ProfileIdentityBindingsSection, {
+      global: { plugins: [pinia] },
+      props: {
+        user: createUser({
+          auth_bindings: {
+            email: { bound: true },
+            github: { bound: true, can_unbind: true },
+            google: { bound: false },
+            linuxdo: { bound: false },
+            dingtalk: { bound: false },
+            oidc: { bound: false },
+            wechat: false,
+          },
+        }),
+        githubEnabled: false,
+        googleEnabled: false,
+        linuxdoEnabled: false,
+        dingtalkEnabled: false,
+        oidcEnabled: false,
+        wechatEnabled: false,
+      },
+    })
+
+    // Email is always visible; bound GitHub stays visible so user can inspect/unbind it.
+    expect(wrapper.find('[data-testid="profile-binding-email-status"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="profile-binding-github-status"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="profile-binding-github-unbind"]').exists()).toBe(true)
+
+    // Unbound disabled third-party channels must not be rendered at all.
+    expect(wrapper.find('[data-testid="profile-binding-google-status"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="profile-binding-linuxdo-status"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="profile-binding-dingtalk-status"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="profile-binding-oidc-status"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="profile-binding-wechat-status"]').exists()).toBe(false)
+  })
 })

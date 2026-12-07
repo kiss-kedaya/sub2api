@@ -233,8 +233,16 @@ func authenticatePersonalAPIKey(
 			AbortWithError(c, http.StatusUnauthorized, "INVALID_PERSONAL_API_KEY", "Invalid personal API key")
 			return
 		}
+		if errors.Is(err, service.ErrUserPersonalAPIKeyDisabled) {
+			AbortWithError(c, http.StatusForbidden, "PERSONAL_API_KEY_DISABLED", "Personal API key feature is disabled")
+			return
+		}
 		if errors.Is(err, service.ErrUserPersonalAPIKeyUnavailable) {
 			AbortWithError(c, http.StatusServiceUnavailable, "PERSONAL_API_KEY_UNAVAILABLE", "Personal API key service is unavailable")
+			return
+		}
+		if errors.Is(err, service.ErrServiceUnavailable) {
+			AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Personal API key service is temporarily unavailable")
 			return
 		}
 		AbortWithError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify personal API key")
