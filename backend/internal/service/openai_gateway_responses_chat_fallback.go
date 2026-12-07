@@ -67,7 +67,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
-	if err := rejectKimiResponsesVideoInputIfPresent(account, upstreamModel, body); err != nil {
+	if err := prevalidateKimiResponsesMediaBeforeConversion(account, upstreamModel, body); err != nil {
 		writeKimiMediaValidationError(c, kimiMediaEndpointResponses, err)
 		return nil, err
 	}

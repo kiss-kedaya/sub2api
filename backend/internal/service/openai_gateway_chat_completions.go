@@ -166,6 +166,14 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if !isResponsesShape && shouldInlineKimiMediaURLs(account, upstreamModel) && kimiChatBodyHasVideoPart(body) {
+		if kimiAccountCanFallbackToRawChatCompletionsForVideo(account) {
+			return s.forwardAsRawChatCompletions(ctx, c, account, body, defaultMappedModel)
+		}
+		videoErr := newKimiUpstreamResponsesVideoUnsupportedError()
+		writeKimiMediaValidationError(c, kimiMediaEndpointChatCompletions, videoErr)
+		return nil, videoErr
+	}
 
 	promptCacheKey = strings.TrimSpace(promptCacheKey)
 	compatPromptCacheInjected := false

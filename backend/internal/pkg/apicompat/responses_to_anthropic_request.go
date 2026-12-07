@@ -928,15 +928,16 @@ func fromResponsesCallIDToAnthropic(id string) string {
 	return id
 }
 
-// dataURIToAnthropicImageSource parses a data URI or HTTP(S) image URL into an
-// AnthropicImageSource so URL-referenced images are not silently dropped.
+// dataURIToAnthropicImageSource parses a data URI, HTTP(S) URL, or Moonshot
+// ms:// file URI into an AnthropicImageSource so URL-referenced media is not
+// silently dropped.
 func dataURIToAnthropicImageSource(dataURI string) *AnthropicImageSource {
 	trimmed := strings.TrimSpace(dataURI)
 	if trimmed == "" {
 		return nil
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || isValidMoonshotFileURI(dataURI) {
 		return &AnthropicImageSource{
 			Type: "url",
 			URL:  trimmed,

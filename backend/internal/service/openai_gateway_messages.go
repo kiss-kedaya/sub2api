@@ -111,6 +111,15 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if shouldInlineKimiMediaURLs(account, upstreamModel) && kimiMessagesBodyHasVideoBlock(body) {
+		if kimiAccountCanFallbackToRawChatCompletionsForVideo(account) {
+			SetActualOpenAIUpstreamEndpoint(c, "/v1/chat/completions")
+			return s.forwardAnthropicViaRawChatCompletions(ctx, c, account, body, defaultMappedModel)
+		}
+		videoErr := newKimiUpstreamResponsesVideoUnsupportedError()
+		writeKimiMediaValidationError(c, kimiMediaEndpointMessages, videoErr)
+		return nil, videoErr
+	}
 	promptCacheKey = strings.TrimSpace(promptCacheKey)
 	apiKeyID := getAPIKeyIDFromContext(c)
 	anthropicDigestChain := ""

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -48,6 +50,7 @@ const (
 	kimiMediaResponseHeaderTimeout = 15 * time.Second
 	kimiMediaMaxRedirects          = 5
 	kimiMediaMaxUniqueURLs         = 8
+	kimiMediaMaxRemoteSlots        = 16
 	kimiMediaMaxImages             = 8
 	kimiMediaMaxVideos             = 2
 	kimiMediaMaxImageBytes         = 15 << 20  // 15 MiB
@@ -61,22 +64,48 @@ const (
 // Fixed, sanitized client error messages — never echo resolved IPs, DNS errors,
 // redirect targets, remote status text, or remote response bodies.
 const (
-	kimiMediaErrInvalidOrUnreachableURL   = "invalid or unreachable media URL: only public http(s) URLs are allowed"
-	kimiMediaErrTimeout                   = "media URL download timed out"
-	kimiMediaErrTooManyURLs               = "too many remote media URLs in a single request (max 8 total, max 8 images, max 2 videos)"
-	kimiMediaErrImageTooLarge             = "remote image exceeds the 15 MiB size limit"
-	kimiMediaErrVideoTooLarge             = "remote video exceeds the 30 MiB size limit"
-	kimiMediaErrTotalTooLarge             = "combined remote media exceeds the 40 MiB per-request limit"
-	kimiMediaErrBodyTooLarge              = "request body exceeds maximum allowed size after inlining media"
-	kimiMediaErrInvalidImageFormat        = "unsupported or invalid image format; only PNG, JPEG, WebP, and GIF images are supported"
-	kimiMediaErrInvalidVideoFormat        = "unsupported or invalid video format; only MP4, MOV, WebM, MKV, AVI, OGG, and FLV videos are supported"
-	kimiMediaErrResponsesVideoUnsupported = "Kimi /v1/responses does not support video inputs; use /v1/chat/completions (video_url) or /v1/messages (video block) instead"
+	kimiMediaErrInvalidOrUnreachableURL           = "invalid or unreachable media URL: only public http(s) URLs are allowed"
+	kimiMediaErrTimeout                           = "media URL download timed out"
+	kimiMediaErrTooManyURLs                       = "too many remote media URLs in a single request (max 8 total, max 8 images, max 2 videos)"
+	kimiMediaErrImageTooLarge                     = "remote image exceeds the 15 MiB size limit"
+	kimiMediaErrVideoTooLarge                     = "remote video exceeds the 30 MiB size limit"
+	kimiMediaErrTotalTooLarge                     = "combined remote media exceeds the 40 MiB per-request limit"
+	kimiMediaErrBodyTooLarge                      = "request body exceeds maximum allowed size after inlining media"
+	kimiMediaErrInvalidImageFormat                = "unsupported or invalid image format; only PNG, JPEG, WebP, and GIF images are supported"
+	kimiMediaErrInvalidVideoFormat                = "unsupported or invalid video format; only MP4, MOV, WebM, MKV, AVI, OGG, and FLV videos are supported"
+	kimiMediaErrResponsesVideoUnsupported         = "Kimi /v1/responses does not support video inputs; use /v1/chat/completions (video_url) or /v1/messages (video block) instead"
+	kimiMediaErrUpstreamResponsesVideoUnsupported = "the selected Kimi account is configured for the Responses API, which does not support video inputs; use a Chat Completions or Anthropic Messages Kimi account or group instead"
 )
 
 var (
-	errKimiMediaTargetNotAllowed = errors.New("kimi media target is not allowed")
-	kimiJavascriptSchemeNeedle   = []byte("javascript:")
+	errKimiMediaTargetNotAllowed    = errors.New("kimi media target is not allowed")
+	errKimiMediaEncodedBodyTooLarge = errors.New("encoded kimi media body exceeds maximum size")
+	kimiVideoURLKeyNeedle           = []byte(`"video_url"`)
+	kimiInputVideoKeyNeedle         = []byte(`"input_video"`)
+	kimiImageURLKeyNeedle           = []byte(`"image_url"`)
+	kimiInputImageKeyNeedle         = []byte(`"input_image"`)
+	kimiSourceKeyNeedle             = []byte(`"source"`)
+	kimiURLKeyNeedle                = []byte(`"url"`)
+	kimiJavascriptSchemeNeedle      = []byte("javascript:")
+	kimiFileSchemeNeedle            = []byte("file:")
+	kimiFTPSchemeNeedle             = []byte("ftp:")
+	kimiGopherSchemeNeedle          = []byte("gopher:")
 )
+
+// ErrKimiMediaValidation is a sentinel matching any client-side Kimi media
+// validation failure (HTTP 400).
+var ErrKimiMediaValidation = errors.New("kimi media validation failed")
+
+// IsKimiMediaValidationError reports whether err is a client-side Kimi media
+// validation failure (HTTP 400) that describes the request payload rather than
+// upstream account health.
+func IsKimiMediaValidationError(err error) bool {
+	if errors.Is(err, ErrKimiMediaValidation) {
+		return true
+	}
+	var valErr *kimiMediaValidationError
+	return errors.As(err, &valErr)
+}
 
 type kimiMediaValidationError struct {
 	clientMessage string
@@ -88,6 +117,10 @@ func (e *kimiMediaValidationError) Error() string {
 		return kimiMediaErrInvalidOrUnreachableURL
 	}
 	return e.clientMessage
+}
+
+func (e *kimiMediaValidationError) Is(target error) bool {
+	return target == ErrKimiMediaValidation
 }
 
 func (e *kimiMediaValidationError) Unwrap() error {
@@ -109,6 +142,7 @@ type kimiMediaFetcher struct {
 	maxVideoBytes         int64
 	maxTotalRawBytes      int64
 	maxUniqueURLs         int
+	maxRemoteSlots        int
 	maxImages             int
 	maxVideos             int
 	skipOutboundHostCheck bool
@@ -149,6 +183,7 @@ func newKimiMediaFetcher(client *http.Client, skipOutboundHostCheck bool) *kimiM
 		maxVideoBytes:         kimiMediaMaxVideoBytes,
 		maxTotalRawBytes:      kimiMediaMaxTotalRawBytes,
 		maxUniqueURLs:         kimiMediaMaxUniqueURLs,
+		maxRemoteSlots:        kimiMediaMaxRemoteSlots,
 		maxImages:             kimiMediaMaxImages,
 		maxVideos:             kimiMediaMaxVideos,
 		skipOutboundHostCheck: skipOutboundHostCheck,
@@ -159,6 +194,8 @@ func newKimiMediaFetcher(client *http.Client, skipOutboundHostCheck bool) *kimiM
 // for fetching untrusted client media URLs:
 //   - Proxy is strictly nil (never routes through account.Proxy or env proxies)
 //   - DialContext enforces public-only resolved IPs at connect time (anti DNS-rebinding)
+//   - DisableCompression preserves upstream Content-Length pre-checks and avoids
+//     gzip decompression CPU/amplification on already-compressed media
 //   - CheckRedirect enforces scheme, userinfo, control-char, downgrade, hop-count,
 //     public host/DNS, and strips all headers except User-Agent on every hop.
 func newDefaultKimiMediaHTTPClient() *http.Client {
@@ -169,6 +206,7 @@ func newDefaultKimiMediaHTTPClient() *http.Client {
 	transport := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           urlvalidator.NewSafeDialContext(policy),
+		DisableCompression:    true,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   16,
@@ -395,15 +433,14 @@ func writeKimiMediaValidationError(c *gin.Context, endpoint kimiMediaEndpoint, e
 	}
 }
 
-// rejectKimiResponsesVideoInputIfPresent rejects Responses payloads that carry
-// video_url/input_video parts before lossy fallback conversion to Chat Completions
-// so Kimi /v1/responses returns a consistent actionable 400 across all accounts.
-func rejectKimiResponsesVideoInputIfPresent(account *Account, upstreamModel string, body []byte) error {
+// prevalidateKimiResponsesMediaBeforeConversion rejects Responses payloads
+// carrying video parts or disallowed media URI schemes before lossy protocol
+// conversion (Responses->Chat or Responses->Anthropic) can silently drop them.
+func prevalidateKimiResponsesMediaBeforeConversion(account *Account, upstreamModel string, body []byte) error {
 	if !shouldInlineKimiMediaURLs(account, upstreamModel) {
 		return nil
 	}
-	if !bytes.Contains(body, []byte(`"video_url"`)) && !bytes.Contains(body, []byte(`"input_video"`)) &&
-		!bytes.Contains(body, []byte(`\u`)) && !bytes.Contains(body, []byte(`\U`)) {
+	if !kimiMediaBodyMayNeedProcessing(body, kimiMediaEndpointResponses) {
 		return nil
 	}
 	var document any
@@ -417,13 +454,133 @@ func rejectKimiResponsesVideoInputIfPresent(account *Account, upstreamModel stri
 		return nil
 	}
 	_, err := collectResponsesMediaSlots(root)
-	if err != nil {
-		var valErr *kimiMediaValidationError
-		if errors.As(err, &valErr) && valErr.clientMessage == kimiMediaErrResponsesVideoUnsupported {
-			return err
+	return err
+}
+
+func kimiAccountCanFallbackToRawChatCompletionsForVideo(account *Account) bool {
+	if account == nil || account.Type != AccountTypeAPIKey {
+		return false
+	}
+	if account.GetAPIProtocol() == APIProtocolResponses || account.IsAnthropicProtocol() || account.UsesOpenAICodexProtocol() {
+		return false
+	}
+	return openai_compat.ResolveResponsesSupport(account.Extra) == openai_compat.ResponsesSupportUnknown
+}
+
+func kimiChatBodyHasVideoPart(body []byte) bool {
+	if !containsASCIIFold(body, kimiVideoURLKeyNeedle) && !containsASCIIFold(body, kimiInputVideoKeyNeedle) &&
+		!bytes.Contains(body, []byte(`\u`)) && !bytes.Contains(body, []byte(`\U`)) {
+		return false
+	}
+	var document any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err != nil {
+		return false
+	}
+	root, ok := document.(map[string]any)
+	if !ok {
+		return false
+	}
+	messages, ok := root["messages"].([]any)
+	if !ok {
+		return false
+	}
+	for _, rawMsg := range messages {
+		msg, ok := rawMsg.(map[string]any)
+		if !ok {
+			continue
+		}
+		parts, ok := msg["content"].([]any)
+		if !ok {
+			continue
+		}
+		for _, rawPart := range parts {
+			part, ok := rawPart.(map[string]any)
+			if !ok {
+				continue
+			}
+			t := strings.ToLower(strings.TrimSpace(kimiAsString(part["type"])))
+			if t == "video_url" || t == "input_video" {
+				return true
+			}
 		}
 	}
-	return nil
+	return false
+}
+
+func kimiMessagesBodyHasVideoBlock(body []byte) bool {
+	if !containsASCIIFold(body, []byte(`"video"`)) &&
+		!bytes.Contains(body, []byte(`\u`)) && !bytes.Contains(body, []byte(`\U`)) {
+		return false
+	}
+	var document any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err != nil {
+		return false
+	}
+	root, ok := document.(map[string]any)
+	if !ok {
+		return false
+	}
+	messages, ok := root["messages"].([]any)
+	if !ok {
+		return false
+	}
+	for _, rawMsg := range messages {
+		msg, ok := rawMsg.(map[string]any)
+		if !ok {
+			continue
+		}
+		blocks, ok := msg["content"].([]any)
+		if !ok {
+			continue
+		}
+		if kimiAnthropicBlocksHaveVideo(blocks, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func kimiAnthropicBlocksHaveVideo(blocks []any, depth int) bool {
+	if depth > 2 {
+		return false
+	}
+	for _, rawBlock := range blocks {
+		block, ok := rawBlock.(map[string]any)
+		if !ok {
+			continue
+		}
+		t := strings.ToLower(strings.TrimSpace(kimiAsString(block["type"])))
+		if t == "video" {
+			return true
+		}
+		if t == "tool_result" {
+			if inner, ok := block["content"].([]any); ok && kimiAnthropicBlocksHaveVideo(inner, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func newKimiUpstreamResponsesVideoUnsupportedError() error {
+	return &kimiMediaValidationError{
+		clientMessage: kimiMediaErrUpstreamResponsesVideoUnsupported,
+		internalErr:   errors.New("selected kimi responses-configured account cannot accept video input"),
+	}
+}
+
+func bytesContainsKimiMediaSchemeTrigger(body []byte) bool {
+	return bytes.Contains(body, []byte("://")) ||
+		bytes.Contains(body, []byte(`:\/`)) ||
+		bytes.Contains(body, []byte(`:\\`)) ||
+		containsASCIIFold(body, kimiJavascriptSchemeNeedle) ||
+		containsASCIIFold(body, kimiFileSchemeNeedle) ||
+		containsASCIIFold(body, kimiFTPSchemeNeedle) ||
+		containsASCIIFold(body, kimiGopherSchemeNeedle)
 }
 
 // kimiMediaBodyMayNeedProcessing performs a zero-alloc byte pre-scan to skip
@@ -438,30 +595,26 @@ func kimiMediaBodyMayNeedProcessing(body []byte, endpoint kimiMediaEndpoint) boo
 	}
 	switch endpoint {
 	case kimiMediaEndpointResponses:
-		if bytes.Contains(body, []byte(`"video_url"`)) || bytes.Contains(body, []byte(`"input_video"`)) {
+		if containsASCIIFold(body, kimiVideoURLKeyNeedle) || containsASCIIFold(body, kimiInputVideoKeyNeedle) {
 			return true
 		}
-		if bytes.Contains(body, []byte(`"image_url"`)) {
-			if hasJSONObjectAfterKey(body, []byte(`"image_url"`)) ||
-				bytes.Contains(body, []byte("://")) ||
-				containsASCIIFold(body, kimiJavascriptSchemeNeedle) {
+		if containsASCIIFold(body, kimiImageURLKeyNeedle) {
+			if hasJSONObjectAfterKey(body, kimiImageURLKeyNeedle) || bytesContainsKimiMediaSchemeTrigger(body) {
 				return true
 			}
 		}
 		return false
 	case kimiMediaEndpointMessages:
-		if !bytes.Contains(body, []byte(`"source"`)) {
+		if !containsASCIIFold(body, kimiSourceKeyNeedle) {
 			return false
 		}
-		return bytes.Contains(body, []byte("://")) ||
-			bytes.Contains(body, []byte(`"url"`)) ||
-			containsASCIIFold(body, kimiJavascriptSchemeNeedle)
+		return containsASCIIFold(body, kimiURLKeyNeedle) || bytesContainsKimiMediaSchemeTrigger(body)
 	default: // chat_completions
-		if !bytes.Contains(body, []byte(`"image_url"`)) && !bytes.Contains(body, []byte(`"video_url"`)) &&
-			!bytes.Contains(body, []byte(`"input_image"`)) && !bytes.Contains(body, []byte(`"input_video"`)) {
+		if !containsASCIIFold(body, kimiImageURLKeyNeedle) && !containsASCIIFold(body, kimiVideoURLKeyNeedle) &&
+			!containsASCIIFold(body, kimiInputImageKeyNeedle) && !containsASCIIFold(body, kimiInputVideoKeyNeedle) {
 			return false
 		}
-		return bytes.Contains(body, []byte("://")) || containsASCIIFold(body, kimiJavascriptSchemeNeedle)
+		return bytesContainsKimiMediaSchemeTrigger(body)
 	}
 }
 
@@ -550,19 +703,33 @@ func (f *kimiMediaFetcher) inlineBody(
 	}
 
 	// Deduplicate remote fetch jobs and enforce item count caps before any network I/O.
+	// Also count duplicate references per URL so repeated references cannot bypass
+	// the combined 40 MiB raw-byte expansion cap.
 	var uniqueJobs []kimiMediaCacheKey
-	seenJobs := make(map[kimiMediaCacheKey]struct{}, len(slots))
+	refCounts := make(map[kimiMediaCacheKey]int64, len(slots))
+	totalRemoteSlots := 0
 	uniqueImages := 0
 	uniqueVideos := 0
+	maxRemoteSlots := f.maxRemoteSlots
+	if maxRemoteSlots <= 0 {
+		maxRemoteSlots = kimiMediaMaxRemoteSlots
+	}
 	for _, slot := range slots {
 		if !slot.needsGet {
 			continue
 		}
+		totalRemoteSlots++
+		if totalRemoteSlots > maxRemoteSlots {
+			return nil, false, &kimiMediaValidationError{
+				clientMessage: kimiMediaErrTooManyURLs,
+				internalErr:   fmt.Errorf("too many remote media slots: %d > %d", totalRemoteSlots, maxRemoteSlots),
+			}
+		}
 		key := kimiMediaCacheKey{kind: slot.kind, rawURL: slot.trimmed}
-		if _, exists := seenJobs[key]; exists {
+		refCounts[key]++
+		if refCounts[key] > 1 {
 			continue
 		}
-		seenJobs[key] = struct{}{}
 		if slot.kind == kimiMediaKindVideo {
 			uniqueVideos++
 		} else {
@@ -596,35 +763,46 @@ func (f *kimiMediaFetcher) inlineBody(
 		}
 
 		cache := getOrCreateKimiMediaRequestCache(c)
-		var totalRawBytes int64
+		var totalExpandedRawBytes int64
 		for _, job := range uniqueJobs {
 			if clientReqCtx != nil && clientReqCtx.Err() != nil {
 				return nil, false, clientReqCtx.Err()
 			}
+			if errors.Is(ctx.Err(), context.Canceled) {
+				return nil, false, ctx.Err()
+			}
+			refs := refCounts[job]
+			if refs < 1 {
+				refs = 1
+			}
 			if cached, ok := cache.get(job); ok {
-				if totalRawBytes+cached.rawBytes > f.maxTotalRawBytes {
+				if cached.rawBytes > (f.maxTotalRawBytes-totalExpandedRawBytes)/refs {
 					return nil, false, &kimiMediaValidationError{
 						clientMessage: kimiMediaErrTotalTooLarge,
-						internalErr:   errors.New("cached media exceeds total request byte budget"),
+						internalErr:   errors.New("cached media expanded size exceeds total request byte budget"),
 					}
 				}
-				totalRawBytes += cached.rawBytes
+				totalExpandedRawBytes += cached.rawBytes * refs
 				resolved[job] = cached
 				continue
 			}
 
-			remainingBudget := f.maxTotalRawBytes - totalRawBytes
-			if remainingBudget <= 0 {
+			remainingExpandedBudget := f.maxTotalRawBytes - totalExpandedRawBytes
+			perItemExpandedCap := remainingExpandedBudget / refs
+			if perItemExpandedCap <= 0 {
 				return nil, false, &kimiMediaValidationError{
 					clientMessage: kimiMediaErrTotalTooLarge,
 					internalErr:   errors.New("total media byte budget exhausted"),
 				}
 			}
 
-			entry, err := f.fetchAndValidateMedia(reqCtx, job.kind, job.rawURL, remainingBudget)
+			entry, err := f.fetchAndValidateMedia(reqCtx, job.kind, job.rawURL, perItemExpandedCap)
 			if err != nil {
 				if clientReqCtx != nil && clientReqCtx.Err() != nil {
 					return nil, false, clientReqCtx.Err()
+				}
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return nil, false, ctx.Err()
 				}
 				logger.L().Debug("kimi media url inline rejected",
 					zap.String("endpoint", string(endpoint)),
@@ -633,7 +811,7 @@ func (f *kimiMediaFetcher) inlineBody(
 				)
 				return nil, false, err
 			}
-			totalRawBytes += entry.rawBytes
+			totalExpandedRawBytes += entry.rawBytes * refs
 			cache.set(job, entry)
 			resolved[job] = entry
 		}
@@ -664,42 +842,107 @@ func (f *kimiMediaFetcher) inlineBody(
 		}
 	}
 
-	// Apply rewrites to decoded JSON tree.
+	// Build each data URI once per unique URL so duplicate references share the
+	// same immutable backing string instead of allocating repeated copies.
+	dataURIs := make(map[kimiMediaCacheKey]string, len(resolved))
+	getDataURI := func(key kimiMediaCacheKey) string {
+		if uri, ok := dataURIs[key]; ok {
+			return uri
+		}
+		entry := resolved[key]
+		uri := "data:" + entry.mimeType + ";base64," + entry.b64
+		dataURIs[key] = uri
+		return uri
+	}
+
+	// Apply rewrites to decoded JSON tree and abort early if inserted media
+	// payloads alone already exceed maxBodySize.
+	var totalInsertedBytes int64
 	for _, slot := range slots {
+		key := kimiMediaCacheKey{kind: slot.kind, rawURL: slot.trimmed}
 		switch slot.slotKind {
 		case kimiMediaSlotChatString, kimiMediaSlotChatObject:
-			entry := resolved[kimiMediaCacheKey{kind: slot.kind, rawURL: slot.trimmed}]
-			slot.parent[slot.field] = "data:" + entry.mimeType + ";base64," + entry.b64
+			uri := getDataURI(key)
+			slot.parent[slot.field] = uri
+			totalInsertedBytes += int64(len(uri))
 		case kimiMediaSlotResponsesString:
-			entry := resolved[kimiMediaCacheKey{kind: slot.kind, rawURL: slot.trimmed}]
-			slot.parent[slot.field] = "data:" + entry.mimeType + ";base64," + entry.b64
+			uri := getDataURI(key)
+			slot.parent[slot.field] = uri
+			totalInsertedBytes += int64(len(uri))
 		case kimiMediaSlotResponsesObject:
 			if slot.needsGet {
-				entry := resolved[kimiMediaCacheKey{kind: slot.kind, rawURL: slot.trimmed}]
-				slot.parent[slot.field] = "data:" + entry.mimeType + ";base64," + entry.b64
+				uri := getDataURI(key)
+				slot.parent[slot.field] = uri
+				totalInsertedBytes += int64(len(uri))
 			} else {
 				slot.parent[slot.field] = slot.trimmed
+				totalInsertedBytes += int64(len(slot.trimmed))
 			}
 		case kimiMediaSlotAnthropicSource:
-			entry := resolved[kimiMediaCacheKey{kind: slot.kind, rawURL: slot.trimmed}]
+			entry := resolved[key]
 			slot.parent["type"] = "base64"
 			slot.parent["media_type"] = entry.mimeType
 			slot.parent["data"] = entry.b64
 			delete(slot.parent, "url")
+			totalInsertedBytes += int64(len(entry.b64)) + int64(len(entry.mimeType))
+		}
+		if totalInsertedBytes > maxBodySize {
+			return nil, false, &kimiMediaValidationError{
+				clientMessage: kimiMediaErrBodyTooLarge,
+				internalErr:   fmt.Errorf("inlined media payload %d exceeds max %d", totalInsertedBytes, maxBodySize),
+			}
 		}
 	}
 
-	encoded, err := json.Marshal(root)
+	encoded, err := marshalKimiMediaJSONBounded(root, maxBodySize)
 	if err != nil {
+		if errors.Is(err, errKimiMediaEncodedBodyTooLarge) {
+			return nil, false, &kimiMediaValidationError{
+				clientMessage: kimiMediaErrBodyTooLarge,
+				internalErr:   fmt.Errorf("encoded body exceeds max %d", maxBodySize),
+			}
+		}
 		return nil, false, fmt.Errorf("marshal kimi media inlined request: %w", err)
 	}
-	if int64(len(encoded)) > maxBodySize {
-		return nil, false, &kimiMediaValidationError{
-			clientMessage: kimiMediaErrBodyTooLarge,
-			internalErr:   fmt.Errorf("encoded body size %d exceeds max %d", len(encoded), maxBodySize),
-		}
-	}
 	return encoded, true, nil
+}
+
+type kimiMediaBoundedBuffer struct {
+	buf   bytes.Buffer
+	limit int64
+}
+
+func (w *kimiMediaBoundedBuffer) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.limit-int64(w.buf.Len()) {
+		return 0, errKimiMediaEncodedBodyTooLarge
+	}
+	return w.buf.Write(p)
+}
+
+func marshalKimiMediaJSONBounded(v any, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = kimiMediaDefaultMaxBodySize
+	}
+	// json.Encoder.Encode appends a single trailing '\n', so allow maxBytes+1
+	// during encoding and trim the trailing newline before the final check.
+	limit := maxBytes
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	w := &kimiMediaBoundedBuffer{limit: limit}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	out := w.buf.Bytes()
+	if len(out) > 0 && out[len(out)-1] == '\n' {
+		out = out[:len(out)-1]
+	}
+	if int64(len(out)) > maxBytes {
+		return nil, errKimiMediaEncodedBodyTooLarge
+	}
+	return out, nil
 }
 
 type kimiMediaURIClass int
@@ -832,7 +1075,62 @@ func inspectChatMediaField(part map[string]any, field string, kind kimiMediaKind
 	}
 }
 
+func kimiResponsesRootHasVideoPart(root map[string]any) bool {
+	input, ok := root["input"].([]any)
+	if !ok {
+		if single, ok := root["input"].(map[string]any); ok {
+			return kimiResponsesPartIsVideo(single) ||
+				kimiResponsesContainerHasVideo(single["content"]) ||
+				kimiResponsesContainerHasVideo(single["output"])
+		}
+		return false
+	}
+	for _, rawItem := range input {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		if kimiResponsesPartIsVideo(item) {
+			return true
+		}
+		if kimiResponsesContainerHasVideo(item["content"]) {
+			return true
+		}
+		if kimiResponsesContainerHasVideo(item["output"]) {
+			return true
+		}
+	}
+	return false
+}
+
+func kimiResponsesContainerHasVideo(val any) bool {
+	switch typed := val.(type) {
+	case map[string]any:
+		return kimiResponsesPartIsVideo(typed)
+	case []any:
+		for _, elem := range typed {
+			if part, ok := elem.(map[string]any); ok && kimiResponsesPartIsVideo(part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func kimiResponsesPartIsVideo(part map[string]any) bool {
+	partType := strings.ToLower(strings.TrimSpace(kimiAsString(part["type"])))
+	return partType == "video_url" || partType == "input_video"
+}
+
 func collectResponsesMediaSlots(root map[string]any) ([]kimiMediaRewriteSlot, error) {
+	// Always detect unsupported video inputs first so an earlier malformed
+	// input_image never masks the actionable video error.
+	if kimiResponsesRootHasVideoPart(root) {
+		return nil, &kimiMediaValidationError{
+			clientMessage: kimiMediaErrResponsesVideoUnsupported,
+			internalErr:   errors.New("video part not supported on kimi responses endpoint"),
+		}
+	}
 	input, ok := root["input"].([]any)
 	if !ok {
 		return nil, nil

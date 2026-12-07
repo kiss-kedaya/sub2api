@@ -634,7 +634,7 @@ func buildChatMessagesFromItems(messages []ChatMessage, rawItems []json.RawMessa
 			pendingReasoning = ""
 			lastTurnReasoning = ""
 			continue
-		case "input_image":
+		case "input_image", "input_video", "video_url":
 			content, err := chatContentFromSingleResponsesPart(itemType, item)
 			if err != nil {
 				return nil, nil, err
@@ -1112,6 +1112,19 @@ func responsesContentPartsToChatContent(rawParts []json.RawMessage, role string)
 				Type:     "image_url",
 				ImageURL: &ChatImageURL{URL: imageURL},
 			})
+		case "input_video", "video_url":
+			videoURL := rawString(part["video_url"])
+			if videoURL == "" {
+				videoURL = rawNestedString(part["video_url"], "url")
+			}
+			if videoURL == "" {
+				continue
+			}
+			hasNonText = true
+			chatParts = append(chatParts, ChatContentPart{
+				Type:     "video_url",
+				VideoURL: &ChatVideoURL{URL: videoURL},
+			})
 		}
 	}
 
@@ -1140,6 +1153,18 @@ func chatContentFromSingleResponsesPart(partType string, part map[string]json.Ra
 		return json.Marshal([]ChatContentPart{{
 			Type:     "image_url",
 			ImageURL: &ChatImageURL{URL: imageURL},
+		}})
+	case "input_video", "video_url":
+		videoURL := rawString(part["video_url"])
+		if videoURL == "" {
+			videoURL = rawNestedString(part["video_url"], "url")
+		}
+		if videoURL == "" {
+			return json.Marshal("")
+		}
+		return json.Marshal([]ChatContentPart{{
+			Type:     "video_url",
+			VideoURL: &ChatVideoURL{URL: videoURL},
 		}})
 	default:
 		return json.Marshal(rawString(part["text"]))

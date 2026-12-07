@@ -161,6 +161,9 @@ func TestAnthropicImageToDataURI_RejectsUnsafeSchemesAndEmptyDataURIs(t *testing
 	}{
 		{name: "https allowed", src: &AnthropicImageSource{Type: "url", URL: "https://example.com/cat.png"}, want: "https://example.com/cat.png"},
 		{name: "http allowed", src: &AnthropicImageSource{Type: "url", URL: "http://example.com/cat.png"}, want: "http://example.com/cat.png"},
+		{name: "moonshot ms file uri allowed", src: &AnthropicImageSource{Type: "url", URL: "ms://file-abc-123"}, want: "ms://file-abc-123"},
+		{name: "empty moonshot ms uri rejected", src: &AnthropicImageSource{Type: "url", URL: "ms://   "}, want: ""},
+		{name: "moonshot ms uri with control chars rejected", src: &AnthropicImageSource{Type: "url", URL: "ms://file-123\r\n"}, want: ""},
 		{name: "valid base64 data uri in url field allowed", src: &AnthropicImageSource{Type: "url", URL: "data:image/png;base64,AQID"}, want: "data:image/png;base64,AQID"},
 		{name: "file scheme rejected", src: &AnthropicImageSource{Type: "url", URL: "file:///etc/passwd"}, want: ""},
 		{name: "javascript scheme rejected", src: &AnthropicImageSource{Type: "url", URL: "javascript:alert(1)"}, want: ""},
@@ -312,4 +315,160 @@ func TestAnthropicToChatCompletions_PreservesVideoBlockInUserAndToolResult(t *te
 	require.Equal(t, "video_url", liftedParts[0].Type)
 	require.NotNil(t, liftedParts[0].VideoURL)
 	require.Equal(t, "https://example.com/tool-clip.mp4", liftedParts[0].VideoURL.URL)
+}
+
+func TestResponsesToChatCompletions_PreservesInputVideoAndVideoURL(t *testing.T) {
+	raw := []byte(`{
+		"model": "video-model",
+		"input": [
+			{
+				"type": "message",
+				"role": "user",
+				"content": [
+					{"type": "input_text", "text": "watch both"},
+					{"type": "input_video", "video_url": "https://example.com/clip-str.mp4"},
+					{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAAIGZ0eXBpc29t"}}
+				]
+			},
+			{
+				"type": "input_video",
+				"video_url": "ms://video-single-1"
+			}
+		]
+	}`)
+
+	var req ResponsesRequest
+	require.NoError(t, json.Unmarshal(raw, &req))
+
+	chatReq, err := ResponsesToChatCompletionsRequest(&req)
+	require.NoError(t, err)
+	require.Len(t, chatReq.Messages, 2)
+
+	var firstParts []ChatContentPart
+	require.NoError(t, json.Unmarshal(chatReq.Messages[0].Content, &firstParts))
+	require.Len(t, firstParts, 3)
+	require.Equal(t, "text", firstParts[0].Type)
+	require.Equal(t, "video_url", firstParts[1].Type)
+	require.NotNil(t, firstParts[1].VideoURL)
+	require.Equal(t, "https://example.com/clip-str.mp4", firstParts[1].VideoURL.URL)
+	require.Equal(t, "video_url", firstParts[2].Type)
+	require.NotNil(t, firstParts[2].VideoURL)
+	require.Equal(t, "data:video/mp4;base64,AAAAIGZ0eXBpc29t", firstParts[2].VideoURL.URL)
+
+	var singleParts []ChatContentPart
+	require.NoError(t, json.Unmarshal(chatReq.Messages[1].Content, &singleParts))
+	require.Len(t, singleParts, 1)
+	require.Equal(t, "video_url", singleParts[0].Type)
+	require.NotNil(t, singleParts[0].VideoURL)
+	require.Equal(t, "ms://video-single-1", singleParts[0].VideoURL.URL)
+}
+
+func TestCrossProtocol_PreservesMoonshotMSFileURI(t *testing.T) {
+	t.Run("ChatCompletions to Anthropic preserves ms:// for user and tool messages", func(t *testing.T) {
+		raw := []byte(`{
+			"model": "kimi-k3.1-pro",
+			"messages": [
+				{
+					"role": "user",
+					"content": [
+						{"type": "text", "text": "inspect ms refs"},
+						{"type": "image_url", "image_url": {"url": "ms://img-1"}},
+						{"type": "video_url", "video_url": {"url": "ms://vid-1"}}
+					]
+				},
+				{"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "load", "arguments": "{}"}}]},
+				{
+					"role": "tool",
+					"tool_call_id": "call_1",
+					"content": [
+						{"type": "text", "text": "loaded"},
+						{"type": "image_url", "image_url": "ms://tool-img-2"},
+						{"type": "video_url", "video_url": {"url": "ms://tool-vid-2"}}
+					]
+				}
+			]
+		}`)
+
+		var ccReq ChatCompletionsRequest
+		require.NoError(t, json.Unmarshal(raw, &ccReq))
+		anthReq, err := ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &ChatCompletionsToResponsesOptions{
+			TargetModel: "kimi-k3.1-pro",
+		})
+		require.NoError(t, err)
+		require.Len(t, anthReq.Messages, 3)
+
+		var userBlocks []AnthropicContentBlock
+		require.NoError(t, json.Unmarshal(anthReq.Messages[0].Content, &userBlocks))
+		require.Len(t, userBlocks, 3)
+		require.Equal(t, "image", userBlocks[1].Type)
+		require.NotNil(t, userBlocks[1].Source)
+		require.Equal(t, "url", userBlocks[1].Source.Type)
+		require.Equal(t, "ms://img-1", userBlocks[1].Source.URL)
+		require.Equal(t, "video", userBlocks[2].Type)
+		require.NotNil(t, userBlocks[2].Source)
+		require.Equal(t, "url", userBlocks[2].Source.Type)
+		require.Equal(t, "ms://vid-1", userBlocks[2].Source.URL)
+
+		var toolMsgBlocks []AnthropicContentBlock
+		require.NoError(t, json.Unmarshal(anthReq.Messages[2].Content, &toolMsgBlocks))
+		require.Len(t, toolMsgBlocks, 1)
+		var innerBlocks []AnthropicContentBlock
+		require.NoError(t, json.Unmarshal(toolMsgBlocks[0].Content, &innerBlocks))
+		require.Len(t, innerBlocks, 3)
+		require.Equal(t, "image", innerBlocks[1].Type)
+		require.Equal(t, "ms://tool-img-2", innerBlocks[1].Source.URL)
+		require.Equal(t, "video", innerBlocks[2].Type)
+		require.Equal(t, "ms://tool-vid-2", innerBlocks[2].Source.URL)
+	})
+
+	t.Run("Anthropic to Responses and ChatCompletions preserves ms:// in user and tool_result", func(t *testing.T) {
+		req := &AnthropicRequest{
+			Model:     "kimi-k3.1-pro",
+			MaxTokens: 512,
+			Messages: []AnthropicMessage{
+				{
+					Role: "user",
+					Content: json.RawMessage(`[
+						{"type":"text","text":"inspect"},
+						{"type":"image","source":{"type":"url","url":"ms://img-u1"}},
+						{"type":"video","source":{"type":"url","url":"ms://vid-u1"}}
+					]`),
+				},
+				{
+					Role:    "assistant",
+					Content: json.RawMessage(`[{"type":"tool_use","id":"toolu_1","name":"fetch","input":{}}]`),
+				},
+				{
+					Role: "user",
+					Content: json.RawMessage(`[
+						{
+							"type":"tool_result",
+							"tool_use_id":"toolu_1",
+							"content":[
+								{"type":"text","text":"ok"},
+								{"type":"image","source":{"type":"url","url":"ms://img-t1"}},
+								{"type":"video","source":{"type":"url","url":"ms://vid-t1"}}
+							]
+						}
+					]`),
+				},
+			},
+		}
+
+		chatReq, err := AnthropicToChatCompletionsRequest(req)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, len(chatReq.Messages), 4)
+
+		var firstParts []ChatContentPart
+		require.NoError(t, json.Unmarshal(chatReq.Messages[0].Content, &firstParts))
+		require.Len(t, firstParts, 3)
+		require.Equal(t, "ms://img-u1", firstParts[1].ImageURL.URL)
+		require.Equal(t, "ms://vid-u1", firstParts[2].VideoURL.URL)
+
+		var liftedParts []ChatContentPart
+		require.NoError(t, json.Unmarshal(chatReq.Messages[len(chatReq.Messages)-1].Content, &liftedParts))
+		require.Len(t, liftedParts, 2)
+		require.Equal(t, "ms://img-t1", liftedParts[0].ImageURL.URL)
+		require.Equal(t, "ms://vid-t1", liftedParts[1].VideoURL.URL)
+	})
 }

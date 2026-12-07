@@ -397,10 +397,10 @@ func fromResponsesCallID(id string) string {
 	return id
 }
 
-// anthropicImageToDataURI converts an AnthropicImageSource to a data URI or
-// HTTP(S) URL string. Only http(s) URLs and non-empty base64 data URIs are
-// accepted; unsafe schemes (file://, javascript:, etc.) and malformed/empty
-// data URIs return "".
+// anthropicImageToDataURI converts an AnthropicImageSource to a data URI,
+// HTTP(S) URL, or Moonshot file URI (ms://...). Only http(s) URLs, ms:// file
+// references, and non-empty base64 data URIs are accepted; unsafe schemes
+// (file://, javascript:, etc.) and malformed/empty data URIs return "".
 func anthropicImageToDataURI(src *AnthropicImageSource) string {
 	return anthropicMediaToDataURI(src, "image/png")
 }
@@ -427,13 +427,26 @@ func anthropicMediaToDataURI(src *AnthropicImageSource, defaultMediaType string)
 	return "data:" + mediaType + ";base64," + data
 }
 
+func isValidMoonshotFileURI(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f || raw[i] == '\\' {
+			return false
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(trimmed), "ms://") {
+		return false
+	}
+	return strings.TrimSpace(trimmed[len("ms://"):]) != ""
+}
+
 func sanitizeAnthropicImageURL(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || isValidMoonshotFileURI(raw) {
 		return trimmed
 	}
 	if parsed := dataURIToAnthropicImageSource(trimmed); parsed != nil && parsed.Type == "base64" && parsed.MediaType != "" && parsed.Data != "" {

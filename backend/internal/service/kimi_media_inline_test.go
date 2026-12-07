@@ -26,6 +26,10 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func init() {
+	gin.SetMode(gin.TestMode)
+}
+
 // Minimal structurally valid video container fixtures for magic-byte validation tests.
 var (
 	sampleMP4Bytes = func() []byte {
@@ -267,7 +271,6 @@ func TestKimiMediaInline_ChatCompletions(t *testing.T) {
 	}`)
 	origSnapshot := append([]byte(nil), origBody...)
 
-	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -366,7 +369,6 @@ func TestKimiMediaInline_Responses(t *testing.T) {
 			require.Contains(t, err.Error(), "/v1/chat/completions")
 			require.Contains(t, err.Error(), "/v1/messages")
 
-			gin.SetMode(gin.TestMode)
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			writeKimiMediaValidationError(c, kimiMediaEndpointResponses, err)
@@ -437,7 +439,6 @@ func TestKimiMediaInline_Messages(t *testing.T) {
 	require.Equal(t, "video/quicktime", gjson.GetBytes(out, "messages.0.content.3.content.1.source.media_type").String())
 
 	// Verify Anthropic error envelope formatting.
-	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	writeKimiMediaValidationError(c, kimiMediaEndpointMessages, &kimiMediaValidationError{clientMessage: kimiMediaErrInvalidOrUnreachableURL})
@@ -468,7 +469,9 @@ func TestKimiMediaSecurity_SchemesUserinfoControlAndSSRF(t *testing.T) {
 		"https://example.test/a\x00.png",
 		"https://example.test/a\x7f.png",
 	}
+	var httpCalls atomic.Int32
 	noHTTPCalls := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		httpCalls.Add(1)
 		return nil, errors.New("HTTP must never be invoked for blocked URLs")
 	})}
 	strictFetcher := newKimiMediaFetcher(noHTTPCalls, false)
@@ -506,6 +509,7 @@ func TestKimiMediaSecurity_SchemesUserinfoControlAndSSRF(t *testing.T) {
 			require.Equal(t, kimiMediaErrInvalidOrUnreachableURL, err.Error())
 		})
 	}
+	require.Zero(t, httpCalls.Load(), "disallowed schemes or control chars must never trigger HTTP requests")
 
 	// Reject SSRF targets, userinfo, non-canonical IPv4 literals, metadata hosts, and private DNS resolutions.
 	blockedURLs := []string{
@@ -558,6 +562,7 @@ func TestKimiMediaSecurity_SchemesUserinfoControlAndSSRF(t *testing.T) {
 			require.NotContains(t, err.Error(), "private.example")
 		})
 	}
+	require.Zero(t, httpCalls.Load(), "SSRF/private/userinfo/DNS-blocked URLs must never trigger HTTP requests")
 }
 
 func TestKimiMediaSecurity_RedirectGuard(t *testing.T) {
@@ -826,7 +831,6 @@ func TestKimiMediaLimits_SizeCountsDedupCacheAndTimeout(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		gin.SetMode(gin.TestMode)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -896,7 +900,6 @@ func TestKimiMediaLimits_SizeCountsDedupCacheAndTimeout(t *testing.T) {
 
 func TestKimiMediaChokepoints_EndToEnd(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1185,4 +1188,365 @@ func TestKimiMediaValidateRawURLPreservesSignedQueryVerbatim(t *testing.T) {
 	parsed, parseErr := url.Parse(got)
 	require.NoError(t, parseErr)
 	require.Equal(t, "multimedia.nt.qq.com.cn", parsed.Hostname())
+}
+
+func TestKimiMediaReviewRegressions(t *testing.T) {
+	t.Parallel()
+
+	// Minor #2: default client disables transparent gzip compression.
+	defaultClient := newDefaultKimiMediaHTTPClient()
+	tr, ok := defaultClient.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.True(t, tr.DisableCompression, "default kimi media client must set DisableCompression: true")
+
+	// Major #1: JSON escaped slashes (\/), single-slash schemes, backslashes, and uppercase INPUT_VIDEO.
+	t.Run("fast-skip catches JSON escaped slashes, single-slash schemes, and uppercase INPUT_VIDEO", func(t *testing.T) {
+		mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/a.png" {
+				_, _ = w.Write(pngBytes)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer mediaServer.Close()
+
+		escapedURL := strings.ReplaceAll(mediaServer.URL+"/a.png", "/", `\/`)
+		wantDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+		ctx := withKimiMediaTestFetcher(context.Background(), newKimiMediaTestFetcher(mediaServer.Client()))
+
+		// PHP json_encode() style escaped slashes in Chat Completions & Responses.
+		chatEscaped := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"` + escapedURL + `"}}]}]}`)
+		require.True(t, kimiMediaBodyMayNeedProcessing(chatEscaped, kimiMediaEndpointChatCompletions))
+		outChat, changed, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", chatEscaped, kimiMediaEndpointChatCompletions, nil)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, wantDataURI, gjson.GetBytes(outChat, "messages.0.content.0.image_url.url").String())
+
+		respEscaped := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"` + escapedURL + `"}]}]}`)
+		require.True(t, kimiMediaBodyMayNeedProcessing(respEscaped, kimiMediaEndpointResponses))
+		outResp, changed, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", respEscaped, kimiMediaEndpointResponses, nil)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, wantDataURI, gjson.GetBytes(outResp, "input.0.content.0.image_url").String())
+
+		// Escaped/single-slash/backslash disallowed schemes must NOT bypass 400 validation.
+		bypassPayloads := []string{
+			`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:\/\/\/etc\/passwd"}}]}]}`,
+			`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"gopher:\/\/127.0.0.1:6379\/_INFO"}}]}]}`,
+			`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:/etc/passwd"}}]}]}`,
+			`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https:\\\\example.test\\\\a.png"}}]}]}`,
+		}
+		for _, raw := range bypassPayloads {
+			require.True(t, kimiMediaBodyMayNeedProcessing([]byte(raw), kimiMediaEndpointChatCompletions), raw)
+			_, _, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", []byte(raw), kimiMediaEndpointChatCompletions, nil)
+			require.Error(t, err, raw)
+			require.True(t, IsKimiMediaValidationError(err))
+		}
+
+		// Uppercase INPUT_VIDEO without lowercase video_url key must NOT bypass /v1/responses 400.
+		upperVideo := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"INPUT_VIDEO","url":"data:video/mp4;base64,AAAA"}]}]}`)
+		require.True(t, kimiMediaBodyMayNeedProcessing(upperVideo, kimiMediaEndpointResponses))
+		_, _, err = inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", upperVideo, kimiMediaEndpointResponses, nil)
+		require.Error(t, err)
+		require.Equal(t, kimiMediaErrResponsesVideoUnsupported, err.Error())
+		require.Error(t, prevalidateKimiResponsesMediaBeforeConversion(&Account{Platform: PlatformKimi}, "kimi-k3.1-pro", upperVideo))
+	})
+
+	// Major #2: duplicate URL references count toward 40 MiB expanded raw budget & total remote slot cap.
+	t.Run("repeated references to same URL cannot amplify past 40 MiB expanded budget or slot cap", func(t *testing.T) {
+		bodyRead := false
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: 200, // single item <= maxVideoBytes (500) and <= maxTotalRawBytes (400), but 6*200=1200 > 400!
+				Body: io.NopCloser(&readSentinelReader{
+					onRead: func() { bodyRead = true },
+				}),
+			}, nil
+		})}
+		f := newKimiMediaTestFetcher(client)
+		f.maxVideoBytes = 500
+		f.maxTotalRawBytes = 400
+		ctx := withKimiMediaTestFetcher(context.Background(), f)
+
+		parts := make([]map[string]any, 0, 6)
+		for i := 0; i < 6; i++ {
+			parts = append(parts, map[string]any{
+				"type":      "video_url",
+				"video_url": map[string]any{"url": "https://example.test/big.mp4"},
+			})
+		}
+		payload, err := json.Marshal(map[string]any{
+			"model":    "kimi-k3.1-pro",
+			"messages": []any{map[string]any{"role": "user", "content": parts}},
+		})
+		require.NoError(t, err)
+
+		_, _, err = inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", payload, kimiMediaEndpointChatCompletions, nil)
+		require.Error(t, err)
+		require.Equal(t, kimiMediaErrTotalTooLarge, err.Error())
+		require.False(t, bodyRead, "Content-Length exceeding expanded per-ref budget must reject without reading body")
+
+		// Too many total remote slots (even pointing to 1 unique URL) rejected before any network IO.
+		slotParts := make([]map[string]any, 0, kimiMediaMaxRemoteSlots+1)
+		for i := 0; i < kimiMediaMaxRemoteSlots+1; i++ {
+			slotParts = append(slotParts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]any{"url": "https://example.test/one.png"},
+			})
+		}
+		slotPayload, err := json.Marshal(map[string]any{
+			"model":    "kimi-k3.1-pro",
+			"messages": []any{map[string]any{"role": "user", "content": slotParts}},
+		})
+		require.NoError(t, err)
+		_, _, err = inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", slotPayload, kimiMediaEndpointChatCompletions, nil)
+		require.Error(t, err)
+		require.Equal(t, kimiMediaErrTooManyURLs, err.Error())
+	})
+
+	// Major #3: consistent /v1/responses pre-validation & non-contradictory CC/Messages handling on Responses accounts.
+	t.Run("responses anthropic-native and relay reject video and file scheme before conversion", func(t *testing.T) {
+		baseCfg := &config.Config{
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true},
+			},
+		}
+		upstream := &kimiMediaMockUpstream{respBody: `{}`}
+		oaiSvc := &OpenAIGatewayService{cfg: baseCfg, httpUpstream: upstream}
+		kimiAnthropicAcc := &Account{
+			ID:       201,
+			Name:     "kimi-anthropic",
+			Platform: PlatformKimi,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":      "test-key-local",
+				"base_url":     "https://api.moonshot.cn/anthropic",
+				"api_protocol": APIProtocolAnthropic,
+			},
+		}
+
+		for _, tc := range []struct {
+			name    string
+			body    string
+			wantMsg string
+		}{
+			{
+				name:    "video_url rejected",
+				body:    `{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"video_url","video_url":{"url":"https://example.test/a.mp4"}}]}]}`,
+				wantMsg: kimiMediaErrResponsesVideoUnsupported,
+			},
+			{
+				name:    "file scheme rejected before apicompat drops it",
+				body:    `{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"file:///etc/passwd"}]}]}`,
+				wantMsg: kimiMediaErrInvalidOrUnreachableURL,
+			},
+		} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(tc.body))
+			_, err := oaiSvc.forwardResponsesViaNativeAnthropic(context.Background(), c, kimiAnthropicAcc, []byte(tc.body), "")
+			require.Error(t, err, tc.name)
+			require.True(t, IsKimiMediaValidationError(err), tc.name)
+			require.Equal(t, http.StatusBadRequest, rec.Code, tc.name)
+			require.Equal(t, tc.wantMsg, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), tc.name)
+			require.Zero(t, upstream.calls, tc.name)
+		}
+
+		// Anthropic-platform relay serving moonshotai/Kimi-* via ForwardAsResponses.
+		gwSvc := &GatewayService{cfg: baseCfg, httpUpstream: upstream}
+		relayAcc := &Account{
+			ID:       202,
+			Name:     "anthropic-relay-kimi",
+			Platform: PlatformAnthropic,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":       "test-key-local",
+				"base_url":      "https://relay.example.test",
+				"model_mapping": map[string]any{"kimi-k2.5": "moonshotai/Kimi-K2.5"},
+			},
+		}
+		vidRespBody := []byte(`{"model":"kimi-k2.5","input":[{"type":"message","role":"user","content":[{"type":"input_video","video_url":"https://example.test/a.mp4"}]}]}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(vidRespBody))
+		c.Set("api_key", &APIKey{Group: &Group{CrossProtocolConversionEnabled: true}})
+		_, err := gwSvc.ForwardAsResponses(context.Background(), c, relayAcc, vidRespBody, nil)
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, kimiMediaErrResponsesVideoUnsupported, gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+		require.Zero(t, upstream.calls)
+	})
+
+	t.Run("chat completions and messages with Kimi video return accurate non-contradictory 400 on fixed Responses account", func(t *testing.T) {
+		baseCfg := &config.Config{
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true},
+			},
+		}
+		upstream := &kimiMediaMockUpstream{respBody: `{}`}
+		oaiSvc := &OpenAIGatewayService{cfg: baseCfg, httpUpstream: upstream}
+		fixedRespAcc := &Account{
+			ID:       203,
+			Name:     "kimi-fixed-responses",
+			Platform: PlatformKimi,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":      "test-key-local",
+				"base_url":     "https://api.moonshot.cn",
+				"api_protocol": APIProtocolResponses,
+			},
+		}
+
+		// /v1/chat/completions -> must NOT say "use /v1/chat/completions" to a /v1/chat/completions client!
+		ccBody := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"https://example.test/a.mp4"}}]}]}`)
+		recCC := httptest.NewRecorder()
+		cCC, _ := gin.CreateTestContext(recCC)
+		cCC.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(ccBody))
+		_, err := oaiSvc.ForwardAsChatCompletions(context.Background(), cCC, fixedRespAcc, ccBody, "", "")
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, http.StatusBadRequest, recCC.Code)
+		require.Equal(t, kimiMediaErrUpstreamResponsesVideoUnsupported, gjson.GetBytes(recCC.Body.Bytes(), "error.message").String())
+		require.Zero(t, upstream.calls)
+
+		// /v1/messages -> Anthropic 400 with accurate message!
+		msgBody := []byte(`{"model":"kimi-k3.1-pro","max_tokens":64,"messages":[{"role":"user","content":[{"type":"video","source":{"type":"url","url":"https://example.test/a.mp4"}}]}]}`)
+		recMsg := httptest.NewRecorder()
+		cMsg, _ := gin.CreateTestContext(recMsg)
+		cMsg.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(msgBody))
+		cMsg.Set("api_key", &APIKey{Group: &Group{CrossProtocolConversionEnabled: true}})
+		_, err = oaiSvc.ForwardAsAnthropic(context.Background(), cMsg, fixedRespAcc, msgBody, "", "")
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, http.StatusBadRequest, recMsg.Code)
+		require.Equal(t, "error", gjson.GetBytes(recMsg.Body.Bytes(), "type").String())
+		require.Equal(t, kimiMediaErrUpstreamResponsesVideoUnsupported, gjson.GetBytes(recMsg.Body.Bytes(), "error.message").String())
+		require.Zero(t, upstream.calls)
+
+		// ResponsesSupportUnknown APIKey account serving Kimi model via /v1/chat/completions
+		// proactively falls back to raw Chat Completions and succeeds with inlined video.
+		mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(sampleMP4Bytes)
+		}))
+		defer mediaServer.Close()
+		ccUpstream := &kimiMediaMockUpstream{
+			respBody: `{"id":"chatcmpl_fb","object":"chat.completion","model":"kimi-k3.1-pro","choices":[{"index":0,"message":{"role":"assistant","content":"saw video"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`,
+		}
+		oaiSvcFB := &OpenAIGatewayService{cfg: baseCfg, httpUpstream: ccUpstream}
+		unknownAcc := &Account{
+			ID:       204,
+			Name:     "openai-relay-kimi-unknown",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key-local",
+				"base_url": "https://relay.example.test",
+			},
+		}
+		ccVidBody := []byte(`{"model":"kimi-k3.1-pro","stream":false,"messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"` + mediaServer.URL + `/clip.mp4"}}]}]}`)
+		recFB := httptest.NewRecorder()
+		cFB, _ := gin.CreateTestContext(recFB)
+		cFB.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(ccVidBody))
+		fbCtx := withKimiMediaTestFetcher(context.Background(), newKimiMediaTestFetcher(mediaServer.Client()))
+		resFB, err := oaiSvcFB.ForwardAsChatCompletions(fbCtx, cFB, unknownAcc, ccVidBody, "", "")
+		require.NoError(t, err)
+		require.NotNil(t, resFB)
+		require.Equal(t, 1, ccUpstream.calls)
+		require.Contains(t, ccUpstream.lastReq.URL.Path, "/chat/completions")
+		require.Equal(t, "data:video/mp4;base64,"+base64.StdEncoding.EncodeToString(sampleMP4Bytes), gjson.GetBytes(ccUpstream.lastBody, "messages.0.content.0.video_url.url").String())
+	})
+
+	// Minor #1: caller ctx cancellation propagates context.Canceled rather than wrapping as 400.
+	t.Run("caller ctx.Canceled propagates without wrapping as 400", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		f := newKimiMediaTestFetcher(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("must not fetch after ctx canceled")
+		})})
+		ctx = withKimiMediaTestFetcher(ctx, f)
+		body := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]}]}`)
+		_, _, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", body, kimiMediaEndpointChatCompletions, nil)
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, IsKimiMediaValidationError(err))
+	})
+
+	// CR Major #4: earlier malformed input_image must not mask video rejection on /v1/responses.
+	t.Run("responses video detection is not masked by earlier malformed input_image", func(t *testing.T) {
+		body := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":{}},{"type":"input_video","video_url":"https://example.test/clip.mp4"}]}]}`)
+		err := prevalidateKimiResponsesMediaBeforeConversion(&Account{Platform: PlatformKimi}, "kimi-k3.1-pro", body)
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, kimiMediaErrResponsesVideoUnsupported, err.Error())
+
+		ctx := withKimiMediaTestFetcher(context.Background(), newKimiMediaTestFetcher(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("must not fetch media")
+		})}))
+		_, _, err = inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", body, kimiMediaEndpointResponses, nil)
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, kimiMediaErrResponsesVideoUnsupported, err.Error())
+	})
+
+	// CR Major #5: bounded JSON encoding preserves HTML characters unescaped and enforces exact MaxBodySize.
+	t.Run("bounded json encoding disables HTML escaping and enforces exact MaxBodySize", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(pngBytes)
+		}))
+		defer srv.Close()
+
+		ctx := withKimiMediaTestFetcher(context.Background(), newKimiMediaTestFetcher(srv.Client()))
+		body := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"text","text":"compare a < b && c > d"},{"type":"image_url","image_url":{"url":"` + srv.URL + `/a.png"}}]}]}`)
+
+		out, changed, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", body, kimiMediaEndpointChatCompletions, nil)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Contains(t, string(out), "compare a < b && c > d")
+		require.NotContains(t, string(out), `\u003c`)
+		require.NotContains(t, string(out), `\u003e`)
+		require.NotContains(t, string(out), `\u0026`)
+		require.False(t, bytes.HasSuffix(out, []byte("\n")))
+
+		// Exact length succeeds; 1 byte tighter fails cleanly with kimiMediaErrBodyTooLarge.
+		exactCfg := &config.Config{Gateway: config.GatewayConfig{MaxBodySize: int64(len(out))}}
+		outExact, changedExact, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", body, kimiMediaEndpointChatCompletions, exactCfg)
+		require.NoError(t, err)
+		require.True(t, changedExact)
+		require.Equal(t, out, outExact)
+
+		tightCfg := &config.Config{Gateway: config.GatewayConfig{MaxBodySize: int64(len(out) - 1)}}
+		_, _, err = inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", body, kimiMediaEndpointChatCompletions, tightCfg)
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, kimiMediaErrBodyTooLarge, err.Error())
+	})
+}
+
+// Major #4: client media validation 400 does NOT poison account scheduler EWMA.
+// Non-parallel because it resets the package-level scheduler setting cache.
+func TestKimiMediaValidationErrorDoesNotPenalizeAccountEWMA(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	stats := newOpenAIAccountRuntimeStats()
+	svc := &OpenAIGatewayService{
+		openaiAccountStats: stats,
+		rateLimitService:   newOpenAIAdvancedSchedulerRateLimitService("true"),
+	}
+	acc := &Account{ID: 301, Platform: PlatformKimi, Type: AccountTypeAPIKey}
+
+	valErr := &kimiMediaValidationError{clientMessage: kimiMediaErrInvalidOrUnreachableURL}
+	require.True(t, IsKimiMediaValidationError(valErr))
+	require.True(t, errors.Is(valErr, ErrKimiMediaValidation))
+	require.False(t, IsKimiMediaValidationError(errors.New("upstream 502")))
+
+	svc.ReportOpenAIAccountScheduleResult(acc, "kimi-k3.1-pro", false, nil, valErr)
+	errRateAfterVal, _, _ := stats.snapshot(acc.ID)
+	require.Zero(t, errRateAfterVal, "client-side media validation 400 must never poison account EWMA")
+
+	// Confirm a real upstream failure DOES move EWMA so this assertion is non-vacuous.
+	svc.ReportOpenAIAccountScheduleResult(acc, "kimi-k3.1-pro", false, nil, errors.New("upstream 502"))
+	errRateAfterReal, _, _ := stats.snapshot(acc.ID)
+	require.Greater(t, errRateAfterReal, 0.0)
 }

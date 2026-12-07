@@ -230,6 +230,8 @@ func TestDeriveOpenAIForwardAttemptBody_FirstAttemptWithoutOwnerEvidencePreserve
 func TestOpenAIForwardFailureCountsAsAccountFailure(t *testing.T) {
 	require.False(t, openAIForwardFailureCountsAsAccountFailure(
 		fmt.Errorf("wrapped: %w", service.ErrOpenAIInvalidEncryptedContent)))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(
+		fmt.Errorf("wrapped: %w", service.ErrKimiMediaValidation)))
 	require.True(t, openAIForwardFailureCountsAsAccountFailure(errors.New("upstream error: 500")))
 	require.False(t, openAIForwardFailureCountsAsAccountFailure(nil))
 }

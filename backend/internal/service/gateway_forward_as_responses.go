@@ -98,6 +98,10 @@ func (s *GatewayService) ForwardAsResponses(
 	// reasoning.effort 映射成 thinking/output_config，未映射字段丢弃，只放行 Anthropic
 	// 白名单键。原因：Anthropic 官方对未知顶层字段返回 400，且 400 不换号、不重试。
 	transparent := account.IsAnthropicAPIKeyPassthroughEnabled()
+	if err := prevalidateKimiResponsesMediaBeforeConversion(account, mappedModel, adaptedBody); err != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointResponses, err)
+		return nil, err
+	}
 	anthropicReq, passthroughFields, err := apicompat.ResponsesToAnthropicRequestWithPassthrough(&responsesReq, adaptedBody, &apicompat.ResponsesToAnthropicOptions{
 		PassthroughReasoning:      transparent,
 		PassthroughUnmappedFields: transparent,
