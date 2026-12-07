@@ -1109,7 +1109,7 @@ func TestHTTPUpstreamRequestGzip_TieredPoolRouting(t *testing.T) {
 func TestHTTPUpstreamRequestGzip_ConcurrentReadCloseAndPoolReuseRaceSafety(t *testing.T) {
 	// Verify pooledGzipReadCloser does not promote unlocked io.WriterTo from bytes.Reader.
 	sampleBuf := getUpstreamRequestGzipBuffer(16 * 1024)
-	sampleBuf.WriteString("hello-gzip-sample")
+	_, _ = sampleBuf.WriteString("hello-gzip-sample")
 	sampleRC := newPooledGzipBuffer(sampleBuf).intoReadCloser()
 	_, hasWriterTo := sampleRC.(io.WriterTo)
 	require.False(t, hasWriterTo, "pooledGzipReadCloser must not expose unlocked WriterTo")
@@ -1120,7 +1120,7 @@ func TestHTTPUpstreamRequestGzip_ConcurrentReadCloseAndPoolReuseRaceSafety(t *te
 	var wg sync.WaitGroup
 	for iter := 0; iter < 64; iter++ {
 		buf := getUpstreamRequestGzipBuffer(len(payload))
-		buf.Write(payload)
+		_, _ = buf.Write(payload)
 		rc := newPooledGzipBuffer(buf).intoReadCloser()
 
 		wg.Add(3)
@@ -1141,7 +1141,7 @@ func TestHTTPUpstreamRequestGzip_ConcurrentReadCloseAndPoolReuseRaceSafety(t *te
 		go func() {
 			defer wg.Done()
 			reused := getUpstreamRequestGzipBuffer(len(payload))
-			reused.Write(bytes.Repeat([]byte("B"), 4096))
+			_, _ = reused.Write(bytes.Repeat([]byte("B"), 4096))
 			putUpstreamRequestGzipBuffer(reused)
 		}()
 	}
