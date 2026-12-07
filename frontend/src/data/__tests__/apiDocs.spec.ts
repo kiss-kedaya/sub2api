@@ -164,7 +164,8 @@ describe('public API documentation', () => {
     const origin = 'http://127.0.0.1:18888'
     const pages = getApiDocs(locale, origin)
     const ids = ['deepseek-asr', 'deepseek-tts', 'deepseek-ocr']
-    expect(pages.slice(pages.findIndex(page => page.id === 'deepseek-fetch') + 1).map(page => page.id)).toEqual(ids)
+    const fetchIdx = pages.findIndex(page => page.id === 'deepseek-fetch')
+    expect(pages.slice(fetchIdx + 1, fetchIdx + 1 + ids.length).map(page => page.id)).toEqual(ids)
     const titles = locale === 'zh'
       ? ['语音识别 ASR', '语音合成 TTS', '文档识别 OCR']
       : ['Speech recognition ASR', 'Speech synthesis TTS', 'Document recognition OCR']
@@ -213,6 +214,50 @@ describe('public API documentation', () => {
     expect(request.examples!.node).toContain('if (result.error)')
     const error = page.sections.find(section => section.id === 'ocr-errors')!.examples!.json!
     expect(JSON.parse(error)).toMatchObject({ error: { param: null, code: 'UPSTREAM_ERROR_CODE' } })
+  })
+
+  it.each(['zh', 'en'])('publishes bilingual DeepSeek Safety API reference in %s with refusal formats and billing rules', (locale) => {
+    const origin = 'http://127.0.0.1:18888'
+    const pages = getApiDocs(locale, origin)
+    const page = resolveDocsPage(pages, 'deepseek-safety')
+    expect(page.id).toBe('deepseek-safety')
+    expect(page.category).toBe('reference')
+    expect(page.title).toBe(locale === 'zh' ? '内容安全审核 Safety' : 'Content safety moderation')
+    const serialized = JSON.stringify(page)
+    for (const token of [
+      '/v1/messages',
+      '/anthropic/v1/messages',
+      '/v1/responses',
+      '/v1/chat/completions',
+      'safety_check',
+      'stop_details',
+      'response.incomplete',
+      'content_filter',
+      'safety_tokens',
+      'Content Exists Risk',
+      'cache_read',
+      ': keep-alive',
+    ]) {
+      expect(serialized, `${locale} missing ${token}`).toContain(token)
+    }
+    expect(serialized).not.toMatch(/\$\s?\d/)
+    const examples = page.sections
+      .flatMap(section => Object.values(section.examples || {}))
+      .filter((snippet): snippet is string => typeof snippet === 'string')
+    expect(examples.length).toBeGreaterThanOrEqual(4)
+    for (const snippet of examples) {
+      expect(snippet).not.toMatch(/kedaya\.(ai|xyz)|api\.deepseek\.com|sk-[A-Za-z0-9]/)
+    }
+    const overviewExamples = page.sections.find(section => section.id === 'safety-overview')!.examples!
+    expect(overviewExamples.curl).toContain(`${origin}/anthropic/v1/messages`)
+    expect(overviewExamples.curl).toContain('safety_check')
+    if (locale === 'zh') {
+      expect(serialized).toContain('不会二次叠加扣费')
+      expect(serialized).toContain('缓存命中')
+    } else {
+      expect(serialized).toContain('never double-counted')
+      expect(serialized).toContain('cache-hit')
+    }
   })
 
   it('keeps media docs free of prices, real credentials, and private hosts', () => {

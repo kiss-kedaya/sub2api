@@ -362,11 +362,17 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
 				mergeAnthropicUsage(&usage, *event.Usage)
+				if finalResp != nil && event.Usage.OutputTokensDetails != nil {
+					finalResp.Usage.OutputTokensDetails = event.Usage.OutputTokensDetails
+				}
 			}
 			if event.Delta != nil {
 				usage.noteStopReason(event.Delta.StopReason)
 				if event.Delta.StopReason != "" && finalResp != nil {
 					finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
+				}
+				if event.Delta.StopDetails != nil && finalResp != nil {
+					finalResp.StopDetails = event.Delta.StopDetails
 				}
 			}
 		}
@@ -462,7 +468,11 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	}
 
 	// Update usage from accumulated delta
+	savedOutputDetails := finalResp.Usage.OutputTokensDetails
 	finalResp.Usage = claudeUsageToAnthropicUsage(usage)
+	if savedOutputDetails != nil {
+		finalResp.Usage.OutputTokensDetails = savedOutputDetails
+	}
 
 	// Chain: Anthropic → Responses → Chat Completions
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)

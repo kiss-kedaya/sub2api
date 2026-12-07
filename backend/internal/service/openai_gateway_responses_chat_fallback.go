@@ -87,6 +87,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(&responsesReq, &apicompat.ResponsesToChatOptions{
 		ReasoningContentByID:   s.reasoningContentByID,
 		PreserveThinkingSwitch: account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck:    account.Platform == PlatformDeepseek,
 	})
 	if err != nil {
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -169,6 +170,17 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
 			return nil, foErr
 		}
+		stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
+			RequestBody:      body,
+			OriginalModel:    originalModel,
+			BillingModel:     billingModel,
+			UpstreamModel:    upstreamModel,
+			UpstreamEndpoint: "/v1/chat/completions",
+			Stream:           clientStream,
+			StartTime:        startTime,
+			ReasoningEffort:  reasoningEffort,
+			ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, serviceTier),
+		})
 		return s.handleErrorResponse(ctx, resp, c, account, chatBody, billingModel)
 	}
 

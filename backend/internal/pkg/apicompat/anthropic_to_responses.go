@@ -18,6 +18,7 @@ func AnthropicToResponses(req *AnthropicRequest) (*ResponsesRequest, error) {
 
 type AnthropicToResponsesOptions struct {
 	PreserveThinkingContent bool
+	PreserveSafetyCheck     bool
 }
 
 func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToResponsesOptions) (*ResponsesRequest, error) {
@@ -99,6 +100,10 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToRes
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
 		out.ToolChoice = tc
+	}
+
+	if opts != nil && opts.PreserveSafetyCheck {
+		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
 	}
 
 	return out, nil

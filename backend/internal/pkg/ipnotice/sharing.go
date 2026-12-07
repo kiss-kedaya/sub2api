@@ -14,6 +14,7 @@ var gatewayBusinessPathPrefixes = []string{
 	"/v1/",                // OpenAI/Anthropic-compatible gateway, usage and billing reads
 	"/v1beta/",            // Gemini-compatible gateway
 	"/api/v3/",            // Ark-compatible gateway
+	"/anthropic/",         // Anthropic-compatible gateway (e.g. DeepSeek Anthropic SDK base_url)
 	"/antigravity/",       // Antigravity gateway
 	"/backend-api/codex/", // Codex direct gateway
 }

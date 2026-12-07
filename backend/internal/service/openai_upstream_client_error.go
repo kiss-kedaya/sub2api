@@ -94,6 +94,9 @@ func isOpenAIDeterministicClientErrorMessage(upstreamMsg string, upstreamBody []
 	if strings.Contains(text, "unsupported parameter") {
 		return true
 	}
+	if strings.Contains(text, "content exists risk") {
+		return true
+	}
 	return false
 }
 

@@ -133,6 +133,7 @@ type ResponsesEventToChatState struct {
 	SentRole                  bool
 	SawToolCall               bool
 	SawText                   bool
+	SawRefusal                bool
 	SawReasoningByOutputIndex map[int]bool
 	RequireReasoningContent   bool
 	ReasoningPartsSeen        map[string]bool
@@ -277,6 +278,7 @@ func resToChatHandleRefusalDelta(evt *ResponsesStreamEvent, state *ResponsesEven
 	if evt.Delta == "" {
 		return nil
 	}
+	state.SawRefusal = true
 	refusal := evt.Delta
 	return []ChatCompletionsChunk{makeChatDeltaChunk(state, ChatDelta{Refusal: &refusal})}
 }
@@ -513,6 +515,12 @@ func resToChatHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			chunks = append(chunks, resToChatHandleTextDelta(&ResponsesStreamEvent{Delta: text}, state)...)
 		}
 	}
+	if !state.SawRefusal {
+		if refusal := responsesTerminalRefusal(evt); refusal != "" {
+			chunks = append(chunks, resToChatHandleCreated(evt, state)...)
+			chunks = append(chunks, resToChatHandleRefusalDelta(&ResponsesStreamEvent{Delta: refusal}, state)...)
+		}
+	}
 	chunks = append(chunks, makeChatFinishChunk(state, finishReason))
 
 	if state.IncludeUsage && state.Usage != nil {
@@ -553,6 +561,29 @@ func responsesTerminalText(evt *ResponsesStreamEvent) string {
 		}
 	}
 	return text.String()
+}
+
+func responsesTerminalRefusal(evt *ResponsesStreamEvent) string {
+	if evt.Response == nil {
+		return ""
+	}
+	switch evt.Type {
+	case "response.completed", "response.done", "response.incomplete":
+	default:
+		return ""
+	}
+	var refusal strings.Builder
+	for _, item := range evt.Response.Output {
+		if item.Type != "message" {
+			continue
+		}
+		for _, part := range item.Content {
+			if part.Type == "refusal" {
+				_, _ = refusal.WriteString(part.Refusal)
+			}
+		}
+	}
+	return refusal.String()
 }
 
 func chatUsageFromResponsesUsage(u *ResponsesUsage) *ChatUsage {
@@ -606,7 +637,8 @@ func completionDetailsFromResponses(src *ResponsesOutputTokensDetails) *ChatToke
 		return nil
 	}
 	if src.ReasoningTokens == 0 && src.AudioTokens == 0 &&
-		src.AcceptedPredictionTokens == 0 && src.RejectedPredictionTokens == 0 {
+		src.AcceptedPredictionTokens == 0 && src.RejectedPredictionTokens == 0 &&
+		src.SafetyTokens == 0 {
 		return nil
 	}
 	return &ChatTokenDetails{
@@ -614,6 +646,7 @@ func completionDetailsFromResponses(src *ResponsesOutputTokensDetails) *ChatToke
 		AudioTokens:              src.AudioTokens,
 		AcceptedPredictionTokens: src.AcceptedPredictionTokens,
 		RejectedPredictionTokens: src.RejectedPredictionTokens,
+		SafetyTokens:             src.SafetyTokens,
 	}
 }
 
@@ -799,6 +832,9 @@ func (a *BufferedResponseAccumulator) BuildOutput() []ResponsesOutput {
 // function-call arguments from authoritative argument-done events.
 func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesResponse) {
 	if resp == nil {
+		return
+	}
+	if resp.Status == "incomplete" && resp.IncompleteDetails != nil && resp.IncompleteDetails.Reason == "content_filter" {
 		return
 	}
 	if len(resp.Output) == 0 {

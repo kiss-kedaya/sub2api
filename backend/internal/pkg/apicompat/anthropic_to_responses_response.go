@@ -33,11 +33,13 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 
 	var outputs []ResponsesOutput
 	var msgParts []ResponsesContentPart
+	stopReason := AnthropicStopReasonString(resp.StopReason)
+	isRefusal := stopReason == "refusal"
 
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking":
-			if block.Thinking != "" {
+			if !isRefusal && block.Thinking != "" {
 				outputs = append(outputs, ResponsesOutput{
 					Type: "reasoning",
 					ID:   generateItemID(),
@@ -52,7 +54,7 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 				})
 			}
 		case "text":
-			if block.Text != "" {
+			if !isRefusal && block.Text != "" {
 				msgParts = append(msgParts, ResponsesContentPart{
 					Type: "output_text",
 					Text: block.Text,
@@ -71,35 +73,64 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 				Arguments: args,
 				Status:    "completed",
 			})
+		case "server_tool_use":
+			outputs = append(outputs, ResponsesOutput{
+				Type:   "web_search_call",
+				ID:     generateItemID(),
+				Action: &WebSearchAction{Query: extractWebSearchQuery(block.Input)},
+				Status: "completed",
+			})
 		}
 	}
 
-	// Assemble message output item from text parts
-	if len(msgParts) > 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type:    "message",
-			ID:      generateItemID(),
-			Role:    "assistant",
-			Content: msgParts,
-			Status:  "completed",
-		})
-	}
+	if isRefusal {
+		if resp.StopDetails != nil && resp.StopDetails.Explanation != nil && *resp.StopDetails.Explanation != "" {
+			outputs = append(outputs, ResponsesOutput{
+				Type:   "message",
+				ID:     generateItemID(),
+				Role:   "assistant",
+				Status: "completed",
+				Content: []ResponsesContentPart{{
+					Type:    "refusal",
+					Refusal: *resp.StopDetails.Explanation,
+				}},
+			})
+		}
+		if outputs == nil {
+			outputs = []ResponsesOutput{}
+		}
+	} else {
+		// Assemble message output item from text parts
+		if len(msgParts) > 0 {
+			outputs = append(outputs, ResponsesOutput{
+				Type:    "message",
+				ID:      generateItemID(),
+				Role:    "assistant",
+				Content: msgParts,
+				Status:  "completed",
+			})
+		}
 
-	if len(outputs) == 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type:    "message",
-			ID:      generateItemID(),
-			Role:    "assistant",
-			Content: []ResponsesContentPart{{Type: "output_text", Text: ""}},
-			Status:  "completed",
-		})
+		if len(outputs) == 0 {
+			outputs = append(outputs, ResponsesOutput{
+				Type:    "message",
+				ID:      generateItemID(),
+				Role:    "assistant",
+				Content: []ResponsesContentPart{{Type: "output_text", Text: ""}},
+				Status:  "completed",
+			})
+		}
 	}
 	out.Output = outputs
 
 	// Map stop_reason → status
-	out.Status = anthropicStopReasonToResponsesStatus(AnthropicStopReasonString(resp.StopReason), resp.Content)
+	out.Status = anthropicStopReasonToResponsesStatus(stopReason, resp.Content)
 	if out.Status == "incomplete" {
-		out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+		if stopReason == "refusal" {
+			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "content_filter"}
+		} else {
+			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+		}
 	}
 
 	// Usage
@@ -121,6 +152,12 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 			CachedTokens: resp.Usage.CacheReadInputTokens,
 		}
 	}
+	if d := resp.Usage.OutputTokensDetails; d != nil && (d.ThinkingTokens > 0 || d.SafetyTokens > 0) {
+		out.Usage.OutputTokensDetails = &ResponsesOutputTokensDetails{
+			ReasoningTokens: d.ThinkingTokens,
+			SafetyTokens:    d.SafetyTokens,
+		}
+	}
 
 	return out
 }
@@ -128,7 +165,7 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 // anthropicStopReasonToResponsesStatus maps Anthropic stop_reason to Responses status.
 func anthropicStopReasonToResponsesStatus(stopReason string, blocks []AnthropicContentBlock) string {
 	switch stopReason {
-	case "max_tokens":
+	case "max_tokens", "refusal":
 		return "incomplete"
 	case "end_turn", "tool_use", "stop_sequence":
 		return "completed"
@@ -195,7 +232,8 @@ type AnthropicEventToResponsesState struct {
 	CacheCreationInputTokens int
 	Usage                    AnthropicUsage
 
-	StopReason string
+	StopReason  string
+	StopDetails *AnthropicStopDetails
 }
 
 // NewAnthropicEventToResponsesState returns an initialised stream state.
@@ -242,6 +280,7 @@ func FinalizeAnthropicResponsesStream(state *AnthropicEventToResponsesState) []R
 	events = append(events, closeCurrentResponsesItem(state)...)
 
 	status, incompleteDetails := anthropicResponsesStreamTerminalState(state.StopReason)
+	events = append(events, applyAnthropicResponsesRefusalEvents(state, status, incompleteDetails)...)
 	events = append(events, makeResponsesCompletedEvent(state, status, incompleteDetails))
 	state.CompletedSent = true
 	return events
@@ -534,8 +573,13 @@ func anthToResHandleMessageDelta(evt *AnthropicStreamEvent, state *AnthropicEven
 	if evt.Usage != nil {
 		state.mergeUsage(*evt.Usage)
 	}
-	if evt.Delta != nil && evt.Delta.StopReason != "" {
-		state.StopReason = evt.Delta.StopReason
+	if evt.Delta != nil {
+		if evt.Delta.StopReason != "" {
+			state.StopReason = evt.Delta.StopReason
+		}
+		if evt.Delta.StopDetails != nil {
+			state.StopDetails = evt.Delta.StopDetails
+		}
 	}
 
 	return nil
@@ -562,6 +606,7 @@ func anthToResHandleMessageStop(state *AnthropicEventToResponsesState) []Respons
 	events = append(events, closeCurrentResponsesItem(state)...)
 
 	status, incompleteDetails := anthropicResponsesStreamTerminalState(state.StopReason)
+	events = append(events, applyAnthropicResponsesRefusalEvents(state, status, incompleteDetails)...)
 	events = append(events, makeResponsesCompletedEvent(state, status, incompleteDetails))
 	state.CompletedSent = true
 	return events
@@ -570,10 +615,96 @@ func anthToResHandleMessageStop(state *AnthropicEventToResponsesState) []Respons
 // --- helper functions ---
 
 func anthropicResponsesStreamTerminalState(stopReason string) (string, *ResponsesIncompleteDetails) {
-	if stopReason == "max_tokens" {
+	switch stopReason {
+	case "max_tokens":
 		return "incomplete", &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+	case "refusal":
+		return "incomplete", &ResponsesIncompleteDetails{Reason: "content_filter"}
+	default:
+		return "completed", nil
 	}
-	return "completed", nil
+}
+
+// applyAnthropicResponsesRefusalEvents prepares terminal output items when an
+// Anthropic stream ends with stop_reason="refusal": cleared text/reasoning items
+// are removed (executed tool items stay), and any refusal explanation is emitted
+// as a Responses refusal message item so both delta readers and final-response
+// consumers observe it without forging empty output_text.
+func applyAnthropicResponsesRefusalEvents(
+	state *AnthropicEventToResponsesState,
+	status string,
+	incompleteDetails *ResponsesIncompleteDetails,
+) []ResponsesStreamEvent {
+	if status != "incomplete" || incompleteDetails == nil || incompleteDetails.Reason != "content_filter" {
+		return nil
+	}
+	preserved := make([]ResponsesOutput, 0, len(state.Outputs))
+	for _, item := range state.Outputs {
+		if item.Type == "message" || item.Type == "reasoning" {
+			continue
+		}
+		preserved = append(preserved, item)
+	}
+	state.Outputs = preserved
+
+	explanation := ""
+	if state.StopDetails != nil && state.StopDetails.Explanation != nil {
+		explanation = *state.StopDetails.Explanation
+	}
+	if explanation == "" {
+		return nil
+	}
+	itemID := generateItemID()
+	outIdx := state.OutputIndex
+	state.OutputIndex++
+	part := ResponsesContentPart{Type: "refusal", Refusal: explanation}
+	item := ResponsesOutput{
+		Type:    "message",
+		ID:      itemID,
+		Role:    "assistant",
+		Content: []ResponsesContentPart{part},
+		Status:  "completed",
+	}
+	state.Outputs = append(state.Outputs, item)
+	return []ResponsesStreamEvent{
+		makeResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
+			OutputIndex: outIdx,
+			Item: &ResponsesOutput{
+				Type:   "message",
+				ID:     itemID,
+				Role:   "assistant",
+				Status: "in_progress",
+			},
+		}),
+		makeResponsesEvent(state, "response.content_part.added", &ResponsesStreamEvent{
+			OutputIndex:  outIdx,
+			ContentIndex: 0,
+			ItemID:       itemID,
+			Part:         &ResponsesContentPart{Type: "refusal", Refusal: ""},
+		}),
+		makeResponsesEvent(state, "response.refusal.delta", &ResponsesStreamEvent{
+			OutputIndex:  outIdx,
+			ContentIndex: 0,
+			ItemID:       itemID,
+			Delta:        explanation,
+		}),
+		makeResponsesEvent(state, "response.refusal.done", &ResponsesStreamEvent{
+			OutputIndex:  outIdx,
+			ContentIndex: 0,
+			ItemID:       itemID,
+			Refusal:      explanation,
+		}),
+		makeResponsesEvent(state, "response.content_part.done", &ResponsesStreamEvent{
+			OutputIndex:  outIdx,
+			ContentIndex: 0,
+			ItemID:       itemID,
+			Part:         &part,
+		}),
+		makeResponsesEvent(state, "response.output_item.done", &ResponsesStreamEvent{
+			OutputIndex: outIdx,
+			Item:        &item,
+		}),
+	}
 }
 
 // seedToolArguments normalizes a tool_use content block's inline input into a
@@ -681,6 +812,12 @@ func makeResponsesCompletedEvent(
 	if state.CacheReadInputTokens > 0 {
 		usage.InputTokensDetails = &ResponsesInputTokensDetails{
 			CachedTokens: state.CacheReadInputTokens,
+		}
+	}
+	if d := state.Usage.OutputTokensDetails; d != nil && (d.ThinkingTokens > 0 || d.SafetyTokens > 0) {
+		usage.OutputTokensDetails = &ResponsesOutputTokensDetails{
+			ReasoningTokens: d.ThinkingTokens,
+			SafetyTokens:    d.SafetyTokens,
 		}
 	}
 

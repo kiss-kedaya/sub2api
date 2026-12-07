@@ -1092,8 +1092,8 @@ func TestDirectBridge_NonStreamingMatchesDoubleConversion_EmptyChoices(t *testin
 }
 
 func TestChatCompletionsResponseToAnthropic_ContentFilterWithToolUse(t *testing.T) {
-	// content_filter (and unknown finish reasons) derive stop_reason from the
-	// blocks, like the double-conversion path.
+	// content_filter maps to Anthropic refusal with structured stop_details,
+	// matching the double-conversion path (Chat -> Responses -> Anthropic).
 	resp := &ChatCompletionsResponse{
 		ID:    "chatcmpl-cf",
 		Model: "deepseek-v4-pro",
@@ -1112,7 +1112,14 @@ func TestChatCompletionsResponseToAnthropic_ContentFilterWithToolUse(t *testing.
 	}
 
 	out := ChatCompletionsResponseToAnthropic(resp, "claude-sonnet-4-20250514")
-	require.Equal(t, "tool_use", AnthropicStopReasonString(out.StopReason))
+	require.Equal(t, "refusal", AnthropicStopReasonString(out.StopReason))
+	require.NotNil(t, out.StopDetails)
+	require.Equal(t, "refusal", out.StopDetails.Type)
+	require.Nil(t, out.StopDetails.Category)
+	require.Nil(t, out.StopDetails.Explanation)
+
+	double := ResponsesToAnthropic(ChatCompletionsResponseToResponses(resp, "claude-sonnet-4-20250514", nil, nil, false, nil), "claude-sonnet-4-20250514")
+	require.Equal(t, AnthropicStopReasonString(double.StopReason), AnthropicStopReasonString(out.StopReason))
 }
 
 func TestNormalizeAnthropicMessageID(t *testing.T) {

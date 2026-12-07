@@ -24,6 +24,9 @@ type ResponsesToChatOptions struct {
 	// PreserveThinkingSwitch translates Responses none into the DeepSeek Chat
 	// thinking toggle rather than an unsupported reasoning_effort=none.
 	PreserveThinkingSwitch bool
+	// PreserveSafetyCheck forwards top-level safety_check (e.g. DeepSeek Safety API).
+	// Leave false for strict OpenAI-compatible accounts that reject unknown keys.
+	PreserveSafetyCheck bool
 	// ReasoningContentByID looks up the cached reasoning text for a reasoning
 	// item id. Codex histories may carry reasoning items with no plaintext
 	// summary (empty summary + opaque encrypted_content, e.g. after remote
@@ -106,6 +109,9 @@ func ResponsesToChatCompletionsRequestWithOptions(req *ResponsesRequest, opts *R
 	}
 	if req.Text != nil {
 		out.ResponseFormat = responsesTextFormatToChatResponseFormat(req.Text.Format)
+	}
+	if opts != nil && opts.PreserveSafetyCheck {
+		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
 	}
 
 	return out, nil
@@ -1475,16 +1481,45 @@ func ChatCompletionsResponseToResponsesWithLocalShell(resp *ChatCompletionsRespo
 		out.Model = resp.Model
 	}
 
+	isContentFilter := false
 	if len(resp.Choices) > 0 {
 		choice := resp.Choices[0]
 		out.Output = chatMessageToResponsesOutput(choice.Message, customTools, functionTools, toolSearch, namespaceTools, localShellTools)
-		if choice.FinishReason == "length" {
+		switch choice.FinishReason {
+		case "length":
 			out.Status = "incomplete"
 			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+		case "content_filter":
+			isContentFilter = true
+			out.Status = "incomplete"
+			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "content_filter"}
+			preserved := make([]ResponsesOutput, 0, len(out.Output))
+			for _, item := range out.Output {
+				if item.Type == "message" || item.Type == "reasoning" {
+					continue
+				}
+				preserved = append(preserved, item)
+			}
+			if choice.Message.Refusal != "" {
+				preserved = append(preserved, ResponsesOutput{
+					Type:   "message",
+					ID:     generateItemID(),
+					Role:   "assistant",
+					Status: "completed",
+					Content: []ResponsesContentPart{{
+						Type:    "refusal",
+						Refusal: choice.Message.Refusal,
+					}},
+				})
+			}
+			out.Output = preserved
 		}
 	}
-	if len(out.Output) == 0 {
+	if !isContentFilter && len(out.Output) == 0 {
 		out.Output = []ResponsesOutput{emptyResponsesMessageOutput()}
+	}
+	if out.Output == nil {
+		out.Output = []ResponsesOutput{}
 	}
 	if resp.Usage != nil {
 		out.Usage = ChatUsageToResponsesUsage(resp.Usage)
@@ -1734,12 +1769,14 @@ func ChatUsageToResponsesUsage(usage *ChatUsage) *ResponsesUsage {
 		}
 	}
 	if details := usage.CompletionTokensDetails; details != nil && (details.ReasoningTokens != 0 ||
-		details.AudioTokens != 0 || details.AcceptedPredictionTokens != 0 || details.RejectedPredictionTokens != 0) {
+		details.AudioTokens != 0 || details.AcceptedPredictionTokens != 0 || details.RejectedPredictionTokens != 0 ||
+		details.SafetyTokens != 0) {
 		out.OutputTokensDetails = &ResponsesOutputTokensDetails{
 			ReasoningTokens:          details.ReasoningTokens,
 			AudioTokens:              details.AudioTokens,
 			AcceptedPredictionTokens: details.AcceptedPredictionTokens,
 			RejectedPredictionTokens: details.RejectedPredictionTokens,
+			SafetyTokens:             details.SafetyTokens,
 		}
 	}
 	return out
@@ -1775,8 +1812,10 @@ type ChatCompletionsToResponsesStreamState struct {
 	MessageIndex  int
 	TextPartOpen  bool
 
-	Text      strings.Builder
-	Reasoning strings.Builder
+	Text          strings.Builder
+	Refusal       strings.Builder
+	RefusalItemID string
+	Reasoning     strings.Builder
 
 	// Tool-call lifecycle, keyed by the upstream tool_call index.
 	ToolCalls       map[int]*ChatToolCall
@@ -2007,6 +2046,9 @@ func ChatCompletionsChunkToResponsesEvents(
 				}
 			}
 		}
+		if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
+			_, _ = state.Refusal.WriteString(*choice.Delta.Refusal)
+		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			state.FinishReason = *choice.FinishReason
 		}
@@ -2029,9 +2071,11 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 	events = append(events, callEvents...)
 
 	// Close a reasoning item that never transitioned to content (reasoning-only
-	// or empty completion).
+	// or empty completion). Never synthesize fallback text on content_filter refusal.
 	events = append(events, closeChatReasoningItem(state)...)
-	events = append(events, synthesizeChatReasoningFallbackMessage(state)...)
+	if state.FinishReason != "content_filter" {
+		events = append(events, synthesizeChatReasoningFallbackMessage(state)...)
+	}
 
 	if state.MessageItemID != "" {
 		if state.TextPartOpen {
@@ -2066,16 +2110,73 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 	// Mirrors cc-switch's finalize_tools.
 	events = append(events, closeChatToolItems(state)...)
 
-	// 终止事件名必须与 response.status 一致：被 max_tokens 截断的流以
+	// 终止事件名必须与 response.status 一致：被 max_tokens 或 content_filter 截断/拒答的流以
 	// response.incomplete 收尾（与 Anthropic→Responses 转换器及原生上游一致），
-	// 否则只看事件类型的客户端会把截断当作正常完成。
+	// 否则只看事件类型的客户端会把截断或拒答当作正常完成。
 	eventType := "response.completed"
 	status := "completed"
 	var incompleteDetails *ResponsesIncompleteDetails
-	if state.FinishReason == "length" {
+	switch state.FinishReason {
+	case "length":
 		eventType = "response.incomplete"
 		status = "incomplete"
 		incompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+	case "content_filter":
+		eventType = "response.incomplete"
+		status = "incomplete"
+		incompleteDetails = &ResponsesIncompleteDetails{Reason: "content_filter"}
+		if refusal := state.Refusal.String(); refusal != "" {
+			itemID := generateItemID()
+			state.RefusalItemID = itemID
+			outIdx := state.allocOutputIndex()
+			part := ResponsesContentPart{Type: "refusal", Refusal: refusal}
+			item := ResponsesOutput{
+				Type:    "message",
+				ID:      itemID,
+				Role:    "assistant",
+				Content: []ResponsesContentPart{part},
+				Status:  "completed",
+			}
+			events = append(events,
+				chatToResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
+					OutputIndex: outIdx,
+					Item: &ResponsesOutput{
+						Type:   "message",
+						ID:     itemID,
+						Role:   "assistant",
+						Status: "in_progress",
+					},
+				}),
+				chatToResponsesEvent(state, "response.content_part.added", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Part:         &ResponsesContentPart{Type: "refusal", Refusal: ""},
+				}),
+				chatToResponsesEvent(state, "response.refusal.delta", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Delta:        refusal,
+				}),
+				chatToResponsesEvent(state, "response.refusal.done", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Refusal:      refusal,
+				}),
+				chatToResponsesEvent(state, "response.content_part.done", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Part:         &part,
+				}),
+				chatToResponsesEvent(state, "response.output_item.done", &ResponsesStreamEvent{
+					OutputIndex: outIdx,
+					Item:        &item,
+				}),
+			)
+		}
 	}
 
 	state.CompletedSent = true
@@ -2459,32 +2560,47 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 }
 
 func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutput {
-	var outputs []ResponsesOutput
-	if state.Reasoning.Len() > 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type: "reasoning",
-			ID:   generateItemID(),
-			Content: []ResponsesContentPart{{
-				Type: "reasoning_text",
-				Text: state.Reasoning.String(),
-			}},
-			Summary: []ResponsesSummary{{
-				Type: "summary_text",
-				Text: state.Reasoning.String(),
-			}},
-		})
-	}
-	if state.MessageItemID != "" || len(state.ToolCalls) == 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type: "message",
-			ID:   nonEmpty(state.MessageItemID, generateItemID()),
-			Role: "assistant",
-			Content: []ResponsesContentPart{{
-				Type: "output_text",
-				Text: state.Text.String(),
-			}},
-			Status: "completed",
-		})
+	outputs := []ResponsesOutput{}
+	if state.FinishReason == "content_filter" {
+		if refusal := state.Refusal.String(); refusal != "" {
+			outputs = append(outputs, ResponsesOutput{
+				Type: "message",
+				ID:   nonEmpty(state.RefusalItemID, generateItemID()),
+				Role: "assistant",
+				Content: []ResponsesContentPart{{
+					Type:    "refusal",
+					Refusal: refusal,
+				}},
+				Status: "completed",
+			})
+		}
+	} else {
+		if state.Reasoning.Len() > 0 {
+			outputs = append(outputs, ResponsesOutput{
+				Type: "reasoning",
+				ID:   generateItemID(),
+				Content: []ResponsesContentPart{{
+					Type: "reasoning_text",
+					Text: state.Reasoning.String(),
+				}},
+				Summary: []ResponsesSummary{{
+					Type: "summary_text",
+					Text: state.Reasoning.String(),
+				}},
+			})
+		}
+		if state.MessageItemID != "" || len(state.ToolCalls) == 0 {
+			outputs = append(outputs, ResponsesOutput{
+				Type: "message",
+				ID:   nonEmpty(state.MessageItemID, generateItemID()),
+				Role: "assistant",
+				Content: []ResponsesContentPart{{
+					Type: "output_text",
+					Text: state.Text.String(),
+				}},
+				Status: "completed",
+			})
+		}
 	}
 	for i := 0; i < len(state.ToolCalls); i++ {
 		toolCall, ok := state.ToolCalls[i]

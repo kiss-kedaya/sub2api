@@ -108,6 +108,9 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	upstreamMsg string,
 	upstreamModel string,
 ) *UpstreamFailoverError {
+	if isDeepSeekSafetyInputBlocked400(account, upstreamModel, upstreamModel, resp.StatusCode, respBody) {
+		return nil
+	}
 	if IsGlobalIPBlacklistResponse(respBody) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),

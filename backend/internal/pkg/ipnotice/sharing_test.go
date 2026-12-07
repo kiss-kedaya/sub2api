@@ -48,6 +48,9 @@ func TestIsGatewayBusinessPathCoversRootAliases(t *testing.T) {
 		"/v1/responses",
 		"/v1beta/models",
 		"/api/v3/contents/generations/tasks",
+		"/anthropic/v1/messages",
+		"/anthropic/messages",
+		"/anthropic/v1/messages/count_tokens",
 		"/antigravity/v1/usage",
 		"/backend-api/codex/responses",
 	} {

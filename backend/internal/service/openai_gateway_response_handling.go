@@ -3065,8 +3065,9 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		}
 		// When the terminal event has an empty output array, reconstruct
 		// output from accumulated delta events so the client gets full content.
+		// Never re-inject cleared text/thinking when upstream stopped on content_filter.
 		// gjson Array() returns empty slice for null, missing, or empty arrays.
-		if len(gjson.GetBytes(finalResponse, "output").Array()) == 0 {
+		if len(gjson.GetBytes(finalResponse, "output").Array()) == 0 && !isResponsesContentFilterIncompleteJSON(gjson.ParseBytes(finalResponse)) {
 			if outputJSON, reconstructed := reconstructResponseOutputFromSSE(bodyText); reconstructed {
 				if patched, err := sjson.SetRawBytes(finalResponse, "output", outputJSON); err == nil {
 					finalResponse = patched
@@ -3497,7 +3498,7 @@ func extractCodexFinalResponse(body string) ([]byte, bool) {
 		if normalized, changed := normalizeCompletedImageGenerationStatus(data); changed {
 			data = normalized
 		}
-		if eventType == "response.done" || eventType == "response.completed" {
+		if eventType == "response.done" || eventType == "response.completed" || eventType == "response.incomplete" {
 			if response := gjson.GetBytes(data, "response"); response.Exists() && response.Type == gjson.JSON && response.Raw != "" {
 				finalResponse = []byte(response.Raw)
 			}
@@ -3760,6 +3761,11 @@ func (r *responsesStreamOutputItems) buildOutputWithImages(imageOutputs []json.R
 	return encoded, true
 }
 
+func isResponsesContentFilterIncompleteJSON(resp gjson.Result) bool {
+	return resp.Get("status").String() == "incomplete" &&
+		resp.Get("incomplete_details.reason").String() == "content_filter"
+}
+
 func normalizeResponsesStreamingTerminalOutput(data []byte, acc *apicompat.BufferedResponseAccumulator, doneItems *responsesStreamOutputItems, imageOutputs []json.RawMessage) ([]byte, bool) {
 	return normalizeResponsesStreamingTerminalFrameOutput(parseOpenAISSEDataFrame(data, ""), acc, doneItems, imageOutputs)
 }
@@ -3772,6 +3778,13 @@ func normalizeResponsesStreamingTerminalFrameOutput(frame openAISSEDataFrame, ac
 	switch frame.eventType {
 	case "response.completed", "response.done", "response.incomplete", "response.cancelled", "response.canceled":
 	default:
+		return data, false
+	}
+
+	// Upstream safety moderation clears response.output on response.incomplete
+	// (reason="content_filter"); strictly respect the cleared output and never
+	// re-inject accumulated streaming deltas.
+	if isResponsesContentFilterIncompleteJSON(frame.root.Get("response")) {
 		return data, false
 	}
 

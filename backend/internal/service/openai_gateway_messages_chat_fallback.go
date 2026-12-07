@@ -83,7 +83,8 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	// assistant turn without a tool call. Other compatible providers reject
 	// this vendor field, so keep the generic bridge default elsewhere.
 	chatReq, err := apicompat.AnthropicToChatCompletionsRequestWithOptions(&anthropicReq, &apicompat.AnthropicToChatCompletionsOptions{
-		PreserveThinking: account != nil && account.Platform == PlatformDeepseek,
+		PreserveThinking:    account != nil && account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck: account != nil && account.Platform == PlatformDeepseek,
 	})
 	if err != nil {
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -185,6 +186,17 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
 			return nil, foErr
 		}
+		stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
+			RequestBody:      chatBody,
+			OriginalModel:    originalModel,
+			BillingModel:     billingModel,
+			UpstreamModel:    upstreamModel,
+			UpstreamEndpoint: "/v1/chat/completions",
+			Stream:           clientStream,
+			StartTime:        startTime,
+			ReasoningEffort:  reasoningEffort,
+			ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, serviceTier),
+		})
 		// Non-failover error: return Anthropic-formatted error to client via the
 		// shared compat handler (passthrough rules, ops recording, cyber_policy).
 		return s.handleAnthropicErrorResponse(resp, c, account, billingModel)

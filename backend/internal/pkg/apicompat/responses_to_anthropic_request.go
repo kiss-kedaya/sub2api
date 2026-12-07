@@ -30,6 +30,7 @@ type ResponsesToAnthropicOptions struct {
 	PreserveReasoningText     bool
 	PassthroughReasoning      bool
 	PassthroughUnmappedFields bool
+	PreserveSafetyCheck       bool
 	TargetModel               string
 }
 
@@ -139,6 +140,10 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 				BudgetTokens: budget,
 			}
 		}
+	}
+
+	if opts != nil && (opts.PreserveSafetyCheck || opts.PassthroughUnmappedFields) {
+		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
 	}
 
 	return out, nil
