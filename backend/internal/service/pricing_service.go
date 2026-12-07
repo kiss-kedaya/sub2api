@@ -1265,8 +1265,6 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 		patch := overrides[name]
 		targets := lowerKeys[strings.ToLower(name)]
 		sort.Strings(targets)
-		var parsedOverrides tokenPriceOverrides
-		parsed := false
 		for _, target := range targets {
 			if exactApplied[target] {
 				continue
@@ -1277,33 +1275,42 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 				break
 			}
 			rawData[target] = merged
-			if !parsed {
-				parsedOverrides = tokenPriceOverridesFromPatch(patch)
-				parsed = true
-			}
-			priceOverrides[target] = parsedOverrides
+			priceOverrides[target] = mergeTokenPriceOverridesFromPatch(priceOverrides[target], patch)
 		}
 	}
 	return rawData, priceOverrides
 }
 
 func tokenPriceOverridesFromPatch(patch json.RawMessage) tokenPriceOverrides {
+	return mergeTokenPriceOverridesFromPatch(tokenPriceOverrides{}, patch)
+}
+
+func mergeTokenPriceOverridesFromPatch(base tokenPriceOverrides, patch json.RawMessage) tokenPriceOverrides {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(patch, &fields) != nil {
-		return tokenPriceOverrides{}
+		return base
 	}
-	explicitRate := func(field string) bool {
+	applyField := func(cur bool, field string) bool {
 		raw, ok := fields[field]
 		if !ok {
-			return false
+			return cur
 		}
 		var rate *float64
-		return json.Unmarshal(raw, &rate) == nil && rate != nil && isValidPricingFloatPtr(rate)
+		if json.Unmarshal(raw, &rate) != nil {
+			return cur
+		}
+		if rate == nil {
+			return false
+		}
+		if isValidPricingFloatPtr(rate) {
+			return true
+		}
+		return cur
 	}
 	return tokenPriceOverrides{
-		input:     explicitRate("input_cost_per_token"),
-		output:    explicitRate("output_cost_per_token"),
-		cacheRead: explicitRate("cache_read_input_token_cost"),
+		input:     applyField(base.input, "input_cost_per_token"),
+		output:    applyField(base.output, "output_cost_per_token"),
+		cacheRead: applyField(base.cacheRead, "cache_read_input_token_cost"),
 	}
 }
 

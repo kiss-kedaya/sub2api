@@ -340,6 +340,7 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 			WHERE %s
 			ORDER BY created_at ASC, id ASC
 			LIMIT $%d
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM usage_logs
 		WHERE id IN (SELECT id FROM target)
@@ -376,6 +377,7 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithOps1mInvalidation(ctx c
 			WHERE %s
 			ORDER BY created_at ASC, id ASC
 			LIMIT $%d
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM usage_logs
 		WHERE id IN (SELECT id FROM target)
