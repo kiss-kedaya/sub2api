@@ -21,15 +21,24 @@ import (
 )
 
 const (
-	defaultUpstreamRequestGzipMinBytes = 4096
-	maxUpstreamRequestGzipBytes        = 32 * 1024 * 1024
-	upstreamRequestGzipMinSavingsBytes = 64
-	upstreamRequestGzipBufferPoolCap   = 1024 * 1024
-	upstreamRequestGzipUnsupportedTTL  = 10 * time.Minute
-	upstreamRequestGzipErrorPeekBytes  = 4096
+	defaultUpstreamRequestGzipMinBytes     = 4096
+	maxUpstreamRequestGzipBytes            = 32 * 1024 * 1024
+	upstreamRequestGzipMinSavingsBytes     = 64
+	upstreamRequestGzipSmallPoolCap        = 64 * 1024
+	upstreamRequestGzipMediumPoolCap       = 512 * 1024
+	upstreamRequestGzipLargePoolCap        = 4 * 1024 * 1024
+	upstreamRequestGzipEarlyAbortMinBytes  = 64 * 1024
+	upstreamRequestGzipEarlyAbortCheckStep = 64 * 1024
+	upstreamRequestGzipUnsupportedTTL      = 10 * time.Minute
+	upstreamRequestGzipErrorPeekBytes      = 4096
 )
 
-var errUpstreamGzipBodyTooLarge = errors.New("upstream request body exceeds gzip size cap")
+var (
+	errUpstreamGzipBodyTooLarge        = errors.New("upstream request body exceeds gzip size cap")
+	errUpstreamGzipIncompressible      = errors.New("upstream request body is incompressible")
+	errUpstreamGzipBodyUnavailable     = errors.New("upstream request body is unavailable for gzip retry")
+	errUpstreamGzipRetryLengthMismatch = errors.New("upstream request gzip retry compressed length mismatch")
+)
 
 var upstreamRequestGzipWriterPool = sync.Pool{
 	New: func() any {
@@ -41,9 +50,21 @@ var upstreamRequestGzipWriterPool = sync.Pool{
 	},
 }
 
-var upstreamRequestGzipBufPool = sync.Pool{
+var upstreamRequestGzipBufSmallPool = sync.Pool{
 	New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 16384))
+		return bytes.NewBuffer(make([]byte, 0, upstreamRequestGzipSmallPoolCap))
+	},
+}
+
+var upstreamRequestGzipBufMediumPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, upstreamRequestGzipMediumPoolCap))
+	},
+}
+
+var upstreamRequestGzipBufLargePool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, upstreamRequestGzipLargePoolCap))
 	},
 }
 
@@ -54,58 +75,192 @@ var upstreamRequestGzipCopyBufPool = sync.Pool{
 	},
 }
 
-// pooledGzipBuffer manages zero-copy pooled compressed payload ownership across
-// executeRequestWithOptionalGzip and net/http Transport body readers (including
-// idle-connection GetBody retries) without data races even on canceled contexts.
+func estimateUpstreamRequestGzipCap(contentLength int64) int {
+	if contentLength <= 0 {
+		return upstreamRequestGzipSmallPoolCap
+	}
+	est := int(contentLength/2) + 512
+	if est < 8192 {
+		return 8192
+	}
+	if est > maxUpstreamRequestGzipBytes {
+		return maxUpstreamRequestGzipBytes
+	}
+	return est
+}
+
+func getUpstreamRequestGzipBuffer(estimatedSize int) *bytes.Buffer {
+	var (
+		buf     *bytes.Buffer
+		tierCap int
+	)
+	switch {
+	case estimatedSize <= upstreamRequestGzipSmallPoolCap:
+		tierCap = upstreamRequestGzipSmallPoolCap
+		if v, ok := upstreamRequestGzipBufSmallPool.Get().(*bytes.Buffer); ok && v != nil {
+			buf = v
+		}
+	case estimatedSize <= upstreamRequestGzipMediumPoolCap:
+		tierCap = upstreamRequestGzipMediumPoolCap
+		if v, ok := upstreamRequestGzipBufMediumPool.Get().(*bytes.Buffer); ok && v != nil {
+			buf = v
+		}
+	case estimatedSize <= upstreamRequestGzipLargePoolCap:
+		tierCap = upstreamRequestGzipLargePoolCap
+		if v, ok := upstreamRequestGzipBufLargePool.Get().(*bytes.Buffer); ok && v != nil {
+			buf = v
+		}
+	default:
+		return bytes.NewBuffer(make([]byte, 0, estimatedSize))
+	}
+	if buf == nil {
+		return bytes.NewBuffer(make([]byte, 0, tierCap))
+	}
+	buf.Reset()
+	if buf.Cap() < estimatedSize {
+		return bytes.NewBuffer(make([]byte, 0, tierCap))
+	}
+	return buf
+}
+
+func putUpstreamRequestGzipBuffer(buf *bytes.Buffer) {
+	if buf == nil {
+		return
+	}
+	c := buf.Cap()
+	switch {
+	case c >= upstreamRequestGzipSmallPoolCap && c <= upstreamRequestGzipSmallPoolCap*2:
+		buf.Reset()
+		upstreamRequestGzipBufSmallPool.Put(buf)
+	case c >= upstreamRequestGzipMediumPoolCap && c <= upstreamRequestGzipMediumPoolCap*2:
+		buf.Reset()
+		upstreamRequestGzipBufMediumPool.Put(buf)
+	case c == upstreamRequestGzipLargePoolCap:
+		buf.Reset()
+		upstreamRequestGzipBufLargePool.Put(buf)
+	default:
+		// Drop buffers that fall between tier floors/ceilings or exceed the 4 MiB
+		// cap so every pooled buffer satisfies its bucket's minimum capacity floor
+		// without bloating smaller tiers or triggering discard/realloc on Get.
+	}
+}
+
+// pooledGzipBuffer manages zero-copy pooled compressed payload ownership.
+// When attached to an outbound request via intoReadCloser, gzipReq.Body is the
+// sole owner (refs=1), so net/http.Transport returns the buffer to the pool as
+// soon as the request body finishes writing (~10ms) instead of pinning it across
+// the entire upstream TTFT wait.
 type pooledGzipBuffer struct {
-	buf  *bytes.Buffer
-	refs atomic.Int32
+	mu          sync.Mutex
+	buf         *bytes.Buffer
+	refs        int32
+	transferred bool
+	returned    atomic.Bool
 }
 
 func newPooledGzipBuffer(buf *bytes.Buffer) *pooledGzipBuffer {
-	p := &pooledGzipBuffer{buf: buf}
-	p.refs.Store(1)
-	return p
+	return &pooledGzipBuffer{
+		buf:  buf,
+		refs: 1,
+	}
 }
 
 func (p *pooledGzipBuffer) bytes() []byte {
-	if p == nil || p.buf == nil {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.buf == nil {
 		return nil
 	}
 	return p.buf.Bytes()
+}
+
+func (p *pooledGzipBuffer) refCount() int32 {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refs
 }
 
 func (p *pooledGzipBuffer) release() {
 	if p == nil {
 		return
 	}
-	if p.refs.Add(-1) == 0 && p.buf != nil {
-		buf := p.buf
-		p.buf = nil
-		if buf.Cap() <= upstreamRequestGzipBufferPoolCap {
-			buf.Reset()
-			upstreamRequestGzipBufPool.Put(buf)
-		}
+	p.mu.Lock()
+	if p.refs <= 0 {
+		p.mu.Unlock()
+		return
 	}
+	p.refs--
+	if p.refs > 0 || p.buf == nil {
+		p.mu.Unlock()
+		return
+	}
+	buf := p.buf
+	p.buf = nil
+	p.mu.Unlock()
+	putUpstreamRequestGzipBuffer(buf)
+	p.returned.Store(true)
 }
 
-func (p *pooledGzipBuffer) newReadCloser() io.ReadCloser {
-	p.refs.Add(1)
+// intoReadCloser transfers the initial ownership ref of pooledGzipBuffer to the
+// returned ReadCloser so Closing the body immediately releases the buffer back
+// to the tiered pool.
+func (p *pooledGzipBuffer) intoReadCloser() io.ReadCloser {
+	if p == nil {
+		return http.NoBody
+	}
+	p.mu.Lock()
+	if p.buf == nil || p.refs <= 0 {
+		p.mu.Unlock()
+		return http.NoBody
+	}
+	if !p.transferred {
+		p.transferred = true
+	} else {
+		p.refs++
+	}
+	data := p.buf.Bytes()
+	p.mu.Unlock()
 	return &pooledGzipReadCloser{
 		owner:  p,
-		Reader: bytes.NewReader(p.bytes()),
+		reader: bytes.NewReader(data),
 	}
 }
 
+// pooledGzipReadCloser synchronizes Read and Close so an overlapping Close
+// (e.g., idle-conn retry cleanup while Transport writeLoop is exiting) never
+// returns the underlying pooled buffer while a concurrent Read is still
+// reading from buf.Bytes(). The *bytes.Reader is intentionally not embedded so
+// unlocked WriteTo/ReadAt/Seek methods cannot bypass mu.
 type pooledGzipReadCloser struct {
-	owner *pooledGzipBuffer
-	*bytes.Reader
+	mu     sync.Mutex
+	owner  *pooledGzipBuffer
+	reader *bytes.Reader
 	closed atomic.Bool
 }
 
+func (r *pooledGzipReadCloser) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil {
+		return 0, io.EOF
+	}
+	return r.reader.Read(p)
+}
+
 func (r *pooledGzipReadCloser) Close() error {
-	if r.closed.CompareAndSwap(false, true) {
-		r.owner.release()
+	r.mu.Lock()
+	r.reader = nil
+	shouldRelease := r.closed.CompareAndSwap(false, true)
+	owner := r.owner
+	r.mu.Unlock()
+	if shouldRelease && owner != nil {
+		owner.release()
 	}
 	return nil
 }
@@ -376,6 +531,7 @@ func isSignedUpstreamRequest(req *http.Request) bool {
 
 type cappedGzipWriter struct {
 	w       io.Writer
+	out     *bytes.Buffer
 	limit   int64
 	written int64
 }
@@ -384,42 +540,49 @@ func (c *cappedGzipWriter) Write(p []byte) (int, error) {
 	if c.written+int64(len(p)) > c.limit {
 		return 0, errUpstreamGzipBodyTooLarge
 	}
-	n, err := c.w.Write(p)
-	c.written += int64(n)
-	return n, err
+	total := 0
+	for len(p) > 0 {
+		chunk := p
+		if len(chunk) > upstreamRequestGzipEarlyAbortCheckStep {
+			chunk = p[:upstreamRequestGzipEarlyAbortCheckStep]
+		}
+		n, err := c.w.Write(chunk)
+		c.written += int64(n)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if c.out != nil && c.written >= upstreamRequestGzipEarlyAbortMinBytes && int64(c.out.Len()) >= c.written {
+			return total, errUpstreamGzipIncompressible
+		}
+		p = p[len(chunk):]
+	}
+	return total, nil
 }
 
-func compressUpstreamRequestBodyPooled(req *http.Request, minBytes int) (*pooledGzipBuffer, int64, bool) {
-	if req == nil || req.GetBody == nil {
-		return nil, 0, false
+func compressUpstreamRequestBodyFromGetBody(
+	getBody func() (io.ReadCloser, error),
+	contentLength int64,
+	minBytes int,
+) (*pooledGzipBuffer, int64, error) {
+	if getBody == nil {
+		return nil, 0, errUpstreamGzipBodyUnavailable
 	}
-	rc, err := req.GetBody()
-	if err != nil || rc == nil {
-		return nil, 0, false
+	rc, err := getBody()
+	if err != nil {
+		return nil, 0, err
+	}
+	if rc == nil {
+		return nil, 0, errUpstreamGzipBodyUnavailable
 	}
 	defer func() { _ = rc.Close() }()
 
-	buf, ok := upstreamRequestGzipBufPool.Get().(*bytes.Buffer)
-	if !ok || buf == nil {
-		buf = bytes.NewBuffer(make([]byte, 0, 16384))
-	}
-	buf.Reset()
-	if req.ContentLength > 0 {
-		est := int(req.ContentLength/4) + 512
-		if est < 8192 {
-			est = 8192
-		} else if est > upstreamRequestGzipBufferPoolCap {
-			est = upstreamRequestGzipBufferPoolCap
-		}
-		if buf.Cap() < est {
-			buf.Grow(est)
-		}
-	}
+	est := estimateUpstreamRequestGzipCap(contentLength)
+	buf := getUpstreamRequestGzipBuffer(est)
 	handedOff := false
 	defer func() {
-		if !handedOff && buf.Cap() <= upstreamRequestGzipBufferPoolCap {
-			buf.Reset()
-			upstreamRequestGzipBufPool.Put(buf)
+		if !handedOff {
+			putUpstreamRequestGzipBuffer(buf)
 		}
 	}()
 
@@ -440,11 +603,12 @@ func compressUpstreamRequestBodyPooled(req *http.Request, minBytes int) (*pooled
 
 	cw := cappedGzipWriter{
 		w:     gz,
+		out:   buf,
 		limit: maxUpstreamRequestGzipBytes,
 	}
 	if wt, isWT := rc.(io.WriterTo); isWT {
 		if _, err := wt.WriteTo(&cw); err != nil {
-			return nil, 0, false
+			return nil, 0, err
 		}
 	} else {
 		copyBufPtr, ok := upstreamRequestGzipCopyBufPool.Get().(*[]byte)
@@ -455,21 +619,53 @@ func compressUpstreamRequestBodyPooled(req *http.Request, minBytes int) (*pooled
 		_, copyErr := io.CopyBuffer(&cw, rc, *copyBufPtr)
 		upstreamRequestGzipCopyBufPool.Put(copyBufPtr)
 		if copyErr != nil {
-			return nil, 0, false
+			return nil, 0, copyErr
 		}
 	}
 	if err := gz.Close(); err != nil {
-		return nil, 0, false
+		return nil, 0, err
 	}
 	if cw.written < int64(minBytes) {
-		return nil, 0, false
+		return nil, 0, errUpstreamGzipIncompressible
 	}
 	compressedLen := buf.Len()
 	if compressedLen <= 0 || int64(compressedLen)+upstreamRequestGzipMinSavingsBytes >= cw.written {
-		return nil, 0, false
+		return nil, 0, errUpstreamGzipIncompressible
 	}
 	handedOff = true
-	return newPooledGzipBuffer(buf), cw.written, true
+	return newPooledGzipBuffer(buf), cw.written, nil
+}
+
+func compressUpstreamRequestBodyPooled(req *http.Request, minBytes int) (*pooledGzipBuffer, int64, bool) {
+	if req == nil || req.GetBody == nil {
+		return nil, 0, false
+	}
+	pooled, rawBytes, err := compressUpstreamRequestBodyFromGetBody(req.GetBody, req.ContentLength, minBytes)
+	if err != nil {
+		return nil, 0, false
+	}
+	return pooled, rawBytes, true
+}
+
+func makeGzipRequestGetBody(origReq *http.Request, expectedCompressedLen, minBytes int) func() (io.ReadCloser, error) {
+	if origReq == nil || origReq.GetBody == nil {
+		return func() (io.ReadCloser, error) {
+			return nil, errUpstreamGzipBodyUnavailable
+		}
+	}
+	origGetBody := origReq.GetBody
+	origContentLength := origReq.ContentLength
+	return func() (io.ReadCloser, error) {
+		retryPooled, _, err := compressUpstreamRequestBodyFromGetBody(origGetBody, origContentLength, minBytes)
+		if err != nil {
+			return nil, err
+		}
+		if len(retryPooled.bytes()) != expectedCompressedLen {
+			retryPooled.release()
+			return nil, errUpstreamGzipRetryLengthMismatch
+		}
+		return retryPooled.intoReadCloser(), nil
+	}
 }
 
 func compressUpstreamRequestBody(req *http.Request, minBytes int) ([]byte, int64, bool) {
@@ -484,49 +680,49 @@ func compressUpstreamRequestBody(req *http.Request, minBytes int) ([]byte, int64
 	return out, rawBytes, true
 }
 
-func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*http.Request, *upstreamRequestGzipState, string, int64, int, func(), bool) {
+func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*http.Request, *upstreamRequestGzipState, string, int64, int, bool) {
 	state := s.getRequestGzipState()
 	if state == nil || req == nil || req.URL == nil {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if req.Body == nil || req.Body == http.NoBody || req.GetBody == nil {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if !isUpstreamGzipEligibleMethod(req.Method) {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if service.HTTPUpstreamRequestGzipDisabled(req.Context()) {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if service.HTTPUpstreamRedirectsAllowed(req.Context()) {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if isGrokCLIProxyRequest(req) {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if requestcapture.FromContext(req.Context()) != nil {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if req.ContentLength < int64(state.minBytes) || req.ContentLength > maxUpstreamRequestGzipBytes {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if hasHeaderCaseInsensitive(req.Header, "Content-Encoding") {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if !isUpstreamJSONContentType(getHeaderCaseInsensitive(req.Header, "Content-Type")) {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	if isSignedUpstreamRequest(req) {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	hostKey, matched := state.matchURL(req.URL)
 	if !matched || state.isTemporarilyDisabled(hostKey) {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 
 	pooled, rawBytes, ok := compressUpstreamRequestBodyPooled(req, state.minBytes)
 	if !ok {
-		return req, nil, "", 0, 0, nil, false
+		return req, nil, "", 0, 0, false
 	}
 	compressedLen := len(pooled.bytes())
 
@@ -535,17 +731,9 @@ func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*ht
 	delHeaderCaseInsensitive(gzipReq.Header, "Content-Length")
 	gzipReq.Header.Set("Content-Encoding", "gzip")
 	gzipReq.ContentLength = int64(compressedLen)
-	gzipReq.Body = pooled.newReadCloser()
-	gzipReq.GetBody = func() (io.ReadCloser, error) {
-		return pooled.newReadCloser(), nil
-	}
-	var releaseOnce atomic.Bool
-	releaseBuf := func() {
-		if releaseOnce.CompareAndSwap(false, true) {
-			pooled.release()
-		}
-	}
-	return gzipReq, state, hostKey, rawBytes, compressedLen, releaseBuf, true
+	gzipReq.Body = pooled.intoReadCloser()
+	gzipReq.GetBody = makeGzipRequestGetBody(req, compressedLen, state.minBytes)
+	return gzipReq, state, hostKey, rawBytes, compressedLen, true
 }
 
 type gzipPeekMultiReadCloser struct {
@@ -689,7 +877,7 @@ func shouldFallbackGzipResponse(resp *http.Response) bool {
 // 若上游返回 415/501 或 400 中命中明确的不支持压缩/把 gzip 二进制当 JSON 解析特征，
 // 则对该主机临时熔断 10 分钟并透明重放明文请求，保证零故障退化。
 func (s *httpUpstreamService) executeRequestWithOptionalGzip(client *http.Client, req *http.Request) (*http.Request, *http.Response, func(), error) {
-	gzipReq, state, hostKey, rawBytes, gzipBytes, releaseBuf, compressed := s.prepareGzipUpstreamRequest(req)
+	gzipReq, state, hostKey, rawBytes, gzipBytes, compressed := s.prepareGzipUpstreamRequest(req)
 	if !compressed {
 		return executeUpstreamRequestWithIdleConnRetry(client, req)
 	}
@@ -707,7 +895,6 @@ func (s *httpUpstreamService) executeRequestWithOptionalGzip(client *http.Client
 			_ = resp.Body.Close()
 		}
 		releaseGzip()
-		releaseBuf()
 		plainBody, getBodyErr := req.GetBody()
 		if getBodyErr == nil && plainBody != nil {
 			if req.Body != nil && req.Body != http.NoBody {
@@ -722,7 +909,6 @@ func (s *httpUpstreamService) executeRequestWithOptionalGzip(client *http.Client
 
 	release := func() {
 		releaseGzip()
-		releaseBuf()
 		if req.Body != nil && req.Body != http.NoBody {
 			_ = req.Body.Close()
 		}

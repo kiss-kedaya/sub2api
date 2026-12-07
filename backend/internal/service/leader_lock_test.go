@@ -33,6 +33,22 @@ func (f *fakeLeaderLockCache) TryAcquireLeaderLock(_ context.Context, key, owner
 	return true, nil
 }
 
+func (f *fakeLeaderLockCache) TryAcquireOrRenewLeaderLock(_ context.Context, key, owner string, _ time.Duration) (bool, error) {
+	if f.acquireErr != nil {
+		return false, f.acquireErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.owners == nil {
+		f.owners = map[string]string{}
+	}
+	if cur, held := f.owners[key]; held && cur != owner {
+		return false, nil
+	}
+	f.owners[key] = owner
+	return true, nil
+}
+
 func (f *fakeLeaderLockCache) ReleaseLeaderLock(_ context.Context, key, owner string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -141,4 +157,81 @@ func TestSubscriptionExpiryService_ReminderRunsEveryCycleSingleInstance(t *testi
 			require.Equal(t, 3, repo.listCalls, "single instance must run every cycle")
 		})
 	}
+}
+
+type nonStickyLeaderLockStub struct {
+	mu     sync.Mutex
+	owners map[string]string
+}
+
+func (s *nonStickyLeaderLockStub) TryAcquireLeaderLock(_ context.Context, key, owner string, _ time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owners == nil {
+		s.owners = map[string]string{}
+	}
+	if _, held := s.owners[key]; held {
+		return false, nil
+	}
+	s.owners[key] = owner
+	return true, nil
+}
+
+func (s *nonStickyLeaderLockStub) ReleaseLeaderLock(_ context.Context, key, owner string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owners[key] == owner {
+		delete(s.owners, key)
+	}
+	return nil
+}
+
+func TestTryAcquireStickyLeaderLease_StaysPinnedUntilRelease(t *testing.T) {
+	cache := &fakeLeaderLockCache{}
+	ctx := context.Background()
+	const key = "leader:test:sticky"
+
+	relA, stickyA, okA := tryAcquireStickyLeaderLease(ctx, cache, nil, key, "A", 3*time.Minute)
+	require.True(t, okA)
+	require.True(t, stickyA)
+	require.Nil(t, relA, "sticky Redis lease must not return a per-tick release func")
+	require.Equal(t, "A", cache.heldBy(key))
+
+	// Consecutive renewal by owner A succeeds while peer B stays locked out.
+	relA2, stickyA2, okA2 := tryAcquireStickyLeaderLease(ctx, cache, nil, key, "A", 3*time.Minute)
+	require.True(t, okA2)
+	require.True(t, stickyA2)
+	require.Nil(t, relA2)
+
+	_, stickyB, okB := tryAcquireStickyLeaderLease(ctx, cache, nil, key, "B", 3*time.Minute)
+	require.False(t, okB)
+	require.False(t, stickyB)
+
+	// Releasing on Stop() lets peer B acquire immediately.
+	releaseStickyLeaderLease(cache, key, "A")
+	require.Empty(t, cache.heldBy(key))
+
+	relB, stickyB, okB := tryAcquireStickyLeaderLease(ctx, cache, nil, key, "B", 3*time.Minute)
+	require.True(t, okB)
+	require.True(t, stickyB)
+	require.Nil(t, relB)
+	require.Equal(t, "B", cache.heldBy(key))
+}
+
+func TestTryAcquireStickyLeaderLease_LegacyNonStickyCacheReleasesPerTick(t *testing.T) {
+	stub := &nonStickyLeaderLockStub{}
+	ctx := context.Background()
+	const key = "leader:test:legacy"
+
+	rel, sticky, ok := tryAcquireStickyLeaderLease(ctx, stub, nil, key, "A", time.Minute)
+	require.True(t, ok)
+	require.False(t, sticky)
+	require.NotNil(t, rel)
+	rel()
+
+	relB, stickyB, okB := tryAcquireStickyLeaderLease(ctx, stub, nil, key, "B", time.Minute)
+	require.True(t, okB)
+	require.False(t, stickyB)
+	require.NotNil(t, relB)
+	relB()
 }

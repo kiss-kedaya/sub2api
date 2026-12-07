@@ -2061,18 +2061,38 @@ func (r *accountRepository) BatchUpdateLastUsed(ctx context.Context, updates map
 		times[i] = updates[id]
 	}
 
-	_, err := r.sql.ExecContext(ctx, `
+	rows, err := r.sql.QueryContext(ctx, `
 		UPDATE accounts AS a
 		SET last_used_at = v.last_used_at,
 		    updated_at = NOW()
 		FROM unnest($1::bigint[], $2::timestamptz[]) AS v(id, last_used_at)
-		WHERE a.id = v.id AND a.deleted_at IS NULL
+		WHERE a.id = v.id
+		  AND a.deleted_at IS NULL
+		  AND (a.last_used_at IS NULL OR a.last_used_at < v.last_used_at - INTERVAL '30 seconds')
+		RETURNING a.id
 	`, pq.Array(ids), pq.Array(times))
 	if err != nil {
 		return err
 	}
-	lastUsedPayload := make(map[string]int64, len(ids))
-	for _, id := range ids {
+	defer func() { _ = rows.Close() }()
+
+	updatedIDs := make([]int64, 0, len(ids))
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return scanErr
+		}
+		updatedIDs = append(updatedIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(updatedIDs) == 0 {
+		return nil
+	}
+
+	lastUsedPayload := make(map[string]int64, len(updatedIDs))
+	for _, id := range updatedIDs {
 		lastUsedPayload[strconv.FormatInt(id, 10)] = updates[id].Unix()
 	}
 	payload := map[string]any{"last_used": lastUsedPayload}

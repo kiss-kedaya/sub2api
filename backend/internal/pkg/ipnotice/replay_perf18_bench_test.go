@@ -86,3 +86,38 @@ func BenchmarkPerf18NormalizeReplay(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkNormalizeReplayNoOpMarker exercises a large conversation whose user
+// prompt carries a replay marker (so hasReplayMarker returns true) while no
+// assistant message requires cleaning. NormalizeReplay must return the original
+// slice without allocating via sjson.
+func BenchmarkNormalizeReplayNoOpMarker(b *testing.B) {
+	base := perf18Body(200<<10, "code")
+	// Inject a raw notice fence inside the first user message so hasReplayMarker hits
+	// while all assistant turns remain unmodified.
+	userNeedle := []byte(`{"role":"user","content":[{"type":"text","text":"`)
+	idx := strings.Index(string(base), string(userNeedle))
+	if idx < 0 {
+		b.Fatal("missing user message in fixture")
+	}
+	insertAt := idx + len(userNeedle)
+	marker := []byte(RenderNotice("user quoted notice"))
+	body := make([]byte, 0, len(base)+len(marker))
+	body = append(body, base[:insertAt]...)
+	body = append(body, marker...)
+	body = append(body, base[insertAt:]...)
+
+	if !hasReplayMarker(body) {
+		b.Fatal("fixture must trigger hasReplayMarker")
+	}
+
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out := NormalizeReplay(body, Anthropic)
+		if len(out) != len(body) || &out[0] != &body[0] {
+			b.Fatal("expected zero-copy return of original slice")
+		}
+	}
+}

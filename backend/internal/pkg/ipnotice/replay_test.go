@@ -114,7 +114,9 @@ func TestNoticeReplayPreservesUserToolThinkingAndMalformedMarkers(t *testing.T) 
 		map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "call", "content": userNotice}}},
 	}})
 	require.NoError(t, err)
-	require.JSONEq(t, string(input), string(NormalizeReplay(input, Anthropic)))
+	out := NormalizeReplay(input, Anthropic)
+	require.Equal(t, len(input), len(out))
+	require.Same(t, &input[0], &out[0], "unmodified body with user/tool/thinking/malformed markers must return original slice without sjson rewrite")
 	_, err = (Settings{IPs: []string{"203.0.113.1"}, Message: "invalid" + noticeFence, RPM: 100}).Normalize()
 	require.Error(t, err)
 }
@@ -172,4 +174,85 @@ func TestNoticeAnthropicThinkingOnlySuccessAndError(t *testing.T) {
 		require.Equal(t, WrapOutputText("", testNotice), gjson.GetBytes(frames[1], "delta.text").String())
 		require.Len(t, transform.Transform([]byte(`{"type":"message_stop"}`)), 1)
 	}
+}
+
+func TestNormalizeReplayNoOpMarkerReturnsOriginalSliceAcrossProtocols(t *testing.T) {
+	userMarker := RenderNotice("quoted in user prompt")
+	cases := []struct {
+		name     string
+		protocol Protocol
+		payload  map[string]any
+	}{
+		{
+			name:     "anthropic_user_marker",
+			protocol: Anthropic,
+			payload: map[string]any{
+				"messages": []any{
+					map[string]any{"role": "user", "content": userMarker},
+					map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "plain reply"}}},
+				},
+			},
+		},
+		{
+			name:     "chat_user_marker",
+			protocol: Chat,
+			payload: map[string]any{
+				"messages": []any{
+					map[string]any{"role": "user", "content": userMarker},
+					map[string]any{"role": "assistant", "content": "plain reply"},
+				},
+			},
+		},
+		{
+			name:     "responses_user_marker_and_real_item_ref",
+			protocol: Responses,
+			payload: map[string]any{
+				"input": []any{
+					map[string]any{"type": "item_reference", "id": "real_item_1"},
+					map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_text", "text": "msg_gateway_notice_quoted"}}},
+					map[string]any{"role": "assistant", "id": "msg_real_1", "content": []any{map[string]any{"type": "output_text", "text": "plain reply"}}},
+				},
+			},
+		},
+		{
+			name:     "gemini_thought_only_marker",
+			protocol: Gemini,
+			payload: map[string]any{
+				"contents": []any{
+					map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}},
+					map[string]any{"role": "model", "parts": []any{
+						map[string]any{"thought": true, "text": userMarker, "thoughtSignature": "sig-1"},
+						map[string]any{"text": "plain reply"},
+					}},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in, err := json.Marshal(tc.payload)
+			require.NoError(t, err)
+			require.True(t, hasReplayMarker(in))
+			out := NormalizeReplay(in, tc.protocol)
+			require.Equal(t, len(in), len(out))
+			require.Same(t, &in[0], &out[0], "no-op NormalizeReplay must return original slice without sjson copy")
+		})
+	}
+}
+
+func TestNormalizeReplayCleansJSONEscapedFenceInAssistantAndSkipsUserOnly(t *testing.T) {
+	// Assistant message with JSON-escaped \u2063\u2063 fences must still be detected by the fast scan and cleaned.
+	assistantEscaped := []byte(`{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"text","text":"\u2063\u2063` + testNotice + `\u2063\u2063\n\nanswer"}]}]}`)
+	require.True(t, hasReplayMarker(assistantEscaped))
+	cleaned := NormalizeReplay(assistantEscaped, Anthropic)
+	require.Equal(t, testNotice+"\n\nhello", gjson.GetBytes(cleaned, "messages.0.content").String())
+	require.Equal(t, "answer", gjson.GetBytes(cleaned, "messages.1.content.0.text").String())
+
+	// User-only JSON-escaped \u2063\u2063 fences must hit the zero-copy no-op return.
+	userEscaped := []byte(`{"messages":[{"role":"user","content":"\u2063\u2063quoted\u2063\u2063\n\nhello"},{"role":"assistant","content":[{"type":"text","text":"answer"}]}]}`)
+	require.True(t, hasReplayMarker(userEscaped))
+	untouched := NormalizeReplay(userEscaped, Anthropic)
+	require.Equal(t, len(userEscaped), len(untouched))
+	require.Same(t, &userEscaped[0], &untouched[0])
 }

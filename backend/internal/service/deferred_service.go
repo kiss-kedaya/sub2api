@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const defaultAccountLastUsedThrottle = 30 * time.Second
+
 // DeferredService provides deferred batch update functionality
 type DeferredService struct {
 	accountRepo AccountRepository
@@ -19,15 +21,38 @@ type DeferredService struct {
 
 	lastUsedUpdates       sync.Map
 	apiKeyLastUsedUpdates sync.Map
+
+	// lastFlushedMu guards lastFlushedAccountAt for non-blocking in-process
+	// 30s write throttling; it is never held across DB calls.
+	lastFlushedMu        sync.Mutex
+	lastFlushedAccountAt map[int64]time.Time
+	accountThrottle      time.Duration
+	nowFunc              func() time.Time
 }
 
 // NewDeferredService creates a new DeferredService instance
 func NewDeferredService(accountRepo AccountRepository, timingWheel *TimingWheelService, interval time.Duration) *DeferredService {
 	return &DeferredService{
-		accountRepo: accountRepo,
-		timingWheel: timingWheel,
-		interval:    interval,
+		accountRepo:          accountRepo,
+		timingWheel:          timingWheel,
+		interval:             interval,
+		lastFlushedAccountAt: make(map[int64]time.Time),
+		accountThrottle:      defaultAccountLastUsedThrottle,
 	}
+}
+
+func (s *DeferredService) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
+}
+
+func (s *DeferredService) effectiveAccountThrottle() time.Duration {
+	if s != nil && s.accountThrottle > 0 {
+		return s.accountThrottle
+	}
+	return defaultAccountLastUsedThrottle
 }
 
 // Start starts the deferred service
@@ -55,7 +80,7 @@ func (s *DeferredService) ScheduleLastUsedUpdate(accountID int64) {
 	if s == nil || accountID <= 0 {
 		return
 	}
-	s.lastUsedUpdates.Store(accountID, time.Now())
+	s.lastUsedUpdates.Store(accountID, s.now())
 }
 
 // SetAPIKeyRepository enables batched API-key last-used updates. It is kept as
@@ -82,8 +107,49 @@ func (s *DeferredService) ScheduleAPIKeyLastUsed(keyID int64) {
 	s.ScheduleAPIKeyLastUsedUpdate(keyID)
 }
 
+func (s *DeferredService) filterDueAccountLastUsed(drained map[int64]time.Time) map[int64]time.Time {
+	if len(drained) == 0 {
+		return nil
+	}
+	throttle := s.effectiveAccountThrottle()
+	now := s.now()
+	pruneBefore := now.Add(-10 * throttle)
+
+	s.lastFlushedMu.Lock()
+	due := make(map[int64]time.Time, len(drained))
+	for id, ts := range drained {
+		if last, ok := s.lastFlushedAccountAt[id]; ok && ts.Before(last.Add(throttle)) {
+			continue
+		}
+		due[id] = ts
+	}
+	for id, last := range s.lastFlushedAccountAt {
+		if last.Before(pruneBefore) {
+			delete(s.lastFlushedAccountAt, id)
+		}
+	}
+	s.lastFlushedMu.Unlock()
+	return due
+}
+
+func (s *DeferredService) recordFlushedAccountLastUsed(flushed map[int64]time.Time) {
+	if len(flushed) == 0 {
+		return
+	}
+	s.lastFlushedMu.Lock()
+	if s.lastFlushedAccountAt == nil {
+		s.lastFlushedAccountAt = make(map[int64]time.Time, len(flushed))
+	}
+	for id, ts := range flushed {
+		if prev, ok := s.lastFlushedAccountAt[id]; !ok || ts.After(prev) {
+			s.lastFlushedAccountAt[id] = ts
+		}
+	}
+	s.lastFlushedMu.Unlock()
+}
+
 func (s *DeferredService) flushLastUsed() {
-	updates := drainDeferredTimeUpdates(&s.lastUsedUpdates)
+	updates := s.filterDueAccountLastUsed(drainDeferredTimeUpdates(&s.lastUsedUpdates))
 
 	if len(updates) > 0 && s.accountRepo != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -91,6 +157,7 @@ func (s *DeferredService) flushLastUsed() {
 			log.Printf("[DeferredService] BatchUpdateLastUsed failed (%d accounts): %v", len(updates), err)
 			restoreDeferredTimeUpdates(&s.lastUsedUpdates, updates)
 		} else {
+			s.recordFlushedAccountLastUsed(updates)
 			log.Printf("[DeferredService] BatchUpdateLastUsed flushed %d accounts", len(updates))
 		}
 		cancel()

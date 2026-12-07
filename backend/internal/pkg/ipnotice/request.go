@@ -247,9 +247,39 @@ func NormalizeReplay(body []byte, protocol Protocol) []byte {
 	if !items.IsArray() {
 		return body
 	}
-	projected := make([]json.RawMessage, 0, len(items.Array()))
-	for _, item := range items.Array() {
+	// Fast zero-allocation pass: a body can hit hasReplayMarker from user text,
+	// tool results, thinking blocks, or malformed fences without requiring any
+	// assistant message rewrite. Return body untouched without invoking sjson.
+	needsEdit := false
+	items.ForEach(func(_, item gjson.Result) bool {
 		if protocol == Responses && item.Get("type").String() == "item_reference" && strings.HasPrefix(item.Get("id").String(), "msg_gateway_notice_") {
+			needsEdit = true
+			return false
+		}
+		role := item.Get("role").String()
+		if role != "assistant" && role != "model" {
+			return true
+		}
+		if protocol == Responses && strings.HasPrefix(item.Get("id").String(), "msg_gateway_notice_") {
+			needsEdit = true
+			return false
+		}
+		if assistantItemHasCleanableNotice(item, protocol) {
+			needsEdit = true
+			return false
+		}
+		return true
+	})
+	if !needsEdit {
+		return body
+	}
+
+	itemList := items.Array()
+	projected := make([]json.RawMessage, 0, len(itemList))
+	modified := false
+	for _, item := range itemList {
+		if protocol == Responses && item.Get("type").String() == "item_reference" && strings.HasPrefix(item.Get("id").String(), "msg_gateway_notice_") {
+			modified = true
 			continue
 		}
 		role := item.Get("role").String()
@@ -258,6 +288,9 @@ func NormalizeReplay(body []byte, protocol Protocol) []byte {
 			continue
 		}
 		cleaned, notices := cleanAssistantNotice([]byte(item.Raw), protocol)
+		if len(notices) > 0 {
+			modified = true
+		}
 		for _, notice := range notices {
 			// Input injection touches only the final message or appends one.
 			// Rebuild that tail, avoiding a quadratic scan of long histories.
@@ -292,14 +325,62 @@ func NormalizeReplay(body []byte, protocol Protocol) []byte {
 			}
 		}
 		if protocol == Responses && strings.HasPrefix(item.Get("id").String(), "msg_gateway_notice_") {
+			modified = true
 			continue
 		}
 		projected = append(projected, json.RawMessage(cleaned))
 	}
+	if !modified {
+		return body
+	}
 	return set(body, field, projected)
 }
 
+func hasCleanableNoticeText(text string) bool {
+	if _, _, ok := takeNotice(text); ok {
+		return true
+	}
+	_, _, ok := takeNoticeSuffix(text)
+	return ok
+}
+
+func assistantItemHasCleanableNotice(item gjson.Result, protocol Protocol) bool {
+	if !strings.Contains(item.Raw, "\u2063") && !strings.Contains(item.Raw, `\u2063`) {
+		return false
+	}
+	field, textField := "content", "text"
+	if protocol == Gemini {
+		field = "parts"
+	}
+	content := item.Get(field)
+	if content.Type == gjson.String {
+		return hasCleanableNoticeText(content.String())
+	}
+	if !content.IsArray() {
+		return false
+	}
+	found := false
+	content.ForEach(func(_, part gjson.Result) bool {
+		if protocol == Gemini && (part.Get("thought").Bool() || part.Get("thoughtSignature").Exists()) {
+			return true
+		}
+		kind := part.Get("type").String()
+		if kind != "text" && kind != "output_text" && (protocol != Gemini || part.Get("text").Type != gjson.String) {
+			return true
+		}
+		if hasCleanableNoticeText(part.Get(textField).String()) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 func cleanAssistantNotice(body []byte, protocol Protocol) ([]byte, []string) {
+	if !bytes.Contains(body, []byte("\u2063")) && !bytes.Contains(body, []byte(`\u2063`)) {
+		return body, nil
+	}
 	var notices []string
 	cleanText := func(text string) (string, bool) {
 		changed := false
@@ -335,8 +416,9 @@ func cleanAssistantNotice(body []byte, protocol Protocol) ([]byte, []string) {
 	if !content.IsArray() {
 		return body, nil
 	}
-	parts := make([]json.RawMessage, 0, len(content.Array()))
-	for _, part := range content.Array() {
+	partList := content.Array()
+	parts := make([]json.RawMessage, 0, len(partList))
+	for _, part := range partList {
 		kind := part.Get("type").String()
 		if protocol == Gemini && (part.Get("thought").Bool() || part.Get("thoughtSignature").Exists()) {
 			parts = append(parts, json.RawMessage(part.Raw))

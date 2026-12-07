@@ -5,7 +5,9 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -854,5 +856,335 @@ func BenchmarkCompressUpstreamRequestBodyPooled_200KB(b *testing.B) {
 			b.Fatal("expected pooled compressed output")
 		}
 		pooled.release()
+	}
+}
+
+func buildHighEntropyBase64JSON(rawRandomBytes int) []byte {
+	raw := make([]byte, rawRandomBytes)
+	// Deterministic high-entropy pseudo-random bytes (base64 compresses ~22-25%).
+	var state uint64 = 0x9e3779b97f4a7c15
+	for i := range raw {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		raw[i] = byte(state)
+	}
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	return []byte(`{"model":"claude-opus-4-5","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"` + encoded + `"}}]}]}`)
+}
+
+func TestHTTPUpstreamRequestGzip_ReleasesBufferToPoolBeforeResponseHeaders(t *testing.T) {
+	rawPayload := buildLargePromptJSON(400)
+	bodyReceived := make(chan []byte, 1)
+	allowHeaders := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wire, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		bodyReceived <- wire
+		<-allowHeaders
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	parsedURL, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+			UpstreamRequestGzipHosts:    []string{parsedURL.Host},
+			UpstreamRequestGzipMinBytes: 4096,
+		},
+		Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	gzipReq, _, _, _, _, compressed := svc.prepareGzipUpstreamRequest(req)
+	require.True(t, compressed)
+
+	rc, ok := gzipReq.Body.(*pooledGzipReadCloser)
+	require.True(t, ok)
+	owner := rc.owner
+	require.Equal(t, int32(1), owner.refCount(), "gzipReq.Body must be the sole owner (refs=1)")
+	require.False(t, owner.returned.Load())
+
+	type doResult struct {
+		resp *http.Response
+		err  error
+	}
+	done := make(chan doResult, 1)
+	go func() {
+		resp, doErr := srv.Client().Do(gzipReq)
+		done <- doResult{resp: resp, err: doErr}
+	}()
+
+	wire := <-bodyReceived
+	// While server is still blocking before sending response headers (simulating 30-180s TTFT),
+	// Transport must have closed gzipReq.Body and returned the pooled buffer immediately.
+	require.Eventually(t, func() bool {
+		return rc.closed.Load() && owner.refCount() == 0 && owner.returned.Load()
+	}, 2*time.Second, 2*time.Millisecond, "pooled gzip buffer must return to pool as soon as Transport finishes writing body")
+
+	// Request is still waiting for response headers.
+	select {
+	case res := <-done:
+		t.Fatalf("unexpected early response before headers released: %+v", res)
+	default:
+	}
+
+	close(allowHeaders)
+	res := <-done
+	require.NoError(t, res.err)
+	_ = res.resp.Body.Close()
+	require.Equal(t, http.StatusOK, res.resp.StatusCode)
+
+	gz, err := gzip.NewReader(bytes.NewReader(wire))
+	require.NoError(t, err)
+	decoded, err := io.ReadAll(gz)
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+	require.Equal(t, rawPayload, decoded)
+}
+
+type gzipRetryRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f gzipRetryRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestHTTPUpstreamRequestGzip_GetBodyRecompressesOnIdleConnRetryAndHandlesNilOrigGetBody(t *testing.T) {
+	rawPayload := buildLargePromptJSON(400)
+
+	// 1. Nil origReq / nil origReq.GetBody boundary must never panic.
+	nilGetBody := makeGzipRequestGetBody(nil, 100, 4096)
+	rc, err := nilGetBody()
+	require.Nil(t, rc)
+	require.ErrorIs(t, err, errUpstreamGzipBodyUnavailable)
+
+	emptyReqGetBody := makeGzipRequestGetBody(&http.Request{}, 100, 4096)
+	rc, err = emptyReqGetBody()
+	require.Nil(t, rc)
+	require.ErrorIs(t, err, errUpstreamGzipBodyUnavailable)
+
+	// 2. Idle-connection retry after attempt 1 closes Body (returning buffer #1 to pool)
+	// must re-compress from origReq.GetBody into a fresh pooled buffer and succeed.
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+			UpstreamRequestGzipHosts:    []string{"retry.example.com"},
+			UpstreamRequestGzipMinBytes: 4096,
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	var attempts atomic.Int32
+	client := &http.Client{
+		Transport: gzipRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			attempt := attempts.Add(1)
+			require.Equal(t, "gzip", r.Header.Get("Content-Encoding"))
+			wire, readErr := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			require.NoError(t, readErr)
+			require.Equal(t, r.ContentLength, int64(len(wire)))
+
+			gz, gzErr := gzip.NewReader(bytes.NewReader(wire))
+			require.NoError(t, gzErr)
+			decoded, decErr := io.ReadAll(gz)
+			require.NoError(t, decErr)
+			require.NoError(t, gz.Close())
+			require.Equal(t, rawPayload, decoded)
+
+			if attempt == 1 {
+				return nil, errors.New("http: server closed idle connection")
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"retried":true}`)),
+				Request:    r,
+			}, nil
+		}),
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://retry.example.com/v1/messages", bytes.NewReader(rawPayload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+
+	_, resp, release, err := svc.executeRequestWithOptionalGzip(client, req)
+	require.NoError(t, err)
+	defer release()
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, int32(2), attempts.Load())
+}
+
+type countingReadCloser struct {
+	r    io.Reader
+	read atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error { return nil }
+
+func TestHTTPUpstreamRequestGzip_EarlyAbortsIncompressibleLargePayload(t *testing.T) {
+	incompressible := make([]byte, 1024*1024) // 1 MiB random bytes
+	_, err := rand.Read(incompressible)
+	require.NoError(t, err)
+
+	// Case A: non-WriterTo streaming reader verifies we stop reading well before 1 MiB.
+	var readerCounter *countingReadCloser
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://relay.example.org/v1/messages", bytes.NewReader(incompressible))
+	require.NoError(t, err)
+	req.GetBody = func() (io.ReadCloser, error) {
+		readerCounter = &countingReadCloser{r: bytes.NewReader(incompressible)}
+		return readerCounter, nil
+	}
+	pooled, _, ok := compressUpstreamRequestBodyPooled(req, 4096)
+	require.False(t, ok, "incompressible 1 MiB payload must fall back to plaintext")
+	require.Nil(t, pooled)
+	require.Less(t, readerCounter.read.Load(), int64(len(incompressible)/2),
+		"expected early abort on incompressible payload, read=%d of %d", readerCounter.read.Load(), len(incompressible))
+
+	// Case B: WriterTo (*bytes.Reader) also aborts early via chunked cappedGzipWriter.
+	reqWT, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://relay.example.org/v1/messages", bytes.NewReader(incompressible))
+	require.NoError(t, err)
+	pooledWT, rawBytes, errWT := compressUpstreamRequestBodyFromGetBody(reqWT.GetBody, reqWT.ContentLength, 4096)
+	require.Nil(t, pooledWT)
+	require.Zero(t, rawBytes)
+	require.ErrorIs(t, errWT, errUpstreamGzipIncompressible)
+}
+
+func TestHTTPUpstreamRequestGzip_TieredPoolRouting(t *testing.T) {
+	small := getUpstreamRequestGzipBuffer(16 * 1024)
+	require.Equal(t, upstreamRequestGzipSmallPoolCap, small.Cap())
+	putUpstreamRequestGzipBuffer(small)
+
+	med := getUpstreamRequestGzipBuffer(200 * 1024)
+	require.Equal(t, upstreamRequestGzipMediumPoolCap, med.Cap())
+	putUpstreamRequestGzipBuffer(med)
+
+	large := getUpstreamRequestGzipBuffer(2 * 1024 * 1024)
+	require.Equal(t, upstreamRequestGzipLargePoolCap, large.Cap())
+	putUpstreamRequestGzipBuffer(large)
+
+	// Intermediate grown capacities must never poison the next tier up with an
+	// undersized buffer (e.g., 128 KiB stays in small tier; 256 KiB and 2 MiB
+	// are dropped; 1 MiB stays in medium tier; >4 MiB is dropped).
+	for _, tc := range []struct {
+		name     string
+		capBytes int
+		reqEst   int
+		minCap   int
+	}{
+		{name: "128KB_stays_small_does_not_poison_medium", capBytes: 128 * 1024, reqEst: 400 * 1024, minCap: upstreamRequestGzipMediumPoolCap},
+		{name: "256KB_dropped_does_not_poison_medium", capBytes: 256 * 1024, reqEst: 400 * 1024, minCap: upstreamRequestGzipMediumPoolCap},
+		{name: "1MB_stays_medium_does_not_poison_large", capBytes: 1024 * 1024, reqEst: 3 * 1024 * 1024, minCap: upstreamRequestGzipLargePoolCap},
+		{name: "2MB_dropped_does_not_poison_large", capBytes: 2 * 1024 * 1024, reqEst: 3 * 1024 * 1024, minCap: upstreamRequestGzipLargePoolCap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := bytes.NewBuffer(make([]byte, 0, tc.capBytes))
+			putUpstreamRequestGzipBuffer(b)
+			got := getUpstreamRequestGzipBuffer(tc.reqEst)
+			require.GreaterOrEqual(t, got.Cap(), tc.minCap)
+			putUpstreamRequestGzipBuffer(got)
+		})
+	}
+
+	oversized := getUpstreamRequestGzipBuffer(5 * 1024 * 1024)
+	require.GreaterOrEqual(t, oversized.Cap(), 5*1024*1024)
+	// Oversized buffer (>4MB) must be dropped safely without panic.
+	putUpstreamRequestGzipBuffer(oversized)
+}
+
+func TestHTTPUpstreamRequestGzip_ConcurrentReadCloseAndPoolReuseRaceSafety(t *testing.T) {
+	// Verify pooledGzipReadCloser does not promote unlocked io.WriterTo from bytes.Reader.
+	sampleBuf := getUpstreamRequestGzipBuffer(16 * 1024)
+	_, _ = sampleBuf.WriteString("hello-gzip-sample")
+	sampleRC := newPooledGzipBuffer(sampleBuf).intoReadCloser()
+	_, hasWriterTo := sampleRC.(io.WriterTo)
+	require.False(t, hasWriterTo, "pooledGzipReadCloser must not expose unlocked WriterTo")
+	require.NoError(t, sampleRC.Close())
+
+	// Stress concurrent Read, Close, and immediate pool reuse/overwrite under -race.
+	payload := bytes.Repeat([]byte("A"), 32*1024)
+	var wg sync.WaitGroup
+	for iter := 0; iter < 64; iter++ {
+		buf := getUpstreamRequestGzipBuffer(len(payload))
+		_, _ = buf.Write(payload)
+		rc := newPooledGzipBuffer(buf).intoReadCloser()
+
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			scratch := make([]byte, 512)
+			for {
+				_, err := rc.Read(scratch)
+				if err != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_ = rc.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			reused := getUpstreamRequestGzipBuffer(len(payload))
+			_, _ = reused.Write(bytes.Repeat([]byte("B"), 4096))
+			putUpstreamRequestGzipBuffer(reused)
+		}()
+	}
+	wg.Wait()
+}
+
+func BenchmarkCompressUpstreamRequestBodyPooled_2MBBase64(b *testing.B) {
+	rawPayload := buildHighEntropyBase64JSON(1536 * 1024) // ~2 MiB base64 JSON (~1.5 MiB compressed)
+	b.SetBytes(int64(len(rawPayload)))
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		req, err := http.NewRequest(http.MethodPost, "https://relay.example.org/v1/messages", bytes.NewReader(rawPayload))
+		if err != nil {
+			b.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		pooled, _, ok := compressUpstreamRequestBodyPooled(req, 4096)
+		if !ok || pooled == nil || len(pooled.bytes()) == 0 {
+			b.Fatal("expected pooled compressed output")
+		}
+		pooled.release()
+	}
+}
+
+func BenchmarkCompressUpstreamRequestBodyPooled_1MBIncompressible(b *testing.B) {
+	rawPayload := make([]byte, 1024*1024)
+	var state uint64 = 0x517cc1b727220a95
+	for i := range rawPayload {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		rawPayload[i] = byte(state)
+	}
+	b.SetBytes(int64(len(rawPayload)))
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		req, err := http.NewRequest(http.MethodPost, "https://relay.example.org/v1/messages", bytes.NewReader(rawPayload))
+		if err != nil {
+			b.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if _, _, ok := compressUpstreamRequestBodyPooled(req, 4096); ok {
+			b.Fatal("expected incompressible fallback")
+		}
 	}
 }
