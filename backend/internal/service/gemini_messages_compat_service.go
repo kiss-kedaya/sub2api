@@ -1269,7 +1269,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	} else {
 		if useUpstreamStream {
 			collectCtx, _ := balancePreauthorizationGuardForRequest(ctx, c)
-			collected, usageObj, stats, err := collectGeminiSSEObservedWithContext(collectCtx, resp.Body, true, nil)
+			collected, usageObj, stats, err := collectGeminiSSEObservedWithLimit(collectCtx, resp.Body, true, resolveGeminiSSELineLimit(s.cfg), nil)
 			if stats.dataEvents == 0 && !stats.fallback.Truncated() {
 				stats.errorSignal, _ = detectGeminiResponseSignalInBody(stats.fallback.Bytes())
 				stats.nonBillableUpstreamError = stats.errorSignal.Kind == geminiSignalError
@@ -1920,7 +1920,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		if useUpstreamStream {
 			var best geminiResponseSignal
 			collectCtx, _ := balancePreauthorizationGuardForRequest(ctx, c)
-			collected, usageObj, stats, err := collectGeminiSSEObservedWithContext(collectCtx, resp.Body, isOAuth, func(rawBytes []byte) {
+			collected, usageObj, stats, err := collectGeminiSSEObservedWithLimit(collectCtx, resp.Body, isOAuth, resolveGeminiSSELineLimit(s.cfg), func(rawBytes []byte) {
 				if observeGrounding != nil {
 					observeGrounding(rawBytes)
 				}
@@ -2473,8 +2473,11 @@ func (w *geminiWriteTracker) WriteString(s string) (int, error) {
 }
 
 func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel string) (*ClaudeUsage, geminiResponseSignal, error) {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			return nil, geminiResponseSignal{}, err
+		}
 		return nil, geminiResponseSignal{}, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream response")
 	}
 
@@ -2575,11 +2578,11 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	nextBlockIndex := 0
 	openBlockIndex := -1
 	openBlockType := ""
-	seenText := ""
+	var seenText geminiTextDelta
 	openToolIndex := -1
 	openToolID := ""
 	openToolName := ""
-	seenToolJSON := ""
+	var seenToolJSON geminiTextDelta
 
 	var meter geminiOutputMeter
 	goneResult := func() (*geminiStreamResult, error) {
@@ -2608,13 +2611,14 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		}, wrapStreamOutputHoldTopUpFailure(topUpErr)
 	}
 
+	lineLimit := resolveGeminiSSELineLimit(s.cfg)
 	reader := bufio.NewReader(resp.Body)
 	var parser openAICompatSSEFrameParser
 	for {
 		if tracker.failed || geminiClientGone(c) {
 			return goneResult()
 		}
-		line, readErr := readSSELineStringLimited(reader, sseScannerTokenMax)
+		line, readErr := readSSELineStringLimited(reader, lineLimit)
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			if tracker.failed || geminiClientGone(c) {
 				return goneResult()
@@ -2688,11 +2692,10 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					})
 					openToolIndex = -1
 					openToolName = ""
-					seenToolJSON = ""
+					seenToolJSON.reset()
 				}
 
-				delta, newSeen := computeGeminiTextDelta(seenText, text)
-				seenText = newSeen
+				delta := seenText.next(text)
 				if delta == "" {
 					continue
 				}
@@ -2773,7 +2776,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					})
 					openToolIndex = -1
 					openToolName = ""
-					seenToolJSON = ""
+					seenToolJSON.reset()
 				}
 
 				observedToolBytes := 0
@@ -2812,8 +2815,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					}
 				}
 
-				delta, newSeen := computeGeminiTextDelta(seenToolJSON, argsJSONText)
-				seenToolJSON = newSeen
+				delta := seenToolJSON.next(argsJSONText)
 				meter.addText(delta)
 				observedToolBytes += len(delta)
 				if delta != "" {
@@ -2994,6 +2996,10 @@ type geminiSSECollectStats struct {
 // active BalancePreauthorizationGuard on ctx so low-balance buffered streams
 // abort immediately rather than draining unbounded upstream output.
 func collectGeminiSSEObservedWithContext(ctx context.Context, body io.Reader, isOAuth bool, observe func(rawBytes []byte)) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
+	return collectGeminiSSEObservedWithLimit(ctx, body, isOAuth, sseScannerTokenMax, observe)
+}
+
+func collectGeminiSSEObservedWithLimit(ctx context.Context, body io.Reader, isOAuth bool, maxLineSize int, observe func(rawBytes []byte)) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
 	streamBalanceGuard, _ := BalancePreauthorizationGuardFromContext(ctx)
 	reader := bufio.NewReader(body)
 	var parser openAICompatSSEFrameParser
@@ -3005,7 +3011,7 @@ func collectGeminiSSEObservedWithContext(ctx context.Context, body io.Reader, is
 	sawFinishReason := false
 
 	for {
-		line, readErr := readSSELineStringLimited(reader, sseScannerTokenMax)
+		line, readErr := readSSELineStringLimited(reader, maxLineSize)
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			// Drop a truncated line, but retain errors and usage from complete events.
 			return nil, usage, stats, readErr
@@ -3550,9 +3556,10 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		return nil, errors.New("streaming not supported")
 	}
 
+	lineLimit := resolveGeminiSSELineLimit(s.cfg)
 	readLimit := resolveUpstreamResponseReadLimit(s.cfg)
-	if readLimit <= 0 || readLimit > int64(sseScannerTokenMax) {
-		readLimit = int64(sseScannerTokenMax)
+	if readLimit <= 0 || readLimit > int64(lineLimit) {
+		readLimit = int64(lineLimit)
 	}
 	reader := bufio.NewReader(newUpstreamErrorFrameReader(resp.Body, readLimit))
 	usage := &ClaudeUsage{}
@@ -3603,7 +3610,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 		if clientGone || geminiClientGone(c) {
 			return goneResult()
 		}
-		line, err := readSSELineStringLimited(reader, sseScannerTokenMax)
+		line, err := readSSELineStringLimited(reader, lineLimit)
 		if err != nil && !errors.Is(err, io.EOF) && (clientGone || geminiClientGone(c)) {
 			// A line cut short by the disconnect is dropped: a truncated usageMetadata
 			// would parse into a smaller number than the upstream reported.
@@ -4164,22 +4171,38 @@ func extractGeminiParts(geminiResp map[string]any) []map[string]any {
 	return nil
 }
 
-func computeGeminiTextDelta(seen, incoming string) (delta, newSeen string) {
+// geminiTextDelta tracks the text already emitted for one stream block. Only the
+// storage differs from concatenating strings: appends are amortized, so
+// delta-mode streams no longer copy the whole prefix on every chunk.
+type geminiTextDelta struct {
+	seen strings.Builder
+}
+
+// next returns the part of incoming that has not been emitted yet.
+func (d *geminiTextDelta) next(incoming string) string {
 	incoming = strings.TrimSuffix(incoming, "\u0000")
 	if incoming == "" {
-		return "", seen
+		return ""
 	}
+	seen := d.seen.String()
 
 	// Cumulative mode: incoming contains full text so far.
 	if strings.HasPrefix(incoming, seen) {
-		return strings.TrimPrefix(incoming, seen), incoming
+		delta := incoming[len(seen):]
+		_, _ = d.seen.WriteString(delta)
+		return delta
 	}
 	// Duplicate/rewind: ignore.
 	if strings.HasPrefix(seen, incoming) {
-		return "", seen
+		return ""
 	}
 	// Delta mode: treat incoming as incremental chunk.
-	return incoming, seen + incoming
+	_, _ = d.seen.WriteString(incoming)
+	return incoming
+}
+
+func (d *geminiTextDelta) reset() {
+	d.seen.Reset()
 }
 
 func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {

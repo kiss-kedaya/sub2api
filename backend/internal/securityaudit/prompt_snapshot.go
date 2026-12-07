@@ -623,7 +623,10 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 func normalizedPromptSegments(values []promptSegment) []promptSegment {
 	normalized := make([]promptSegment, 0, len(values))
 	for _, value := range values {
-		value.text = strings.TrimSpace(value.text)
+		// Inline base64 raster images serialized into ordinary text are replaced by
+		// a placeholder before scanning so embedded images do not turn into
+		// hundreds of scanner chunks. Non-image text is never truncated.
+		value.text = sanitizePromptAuditText(strings.TrimSpace(value.text))
 		if value.text != "" {
 			normalized = append(normalized, value)
 		}

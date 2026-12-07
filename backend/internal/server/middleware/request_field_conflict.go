@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -58,18 +57,19 @@ func prepareRequestFieldConflictCheck(c *gin.Context) (proceed bool, hasBody boo
 
 	body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
-		// 超限交回下游：handler 按入口协议返回 413，这里提前改写成 400 会
-		// 把「请求太大」的语义弄错（且测试与线上文案都要一致）。
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if RejectRequestBodyReadError(c, "middleware.request_field_conflict", err) {
+			return false, false
+		}
+		failure := httputil.DescribeRequestBodyReadFailure(c.Request, err)
+		if failure.Kind == httputil.RequestBodyReadErrorMaxBytes {
 			// 超限保持 413（handler 读体时是同一套文案），不能改写成 400。
-			writeGatewayInvalidRequest(c, http.StatusRequestEntityTooLarge, bodyTooLargeMessage(tooLarge.Limit))
+			writeGatewayInvalidRequest(c, http.StatusRequestEntityTooLarge, bodyTooLargeMessage(failure.MaxBytesLimit))
 			c.Abort()
 			return false, false
 		}
-		// 其它读体失败：按入口协议返回 400，不能吞成 500，也不能带着半截
-		// body 继续往下走。
-		writeGatewayInvalidRequest(c, http.StatusBadRequest, "Request body could not be read")
+		logRequestBodyReadFailure(c, "middleware.request_field_conflict", failure)
+		// 其它读体失败（含 408 读超时）：按入口协议返回对应状态码，不能吞成 500。
+		writeGatewayInvalidRequest(c, failure.Status, failure.Message)
 		c.Abort()
 		return false, false
 	}

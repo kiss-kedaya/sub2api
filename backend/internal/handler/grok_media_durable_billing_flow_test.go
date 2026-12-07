@@ -770,7 +770,9 @@ func TestGrokAsyncImagePublishesOnlyAfterDurableSettlement(t *testing.T) {
 			c.Request.Header.Set("Content-Type", "application/json")
 			c.Set(string(middleware.ContextKeyAPIKey), f.key)
 			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: f.key.UserID})
-			taskContext, recorder, cancel := newAsyncImageContext(c, body, time.Minute, task.ID)
+			taskContext, recorder, cancel, err := newAsyncImageContext(c, body, time.Minute)
+			require.NoError(t, err)
+			taskContext.Request = taskContext.Request.WithContext(service.ContextWithAsyncImageTaskID(taskContext.Request.Context(), task.ID))
 			h := NewAsyncImageHandler(tasks, f.handlers[0])
 			h.run(task.ID, service.PlatformGrok, taskContext, recorder, cancel)
 

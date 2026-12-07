@@ -1383,7 +1383,7 @@ func (s *ChannelService) applyUpdateInputForScope(ctx context.Context, channel *
 		channel.BillingModelSource = input.BillingModelSource
 	}
 	if input.FeaturesConfig != nil && subsiteID == nil {
-		channel.FeaturesConfig = input.FeaturesConfig
+		channel.FeaturesConfig = mergeWebSearchEmulationDimensions(channel.FeaturesConfig, input.FeaturesConfig)
 	}
 	if input.ApplyPricingToAccountStats != nil {
 		channel.ApplyPricingToAccountStats = *input.ApplyPricingToAccountStats
@@ -1424,6 +1424,51 @@ func (s *ChannelService) applyUpdateInputForScope(ctx context.Context, channel *
 		}
 	}
 	return nil
+}
+
+// mergeWebSearchEmulationDimensions preserves per-platform dimensions under
+// features_config.web_search_emulation across channel updates.
+//
+// Rules:
+//   - key present with non-empty map: request dimensions win, missing dimensions inherit from existing;
+//   - key absent from request: inherit existing map copy so clients unaware of other platforms do not wipe them;
+//   - explicit empty object {} or nil: treated as clear and replaces the value.
+func mergeWebSearchEmulationDimensions(existing, incoming map[string]any) map[string]any {
+	if incoming == nil {
+		return nil
+	}
+	current, _ := existing[featureKeyWebSearchEmulation].(map[string]any)
+	rawIncoming, present := incoming[featureKeyWebSearchEmulation]
+	incomingDims, incomingIsMap := rawIncoming.(map[string]any)
+
+	if !present && len(current) > 0 {
+		return withWebSearchEmulationKey(incoming, current)
+	}
+	if !incomingIsMap || len(current) == 0 || len(incomingDims) == 0 {
+		return incoming
+	}
+
+	merged := make(map[string]any, len(incomingDims)+len(current))
+	for platform, value := range current {
+		merged[platform] = value
+	}
+	for platform, value := range incomingDims {
+		merged[platform] = value
+	}
+	return withWebSearchEmulationKey(incoming, merged)
+}
+
+func withWebSearchEmulationKey(incoming, value map[string]any) map[string]any {
+	out := make(map[string]any, len(incoming)+1)
+	for key, item := range incoming {
+		out[key] = item
+	}
+	copied := make(map[string]any, len(value))
+	for platform, item := range value {
+		copied[platform] = item
+	}
+	out[featureKeyWebSearchEmulation] = copied
+	return out
 }
 
 // checkGroupConflicts 检查待关联的分组是否已属于其他渠道。

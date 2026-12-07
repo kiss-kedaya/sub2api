@@ -121,12 +121,16 @@ func TestFrontendServer_MultiTenantAndMultiDomainIsolation(t *testing.T) {
 	require.NotContains(t, respB.Body.String(), `"subsite_domain"`)
 	require.NotContains(t, respB.Body.String(), `"subsite_id"`)
 	require.Contains(t, respB.Body.String(), `"api_base_url":"https://b.example.com"`)
-	require.NotEqual(t, respA.Header().Get("ETag"), respB.Header().Get("ETag"))
+	require.Empty(t, respA.Header().Get("ETag"))
+	require.Empty(t, respB.Header().Get("ETag"))
+	require.Equal(t, "no-cache, no-store, must-revalidate", respB.Header().Get("Cache-Control"))
 	require.Equal(t, 3, provider.calls)
 
-	// Repeat hit for sub10B uses cached entry (0 additional provider calls).
+	// Repeat hit for sub10B uses server-side cached entry (0 additional provider calls) without emitting ETag.
 	respB2 := serveForTenant(sub10B)
-	require.Equal(t, respB.Header().Get("ETag"), respB2.Header().Get("ETag"))
+	require.Empty(t, respB2.Header().Get("ETag"))
+	require.Equal(t, "no-cache, no-store, must-revalidate", respB2.Header().Get("Cache-Control"))
+	require.Contains(t, respB2.Body.String(), `"api_base_url":"https://b.example.com"`)
 	require.Equal(t, 3, provider.calls)
 
 	// /internal/subsites/* must bypass embedded frontend.

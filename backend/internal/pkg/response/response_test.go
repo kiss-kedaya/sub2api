@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	errors2 "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -786,6 +789,54 @@ func TestParsePagination(t *testing.T) {
 			wantPage:     1,
 			wantPageSize: 20,
 		},
+		{
+			name:         "page为MaxInt_回退默认值",
+			query:        "page=" + strconv.Itoa(math.MaxInt),
+			wantPage:     1,
+			wantPageSize: 20,
+		},
+		{
+			name:         "page为MaxInt且page_size为1000_回退默认值",
+			query:        "page=" + strconv.Itoa(math.MaxInt) + "&page_size=1000",
+			wantPage:     1,
+			wantPageSize: 1000,
+		},
+		{
+			name:         "page恰好在上限_有效",
+			query:        "page=" + strconv.Itoa(math.MaxInt/20),
+			wantPage:     math.MaxInt / 20,
+			wantPageSize: 20,
+		},
+		{
+			name:         "page刚超过上限_回退默认值",
+			query:        "page=" + strconv.Itoa(math.MaxInt/20+1),
+			wantPage:     1,
+			wantPageSize: 20,
+		},
+		{
+			name:         "page超过MaxInt_使用默认值",
+			query:        "page=" + strconv.FormatUint(uint64(math.MaxInt)+1, 10),
+			wantPage:     1,
+			wantPageSize: 20,
+		},
+		{
+			name:         "page超过uint64范围_不能回绕为2",
+			query:        "page=18446744073709551618",
+			wantPage:     1,
+			wantPageSize: 20,
+		},
+		{
+			name:         "page_size超过uint64范围_不能回绕为21",
+			query:        "page_size=18446744073709551637&limit=50",
+			wantPage:     1,
+			wantPageSize: 20,
+		},
+		{
+			name:         "超长数字_使用默认值",
+			query:        "page=" + strings.Repeat("9", 100),
+			wantPage:     1,
+			wantPageSize: 20,
+		},
 	}
 
 	for _, tt := range tests {
@@ -797,6 +848,42 @@ func TestParsePagination(t *testing.T) {
 			require.Equal(t, tt.wantPage, page, "page 不符合预期")
 			require.Equal(t, tt.wantPageSize, pageSize, "pageSize 不符合预期")
 		})
+	}
+}
+
+func TestParsePaginationBoundariesAndResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, sizeParam := range []string{"page_size", "limit"} {
+		for _, size := range []int{1, 2, 3, 20, 21, 999, 1000} {
+			bound := math.MaxInt / size
+			pages := []int{bound - 1, bound, math.MaxInt}
+			if bound < math.MaxInt {
+				pages = append(pages, bound+1)
+			}
+			for _, requestedPage := range pages {
+				query := "page=" + strconv.Itoa(requestedPage) + "&" + sizeParam + "=" + strconv.Itoa(size)
+				t.Run(query, func(t *testing.T) {
+					w, c := newContextWithQuery(query)
+					page, pageSize := ParsePagination(c)
+					wantPage := requestedPage
+					if requestedPage > bound {
+						wantPage = 1
+					}
+					require.Equal(t, wantPage, page)
+					require.Equal(t, size, pageSize)
+					offset := (page - 1) * pageSize
+					require.GreaterOrEqual(t, offset, 0)
+					require.LessOrEqual(t, offset, math.MaxInt-pageSize)
+
+					Paginated(c, []string{}, 0, page, pageSize)
+					require.Equal(t, http.StatusOK, w.Code)
+					_, data := parsePaginatedBody(t, w)
+					require.Equal(t, page, data.Page)
+					require.Equal(t, pageSize, data.PageSize)
+					require.Empty(t, data.Items)
+				})
+			}
+		}
 	}
 }
 
@@ -864,6 +951,28 @@ func Test_parseInt(t *testing.T) {
 		{
 			name:    "空字符串",
 			input:   "",
+			wantVal: 0,
+			wantErr: true,
+		},
+		{
+			name:    "前导零_有效",
+			input:   "000123",
+			wantVal: 123,
+		},
+		{
+			name:    "正号_无效",
+			input:   "+1",
+			wantVal: 0,
+			wantErr: true,
+		},
+		{
+			name:    "MaxInt_有效",
+			input:   strconv.Itoa(math.MaxInt),
+			wantVal: math.MaxInt,
+		},
+		{
+			name:    "超过MaxInt_返回范围错误",
+			input:   strconv.FormatUint(uint64(math.MaxInt)+1, 10),
 			wantVal: 0,
 			wantErr: true,
 		},

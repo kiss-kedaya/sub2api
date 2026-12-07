@@ -152,6 +152,7 @@ func TestFrontendServer_InjectionCacheInvalidatedByVersion(t *testing.T) {
 	second := serveIndexOnce(t, server)
 	require.Contains(t, second.Body.String(), `"crypto_enabled":true`)
 	require.Equal(t, 2, provider.callCount())
-	require.NotEqual(t, first.Header().Get("ETag"), second.Header().Get("ETag"),
-		"the ETag must follow the settings hash so caches revalidate")
+	require.Empty(t, first.Header().Get("ETag"))
+	require.Empty(t, second.Header().Get("ETag"))
+	require.Equal(t, "no-cache, no-store, must-revalidate", second.Header().Get("Cache-Control"))
 }
