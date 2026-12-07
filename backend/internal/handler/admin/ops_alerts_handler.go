@@ -20,9 +20,10 @@ var validOpsAlertMetricTypes = []string{
 	"success_rate",
 	"error_rate",
 	"upstream_error_rate",
-	// 5xx 分源计数：gateway_5xx 只统计网关自产，upstream_5xx 统计上游透传，
+	// 5xx 分源计数/比率：gateway_5xx / gateway_5xx_rate 只统计网关自产，upstream_5xx 统计上游透传，
 	// upstream_5xx_spike_ratio 是上游 5xx 相对 30 分钟中位数的突增倍数。
 	service.OpsMetricGateway5xx,
+	service.OpsMetricGateway5xxRate,
 	service.OpsMetricUpstream5xx,
 	service.OpsMetricUpstream5xxSpike,
 	"cpu_usage_percent",
@@ -96,6 +97,7 @@ func isPercentOrRateMetric(metricType string) bool {
 	case "success_rate",
 		"error_rate",
 		"upstream_error_rate",
+		service.OpsMetricGateway5xxRate,
 		"cpu_usage_percent",
 		"memory_usage_percent",
 		"group_available_ratio",

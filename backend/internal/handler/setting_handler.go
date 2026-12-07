@@ -1,9 +1,19 @@
 package handler
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"html"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -12,7 +22,265 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/singleflight"
 )
+
+const (
+	defaultPublicSnapshotCacheTTL         = 30 * time.Second
+	defaultPublicSnapshotCacheMaxEntries  = 512
+	defaultPublicSnapshotBuildLoadTimeout = 10 * time.Second
+)
+
+// precompressedJSONSnapshot holds pre-serialized raw and gzip-compressed JSON
+// representations of a response.Response{Code: 0, Message: "success", Data: ...}
+// payload together with distinct representation-specific strong ETags (RFC 9110).
+type precompressedJSONSnapshot struct {
+	rawJSON  []byte
+	gzipJSON []byte
+	rawETag  string
+	gzipETag string
+}
+
+func buildPrecompressedJSONSnapshot(data any) (*precompressedJSONSnapshot, error) {
+	rawJSON, err := json.Marshal(response.Response{
+		Code:    0,
+		Message: "success",
+		Data:    data,
+	})
+	if err != nil {
+		return nil, err
+	}
+	rawETag, gzipETag := computeJSONRepresentationETags(rawJSON)
+
+	var gzipBuf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&gzipBuf, gzip.DefaultCompression)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gz.Write(rawJSON); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+
+	return &precompressedJSONSnapshot{
+		rawJSON:  rawJSON,
+		gzipJSON: gzipBuf.Bytes(),
+		rawETag:  rawETag,
+		gzipETag: gzipETag,
+	}, nil
+}
+
+func computeJSONRepresentationETags(rawJSON []byte) (rawETag, gzipETag string) {
+	sum := sha256.Sum256(rawJSON)
+	hexDigest := hex.EncodeToString(sum[:16])
+	return `"` + hexDigest + `"`, `"` + hexDigest + `-gzip"`
+}
+
+func requestHeaderValues(c *gin.Context, key string) []string {
+	if c == nil || c.Request == nil {
+		return nil
+	}
+	return c.Request.Header.Values(key)
+}
+
+func parseAcceptEncodingQValue(params string) (float64, bool) {
+	if params == "" {
+		return 1.0, true
+	}
+	q := 1.0
+	for _, param := range strings.Split(params, ";") {
+		param = strings.TrimSpace(param)
+		if param == "" {
+			continue
+		}
+		eq := strings.IndexByte(param, '=')
+		if eq < 0 {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(param[:eq]), "q") {
+			continue
+		}
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(param[eq+1:]), 64)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > 1 {
+			return 0, false
+		}
+		q = parsed
+	}
+	return q, true
+}
+
+// clientAcceptsGzip parses HTTP Accept-Encoding header lines per RFC 9110 and
+// reports whether the client accepts gzip encoding. Explicit gzip/x-gzip rules
+// take precedence over wildcard "*", and invalid q-values are rejected.
+func clientAcceptsGzip(headerValues []string) bool {
+	if len(headerValues) == 0 {
+		return false
+	}
+	explicitFound := false
+	explicitAccepted := false
+	wildcardAccepted := false
+
+	for _, header := range headerValues {
+		for _, part := range strings.Split(header, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			coding := part
+			params := ""
+			if idx := strings.IndexByte(part, ';'); idx >= 0 {
+				coding = strings.TrimSpace(part[:idx])
+				params = part[idx+1:]
+			}
+			switch {
+			case strings.EqualFold(coding, "gzip") || strings.EqualFold(coding, "x-gzip"):
+				explicitFound = true
+				if q, ok := parseAcceptEncodingQValue(params); ok && q > 0 {
+					explicitAccepted = true
+				}
+			case coding == "*":
+				if q, ok := parseAcceptEncodingQValue(params); ok && q > 0 {
+					wildcardAccepted = true
+				}
+			}
+		}
+	}
+	if explicitFound {
+		return explicitAccepted
+	}
+	return wildcardAccepted
+}
+
+// ifNoneMatchMatches checks RFC 9110 weak ETag comparison across all
+// If-None-Match header lines.
+func ifNoneMatchMatches(headerValues []string, targetETag string) bool {
+	targetETag = strings.TrimSpace(targetETag)
+	if len(headerValues) == 0 || targetETag == "" {
+		return false
+	}
+	target := stripWeakETagPrefix(targetETag)
+	for _, header := range headerValues {
+		header = strings.TrimSpace(header)
+		if header == "" {
+			continue
+		}
+		if header == "*" {
+			return true
+		}
+		for _, candidate := range strings.Split(header, ",") {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" {
+				continue
+			}
+			if candidate == "*" || stripWeakETagPrefix(candidate) == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stripWeakETagPrefix(etag string) string {
+	if strings.HasPrefix(etag, "W/") {
+		return strings.TrimSpace(etag[2:])
+	}
+	return etag
+}
+
+func writePrecompressedJSONSnapshot(c *gin.Context, snap *precompressedJSONSnapshot) {
+	useGzip := clientAcceptsGzip(requestHeaderValues(c, "Accept-Encoding")) && len(snap.gzipJSON) > 0
+	etag := snap.rawETag
+	if useGzip {
+		etag = snap.gzipETag
+	}
+	c.Header("ETag", etag)
+	if ifNoneMatchMatches(requestHeaderValues(c, "If-None-Match"), etag) {
+		c.AbortWithStatus(http.StatusNotModified)
+		return
+	}
+	if useGzip {
+		c.Header("Content-Encoding", "gzip")
+		c.Header("Content-Length", strconv.Itoa(len(snap.gzipJSON)))
+		c.Data(http.StatusOK, "application/json; charset=utf-8", snap.gzipJSON)
+		return
+	}
+	c.Header("Content-Length", strconv.Itoa(len(snap.rawJSON)))
+	c.Data(http.StatusOK, "application/json; charset=utf-8", snap.rawJSON)
+}
+
+// writeDynamicJSONWithETagAndGzip marshals an uncached response once, checks
+// If-None-Match before compressing, and gzips only on 200 OK when requested.
+func writeDynamicJSONWithETagAndGzip(c *gin.Context, data any) {
+	rawJSON, err := json.Marshal(response.Response{
+		Code:    0,
+		Message: "success",
+		Data:    data,
+	})
+	if err != nil {
+		response.InternalError(c, "Failed to serialize response")
+		return
+	}
+	rawETag, gzipETag := computeJSONRepresentationETags(rawJSON)
+	useGzip := clientAcceptsGzip(requestHeaderValues(c, "Accept-Encoding"))
+	etag := rawETag
+	if useGzip {
+		etag = gzipETag
+	}
+	c.Header("ETag", etag)
+	if ifNoneMatchMatches(requestHeaderValues(c, "If-None-Match"), etag) {
+		c.AbortWithStatus(http.StatusNotModified)
+		return
+	}
+	if useGzip {
+		var gzipBuf bytes.Buffer
+		gz, gzErr := gzip.NewWriterLevel(&gzipBuf, gzip.BestSpeed)
+		if gzErr == nil {
+			_, writeErr := gz.Write(rawJSON)
+			closeErr := gz.Close()
+			if writeErr == nil && closeErr == nil {
+				compressed := gzipBuf.Bytes()
+				c.Header("Content-Encoding", "gzip")
+				c.Header("Content-Length", strconv.Itoa(len(compressed)))
+				c.Data(http.StatusOK, "application/json; charset=utf-8", compressed)
+				return
+			}
+		}
+		// Gzip failed unexpectedly: restore uncompressed representation ETag before falling back.
+		c.Header("ETag", rawETag)
+	}
+	c.Header("Content-Length", strconv.Itoa(len(rawJSON)))
+	c.Data(http.StatusOK, "application/json; charset=utf-8", rawJSON)
+}
+
+type publicSettingsCacheKey struct {
+	tenantKey          string
+	tenantDomain       string
+	tenantSiteName     string
+	tenantSiteSubtitle string
+	tenantLogoURL      string
+	tenantContactURL   string
+	tenantFooterText   string
+	tenantInviteRebate bool
+	tenantUsageRanking bool
+	repoVersion        uint64
+	subsiteSecToken    string
+	handlerVersion     string
+	tzName             string
+	tzOffsetSec        int
+}
+
+type cachedPublicSettingsSnapshot struct {
+	snap      *precompressedJSONSnapshot
+	expiresAt time.Time
+}
+
+type publicSettingsBuildResult struct {
+	snap     *precompressedJSONSnapshot
+	degraded bool
+}
 
 // SettingHandler 公开设置处理器（无需认证）
 type SettingHandler struct {
@@ -20,6 +288,12 @@ type SettingHandler struct {
 	userService              *service.UserService
 	notificationEmailService *service.NotificationEmailService
 	version                  string
+
+	publicCacheMu  sync.RWMutex
+	publicCache    map[publicSettingsCacheKey]*cachedPublicSettingsSnapshot
+	publicCacheSF  singleflight.Group
+	publicCacheTTL time.Duration
+	now            func() time.Time
 }
 
 // NewSettingHandler 创建公开设置处理器
@@ -27,6 +301,121 @@ func NewSettingHandler(settingService *service.SettingService, version string) *
 	return &SettingHandler{
 		settingService: settingService,
 		version:        version,
+		publicCacheTTL: defaultPublicSnapshotCacheTTL,
+	}
+}
+
+func (h *SettingHandler) clock() time.Time {
+	if h != nil && h.now != nil {
+		return h.now()
+	}
+	return time.Now()
+}
+
+func (h *SettingHandler) effectivePublicCacheTTL() time.Duration {
+	if h == nil || h.publicCacheTTL < 0 {
+		return 0
+	}
+	if h.publicCacheTTL == 0 {
+		return defaultPublicSnapshotCacheTTL
+	}
+	return h.publicCacheTTL
+}
+
+func buildPublicSettingsCacheKey(
+	ctx context.Context,
+	repoVersion uint64,
+	subsiteSecToken string,
+	handlerVersion string,
+	now time.Time,
+) publicSettingsCacheKey {
+	_, tzOffsetSec := now.In(timezone.Location()).Zone()
+	key := publicSettingsCacheKey{
+		tenantKey:       "main",
+		repoVersion:     repoVersion,
+		subsiteSecToken: subsiteSecToken,
+		handlerVersion:  handlerVersion,
+		tzName:          timezone.Name(),
+		tzOffsetSec:     tzOffsetSec,
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		key.tenantKey = "subsite:" + strconv.FormatInt(tenant.ID, 10)
+		key.tenantDomain = strings.TrimSpace(tenant.Domain)
+		key.tenantSiteName = strings.TrimSpace(tenant.SiteName)
+		key.tenantSiteSubtitle = strings.TrimSpace(tenant.SiteSubtitle)
+		key.tenantLogoURL = strings.TrimSpace(tenant.LogoURL)
+		key.tenantContactURL = tenant.ContactURL
+		key.tenantFooterText = tenant.FooterText
+		key.tenantInviteRebate = tenant.InviteRebateEnabled
+		key.tenantUsageRanking = tenant.ShouldEnableUsageRankingPublic()
+	}
+	return key
+}
+
+// buildUnambiguousFlightKey encodes string components with explicit byte-length
+// prefixes so distinct composite cache keys can never collide in singleflight
+// even when individual fields contain delimiter characters such as "|".
+func buildUnambiguousFlightKey(parts ...string) string {
+	var b strings.Builder
+	for _, p := range parts {
+		_, _ = b.WriteString(strconv.Itoa(len(p)))
+		_ = b.WriteByte(':')
+		_, _ = b.WriteString(p)
+		_ = b.WriteByte('|')
+	}
+	return b.String()
+}
+
+func (k publicSettingsCacheKey) flightKey() string {
+	return buildUnambiguousFlightKey(
+		k.tenantKey,
+		k.tenantDomain,
+		strconv.FormatUint(k.repoVersion, 10),
+		k.subsiteSecToken,
+		k.handlerVersion,
+		k.tzName,
+		strconv.Itoa(k.tzOffsetSec),
+		k.tenantSiteName,
+		k.tenantSiteSubtitle,
+		k.tenantLogoURL,
+		k.tenantContactURL,
+		k.tenantFooterText,
+		strconv.FormatBool(k.tenantInviteRebate),
+		strconv.FormatBool(k.tenantUsageRanking),
+	)
+}
+
+func (h *SettingHandler) getCachedPublicSnapshot(key publicSettingsCacheKey, now time.Time) (*precompressedJSONSnapshot, bool) {
+	h.publicCacheMu.RLock()
+	entry, ok := h.publicCache[key]
+	h.publicCacheMu.RUnlock()
+	if !ok || entry == nil || entry.snap == nil || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.snap, true
+}
+
+func (h *SettingHandler) setCachedPublicSnapshot(key publicSettingsCacheKey, snap *precompressedJSONSnapshot, now time.Time, ttl time.Duration) {
+	if ttl <= 0 || snap == nil {
+		return
+	}
+	h.publicCacheMu.Lock()
+	defer h.publicCacheMu.Unlock()
+	if h.publicCache == nil {
+		h.publicCache = make(map[publicSettingsCacheKey]*cachedPublicSettingsSnapshot, 8)
+	} else if len(h.publicCache) >= defaultPublicSnapshotCacheMaxEntries {
+		for existingKey, existing := range h.publicCache {
+			if existing == nil || !now.Before(existing.expiresAt) || existingKey.repoVersion != key.repoVersion {
+				delete(h.publicCache, existingKey)
+			}
+		}
+		if len(h.publicCache) >= defaultPublicSnapshotCacheMaxEntries {
+			h.publicCache = make(map[publicSettingsCacheKey]*cachedPublicSettingsSnapshot, 8)
+		}
+	}
+	h.publicCache[key] = &cachedPublicSettingsSnapshot{
+		snap:      snap,
+		expiresAt: now.Add(ttl),
 	}
 }
 
@@ -48,12 +437,80 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 	// page that remounts on every redirect used to refetch it several times a
 	// second per tab and amplify into a rate-limit storm, so let browsers and any
 	// CDN in front of us reuse it for a short window instead.
-	c.Header("Cache-Control", "public, max-age=30")
 	middleware2.AppendVaryHeader(c, "Host")
-	settings, err := h.settingService.GetPublicSettings(c.Request.Context())
+	middleware2.AppendVaryHeader(c, "Accept-Encoding")
+
+	ctx := c.Request.Context()
+	ttl := h.effectivePublicCacheTTL()
+	repoVersion, subsiteSecToken, cacheable := h.settingService.PublicSettingsCacheToken(ctx)
+	if cacheable && ttl > 0 {
+		now := h.clock()
+		key := buildPublicSettingsCacheKey(ctx, repoVersion, subsiteSecToken, h.version, now)
+		if snap, ok := h.getCachedPublicSnapshot(key, now); ok {
+			c.Header("Cache-Control", "public, max-age=30")
+			writePrecompressedJSONSnapshot(c, snap)
+			return
+		}
+		ch := h.publicCacheSF.DoChan(key.flightKey(), func() (any, error) {
+			if snap, ok := h.getCachedPublicSnapshot(key, h.clock()); ok {
+				return publicSettingsBuildResult{snap: snap}, nil
+			}
+			loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPublicSnapshotBuildLoadTimeout)
+			defer cancel()
+			snap, degraded, buildErr := h.buildPublicSettingsSnapshot(loadCtx)
+			if buildErr != nil {
+				return nil, buildErr
+			}
+			// Guard against concurrent setting writes, subsite security edits, or fail-closed degradation.
+			if !degraded {
+				afterVer, afterSec, afterCacheable := h.settingService.PublicSettingsCacheToken(loadCtx)
+				if afterCacheable && afterVer == repoVersion && afterSec == subsiteSecToken {
+					h.setCachedPublicSnapshot(key, snap, h.clock(), ttl)
+				}
+			}
+			return publicSettingsBuildResult{snap: snap, degraded: degraded}, nil
+		})
+		select {
+		case <-ctx.Done():
+			response.ErrorFrom(c, ctx.Err())
+			return
+		case res := <-ch:
+			if res.Err != nil {
+				response.ErrorFrom(c, res.Err)
+				return
+			}
+			built, ok := res.Val.(publicSettingsBuildResult)
+			if !ok || built.snap == nil {
+				response.InternalError(c, "Failed to build public settings snapshot")
+				return
+			}
+			if built.degraded {
+				c.Header("Cache-Control", "no-store")
+			} else {
+				c.Header("Cache-Control", "public, max-age=30")
+			}
+			writePrecompressedJSONSnapshot(c, built.snap)
+			return
+		}
+	}
+
+	snap, degraded, err := h.buildPublicSettingsSnapshot(ctx)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if degraded {
+		c.Header("Cache-Control", "no-store")
+	} else {
+		c.Header("Cache-Control", "public, max-age=30")
+	}
+	writePrecompressedJSONSnapshot(c, snap)
+}
+
+func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*precompressedJSONSnapshot, bool, error) {
+	settings, degraded, err := h.settingService.GetPublicSettingsWithMeta(ctx)
+	if err != nil {
+		return nil, false, err
 	}
 
 	version := h.version
@@ -174,7 +631,11 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		payload.SubsiteFooterText = settings.SubsiteFooterText
 		payload.SubsiteContactURL = settings.SubsiteContactURL
 	}
-	response.Success(c, payload)
+	snap, err := buildPrecompressedJSONSnapshot(payload)
+	if err != nil {
+		return nil, degraded, err
+	}
+	return snap, degraded, nil
 }
 
 // GetCustomEndpoints returns admin-configured extra API endpoints only to users

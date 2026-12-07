@@ -1332,6 +1332,17 @@ func (s *SubsiteService) OnInvalidate(fn func()) {
 	s.callbacksMu.Unlock()
 }
 
+// PlazaCacheVersions returns the monotonically increasing in-process cache
+// invalidation generations for subsite pricing/distributable-group state and
+// tenant metadata, allowing downstream snapshot caches to detect invalidations
+// lock-free.
+func (s *SubsiteService) PlazaCacheVersions() (pricingGen uint64, tenantGen uint64) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.pricingCacheGen.Load(), s.tenantCacheGen.Load()
+}
+
 // InvalidateLocalCaches drops all in-process caches and invokes registered listeners.
 func (s *SubsiteService) InvalidateLocalCaches() {
 	if s == nil {

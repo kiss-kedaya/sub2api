@@ -197,7 +197,7 @@ const metricDefinitions = computed(() => {
       recommendedThreshold: 1,
       unit: '%'
     },
-    // 5xx 分源计数：上游透传与网关自产分开，避免上游抖动误报网关故障。
+    // 5xx 分源计数/比率：上游透传与网关自产分开，避免上游抖动或客户端 4xx 误报网关故障。
     {
       type: 'gateway_5xx',
       group: 'system',
@@ -205,6 +205,15 @@ const metricDefinitions = computed(() => {
       description: t('admin.ops.alertRules.metricDescriptions.gateway5xx'),
       recommendedOperator: '>',
       recommendedThreshold: 500
+    },
+    {
+      type: 'gateway_5xx_rate',
+      group: 'system',
+      label: t('admin.ops.alertRules.metrics.gateway5xxRate'),
+      description: t('admin.ops.alertRules.metricDescriptions.gateway5xxRate'),
+      recommendedOperator: '>',
+      recommendedThreshold: 10,
+      unit: '%'
     },
     {
       type: 'upstream_5xx',

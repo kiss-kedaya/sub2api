@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -105,12 +107,13 @@ type ModelPlazaService struct {
 	// metadata 与 /v1/models 共用同一份懒加载目录（models.dev 6h 缓存）。
 	metadata *ModelMetadataCatalog
 
-	cacheMu        sync.RWMutex
-	cacheSF        singleflight.Group
-	cachedGroups   []PlazaGroup
-	cacheExpiresAt time.Time
-	cacheTTL       time.Duration
-	now            func() time.Time
+	cacheMu           sync.RWMutex
+	cacheSF           singleflight.Group
+	cachedGroups      []PlazaGroup
+	cacheExpiresAt    time.Time
+	cacheTTL          time.Duration
+	invalidateVersion atomic.Uint64
+	now               func() time.Time
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -151,35 +154,137 @@ func (s *ModelPlazaService) effectiveCacheTTL() time.Duration {
 	return s.cacheTTL
 }
 
+// CacheVersion returns a monotonically increasing counter bumped whenever
+// InvalidateCache is called, allowing downstream serialized snapshot caches to
+// detect invalidations lock-free.
+func (s *ModelPlazaService) CacheVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.invalidateVersion.Load()
+}
+
+// CacheEnabled reports whether process-local plaza caching is active.
+func (s *ModelPlazaService) CacheEnabled() bool {
+	return s.effectiveCacheTTL() > 0
+}
+
+// SubsitePlazaCacheVersions returns the in-process cache invalidation
+// generations of the attached SubsiteService (0, 0 when unset).
+func (s *APIKeyService) SubsitePlazaCacheVersions() (pricingGen uint64, tenantGen uint64) {
+	if s == nil || s.subsiteService == nil {
+		return 0, 0
+	}
+	return s.subsiteService.PlazaCacheVersions()
+}
+
+// CheckSubsiteAnonymousPlazaHealth probes the subsite pricing snapshot (and
+// distributable-groups cache when checkDistGroups is true) for an active
+// subsite tenant so callers can detect transient DB errors where
+// OverlaySubsiteGroupForTenant fails closed to an empty group list and must
+// not be cached.
+// Returns (pricingOK, distGroupsOK); both are true when no active subsite repo
+// lookup applies.
+func (s *APIKeyService) CheckSubsiteAnonymousPlazaHealth(
+	ctx context.Context,
+	tenant *SubsiteTenant,
+	checkDistGroups bool,
+) (pricingOK bool, distGroupsOK bool) {
+	if s == nil || s.subsiteService == nil || s.subsiteService.repo == nil || tenant == nil || !tenant.IsActive() {
+		return true, true
+	}
+	snap, err := s.subsiteService.loadPricingSnapshot(ctx, tenant.ID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		return false, false
+	}
+	if !checkDistGroups || snap.subsite.Status == SubsiteStatusClosed {
+		return true, true
+	}
+	if _, distErr := s.subsiteService.loadDistributableGroupsMap(ctx); distErr != nil {
+		return true, false
+	}
+	return true, true
+}
+
 // InvalidateCache clears the cached plaza group catalog.
 func (s *ModelPlazaService) InvalidateCache() {
 	if s == nil {
 		return
 	}
 	s.cacheMu.Lock()
+	s.invalidateVersion.Add(1)
 	s.cachedGroups = nil
 	s.cacheExpiresAt = time.Time{}
 	s.cacheMu.Unlock()
 }
 
-func (s *ModelPlazaService) getCachedGroups(now time.Time) ([]PlazaGroup, bool) {
+func (s *ModelPlazaService) getCachedGroupsReadOnly(now time.Time) ([]PlazaGroup, bool) {
 	s.cacheMu.RLock()
 	defer s.cacheMu.RUnlock()
 	if s.cachedGroups == nil || !now.Before(s.cacheExpiresAt) {
 		return nil, false
 	}
-	return clonePlazaGroups(s.cachedGroups), true
+	return s.cachedGroups, true
 }
 
-func (s *ModelPlazaService) setCachedGroups(groups []PlazaGroup, now time.Time, ttl time.Duration) {
+func (s *ModelPlazaService) setCachedGroupsIfVersion(groups []PlazaGroup, now time.Time, ttl time.Duration, version uint64) {
 	if ttl <= 0 {
 		return
 	}
-	snapshot := clonePlazaGroups(groups)
 	s.cacheMu.Lock()
-	s.cachedGroups = snapshot
+	defer s.cacheMu.Unlock()
+	if s.invalidateVersion.Load() != version {
+		return
+	}
+	s.cachedGroups = groups
 	s.cacheExpiresAt = now.Add(ttl)
-	s.cacheMu.Unlock()
+}
+
+// ListGroupsReadOnly returns an immutable read-only snapshot of active Model Plaza
+// groups without deep-cloning the full group/model tree on every cache hit.
+// Callers MUST NOT mutate the returned slice, elements, or nested pointers/slices.
+func (s *ModelPlazaService) ListGroupsReadOnly(ctx context.Context) ([]PlazaGroup, error) {
+	if s == nil || s.channelRepo == nil || s.groupRepo == nil {
+		return nil, fmt.Errorf("model plaza repositories unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ttl := s.effectiveCacheTTL()
+	if ttl <= 0 {
+		return s.listGroupsUncached(ctx)
+	}
+	if cached, ok := s.getCachedGroupsReadOnly(s.clock()); ok {
+		return cached, nil
+	}
+	flightVersion := s.invalidateVersion.Load()
+	flightKey := "list_groups:" + strconv.FormatUint(flightVersion, 10)
+	ch := s.cacheSF.DoChan(flightKey, func() (any, error) {
+		if cached, ok := s.getCachedGroupsReadOnly(s.clock()); ok {
+			return cached, nil
+		}
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultModelPlazaLoadTimeout)
+		defer cancel()
+		loaded, err := s.listGroupsUncached(loadCtx)
+		if err != nil {
+			return nil, err
+		}
+		s.setCachedGroupsIfVersion(loaded, s.clock(), ttl, flightVersion)
+		return loaded, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		groups, ok := res.Val.([]PlazaGroup)
+		if !ok {
+			return nil, fmt.Errorf("model plaza cache: unexpected payload type")
+		}
+		return groups, nil
+	}
 }
 
 // ListGroups 返回模型广场数据：每个活跃分组附带其可用模型与定价。
@@ -196,45 +301,14 @@ func (s *ModelPlazaService) setCachedGroups(groups []PlazaGroup, now time.Time, 
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
-	if s == nil || s.channelRepo == nil || s.groupRepo == nil {
-		return nil, fmt.Errorf("model plaza repositories unavailable")
-	}
-	if err := ctx.Err(); err != nil {
+	groups, err := s.ListGroupsReadOnly(ctx)
+	if err != nil {
 		return nil, err
 	}
-	ttl := s.effectiveCacheTTL()
-	if ttl <= 0 {
-		return s.listGroupsUncached(ctx)
+	if !s.CacheEnabled() {
+		return groups, nil
 	}
-	if cached, ok := s.getCachedGroups(s.clock()); ok {
-		return cached, nil
-	}
-	ch := s.cacheSF.DoChan("list_groups", func() (any, error) {
-		if cached, ok := s.getCachedGroups(s.clock()); ok {
-			return cached, nil
-		}
-		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultModelPlazaLoadTimeout)
-		defer cancel()
-		loaded, err := s.listGroupsUncached(loadCtx)
-		if err != nil {
-			return nil, err
-		}
-		s.setCachedGroups(loaded, s.clock(), ttl)
-		return loaded, nil
-	})
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-ch:
-		if res.Err != nil {
-			return nil, res.Err
-		}
-		groups, ok := res.Val.([]PlazaGroup)
-		if !ok {
-			return nil, fmt.Errorf("model plaza cache: unexpected payload type")
-		}
-		return clonePlazaGroups(groups), nil
-	}
+	return clonePlazaGroups(groups), nil
 }
 
 func clonePlazaGroups(in []PlazaGroup) []PlazaGroup {

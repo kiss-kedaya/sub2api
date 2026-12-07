@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/ent"
@@ -39,16 +40,17 @@ type settingAllCacheEntry struct {
 type settingRepository struct {
 	client *ent.Client
 
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	keyCache   map[string]settingCacheEntry
 	allCache   *settingAllCacheEntry
-	version    uint64
+	version    atomic.Uint64
 	loadSingle singleflight.Group
 }
 
 var (
-	_ service.AtomicSettingRepository = (*settingRepository)(nil)
-	_ service.SettingCacheInvalidator = (*settingRepository)(nil)
+	_ service.AtomicSettingRepository     = (*settingRepository)(nil)
+	_ service.SettingCacheInvalidator     = (*settingRepository)(nil)
+	_ service.SettingCacheVersionProvider = (*settingRepository)(nil)
 )
 
 func NewSettingRepository(client *ent.Client) service.SettingRepository {
@@ -58,11 +60,22 @@ func NewSettingRepository(client *ent.Client) service.SettingRepository {
 	}
 }
 
+// CacheVersion returns a monotonically increasing mutation counter incremented on
+// every local write or cache invalidation. Downstream public snapshot caches use
+// this lock-free token to invalidate immediately without polling the DB.
+func (r *settingRepository) CacheVersion() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.version.Load()
+}
+
 func (r *settingRepository) peekKeyCache(key string) (settingCacheEntry, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	nowNano := time.Now().UnixNano()
+	r.mu.RLock()
 	entry, ok := r.keyCache[key]
-	if !ok || time.Now().UnixNano() >= entry.expiresAt {
+	r.mu.RUnlock()
+	if !ok || nowNano >= entry.expiresAt {
 		return settingCacheEntry{}, false
 	}
 	return entry, true
@@ -73,7 +86,7 @@ func (r *settingRepository) peekKeyCache(key string) (settingCacheEntry, bool) {
 func (r *settingRepository) storeKeyCacheIfVersion(key string, entry settingCacheEntry, version uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.version != version {
+	if r.version.Load() != version {
 		return
 	}
 	if r.keyCache == nil {
@@ -82,32 +95,47 @@ func (r *settingRepository) storeKeyCacheIfVersion(key string, entry settingCach
 	r.keyCache[key] = entry
 }
 
+func (r *settingRepository) storeMultipleKeyCacheIfVersion(entries map[string]settingCacheEntry, version uint64) {
+	if len(entries) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.version.Load() != version {
+		return
+	}
+	if r.keyCache == nil {
+		r.keyCache = make(map[string]settingCacheEntry, len(entries))
+	}
+	for key, entry := range entries {
+		r.keyCache[key] = entry
+	}
+}
+
 func (r *settingRepository) storeAllCacheIfVersion(entry *settingAllCacheEntry, version uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.version != version {
+	if r.version.Load() != version {
 		return
 	}
 	r.allCache = entry
 }
 
 func (r *settingRepository) cacheVersion() uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.version
+	return r.version.Load()
 }
 
 func (r *settingRepository) invalidateKeyCache(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.version++
+	r.version.Add(1)
 	delete(r.keyCache, key)
 }
 
 func (r *settingRepository) invalidateAllCache() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.version++
+	r.version.Add(1)
 	r.allCache = nil
 }
 
@@ -120,7 +148,7 @@ func (r *settingRepository) InvalidateKeys(keys ...string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.version++
+	r.version.Add(1)
 	for _, key := range keys {
 		delete(r.keyCache, key)
 	}
@@ -318,20 +346,27 @@ func (r *settingRepository) GetMultiple(ctx context.Context, keys []string) (map
 	}
 
 	result := make(map[string]string, len(keys))
-	missing := make([]string, 0, len(keys))
-	seenMissing := make(map[string]struct{}, len(keys))
+	var missing []string
+	var seenMissing map[string]struct{}
+	nowNano := time.Now().UnixNano()
+	r.mu.RLock()
 	for _, key := range keys {
-		if entry, ok := r.peekKeyCache(key); ok {
+		if entry, ok := r.keyCache[key]; ok && nowNano < entry.expiresAt {
 			if entry.found {
 				result[key] = entry.setting.Value
 			}
 			continue
+		}
+		if seenMissing == nil {
+			seenMissing = make(map[string]struct{}, len(keys))
+			missing = make([]string, 0, len(keys))
 		}
 		if _, seen := seenMissing[key]; !seen {
 			seenMissing[key] = struct{}{}
 			missing = append(missing, key)
 		}
 	}
+	r.mu.RUnlock()
 	if len(missing) == 0 {
 		return result, nil
 	}
@@ -344,11 +379,14 @@ func (r *settingRepository) GetMultiple(ctx context.Context, keys []string) (map
 	flightKey := "setting-multi:" + strconv.FormatUint(flightVersion, 10) + ":" + strings.Join(flightKeys, "\x00")
 	resultCh := r.loadSingle.DoChan(flightKey, func() (any, error) {
 		remaining := make([]string, 0, len(missing))
+		checkNano := time.Now().UnixNano()
+		r.mu.RLock()
 		for _, key := range missing {
-			if _, ok := r.peekKeyCache(key); !ok {
+			if entry, ok := r.keyCache[key]; !ok || checkNano >= entry.expiresAt {
 				remaining = append(remaining, key)
 			}
 		}
+		r.mu.RUnlock()
 		if len(remaining) == 0 {
 			return map[string]string{}, nil
 		}
@@ -359,26 +397,26 @@ func (r *settingRepository) GetMultiple(ctx context.Context, keys []string) (map
 			return nil, err
 		}
 		values := make(map[string]string, len(settings))
-		now := time.Now().Add(settingCacheTTL).UnixNano()
-		found := make(map[string]struct{}, len(settings))
+		expiresAt := time.Now().Add(settingCacheTTL).UnixNano()
+		batchEntries := make(map[string]settingCacheEntry, len(remaining))
 		for _, m := range settings {
 			value, decErr := decodeSettingValue(m.Key, m.Value)
 			if decErr != nil {
 				return nil, decErr
 			}
 			values[m.Key] = value
-			found[m.Key] = struct{}{}
-			r.storeKeyCacheIfVersion(m.Key, settingCacheEntry{
+			batchEntries[m.Key] = settingCacheEntry{
 				setting:   &service.Setting{ID: m.ID, Key: m.Key, Value: value, UpdatedAt: m.UpdatedAt},
 				found:     true,
-				expiresAt: now,
-			}, flightVersion)
-		}
-		for _, key := range remaining {
-			if _, ok := found[key]; !ok {
-				r.storeKeyCacheIfVersion(key, settingCacheEntry{found: false, expiresAt: now}, flightVersion)
+				expiresAt: expiresAt,
 			}
 		}
+		for _, key := range remaining {
+			if _, ok := batchEntries[key]; !ok {
+				batchEntries[key] = settingCacheEntry{found: false, expiresAt: expiresAt}
+			}
+		}
+		r.storeMultipleKeyCacheIfVersion(batchEntries, flightVersion)
 		return values, nil
 	})
 	var loaded any
@@ -398,15 +436,18 @@ func (r *settingRepository) GetMultiple(ctx context.Context, keys []string) (map
 	}
 	// A caller queued behind another batch may have received an empty result
 	// because that batch populated the cache while it waited. Re-read all
-	// originally missing keys so the method still returns a complete map.
+	// originally missing keys under a single RLock so the method still returns a complete map.
+	recheckNano := time.Now().UnixNano()
+	r.mu.RLock()
 	for _, key := range missing {
 		if _, exists := result[key]; exists {
 			continue
 		}
-		if entry, ok := r.peekKeyCache(key); ok && entry.found {
+		if entry, ok := r.keyCache[key]; ok && recheckNano < entry.expiresAt && entry.found {
 			result[key] = entry.setting.Value
 		}
 	}
+	r.mu.RUnlock()
 	return result, nil
 }
 
@@ -430,33 +471,34 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 		UpdateNewValues().
 		Exec(ctx)
 	if err == nil {
+		keys := make([]string, 0, len(settings))
 		for key := range settings {
-			r.invalidateKeyCache(key)
+			keys = append(keys, key)
 		}
-		r.invalidateAllCache()
+		r.InvalidateKeys(keys...)
 	}
 	return err
 }
 
 func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, error) {
-	r.mu.Lock()
+	r.mu.RLock()
 	if r.allCache != nil && time.Now().UnixNano() < r.allCache.expiresAt {
 		values := cloneSettingValues(r.allCache.values)
-		r.mu.Unlock()
+		r.mu.RUnlock()
 		return values, nil
 	}
-	r.mu.Unlock()
+	r.mu.RUnlock()
 
 	flightVersion := r.cacheVersion()
 	flightKey := "setting-all:" + strconv.FormatUint(flightVersion, 10)
 	resultCh := r.loadSingle.DoChan(flightKey, func() (any, error) {
-		r.mu.Lock()
+		r.mu.RLock()
 		if r.allCache != nil && time.Now().UnixNano() < r.allCache.expiresAt {
 			values := cloneSettingValues(r.allCache.values)
-			r.mu.Unlock()
+			r.mu.RUnlock()
 			return values, nil
 		}
-		r.mu.Unlock()
+		r.mu.RUnlock()
 
 		queryCtx, cancel := settingLoadContext(ctx)
 		defer cancel()
