@@ -498,6 +498,15 @@ func convertChatContentPartsToResponses(parts []ChatContentPart, anthropic bool)
 					ImageURL:              p.ImageURL.URL,
 				})
 			}
+		case "video_url", "input_video":
+			if p.VideoURL != nil && p.VideoURL.URL != "" && !isEmptyBase64DataURI(p.VideoURL.URL) {
+				responseParts = append(responseParts, ResponsesContentPart{
+					CacheControl:          cacheControlForAnthropic(p.CacheControl, anthropic),
+					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
+					Type:                  "input_video",
+					VideoURL:              p.VideoURL.URL,
+				})
+			}
 		case "file":
 			if p.File != nil && (p.File.FileData != "" || p.File.FileID != "") {
 				responseParts = append(responseParts, ResponsesContentPart{

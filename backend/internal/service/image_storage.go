@@ -92,6 +92,12 @@ func defaultImageDownloadHTTPClient() *http.Client {
 			if req == nil || req.URL == nil {
 				return urlvalidator.ErrOutboundTargetNotAllowed
 			}
+			if req.Response != nil && containsControlOrBackslash(req.Response.Header.Get("Location")) {
+				return urlvalidator.ErrOutboundTargetNotAllowed
+			}
+			if req.URL.User != nil || containsControlOrBackslash(req.URL.String()) {
+				return urlvalidator.ErrOutboundTargetNotAllowed
+			}
 			scheme := strings.ToLower(req.URL.Scheme)
 			if scheme != "http" && scheme != "https" {
 				return urlvalidator.ErrOutboundTargetNotAllowed
@@ -254,14 +260,14 @@ func (u *ImageResultUploader) download(ctx context.Context, rawURL string) ([]by
 	if containsControlOrBackslash(rawURL) {
 		return nil, "", fmt.Errorf("download image: %w", urlvalidator.ErrOutboundTargetNotAllowed)
 	}
+	parsed, parseErr := url.Parse(strings.TrimSpace(rawURL))
+	if parseErr != nil || parsed.Host == "" || parsed.User != nil ||
+		(strings.ToLower(parsed.Scheme) != "http" && strings.ToLower(parsed.Scheme) != "https") {
+		return nil, "", fmt.Errorf("download image: %w", urlvalidator.ErrOutboundTargetNotAllowed)
+	}
 	if !u.customHTTPClient {
 		if _, err := urlvalidator.ValidateOutboundURL(ctx, rawURL, urlvalidator.OutboundPolicy{AllowInsecureHTTP: true}); err != nil {
 			return nil, "", fmt.Errorf("download image: %w", err)
-		}
-	} else {
-		parsed, err := url.Parse(rawURL)
-		if err != nil || parsed.Host == "" || (strings.ToLower(parsed.Scheme) != "http" && strings.ToLower(parsed.Scheme) != "https") {
-			return nil, "", fmt.Errorf("download image: %w", urlvalidator.ErrOutboundTargetNotAllowed)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -279,6 +285,9 @@ func (u *ImageResultUploader) download(ctx context.Context, rawURL string) ([]by
 	limit := u.maxDownloadBytes
 	if limit <= 0 {
 		limit = defaultImageMaxDownloadBytes
+	}
+	if resp.ContentLength > limit {
+		return nil, "", fmt.Errorf("downloaded image exceeds %d bytes", limit)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {

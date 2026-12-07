@@ -125,6 +125,12 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	// （"requires adaptive thinking"）。这里按映射后的出站模型名统一修正；
 	// 「请求整流器」里的改写开关默认关闭，关闭时不碰 thinking，原样透传。
 	anthropicBody = s.settingService.RewriteAnthropicThinkingForModel(ctx, anthropicBody, mappedModel)
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, mappedModel, anthropicBody, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointChatCompletions, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		anthropicBody = inlinedBody
+	}
 
 	// 8. Get access token
 	token, tokenType, err := s.GetAccessToken(ctx, account)

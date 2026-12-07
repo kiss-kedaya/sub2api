@@ -53,6 +53,7 @@ func releaseRequestBodyReferences(c *gin.Context, preserveDebugInbound bool, pre
 	if _, ok := c.Get(openAINativeSearchSkipFunctionToolsBodyKey); ok {
 		c.Set(openAINativeSearchSkipFunctionToolsBodyKey, nil)
 	}
+	clearKimiMediaRequestCache(c)
 }
 
 // releaseUpstreamRequestPayload clears Body and GetBody on both the caller's

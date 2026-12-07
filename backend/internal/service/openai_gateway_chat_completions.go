@@ -166,6 +166,14 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if !isResponsesShape && shouldInlineKimiMediaURLs(account, upstreamModel) && kimiChatBodyHasVideoPart(body) {
+		if kimiAccountCanFallbackToRawChatCompletionsForVideo(account) {
+			return s.forwardAsRawChatCompletions(ctx, c, account, body, defaultMappedModel)
+		}
+		videoErr := newKimiUpstreamResponsesVideoUnsupportedError()
+		writeKimiMediaValidationError(c, kimiMediaEndpointChatCompletions, videoErr)
+		return nil, videoErr
+	}
 
 	promptCacheKey = strings.TrimSpace(promptCacheKey)
 	compatPromptCacheInjected := false
@@ -322,6 +330,12 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		return nil, policyErr
 	}
 	responsesBody = updatedBody
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, upstreamModel, responsesBody, kimiMediaEndpointResponses, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointChatCompletions, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		responsesBody = inlinedBody
+	}
 
 	// 5. Get access token
 	token, _, err := s.GetAccessToken(context.WithoutCancel(ctx), account)

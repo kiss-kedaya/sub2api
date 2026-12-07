@@ -72,6 +72,10 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if preErr := prevalidateKimiMessagesMediaBeforeConversion(account, upstreamModel, body); preErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointMessages, preErr)
+		return nil, preErr
+	}
 
 	// 2. Anthropic → Chat Completions (direct, no Responses intermediary)
 	// DeepSeek's thinking-mode Chat API requires every echoed assistant
@@ -141,6 +145,12 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	)
 
 	// 3. Build and send upstream request via the shared CC pipeline
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, upstreamModel, chatBody, kimiMediaEndpointChatCompletions, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointMessages, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		chatBody = inlinedBody
+	}
 	apiKey, targetURL, err := s.resolveCCFallbackTarget(account)
 	if err != nil {
 		return nil, err

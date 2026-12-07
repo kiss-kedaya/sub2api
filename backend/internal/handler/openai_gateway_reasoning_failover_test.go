@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -230,6 +231,11 @@ func TestDeriveOpenAIForwardAttemptBody_FirstAttemptWithoutOwnerEvidencePreserve
 func TestOpenAIForwardFailureCountsAsAccountFailure(t *testing.T) {
 	require.False(t, openAIForwardFailureCountsAsAccountFailure(
 		fmt.Errorf("wrapped: %w", service.ErrOpenAIInvalidEncryptedContent)))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(
+		fmt.Errorf("wrapped: %w", service.ErrKimiMediaValidation)))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(context.Canceled))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(
+		fmt.Errorf("wrapped: %w", context.Canceled)))
 	require.True(t, openAIForwardFailureCountsAsAccountFailure(errors.New("upstream error: 500")))
 	require.False(t, openAIForwardFailureCountsAsAccountFailure(nil))
 }

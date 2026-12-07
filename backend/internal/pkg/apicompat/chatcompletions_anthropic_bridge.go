@@ -204,29 +204,41 @@ func anthropicUserToChatMessages(raw json.RawMessage) ([]ChatMessage, error) {
 	var out []ChatMessage
 	var toolResultImageParts []ChatContentPart
 
-	// tool_result → "tool" role messages, text extracted; images deferred.
+	// tool_result → "tool" role messages, text extracted; media deferred.
 	for _, b := range blocks {
 		if b.Type != "tool_result" {
 			continue
 		}
-		text, imageParts := convertToolResultOutput(b)
+		text, mediaParts := convertToolResultOutput(b)
 		content, _ := json.Marshal(text)
 		out = append(out, ChatMessage{
 			Role:       "tool",
 			Content:    content,
 			ToolCallID: b.ToolUseID,
 		})
-		for _, ip := range imageParts {
-			toolResultImageParts = append(toolResultImageParts, ChatContentPart{
-				Type:     "image_url",
-				ImageURL: &ChatImageURL{URL: ip.ImageURL},
-			})
+		for _, mp := range mediaParts {
+			switch mp.Type {
+			case "input_video", "video_url":
+				if mp.VideoURL != "" {
+					toolResultImageParts = append(toolResultImageParts, ChatContentPart{
+						Type:     "video_url",
+						VideoURL: &ChatVideoURL{URL: mp.VideoURL},
+					})
+				}
+			default:
+				if mp.ImageURL != "" {
+					toolResultImageParts = append(toolResultImageParts, ChatContentPart{
+						Type:     "image_url",
+						ImageURL: &ChatImageURL{URL: mp.ImageURL},
+					})
+				}
+			}
 		}
 	}
 
-	// Remaining text + image blocks → user message. The double-conversion path
+	// Remaining text + image/video blocks → user message. The double-conversion path
 	// (responsesContentPartsToChatContent) folds text-only content into a single
-	// string joined with "\n\n" and only uses the parts-array form when an image
+	// string joined with "\n\n" and only uses the parts-array form when media
 	// is present — strict chat upstreams reject array content — so the direct
 	// bridge preserves that folding.
 	var textParts []string
@@ -245,6 +257,14 @@ func anthropicUserToChatMessages(raw json.RawMessage) ([]ChatMessage, error) {
 				parts = append(parts, ChatContentPart{
 					Type:     "image_url",
 					ImageURL: &ChatImageURL{URL: uri},
+				})
+			}
+		case "video":
+			if uri := anthropicVideoToDataURI(b.Source); uri != "" {
+				hasImage = true
+				parts = append(parts, ChatContentPart{
+					Type:     "video_url",
+					VideoURL: &ChatVideoURL{URL: uri},
 				})
 			}
 		}

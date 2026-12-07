@@ -66,6 +66,10 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 	// 3. Model mapping（OpenAI 网关统一入口的映射语义，提前解析以便默认 max_tokens 按目标模型生效）
 	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	if err := prevalidateKimiResponsesMediaBeforeConversion(account, upstreamModel, adaptedBody); err != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointResponses, err)
+		return nil, err
+	}
 
 	// 4. Convert Responses → Anthropic。国产 Anthropic 协议端点（DeepSeek / Kimi / 智谱 /
 	// MiniMax）保持 2.3.153 的转换口径：reasoning.effort 映射成 thinking/output_config，
@@ -111,6 +115,12 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 	// reasoning.effort 落成 enabled+budget_tokens，出站前按模型名修正。
 	// 改写开关默认关闭：关闭时不碰 thinking，原样透传。
 	anthropicBody = s.settingService.RewriteAnthropicThinkingForModel(ctx, anthropicBody, upstreamModel)
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, upstreamModel, anthropicBody, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointResponses, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		anthropicBody = inlinedBody
+	}
 
 	apiKey := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if apiKey == "" {
