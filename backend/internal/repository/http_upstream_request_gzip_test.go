@@ -910,7 +910,7 @@ func TestHTTPUpstreamRequestGzip_ReleasesBufferToPoolBeforeResponseHeaders(t *te
 	rc, ok := gzipReq.Body.(*pooledGzipReadCloser)
 	require.True(t, ok)
 	owner := rc.owner
-	require.Equal(t, int32(1), owner.refs.Load(), "gzipReq.Body must be the sole owner (refs=1)")
+	require.Equal(t, int32(1), owner.refCount(), "gzipReq.Body must be the sole owner (refs=1)")
 	require.False(t, owner.returned.Load())
 
 	type doResult struct {
@@ -927,7 +927,7 @@ func TestHTTPUpstreamRequestGzip_ReleasesBufferToPoolBeforeResponseHeaders(t *te
 	// While server is still blocking before sending response headers (simulating 30-180s TTFT),
 	// Transport must have closed gzipReq.Body and returned the pooled buffer immediately.
 	require.Eventually(t, func() bool {
-		return rc.closed.Load() && owner.refs.Load() == 0 && owner.returned.Load()
+		return rc.closed.Load() && owner.refCount() == 0 && owner.returned.Load()
 	}, 2*time.Second, 2*time.Millisecond, "pooled gzip buffer must return to pool as soon as Transport finishes writing body")
 
 	// Request is still waiting for response headers.
@@ -1077,10 +1077,75 @@ func TestHTTPUpstreamRequestGzip_TieredPoolRouting(t *testing.T) {
 	require.Equal(t, upstreamRequestGzipLargePoolCap, large.Cap())
 	putUpstreamRequestGzipBuffer(large)
 
+	// Intermediate grown capacities must never poison the next tier up with an
+	// undersized buffer (e.g., 128 KiB stays in small tier; 256 KiB and 2 MiB
+	// are dropped; 1 MiB stays in medium tier; >4 MiB is dropped).
+	for _, tc := range []struct {
+		name     string
+		capBytes int
+		reqEst   int
+		minCap   int
+	}{
+		{name: "128KB_stays_small_does_not_poison_medium", capBytes: 128 * 1024, reqEst: 400 * 1024, minCap: upstreamRequestGzipMediumPoolCap},
+		{name: "256KB_dropped_does_not_poison_medium", capBytes: 256 * 1024, reqEst: 400 * 1024, minCap: upstreamRequestGzipMediumPoolCap},
+		{name: "1MB_stays_medium_does_not_poison_large", capBytes: 1024 * 1024, reqEst: 3 * 1024 * 1024, minCap: upstreamRequestGzipLargePoolCap},
+		{name: "2MB_dropped_does_not_poison_large", capBytes: 2 * 1024 * 1024, reqEst: 3 * 1024 * 1024, minCap: upstreamRequestGzipLargePoolCap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := bytes.NewBuffer(make([]byte, 0, tc.capBytes))
+			putUpstreamRequestGzipBuffer(b)
+			got := getUpstreamRequestGzipBuffer(tc.reqEst)
+			require.GreaterOrEqual(t, got.Cap(), tc.minCap)
+			putUpstreamRequestGzipBuffer(got)
+		})
+	}
+
 	oversized := getUpstreamRequestGzipBuffer(5 * 1024 * 1024)
 	require.GreaterOrEqual(t, oversized.Cap(), 5*1024*1024)
 	// Oversized buffer (>4MB) must be dropped safely without panic.
 	putUpstreamRequestGzipBuffer(oversized)
+}
+
+func TestHTTPUpstreamRequestGzip_ConcurrentReadCloseAndPoolReuseRaceSafety(t *testing.T) {
+	// Verify pooledGzipReadCloser does not promote unlocked io.WriterTo from bytes.Reader.
+	sampleBuf := getUpstreamRequestGzipBuffer(16 * 1024)
+	sampleBuf.WriteString("hello-gzip-sample")
+	sampleRC := newPooledGzipBuffer(sampleBuf).intoReadCloser()
+	_, hasWriterTo := sampleRC.(io.WriterTo)
+	require.False(t, hasWriterTo, "pooledGzipReadCloser must not expose unlocked WriterTo")
+	require.NoError(t, sampleRC.Close())
+
+	// Stress concurrent Read, Close, and immediate pool reuse/overwrite under -race.
+	payload := bytes.Repeat([]byte("A"), 32*1024)
+	var wg sync.WaitGroup
+	for iter := 0; iter < 64; iter++ {
+		buf := getUpstreamRequestGzipBuffer(len(payload))
+		buf.Write(payload)
+		rc := newPooledGzipBuffer(buf).intoReadCloser()
+
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			scratch := make([]byte, 512)
+			for {
+				_, err := rc.Read(scratch)
+				if err != nil {
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_ = rc.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			reused := getUpstreamRequestGzipBuffer(len(payload))
+			reused.Write(bytes.Repeat([]byte("B"), 4096))
+			putUpstreamRequestGzipBuffer(reused)
+		}()
+	}
+	wg.Wait()
 }
 
 func BenchmarkCompressUpstreamRequestBodyPooled_2MBBase64(b *testing.B) {

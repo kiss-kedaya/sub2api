@@ -39,9 +39,11 @@ const (
 
 	// Delay around boundaries (e.g. 10:00..10:05) to avoid aggregating buckets
 	// that may still receive late inserts.
-	opsAggMinuteSafeLag          = 10 * time.Second
-	opsAggSafeDelay              = 5 * time.Minute
-	opsAggHourlyLateArrivalGrace = 10 * time.Minute
+	opsAggMinuteSafeLag = 10 * time.Second
+	opsAggSafeDelay     = 5 * time.Minute
+	// Must exceed opsAggHourlyInterval (10m) so every ticker phase (:05..:09)
+	// gets at least one late-arrival reconciliation pass before skipping.
+	opsAggHourlyLateArrivalGrace = 15 * time.Minute
 
 	opsAggMaxQueryTimeout = 5 * time.Second
 	opsAggMinuteTimeout   = 60 * time.Second
@@ -394,6 +396,22 @@ func (s *OpsAggregationService) aggregateHourly() {
 		} else if ok {
 			latestHour := utcFloorToHour(latest)
 			if !latestHour.Before(end.Add(-time.Hour)) && !startedAt.Before(end.Add(opsAggSafeDelay+opsAggHourlyLateArrivalGrace)) {
+				// Record a lightweight success heartbeat so Ops infra health
+				// scoring (>15m staleness threshold) and prior-error recovery
+				// stay green while avoiding redundant hourly recomputation.
+				finishedAt := s.nowUTC()
+				dur := finishedAt.Sub(startedAt).Milliseconds()
+				successAt := finishedAt
+				result := truncateString(fmt.Sprintf("skipped=sealed_hour latest=%s end=%s", latestHour.Format(time.RFC3339), end.Format(time.RFC3339)), 2048)
+				hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
+					JobName:        opsAggHourlyJobName,
+					LastRunAt:      &runAt,
+					LastSuccessAt:  &successAt,
+					LastDurationMs: &dur,
+					LastResult:     &result,
+				})
+				hbCancel()
 				return
 			}
 			candidate := latest.Add(-opsAggHourlyOverlap)

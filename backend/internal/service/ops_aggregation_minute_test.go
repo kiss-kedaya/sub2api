@@ -392,12 +392,18 @@ func TestOpsAggregationService_HourlySkipsSealedHourAfterLateArrivalGrace(t *tes
 	t.Cleanup(func() { _ = rdb.Close() })
 
 	var (
-		latest time.Time
-		now    time.Time
-		calls  []minuteChunkCall
+		latest     time.Time
+		now        time.Time
+		calls      []minuteChunkCall
+		heartbeats []*OpsUpsertJobHeartbeatInput
 	)
 	repo := &hourlyOpsRepoStub{
-		opsRepoMock: &opsRepoMock{},
+		opsRepoMock: &opsRepoMock{
+			UpsertJobHeartbeatFn: func(_ context.Context, input *OpsUpsertJobHeartbeatInput) error {
+				heartbeats = append(heartbeats, input)
+				return nil
+			},
+		},
 		getLatestHourlyFn: func(context.Context) (time.Time, bool, error) {
 			return latest, !latest.IsZero(), nil
 		},
@@ -412,6 +418,7 @@ func TestOpsAggregationService_HourlySkipsSealedHourAfterLateArrivalGrace(t *tes
 	svc.nowFunc = func() time.Time { return now }
 	t.Cleanup(svc.Stop)
 
+	// Realistic 10m ticker phase starting at :06 (:06 -> :16 -> :26 -> :36 -> :46 -> :56 -> 13:06):
 	// 12:06 UTC: end=12:00, latest=10:00 (< 11:00) -> must aggregate [11:00, 12:00).
 	latest = time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	now = time.Date(2026, 12, 7, 12, 6, 0, 0, time.UTC)
@@ -419,22 +426,33 @@ func TestOpsAggregationService_HourlySkipsSealedHourAfterLateArrivalGrace(t *tes
 	require.Len(t, calls, 1)
 	require.Equal(t, time.Date(2026, 12, 7, 11, 0, 0, 0, time.UTC), calls[0].start)
 	require.Equal(t, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC), calls[0].end)
+	require.Len(t, heartbeats, 1)
 
-	// 12:12 UTC: within late-arrival grace (12:00 + 5m + 10m = 12:15) -> runs reconciliation once.
-	now = time.Date(2026, 12, 7, 12, 12, 0, 0, time.UTC)
+	// 12:16 UTC (exact 10m ticker step): still within late-arrival grace (12:00 + 5m + 15m = 12:20)
+	// so every :05..:09 phase is guaranteed 1 late-arrival reconciliation pass.
+	now = time.Date(2026, 12, 7, 12, 16, 0, 0, time.UTC)
 	svc.aggregateHourly()
 	require.Len(t, calls, 2)
+	require.Len(t, heartbeats, 2)
 
-	// 12:15, 12:25, 12:55, 13:04 UTC: late-arrival grace elapsed & latest==11:00 == end-1h -> MUST SKIP!
-	for _, ts := range []time.Time{
-		time.Date(2026, 12, 7, 12, 15, 0, 0, time.UTC),
-		time.Date(2026, 12, 7, 12, 25, 0, 0, time.UTC),
-		time.Date(2026, 12, 7, 12, 55, 0, 0, time.UTC),
-		time.Date(2026, 12, 7, 13, 4, 0, 0, time.UTC),
+	// 12:26, 12:36, 12:46, 12:56 UTC (all >= 12:20): MUST SKIP UpsertHourlyMetrics
+	// while still updating job heartbeat so Ops health (>15m check) stays green.
+	for i, ts := range []time.Time{
+		time.Date(2026, 12, 7, 12, 26, 0, 0, time.UTC),
+		time.Date(2026, 12, 7, 12, 36, 0, 0, time.UTC),
+		time.Date(2026, 12, 7, 12, 46, 0, 0, time.UTC),
+		time.Date(2026, 12, 7, 12, 56, 0, 0, time.UTC),
 	} {
 		now = ts
 		svc.aggregateHourly()
 		require.Len(t, calls, 2, "sealed hour must be skipped at %s", ts.Format(time.RFC3339))
+		require.Len(t, heartbeats, 3+i, "sealed-hour skip must still record heartbeat at %s", ts.Format(time.RFC3339))
+		hb := heartbeats[len(heartbeats)-1]
+		require.Equal(t, opsAggHourlyJobName, hb.JobName)
+		require.NotNil(t, hb.LastSuccessAt)
+		require.Nil(t, hb.LastError)
+		require.NotNil(t, hb.LastResult)
+		require.Contains(t, *hb.LastResult, "skipped=sealed_hour")
 	}
 
 	// 13:06 UTC: new hour sealed (end=13:00, latest=11:00 < 12:00) -> must aggregate [12:00, 13:00).

@@ -236,7 +236,7 @@ func channelMonitorV2LeaseTTL(interval time.Duration) time.Duration {
 	if minByInterval := interval * 3; minByInterval > ttl {
 		ttl = minByInterval
 	}
-	if minByTimeout := channelMonitorV2RunTimeout + time.Minute; minByTimeout > ttl {
+	if minByTimeout := channelMonitorV2RunTimeout + interval + time.Minute; minByTimeout > ttl {
 		ttl = minByTimeout
 	}
 	return ttl

@@ -128,17 +128,20 @@ func putUpstreamRequestGzipBuffer(buf *bytes.Buffer) {
 		return
 	}
 	c := buf.Cap()
-	if c < upstreamRequestGzipSmallPoolCap || c > upstreamRequestGzipLargePoolCap {
-		return
-	}
-	buf.Reset()
 	switch {
-	case c <= upstreamRequestGzipSmallPoolCap:
+	case c >= upstreamRequestGzipSmallPoolCap && c <= upstreamRequestGzipSmallPoolCap*2:
+		buf.Reset()
 		upstreamRequestGzipBufSmallPool.Put(buf)
-	case c <= upstreamRequestGzipMediumPoolCap:
+	case c >= upstreamRequestGzipMediumPoolCap && c <= upstreamRequestGzipMediumPoolCap*2:
+		buf.Reset()
 		upstreamRequestGzipBufMediumPool.Put(buf)
-	default:
+	case c == upstreamRequestGzipLargePoolCap:
+		buf.Reset()
 		upstreamRequestGzipBufLargePool.Put(buf)
+	default:
+		// Drop buffers that fall between tier floors/ceilings or exceed the 4 MiB
+		// cap so every pooled buffer satisfies its bucket's minimum capacity floor
+		// without bloating smaller tiers or triggering discard/realloc on Get.
 	}
 }
 
@@ -148,62 +151,116 @@ func putUpstreamRequestGzipBuffer(buf *bytes.Buffer) {
 // soon as the request body finishes writing (~10ms) instead of pinning it across
 // the entire upstream TTFT wait.
 type pooledGzipBuffer struct {
+	mu          sync.Mutex
 	buf         *bytes.Buffer
-	refs        atomic.Int32
-	transferred atomic.Bool
+	refs        int32
+	transferred bool
 	returned    atomic.Bool
 }
 
 func newPooledGzipBuffer(buf *bytes.Buffer) *pooledGzipBuffer {
-	p := &pooledGzipBuffer{buf: buf}
-	p.refs.Store(1)
-	return p
+	return &pooledGzipBuffer{
+		buf:  buf,
+		refs: 1,
+	}
 }
 
 func (p *pooledGzipBuffer) bytes() []byte {
-	if p == nil || p.buf == nil {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.buf == nil {
 		return nil
 	}
 	return p.buf.Bytes()
+}
+
+func (p *pooledGzipBuffer) refCount() int32 {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refs
 }
 
 func (p *pooledGzipBuffer) release() {
 	if p == nil {
 		return
 	}
-	if p.refs.Add(-1) == 0 && p.buf != nil {
-		buf := p.buf
-		p.buf = nil
-		putUpstreamRequestGzipBuffer(buf)
-		p.returned.Store(true)
+	p.mu.Lock()
+	if p.refs <= 0 {
+		p.mu.Unlock()
+		return
 	}
+	p.refs--
+	if p.refs > 0 || p.buf == nil {
+		p.mu.Unlock()
+		return
+	}
+	buf := p.buf
+	p.buf = nil
+	p.mu.Unlock()
+	putUpstreamRequestGzipBuffer(buf)
+	p.returned.Store(true)
 }
 
 // intoReadCloser transfers the initial ownership ref of pooledGzipBuffer to the
 // returned ReadCloser so Closing the body immediately releases the buffer back
 // to the tiered pool.
 func (p *pooledGzipBuffer) intoReadCloser() io.ReadCloser {
-	if p == nil || p.buf == nil {
+	if p == nil {
 		return http.NoBody
 	}
-	if !p.transferred.CompareAndSwap(false, true) {
-		p.refs.Add(1)
+	p.mu.Lock()
+	if p.buf == nil || p.refs <= 0 {
+		p.mu.Unlock()
+		return http.NoBody
 	}
+	if !p.transferred {
+		p.transferred = true
+	} else {
+		p.refs++
+	}
+	data := p.buf.Bytes()
+	p.mu.Unlock()
 	return &pooledGzipReadCloser{
 		owner:  p,
-		Reader: bytes.NewReader(p.bytes()),
+		reader: bytes.NewReader(data),
 	}
 }
 
+// pooledGzipReadCloser synchronizes Read and Close so an overlapping Close
+// (e.g., idle-conn retry cleanup while Transport writeLoop is exiting) never
+// returns the underlying pooled buffer while a concurrent Read is still
+// reading from buf.Bytes(). The *bytes.Reader is intentionally not embedded so
+// unlocked WriteTo/ReadAt/Seek methods cannot bypass mu.
 type pooledGzipReadCloser struct {
-	owner *pooledGzipBuffer
-	*bytes.Reader
+	mu     sync.Mutex
+	owner  *pooledGzipBuffer
+	reader *bytes.Reader
 	closed atomic.Bool
 }
 
+func (r *pooledGzipReadCloser) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil {
+		return 0, io.EOF
+	}
+	return r.reader.Read(p)
+}
+
 func (r *pooledGzipReadCloser) Close() error {
-	if r.closed.CompareAndSwap(false, true) {
-		r.owner.release()
+	r.mu.Lock()
+	r.reader = nil
+	shouldRelease := r.closed.CompareAndSwap(false, true)
+	owner := r.owner
+	r.mu.Unlock()
+	if shouldRelease && owner != nil {
+		owner.release()
 	}
 	return nil
 }

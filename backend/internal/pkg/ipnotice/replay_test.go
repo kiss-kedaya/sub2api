@@ -240,3 +240,19 @@ func TestNormalizeReplayNoOpMarkerReturnsOriginalSliceAcrossProtocols(t *testing
 		})
 	}
 }
+
+func TestNormalizeReplayCleansJSONEscapedFenceInAssistantAndSkipsUserOnly(t *testing.T) {
+	// Assistant message with JSON-escaped \u2063\u2063 fences must still be detected by the fast scan and cleaned.
+	assistantEscaped := []byte(`{"messages":[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"text","text":"\u2063\u2063` + testNotice + `\u2063\u2063\n\nanswer"}]}]}`)
+	require.True(t, hasReplayMarker(assistantEscaped))
+	cleaned := NormalizeReplay(assistantEscaped, Anthropic)
+	require.Equal(t, testNotice+"\n\nhello", gjson.GetBytes(cleaned, "messages.0.content").String())
+	require.Equal(t, "answer", gjson.GetBytes(cleaned, "messages.1.content.0.text").String())
+
+	// User-only JSON-escaped \u2063\u2063 fences must hit the zero-copy no-op return.
+	userEscaped := []byte(`{"messages":[{"role":"user","content":"\u2063\u2063quoted\u2063\u2063\n\nhello"},{"role":"assistant","content":[{"type":"text","text":"answer"}]}]}`)
+	require.True(t, hasReplayMarker(userEscaped))
+	untouched := NormalizeReplay(userEscaped, Anthropic)
+	require.Equal(t, len(userEscaped), len(untouched))
+	require.Same(t, &userEscaped[0], &untouched[0])
+}
