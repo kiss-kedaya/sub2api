@@ -22,7 +22,7 @@ const (
 )
 
 const (
-	diagnosisThinkingUnset uint8 = iota
+	_ uint8 = iota
 	diagnosisThinkingFalse
 	diagnosisThinkingTrue
 )

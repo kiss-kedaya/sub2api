@@ -385,6 +385,10 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		MarkResponseCommitted(c)
 		return result, fmt.Errorf("upstream response failed: %s", message)
 	}
+	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
+		applyAnthropicNativeIncompleteUsage(c, result, &tally, "cc_native_anthropic_buffered", originalModel, requestID, watch.Gone(), errOpenAISSEPanic)
+		return result, errOpenAISSEPanic
+	}
 	if watch.Gone() && !sawMessageStop {
 		replaceUpTo := 0
 		if !tally.sawFinalOutput {
@@ -672,6 +676,11 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 
 	if outcome.failed {
 		return resultWithUsage(), writeCompatUpstreamStreamError(c, "chat", originalModel, outcome.source)
+	}
+	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
+		res := resultWithUsage()
+		applyAnthropicNativeIncompleteUsage(c, res, &tally, "cc_native_anthropic_stream", originalModel, requestID, clientDisconnected || watch.Gone(), errOpenAISSEPanic)
+		return res, errOpenAISSEPanic
 	}
 	if gone := clientDisconnected || watch.Gone(); gone && !sawMessageStop {
 		res := resultWithUsage()

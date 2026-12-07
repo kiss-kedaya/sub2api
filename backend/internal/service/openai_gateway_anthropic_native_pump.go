@@ -18,6 +18,8 @@ import (
 	"errors"
 	"io"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // errAnthropicNativeStreamIdle 表示上游流读间隔超时（见上方文件注释）。
@@ -133,4 +135,23 @@ func (s *OpenAIGatewayService) anthropicNativeStreamInterval() time.Duration {
 		return time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
 	}
 	return 0
+}
+
+func applyAnthropicNativeIncompleteUsage(
+	c *gin.Context,
+	res *OpenAIForwardResult,
+	tally *compatAnthropicTally,
+	path, model, requestID string,
+	clientGone bool,
+	cause error,
+) {
+	replaceUpTo := 0
+	if !tally.sawFinalOutput {
+		replaceUpTo = res.Usage.OutputTokens
+	}
+	applyCompatIncompleteUsage(c, &res.Usage, compatIncompleteUsage{
+		Path: path, Model: model, RequestID: requestID,
+		ClientGone: clientGone, Cause: cause, OutputEstimate: tally.EstimateTokens(),
+		ReplaceOutputUpTo: replaceUpTo,
+	})
 }
