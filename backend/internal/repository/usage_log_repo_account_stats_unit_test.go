@@ -4,7 +4,9 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -79,9 +81,9 @@ func TestGetAccountUsageStatsReadsHourlyAndDimensionRollupsWithOpenTailMerge(t *
 	end := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	cutoff := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
-	// 1. History snapshot tx: coverage check on account_computed_at -> usage_account_hourly -> raw tail [10:00, end)
+	// 1. History snapshot tx: coverage check under short 800ms probe timeout -> raise to 4500ms -> usage_account_hourly -> raw tail [10:00, end)
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-20 * time.Second)))
 	mock.ExpectQuery(`SELECT COALESCE\(MIN\(bucket_start\), TIMESTAMPTZ 'epoch'\) FROM usage_dashboard_hourly_dimension_coverage WHERE account_computed_at IS NOT NULL`).
@@ -89,6 +91,7 @@ func TestGetAccountUsageStatsReadsHourlyAndDimensionRollupsWithOpenTailMerge(t *
 	mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimension_coverage c.*account_computed_at IS NOT NULL`).
 		WithArgs(start, cutoff).
 		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)FROM usage_account_hourly\s+WHERE account_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3`).
 		WithArgs(int64(7), start, cutoff, "UTC").
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -104,9 +107,9 @@ func TestGetAccountUsageStatsReadsHourlyAndDimensionRollupsWithOpenTailMerge(t *
 			AddRow("2026-12-08", int64(2), int64(250), 0.4, 0.3, 0.5, int64(1200), int64(2)))
 	mock.ExpectRollback()
 
-	// 2. Breakdown snapshot tx: coverage check on account_dim_computed_at -> usage_account_hourly_dimensions -> raw tail [10:00, end)
+	// 2. Breakdown snapshot tx: coverage check under short 800ms probe timeout -> raise to 4500ms -> usage_account_hourly_dimensions -> raw tail [10:00, end)
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-20 * time.Second)))
 	mock.ExpectQuery(`SELECT COALESCE\(MIN\(bucket_start\), TIMESTAMPTZ 'epoch'\) FROM usage_dashboard_hourly_dimension_coverage WHERE account_dim_computed_at IS NOT NULL`).
@@ -114,6 +117,7 @@ func TestGetAccountUsageStatsReadsHourlyAndDimensionRollupsWithOpenTailMerge(t *
 	mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimension_coverage c.*account_dim_computed_at IS NOT NULL`).
 		WithArgs(start, cutoff).
 		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)FROM usage_account_hourly_dimensions\s+WHERE account_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3`).
 		WithArgs(int64(7), start, cutoff).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -178,7 +182,7 @@ func TestGetAccountUsageStatsFallsBackCleanlyWhenAccountDimColumnMissing(t *test
 
 	// History covered by usage_account_hourly
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-10 * time.Second)))
 	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
@@ -186,6 +190,7 @@ func TestGetAccountUsageStatsFallsBackCleanlyWhenAccountDimColumnMissing(t *test
 	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
 		WithArgs(start, end).
 		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`FROM usage_account_hourly`).
 		WithArgs(int64(7), start, end, "UTC").
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -193,9 +198,9 @@ func TestGetAccountUsageStatsFallsBackCleanlyWhenAccountDimColumnMissing(t *test
 		}).AddRow("2026-12-07", int64(5), int64(500), 1.0, 0.8, 1.1, int64(5000), int64(5)))
 	mock.ExpectRollback()
 
-	// Breakdown coverage query gets 42703 undefined column -> snapshot tx rolls back cleanly, raw fallback tx runs
+	// Breakdown coverage query gets 42703 undefined column under 800ms probe timeout -> snapshot tx rolls back cleanly, raw fallback tx runs
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-10 * time.Second)))
 	mock.ExpectQuery(`account_dim_computed_at IS NOT NULL`).
@@ -321,4 +326,198 @@ func TestAccountFilteredModelTrendAndSummaryUseAccountRollups(t *testing.T) {
 	require.InDelta(t, 0.7, *summary.TotalAccountCost, 1e-9)
 	require.InDelta(t, 2000.0, summary.AverageDurationMs, 1e-6)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGetAccountUsageStatsCoverageProbeTimeoutFallsBackToRaw(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("UTC"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	db, mock := newSQLMock(t)
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	repo.SetDashboardRollupReadEnabled(true)
+
+	now := time.Date(2026, 12, 8, 10, 30, 0, 0, time.UTC)
+	repo.clock = func() time.Time { return now }
+	start := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+
+	// History coverage probe times out at 800ms -> rolls back snapshot tx without upgrading statement_timeout
+	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-10 * time.Second)))
+	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
+		WillReturnError(&pq.Error{Code: "57014", Message: "canceling statement due to statement timeout"})
+	mock.ExpectRollback()
+
+	// Raw history fallback runs with the full 4500ms statement_timeout and remaining parent budget
+	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)FROM usage_logs.*GROUP BY created_at::date`).
+		WithArgs(int64(7), start, end).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"date", "requests", "tokens", "cost", "actual_cost", "user_cost", "duration_sum", "duration_count",
+		}).AddRow("2026-12-07", int64(3), int64(300), 0.6, 0.5, 0.7, int64(3000), int64(3)))
+	mock.ExpectRollback()
+
+	// Breakdown coverage probe also times out -> raw breakdown fallback succeeds
+	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
+		WillReturnError(&pq.Error{Code: "57014", Message: "canceling statement due to statement timeout"})
+	mock.ExpectRollback()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`(?s)GROUP BY GROUPING SETS`).
+		WithArgs(int64(7), start, end).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"dim", "dim_key", "requests", "input_tokens", "output_tokens",
+			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost", "account_cost",
+		}).AddRow(int64(1), "claude-sonnet-4", int64(3), int64(180), int64(120), int64(0), int64(0), int64(300), 0.6, 0.7, 0.5))
+	mock.ExpectRollback()
+
+	resp, err := repo.GetAccountUsageStats(context.Background(), 7, start, end)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), resp.Summary.TotalRequests)
+	require.Len(t, resp.Models, 1)
+	require.Equal(t, "claude-sonnet-4", resp.Models[0].Model)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestMigration433AccountCreatedIndexRepairsInvalidAndSupportsPartitionedLayout(t *testing.T) {
+	t.Run("prepareNonTransactionalMigration drops invalid idx_usage_logs_account_created_at on non-partitioned usage_logs", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		mock.ExpectQuery(`FROM pg_partitioned_table pt`).
+			WithArgs("usage_logs").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectQuery(`SELECT EXISTS`).
+			WithArgs(usageLogsAccountCreatedIndex).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectExec(`DROP INDEX CONCURRENTLY IF EXISTS idx_usage_logs_account_created_at`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		require.NoError(t, prepareNonTransactionalMigration(context.Background(), db, usageLogsAccountCreatedIndexMigration))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("prepareNonTransactionalMigration skips concurrent parent drop on partitioned usage_logs", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		mock.ExpectQuery(`FROM pg_partitioned_table pt`).
+			WithArgs("usage_logs").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+		require.NoError(t, prepareNonTransactionalMigration(context.Background(), db, usageLogsAccountCreatedIndexMigration))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("applyPartitionedUsageLogsAccountCreatedIndex builds ON ONLY parent and concurrent missing child partitions", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		mock.ExpectQuery(`(?s)SELECT\s+c\.relname.*has_attached_index\s+FROM pg_inherits i`).
+			WithArgs(usageLogsAccountCreatedIndex).
+			WillReturnRows(sqlmock.NewRows([]string{"relname", "has_attached_index"}).
+				AddRow("usage_logs_202610", true).
+				AddRow("usage_logs_202611", false).
+				AddRow("usage_logs_202612", false))
+		mock.ExpectExec(`CREATE INDEX IF NOT EXISTS "idx_usage_logs_account_created_at" ON ONLY usage_logs \(account_id, created_at\)`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		// First unattached partition has a leftover invalid index -> dropped before rebuild + attach.
+		mock.ExpectQuery(`SELECT EXISTS`).
+			WithArgs("idx_usage_logs_202611_account_created_at").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectExec(`DROP INDEX CONCURRENTLY IF EXISTS idx_usage_logs_202611_account_created_at`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_usage_logs_202611_account_created_at" ON "usage_logs_202611" \(account_id, created_at\)`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`ALTER INDEX "idx_usage_logs_account_created_at" ATTACH PARTITION "idx_usage_logs_202611_account_created_at"`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		// Second unattached partition has no invalid index -> build concurrently + attach.
+		mock.ExpectQuery(`SELECT EXISTS`).
+			WithArgs("idx_usage_logs_202612_account_created_at").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectExec(`CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_usage_logs_202612_account_created_at" ON "usage_logs_202612" \(account_id, created_at\)`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`ALTER INDEX "idx_usage_logs_account_created_at" ATTACH PARTITION "idx_usage_logs_202612_account_created_at"`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		require.NoError(t, applyPartitionedUsageLogsAccountCreatedIndex(context.Background(), db))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("applyPartitionedUsageLogsAccountCreatedIndex with zero partitions creates valid parent index without ON ONLY", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		mock.ExpectQuery(`(?s)SELECT\s+c\.relname.*has_attached_index\s+FROM pg_inherits i`).
+			WithArgs(usageLogsAccountCreatedIndex).
+			WillReturnRows(sqlmock.NewRows([]string{"relname", "has_attached_index"}))
+		mock.ExpectQuery(`SELECT EXISTS`).
+			WithArgs(usageLogsAccountCreatedIndex).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectExec(`DROP INDEX IF EXISTS "idx_usage_logs_account_created_at"`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`CREATE INDEX IF NOT EXISTS "idx_usage_logs_account_created_at" ON usage_logs \(account_id, created_at\)`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		require.NoError(t, applyPartitionedUsageLogsAccountCreatedIndex(context.Background(), db))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("applyPartitionedUsageLogsAccountCreatedIndex is a no-op when all partitions already have valid attached indexes", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		mock.ExpectQuery(`(?s)SELECT\s+c\.relname.*has_attached_index\s+FROM pg_inherits i`).
+			WithArgs(usageLogsAccountCreatedIndex).
+			WillReturnRows(sqlmock.NewRows([]string{"relname", "has_attached_index"}).
+				AddRow("usage_logs_202611", true).
+				AddRow("usage_logs_202612", true))
+
+		require.NoError(t, applyPartitionedUsageLogsAccountCreatedIndex(context.Background(), db))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("applyMigrationsFS runs partitioned path for migration 433 without executing CONCURRENTLY on parent", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		prepareMigrationsBootstrapExpectations(mock)
+		mock.ExpectQuery(`SELECT checksum FROM schema_migrations WHERE filename = \$1`).
+			WithArgs(usageLogsAccountCreatedIndexMigration).
+			WillReturnError(sql.ErrNoRows)
+		expectNonTransactionalTimeoutsDisabled(mock)
+		// prepareNonTransactionalMigration checks partitioned -> returns nil
+		mock.ExpectQuery(`FROM pg_partitioned_table pt`).
+			WithArgs("usage_logs").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		// applyNonTransactionalMigration checks partitioned -> delegates to applyPartitionedUsageLogsAccountCreatedIndex
+		mock.ExpectQuery(`FROM pg_partitioned_table pt`).
+			WithArgs("usage_logs").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectQuery(`(?s)SELECT\s+c\.relname.*has_attached_index\s+FROM pg_inherits i`).
+			WithArgs(usageLogsAccountCreatedIndex).
+			WillReturnRows(sqlmock.NewRows([]string{"relname", "has_attached_index"}).
+				AddRow("usage_logs_202612", false))
+		mock.ExpectExec(`CREATE INDEX IF NOT EXISTS "idx_usage_logs_account_created_at" ON ONLY usage_logs \(account_id, created_at\)`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT EXISTS`).
+			WithArgs("idx_usage_logs_202612_account_created_at").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectExec(`CREATE INDEX CONCURRENTLY IF NOT EXISTS "idx_usage_logs_202612_account_created_at" ON "usage_logs_202612" \(account_id, created_at\)`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`ALTER INDEX "idx_usage_logs_account_created_at" ATTACH PARTITION "idx_usage_logs_202612_account_created_at"`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		expectNonTransactionalTimeoutsReset(mock)
+		mock.ExpectExec(`INSERT INTO schema_migrations \(filename, checksum\) VALUES \(\$1, \$2\)`).
+			WithArgs(usageLogsAccountCreatedIndexMigration, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec(`SELECT pg_advisory_unlock\(\$1\)`).
+			WithArgs(migrationsAdvisoryLockID).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		fsys := fstest.MapFS{
+			usageLogsAccountCreatedIndexMigration: &fstest.MapFile{
+				Data: []byte("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_logs_account_created_at ON usage_logs (account_id, created_at);"),
+			},
+		}
+		require.NoError(t, applyMigrationsFS(context.Background(), db, fsys))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

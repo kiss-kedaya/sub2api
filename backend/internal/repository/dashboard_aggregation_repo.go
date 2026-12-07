@@ -2144,6 +2144,10 @@ func dropUsageLogsPartitionWithRollupInvalidation(ctx context.Context, db *sql.D
 	return tx.Commit()
 }
 
+// createUsageLogsPartition creates a monthly child partition of usage_logs.
+// PostgreSQL automatically clones all partitioned parent indexes (including
+// idx_usage_logs_account_created_at ensured by migrations 010/433) onto the
+// newly created partition as part of CREATE TABLE ... PARTITION OF.
 func (r *dashboardAggregationRepository) createUsageLogsPartition(ctx context.Context, month time.Time) error {
 	monthStart := truncateToMonthUTC(month)
 	nextMonth := monthStart.AddDate(0, 1, 0)

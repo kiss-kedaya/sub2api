@@ -155,6 +155,8 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // api_key_computed_at
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 2)) // account_hourly
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // account_computed_at
+		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 4)) // account_hourly_dimensions
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // account_dim_computed_at
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))                               // pg_current_snapshot
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1)) // subsite_hourly
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd), "100:100:").WillReturnResult(sqlmock.NewResult(0, 1))
@@ -203,7 +205,7 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		for range 8 {
+		for range 10 {
 			mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))
@@ -337,7 +339,7 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 		dailyCutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
-		for range 10 {
+		for range 11 {
 			mock.ExpectExec(`DELETE FROM `).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectCommit()
@@ -1147,6 +1149,59 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		require.True(t, conn.sawDashboardDelete, "dashboard coverage invalidation must still run after Ops timeout")
 		require.NoError(t, conn.dashboardCtxErr, "dashboard coverage delete must receive a fresh non-expired context")
 		require.Greater(t, conn.dashboardRemaining, time.Duration(0), "dashboard coverage delete must carry its own positive deadline")
+	})
+
+	t.Run("row under 2m old committed after hour closes invalidates closed-hour coverage without touching 1m ops table", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		justAfterRollover := time.Date(2026, 12, 5, 10, 0, 30, 0, time.UTC)
+		repo.clock = func() time.Time { return justAfterRollover }
+
+		// 35s old, but timestamped inside the 09:00 closed hour -> must invalidate 09:00 coverage.
+		closedHourRecent := time.Date(2026, 12, 5, 9, 59, 55, 0, time.UTC)
+		// 25s old inside the 10:00 open hour -> must remain untouched (0 queries).
+		openHourRecent := time.Date(2026, 12, 5, 10, 0, 5, 0, time.UTC)
+
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
+			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		repo.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{closedHourRecent, openHourRecent})
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("flushBestEffortBatch invalidates closed-hour coverage even when row is under 2m old", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		justAfterRollover := time.Date(2026, 12, 5, 10, 0, 30, 0, time.UTC)
+		repo.clock = func() time.Time { return justAfterRollover }
+
+		closedHourRecent := time.Date(2026, 12, 5, 9, 59, 55, 0, time.UTC)
+		openHourRecent := time.Date(2026, 12, 5, 10, 0, 15, 0, time.UTC)
+
+		mock.ExpectExec(`(?s)INSERT INTO usage_logs`).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		ch1 := make(chan error, 1)
+		ch2 := make(chan error, 1)
+		repo.flushBestEffortBatch(db, []usageLogBestEffortRequest{
+			{
+				prepared: prepareUsageLogInsert(&service.UsageLog{UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: "rollover-closed", Model: "gpt-5", CreatedAt: closedHourRecent}),
+				apiKeyID: 2,
+				resultCh: ch1,
+			},
+			{
+				prepared: prepareUsageLogInsert(&service.UsageLog{UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: "rollover-open", Model: "gpt-5", CreatedAt: openHourRecent}),
+				apiKeyID: 2,
+				resultCh: ch2,
+			},
+		})
+		require.NoError(t, <-ch1)
+		require.NoError(t, <-ch2)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 

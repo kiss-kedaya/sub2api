@@ -3145,6 +3145,14 @@ const (
 	// production, so the budget leaves room for the main aggregate on top while
 	// keeping the whole response under the ~100s edge (Cloudflare) request limit.
 	accountUsageStatsDBTimeout = 5 * time.Second
+	// accountStatsCoverageProbeTimeout caps the optional rollup coverage check so
+	// a lock/stall on usage_dashboard_hourly_dimension_coverage cannot exhaust the
+	// 5s request budget before the raw fallback gets to run.
+	accountStatsCoverageProbeTimeout = time.Second
+	// accountStatsCoverageProbeStatementTimeoutSQL enforces an in-band PostgreSQL
+	// statement timeout during the optional coverage probe (shorter than the Go
+	// probe timeout so PG cancels cleanly without waiting on out-of-band cancel).
+	accountStatsCoverageProbeStatementTimeoutSQL = "SET LOCAL statement_timeout = '800ms'"
 	// accountUsageStatsStatementTimeoutSQL bounds PostgreSQL's per-statement
 	// execution for interactive admin account stats loads (<5s guardrail).
 	// Keeping this below the Go budget means PostgreSQL cancels a slow scan and
@@ -3194,19 +3202,35 @@ func (r *usageLogRepository) runAccountStatsReadOnlyTx(ctx context.Context, db *
 	return fn(&usageLogRepository{client: r.client, sql: tx, clock: r.clock})
 }
 
-func (r *usageLogRepository) runAccountStatsSnapshotTx(ctx context.Context, db *sql.DB, fn func(*usageLogRepository) error) error {
+func (r *usageLogRepository) runAccountStatsCoveredSnapshotTx(
+	ctx context.Context,
+	db *sql.DB,
+	startTime, endTime time.Time,
+	coverageCol string,
+	fn func(snap *usageLogRepository, window rollupWindow) error,
+) error {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return fmt.Errorf("begin account usage stats snapshot transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, accountUsageStatsStatementTimeoutSQL); err != nil {
-		return fmt.Errorf("set account usage stats snapshot timeout: %w", err)
+	if _, err := tx.ExecContext(ctx, accountStatsCoverageProbeStatementTimeoutSQL); err != nil {
+		return fmt.Errorf("set account usage stats coverage probe timeout: %w", err)
 	}
 	scoped := &usageLogRepository{client: r.client, sql: tx, clock: r.clock}
 	scoped.rollupReadEnabled.Store(r.rollupReadEnabled.Load())
 	scoped.rollupStalenessNanos.Store(r.rollupStalenessNanos.Load())
-	return fn(scoped)
+
+	probeCtx, cancelProbe := context.WithTimeout(ctx, accountStatsCoverageProbeTimeout)
+	window, ok, txAborted := scoped.getDimensionCoverageWindowChecked(probeCtx, startTime, endTime, coverageCol)
+	cancelProbe()
+	if !ok || txAborted {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, accountUsageStatsStatementTimeoutSQL); err != nil {
+		return fmt.Errorf("set account usage stats snapshot timeout: %w", err)
+	}
+	return fn(scoped, window)
 }
 
 func (r *usageLogRepository) loadAccountUsageHistoryWithFallback(ctx context.Context, db *sql.DB, accountID int64, startTime, endTime time.Time) ([]AccountUsageHistory, AccountUsageSummary, error) {
@@ -3555,11 +3579,7 @@ func (r *usageLogRepository) queryAccountUsageHistoryWithRollups(ctx context.Con
 		summary AccountUsageSummary
 		covered bool
 	)
-	err := r.runAccountStatsSnapshotTx(ctx, db, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColAccount)
-		if !ok || txAborted {
-			return nil
-		}
+	err := r.runAccountStatsCoveredSnapshotTx(ctx, db, startTime, endTime, rollupCoverageColAccount, func(snap *usageLogRepository, window rollupWindow) error {
 
 		byDate := make(map[string]AccountUsageHistory)
 		var totalDurationMs, durationCount int64
@@ -3728,11 +3748,7 @@ func (r *usageLogRepository) getAccountStatsBreakdownWithRollups(ctx context.Con
 		out     = emptyAccountStatsBreakdown()
 		covered bool
 	)
-	err := r.runAccountStatsSnapshotTx(ctx, db, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColAccountDim)
-		if !ok || txAborted {
-			return nil
-		}
+	err := r.runAccountStatsCoveredSnapshotTx(ctx, db, startTime, endTime, rollupCoverageColAccountDim, func(snap *usageLogRepository, window rollupWindow) error {
 
 		modelsByKey := make(map[string]ModelStat)
 		inEpByKey := make(map[string]EndpointStat)

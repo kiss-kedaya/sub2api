@@ -289,11 +289,29 @@ const (
 	lateUsageRollupInvalidationTimeout   = 3 * time.Second
 )
 
-func (r *usageLogRepository) isLateUsageTimestamp(now, createdAt time.Time) bool {
+func (r *usageLogRepository) isLateMinuteUsageTimestamp(now, createdAt time.Time) bool {
 	if createdAt.IsZero() {
 		return false
 	}
 	return now.Sub(createdAt) > lateUsageRollupInvalidationThreshold
+}
+
+func (r *usageLogRepository) isClosedHourUsageTimestamp(currentHourStart, createdAt time.Time) bool {
+	if createdAt.IsZero() {
+		return false
+	}
+	return createdAt.UTC().Before(currentHourStart)
+}
+
+func (r *usageLogRepository) isLateUsageTimestamp(now, createdAt time.Time) bool {
+	if createdAt.IsZero() {
+		return false
+	}
+	// Rows older than 2m invalidate 1m ops metrics; any row timestamped in an
+	// already-closed local hour must also invalidate hourly dimension coverage
+	// even if it committed less than 2m after created_at (e.g., 09:59:55
+	// committed at 10:00:30 after the 09:00 rollup already finished at 10:00:10).
+	return r.isLateMinuteUsageTimestamp(now, createdAt) || r.isClosedHourUsageTimestamp(floorLocalHour(now), createdAt)
 }
 
 func (r *usageLogRepository) invalidateLateUsageRollups(ctx context.Context, createdAt time.Time) {
@@ -306,13 +324,11 @@ func (r *usageLogRepository) invalidateLateUsageRollups(ctx context.Context, cre
 // scheduleLateUsageInvalidationAfterTx defers late-row rollup invalidation until
 // after the enclosing ent.Tx commits, executing on r.db so missing rollup tables
 // (42P01) can never abort a billing transaction and concurrent aggregators always
-// see the committed late row when rebuilding.
+// see the committed late row when rebuilding. Checking timestamps inside OnCommit
+// also catches transactions that started just before an hour boundary and
+// committed after the hour closed.
 func (r *usageLogRepository) scheduleLateUsageInvalidationAfterTx(tx *dbent.Tx, createdAt time.Time) {
 	if r == nil || r.db == nil || tx == nil || createdAt.IsZero() {
-		return
-	}
-	now := r.dashboardNow().UTC()
-	if !r.isLateUsageTimestamp(now, createdAt) {
 		return
 	}
 	ts := createdAt
@@ -341,19 +357,26 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 		hourList      []time.Time
 	)
 	for _, ts := range timestamps {
-		if !r.isLateUsageTimestamp(now, ts) {
+		if ts.IsZero() {
 			continue
 		}
 		tsUTC := ts.UTC()
-		minBucket := utcFloorToMinute(tsUTC)
-		if minuteSeen == nil {
-			minuteSeen = make(map[time.Time]struct{}, 2)
+		isLateMinute := r.isLateMinuteUsageTimestamp(now, tsUTC)
+		isClosedHour := r.isClosedHourUsageTimestamp(currentHourStart, tsUTC)
+		if !isLateMinute && !isClosedHour {
+			continue
 		}
-		if _, ok := minuteSeen[minBucket]; !ok {
-			minuteSeen[minBucket] = struct{}{}
-			minuteBuckets = append(minuteBuckets, minBucket)
+		if isLateMinute {
+			minBucket := utcFloorToMinute(tsUTC)
+			if minuteSeen == nil {
+				minuteSeen = make(map[time.Time]struct{}, 2)
+			}
+			if _, ok := minuteSeen[minBucket]; !ok {
+				minuteSeen[minBucket] = struct{}{}
+				minuteBuckets = append(minuteBuckets, minBucket)
+			}
 		}
-		if tsUTC.Before(currentHourStart) {
+		if isClosedHour {
 			hourBucket := floorLocalHour(tsUTC)
 			if hourSeen == nil {
 				hourSeen = make(map[time.Time]struct{}, 2)
