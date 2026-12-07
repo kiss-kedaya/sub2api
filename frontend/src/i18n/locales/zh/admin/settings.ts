@@ -121,6 +121,22 @@ export default {
           enabled: '启用分站功能',
           enabledHint: '关闭后将隐藏主站用户端开通分站/分站后台入口与管理端分站侧边栏菜单，并拦截自助开通与分站控制台接口（不影响已绑定自定义域名的现有分站正常运行）。',
         },
+        aiTools: {
+          title: 'AI 工具',
+          description: '控制控制台中的 AI 工具入口（无限画布、批量生图）。默认开启。',
+          enabled: '启用 AI 工具',
+          enabledHint: '关闭后将隐藏侧边栏、仪表盘快捷操作与全局搜索中的无限画布和批量生图入口，并拦截直接访问对应页面。',
+        },
+        userProfile: {
+          title: '个人设置与推送开关',
+          description: '控制用户端「个人设置」中个人接口密钥、创建 API Key 身份验证与 Bark 推送通知的启停及展示。默认开启。',
+          personalApiKey: '启用个人接口密钥',
+          personalApiKeyHint: '关闭后，个人设置基础设置中隐藏个人接口密钥卡片，同时后端拒绝 uak_ 个人密钥的创建、管理与接口鉴权。',
+          apiKeyCreateVerification: '启用创建 API Key 身份验证',
+          apiKeyCreateVerificationHint: '关闭后，个人设置账号安全中隐藏「创建 API Key 时需要验证身份」开关卡片，创建/轮换 API Key 不再强制触发前置身份校验。',
+          barkNotify: '启用 Bark 推送通知',
+          barkNotifyHint: '关闭后，个人设置消息通知中隐藏 Bark 推送通知卡片，后端拦截普通用户的 Bark 配置接口并停止向用户发送 Bark 推送。',
+        },
         modelPlaza: {
           title: '模型广场',
           description: '以分组为单位向访客展示可用模型与价格的公开页面。默认关闭。',

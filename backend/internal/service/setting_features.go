@@ -148,40 +148,53 @@ func (s *SettingService) IsAffiliateEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
-// IsTeamsEnabled reports whether the Teams feature is enabled (defaults to true).
-func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
+// isOptOutFeatureEnabled reads a boolean setting that defaults to defaultVal when unset
+// and fails closed with ErrServiceUnavailable on transient storage errors.
+func (s *SettingService) isOptOutFeatureEnabled(ctx context.Context, key string, defaultVal bool) (bool, error) {
 	if s == nil || s.settingRepo == nil {
-		return TeamsEnabledDefault, nil
+		return defaultVal, nil
 	}
-	value, err := s.settingRepo.GetValue(ctx, SettingKeyTeamsEnabled)
+	value, err := s.settingRepo.GetValue(ctx, key)
 	if err != nil {
 		if errors.Is(err, ErrSettingNotFound) {
-			return TeamsEnabledDefault, nil
+			return defaultVal, nil
 		}
 		return false, ErrServiceUnavailable.WithCause(err)
 	}
 	if strings.TrimSpace(value) == "" {
-		return TeamsEnabledDefault, nil
+		return defaultVal, nil
 	}
 	return !isFalseSettingValue(value), nil
 }
 
+// IsTeamsEnabled reports whether the Teams feature is enabled (defaults to true).
+func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyTeamsEnabled, TeamsEnabledDefault)
+}
+
 // IsSubsiteEnabled reports whether the Subsite feature is enabled (defaults to true).
 func (s *SettingService) IsSubsiteEnabled(ctx context.Context) (bool, error) {
-	if s == nil || s.settingRepo == nil {
-		return SubsiteEnabledDefault, nil
-	}
-	value, err := s.settingRepo.GetValue(ctx, SettingKeySubsiteEnabled)
-	if err != nil {
-		if errors.Is(err, ErrSettingNotFound) {
-			return SubsiteEnabledDefault, nil
-		}
-		return false, ErrServiceUnavailable.WithCause(err)
-	}
-	if strings.TrimSpace(value) == "" {
-		return SubsiteEnabledDefault, nil
-	}
-	return !isFalseSettingValue(value), nil
+	return s.isOptOutFeatureEnabled(ctx, SettingKeySubsiteEnabled, SubsiteEnabledDefault)
+}
+
+// IsAIToolsEnabled reports whether the AI Tools feature is enabled (defaults to true).
+func (s *SettingService) IsAIToolsEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyAIToolsEnabled, AIToolsEnabledDefault)
+}
+
+// IsPersonalAPIKeyEnabled reports whether user personal API keys (uak_) are enabled (defaults to true).
+func (s *SettingService) IsPersonalAPIKeyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyPersonalAPIKeyEnabled, PersonalAPIKeyEnabledDefault)
+}
+
+// IsAPIKeyCreateVerificationEnabled reports whether create/rotate API key identity verification is enabled (defaults to true).
+func (s *SettingService) IsAPIKeyCreateVerificationEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyAPIKeyCreateVerificationEnabled, APIKeyCreateVerificationEnabledDefault)
+}
+
+// IsBarkNotifyEnabled reports whether user-facing Bark push notifications are enabled (defaults to true).
+func (s *SettingService) IsBarkNotifyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyBarkNotifyEnabled, BarkNotifyEnabledDefault)
 }
 
 // IsAffiliateAdminRechargeEnabled reports whether admin balance

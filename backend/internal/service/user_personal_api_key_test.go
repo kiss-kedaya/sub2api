@@ -232,3 +232,98 @@ func TestIsUserPersonalAPIKeyFormat(t *testing.T) {
 	require.False(t, IsUserPersonalAPIKeyFormat(UserPersonalAPIKeyPrefix+strings.Repeat("A1", 32)))
 	require.False(t, IsUserPersonalAPIKeyFormat(UserPersonalAPIKeyPrefix+strings.Repeat("zz", 32)))
 }
+
+type personalKeyFeatureSettingRepo struct {
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (r *personalKeyFeatureSettingRepo) Get(context.Context, string) (*Setting, error) {
+	return nil, ErrSettingNotFound
+}
+func (r *personalKeyFeatureSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.values[key]
+	if !ok {
+		return "", ErrSettingNotFound
+	}
+	return v, nil
+}
+func (r *personalKeyFeatureSettingRepo) Set(_ context.Context, key, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.values[key] = value
+	return nil
+}
+func (r *personalKeyFeatureSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+func (r *personalKeyFeatureSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, v := range settings {
+		r.values[k] = v
+	}
+	return nil
+}
+func (r *personalKeyFeatureSettingRepo) GetAll(context.Context) (map[string]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]string, len(r.values))
+	for k, v := range r.values {
+		out[k] = v
+	}
+	return out, nil
+}
+func (r *personalKeyFeatureSettingRepo) Delete(_ context.Context, key string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.values, key)
+	return nil
+}
+
+func TestUserPersonalAPIKeyService_DisabledByFeatureToggle(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryPersonalAPIKeyRepo()
+	settingRepo := &personalKeyFeatureSettingRepo{values: map[string]string{
+		SettingKeyPersonalAPIKeyEnabled: "true",
+	}}
+	settingSvc := NewSettingService(settingRepo, nil)
+	svc := NewUserPersonalAPIKeyService(repo, settingSvc)
+
+	// Enabled: create & authenticate works.
+	plain, _, _, err := svc.CreateOrRegenerate(ctx, 42, false)
+	require.NoError(t, err)
+	rec, err := svc.Authenticate(ctx, plain, "203.0.113.1")
+	require.NoError(t, err)
+	require.Equal(t, int64(42), rec.UserID)
+
+	// Disabled: all lifecycle & auth entry points return ErrUserPersonalAPIKeyDisabled.
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyPersonalAPIKeyEnabled, "false"))
+	require.ErrorIs(t, svc.EnsureEnabled(ctx), ErrUserPersonalAPIKeyDisabled)
+	_, err = svc.GetStatus(ctx, 42)
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyDisabled)
+	_, _, _, err = svc.CreateOrRegenerate(ctx, 42, true)
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyDisabled)
+	_, err = svc.UpdatePermissions(ctx, 42, true)
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyDisabled)
+	_, err = svc.Delete(ctx, 42)
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyDisabled)
+	_, err = svc.Authenticate(ctx, plain, "203.0.113.2")
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyDisabled)
+
+	// Re-enabled: existing key resumes working without data loss.
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyPersonalAPIKeyEnabled, "true"))
+	rec2, err := svc.Authenticate(ctx, plain, "203.0.113.3")
+	require.NoError(t, err)
+	require.Equal(t, int64(42), rec2.UserID)
+}

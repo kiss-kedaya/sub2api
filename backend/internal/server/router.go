@@ -158,6 +158,19 @@ func configureAccountVerificationBudgets(handlers *handler.Handlers, redisClient
 	}
 }
 
+// configureProfileFeatureGates 装配用户端个人设置与推送相关的系统功能开关依赖。
+func configureProfileFeatureGates(handlers *handler.Handlers, settingService *service.SettingService) {
+	if handlers == nil || settingService == nil {
+		return
+	}
+	if handlers.APIKey != nil {
+		handlers.APIKey.SetVerificationSettingService(settingService)
+	}
+	if handlers.Bark != nil {
+		handlers.Bark.SetSettingService(settingService)
+	}
+}
+
 // SetupRouter 配置路由器中间件和路由
 func SetupRouter(
 	r *gin.Engine,
@@ -186,6 +199,7 @@ func SetupRouter(
 	}
 	adminhandler.ConfigureReportCacheRedis(redisClient)
 	configureAccountVerificationBudgets(handlers, redisClient)
+	configureProfileFeatureGates(handlers, settingService)
 	if handlers.Admin != nil && handlers.Admin.Setting != nil && settingService != nil {
 		regional, err := service.NewServerlessRouting(settingService, db, redisClient, cfg)
 		if err != nil {

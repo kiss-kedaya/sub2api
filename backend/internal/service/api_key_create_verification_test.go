@@ -975,3 +975,44 @@ func TestSetCreateVerificationModeWithoutPreferenceRepositoryIsUnavailable(t *te
 	_, err = env.svc.SetCreateVerificationMode(ctx, 0, APIKeyCreateVerificationOn, nil)
 	require.ErrorIs(t, err, ErrAPIKeyVerificationUnavailable)
 }
+
+func TestAPIKeyCreateVerification_GlobalToggleDisabled(t *testing.T) {
+	ctx := context.Background()
+	env := newCVEnv(t, cvWithTOTP, APIKeyCreateVerificationOn)
+	settingRepo := &personalKeyFeatureSettingRepo{values: map[string]string{
+		SettingKeyAPIKeyCreateVerificationEnabled: "false",
+	}}
+	env.svc.SetSettingService(NewSettingService(settingRepo, nil))
+
+	// 1. Factors reflects disabled create verification (not required, not configurable).
+	factors, err := env.svc.Factors(ctx, cvUserID)
+	require.NoError(t, err)
+	require.False(t, factors.CreateVerificationRequired)
+	require.False(t, factors.CreateVerificationConfigurable)
+
+	// 2. VerifyForCreate succeeds without verification payload even for a TOTP-enabled account.
+	res, err := env.svc.VerifyForCreate(ctx, cvUserID, nil)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+
+	// 3. Updating user create-verification mode is blocked with ErrAPIKeyCreateVerificationDisabled.
+	_, err = env.svc.SetCreateVerificationMode(ctx, cvUserID, APIKeyCreateVerificationOff, nil)
+	require.ErrorIs(t, err, ErrAPIKeyCreateVerificationDisabled)
+
+	// 4. Security invariant: VerifyStrict (used by personal API keys) and Reveal/Seal are NEVER bypassed.
+	_, err = env.svc.VerifyStrict(ctx, cvUserID, nil)
+	require.ErrorIs(t, err, ErrAPIKeyVerificationRequired)
+	grant, err := env.svc.AuthorizeReveal(ctx, cvUserID, 42, *env.credential(t, APIKeyFactorTOTP))
+	require.NoError(t, err)
+	require.NotEmpty(t, grant.Token)
+	require.NoError(t, env.svc.VerifyForSeal(ctx, cvUserID, cvPassword))
+
+	// 5. Re-enabling immediately restores enforcement for TOTP account.
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyAPIKeyCreateVerificationEnabled, "true"))
+	factorsAfter, err := env.svc.Factors(ctx, cvUserID)
+	require.NoError(t, err)
+	require.True(t, factorsAfter.CreateVerificationRequired)
+	require.True(t, factorsAfter.CreateVerificationConfigurable)
+	_, err = env.svc.VerifyForCreate(ctx, cvUserID, nil)
+	require.ErrorIs(t, err, ErrAPIKeyVerificationRequired)
+}

@@ -4252,15 +4252,24 @@ export function createMockApi(now = new Date()) {
       }
       if (method === 'PUT' && path === '/api/v1/admin/settings') {
         const hasInvoicePatch = Object.keys(body).some(k => k.startsWith('invoice_'))
-        const hasSubsiteEnabledPatch = 'subsite_enabled' in body
-        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasSubsiteEnabledPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        const featureToggleKeys = [
+          'subsite_enabled',
+          'ai_tools_enabled',
+          'personal_api_key_enabled',
+          'api_key_create_verification_enabled',
+          'bark_notify_enabled',
+        ] as const
+        const hasFeatureTogglePatch = featureToggleKeys.some(k => k in body)
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
         if ('payment_recharge_center_enabled' in body) {
           if (typeof body.payment_recharge_center_enabled !== 'boolean') throw new PreviewError(422, '页面开关必须是布尔值')
           data.checkoutInfo.recharge_center_enabled = body.payment_recharge_center_enabled
         }
-        if (hasSubsiteEnabledPatch) {
-          if (typeof body.subsite_enabled !== 'boolean') throw new PreviewError(422, '分站开关必须是布尔值')
-          settings.subsite_enabled = body.subsite_enabled
+        for (const toggleKey of featureToggleKeys) {
+          if (toggleKey in body) {
+            if (typeof body[toggleKey] !== 'boolean') throw new PreviewError(422, `${toggleKey} 必须是布尔值`)
+            settings[toggleKey] = body[toggleKey]
+          }
         }
         if (typeof body.invoice_enabled === 'boolean') {
           demoInvoiceConfig.invoice_enabled = body.invoice_enabled

@@ -268,6 +268,16 @@ type APIKeyVerificationService struct {
 	// createPrefs 是「创建 API Key 时是否需要验证身份」的用户开关存储；启动时注入一次，之后只读。
 	// nil 时所有账号一律按 auto（改造前的规则）。
 	createPrefs UserSecurityPreferenceRepository
+	// settingService 用于读取管理员全局「创建 API Key 身份验证」功能开关；nil 时按开启处理。
+	settingService *SettingService
+}
+
+// SetSettingService 注入系统设置服务，用于读取创建 API Key 身份验证全局功能开关。
+func (s *APIKeyVerificationService) SetSettingService(settingService *SettingService) {
+	if s == nil {
+		return
+	}
+	s.settingService = settingService
 }
 
 // SetPasswordAttemptLimiter 注入密码因子的失败预算（router 装配，启动期调用一次）。

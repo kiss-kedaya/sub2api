@@ -52,7 +52,7 @@
           :wechat-mp-enabled="wechatOAuthMPEnabled"
         />
 
-        <ProfilePersonalApiKeyCard />
+        <ProfilePersonalApiKeyCard v-if="personalApiKeyEnabled" />
 
         <UAlert
           v-if="contactInfo"
@@ -94,14 +94,15 @@
         class="space-y-6"
       >
         <ProfilePasswordForm />
-        <TwoFactorSuggestionBanner storage-key="profile" />
-        <ProfileTotpCard />
-        <ProfilePasskeyCard :enabled="passkeyEnabled" />
-        <ProfileKeyVerificationCard />
+        <TwoFactorSuggestionBanner v-if="totpEnabled" storage-key="profile" />
+        <ProfileTotpCard :hide-when-disabled="!totpEnabled" />
+        <ProfilePasskeyCard v-if="passkeyEnabled" :enabled="passkeyEnabled" />
+        <ProfileKeyVerificationCard v-if="apiKeyCreateVerificationEnabled" />
       </div>
 
       <!-- Tab: Notifications -->
       <div
+        v-if="hasNotificationsTab"
         v-show="activeTab === 'notifications'"
         data-testid="profile-tab-panel-notifications"
         class="space-y-6"
@@ -114,7 +115,7 @@
           :system-default-threshold="systemDefaultThreshold"
           :user-email="user.email"
         />
-        <ProfileBarkCard />
+        <ProfileBarkCard v-if="barkNotifyEnabled" />
       </div>
     </div>
   </AppLayout>
@@ -165,12 +166,70 @@ function scrollActiveTabIntoView(): void {
   }
 }
 
+const contactInfo = ref('')
+const balanceLowNotifyEnabled = ref(false)
+const systemDefaultThreshold = ref(0)
+const githubOAuthEnabled = ref(false)
+const googleOAuthEnabled = ref(false)
+const linuxdoOAuthEnabled = ref(false)
+const dingtalkOAuthEnabled = ref(false)
+const wechatOAuthEnabled = ref(false)
+const wechatOAuthOpenEnabled = ref<boolean | undefined>(undefined)
+const wechatOAuthMPEnabled = ref<boolean | undefined>(undefined)
+const oidcOAuthEnabled = ref(false)
+const oidcOAuthProviderName = ref('OIDC')
+const totpEnabled = ref(false)
+const passkeyEnabled = ref(false)
+const personalApiKeyEnabled = ref(true)
+const apiKeyCreateVerificationEnabled = ref(true)
+const barkNotifyEnabled = ref(true)
+
+const hasNotificationsTab = computed(() => balanceLowNotifyEnabled.value || barkNotifyEnabled.value)
+
+function isTabAvailable(tab: ProfileTab): boolean {
+  if (tab === 'notifications') return hasNotificationsTab.value
+  return knownProfileTabs.has(tab)
+}
+
+function applyPublicSettings(settings: typeof appStore.cachedPublicSettings): void {
+  if (!settings) {
+    return
+  }
+  contactInfo.value = settings.contact_info || ''
+  balanceLowNotifyEnabled.value = settings.balance_low_notify_enabled ?? false
+  systemDefaultThreshold.value = settings.balance_low_notify_threshold ?? 0
+  githubOAuthEnabled.value = settings.github_oauth_enabled ?? false
+  googleOAuthEnabled.value = settings.google_oauth_enabled ?? false
+  linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false
+  dingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
+  wechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)
+  wechatOAuthOpenEnabled.value = typeof settings.wechat_oauth_open_enabled === 'boolean'
+    ? settings.wechat_oauth_open_enabled
+    : undefined
+  wechatOAuthMPEnabled.value = typeof settings.wechat_oauth_mp_enabled === 'boolean'
+    ? settings.wechat_oauth_mp_enabled
+    : undefined
+  oidcOAuthEnabled.value = settings.oidc_oauth_enabled ?? false
+  oidcOAuthProviderName.value = settings.oidc_oauth_provider_name || 'OIDC'
+  totpEnabled.value = settings.totp_enabled === true
+  passkeyEnabled.value = settings.passkey_enabled === true
+  personalApiKeyEnabled.value = settings.personal_api_key_enabled !== false
+  apiKeyCreateVerificationEnabled.value = settings.api_key_create_verification_enabled !== false
+  barkNotifyEnabled.value = settings.bark_notify_enabled !== false
+}
+
+// Hydrate synchronously from cachedPublicSettings so OAuth/passkey/notify cards
+// render immediately on 0ms revisits without late pop-in.
+applyPublicSettings(appStore.cachedPublicSettings)
+
 const profileTabItems = computed<TabsItem[]>(() =>
-  profileTabs.map((tab) => ({
-    label: t(`profile.tabs.${tab.key}`),
-    icon: tab.icon,
-    value: tab.key,
-  })),
+  profileTabs
+    .filter((tab) => isTabAvailable(tab.key))
+    .map((tab) => ({
+      label: t(`profile.tabs.${tab.key}`),
+      icon: tab.icon,
+      value: tab.key,
+    })),
 )
 
 // Deep links (/profile?tab=security) and query sync; stays a no-op when tests mount without vue-router.
@@ -201,13 +260,13 @@ function syncTabFromRoute(): void {
     : Array.isArray(queryTab) && typeof queryTab[0] === 'string'
       ? queryTab[0]
       : ''
-  activeTab.value = knownProfileTabs.has(rawTab as ProfileTab)
+  activeTab.value = isTabAvailable(rawTab as ProfileTab)
     ? (rawTab as ProfileTab)
     : 'profile'
 }
 
 function selectProfileTab(tab: ProfileTab): void {
-  if (!knownProfileTabs.has(tab)) return
+  if (!isTabAvailable(tab)) return
   activeTab.value = tab
   const route = currentRoute()
   const router = currentRouter()
@@ -230,6 +289,17 @@ watch(
   () => currentRoute()?.fullPath,
   () => syncTabFromRoute(),
 )
+watch(hasNotificationsTab, (available) => {
+  if (!available && activeTab.value === 'notifications') {
+    selectProfileTab('profile')
+  }
+})
+watch(
+  () => appStore.cachedPublicSettings,
+  (settings) => {
+    applyPublicSettings(settings)
+  },
+)
 watch(
   activeTab,
   async () => {
@@ -238,47 +308,6 @@ watch(
   },
   { flush: 'post' },
 )
-
-const contactInfo = ref('')
-const balanceLowNotifyEnabled = ref(false)
-const systemDefaultThreshold = ref(0)
-const githubOAuthEnabled = ref(false)
-const googleOAuthEnabled = ref(false)
-const linuxdoOAuthEnabled = ref(false)
-const dingtalkOAuthEnabled = ref(false)
-const wechatOAuthEnabled = ref(false)
-const wechatOAuthOpenEnabled = ref<boolean | undefined>(undefined)
-const wechatOAuthMPEnabled = ref<boolean | undefined>(undefined)
-const oidcOAuthEnabled = ref(false)
-const oidcOAuthProviderName = ref('OIDC')
-const passkeyEnabled = ref(false)
-
-function applyPublicSettings(settings: typeof appStore.cachedPublicSettings): void {
-  if (!settings) {
-    return
-  }
-  contactInfo.value = settings.contact_info || ''
-  balanceLowNotifyEnabled.value = settings.balance_low_notify_enabled ?? false
-  systemDefaultThreshold.value = settings.balance_low_notify_threshold ?? 0
-  githubOAuthEnabled.value = settings.github_oauth_enabled ?? false
-  googleOAuthEnabled.value = settings.google_oauth_enabled ?? false
-  linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false
-  dingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
-  wechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)
-  wechatOAuthOpenEnabled.value = typeof settings.wechat_oauth_open_enabled === 'boolean'
-    ? settings.wechat_oauth_open_enabled
-    : undefined
-  wechatOAuthMPEnabled.value = typeof settings.wechat_oauth_mp_enabled === 'boolean'
-    ? settings.wechat_oauth_mp_enabled
-    : undefined
-  oidcOAuthEnabled.value = settings.oidc_oauth_enabled ?? false
-  oidcOAuthProviderName.value = settings.oidc_oauth_provider_name || 'OIDC'
-  passkeyEnabled.value = settings.passkey_enabled === true
-}
-
-// Hydrate synchronously from cachedPublicSettings so OAuth/passkey/notify cards
-// render immediately on 0ms revisits without late pop-in.
-applyPublicSettings(appStore.cachedPublicSettings)
 
 onMounted(async () => {
   syncTabFromRoute()

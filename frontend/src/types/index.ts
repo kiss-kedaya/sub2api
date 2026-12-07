@@ -351,6 +351,10 @@ export interface PublicSettings {
   subsite_enabled?: boolean
   subsite_self_apply_enabled?: boolean
   teams_enabled?: boolean
+  ai_tools_enabled?: boolean
+  personal_api_key_enabled?: boolean
+  api_key_create_verification_enabled?: boolean
+  bark_notify_enabled?: boolean
 }
 
 export interface AuthResponse {

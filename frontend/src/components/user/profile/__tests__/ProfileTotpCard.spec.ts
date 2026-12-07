@@ -44,4 +44,20 @@ describe('Profile TOTP access independently of the global enrollment switch', ()
     await wrapper.get('[data-test="totp-enable"]').trigger('click')
     expect(wrapper.find('[data-testid="setup-modal"]').exists()).toBe(true)
   })
+
+  it('hides the card completely when hideWhenDisabled is true and user is unbound', async () => {
+    mocks.getStatus.mockResolvedValue({ enabled: false, feature_enabled: false })
+    const wrapper = mount(ProfileTotpCard, { props: { hideWhenDisabled: true } })
+    await flushPromises()
+    expect(wrapper.find('h2').exists()).toBe(false)
+    expect(wrapper.text()).toBe('')
+  })
+
+  it('still shows the card for already-enrolled users even when hideWhenDisabled is true', async () => {
+    mocks.getStatus.mockResolvedValue({ enabled: true, feature_enabled: false, enabled_at: 1700000000 })
+    const wrapper = mount(ProfileTotpCard, { props: { hideWhenDisabled: true } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('profile.totp.title')
+    expect(wrapper.find('[data-test="totp-disable"]').exists()).toBe(true)
+  })
 })

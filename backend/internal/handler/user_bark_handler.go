@@ -27,11 +27,45 @@ type UserBarkHandler struct {
 	verifier interface {
 		VerifyFreshCode(context.Context, int64, string) error
 	}
-	config *config.Config
+	config         *config.Config
+	settingService *service.SettingService
 }
 
 func NewUserBarkHandler(barkService *notify.UserBarkService, totpService *service.TotpService, cfg *config.Config) *UserBarkHandler {
 	return &UserBarkHandler{service: barkService, verifier: totpService, config: cfg}
+}
+
+// SetSettingService wires the global Bark notification toggle for end-user routes
+// and user-targeted push delivery without changing the constructor signature.
+func (h *UserBarkHandler) SetSettingService(settingService *service.SettingService) {
+	if h == nil {
+		return
+	}
+	h.settingService = settingService
+	if h.service != nil && settingService != nil {
+		h.service.SetUserPushEnabledChecker(settingService.IsBarkNotifyEnabled)
+	}
+}
+
+func (h *UserBarkHandler) ensureBarkEnabledForCaller(c *gin.Context) bool {
+	if h == nil || h.settingService == nil {
+		return true
+	}
+	// Primary/admin wallet security settings (CryptoView) continue to allow admins
+	// to configure wallet owner Bark alerts even when end-user Bark notifications are disabled.
+	if role, ok := middleware2.GetUserRoleFromContext(c); ok && role == service.RoleAdmin {
+		return true
+	}
+	enabled, err := h.settingService.IsBarkNotifyEnabled(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return false
+	}
+	if !enabled {
+		response.ErrorWithDetails(c, http.StatusForbidden, "Bark push notifications are disabled", "BARK_NOTIFY_DISABLED", nil)
+		return false
+	}
+	return true
 }
 
 // GetBarkSettings returns the configuration status.
@@ -41,6 +75,9 @@ func (h *UserBarkHandler) GetBarkSettings(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if !h.ensureBarkEnabledForCaller(c) {
 		return
 	}
 	configured, enabled, err := h.service.Status(c.Request.Context(), subject.UserID)
@@ -61,6 +98,9 @@ func (h *UserBarkHandler) UpdateBarkSettings(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if !h.ensureBarkEnabledForCaller(c) {
 		return
 	}
 	var req struct {

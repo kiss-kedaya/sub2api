@@ -355,13 +355,14 @@ const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
 const flagTeams = makeSidebarFlag(FeatureFlags.teams)
 const flagSubsite = makeSidebarFlag(FeatureFlags.subsite)
+const flagAITools = makeSidebarFlag(FeatureFlags.aiTools)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagInvoice = makeSidebarFlag(FeatureFlags.invoice)
 const flagAdminInvoice = () => flagAdminPayment() && flagInvoice()
-const flagBatchImageAccess = () => canUseBatchImage.value
+const flagBatchImageAccess = () => flagAITools() && canUseBatchImage.value
 const flagCcsImportVisible = () => appStore.cachedPublicSettings?.hide_ccs_import_button !== true
 const flagSubsiteOwner = () =>
   flagSubsite() && !isSubsite.value && !authStore.isSubsiteUser && ownsSubsite.value && !showSubsiteSecondaryEntry.value
@@ -481,7 +482,7 @@ function buildUserNavItems(): NavItem[] {
     },
   ]
   const toolItems: NavItem[] = [
-    { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame' },
+    { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
     { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
   ]
@@ -562,7 +563,7 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-tools',
       label: t('nav.sectionTools'),
       items: [
-        { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame' },
+        { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
         { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
         { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
       ],
@@ -1120,7 +1121,9 @@ watch(showSidebarBalanceCard, (visible) => {
 })
 
 onMounted(() => {
-  void refreshBatchImageAccess()
+  if (isFeatureFlagEnabled(FeatureFlags.aiTools)) {
+    void refreshBatchImageAccess()
+  }
   if (isFeatureFlagEnabled(FeatureFlags.subsite)) {
     void refreshSubsiteOwnerAccess()
     if (authStore.user && !authStore.isAdminObserver && !isSubsite.value && !authStore.isSubsiteUser && !ownsSubsite.value) {

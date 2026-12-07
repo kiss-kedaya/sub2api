@@ -1041,4 +1041,38 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(adminMenu.find('[data-to="/admin/teams"]').exists()).toBe(true)
     adminWrapper.unmount()
   })
+
+  it('hides AI tool entries when ai_tools_enabled is false while keeping teams controlled by teams_enabled', async () => {
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSimpleMode = false
+    sidebarAuthState.user = { id: 900201, role: 'user', email: 'u@example.test', username: 'u' }
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      ai_tools_enabled: false,
+      teams_enabled: true,
+      custom_menu_items: [],
+    }
+
+    const { wrapper: withTeams } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(withTeams.find('[data-to="/infinite-canvas"]').exists()).toBe(false)
+    expect(withTeams.find('[data-to="/batch-image"]').exists()).toBe(false)
+    expect(withTeams.find('[data-to="/teams"]').exists()).toBe(true)
+    withTeams.unmount()
+
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      ai_tools_enabled: false,
+      teams_enabled: false,
+      custom_menu_items: [],
+    }
+    const { wrapper: withoutTeams } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(withoutTeams.find('[data-to="/infinite-canvas"]').exists()).toBe(false)
+    expect(withoutTeams.find('[data-to="/batch-image"]').exists()).toBe(false)
+    expect(withoutTeams.find('[data-to="/teams"]').exists()).toBe(false)
+    expect(withoutTeams.find('[data-value="#section-tools"]').exists()).toBe(false)
+    withoutTeams.unmount()
+  })
 })

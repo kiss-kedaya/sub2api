@@ -727,3 +727,42 @@ func TestPersonalAPIKeyAuth_ConflictingAuthHeadersRejected(t *testing.T) {
 	require.Equal(t, http.StatusOK, wDecoy.Code)
 	require.Contains(t, wDecoy.Body.String(), `"user_id":20`)
 }
+
+type disabledPersonalKeyAuthStub struct {
+	err       error
+	callCount int
+}
+
+func (s *disabledPersonalKeyAuthStub) Authenticate(_ context.Context, _, _ string) (*service.UserPersonalAPIKey, error) {
+	s.callCount++
+	return nil, s.err
+}
+
+func TestPersonalAPIKeyAuth_DisabledByFeatureToggleReturns403WithoutLockout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	authStub := &disabledPersonalKeyAuthStub{err: service.ErrUserPersonalAPIKeyDisabled}
+	users := &stubJWTUserReader{users: map[int64]*service.User{}}
+	guard := newPersonalAPIKeyInvalidGuard(rdb)
+
+	r := gin.New()
+	r.Use(jwtAuthWithPersonalKey(nil, users, nil, nil, nil, authStub, guard))
+	r.GET("/api/v1/keys", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	rawKey := testValidPersonalKey()
+	// Repeated requests while globally disabled must consistently return 403 PERSONAL_API_KEY_DISABLED
+	// and never burn the IP's invalid-key brute-force lockout budget.
+	for i := 0; i < service.UserPersonalAPIKeyInvalidIPMaxAttempts+5; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/keys", nil)
+		req.RemoteAddr = "198.51.100.88:2000"
+		req.Header.Set("Authorization", "Bearer "+rawKey)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusForbidden, w.Code, "attempt %d", i+1)
+		require.Contains(t, w.Body.String(), "PERSONAL_API_KEY_DISABLED")
+	}
+	require.Equal(t, service.UserPersonalAPIKeyInvalidIPMaxAttempts+5, authStub.callCount)
+}

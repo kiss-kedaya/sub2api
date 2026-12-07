@@ -309,3 +309,72 @@ func TestKeyVerificationGuard_PersonalAPIKeyForbidden(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrAPIKeyNotFound)
 	require.False(t, cTeamAllowed.GetBool(service.ApiKeyVerificationGuardPassedKey))
 }
+
+type featureToggleSettingRepoStub struct {
+	values map[string]string
+}
+
+func (r *featureToggleSettingRepoStub) Get(context.Context, string) (*service.Setting, error) {
+	return nil, service.ErrSettingNotFound
+}
+func (r *featureToggleSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
+	v, ok := r.values[key]
+	if !ok {
+		return "", service.ErrSettingNotFound
+	}
+	return v, nil
+}
+func (r *featureToggleSettingRepoStub) Set(context.Context, string, string) error { return nil }
+func (r *featureToggleSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+func (r *featureToggleSettingRepoStub) SetMultiple(context.Context, map[string]string) error {
+	return nil
+}
+func (r *featureToggleSettingRepoStub) GetAll(context.Context) (map[string]string, error) {
+	return r.values, nil
+}
+func (r *featureToggleSettingRepoStub) Delete(context.Context, string) error { return nil }
+
+func TestPersonalAPIKeyHandler_DisabledByFeatureToggleReturns403BeforeVerify(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &stubPersonalKeyRepoHandler{byUser: map[int64]*service.UserPersonalAPIKey{}}
+	settingSvc := service.NewSettingService(&featureToggleSettingRepoStub{
+		values: map[string]string{service.SettingKeyPersonalAPIKeyEnabled: "false"},
+	}, nil)
+	personalSvc := service.NewUserPersonalAPIKeyService(repo, settingSvc)
+
+	user := &service.User{ID: 88, Email: "ops@example.com", Status: service.StatusActive, SignupSource: "email"}
+	require.NoError(t, user.SetPassword("my-secret-pass"))
+	verifySvc := service.NewAPIKeyVerificationService(
+		&handlerVerifyUserRepo{user: user},
+		nil, nil, nil, nil,
+		newHandlerVerifyStore(),
+	)
+
+	h := NewAPIKeyHandler(nil, nil)
+	h.SetPersonalAPIKeyService(personalSvc)
+	h.SetVerificationService(verifySvc)
+	r := newPersonalAPIKeyTestRouter(h, 88)
+
+	for _, tc := range []struct {
+		method string
+		body   string
+	}{
+		{http.MethodGet, ""},
+		{http.MethodPost, `{}`},
+		{http.MethodPut, `{"allow_api_key_write":true}`},
+		{http.MethodDelete, ""},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, "/api/v1/user/personal-api-key", bytes.NewBufferString(tc.body)))
+		require.Equal(t, http.StatusForbidden, w.Code, "%s should fail with 403", tc.method)
+		require.Contains(t, w.Body.String(), "PERSONAL_API_KEY_DISABLED", "%s response=%s", tc.method, w.Body.String())
+	}
+}

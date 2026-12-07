@@ -608,7 +608,11 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 		AllowUserViewErrorRequests: settings.AllowUserViewErrorRequests,
 		UsageUserRankingEnabled:    settings.UsageUserRankingEnabled,
 
-		TeamsEnabled: settings.TeamsEnabled,
+		TeamsEnabled:                    settings.TeamsEnabled,
+		AIToolsEnabled:                  settings.AIToolsEnabled,
+		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
+		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
+		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
 
 		ThemePrimary:     settings.SiteTheme.Primary,
 		ThemeNeutral:     settings.SiteTheme.Neutral,

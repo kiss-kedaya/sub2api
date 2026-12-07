@@ -149,6 +149,26 @@ export const FeatureFlags = {
     mode: 'opt-out',
     label: 'Teams',
   }),
+  aiTools: defineFlag({
+    key: 'ai_tools_enabled',
+    mode: 'opt-out',
+    label: 'AI Tools',
+  }),
+  personalApiKey: defineFlag({
+    key: 'personal_api_key_enabled',
+    mode: 'opt-out',
+    label: 'Personal API Key',
+  }),
+  apiKeyCreateVerification: defineFlag({
+    key: 'api_key_create_verification_enabled',
+    mode: 'opt-out',
+    label: 'API Key Create Verification',
+  }),
+  barkNotify: defineFlag({
+    key: 'bark_notify_enabled',
+    mode: 'opt-out',
+    label: 'Bark Push Notifications',
+  }),
   invoice: defineFlag({
     key: 'invoice_enabled',
     mode: 'opt-in',

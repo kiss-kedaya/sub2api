@@ -889,4 +889,8 @@ export const settings: PublicSettings = {
   subsite_enabled: true,
   subsite_self_apply_enabled: true,
   teams_enabled: true,
+  ai_tools_enabled: true,
+  personal_api_key_enabled: true,
+  api_key_create_verification_enabled: true,
+  bark_notify_enabled: true,
 }

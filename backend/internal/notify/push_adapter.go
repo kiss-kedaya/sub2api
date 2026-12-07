@@ -32,9 +32,14 @@ func (a *PushAdapter) PushToAdmins(ctx context.Context, title, body, group strin
 	return a.publish(ctx, service.NotificationTargetAdmins, title, body, group)
 }
 
-// BarkReadyForUser reports whether the target user has an active, configured Bark device key.
+// BarkReadyForUser reports whether the target user has an active, configured Bark device key
+// and user-targeted Bark push notifications are globally enabled.
 func (a *PushAdapter) BarkReadyForUser(ctx context.Context, userID int64) bool {
 	if a == nil || a.svc == nil || userID <= 0 {
+		return false
+	}
+	globalEnabled, err := a.svc.IsUserPushEnabled(ctx)
+	if err != nil || !globalEnabled {
 		return false
 	}
 	configured, enabled, err := a.svc.Status(ctx, userID)

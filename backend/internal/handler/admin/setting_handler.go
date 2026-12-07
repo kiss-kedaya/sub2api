@@ -442,11 +442,15 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 		AffiliateEnabled: settings.AffiliateEnabled,
 
-		AccountSchedulingThresholds: settings.AccountSchedulingThresholds,
-		AllowUserViewErrorRequests:  settings.AllowUserViewErrorRequests,
-		UsageUserRankingEnabled:     settings.UsageUserRankingEnabled,
-		TeamsEnabled:                settings.TeamsEnabled,
-		SubsiteEnabled:              settings.SubsiteEnabled,
+		AccountSchedulingThresholds:     settings.AccountSchedulingThresholds,
+		AllowUserViewErrorRequests:      settings.AllowUserViewErrorRequests,
+		UsageUserRankingEnabled:         settings.UsageUserRankingEnabled,
+		TeamsEnabled:                    settings.TeamsEnabled,
+		SubsiteEnabled:                  settings.SubsiteEnabled,
+		AIToolsEnabled:                  settings.AIToolsEnabled,
+		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
+		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
+		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)

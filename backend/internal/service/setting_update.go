@@ -595,6 +595,10 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyUsageUserRankingEnabled] = strconv.FormatBool(settings.UsageUserRankingEnabled)
 	updates[SettingKeyTeamsEnabled] = strconv.FormatBool(settings.TeamsEnabled)
 	updates[SettingKeySubsiteEnabled] = strconv.FormatBool(settings.SubsiteEnabled)
+	updates[SettingKeyAIToolsEnabled] = strconv.FormatBool(settings.AIToolsEnabled)
+	updates[SettingKeyPersonalAPIKeyEnabled] = strconv.FormatBool(settings.PersonalAPIKeyEnabled)
+	updates[SettingKeyAPIKeyCreateVerificationEnabled] = strconv.FormatBool(settings.APIKeyCreateVerificationEnabled)
+	updates[SettingKeyBarkNotifyEnabled] = strconv.FormatBool(settings.BarkNotifyEnabled)
 
 	return updates, nil
 }

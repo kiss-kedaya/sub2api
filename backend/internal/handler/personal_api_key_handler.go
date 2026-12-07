@@ -87,6 +87,10 @@ func (h *APIKeyHandler) CreateOrRegeneratePersonalAPIKey(c *gin.Context) {
 	if svc == nil {
 		return
 	}
+	if err := svc.EnsureEnabled(c.Request.Context()); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 
 	var req createPersonalAPIKeyRequest
 	if c.Request != nil && c.Request.Body != nil && c.Request.Body != http.NoBody {
@@ -162,6 +166,10 @@ func (h *APIKeyHandler) UpdatePersonalAPIKeyPermissions(c *gin.Context) {
 	}
 	svc := h.requirePersonalAPIKeyService(c)
 	if svc == nil {
+		return
+	}
+	if err := svc.EnsureEnabled(c.Request.Context()); err != nil {
+		response.ErrorFrom(c, err)
 		return
 	}
 

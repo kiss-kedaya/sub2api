@@ -325,6 +325,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
+      requiresAITools: true,
       title: 'Batch Image Guide',
       titleKey: 'batchImageGuide.title',
       descriptionKey: 'batchImageGuide.description'
@@ -337,6 +338,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
+      requiresAITools: true,
       title: 'Infinite Canvas',
       titleKey: 'infiniteCanvas.title',
       descriptionKey: 'infiniteCanvas.description'

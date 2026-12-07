@@ -157,3 +157,114 @@ func TestBarkHTTPOptInStillEnforcesHTTPS(t *testing.T) {
 		})
 	}
 }
+
+type barkToggleSettingRepoStub struct {
+	values map[string]string
+}
+
+func (r *barkToggleSettingRepoStub) Get(context.Context, string) (*service.Setting, error) {
+	return nil, service.ErrSettingNotFound
+}
+func (r *barkToggleSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
+	v, ok := r.values[key]
+	if !ok {
+		return "", service.ErrSettingNotFound
+	}
+	return v, nil
+}
+func (r *barkToggleSettingRepoStub) Set(context.Context, string, string) error { return nil }
+func (r *barkToggleSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+func (r *barkToggleSettingRepoStub) SetMultiple(context.Context, map[string]string) error {
+	return nil
+}
+func (r *barkToggleSettingRepoStub) GetAll(context.Context) (map[string]string, error) {
+	return r.values, nil
+}
+func (r *barkToggleSettingRepoStub) Delete(context.Context, string) error { return nil }
+
+func TestBarkHandler_DisabledByFeatureToggleBlocksUsersAllowsAdmin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// 1. Regular user is rejected with 403 BARK_NOTIFY_DISABLED without hitting DB.
+	{
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		h := NewUserBarkHandler(notify.NewUserBarkService(db, barkContractEncryptor{}), nil, nil)
+		h.SetSettingService(service.NewSettingService(&barkToggleSettingRepoStub{
+			values: map[string]string{service.SettingKeyBarkNotifyEnabled: "false"},
+		}, nil))
+
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+			c.Set(string(middleware.ContextKeyUserRole), service.RoleUser)
+			c.Next()
+		})
+		r.GET("/user/bark", h.GetBarkSettings)
+		r.PUT("/user/bark", h.UpdateBarkSettings)
+
+		wGet := httptest.NewRecorder()
+		r.ServeHTTP(wGet, httptest.NewRequest(http.MethodGet, "https://example.test/user/bark", nil))
+		require.Equal(t, http.StatusForbidden, wGet.Code)
+		require.Contains(t, wGet.Body.String(), "BARK_NOTIFY_DISABLED")
+
+		wPut := httptest.NewRecorder()
+		r.ServeHTTP(wPut, httptest.NewRequest(http.MethodPut, "https://example.test/user/bark", strings.NewReader(`{"enabled":true}`)))
+		require.Equal(t, http.StatusForbidden, wPut.Code)
+		require.Contains(t, wPut.Body.String(), "BARK_NOTIFY_DISABLED")
+		require.NoError(t, mock.ExpectationsWereMet())
+	}
+
+	// 2. Primary/admin user remains allowed so /admin/crypto wallet alerts continue to function.
+	{
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`SELECT bark_device_key_encrypted, bark_notify_enabled FROM users WHERE id = \$1`).
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"bark_device_key_encrypted", "bark_notify_enabled"}).AddRow("cipher:admin-key", true))
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT bark_device_key_encrypted,bark_notify_enabled FROM users`).
+			WithArgs(int64(1)).
+			WillReturnRows(sqlmock.NewRows([]string{"key", "enabled"}).AddRow("", false))
+		mock.ExpectExec(`UPDATE users SET bark_device_key_encrypted`).
+			WithArgs("cipher:admin-new-key", true, int64(1)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		h := NewUserBarkHandler(notify.NewUserBarkService(db, barkContractEncryptor{}), nil, nil)
+		h.SetSettingService(service.NewSettingService(&barkToggleSettingRepoStub{
+			values: map[string]string{service.SettingKeyBarkNotifyEnabled: "false"},
+		}, nil))
+
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+			c.Set(string(middleware.ContextKeyUserRole), service.RoleAdmin)
+			c.Next()
+		})
+		r.GET("/user/bark", h.GetBarkSettings)
+		r.PUT("/user/bark", h.UpdateBarkSettings)
+
+		wGet := httptest.NewRecorder()
+		r.ServeHTTP(wGet, httptest.NewRequest(http.MethodGet, "https://example.test/user/bark", nil))
+		require.Equal(t, http.StatusOK, wGet.Code, wGet.Body.String())
+		require.Contains(t, wGet.Body.String(), `"configured":true`)
+
+		wPut := httptest.NewRecorder()
+		r.ServeHTTP(wPut, httptest.NewRequest(http.MethodPut, "https://example.test/user/bark", strings.NewReader(`{"device_key":"admin-new-key","enabled":true}`)))
+		require.Equal(t, http.StatusOK, wPut.Code, wPut.Body.String())
+		require.NoError(t, mock.ExpectationsWereMet())
+	}
+}

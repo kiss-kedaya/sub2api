@@ -333,6 +333,18 @@ type SystemSettings struct {
 
 	// 分站功能开关（默认开启，兼容已有现网分站）
 	SubsiteEnabled bool
+
+	// AI 工具入口开关（无限画布 / 批量生图，默认开启）
+	AIToolsEnabled bool
+
+	// 个人接口密钥开关（默认开启）
+	PersonalAPIKeyEnabled bool
+
+	// 创建 API Key 身份验证开关（默认开启）
+	APIKeyCreateVerificationEnabled bool
+
+	// 用户端 Bark 推送通知开关（默认开启）
+	BarkNotifyEnabled bool
 }
 
 type DefaultSubscriptionSetting struct {
@@ -442,6 +454,18 @@ type PublicSettings struct {
 
 	// 团队协作功能开关（默认开启）
 	TeamsEnabled bool `json:"teams_enabled"`
+
+	// AI 工具入口开关（默认开启）
+	AIToolsEnabled bool `json:"ai_tools_enabled"`
+
+	// 个人接口密钥开关（默认开启）
+	PersonalAPIKeyEnabled bool `json:"personal_api_key_enabled"`
+
+	// 创建 API Key 身份验证开关（默认开启）
+	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
+
+	// 用户端 Bark 推送通知开关（默认开启）
+	BarkNotifyEnabled bool `json:"bark_notify_enabled"`
 
 	// 站点主题（只读公开；写入见 UpdateSiteTheme）
 	SiteTheme SiteThemeSettings
