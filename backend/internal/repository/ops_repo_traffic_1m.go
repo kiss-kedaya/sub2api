@@ -1002,3 +1002,108 @@ FROM usage_logs ul
 	dst.add(durCount, durSum, durMax, durHist, ttftCount, ttftSum, ttftMax, ttftHist)
 	return nil
 }
+
+// GetGateway5xxRateSnapshot reads gateway_5xx_rate numerator (gateway_5xx) and
+// denominator (request_count_sla = success_count + error_count_sla) inside a
+// single PostgreSQL REPEATABLE READ READ ONLY transaction so both reflect one
+// consistent committed snapshot.
+func (r *opsRepository) GetGateway5xxRateSnapshot(
+	ctx context.Context,
+	start, end time.Time,
+	platform string,
+	groupID *int64,
+) (*service.OpsGateway5xxRateSnapshot, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("nil ops repository")
+	}
+	if !end.After(start) {
+		return nil, fmt.Errorf("invalid gateway_5xx_rate window: start=%s end=%s", start, end)
+	}
+	s := start.UTC()
+	e := end.UTC()
+	filter := &service.OpsDashboardFilter{
+		StartTime: s,
+		EndTime:   e,
+		Platform:  strings.TrimSpace(platform),
+		GroupID:   groupID,
+	}
+
+	var result *service.OpsGateway5xxRateSnapshot
+	if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+		var (
+			successCount  int64
+			errorCountSLA int64
+			gateway5xx    int64
+			upstream5xx   int64
+		)
+
+		addRawRange := func(rs, re time.Time) error {
+			rSuccess, _, err := snap.queryUsageCounts(ctx, filter, rs, re)
+			if err != nil {
+				return err
+			}
+			where, args, _ := buildErrorWhere(filter, rs, re, 1)
+			q := `
+SELECT
+  COALESCE(COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 400 AND NOT is_business_limited AND NOT (COALESCE(error_owner, '') = 'client' AND COALESCE(status_code, 0) < 500)), 0) AS error_sla,
+  COALESCE(COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 500 AND COALESCE(error_source, '') <> 'upstream_http'), 0) AS gateway_5xx,
+  COALESCE(COUNT(*) FILTER (WHERE COALESCE(status_code, 0) >= 500 AND COALESCE(error_source, '') = 'upstream_http'), 0) AS upstream_5xx
+FROM ops_error_logs
+` + where
+			var rErrSLA, rGateway5xx, rUpstream5xx int64
+			if err := snap.querier().QueryRowContext(ctx, q, args...).Scan(&rErrSLA, &rGateway5xx, &rUpstream5xx); err != nil {
+				return err
+			}
+			successCount += rSuccess
+			errorCountSLA += rErrSLA
+			gateway5xx += rGateway5xx
+			upstream5xx += rUpstream5xx
+			return nil
+		}
+
+		win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, s, e, true)
+		if err != nil {
+			return err
+		}
+		if ok {
+			scopeWhere, scopeArgs, _ := buildOpsTraffic1mScopeWhere(filter.Platform, filter.GroupID, win.rollupStart, win.rollupEnd, 1)
+			q := `
+SELECT
+  COALESCE(SUM(success_count), 0)::bigint,
+  COALESCE(SUM(error_count_sla), 0)::bigint,
+  COALESCE(SUM(gateway_5xx_count), 0)::bigint,
+  COALESCE(SUM(upstream_5xx_count), 0)::bigint
+FROM ops_traffic_metrics_1m
+WHERE ` + scopeWhere
+			if err := snap.querier().QueryRowContext(ctx, q, scopeArgs...).Scan(
+				&successCount, &errorCountSLA, &gateway5xx, &upstream5xx,
+			); err != nil {
+				return err
+			}
+			if win.hasRawHead() {
+				if err := addRawRange(win.start, win.rollupStart); err != nil {
+					return err
+				}
+			}
+			if win.hasRawTail() {
+				if err := addRawRange(win.rollupEnd, win.end); err != nil {
+					return err
+				}
+			}
+		} else {
+			if err := addRawRange(s, e); err != nil {
+				return err
+			}
+		}
+
+		result = &service.OpsGateway5xxRateSnapshot{
+			RequestCountSLA: successCount + errorCountSLA,
+			Gateway5xx:      gateway5xx,
+			Upstream5xx:     upstream5xx,
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

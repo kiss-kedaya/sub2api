@@ -69,11 +69,13 @@ func (s *SettingService) PublicSettingsCacheToken(ctx context.Context) (repoVers
 		if secSvc, ok := s.subsiteSecurityReader.(*SubsiteSecurityService); ok && secSvc != nil {
 			localGen := strconv.FormatUint(secSvc.currentLocalGen(), 10)
 			if secSvc.versionStore != nil {
-				if distVer, hasDist := secSvc.versionStore.GetVersion(ctx, tenant.ID); hasDist && distVer != "" {
-					subsiteSecToken = localGen + ":" + distVer
-				} else {
-					subsiteSecToken = localGen
+				distVer, hasDist := secSvc.versionStore.GetVersion(ctx, tenant.ID)
+				if !hasDist || distVer == "" {
+					// Fail closed when Redis versionStore is unavailable so cross-instance
+					// subsite security mutations cannot be masked by stale local snapshots.
+					return repoVersion, "", false
 				}
+				subsiteSecToken = localGen + ":" + distVer
 			} else {
 				subsiteSecToken = localGen
 			}
@@ -241,10 +243,6 @@ func marshalLoginAgreementDocuments(docs []LoginAgreementDocument) (string, erro
 	return string(b), nil
 }
 
-func buildLoginAgreementRevision(updatedAt string, docs []LoginAgreementDocument) string {
-	return buildLoginAgreementRevisionNormalized(strings.TrimSpace(updatedAt), normalizeLoginAgreementDocuments(docs))
-}
-
 func buildLoginAgreementRevisionNormalized(trimmedUpdatedAt string, normalized []LoginAgreementDocument) string {
 	payload, err := json.Marshal(struct {
 		UpdatedAt string                   `json:"updated_at"`
@@ -299,6 +297,15 @@ func (s *SettingService) GetFrontendURL(ctx context.Context) string {
 
 // GetPublicSettings 获取公开设置（无需登录）
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
+	pub, _, err := s.GetPublicSettingsWithMeta(ctx)
+	return pub, err
+}
+
+// GetPublicSettingsWithMeta 获取公开设置并返回是否因辅助依赖故障触发降级。
+// degraded 为 true 时（例如分站安全配置瞬时查库失败触发 fail-closed），调用方不得
+// 写入本地快照缓存，也不应下发 public max-age 缓存头。
+func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*PublicSettings, bool, error) {
+	degraded := false
 	keys := []string{
 		SettingKeyRegistrationEnabled,
 		SettingKeyEmailVerifyEnabled,
@@ -395,7 +402,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 	settings, err := s.settingRepo.GetMultiple(ctx, keys)
 	if err != nil {
-		return nil, fmt.Errorf("get public settings: %w", err)
+		return nil, false, fmt.Errorf("get public settings: %w", err)
 	}
 
 	linuxDoEnabled := false
@@ -642,6 +649,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		if s.subsiteSecurityReader != nil {
 			sec, secErr := s.subsiteSecurityReader.GetPublicSecurity(ctx, tenant.ID)
 			if secErr != nil || sec == nil {
+				degraded = true
 				if secErr != nil {
 					slog.Warn("failed to load subsite public security settings", "subsite_id", tenant.ID, "error", secErr)
 					pub.PasswordResetEnabled = false
@@ -781,7 +789,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		}
 	}
 
-	return pub, nil
+	return pub, degraded, nil
 }
 
 // channelMonitorIntervalMin / channelMonitorIntervalMax bound the default interval

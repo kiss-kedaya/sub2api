@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -21,17 +20,32 @@ import (
 const defaultPlazaAnonSnapshotTTL = 30 * time.Second
 
 type plazaAnonCacheKey struct {
-	tenantKey    string
-	tenantDomain string
-	tenantDesc   string
-	mainDesc     string
-	plazaVersion uint64
-	gqcVersion   uint64
+	tenantKey         string
+	tenantDomain      string
+	tenantDesc        string
+	mainDesc          string
+	plazaVersion      uint64
+	gqcVersion        uint64
+	subsitePricingGen uint64
+	subsiteTenantGen  uint64
 }
 
 func (k plazaAnonCacheKey) flightKey() string {
-	return fmt.Sprintf("%s|%s|%d|%d|%s|%s",
-		k.tenantKey, k.tenantDomain, k.plazaVersion, k.gqcVersion, k.tenantDesc, k.mainDesc)
+	return buildUnambiguousFlightKey(
+		k.tenantKey,
+		k.tenantDomain,
+		strconv.FormatUint(k.plazaVersion, 10),
+		strconv.FormatUint(k.gqcVersion, 10),
+		strconv.FormatUint(k.subsitePricingGen, 10),
+		strconv.FormatUint(k.subsiteTenantGen, 10),
+		k.tenantDesc,
+		k.mainDesc,
+	)
+}
+
+type plazaAnonBuildResult struct {
+	snap     *precompressedJSONSnapshot
+	degraded bool
 }
 
 type cachedPlazaSnapshot struct {
@@ -99,19 +113,30 @@ func (h *ModelPlazaHandler) gqcStatusesVersion() uint64 {
 	return h.gqcService.StatusesCacheVersion()
 }
 
+func (h *ModelPlazaHandler) subsitePlazaVersions() (uint64, uint64) {
+	if h == nil || h.apiKeyService == nil {
+		return 0, 0
+	}
+	return h.apiKeyService.SubsitePlazaCacheVersions()
+}
+
 func buildPlazaAnonCacheKey(
 	tenant *service.SubsiteTenant,
 	mainDescription string,
 	plazaVersion uint64,
 	gqcVersion uint64,
+	subsitePricingGen uint64,
+	subsiteTenantGen uint64,
 ) plazaAnonCacheKey {
 	if tenant != nil && tenant.IsActive() {
 		return plazaAnonCacheKey{
-			tenantKey:    "subsite:" + strconv.FormatInt(tenant.ID, 10),
-			tenantDomain: strings.TrimSpace(tenant.Domain),
-			tenantDesc:   tenant.ModelPlazaDescription,
-			plazaVersion: plazaVersion,
-			gqcVersion:   gqcVersion,
+			tenantKey:         "subsite:" + strconv.FormatInt(tenant.ID, 10),
+			tenantDomain:      strings.TrimSpace(tenant.Domain),
+			tenantDesc:        tenant.ModelPlazaDescription,
+			plazaVersion:      plazaVersion,
+			gqcVersion:        gqcVersion,
+			subsitePricingGen: subsitePricingGen,
+			subsiteTenantGen:  subsiteTenantGen,
 		}
 	}
 	return plazaAnonCacheKey{
@@ -142,9 +167,12 @@ func (h *ModelPlazaHandler) setCachedAnonSnapshot(key plazaAnonCacheKey, snap *p
 		h.anonCache = make(map[plazaAnonCacheKey]*cachedPlazaSnapshot, 8)
 	} else if len(h.anonCache) >= defaultPublicSnapshotCacheMaxEntries {
 		for existingKey, existing := range h.anonCache {
+			staleSubsite := existingKey.tenantKey != "main" && key.tenantKey != "main" &&
+				(existingKey.subsitePricingGen != key.subsitePricingGen || existingKey.subsiteTenantGen != key.subsiteTenantGen)
 			if existing == nil || !now.Before(existing.expiresAt) ||
 				existingKey.plazaVersion != key.plazaVersion ||
-				existingKey.gqcVersion != key.gqcVersion {
+				existingKey.gqcVersion != key.gqcVersion ||
+				staleSubsite {
 				delete(h.anonCache, existingKey)
 			}
 		}
@@ -280,6 +308,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 
 	middleware.AppendVaryHeader(c, "Host")
 	middleware.AppendVaryHeader(c, "Authorization")
+	middleware.AppendVaryHeader(c, "X-API-Key")
 	middleware.AppendVaryHeader(c, "Accept-Encoding")
 
 	ctx := c.Request.Context()
@@ -292,7 +321,11 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		if ttl > 0 && h.plazaService.CacheEnabled() {
 			plazaVer := h.plazaService.CacheVersion()
 			gqcVer := h.gqcStatusesVersion()
-			key := buildPlazaAnonCacheKey(tenant, rt.Description, plazaVer, gqcVer)
+			var subsitePricingGen, subsiteTenantGen uint64
+			if tenant != nil && tenant.IsActive() {
+				subsitePricingGen, subsiteTenantGen = h.subsitePlazaVersions()
+			}
+			key := buildPlazaAnonCacheKey(tenant, rt.Description, plazaVer, gqcVer, subsitePricingGen, subsiteTenantGen)
 			now := h.clock()
 			if snap, ok := h.getCachedAnonSnapshot(key, now); ok {
 				c.Header("Cache-Control", "public, max-age=30")
@@ -301,7 +334,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 			}
 			ch := h.anonCacheSF.DoChan(key.flightKey(), func() (any, error) {
 				if snap, ok := h.getCachedAnonSnapshot(key, h.clock()); ok {
-					return snap, nil
+					return plazaAnonBuildResult{snap: snap}, nil
 				}
 				loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPublicSnapshotBuildLoadTimeout)
 				defer cancel()
@@ -313,12 +346,19 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 				if snapErr != nil {
 					return nil, snapErr
 				}
+				subsiteVersionsUnchanged := true
+				if tenant != nil && tenant.IsActive() {
+					afterSubsitePricingGen, afterSubsiteTenantGen := h.subsitePlazaVersions()
+					subsiteVersionsUnchanged = afterSubsitePricingGen == subsitePricingGen &&
+						afterSubsiteTenantGen == subsiteTenantGen
+				}
 				if !degraded &&
+					subsiteVersionsUnchanged &&
 					h.plazaService.CacheVersion() == plazaVer &&
 					h.gqcStatusesVersion() == gqcVer {
 					h.setCachedAnonSnapshot(key, snap, h.clock(), ttl)
 				}
-				return snap, nil
+				return plazaAnonBuildResult{snap: snap, degraded: degraded}, nil
 			})
 			select {
 			case <-ctx.Done():
@@ -329,23 +369,31 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 					response.ErrorFrom(c, res.Err)
 					return
 				}
-				snap, ok := res.Val.(*precompressedJSONSnapshot)
-				if !ok || snap == nil {
+				built, ok := res.Val.(plazaAnonBuildResult)
+				if !ok || built.snap == nil {
 					response.InternalError(c, "Failed to build model plaza snapshot")
 					return
 				}
-				c.Header("Cache-Control", "public, max-age=30")
-				writePrecompressedJSONSnapshot(c, snap)
+				if built.degraded {
+					c.Header("Cache-Control", "no-store")
+				} else {
+					c.Header("Cache-Control", "public, max-age=30")
+				}
+				writePrecompressedJSONSnapshot(c, built.snap)
 				return
 			}
 		}
 
-		payload, _, err := h.buildAnonymousPlazaResponse(ctx, rt, tenant)
+		payload, degraded, err := h.buildAnonymousPlazaResponse(ctx, rt, tenant)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		c.Header("Cache-Control", "public, max-age=30")
+		if degraded {
+			c.Header("Cache-Control", "no-store")
+		} else {
+			c.Header("Cache-Control", "public, max-age=30")
+		}
 		writeDynamicJSONWithETagAndGzip(c, payload)
 		return
 	}
@@ -445,7 +493,45 @@ func (h *ModelPlazaHandler) buildAnonymousPlazaResponse(
 	if err := g.Wait(); err != nil {
 		return modelPlazaResponse{}, false, err
 	}
-	return h.assemblePlazaResponse(ctx, rt, tenant, 0, groups, nil, false, nil, qualityStatuses), gqcDegraded, nil
+
+	var hasSelfOpForTenant, hasPlatformGroup bool
+	if h.apiKeyService != nil && tenant != nil && tenant.IsActive() {
+		for i := range groups {
+			pg := &groups[i]
+			if pg.IsExclusive || pg.SubscriptionType == service.SubscriptionTypeSubscription {
+				continue
+			}
+			if pg.SubsiteID != nil && *pg.SubsiteID > 0 {
+				if *pg.SubsiteID == tenant.ID {
+					hasSelfOpForTenant = true
+				}
+			} else {
+				hasPlatformGroup = true
+			}
+		}
+	}
+	subsitePricingOK, subsiteDistOK := true, true
+	if hasSelfOpForTenant || hasPlatformGroup {
+		subsitePricingOK, subsiteDistOK = h.apiKeyService.CheckSubsiteAnonymousPlazaHealth(ctx, tenant, hasPlatformGroup)
+	}
+	subsiteDegraded := !subsitePricingOK || !subsiteDistOK
+	effectiveGroups := groups
+	if !subsitePricingOK {
+		// Pricing snapshot failed: OverlaySubsiteGroupForTenant would fail-closed on
+		// every group; short-circuit to avoid repeating the failing DB lookup per group.
+		effectiveGroups = nil
+	} else if !subsiteDistOK && tenant != nil && tenant.IsActive() {
+		// Distributable-groups map failed: keep only this subsite's own self-operated
+		// groups without repeating the failing lookup across platform groups.
+		filtered := make([]service.PlazaGroup, 0, len(groups))
+		for i := range groups {
+			if groups[i].SubsiteID != nil && *groups[i].SubsiteID == tenant.ID {
+				filtered = append(filtered, groups[i])
+			}
+		}
+		effectiveGroups = filtered
+	}
+	return h.assemblePlazaResponse(ctx, rt, tenant, 0, effectiveGroups, nil, false, nil, qualityStatuses), gqcDegraded || subsiteDegraded, nil
 }
 
 func (h *ModelPlazaHandler) assemblePlazaResponse(

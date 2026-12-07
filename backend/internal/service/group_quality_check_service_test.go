@@ -377,9 +377,9 @@ func TestGroupQualityCheckService_ListGroupStatuses_CachesWithSingleflightAndInv
 		listDelay:                 25 * time.Millisecond,
 	}
 	svc := NewGroupQualityCheckService(repo, nil)
-	var currentTime atomic.Value
-	currentTime.Store(now)
-	svc.now = func() time.Time { return currentTime.Load().(time.Time) }
+	var currentTime atomic.Pointer[time.Time]
+	currentTime.Store(&now)
+	svc.now = func() time.Time { return *currentTime.Load() }
 
 	// 1. Concurrent cold requests coalesce via singleflight into a single repo query.
 	const callers = 12
@@ -431,7 +431,8 @@ func TestGroupQualityCheckService_ListGroupStatuses_CachesWithSingleflightAndInv
 	require.Equal(t, int64(2), repo.listAllCalls.Load(), "SetGroupEnabled must invalidate cache immediately")
 
 	// 4. Advancing clock beyond 30s TTL triggers a fresh load.
-	currentTime.Store(now.Add(31 * time.Second))
+	next := now.Add(31 * time.Second)
+	currentTime.Store(&next)
 	_, err = svc.ListGroupStatuses(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, int64(3), repo.listAllCalls.Load())

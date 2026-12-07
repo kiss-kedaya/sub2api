@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -48,6 +49,19 @@ const (
 	opsError5xxMaxWindow       = 6 * time.Hour
 	opsError5xxMinBucketSecond = 1
 )
+
+// OpsGateway5xxRateSnapshot 表示在同一事务快照内读取到的网关自产 5xx 分子与 SLA 样本分母。
+type OpsGateway5xxRateSnapshot struct {
+	RequestCountSLA int64
+	Gateway5xx      int64
+	Upstream5xx     int64
+}
+
+// OpsGateway5xxRateReader 是 OpsRepository 的可选扩展接口，供 gateway_5xx_rate 在单次
+// REPEATABLE READ 只读事务快照中原子读取分子与分母，避免跨快照拼接导致比率失真。
+type OpsGateway5xxRateReader interface {
+	GetGateway5xxRateSnapshot(ctx context.Context, start, end time.Time, platform string, groupID *int64) (*OpsGateway5xxRateSnapshot, error)
+}
 
 // OpsError5xxBucket 是 ops_error_logs 的 5xx 分源计数桶。
 type OpsError5xxBucket struct {
@@ -112,16 +126,8 @@ func computeGateway5xxRate(gateway5xx, requestCountSLA int64) (float64, bool) {
 	return rate, true
 }
 
-// opsGateway5xxRateMetricDetail 生成 gateway_5xx_rate 告警描述的口径提示。
-func opsGateway5xxRateMetricDetail(buckets []*OpsError5xxBucket, requestCountSLA int64, rate float64) string {
-	var upstream, gateway int64
-	for _, bucket := range buckets {
-		if bucket == nil {
-			continue
-		}
-		upstream += bucket.Upstream5xx
-		gateway += bucket.Gateway5xx
-	}
+// opsGateway5xxRateMetricDetailCounts 生成 gateway_5xx_rate 告警描述的口径提示。
+func opsGateway5xxRateMetricDetailCounts(gateway, upstream, requestCountSLA int64, rate float64) string {
 	return fmt.Sprintf(
 		"【网关自身 5xx 占比】窗口内 SLA 样本 %d 条，网关自产 5xx %d 条（占比 %.2f%%）；上游透传 5xx %d 条（error_source=upstream_http）与客户端 4xx 均不计入本指标",
 		requestCountSLA, gateway, rate, upstream,

@@ -392,9 +392,11 @@ func TestOpsError5xxMetricDetail_SourceDistribution(t *testing.T) {
 
 type opsEvalReplayRepo struct {
 	*opsRepoMock
-	rules         []*OpsAlertRule
-	systemMetrics *OpsSystemMetricsSnapshot
-	createdEvents []*OpsAlertEvent
+	rules          []*OpsAlertRule
+	systemMetrics  *OpsSystemMetricsSnapshot
+	createdEvents  []*OpsAlertEvent
+	activeEvents   map[int64]*OpsAlertEvent
+	resolvedEvents []int64
 
 	overviewCalls   atomic.Int64
 	latencyCalls    atomic.Int64
@@ -416,7 +418,13 @@ func (r *opsEvalReplayRepo) GetLatestSystemMetrics(context.Context, int) (*OpsSy
 	return r.systemMetrics, nil
 }
 
-func (r *opsEvalReplayRepo) GetActiveAlertEvent(context.Context, int64) (*OpsAlertEvent, error) {
+func (r *opsEvalReplayRepo) GetActiveAlertEvent(_ context.Context, ruleID int64) (*OpsAlertEvent, error) {
+	if r.activeEvents != nil {
+		if ev, ok := r.activeEvents[ruleID]; ok && ev != nil {
+			cp := *ev
+			return &cp, nil
+		}
+	}
 	return nil, nil
 }
 
@@ -428,7 +436,23 @@ func (r *opsEvalReplayRepo) CreateAlertEvent(_ context.Context, event *OpsAlertE
 	cp := *event
 	cp.ID = int64(len(r.createdEvents) + 1)
 	r.createdEvents = append(r.createdEvents, &cp)
+	if r.activeEvents == nil {
+		r.activeEvents = make(map[int64]*OpsAlertEvent)
+	}
+	r.activeEvents[cp.RuleID] = &cp
 	return &cp, nil
+}
+
+func (r *opsEvalReplayRepo) UpdateAlertEventStatus(_ context.Context, eventID int64, status string, _ *time.Time) error {
+	if status == OpsAlertStatusResolved {
+		r.resolvedEvents = append(r.resolvedEvents, eventID)
+		for ruleID, ev := range r.activeEvents {
+			if ev != nil && ev.ID == eventID {
+				delete(r.activeEvents, ruleID)
+			}
+		}
+	}
+	return nil
 }
 
 func (r *opsEvalReplayRepo) GetDashboardOverview(ctx context.Context, filter *OpsDashboardFilter) (*OpsDashboardOverview, error) {
@@ -583,9 +607,26 @@ func TestOpsGateway5xxRate_LowSampleGuardrail(t *testing.T) {
 		},
 	}
 	svcLow := &OpsAlertEvaluatorService{opsRepo: lowSampleRepo}
-	_, ok := svcLow.computeRuleMetric(context.Background(), &OpsAlertRule{ID: 1, MetricType: OpsMetricGateway5xxRate}, nil, start, end, "", nil)
-	require.False(t, ok, "总样本 49 < 50 必须跳过防误报")
-	require.Zero(t, lowSampleRepo.error5xxCalls.Load(), "低样本短路时不必再查 5xx 聚合")
+	_, ok := svcLow.computeRuleMetric(context.Background(), &OpsAlertRule{ID: 1, MetricType: OpsMetricGateway5xxRate, Operator: ">", Threshold: 10}, nil, start, end, "", nil)
+	require.False(t, ok, "总样本 49 < 50 且存在网关 5xx 必须跳过防误报")
+
+	// 低样本且网关 5xx 归零时，对上限规则（> 10）返回 0% 允许自动恢复；但对 0 会触发的规则（>= 0）仍跳过防误报。
+	zeroErrLowRepo := &opsEvalReplayRepo{
+		opsRepoMock: &opsRepoMock{},
+		overviewFn: func(_ context.Context, _ *OpsDashboardFilter) (*OpsDashboardOverview, error) {
+			return &OpsDashboardOverview{SuccessCount: 20, ErrorCountSLA: 0, RequestCountSLA: 20}, nil
+		},
+		error5xxFn: func(_ context.Context, s, _ time.Time, _ int, _ string, _ *int64) ([]*OpsError5xxBucket, error) {
+			return []*OpsError5xxBucket{{BucketStart: s, Gateway5xx: 0}}, nil
+		},
+	}
+	svcZeroLow := &OpsAlertEvaluatorService{opsRepo: zeroErrLowRepo}
+	valZero, okZero := svcZeroLow.computeRuleMetric(context.Background(), &OpsAlertRule{ID: 3, MetricType: OpsMetricGateway5xxRate, Operator: ">", Threshold: 10}, nil, start, end, "", nil)
+	require.True(t, okZero, "低样本但网关 5xx 归零时应返回 0% 允许自动恢复")
+	require.InDelta(t, 0.0, valZero, 0.0001)
+
+	_, okUnsafeOp := svcZeroLow.computeRuleMetric(context.Background(), &OpsAlertRule{ID: 4, MetricType: OpsMetricGateway5xxRate, Operator: ">=", Threshold: 0}, nil, start, end, "", nil)
+	require.False(t, okUnsafeOp, "0 会触发规则本身时绝不能经由低样本分支触发告警")
 
 	// 样本刚好等于 50：正常计算 6/50 = 12%。
 	okSampleRepo := &opsEvalReplayRepo{
@@ -732,4 +773,131 @@ func TestOpsAlertEvaluator_LatencyCacheSeparatesAutoAndRawFallback(t *testing.T)
 	require.Equal(t, int64(2), repo.latencyCalls.Load(), "1 次 Auto + 1 次 Raw（两条跨阈值规则共用同一次 Raw 结果）")
 	require.Equal(t, int64(1), repo.latencyRawCalls.Load())
 	require.Len(t, repo.createdEvents, 2, "精确回退值 2800ms 同时超过 2500 与 2600")
+}
+
+// 验证已 firing 的 gateway_5xx_rate P0 告警在切流止血（样本=0, 5xx=0）或进入夜间低流量
+// （样本=20, 5xx=0）时正常自动恢复，但在仍存在网关 5xx（样本=20, 5xx=5）时保持 firing 不误恢复。
+func TestOpsGateway5xxRate_AutoResolvesOnTrafficDrainAndQuietHealthyTraffic(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		recoverSamples int64
+	}{
+		{name: "traffic_drained_zero_samples", recoverSamples: 0},
+		{name: "quiet_healthy_low_traffic", recoverSamples: 20},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var phase atomic.Int32
+			repo := &opsEvalReplayRepo{
+				opsRepoMock: &opsRepoMock{},
+				rules: []*OpsAlertRule{
+					{
+						ID:               88,
+						Name:             "平台自产 5xx 占比极高",
+						Enabled:          true,
+						MetricType:       OpsMetricGateway5xxRate,
+						Operator:         ">",
+						Threshold:        10,
+						WindowMinutes:    1,
+						SustainedMinutes: 1,
+						Severity:         "P0",
+					},
+				},
+				overviewFn: func(_ context.Context, _ *OpsDashboardFilter) (*OpsDashboardOverview, error) {
+					switch phase.Load() {
+					case 0: // 故障触发：1000 样本，200 条网关 5xx (20%)
+						return &OpsDashboardOverview{SuccessCount: 800, ErrorCountSLA: 200, RequestCountSLA: 1000}, nil
+					case 1: // 半切流但仍报错：20 样本，5 条网关 5xx
+						return &OpsDashboardOverview{SuccessCount: 15, ErrorCountSLA: 5, RequestCountSLA: 20}, nil
+					default: // 已止血/低流量全健康：0 条网关 5xx
+						return &OpsDashboardOverview{SuccessCount: tc.recoverSamples, ErrorCountSLA: 0, RequestCountSLA: tc.recoverSamples}, nil
+					}
+				},
+				error5xxFn: func(_ context.Context, start, _ time.Time, _ int, _ string, _ *int64) ([]*OpsError5xxBucket, error) {
+					switch phase.Load() {
+					case 0:
+						return []*OpsError5xxBucket{{BucketStart: start, Gateway5xx: 200}}, nil
+					case 1:
+						return []*OpsError5xxBucket{{BucketStart: start, Gateway5xx: 5}}, nil
+					default:
+						return []*OpsError5xxBucket{{BucketStart: start, Gateway5xx: 0}}, nil
+					}
+				},
+			}
+
+			svc := NewOpsAlertEvaluatorService(nil, repo, nil, nil, nil, nil)
+
+			// Phase 0: fires P0.
+			phase.Store(0)
+			svc.evaluateOnce(time.Minute)
+			require.Len(t, repo.createdEvents, 1)
+			require.Empty(t, repo.resolvedEvents)
+
+			// Phase 1: low sample with ongoing gateway 5xx -> must NOT prematurely resolve.
+			phase.Store(1)
+			svc.evaluateOnce(time.Minute)
+			require.Empty(t, repo.resolvedEvents, "仍有网关 5xx 时不得在低样本下误恢复")
+
+			// Phase 2: traffic drained or quiet healthy traffic (gateway_5xx == 0) -> auto-resolves!
+			phase.Store(2)
+			svc.evaluateOnce(time.Minute)
+			require.Equal(t, []int64{1}, repo.resolvedEvents, "网关 5xx 归零后必须自动恢复已触发的 firing 告警")
+		})
+	}
+}
+
+type opsAtomicGateway5xxRateRepo struct {
+	*opsEvalReplayRepo
+	snapshotCalls atomic.Int64
+	snapshotFn    func(ctx context.Context, start, end time.Time, platform string, groupID *int64) (*OpsGateway5xxRateSnapshot, error)
+}
+
+func (r *opsAtomicGateway5xxRateRepo) GetGateway5xxRateSnapshot(
+	ctx context.Context,
+	start, end time.Time,
+	platform string,
+	groupID *int64,
+) (*OpsGateway5xxRateSnapshot, error) {
+	r.snapshotCalls.Add(1)
+	return r.snapshotFn(ctx, start, end, platform, groupID)
+}
+
+// 验证仓储实现 OpsGateway5xxRateReader 时，gateway_5xx_rate 走单次原子快照接口并在同窗规则间去重，
+// 绝不混用 GetDashboardOverview 缓存与独立 CountErrorLogs5xxBySource 查询。
+func TestOpsGateway5xxRate_UsesAtomicSnapshotReaderAndDeduplicates(t *testing.T) {
+	t.Parallel()
+
+	base := &opsEvalReplayRepo{
+		opsRepoMock: &opsRepoMock{},
+		rules: []*OpsAlertRule{
+			{ID: 91, Name: "r-p0", Enabled: true, MetricType: OpsMetricGateway5xxRate, Operator: ">", Threshold: 10, WindowMinutes: 1, SustainedMinutes: 1, Severity: "P0"},
+			{ID: 92, Name: "r-p1", Enabled: true, MetricType: OpsMetricGateway5xxRate, Operator: ">", Threshold: 5, WindowMinutes: 1, SustainedMinutes: 1, Severity: "P1"},
+		},
+	}
+	repo := &opsAtomicGateway5xxRateRepo{
+		opsEvalReplayRepo: base,
+		snapshotFn: func(_ context.Context, _, _ time.Time, _ string, _ *int64) (*OpsGateway5xxRateSnapshot, error) {
+			return &OpsGateway5xxRateSnapshot{
+				RequestCountSLA: 1000,
+				Gateway5xx:      80, // 8% -> fires P1 (>5%), does not fire P0 (>10%)
+				Upstream5xx:     120,
+			}, nil
+		},
+	}
+
+	svc := NewOpsAlertEvaluatorService(nil, repo, nil, nil, nil, nil)
+	svc.evaluateOnce(time.Minute)
+
+	require.Equal(t, int64(1), repo.snapshotCalls.Load(), "两条同窗 gateway_5xx_rate 规则应复用 1 次原子快照查询")
+	require.Zero(t, base.overviewCalls.Load(), "实现 OpsGateway5xxRateReader 时不应回退调用 GetDashboardOverview")
+	require.Zero(t, base.error5xxCalls.Load(), "实现 OpsGateway5xxRateReader 时不应回退调用 CountErrorLogs5xxBySource")
+	require.Len(t, base.createdEvents, 1)
+	require.Equal(t, int64(92), base.createdEvents[0].RuleID)
+	require.InDelta(t, 8.0, *base.createdEvents[0].MetricValue, 0.001)
 }

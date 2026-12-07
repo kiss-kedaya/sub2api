@@ -137,6 +137,11 @@ type opsError5xxBucketsResult struct {
 	err     error
 }
 
+type opsGateway5xxRateResult struct {
+	snapshot *OpsGateway5xxRateSnapshot
+	err      error
+}
+
 type opsBillingSnapshotResult struct {
 	snapshot *BillingAnomalySnapshot
 	err      error
@@ -157,9 +162,10 @@ type opsEvalRoundCache struct {
 	stuckHoldsLoaded bool
 	stuckHolds       opsBillingInt64Result
 
-	overviews map[opsWindowScopeKey]opsDashboardOverviewResult
-	latencies map[opsLatencyCacheKey]opsLatencyPercentilesResult
-	error5xx  map[opsError5xxCacheKey]opsError5xxBucketsResult
+	overviews       map[opsWindowScopeKey]opsDashboardOverviewResult
+	latencies       map[opsLatencyCacheKey]opsLatencyPercentilesResult
+	error5xx        map[opsError5xxCacheKey]opsError5xxBucketsResult
+	gateway5xxRates map[opsWindowScopeKey]opsGateway5xxRateResult
 }
 
 type opsAlertRuleState struct {
@@ -933,33 +939,61 @@ func (s *OpsAlertEvaluatorService) computeError5xxMetric(
 	rangeStart := end.Add(-time.Duration(bucketCount*bucketSeconds) * time.Second)
 
 	if metricType == OpsMetricGateway5xxRate {
-		overview, err := s.getDashboardOverviewCached(ctx, rangeStart, end, platform, groupID, evalCache)
-		if err != nil {
-			logger.LegacyPrintf("service.ops_alert_evaluator",
-				"[OpsAlertEvaluator] gateway_5xx_rate overview query failed: %v", err)
-			return 0, false
-		}
-		samples := opsOverviewSLASampleCount(overview)
-		if samples < opsGateway5xxRateMinSamples {
-			return 0, false
-		}
-		buckets, err := s.getError5xxBucketsCached(ctx, rangeStart, end, bucketSeconds, platform, groupID, evalCache)
-		if err != nil {
-			logger.LegacyPrintf("service.ops_alert_evaluator",
-				"[OpsAlertEvaluator] 5xx source split query failed (metric=%q): %v", metricType, err)
-			return 0, false
-		}
-		var gateway int64
-		for _, bucket := range buckets {
-			if bucket != nil {
-				gateway += bucket.Gateway5xx
+		var (
+			samples  int64
+			gateway  int64
+			upstream int64
+		)
+		if rateReader, ok := s.opsRepo.(OpsGateway5xxRateReader); ok {
+			snap, err := s.getGateway5xxRateSnapshotCached(ctx, rateReader, rangeStart, end, platform, groupID, evalCache)
+			if err != nil {
+				logger.LegacyPrintf("service.ops_alert_evaluator",
+					"[OpsAlertEvaluator] gateway_5xx_rate snapshot query failed: %v", err)
+				return 0, false
 			}
+			if snap == nil {
+				return 0, false
+			}
+			samples = snap.RequestCountSLA
+			gateway = snap.Gateway5xx
+			upstream = snap.Upstream5xx
+		} else {
+			overview, err := s.getDashboardOverviewCached(ctx, rangeStart, end, platform, groupID, evalCache)
+			if err != nil {
+				logger.LegacyPrintf("service.ops_alert_evaluator",
+					"[OpsAlertEvaluator] gateway_5xx_rate overview query failed: %v", err)
+				return 0, false
+			}
+			buckets, err := s.getError5xxBucketsCached(ctx, rangeStart, end, bucketSeconds, platform, groupID, evalCache)
+			if err != nil {
+				logger.LegacyPrintf("service.ops_alert_evaluator",
+					"[OpsAlertEvaluator] 5xx source split query failed (metric=%q): %v", metricType, err)
+				return 0, false
+			}
+			for _, bucket := range buckets {
+				if bucket != nil {
+					gateway += bucket.Gateway5xx
+					upstream += bucket.Upstream5xx
+				}
+			}
+			samples = opsOverviewSLASampleCount(overview)
+		}
+		if samples < opsGateway5xxRateMinSamples {
+			// 低样本窗口（< 50）不基于高噪声比例触发告警，但若网关自产 5xx 已归零
+			// （如切流止血、故障恢复或夜间低流量）且 0 不会命中上限规则，则返回 0%
+			// 使已处于 firing 的告警正常自动恢复，避免永远卡在 firing。
+			op := strings.TrimSpace(rule.Operator)
+			if gateway == 0 && (op == ">" || op == ">=") && !compareMetric(0, op, rule.Threshold) {
+				s.setMetricDetail(rule.ID, opsGateway5xxRateMetricDetailCounts(gateway, upstream, samples, 0))
+				return 0, true
+			}
+			return 0, false
 		}
 		rate, ok := computeGateway5xxRate(gateway, samples)
 		if !ok {
 			return 0, false
 		}
-		s.setMetricDetail(rule.ID, opsGateway5xxRateMetricDetail(buckets, samples, rate))
+		s.setMetricDetail(rule.ID, opsGateway5xxRateMetricDetailCounts(gateway, upstream, samples, rate))
 		return rate, true
 	}
 
@@ -977,6 +1011,29 @@ func (s *OpsAlertEvaluatorService) computeError5xxMetric(
 	// 口径提示随事件文案落库，区分「网关自身 5xx」与「上游 503 透传」。
 	s.setMetricDetail(rule.ID, opsError5xxMetricDetail(metricType, buckets))
 	return value, true
+}
+
+func (s *OpsAlertEvaluatorService) getGateway5xxRateSnapshotCached(
+	ctx context.Context,
+	reader OpsGateway5xxRateReader,
+	start, end time.Time,
+	platform string,
+	groupID *int64,
+	cache *opsEvalRoundCache,
+) (*OpsGateway5xxRateSnapshot, error) {
+	if cache != nil {
+		key := makeOpsWindowScopeKey(start, end, platform, groupID)
+		if cached, ok := cache.gateway5xxRates[key]; ok {
+			return cached.snapshot, cached.err
+		}
+		snap, err := reader.GetGateway5xxRateSnapshot(ctx, start, end, platform, groupID)
+		if cache.gateway5xxRates == nil {
+			cache.gateway5xxRates = make(map[opsWindowScopeKey]opsGateway5xxRateResult, 4)
+		}
+		cache.gateway5xxRates[key] = opsGateway5xxRateResult{snapshot: snap, err: err}
+		return snap, err
+	}
+	return reader.GetGateway5xxRateSnapshot(ctx, start, end, platform, groupID)
 }
 
 // computeBillingAnomalyMetricWithCache 计算计费看门狗指标。

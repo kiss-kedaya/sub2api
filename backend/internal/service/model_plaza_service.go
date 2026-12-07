@@ -169,6 +169,43 @@ func (s *ModelPlazaService) CacheEnabled() bool {
 	return s.effectiveCacheTTL() > 0
 }
 
+// SubsitePlazaCacheVersions returns the in-process cache invalidation
+// generations of the attached SubsiteService (0, 0 when unset).
+func (s *APIKeyService) SubsitePlazaCacheVersions() (pricingGen uint64, tenantGen uint64) {
+	if s == nil || s.subsiteService == nil {
+		return 0, 0
+	}
+	return s.subsiteService.PlazaCacheVersions()
+}
+
+// CheckSubsiteAnonymousPlazaHealth probes the subsite pricing snapshot (and
+// distributable-groups cache when checkDistGroups is true) for an active
+// subsite tenant so callers can detect transient DB errors where
+// OverlaySubsiteGroupForTenant fails closed to an empty group list and must
+// not be cached.
+// Returns (pricingOK, distGroupsOK); both are true when no active subsite repo
+// lookup applies.
+func (s *APIKeyService) CheckSubsiteAnonymousPlazaHealth(
+	ctx context.Context,
+	tenant *SubsiteTenant,
+	checkDistGroups bool,
+) (pricingOK bool, distGroupsOK bool) {
+	if s == nil || s.subsiteService == nil || s.subsiteService.repo == nil || tenant == nil || !tenant.IsActive() {
+		return true, true
+	}
+	snap, err := s.subsiteService.loadPricingSnapshot(ctx, tenant.ID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		return false, false
+	}
+	if !checkDistGroups || snap.subsite.Status == SubsiteStatusClosed {
+		return true, true
+	}
+	if _, distErr := s.subsiteService.loadDistributableGroupsMap(ctx); distErr != nil {
+		return true, false
+	}
+	return true, true
+}
+
 // InvalidateCache clears the cached plaza group catalog.
 func (s *ModelPlazaService) InvalidateCache() {
 	if s == nil {
