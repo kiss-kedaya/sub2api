@@ -9,7 +9,7 @@
       <!-- Account Info Header -->
       <div
         v-if="account"
-        class="flex items-center justify-between rounded-xl border border-primary-200 bg-linear-to-r/srgb from-primary-50 to-primary-100 p-3 dark:border-primary-700/50 dark:from-primary-900/20 dark:to-primary-800/20"
+        class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary-200 bg-linear-to-r/srgb from-primary-50 to-primary-100 p-3 dark:border-primary-700/50 dark:from-primary-900/20 dark:to-primary-800/20"
       >
         <div class="flex items-center gap-3">
           <div
@@ -20,20 +20,40 @@
           <div>
             <div class="font-semibold text-highlighted">{{ account.name }}</div>
             <div class="text-xs text-muted">
-              {{ t('admin.accounts.last30DaysUsage') }}
+              {{ t('admin.accounts.lastNDaysUsage', { days: selectedDays }) }}
             </div>
           </div>
         </div>
-        <span
-          :class="[
-            'rounded-full px-2.5 py-1 text-xs font-semibold',
-            account.status === 'active'
-              ? 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400'
-              : 'bg-elevated text-muted'
-          ]"
-        >
-          {{ account.status }}
-        </span>
+        <div class="flex items-center gap-2">
+          <div
+            class="inline-flex items-center gap-1 rounded-lg bg-default/70 p-0.5 ring ring-default"
+            role="group"
+            :aria-label="t('admin.accounts.usageStatistics')"
+          >
+            <UButton
+              v-for="option in DAY_WINDOW_OPTIONS"
+              :key="option"
+              size="xs"
+              :color="selectedDays === option ? 'primary' : 'neutral'"
+              :variant="selectedDays === option ? 'solid' : 'ghost'"
+              :disabled="loading && selectedDays === option"
+              :data-testid="`account-stats-days-${option}`"
+              @click="() => selectDays(option)"
+            >
+              {{ t('admin.accounts.stats.rangeDays', { days: option }) }}
+            </UButton>
+          </div>
+          <span
+            :class="[
+              'rounded-full px-2.5 py-1 text-xs font-semibold',
+              account.status === 'active'
+                ? 'bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-400'
+                : 'bg-elevated text-muted'
+            ]"
+          >
+            {{ account.status }}
+          </span>
+        </div>
       </div>
 
       <!-- Loading State -->
@@ -50,7 +70,7 @@
           >
             <div class="mb-2 flex items-center justify-between">
               <span class="text-xs font-medium text-muted">{{
-                t('admin.accounts.stats.totalCost')
+                t('admin.accounts.stats.totalCostWindow', { days: selectedDays })
               }}</span>
               <div class="rounded-lg bg-emerald-100 p-1.5 dark:bg-emerald-900/30">
                 <Icon name="dollar" size="sm" class="text-emerald-600 dark:text-emerald-400" />
@@ -76,7 +96,7 @@
           >
             <div class="mb-2 flex items-center justify-between">
               <span class="text-xs font-medium text-muted">{{
-                t('admin.accounts.stats.totalRequests')
+                t('admin.accounts.stats.totalRequestsWindow', { days: selectedDays })
               }}</span>
               <div class="rounded-lg bg-blue-100 p-1.5 dark:bg-blue-900/30">
                 <Icon name="bolt" size="sm" class="text-blue-600 dark:text-blue-400" />
@@ -302,7 +322,7 @@
             <div class="space-y-2 tabular-nums">
               <div class="flex items-center justify-between">
                 <span class="text-xs text-muted">{{
-                  t('admin.accounts.stats.totalTokens')
+                  t('admin.accounts.stats.totalTokensWindow', { days: selectedDays })
                 }}</span>
                 <span class="text-sm font-semibold text-highlighted">{{
                   formatTokens(stats.summary.total_tokens)
@@ -395,7 +415,7 @@
         <!-- Usage Trend Chart -->
         <div class="card p-4">
           <h3 class="mb-4 text-sm font-semibold text-highlighted">
-            {{ t('admin.accounts.stats.usageTrend') }}
+            {{ t('admin.accounts.stats.usageTrendWindow', { days: selectedDays }) }}
           </h3>
           <div class="h-64">
             <Line v-if="trendChartData" :data="trendChartData" :options="lineChartOptions" />
@@ -423,6 +443,46 @@
           :title="t('usage.upstreamEndpoint')"
         />
       </template>
+
+      <!-- Error State -->
+      <div
+        v-else-if="loadError"
+        class="py-4"
+        data-testid="account-stats-error"
+      >
+        <UAlert
+          color="error"
+          variant="soft"
+          icon="i-lucide-triangle-alert"
+          role="alert"
+          :title="isTimeoutError ? t('admin.accounts.stats.timeoutTitle', { days: selectedDays }) : t('admin.accounts.stats.loadFailed')"
+          :description="loadError"
+        >
+          <template #actions>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                v-if="isTimeoutError && selectedDays > 7"
+                size="xs"
+                color="primary"
+                variant="solid"
+                data-testid="account-stats-fallback-7d"
+                @click="() => selectDays(7)"
+              >
+                {{ t('admin.accounts.stats.retryWith7Days') }}
+              </UButton>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                data-testid="account-stats-retry"
+                @click="() => retryLoad()"
+              >
+                {{ t('admin.accounts.stats.retry') }}
+              </UButton>
+            </div>
+          </template>
+        </UAlert>
+      </div>
 
       <!-- No Data State -->
       <div
@@ -488,8 +548,15 @@ const emit = defineEmits<{
   (e: 'close'): void
 }>()
 
+const DAY_WINDOW_OPTIONS = [7, 14, 30] as const
+type DayWindowOption = (typeof DAY_WINDOW_OPTIONS)[number]
+
 const loading = ref(false)
 const stats = ref<AccountUsageStatsResponse | null>(null)
+const selectedDays = ref<DayWindowOption>(30)
+const loadError = ref<string | null>(null)
+const isTimeoutError = ref(false)
+let loadRequestSeq = 0
 
 const chartTheme = useChartTheme()
 
@@ -635,20 +702,68 @@ const lineChartOptions = computed(() => {
   }
 })
 
-// Load before registering the immediate watcher below.
-const loadStats = async (accountId: number, isCurrent: () => boolean) => {
+function parseStatsError(error: unknown, days: number): { timeout: boolean; message: string } {
+  const errObj = error as {
+    reason?: unknown
+    code?: unknown
+    status?: unknown
+    message?: unknown
+    response?: { status?: unknown; data?: { reason?: unknown; code?: unknown; message?: unknown } }
+  } | null
+  const reason = String(errObj?.reason ?? errObj?.response?.data?.reason ?? '')
+  const status = Number(errObj?.status ?? errObj?.response?.status ?? errObj?.code ?? errObj?.response?.data?.code ?? 0)
+  const timeout = reason === 'STATS_TIMEOUT' || status === 503
+  if (timeout) {
+    return {
+      timeout: true,
+      message: t('admin.accounts.stats.timeoutDescription', { days })
+    }
+  }
+  const rawMessage = String(errObj?.response?.data?.message ?? errObj?.message ?? '').trim()
+  return {
+    timeout: false,
+    message: rawMessage || t('admin.accounts.stats.loadFailed')
+  }
+}
 
+// Load before registering the immediate watcher below.
+const loadStats = async (accountId: number, days: DayWindowOption, isCurrent?: () => boolean) => {
+  const reqSeq = ++loadRequestSeq
+  const stillCurrent = () => reqSeq === loadRequestSeq && (!isCurrent || isCurrent())
   loading.value = true
+  loadError.value = null
+  isTimeoutError.value = false
   try {
-    const data = await adminAPI.accounts.getStats(accountId, 30)
-    if (isCurrent()) stats.value = data
+    const data = await adminAPI.accounts.getStats(accountId, days)
+    if (stillCurrent()) {
+      stats.value = data
+      loadError.value = null
+      isTimeoutError.value = false
+    }
   } catch (error) {
-    if (isCurrent()) {
+    if (stillCurrent()) {
       console.error('Failed to load account stats:', error)
       stats.value = null
+      const parsed = parseStatsError(error, days)
+      isTimeoutError.value = parsed.timeout
+      loadError.value = parsed.message
     }
   } finally {
-    if (isCurrent()) loading.value = false
+    if (stillCurrent()) loading.value = false
+  }
+}
+
+const selectDays = (days: DayWindowOption) => {
+  if (selectedDays.value === days && !loadError.value) return
+  selectedDays.value = days
+  if (props.show && props.account?.id) {
+    void loadStats(props.account.id, days)
+  }
+}
+
+const retryLoad = () => {
+  if (props.show && props.account?.id) {
+    void loadStats(props.account.id, selectedDays.value)
   }
 }
 
@@ -659,9 +774,15 @@ watch(
     onCleanup(() => { active = false })
     if (visible && accountId && (!wasVisible || accountId !== previousAccountId)) {
       stats.value = null
-      await loadStats(accountId, () => active)
+      loadError.value = null
+      isTimeoutError.value = false
+      selectedDays.value = 30
+      await loadStats(accountId, 30, () => active)
     } else if (!visible || !accountId) {
+      loadRequestSeq++
       stats.value = null
+      loadError.value = null
+      isTimeoutError.value = false
       loading.value = false
     }
   },

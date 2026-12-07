@@ -1940,11 +1940,15 @@ export default {
       viewStats: 'View Stats',
       usageStatistics: 'Usage Statistics',
       last30DaysUsage: 'Last 30 days usage statistics (based on actual usage days)',
+      lastNDaysUsage: 'Last {days} days usage statistics (based on actual usage days)',
       stats: {
+        rangeDays: 'Last {days}d',
         totalCost: '30-Day Total Cost',
+        totalCostWindow: '{days}-Day Total Cost',
         accumulatedCost: 'Accumulated cost',
         standardCost: 'Standard',
         totalRequests: '30-Day Total Requests',
+        totalRequestsWindow: '{days}-Day Total Requests',
         totalCalls: 'Total API calls',
         avgDailyCost: 'Daily Avg Cost',
         basedOnActualDays: 'Based on {days} actual usage days',
@@ -1959,6 +1963,7 @@ export default {
         date: 'Date',
         accumulatedTokens: 'Accumulated Tokens',
         totalTokens: '30-Day Total',
+        totalTokensWindow: '{days}-Day Total',
         dailyAvgTokens: 'Daily Average',
         performance: 'Performance',
         avgResponseTime: 'Avg Response',
@@ -1968,7 +1973,13 @@ export default {
         todayTokens: 'Today Tokens',
         todayCost: 'Today Cost',
         usageTrend: '30-Day Cost & Request Trend',
-        noData: 'No usage data available for this account'
+        usageTrendWindow: '{days}-Day Cost & Request Trend',
+        noData: 'No usage data available for this account',
+        loadFailed: 'Failed to load usage statistics',
+        timeoutTitle: 'Usage stats for the last {days} days timed out',
+        timeoutDescription: 'This account has heavy traffic in the selected window. Retry or switch to a shorter range.',
+        retry: 'Retry',
+        retryWith7Days: 'View Last 7d'
       },
       usageWindow: {
         statsTitle: '5-Hour Window Usage Statistics',

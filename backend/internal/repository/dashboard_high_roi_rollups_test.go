@@ -250,6 +250,7 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			{`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_account_hourly_dimensions WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
 			{`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`, dailyCutoff},
@@ -296,6 +297,7 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`,
 			`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`,
 			`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`,
+			`DELETE FROM usage_account_hourly_dimensions WHERE bucket_start < \$1`,
 			`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`,
 		} {
 			mock.ExpectExec(pattern).WithArgs(hourlyCutoff.UTC()).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1236,6 +1238,7 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 		mock.ExpectExec(`DELETE FROM usage_api_key_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_api_key_daily WHERE`).WithArgs("2026-12-03", "2026-12-05").WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_account_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_account_hourly_dimensions WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_subsite_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_dashboard_daily WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_dashboard_daily_users WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1258,6 +1261,10 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 			mock.ExpectExec(`INSERT INTO usage_account_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		for range 2 {
+			mock.ExpectExec(`INSERT INTO usage_account_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 3))
+		}
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectQuery(`SELECT \(SELECT system_identifier::text FROM pg_control_system\(\)\) \|\| '\|' \|\| pg_current_snapshot\(\)::text`).WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("731234567890|200:200:"))
 		for range 2 {
 			mock.ExpectExec(`INSERT INTO usage_subsite_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))

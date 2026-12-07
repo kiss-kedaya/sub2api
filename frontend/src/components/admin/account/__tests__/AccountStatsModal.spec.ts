@@ -106,4 +106,74 @@ describe('AccountStatsModal conditional mounting', () => {
     await wrapper.setProps({ show: false }); await wrapper.setProps({ show: true }); await flushPromises()
     expect(getStats).toHaveBeenCalledTimes(3)
   })
+  it('shows timeout error alert with retry and 7-day fallback instead of empty state on 503 STATS_TIMEOUT', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      getStats.mockRejectedValueOnce({
+        status: 503,
+        reason: 'STATS_TIMEOUT',
+        message: 'Account usage stats for the last 30 days timed out; retry with a smaller days window'
+      })
+      const wrapper = mount(AccountStatsModal, {
+        props: { show: true, account },
+        global: {
+          ...global,
+          stubs: {
+            ...global.stubs,
+            UAlert: {
+              props: ['title', 'description'],
+              template: '<div role="alert">{{ title }} {{ description }}<slot name="actions" /></div>'
+            },
+            UButton: {
+              emits: ['click'],
+              template: '<button type="button" @click="$emit(\'click\')"><slot /></button>'
+            }
+          }
+        }
+      })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="account-stats-error"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('admin.accounts.stats.timeoutTitle')
+      expect(wrapper.text()).not.toContain('admin.accounts.stats.noData')
+
+      getStats.mockResolvedValueOnce({ ...stats, summary: { ...stats.summary, days: 7, total_requests: 9 } })
+      await wrapper.get('[data-testid="account-stats-fallback-7d"]').trigger('click')
+      await flushPromises()
+      expect(getStats).toHaveBeenLastCalledWith(101, 7)
+      expect(wrapper.find('[data-testid="account-stats-error"]').exists()).toBe(false)
+      expect(wrapper.text()).toContain('9')
+    } finally {
+      consoleErrorSpy.mockRestore()
+    }
+  })
+  it('switches days window and discards stale slower response', async () => {
+    let resolveSlow!: (value: typeof stats) => void
+    getStats
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSlow = resolve }))
+      .mockResolvedValueOnce({ ...stats, summary: { ...stats.summary, days: 7, total_requests: 44 } })
+
+    const wrapper = mount(AccountStatsModal, {
+      props: { show: true, account },
+      global: {
+        ...global,
+        stubs: {
+          ...global.stubs,
+          UButton: {
+            emits: ['click'],
+            template: '<button type="button" @click="$emit(\'click\')"><slot /></button>'
+          }
+        }
+      }
+    })
+    await nextTick()
+    await wrapper.get('[data-testid="account-stats-days-7"]').trigger('click')
+    await flushPromises()
+    expect(getStats).toHaveBeenLastCalledWith(101, 7)
+    expect(wrapper.text()).toContain('44')
+
+    resolveSlow({ ...stats, summary: { ...stats.summary, days: 30, total_requests: 888 } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('44')
+    expect(wrapper.text()).not.toContain('888')
+  })
 })
