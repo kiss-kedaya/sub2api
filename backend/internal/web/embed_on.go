@@ -133,6 +133,20 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
+		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+			if path == "/robots.txt" {
+				s.serveRobotsTxt(c)
+				return
+			}
+			if path == "/sitemap.xml" {
+				s.serveSitemapXML(c)
+				return
+			}
+			if s.tryServeIndexNowKey(c, path) {
+				return
+			}
+		}
+
 		// Skip API routes
 		if shouldBypassEmbeddedFrontend(path) {
 			c.Next()
@@ -254,10 +268,15 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	version := s.settingsInjectionVersion()
 	cached := s.cache.GetForKeyAndVersion(tenantKey, version)
 	if cached != nil {
-		// Replace nonce placeholder with actual nonce before serving.
+		// Apply per-route SEO metadata, canonical/robots tags, and per-request CSP nonce.
 		// Settings-injected HTML carries per-request CSP nonces and tenant
 		// branding, so never emit ETag or return 304 Not Modified.
-		content := replaceNoncePlaceholder(cached.Content, nonce)
+		spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), cached.SEOMeta)
+		if !spec.Indexable {
+			c.Header("X-Robots-Tag", "noindex, nofollow")
+		}
+		origin := resolveCanonicalOrigin(c, cached.SEOMeta)
+		content := applyRouteSEO(cached.Content, spec, cached.SEOMeta, origin, nonce)
 
 		applyHTMLNoCacheHeaders(c.Writer.Header())
 		c.Data(http.StatusOK, "text/html; charset=utf-8", content)
@@ -271,28 +290,55 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 
 	settings, err := s.settings.GetPublicSettingsForInjection(ctx)
 	if err != nil {
-		// Fallback: serve without injection, still neutralizing subsite branding.
-		applyHTMLNoCacheHeaders(c.Writer.Header())
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.fallbackIndexHTML(c.Request.Context()))
-		c.Abort()
+		// Fallback: serve without injection, still neutralizing subsite branding and applying route SEO.
+		s.serveFallbackIndexHTML(c, nonce)
 		return
 	}
 
 	settingsJSON, err := json.Marshal(settings)
 	if err != nil {
-		// Fallback: serve without injection, still neutralizing subsite branding.
-		applyHTMLNoCacheHeaders(c.Writer.Header())
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.fallbackIndexHTML(c.Request.Context()))
-		c.Abort()
+		// Fallback: serve without injection, still neutralizing subsite branding and applying route SEO.
+		s.serveFallbackIndexHTML(c, nonce)
 		return
 	}
 
 	rendered := s.injectSettings(settingsJSON)
 	_ = s.cache.SetForKeyAndVersion(tenantKey, rendered, settingsJSON, version)
+	siteMeta := extractSEOSiteMeta(settingsJSON)
+	spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), siteMeta)
+	if !spec.Indexable {
+		c.Header("X-Robots-Tag", "noindex, nofollow")
+	}
+	origin := resolveCanonicalOrigin(c, siteMeta)
+	content := applyRouteSEO(rendered, spec, siteMeta, origin, nonce)
 
-	// Replace nonce placeholder with actual nonce before serving
-	content := replaceNoncePlaceholder(rendered, nonce)
+	applyHTMLNoCacheHeaders(c.Writer.Header())
+	c.Data(http.StatusOK, "text/html; charset=utf-8", content)
+	c.Abort()
+}
 
+func (s *FrontendServer) serveFallbackIndexHTML(c *gin.Context, nonce string) {
+	siteMeta := seoSiteMeta{SiteName: seoDefaultSiteName}
+	if tenant, ok := activeSubsiteTenant(c.Request.Context()); ok {
+		siteName := strings.TrimSpace(tenant.SiteName)
+		if siteName == "" || strings.EqualFold(siteName, "Sub2API") {
+			siteName = strings.TrimSpace(tenant.Domain)
+		}
+		if siteName == "" {
+			siteName = seoDefaultSiteName
+		}
+		siteMeta.SiteName = siteName
+		siteMeta.IsSubsite = true
+		if domain := sanitizeHostForCanonical(tenant.Domain); domain != "" {
+			siteMeta.ConfiguredOrigin = "https://" + domain
+		}
+	}
+	spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), siteMeta)
+	if !spec.Indexable {
+		c.Header("X-Robots-Tag", "noindex, nofollow")
+	}
+	origin := resolveCanonicalOrigin(c, siteMeta)
+	content := applyRouteSEO(s.fallbackIndexHTML(c.Request.Context()), spec, siteMeta, origin, nonce)
 	applyHTMLNoCacheHeaders(c.Writer.Header())
 	c.Data(http.StatusOK, "text/html; charset=utf-8", content)
 	c.Abort()
