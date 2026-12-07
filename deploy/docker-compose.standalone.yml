@@ -194,6 +194,12 @@ services:
       - GATEWAY_IMAGE_CONCURRENCY_OVERFLOW_MODE=${GATEWAY_IMAGE_CONCURRENCY_OVERFLOW_MODE:-reject}
       - GATEWAY_IMAGE_CONCURRENCY_WAIT_TIMEOUT_SECONDS=${GATEWAY_IMAGE_CONCURRENCY_WAIT_TIMEOUT_SECONDS:-30}
       - GATEWAY_IMAGE_CONCURRENCY_MAX_WAITING_REQUESTS=${GATEWAY_IMAGE_CONCURRENCY_MAX_WAITING_REQUESTS:-100}
+
+      # =======================================================================
+      # Infinite Canvas (Optional standalone companion app served at /canvas/)
+      # =======================================================================
+      - INFINITE_CANVAS_STATIC_DIR=${INFINITE_CANVAS_STATIC_DIR:-}
+      - INFINITE_CANVAS_UPSTREAM=${INFINITE_CANVAS_UPSTREAM:-}
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://localhost:8080/readyz"]
       interval: 30s

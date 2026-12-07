@@ -378,8 +378,13 @@ describe('InfiniteCanvasView', () => {
   })
 
   describe('host availability probe (issue #964)', () => {
+    const notInstalledResponse = {
+      status: 404,
+      headers: { get: (name: string) => (name.toLowerCase() === 'x-infinite-canvas-status' ? 'not-installed' : null) },
+    }
+
     it('shows a localized not-installed state without creating/rotating keys when /canvas/ returns 404', async () => {
-      fetchMock.mockResolvedValueOnce({ status: 404 })
+      fetchMock.mockResolvedValueOnce(notInstalledResponse)
       const wrapper = mountView()
       await flushPromises()
 
@@ -393,7 +398,7 @@ describe('InfiniteCanvasView', () => {
     it('shows deployment configuration hints to admins and recovers when retry finds /canvas/ installed', async () => {
       authState.isAdmin = true
       fetchMock
-        .mockResolvedValueOnce({ status: 404 })
+        .mockResolvedValueOnce(notInstalledResponse)
         .mockResolvedValueOnce({ status: 200 })
       ensureInfiniteCanvasApiKey.mockResolvedValue({
         apiKey: 'sk-canvas-ready',
@@ -415,6 +420,20 @@ describe('InfiniteCanvasView', () => {
 
       expect(wrapper.find('[data-testid="canvas-not-installed"]').exists()).toBe(false)
       expect(new URL(wrapper.get('iframe').attributes('src')!).searchParams.get('apiKey')).toBe('sk-canvas-ready')
+    })
+
+    it('skips re-probing /canvas/ when submitting a confirmed create action', async () => {
+      ensureInfiniteCanvasApiKey
+        .mockRejectedValueOnce(await setupError('not-configured', 'none'))
+        .mockResolvedValueOnce({ apiKey: 'sk-created', created: true, groupIds: [2], keyId: 10, truncated: false })
+      const wrapper = mountView()
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      await wrapper.get('[data-testid="canvas-confirm-submit"]').trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(new URL(wrapper.get('iframe').attributes('src')!).searchParams.get('apiKey')).toBe('sk-created')
     })
   })
 })

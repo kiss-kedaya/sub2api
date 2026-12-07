@@ -236,11 +236,15 @@ async function prepareSession(createIfMissing = false, allowRotate = false, veri
     if (disposed) return
     const pageOrigin = window.location.origin
     const canvasBaseUrl = resolveInfiniteCanvasBaseUrl(pageOrigin)
-    const availability = await probeInfiniteCanvasAvailability(canvasBaseUrl)
-    if (disposed) return
-    if (availability === 'not-installed') {
-      errorCode.value = 'not-installed'
-      return
+    // Only probe on initial entry / retry; confirmed create/rotate actions already
+    // passed the availability check on mount and should proceed immediately.
+    if (!createIfMissing && !allowRotate) {
+      const availability = await probeInfiniteCanvasAvailability(canvasBaseUrl)
+      if (disposed) return
+      if (availability === 'not-installed') {
+        errorCode.value = 'not-installed'
+        return
+      }
     }
     const session = await ensureInfiniteCanvasApiKey(undefined, {
       createIfMissing,
