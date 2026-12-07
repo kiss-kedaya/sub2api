@@ -494,7 +494,10 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 		return session.result(false), err
 	}
 	writeAntigravityCompatStreamError(c, session.adapter, session.writer, "stream_read_error")
-	return session.collectResult(false), fmt.Errorf("stream read error: %w", err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return session.collectResult(false), fmt.Errorf("stream read error: %w", err)
+	}
+	return nil, fmt.Errorf("stream read error: %w", err)
 }
 
 func writeAntigravityCompatStreamError(

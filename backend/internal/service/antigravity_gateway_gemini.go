@@ -480,7 +480,7 @@ handleSuccess:
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
-			hasObservedWork := antigravityStreamHasSettledWork(streamRes, err)
+			hasObservedWork := antigravityStreamHasSettledWork(streamRes, err, observedGeminiImageOutputs(c))
 			if !isBalanceAbort && !hasObservedWork && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
@@ -520,18 +520,19 @@ handleSuccess:
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
-	if !nonBillableUpstreamError && (clientDisconnect || balanceAborted || (responseErr != nil && goneOutputTokens > 0)) {
-		// The client left, balance withholding aborted, or an upstream read error/deadline
-		// occurred after output was already delivered: bill what the upstream reported and
-		// estimate any unreported side (gemini_family_incomplete_usage.go). Zero-output
-		// upstream errors never reach here because they return nil, err above.
+	if (clientDisconnect || balanceAborted) && !nonBillableUpstreamError {
+		// The client left or balance withholding aborted mid-stream: bill what the
+		// upstream reported and estimate the rest (gemini_family_incomplete_usage.go).
 		event := "antigravity_usage.client_gone_estimated"
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
-		} else if !clientDisconnect {
-			event = "antigravity_usage.incomplete_stream_estimated"
 		}
 		applyIncompleteGeminiUsageWithCap(event, account, forwardedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+	} else if responseErr != nil && !nonBillableUpstreamError {
+		// Attached client hit an upstream read error/deadline after output was
+		// observed: preserve observed usage and metered output without charging
+		// client-disconnect input estimates.
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
 	}
 
 	// 判断是否为图片生成模型

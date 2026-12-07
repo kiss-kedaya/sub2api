@@ -401,7 +401,7 @@ func TestAntigravityStreaming_UpstreamDeadlinePreservesObservedUsageWithoutClien
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.NotNil(t, res)
 		require.False(t, res.clientDisconnect)
-		require.True(t, antigravityStreamHasSettledWork(res, err))
+		require.True(t, antigravityStreamHasSettledWork(res, err, 0))
 		require.Equal(t, 100, res.usage.InputTokens)
 		require.Equal(t, 20, res.usage.OutputTokens)
 		require.True(t, IsResponseCommitted(c))
@@ -421,7 +421,9 @@ func TestAntigravityStreaming_UpstreamDeadlinePreservesObservedUsageWithoutClien
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.NotNil(t, res)
 		require.False(t, res.clientDisconnect)
-		require.False(t, antigravityStreamHasSettledWork(res, err))
+		require.False(t, antigravityStreamHasSettledWork(res, err, 0))
+		require.True(t, antigravityStreamHasSettledWork(res, err, 1), "interrupted image-only stream with recorded image output must remain billable")
+		require.False(t, antigravityStreamHasSettledWork(res, &UpstreamFailoverError{StatusCode: http.StatusBadGateway}, 1), "failover error must not settle partial work")
 		require.True(t, IsResponseCommitted(c))
 	})
 
@@ -442,10 +444,17 @@ func TestAntigravityStreaming_UpstreamDeadlinePreservesObservedUsageWithoutClien
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.NotNil(t, res)
 		require.False(t, res.clientDisconnect)
-		require.True(t, antigravityStreamHasSettledWork(res, err))
+		require.True(t, antigravityStreamHasSettledWork(res, err, 0))
 		require.Equal(t, 120, res.usage.InputTokens)
 		require.Equal(t, 15, res.usage.OutputTokens)
 		require.True(t, IsResponseCommitted(c))
+	})
+	t.Run("metered output preserved on upstream deadline without estimating unreported input", func(t *testing.T) {
+		usage := &ClaudeUsage{}
+		preserveAntigravityMeteredOutput(usage, 42, []byte(`{"contents":[{"parts":[{"text":"long prompt"}]}]}`), 0, false)
+		require.Equal(t, 42, usage.OutputTokens)
+		require.Zero(t, usage.InputTokens, "attached client upstream error must not fabricate client-disconnect input estimate")
+		require.Zero(t, usage.CacheReadInputTokens)
 	})
 }
 
@@ -453,12 +462,24 @@ func TestOpenAIFirstOutputHeaderGuard_ArbitratesClientCancelVsTimer(t *testing.T
 	t.Run("client cancel before timer fires keeps stopHeaderWait false", func(t *testing.T) {
 		clientCtx, clientCancel := context.WithCancel(context.Background())
 		upstreamCtx, release := detachUpstreamContext(context.Background())
-		_, guard := newOpenAIFirstOutputHeaderGuard(upstreamCtx, clientCtx, release, time.Now().Add(150*time.Millisecond))
+
+		var fireTimer func()
+		var timerStopped atomic.Bool
+		_, guard := newOpenAIFirstOutputHeaderGuardWithScheduler(
+			upstreamCtx, clientCtx, release, time.Now().Add(time.Minute),
+			func(_ time.Duration, fn func()) func() bool {
+				fireTimer = fn
+				return func() bool {
+					return !timerStopped.Swap(true)
+				}
+			},
+		)
 		defer guard.close()
 
 		clientCancel()
-		// Wait past the original timer deadline to prove the timer cannot overwrite client cancellation.
-		time.Sleep(180 * time.Millisecond)
+		// Even if the timer callback was already racing to run after client cancel,
+		// it must observe clientCtx.Err() != nil and yield to the client winner.
+		fireTimer()
 		require.False(t, guard.stopHeaderWait(), "confirmed client cancel must not be overwritten by a later header timer")
 	})
 
@@ -466,9 +487,24 @@ func TestOpenAIFirstOutputHeaderGuard_ArbitratesClientCancelVsTimer(t *testing.T
 		clientCtx, clientCancel := context.WithCancel(context.Background())
 		defer clientCancel()
 		upstreamCtx, release := detachUpstreamContext(context.Background())
-		guardedCtx, guard := newOpenAIFirstOutputHeaderGuard(upstreamCtx, clientCtx, release, time.Now().Add(10*time.Millisecond))
+
+		var fireTimer func()
+		var fired atomic.Bool
+		guardedCtx, guard := newOpenAIFirstOutputHeaderGuardWithScheduler(
+			upstreamCtx, clientCtx, release, time.Now().Add(time.Minute),
+			func(_ time.Duration, fn func()) func() bool {
+				fireTimer = func() {
+					fired.Store(true)
+					fn()
+				}
+				return func() bool {
+					return !fired.Load()
+				}
+			},
+		)
 		defer guard.close()
 
+		fireTimer()
 		<-guardedCtx.Done()
 		clientCancel()
 		require.True(t, guard.stopHeaderWait(), "header timeout firing first must win over a subsequent client cancel")

@@ -138,18 +138,40 @@ func (cw *antigravityClientWriter) markDisconnected() {
 }
 
 // antigravityStreamHasSettledWork reports whether a failed stream already
-// observed upstream-reported usage or delivered metered output tokens to the
-// client, so mid-stream upstream deadlines/read errors preserve settled work
-// while failover errors and zero-output upstream failures stay unbilled.
-func antigravityStreamHasSettledWork(res *antigravityStreamResult, err error) bool {
-	if res == nil {
-		return false
-	}
+// observed upstream-reported usage, delivered metered output tokens, or
+// recorded image outputs to the client, so mid-stream upstream deadlines/read
+// errors preserve settled work while failover errors and zero-output upstream
+// failures stay unbilled.
+func antigravityStreamHasSettledWork(res *antigravityStreamResult, err error, observedImages int) bool {
 	var failoverErr *UpstreamFailoverError
 	if errors.As(err, &failoverErr) {
 		return false
 	}
+	if observedImages > 0 {
+		return true
+	}
+	if res == nil {
+		return false
+	}
 	return res.usage.hasObservedTokens() || res.outputTokens > 0
+}
+
+// preserveAntigravityMeteredOutput records already-delivered metered output
+// tokens on an attached client's mid-stream upstream error without inventing
+// client-disconnect input estimates.
+func preserveAntigravityMeteredOutput(usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool) {
+	if usage == nil || usage.ImageOutputTokens > 0 || outputTokens <= 0 {
+		return
+	}
+	reqMax := requestedMaxOutputTokens
+	if reqMax <= 0 {
+		reqMax = extractRequestedMaxOutputTokens(requestBody)
+	}
+	effectiveCap := resolveIncompleteOutputTokenCap(reqMax, 0)
+	clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
+	if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
+		usage.OutputTokens = clamped
+	}
 }
 
 // handleStreamReadError 处理上游读取错误的通用逻辑。

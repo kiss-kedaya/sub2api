@@ -461,7 +461,7 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp)
 	if err != nil {
 		isBalanceAbort := isBalanceHoldTopUpError(err) || (streamResult != nil && streamResult.balanceAborted)
-		hasObservedWork := antigravityStreamHasSettledWork(streamResult, err)
+		hasObservedWork := antigravityStreamHasSettledWork(streamResult, err, 0)
 		if !isBalanceAbort && !hasObservedWork {
 			return nil, err
 		}
@@ -471,12 +471,10 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 	if streamResult.usage == nil {
 		streamResult.usage = &ClaudeUsage{}
 	}
-	if streamResult.clientDisconnect || balanceAborted || (responseErr != nil && streamResult.outputTokens > 0) {
+	if streamResult.clientDisconnect || balanceAborted {
 		event := "antigravity_usage.client_gone_estimated"
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
-		} else if !streamResult.clientDisconnect {
-			event = "antigravity_usage.incomplete_stream_estimated"
 		}
 		applyIncompleteGeminiUsage(
 			event,
@@ -487,6 +485,17 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 			call.request.originalBody,
 			streamResult.hasFinalOutput,
 			call.request.originalModel,
+		)
+	} else if responseErr != nil {
+		// Attached client hit an upstream deadline after output was observed:
+		// preserve observed usage and metered output without applying
+		// client-disconnect input estimation.
+		preserveAntigravityMeteredOutput(
+			streamResult.usage,
+			streamResult.outputTokens,
+			call.request.originalBody,
+			0,
+			streamResult.hasFinalOutput,
 		)
 	}
 

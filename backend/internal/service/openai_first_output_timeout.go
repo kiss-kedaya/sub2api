@@ -350,7 +350,7 @@ type openAIFirstOutputHeaderGuard struct {
 	clientCtx  context.Context
 	cancel     context.CancelFunc
 	release    context.CancelFunc
-	timer      *time.Timer
+	stopTimer  func() bool
 	fired      chan struct{}
 	stopClient func() bool
 	winner     atomic.Int32
@@ -363,6 +363,18 @@ func newOpenAIFirstOutputHeaderGuard(
 	release context.CancelFunc,
 	deadline time.Time,
 ) (context.Context, *openAIFirstOutputHeaderGuard) {
+	return newOpenAIFirstOutputHeaderGuardWithScheduler(ctx, clientCtx, release, deadline, func(d time.Duration, fn func()) func() bool {
+		return time.AfterFunc(d, fn).Stop
+	})
+}
+
+func newOpenAIFirstOutputHeaderGuardWithScheduler(
+	ctx context.Context,
+	clientCtx context.Context,
+	release context.CancelFunc,
+	deadline time.Time,
+	afterFunc func(time.Duration, func()) func() bool,
+) (context.Context, *openAIFirstOutputHeaderGuard) {
 	guardedCtx, cancel := context.WithCancel(ctx)
 	guard := &openAIFirstOutputHeaderGuard{
 		clientCtx: clientCtx,
@@ -374,8 +386,10 @@ func newOpenAIFirstOutputHeaderGuard(
 	if remaining <= 0 {
 		remaining = time.Nanosecond
 	}
-	guard.timer = time.AfterFunc(remaining, func() {
-		if guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerTimer) {
+	guard.stopTimer = afterFunc(remaining, func() {
+		if clientCtx != nil && clientCtx.Err() != nil {
+			guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient)
+		} else if guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerTimer) {
 			cancel()
 		}
 		close(guard.fired)
@@ -383,7 +397,7 @@ func newOpenAIFirstOutputHeaderGuard(
 	if clientCtx != nil {
 		guard.stopClient = context.AfterFunc(clientCtx, func() {
 			if guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient) {
-				guard.timer.Stop()
+				guard.stopTimer()
 			}
 		})
 	}
@@ -397,7 +411,7 @@ func (g *openAIFirstOutputHeaderGuard) stopHeaderWait() bool {
 	if g.clientCtx != nil && g.clientCtx.Err() != nil {
 		g.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient)
 	}
-	if g.timer.Stop() {
+	if g.stopTimer() {
 		return false
 	}
 	if g.winner.Load() == openAIFirstOutputWinnerClient {
@@ -412,7 +426,7 @@ func (g *openAIFirstOutputHeaderGuard) close() {
 		if g.stopClient != nil {
 			g.stopClient()
 		}
-		g.timer.Stop()
+		g.stopTimer()
 		g.cancel()
 		g.release()
 	})
