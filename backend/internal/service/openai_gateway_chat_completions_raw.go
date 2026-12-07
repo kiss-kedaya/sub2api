@@ -255,6 +255,12 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletions(
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, upstreamModel, upstreamBody, kimiMediaEndpointChatCompletions, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointChatCompletions, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		upstreamBody = inlinedBody
+	}
 	SetActualOpenAIUpstreamEndpoint(c, grokChatRawEndpoint)
 	customUA := account.GetOpenAIUserAgent()
 	if customUA == "" && account.IsGrokOAuth() {

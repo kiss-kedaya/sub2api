@@ -141,6 +141,12 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	)
 
 	// 3. Build and send upstream request via the shared CC pipeline
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, upstreamModel, chatBody, kimiMediaEndpointChatCompletions, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointMessages, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		chatBody = inlinedBody
+	}
 	apiKey, targetURL, err := s.resolveCCFallbackTarget(account)
 	if err != nil {
 		return nil, err

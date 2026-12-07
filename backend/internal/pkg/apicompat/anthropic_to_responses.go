@@ -273,6 +273,10 @@ func anthropicUserToResponses(raw json.RawMessage) ([]ResponsesInputItem, error)
 			if uri := anthropicImageToDataURI(b.Source); uri != "" {
 				parts = append(parts, ResponsesContentPart{Type: "input_image", ImageURL: uri})
 			}
+		case "video":
+			if uri := anthropicVideoToDataURI(b.Source); uri != "" {
+				parts = append(parts, ResponsesContentPart{Type: "input_video", VideoURL: uri})
+			}
 		}
 	}
 	parts = append(parts, toolResultImageParts...)
@@ -398,6 +402,14 @@ func fromResponsesCallID(id string) string {
 // accepted; unsafe schemes (file://, javascript:, etc.) and malformed/empty
 // data URIs return "".
 func anthropicImageToDataURI(src *AnthropicImageSource) string {
+	return anthropicMediaToDataURI(src, "image/png")
+}
+
+func anthropicVideoToDataURI(src *AnthropicImageSource) string {
+	return anthropicMediaToDataURI(src, "video/mp4")
+}
+
+func anthropicMediaToDataURI(src *AnthropicImageSource, defaultMediaType string) string {
 	if src == nil {
 		return ""
 	}
@@ -410,7 +422,7 @@ func anthropicImageToDataURI(src *AnthropicImageSource) string {
 	}
 	mediaType := strings.TrimSpace(src.MediaType)
 	if mediaType == "" {
-		mediaType = "image/png"
+		mediaType = defaultMediaType
 	}
 	return "data:" + mediaType + ";base64," + data
 }
@@ -466,6 +478,10 @@ func convertToolResultOutput(b AnthropicContentBlock) (string, []ResponsesConten
 		case "image":
 			if uri := anthropicImageToDataURI(ib.Source); uri != "" {
 				imageParts = append(imageParts, ResponsesContentPart{Type: "input_image", ImageURL: uri})
+			}
+		case "video":
+			if uri := anthropicVideoToDataURI(ib.Source); uri != "" {
+				imageParts = append(imageParts, ResponsesContentPart{Type: "input_video", VideoURL: uri})
 			}
 		}
 	}

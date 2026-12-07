@@ -159,6 +159,12 @@ func (s *GatewayService) ForwardAsResponses(
 	// 出站模型名统一修正（enabled/disabled/between_tools 三种取值）。
 	// 开关默认关闭：关闭时不碰 thinking，原样透传。
 	anthropicBody = s.settingService.RewriteAnthropicThinkingForModel(ctx, anthropicBody, mappedModel)
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, mappedModel, anthropicBody, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointResponses, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		anthropicBody = inlinedBody
+	}
 
 	// 8. Get access token
 	token, tokenType, err := s.GetAccessToken(ctx, account)

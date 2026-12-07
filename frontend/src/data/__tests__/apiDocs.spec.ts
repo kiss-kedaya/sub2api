@@ -486,4 +486,61 @@ describe('public API documentation', () => {
     expect(modelsText).not.toContain('这三项固定工具价不乘分组倍率')
     expect(modelsText).not.toContain('these fixed tool prices do not use the group multiplier')
   })
+
+  it.each(['zh', 'en'])('documents Kimi multimodal image and video URL auto-inlining limits across chat, responses, messages, and quick-start in %s', (locale) => {
+    const origin = 'https://gateway.example.test'
+    const pages = getApiDocs(locale, origin)
+    const pageIds = new Set(pages.map(page => page.id))
+
+    const chat = resolveDocsPage(pages, 'chat-completions')
+    const chatMM = chat.sections.find(section => section.id === 'chat-multimodal')
+    expect(chatMM, `${locale}:chat-multimodal`).toBeDefined()
+    const chatText = JSON.stringify(chatMM)
+    for (const token of ['image_url', 'video_url', '15 MiB', '30 MiB', '40 MiB', 'PNG/JPEG/WebP/GIF', 'MP4/MOV/WebM/MKV/AVI/OGG/FLV', 'ms://', 'Kimi']) {
+      expect(chatText, `${locale}:chat:${token}`).toContain(token)
+    }
+    expect(Object.keys(chatMM!.examples!)).toEqual(['curl', 'python', 'node'])
+    for (const snippet of Object.values(chatMM!.examples!)) {
+      expect(snippet).toContain(`${origin}/v1/chat/completions`)
+      expect(snippet).not.toMatch(/kedaya\.(ai|xyz)|api\.example\.com|sk-[A-Za-z0-9]/)
+    }
+
+    const responses = resolveDocsPage(pages, 'responses')
+    const respMM = responses.sections.find(section => section.id === 'responses-multimodal')
+    expect(respMM, `${locale}:responses-multimodal`).toBeDefined()
+    const respText = JSON.stringify(respMM)
+    for (const token of ['input_image', '15 MiB', '40 MiB', '/v1/chat/completions', 'video_url', '/v1/messages', 'Kimi']) {
+      expect(respText, `${locale}:responses:${token}`).toContain(token)
+    }
+    for (const snippet of Object.values(respMM!.examples!)) {
+      expect(snippet).toContain(`${origin}/v1/responses`)
+      expect(snippet).not.toMatch(/kedaya\.(ai|xyz)|api\.example\.com|sk-[A-Za-z0-9]/)
+    }
+
+    const messages = resolveDocsPage(pages, 'messages')
+    const msgMM = messages.sections.find(section => section.id === 'messages-multimodal')
+    expect(msgMM, `${locale}:messages-multimodal`).toBeDefined()
+    const msgText = JSON.stringify(msgMM)
+    for (const token of ['"image"', '"video"', 'base64', '15 MiB', '30 MiB', '40 MiB', 'invalid_request_error', 'Kimi']) {
+      expect(msgText, `${locale}:messages:${token}`).toContain(token)
+    }
+    for (const snippet of Object.values(msgMM!.examples!)) {
+      expect(snippet).toContain(`${origin}/v1/messages`)
+      expect(snippet).not.toMatch(/kedaya\.(ai|xyz)|api\.example\.com|sk-[A-Za-z0-9]/)
+    }
+
+    const quick = resolveDocsPage(pages, 'quick-start')
+    const mediaGen = quick.sections.find(section => section.id === 'media-generation')!
+    const mediaGenLinks = (mediaGen.links || []).map(link => link.page)
+    expect(mediaGenLinks).toEqual(expect.arrayContaining(['chat-completions', 'messages']))
+
+    for (const page of [chat, responses, messages, quick]) {
+      expect(new Set(page.sections.map(s => s.id)).size).toBe(page.sections.length)
+      for (const section of page.sections) {
+        for (const link of section.links || []) {
+          if (link.page) expect(pageIds.has(link.page)).toBe(true)
+        }
+      }
+    }
+  })
 })

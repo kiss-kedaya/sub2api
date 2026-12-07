@@ -409,6 +409,15 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 	}
 
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, reqModel, body, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointMessages, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		if err := replaceBody(inlinedBody); err != nil {
+			return nil, err
+		}
+	}
+
 	// 重试循环
 	var resp *http.Response
 	lastWireBody := body

@@ -623,6 +623,10 @@ func responsesFunctionOutputToAnthropicContent(item ResponsesInputItem) json.Raw
 				if source := dataURIToAnthropicImageSource(part.ImageURL); source != nil {
 					blocks = append(blocks, AnthropicContentBlock{Type: "image", Source: source, CacheControl: part.CacheControl})
 				}
+			case "input_video", "video_url":
+				if source := dataURIToAnthropicImageSource(part.VideoURL); source != nil {
+					blocks = append(blocks, AnthropicContentBlock{Type: "video", Source: source, CacheControl: part.CacheControl})
+				}
 			}
 		}
 		if len(blocks) > 0 {
@@ -848,6 +852,15 @@ func convertResponsesUserToAnthropicContent(raw json.RawMessage) (json.RawMessag
 				blocks = append(blocks, AnthropicContentBlock{
 					CacheControl: p.CacheControl,
 					Type:         "image",
+					Source:       src,
+				})
+			}
+		case "input_video", "video_url":
+			src := dataURIToAnthropicImageSource(p.VideoURL)
+			if src != nil {
+				blocks = append(blocks, AnthropicContentBlock{
+					CacheControl: p.CacheControl,
+					Type:         "video",
 					Source:       src,
 				})
 			}

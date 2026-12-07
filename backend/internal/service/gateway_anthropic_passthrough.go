@@ -122,6 +122,13 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	if c != nil {
 		c.Set("anthropic_passthrough", true)
 	}
+	// Inline remote media URLs when an Anthropic-platform relay forwards a Kimi model.
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, input.RequestModel, input.Body, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointMessages, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		input.Body = inlinedBody
+	}
 	// Strict passthrough: do not strip empty text blocks or web-search history blocks;
 	// forward the client body verbatim (except explicit model mapping applied by caller).
 	if input.Parsed != nil && !bytes.Equal(input.Body, input.Parsed.Body.Bytes()) {

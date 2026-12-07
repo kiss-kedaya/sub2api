@@ -11,6 +11,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -561,4 +562,80 @@ func TestImageResultUploaderAcceptsValidBitmapFormats(t *testing.T) {
 			require.Equal(t, "images/imgtask_dl_ok-0"+tc.wantExt, storage.saved[0].key)
 		})
 	}
+}
+
+func TestImageResultUploaderDownloadHardening(t *testing.T) {
+	t.Run("rejects embedded userinfo before request", func(t *testing.T) {
+		httpCalls := 0
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			httpCalls++
+			return nil, errors.New("must not fetch userinfo url")
+		})}
+		uploader := NewImageResultUploader(&fakeImageStorage{}, "images/", 0, client)
+		raw, err := json.Marshal(map[string]any{"data": []map[string]string{{"url": "https://user:pass@example.test/pic.png"}}})
+		require.NoError(t, err)
+		_, err = uploader.Rewrite(context.Background(), "imgtask_userinfo", raw)
+		require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+		require.Zero(t, httpCalls)
+	})
+
+	t.Run("rejects control chars and backslash", func(t *testing.T) {
+		for _, bad := range []string{
+			"https://example.test/pic.png\r\nX-Injected: 1",
+			`https://example.test\pic.png`,
+		} {
+			httpCalls := 0
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				httpCalls++
+				return nil, errors.New("must not fetch bad url")
+			})}
+			uploader := NewImageResultUploader(&fakeImageStorage{}, "images/", 0, client)
+			raw, err := json.Marshal(map[string]any{"data": []map[string]string{{"url": bad}}})
+			require.NoError(t, err)
+			_, err = uploader.Rewrite(context.Background(), "imgtask_ctrl", raw)
+			require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+			require.Zero(t, httpCalls)
+		}
+	})
+
+	t.Run("early rejects oversized content-length without reading body", func(t *testing.T) {
+		bodyRead := false
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: 1024,
+				Header:        http.Header{"Content-Type": []string{"image/png"}},
+				Body: io.NopCloser(&readSentinelReader{
+					onRead: func() { bodyRead = true },
+				}),
+			}, nil
+		})}
+		uploader := NewImageResultUploader(&fakeImageStorage{}, "images/", 128, client)
+		raw, err := json.Marshal(map[string]any{"data": []map[string]string{{"url": "https://example.test/huge.png"}}})
+		require.NoError(t, err)
+		_, err = uploader.Rewrite(context.Background(), "imgtask_cl", raw)
+		require.ErrorContains(t, err, "exceeds 128 bytes")
+		require.False(t, bodyRead, "response body must not be read when Content-Length exceeds limit")
+	})
+
+	t.Run("default redirect guard rejects userinfo in redirect target", func(t *testing.T) {
+		client := defaultImageDownloadHTTPClient()
+		prevReq, err := http.NewRequest(http.MethodGet, "https://public.example/a.png", nil)
+		require.NoError(t, err)
+		nextReq, err := http.NewRequest(http.MethodGet, "https://user:pass@public.example/b.png", nil)
+		require.NoError(t, err)
+		err = client.CheckRedirect(nextReq, []*http.Request{prevReq})
+		require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+	})
+}
+
+type readSentinelReader struct {
+	onRead func()
+}
+
+func (r *readSentinelReader) Read([]byte) (int, error) {
+	if r.onRead != nil {
+		r.onRead()
+	}
+	return 0, io.EOF
 }

@@ -217,3 +217,99 @@ func TestChatCompletionsToAnthropic_ToolMessagePreservesStringAndObjectImages(t 
 	require.Equal(t, "url", innerBlocks[1].Source.Type)
 	require.Equal(t, "https://example.com/tool-string.png", innerBlocks[1].Source.URL)
 }
+
+func TestChatCompletionsToAnthropic_PreservesVideoURLObjectAndString(t *testing.T) {
+	raw := []byte(`{
+		"model": "kimi-k3.1-pro",
+		"messages": [
+			{
+				"role": "user",
+				"content": [
+					{"type": "text", "text": "describe both clips"},
+					{"type": "video_url", "video_url": {"url": "https://example.com/clip.mp4"}},
+					{"type": "video_url", "video_url": "data:video/mp4;base64,AAAAIGZ0eXBpc29t"}
+				]
+			}
+		]
+	}`)
+
+	var ccReq ChatCompletionsRequest
+	require.NoError(t, json.Unmarshal(raw, &ccReq))
+
+	anthropicReq, err := ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &ChatCompletionsToResponsesOptions{
+		TargetModel: "kimi-k3.1-pro",
+	})
+	require.NoError(t, err)
+	require.Len(t, anthropicReq.Messages, 1)
+
+	var blocks []AnthropicContentBlock
+	require.NoError(t, json.Unmarshal(anthropicReq.Messages[0].Content, &blocks))
+	require.Len(t, blocks, 3)
+
+	require.Equal(t, "text", blocks[0].Type)
+	require.Equal(t, "video", blocks[1].Type)
+	require.NotNil(t, blocks[1].Source)
+	require.Equal(t, "url", blocks[1].Source.Type)
+	require.Equal(t, "https://example.com/clip.mp4", blocks[1].Source.URL)
+
+	require.Equal(t, "video", blocks[2].Type)
+	require.NotNil(t, blocks[2].Source)
+	require.Equal(t, "base64", blocks[2].Source.Type)
+	require.Equal(t, "video/mp4", blocks[2].Source.MediaType)
+	require.Equal(t, "AAAAIGZ0eXBpc29t", blocks[2].Source.Data)
+}
+
+func TestAnthropicToChatCompletions_PreservesVideoBlockInUserAndToolResult(t *testing.T) {
+	req := &AnthropicRequest{
+		Model:     "kimi-k3.1-pro",
+		MaxTokens: 1024,
+		Messages: []AnthropicMessage{
+			{
+				Role: "user",
+				Content: json.RawMessage(`[
+					{"type":"text","text":"watch this"},
+					{"type":"video","source":{"type":"url","url":"https://example.com/demo.mp4"}},
+					{"type":"video","source":{"type":"base64","media_type":"video/webm","data":"GkXfoA=="}}
+				]`),
+			},
+			{
+				Role:    "assistant",
+				Content: json.RawMessage(`[{"type":"tool_use","id":"toolu_1","name":"fetch_clip","input":{}}]`),
+			},
+			{
+				Role: "user",
+				Content: json.RawMessage(`[
+					{
+						"type":"tool_result",
+						"tool_use_id":"toolu_1",
+						"content":[
+							{"type":"text","text":"fetched"},
+							{"type":"video","source":{"type":"url","url":"https://example.com/tool-clip.mp4"}}
+						]
+					}
+				]`),
+			},
+		},
+	}
+
+	chatReq, err := AnthropicToChatCompletionsRequest(req)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(chatReq.Messages), 4)
+
+	var firstParts []ChatContentPart
+	require.NoError(t, json.Unmarshal(chatReq.Messages[0].Content, &firstParts))
+	require.Len(t, firstParts, 3)
+	require.Equal(t, "video_url", firstParts[1].Type)
+	require.NotNil(t, firstParts[1].VideoURL)
+	require.Equal(t, "https://example.com/demo.mp4", firstParts[1].VideoURL.URL)
+	require.Equal(t, "video_url", firstParts[2].Type)
+	require.NotNil(t, firstParts[2].VideoURL)
+	require.Equal(t, "data:video/webm;base64,GkXfoA==", firstParts[2].VideoURL.URL)
+
+	var liftedParts []ChatContentPart
+	require.NoError(t, json.Unmarshal(chatReq.Messages[len(chatReq.Messages)-1].Content, &liftedParts))
+	require.Len(t, liftedParts, 1)
+	require.Equal(t, "video_url", liftedParts[0].Type)
+	require.NotNil(t, liftedParts[0].VideoURL)
+	require.Equal(t, "https://example.com/tool-clip.mp4", liftedParts[0].VideoURL.URL)
+}
