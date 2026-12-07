@@ -248,6 +248,7 @@ export function getApiDocs(
           { label: l('语音识别 ASR', 'Speech recognition ASR'), page: 'deepseek-asr' },
           { label: l('语音合成 TTS', 'Speech synthesis TTS'), page: 'deepseek-tts' },
           { label: l('文档识别 OCR', 'Document recognition OCR'), page: 'deepseek-ocr' },
+          { label: l('内容安全审核 Safety', 'Content safety moderation'), page: 'deepseek-safety' },
         ] },
       ],
     },
@@ -927,6 +928,132 @@ print(response.json())`,
           { name: '500 / 503', type: 'HTTP (upload)', description: l('上游内部错误 / 暂不可用，退避后重试。', 'Provider internal error / temporary unavailability. Back off before retrying.') },
         ] },
         { id: 'ocr-billing', title: l('计费与限制', 'Billing and limits'), paragraphs: [l('只按识别成功的 page_count 页数计费，识别失败或超时不计费。每千页基准价以本站及分组配置为准，实际扣费默认叠加分组或用户生效倍率（开启工具独立倍率时按独立倍率计算，不含高峰倍率）。', 'Only successfully recognized pages reported by page_count are billed; recognition failures and timeouts are not charged. The base price per 1,000 pages follows this site’s and group’s configuration, multiplied by the effective group or user multiplier by default (or the independent tool multiplier when enabled, excluding peak rate).'), l('客户端断开不会取消识别：文件接收完成后识别继续执行，完成的照常计费。上传后不要把关闭页面当作取消，也不要盲目重试同一文件以免重复识别。', 'A client disconnect does not cancel recognition: once the file has been received, recognition continues and completed work remains billable. Closing the page is not cancellation; do not blindly retry the same file and create duplicate recognition work.')], links: [{ label: l('DeepSeek 官方 OCR 文档', 'Official DeepSeek OCR guide'), href: 'https://api-docs.deepseek.com/zh-cn/guides/ocr' }] },
+      ],
+    },
+    {
+      id: 'deepseek-safety',
+      category: 'reference',
+      title: l('内容安全审核 Safety', 'Content safety moderation'),
+      description: 'safety_check · /v1/messages · /anthropic/v1/messages · /v1/responses · /v1/chat/completions',
+      sections: [
+        {
+          id: 'safety-overview',
+          title: l('适用接口与分组要求', 'Endpoints and group requirements'),
+          note: l('仅在对接官方兼容 DeepSeek 上游的 DeepSeek 分组生效（例如官方兼容通道）。部分第三方中转上游可能忽略 safety_check 且不返回 safety_tokens。本功能不是独立的 /v1/moderations 端点，而是三个对话接口共用的顶层参数 safety_check。', 'Supported on DeepSeek groups backed by official-compatible DeepSeek upstreams. Third-party relays may ignore safety_check and omit safety_tokens. This is not a standalone /v1/moderations endpoint; it is a shared top-level safety_check parameter on the three dialogue endpoints.'),
+          paragraphs: [
+            l('DeepSeek 安全审核通过顶层参数 safety_check 开启，同时适用于 Messages（POST /v1/messages 与 Anthropic SDK 兼容别名 POST /anthropic/v1/messages、POST /anthropic/messages）、Responses（POST /v1/responses）以及 Chat Completions（POST /v1/chat/completions）。', 'DeepSeek content moderation is enabled through the top-level safety_check parameter across Messages (POST /v1/messages plus the Anthropic SDK aliases POST /anthropic/v1/messages and POST /anthropic/messages), Responses (POST /v1/responses), and Chat Completions (POST /v1/chat/completions).'),
+            l('审核范围覆盖用户输入、tool_result、图片输入、网页抓取结果与模型输出。跨协议转发时，网关仅在目标账号为 DeepSeek 平台（或显式透传账号）时转发 safety_check，不会向严格校验未知字段的其他厂商官方账号透传该参数。', 'Moderation covers user input, tool_result payloads, image inputs, fetched web pages, and model output. During cross-protocol translation, the gateway forwards safety_check only to DeepSeek targets (or explicit passthrough accounts) and never leaks it to strict non-DeepSeek official upstreams.'),
+          ],
+          examples: requestExamples(origin, '/anthropic/v1/messages', {
+            model: 'YOUR_MODEL_ID',
+            max_tokens: 1024,
+            safety_check: { level: 'high' },
+            messages: [{ role: 'user', content: l('请总结这份文档的安全要点。', 'Summarize the safety highlights of this document.') }],
+          }, true),
+        },
+        {
+          id: 'safety-parameters',
+          title: l('请求参数与高档忽略字段', 'Parameters and ignored fields in high mode'),
+          fields: [
+            {
+              name: 'safety_check.level',
+              type: '"high" | "low"',
+              description: l('安全审核档位。省略时等价于 "low"；设为 "high" 开启严格终审与全链路审核。传入非法值时上游直接返回 HTTP 400（不计费）。', 'Moderation level. Omitting safety_check defaults to "low"; "high" enables strict end-to-end and final-output moderation. Invalid values return HTTP 400 with zero charge.'),
+            },
+            {
+              name: 'Messages (level="high")',
+              type: l('忽略参数', 'Ignored parameters'),
+              description: l('level="high" 时会忽略 temperature、top_p、top_k、stop_sequences、thinking.budget_tokens、preserve_thinking、tool_choice.disable_parallel_tool_use 及除 user_id 外的 metadata 字段。', 'In high mode, temperature, top_p, top_k, stop_sequences, thinking.budget_tokens, preserve_thinking, tool_choice.disable_parallel_tool_use, and metadata fields other than user_id are ignored.'),
+            },
+            {
+              name: 'Responses (level="high")',
+              type: l('忽略参数', 'Ignored parameters'),
+              description: l('level="high" 时会忽略 temperature、top_p、reasoning.summary、text.verbosity、include、max_tool_calls、truncation、metadata、parallel_tool_calls、store。', 'In high mode, temperature, top_p, reasoning.summary, text.verbosity, include, max_tool_calls, truncation, metadata, parallel_tool_calls, and store are ignored.'),
+            },
+            {
+              name: 'Chat Completions (level="high")',
+              type: l('忽略参数', 'Ignored parameters'),
+              description: l('level="high" 时会忽略 temperature、top_p、frequency_penalty、presence_penalty、stop、seed、n、preserve_thinking、parallel_tool_calls。', 'In high mode, temperature, top_p, frequency_penalty, presence_penalty, stop, seed, n, preserve_thinking, and parallel_tool_calls are ignored.'),
+            },
+          ],
+          examples: requestExamples(origin, '/v1/responses', {
+            model: 'YOUR_MODEL_ID',
+            safety_check: { level: 'high' },
+            input: l('你好，请介绍内容安全审核的响应字段。', 'Hello, explain the content moderation response fields.'),
+          }),
+        },
+        {
+          id: 'safety-refusal-formats',
+          title: l('三协议拒答终态格式', 'Refusal terminal formats across all three protocols'),
+          paragraphs: [
+            l('模型输出或图片输入触发拒答时，HTTP 状态码仍为 200，各协议通过标准拒答终态告知客户端，网关在跨协议转换时也会双向保真映射这些字段，绝不会把被终审清空的文本重新回灌到响应中。', 'When output or image moderation triggers a refusal, HTTP status remains 200 and each protocol reports a structured refusal terminal state. The gateway preserves these fields across cross-protocol bridges and never re-injects cleared streaming text back into the final output.'),
+          ],
+          fields: [
+            {
+              name: 'Messages',
+              type: 'stop_reason: "refusal"',
+              description: l('返回 stop_reason: "refusal" 与 stop_details: {"type":"refusal","category":null,"explanation":null|"<说明>"}。非流式清空思考与正文、保留已执行服务端工具块和 1 个空 text 块；流式若此前未发过 text 块，会在 message_delta 前补发 1 个空 text 块。', 'Returns stop_reason: "refusal" and stop_details: {"type":"refusal","category":null,"explanation":null|"<reason>"}. Non-streaming clears thinking/text while keeping executed server tool blocks plus an empty text block; streaming emits an empty text block before message_delta if none was sent.'),
+            },
+            {
+              name: 'Responses',
+              type: 'response.incomplete · content_filter',
+              description: l('返回 status: "incomplete" 与 incomplete_details: {"reason":"content_filter"}，流式以事件 response.incomplete 结束；output 默认清空为 []（仅保留已执行工具调用），图片被拦截时在 output 中返回带 type: "refusal" 的 message 项。', 'Returns status: "incomplete" with incomplete_details: {"reason":"content_filter"} and ends SSE streams with event: response.incomplete. output is cleared to [] (preserving executed tool calls), or contains a message item with a type: "refusal" part for blocked images.'),
+            },
+            {
+              name: 'Chat Completions',
+              type: 'finish_reason: "content_filter"',
+              description: l('返回 finish_reason: "content_filter"；原生上游通常返回空字符串 message.content = ""，跨协议桥接 Responses 空 output 拒答时 message.content 可能省略，客户端应以 finish_reason: "content_filter" 为准判定拒答而非要求空串严格相等。图片审核拦截原因放在 message.refusal（流式末帧为 delta.refusal）。', 'Returns finish_reason: "content_filter". Native upstreams typically return message.content: "", whereas bridged Responses refusals with output: [] may omit message.content; clients should detect refusals via finish_reason: "content_filter" rather than requiring an exact empty string. Blocked-image explanations appear in message.refusal (or delta.refusal on streaming chunks).'),
+            },
+          ],
+          examples: {
+            json: JSON.stringify({
+              messages_refusal: {
+                content: [{ type: 'text', text: '' }],
+                stop_reason: 'refusal',
+                stop_details: { type: 'refusal', category: null, explanation: null },
+                usage: { input_tokens: 120, output_tokens: 45, output_tokens_details: { thinking_tokens: 0, safety_tokens: 15 } },
+              },
+              responses_refusal: {
+                status: 'incomplete',
+                incomplete_details: { reason: 'content_filter' },
+                output: [],
+                usage: { input_tokens: 120, output_tokens: 45, output_tokens_details: { reasoning_tokens: 0, safety_tokens: 15 } },
+              },
+              chat_completions_refusal: {
+                choices: [{ index: 0, message: { role: 'assistant', content: '', refusal: '' }, finish_reason: 'content_filter' }],
+                usage: { prompt_tokens: 120, completion_tokens: 45, completion_tokens_details: { reasoning_tokens: 0, safety_tokens: 15 } },
+              },
+            }, null, 2),
+          },
+        },
+        {
+          id: 'safety-keepalive',
+          title: l('终审保活等待', 'Keep-alive waiting during final review'),
+          note: l('高档安全审核在模型生成结束后会保持连接打开，等待最终审核完成：SSE 期间持续发送 ": keep-alive" 注释帧，非流式期间发送前导空行。客户端请保留足够长的读取超时，并始终等待协议终态事件（不要把首段文本流完当作结束）。', 'In high moderation mode, the connection stays open after generation finishes while final safety review runs: SSE sends ": keep-alive" comment frames and non-streaming sends blank lines. Keep client read timeouts generous and wait for the terminal protocol event before treating the turn as complete.'),
+          paragraphs: [
+            l('即使终审前已流式输出过部分文本，终审不通过时最终事件仍会切换为拒答终态（refusal / content_filter），应用侧应以最终状态为准决定是否展示或撤回内容。', 'Even if partial deltas were streamed beforehand, a failed final review ends with a refusal/content_filter terminal state; applications should treat that terminal state as authoritative.'),
+          ],
+        },
+        {
+          id: 'safety-billing',
+          title: l('计费规则（#计费）', 'Billing rules'),
+          paragraphs: [
+            l('1. 拒答前已消耗的输入与输出 Token 照常计费，按本站对应模型定价、峰谷因子及分组/用户生效倍率结算。', '1. Tokens consumed before a refusal are billed normally using this site’s configured model rates, peak/off-peak factors, and effective group/user multipliers.'),
+            l('2. safety_tokens 按输出 Token 单价计费，且已经包含在 output_tokens（Messages / Responses）或 completion_tokens（Chat Completions）总数内，不会二次叠加扣费。客户端可在 usage.output_tokens_details.safety_tokens 或 usage.completion_tokens_details.safety_tokens 查看拆分明细。', '2. safety_tokens are billed at the output token rate and are already included inside output_tokens (Messages / Responses) or completion_tokens (Chat Completions)—they are never double-counted. Inspect usage.output_tokens_details.safety_tokens or usage.completion_tokens_details.safety_tokens for the breakdown.'),
+            l('3. 输入未通过安全审核返回 HTTP 400（Content Exists Risk）时，上游不会重试切换账号，且本次请求的输入 Token 仍按该模型的「缓存命中（cache_read）」单价计费（同样适用分组/用户倍率与峰谷因子；仅当最终生效的 cache_read 单价（综合渠道覆盖与定价目录解析后）未配置正数或为 0 时，才回退按普通输入单价计费；具体单价以模型广场与实时配置为准）。参数错误（例如非法 safety_check.level）返回的普通 400 仍不计费。', '3. When input moderation rejects a request with HTTP 400 (Content Exists Risk), the gateway does not fail over or retry on another account, and the request’s input tokens are billed at the model’s effective cache-hit (cache_read) input rate (with applicable group/user multipliers and peak/off-peak factors; billing falls back to the ordinary input price only when the effective cache_read rate after resolving channel overrides and the pricing catalog is unset or 0; check Model Plaza for live rates). Ordinary HTTP 400 parameter errors (such as an invalid safety_check.level) remain unbilled.'),
+          ],
+          examples: requestExamples(origin, '/v1/chat/completions', {
+            model: 'YOUR_MODEL_ID',
+            safety_check: { level: 'high' },
+            messages: [{ role: 'user', content: l('你好，测试安全审核计费口径。', 'Hello, verify safety moderation billing behavior.') }],
+          }),
+          links: [
+            { label: 'POST /v1/messages', page: 'messages' },
+            { label: 'POST /v1/responses', page: 'responses' },
+            { label: 'POST /v1/chat/completions', page: 'chat-completions' },
+            { label: l('DeepSeek 官方安全审核文档', 'Official DeepSeek Safety guide'), href: 'https://api-docs.deepseek.com/zh-cn/guides/safety/' },
+          ],
+        },
       ],
     },
   ]

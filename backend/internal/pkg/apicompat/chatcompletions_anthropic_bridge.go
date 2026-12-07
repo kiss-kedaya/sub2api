@@ -47,7 +47,8 @@ import (
 // Chat providers do not accept that vendor extension, so the historical
 // default keeps thinking blocks scoped to assistant tool-call messages.
 type AnthropicToChatCompletionsOptions struct {
-	PreserveThinking bool
+	PreserveThinking    bool
+	PreserveSafetyCheck bool
 }
 
 func AnthropicToChatCompletionsRequest(req *AnthropicRequest) (*ChatCompletionsRequest, error) {
@@ -131,6 +132,10 @@ func AnthropicToChatCompletionsRequestWithOptions(req *AnthropicRequest, opts *A
 
 	parallelToolCalls := true
 	out.ParallelToolCalls = &parallelToolCalls
+
+	if opts != nil && opts.PreserveSafetyCheck {
+		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
+	}
 
 	return out, nil
 }
@@ -494,7 +499,24 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 		if len(resp.Choices) > 0 {
 			choice := resp.Choices[0]
 			out.Content = chatMessageToAnthropicBlocks(choice.Message)
-			out.StopReason = AnthropicStopReasonPtr(chatFinishReasonToAnthropicStopReason(choice.FinishReason, out.Content))
+			stopReason := chatFinishReasonToAnthropicStopReason(choice.FinishReason, out.Content)
+			out.StopReason = AnthropicStopReasonPtr(stopReason)
+			if stopReason == "refusal" {
+				// DeepSeek safety moderation clears thinking and draft text on
+				// refusal (including reasoning_content-only fallback drafts)
+				// while preserving executed tool blocks and emitting a single
+				// empty text block alongside stop_details.
+				preserved := make([]AnthropicContentBlock, 0, len(out.Content)+1)
+				for _, blk := range out.Content {
+					if blk.Type == "text" || blk.Type == "thinking" {
+						continue
+					}
+					preserved = append(preserved, blk)
+				}
+				preserved = append(preserved, AnthropicContentBlock{Type: "text", Text: ""})
+				out.Content = preserved
+				out.StopDetails = newAnthropicRefusalStopDetails(choice.Message.Refusal)
+			}
 			// "length" → "max_tokens" is handled by chatFinishReasonToAnthropicStopReason;
 			// Anthropic conveys max-tokens via stop_reason only, no incomplete_details field.
 		}
@@ -575,6 +597,8 @@ func chatFinishReasonToAnthropicStopReason(reason string, blocks []AnthropicCont
 	switch reason {
 	case "length":
 		return "max_tokens"
+	case "content_filter":
+		return "refusal"
 	case "tool_calls":
 		return "tool_use"
 	default:
@@ -611,13 +635,19 @@ func chatUsageToAnthropicUsage(usage *ChatUsage) AnthropicUsage {
 		inputTokens = 0
 	}
 
-	return AnthropicUsage{
+	out := AnthropicUsage{
 		InputTokens:              inputTokens,
 		OutputTokens:             usage.CompletionTokens,
 		CacheReadInputTokens:     cachedTokens,
 		CacheCreationInputTokens: cacheCreationTokens,
 		CacheCreation:            usage.CacheCreation,
 	}
+	if usage.CompletionTokensDetails != nil && usage.CompletionTokensDetails.SafetyTokens > 0 {
+		out.OutputTokensDetails = &AnthropicOutputTokensDetails{
+			SafetyTokens: usage.CompletionTokensDetails.SafetyTokens,
+		}
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------
@@ -661,11 +691,14 @@ type ChatCompletionsToAnthropicStreamState struct {
 	// reuse the single ContentBlockIndex counter.
 
 	FinishReason string
+	SawText      bool
+	RefusalText  strings.Builder
 
 	InputTokens              int
 	OutputTokens             int
 	CacheReadInputTokens     int
 	CacheCreationInputTokens int
+	OutputSafetyTokens       int
 
 	ResponseID string
 	Model      string
@@ -710,6 +743,9 @@ func ChatCompletionsChunkToAnthropicEvents(
 		state.OutputTokens = u.OutputTokens
 		state.CacheReadInputTokens = u.CacheReadInputTokens
 		state.CacheCreationInputTokens = u.CacheCreationInputTokens
+		if u.OutputTokensDetails != nil && u.OutputTokensDetails.SafetyTokens > 0 {
+			state.OutputSafetyTokens = u.OutputTokensDetails.SafetyTokens
+		}
 	}
 
 	var events []AnthropicStreamEvent
@@ -740,6 +776,10 @@ func ChatCompletionsChunkToAnthropicEvents(
 		for _, toolCall := range choice.Delta.ToolCalls {
 			events = append(events, closeCCAnthropicBlockIfOpen(state, "thinking")...)
 			events = append(events, handleCCAnthropicToolCall(state, &toolCall)...)
+		}
+
+		if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
+			_, _ = state.RefusalText.WriteString(*choice.Delta.Refusal)
 		}
 
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
@@ -784,19 +824,50 @@ func FinalizeChatCompletionsAnthropicStream(state *ChatCompletionsToAnthropicStr
 	events = append(events, closeCCAnthropicBlock(state)...)
 
 	stopReason := ccFinishReasonToAnthropicStopReason(state.FinishReason, state.HasToolCall)
+	var stopDetails *AnthropicStopDetails
+	if stopReason == "refusal" {
+		stopDetails = newAnthropicRefusalStopDetails(state.RefusalText.String())
+		if !state.SawText {
+			idx := state.ContentBlockIndex
+			state.ContentBlockIndex++
+			state.SawText = true
+			events = append(events,
+				AnthropicStreamEvent{
+					Type:  "content_block_start",
+					Index: &idx,
+					ContentBlock: &AnthropicContentBlock{
+						Type: "text",
+						Text: "",
+					},
+				},
+				AnthropicStreamEvent{
+					Type:  "content_block_stop",
+					Index: &idx,
+				},
+			)
+		}
+	}
+
+	deltaUsage := &AnthropicUsage{
+		InputTokens:              state.InputTokens,
+		OutputTokens:             state.OutputTokens,
+		CacheReadInputTokens:     state.CacheReadInputTokens,
+		CacheCreationInputTokens: state.CacheCreationInputTokens,
+	}
+	if state.OutputSafetyTokens > 0 {
+		deltaUsage.OutputTokensDetails = &AnthropicOutputTokensDetails{
+			SafetyTokens: state.OutputSafetyTokens,
+		}
+	}
 
 	events = append(events,
 		AnthropicStreamEvent{
 			Type: "message_delta",
 			Delta: &AnthropicDelta{
-				StopReason: stopReason,
+				StopReason:  stopReason,
+				StopDetails: stopDetails,
 			},
-			Usage: &AnthropicUsage{
-				InputTokens:              state.InputTokens,
-				OutputTokens:             state.OutputTokens,
-				CacheReadInputTokens:     state.CacheReadInputTokens,
-				CacheCreationInputTokens: state.CacheCreationInputTokens,
-			},
+			Usage: deltaUsage,
 		},
 		AnthropicStreamEvent{Type: "message_stop"},
 	)
@@ -881,6 +952,7 @@ func ensureCCAnthropicTextBlock(state *ChatCompletionsToAnthropicStreamState) []
 	idx := state.ContentBlockIndex
 	state.ContentBlockOpen = true
 	state.CurrentBlockType = "text"
+	state.SawText = true
 	events = append(events, AnthropicStreamEvent{
 		Type:  "content_block_start",
 		Index: &idx,
@@ -1052,6 +1124,8 @@ func ccFinishReasonToAnthropicStopReason(reason string, hasToolCall bool) string
 	switch reason {
 	case "length":
 		return "max_tokens"
+	case "content_filter":
+		return "refusal"
 	case "tool_calls":
 		return "tool_use"
 	case "stop":

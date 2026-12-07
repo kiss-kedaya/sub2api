@@ -873,6 +873,29 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
+	{
+		meta, _ := loadDeepSeekSafetyRequestMeta(c)
+		billingModel := meta.BillingModel
+		if billingModel == "" && len(requestedModel) > 0 {
+			billingModel = strings.TrimSpace(requestedModel[0])
+		}
+		upstreamModel := meta.UpstreamModel
+		if upstreamModel == "" && len(requestBody) > 0 {
+			upstreamModel = strings.TrimSpace(gjson.GetBytes(requestBody, "model").String())
+		}
+		if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, body) {
+			meta.BillingModel = firstNonEmpty(meta.BillingModel, billingModel)
+			meta.UpstreamModel = firstNonEmpty(meta.UpstreamModel, upstreamModel)
+			return s.handleDeepSeekSafetyInputBlocked400(c, resp, account, requestBody, body, meta, func(c *gin.Context, clientMsg string) {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"error": gin.H{
+						"type":    "invalid_request_error",
+						"message": ClientUpstreamErrorMessageForContext(c, clientMsg),
+					},
+				})
+			})
+		}
+	}
 
 	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg := sanitizeUpstreamErrorMessage(rawUpstreamMsg)
@@ -1120,6 +1143,21 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		}
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
+	}
+	{
+		meta, _ := loadDeepSeekSafetyRequestMeta(c)
+		billingModel := meta.BillingModel
+		if billingModel == "" && len(requestedModel) > 0 {
+			billingModel = strings.TrimSpace(requestedModel[0])
+		}
+		upstreamModel := meta.UpstreamModel
+		if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, body) {
+			meta.BillingModel = firstNonEmpty(meta.BillingModel, billingModel)
+			meta.UpstreamModel = firstNonEmpty(meta.UpstreamModel, upstreamModel)
+			return s.handleDeepSeekSafetyInputBlocked400(c, resp, account, meta.RequestBody, body, meta, func(c *gin.Context, clientMsg string) {
+				writeError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			})
+		}
 	}
 
 	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))

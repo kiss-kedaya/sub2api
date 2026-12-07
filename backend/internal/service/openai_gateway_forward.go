@@ -1435,7 +1435,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				clearForwardOwnedBodies()
 				return s.forwardResponsesViaRawChatCompletions(ctx, c, account, delegateBody)
 			}
-			if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
+			if !isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) &&
+				s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 				upstreamDetail := ""
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 					maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -1468,6 +1469,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
 				)
 			}
+			stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
+				RequestBody:      body,
+				OriginalModel:    originalModel,
+				BillingModel:     billingModel,
+				UpstreamModel:    upstreamModel,
+				UpstreamEndpoint: responsesEndpoint,
+				Stream:           reqStream,
+				StartTime:        startTime,
+				ReasoningEffort:  reasoningEffort,
+				ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, body)),
+			})
 			return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 		}
 		defer func() { _ = resp.Body.Close() }()
@@ -1570,7 +1582,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						_ = resp.Body.Close()
 					}
 					compactResp, compactBody := openAICompactFallbackErrorResponse(resp, signal)
-					if s.shouldFailoverOpenAIUpstreamResponse(account, compactResp.StatusCode, signal.message, compactBody) {
+					if !isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, compactResp.StatusCode, compactBody) &&
+						s.shouldFailoverOpenAIUpstreamResponse(account, compactResp.StatusCode, signal.message, compactBody) {
 						appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 							ProxyID:            opsUpstreamProxyID(account),
 							ProxyName:          opsUpstreamProxyName(account),
@@ -1588,6 +1601,18 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 							!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(compactResp.StatusCode) || isOpenAITransientProcessingError(compactResp.StatusCode, signal.message, compactBody)),
 						)
 					}
+					stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
+						RequestBody:          body,
+						OriginalModel:        originalModel,
+						BillingModel:         billingModel,
+						UpstreamModel:        upstreamModel,
+						UpstreamEndpoint:     responsesEndpoint,
+						Stream:               reqStream,
+						EstimatedInputTokens: estimatedInputTokens,
+						StartTime:            startTime,
+						ReasoningEffort:      reasoningEffort,
+						ServiceTier:          resolvedOpenAIUpstreamServiceTier(c, serviceTier),
+					})
 					return s.handleErrorResponse(ctx, compactResp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 				}
 				// The stream ended without a terminal frame after the upstream produced

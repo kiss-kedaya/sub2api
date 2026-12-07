@@ -299,6 +299,11 @@ func TestServerlessCountryAndEndpointValidation(t *testing.T) {
 	require.Error(t, Validate(c))
 	require.False(t, routePath(testRequest("POST", "/v1/images/generations", nil)))
 	require.False(t, routePath(testRequest("GET", "/api/v1/admin/settings", nil)))
+	require.True(t, routePath(testRequest("POST", "/anthropic/v1/messages", nil)))
+	require.True(t, routePath(testRequest("POST", "/anthropic/messages", nil)))
+	require.False(t, routePath(testRequest("POST", "/anthropic/v1/messages/count_tokens", nil)))
+	require.False(t, routePath(testRequest("POST", "/anthropic/messages/count_tokens", nil)))
+	require.False(t, routePath(testRequest("GET", "/anthropic/v1/messages", nil)))
 }
 func TestServerlessStatsRecordHTTPErrorWithoutCredentials(t *testing.T) {
 	m := managerFor(t, "", cacheFor(t), &memoryStore{})

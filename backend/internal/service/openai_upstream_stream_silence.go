@@ -169,12 +169,16 @@ func observeOpenAIStreamSilence(scanner *bufio.Scanner, source io.Reader, split 
 		split = bufio.ScanLines
 	}
 	var parser openAICompatSSEFrameParser
+	sawOutput := false
 	joinBytes := 0
 	discardJoinedFrame := false
 	observeDocument := func(frame openAISSEDataFrame, eventType string) {
 		// A named error event remains an error even if the payload claims output.
 		if !openAIUpstreamFailureMarked(frame.root, eventType) {
-			body.publishProgress(openAIStreamSilenceFrameHasOutput(frame), false)
+			if openAIStreamSilenceFrameHasOutput(frame) {
+				sawOutput = true
+				body.publishProgress(true, false)
+			}
 		}
 	}
 	observeDocuments := func(payload []byte, eventType string) bool {
@@ -209,6 +213,14 @@ func observeOpenAIStreamSilence(scanner *bufio.Scanner, source io.Reader, split 
 				observe(parser.AddLine(line))
 				joinBytes, discardJoinedFrame = 0, false
 			} else if !isData {
+				// DeepSeek Safety high-level final review holds the stream open after
+				// visible tokens complete and emits SSE ": keep-alive" comments until
+				// the terminal frame arrives. Before any output arrives, comments still
+				// never extend silence; after output has arrived, keep-alive comments
+				// prevent false stream-silence disconnects during final moderation.
+				if sawOutput && strings.HasPrefix(strings.TrimSpace(line), ":") {
+					body.publishProgress(true, false)
+				}
 				observe(parser.AddLine(line))
 			} else if len(parser.dataLines) == 0 && observeDocuments([]byte(payload), parser.eventType) {
 				// A complete compatibility document needs no retained copy.
@@ -327,13 +339,17 @@ func openAIStreamSilenceHasCompletedJSON(body []byte) bool {
 		return false
 	}
 	root := gjson.ParseBytes(body)
-	return root.IsObject() && root.Get("status").String() == "completed" && !openAIBufferedUpstreamError(root, "")
+	if !root.IsObject() || openAIBufferedUpstreamError(root, "") {
+		return false
+	}
+	status := root.Get("status").String()
+	return status == "completed" || status == "incomplete"
 }
 
 // A terminal success, not EOF, completes a provider's SSE generation.
 func openAIStreamSilenceHasSuccessfulTerminal(body []byte) bool {
 	kind, _, ok := extractOpenAISSETerminalEvent(string(body))
-	return ok && (kind == "response.completed" || kind == "response.done")
+	return ok && (kind == "response.completed" || kind == "response.done" || kind == "response.incomplete")
 }
 
 func (s *OpenAIGatewayService) openAIStreamSilenceHTTPError(c *gin.Context, resp *http.Response, body []byte, err error, model, billingModel, upstreamModel string, stream bool, start time.Time) (*OpenAIForwardResult, error) {

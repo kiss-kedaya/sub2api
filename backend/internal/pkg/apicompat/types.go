@@ -35,6 +35,7 @@ type AnthropicRequest struct {
 	// user_id，进而导致请求被归类为第三方 app。
 	Metadata     json.RawMessage        `json:"metadata,omitempty"`
 	OutputConfig *AnthropicOutputConfig `json:"output_config,omitempty"`
+	SafetyCheck  json.RawMessage        `json:"safety_check,omitempty"`
 }
 
 // AnthropicOutputConfig controls output generation parameters.
@@ -146,8 +147,23 @@ type AnthropicResponse struct {
 	Content      []AnthropicContentBlock `json:"content"`
 	Model        string                  `json:"model"`
 	StopReason   *string                 `json:"stop_reason"`
+	StopDetails  *AnthropicStopDetails   `json:"stop_details,omitempty"`
 	StopSequence *string                 `json:"stop_sequence,omitempty"`
 	Usage        AnthropicUsage          `json:"usage"`
+}
+
+// AnthropicStopDetails carries structured refusal details when stop_reason="refusal".
+type AnthropicStopDetails struct {
+	Type        string  `json:"type"`
+	Category    *string `json:"category"`
+	Explanation *string `json:"explanation"`
+}
+
+// AnthropicOutputTokensDetails breaks down Anthropic output tokens (e.g. DeepSeek
+// thinking_tokens and safety_tokens).
+type AnthropicOutputTokensDetails struct {
+	ThinkingTokens int `json:"thinking_tokens,omitempty"`
+	SafetyTokens   int `json:"safety_tokens,omitempty"`
 }
 
 // AnthropicStopReasonPtr returns a non-nil pointer to s for final stop reasons.
@@ -191,7 +207,8 @@ type AnthropicUsage struct {
 	// ServerToolUse 承载 Anthropic 内置服务端工具的累计调用计数。目前只有
 	// web_search 参与按次计费（usage.server_tool_use.web_search_requests），
 	// 它是 token 计费之外的叠加项，不能替代 token 计量（issue #491）。
-	ServerToolUse *AnthropicServerToolUse `json:"server_tool_use,omitempty"`
+	ServerToolUse       *AnthropicServerToolUse       `json:"server_tool_use,omitempty"`
+	OutputTokensDetails *AnthropicOutputTokensDetails `json:"output_tokens_details,omitempty"`
 }
 
 // AnthropicServerToolUse 是 Anthropic usage 里的服务端内置工具计数块。
@@ -340,6 +357,19 @@ func (u *AnthropicUsage) Merge(src AnthropicUsage) {
 		merged := max(incoming, current)
 		u.ServerToolUse = &AnthropicServerToolUse{WebSearchRequests: &merged}
 	}
+	if src.OutputTokensDetails != nil {
+		var detail AnthropicOutputTokensDetails
+		if u.OutputTokensDetails != nil {
+			detail = *u.OutputTokensDetails
+		}
+		if src.OutputTokensDetails.ThinkingTokens > 0 {
+			detail.ThinkingTokens = src.OutputTokensDetails.ThinkingTokens
+		}
+		if src.OutputTokensDetails.SafetyTokens > 0 {
+			detail.SafetyTokens = src.OutputTokensDetails.SafetyTokens
+		}
+		u.OutputTokensDetails = &detail
+	}
 }
 
 // WebSearchRequests 返回内置检索工具（web_search）的累计调用次数，缺省 0。
@@ -392,8 +422,9 @@ type AnthropicDelta struct {
 	Content string `json:"content,omitempty"`
 
 	// message_delta fields
-	StopReason   string  `json:"stop_reason,omitempty"`
-	StopSequence *string `json:"stop_sequence,omitempty"`
+	StopReason   string                `json:"stop_reason,omitempty"`
+	StopDetails  *AnthropicStopDetails `json:"stop_details,omitempty"`
+	StopSequence *string               `json:"stop_sequence,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -421,6 +452,7 @@ type ResponsesRequest struct {
 	PromptCacheOptions json.RawMessage        `json:"prompt_cache_options,omitempty"`
 	PromptCacheKey     string                 `json:"prompt_cache_key,omitempty"`
 	PreviousResponseID string                 `json:"previous_response_id,omitempty"`
+	SafetyCheck        json.RawMessage        `json:"safety_check,omitempty"`
 }
 
 // ResponsesReasoning configures reasoning effort in the Responses API.
@@ -960,6 +992,7 @@ type ResponsesOutputTokensDetails struct {
 	AudioTokens              int `json:"audio_tokens,omitempty"`
 	AcceptedPredictionTokens int `json:"accepted_prediction_tokens,omitempty"`
 	RejectedPredictionTokens int `json:"rejected_prediction_tokens,omitempty"`
+	SafetyTokens             int `json:"safety_tokens,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1069,7 @@ type ChatCompletionsRequest struct {
 	PromptCacheOptions  json.RawMessage        `json:"prompt_cache_options,omitempty"`
 	Stop                json.RawMessage        `json:"stop,omitempty"` // string or []string
 	ResponseFormat      json.RawMessage        `json:"response_format,omitempty"`
+	SafetyCheck         json.RawMessage        `json:"safety_check,omitempty"`
 
 	// Legacy function calling (deprecated but still supported)
 	Functions    []ChatFunction  `json:"functions,omitempty"`
@@ -1248,6 +1282,7 @@ type ChatTokenDetails struct {
 	ReasoningTokens          int `json:"reasoning_tokens,omitempty"`
 	AcceptedPredictionTokens int `json:"accepted_prediction_tokens,omitempty"`
 	RejectedPredictionTokens int `json:"rejected_prediction_tokens,omitempty"`
+	SafetyTokens             int `json:"safety_tokens,omitempty"`
 }
 
 // ChatCompletionsChunk is a single streaming chunk from POST /v1/chat/completions.
@@ -1329,3 +1364,28 @@ func SetMinOutputTokens(n int) {
 
 // MinOutputTokens returns the current floor.
 func MinOutputTokens() int { return int(minOutputTokens.Load()) }
+
+// cloneRawSafetyCheck returns a trimmed copy of safety_check when present and
+// non-null, or nil otherwise.
+func cloneRawSafetyCheck(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	cp := make(json.RawMessage, len(trimmed))
+	copy(cp, trimmed)
+	return cp
+}
+
+func newAnthropicRefusalStopDetails(explanation string) *AnthropicStopDetails {
+	var exp *string
+	if explanation != "" {
+		v := explanation
+		exp = &v
+	}
+	return &AnthropicStopDetails{
+		Type:        "refusal",
+		Category:    nil,
+		Explanation: exp,
+	}
+}

@@ -37,7 +37,10 @@ func TestNormalizeInboundEndpoint(t *testing.T) {
 		{"/v1/videos/req_123", EndpointVideos},
 		{"/v1beta/models", EndpointGeminiModels},
 
-		// Prefixed paths (antigravity, openai) — root Responses.
+		// Prefixed paths (anthropic, antigravity, openai) — root Responses.
+		{"/anthropic/v1/messages", EndpointMessages},
+		{"/anthropic/messages", EndpointMessages},
+		{"/anthropic/v1/messages/count_tokens", EndpointMessages},
 		{"/antigravity/v1/messages", EndpointMessages},
 		{"/openai/v1/responses", EndpointResponses},
 		{"/openai/v1/images/generations", EndpointImagesGenerations},

@@ -115,7 +115,10 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			}
 			chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(
 				&responsesReq,
-				&apicompat.ResponsesToChatOptions{ReasoningContentByID: s.reasoningContentByID},
+				&apicompat.ResponsesToChatOptions{
+					ReasoningContentByID: s.reasoningContentByID,
+					PreserveSafetyCheck:  account.Platform == PlatformDeepseek,
+				},
 			)
 			if err != nil {
 				return nil, fmt.Errorf("convert responses-shaped chat completions request: %w", err)
@@ -230,6 +233,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		// ChatCompletionsToResponses always sets Stream=true (upstream always streams).
 		responsesReq, convErr := apicompat.ChatCompletionsToResponsesWithOptions(&chatReq, &apicompat.ChatCompletionsToResponsesOptions{
 			PreserveReasoningContent: account.Platform == PlatformDeepseek,
+			PreserveSafetyCheck:      account.Platform == PlatformDeepseek,
 		})
 		if convErr != nil {
 			return nil, fmt.Errorf("convert chat completions to responses: %w", convErr)
@@ -420,9 +424,24 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			)
 			return s.forwardAsRawChatCompletions(ctx, c, account, body, defaultMappedModel)
 		}
-		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
+		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel); foErr != nil {
 			return nil, foErr
 		}
+		var reqReasoningEffort *string
+		if requestedReasoningEffort != "" {
+			re := requestedReasoningEffort
+			reqReasoningEffort = &re
+		}
+		stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
+			RequestBody:     responsesBody,
+			OriginalModel:   originalModel,
+			BillingModel:    billingModel,
+			UpstreamModel:   upstreamModel,
+			Stream:          clientStream,
+			StartTime:       startTime,
+			ReasoningEffort: reqReasoningEffort,
+			ServiceTier:     resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, responsesBody)),
+		})
 		return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
 	}
 

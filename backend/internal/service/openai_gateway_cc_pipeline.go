@@ -107,7 +107,15 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	respBody []byte,
 	upstreamMsg string,
 	upstreamModel string,
+	extraBillingModels ...string,
 ) *UpstreamFailoverError {
+	billingModel := upstreamModel
+	if len(extraBillingModels) > 0 && strings.TrimSpace(extraBillingModels[0]) != "" {
+		billingModel = strings.TrimSpace(extraBillingModels[0])
+	}
+	if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
+		return nil
+	}
 	if IsGlobalIPBlacklistResponse(respBody) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
@@ -283,10 +291,16 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	clientCtx := openAIClientContext(ctx, c)
 	resp, err := s.doOpenAIUpstreamWithHeaderCancel(clientCtx, upstreamReq, proxyURL, account)
 	if err != nil {
+		clearDeepSeekSafetySentBody(c)
 		if clientCtx != nil && clientCtx.Err() != nil {
 			return nil, err
 		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		setDeepSeekSafetySentBody(c, body)
+	} else {
+		clearDeepSeekSafetySentBody(c)
 	}
 	if !stream || resp.StatusCode >= http.StatusBadRequest {
 		resp.Body = s.openAIBufferedBodyWithCancel(clientCtx, resp.Body)

@@ -5073,7 +5073,8 @@ func openAIForwardFailureCountsAsAccountFailure(err error) bool {
 	return err != nil &&
 		!errors.Is(err, context.Canceled) &&
 		!service.IsOpenAIInvalidEncryptedContentError(err) &&
-		!service.IsKimiMediaValidationError(err)
+		!service.IsKimiMediaValidationError(err) &&
+		!service.IsDeepSeekContentExistsRiskError(err)
 }
 
 func shouldLogOpenAIForwardFailureAsWarn(c *gin.Context, wroteFallback bool) bool {

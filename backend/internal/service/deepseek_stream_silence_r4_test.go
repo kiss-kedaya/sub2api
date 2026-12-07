@@ -56,10 +56,13 @@ func TestDeepSeekStreamSilenceR4ReasoningFinishKeepsBilling(t *testing.T) {
 				require.NotContains(t, rec.Body.String(), "Upstream did not respond in time")
 				if route == "responses" {
 					wantTerminal := `"type":"response.completed"`
-					if finish == "length" {
+					if finish == "length" || finish == "content_filter" {
 						wantTerminal = `"type":"response.incomplete"`
 					}
 					require.Contains(t, rec.Body.String(), wantTerminal)
+					if finish == "content_filter" {
+						require.Contains(t, rec.Body.String(), `"reason":"content_filter"`)
+					}
 				} else {
 					require.Contains(t, rec.Body.String(), "event: message_stop")
 				}

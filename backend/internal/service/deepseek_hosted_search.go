@@ -175,7 +175,7 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 			!state.clientDisconnected && (state.result == nil || !state.result.ClientDisconnect) {
 			_ = state.writeFailure()
 		}
-		if errors.Is(cause, errOpenAIStreamSilenceLimit) {
+		if errors.Is(cause, errOpenAIStreamSilenceLimit) || IsDeepSeekContentExistsRiskError(cause) {
 			return state.finishResult(), true, cause
 		}
 		if state.attempted > 0 || c.Writer.Written() {
@@ -211,7 +211,9 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 		// Preserve the original source before fail() replaces continuation errors.
 		// A failed model round makes the entire logical response free, including
 		// earlier model turns and successful searches. Tool-only failures do not.
-		if (writer.upstreamHTTPError || writer.upstreamStreamError) && GetOpsCyberPolicy(shadow) == nil ||
+		if (writer.upstreamHTTPError || writer.upstreamStreamError) &&
+			GetOpsCyberPolicy(shadow) == nil &&
+			!IsDeepSeekContentExistsRiskError(forwardErr) ||
 			errors.As(forwardErr, &failover) && failover.IsUpstreamWaitLimit() {
 			state.nonBillableUpstreamError = true
 		}
@@ -968,11 +970,22 @@ func deepSeekHostedAddUsage(dst, src map[string]any) {
 
 func (s *deepSeekHostedSearchState) writeFinal(w *deepSeekHostedRoundWriter) error {
 	response := w.response
-	var outputs []json.RawMessage
+	contentFiltered := isResponsesContentFilterIncompleteJSON(gjson.ParseBytes(response))
+	outputs := make([]json.RawMessage, 0, len(s.outputs))
 	for _, item := range s.outputs {
-		if len(item) > 0 {
-			outputs = append(outputs, item)
+		if len(item) == 0 {
+			continue
 		}
+		if contentFiltered {
+			itemType := gjson.GetBytes(item, "type").String()
+			if itemType == "reasoning" {
+				continue
+			}
+			if itemType == "message" && gjson.GetBytes(item, `content.#(type=="refusal")`).Raw == "" {
+				continue
+			}
+		}
+		outputs = append(outputs, item)
 	}
 	var err error
 	response, err = sjson.SetBytes(response, "output", outputs)

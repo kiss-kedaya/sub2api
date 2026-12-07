@@ -250,9 +250,9 @@ func invalidateUpstreamAffinityWithPool(ctx context.Context, cache GatewayCache,
 	if account == nil || err == nil || ctx == nil {
 		return
 	}
-	// Local policy, client balance hold abort, and a canceled client are not an upstream failure.
+	// Local policy, client balance hold abort, DeepSeek input moderation 400, and a canceled client are not an upstream failure.
 	var policyErr *BetaBlockedError
-	if errors.As(err, &policyErr) || isBalanceHoldTopUpError(err) || (errors.Is(err, context.Canceled) && ctx.Err() != nil) {
+	if errors.As(err, &policyErr) || isBalanceHoldTopUpError(err) || IsDeepSeekContentExistsRiskError(err) || (errors.Is(err, context.Canceled) && ctx.Err() != nil) {
 		return
 	}
 	// Neither is a provider that went silent on this one request.

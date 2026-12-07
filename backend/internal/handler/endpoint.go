@@ -92,7 +92,7 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointAlphaSearch
 	case strings.Contains(path, EndpointChatCompletions):
 		return EndpointChatCompletions
-	case strings.Contains(path, EndpointMessages):
+	case strings.Contains(path, EndpointMessages) || isAnthropicMessagesAliasPath(path):
 		return EndpointMessages
 	case strings.Contains(path, EndpointSystemOne):
 		return EndpointSystemOne
@@ -121,6 +121,14 @@ func NormalizeInboundEndpoint(path string) string {
 	default:
 		return path
 	}
+}
+
+func isAnthropicMessagesAliasPath(path string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(path), "/")
+	if trimmed == "" {
+		return false
+	}
+	return isBareOrSubpathOf(trimmed, "/anthropic/messages")
 }
 
 func isResponsesInputTokensAliasPath(path string) bool {

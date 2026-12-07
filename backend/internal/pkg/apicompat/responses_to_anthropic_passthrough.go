@@ -55,6 +55,7 @@ var responsesFieldConvertedByBridge = map[string]struct{}{
 	"tool_choice":       {},
 	"reasoning":         {},
 	"cache_control":     {},
+	"safety_check":      {},
 }
 
 // anthropicPassthroughTopLevelKeys 是允许从 Responses 请求体原样带给 Anthropic

@@ -35,12 +35,28 @@ func (e ResponsesStreamEvent) MarshalJSON() ([]byte, error) {
 		}
 		return json.Marshal(m)
 
+	case "response.refusal.delta", "response.refusal.done":
+		m := e.wireBase()
+		e.putItemID(m)
+		m["output_index"] = e.OutputIndex
+		m["content_index"] = e.ContentIndex
+		if e.Type == "response.refusal.done" {
+			m["refusal"] = e.Refusal
+		} else {
+			m["delta"] = e.Delta
+		}
+		return json.Marshal(m)
+
 	case "response.content_part.added", "response.content_part.done":
 		m := e.wireBase()
 		e.putItemID(m)
 		m["output_index"] = e.OutputIndex
 		m["content_index"] = e.ContentIndex
-		m["part"] = outputTextPartWire(e.Part)
+		if e.Part != nil && e.Part.Type == "refusal" {
+			m["part"] = refusalPartWire(e.Part)
+		} else {
+			m["part"] = outputTextPartWire(e.Part)
+		}
 		return json.Marshal(m)
 
 	case "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done":
@@ -140,6 +156,18 @@ func outputTextPartWire(part *ResponsesContentPart) map[string]any {
 	}
 }
 
+// refusalPartWire renders a refusal content part with its own type and refusal field.
+func refusalPartWire(part *ResponsesContentPart) map[string]any {
+	refusal := ""
+	if part != nil {
+		refusal = part.Refusal
+	}
+	return map[string]any{
+		"type":    "refusal",
+		"refusal": refusal,
+	}
+}
+
 // summaryTextPartWire renders a reasoning summary part.
 func summaryTextPartWire(part *ResponsesContentPart) map[string]any {
 	text := ""
@@ -204,18 +232,27 @@ func responsesItemWire(item *ResponsesOutput) map[string]any {
 	case "local_shell_call":
 		m["call_id"] = item.CallID
 		m["action"] = localShellCallActionJSON(item.Arguments)
+	case "web_search_call":
+		if item.Action != nil {
+			m["action"] = item.Action
+		}
 	}
 	return m
 }
 
 // messageContentWire renders a message item's content array; always an array
-// (never null), with each output_text part carrying its text.
+// (never null), preserving refusal parts with their refusal field and
+// output_text parts with their text field.
 func messageContentWire(parts []ResponsesContentPart) []map[string]any {
 	out := make([]map[string]any, 0, len(parts))
 	for _, p := range parts {
 		typ := p.Type
 		if typ == "" {
 			typ = "output_text"
+		}
+		if typ == "refusal" {
+			out = append(out, map[string]any{"type": "refusal", "refusal": p.Refusal})
+			continue
 		}
 		out = append(out, map[string]any{"type": typ, "text": p.Text})
 	}

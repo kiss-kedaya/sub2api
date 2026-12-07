@@ -113,6 +113,13 @@ func RegisterGatewayRoutes(
 		// 共用同一份平台集合，避免「新增平台只改一处」的漂移。
 		return service.IsOpenAIResponsesCompatibleGatewayPlatform(getGroupPlatform(c))
 	}
+	messagesHandler := func(c *gin.Context) {
+		if isOpenAIResponsesCompatibleGatewayPlatform(c) {
+			h.OpenAIGateway.Messages(c)
+			return
+		}
+		h.Gateway.Messages(c)
+	}
 	countTokensHandler := func(c *gin.Context) {
 		switch getGroupPlatform(c) {
 		case service.PlatformOpenAI, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax, service.PlatformCline, service.PlatformCommandCode:
@@ -267,13 +274,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(requireGroupAnthropic)
 	{
 		// /v1/messages: auto-route based on group platform
-		gateway.POST("/messages", func(c *gin.Context) {
-			if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-				h.OpenAIGateway.Messages(c)
-				return
-			}
-			h.Gateway.Messages(c)
-		})
+		gateway.POST("/messages", messagesHandler)
 		// System One carries only JSON text, so it uses the text body limit.
 		gateway.POST("/systemone", textBodyLimit, h.Gateway.SystemOne)
 		// /v1/messages/count_tokens: OpenAI bridges upstream, Grok estimates
@@ -422,14 +423,19 @@ func RegisterGatewayRoutes(
 	})
 	rootRoute(http.MethodGet, "/models", bodyLimit, modelsHandler)
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
-	rootRoute(http.MethodPost, "/messages", bodyLimit, func(c *gin.Context) {
-		if isOpenAIResponsesCompatibleGatewayPlatform(c) {
-			h.OpenAIGateway.Messages(c)
-			return
-		}
-		h.Gateway.Messages(c)
-	})
+	rootRoute(http.MethodPost, "/messages", bodyLimit, messagesHandler)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
+	// Anthropic SDK base_url 兼容前缀（例如 DeepSeek 官方文档 https://<host>/anthropic
+	// 发出的 POST /anthropic/v1/messages 及 /anthropic/messages、count_tokens 别名），
+	// 完全复用 /v1/messages 的中间件链与按分组平台分发逻辑。
+	anthropicV1 := r.Group("/anthropic/v1")
+	anthropicV1.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
+	{
+		anthropicV1.POST("/messages", messagesHandler)
+		anthropicV1.POST("/messages/count_tokens", countTokensHandler)
+	}
+	rootRoute(http.MethodPost, "/anthropic/messages", bodyLimit, messagesHandler)
+	rootRoute(http.MethodPost, "/anthropic/messages/count_tokens", bodyLimit, countTokensHandler)
 	codexDirect := r.Group("/backend-api/codex")
 	codexDirect.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
 	{

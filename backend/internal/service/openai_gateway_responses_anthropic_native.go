@@ -78,6 +78,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 	// ForwardAsResponses。
 	anthropicReq, passthroughFields, err := apicompat.ResponsesToAnthropicRequestWithPassthrough(&responsesReq, adaptedBody, &apicompat.ResponsesToAnthropicOptions{
 		PreserveReasoningText: account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck:   account.Platform == PlatformDeepseek,
 		TargetModel:           upstreamModel,
 	})
 	if err != nil {
@@ -169,8 +170,25 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 		if clientErr := openAIClientErr(clientCtx); clientErr != nil {
 			return nil, clientErr
 		}
-		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
+		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel); foErr != nil {
 			return nil, foErr
+		}
+		if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
+			defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
+			redactedBody := s.redactAgentIdentitySensitiveBody(ctx, account, respBody)
+			return s.handleDeepSeekSafetyInputBlocked400(c, resp, account, anthropicBody, redactedBody, deepSeekSafetyRequestMeta{
+				RequestBody:      anthropicBody,
+				OriginalModel:    originalModel,
+				BillingModel:     billingModel,
+				UpstreamModel:    upstreamModel,
+				UpstreamEndpoint: "/v1/messages",
+				Stream:           clientStream,
+				HasStream:        true,
+				StartTime:        startTime,
+				ReasoningEffort:  reasoningEffort,
+			}, func(c *gin.Context, clientMsg string) {
+				writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			})
 		}
 		writeResponsesError(c, mapUpstreamStatusCode(resp.StatusCode), "server_error", upstreamMsg)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
@@ -342,9 +360,17 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
 				mergeAnthropicUsage(&usage, *event.Usage)
+				if finalResp != nil {
+					finalResp.Usage.Merge(*event.Usage)
+				}
 			}
-			if event.Delta != nil && event.Delta.StopReason != "" && finalResp != nil {
-				finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
+			if event.Delta != nil && finalResp != nil {
+				if event.Delta.StopReason != "" {
+					finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
+				}
+				if event.Delta.StopDetails != nil {
+					finalResp.StopDetails = event.Delta.StopDetails
+				}
 			}
 		}
 		if event.Type == "content_block_start" && event.ContentBlock != nil && finalResp != nil {
@@ -436,7 +462,9 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 		return nil, fmt.Errorf("upstream stream ended without response")
 	}
 
+	outputTokensDetails := finalResp.Usage.OutputTokensDetails
 	finalResp.Usage = claudeUsageToAnthropicUsage(usage)
+	finalResp.Usage.OutputTokensDetails = outputTokensDetails
 
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
 	responsesResp.Model = originalModel

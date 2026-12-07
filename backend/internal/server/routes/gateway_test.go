@@ -530,3 +530,84 @@ func TestGatewayRoutesOpenAICountTokensPathIsRegistered(t *testing.T) {
 	router.ServeHTTP(w, req)
 	require.NotEqual(t, http.StatusNotFound, w.Code)
 }
+
+func TestGatewayRoutesAnthropicPrefixAliases(t *testing.T) {
+	t.Run("routes registered and dispatch DeepSeek group through OpenAIGateway", func(t *testing.T) {
+		router := newGatewayRoutesTestRouter(service.PlatformDeepseek)
+		registered := make(map[string]bool)
+		for _, route := range router.Routes() {
+			if route.Method == http.MethodPost {
+				registered[route.Path] = true
+			}
+		}
+		for _, path := range []string{
+			"/anthropic/v1/messages",
+			"/anthropic/messages",
+			"/anthropic/v1/messages/count_tokens",
+			"/anthropic/messages/count_tokens",
+		} {
+			require.True(t, registered[path], "POST %s should be registered", path)
+		}
+
+		// Messages routes reach OpenAIGateway.Messages (not 404).
+		for _, path := range []string{"/anthropic/v1/messages", "/anthropic/messages"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"deepseek-v4.1-flash","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.NotEqual(t, http.StatusNotFound, w.Code, "path=%s should reach OpenAIGateway.Messages", path)
+		}
+
+		// Count tokens routes reach OpenAIGateway.CountTokens (not 404).
+		for _, path := range []string{"/anthropic/v1/messages/count_tokens", "/anthropic/messages/count_tokens"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.NotEqual(t, http.StatusNotFound, w.Code, "path=%s should reach OpenAIGateway.CountTokens", path)
+		}
+	})
+
+	t.Run("enforces api key auth and group model allowlist", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		authDeniedRouter := gin.New()
+		RegisterGatewayRoutes(
+			authDeniedRouter,
+			&handler.Handlers{
+				Gateway:       &handler.GatewayHandler{},
+				OpenAIGateway: &handler.OpenAIGatewayHandler{},
+				AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
+			},
+			servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": gin.H{"type": "authentication_error", "message": "missing key"}})
+			}),
+			nil, nil, nil, nil, nil,
+			&config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1024 * 1024, TextMaxBodySize: 1024 * 1024}},
+		)
+		aliased := servermiddleware.GatewayPathAlias(authDeniedRouter)
+		for _, path := range []string{
+			"/anthropic/v1/messages",
+			"/anthropic/v1/v1/messages",
+			"/anthropic/messages",
+			"/anthropic/v1/messages/count_tokens",
+			"/anthropic/messages/count_tokens",
+		} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"deepseek-v4.1-flash"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			aliased.ServeHTTP(w, req)
+			require.Equal(t, http.StatusUnauthorized, w.Code, "path=%s must enforce auth", path)
+		}
+
+		allowlistRouter := newGatewayRoutesTestRouterWithGroup(allowlistGroup(service.PlatformDeepseek, true, "deepseek-v4.1-flash"))
+		for _, path := range []string{"/anthropic/v1/messages", "/anthropic/messages", "/anthropic/v1/messages/count_tokens"} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"forbidden-model","messages":[{"role":"user","content":"hi"}]}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			allowlistRouter.ServeHTTP(w, req)
+			require.Equal(t, http.StatusNotFound, w.Code, "path=%s must enforce group model allowlist", path)
+			require.Contains(t, w.Body.String(), "not_found_error", "path=%s", path)
+			require.Contains(t, w.Body.String(), "forbidden-model", "path=%s", path)
+		}
+	})
+}
