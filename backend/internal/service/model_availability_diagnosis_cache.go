@@ -19,6 +19,9 @@ const (
 	// modelAvailabilityDiagnosisCacheMaxEntries bounds memory even when
 	// arbitrary, attacker-controlled model names reach the diagnosis path.
 	modelAvailabilityDiagnosisCacheMaxEntries = 1024
+	// modelAvailabilityDiagnosisCacheMaxKeyFieldLen caps cached key string length
+	// so oversized client-supplied model names bypass caching (CWE-400).
+	modelAvailabilityDiagnosisCacheMaxKeyFieldLen = 256
 )
 
 const (
@@ -124,7 +127,10 @@ func (c *modelAvailabilityDiagnosisCache) getOrLoad(
 	if load == nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
-	if c == nil {
+	if c == nil ||
+		len(key.model) > modelAvailabilityDiagnosisCacheMaxKeyFieldLen ||
+		len(key.requestedPublicModel) > modelAvailabilityDiagnosisCacheMaxKeyFieldLen ||
+		len(key.compositeRouteSource) > modelAvailabilityDiagnosisCacheMaxKeyFieldLen {
 		diagnosis, _ := load()
 		return diagnosis
 	}

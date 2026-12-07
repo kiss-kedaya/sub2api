@@ -392,31 +392,65 @@ func normalizeOrderLookupOutTradeNo(raw string) (string, error) {
 
 func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) {
 	now := time.Now()
-	// Bound one pass: each order triggers a provider status query, so letting
-	// the whole backlog through at once produces an external-call storm.
-	orders, err := s.entClient.PaymentOrder.Query().
-		Where(paymentorder.StatusEQ(OrderStatusPending), paymentorder.ExpiresAtLTE(now)).
-		Order(paymentorder.ByExpiresAt()).
-		Limit(200).
-		All(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("query expired: %w", err)
-	}
+	const (
+		pageSize     = 200
+		maxScanPages = 5
+	)
 	n := 0
-	for _, o := range orders {
-		// Check upstream payment status before expiring — the user may have
-		// paid just before timeout and the webhook hasn't arrived yet.
-		outcome, _ := s.cancelCore(ctx, o, OrderStatusExpired, "system", "order expired")
-		switch outcome {
-		case checkPaidResultAlreadyPaid:
-			slog.Info("order was paid during expiry", "orderID", o.ID)
-		case checkPaidResultQueryFailed:
-			slog.Warn("upstream query failed, keeping order pending for the next expiry run", "orderID", o.ID)
-		default:
-			if outcome != "" {
-				n++
+	var lastExpiresAt time.Time
+	var lastID int64
+	hasCursor := false
+
+	for page := 0; page < maxScanPages; page++ {
+		q := s.entClient.PaymentOrder.Query().
+			Where(paymentorder.StatusEQ(OrderStatusPending), paymentorder.ExpiresAtLTE(now))
+		if hasCursor {
+			q = q.Where(paymentorder.Or(
+				paymentorder.ExpiresAtGT(lastExpiresAt),
+				paymentorder.And(paymentorder.ExpiresAtEQ(lastExpiresAt), paymentorder.IDGT(lastID)),
+			))
+		}
+		// Bound each page: each order triggers a provider status query, so
+		// keyset-advancing only when query failures leave pending orders behind
+		// prevents head-of-line starvation without causing an external-call storm.
+		orders, err := q.
+			Order(paymentorder.ByExpiresAt(), paymentorder.ByID()).
+			Limit(pageSize).
+			All(ctx)
+		if err != nil {
+			if page == 0 {
+				return 0, fmt.Errorf("query expired: %w", err)
+			}
+			slog.Warn("query next expired orders page failed", "page", page, "error", err)
+			return n, nil
+		}
+		if len(orders) == 0 {
+			break
+		}
+		skipped := 0
+		for _, o := range orders {
+			// Check upstream payment status before expiring — the user may have
+			// paid just before timeout and the webhook hasn't arrived yet.
+			outcome, _ := s.cancelCore(ctx, o, OrderStatusExpired, "system", "order expired")
+			switch outcome {
+			case checkPaidResultAlreadyPaid:
+				slog.Info("order was paid during expiry", "orderID", o.ID)
+			case checkPaidResultQueryFailed:
+				skipped++
+				slog.Warn("upstream query failed, keeping order pending for the next expiry run", "orderID", o.ID)
+			default:
+				if outcome != "" {
+					n++
+				}
 			}
 		}
+		if len(orders) < pageSize || skipped == 0 {
+			break
+		}
+		tail := orders[len(orders)-1]
+		lastExpiresAt = tail.ExpiresAt
+		lastID = tail.ID
+		hasCursor = true
 	}
 	return n, nil
 }
