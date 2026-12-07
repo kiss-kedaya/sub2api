@@ -49,9 +49,9 @@ func (m *memoryPoolStore) FreePoolCount(_ context.Context, family string) (int64
 }
 
 type fakePoolDeriver struct {
-	mu      sync.Mutex
-	calls   int
-	wallet  *wallet.Manager
+	mu     sync.Mutex
+	calls  int
+	wallet *wallet.Manager
 }
 
 func (d *fakePoolDeriver) Derive(ctx context.Context, start, count uint32) ([]addresses.Derived, error) {

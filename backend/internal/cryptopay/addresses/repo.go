@@ -94,22 +94,22 @@ func (r *Repo) InsertPoolBatch(ctx context.Context, family string, start int64, 
 		}
 		chunk := addresses[offset:end]
 		var sb strings.Builder
-		sb.WriteString("INSERT INTO crypto_address_pool (chain_family, derivation_index, address, status) VALUES ")
+		_, _ = sb.WriteString("INSERT INTO crypto_address_pool (chain_family, derivation_index, address, status) VALUES ")
 		args := make([]any, 0, 1+len(chunk)*2)
 		args = append(args, family)
 		for i, address := range chunk {
 			if i > 0 {
-				sb.WriteByte(',')
+				_ = sb.WriteByte(',')
 			}
 			idxPos := 2 + i*2
-			sb.WriteString("($1,$")
-			sb.WriteString(strconv.Itoa(idxPos))
-			sb.WriteString(",$")
-			sb.WriteString(strconv.Itoa(idxPos + 1))
-			sb.WriteString(",'free')")
+			_, _ = sb.WriteString("($1,$")
+			_, _ = sb.WriteString(strconv.Itoa(idxPos))
+			_, _ = sb.WriteString(",$")
+			_, _ = sb.WriteString(strconv.Itoa(idxPos + 1))
+			_, _ = sb.WriteString(",'free')")
 			args = append(args, start+int64(offset+i), address)
 		}
-		sb.WriteString(" ON CONFLICT (chain_family, derivation_index) DO NOTHING")
+		_, _ = sb.WriteString(" ON CONFLICT (chain_family, derivation_index) DO NOTHING")
 		if _, err := r.db.ExecContext(ctx, sb.String(), args...); err != nil {
 			return fmt.Errorf("insert pool batch [%d..%d]: %w", start+int64(offset), start+int64(end-1), err)
 		}
