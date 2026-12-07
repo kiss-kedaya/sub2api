@@ -963,7 +963,7 @@
                           variant="outline"
                           size="sm"
                           class="w-fit"
-                          :disabled="loadingHealth || !walletOk"
+                          :disabled="toppingUpPool || loadingHealth || !walletOk"
                           @click="() => loadHealth()"
                         >{{ t('common.refresh') }}</UButton>
                       </div>
@@ -3359,7 +3359,7 @@ function gotoDepositPage(page: number) {
 }
 
 async function loadHealth() {
-  if (loadingHealth.value) return
+  if (loadingHealth.value || toppingUpPool.value) return
   loadingHealth.value = true
   healthError.value = ''
   try {

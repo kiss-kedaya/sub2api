@@ -519,7 +519,7 @@ func (h *CryptoHandler) AdminTopUpPool(c *gin.Context) {
 		response.BadRequest(c, "count must be between 1 and 500")
 		return
 	}
-	middleware2.SetAuditExtra(c, map[string]any{"count": req.Count})
+	middleware2.SetAuditExtra(c, map[string]any{"requested_count": req.Count})
 	st, err := svc.TopUpAddressPool(cryptoAuditContext(c), req.Count)
 	if writeCryptoSignerError(c, err) {
 		return

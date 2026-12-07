@@ -1241,6 +1241,13 @@ func TestOpsTraffic1mCleanupInvalidationTriggersBillingAnomalyRawFallback(t *tes
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array([]time.Time{floorLocalHour(deletedAt)})).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`RELEASE SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
 	deleted, err := cleanupRepo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
