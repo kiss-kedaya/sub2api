@@ -200,7 +200,7 @@ func TestChannelMonitorV2PruneOnlyRunsUnderTheLeaderLock(t *testing.T) {
 	require.Zero(t, repo.live)
 	require.Zero(t, repo.prunes)
 
-	// 自己拿到锁：清理和实时窗口都在持锁期间调用，跑完释放。
+	// 自己拿到锁：清理和实时窗口都在持锁期间调用；sticky 租约在 tick 结束后保持续持，直到 Stop() 才释放。
 	require.NoError(t, cache.ReleaseLeaderLock(context.Background(), channelMonitorV2AggregatorLockKey, "peer"))
 	agg.runOnce()
 	require.Equal(t, 1, repo.live)
@@ -209,7 +209,12 @@ func TestChannelMonitorV2PruneOnlyRunsUnderTheLeaderLock(t *testing.T) {
 	require.Equal(t, []bool{true}, repo.pruneUnderLock, "清理必须在持有 leader 锁时调用")
 	ok, err = cache.TryAcquireLeaderLock(context.Background(), channelMonitorV2AggregatorLockKey, "next", time.Hour)
 	require.NoError(t, err)
-	require.True(t, ok, "跑完释放锁")
+	require.False(t, ok, "sticky 租约在 tick 完成后应继续由 leader 持有，避免错峰副本抢锁重算")
+
+	agg.Stop()
+	ok, err = cache.TryAcquireLeaderLock(context.Background(), channelMonitorV2AggregatorLockKey, "next", time.Hour)
+	require.NoError(t, err)
+	require.True(t, ok, "Stop() 后必须释放 sticky 租约以便备用实例接管")
 }
 
 func TestChannelMonitorV2PruneNeverOverlapsLiveWindowAcrossInstances(t *testing.T) {

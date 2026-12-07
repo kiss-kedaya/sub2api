@@ -77,3 +77,43 @@ func TestLeaderLockCache_TTLExpires(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok, "lock should be re-acquirable after the TTL expires")
 }
+
+func TestLeaderLockCache_StickyAcquireRenewAndFailover(t *testing.T) {
+	cache, mr := newLeaderLockTestCache(t)
+	ctx := context.Background()
+	const key = "channel-monitor-v2-aggregator"
+
+	// Owner A acquires the sticky lease.
+	ok, err := cache.TryAcquireOrRenewLeaderLock(ctx, key, "A", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Peer B cannot steal it.
+	ok, err = cache.TryAcquireOrRenewLeaderLock(ctx, key, "B", time.Minute)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	// Advance 40s (still before 1m expiry) and let A renew for another 1m.
+	mr.FastForward(40 * time.Second)
+	ok, err = cache.TryAcquireOrRenewLeaderLock(ctx, key, "A", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok, "active owner must be able to renew sticky lease")
+
+	// Advance another 40s (80s total > original 1m TTL): A's renewed lease must still hold.
+	mr.FastForward(40 * time.Second)
+	ok, err = cache.TryAcquireOrRenewLeaderLock(ctx, key, "B", time.Minute)
+	require.NoError(t, err)
+	require.False(t, ok, "peer must remain locked out after leader renewed TTL")
+
+	// Graceful release on Stop() hands leadership immediately to B.
+	require.NoError(t, cache.ReleaseLeaderLock(ctx, key, "A"))
+	ok, err = cache.TryAcquireOrRenewLeaderLock(ctx, key, "B", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok, "standby peer must acquire immediately after leader releases")
+
+	// Crash failover: if B stops renewing, lease expires after TTL and A can take over.
+	mr.FastForward(2 * time.Minute)
+	ok, err = cache.TryAcquireOrRenewLeaderLock(ctx, key, "A", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok, "peer must take over once unrenewed lease expires")
+}

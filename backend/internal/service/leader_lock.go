@@ -18,6 +18,17 @@ type LeaderLockCache interface {
 	ReleaseLeaderLock(ctx context.Context, key, owner string) error
 }
 
+// StickyLeaderLockCache is an optional extension of LeaderLockCache that
+// supports sticky leader leases: the active leader renews the lease TTL on each
+// tick instead of releasing on exit, preventing staggered multi-replica runs
+// within the same interval while releasing promptly on Stop().
+type StickyLeaderLockCache interface {
+	LeaderLockCache
+	// TryAcquireOrRenewLeaderLock atomically acquires key=owner when absent or
+	// refreshes its TTL when already owned by owner.
+	TryAcquireOrRenewLeaderLock(ctx context.Context, key, owner string, ttl time.Duration) (bool, error)
+}
+
 // tryAcquireSingletonLeaderLock provides best-effort single-flight execution of a
 // periodic background job across multiple instances. It prefers the Redis-backed
 // LeaderLockCache and falls back to a Postgres advisory lock when the cache is
@@ -65,4 +76,71 @@ func tryAcquireSingletonLeaderLock(ctx context.Context, cache LeaderLockCache, d
 
 	// No coordination backend available: run without gating.
 	return func() {}, true
+}
+
+// tryAcquireStickyLeaderLease acquires or renews a sticky Redis leader lease so
+// a single replica runs periodic aggregation continuously across intervals
+// without releasing between ticks.
+//
+// Return values:
+//   - release: non-nil only when a non-sticky fallback lock (DB session advisory
+//     lock or legacy LeaderLockCache without renew support) was acquired and must
+//     be released when the tick ends. Nil when a sticky Redis lease is retained.
+//   - stickyHeld: true when this caller holds a sticky lease in cache that should
+//     be released on Stop() or disablement via releaseStickyLeaderLease.
+//   - acquired: true when the caller may execute this tick.
+func tryAcquireStickyLeaderLease(
+	ctx context.Context,
+	cache LeaderLockCache,
+	db *sql.DB,
+	key, owner string,
+	ttl time.Duration,
+) (release func(), stickyHeld bool, acquired bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	if cache != nil {
+		if stickyCache, ok := cache.(StickyLeaderLockCache); ok {
+			got, err := stickyCache.TryAcquireOrRenewLeaderLock(ctx, key, owner, ttl)
+			if err == nil {
+				if !got {
+					return nil, false, false
+				}
+				return nil, true, true
+			}
+			// Cache error: fall through to DB advisory lock.
+		} else {
+			got, err := cache.TryAcquireLeaderLock(ctx, key, owner, ttl)
+			if err == nil {
+				if !got {
+					return nil, false, false
+				}
+				rel := func() {
+					ctx2, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+					_ = cache.ReleaseLeaderLock(ctx2, key, owner)
+				}
+				return rel, false, true
+			}
+			// Cache error: fall through to DB advisory lock.
+		}
+	}
+
+	if db != nil {
+		rel, ok := tryAcquireDBAdvisoryLock(ctx, db, hashAdvisoryLockID(key))
+		return rel, false, ok
+	}
+
+	// No coordination backend available: run without gating.
+	return func() {}, false, true
+}
+
+func releaseStickyLeaderLease(cache LeaderLockCache, key, owner string) {
+	if cache == nil || key == "" || owner == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = cache.ReleaseLeaderLock(ctx, key, owner)
 }

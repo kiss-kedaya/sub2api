@@ -82,7 +82,9 @@ type ChannelMonitorV2Aggregator struct {
 	kickCh    chan struct{}
 	startOnce sync.Once
 	stopOnce  sync.Once
+	wg        sync.WaitGroup
 	mu        sync.Mutex
+	leaseHeld bool
 	// backfillAt is the earliest minute already recomputed (mirrors DB cursor).
 	// Zero means "not yet loaded from durable watermark this process".
 	backfillAt       time.Time
@@ -173,6 +175,7 @@ func (s *ChannelMonitorV2Aggregator) Start() {
 				unsub()
 			}
 		}
+		s.wg.Add(1)
 		go s.loop()
 	})
 }
@@ -196,6 +199,47 @@ func (s *ChannelMonitorV2Aggregator) Stop() {
 		}
 		close(s.stopCh)
 	})
+	s.wg.Wait()
+	s.releaseLeaderLease()
+}
+
+func (s *ChannelMonitorV2Aggregator) isStopped() bool {
+	if s == nil || s.stopCh == nil {
+		return false
+	}
+	select {
+	case <-s.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *ChannelMonitorV2Aggregator) releaseLeaderLease() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	held := s.leaseHeld
+	s.leaseHeld = false
+	cache := s.lockCache
+	owner := s.instanceID
+	s.mu.Unlock()
+	if !held || cache == nil {
+		return
+	}
+	releaseStickyLeaderLease(cache, channelMonitorV2AggregatorLockKey, owner)
+}
+
+func channelMonitorV2LeaseTTL(interval time.Duration) time.Duration {
+	ttl := channelMonitorV2LockTTL
+	if minByInterval := interval * 3; minByInterval > ttl {
+		ttl = minByInterval
+	}
+	if minByTimeout := channelMonitorV2RunTimeout + time.Minute; minByTimeout > ttl {
+		ttl = minByTimeout
+	}
+	return ttl
 }
 
 // kick wakes the aggregation loop so mode flips take effect without waiting
@@ -211,17 +255,25 @@ func (s *ChannelMonitorV2Aggregator) kick() {
 }
 
 func (s *ChannelMonitorV2Aggregator) loop() {
+	defer s.wg.Done()
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		allowed, interval := s.shouldAggregate(ctx)
 		cancel()
 		if !allowed {
+			s.releaseLeaderLease()
 			if !s.wait(interval) {
 				return
 			}
 			continue
 		}
-		s.runOnce()
+		s.mu.Lock()
+		leaseInterval := interval
+		if s.nextWaitFloor > leaseInterval {
+			leaseInterval = s.nextWaitFloor
+		}
+		s.mu.Unlock()
+		s.runOnceWithInterval(leaseInterval)
 		// Hard gate: never compress bootstrap to multi-Hz ticks. Soft gate: on
 		// repeated failures raise the wait floor (exponential backoff).
 		s.mu.Lock()
@@ -283,6 +335,10 @@ func (s *ChannelMonitorV2Aggregator) wait(interval time.Duration) bool {
 }
 
 func (s *ChannelMonitorV2Aggregator) runOnce() {
+	s.runOnceWithInterval(time.Minute)
+}
+
+func (s *ChannelMonitorV2Aggregator) runOnceWithInterval(interval time.Duration) {
 	s.mu.Lock()
 	parent := s.ctx
 	s.mu.Unlock()
@@ -291,9 +347,28 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 	}
 	ctx, cancel := context.WithTimeout(parent, channelMonitorV2RunTimeout)
 	defer cancel()
-	release, acquired := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, channelMonitorV2AggregatorLockKey, s.instanceID, channelMonitorV2LockTTL)
+	release, stickyHeld, acquired := tryAcquireStickyLeaderLease(
+		ctx,
+		s.lockCache,
+		s.db,
+		channelMonitorV2AggregatorLockKey,
+		s.instanceID,
+		channelMonitorV2LeaseTTL(interval),
+	)
 	if !acquired {
+		s.mu.Lock()
+		s.leaseHeld = false
+		s.mu.Unlock()
 		return
+	}
+	if stickyHeld {
+		s.mu.Lock()
+		s.leaseHeld = true
+		s.mu.Unlock()
+		if s.isStopped() {
+			s.releaseLeaderLease()
+			return
+		}
 	}
 	if release != nil {
 		defer release()
