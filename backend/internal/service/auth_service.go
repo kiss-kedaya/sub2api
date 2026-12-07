@@ -329,12 +329,22 @@ func (s *AuthService) bindSubsitePostRegistrationWithCode(ctx context.Context, u
 	return false
 }
 
+type unconditionalPersonalAPIKeyRevoker interface {
+	Revoke(ctx context.Context, userID int64) (bool, error)
+}
+
 // RevokePersonalAPIKeyQuietly 尽力吊销目标用户的个人接口密钥（uak_），失败仅记录日志不回滚已完成的安全状态变更。
 func (s *AuthService) RevokePersonalAPIKeyQuietly(ctx context.Context, userID int64, reason string) {
 	if s == nil || s.personalAPIKeyRevoker == nil || userID <= 0 {
 		return
 	}
-	if _, err := s.personalAPIKeyRevoker.Delete(ctx, userID); err != nil {
+	var err error
+	if revoker, ok := s.personalAPIKeyRevoker.(unconditionalPersonalAPIKeyRevoker); ok {
+		_, err = revoker.Revoke(ctx, userID)
+	} else {
+		_, err = s.personalAPIKeyRevoker.Delete(ctx, userID)
+	}
+	if err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to revoke personal API key after %s for user %d: %v", reason, userID, err)
 	}
 }

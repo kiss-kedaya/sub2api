@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -130,6 +131,19 @@ func TestCollectStreamToNonStreamingEnforcesTotalByteLimit(t *testing.T) {
 	}
 	_, _, err = svc.collectClaudeStreamResponse(c, resp, time.Now(), "claude-sonnet-4-5")
 	require.Error(t, err)
+
+	// 3. Unterminated single line exceeding maxLineSize aborts at maxLineSize before buffering maxTotalBytes.
+	cr := &sseLimitCountingReader{r: io.LimitReader(infiniteByteReader('x'), 64*1024)}
+	_, _, _, err = collectGeminiSSEObservedWithLimits(context.Background(), cr, false, 1024, 32*1024, nil)
+	require.ErrorIs(t, err, bufio.ErrTooLong)
+	require.Less(t, cr.read, int64(16*1024))
+
+	// 4. MaxInt64 total read limit does not overflow or panic on Read.
+	br := newBoundedTotalBytesReader(strings.NewReader("ok"), math.MaxInt64)
+	buf := make([]byte, 8)
+	n, err := br.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, "ok", string(buf[:n]))
 }
 
 type infiniteByteReader byte

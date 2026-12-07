@@ -1218,7 +1218,7 @@ func (c *UpstreamChannelClient) createOrder(ctx context.Context, siteURL, proxyU
 		return nil, err
 	}
 	safePayURL := sanitizeExternalHTTPURL(order.PayURL)
-	if strings.TrimSpace(order.PayURL) != "" && safePayURL == "" {
+	if strings.TrimSpace(order.PayURL) != "" && safePayURL == "" && strings.TrimSpace(order.QRCode) == "" {
 		return nil, errors.New("upstream returned unsafe payment url")
 	}
 	if safePayURL == "" && strings.TrimSpace(order.QRCode) == "" {

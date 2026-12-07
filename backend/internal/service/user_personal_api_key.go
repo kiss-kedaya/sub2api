@@ -267,7 +267,7 @@ func (s *UserPersonalAPIKeyService) UpdatePermissions(ctx context.Context, userI
 	return statusFromPersonalAPIKey(record, readRPM, writeRPM), nil
 }
 
-// Delete 立即吊销并删除用户的个人接口密钥。
+// Delete 立即吊销并删除用户的个人接口密钥（用户自助入口，受功能开关约束）。
 func (s *UserPersonalAPIKeyService) Delete(ctx context.Context, userID int64) (bool, error) {
 	if s == nil || s.repo == nil || userID <= 0 {
 		return false, ErrUserPersonalAPIKeyUnavailable
@@ -275,6 +275,20 @@ func (s *UserPersonalAPIKeyService) Delete(ctx context.Context, userID int64) (b
 	if err := s.EnsureEnabled(ctx); err != nil {
 		return false, err
 	}
+	return s.revokeWithoutFeatureGate(ctx, userID)
+}
+
+// Revoke 无条件吊销并删除用户的个人接口密钥，供改密、撤销会话、关闭/重置 2FA、删除 Passkey 等
+// 安全事件路径调用；即使个人接口密钥功能当前被管理员临时关闭，也必须立即删除存量密钥，
+// 防止功能重新开启后旧密钥复活。
+func (s *UserPersonalAPIKeyService) Revoke(ctx context.Context, userID int64) (bool, error) {
+	if s == nil || s.repo == nil || userID <= 0 {
+		return false, ErrUserPersonalAPIKeyUnavailable
+	}
+	return s.revokeWithoutFeatureGate(ctx, userID)
+}
+
+func (s *UserPersonalAPIKeyService) revokeWithoutFeatureGate(ctx context.Context, userID int64) (bool, error) {
 	deleted, err := s.repo.DeleteByUserID(ctx, userID)
 	if err != nil {
 		return false, fmt.Errorf("delete user personal api key: %w", err)

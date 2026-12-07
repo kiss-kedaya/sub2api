@@ -272,7 +272,13 @@ func (s *TotpService) revokePersonalAPIKeyQuietly(ctx context.Context, userID in
 	if s == nil || s.personalAPIKeyRevoker == nil || userID <= 0 {
 		return
 	}
-	if _, err := s.personalAPIKeyRevoker.Delete(ctx, userID); err != nil {
+	var err error
+	if revoker, ok := s.personalAPIKeyRevoker.(unconditionalPersonalAPIKeyRevoker); ok {
+		_, err = revoker.Revoke(ctx, userID)
+	} else {
+		_, err = s.personalAPIKeyRevoker.Delete(ctx, userID)
+	}
+	if err != nil {
 		logger.LegacyPrintf("service.totp",
 			"revoke personal api key after %s failed: user_id=%d err=%v", reason, userID, err)
 	}

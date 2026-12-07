@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -50,16 +51,27 @@ func SetAllowPrivateOutboundForTest(allow bool) func() {
 	}
 }
 
-func newPaymentProviderHTTPClient(policy urlvalidator.OutboundPolicy, timeout time.Duration) *http.Client {
-	client := urlvalidator.NewSafeHTTPClient(policy, urlvalidator.HTTPClientOptions{
-		Timeout: timeout,
-	})
-	// Signed payment gateway calls must never follow 3xx redirects (blocks SSRF
-	// redirect pivots, HTTPS->HTTP downgrades, and query-param key leakage).
-	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
+var paymentProviderSafeTransports sync.Map // map[urlvalidator.OutboundPolicy]http.RoundTripper
+
+func sharedPaymentProviderTransport(policy urlvalidator.OutboundPolicy) http.RoundTripper {
+	if cached, ok := paymentProviderSafeTransports.Load(policy); ok {
+		return cached.(http.RoundTripper)
 	}
-	return client
+	tr := urlvalidator.NewSafeHTTPClient(policy, urlvalidator.HTTPClientOptions{}).Transport
+	actual, _ := paymentProviderSafeTransports.LoadOrStore(policy, tr)
+	return actual.(http.RoundTripper)
+}
+
+func newPaymentProviderHTTPClient(policy urlvalidator.OutboundPolicy, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: sharedPaymentProviderTransport(policy),
+		Timeout:   timeout,
+		// Signed payment gateway calls must never follow 3xx redirects (blocks SSRF
+		// redirect pivots, HTTPS->HTTP downgrades, and query-param key leakage).
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func easyPayDefaultOutboundPolicy() urlvalidator.OutboundPolicy {

@@ -3022,9 +3022,9 @@ func (b *boundedTotalBytesReader) Read(p []byte) (int, error) {
 	if b.read > b.limit {
 		return 0, errUpstreamStreamCollectTooLarge
 	}
-	remaining := b.limit - b.read + 1
-	if int64(len(p)) > remaining {
-		p = p[:remaining]
+	remaining := b.limit - b.read
+	if remaining < math.MaxInt64 && int64(len(p)) > remaining+1 {
+		p = p[:remaining+1]
 	}
 	n, err := b.r.Read(p)
 	b.read += int64(n)
@@ -3039,7 +3039,11 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 	if maxTotalBytes <= 0 {
 		maxTotalBytes = resolveUpstreamResponseReadLimit(nil)
 	}
-	reader := bufio.NewReader(newUpstreamErrorFrameReader(newBoundedTotalBytesReader(body, maxTotalBytes), maxTotalBytes))
+	frameLimit := int64(maxLineSize)
+	if frameLimit <= 0 || frameLimit > maxTotalBytes {
+		frameLimit = maxTotalBytes
+	}
+	reader := bufio.NewReader(newUpstreamErrorFrameReader(newBoundedTotalBytesReader(body, maxTotalBytes), frameLimit))
 	var parser openAICompatSSEFrameParser
 	var last map[string]any
 	var lastWithParts map[string]any

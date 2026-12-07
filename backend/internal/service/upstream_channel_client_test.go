@@ -290,4 +290,20 @@ func TestUpstreamChannelClientRejectsUnsafePayURL(t *testing.T) {
 			require.Contains(t, err.Error(), "unsafe payment url")
 		})
 	}
+
+	t.Run("strips unsafe pay_url while preserving usable qr_code", func(t *testing.T) {
+		server := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"pay_url": "javascript:alert(1)",
+				"qr_code": "weixin://wxpay/bizpayurl?pr=safe123",
+			})
+		})
+		client := newLocalUpstreamChannelClient()
+		launch, err := client.CreateRecharge(context.Background(), server.URL, "", &UpstreamChannelSession{AccessToken: "token"}, UpstreamRechargeRequest{
+			Amount: 10, PaymentMethod: "wxpay",
+		})
+		require.NoError(t, err)
+		require.Empty(t, launch.PayURL)
+		require.Equal(t, "weixin://wxpay/bizpayurl?pr=safe123", launch.QRCode)
+	})
 }
