@@ -185,6 +185,11 @@ func SetupRouter(
 		r.Use(middleware2.DelegatedPaymentRoutesGuard())
 	}
 	adminhandler.ConfigureReportCacheRedis(redisClient)
+	if handlers != nil && handlers.Admin != nil && handlers.Admin.Dashboard != nil {
+		adminhandler.ConfigureDashboardStatsInvalidator(handlers.Admin.Dashboard.InvalidateStatsCache)
+	} else {
+		adminhandler.ConfigureDashboardStatsInvalidator(nil)
+	}
 	configureAccountVerificationBudgets(handlers, redisClient)
 	if handlers.Admin != nil && handlers.Admin.Setting != nil && settingService != nil {
 		regional, err := service.NewServerlessRouting(settingService, db, redisClient, cfg)

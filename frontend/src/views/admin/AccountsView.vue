@@ -1577,6 +1577,7 @@ const load = async (options: AccountLoadOptions = {}) => {
 
 const reload = async () => {
   invalidateViewCache('admin:accounts')
+  invalidateViewCache('admin:dashboard:init')
   const cacheGen = getViewCacheGeneration()
   bumpListMutationEpoch()
   syncAccountListDerivedParams()
@@ -2542,6 +2543,7 @@ const handleBulkProbeUpstreamBilling = async () => {
 const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => {
   if (accountIds.length === 0) return
   invalidateViewCache('admin:accounts')
+  invalidateViewCache('admin:dashboard:init')
   bumpListMutationEpoch()
   const idSet = new Set(accountIds)
   // Both callers are explicit operator switches; mirror the server-side
@@ -2650,6 +2652,7 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
   try {
     const result = await adminAPI.accounts.bulkUpdate(accountIds, { schedulable })
     invalidateViewCache('admin:accounts')
+    invalidateViewCache('admin:dashboard:init')
     timerRefreshKey.value++
     void refreshTimerSummariesBatch()
     const { successIds, failedIds, successCount, failedCount, hasIds, hasCounts } = normalizeBulkSchedulableResult(result, accountIds)
@@ -2932,6 +2935,7 @@ const syncPaginationAfterLocalRemoval = () => {
 
 const patchAccountInList = (updatedAccount: Account) => {
   invalidateViewCache('admin:accounts')
+  invalidateViewCache('admin:dashboard:init')
   const index = accounts.value.findIndex(account => account.id === updatedAccount.id)
   if (index === -1) return
   bumpListMutationEpoch()
@@ -3234,6 +3238,7 @@ const confirmDelete = async () => {
   bumpListMutationEpoch()
   try {
     await adminAPI.accounts.delete(deletingID)
+    invalidateViewCache('admin:dashboard:init')
     bumpListMutationEpoch()
     accounts.value = accounts.value.filter(account => account.id !== deletingID)
     removeSelectedAccounts([deletingID])

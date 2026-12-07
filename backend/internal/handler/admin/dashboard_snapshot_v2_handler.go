@@ -53,6 +53,7 @@ type dashboardSnapshotV2Filters struct {
 
 type dashboardSnapshotV2CacheKey struct {
 	RollupVersion         string `json:"rollup_version"`
+	StatsRevision         string `json:"stats_revision,omitempty"`
 	StartTime             string `json:"start_time"`
 	EndTime               string `json:"end_time"`
 	Granularity           string `json:"granularity"`
@@ -108,8 +109,61 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		return
 	}
 
+	forceRefresh := isDashboardRefreshRequested(c)
+
+	// Stats-only overview requests (e.g. Admin Dashboard KPI cards) already use
+	// DashboardService's short-TTL, mutation-invalidated Redis cache. Bypassing
+	// the 5-minute report snapshot cache guarantees deleted/created/updated
+	// accounts and users disappear from the dashboard immediately instead of
+	// lingering for up to 5 minutes across reloads.
+	statsOnly := includeStats && !includeTrend && !includeModels && !includeGroups && !includeUsersTrend
+	if statsOnly {
+		loadCtx, cancel := dashboardReportLoadContext(c.Request.Context(), forceRefresh)
+		defer cancel()
+		resp, loadErr := h.buildSnapshotV2ResponseWithRefresh(
+			loadCtx,
+			startTime,
+			endTime,
+			granularity,
+			filters,
+			includeStats,
+			includeTrend,
+			includeModels,
+			includeGroups,
+			includeUsersTrend,
+			usersTrendLimit,
+			forceRefresh,
+		)
+		if loadErr != nil {
+			response.Error(c, 500, loadErr.Error())
+			return
+		}
+		if etag := buildETagFromAny(resp); etag != "" {
+			c.Header("ETag", etag)
+			c.Header("Vary", "If-None-Match")
+			if !forceRefresh && ifNoneMatchMatched(c.GetHeader("If-None-Match"), etag) {
+				c.Status(http.StatusNotModified)
+				return
+			}
+		}
+		if forceRefresh {
+			c.Header("Cache-Control", "no-store")
+			c.Header("X-Snapshot-Cache", "refresh")
+		} else {
+			c.Header("X-Snapshot-Cache", "bypass")
+		}
+		response.Success(c, resp)
+		return
+	}
+
+	statsRevision := ""
+	if includeStats {
+		statsRevision = dashboardStatsCacheRevision()
+	}
+
 	keyRaw, _ := json.Marshal(dashboardSnapshotV2CacheKey{
 		RollupVersion:         reportCacheVersion(),
+		StatsRevision:         statsRevision,
 		StartTime:             startTime.UTC().Format(time.RFC3339),
 		EndTime:               endTime.UTC().Format(time.RFC3339),
 		Granularity:           granularity,
@@ -131,8 +185,6 @@ func (h *DashboardHandler) GetSnapshotV2(c *gin.Context) {
 		UsersTrendLimit:       usersTrendLimit,
 	})
 	cacheKey := string(keyRaw)
-
-	forceRefresh := isDashboardRefreshRequested(c)
 
 	cached, hit, err := dashboardSnapshotV2Cache.GetOrLoadContextWithRefresh(c.Request.Context(), cacheKey, forceRefresh, func() (any, error) {
 		loadCtx, cancel := dashboardReportLoadContext(c.Request.Context(), forceRefresh)

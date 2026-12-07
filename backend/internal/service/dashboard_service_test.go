@@ -499,3 +499,114 @@ func TestDashboardService_RefreshDashboardStats_CooldownReusesInMemoryResultWhen
 	require.Equal(t, int64(88), second.TotalUsers)
 	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
 }
+
+func TestDashboardService_InvalidateDashboardStatsCache_EvictsRedisAndCooldown(t *testing.T) {
+	var storedMu sync.Mutex
+	stored := ""
+
+	cache := &dashboardCacheStub{
+		get: func(ctx context.Context) (string, error) {
+			storedMu.Lock()
+			defer storedMu.Unlock()
+			if stored == "" {
+				return "", ErrDashboardStatsCacheMiss
+			}
+			return stored, nil
+		},
+		set: func(ctx context.Context, data string, ttl time.Duration) error {
+			storedMu.Lock()
+			defer storedMu.Unlock()
+			stored = data
+			return nil
+		},
+		del: func(ctx context.Context) error {
+			storedMu.Lock()
+			defer storedMu.Unlock()
+			stored = ""
+			return nil
+		},
+	}
+	repo := &usageRepoStub{
+		stats: &usagestats.DashboardStats{TotalAccounts: 20, NormalAccounts: 12, ErrorAccounts: 1},
+	}
+	aggRepo := &dashboardAggregationRepoStub{watermark: time.Now().UTC()}
+	cfg := &config.Config{
+		Dashboard:    config.DashboardCacheConfig{Enabled: true},
+		DashboardAgg: config.DashboardAggregationConfig{Enabled: true},
+	}
+	svc := NewDashboardService(repo, aggRepo, cache, cfg)
+	svc.manualRefreshCooldown = time.Minute
+
+	first, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(20), first.TotalAccounts)
+	require.Equal(t, int64(1), first.ErrorAccounts)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+
+	// Update underlying data (simulate deleting an error account) and invalidate.
+	repo.stats = &usagestats.DashboardStats{TotalAccounts: 19, NormalAccounts: 12, ErrorAccounts: 0}
+	svc.InvalidateDashboardStatsCache(context.Background())
+	require.Equal(t, int32(1), atomic.LoadInt32(&cache.delCalls))
+
+	// Both normal GetDashboardStats and RefreshDashboardStats (even within cooldown)
+	// must observe the updated counts immediately.
+	afterGet, err := svc.GetDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(19), afterGet.TotalAccounts)
+	require.Equal(t, int64(0), afterGet.ErrorAccounts)
+	require.Equal(t, int32(2), atomic.LoadInt32(&repo.calls))
+
+	afterRefresh, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(19), afterRefresh.TotalAccounts)
+	require.Equal(t, int64(0), afterRefresh.ErrorAccounts)
+	require.Equal(t, int32(3), atomic.LoadInt32(&repo.calls))
+}
+
+func TestDashboardService_InvalidateDashboardStatsCache_BlocksInflightStaleWriteBack(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	cache := &dashboardCacheStub{}
+	repo := &usageRepoStub{
+		stats:  &usagestats.DashboardStats{TotalAccounts: 20, ErrorAccounts: 1},
+		onCall: started,
+	}
+	blockingRepo := &blockingDashboardUsageRepoStub{
+		usageRepoStub: repo,
+		started:       started,
+		release:       release,
+	}
+	aggRepo := &dashboardAggregationRepoStub{watermark: time.Now().UTC()}
+	cfg := &config.Config{
+		Dashboard:    config.DashboardCacheConfig{Enabled: true},
+		DashboardAgg: config.DashboardAggregationConfig{Enabled: true},
+	}
+	svc := NewDashboardService(blockingRepo, aggRepo, cache, cfg)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.GetDashboardStats(context.Background())
+		done <- err
+	}()
+
+	<-started
+	svc.InvalidateDashboardStatsCache(context.Background())
+	close(release)
+	require.NoError(t, <-done)
+	require.Equal(t, int32(0), atomic.LoadInt32(&cache.setCalls), "pre-invalidation flight must not repopulate cache")
+}
+
+type blockingDashboardUsageRepoStub struct {
+	*usageRepoStub
+	started chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingDashboardUsageRepoStub) GetDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	select {
+	case b.started <- struct{}{}:
+	default:
+	}
+	<-b.release
+	return b.usageRepoStub.GetDashboardStats(ctx)
+}

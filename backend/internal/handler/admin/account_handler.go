@@ -1253,6 +1253,8 @@ func (h *AccountHandler) Create(c *gin.Context) {
 
 	if result != nil && result.Replayed {
 		c.Header("X-Idempotency-Replayed", "true")
+	} else {
+		invalidateDashboardStatsCaches(c.Request.Context())
 	}
 	// OpenAI APIKey 账号创建后异步探测上游 /v1/responses 能力。
 	// 探测失败不影响账号创建响应。
@@ -1304,6 +1306,8 @@ func (h *AccountHandler) Duplicate(c *gin.Context) {
 
 	if result != nil && result.Replayed {
 		c.Header("X-Idempotency-Replayed", "true")
+	} else {
+		invalidateDashboardStatsCaches(c.Request.Context())
 	}
 	response.Success(c, result.Data)
 }
@@ -1402,6 +1406,7 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	if len(req.Credentials) > 0 {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
@@ -1445,6 +1450,7 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, gin.H{"message": "Account deleted successfully"})
 }
@@ -1531,6 +1537,7 @@ func (h *AccountHandler) RecoverState(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
@@ -1566,6 +1573,7 @@ func (h *AccountHandler) SyncFromCRS(c *gin.Context) {
 		return
 	}
 
+	invalidateDashboardStatsCaches(c.Request.Context())
 	response.Success(c, result)
 }
 
@@ -1966,6 +1974,7 @@ func (h *AccountHandler) ClearError(c *gin.Context) {
 			log.Printf("[WARN] Failed to invalidate token cache for account %d: %v", accountID, invalidateErr)
 		}
 	}
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
@@ -2109,6 +2118,9 @@ func (h *AccountHandler) BatchDelete(c *gin.Context) {
 	sort.Slice(errorsByAccount, func(i, j int) bool {
 		return errorsByAccount[i].AccountID < errorsByAccount[j].AccountID
 	})
+	if len(successIDs) > 0 {
+		invalidateDashboardStatsCaches(c.Request.Context())
+	}
 
 	response.Success(c, gin.H{
 		"total":       len(accountIDs),
@@ -2178,6 +2190,9 @@ func (h *AccountHandler) BatchClearError(c *gin.Context) {
 	if err := g.Wait(); err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if successCount > 0 {
+		invalidateDashboardStatsCaches(c.Request.Context())
 	}
 
 	response.Success(c, gin.H{
@@ -2420,6 +2435,9 @@ func (h *AccountHandler) BatchCreate(c *gin.Context) {
 			}()
 		}
 
+		if success > 0 {
+			invalidateDashboardStatsCaches(ctx)
+		}
 		return gin.H{
 			"success": success,
 			"failed":  failed,
@@ -2614,6 +2632,9 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 		return
 	}
 
+	if result != nil && result.Success > 0 {
+		invalidateDashboardStatsCaches(c.Request.Context())
+	}
 	response.Success(c, result)
 }
 
@@ -2822,6 +2843,7 @@ func (h *AccountHandler) ClearRateLimit(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
@@ -3017,6 +3039,7 @@ func (h *AccountHandler) SetSchedulable(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
 }
