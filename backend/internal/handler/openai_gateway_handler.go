@@ -2068,6 +2068,14 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					retainedUsage.settle(openAISettleUsage(result, submitMessagesUsage))
 					return
 				}
+				if failoverClientGone(c) {
+					reqLog.Info("openai_messages.client_disconnected",
+						zap.Int64("account_id", account.ID),
+						zap.Error(err),
+					)
+					retainedUsage.settle(openAISettleUsage(result, submitMessagesUsage))
+					return
+				}
 				if openAIForwardFailureCountsAsAccountFailure(err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
 				}
@@ -5062,7 +5070,10 @@ func (h *OpenAIGatewayHandler) ensureForwardErrorResponse(c *gin.Context, stream
 // the selected account: counting them would raise the account error rate and feed
 // the sticky-escape loop that produced the failure.
 func openAIForwardFailureCountsAsAccountFailure(err error) bool {
-	return err != nil && !service.IsOpenAIInvalidEncryptedContentError(err) && !service.IsKimiMediaValidationError(err)
+	return err != nil &&
+		!errors.Is(err, context.Canceled) &&
+		!service.IsOpenAIInvalidEncryptedContentError(err) &&
+		!service.IsKimiMediaValidationError(err)
 }
 
 func shouldLogOpenAIForwardFailureAsWarn(c *gin.Context, wroteFallback bool) bool {

@@ -86,10 +86,6 @@ var (
 	kimiInputImageKeyNeedle         = []byte(`"input_image"`)
 	kimiSourceKeyNeedle             = []byte(`"source"`)
 	kimiURLKeyNeedle                = []byte(`"url"`)
-	kimiJavascriptSchemeNeedle      = []byte("javascript:")
-	kimiFileSchemeNeedle            = []byte("file:")
-	kimiFTPSchemeNeedle             = []byte("ftp:")
-	kimiGopherSchemeNeedle          = []byte("gopher:")
 )
 
 // ErrKimiMediaValidation is a sentinel matching any client-side Kimi media
@@ -457,6 +453,30 @@ func prevalidateKimiResponsesMediaBeforeConversion(account *Account, upstreamMod
 	return err
 }
 
+// prevalidateKimiMessagesMediaBeforeConversion rejects Anthropic Messages
+// payloads carrying disallowed media URI schemes before lossy protocol
+// conversion (Anthropic->Responses or Anthropic->Chat) can silently drop them.
+func prevalidateKimiMessagesMediaBeforeConversion(account *Account, upstreamModel string, body []byte) error {
+	if !shouldInlineKimiMediaURLs(account, upstreamModel) {
+		return nil
+	}
+	if !kimiMediaBodyMayNeedProcessing(body, kimiMediaEndpointMessages) {
+		return nil
+	}
+	var document any
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err != nil {
+		return nil
+	}
+	root, ok := document.(map[string]any)
+	if !ok {
+		return nil
+	}
+	_, err := collectAnthropicMessagesMediaSlots(root)
+	return err
+}
+
 func kimiAccountCanFallbackToRawChatCompletionsForVideo(account *Account) bool {
 	if account == nil || account.Type != AccountTypeAPIKey {
 		return false
@@ -573,78 +593,34 @@ func newKimiUpstreamResponsesVideoUnsupportedError() error {
 	}
 }
 
-func bytesContainsKimiMediaSchemeTrigger(body []byte) bool {
-	return bytes.Contains(body, []byte("://")) ||
-		bytes.Contains(body, []byte(`:\/`)) ||
-		bytes.Contains(body, []byte(`:\\`)) ||
-		containsASCIIFold(body, kimiJavascriptSchemeNeedle) ||
-		containsASCIIFold(body, kimiFileSchemeNeedle) ||
-		containsASCIIFold(body, kimiFTPSchemeNeedle) ||
-		containsASCIIFold(body, kimiGopherSchemeNeedle)
-}
-
 // kimiMediaBodyMayNeedProcessing performs a zero-alloc byte pre-scan to skip
-// JSON parsing for non-media or already-inlined requests.
+// JSON parsing for pure-text Kimi requests without media keys. Whenever any
+// media key (or unicode escape) is present, it returns true so
+// classifyKimiMediaURI validates every URI scheme uniformly without relying on
+// an allow/deny list of scheme substrings.
 func kimiMediaBodyMayNeedProcessing(body []byte, endpoint kimiMediaEndpoint) bool {
 	if len(body) == 0 {
 		return false
 	}
-	// Any unicode escape could encode keys or schemes (e.g. \u0068ttps://).
+	// Any unicode escape could encode media keys (e.g. "\u0069mage_url").
 	if bytes.Contains(body, []byte(`\u`)) || bytes.Contains(body, []byte(`\U`)) {
 		return true
 	}
 	switch endpoint {
 	case kimiMediaEndpointResponses:
-		if containsASCIIFold(body, kimiVideoURLKeyNeedle) || containsASCIIFold(body, kimiInputVideoKeyNeedle) {
-			return true
-		}
-		if containsASCIIFold(body, kimiImageURLKeyNeedle) {
-			if hasJSONObjectAfterKey(body, kimiImageURLKeyNeedle) || bytesContainsKimiMediaSchemeTrigger(body) {
-				return true
-			}
-		}
-		return false
+		return containsASCIIFold(body, kimiImageURLKeyNeedle) ||
+			containsASCIIFold(body, kimiVideoURLKeyNeedle) ||
+			containsASCIIFold(body, kimiInputImageKeyNeedle) ||
+			containsASCIIFold(body, kimiInputVideoKeyNeedle)
 	case kimiMediaEndpointMessages:
-		if !containsASCIIFold(body, kimiSourceKeyNeedle) {
-			return false
-		}
-		return containsASCIIFold(body, kimiURLKeyNeedle) || bytesContainsKimiMediaSchemeTrigger(body)
+		return containsASCIIFold(body, kimiSourceKeyNeedle) &&
+			containsASCIIFold(body, kimiURLKeyNeedle)
 	default: // chat_completions
-		if !containsASCIIFold(body, kimiImageURLKeyNeedle) && !containsASCIIFold(body, kimiVideoURLKeyNeedle) &&
-			!containsASCIIFold(body, kimiInputImageKeyNeedle) && !containsASCIIFold(body, kimiInputVideoKeyNeedle) {
-			return false
-		}
-		return bytesContainsKimiMediaSchemeTrigger(body)
+		return containsASCIIFold(body, kimiImageURLKeyNeedle) ||
+			containsASCIIFold(body, kimiVideoURLKeyNeedle) ||
+			containsASCIIFold(body, kimiInputImageKeyNeedle) ||
+			containsASCIIFold(body, kimiInputVideoKeyNeedle)
 	}
-}
-
-func hasJSONObjectAfterKey(body, key []byte) bool {
-	offset := 0
-	for offset < len(body) {
-		idx := bytes.Index(body[offset:], key)
-		if idx < 0 {
-			return false
-		}
-		pos := offset + idx + len(key)
-		for pos < len(body) && isJSONWhitespace(body[pos]) {
-			pos++
-		}
-		if pos < len(body) && body[pos] == ':' {
-			pos++
-			for pos < len(body) && isJSONWhitespace(body[pos]) {
-				pos++
-			}
-			if pos < len(body) && body[pos] == '{' {
-				return true
-			}
-		}
-		offset += idx + len(key)
-	}
-	return false
-}
-
-func isJSONWhitespace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
 type kimiMediaSlotKind int

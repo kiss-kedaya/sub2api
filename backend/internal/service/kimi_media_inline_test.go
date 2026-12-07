@@ -175,20 +175,42 @@ func TestKimiMediaScope(t *testing.T) {
 func TestKimiMediaFastSkip(t *testing.T) {
 	t.Parallel()
 
-	// Plain text with URL inside prose does not trigger media parsing.
+	// Plain text with URL inside prose fast-skips across all endpoints.
 	plainChat := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":"Check https://example.test/page"}]}`)
 	require.False(t, kimiMediaBodyMayNeedProcessing(plainChat, kimiMediaEndpointChatCompletions))
+	plainResp := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Check https://example.test/page"}]}]}`)
+	require.False(t, kimiMediaBodyMayNeedProcessing(plainResp, kimiMediaEndpointResponses))
 
-	// Already-inlined base64 image on chat completions / messages / responses (string) fast skips.
+	// Messages base64-only image (has "source" without "url") fast-skips in zero allocs.
 	b64PNG := base64.StdEncoding.EncodeToString(pngBytes)
-	chatB64 := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + b64PNG + `"}}]}]}`)
-	require.False(t, kimiMediaBodyMayNeedProcessing(chatB64, kimiMediaEndpointChatCompletions))
-
-	respB64Str := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + b64PNG + `"}]}]}`)
-	require.False(t, kimiMediaBodyMayNeedProcessing(respB64Str, kimiMediaEndpointResponses))
-
 	msgB64 := []byte(`{"model":"kimi-k3.1-pro","max_tokens":64,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + b64PNG + `"}}]}]}`)
 	require.False(t, kimiMediaBodyMayNeedProcessing(msgB64, kimiMediaEndpointMessages))
+
+	// Chat / Responses bodies carrying media keys enter classifyKimiMediaURI so
+	// unenumerated schemes cannot bypass validation, while valid data URIs pass
+	// through untouched with zero HTTP calls.
+	called := false
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		called = true
+		return nil, errors.New("must not fetch for base64 or non-kimi")
+	})}
+	ctx := withKimiMediaTestFetcher(context.Background(), newKimiMediaTestFetcher(client))
+
+	chatB64 := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + b64PNG + `"}}]}]}`)
+	require.True(t, kimiMediaBodyMayNeedProcessing(chatB64, kimiMediaEndpointChatCompletions))
+	outChatB64, changedChatB64, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", chatB64, kimiMediaEndpointChatCompletions, nil)
+	require.NoError(t, err)
+	require.False(t, changedChatB64)
+	require.Equal(t, chatB64, outChatB64)
+	require.False(t, called)
+
+	respB64Str := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + b64PNG + `"}]}]}`)
+	require.True(t, kimiMediaBodyMayNeedProcessing(respB64Str, kimiMediaEndpointResponses))
+	outRespB64, changedRespB64, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", respB64Str, kimiMediaEndpointResponses, nil)
+	require.NoError(t, err)
+	require.False(t, changedRespB64)
+	require.Equal(t, respB64Str, outRespB64)
+	require.False(t, called)
 
 	// Responses object-shaped image_url MUST NOT fast-skip (needs object->string normalization).
 	respB64Obj := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":{"url":"data:image/png;base64,` + b64PNG + `"}}]}]}`)
@@ -198,17 +220,11 @@ func TestKimiMediaFastSkip(t *testing.T) {
 	respVideo := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"video_url","video_url":{"url":"data:video/mp4;base64,AAAA"}}]}]}`)
 	require.True(t, kimiMediaBodyMayNeedProcessing(respVideo, kimiMediaEndpointResponses))
 
-	// Unicode-escaped scheme MUST NOT fast-skip.
+	// Unicode-escaped key/scheme MUST NOT fast-skip.
 	unicodeEsc := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"\u0068ttps://example.test/a.png"}}]}]}`)
 	require.True(t, kimiMediaBodyMayNeedProcessing(unicodeEsc, kimiMediaEndpointChatCompletions))
 
 	// Non-Kimi accounts return exact original slice untouched even with HTTP URLs.
-	called := false
-	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		called = true
-		return nil, errors.New("must not fetch for non-kimi")
-	})}
-	ctx := withKimiMediaTestFetcher(context.Background(), newKimiMediaTestFetcher(client))
 	chatHTTP := []byte(`{"model":"gpt-5.2","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]}]}`)
 	out, changed, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformOpenAI}, "gpt-5.2", chatHTTP, kimiMediaEndpointChatCompletions, nil)
 	require.NoError(t, err)
@@ -1520,6 +1536,107 @@ func TestKimiMediaReviewRegressions(t *testing.T) {
 		require.Error(t, err)
 		require.True(t, IsKimiMediaValidationError(err))
 		require.Equal(t, kimiMediaErrBodyTooLarge, err.Error())
+	})
+
+	// CR #176 Major #2 + #3: unenumerated schemes (e.g. urn:, tel:) never bypass
+	// fast-skip or Messages->Responses / Messages->Chat pre-conversion validation.
+	t.Run("unenumerated schemes like urn are rejected across all Kimi endpoints and conversion paths", func(t *testing.T) {
+		ctx := withKimiMediaTestFetcher(context.Background(), newKimiMediaTestFetcher(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("must not fetch urn scheme")
+		})}))
+
+		chatURN := []byte(`{"model":"kimi-k3.1-pro","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"urn:example:picture"}}]}]}`)
+		_, _, err := inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", chatURN, kimiMediaEndpointChatCompletions, nil)
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, kimiMediaErrInvalidOrUnreachableURL, err.Error())
+
+		respURN := []byte(`{"model":"kimi-k3.1-pro","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"urn:example:picture"}]}]}`)
+		require.Error(t, prevalidateKimiResponsesMediaBeforeConversion(&Account{Platform: PlatformKimi}, "kimi-k3.1-pro", respURN))
+		_, _, err = inlineKimiMediaURLsForRequest(ctx, nil, &Account{Platform: PlatformKimi}, "kimi-k3.1-pro", respURN, kimiMediaEndpointResponses, nil)
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+
+		// Fixed Responses Kimi account receiving /v1/messages with urn: image rejects with 400 before AnthropicToResponses drops it.
+		upstream := &kimiMediaMockUpstream{respBody: `{}`}
+		oaiSvc := &OpenAIGatewayService{
+			cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+			httpUpstream: upstream,
+		}
+		fixedRespAcc := &Account{
+			ID:       205,
+			Name:     "kimi-fixed-resp-urn",
+			Platform: PlatformKimi,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":      "test-key-local",
+				"base_url":     "https://api.moonshot.cn",
+				"api_protocol": APIProtocolResponses,
+			},
+		}
+		msgURN := []byte(`{"model":"kimi-k3.1-pro","max_tokens":64,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"urn:example:picture"}}]}]}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(msgURN))
+		c.Set("api_key", &APIKey{Group: &Group{CrossProtocolConversionEnabled: true}})
+		_, err = oaiSvc.ForwardAsAnthropic(ctx, c, fixedRespAcc, msgURN, "", "")
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, kimiMediaErrInvalidOrUnreachableURL, gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+		require.Zero(t, upstream.calls)
+
+		// Chat-fallback Messages path also rejects urn: before AnthropicToChatCompletions drops it.
+		recCC := httptest.NewRecorder()
+		cCC, _ := gin.CreateTestContext(recCC)
+		cCC.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(msgURN))
+		_, err = oaiSvc.forwardAnthropicViaRawChatCompletions(ctx, cCC, fixedRespAcc, msgURN, "")
+		require.Error(t, err)
+		require.True(t, IsKimiMediaValidationError(err))
+		require.Equal(t, http.StatusBadRequest, recCC.Code)
+		require.Zero(t, upstream.calls)
+	})
+
+	// CR #176 Major #1: Kimi /v1/messages video fallback enforces fast-mode Block policy.
+	t.Run("messages video CC fallback enforces fast-mode Block policy", func(t *testing.T) {
+		fastSettings := &OpenAIFastPolicySettings{
+			Rules: []OpenAIFastPolicyRule{{
+				ServiceTier:    OpenAIFastTierPriority,
+				Action:         BetaPolicyActionBlock,
+				Scope:          BetaPolicyScopeAll,
+				ErrorMessage:   "priority tier blocked for kimi",
+				FallbackAction: BetaPolicyActionPass,
+			}},
+		}
+		svc := newOpenAIGatewayServiceWithSettings(t, fastSettings)
+		upstream := &kimiMediaMockUpstream{respBody: `{}`}
+		svc.httpUpstream = upstream
+		unknownAcc := &Account{
+			ID:       206,
+			Name:     "openai-relay-kimi-fast-block",
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key-local",
+				"base_url": "https://relay.example.test",
+			},
+		}
+
+		msgVidBody := []byte(`{"model":"kimi-k3.1-pro","max_tokens":64,"messages":[{"role":"user","content":[{"type":"video","source":{"type":"url","url":"https://example.test/clip.mp4"}}]}]}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(msgVidBody))
+		c.Request.Header.Set("anthropic-beta", "fast-mode-2026-02-01")
+		c.Set("api_key", &APIKey{Group: &Group{CrossProtocolConversionEnabled: true}})
+
+		_, err := svc.ForwardAsAnthropic(context.Background(), c, unknownAcc, msgVidBody, "", "")
+		require.Error(t, err)
+		var blocked *OpenAIFastBlockedError
+		require.True(t, errors.As(err, &blocked))
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Equal(t, "forbidden_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "priority tier blocked")
+		require.Zero(t, upstream.calls)
 	})
 }
 
