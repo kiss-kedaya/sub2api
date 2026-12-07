@@ -3816,6 +3816,7 @@
     />
 
     <SubsiteClawbackDialog
+      v-if="clawbackModalOpen"
       :show="clawbackModalOpen"
       :user="clawbackTargetUser"
       :read-only="isSubsiteReadOnly"
@@ -3824,6 +3825,7 @@
     />
 
     <SubsiteDisableUserDialog
+      v-if="disableUserDialogOpen"
       :show="disableUserDialogOpen"
       :user="disableDialogTargetUser"
       :selected-ids="disableDialogBatchIds"
@@ -3833,6 +3835,7 @@
     />
 
     <SubsiteBalanceFreezeDialog
+      v-if="balanceFreezeDialogOpen"
       :show="balanceFreezeDialogOpen"
       :user="balanceFreezeTargetUser"
       :selected-ids="balanceFreezeBatchIds"
@@ -3858,9 +3861,29 @@ import SubsiteAnnouncementsPanel from '@/components/user/subsite/SubsiteAnnounce
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
 import SubsiteBonusCodesPanel from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
-import SubsiteClawbackDialog, { type SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
-import SubsiteDisableUserDialog from '@/components/user/subsite/SubsiteDisableUserDialog.vue'
-import SubsiteBalanceFreezeDialog from '@/components/user/subsite/SubsiteBalanceFreezeDialog.vue'
+import type { SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const subsiteClawbackDialog = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteClawbackDialog.vue'),
+  { name: 'SubsiteClawbackDialog', width: 'wide' },
+)
+const SubsiteClawbackDialog = subsiteClawbackDialog.component
+const subsiteDisableUserDialog = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteDisableUserDialog.vue'),
+  { name: 'SubsiteDisableUserDialog', width: 'normal' },
+)
+const SubsiteDisableUserDialog = subsiteDisableUserDialog.component
+const subsiteBalanceFreezeDialog = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteBalanceFreezeDialog.vue'),
+  { name: 'SubsiteBalanceFreezeDialog', width: 'normal' },
+)
+const SubsiteBalanceFreezeDialog = subsiteBalanceFreezeDialog.component
+const idleSubsiteUserModalsPrewarm = useIdleModalPrewarm([
+  subsiteClawbackDialog,
+  subsiteDisableUserDialog,
+  subsiteBalanceFreezeDialog,
+])
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
 import SubsiteDomainTroubleshootCard from '@/components/user/subsite/SubsiteDomainTroubleshootCard.vue'
 import SubsiteOrdersPanel from '@/components/user/subsite/SubsiteOrdersPanel.vue'
@@ -6491,14 +6514,14 @@ async function confirmUsersBatchDisable() {
   }
 }
 
-async function openUsersBatchGroupsDialog() {
+function openUsersBatchGroupsDialog() {
   if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
-  await Promise.all([
+  usersBatchAllowedGroups.value = []
+  usersBatchGroupsDialogOpen.value = true
+  void Promise.all([
     !groupsLoaded.value ? loadGroups() : Promise.resolve(),
     loadAssignableGroups(true),
   ])
-  usersBatchAllowedGroups.value = []
-  usersBatchGroupsDialogOpen.value = true
 }
 
 async function confirmUsersBatchAllowedGroups() {
@@ -6690,9 +6713,11 @@ onMounted(() => {
     if (cachedOverview.subsite?.id) hydrateOnboardingFlags(cachedOverview.subsite.id)
   }
   void loadOverview()
+  idleSubsiteUserModalsPrewarm.start()
 })
 
 onUnmounted(() => {
+  idleSubsiteUserModalsPrewarm.cancel()
   if (copiedFieldTimer) {
     clearTimeout(copiedFieldTimer)
     copiedFieldTimer = null

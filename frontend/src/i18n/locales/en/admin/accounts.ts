@@ -474,8 +474,13 @@ export default {
         noEligibleAccounts: 'Select API key accounts',
         batchLimit: 'A batch can probe at most 20 accounts',
         batchCompleted: 'Probed {count} account(s)',
-        batchPartial: 'Probe partially completed: {success} succeeded, {failed} failed'
+        batchPartial: 'Probe partially completed: {success} succeeded, {failed} failed',
+        rateSyncAnomalyBadge: 'Rate anomaly',
+        rateSyncAnomalyOverride: 'Confirm & apply'
       },
+      viewModels: 'View Models',
+      saveAndTest: 'Save & Test',
+      originChangeSecretWarning: 'Changing the upstream Base URL origin requires re-entering the API key or credential.',
       allPrivacyModes: 'All Privacy States',
       privacyUnset: 'Unset',
       privacyTrainingOff: 'Training data sharing disabled',
@@ -641,6 +646,8 @@ export default {
         deleteSuccess: 'Deleted {count} account(s)',
         enableScheduling: 'Enable Scheduling',
         disableScheduling: 'Disable Scheduling',
+        enableAccount: 'Enable Accounts',
+        disableAccount: 'Disable Accounts',
         resetStatus: 'Reset Status',
         refreshToken: 'Refresh Token',
         probeUpstreamBilling: 'Probe Upstream Rate',

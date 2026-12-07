@@ -706,6 +706,7 @@ watch(
       void fetchUsers('')
     }
   },
+  { immediate: true },
 )
 
 watch(selectedUserId, (uid) => {

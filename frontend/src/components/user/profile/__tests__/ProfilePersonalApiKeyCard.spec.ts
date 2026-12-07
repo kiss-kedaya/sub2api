@@ -325,4 +325,46 @@ describe('ProfilePersonalApiKeyCard', () => {
     expect(factorResetMock).toHaveBeenCalledTimes(1)
     expect(wrapper.get('[data-test="personal-api-key-verify-error"]').text()).toBe('keys.factor.passwordInvalid')
   })
+
+  it('opens verification dialog immediately without blocking on pending verification factors and renders AgentSetupPillButton', async () => {
+    let resolveFactors!: (value: Record<string, unknown>) => void
+    const pendingFactors = new Promise<Record<string, unknown>>((resolve) => {
+      resolveFactors = resolve
+    })
+    getVerificationFactorsMock.mockReturnValue(pendingFactors)
+    getPersonalApiKeyMock.mockResolvedValue({
+      exists: false,
+      allow_api_key_write: false,
+      rate_limit_rpm: 120,
+      write_rate_limit_rpm: 30,
+    })
+
+    const wrapper = mountCard()
+    await flushPromises()
+
+    // Card renders empty state and Agent setup pill immediately without waiting on verification factors.
+    expect(wrapper.find('[data-test="personal-api-key-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="personal-api-key-agent-pill"]').exists()).toBe(true)
+
+    // Clicking create opens the dialog synchronously with inline factor loading state.
+    await wrapper.get('[data-test="personal-api-key-create"]').trigger('click')
+    expect(wrapper.find('[data-test="personal-api-key-verify-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="personal-api-key-factors-loading"]').exists()).toBe(true)
+    expect((wrapper.get('[data-test="personal-api-key-verify-confirm"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Once factors resolve, inline spinner clears and factor form appears.
+    resolveFactors({
+      password_available: true,
+      totp_enabled: false,
+      passkey_count: 0,
+      preferred: 'password',
+      available_methods: ['password'],
+      seal_available: true,
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="personal-api-key-factors-loading"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="factor-stub"]').exists()).toBe(true)
+    expect((wrapper.get('[data-test="personal-api-key-verify-confirm"]').element as HTMLButtonElement).disabled).toBe(false)
+  })
 })

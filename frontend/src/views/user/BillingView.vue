@@ -174,6 +174,7 @@
             size="sm"
             icon="i-lucide-file-plus-2"
             data-testid="invoice-merge-submit-btn"
+            v-on="invoiceApplyModal.prefetchHandlers"
             @click="openApplyModal(selectedOrdersList, selectedRedeemList)"
           >
             {{ totalSelectedCount > 1 ? t('invoice.mergeBar.mergeApply') : t('invoice.mergeBar.singleApply') }}
@@ -341,6 +342,7 @@
                   icon="i-lucide-file-plus-2"
                   class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   :data-testid="`recharge-apply-order-${item.order.id}`"
+                  v-on="invoiceApplyModal.prefetchHandlers"
                   @click="openApplyModal([item.order], [])"
                 >
                   {{ t('invoice.actions.applySingle') }}
@@ -741,6 +743,7 @@
 
     <!-- Apply Invoice Modal -->
     <InvoiceApplyModal
+      v-if="applyModalOpen"
       :show="applyModalOpen"
       :orders="applyTargetOrders"
       :redeem-items="applyTargetRedeemItems"
@@ -963,7 +966,14 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
 import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'
-import InvoiceApplyModal from '@/components/invoice/InvoiceApplyModal.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const invoiceApplyModal = defineAsyncModal(
+  () => import('@/components/invoice/InvoiceApplyModal.vue'),
+  { name: 'InvoiceApplyModal', titleKey: 'invoice.applyModal.title', width: 'wide' },
+)
+const InvoiceApplyModal = invoiceApplyModal.component
+const idleBillingModalsPrewarm = useIdleModalPrewarm([invoiceApplyModal])
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'
 import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner.vue'
@@ -2508,10 +2518,12 @@ onMounted(() => {
     silentLedger: ledgerHydrated.value,
     silentInvoices: invoicesHydrated.value,
   })
+  idleBillingModalsPrewarm.start()
 })
 
 onBeforeUnmount(() => {
   disposed = true
+  idleBillingModalsPrewarm.cancel()
   billingLoadGeneration += 1
   invoiceDetailSeq += 1
   if (highlightTimer) clearTimeout(highlightTimer)

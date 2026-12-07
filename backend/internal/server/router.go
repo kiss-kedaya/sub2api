@@ -402,6 +402,11 @@ func registerRoutes(
 	// 防止高频刷管理面接口打爆数据库（阈值可在系统设置中调整）。
 	panelRateLimiter := middleware2.NewPanelRateLimiter(redisClient, settingService)
 
+	// 公开 AI Agent 接入指引（按 Host 分租户动态渲染，零主站品牌泄漏）
+	agentSetupPrompt := handler.NewAgentSetupPromptHandler(settingService)
+	r.GET("/agent-setup/prompt.md", panelRateLimiter.PublicIP(), agentSetupPrompt.Get)
+	r.HEAD("/agent-setup/prompt.md", panelRateLimiter.PublicIP(), agentSetupPrompt.Get)
+
 	// 注册各模块路由
 	if h.Admin != nil && h.Admin.Serverless != nil {
 		r.GET("/internal/serverless/probe", h.Admin.Serverless.Engine().ProbeHandler)

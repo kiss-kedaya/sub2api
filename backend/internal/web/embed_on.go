@@ -877,7 +877,8 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		strings.HasPrefix(trimmed, "/images/") ||
 		strings.HasPrefix(trimmed, "/videos/") ||
 		trimmed == "/canvas" ||
-		strings.HasPrefix(trimmed, "/canvas/")
+		strings.HasPrefix(trimmed, "/canvas/") ||
+		trimmed == "/agent-setup/prompt.md"
 }
 
 func serveIndexHTML(c *gin.Context, fsys fs.FS) {

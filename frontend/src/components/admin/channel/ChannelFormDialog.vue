@@ -1792,16 +1792,55 @@ async function initFormFromChannel(channel: Channel | null) {
   }
 }
 
+let hydratedGroupsCount = 0
+let globalListenersAttached = false
+
+function attachGlobalListeners() {
+  if (globalListenersAttached || typeof document === 'undefined' || typeof window === 'undefined') return
+  globalListenersAttached = true
+  document.addEventListener('click', handleRuleAccountClickOutside)
+  window.addEventListener('resize', updateAllOpenRuleAccountDropdowns)
+  window.addEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+}
+
+function detachGlobalListeners() {
+  if (!globalListenersAttached || typeof document === 'undefined' || typeof window === 'undefined') return
+  globalListenersAttached = false
+  document.removeEventListener('click', handleRuleAccountClickOutside)
+  window.removeEventListener('resize', updateAllOpenRuleAccountDropdowns)
+  window.removeEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+}
+
 watch(
-  [() => props.show, () => props.channel, () => props.groups],
-  ([show]) => {
+  [() => props.show, () => props.channel],
+  ([show, channel]) => {
     if (show) {
-      void initFormFromChannel(props.channel)
+      attachGlobalListeners()
+      hydratedGroupsCount = props.groups.length
+      void initFormFromChannel(channel)
     } else {
+      detachGlobalListeners()
+      hydratedGroupsCount = 0
       resetForm()
     }
   },
   { immediate: true },
+)
+
+watch(
+  () => props.groups,
+  (groups) => {
+    if (!props.show || !props.channel) return
+    if (hydratedGroupsCount === 0 && groups.length > 0) {
+      hydratedGroupsCount = groups.length
+      const sessionToken = dialogSessionToken.value
+      form.platforms = apiToForm(props.channel)
+      if (allowAccountStatsRules.value) {
+        distributeRulesToPlatforms(props.channel.account_stats_pricing_rules || [])
+        void populateRuleAccountNameCache(sessionToken)
+      }
+    }
+  },
 )
 
 function closeDialog() {
@@ -2024,17 +2063,15 @@ async function handleSubmit() {
 }
 
 onMounted(() => {
-  document.addEventListener('click', handleRuleAccountClickOutside)
-  window.addEventListener('resize', updateAllOpenRuleAccountDropdowns)
-  window.addEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+  if (props.show) {
+    attachGlobalListeners()
+  }
 })
 
 onUnmounted(() => {
   dialogSessionToken.value++
   syncingSectionUids.clear()
-  document.removeEventListener('click', handleRuleAccountClickOutside)
-  window.removeEventListener('resize', updateAllOpenRuleAccountDropdowns)
-  window.removeEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+  detachGlobalListeners()
   ruleAccountSearchRunner.clearAll()
   clearAllRuleAccountSearchState()
 })

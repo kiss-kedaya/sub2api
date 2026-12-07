@@ -315,7 +315,7 @@
       </SettingRow>
       </SettingGroup>
 
-      <UCollapsible :unmount-on-hide="false">
+      <UCollapsible>
         <UButton type="button" color="neutral" variant="ghost" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-lucide-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" />
         <template #content>
           <div class="space-y-6 pt-4">

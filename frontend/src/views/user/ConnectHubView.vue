@@ -119,6 +119,7 @@
               icon="i-lucide-lock-open"
               class="rounded-xl"
               data-testid="connect-unlock-key-btn"
+              v-on="revealApiKeyDialog.prefetchHandlers"
               @click="openUnlockDialog"
             >
               {{ t('connectHub.agent.unlockKeyBtn') }}
@@ -130,6 +131,7 @@
               icon="i-lucide-plus"
               class="rounded-xl"
               data-testid="connect-create-key-secondary"
+              v-on="createApiKeyModal.prefetchHandlers"
               @click="openCreateModal"
             >
               {{ t('connectHub.agent.createKeyBtn') }}
@@ -1007,10 +1009,34 @@ import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import ConnectLowBalanceBanner from '@/components/connect/ConnectLowBalanceBanner.vue'
 import ConnectAgentGrid from '@/components/connect/ConnectAgentGrid.vue'
-import CreateApiKeyModal, { type CreatedApiKeyPayload } from '@/components/keys/CreateApiKeyModal.vue'
-import RevealApiKeyDialog from '@/components/keys/RevealApiKeyDialog.vue'
-import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
-import CcsImportModal from '@/components/keys/CcsImportModal.vue'
+import type { CreatedApiKeyPayload } from '@/components/keys/CreateApiKeyModal.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const createApiKeyModal = defineAsyncModal(
+  () => import('@/components/keys/CreateApiKeyModal.vue'),
+  { name: 'CreateApiKeyModal', width: 'wide' },
+)
+const CreateApiKeyModal = createApiKeyModal.component
+const revealApiKeyDialog = defineAsyncModal(
+  () => import('@/components/keys/RevealApiKeyDialog.vue'),
+  { name: 'RevealApiKeyDialog', width: 'normal' },
+)
+const RevealApiKeyDialog = revealApiKeyDialog.component
+const apiKeySecretDialog = defineAsyncModal(
+  () => import('@/components/keys/ApiKeySecretDialog.vue'),
+  { name: 'ApiKeySecretDialog', width: 'normal' },
+)
+const ApiKeySecretDialog = apiKeySecretDialog.component
+const ccsImportModal = defineAsyncModal(
+  () => import('@/components/keys/CcsImportModal.vue'),
+  { name: 'CcsImportModal', width: 'normal' },
+)
+const CcsImportModal = ccsImportModal.component
+const idleConnectModalsPrewarm = useIdleModalPrewarm([
+  createApiKeyModal,
+  revealApiKeyDialog,
+  ccsImportModal,
+])
 import { keysAPI } from '@/api'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
@@ -1791,10 +1817,12 @@ watch(
 
 onMounted(() => {
   void loadUserKeys()
+  idleConnectModalsPrewarm.start()
 })
 
 onBeforeUnmount(() => {
   disposed = true
+  idleConnectModalsPrewarm.cancel()
   listGeneration += 1
   keySelectionVersion += 1
   clearFallbackWatch()

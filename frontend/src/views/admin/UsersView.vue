@@ -9,7 +9,7 @@
           :description="t('admin.users.description')"
         >
           <template #actions>
-            <UButton class="max-sm:flex-1 max-sm:justify-center pointer-coarse:min-h-10" icon="i-lucide-plus" :label="t('admin.users.createUser')" @click="showCreateModal = true" />
+            <UButton class="max-sm:flex-1 max-sm:justify-center pointer-coarse:min-h-10" icon="i-lucide-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
           </template>
         </AdminPageHeader>
         <PageToolbar>
@@ -403,7 +403,7 @@
 
           <template #cell-actions="{ row }">
             <div class="flex items-center justify-end gap-0.5 whitespace-nowrap">
-              <AdminRowAction :label="t('common.edit')" icon="edit" tone="primary" @click="handleEdit(row)" />
+              <AdminRowAction :label="t('common.edit')" icon="edit" tone="primary" v-on="userEditModal.prefetchHandlers" @click="handleEdit(row)" />
               <AdminRowAction
                 v-if="row.role !== 'admin'"
                 :label="row.status === 'active' ? t('admin.users.disable') : t('admin.users.enable')"
@@ -450,27 +450,30 @@
       @confirm="confirmBulkDelete"
       @cancel="bulkDeleteIds = []"
     />
-    <UserCreateModal :show="showCreateModal" @close="showCreateModal = false" @success="handleUserMutationSuccess" />
-    <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="handleUserMutationSuccess" />
+    <UserCreateModal v-if="showCreateModal" :show="showCreateModal" @close="showCreateModal = false" @success="handleUserMutationSuccess" />
+    <UserEditModal v-if="showEditModal" :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="handleUserMutationSuccess" />
     <BulkEditUserModal
+      v-if="showBulkEditModal"
       :show="showBulkEditModal"
       :selected-ids="selectedIds"
       @close="showBulkEditModal = false"
       @success="handleBulkLimitsSuccess"
     />
     <UserPlatformQuotaModal
+      v-if="showPlatformQuotaModal"
       :show="showPlatformQuotaModal"
       :user="platformQuotaUser"
       @close="closePlatformQuotaModal"
       @success="handleUserMutationSuccess"
     />
-    <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
-    <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="handleUserMutationSuccess" />
-    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleUserMutationSuccess" />
-    <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
-    <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="handleUserMutationSuccess" />
-    <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
+    <UserApiKeysModal v-if="showApiKeysModal" :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
+    <UserAllowedGroupsModal v-if="showAllowedGroupsModal" :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="handleUserMutationSuccess" />
+    <UserBalanceModal v-if="showBalanceModal" :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleUserMutationSuccess" />
+    <UserBalanceHistoryModal v-if="showBalanceHistoryModal" :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
+    <GroupReplaceModal v-if="showGroupReplaceModal" :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="handleUserMutationSuccess" />
+    <UserAttributesConfigModal v-if="showAttributesModal" :show="showAttributesModal" @close="handleAttributesModalClose" />
     <UserReset2FAModal
+      v-if="showReset2FAModal"
       :show="showReset2FAModal"
       :user="reset2FAUser"
       @close="closeReset2FAModal"
@@ -510,22 +513,74 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
 import { buildApiKeyGroupFilterOptions } from './apiKeyGroupFilterOptions'
-import UserAttributesConfigModal from '@/components/user/UserAttributesConfigModal.vue'
 import UserConcurrencyCell from '@/components/user/UserConcurrencyCell.vue'
 import PlatformUsageBreakdown from '@/components/user/PlatformUsageBreakdown.vue'
 import PlatformCostCell from '@/components/user/PlatformCostCell.vue'
 import UserPlatformQuotaCell from '@/components/user/UserPlatformQuotaCell.vue'
-import UserCreateModal from '@/components/admin/user/UserCreateModal.vue'
-import UserEditModal from '@/components/admin/user/UserEditModal.vue'
-import BulkEditUserModal from '@/components/admin/user/BulkEditUserModal.vue'
-import UserPlatformQuotaModal from '@/components/admin/user/UserPlatformQuotaModal.vue'
-import UserApiKeysModal from '@/components/admin/user/UserApiKeysModal.vue'
-import UserAllowedGroupsModal from '@/components/admin/user/UserAllowedGroupsModal.vue'
-import UserBalanceModal from '@/components/admin/user/UserBalanceModal.vue'
-import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
-import GroupReplaceModal from '@/components/admin/user/GroupReplaceModal.vue'
-import UserReset2FAModal from '@/components/admin/user/UserReset2FAModal.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const userAttributesConfigModal = defineAsyncModal(
+  () => import('@/components/user/UserAttributesConfigModal.vue'),
+  { name: 'UserAttributesConfigModal', width: 'wide' },
+)
+const UserAttributesConfigModal = userAttributesConfigModal.component
+const userCreateModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserCreateModal.vue'),
+  { name: 'UserCreateModal', titleKey: 'admin.users.createUser', width: 'normal' },
+)
+const UserCreateModal = userCreateModal.component
+const userEditModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserEditModal.vue'),
+  { name: 'UserEditModal', titleKey: 'admin.users.editUser', width: 'wide' },
+)
+const UserEditModal = userEditModal.component
+const bulkEditUserModal = defineAsyncModal(
+  () => import('@/components/admin/user/BulkEditUserModal.vue'),
+  { name: 'BulkEditUserModal', width: 'normal' },
+)
+const BulkEditUserModal = bulkEditUserModal.component
+const userPlatformQuotaModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserPlatformQuotaModal.vue'),
+  { name: 'UserPlatformQuotaModal', width: 'wide' },
+)
+const UserPlatformQuotaModal = userPlatformQuotaModal.component
+const userApiKeysModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserApiKeysModal.vue'),
+  { name: 'UserApiKeysModal', width: 'wide' },
+)
+const UserApiKeysModal = userApiKeysModal.component
+const userAllowedGroupsModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserAllowedGroupsModal.vue'),
+  { name: 'UserAllowedGroupsModal', width: 'wide' },
+)
+const UserAllowedGroupsModal = userAllowedGroupsModal.component
+const userBalanceModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserBalanceModal.vue'),
+  { name: 'UserBalanceModal', width: 'normal' },
+)
+const UserBalanceModal = userBalanceModal.component
+const userBalanceHistoryModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserBalanceHistoryModal.vue'),
+  { name: 'UserBalanceHistoryModal', width: 'wide' },
+)
+const UserBalanceHistoryModal = userBalanceHistoryModal.component
+const groupReplaceModal = defineAsyncModal(
+  () => import('@/components/admin/user/GroupReplaceModal.vue'),
+  { name: 'GroupReplaceModal', width: 'normal' },
+)
+const GroupReplaceModal = groupReplaceModal.component
+const userReset2FAModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserReset2FAModal.vue'),
+  { name: 'UserReset2FAModal', width: 'normal' },
+)
+const UserReset2FAModal = userReset2FAModal.component
+const idleUsersModalsPrewarm = useIdleModalPrewarm([
+  userEditModal,
+  userCreateModal,
+  userBalanceModal,
+  userAllowedGroupsModal,
+])
 import { useStepUp, isStepUpRequired, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 
 const appStore = useAppStore()
@@ -1750,9 +1805,11 @@ onMounted(() => {
   if (visibleFilters.has('apiKeyGroup')) {
     loadAllGroupsForApiKeyFilter()
   }
+  idleUsersModalsPrewarm.start()
 })
 
 onUnmounted(() => {
+  idleUsersModalsPrewarm.cancel()
   clearTimeout(searchTimeout)
   abortController?.abort()
 })

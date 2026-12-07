@@ -1378,6 +1378,10 @@ export interface SubsiteSelfOperatedAccountQuery extends SubsiteListQuery {
   platform?: string
   type?: string
   status?: string
+  group_id?: number | string
+  upstream_host?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 }
 
 export interface CreateSubsiteSelfOperatedAccountRequest {
@@ -1730,6 +1734,8 @@ export async function getSelfOperatedUpstreamBillingRatesWithEtag(
     type?: string
     status?: string
     search?: string
+    group_id?: number | string
+    upstream_host?: string
     sort_by?: string
     sort_order?: 'asc' | 'desc'
   },

@@ -346,7 +346,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, computed, ref } from 'vue'
+import { reactive, computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
@@ -930,6 +930,19 @@ function loadProvider(provider: ProviderInstance) {
     } catch { /* ignore */ }
   }
 }
+
+watch(
+  [() => props.show, () => props.editing],
+  ([show, editing]) => {
+    if (!show) return
+    if (editing) {
+      loadProvider(editing)
+    } else {
+      reset(props.enabledKeyOptions[0]?.value || 'easypay')
+    }
+  },
+  { immediate: true },
+)
 
 defineExpose({ reset, loadProvider })
 </script>

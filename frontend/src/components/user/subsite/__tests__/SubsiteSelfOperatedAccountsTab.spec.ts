@@ -1,0 +1,879 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createSubsiteAccountsAdapter } from '../subsiteAccountsAdapter'
+import SubsiteAccountBatchEditModal from '../SubsiteAccountBatchEditModal.vue'
+import SubsiteSelfOperatedAccountsTab from '../SubsiteSelfOperatedAccountsTab.vue'
+
+const {
+  apiMock,
+  adminApiCalls,
+  showSuccessMock,
+  showErrorMock,
+  showWarningMock,
+  copyToClipboardMock,
+} = vi.hoisted(() => ({
+  apiMock: {
+    listSelfOperatedGroups: vi.fn(),
+    listSelfOperatedAccounts: vi.fn(),
+    getSelfOperatedAccount: vi.fn(),
+    createSelfOperatedAccount: vi.fn(),
+    updateSelfOperatedAccount: vi.fn(),
+    toggleSelfOperatedAccountStatus: vi.fn(),
+    duplicateSelfOperatedAccount: vi.fn(),
+    batchSelfOperatedAccounts: vi.fn(),
+    deleteSelfOperatedAccount: vi.fn(),
+    getSelfOperatedAccountTestUrl: vi.fn((id: number) => `/api/v1/subsite-admin/self-operated/accounts/${id}/test`),
+    getSelfOperatedAccountModels: vi.fn(),
+    syncSelfOperatedAccountModels: vi.fn(),
+    syncSelfOperatedAccountModelsPreview: vi.fn(),
+    probeSelfOperatedUpstreamBilling: vi.fn(),
+    probeSelfOperatedUpstreamBillingBatch: vi.fn(),
+    getSelfOperatedUpstreamBillingRatesWithEtag: vi.fn(),
+  },
+  adminApiCalls: [] as string[],
+  showSuccessMock: vi.fn(),
+  showErrorMock: vi.fn(),
+  showWarningMock: vi.fn(),
+  copyToClipboardMock: vi.fn(),
+}))
+
+function createAdminApiTrap(path: string): unknown {
+  return new Proxy(
+    (..._args: unknown[]) => {
+      adminApiCalls.push(path)
+      throw new Error(`Forbidden adminAPI call in subsite mode: ${path}`)
+    },
+    {
+      get(_target, prop) {
+        if (prop === 'then' || typeof prop === 'symbol') return undefined
+        return createAdminApiTrap(`${path}.${String(prop)}`)
+      },
+    },
+  )
+}
+
+vi.mock('@/api/admin', () => ({
+  adminAPI: createAdminApiTrap('adminAPI'),
+}))
+
+vi.mock('@/api/subsiteAdmin', () => ({
+  subsiteAdminAPI: apiMock,
+}))
+
+vi.mock('vue-i18n', () => ({
+  createI18n: () => ({
+    global: {
+      t: (key: string) => key,
+      locale: { value: 'en' },
+    },
+  }),
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params ? `${key}:${JSON.stringify(params)}` : key,
+    locale: { value: 'en' },
+  }),
+}))
+
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({
+    showSuccess: showSuccessMock,
+    showError: showErrorMock,
+    showWarning: showWarningMock,
+  }),
+  useAuthStore: () => ({
+    isSimpleMode: false,
+  }),
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    showSuccess: showSuccessMock,
+    showError: showErrorMock,
+    showWarning: showWarningMock,
+  }),
+}))
+
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copyToClipboard: copyToClipboardMock,
+  }),
+}))
+
+const sampleGroups = [
+  {
+    id: 8101,
+    name: 'Self Claude',
+    platform: 'anthropic',
+    rate_multiplier: 1.5,
+    is_exclusive: false,
+    status: 'active',
+    self_operated_funding_mode: 'bonus_only' as const,
+    account_count: 1,
+    active_account_count: 1,
+    created_at: '2026-10-01T00:00:00Z',
+    updated_at: '2026-10-01T00:00:00Z',
+  },
+  {
+    id: 8102,
+    name: 'Self OpenAI',
+    platform: 'openai',
+    rate_multiplier: 1.2,
+    is_exclusive: false,
+    status: 'active',
+    self_operated_funding_mode: 'balance_only' as const,
+    account_count: 1,
+    active_account_count: 1,
+    created_at: '2026-10-01T00:00:00Z',
+    updated_at: '2026-10-01T00:00:00Z',
+  },
+]
+
+function mountTab(extraProps: Record<string, unknown> = {}, extraStubs: Record<string, unknown> = {}) {
+  return mount(SubsiteSelfOperatedAccountsTab, {
+    props: {
+      groups: sampleGroups,
+      groupsTotal: sampleGroups.length,
+      ...extraProps,
+    },
+    global: {
+      stubs: {
+        DataTable: {
+          name: 'DataTable',
+          props: ['columns', 'data', 'loading', 'rowKey', 'serverSideSort'],
+          emits: ['sort'],
+          template: `
+            <div data-testid="datatable-stub">
+              <button type="button" data-testid="trigger-sort-priority" @click="$emit('sort', 'priority', 'desc')">sort</button>
+              <div v-for="row in data" :key="row.id" :data-testid="'acct-row-' + row.id">
+                <slot name="cell-select" :row="row" />
+                <slot name="cell-name" :row="row" :value="row.name" />
+                <slot name="cell-platform_type" :row="row" />
+                <slot name="cell-capacity" :row="row" />
+                <slot name="cell-status" :row="row" />
+                <slot name="cell-schedulable" :row="row" />
+                <slot name="cell-groups" :row="row" />
+                <slot name="cell-priority" :row="row" :value="row.priority" />
+                <slot name="cell-rate_multiplier" :row="row" />
+                <slot name="cell-upstream_billing_rate" :row="row" />
+                <slot name="cell-upstream_balance" :row="row" />
+                <slot name="cell-actions" :row="row" />
+              </div>
+            </div>
+          `,
+        },
+        AccountActionMenu: {
+          name: 'AccountActionMenu',
+          props: ['show', 'account', 'anchorRect', 'mode', 'capabilities'],
+          emits: ['close', 'test', 'view-models', 'duplicate', 'recover-state', 'delete'],
+          template: `
+            <div v-if="show && account" data-testid="account-action-menu-stub" :data-mode="mode">
+              <button type="button" data-testid="menu-test" @click="$emit('test', account)">test</button>
+              <button type="button" data-testid="menu-models" @click="$emit('view-models', account)">models</button>
+              <button type="button" data-testid="menu-duplicate" @click="$emit('duplicate', account)">dup</button>
+              <button type="button" data-testid="menu-recover" @click="$emit('recover-state', account)">recover</button>
+              <button type="button" data-testid="menu-delete" @click="$emit('delete', account)">delete</button>
+            </div>
+          `,
+        },
+        AccountDetailSlideover: {
+          name: 'AccountDetailSlideover',
+          props: ['open', 'account', 'mode', 'capabilities', 'readOnly', 'groups'],
+          emits: ['close', 'edit', 'test', 'view-models', 'probe-upstream-billing', 'show-temp-unsched'],
+          template: `
+            <div v-if="open && account" data-testid="account-detail-slideover-stub" :data-mode="mode" :data-allow-usage="String(Boolean(capabilities?.allowDetailUsageWindows))">
+              {{ account.name }}
+            </div>
+          `,
+        },
+        CreateAccountModal: {
+          name: 'CreateAccountModal',
+          props: ['show', 'groups', 'adapter'],
+          emits: ['close', 'created', 'created-and-test'],
+          template: `
+            <div v-if="show" data-testid="create-account-modal-stub" :data-adapter-mode="adapter?.mode">
+              <button type="button" data-testid="emit-created-and-test" @click="$emit('created-and-test', { id: 9200, name: 'New Claude Key', platform: 'anthropic', type: 'apikey', status: 'active' })">save-and-test</button>
+            </div>
+          `,
+        },
+        EditAccountModal: {
+          name: 'EditAccountModal',
+          props: ['show', 'account', 'groups', 'adapter', 'loading'],
+          emits: ['close', 'updated'],
+          template: `
+            <div v-if="show" data-testid="edit-account-modal-stub" :data-account-id="account?.id" :data-adapter-mode="adapter?.mode" />
+          `,
+        },
+        SubsiteAccountBatchEditModal: {
+          name: 'SubsiteAccountBatchEditModal',
+          props: ['show', 'accountIds', 'selectedPlatforms', 'groups', 'readOnly'],
+          emits: ['close', 'updated'],
+          template: `
+            <div v-if="show" data-testid="batch-edit-modal-stub" :data-count="accountIds?.length || 0" />
+          `,
+        },
+        AccountTestModal: {
+          name: 'AccountTestModal',
+          props: ['show', 'account', 'fetchModels', 'buildTestUrl', 'onFixAccount'],
+          emits: ['close'],
+          template: `
+            <div v-if="show" data-testid="subsite-account-test-modal" :data-account-id="account?.id">
+              <button type="button" data-testid="trigger-fix-account" @click="onFixAccount?.(account.id)">fix</button>
+            </div>
+          `,
+        },
+        AccountBatchTestModal: {
+          name: 'AccountBatchTestModal',
+          props: ['show', 'accounts', 'variant', 'fetchModels', 'buildTestUrl', 'onFixAccount'],
+          emits: ['close'],
+          template: `<div v-if="show" data-testid="subsite-account-batch-test-modal" :data-count="accounts?.length || 0" />`,
+        },
+        SubsiteAccountModelsModal: {
+          name: 'SubsiteAccountModelsModal',
+          props: ['show', 'account', 'readOnly'],
+          emits: ['close', 'synced'],
+          template: `<div v-if="show" data-testid="subsite-account-models-modal" :data-account-id="account?.id" />`,
+        },
+        UpstreamBillingRateCell: {
+          name: 'UpstreamBillingRateCell',
+          props: ['account', 'now', 'probing', 'globalProbeEnabled', 'readOnly'],
+          emits: ['probe'],
+          template: `<button type="button" :data-testid="'probe-billing-' + account.id" :data-synced-rate="String(account?.extra?.upstream_billing_probe?.synced_rate_multiplier ?? '')" @click="$emit('probe')">probe</button>`,
+        },
+        UpstreamBalanceCell: {
+          name: 'UpstreamBalanceCell',
+          props: ['account', 'now', 'probing', 'readOnly'],
+          emits: ['probe'],
+          template: `<button type="button" :data-testid="'probe-balance-' + account.id" :data-remaining="String(account?.extra?.upstream_billing_probe?.balance?.data?.remaining ?? '')" @click="$emit('probe')">balance</button>`,
+        },
+        AccountGroupsCell: {
+          name: 'AccountGroupsCell',
+          props: ['groups', 'maxDisplay'],
+          template: `<span data-testid="account-groups-cell">{{ (groups || []).map((g) => g.name).join(',') }}</span>`,
+        },
+        AccountStatusIndicator: {
+          name: 'AccountStatusIndicator',
+          props: ['account'],
+          template: `<span :data-testid="'account-status-indicator-' + account.id">{{ account.status }}</span>`,
+        },
+        PlatformTypeBadge: { template: '<span />' },
+        UpstreamKindBadge: { template: '<span />' },
+        HelpTooltip: { template: '<span><slot name="trigger" /></span>' },
+        ConfirmDialog: {
+          props: ['show', 'title', 'message'],
+          emits: ['confirm', 'cancel'],
+          template: `
+            <div v-if="show" data-testid="confirm-dialog">
+              <p data-testid="confirm-message">{{ message }}</p>
+              <button type="button" data-testid="confirm-yes" @click="$emit('confirm')">yes</button>
+              <button type="button" data-testid="confirm-no" @click="$emit('cancel')">no</button>
+            </div>
+          `,
+        },
+        Pagination: { template: '<div />' },
+        SearchInput: {
+          props: ['modelValue', 'placeholder'],
+          emits: ['update:modelValue'],
+          template: `<input data-testid="accounts-search-input" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />`,
+        },
+        Select: {
+          props: ['modelValue', 'options', 'ariaLabel'],
+          emits: ['update:modelValue', 'change'],
+          template: '<div />',
+        },
+        EmptyState: { template: '<div />' },
+        Icon: { template: '<i />' },
+        UIcon: { template: '<i />' },
+        UBadge: { template: '<span><slot /></span>' },
+        UDropdownMenu: {
+          props: ['items'],
+          template: '<div><slot /></div>',
+        },
+        UButton: {
+          props: ['label', 'disabled', 'loading'],
+          emits: ['click'],
+          template: `<button type="button" :disabled="disabled" @click="$emit('click')">{{ label }}<slot /></button>`,
+        },
+        USwitch: {
+          props: ['modelValue', 'disabled'],
+          emits: ['update:modelValue'],
+          template: `<input type="checkbox" :checked="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.checked)" />`,
+        },
+        UCheckbox: {
+          props: ['modelValue', 'disabled'],
+          emits: ['update:modelValue'],
+          template: `<input type="checkbox" :checked="Boolean(modelValue)" :disabled="disabled" @change="$emit('update:modelValue', $event.target.checked)" />`,
+        },
+        AdminRowAction: {
+          props: ['label', 'icon', 'disabled'],
+          emits: ['click'],
+          template: `<button type="button" :disabled="disabled" @click="$emit('click', $event)">{{ label }}</button>`,
+        },
+        ...extraStubs,
+      },
+    },
+  })
+}
+
+describe('subsiteAccountsAdapter', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    adminApiCalls.length = 0
+  })
+
+  afterEach(() => {
+    expect(adminApiCalls).toEqual([])
+  })
+
+  it('enforces fail-closed capabilities, strips forbidden keys, and translates probe/status/filter payloads', async () => {
+    const adapter = createSubsiteAccountsAdapter((key) => key)
+
+    expect(adapter.mode).toBe('subsite')
+    expect(adapter.capabilities.strictGroupPlatformMatch).toBe(true)
+    expect(adapter.capabilities.disabledStatusValue).toBe('disabled')
+    expect(adapter.capabilities.allowInteractiveOAuth).toBe(false)
+    expect(adapter.capabilities.allowProxy).toBe(false)
+    expect(adapter.capabilities.allowTLSFingerprint).toBe(false)
+    expect(adapter.capabilities.allowWebSearchEmulation).toBe(false)
+    expect(adapter.capabilities.allowQuotaNotify).toBe(false)
+    expect(adapter.capabilities.allowMixedScheduling).toBe(false)
+    expect(adapter.capabilities.showOriginChangeSecretWarning).toBe(true)
+    expect(adapter.capabilities.allowSaveAndTest).toBe(true)
+
+    // Fail-closed: all admin-only adapter hooks must be undefined
+    expect(adapter.checkMixedChannelRisk).toBeUndefined()
+    expect(adapter.getAntigravityDefaultMappings).toBeUndefined()
+    expect(adapter.listTlsFingerprintProfiles).toBeUndefined()
+    expect(adapter.getWebSearchEmulationEnabled).toBeUndefined()
+    expect(adapter.getQuotaNotifyGlobalEnabled).toBeUndefined()
+    expect(adapter.revealApiKey).toBeUndefined()
+    expect(adapter.getGrokMediaEligibility).toBeUndefined()
+    expect(adapter.updateGrokMediaEligibility).toBeUndefined()
+
+    // createAccount translation & sanitization
+    apiMock.createSelfOperatedAccount.mockResolvedValueOnce({
+      id: 9501,
+      name: 'Created',
+      platform: 'openai',
+      type: 'apikey',
+      concurrency: 10,
+      priority: 50,
+      status: 'active',
+      schedulable: true,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })
+    await adapter.createAccount({
+      name: 'Created',
+      platform: 'openai',
+      type: 'apikey',
+      credentials: { api_key: 'test-key-must-not-leak', base_url: 'https://relay.example.test' },
+      proxy_id: 99,
+      confirm_mixed_channel_risk: true,
+      upstream_billing_probe_enabled: true,
+      extra: {
+        pool_mode: 'session',
+        upstream_billing_rate_sync_enabled: true,
+        enable_tls_fingerprint: true,
+        tls_fingerprint_profile_id: 7,
+        web_search_emulation: true,
+        quota_notify_daily_enabled: true,
+        mixed_scheduling: true,
+        auto_reset_credit_enabled: true,
+        openai_auto_reset_credit_enabled: true,
+      },
+    })
+    const createPayload = apiMock.createSelfOperatedAccount.mock.calls[0][0]
+    expect(createPayload.probe_enabled).toBe(true)
+    expect(createPayload.rate_sync_enabled).toBe(true)
+    expect(createPayload.proxy_id).toBeUndefined()
+    expect(createPayload.confirm_mixed_channel_risk).toBeUndefined()
+    expect(createPayload.extra).toEqual({ pool_mode: 'session' })
+
+    // updateAccount translation (inactive -> disabled, probe/rate_sync, strip forbidden)
+    apiMock.updateSelfOperatedAccount.mockResolvedValueOnce({
+      id: 9501,
+      name: 'Updated',
+      platform: 'openai',
+      type: 'apikey',
+      concurrency: 10,
+      priority: 50,
+      status: 'disabled',
+      schedulable: false,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    })
+    const updated = await adapter.updateAccount(9501, {
+      name: 'Updated',
+      status: 'inactive',
+      proxy_id: 42,
+      confirm_mixed_channel_risk: true,
+      upstream_billing_probe_enabled: false,
+      upstream_billing_rate_sync_enabled: false,
+      extra: {
+        pool_mode: 'sticky',
+        enable_tls_fingerprint: true,
+        quota_notify_weekly_threshold: 50,
+      },
+    })
+    const updatePayload = apiMock.updateSelfOperatedAccount.mock.calls[0][1]
+    expect(updatePayload.status).toBe('disabled')
+    expect(updatePayload.probe_enabled).toBe(false)
+    expect(updatePayload.rate_sync_enabled).toBe(false)
+    expect(updatePayload.proxy_id).toBeUndefined()
+    expect(updatePayload.confirm_mixed_channel_risk).toBeUndefined()
+    expect(updatePayload.extra).toEqual({ pool_mode: 'sticky' })
+    expect(updated.status).toBe('inactive')
+
+    // listAccounts translates group -> group_id, inactive -> disabled, forwards sort & upstream_host, drops privacy_mode
+    apiMock.listSelfOperatedAccounts.mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    await adapter.listAccounts!(1, 20, {
+      platform: 'openai',
+      status: 'inactive',
+      group: '8102',
+      privacy_mode: 'training_off',
+      upstream_host: 'relay.example.test',
+      sort_by: 'priority',
+      sort_order: 'desc',
+    })
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenCalledWith(
+      {
+        page: 1,
+        page_size: 20,
+        platform: 'openai',
+        status: 'disabled',
+        group_id: 8102,
+        upstream_host: 'relay.example.test',
+        sort_by: 'priority',
+        sort_order: 'desc',
+      },
+      undefined,
+    )
+  })
+})
+
+describe('SubsiteAccountBatchEditModal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    adminApiCalls.length = 0
+  })
+
+  afterEach(() => {
+    expect(adminApiCalls).toEqual([])
+  })
+
+  it('passes strict-platform-match to GroupSelector and submits allowlisted 5-field batch_update', async () => {
+    apiMock.batchSelfOperatedAccounts.mockResolvedValueOnce({
+      total: 1,
+      success_count: 1,
+      failed_count: 0,
+      success_ids: [9101],
+      failed_ids: [],
+    })
+    const wrapper = mount(SubsiteAccountBatchEditModal, {
+      props: {
+        show: true,
+        accountIds: [9101],
+        selectedPlatforms: ['anthropic'],
+        groups: [
+          {
+            id: 8101,
+            name: 'Self Claude',
+            description: null,
+            platform: 'anthropic',
+            rate_multiplier: 1.5,
+            is_exclusive: false,
+            status: 'active',
+            subscription_type: 'standard',
+            daily_limit_usd: null,
+            weekly_limit_usd: null,
+            monthly_limit_usd: null,
+            created_at: '',
+            updated_at: '',
+          },
+        ],
+      },
+      global: {
+        stubs: {
+          BaseDialog: {
+            props: ['show', 'title'],
+            template: '<div v-if="show"><slot /><slot name="footer" /></div>',
+          },
+          GroupSelector: {
+            name: 'GroupSelector',
+            props: ['modelValue', 'groups', 'platform', 'strictPlatformMatch'],
+            emits: ['update:modelValue'],
+            template: '<div data-testid="group-selector-stub" :data-strict="String(Boolean(strictPlatformMatch))" :data-platform="platform || \'\'" />',
+          },
+          Select: { template: '<div />' },
+          UCheckbox: {
+            props: ['modelValue', 'label'],
+            emits: ['update:modelValue'],
+            template: '<input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
+          },
+          UInput: {
+            props: ['modelValue', 'disabled'],
+            emits: ['update:modelValue'],
+            template: '<input :value="modelValue" :disabled="disabled" @input="$emit(\'update:modelValue\', Number($event.target.value))" />',
+          },
+          UButton: {
+            props: ['label', 'disabled', 'loading'],
+            emits: ['click'],
+            template: '<button :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
+          },
+        },
+      },
+    })
+
+    const gs = wrapper.get('[data-testid="group-selector-stub"]')
+    expect(gs.attributes('data-strict')).toBe('true')
+    expect(gs.attributes('data-platform')).toBe('anthropic')
+
+    await wrapper.get('[data-testid="batch-edit-toggle-priority"]').trigger('click')
+    await wrapper.get('[data-testid="batch-edit-priority-input"]').setValue('77')
+    await wrapper.get('#self-operated-accounts-batch-edit-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.batchSelfOperatedAccounts).toHaveBeenCalledWith({
+      ids: [9101],
+      action: 'batch_update',
+      updates: { priority: 77 },
+    })
+    wrapper.unmount()
+  })
+})
+
+describe('SubsiteSelfOperatedAccountsTab', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    adminApiCalls.length = 0
+    window.localStorage.clear()
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9101,
+          name: 'Anthropic Key #1',
+          platform: 'anthropic',
+          type: 'apikey',
+          credentials: { base_url: 'https://api.anthropic.com' },
+          concurrency: 10,
+          current_concurrency: 3,
+          priority: 50,
+          rate_multiplier: 1.25,
+          extra: {
+            upstream_billing_probe_enabled: true,
+            upstream_billing_rate_sync_enabled: true,
+            upstream_billing_probe: {
+              status: 'ok',
+              last_attempt_at: '2026-10-01T00:00:00Z',
+              next_probe_at: '2026-10-01T00:10:00Z',
+              rate_sync_rejected_reason: 'spike 9.5x exceeds max delta',
+              rate_sync_rejected_value: 9.5,
+              rate_sync_rejected_at: '2026-10-01T00:00:00Z',
+              balance: {
+                status: 'ok',
+                last_attempt_at: '2026-10-01T00:00:00Z',
+                data: { remaining: 80, unit: 'CNY' },
+              },
+            },
+            upstream_balance_alert: {
+              enabled: true,
+              threshold: 50,
+              cooldown_minutes: 60,
+              notify_email: true,
+              notify_bark: true,
+            },
+          },
+          status: 'active',
+          schedulable: true,
+          group_ids: [8101],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 9103,
+          name: 'OpenAI Key #3',
+          platform: 'openai',
+          type: 'apikey',
+          credentials: { base_url: 'https://api.openai.com' },
+          concurrency: 12,
+          priority: 40,
+          rate_multiplier: 1.0,
+          status: 'error',
+          error_message: 'upstream 401',
+          schedulable: true,
+          group_ids: [],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.duplicateSelfOperatedAccount.mockResolvedValue({ id: 9199, name: 'Anthropic Key #1 (Copy)', platform: 'anthropic', type: 'apikey', status: 'active', concurrency: 10, priority: 50, schedulable: false, created_at: '', updated_at: '' })
+    apiMock.batchSelfOperatedAccounts.mockResolvedValue({
+      total: 1,
+      success_count: 1,
+      failed_count: 0,
+      success_ids: [9103],
+      failed_ids: [],
+    })
+  })
+
+  afterEach(() => {
+    expect(adminApiCalls).toEqual([])
+  })
+
+  it('mounts with ZERO adminAPI calls, omits admin-only columns, renders live vs unknown capacity, and wires sort/detail/menu/recover-state/create-and-test', async () => {
+    const wrapper = mountTab()
+    await flushPromises()
+
+    // Admin-only columns omitted
+    const table = wrapper.findComponent({ name: 'DataTable' })
+    const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
+    expect(columnKeys).not.toContain('proxy')
+    expect(columnKeys).not.toContain('usage')
+    expect(columnKeys).not.toContain('today_stats')
+    expect(columnKeys).not.toContain('scheduler_score')
+    expect(columnKeys).toContain('upstream_billing_rate')
+    expect(columnKeys).toContain('upstream_balance')
+
+    // Real AccountCapacityCell renders live 3/10 for 9101 and unknown —/12 for 9103
+    const liveMeter = wrapper.get('[data-testid="acct-row-9101"] [data-tone]')
+    expect(liveMeter.attributes('data-tone')).toBe('active')
+    expect(liveMeter.text().replace(/\s+/g, '')).toBe('3/10')
+    const unknownMeter = wrapper.get('[data-testid="acct-row-9103"] [data-tone]')
+    expect(unknownMeter.attributes('data-tone')).toBe('unknown')
+    expect(unknownMeter.text().replace(/\s+/g, '')).toBe('—/12')
+
+    // CNY balance alert badge renders ¥50
+    expect(wrapper.get('[data-testid="account-balance-alert-badge-9101"]').text()).toContain('¥50')
+
+    // Server-side sort passes sort_by & sort_order
+    await wrapper.get('[data-testid="trigger-sort-priority"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sort_by: 'priority',
+        sort_order: 'desc',
+      }),
+      undefined,
+    )
+
+    // Detail slideover opens in subsite mode with allowDetailUsageWindows=false
+    await wrapper.get('[data-testid="acct-row-9101"] [data-test="open-account-detail"]').trigger('click')
+    await flushPromises()
+    const detail = wrapper.get('[data-testid="account-detail-slideover-stub"]')
+    expect(detail.attributes('data-mode')).toBe('subsite')
+    expect(detail.attributes('data-allow-usage')).toBe('false')
+
+    // Action menu recover-state maps to batch action: 'clear_error'
+    await wrapper.get('[data-testid="more-account-9103"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="account-action-menu-stub"]').attributes('data-mode')).toBe('subsite')
+    await wrapper.get('[data-testid="menu-recover"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchSelfOperatedAccounts).toHaveBeenCalledWith({
+      ids: [9103],
+      action: 'clear_error',
+    })
+
+    // CreateAccountModal mounts in subsite mode & Save & Test opens test modal + post-create banner
+    await wrapper.get('[data-testid="open-create-self-operated-account-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="create-account-modal-stub"]').attributes('data-adapter-mode')).toBe('subsite')
+    await wrapper.get('[data-testid="emit-created-and-test"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="subsite-account-test-modal"]').attributes('data-account-id')).toBe('9200')
+    expect(wrapper.find('[data-testid="self-operated-account-post-create-banner"]').exists()).toBe(true)
+
+    // Fix tested account opens EditAccountModal in subsite mode
+    apiMock.getSelfOperatedAccount.mockResolvedValueOnce({
+      id: 9200,
+      name: 'New Claude Key',
+      platform: 'anthropic',
+      type: 'apikey',
+      status: 'active',
+      concurrency: 10,
+      priority: 50,
+      schedulable: true,
+      created_at: '',
+      updated_at: '',
+    })
+    await wrapper.get('[data-testid="trigger-fix-account"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-account-modal-stub"]').attributes('data-account-id')).toBe('9200')
+    expect(wrapper.get('[data-testid="edit-account-modal-stub"]').attributes('data-adapter-mode')).toBe('subsite')
+
+    wrapper.unmount()
+  })
+
+  it('discards stale ETag polls after foreground probe and refreshes balance_alert_state during 30s background polling', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveStalePoll!: (value: unknown) => void
+      apiMock.getSelfOperatedUpstreamBillingRatesWithEtag
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveStalePoll = resolve
+            }),
+        )
+        .mockResolvedValueOnce({
+          notModified: false,
+          etag: '"fresh-alert-etag"',
+          data: {
+            total: 2,
+            items: [
+              {
+                account_id: 9101,
+                snapshot: { status: 'ok', synced_rate_multiplier: 2.25 },
+                balance_alert_state: {
+                  alerting: true,
+                  last_balance: 12,
+                  unit: 'CNY',
+                  last_notified_at: '2026-12-06T10:05:00Z',
+                },
+              },
+              {
+                account_id: 9103,
+                snapshot: null,
+              },
+            ],
+          },
+        })
+
+      apiMock.probeSelfOperatedUpstreamBilling.mockResolvedValueOnce({
+        account_id: 9101,
+        snapshot: {
+          status: 'ok',
+          synced_rate_multiplier: 2.25,
+        },
+      })
+
+      const wrapper = mountTab()
+      await flushPromises()
+
+      // Advance 30s -> triggers stale background poll #1 (in-flight)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(apiMock.getSelfOperatedUpstreamBillingRatesWithEtag).toHaveBeenCalledTimes(1)
+
+      // Foreground probe supersedes poll #1
+      apiMock.listSelfOperatedAccounts.mockResolvedValueOnce({
+        items: [
+          {
+            id: 9101,
+            name: 'Anthropic Key #1',
+            platform: 'anthropic',
+            type: 'apikey',
+            credentials: { base_url: 'https://api.anthropic.com' },
+            concurrency: 10,
+            priority: 50,
+            rate_multiplier: 2.25,
+            extra: {
+              upstream_billing_rate_sync_enabled: true,
+              upstream_billing_probe: { status: 'ok', synced_rate_multiplier: 2.25 },
+              upstream_balance_alert: { enabled: true, threshold: 50, cooldown_minutes: 60 },
+            },
+            status: 'active',
+            schedulable: true,
+            group_ids: [8101],
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-01T00:05:00Z',
+          },
+          {
+            id: 9103,
+            name: 'OpenAI Key #3',
+            platform: 'openai',
+            type: 'apikey',
+            credentials: { base_url: 'https://api.openai.com' },
+            concurrency: 12,
+            priority: 40,
+            rate_multiplier: 1.0,
+            status: 'active',
+            schedulable: true,
+            group_ids: [],
+            created_at: '2026-10-01T00:00:00Z',
+            updated_at: '2026-10-01T00:00:00Z',
+          },
+        ],
+        total: 2,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+      await wrapper.get('[data-testid="probe-billing-9101"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="probe-billing-9101"]').attributes('data-synced-rate')).toBe('2.25')
+
+      // Stale poll #1 resolves late -> ignored
+      resolveStalePoll({
+        notModified: false,
+        etag: '"stale-etag"',
+        data: {
+          total: 2,
+          items: [
+            { account_id: 9101, snapshot: { status: 'ok', synced_rate_multiplier: 1.1 } },
+            { account_id: 9103, snapshot: null },
+          ],
+        },
+      })
+      await flushPromises()
+      expect(wrapper.get('[data-testid="probe-billing-9101"]').attributes('data-synced-rate')).toBe('2.25')
+
+      // Poll #2 sends null etag (not '"stale-etag"') and updates balance_alert_state to alerting
+      await vi.advanceTimersByTimeAsync(30_000)
+      await flushPromises()
+      expect(apiMock.getSelfOperatedUpstreamBillingRatesWithEtag.mock.calls[1][3]?.etag).toBeNull()
+      expect(wrapper.find('[data-testid="account-balance-alerting-9101"]').exists()).toBe(true)
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('re-prompts with new candidate rate when anomaly override detects upstream rate drift', async () => {
+    apiMock.probeSelfOperatedUpstreamBilling
+      .mockResolvedValueOnce({
+        account_id: 9101,
+        snapshot: {
+          status: 'ok',
+          rate_sync_rejected_reason: 'upstream rate changed to 12.5x',
+          rate_sync_rejected_value: 12.5,
+        },
+      })
+      .mockResolvedValueOnce({
+        account_id: 9101,
+        snapshot: {
+          status: 'ok',
+          synced_rate_multiplier: 12.5,
+        },
+      })
+
+    const wrapper = mountTab()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="account-rate-override-9101"]').trigger('click')
+    expect(wrapper.get('[data-testid="confirm-message"]').text()).toContain('"value":"9.50"')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.probeSelfOperatedUpstreamBilling).toHaveBeenNthCalledWith(1, 9101, {
+      confirm_rate_anomaly: true,
+      expected_rate_multiplier: 9.5,
+    })
+    expect(showWarningMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="confirm-message"]').text()).toContain('"value":"12.50"')
+
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.probeSelfOperatedUpstreamBilling).toHaveBeenNthCalledWith(2, 9101, {
+      confirm_rate_anomaly: true,
+      expected_rate_multiplier: 12.5,
+    })
+    expect(showSuccessMock).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+})

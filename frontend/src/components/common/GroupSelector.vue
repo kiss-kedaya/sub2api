@@ -74,12 +74,14 @@ interface Props {
   groups?: (Group & { account_count?: number })[]
   platform?: GroupPlatform // Optional platform filter
   mixedScheduling?: boolean // For antigravity accounts: allow anthropic/gemini groups
+  strictPlatformMatch?: boolean // Enforce exact g.platform === platform (no composite or cross-platform)
   searchable?: boolean | 'auto'
 }
 
 const props = withDefaults(defineProps<Props>(), {
   modelValue: () => [],
   groups: () => [],
+  strictPlatformMatch: false,
   searchable: 'auto'
 })
 const emit = defineEmits<{
@@ -93,6 +95,12 @@ const isSearchable = computed(() => {
 
 // Filter groups by platform if specified
 const filteredGroups = computed(() => {
+  if (props.strictPlatformMatch) {
+    const nonComposite = props.groups.filter((g) => g.platform !== 'composite')
+    return props.platform
+      ? nonComposite.filter((g) => g.platform === props.platform)
+      : nonComposite
+  }
   let result = authStore.isSimpleMode
     ? props.groups.filter((g) => g.platform !== 'composite')
     : props.groups

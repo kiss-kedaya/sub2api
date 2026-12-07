@@ -57,7 +57,7 @@ const emit = defineEmits(['close', 'success']); const { t } = useI18n(); const a
 const submitting = ref(false); const form = reactive({ amount: 0, notes: '' })
 // 增减余额是资金操作：后端要求 step-up 二次验证，这里负责弹码并重试一次。
 const stepUp = useStepUp()
-watch(() => props.show, (v) => { if(v) { form.amount = 0; form.notes = '' } })
+watch(() => props.show, (v) => { if(v) { form.amount = 0; form.notes = '' } }, { immediate: true })
 
 // 格式化余额：显示完整精度，去除尾部多余的0
 const formatBalance = (value: number) => {

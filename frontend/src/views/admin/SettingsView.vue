@@ -7285,6 +7285,7 @@
 
       <!-- Provider dialogs placed outside the settings form to prevent form submission bubbling -->
       <PaymentProviderDialog
+        v-if="showProviderDialog"
         ref="providerDialogRef"
         :show="showProviderDialog"
         :saving="providerSaving"
@@ -7364,7 +7365,14 @@ import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import InvoiceSettingsSection, { type InvoiceSettingsFormModel } from "@/components/admin/settings/InvoiceSettingsSection.vue";
-import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
+import { defineAsyncModal, useIdleModalPrewarm } from "@/composables/useAsyncModal";
+
+const paymentProviderDialog = defineAsyncModal(
+  () => import("@/components/payment/PaymentProviderDialog.vue"),
+  { name: "PaymentProviderDialog", width: "wide" },
+);
+const PaymentProviderDialog = paymentProviderDialog.component;
+const idleSettingsModalsPrewarm = useIdleModalPrewarm([paymentProviderDialog]);
 import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import Toggle from "@/components/common/Toggle.vue";
@@ -11459,9 +11467,11 @@ const showProviderDialog = ref(false);
 const showDeleteProviderDialog = ref(false);
 const editingProvider = ref<ProviderInstance | null>(null);
 const deletingProviderId = ref<number | null>(null);
-const providerDialogRef = ref<InstanceType<
-  typeof PaymentProviderDialog
-> | null>(null);
+interface PaymentProviderDialogInstance {
+  reset: (defaultKey: string) => void;
+  loadProvider: (provider: ProviderInstance) => void;
+}
+const providerDialogRef = ref<PaymentProviderDialogInstance | null>(null);
 
 const providerKeyOptions = computed(() => [
   { value: "easypay", label: t("admin.settings.payment.providerEasypay") },
@@ -11619,7 +11629,7 @@ async function loadProviders() {
 
 function openCreateProvider() {
   editingProvider.value = null;
-  providerDialogRef.value?.reset(
+  providerDialogRef.value?.reset?.(
     enabledProviderKeyOptions.value[0]?.value || "easypay",
   );
   showProviderDialog.value = true;
@@ -11627,7 +11637,7 @@ function openCreateProvider() {
 
 function openEditProvider(provider: ProviderInstance) {
   editingProvider.value = provider;
-  providerDialogRef.value?.loadProvider(provider);
+  providerDialogRef.value?.loadProvider?.(provider);
   showProviderDialog.value = true;
 }
 
@@ -11804,6 +11814,7 @@ onMounted(() => {
   loadRectifierSettings();
   loadBetaPolicySettings();
   loadProviders();
+  idleSettingsModalsPrewarm.start();
 });
 
 // =========================

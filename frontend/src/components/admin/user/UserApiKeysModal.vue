@@ -172,17 +172,7 @@ const groupSelectorKeyId = ref<number | null>(null)
 const scrollContainerRef = ref<HTMLElement | null>(null)
 
 
-watch([() => props.show, () => props.user?.id], ([show], _, onCleanup) => {
-  onCleanup(() => { requestVersion++ })
-  closeGroupSelector()
-  apiKeys.value = []
-  page.value = 1
-  total.value = 0
-  if (show && props.user) {
-    load()
-    loadGroups()
-  }
-})
+// Loaded via immediate watcher below once load/loadGroups are initialized.
 
 const load = async () => {
   const targetUser = props.user
@@ -234,6 +224,22 @@ const loadGroups = async () => {
     console.error('Failed to load groups:', error)
   }
 }
+
+watch(
+  [() => props.show, () => props.user?.id],
+  ([show], _, onCleanup) => {
+    onCleanup(() => { requestVersion++ })
+    closeGroupSelector()
+    apiKeys.value = []
+    page.value = 1
+    total.value = 0
+    if (show && props.user) {
+      load()
+      loadGroups()
+    }
+  },
+  { immediate: true }
+)
 
 
 // UPopover handles placement, outside clicks and Escape; only one key's picker is open at a time.

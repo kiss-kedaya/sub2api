@@ -1645,6 +1645,7 @@
 
     <!-- One-time Secret Receipt Dialog -->
     <ApiKeySecretDialog
+      v-if="Boolean(secretDialogKey)"
       :show="Boolean(secretDialogKey)"
       :api-key="secretDialogKey"
       :secret="secretDialogPlaintext"
@@ -1821,6 +1822,7 @@
 
     <!-- Use Team Key Modal -->
     <UseKeyModal
+      v-if="Boolean(useKeyModalState)"
       :show="Boolean(useKeyModalState)"
       :api-key="useKeyModalState?.secret ?? ''"
       :base-url="apiBaseUrl"
@@ -1849,8 +1851,19 @@ import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
-import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
-import UseKeyModal from '@/components/keys/UseKeyModal.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const apiKeySecretDialog = defineAsyncModal(
+  () => import('@/components/keys/ApiKeySecretDialog.vue'),
+  { name: 'ApiKeySecretDialog', width: 'normal' },
+)
+const ApiKeySecretDialog = apiKeySecretDialog.component
+const useKeyModal = defineAsyncModal(
+  () => import('@/components/keys/UseKeyModal.vue'),
+  { name: 'UseKeyModal', width: 'wide' },
+)
+const UseKeyModal = useKeyModal.component
+const idleTeamModalsPrewarm = useIdleModalPrewarm([useKeyModal, apiKeySecretDialog])
 import type { Column } from '@/components/common/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -3532,10 +3545,12 @@ onMounted(() => {
     syncSettingsForm(initialCachedTeam)
   }
   void loadTeamData(Boolean(initialCachedTeam))
+  idleTeamModalsPrewarm.start()
 })
 
 onUnmounted(() => {
   isUnmounted = true
+  idleTeamModalsPrewarm.cancel()
   workspaceVisitSeq += 1
   refreshReqSeq += 1
   keySaveReqSeq += 1
