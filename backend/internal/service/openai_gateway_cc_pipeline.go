@@ -291,10 +291,16 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	clientCtx := openAIClientContext(ctx, c)
 	resp, err := s.doOpenAIUpstreamWithHeaderCancel(clientCtx, upstreamReq, proxyURL, account)
 	if err != nil {
+		clearDeepSeekSafetySentBody(c)
 		if clientCtx != nil && clientCtx.Err() != nil {
 			return nil, err
 		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		setDeepSeekSafetySentBody(c, body)
+	} else {
+		clearDeepSeekSafetySentBody(c)
 	}
 	if !stream || resp.StatusCode >= http.StatusBadRequest {
 		resp.Body = s.openAIBufferedBodyWithCancel(clientCtx, resp.Body)

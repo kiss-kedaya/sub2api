@@ -235,8 +235,9 @@ type AnthropicEventToResponsesState struct {
 	CacheCreationInputTokens int
 	Usage                    AnthropicUsage
 
-	StopReason  string
-	StopDetails *AnthropicStopDetails
+	StopReason    string
+	StopDetails   *AnthropicStopDetails
+	SkippingBlock bool
 }
 
 // NewAnthropicEventToResponsesState returns an initialised stream state.
@@ -322,6 +323,7 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 	if evt.ContentBlock == nil {
 		return nil
 	}
+	state.SkippingBlock = false
 
 	var events []ResponsesStreamEvent
 
@@ -421,6 +423,7 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 		// Responses→Anthropic 的 resToAnthHandleWebSearchDone 双向对称，claude 客户端
 		// 回放会话时搜索历史不再被剥掉。
 		if evt.ContentBlock.Type == "web_search_tool_result" || evt.ContentBlock.Name != "web_search" {
+			state.SkippingBlock = true
 			return nil
 		}
 		events = append(events, closeCurrentResponsesItem(state)...)
@@ -437,7 +440,7 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 }
 
 func anthToResHandleContentBlockDelta(evt *AnthropicStreamEvent, state *AnthropicEventToResponsesState) []ResponsesStreamEvent {
-	if evt.Delta == nil {
+	if state.SkippingBlock || evt.Delta == nil {
 		return nil
 	}
 
@@ -491,6 +494,10 @@ func anthToResHandleContentBlockDelta(evt *AnthropicStreamEvent, state *Anthropi
 }
 
 func anthToResHandleContentBlockStop(evt *AnthropicStreamEvent, state *AnthropicEventToResponsesState) []ResponsesStreamEvent {
+	if state.SkippingBlock {
+		state.SkippingBlock = false
+		return nil
+	}
 	switch state.CurrentItemType {
 	case "reasoning":
 		// Emit reasoning summary done + output item done

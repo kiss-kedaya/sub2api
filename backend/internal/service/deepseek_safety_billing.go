@@ -28,7 +28,44 @@ func IsDeepSeekContentExistsRiskError(err error) bool {
 const (
 	deepSeekContentExistsRiskCanonicalMessage = "Content Exists Risk"
 	deepSeekSafetyRequestMetaContextKey       = "_deepseek_safety_request_meta"
+	deepSeekSafetySentBodyContextKey          = "_deepseek_safety_sent_body"
 )
+
+func setDeepSeekSafetySentBody(c *gin.Context, body []byte) {
+	if c == nil || len(body) == 0 {
+		return
+	}
+	c.Set(deepSeekSafetySentBodyContextKey, body)
+}
+
+func clearDeepSeekSafetySentBody(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Set(deepSeekSafetySentBodyContextKey, nil)
+}
+
+func takeDeepSeekSafetySentBody(c *gin.Context) []byte {
+	if c == nil {
+		return nil
+	}
+	raw, exists := c.Get(deepSeekSafetySentBodyContextKey)
+	if !exists {
+		return nil
+	}
+	c.Set(deepSeekSafetySentBodyContextKey, nil)
+	body, _ := raw.([]byte)
+	return body
+}
+
+func firstNonEmptyBytes(candidates ...[]byte) []byte {
+	for _, b := range candidates {
+		if len(b) > 0 {
+			return b
+		}
+	}
+	return nil
+}
 
 type deepSeekSafetyRequestMeta struct {
 	RequestBody          []byte

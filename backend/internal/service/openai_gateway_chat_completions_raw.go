@@ -359,7 +359,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletions(
 			return nil, foErr
 		}
 		stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
-			RequestBody:      upstreamBody,
+			RequestBody:      firstNonEmptyBytes(takeDeepSeekSafetySentBody(c), upstreamBody),
 			OriginalModel:    originalModel,
 			BillingModel:     billingModel,
 			UpstreamModel:    upstreamModel,

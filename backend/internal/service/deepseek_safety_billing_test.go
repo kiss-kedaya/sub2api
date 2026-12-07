@@ -793,3 +793,46 @@ func (u *hostedSearchStatusOverrideUpstream) Do(req *http.Request, proxy string,
 func (u *hostedSearchStatusOverrideUpstream) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
 	return u.Do(req, proxy, id, concurrency)
 }
+
+func TestDeepSeekSafety400_RawCCUsesNormalizedBodyAfterStrippingOrphanToolReply(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+
+	hugeOrphan := strings.Repeat("orphan tool payload word ", 400)
+	reqBody, err := json.Marshal(map[string]any{
+		"model":        "deepseek-v4.1-flash",
+		"safety_check": map[string]any{"level": "high"},
+		"messages": []map[string]any{
+			{"role": "tool", "tool_call_id": "call_orphan_missing", "content": hugeOrphan},
+			{"role": "user", "content": "short safety check prompt"},
+		},
+	})
+	require.NoError(t, err)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody))
+
+	upstream := &staticHTTPUpstream{
+		statusCode: http.StatusBadRequest,
+		body:       `{"error":{"message":"Content Exists Risk","type":"invalid_request_error"}}`,
+	}
+	svc := &OpenAIGatewayService{
+		cfg: &config.Config{
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{Enabled: false},
+			},
+		},
+		httpUpstream: upstream,
+	}
+	acc := newDeepSeekSafetyTestAccount(APIProtocolChatCompletions)
+
+	result, forwardErr := svc.forwardAsRawChatCompletions(c.Request.Context(), c, acc, reqBody, "")
+	require.ErrorIs(t, forwardErr, ErrDeepSeekContentExistsRisk)
+	require.NotNil(t, result)
+	require.NotContains(t, string(upstream.lastBody), "orphan tool payload", "sendCCUpstreamRequest must strip orphan tool reply")
+
+	unstrippedEst := estimateRequestInputTokens(reqBody)
+	sentEst := estimateRequestInputTokens(upstream.lastBody)
+	require.Greater(t, unstrippedEst, sentEst*5, "fixture must make stripped vs unstripped estimates clearly distinct")
+	require.Equal(t, sentEst, result.Usage.InputTokens, "400 safety billing must estimate from actual normalized upstream body")
+	require.Equal(t, sentEst, result.Usage.CacheReadInputTokens)
+}

@@ -361,7 +361,9 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		require.Equal(t, imageRefusal, itemContent["refusal"])
 		require.NotContains(t, itemContent, "text")
 
-		// Streaming web_search_call sets Action.Type == "search" and skips web_fetch.
+		// Streaming web_search_call sets Action.Type == "search"; non-web_search
+		// server_tool_use (e.g. web_fetch) skips its start/input_json_delta/stop
+		// cleanly without closing an open text block or emitting bogus tool deltas.
 		stSearch := NewAnthropicEventToResponsesState()
 		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
 			Type:    "message_start",
@@ -369,9 +371,28 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		}, stSearch)
 		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
 			Type:         "content_block_start",
-			ContentBlock: &AnthropicContentBlock{Type: "server_tool_use", ID: "srv_f", Name: "web_fetch", Input: json.RawMessage(`{"url":"https://example.test"}`)},
+			ContentBlock: &AnthropicContentBlock{Type: "text", Text: ""},
+		}, stSearch)
+		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:  "content_block_delta",
+			Delta: &AnthropicDelta{Type: "text_delta", Text: "before fetch"},
 		}, stSearch)
 		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{Type: "content_block_stop"}, stSearch)
+		// Prior message item stays open across text content_block_stop; a skipped
+		// web_fetch block must not close it or emit function_call_arguments.delta.
+		require.Equal(t, "message", stSearch.CurrentItemType)
+		require.Empty(t, AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:         "content_block_start",
+			ContentBlock: &AnthropicContentBlock{Type: "server_tool_use", ID: "srv_f", Name: "web_fetch", Input: json.RawMessage(`{"url":"https://example.test"}`)},
+		}, stSearch))
+		require.Empty(t, AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
+			Type:  "content_block_delta",
+			Delta: &AnthropicDelta{Type: "input_json_delta", PartialJSON: `{"url":"https://example.test/page"}`},
+		}, stSearch), "skipped web_fetch input_json_delta must not emit function_call_arguments.delta")
+		require.Empty(t, AnthropicEventToResponsesEvents(&AnthropicStreamEvent{Type: "content_block_stop"}, stSearch),
+			"skipped web_fetch stop must not close the prior open message item")
+		require.Equal(t, "message", stSearch.CurrentItemType, "prior message item must remain intact")
+		require.Empty(t, stSearch.CurrentArgs, "skipped web_fetch must not pollute CurrentArgs")
 		_ = AnthropicEventToResponsesEvents(&AnthropicStreamEvent{
 			Type:         "content_block_start",
 			ContentBlock: &AnthropicContentBlock{Type: "server_tool_use", ID: "srv_s", Name: "web_search", Input: json.RawMessage(`{"query":"safety"}`)},
