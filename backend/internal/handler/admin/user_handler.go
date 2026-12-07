@@ -459,6 +459,7 @@ func (h *UserHandler) Create(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, dto.UserFromServiceAdmin(user))
 }
@@ -815,6 +816,7 @@ func (h *UserHandler) Delete(c *gin.Context) {
 	}
 	// 删除账号等同于永久下线：清掉全部 5 分钟 2FA 凭证。
 	h.revokeTwoFactorGrants(c, userID)
+	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, gin.H{"message": "User deleted successfully"})
 }
@@ -858,6 +860,7 @@ func (h *UserHandler) UpdateBalance(c *gin.Context) {
 		if execErr != nil {
 			return nil, execErr
 		}
+		invalidateDashboardStatsCaches(ctx)
 		return dto.UserFromServiceAdmin(user), nil
 	}, func(data any) any {
 		// 成功确认不隐式授予用户资料或余额读取权限；缓存重放也必须经过此边界。

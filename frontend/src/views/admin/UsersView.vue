@@ -1434,6 +1434,7 @@ const loadUsers = () => fetchUsers(false)
 
 const handleUserMutationSuccess = () => {
   invalidateViewCache('admin:users')
+  invalidateViewCache('admin:dashboard:init')
   void loadUsers()
 }
 
@@ -1616,6 +1617,7 @@ const confirmDelete = async () => {
   try {
     await stepUp.run(() => adminAPI.users.delete(user.id))
     invalidateViewCache('admin:users')
+    invalidateViewCache('admin:dashboard:init')
     appStore.showSuccess(t('common.success'))
     showDeleteDialog.value = false
     deletingUser.value = null
@@ -1669,6 +1671,7 @@ const confirmBulkDelete = async () => {
   removeSelectedIds(deletedIds)
   if (deletedIds.length > 0) {
     invalidateViewCache('admin:users')
+    invalidateViewCache('admin:dashboard:init')
     appStore.showSuccess(t('admin.users.bulkDelete.success', { count: deletedIds.length }))
     pagination.page = 1
   }

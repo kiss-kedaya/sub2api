@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 
 import AccountsView from '../AccountsView.vue'
+import { getViewCache, setViewCache } from '@/utils/viewCache'
 
 const {
   listAccounts,
@@ -332,6 +333,27 @@ describe('admin AccountsView stale auto-refresh responses', () => {
 
     expect(setSchedulable).toHaveBeenCalledWith(43, true)
     expect(wrapper.find('[data-testid="schedulable-rate-guard-pause"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('invalidates the admin dashboard overview viewCache after deleting an account', async () => {
+    setViewCache('admin:dashboard:init', { stats: { total_accounts: 20, normal_accounts: 12, error_accounts: 1 } })
+    expect(getViewCache('admin:dashboard:init')).toBeDefined()
+
+    deleteAccount.mockResolvedValue({ message: 'Account deleted successfully' })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as {
+      deletingAcc: unknown
+      confirmDelete: () => Promise<void>
+    }
+    vm.deletingAcc = row
+    await vm.confirmDelete()
+    await flushPromises()
+
+    expect(deleteAccount).toHaveBeenCalledWith(42)
+    expect(getViewCache('admin:dashboard:init')).toBeUndefined()
     wrapper.unmount()
   })
 })

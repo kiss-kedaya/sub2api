@@ -56,6 +56,7 @@ type DashboardService struct {
 	lastManualRefreshMu    sync.RWMutex
 	lastManualRefreshAt    time.Time
 	lastManualRefreshStats *usagestats.DashboardStats
+	cacheGen               atomic.Uint64
 	refreshing             int32
 	statsSF                singleflight.Group
 	aggEnabled             bool
@@ -140,11 +141,58 @@ func (s *DashboardService) GetDashboardStats(ctx context.Context) (*usagestats.D
 		}
 	}
 
-	stats, err := s.refreshDashboardStats(ctx)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("get dashboard stats: %w", err)
+		}
+	}
+	res, err, _ := s.statsSF.Do("dashboard-stats-load", func() (any, error) {
+		base := context.Background()
+		if ctx != nil {
+			base = context.WithoutCancel(ctx)
+		}
+		timeout := s.refreshTimeout
+		if timeout <= 0 {
+			timeout = defaultDashboardStatsRefreshTimeout
+		}
+		loadCtx, cancel := context.WithTimeout(base, timeout)
+		defer cancel()
+		return s.refreshDashboardStats(loadCtx)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get dashboard stats: %w", err)
 	}
-	return stats, nil
+	stats, ok := res.(*usagestats.DashboardStats)
+	if !ok {
+		return nil, errors.New("get dashboard stats: unexpected response type")
+	}
+	if stats == nil {
+		return nil, nil
+	}
+	copied := *stats
+	return &copied, nil
+}
+
+// InvalidateDashboardStatsCache clears cached dashboard overview counts so
+// admin entity mutations (such as deleting, creating, or toggling accounts or
+// users) are reflected immediately on subsequent reads across all replicas.
+func (s *DashboardService) InvalidateDashboardStatsCache(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.cacheGen.Add(1)
+	s.lastManualRefreshMu.Lock()
+	s.lastManualRefreshStats = nil
+	s.lastManualRefreshAt = time.Time{}
+	s.lastManualRefreshMu.Unlock()
+	if s.cache == nil {
+		return
+	}
+	cacheCtx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	if err := s.cache.DeleteDashboardStats(cacheCtx); err != nil {
+		logger.LegacyPrintf("service.dashboard", "[Dashboard] 仪表盘缓存主动失效失败: %v", err)
+	}
 }
 
 func (s *DashboardService) recentManualRefreshStats() (*usagestats.DashboardStats, bool) {
@@ -187,13 +235,14 @@ func (s *DashboardService) RefreshDashboardStats(ctx context.Context) (*usagesta
 		if timeout <= 0 {
 			timeout = defaultDashboardStatsRefreshTimeout
 		}
+		startGen := s.cacheGen.Load()
 		loadCtx, cancel := context.WithTimeout(base, timeout)
 		defer cancel()
 		stats, loadErr := s.refreshDashboardStats(loadCtx)
 		if loadErr != nil {
 			return nil, fmt.Errorf("get dashboard stats: %w", loadErr)
 		}
-		if stats != nil {
+		if stats != nil && s.cacheGen.Load() == startGen {
 			copied := *stats
 			s.lastManualRefreshMu.Lock()
 			s.lastManualRefreshStats = &copied
@@ -348,14 +397,17 @@ func (s *DashboardService) getCachedDashboardStats(ctx context.Context) (*usages
 }
 
 func (s *DashboardService) refreshDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	startGen := s.cacheGen.Load()
 	stats, err := s.fetchDashboardStats(ctx)
 	if err != nil {
 		return nil, err
 	}
 	s.applyAggregationStatus(ctx, stats)
-	cacheCtx, cancel := s.cacheOperationContext()
-	defer cancel()
-	s.saveDashboardStatsCache(cacheCtx, stats)
+	if s.cacheGen.Load() == startGen {
+		cacheCtx, cancel := s.cacheOperationContext()
+		defer cancel()
+		s.saveDashboardStatsCache(cacheCtx, stats)
+	}
 	return stats, nil
 }
 
@@ -370,6 +422,7 @@ func (s *DashboardService) refreshDashboardStatsAsync() {
 	go func() {
 		defer atomic.StoreInt32(&s.refreshing, 0)
 
+		startGen := s.cacheGen.Load()
 		ctx, cancel := context.WithTimeout(context.Background(), s.refreshTimeout)
 		defer cancel()
 
@@ -379,9 +432,11 @@ func (s *DashboardService) refreshDashboardStatsAsync() {
 			return
 		}
 		s.applyAggregationStatus(ctx, stats)
-		cacheCtx, cancel := s.cacheOperationContext()
-		defer cancel()
-		s.saveDashboardStatsCache(cacheCtx, stats)
+		if s.cacheGen.Load() == startGen {
+			cacheCtx, cancel := s.cacheOperationContext()
+			defer cancel()
+			s.saveDashboardStatsCache(cacheCtx, stats)
+		}
 	}()
 }
 

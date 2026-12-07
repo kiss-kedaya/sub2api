@@ -182,6 +182,7 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 	if id > 0 && fields["credentials"] != nil {
 		h.invalidateScopedAccountToken(ctx, a)
 	}
+	invalidateDashboardStatsCaches(ctx)
 	response.Success(c, gin.H{"id": a.ID, "status": a.Status})
 }
 func accountGroupIDs(a *service.Account) []int64 {
@@ -273,6 +274,9 @@ func (h *AccountHandler) scopedAdminBulkUpdate(c *gin.Context, api service.Scope
 			result.SuccessIDs = append(result.SuccessIDs, id)
 		}
 		result.Results = append(result.Results, item)
+	}
+	if result.Success > 0 {
+		invalidateDashboardStatsCaches(c.Request.Context())
 	}
 	response.Success(c, result)
 }

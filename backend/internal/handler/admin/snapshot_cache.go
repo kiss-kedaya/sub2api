@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,53 @@ var reportCacheLoadSlots = make(chan struct{}, reportCacheMaxLoads)
 var reportCacheFamilySlots sync.Map // map[string]chan struct{}
 var reportCacheRedis atomic.Pointer[redis.Client]
 var snapshotCacheReleaseLockScript = redis.NewScript(`if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`)
+
+const dashboardStatsRevisionRedisKey = "sub2api:admin:report:v1:dashboard-stats-rev"
+
+var (
+	dashboardStatsLocalRev    atomic.Uint64
+	dashboardStatsInvalidator atomic.Pointer[func(context.Context)]
+)
+
+// ConfigureDashboardStatsInvalidator registers the callback used by admin
+// entity-mutation handlers (accounts/users) to evict DashboardService's
+// overview stats cache immediately after writes.
+func ConfigureDashboardStatsInvalidator(fn func(context.Context)) {
+	if fn == nil {
+		dashboardStatsInvalidator.Store(nil)
+		return
+	}
+	f := fn
+	dashboardStatsInvalidator.Store(&f)
+}
+
+func dashboardStatsCacheRevision() string {
+	local := dashboardStatsLocalRev.Load()
+	if client := reportCacheRedis.Load(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+		if val, err := client.Get(ctx, dashboardStatsRevisionRedisKey).Result(); err == nil && val != "" {
+			return val
+		}
+	}
+	if local == 0 {
+		return ""
+	}
+	return strconv.FormatUint(local, 10)
+}
+
+func invalidateDashboardStatsCaches(ctx context.Context) {
+	dashboardStatsLocalRev.Add(1)
+	dashboardSnapshotV2Cache.Clear()
+	if client := reportCacheRedis.Load(); client != nil {
+		rctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+		defer cancel()
+		_ = client.Incr(rctx, dashboardStatsRevisionRedisKey).Err()
+	}
+	if fn := dashboardStatsInvalidator.Load(); fn != nil && *fn != nil {
+		(*fn)(ctx)
+	}
+}
 
 func reportCacheSlotsForFamily(namespace string) chan struct{} {
 	family := strings.TrimSpace(namespace)
@@ -323,6 +371,26 @@ func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {
 	c.setLocked(key, entry)
 	c.mu.Unlock()
 	return entry
+}
+
+// Clear drops all in-memory snapshot entries and advances generation counters
+// so concurrent pre-invalidation loads cannot write stale data back into L1.
+func (c *snapshotCache) Clear() {
+	if c == nil {
+		return
+	}
+	gen := c.nextRefreshGen.Add(1)
+	now := time.Now()
+	c.mu.Lock()
+	for key := range c.items {
+		if c.refreshGen == nil {
+			c.refreshGen = make(map[string]snapshotRefreshGenEntry)
+		}
+		c.refreshGen[key] = snapshotRefreshGenEntry{gen: gen, at: now}
+	}
+	clear(c.items)
+	clear(c.lastRefreshAt)
+	c.mu.Unlock()
 }
 
 func (c *snapshotCache) currentRefreshGen(key string) uint64 {

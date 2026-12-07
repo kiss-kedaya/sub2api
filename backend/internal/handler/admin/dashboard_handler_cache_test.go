@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -309,4 +311,163 @@ func TestDashboardHandler_RefreshBypassesSnapshotUsersTrendAndRankingCaches(t *t
 	require.Equal(t, "no-store", rkRecRefresh.Header().Get("Cache-Control"))
 	require.Equal(t, int32(2), repo.rankingCalls.Load())
 	require.True(t, repo.lastRankingBypass.Load())
+}
+
+type inMemoryDashboardStatsCache struct {
+	mu   sync.Mutex
+	data string
+	dels atomic.Int32
+}
+
+func (c *inMemoryDashboardStatsCache) GetDashboardStats(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.data == "" {
+		return "", service.ErrDashboardStatsCacheMiss
+	}
+	return c.data, nil
+}
+
+func (c *inMemoryDashboardStatsCache) SetDashboardStats(ctx context.Context, data string, ttl time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data = data
+	return nil
+}
+
+func (c *inMemoryDashboardStatsCache) DeleteDashboardStats(ctx context.Context) error {
+	c.dels.Add(1)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data = ""
+	return nil
+}
+
+type mutableAccountStatsRepoProbe struct {
+	dashboardUsageRepoCacheProbe
+	totalAccounts  atomic.Int64
+	normalAccounts atomic.Int64
+	errorAccounts  atomic.Int64
+}
+
+func (r *mutableAccountStatsRepoProbe) GetDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	r.statsCalls.Add(1)
+	return &usagestats.DashboardStats{
+		TotalAccounts:  r.totalAccounts.Load(),
+		NormalAccounts: r.normalAccounts.Load(),
+		ErrorAccounts:  r.errorAccounts.Load(),
+	}, nil
+}
+
+type dashboardDeleteAccountAdminStub struct {
+	stubAdminService
+	onDelete func(ctx context.Context, id int64) error
+}
+
+func (s *dashboardDeleteAccountAdminStub) DeleteAccount(ctx context.Context, id int64) error {
+	if s.onDelete != nil {
+		return s.onDelete(ctx, id)
+	}
+	return nil
+}
+
+func TestDashboardHandler_StatsOnlySnapshotV2BypassesReportCacheAndReflectsAccountDelete(t *testing.T) {
+	t.Cleanup(func() {
+		ConfigureDashboardStatsInvalidator(nil)
+		resetDashboardReadCachesForTest()
+	})
+	resetDashboardReadCachesForTest()
+
+	gin.SetMode(gin.TestMode)
+	repo := &mutableAccountStatsRepoProbe{}
+	repo.totalAccounts.Store(20)
+	repo.normalAccounts.Store(12)
+	repo.errorAccounts.Store(1)
+
+	statsCache := &inMemoryDashboardStatsCache{}
+	cfg := &config.Config{
+		Dashboard: config.DashboardCacheConfig{
+			Enabled:              true,
+			StatsFreshTTLSeconds: 15,
+			StatsTTLSeconds:      30,
+		},
+	}
+	dashboardSvc := service.NewDashboardService(repo, nil, statsCache, cfg)
+	dashboardHandler := NewDashboardHandler(dashboardSvc, nil)
+	ConfigureDashboardStatsInvalidator(dashboardHandler.InvalidateStatsCache)
+
+	adminSvc := &dashboardDeleteAccountAdminStub{
+		onDelete: func(ctx context.Context, id int64) error {
+			repo.totalAccounts.Add(-1)
+			repo.errorAccounts.Add(-1)
+			return nil
+		},
+	}
+	accountHandler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	router := gin.New()
+	router.GET("/admin/dashboard/snapshot-v2", dashboardHandler.GetSnapshotV2)
+	router.DELETE("/admin/accounts/:id", accountHandler.Delete)
+
+	readStats := func(query string) (int, string, int64, int64) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/admin/dashboard/snapshot-v2?"+query, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var env struct {
+			Data struct {
+				Stats struct {
+					TotalAccounts int64 `json:"total_accounts"`
+					ErrorAccounts int64 `json:"error_accounts"`
+				} `json:"stats"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
+		return rec.Code, rec.Header().Get("X-Snapshot-Cache"), env.Data.Stats.TotalAccounts, env.Data.Stats.ErrorAccounts
+	}
+
+	const statsOnlyQuery = "include_stats=true&include_trend=false&include_model_stats=false&include_group_stats=false&include_users_trend=false"
+	const combinedQuery = "start_date=2026-03-01&end_date=2026-03-07&granularity=day&include_stats=true&include_trend=true&include_model_stats=false"
+
+	// 1. Initial stats-only load populates DashboardService cache, not the 5m snapshot cache.
+	code, cacheHdr, total, errCount := readStats(statsOnlyQuery)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "bypass", cacheHdr)
+	require.Equal(t, int64(20), total)
+	require.Equal(t, int64(1), errCount)
+	require.Equal(t, int32(1), repo.statsCalls.Load())
+
+	// 2. Repeated stats-only read reuses DashboardService's short cache (no extra DB query).
+	code, _, total, _ = readStats(statsOnlyQuery)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, int64(20), total)
+	require.Equal(t, int32(1), repo.statsCalls.Load())
+
+	// 3. Prime a combined snapshot-v2 cache entry as well.
+	code, cacheHdr, total, _ = readStats(combinedQuery)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "miss", cacheHdr)
+	require.Equal(t, int64(20), total)
+
+	// 4. Delete the error account via AccountHandler.Delete.
+	delReq := httptest.NewRequest(http.MethodDelete, "/admin/accounts/42", nil)
+	delRec := httptest.NewRecorder()
+	router.ServeHTTP(delRec, delReq)
+	require.Equal(t, http.StatusOK, delRec.Code)
+	require.GreaterOrEqual(t, statsCache.dels.Load(), int32(1))
+
+	// 5. Next stats-only dashboard read (without refresh=true) immediately sees 19 total / 0 error.
+	code, cacheHdr, total, errCount = readStats(statsOnlyQuery)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "bypass", cacheHdr)
+	require.Equal(t, int64(19), total)
+	require.Equal(t, int64(0), errCount)
+	require.Equal(t, int32(2), repo.statsCalls.Load())
+
+	// 6. Combined snapshot-v2 also misses and returns the updated 19 total / 0 error.
+	code, cacheHdr, total, errCount = readStats(combinedQuery)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "miss", cacheHdr)
+	require.Equal(t, int64(19), total)
+	require.Equal(t, int64(0), errCount)
 }

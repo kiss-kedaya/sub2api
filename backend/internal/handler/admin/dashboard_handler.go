@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -29,6 +30,14 @@ func NewDashboardHandler(dashboardService *service.DashboardService, aggregation
 		aggregationService: aggregationService,
 		startTime:          time.Now(),
 	}
+}
+
+// InvalidateStatsCache evicts cached overview statistics after admin entity mutations.
+func (h *DashboardHandler) InvalidateStatsCache(ctx context.Context) {
+	if h == nil || h.dashboardService == nil {
+		return
+	}
+	h.dashboardService.InvalidateDashboardStatsCache(ctx)
 }
 
 // parseTimeRange parses start_date, end_date query parameters
