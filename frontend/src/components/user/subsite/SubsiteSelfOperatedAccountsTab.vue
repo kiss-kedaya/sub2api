@@ -277,7 +277,7 @@
       :selected-platforms="batchEditPlatforms"
       :groups="normalizedGroups"
       :read-only="readOnly"
-      @close="batchEditModalOpen = false"
+      @close="closeBatchEditDialog"
       @updated="handleBatchEditCompleted"
     />
 
@@ -987,10 +987,24 @@ function openBatchEditDialog() {
   void loadSubsiteGroupsPool()
 }
 
+function closeBatchEditDialog() {
+  batchEditModalOpen.value = false
+  batchEditIds.value = []
+  batchEditPlatforms.value = []
+}
+
 async function handleBatchEditCompleted(result: SubsiteBatchResult) {
   if (result.success_ids.length > 0) {
     const doneSet = new Set(result.success_ids)
+    batchEditIds.value = batchEditIds.value.filter((id) => !doneSet.has(id))
     selectedIds.value = selectedIds.value.filter((id) => !doneSet.has(id))
+    const byId = new Map(accounts.value.map((a) => [a.id, a.platform]))
+    const remainingPlatforms = batchEditIds.value
+      .map((id) => byId.get(id))
+      .filter((p): p is Account['platform'] => typeof p === 'string' && p.length > 0)
+    if (remainingPlatforms.length > 0 || batchEditIds.value.length === 0) {
+      batchEditPlatforms.value = remainingPlatforms
+    }
   }
   emit('accounts-mutated')
   await loadAccounts()

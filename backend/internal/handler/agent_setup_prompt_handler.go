@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,6 +22,8 @@ const (
 	agentSetupPromptFallbackCacheCtrl = "private, no-store"
 	agentSetupPromptSettingsTimeout   = 2 * time.Second
 )
+
+var errAgentSetupPromptInsecureOrigin = errors.New("agent setup prompt requires an HTTPS gateway origin for TLS requests")
 
 // AgentSetupPromptSettingsReader abstracts public branding reads for /agent-setup/prompt.md.
 type AgentSetupPromptSettingsReader interface {
@@ -46,8 +49,20 @@ func (h *AgentSetupPromptHandler) Get(c *gin.Context) {
 	middleware.AppendVaryHeader(c, "Host")
 	c.Header("X-Content-Type-Options", "nosniff")
 
-	siteName, origin, requestDerived := h.resolveTenantIdentity(c)
-	if requestDerived {
+	siteName, origin, noStore, err := h.resolveTenantIdentity(c)
+	if err != nil {
+		c.Header("Cache-Control", agentSetupPromptFallbackCacheCtrl)
+		const errBody = "Agent setup prompt is temporarily unavailable: gateway HTTPS origin is not configured.\n"
+		if c.Request != nil && c.Request.Method == http.MethodHead {
+			c.Header("Content-Type", "text/plain; charset=utf-8")
+			c.Header("Content-Length", strconv.Itoa(len(errBody)))
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		c.Data(http.StatusServiceUnavailable, "text/plain; charset=utf-8", []byte(errBody))
+		return
+	}
+	if noStore {
 		c.Header("Cache-Control", agentSetupPromptFallbackCacheCtrl)
 	} else {
 		c.Header("Cache-Control", agentSetupPromptCacheControl)
@@ -63,7 +78,7 @@ func (h *AgentSetupPromptHandler) Get(c *gin.Context) {
 	c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(body))
 }
 
-func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteName, origin string, requestDerived bool) {
+func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteName, origin string, noStore bool, err error) {
 	if c != nil && c.Request != nil {
 		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
 			domain := sanitizeAgentPromptHost(tenant.Domain)
@@ -75,9 +90,9 @@ func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteNam
 				name = agentSetupPromptDefaultSiteName
 			}
 			if domain != "" {
-				return name, "https://" + domain, false
+				return name, "https://" + domain, false, nil
 			}
-			return name, resolveRequestOriginForPrompt(c), true
+			return name, resolveRequestOriginForPrompt(c), true, nil
 		}
 	}
 
@@ -85,7 +100,7 @@ func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteNam
 	if h != nil && h.settings != nil && c != nil && c.Request != nil {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), agentSetupPromptSettingsTimeout)
 		defer cancel()
-		if pub, err := h.settings.GetPublicSettings(ctx); err == nil && pub != nil {
+		if pub, pubErr := h.settings.GetPublicSettings(ctx); pubErr == nil && pub != nil {
 			siteName = sanitizeAgentPromptSiteName(pub.SiteName)
 			if o := extractOriginForAgentPrompt(pub.APIBaseURL); o != "" {
 				configuredOrigin = o
@@ -98,20 +113,28 @@ func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteNam
 		}
 	}
 
+	// Never emit plaintext http:// credential instructions in response to a TLS request.
+	if configuredOrigin != "" && strings.HasPrefix(configuredOrigin, "http://") {
+		if ip.IsContextHTTPS(c) {
+			return "", "", true, errAgentSetupPromptInsecureOrigin
+		}
+		noStore = true
+	}
+
 	origin = configuredOrigin
 	if origin == "" {
 		origin = resolveRequestOriginForPrompt(c)
-		requestDerived = true
+		noStore = true
 	}
 	if siteName == "" {
-		if parsed, err := url.Parse(origin); err == nil && parsed.Host != "" {
+		if parsed, parseErr := url.Parse(origin); parseErr == nil && parsed.Host != "" {
 			siteName = sanitizeAgentPromptHost(parsed.Host)
 		}
 	}
 	if siteName == "" {
 		siteName = agentSetupPromptDefaultSiteName
 	}
-	return siteName, origin, requestDerived
+	return siteName, origin, noStore, nil
 }
 
 func sanitizeAgentPromptSiteName(raw string) string {

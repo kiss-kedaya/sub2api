@@ -273,3 +273,93 @@ func TestAgentSetupPromptHandler_UntrustedForwardedProtoCannotPoisonCacheOrDowng
 		require.NotContains(t, wPlain.Body.String(), "https://gateway.example.com/profile")
 	}
 }
+
+func TestAgentSetupPromptHandler_TLSRejectsHTTPConfiguredOrigin(t *testing.T) {
+	// 1) TLS request (direct TLS or trusted-proxy HTTPS) with empty APIBaseURL and http:// frontend_url
+	// must NOT emit plaintext http:// credential instructions; returns 503 + private, no-store.
+	hHTTPFrontend := NewAgentSetupPromptHandler(&stubAgentPromptSettings{
+		pub: &service.PublicSettings{
+			SiteName: "Insecure Frontend Brand",
+		},
+		frontendURL: "http://gateway.example.com/app",
+	})
+
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		opts    *agentPromptReqOpts
+	}{
+		{
+			name: "direct TLS",
+			opts: &agentPromptReqOpts{
+				remoteAddr: "203.0.113.11:443",
+				withTLS:    true,
+			},
+		},
+		{
+			name:    "trusted proxy HTTPS",
+			headers: map[string]string{"X-Forwarded-Proto": "https"},
+			opts: &agentPromptReqOpts{
+				remoteAddr:     "127.0.0.1:44321",
+				trustedProxies: []string{"127.0.0.1/32"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := runAgentSetupPromptRequestWithOpts(hHTTPFrontend, http.MethodGet, "gateway.example.com", nil, tc.headers, tc.opts)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+			require.NotContains(t, w.Body.String(), "http://gateway.example.com")
+			require.NotContains(t, w.Body.String(), "/api/v1/auth/me")
+
+			wHead := runAgentSetupPromptRequestWithOpts(hHTTPFrontend, http.MethodHead, "gateway.example.com", nil, tc.headers, tc.opts)
+			require.Equal(t, http.StatusServiceUnavailable, wHead.Code)
+			require.Equal(t, "private, no-store", wHead.Header().Get("Cache-Control"))
+			require.Empty(t, wHead.Body.String())
+		})
+	}
+
+	// 2) TLS request with http:// APIBaseURL must also be rejected with 503.
+	hHTTPAPI := NewAgentSetupPromptHandler(&stubAgentPromptSettings{
+		pub: &service.PublicSettings{
+			SiteName:   "Insecure API Brand",
+			APIBaseURL: "http://api.example.com/v1",
+		},
+	})
+	wAPI := runAgentSetupPromptRequestWithOpts(hHTTPAPI, http.MethodGet, "api.example.com", nil, nil, &agentPromptReqOpts{
+		remoteAddr: "203.0.113.11:443",
+		withTLS:    true,
+	})
+	require.Equal(t, http.StatusServiceUnavailable, wAPI.Code)
+	require.Equal(t, "private, no-store", wAPI.Header().Get("Cache-Control"))
+	require.NotContains(t, wAPI.Body.String(), "http://api.example.com")
+
+	// 3) TLS request with https:// frontend_url succeeds and stays cacheable.
+	hHTTPSFrontend := NewAgentSetupPromptHandler(&stubAgentPromptSettings{
+		pub: &service.PublicSettings{
+			SiteName: "Secure Frontend Brand",
+		},
+		frontendURL: "https://console.example.com/dashboard",
+	})
+	wSecure := runAgentSetupPromptRequestWithOpts(hHTTPSFrontend, http.MethodGet, "console.example.com", nil, nil, &agentPromptReqOpts{
+		remoteAddr: "203.0.113.11:443",
+		withTLS:    true,
+	})
+	require.Equal(t, http.StatusOK, wSecure.Code)
+	require.Equal(t, "public, max-age=300", wSecure.Header().Get("Cache-Control"))
+	require.Contains(t, wSecure.Body.String(), "https://console.example.com/profile")
+
+	// 4) Non-TLS local/dev request still allows http:// frontend_url (with private, no-store).
+	hLocal := NewAgentSetupPromptHandler(&stubAgentPromptSettings{
+		pub: &service.PublicSettings{
+			SiteName: "Local Dev",
+		},
+		frontendURL: "http://localhost:8080",
+	})
+	wLocal := runAgentSetupPromptRequestWithOpts(hLocal, http.MethodGet, "localhost:8080", nil, nil, &agentPromptReqOpts{
+		remoteAddr: "127.0.0.1:54321",
+	})
+	require.Equal(t, http.StatusOK, wLocal.Code)
+	require.Equal(t, "private, no-store", wLocal.Header().Get("Cache-Control"))
+	require.Contains(t, wLocal.Body.String(), "http://localhost:8080/profile")
+}

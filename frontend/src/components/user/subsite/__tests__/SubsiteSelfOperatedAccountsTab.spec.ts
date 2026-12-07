@@ -208,7 +208,14 @@ function mountTab(extraProps: Record<string, unknown> = {}, extraStubs: Record<s
           props: ['show', 'accountIds', 'selectedPlatforms', 'groups', 'readOnly'],
           emits: ['close', 'updated'],
           template: `
-            <div v-if="show" data-testid="batch-edit-modal-stub" :data-count="accountIds?.length || 0" />
+            <div v-if="show" data-testid="batch-edit-modal-stub" :data-count="accountIds?.length || 0" :data-ids="(accountIds || []).join(',')">
+              <button
+                type="button"
+                data-testid="emit-partial-batch-edit"
+                @click="$emit('updated', { total: 1, success_count: 1, failed_count: 0, success_ids: accountIds.slice(0, 1), failed_ids: [] })"
+              >partial</button>
+              <button type="button" data-testid="close-batch-edit-modal" @click="$emit('close')">close</button>
+            </div>
           `,
         },
         AccountTestModal: {
@@ -874,6 +881,49 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
       expected_rate_multiplier: 12.5,
     })
     expect(showSuccessMock).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('drops acknowledged successful IDs from batchEditIds on partial chunk failure while preserving remaining snapshot IDs', async () => {
+    const wrapper = mountTab(
+      {},
+      {
+        AccountBulkActionsBar: {
+          name: 'AccountBulkActionsBar',
+          props: ['selectedIds', 'totalResults'],
+          emits: ['select-page', 'edit-selected', 'clear'],
+          template: `
+            <div data-testid="bulk-bar-stub" :data-selected="(selectedIds || []).join(',')">
+              <button type="button" data-testid="bulk-select-page" @click="$emit('select-page')">select-page</button>
+              <button type="button" data-testid="bulk-edit-selected" @click="$emit('edit-selected')">edit</button>
+              <button type="button" data-testid="bulk-clear" @click="$emit('clear')">clear</button>
+            </div>
+          `,
+        },
+      },
+    )
+    await flushPromises()
+
+    await wrapper.get('[data-testid="bulk-select-page"]').trigger('click')
+    expect(wrapper.get('[data-testid="bulk-bar-stub"]').attributes('data-selected')).toBe('9101,9103')
+
+    await wrapper.get('[data-testid="bulk-edit-selected"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="batch-edit-modal-stub"]').attributes('data-ids')).toBe('9101,9103')
+
+    // Unrelated selection change while batch-edit modal stays open must not mutate batchEditIds snapshot.
+    await wrapper.get('[data-testid="bulk-clear"]').trigger('click')
+    expect(wrapper.get('[data-testid="bulk-bar-stub"]').attributes('data-selected')).toBe('')
+    expect(wrapper.get('[data-testid="batch-edit-modal-stub"]').attributes('data-ids')).toBe('9101,9103')
+
+    // Chunk 1 succeeds for 9101, chunk 2 fails so modal remains open -> only unattempted 9103 remains for retry.
+    await wrapper.get('[data-testid="emit-partial-batch-edit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="batch-edit-modal-stub"]').attributes('data-ids')).toBe('9103')
+    expect(wrapper.get('[data-testid="batch-edit-modal-stub"]').attributes('data-count')).toBe('1')
+
+    await wrapper.get('[data-testid="close-batch-edit-modal"]').trigger('click')
+    expect(wrapper.find('[data-testid="batch-edit-modal-stub"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
