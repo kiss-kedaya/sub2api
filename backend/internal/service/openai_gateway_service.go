@@ -535,6 +535,7 @@ type OpenAIGatewayService struct {
 	openaiModelTransientFailOpenCount   atomic.Int64
 	openaiProxyStreamCircuit            *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt      atomic.Int64
+	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	codexQuotaOverdraftOnce             sync.Once
 	codexQuotaOverdraft                 *CodexQuotaOverdraftCoordinator
 	codexQuotaOverdraftFallbackThrottle *accountWriteThrottle

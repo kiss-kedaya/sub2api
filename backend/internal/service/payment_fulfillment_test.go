@@ -1370,3 +1370,56 @@ func TestExecuteSubscriptionFulfillmentDoesNotDuplicateWorkAfterLegacySuccessAud
 
 var _ AffiliateRepository = (*paymentFulfillmentAffiliateRepoStub)(nil)
 var _ SettingRepository = (*paymentFulfillmentSettingRepoStub)(nil)
+
+// Reproduces a production incident: the order expired locally, the user then
+// paid on EasyPay's still-open cashier, and the verified success callback
+// arrived well after expiry. It must be credited once and remain idempotent on replay.
+func TestPaymentNotificationRecoversOrderPaidLongAfterExpiry(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	expiredAt := time.Now().Add(-2 * time.Hour)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusExpired, expiredAt)
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).
+		SetOrderType(payment.OrderTypeBalance).
+		ClearPlanID().
+		ClearSubscriptionGroupID().
+		ClearSubscriptionDays().
+		ClearPaidAt().
+		SetUpdatedAt(expiredAt).
+		Save(ctx)
+	require.NoError(t, err)
+
+	credited := 0.0
+	creditCalls := 0
+	userRepo := &mockUserRepo{getByIDUser: &User{ID: order.UserID, Balance: 0}}
+	userRepo.updateBalanceFn = func(_ context.Context, _ int64, amount float64) error {
+		credited += amount
+		creditCalls++
+		return nil
+	}
+	redeemService := NewRedeemService(&paymentFulfillmentRedeemRepo{}, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	svc := &PaymentService{entClient: client, redeemService: redeemService, userRepo: userRepo}
+
+	notif := &payment.PaymentNotification{
+		TradeNo: "easypay-late-trade",
+		OrderID: order.OutTradeNo,
+		Amount:  order.PayAmount,
+		Status:  payment.NotificationStatusSuccess,
+	}
+	err = svc.HandlePaymentNotification(ctx, notif, payment.TypeAlipay)
+	require.NoError(t, err)
+
+	require.InDelta(t, order.Amount, credited, 1e-8, "a verified payment must be credited however late it arrives")
+	require.Equal(t, 1, creditCalls)
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
+	require.Equal(t, "easypay-late-trade", reloaded.PaymentTradeNo)
+
+	// Replaying the exact same callback must remain strictly idempotent.
+	err = svc.HandlePaymentNotification(ctx, notif, payment.TypeAlipay)
+	require.NoError(t, err)
+	require.InDelta(t, order.Amount, credited, 1e-8)
+	require.Equal(t, 1, creditCalls)
+}

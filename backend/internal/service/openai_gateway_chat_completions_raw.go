@@ -1090,6 +1090,17 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			defer close(scanDone)
 			defer releaseScannerBuf()
 			defer close(events)
+			// Must run before close(events): LIFO; a send on a closed channel would panic.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					var acctID int64
+					if account != nil {
+						acctID = account.ID
+					}
+					logOpenAISSEReaderPanic("chat_completions_raw", acctID, originalModel, recovered)
+					_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+				}
+			}()
 			var ringWrite uint64
 			for scanner.Scan() {
 				lastReadElapsed.Store(int64(time.Since(streamStart)))
@@ -1348,6 +1359,16 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		(errors.Is(scanErr, context.DeadlineExceeded) && requestContextCanceled)
 	if clientAborted {
 		return finishIncomplete(scanErr, true), nil
+	}
+	if errors.Is(scanErr, errOpenAISSEPanic) {
+		discardOrClosePartialEvent()
+		if terminal.Terminated() {
+			if !clientDisconnected && clientOutputStarted {
+				c.Writer.Flush()
+			}
+			return resultWithUsage(), nil
+		}
+		return finishIncomplete(errOpenAISSEPanic, false), errOpenAISSEPanic
 	}
 	if terminal.IsTruncated(clientOutputStarted) {
 		cause := scanErr
