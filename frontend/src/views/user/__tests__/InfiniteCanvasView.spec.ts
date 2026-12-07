@@ -3,13 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import InfiniteCanvasView from '../InfiniteCanvasView.vue'
 
-const { ensureInfiniteCanvasApiKey, showSuccess, showWarning, fetchPublicSettings, getVerificationFactors, buildVerification } = vi.hoisted(() => ({
+const { ensureInfiniteCanvasApiKey, showSuccess, showWarning, fetchPublicSettings, getVerificationFactors, buildVerification, authState } = vi.hoisted(() => ({
   ensureInfiniteCanvasApiKey: vi.fn(),
   showSuccess: vi.fn(),
   showWarning: vi.fn(),
   fetchPublicSettings: vi.fn(),
   getVerificationFactors: vi.fn(),
   buildVerification: vi.fn(),
+  authState: { isAdmin: false },
 }))
 
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<div><slot /></div>' } }))
@@ -30,6 +31,7 @@ vi.mock('@/stores', () => ({
     showSuccess,
     showWarning,
   }),
+  useAuthStore: () => authState,
 }))
 vi.mock('@/api', () => ({ keysAPI: { getVerificationFactors } }))
 // 身份校验组件本身有自己的测试；这里只关心页面如何使用它：渲染它、用它的 buildVerification 取载荷。
@@ -74,7 +76,13 @@ function mountView() {
 }
 
 describe('InfiniteCanvasView', () => {
+  const fetchMock = vi.fn()
+
   beforeEach(() => {
+    authState.isAdmin = false
+    fetchMock.mockReset()
+    fetchMock.mockResolvedValue({ status: 200 })
+    vi.stubGlobal('fetch', fetchMock)
     ensureInfiniteCanvasApiKey.mockReset()
     showSuccess.mockReset()
     showWarning.mockReset()
@@ -84,6 +92,7 @@ describe('InfiniteCanvasView', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllGlobals()
     wrappers.splice(0).forEach((wrapper) => wrapper.unmount())
   })
 
@@ -365,6 +374,66 @@ describe('InfiniteCanvasView', () => {
       expect(ensureInfiniteCanvasApiKey).toHaveBeenCalledWith(undefined, { createIfMissing: false, allowRotate: false })
       expect(buildVerification).not.toHaveBeenCalled()
       expect(wrapper.find('iframe').exists()).toBe(false)
+    })
+  })
+
+  describe('host availability probe (issue #964)', () => {
+    const notInstalledResponse = {
+      status: 404,
+      headers: { get: (name: string) => (name.toLowerCase() === 'x-infinite-canvas-status' ? 'not-installed' : null) },
+    }
+
+    it('shows a localized not-installed state without creating/rotating keys when /canvas/ returns 404', async () => {
+      fetchMock.mockResolvedValueOnce(notInstalledResponse)
+      const wrapper = mountView()
+      await flushPromises()
+
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="canvas-not-installed"]').text()).toContain('infiniteCanvas.notInstalledTitle')
+      expect(wrapper.get('[data-testid="canvas-not-installed"]').text()).toContain('infiniteCanvas.notInstalledDesc')
+      expect(wrapper.find('[data-testid="canvas-not-installed-admin-hint"]').exists()).toBe(false)
+      expect(ensureInfiniteCanvasApiKey).not.toHaveBeenCalled()
+    })
+
+    it('shows deployment configuration hints to admins and recovers when retry finds /canvas/ installed', async () => {
+      authState.isAdmin = true
+      fetchMock
+        .mockResolvedValueOnce(notInstalledResponse)
+        .mockResolvedValueOnce({ status: 200 })
+      ensureInfiniteCanvasApiKey.mockResolvedValue({
+        apiKey: 'sk-canvas-ready',
+        groupIds: [1],
+        truncated: false,
+        created: false,
+        keyId: 5,
+      })
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="canvas-not-installed-admin-hint"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="canvas-not-installed-admin-hint"]').text()).toContain('infiniteCanvas.notInstalledAdminHint')
+      expect(ensureInfiniteCanvasApiKey).not.toHaveBeenCalled()
+
+      await wrapper.get('[data-testid="canvas-not-installed-retry"]').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="canvas-not-installed"]').exists()).toBe(false)
+      expect(new URL(wrapper.get('iframe').attributes('src')!).searchParams.get('apiKey')).toBe('sk-canvas-ready')
+    })
+
+    it('skips re-probing /canvas/ when submitting a confirmed create action', async () => {
+      ensureInfiniteCanvasApiKey
+        .mockRejectedValueOnce(await setupError('not-configured', 'none'))
+        .mockResolvedValueOnce({ apiKey: 'sk-created', created: true, groupIds: [2], keyId: 10, truncated: false })
+      const wrapper = mountView()
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      await wrapper.get('[data-testid="canvas-confirm-submit"]').trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(new URL(wrapper.get('iframe').attributes('src')!).searchParams.get('apiKey')).toBe('sk-created')
     })
   })
 })

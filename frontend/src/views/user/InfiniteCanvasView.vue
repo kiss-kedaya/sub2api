@@ -78,6 +78,36 @@
           </div>
         </div>
 
+        <div
+          v-else-if="errorCode === 'not-installed'"
+          class="flex h-full items-center justify-center overflow-auto p-6 text-center sm:p-10"
+          data-testid="canvas-not-installed"
+        >
+          <div class="w-full max-w-lg">
+            <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-elevated">
+              <Icon name="exclamationTriangle" size="lg" class="text-warning" />
+            </div>
+            <h3 class="text-lg font-semibold text-highlighted">{{ t('infiniteCanvas.notInstalledTitle') }}</h3>
+            <p class="mt-2 text-sm text-muted">{{ t('infiniteCanvas.notInstalledDesc') }}</p>
+            <div
+              v-if="isAdmin"
+              class="mt-4 rounded-lg bg-elevated/60 p-3.5 text-left text-xs leading-relaxed text-toned ring-1 ring-inset ring-default"
+              data-testid="canvas-not-installed-admin-hint"
+            >
+              <p class="font-medium text-highlighted">{{ t('infiniteCanvas.notInstalledAdminTitle') }}</p>
+              <p class="mt-1.5 break-words text-muted">{{ t('infiniteCanvas.notInstalledAdminHint') }}</p>
+            </div>
+            <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <RouterLink to="/dashboard" class="btn btn-secondary min-h-11 lg:min-h-0" data-testid="canvas-not-installed-back">
+                {{ t('infiniteCanvas.backToDashboard') }}
+              </RouterLink>
+              <button type="button" class="btn btn-primary min-h-11 lg:min-h-0" data-testid="canvas-not-installed-retry" @click="prepareSession()">
+                {{ t('infiniteCanvas.retry') }}
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div v-else-if="errorMessage" class="flex h-full items-center justify-center p-10 text-center">
           <div class="max-w-md">
             <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-elevated">
@@ -117,10 +147,15 @@ import Icon from '@/components/icons/Icon.vue'
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
 import { needsKeyVerification } from '@/utils/apiKeyVerification'
 import { keysAPI } from '@/api'
-import { useAppStore } from '@/stores'
+import { useAppStore, useAuthStore } from '@/stores'
 import type { ApiKeyVerificationFactors, ApiKeyVerificationPayload } from '@/types'
 import { detectTheme } from '@/utils/embedded-url'
-import { buildInfiniteCanvasImportUrl, resolveHttpBaseUrl, resolveInfiniteCanvasBaseUrl } from '@/utils/infiniteCanvas'
+import {
+  buildInfiniteCanvasImportUrl,
+  probeInfiniteCanvasAvailability,
+  resolveHttpBaseUrl,
+  resolveInfiniteCanvasBaseUrl,
+} from '@/utils/infiniteCanvas'
 import {
   InfiniteCanvasSetupError,
   ensureInfiniteCanvasApiKey,
@@ -128,12 +163,15 @@ import {
 } from '@/utils/infiniteCanvasSession'
 
 type PendingAction = 'create' | 'rotate'
+type CanvasViewErrorCode = InfiniteCanvasSetupError['code'] | 'not-installed'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
+const isAdmin = computed(() => Boolean(authStore.isAdmin))
 
 const loading = ref(true)
-const errorCode = ref<InfiniteCanvasSetupError['code'] | null>(null)
+const errorCode = ref<CanvasViewErrorCode | null>(null)
 const pendingAction = ref<PendingAction | null>(null)
 const rotationTarget = ref<CanvasRotationTarget | null>(null)
 const factors = ref<ApiKeyVerificationFactors | null>(null)
@@ -196,15 +234,25 @@ async function prepareSession(createIfMissing = false, allowRotate = false, veri
       await appStore.fetchPublicSettings()
     }
     if (disposed) return
+    const pageOrigin = window.location.origin
+    const canvasBaseUrl = resolveInfiniteCanvasBaseUrl(pageOrigin)
+    // Only probe on initial entry / retry; confirmed create/rotate actions already
+    // passed the availability check on mount and should proceed immediately.
+    if (!createIfMissing && !allowRotate) {
+      const availability = await probeInfiniteCanvasAvailability(canvasBaseUrl)
+      if (disposed) return
+      if (availability === 'not-installed') {
+        errorCode.value = 'not-installed'
+        return
+      }
+    }
     const session = await ensureInfiniteCanvasApiKey(undefined, {
       createIfMissing,
       allowRotate,
       ...(verification ? { verification } : {}),
     })
     if (disposed) return
-    const pageOrigin = window.location.origin
     const openaiBaseUrl = resolveHttpBaseUrl(pageOrigin)
-    const canvasBaseUrl = resolveInfiniteCanvasBaseUrl(pageOrigin)
     embedUrl.value = buildInfiniteCanvasImportUrl({
       canvasBaseUrl,
       apiKey: session.apiKey,

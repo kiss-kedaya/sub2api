@@ -62,3 +62,53 @@ export function isUsableCanvasKey(key: ApiKey): boolean {
     && (!key.expires_at || new Date(key.expires_at).getTime() > Date.now())
     && !(key.quota > 0 && key.quota_used >= key.quota)
 }
+
+export type InfiniteCanvasAvailability = 'available' | 'not-installed'
+
+const DEFAULT_CANVAS_PROBE_TIMEOUT_MS = 3000
+
+/**
+ * Probe same-origin /canvas/ availability before creating or rotating an API key
+ * or mounting the iframe.
+ * - Uses a bounded timeout (AbortController) so a slow/hanging proxy never stalls
+ *   the loading screen (fail-open to 'available' on timeout or network error).
+ * - Immediately treats HTTP 404 with `X-Infinite-Canvas-Status: not-installed` as
+ *   not-installed; for an unmarked 404 on HEAD, corroborates with a credential-free
+ *   GET so a proxy that rejects HEAD with 404 while serving GET still works.
+ */
+export async function probeInfiniteCanvasAvailability(
+  canvasBaseUrl: string,
+  fetchImpl: typeof fetch | undefined = typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined,
+  timeoutMs = DEFAULT_CANVAS_PROBE_TIMEOUT_MS,
+): Promise<InfiniteCanvasAvailability> {
+  if (!fetchImpl || !canvasBaseUrl) return 'available'
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+  const timer = controller && timeoutMs > 0
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : undefined
+  const reqInit = (method: 'HEAD' | 'GET'): RequestInit => ({
+    method,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    ...(controller ? { signal: controller.signal } : {}),
+  })
+  try {
+    const headResponse = await fetchImpl(canvasBaseUrl, reqInit('HEAD'))
+    if (headResponse.status !== 404) {
+      return 'available'
+    }
+    const statusMarker = headResponse.headers?.get?.('x-infinite-canvas-status')?.toLowerCase()
+    if (statusMarker === 'not-installed') {
+      return 'not-installed'
+    }
+    const getResponse = await fetchImpl(canvasBaseUrl, reqInit('GET'))
+    return getResponse.status === 404 ? 'not-installed' : 'available'
+  } catch {
+    // Fail open when probing times out, is blocked, or is unavailable in test environments.
+    return 'available'
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
+}
