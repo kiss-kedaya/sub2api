@@ -915,7 +915,8 @@ import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import type { Column } from '@/components/common/types'
-import { useAppStore, useAuthStore } from '@/stores'
+import { useAppStore } from '@/stores'
+import { useAuthStore } from '@/stores/auth'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
   extractSubsiteErrorMessage,
@@ -949,7 +950,12 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const authStore = typeof useAuthStore === 'function' ? useAuthStore() : null
+let authStore: ReturnType<typeof useAuthStore> | null = null
+try {
+  authStore = typeof useAuthStore === 'function' ? useAuthStore() : null
+} catch {
+  authStore = null
+}
 
 const loaded = ref(false)
 const loading = ref(false)

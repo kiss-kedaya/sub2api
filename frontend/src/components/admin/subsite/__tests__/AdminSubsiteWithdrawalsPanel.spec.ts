@@ -35,6 +35,9 @@ vi.mock('@/stores', () => ({
     showSuccess: (...args: unknown[]) => showSuccessMock(...args),
     showError: (...args: unknown[]) => showErrorMock(...args),
   }),
+}))
+
+vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     user: mockAuthUser,
   }),
