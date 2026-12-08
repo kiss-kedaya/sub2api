@@ -1299,11 +1299,9 @@ func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
 		}
 		if padStep := consumePadChar(i); padStep > 0 {
 			b64Chars++
-			segB64++
 			i += padStep
 			if padStep2 := consumePadChar(i); padStep2 > 0 {
 				b64Chars++
-				segB64++
 				i += padStep2
 			}
 			// Terminal base64 padding ends the encoded payload; commit immediately
