@@ -500,7 +500,12 @@ func (u *anthropicUpstreamCall) departedClient(err error) bool {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {
-		return true
+		for _, clientCtx := range u.clients {
+			if errors.Is(clientCtx.Err(), context.Canceled) {
+				return true
+			}
+		}
+		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		for _, clientCtx := range u.clients {

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http/httptrace"
 	"strings"
@@ -317,14 +316,7 @@ func geminiClientCancelError(ctx context.Context, c *gin.Context, err error) boo
 	if err == nil || !geminiClientGoneCtx(ctx, c) {
 		return false
 	}
-	if errors.Is(err, context.Canceled) {
-		return true
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) ||
-			(c != nil && c.Request != nil && errors.Is(c.Request.Context().Err(), context.DeadlineExceeded))
-	}
-	return false
+	return isClientContextErrorMatch(ctx, c, err)
 }
 
 // geminiClientCancelDispatched reports whether attempt was dispatched to the

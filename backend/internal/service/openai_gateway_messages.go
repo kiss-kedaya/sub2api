@@ -1890,7 +1890,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	}
 	// handleScanErr logs scanner errors if meaningful.
 	handleScanErr := func(err error) {
-		if err != nil && !watch.Gone() && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if err != nil && !watch.Gone() && !isClientContextErrorMatch(nil, c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn("openai messages stream: read error",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -1949,14 +1949,18 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		}
 		if err := scanner.Err(); err != nil {
 			handleScanErr(err)
-			// Only treat client disconnect or explicit cancellation as client-gone;
-			// an upstream DeadlineExceeded while the client is still attached must
-			// stay eligible for pre-output failover.
-			gone := clientDisconnected || watch.Gone() || errors.Is(err, context.Canceled)
+			// Only treat confirmed client disconnect / ended client context as client-gone;
+			// an upstream Canceled or DeadlineExceeded while the client is still attached
+			// must stay eligible for pre-output failover.
+			gone := isClientStreamDisconnect(nil, c, clientDisconnected, watch.Gone())
+			errForEnd := err
+			if !gone {
+				errForEnd = normalizeNonClientCancelError(err)
+			}
 			return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 				"OpenAI messages stream disconnected before completion",
 				!gone && !clientOutputStarted,
-				fmt.Errorf("stream usage incomplete: %w", err),
+				fmt.Errorf("stream usage incomplete: %w", errForEnd),
 				finishIncomplete,
 			)
 		}
@@ -2045,11 +2049,15 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					return finishIncomplete(errOpenAISSEPanic)
 				}
 				handleScanErr(ev.err)
-				gone := clientDisconnected || watch.Gone() || errors.Is(ev.err, context.Canceled)
+				gone := isClientStreamDisconnect(nil, c, clientDisconnected, watch.Gone())
+				errForEnd := ev.err
+				if !gone {
+					errForEnd = normalizeNonClientCancelError(ev.err)
+				}
 				return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 					"OpenAI messages stream disconnected before completion",
 					!gone && !clientOutputStarted,
-					fmt.Errorf("stream usage incomplete: %w", ev.err),
+					fmt.Errorf("stream usage incomplete: %w", errForEnd),
 					finishIncomplete,
 				)
 			}

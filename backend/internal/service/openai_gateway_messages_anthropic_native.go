@@ -656,17 +656,18 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					return finishIncomplete(errOpenAISSEPanic)
 				}
 				discardOrClosePartialEvent()
-				if clientDisconnected || watch.Gone() {
+				if isClientStreamDisconnect(nil, c, clientDisconnected, watch.Gone()) {
 					return finishIncomplete(fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err))
 				}
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
-					return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", ev.err))
+				readErr := normalizeNonClientCancelError(ev.err)
+				if errors.Is(readErr, context.DeadlineExceeded) {
+					return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", readErr))
 				}
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
-					return buildResult(), ev.err
+				if errors.Is(readErr, bufio.ErrTooLong) {
+					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, readErr)
+					return buildResult(), readErr
 				}
-				return finishIncomplete(fmt.Errorf("stream read error: %w", ev.err))
+				return finishIncomplete(fmt.Errorf("stream read error: %w", readErr))
 			}
 
 			line := ev.line

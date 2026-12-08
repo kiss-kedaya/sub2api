@@ -312,6 +312,10 @@ func TestAntigravityAndGemini_UpstreamTimeoutNotMisclassifiedAsClientDisconnect(
 		require.True(t, handled)
 
 		disconnect, handled = handleStreamReadError(context.Canceled, false, "test")
+		require.False(t, disconnect)
+		require.False(t, handled)
+
+		disconnect, handled = handleStreamReadError(context.Canceled, true, "test")
 		require.True(t, disconnect)
 		require.True(t, handled)
 	})
@@ -509,4 +513,270 @@ func TestOpenAIFirstOutputHeaderGuard_ArbitratesClientCancelVsTimer(t *testing.T
 		clientCancel()
 		require.True(t, guard.stopHeaderWait(), "header timeout firing first must win over a subsequent client cancel")
 	})
+}
+
+func TestAnthropicStreaming_NonClientContextCanceledNotBilledAndRealClientCancelBilled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	reqBody := []byte(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hello world from issue 975 regression test"}]}`)
+
+	t.Run("passthrough non-client context.Canceled stays clientDisconnect=false and zero-output free", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		svc := &GatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}
+
+		res, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 9751}, time.Now(), "claude-opus-5-5")
+		require.Error(t, err)
+		require.NotErrorIs(t, err, context.Canceled, "non-client upstream cancel must not leak raw context.Canceled to handlers")
+		require.ErrorIs(t, err, ErrUpstreamContextCanceled)
+		require.NotNil(t, res)
+		require.False(t, res.clientDisconnect)
+
+		outTok, inTok := applyIncompleteAnthropicStreamUsageWithCap(
+			&Account{ID: 9751}, res, reqBody, 0, false, 0, "claude-opus-5-5", "req_975_pt_up", err,
+		)
+		require.Zero(t, outTok)
+		require.Zero(t, inTok)
+	})
+
+	t.Run("passthrough genuine client cancel keeps clientDisconnect=true and bills estimated input", func(t *testing.T) {
+		clientCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(clientCtx)
+
+		svc := &GatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}
+
+		res, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(clientCtx, resp, c, &Account{ID: 9752}, time.Now(), "claude-opus-5-5")
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotNil(t, res)
+		require.True(t, res.clientDisconnect)
+
+		outTok, inTok := applyIncompleteAnthropicStreamUsageWithCap(
+			&Account{ID: 9752}, res, reqBody, 0, false, 0, "claude-opus-5-5", "req_975_pt_client", err,
+		)
+		require.Zero(t, outTok)
+		require.Greater(t, inTok, 0, "genuine client disconnect must retain estimated input billing")
+	})
+
+	t.Run("native non-client context.Canceled before output fails over unbilled", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		svc := &GatewayService{
+			cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			rateLimitService: &RateLimitService{},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}
+
+		res, err := svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 9753}, time.Now(), "claude-opus-5-5", "claude-opus-5-5", false)
+		require.Nil(t, res)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	})
+
+	t.Run("native non-client context.Canceled after ping stays clientDisconnect=false and zero-output free", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		svc := &GatewayService{
+			cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			rateLimitService: &RateLimitService{},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body: &timeoutErrReader{
+				payload: []byte("event: ping\ndata: {\"type\":\"ping\"}\n\n"),
+				err:     context.Canceled,
+			},
+		}
+
+		res, err := svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 9754}, time.Now(), "claude-opus-5-5", "claude-opus-5-5", false)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, ErrUpstreamContextCanceled)
+		require.NotNil(t, res)
+		require.False(t, res.clientDisconnect)
+		require.True(t, IsResponseCommitted(c))
+
+		outTok, inTok := applyIncompleteAnthropicStreamUsageWithCap(
+			&Account{ID: 9754}, res, reqBody, 0, false, 0, "claude-opus-5-5", "req_975_native_up", err,
+		)
+		require.Zero(t, outTok)
+		require.Zero(t, inTok)
+	})
+
+	t.Run("native genuine client cancel keeps clientDisconnect=true and bills estimated input", func(t *testing.T) {
+		clientCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(clientCtx)
+
+		svc := &GatewayService{
+			cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			rateLimitService: &RateLimitService{},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}
+
+		res, err := svc.handleStreamingResponse(clientCtx, resp, c, &Account{ID: 9755}, time.Now(), "claude-opus-5-5", "claude-opus-5-5", false)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotNil(t, res)
+		require.True(t, res.clientDisconnect)
+
+		outTok, inTok := applyIncompleteAnthropicStreamUsageWithCap(
+			&Account{ID: 9755}, res, reqBody, 0, false, 0, "claude-opus-5-5", "req_975_native_client", err,
+		)
+		require.Zero(t, outTok)
+		require.Greater(t, inTok, 0)
+	})
+}
+
+func TestBedrockAndAntigravity_NonClientContextCanceledNotClientDisconnect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("bedrock non-client context.Canceled returns error with clientDisconnect=false", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		svc := &GatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/vnd.amazon.eventstream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}
+
+		res, err := svc.handleBedrockStreamingResponse(context.Background(), resp, c, &Account{ID: 9756}, time.Now(), "claude-opus-5-5")
+		require.Error(t, err)
+		require.NotErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, ErrUpstreamContextCanceled)
+		require.NotNil(t, res)
+		require.False(t, res.clientDisconnect)
+		require.Nil(t, partialStreamUsageResult(c, resp, res, "claude-opus-5-5", "anthropic.claude-opus-5-5", time.Now(), err))
+	})
+
+	t.Run("antigravity gemini and claude non-client context.Canceled stay unbilled when zero output", func(t *testing.T) {
+		svc := &AntigravityGatewayService{
+			settingService: &SettingService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}},
+		}
+
+		recG := httptest.NewRecorder()
+		cG, _ := gin.CreateTestContext(recG)
+		cG.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", nil)
+		resG, errG := svc.handleGeminiStreamingResponse(cG, &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}, time.Now())
+		require.Error(t, errG)
+		require.NotErrorIs(t, errG, context.Canceled)
+		require.ErrorIs(t, errG, ErrUpstreamContextCanceled)
+		require.NotNil(t, resG)
+		require.False(t, resG.clientDisconnect)
+		require.False(t, antigravityStreamHasSettledWork(resG, errG, 0))
+
+		recC := httptest.NewRecorder()
+		cC, _ := gin.CreateTestContext(recC)
+		cC.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resC, errC := svc.handleClaudeStreamingResponse(cC, &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}, time.Now(), "claude-sonnet-4-5")
+		require.Error(t, errC)
+		require.NotErrorIs(t, errC, context.Canceled)
+		require.ErrorIs(t, errC, ErrUpstreamContextCanceled)
+		require.NotNil(t, resC)
+		require.False(t, resC.clientDisconnect)
+		require.False(t, antigravityStreamHasSettledWork(resC, errC, 0))
+	})
+}
+
+func TestOpenAIGateway_UpstreamStreamContextCanceledPreOutputFailsOver(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("responses non-passthrough", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","input":"hello","stream":true}`)
+		c, _ := newOpenAIPartialUsageContext(t, body)
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}
+
+		_, err := svc.handleStreamingResponse(context.Background(), resp, c, newOpenAIPartialUsageAccount(false), time.Now(), "gpt-5.4", "gpt-5.4")
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr, "non-client upstream cancel before output while client is alive should fail over")
+	})
+
+	t.Run("responses passthrough", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","input":"hello","stream":true}`)
+		c, _ := newOpenAIPartialUsageContext(t, body)
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.Canceled},
+		}
+
+		_, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, newOpenAIPartialUsageAccount(true), time.Now(), "gpt-5.4", "gpt-5.4")
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr, "passthrough non-client upstream cancel before output while client is alive should fail over")
+	})
+}
+
+func TestClientCancelOrigin_NoCrossContamination(t *testing.T) {
+	dlCtx, trigger := newManualDeadlineContext()
+	trigger()
+
+	// Client context expired with DeadlineExceeded while upstream surfaced context.Canceled:
+	// must NOT cross-match as a confirmed client cancellation.
+	call := &anthropicUpstreamCall{clients: []context.Context{dlCtx}}
+	require.False(t, call.departedClient(context.Canceled))
+	require.True(t, call.departedClient(context.DeadlineExceeded))
+
+	attempt := &geminiUpstreamAttempt{}
+	attempt.sawTransport.Store(true)
+	attempt.written.Store(true)
+	require.False(t, geminiClientCancelDispatched(dlCtx, nil, context.Canceled, attempt))
+	require.True(t, geminiClientCancelDispatched(dlCtx, nil, context.DeadlineExceeded, attempt))
+
+	require.False(t, isOpenAIClientCancelError(dlCtx, context.Canceled))
+	require.True(t, isOpenAIClientCancelError(dlCtx, context.DeadlineExceeded))
 }

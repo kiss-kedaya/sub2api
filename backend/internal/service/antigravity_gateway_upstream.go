@@ -372,10 +372,10 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 				}
 			}
 			if ev.err != nil {
-				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected() || geminiClientGone(c), "antigravity upstream"); handled {
+				if disconnect, handled := handleStreamReadError(ev.err, isClientStreamDisconnect(nil, c, cw.Disconnected(), geminiClientGone(c)), "antigravity upstream"); handled {
 					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: disconnect, outputTokens: meter.tokens(), hasFinalOutput: hasFinalOutput && usage.OutputTokens > 0}
 				}
-				logger.LegacyPrintf("service.antigravity_gateway", "Stream read error (antigravity upstream): %v", ev.err)
+				logger.LegacyPrintf("service.antigravity_gateway", "Stream read error (antigravity upstream): %v", normalizeNonClientCancelError(ev.err))
 				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, outputTokens: meter.tokens(), hasFinalOutput: hasFinalOutput && usage.OutputTokens > 0}
 			}
 

@@ -757,7 +757,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						flusher.Flush()
 						unflushedOutput = false
 					}
-					if clientDisconnected || clientWatch.isGone() {
+					if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 						markClientGone("request context ended")
 						return goneResult(errors.New("missing terminal event"))
 					}
@@ -794,20 +794,19 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				flushUnflushed()
 				// 客户端已走（写失败或请求 context 结束）：上游是被我们自己关掉的，
 				// 读错误只是关闭的结果，不是上游故障。
-				if clientDisconnected || clientWatch.isGone() {
+				if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 					markClientGone("request context ended")
 					return goneResult(ev.err)
 				}
-				// 客户端未断开却收到 context.DeadlineExceeded：属于上游/传输超时而非客户端断开，
-				// 交由下方 stream read error 处理（clientDisconnect=false，零产出不估算扣费）。
-				if errors.Is(ev.err, context.Canceled) {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
+				// 客户端未断开却收到 context.Canceled / context.DeadlineExceeded：属于上游或内部传输中断
+				// 而非客户端断开；剥离 context.Canceled 链并走下方 stream read error 路径
+				// （clientDisconnect=false，零产出不估算扣费）。
+				readErr := normalizeNonClientCancelError(ev.err)
+				if errors.Is(readErr, bufio.ErrTooLong) {
+					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, readErr)
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, readErr
 				}
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
-				}
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", readErr)
 			}
 
 			line := jsonView(ev.line)
