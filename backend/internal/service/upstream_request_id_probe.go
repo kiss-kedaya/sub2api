@@ -44,6 +44,9 @@ func (s *AccountTestService) DetectUpstreamRequestIDHeader(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	if err := ensureUpstreamProbeCredentialHTTPS(req, account); err != nil {
+		return nil, err
+	}
 	req = s.guardModelSyncRequestForAccount(req, account)
 
 	resp, err := s.doUpstreamModelsRequest(req, upstreamModelsProxyURL(account), account)
@@ -64,12 +67,53 @@ func (s *AccountTestService) DetectUpstreamRequestIDHeader(ctx context.Context, 
 	}, nil
 }
 
+func ensureUpstreamProbeCredentialHTTPS(req *http.Request, account *Account) error {
+	if req == nil || req.URL == nil {
+		return newUpstreamModelSyncConfigError("Invalid upstream probe URL", nil)
+	}
+	hasCustomOverrides := account != nil && len(account.GetHeaderOverrides()) > 0
+	if !strings.EqualFold(req.URL.Scheme, "https") && (hasCustomOverrides || probeRequestHasCredentials(req.Header)) {
+		return newUpstreamModelSyncConfigError("Upstream probe URL must use HTTPS when sending credentials", nil)
+	}
+	return nil
+}
+
+func probeRequestHasCredentials(h http.Header) bool {
+	for k, vals := range h {
+		if firstNonEmptyHeaderValue(vals) == "" {
+			continue
+		}
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if lower == "authorization" ||
+			lower == "proxy-authorization" ||
+			lower == "cookie" ||
+			lower == "x-api-key" ||
+			lower == "x-goog-api-key" ||
+			lower == "api-key" ||
+			strings.Contains(lower, "auth") ||
+			strings.Contains(lower, "token") ||
+			strings.Contains(lower, "secret") ||
+			strings.Contains(lower, "key") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *AccountTestService) buildUpstreamRequestIDProbeRequest(ctx context.Context, account *Account) (*http.Request, error) {
 	if account.IsCloudflareOpenAI() {
 		return s.buildCloudflareRequestIDProbeRequest(ctx, account)
 	}
 	if account.IsAnthropic() && account.IsBedrock() {
 		return nil, newUpstreamModelSyncUnsupportedError("Auto-detect is not supported for Bedrock accounts; use x-amzn-requestid", nil)
+	}
+	// Grok OAuth 与 Anthropic OAuth 走严格只读路径：只读缓存/已存 access_token，
+	// 绝不调用会刷新并落库轮换 token 的 GetAccessToken / GetAccessTokenForManualTest。
+	if account.IsGrok() && account.IsGrokOAuth() {
+		return s.buildGrokOAuthRequestIDProbeRequest(ctx, account)
+	}
+	if account.IsAnthropic() && account.IsOAuth() {
+		return s.buildAnthropicOAuthRequestIDProbeRequest(ctx, account)
 	}
 	// Gemini 原生（非 OpenAI 兼容协议）账号走严格只读探测路径：
 	// - Code Assist（含 project_id 的 OAuth）不误打 AI Studio，直接返回不支持提示；
@@ -90,6 +134,74 @@ func (s *AccountTestService) buildUpstreamRequestIDProbeRequest(ctx context.Cont
 		return nil, err
 	}
 	return s.buildFallbackUpstreamRequestIDProbeRequest(ctx, account)
+}
+
+func (s *AccountTestService) readOnlyGrokOAuthAccessToken(ctx context.Context, account *Account) string {
+	if account == nil {
+		return ""
+	}
+	if s.grokTokenProvider != nil && s.grokTokenProvider.tokenCache != nil {
+		if token, err := s.grokTokenProvider.tokenCache.GetAccessToken(ctx, GrokTokenCacheKey(account)); err == nil && strings.TrimSpace(token) != "" {
+			return strings.TrimSpace(token)
+		}
+	}
+	return strings.TrimSpace(account.GetCredential("access_token"))
+}
+
+func (s *AccountTestService) buildGrokOAuthRequestIDProbeRequest(ctx context.Context, account *Account) (*http.Request, error) {
+	validator, err := grokBaseURLValidator(account, s.cfg)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid Grok base URL", err)
+	}
+	baseURL := account.GetGrokBaseURL()
+	if s.settingService != nil {
+		baseURL = s.settingService.ResolveGrokBaseURL(ctx, account)
+	}
+	validatedBaseURL, err := validator(baseURL)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid Grok base URL", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildOpenAIModelsURL(validatedBaseURL), nil)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid Grok probe URL", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if token := s.readOnlyGrokOAuthAccessToken(ctx, account); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	applyGrokCLIHeaders(req.Header)
+	if isGrokCLIProxyTarget(req.URL.String()) {
+		if userID := strings.TrimSpace(account.GetCredential("sub")); userID != "" {
+			req.Header.Set("X-UserID", userID)
+		}
+		if email := strings.TrimSpace(account.GetCredential("email")); email != "" {
+			req.Header.Set("X-Email", email)
+		}
+	}
+	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
+	return req, nil
+}
+
+func (s *AccountTestService) buildAnthropicOAuthRequestIDProbeRequest(ctx context.Context, account *Account) (*http.Request, error) {
+	normalizedBaseURL, err := s.validateUpstreamBaseURLForAccount(account, "https://api.anthropic.com")
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid Anthropic base URL", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildV1ModelsURL(normalizedBaseURL), nil)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid Anthropic probe URL", err)
+	}
+	for key, value := range claude.DefaultHeaders {
+		req.Header.Set(key, value)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
+	if token := strings.TrimSpace(account.GetCredential("access_token")); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
+	return req, nil
 }
 
 func (s *AccountTestService) readOnlyGeminiOAuthAccessToken(ctx context.Context, account *Account) string {

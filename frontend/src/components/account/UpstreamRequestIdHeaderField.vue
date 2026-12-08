@@ -202,7 +202,7 @@ async function handleAutoDetect() {
   <div class="space-y-1.5">
     <div class="flex items-center">
       <label class="input-label">{{ t('admin.accounts.upstreamRequestIdHeader') }}</label>
-      <HelpTooltip trigger="auto" width-class="w-80">
+      <HelpTooltip trigger="auto" width-class="w-80" :aria-label="t('admin.accounts.upstreamRequestIdHeader')">
         <p>{{ t('admin.accounts.upstreamRequestIdHeaderHelp.intro') }}</p>
         <template v-if="examples.length">
           <p class="mt-3 font-medium text-highlighted">{{ t('admin.accounts.upstreamRequestIdHeaderHelp.examplesTitle') }}</p>

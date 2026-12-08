@@ -276,6 +276,10 @@ func TestAccountTestService_DetectUpstreamRequestIDHeader(t *testing.T) {
 	})
 
 	t.Run("rejects loopback SSRF target before dialing", func(t *testing.T) {
+		prevAllow := accountTestAllowPrivateTargets.Load()
+		SetAccountTestAllowPrivateTargetsForTest(false)
+		t.Cleanup(func() { SetAccountTestAllowPrivateTargetsForTest(prevAllow) })
+
 		stub := &probeStubHTTPUpstream{}
 		svc := &AccountTestService{
 			cfg:          &config.Config{},
@@ -285,13 +289,90 @@ func TestAccountTestService_DetectUpstreamRequestIDHeader(t *testing.T) {
 			Platform: PlatformOpenAI,
 			Type:     AccountTypeAPIKey,
 			Credentials: map[string]any{
-				"base_url": "http://127.0.0.1:8080/v1",
+				"base_url": "https://127.0.0.1:8443/v1",
 			},
 		}
 
 		_, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
 		require.Error(t, err)
 		require.Nil(t, stub.lastReq)
+	})
+
+	t.Run("rejects plaintext HTTP when probe sends credentials via api_key or header_overrides", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+
+		t.Run("api_key over http", func(t *testing.T) {
+			stub := &probeStubHTTPUpstream{}
+			svc := &AccountTestService{cfg: cfg, httpUpstream: stub}
+			account := &Account{
+				Platform: PlatformKimi,
+				Type:     AccountTypeAPIKey,
+				Credentials: map[string]any{
+					"base_url":     "http://relay.example.com/anthropic",
+					"api_key":      "test-key-must-not-leak",
+					"api_protocol": APIProtocolAnthropic,
+				},
+			}
+			_, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "HTTPS")
+			require.Nil(t, stub.lastReq)
+		})
+
+		t.Run("credential header override over http", func(t *testing.T) {
+			stub := &probeStubHTTPUpstream{}
+			svc := &AccountTestService{cfg: cfg, httpUpstream: stub}
+			account := &Account{
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Credentials: map[string]any{
+					"base_url":                "http://relay.example.com/v1",
+					"header_override_enabled": true,
+					"header_overrides": map[string]any{
+						"X-Custom-Token": "override-secret-value",
+					},
+				},
+			}
+			_, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "HTTPS")
+			require.Nil(t, stub.lastReq)
+		})
+	})
+
+	t.Run("grok OAuth probe stays read-only and never triggers token refresh", func(t *testing.T) {
+		stub := &probeStubHTTPUpstream{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"xai-request-id": []string{"xai-req-1"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
+			},
+		}
+		// refreshAPI/executor intentionally nil; calling GetAccessTokenForManualTest would fail or attempt refresh.
+		svc := &AccountTestService{
+			cfg:               &config.Config{},
+			httpUpstream:      stub,
+			grokTokenProvider: &GrokTokenProvider{},
+		}
+		account := &Account{
+			ID:       88,
+			Platform: PlatformGrok,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token":  "grok-readonly-token",
+				"refresh_token": "grok-refresh-must-not-rotate",
+				"expires_at":    "2020-01-01T00:00:00Z",
+			},
+		}
+
+		res, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
+		require.NoError(t, err)
+		require.True(t, res.Found)
+		require.Equal(t, "xai-request-id", res.DetectedHeader)
+		require.NotNil(t, stub.lastReq)
+		require.Equal(t, "Bearer grok-readonly-token", stub.lastReq.Header.Get("Authorization"))
+		require.Equal(t, "grok-refresh-must-not-rotate", account.GetCredential("refresh_token"))
 	})
 
 	t.Run("kimi anthropic protocol probes custom base_url instead of official OpenAI endpoint", func(t *testing.T) {
