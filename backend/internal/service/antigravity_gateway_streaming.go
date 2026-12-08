@@ -332,7 +332,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				}, nil
 			}
 			if ev.err != nil {
-				if disconnect, handled := handleStreamReadError(ev.err, isClientStreamDisconnect(nil, c, cw.Disconnected(), geminiClientGone(c)), "antigravity gemini"); handled {
+				if disconnect, handled := handleStreamReadError(ev.err, isGinClientStreamDisconnect(c, cw.Disconnected(), geminiClientGone(c)), "antigravity gemini"); handled {
 					return &antigravityStreamResult{
 						usage:                    usage,
 						firstTokenMs:             firstTokenMs,
@@ -1453,7 +1453,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 			return nil, err
 		}
 
-		if isClientContextErrorMatch(nil, c, err) || errors.Is(err, context.DeadlineExceeded) {
+		if isGinClientContextErrorMatch(c, err) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 
@@ -1702,7 +1702,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				}, nil
 			}
 			if ev.err != nil {
-				if disconnect, handled := handleStreamReadError(ev.err, isClientStreamDisconnect(nil, c, cw.Disconnected(), geminiClientGone(c)), "antigravity claude"); handled {
+				if disconnect, handled := handleStreamReadError(ev.err, isGinClientStreamDisconnect(c, cw.Disconnected(), geminiClientGone(c)), "antigravity claude"); handled {
 					u := finishUsage()
 					return &antigravityStreamResult{
 						usage:                    u,

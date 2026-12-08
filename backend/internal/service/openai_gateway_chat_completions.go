@@ -1248,7 +1248,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		return result, cause
 	}
 	handleScanErr := func(err error) {
-		if err != nil && !watch.Gone() && !isClientContextErrorMatch(nil, c, err) && !errors.Is(err, context.DeadlineExceeded) {
+		if err != nil && !watch.Gone() && !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.FromContext(c.Request.Context()).Warn("openai chat_completions stream: read error",
 				zap.Error(err),
 				zap.String("upstream_request_id", requestID),
@@ -1307,7 +1307,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			// Only treat confirmed client disconnect / ended client context as client-gone;
 			// an upstream Canceled or DeadlineExceeded while the client is still attached
 			// must stay eligible for pre-output failover.
-			gone := isClientStreamDisconnect(nil, c, clientDisconnected, watch.Gone())
+			gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
 			errForEnd := err
 			if !gone {
 				errForEnd = normalizeNonClientCancelError(err)
@@ -1403,7 +1403,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					return finishIncomplete(errOpenAISSEPanic)
 				}
 				handleScanErr(ev.err)
-				gone := isClientStreamDisconnect(nil, c, clientDisconnected, watch.Gone())
+				gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
 				errForEnd := ev.err
 				if !gone {
 					errForEnd = normalizeNonClientCancelError(ev.err)

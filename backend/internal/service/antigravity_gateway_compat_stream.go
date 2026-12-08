@@ -479,7 +479,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	maxLineSize int,
 	prefix string,
 ) (*antigravityStreamResult, error) {
-	if isClientStreamDisconnect(nil, c, session.writer.Disconnected(), geminiClientGone(c)) {
+	if isGinClientStreamDisconnect(c, session.writer.Disconnected(), geminiClientGone(c)) {
 		return session.collectResult(true), nil
 	}
 	if !session.hasMeaningfulData() {

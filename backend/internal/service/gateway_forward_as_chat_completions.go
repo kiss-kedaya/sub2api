@@ -438,7 +438,7 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	scanErr := scanner.Err()
 	// The client left before the answer was complete: the upstream was closed, there
 	// is nobody to write to, and no usage will ever arrive. Bill what was produced.
-	if !sawStop && isClientStreamDisconnect(nil, c, false, clientWatch.isGone()) {
+	if !sawStop && isGinClientStreamDisconnect(c, false, clientWatch.isGone()) {
 		clientWatch.markGone()
 		estimate.fill(&usage, progress, requestID, true, scanErr)
 		responseMsgID := ""
@@ -764,7 +764,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	// A departed client is billed for the dispatched request; an attached client
 	// only for the output that was really produced.
 	if !sawStop {
-		if isClientStreamDisconnect(nil, c, clientDisconnected, clientWatch.isGone()) {
+		if isGinClientStreamDisconnect(c, clientDisconnected, clientWatch.isGone()) {
 			markClientGone("request context ended")
 			estimate.fill(&usage, progress, requestID, true, readErr)
 			return resultWithUsage(), newAnthropicClientGoneError(anthropicGoneStream, readErr)

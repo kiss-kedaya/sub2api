@@ -70,6 +70,19 @@ func isClientContextErrorMatch(ctx context.Context, c *gin.Context, err error) b
 	return false
 }
 
+func ginRequestContext(c *gin.Context) context.Context {
+	if c != nil && c.Request != nil && c.Request.Context() != nil {
+		return c.Request.Context()
+	}
+	return context.Background()
+}
+
+// isGinClientContextErrorMatch is the Gin-only sibling of
+// isClientContextErrorMatch for call sites that do not carry a separate ctx.
+func isGinClientContextErrorMatch(c *gin.Context, err error) bool {
+	return isClientContextErrorMatch(ginRequestContext(c), c, err)
+}
+
 // isClientStreamDisconnect is the single shared predicate for classifying
 // whether an incomplete stream ended because the downstream client departed
 // (downstream write failure, client-watch firing, or ended client context).
@@ -77,6 +90,12 @@ func isClientContextErrorMatch(ctx context.Context, c *gin.Context, err error) b
 // context.DeadlineExceeded errors when the client connection is still alive.
 func isClientStreamDisconnect(ctx context.Context, c *gin.Context, clientDisconnected, watchGone bool) bool {
 	return clientDisconnected || watchGone || isClientContextEnded(ctx, c)
+}
+
+// isGinClientStreamDisconnect is the Gin-only sibling of
+// isClientStreamDisconnect for call sites that do not carry a separate ctx.
+func isGinClientStreamDisconnect(c *gin.Context, clientDisconnected, watchGone bool) bool {
+	return isClientStreamDisconnect(ginRequestContext(c), c, clientDisconnected, watchGone)
 }
 
 // normalizeNonClientCancelError strips the context.Canceled error chain from a

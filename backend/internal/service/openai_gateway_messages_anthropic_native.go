@@ -656,7 +656,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					return finishIncomplete(errOpenAISSEPanic)
 				}
 				discardOrClosePartialEvent()
-				if isClientStreamDisconnect(nil, c, clientDisconnected, watch.Gone()) {
+				if isClientStreamDisconnect(ctx, c, clientDisconnected, watch.Gone()) {
 					return finishIncomplete(fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err))
 				}
 				readErr := normalizeNonClientCancelError(ev.err)

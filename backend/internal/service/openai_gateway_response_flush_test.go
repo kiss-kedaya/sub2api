@@ -118,15 +118,19 @@ func (r *stagedOpenAISSEReadCloser) Read(data []byte) (int, error) {
 func (r *stagedOpenAISSEReadCloser) Close() error { return nil }
 
 type openAIResponseFlushReadError struct {
-	payload []byte
-	err     error
-	sent    bool
+	payload   []byte
+	err       error
+	beforeErr func()
+	sent      bool
 }
 
 func (r *openAIResponseFlushReadError) Read(data []byte) (int, error) {
 	if !r.sent {
 		r.sent = true
 		return copy(data, r.payload), nil
+	}
+	if r.beforeErr != nil {
+		r.beforeErr()
 	}
 	if r.err != nil {
 		return 0, r.err
@@ -330,11 +334,32 @@ func TestOpenAIResponseFlush_CanceledAfterOutputFlushesResidualWithoutErrorEvent
 
 	result, err := runOpenAIResponseFlushTest(recorder, &openAIResponseFlushReadError{payload: []byte(body), err: context.Canceled}, config.GatewayConfig{})
 
-	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, err, ErrUpstreamContextCanceled)
+	require.NotErrorIs(t, err, context.Canceled)
 	require.NotNil(t, result)
+	require.False(t, result.clientDisconnect)
 	gotBody, flushes := recorder.snapshot()
 	require.Equal(t, body, gotBody)
 	require.Equal(t, []string{body}, flushes)
+	require.NotContains(t, gotBody, "stream_read_error")
+}
+
+func TestOpenAIResponseFlush_ClientCanceledAfterOutputMarksDisconnectWithoutErrorEvent(t *testing.T) {
+	body := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n"
+	recorder := newOpenAIResponseFlushRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	result, err := runOpenAIResponseFlushTestWithContext(ctx, recorder, &openAIResponseFlushReadError{
+		payload:   []byte(body),
+		err:       context.Canceled,
+		beforeErr: cancel,
+	}, config.GatewayConfig{})
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotNil(t, result)
+	require.True(t, result.clientDisconnect)
+	gotBody, _ := recorder.snapshot()
 	require.NotContains(t, gotBody, "stream_read_error")
 }
 
@@ -631,10 +656,18 @@ func runOpenAIResponseFlushTest(recorder *openAIResponseFlushRecorder, body io.R
 	return runOpenAIResponseFlushTestWithAccount(recorder, body, gatewayCfg, &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth})
 }
 
+func runOpenAIResponseFlushTestWithContext(ctx context.Context, recorder *openAIResponseFlushRecorder, body io.ReadCloser, gatewayCfg config.GatewayConfig) (*openaiStreamingResult, error) {
+	return runOpenAIResponseFlushTestWithAccountAndContext(ctx, recorder, body, gatewayCfg, &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth})
+}
+
 func runOpenAIResponseFlushTestWithAccount(recorder *openAIResponseFlushRecorder, body io.ReadCloser, gatewayCfg config.GatewayConfig, account *Account) (*openaiStreamingResult, error) {
+	return runOpenAIResponseFlushTestWithAccountAndContext(context.Background(), recorder, body, gatewayCfg, account)
+}
+
+func runOpenAIResponseFlushTestWithAccountAndContext(ctx context.Context, recorder *openAIResponseFlushRecorder, body io.ReadCloser, gatewayCfg config.GatewayConfig, account *Account) (*openaiStreamingResult, error) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
 	svc := &OpenAIGatewayService{
 		cfg:           &config.Config{Gateway: gatewayCfg},
 		toolCorrector: NewCodexToolCorrector(),
@@ -644,7 +677,7 @@ func runOpenAIResponseFlushTestWithAccount(recorder *openAIResponseFlushRecorder
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       body,
 	}
-	return svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5", "gpt-5")
+	return svc.handleStreamingResponse(ctx, resp, c, account, time.Now(), "gpt-5", "gpt-5")
 }
 
 func runOpenAIResponseFlushTestAsync(recorder *openAIResponseFlushRecorder, body io.ReadCloser, gatewayCfg config.GatewayConfig) (<-chan *openaiStreamingResult, <-chan error) {
