@@ -132,6 +132,9 @@ func openAIWSIngressEndedByClient(ctx context.Context, c *gin.Context, err error
 	if coderws.CloseStatus(err) == coderws.StatusNormalClosure {
 		return true
 	}
+	if errors.Is(err, service.ErrOpenAIWSClientDisconnected) {
+		return true
+	}
 	return service.IsClientContextErrorMatch(ctx, c, err)
 }
 
@@ -2905,7 +2908,7 @@ func openAIAccountSlotErrorShouldRotate(c *gin.Context, err error) bool {
 	if err == nil {
 		return true
 	}
-	if service.IsClientContextEnded(nil, c) || service.IsGinClientContextErrorMatch(c, err) {
+	if service.IsGinClientContextEnded(c) || service.IsGinClientContextErrorMatch(c, err) {
 		return false
 	}
 	var waitQueueFullErr *WaitQueueFullError

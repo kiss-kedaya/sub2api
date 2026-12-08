@@ -1384,11 +1384,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			// Replayable, but the upstream accepted the request and may already have
 			// billed it: keep the input estimate so the handler can settle it when no
 			// retry succeeds (issue #456). Non-client upstream cancel with zero output
-			// stays unbilled even if failover exhausts.
+			// leaves StreamEndedWithoutTerminal false inside
+			// newOpenAIRawStreamTruncatedFailoverError so it stays unbilled if failover exhausts.
 			failoverErr := newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, cause)
-			if !errors.Is(cause, ErrUpstreamContextCanceled) {
-				failoverErr = markOpenAIStreamEndedWithoutTerminal(failoverErr)
-			}
 			return finishIncomplete(failoverErr, false), failoverErr
 		}
 		recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")

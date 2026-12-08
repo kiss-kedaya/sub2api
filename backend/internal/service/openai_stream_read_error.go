@@ -36,6 +36,7 @@ func (e *openAIUpstreamStreamReadError) Error() string {
 func (e *openAIUpstreamStreamReadError) Unwrap() error { return e.cause }
 
 func newOpenAIUpstreamStreamReadError(err error) error {
+	err = normalizeNonClientCancelError(err)
 	code, message := classifyOpenAIUpstreamStreamReadError(err)
 	return &openAIUpstreamStreamReadError{
 		cause:         err,

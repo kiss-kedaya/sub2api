@@ -588,20 +588,6 @@ func estimateRequestInputTokens(body []byte) int {
 	return clampIncompleteInputTokens(estimateRequestInputTokensFromSpans(body, spans))
 }
 
-// estimateResponsesInputTokensForBilling is the same for a body known to be an
-// OpenAI Responses request, including one without an input field (it may only carry
-// instructions and a previous_response_id).
-func estimateResponsesInputTokensForBilling(body []byte) (int, error) {
-	spans, ok := scanIncompleteRequestSpans(body)
-	if !ok {
-		return 0, fmt.Errorf("parse responses input_tokens request: invalid JSON")
-	}
-	if !spans.hasModel {
-		return 0, fmt.Errorf("parse responses input_tokens request: model is required")
-	}
-	return clampIncompleteInputTokens(estimateResponsesInputTokensFast(body, spans)), nil
-}
-
 // estimateIncompleteResponsesInput estimates the input of an OpenAI Responses
 // request that ended without usage. The shape dispatcher goes first; a body it cannot
 // place, for example one that only carries instructions and a previous_response_id,
@@ -1116,8 +1102,26 @@ func observeShortJSONStringWeight(s []byte) int64 {
 	return weight
 }
 
-func isFastHexByte(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+func parseFastHexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func parseFastHex2(hi, lo byte) (byte, bool) {
+	h, ok1 := parseFastHexNibble(hi)
+	l, ok2 := parseFastHexNibble(lo)
+	if !ok1 || !ok2 {
+		return 0, false
+	}
+	return (h << 4) | l, true
 }
 
 func hasASCIIPrefixFold(s []byte, prefix string) bool {
@@ -1160,22 +1164,95 @@ func matchDataURIBase64Prefix(s []byte) (int, bool) {
 	return 0, false
 }
 
+const dataURIMinWrappedSegmentLen = 32
+
+// consumeSingleLineBreak returns the byte width of one line break at s[i:]
+// (raw \r\n/\n/\r, JSON \r\n/\n/\r, double-escaped \\r\\n/\\n/\\r, or
+// percent-encoded %0D%0A/%0A/%0D), or 0 when s[i:] is not a line break.
+func consumeSingleLineBreak(s []byte, i int) int {
+	n := len(s)
+	if i >= n {
+		return 0
+	}
+	switch s[i] {
+	case '\r':
+		if i+1 < n && s[i+1] == '\n' {
+			return 2
+		}
+		return 1
+	case '\n':
+		return 1
+	case '\\':
+		if i+1 >= n {
+			return 0
+		}
+		switch s[i+1] {
+		case 'r':
+			if i+3 < n && s[i+2] == '\\' && s[i+3] == 'n' {
+				return 4
+			}
+			return 2
+		case 'n':
+			return 2
+		case '\\':
+			if i+2 >= n {
+				return 0
+			}
+			if s[i+2] == 'r' {
+				if i+5 < n && s[i+3] == '\\' && s[i+4] == '\\' && s[i+5] == 'n' {
+					return 6
+				}
+				return 3
+			}
+			if s[i+2] == 'n' {
+				return 3
+			}
+		}
+	case '%':
+		if i+2 < n {
+			if decoded, ok := parseFastHex2(s[i+1], s[i+2]); ok {
+				if decoded == '\r' {
+					if i+5 < n && s[i+3] == '%' {
+						if nextDec, ok2 := parseFastHex2(s[i+4], s[i+5]); ok2 && nextDec == '\n' {
+							return 6
+						}
+					}
+					return 3
+				}
+				if decoded == '\n' {
+					return 3
+				}
+			}
+		}
+	}
+	return 0
+}
+
 // scanDataURIBase64PayloadEnd consumes an opaque base64 payload after ";base64,"
-// including MIME/PEM line wraps (\n, \r, \\n, \\r), JSON-escaped slashes (\/, \\/),
-// URL percent-escapes (%XX), and sparse spaces (only when the entire string is the
-// data URI). Natural prose smuggled under a data URI fails the density check.
+// using local per-segment validation (never whole-payload average density):
+//   - Valid base64 bytes, JSON-escaped slashes (\/, \\/), and decoded percent-escapes
+//     (%XX whose decoded byte is itself a valid base64 char such as %2B/%2F/%3D)
+//     extend the current base64 segment; non-base64 escapes like %20 terminate.
+//   - Single line breaks (\r\n, \n, JSON/double-escaped, %0D%0A/%0A) are allowed
+//     between wrapped base64 segments ONLY when the preceding segment has at least
+//     dataURIMinWrappedSegmentLen base64 chars; consecutive blank lines, spaces, or
+//     short prose segments terminate immediately without consuming trailing text so
+//     any prose appended after a valid data URI remains billed in InputTokens.
 func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
 	i := start
 	n := len(s)
 	b64Chars := 0
-	wsBreaks := 0
-	usedSpace := false
-	inWS := false
+	segB64 := 0
+	lastValidEnd := start
+	lastValidB64 := 0
+	hadLineBreak := false
+	lastByteWasPad := false
 	for i < n {
 		ch := s[i]
 		if fastIsBlobLUT[ch] {
 			b64Chars++
-			inWS = false
+			segB64++
+			lastByteWasPad = ch == '='
 			i++
 			continue
 		}
@@ -1183,72 +1260,56 @@ func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
 			next := s[i+1]
 			if next == '/' {
 				b64Chars++
-				inWS = false
+				segB64++
+				lastByteWasPad = false
 				i += 2
 				continue
 			}
-			if next == '\\' && i+2 < n {
-				third := s[i+2]
-				if third == '/' {
-					b64Chars++
-					inWS = false
-					i += 3
-					continue
-				}
-				if third == 'n' || third == 'r' || third == 't' {
-					if !inWS && b64Chars > 0 {
-						wsBreaks++
-						inWS = true
-					}
-					i += 3
-					continue
-				}
-			}
-			if next == 'n' || next == 'r' || next == 't' {
-				if !inWS && b64Chars > 0 {
-					wsBreaks++
-					inWS = true
-				}
-				i += 2
+			if next == '\\' && i+2 < n && s[i+2] == '/' {
+				b64Chars++
+				segB64++
+				lastByteWasPad = false
+				i += 3
 				continue
 			}
-			break
 		}
-		if ch == '\t' || ch == '\n' || ch == '\r' {
-			if !inWS && b64Chars > 0 {
-				wsBreaks++
-				inWS = true
+		if ch == '%' && i+2 < n {
+			if decoded, ok := parseFastHex2(s[i+1], s[i+2]); ok && fastIsBlobLUT[decoded] {
+				b64Chars++
+				segB64++
+				lastByteWasPad = decoded == '='
+				i += 3
+				continue
 			}
-			i++
-			continue
 		}
-		if ch == ' ' {
-			usedSpace = true
-			if !inWS && b64Chars > 0 {
-				wsBreaks++
-				inWS = true
+		if step := consumeSingleLineBreak(s, i); step > 0 {
+			if segB64 < dataURIMinWrappedSegmentLen {
+				// Consecutive line break (\n\n) or short segment (e.g. prose line):
+				// stop and keep lastValidEnd before the break.
+				break
 			}
-			i++
-			continue
-		}
-		if ch == '%' && i+2 < n && isFastHexByte(s[i+1]) && isFastHexByte(s[i+2]) {
-			b64Chars++
-			inWS = false
-			i += 3
+			lastValidEnd = i
+			lastValidB64 = b64Chars
+			segB64 = 0
+			hadLineBreak = true
+			lastByteWasPad = false
+			i += step
 			continue
 		}
 		break
 	}
-	if b64Chars < opaqueBlobMinRun {
+	// Commit the trailing segment when it is the sole contiguous base64 run, a full
+	// wrapped segment (>= dataURIMinWrappedSegmentLen), or a padded final base64 line
+	// ending at end-of-string (i == n). Short unpadded trailing lines or trailing prose
+	// stay uncommitted at lastValidEnd so appended prose is always billed normally.
+	if segB64 > 0 && (!hadLineBreak || segB64 >= dataURIMinWrappedSegmentLen || (i == n && lastByteWasPad)) {
+		lastValidEnd = i
+		lastValidB64 = b64Chars
+	}
+	if lastValidB64 < opaqueBlobMinRun {
 		return start, false
 	}
-	if usedSpace && i != n {
-		return start, false
-	}
-	if wsBreaks > 0 && b64Chars/(wsBreaks+1) < 32 {
-		return start, false
-	}
-	return i, true
+	return lastValidEnd, true
 }
 
 func isWrappedBase64LineLen(segLen int) bool {

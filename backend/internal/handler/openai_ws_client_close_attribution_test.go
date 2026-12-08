@@ -67,6 +67,18 @@ func TestOpenAIWSIngressEndedByClient_ClientCancelDuringTurnIsNotAccountFailure(
 		"non-client context.Canceled while client WS context is still alive must not be treated as normal client close")
 }
 
+func TestOpenAIWSIngressEndedByClient_ExplicitDownstreamDisconnectMarkerIsNotAccountFailure(t *testing.T) {
+	// Downstream write failure in abandonTurn can surface before req.Context()
+	// finishes propagating cancellation. The explicit ErrOpenAIWSClientDisconnected
+	// marker still attributes it to the client without exempting bare upstream cancel.
+	clientWriteErr := fmt.Errorf("client left after an upstream error event: %w",
+		errors.Join(service.ErrOpenAIWSClientDisconnected, context.Canceled))
+	require.True(t, openAIWSIngressEndedByClient(context.Background(), nil, clientWriteErr))
+
+	bareUpstreamCancel := fmt.Errorf("read upstream websocket event: %w", context.Canceled)
+	require.False(t, openAIWSIngressEndedByClient(context.Background(), nil, bareUpstreamCancel))
+}
+
 // 既有行为不得回退：网关自己用 1000 收尾（inter-turn idle timeout 就是这条）
 // 原本就被认作正常关闭。
 func TestOpenAIWSIngressEndedByClient_GatewayNormalClosureStillRecognised(t *testing.T) {

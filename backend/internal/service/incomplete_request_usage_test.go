@@ -1092,4 +1092,74 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 		got := estimateRequestInputTokens(body)
 		require.Greater(t, got, 5000, "natural prose after data:;base64, must not bypass billing")
 	})
+
+	t.Run("percent_escape_only_extends_base64_for_valid_base64_bytes", func(t *testing.T) {
+		// Valid percent-encoded base64 (+ -> %2B, / -> %2F, = -> %3D) still folds.
+		validPctB64 := strings.NewReplacer("+", "%2B", "/", "%2F", "=", "%3D").Replace(makeWrappedBase64(21, 100_000, 0, ""))
+		validBody, err := json.Marshal(map[string]any{
+			"model": "gpt-5.4",
+			"input": "data:image/png;base64," + validPctB64,
+		})
+		require.NoError(t, err)
+		require.Less(t, estimateRequestInputTokens(validBody), 50)
+
+		// %20-encoded prose under data:;base64, must NEVER be treated as base64.
+		pctProse := strings.Repeat("hello%20world%20billing%20must%20count%20every%20token%20", 300)
+		pctProseBody, err := json.Marshal(map[string]any{
+			"model": "gpt-5.4",
+			"input": "data:text/plain;base64," + pctProse,
+		})
+		require.NoError(t, err)
+		require.Greater(t, estimateRequestInputTokens(pctProseBody), 3000, "%%20 must not extend base64 runs")
+
+		// Valid data URI followed by %20-encoded trailing prose folds only the blob and bills the prose.
+		mixedBody, err := json.Marshal(map[string]any{
+			"model": "gpt-5.4",
+			"input": "data:image/png;base64," + validPctB64 + "%20" + pctProse,
+		})
+		require.NoError(t, err)
+		mixedGot := estimateRequestInputTokens(mixedBody)
+		proseOnlyGot := estimateRequestInputTokens(pctProseBody)
+		require.InDelta(t, float64(proseOnlyGot), float64(mixedGot), 200, "trailing %%20 prose after valid data URI must still be billed: mixed=%d prose=%d", mixedGot, proseOnlyGot)
+	})
+
+	t.Run("trailing_prose_after_valid_data_uri_is_always_billed", func(t *testing.T) {
+		blobSingle := makeWrappedBase64(31, 150_000, 0, "")      // ~200 KB single-line base64
+		blobMIME76 := makeWrappedBase64(32, 150_000, 76, "\r\n") // ~200 KB 76-col wrapped base64
+		blobPEM64 := makeWrappedBase64(33, 150_001, 64, "\n")    // ~200 KB 64-col wrapped base64 ending with '='
+		prose := strings.Repeat("Please summarize the invoice line items and reconcile total tax amounts carefully. ", 300)
+		newlineWords := strings.Repeat("invoice\nsummary\nreconcile\ntotal\n", 400)
+
+		marshalInput := func(val string) []byte {
+			b, err := json.Marshal(map[string]any{"model": "gpt-5.4", "input": val})
+			require.NoError(t, err)
+			return b
+		}
+		proseBaseline := estimateRequestInputTokens(marshalInput(prose))
+		newlineBaseline := estimateRequestInputTokens(marshalInput(newlineWords))
+		require.Greater(t, proseBaseline, 3000)
+		require.Greater(t, newlineBaseline, 1500)
+
+		for _, tc := range []struct {
+			name     string
+			input    string
+			baseline int
+		}{
+			{"single_line_blob_plus_space_prose", "data:image/png;base64," + blobSingle + " " + prose, proseBaseline},
+			{"single_line_blob_plus_newline_prose", "data:image/png;base64," + blobSingle + "\n" + prose, proseBaseline},
+			{"mime76_blob_plus_newline_prose", "data:application/pdf;base64," + blobMIME76 + "\n" + prose, proseBaseline},
+			{"mime76_blob_plus_blank_line_prose", "data:application/pdf;base64," + blobMIME76 + "\n\n" + prose, proseBaseline},
+			{"pem64_padded_blob_plus_newline_prose", "data:image/png;base64," + blobPEM64 + "\n" + prose, proseBaseline},
+			{"single_line_blob_plus_newline_short_words", "data:image/png;base64," + blobSingle + "\n" + newlineWords, newlineBaseline},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := estimateRequestInputTokens(marshalInput(tc.input))
+				require.InDelta(t, float64(tc.baseline), float64(got), 200, "blob must fold while trailing prose stays billed: got=%d baseline=%d", got, tc.baseline)
+			})
+		}
+
+		// Pure wrapped base64 data URIs (both padded and unpadded) still fold cleanly.
+		require.Less(t, estimateRequestInputTokens(marshalInput("data:application/pdf;base64,"+blobMIME76)), 50)
+		require.Less(t, estimateRequestInputTokens(marshalInput("data:image/png;base64,"+blobPEM64)), 50)
+	})
 }

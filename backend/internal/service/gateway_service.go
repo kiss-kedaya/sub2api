@@ -826,6 +826,17 @@ type UpstreamFailoverError struct {
 	// AnthropicPassthrough 记录本次上游 HTTP 错误来自 Anthropic API Key 透传账号，
 	// 供 failover 耗尽时在分组未开启错误脱敏的前提下原样回传上游 JSON 错误体。
 	AnthropicPassthrough bool
+	// Cause optionally retains an underlying sentinel error (such as
+	// ErrUpstreamContextCanceled) for errors.Is inspection without altering
+	// legacy Error() formatting.
+	Cause error
+}
+
+func (e *UpstreamFailoverError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
 }
 
 func (e *UpstreamFailoverError) Error() string {

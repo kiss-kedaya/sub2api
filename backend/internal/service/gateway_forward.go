@@ -986,7 +986,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			if upstream.departedClient(err) {
 				return anthropicClientGoneResult(account, body, originalModel, mappedModel, false, startTime, resp), newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
-			return nil, normalizeNonClientCancelError(err)
+			return nil, normalizeAnthropicNonStreamingReadError(c, resp, err)
 		}
 		usage = nonStreamResult.ClaudeUsage
 		nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
@@ -1223,4 +1223,26 @@ func (s *GatewayService) isStickyAccountUpstreamRestricted(ctx context.Context, 
 		return false
 	}
 	return s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel)
+}
+
+// normalizeAnthropicNonStreamingReadError normalizes a non-client context.Canceled
+// read error on Anthropic/Bedrock/passthrough non-streaming paths. When nothing
+// has been written to the client yet, it returns an *UpstreamFailoverError
+// wrapping ErrUpstreamContextCanceled so the handler can transparently fail
+// over to another account instead of terminating with a raw non-failover error.
+func normalizeAnthropicNonStreamingReadError(c *gin.Context, resp *http.Response, err error) error {
+	normalized := normalizeNonClientCancelError(err)
+	if errors.Is(normalized, ErrUpstreamContextCanceled) && (c == nil || c.Writer == nil || !c.Writer.Written()) {
+		var headers http.Header
+		if resp != nil {
+			headers = resp.Header
+		}
+		return &UpstreamFailoverError{
+			StatusCode:      http.StatusBadGateway,
+			ResponseBody:    anthropicTransportFailoverBody,
+			ResponseHeaders: headers,
+			Cause:           normalized,
+		}
+	}
+	return normalized
 }

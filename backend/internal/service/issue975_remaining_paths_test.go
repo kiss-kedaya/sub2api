@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,8 +35,11 @@ func TestExportedClientDisconnectOriginHelpers(t *testing.T) {
 	dlGin.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(dlCtx)
 
 	require.False(t, IsClientContextEnded(liveCtx, liveGin))
+	require.False(t, IsGinClientContextEnded(liveGin))
 	require.True(t, IsClientContextEnded(canceledCtx, liveGin))
 	require.True(t, IsClientContextEnded(liveCtx, canceledGin))
+	require.True(t, IsGinClientContextEnded(canceledGin))
+	require.True(t, IsGinClientContextEnded(dlGin))
 
 	require.False(t, IsClientContextErrorMatch(liveCtx, liveGin, context.Canceled))
 	require.False(t, IsGinClientContextErrorMatch(liveGin, context.Canceled))
@@ -115,8 +119,24 @@ func TestGatewayForward_NonClientCancel_TransportAndNonStreaming(t *testing.T) {
 
 		res, fwdErr := svc.Forward(context.Background(), c, newAccount(), parsed)
 		require.Nil(t, res, "non-client non-streaming read cancel must stay unbilled")
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, fwdErr, &failoverErr, "pre-write non-client non-streaming cancel must return *UpstreamFailoverError")
+		require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 		require.ErrorIs(t, fwdErr, ErrUpstreamContextCanceled)
 		require.NotErrorIs(t, fwdErr, context.Canceled)
+	})
+
+	t.Run("non-streaming body read non-client cancel after downstream write does not fail over", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		c.String(http.StatusOK, "partial")
+
+		got := normalizeAnthropicNonStreamingReadError(c, &http.Response{Header: http.Header{}}, context.Canceled)
+		var failoverErr *UpstreamFailoverError
+		require.False(t, errors.As(got, &failoverErr))
+		require.ErrorIs(t, got, ErrUpstreamContextCanceled)
+		require.NotErrorIs(t, got, context.Canceled)
 	})
 
 	t.Run("non-streaming body read genuine client cancel keeps disconnect billing", func(t *testing.T) {
@@ -229,6 +249,8 @@ func TestGatewayBedrock_NonClientCancel_TransportAndNonStreaming(t *testing.T) {
 
 		res, fwdErr := svc.forwardBedrock(context.Background(), c, newBedrockAccount(), parsed, time.Now())
 		require.Nil(t, res)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, fwdErr, &failoverErr, "pre-write Bedrock non-client non-streaming cancel must return *UpstreamFailoverError")
 		require.ErrorIs(t, fwdErr, ErrUpstreamContextCanceled)
 		require.NotErrorIs(t, fwdErr, context.Canceled)
 	})
@@ -393,6 +415,23 @@ func TestOpenAIStreams_NonClientCancelZeroOutputUnbilled(t *testing.T) {
 		require.Zero(t, streamRes.usage.OutputTokens)
 	})
 
+	t.Run("newOpenAIRawStreamTruncatedFailoverError suppresses StreamEndedWithoutTerminal only on ErrUpstreamContextCanceled", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		account := &Account{ID: 9757, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		nonClientCancelErr := newOpenAIRawStreamTruncatedFailoverError(c, account, "req_raw_1", ErrUpstreamContextCanceled)
+		require.NotNil(t, nonClientCancelErr)
+		require.Equal(t, http.StatusBadGateway, nonClientCancelErr.StatusCode)
+		require.False(t, nonClientCancelErr.StreamEndedWithoutTerminal,
+			"non-client ErrUpstreamContextCanceled must not mark StreamEndedWithoutTerminal")
+
+		ordinaryTruncErr := newOpenAIRawStreamTruncatedFailoverError(c, account, "req_raw_2", ErrOpenAIUpstreamStreamTruncated)
+		require.NotNil(t, ordinaryTruncErr)
+		require.True(t, ordinaryTruncErr.StreamEndedWithoutTerminal,
+			"ordinary stream truncation must preserve StreamEndedWithoutTerminal=true")
+	})
+
 	t.Run("openAICompatStreamEnd skips StreamEndedWithoutTerminal on ErrUpstreamContextCanceled", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -505,4 +544,12 @@ func TestOpenAIWS_NonClientCancelNormalizedAndRetryable(t *testing.T) {
 		"non-client upstream cancel before downstream write must stay retryable")
 	require.False(t, isOpenAIWSIngressTurnRetryable(canceledCtx, turnErr),
 		"confirmed client cancel must not retry")
+
+	clientDisconnectErr := wrapOpenAIWSIngressTurnError(
+		"write_client",
+		errors.Join(ErrOpenAIWSClientDisconnected, context.Canceled),
+		false,
+	)
+	require.False(t, isOpenAIWSIngressTurnRetryable(context.Background(), clientDisconnectErr),
+		"explicit downstream WS disconnect marker must not retry even while request ctx is still live")
 }

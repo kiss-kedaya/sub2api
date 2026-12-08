@@ -1181,10 +1181,11 @@ func TestOpenAIImagesOAuthBodyReadTransportErrorFailover(t *testing.T) {
 
 func TestOpenAIImagesOAuthBodyReadErrorsNotMisclassified(t *testing.T) {
 	tests := []struct {
-		name string
-		err  error
+		name           string
+		err            error
+		clientCanceled bool
 	}{
-		{name: "context canceled", err: context.Canceled},
+		{name: "context canceled", err: context.Canceled, clientCanceled: true},
 		{name: "response too large", err: fmt.Errorf("%w: limit=1", ErrUpstreamResponseBodyTooLarge)},
 		{name: "semantic error", err: &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error", Code: "invalid_value", Message: "bad image request"}},
 	}
@@ -1193,19 +1194,41 @@ func TestOpenAIImagesOAuthBodyReadErrorsNotMisclassified(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			reqCtx := context.Background()
+			if tt.clientCanceled {
+				var cancel context.CancelFunc
+				reqCtx, cancel = context.WithCancel(reqCtx)
+				cancel()
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil).WithContext(reqCtx)
 			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
 			err := tt.err
 			if tt.name != "semantic error" && shouldClassifyOpenAIUpstreamStreamReadError(err, c.Request.Context()) {
 				err = newOpenAIUpstreamStreamReadError(err)
 			}
 
-			got := (&OpenAIGatewayService{}).handleOpenAIImagesOAuthResponseError(context.Background(), c, &Account{Platform: PlatformOpenAI}, "gpt-image-2", "", resp, OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c), err)
+			got := (&OpenAIGatewayService{}).handleOpenAIImagesOAuthResponseError(reqCtx, c, &Account{Platform: PlatformOpenAI}, "gpt-image-2", "", resp, OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c), err)
 			var failoverErr *UpstreamFailoverError
 			require.False(t, errors.As(got, &failoverErr))
 			require.ErrorIs(t, got, tt.err)
 		})
 	}
+
+	t.Run("non-client context canceled fails over and strips raw context.Canceled", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+		resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+		require.True(t, shouldClassifyOpenAIUpstreamStreamReadError(context.Canceled, c.Request.Context()))
+		classified := newOpenAIUpstreamStreamReadError(context.Canceled)
+		require.ErrorIs(t, classified, ErrUpstreamContextCanceled)
+		require.NotErrorIs(t, classified, context.Canceled)
+
+		got := (&OpenAIGatewayService{}).handleOpenAIImagesOAuthResponseError(context.Background(), c, &Account{Platform: PlatformOpenAI}, "gpt-image-2", "", resp, OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c), classified)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, got, &failoverErr)
+		require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	})
 }
 
 func TestOpenAIImagesOAuthTransportErrorAfterDownstreamWriteDoesNotFailover(t *testing.T) {

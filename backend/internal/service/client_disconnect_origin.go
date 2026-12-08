@@ -104,6 +104,12 @@ func IsClientContextEnded(ctx context.Context, c *gin.Context) bool {
 	return isClientContextEnded(ctx, c)
 }
 
+// IsGinClientContextEnded is the Gin-only sibling of IsClientContextEnded for
+// call sites that do not carry a separate context.Context.
+func IsGinClientContextEnded(c *gin.Context) bool {
+	return isClientContextEnded(ginRequestContext(c), c)
+}
+
 // IsClientContextErrorMatch reports whether err matches a confirmed client
 // context termination (never trusting bare context.Canceled or
 // context.DeadlineExceeded surfaced by an upstream transport while the client
