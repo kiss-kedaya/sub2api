@@ -248,7 +248,15 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 		if groupID > 0 {
 			current := groupCounts[groupID]
 			current.name = groupName
-			current.platform = groupPlatform
+			resolvedPlatform := strings.ToLower(strings.TrimSpace(groupPlatform))
+			if resolvedPlatform == "" || resolvedPlatform == "unknown" || resolvedPlatform == service.PlatformComposite {
+				if current.platform != "" && current.platform != "unknown" && current.platform != service.PlatformComposite {
+					resolvedPlatform = current.platform
+				} else if normMetricPlatform := strings.ToLower(strings.TrimSpace(platform)); normMetricPlatform != "" {
+					resolvedPlatform = normMetricPlatform
+				}
+			}
+			current.platform = resolvedPlatform
 			current.count += count
 			groupCounts[groupID] = current
 		}
@@ -1240,7 +1248,30 @@ func (r *channelMonitorV2Repository) loadChannelMonitorV2GroupInfo(ctx context.C
 	if len(groupIDs) == 0 {
 		return out, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id, COALESCE(name, ''), lower(COALESCE(NULLIF(TRIM(platform), ''), 'unknown')) FROM groups WHERE id = ANY($1) AND deleted_at IS NULL AND status = 'active'`, pq.Array(groupIDs))
+	// Resolve composite groups to their primary bound account's concrete platform
+	// so explicitly monitored composite groups (e.g. multi-upstream DeepSeek) still
+	// appear in the matrix when they have zero traffic in the active time window,
+	// matching usageLogEffectivePlatformExpr once traffic arrives.
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT g.id,
+		       COALESCE(g.name, ''),
+		       CASE
+		         WHEN lower(COALESCE(NULLIF(TRIM(g.platform), ''), 'unknown')) = 'composite' THEN
+		           COALESCE(
+		             (
+		               SELECT lower(NULLIF(TRIM(a.platform), ''))
+		               FROM account_groups ag
+		               JOIN accounts a ON a.id = ag.account_id
+		               WHERE ag.group_id = g.id AND a.deleted_at IS NULL
+		               ORDER BY CASE WHEN a.status = 'active' THEN 0 ELSE 1 END, ag.priority ASC, a.id ASC
+		               LIMIT 1
+		             ),
+		             'composite'
+		           )
+		         ELSE lower(COALESCE(NULLIF(TRIM(g.platform), ''), 'unknown'))
+		       END
+		FROM groups g
+		WHERE g.id = ANY($1) AND g.deleted_at IS NULL AND g.status = 'active'`, pq.Array(groupIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -2059,11 +2090,21 @@ func channelMonitorV2Where(filter service.ChannelMonitorV2Filter, cfg service.Ch
 }
 
 func channelMonitorV2EnabledPlatforms(cfg service.ChannelMonitorV2Config) []string {
-	out := []string{}
+	out := make([]string, 0, len(cfg.Platforms))
+	seen := make(map[string]struct{}, len(cfg.Platforms))
 	for _, p := range cfg.Platforms {
-		if p.Enabled {
-			out = append(out, p.Platform)
+		if !p.Enabled {
+			continue
 		}
+		name := strings.ToLower(strings.TrimSpace(p.Platform))
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
 	}
 	return out
 }

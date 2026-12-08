@@ -236,6 +236,74 @@ func TestChannelMonitorV2MatrixSeedsMiniMaxGroupWhenKnownPlatformsEnabled(t *tes
 	require.Equal(t, "MiniMax 官Key", accs[key].groupName)
 }
 
+func TestChannelMonitorV2LoadGroupInfoResolvesCompositePlatformAndNormalizesEnabledPlatforms(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &channelMonitorV2Repository{db: db}
+
+	mock.ExpectQuery(`SELECT g\.id,[\s\S]*WHEN lower\(COALESCE\(NULLIF\(TRIM\(g\.platform\), ''\), 'unknown'\)\) = 'composite'[\s\S]*FROM account_groups ag[\s\S]*FROM groups g[\s\S]*WHERE g\.id = ANY\(\$1\)`).
+		WithArgs(pq.Array([]int64{99, 200})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform"}).
+			AddRow(int64(99), "DeepSeek 官key", "deepseek").
+			AddRow(int64(200), "DS 混合分组", "deepseek"))
+
+	info, err := repo.loadChannelMonitorV2GroupInfo(context.Background(), []int64{99, 200})
+	require.NoError(t, err)
+	require.Equal(t, channelMonitorV2GroupInfo{name: "DeepSeek 官key", platform: "deepseek"}, info[99])
+	require.Equal(t, channelMonitorV2GroupInfo{name: "DS 混合分组", platform: "deepseek"}, info[200])
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: []service.ChannelMonitorV2PlatformConfig{
+			{Platform: " DeepSeek ", Enabled: true},
+		},
+		GroupIDs: []int64{99, 200},
+	}
+	accs := seedChannelMonitorV2MatrixAccumulators(
+		service.ChannelMonitorV2Filter{},
+		cfg,
+		service.ChannelMonitorV2GroupByPlatformGroup,
+		info,
+	)
+	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: service.PlatformDeepseek, groupID: 99})
+	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: service.PlatformDeepseek, groupID: 200})
+}
+
+func TestChannelMonitorV2GetDimensionsPreservesCompositeGroupResolvedPlatformWithTraffic(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &channelMonitorV2Repository{db: db}
+
+	start := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: 5 * time.Minute}
+	cfg := service.ChannelMonitorV2Config{
+		Enabled:   true,
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: service.PlatformDeepseek, Enabled: true}},
+		GroupIDs:  []int64{200},
+	}
+
+	mock.ExpectQuery(`SELECT usage_coverage_start`).
+		WillReturnRows(sqlmock.NewRows([]string{"u", "e", "d", "l", "b"}).AddRow(start, start, end, end, start))
+	mock.ExpectQuery(`SELECT m\.platform, COALESCE\(g\.name, ''\), lower\(COALESCE\(NULLIF\(TRIM\(g\.platform\), ''\), 'unknown'\)\), m\.group_id, m\.model`).
+		WillReturnRows(sqlmock.NewRows([]string{"platform", "group_name", "group_platform", "group_id", "model", "count"}).
+			AddRow("deepseek", "DS 混合分组", "composite", int64(200), "deepseek-v4", int64(42)))
+	mock.ExpectQuery(`SELECT g\.id, COALESCE\(g\.name, ''\)`).
+		WithArgs(pq.Array([]int64{200})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform"}).
+			AddRow(int64(200), "DS 混合分组", "deepseek"))
+
+	dims, err := repo.GetDimensions(context.Background(), filter, cfg)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, dims.Groups, 1)
+	require.Equal(t, int64(200), dims.Groups[0].ID)
+	require.Equal(t, service.PlatformDeepseek, dims.Groups[0].Platform)
+	require.Equal(t, int64(42), dims.Groups[0].RequestCount)
+}
+
 func TestChannelMonitorV2EmptyRestrictedScopeReturnsEmptyInventory(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -820,7 +888,7 @@ func TestChannelMonitorV2GetSnapshotAndMatrixStreamHistogramsWithTimeBucketKeys(
 				"bucket", "platform", "group_id", "group_name", "model",
 				"s", "e", "ua", "uat", "in", "out", "cc", "cr", "cfr", "cft", "ts", "tc", "ds", "dc",
 			}).AddRow(b1.In(plus8), "openai", int64(7), "vip", "", int64(100), int64(0), int64(0), int64(0), int64(100), int64(50), int64(0), int64(0), int64(0), int64(100), int64(40000), int64(100), int64(80000), int64(100)))
-		mock.ExpectQuery(`SELECT id, COALESCE\(name, ''\)`).
+		mock.ExpectQuery(`SELECT g\.id, COALESCE\(g\.name, ''\)`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform"}).AddRow(int64(7), "vip", "openai"))
 		mock.ExpectQuery(`SELECT h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = 0 AND h\.group_id > 0 GROUP BY h\.bucket_start,h\.platform,h\.group_id,h\.metric,h\.upper_bound_ms`).
 			WillReturnRows(sqlmock.NewRows([]string{"bucket", "platform", "group_id", "metric", "upper_bound_ms", "sample_count"}).

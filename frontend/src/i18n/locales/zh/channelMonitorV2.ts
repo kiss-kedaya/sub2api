@@ -104,6 +104,11 @@ export default {
       groupsSelected: '已选择 {count} 个分组',
       groupsAll: '全部分组',
       groupsEmpty: '没有可选择的分组',
+      disabledPlatformWarning: '已勾选的分组所属平台（{platforms}）当前未在上方「平台与模型」开启，开启前不会在渠道状态页显示。',
+      enableDisabledPlatforms: '一键开启对应平台',
+      groupBadgePlatformDisabled: '平台未开启',
+      groupBadgeInactive: '已停用',
+      groupBadgeExclusive: '专属',
       qualityTitle: '降智检测',
       qualityHint:
         '按分组开启降智检测：直接复用该组账号已有的定时检测计划结果，不额外发请求。疑似降智的号暂停调度，恢复后自动放回。开启后渠道状态和模型广场都会显示该分组的降智情况。',

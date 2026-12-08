@@ -254,6 +254,23 @@ func TestEnsureChannelMonitorV2KnownPlatformsAddsCNProviders(t *testing.T) {
 			require.False(t, p.Enabled)
 		}
 	}
+
+	// Mixed-case or whitespace-padded platform names from legacy configs normalize in place.
+	mixed := ChannelMonitorV2Config{
+		Platforms: []ChannelMonitorV2PlatformConfig{
+			{Platform: " DeepSeek ", Enabled: true, Models: []string{"deepseek-chat"}},
+		},
+	}
+	ensureChannelMonitorV2KnownPlatforms(&mixed)
+	deepseekCount := 0
+	for _, p := range mixed.Platforms {
+		if p.Platform == "deepseek" {
+			deepseekCount++
+			require.True(t, p.Enabled)
+			require.Equal(t, []string{"deepseek-chat"}, p.Models)
+		}
+	}
+	require.Equal(t, 1, deepseekCount)
 }
 
 func TestChannelMonitorV2GetConfigSurfacesKnownPlatforms(t *testing.T) {

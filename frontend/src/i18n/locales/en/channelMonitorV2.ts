@@ -106,6 +106,11 @@ export default {
       groupsSelected: '{count} groups selected',
       groupsAll: 'All groups',
       groupsEmpty: 'No groups available',
+      disabledPlatformWarning: 'Selected groups belong to disabled platforms ({platforms}) in "Platforms and models" above and will stay hidden on the channel status page until enabled.',
+      enableDisabledPlatforms: 'Enable platforms',
+      groupBadgePlatformDisabled: 'Platform off',
+      groupBadgeInactive: 'Inactive',
+      groupBadgeExclusive: 'Exclusive',
       qualityTitle: 'Degradation detection',
       qualityHint:
         'Enable per-group degradation detection: it reuses the results of the accounts’ existing scheduled test plans instead of sending extra probes. Suspected degraded accounts are paused and restored automatically. Once enabled, the group shows its degradation status in channel status and the model plaza.',
