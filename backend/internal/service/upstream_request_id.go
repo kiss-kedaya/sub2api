@@ -139,7 +139,7 @@ func sanitizeDetectedRequestIDSample(raw string) string {
 		if r < 0x20 || r == 0x7f {
 			continue
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 	}
 	cleaned := strings.TrimSpace(b.String())
 	if len(cleaned) > maxUsageUpstreamRequestIDLen {

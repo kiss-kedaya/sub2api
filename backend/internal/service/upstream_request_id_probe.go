@@ -71,16 +71,9 @@ func (s *AccountTestService) buildUpstreamRequestIDProbeRequest(ctx context.Cont
 	// 凭据完整时优先复用现有各平台模型列表构造器（保留 OAuth / 鉴权方案 / 账号自定义请求头）。
 	if req, err := s.buildUpstreamModelsRequest(ctx, account); err == nil {
 		return req, nil
-	} else {
-		var syncErr *UpstreamModelSyncError
+	} else if isUpstreamProbeURLValidationError(err) {
 		// 明确的地址/URL 校验失败直接暴露，不吞掉错误。
-		if isUpstreamProbeURLValidationError(err) {
-			return nil, err
-		}
-		if errorsAsUpstreamModelSyncError(err, &syncErr) && syncErr.Kind == UpstreamModelSyncErrorUpstream {
-			// OAuth 换取 access_token 失败等场景仍可尝试用平台默认端点探测（不附带无效凭据），
-			// 若仍失败则返回更直观的配置错误。
-		}
+		return nil, err
 	}
 	return s.buildFallbackUpstreamRequestIDProbeRequest(ctx, account)
 }
