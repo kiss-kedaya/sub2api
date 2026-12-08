@@ -5,6 +5,7 @@ export default {
     tabs: {
       subsites: '分站与域名',
       applications: '开通申请',
+      withdrawals: '提现审核',
       groups: '分销分组',
       selfOperated: '自营监管',
       ledger: '分润总账',
@@ -12,16 +13,18 @@ export default {
     },
     selfApplyConfig: {
       title: '自助开通申请门槛配置',
-      description: '配置主站用户自助申请开通分站的开关、提交后自动审核开关及「累充免开通费 / 余额付费开通」二选一门槛。',
+      description: '配置主站用户自助申请开通分站的开关、提交后自动审核开关、开通门槛及分站佣金最低提现门槛。',
       enabledLabel: '允许主站自助申请',
       autoApproveLabel: '提交后自动审核开通',
       autoApproveOnBadge: '自动审核 · 即时开通',
       autoApproveOffBadge: '需人工审核',
       minTotalRechargedLabel: '累充免开通费门槛 ($)',
       balanceFeeLabel: '未达标余额开通费 ($)',
+      minWithdrawalAmountLabel: '分站最低提现门槛 ($)',
       save: '保存门槛配置',
       saveSuccess: '自助开通配置已更新',
-      validationError: '累充门槛与余额开通费须为 0 至 1000000000 之间的有效数字'
+      validationError: '累充门槛与余额开通费须为 0 至 1000000000 之间的有效数字',
+      minWithdrawalValidationError: '分站最低提现门槛须为 1 至 100000 之间的有效数字'
     },
     cnameConfig: {
       title: '接入 CNAME 目标',
@@ -376,6 +379,123 @@ export default {
         confirmEnable: '确认启用',
         confirmDisable: '确认停用',
         success: '自营资源状态已更新'
+      }
+    },
+    withdrawals: {
+      empty: '暂无分站提现申请记录',
+      kpi: {
+        pending: '待审核申请',
+        approved: '审核通过待打款',
+        obligation: '待处理总额',
+        paidTotal: '累计已打款',
+        pendingCount: '{count} 笔待审',
+        approvedCount: '{count} 笔待打款',
+        obligationCount: '共 {count} 笔待人工结算',
+        paidHint: '历史已完成打款总额'
+      },
+      filters: {
+        statusAll: '全部状态',
+        methodAll: '全部收款方式',
+        subsiteIdPlaceholder: '分站 ID',
+        searchPlaceholder: '搜索提现单号、分站名、站长邮箱或收款地址...',
+        reset: '重置筛选',
+        emptyFiltered: '当前筛选条件下没有匹配的提现记录'
+      },
+      statuses: {
+        pending: '待审核',
+        approved: '待打款',
+        paid: '已打款',
+        rejected: '已拒绝',
+        cancelled: '已撤销'
+      },
+      methods: {
+        usdt: 'USDT 链上打款',
+        alipay: '支付宝收款码'
+      },
+      networks: {
+        trc20: 'TRC20',
+        erc20: 'ERC20',
+        bep20: 'BEP20',
+        polygon: 'Polygon',
+        solana: 'Solana'
+      },
+      networkFullNames: {
+        trc20: 'TRC20 (TRON)',
+        erc20: 'ERC20 (Ethereum)',
+        bep20: 'BEP20 (BNB Smart Chain)',
+        polygon: 'Polygon (PoS)',
+        solana: 'Solana (SPL)'
+      },
+      columns: {
+        request: '申请单号 & 时间',
+        subsite: '分站 & 站长',
+        amount: '提现金额',
+        payout: '收款方式 & 快照',
+        status: '状态',
+        actions: '操作'
+      },
+      actions: {
+        reviewAndPay: '审核 / 打款',
+        viewDetails: '查看详情',
+        scanOrView: '扫码 / 查看',
+        copyRequestNo: '复制申请单号',
+        copyAddress: '复制收款地址',
+        copyReference: '复制流水号',
+        copySha256: '复制指纹',
+        copied: '已复制',
+        downloadQr: '下载原图',
+        retryQr: '重试加载'
+      },
+      modal: {
+        titleReview: '提现审核与人工打款',
+        titleDetail: '提现申请详情',
+        amountLabel: '本次应打款金额',
+        submittedAt: '提交于 {time}',
+        snapshotTitle: '收款目标快照',
+        snapshotImmutableHint: '提交时已锁定，不受站长后续修改影响',
+        usdtChainWarningTitle: '请务必核对链网络：{network}',
+        usdtChainWarningDesc: '请务必核对链网络后再转账，错链不可找回。核对地址首尾字符与金额无误后执行打款。',
+        usdtAddressLabel: '收款钱包地址',
+        usdtLabelField: '钱包备注',
+        alipayRecipientLabel: '收款人 / 备注名称',
+        alipayRecipientFallback: '未填写收款人备注',
+        alipayShaLabel: '原图 SHA-256 指纹',
+        alipayScanHint: '请使用支付宝扫描上方高清收款码完成人工转账，核对金额无误后回填转账单号并标记已打款。',
+        alipayQrAlt: '支付宝收款码快照',
+        alipayQrMissing: '该提现记录未包含收款码图片快照',
+        alipayQrLoadError: '收款码加载失败，请检查网络或重试',
+        ownerNoteLabel: '站长申请备注',
+        actionSectionTitle: '审核与打款操作',
+        modePayApproved: '确认已手动打款',
+        modeApproveOnly: '审核通过并锁定待打款',
+        modeReject: '拒绝并退回佣金',
+        modeRejectApproved: '确认未打款并退回佣金',
+        claimedByOtherNotice: '该笔申请已由管理员 {admin} 锁定处理中，仅锁定人可执行确认打款或退回操作。',
+        modePayApprovedDesc: '该笔申请已由您锁定（站长不可撤销）。完成线下/链上人工转账后，请回填流水号或 TxHash 并确认结案。',
+        modeApproveOnlyDesc: '先审核通过并锁定该笔提现（防止打款期间站长撤销或他人重复处理），锁定后再按快照信息执行人工打款。',
+        rejectWarning: '拒绝后冻结的提现金额将立即原路退回分站可提现佣金（若分站存在欠款，将按账本规则优先冲抵欠款）。',
+        payoutReferenceLabel: '打款流水号 / 链上 TxHash（推荐填写）',
+        payoutReferencePlaceholder: '例如：链上交易哈希或支付宝转账流水号，站长可在记录中核对',
+        adminNoteLabel: '管理员内部备注（可选）',
+        adminNotePlaceholder: '仅管理员可见的审核或打款备忘',
+        rejectReasonLabel: '拒绝原因（必填，站长可见）',
+        rejectReasonPlaceholder: '请清晰说明拒绝原因（如收款码模糊无法识别、链地址核验异常等）',
+        rejectReasonRequired: '请填写拒绝原因后再提交',
+        confirmMarkPaid: '确认已手动打款',
+        confirmApproveOnly: '审核通过并锁定待打款',
+        confirmReject: '确认拒绝并退回佣金',
+        auditTitle: '审核与结算记录',
+        reviewedBy: '审核锁定人',
+        reviewedAt: '锁定时间',
+        paidBy: '打款确认人',
+        paidAt: '打款时间',
+        payoutReferenceValue: '打款流水号 / TxHash',
+        adminNoteValue: '管理员备注',
+        rejectReasonValue: '拒绝原因',
+        noReference: '未填写流水号',
+        approveSuccess: '已审核通过并锁定待打款，现可安全执行人工打款',
+        markPaidSuccess: '已确认打款完成',
+        rejectSuccess: '已拒绝申请并将冻结佣金退回分站钱包'
       }
     }
   }

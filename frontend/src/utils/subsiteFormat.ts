@@ -167,6 +167,29 @@ export function formatSubsiteUsd(value: number | null | undefined, digits = 2): 
   return `$${num.toFixed(digits)}`
 }
 
+/**
+ * Formats a USD amount showing at least 2 decimal places while preserving
+ * up to 8 significant fractional digits so manual payout amounts never hide
+ * sub-cent precision.
+ */
+export function formatSubsiteExactUsd(value: number | string | null | undefined): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      const [intPart, fracPart = ''] = trimmed.split('.')
+      const clipped = fracPart.slice(0, 8).replace(/0+$/, '')
+      const padded = clipped.length >= 2 ? clipped : clipped.padEnd(2, '0')
+      return `$${intPart}.${padded}`
+    }
+  }
+  const num = Number(value ?? 0)
+  if (!Number.isFinite(num)) return '$0.00'
+  const canonical = Number(num.toPrecision(12))
+  const fixed8 = canonical.toFixed(8)
+  const trimmed = fixed8.replace(/(\.\d{2,}?)0+$/, '$1')
+  return `$${trimmed}`
+}
+
 export function formatSubsiteRate(value: number | null | undefined): string {
   const num = Number(value ?? 0)
   if (!Number.isFinite(num)) return '0.00x'

@@ -148,6 +148,19 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.GET("/commission-ledger", heavy, h.SubsiteAdmin.ListCommissionLedger)
 	group.POST("/commission/transfer-to-balance", stepUp, h.SubsiteAdmin.TransferCommissionToBalance)
 
+	// Payout Account & Commission Withdrawals
+	// Payout-account routes intentionally omit SubsiteOwnerStepUpMiddleware so owners
+	// without 2FA can verify edits via purpose-isolated Email Code inside the service gate.
+	group.GET("/payout-account", h.SubsiteAdmin.GetPayoutAccount)
+	group.GET("/payout-account/alipay-qr", h.SubsiteAdmin.GetPayoutAlipayQR)
+	group.POST("/payout-account/send-verify-code", heavy, h.SubsiteAdmin.SendPayoutVerifyCode)
+	group.PUT("/payout-account", h.SubsiteAdmin.UpdatePayoutAccount)
+	group.POST("/payout-account/alipay-qr", h.SubsiteAdmin.UploadPayoutAlipayQR)
+	group.GET("/withdrawals", heavy, h.SubsiteAdmin.ListWithdrawals)
+	group.POST("/withdrawals", stepUp, h.SubsiteAdmin.CreateWithdrawal)
+	group.POST("/withdrawals/:id/cancel", h.SubsiteAdmin.CancelWithdrawal)
+	group.GET("/withdrawals/:id/alipay-qr", h.SubsiteAdmin.GetWithdrawalAlipayQR)
+
 	// Subsite-Scoped Redeem Codes & Direct Transfers
 	group.GET("/redeem-codes", h.SubsiteAdmin.ListRedeemCodes)
 	group.POST("/redeem-codes", stepUp, h.SubsiteAdmin.CreateRedeemCodes)

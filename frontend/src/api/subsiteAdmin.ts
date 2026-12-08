@@ -21,7 +21,7 @@ import type {
   UpdateChannelRequest
 } from './admin/channels'
 import type { AdminUsageStatsResponse, SimpleApiKey } from './admin/usage'
-import type { TicketAttachment } from './tickets'
+import { newClientID, type TicketAttachment } from './tickets'
 import type {
   AdminUsageLog,
   ClaudeModel,
@@ -78,6 +78,8 @@ export interface SubsiteWallet {
   total_earned: number
   debt_balance: number
   owner_balance: number
+  pending_withdrawal?: number
+  total_withdrawn?: number
 }
 
 export interface SubsiteOverviewStats {
@@ -2304,6 +2306,239 @@ export async function batchUpdateAnnouncements(
   return data
 }
 
+export type SubsiteUsdtNetwork = 'trc20' | 'erc20' | 'bep20' | 'polygon' | 'solana'
+export type SubsitePayoutMethod = 'usdt' | 'alipay'
+export type SubsiteWithdrawalStatus = 'pending' | 'approved' | 'paid' | 'rejected' | 'cancelled'
+export type SubsitePayoutVerifyMethod = 'email_code' | 'totp' | 'passkey'
+
+export interface SubsitePayoutVerificationInfo {
+  owner_email_masked: string
+  email_available: boolean
+  totp_enabled: boolean
+  passkey_enabled: boolean
+}
+
+export interface SubsitePayoutAccount {
+  usdt_configured: boolean
+  usdt_network: SubsiteUsdtNetwork | ''
+  usdt_address: string
+  usdt_label: string
+  usdt_version?: string
+  alipay_configured: boolean
+  alipay_account_name: string
+  alipay_qr_mime?: string
+  alipay_qr_sha256?: string
+  alipay_qr_width?: number
+  alipay_qr_height?: number
+  alipay_qr_updated_at?: string | null
+  alipay_version?: string
+  last_verified_method?: string
+  last_verified_at?: string | null
+  updated_at?: string | null
+  verification: SubsitePayoutVerificationInfo
+}
+
+export interface SendSubsitePayoutVerifyCodeResponse {
+  cooldown_seconds: number
+  expires_in_seconds: number
+  masked_email: string
+}
+
+export interface UpdateSubsitePayoutAccountRequest {
+  usdt_network?: SubsiteUsdtNetwork | ''
+  usdt_address?: string
+  usdt_label?: string
+  clear_usdt?: boolean
+  alipay_account_name?: string
+  clear_alipay_qr?: boolean
+  verify_method: SubsitePayoutVerifyMethod
+  verify_code?: string
+}
+
+export interface UploadSubsitePayoutAlipayQRRequest {
+  file: File
+  alipay_account_name?: string
+  verify_method: SubsitePayoutVerifyMethod
+  verify_code?: string
+}
+
+export interface SubsiteWithdrawalItem {
+  id: number
+  request_no: string
+  subsite_id: number
+  subsite_name?: string
+  owner_user_id: number
+  owner_email?: string
+  owner_username?: string
+  amount: number
+  payout_method: SubsitePayoutMethod
+  snapshot_usdt_network?: SubsiteUsdtNetwork | ''
+  snapshot_usdt_address?: string
+  snapshot_usdt_label?: string
+  snapshot_alipay_account_name?: string
+  has_snapshot_alipay_qr: boolean
+  snapshot_alipay_qr_mime?: string
+  snapshot_alipay_qr_sha256?: string
+  owner_note?: string
+  status: SubsiteWithdrawalStatus
+  reviewed_by?: number | null
+  reviewed_by_email?: string
+  reviewed_at?: string | null
+  paid_by?: number | null
+  paid_by_email?: string
+  paid_at?: string | null
+  payout_reference?: string
+  reject_reason?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SubsiteWithdrawalSummary {
+  available_commission: number
+  frozen_commission: number
+  pending_withdrawal: number
+  total_withdrawn: number
+  debt_balance: number
+  min_withdrawal_amount: number
+  pending_count: number
+}
+
+export interface SubsiteWithdrawalListParams {
+  page?: number
+  page_size?: number
+  status?: SubsiteWithdrawalStatus | ''
+  payout_method?: SubsitePayoutMethod | ''
+  search?: string
+}
+
+export interface SubsiteWithdrawalListResponse {
+  items: SubsiteWithdrawalItem[]
+  total: number
+  page: number
+  page_size: number
+  pages: number
+  summary: SubsiteWithdrawalSummary
+}
+
+export interface CreateSubsiteWithdrawalRequest {
+  amount: number
+  payout_method: SubsitePayoutMethod
+  owner_note?: string
+  idempotency_key?: string
+  expected_payout_version?: string
+}
+
+export interface SubsiteWithdrawalMutationResponse {
+  withdrawal: SubsiteWithdrawalItem
+  wallet: SubsiteWallet
+}
+
+export async function getSubsitePayoutAccount(): Promise<SubsitePayoutAccount> {
+  const { data } = await apiClient.get<SubsitePayoutAccount>('/subsite-admin/payout-account')
+  return data
+}
+
+export async function sendSubsitePayoutVerifyCode(): Promise<SendSubsitePayoutVerifyCodeResponse> {
+  const { data } = await apiClient.post<SendSubsitePayoutVerifyCodeResponse>(
+    '/subsite-admin/payout-account/send-verify-code',
+  )
+  return data
+}
+
+export async function updateSubsitePayoutAccount(
+  payload: UpdateSubsitePayoutAccountRequest,
+): Promise<SubsitePayoutAccount> {
+  const { data } = await apiClient.put<SubsitePayoutAccount>(
+    '/subsite-admin/payout-account',
+    payload,
+  )
+  return data
+}
+
+export async function uploadSubsitePayoutAlipayQR(
+  payload: UploadSubsitePayoutAlipayQRRequest,
+  signal?: AbortSignal,
+): Promise<SubsitePayoutAccount> {
+  const form = new FormData()
+  form.append('file', payload.file)
+  if (payload.alipay_account_name !== undefined) {
+    form.append('alipay_account_name', payload.alipay_account_name)
+  }
+  form.append('verify_method', payload.verify_method)
+  if (payload.verify_code !== undefined && payload.verify_code.trim() !== '') {
+    form.append('verify_code', payload.verify_code.trim())
+  }
+  const { data } = await apiClient.post<SubsitePayoutAccount>(
+    '/subsite-admin/payout-account/alipay-qr',
+    form,
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      signal,
+    },
+  )
+  return data
+}
+
+export async function fetchSubsitePayoutAlipayQRBlob(
+  signal?: AbortSignal,
+  expectedSha256?: string,
+): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>('/subsite-admin/payout-account/alipay-qr', {
+    responseType: 'blob',
+    ...(expectedSha256 ? { params: { sha256: expectedSha256 } } : {}),
+    signal,
+  })
+  return data
+}
+
+export async function listSubsiteWithdrawals(
+  params?: SubsiteWithdrawalListParams,
+): Promise<SubsiteWithdrawalListResponse> {
+  const { data } = await apiClient.get<SubsiteWithdrawalListResponse>('/subsite-admin/withdrawals', {
+    params,
+  })
+  return data
+}
+
+export async function createSubsiteWithdrawal(
+  payload: CreateSubsiteWithdrawalRequest,
+): Promise<SubsiteWithdrawalMutationResponse> {
+  const key = payload.idempotency_key?.trim() || newClientID()
+  const body: CreateSubsiteWithdrawalRequest = {
+    amount: payload.amount,
+    payout_method: payload.payout_method,
+    ...(payload.owner_note?.trim() ? { owner_note: payload.owner_note.trim() } : {}),
+    ...(payload.expected_payout_version?.trim()
+      ? { expected_payout_version: payload.expected_payout_version.trim() }
+      : {}),
+    idempotency_key: key,
+  }
+  const { data } = await apiClient.post<SubsiteWithdrawalMutationResponse>(
+    '/subsite-admin/withdrawals',
+    body,
+    { headers: { 'Idempotency-Key': key } },
+  )
+  return data
+}
+
+export async function cancelSubsiteWithdrawal(id: number): Promise<SubsiteWithdrawalMutationResponse> {
+  const { data } = await apiClient.post<SubsiteWithdrawalMutationResponse>(
+    `/subsite-admin/withdrawals/${id}/cancel`,
+  )
+  return data
+}
+
+export async function fetchSubsiteWithdrawalAlipayQRBlob(
+  id: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/subsite-admin/withdrawals/${id}/alipay-qr`, {
+    responseType: 'blob',
+    signal,
+  })
+  return data
+}
+
 export const subsiteAdminAPI = {
   getOverview,
   getBrand,
@@ -2420,6 +2655,15 @@ export const subsiteAdminAPI = {
   updateSecurityOAuth,
   updateSecuritySMTP,
   testSecuritySMTP,
+  getSubsitePayoutAccount,
+  sendSubsitePayoutVerifyCode,
+  updateSubsitePayoutAccount,
+  uploadSubsitePayoutAlipayQR,
+  fetchSubsitePayoutAlipayQRBlob,
+  listSubsiteWithdrawals,
+  createSubsiteWithdrawal,
+  cancelSubsiteWithdrawal,
+  fetchSubsiteWithdrawalAlipayQRBlob,
 }
 
 export default subsiteAdminAPI

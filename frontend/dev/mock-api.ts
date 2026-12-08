@@ -1383,6 +1383,24 @@ export function createMockApi(now = new Date()) {
     exportSubsiteUsageCsv(query: URLSearchParams) {
       return subsiteMock.exportUsageCsv(query)
     },
+    uploadSubsitePayoutAlipayQR(input: {
+      mime: string
+      sha256: string
+      width: number
+      height: number
+      alipay_account_name?: string
+      verify_method: string
+      verify_code?: string
+      blobKey: string
+    }) {
+      return subsiteMock.uploadPayoutAlipayQR(input)
+    },
+    getSubsitePayoutAlipayQRKey() {
+      return subsiteMock.getOwnerPayoutAlipayQRKey()
+    },
+    getSubsiteWithdrawalAlipayQRKey(id: number, isAdmin: boolean) {
+      return subsiteMock.getWithdrawalAlipayQRKey(id, isAdmin)
+    },
     downloadInvoice(id: number, admin = false, _format = 'pdf') {
       const found = demoInvoices.find(
         item => Number(item.id) === id && (admin || Number(item.user_id) === data.user.id),

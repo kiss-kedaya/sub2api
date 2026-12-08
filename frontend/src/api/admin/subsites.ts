@@ -26,6 +26,7 @@ export interface AdminSubsiteConfig {
   auto_approve?: boolean
   min_total_recharged?: number
   balance_fee?: number
+  min_withdrawal_amount?: number
 }
 
 export interface UpdateAdminSubsiteConfigRequest {
@@ -34,6 +35,7 @@ export interface UpdateAdminSubsiteConfigRequest {
   auto_approve?: boolean
   min_total_recharged?: number
   balance_fee?: number
+  min_withdrawal_amount?: number
 }
 
 export interface AdminSubsiteApplicationsParams {
@@ -69,6 +71,8 @@ export interface AdminSubsiteItem {
   downstream_users_count: number
   available_commission: number
   frozen_commission: number
+  pending_withdrawal?: number
+  total_withdrawn?: number
   total_earned: number
   debt_balance: number
   created_at: string
@@ -447,6 +451,136 @@ export async function updateSelfOperatedAccountStatus(
   return data
 }
 
+// ==================== Commission Withdrawals Review & Manual Payout ====================
+
+export type AdminSubsiteUsdtNetwork = 'trc20' | 'erc20' | 'bep20' | 'polygon' | 'solana'
+export type AdminSubsitePayoutMethod = 'usdt' | 'alipay'
+export type AdminSubsiteWithdrawalStatus = 'pending' | 'approved' | 'paid' | 'rejected' | 'cancelled'
+
+export interface AdminSubsiteWithdrawalItem {
+  id: number
+  request_no: string
+  subsite_id: number
+  subsite_name?: string
+  owner_user_id: number
+  owner_email?: string
+  owner_username?: string
+  amount: number
+  payout_method: AdminSubsitePayoutMethod
+  snapshot_usdt_network?: AdminSubsiteUsdtNetwork | ''
+  snapshot_usdt_address?: string
+  snapshot_usdt_label?: string
+  snapshot_alipay_account_name?: string
+  has_snapshot_alipay_qr: boolean
+  snapshot_alipay_qr_mime?: string
+  snapshot_alipay_qr_sha256?: string
+  owner_note?: string
+  status: AdminSubsiteWithdrawalStatus
+  reviewed_by?: number | null
+  reviewed_by_email?: string
+  reviewed_at?: string | null
+  paid_by?: number | null
+  paid_by_email?: string
+  paid_at?: string | null
+  payout_reference?: string
+  admin_note?: string
+  reject_reason?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AdminSubsiteWithdrawalSummary {
+  pending_count: number
+  approved_count: number
+  pending_amount: number
+  approved_amount: number
+  paid_total_amount: number
+}
+
+export interface AdminSubsiteWithdrawalListResponse {
+  items: AdminSubsiteWithdrawalItem[]
+  total: number
+  page: number
+  page_size: number
+  pages: number
+  summary: AdminSubsiteWithdrawalSummary
+}
+
+export interface AdminSubsiteWithdrawalsParams {
+  page?: number
+  page_size?: number
+  status?: string
+  payout_method?: string
+  subsite_id?: number
+  search?: string
+}
+
+export interface ApproveAdminSubsiteWithdrawalPayload {
+  admin_note?: string
+  mark_paid?: boolean
+  payout_reference?: string
+}
+
+export interface MarkAdminSubsiteWithdrawalPaidPayload {
+  payout_reference?: string
+  admin_note?: string
+}
+
+export interface RejectAdminSubsiteWithdrawalPayload {
+  reject_reason: string
+  admin_note?: string
+}
+
+export async function listAdminSubsiteWithdrawals(
+  params?: AdminSubsiteWithdrawalsParams,
+): Promise<AdminSubsiteWithdrawalListResponse> {
+  const { data } = await apiClient.get<AdminSubsiteWithdrawalListResponse>(
+    '/admin/subsites/withdrawals',
+    { params },
+  )
+  return data
+}
+
+export async function fetchAdminSubsiteWithdrawalAlipayQRBlob(id: number): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/admin/subsites/withdrawals/${id}/alipay-qr`, {
+    responseType: 'blob',
+  })
+  return data
+}
+
+export async function approveAdminSubsiteWithdrawal(
+  id: number,
+  payload?: ApproveAdminSubsiteWithdrawalPayload,
+): Promise<AdminSubsiteWithdrawalItem> {
+  const { data } = await apiClient.post<AdminSubsiteWithdrawalItem>(
+    `/admin/subsites/withdrawals/${id}/approve`,
+    payload ?? {},
+  )
+  return data
+}
+
+export async function markAdminSubsiteWithdrawalPaid(
+  id: number,
+  payload?: MarkAdminSubsiteWithdrawalPaidPayload,
+): Promise<AdminSubsiteWithdrawalItem> {
+  const { data } = await apiClient.post<AdminSubsiteWithdrawalItem>(
+    `/admin/subsites/withdrawals/${id}/mark-paid`,
+    payload ?? {},
+  )
+  return data
+}
+
+export async function rejectAdminSubsiteWithdrawal(
+  id: number,
+  payload: RejectAdminSubsiteWithdrawalPayload,
+): Promise<AdminSubsiteWithdrawalItem> {
+  const { data } = await apiClient.post<AdminSubsiteWithdrawalItem>(
+    `/admin/subsites/withdrawals/${id}/reject`,
+    payload,
+  )
+  return data
+}
+
 export const subsitesAPI = {
   getConfig: getSubsiteConfig,
   updateConfig: updateSubsiteConfig,
@@ -476,6 +610,11 @@ export const subsitesAPI = {
   updateSelfOperatedGroupStatus,
   listSelfOperatedAccounts,
   updateSelfOperatedAccountStatus,
+  listWithdrawals: listAdminSubsiteWithdrawals,
+  fetchWithdrawalAlipayQRBlob: fetchAdminSubsiteWithdrawalAlipayQRBlob,
+  approveWithdrawal: approveAdminSubsiteWithdrawal,
+  markWithdrawalPaid: markAdminSubsiteWithdrawalPaid,
+  rejectWithdrawal: rejectAdminSubsiteWithdrawal,
 }
 
 export default subsitesAPI

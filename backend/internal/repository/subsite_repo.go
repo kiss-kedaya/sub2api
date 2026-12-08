@@ -1568,6 +1568,7 @@ func (r *subsiteRepository) GetWalletBySubsiteID(ctx context.Context, subsiteID 
 		`SELECT subsite_id,
 		        frozen_commission::double precision,
 		        available_commission::double precision,
+		        pending_withdrawal::double precision,
 		        total_earned::double precision,
 		        total_withdrawn::double precision,
 		        debt_balance::double precision,
@@ -1575,7 +1576,7 @@ func (r *subsiteRepository) GetWalletBySubsiteID(ctx context.Context, subsiteID 
 		   FROM subsite_wallets
 		  WHERE subsite_id = $1`,
 		subsiteID,
-	).Scan(&w.SubsiteID, &w.FrozenCommission, &w.AvailableCommission, &w.TotalEarned, &w.TotalWithdrawn, &w.DebtBalance, &w.UpdatedAt)
+	).Scan(&w.SubsiteID, &w.FrozenCommission, &w.AvailableCommission, &w.PendingWithdrawal, &w.TotalEarned, &w.TotalWithdrawn, &w.DebtBalance, &w.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return &service.SubsiteWallet{SubsiteID: subsiteID}, nil
@@ -3774,6 +3775,7 @@ func (r *subsiteRepository) GetDashboardSummary(ctx context.Context, subsiteID i
 	}
 	summary.FrozenCommission = wallet.FrozenCommission
 	summary.AvailableCommission = wallet.AvailableCommission
+	summary.PendingWithdrawal = wallet.PendingWithdrawal
 	summary.TotalEarned = wallet.TotalEarned
 	summary.TotalWithdrawn = wallet.TotalWithdrawn
 	summary.DebtBalance = wallet.DebtBalance
@@ -6244,7 +6246,8 @@ func (r *subsiteRepository) GetWalletsBySubsiteIDs(ctx context.Context, subsiteI
 	}
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT subsite_id, frozen_commission::double precision, available_commission::double precision,
-		        total_earned::double precision, total_withdrawn::double precision, debt_balance::double precision, updated_at
+		        pending_withdrawal::double precision, total_earned::double precision,
+		        total_withdrawn::double precision, debt_balance::double precision, updated_at
 		   FROM subsite_wallets WHERE subsite_id = ANY($1)`,
 		pq.Array(subsiteIDs),
 	)
@@ -6254,7 +6257,7 @@ func (r *subsiteRepository) GetWalletsBySubsiteIDs(ctx context.Context, subsiteI
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var w service.SubsiteWallet
-		if err := rows.Scan(&w.SubsiteID, &w.FrozenCommission, &w.AvailableCommission, &w.TotalEarned, &w.TotalWithdrawn, &w.DebtBalance, &w.UpdatedAt); err != nil {
+		if err := rows.Scan(&w.SubsiteID, &w.FrozenCommission, &w.AvailableCommission, &w.PendingWithdrawal, &w.TotalEarned, &w.TotalWithdrawn, &w.DebtBalance, &w.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out[w.SubsiteID] = w

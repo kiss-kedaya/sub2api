@@ -200,6 +200,9 @@ var subsiteAuditForbiddenKeys = map[string]struct{}{
 	"access_token":     {},
 	"private_key":      {},
 	"verify_token_raw": {},
+	"verify_code":      {},
+	"email_code":       {},
+	"admin_note":       {},
 }
 
 func sanitizeSubsiteAuditDetail(in map[string]any) map[string]any {

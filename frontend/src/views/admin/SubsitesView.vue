@@ -179,7 +179,7 @@
           <p class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.description') }}</p>
 
           <form
-            class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end"
+            class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] lg:items-end"
             @submit.prevent="handleSaveSelfApplyConfig"
           >
             <UFormField :label="t('admin.subsites.selfApplyConfig.minTotalRechargedLabel')">
@@ -205,6 +205,23 @@
                 step="any"
                 class="w-full"
                 data-testid="admin-self-apply-balance-fee-input"
+              >
+                <template #leading>
+                  <span class="text-xs text-muted">$</span>
+                </template>
+              </UInput>
+            </UFormField>
+
+            <UFormField :label="t('admin.subsites.selfApplyConfig.minWithdrawalAmountLabel')">
+              <UInput
+                v-model="selfApplyForm.min_withdrawal_amount"
+                type="number"
+                min="1"
+                max="100000"
+                step="0.01"
+                class="w-full"
+                data-testid="admin-self-apply-min-withdrawal-input"
+                @update:model-value="minWithdrawalDirty = true"
               >
                 <template #leading>
                   <span class="text-xs text-muted">$</span>
@@ -634,6 +651,15 @@
             @update:pageSize="handleApplicationsPageSizeChange"
           />
         </div>
+      </section>
+
+      <!-- ==================== TAB 2B: WITHDRAWAL REVIEWS & MANUAL PAYOUT ==================== -->
+      <section v-show="activeTab === 'withdrawals'" data-testid="admin-panel-withdrawals">
+        <AdminSubsiteWithdrawalsPanel
+          ref="adminWithdrawalsPanelRef"
+          :visible="activeTab === 'withdrawals'"
+          @pending-count-change="pendingWithdrawalsCount = $event"
+        />
       </section>
 
       <!-- ==================== TAB 3: DISTRIBUTABLE GROUPS & FLOOR RATES ==================== -->
@@ -2078,6 +2104,7 @@ import PageToolbar from '@/components/layout/PageToolbar.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import AdminSelfOperatedPanel from '@/components/admin/subsites/AdminSelfOperatedPanel.vue'
+import AdminSubsiteWithdrawalsPanel from '@/components/admin/subsite/AdminSubsiteWithdrawalsPanel.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -2099,6 +2126,7 @@ import {
   type AdminSubsiteSecurityActionMode,
   type AdminSubsiteSecurityScope,
   type BatchDistributableGroupItem,
+  type UpdateAdminSubsiteConfigRequest,
 } from '@/api/admin/subsites'
 import type {
   SubsiteAuditLogItem,
@@ -2126,7 +2154,7 @@ import {
   toGroupPlatform,
 } from '@/utils/subsiteFormat'
 
-type AdminTab = 'subsites' | 'applications' | 'groups' | 'selfOperated' | 'ledger' | 'audit'
+type AdminTab = 'subsites' | 'applications' | 'withdrawals' | 'groups' | 'selfOperated' | 'ledger' | 'audit'
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
@@ -2155,10 +2183,26 @@ function auditTargetLabel(targetType: string | null | undefined): string {
 const activeTab = ref<AdminTab>('subsites')
 const refreshing = ref(false)
 const adminSelfOperatedPanelRef = ref<InstanceType<typeof AdminSelfOperatedPanel> | null>(null)
+const adminWithdrawalsPanelRef = ref<InstanceType<typeof AdminSubsiteWithdrawalsPanel> | null>(null)
+const pendingWithdrawalsCount = ref(0)
 
 const tabItems = computed(() => [
   { label: t('admin.subsites.tabs.subsites'), value: 'subsites', icon: 'i-lucide-network' },
   { label: t('admin.subsites.tabs.applications'), value: 'applications', icon: 'i-lucide-file-check-2' },
+  {
+    label: t('admin.subsites.tabs.withdrawals'),
+    value: 'withdrawals',
+    icon: 'i-lucide-banknote-arrow-up',
+    ...(pendingWithdrawalsCount.value > 0
+      ? {
+          badge: {
+            label: pendingWithdrawalsCount.value,
+            color: 'warning' as const,
+            variant: 'subtle' as const,
+          },
+        }
+      : {}),
+  },
   { label: t('admin.subsites.tabs.groups'), value: 'groups', icon: 'i-lucide-layers' },
   { label: t('admin.subsites.tabs.selfOperated'), value: 'selfOperated', icon: 'i-lucide-server-cog' },
   { label: t('admin.subsites.tabs.ledger'), value: 'ledger', icon: 'i-lucide-book-open-text' },
@@ -2281,13 +2325,18 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   auto_approve: true,
   min_total_recharged: 1000,
   balance_fee: 188,
+  min_withdrawal_amount: 10,
 })
+
+const minWithdrawalInConfig = ref(false)
+const minWithdrawalDirty = ref(false)
 
 const selfApplyForm = reactive({
   self_apply_enabled: true,
   auto_approve: true,
   min_total_recharged: '1000',
   balance_fee: '188',
+  min_withdrawal_amount: '10',
 })
 
 function syncSelfApplyState(cfg: AdminSubsiteConfig) {
@@ -2299,14 +2348,20 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig) {
   const fee = typeof cfg.balance_fee === 'number' && Number.isFinite(cfg.balance_fee)
     ? cfg.balance_fee
     : 188
+  const hasMinWithdrawal = typeof cfg.min_withdrawal_amount === 'number' && Number.isFinite(cfg.min_withdrawal_amount)
+  const minWithdrawal = hasMinWithdrawal ? cfg.min_withdrawal_amount! : 10
+  minWithdrawalInConfig.value = hasMinWithdrawal
+  minWithdrawalDirty.value = false
   cnameConfig.self_apply_enabled = enabled
   cnameConfig.auto_approve = autoApprove
   cnameConfig.min_total_recharged = minRecharged
   cnameConfig.balance_fee = fee
+  cnameConfig.min_withdrawal_amount = minWithdrawal
   selfApplyForm.self_apply_enabled = enabled
   selfApplyForm.auto_approve = autoApprove
   selfApplyForm.min_total_recharged = String(minRecharged)
   selfApplyForm.balance_fee = String(fee)
+  selfApplyForm.min_withdrawal_amount = String(minWithdrawal)
 }
 
 async function loadSubsiteConfig() {
@@ -2352,14 +2407,36 @@ async function handleSaveSelfApplyConfig() {
     appStore.showError(t('admin.subsites.selfApplyConfig.validationError'))
     return
   }
+  const includeMinWithdrawal = minWithdrawalInConfig.value || minWithdrawalDirty.value
+  let minWithdrawal: number | undefined
+  if (includeMinWithdrawal) {
+    const rawMinWithdrawal = String(selfApplyForm.min_withdrawal_amount ?? '').trim()
+    if (rawMinWithdrawal === '') {
+      appStore.showError(t('admin.subsites.selfApplyConfig.minWithdrawalValidationError'))
+      return
+    }
+    const parsedMinWithdrawal = Number(rawMinWithdrawal)
+    if (
+      !Number.isFinite(parsedMinWithdrawal) ||
+      parsedMinWithdrawal < 1 ||
+      parsedMinWithdrawal > 100000 ||
+      !/^\d+(?:\.\d{1,2})?$/.test(rawMinWithdrawal)
+    ) {
+      appStore.showError(t('admin.subsites.selfApplyConfig.minWithdrawalValidationError'))
+      return
+    }
+    minWithdrawal = parsedMinWithdrawal
+  }
   savingSelfApplyConfig.value = true
   try {
-    const cfg = await subsitesAPI.updateConfig({
+    const payload: UpdateAdminSubsiteConfigRequest = {
       self_apply_enabled: selfApplyForm.self_apply_enabled,
       auto_approve: selfApplyForm.auto_approve,
       min_total_recharged: minRecharged,
       balance_fee: fee,
-    })
+      ...(minWithdrawal !== undefined ? { min_withdrawal_amount: minWithdrawal } : {}),
+    }
+    const cfg = await subsitesAPI.updateConfig(payload)
     syncSelfApplyState(cfg)
     appStore.showSuccess(t('admin.subsites.selfApplyConfig.saveSuccess'))
   } catch (error) {
@@ -3661,11 +3738,23 @@ async function handleResetSubsiteSecurity() {
   }
 }
 
+async function loadPendingWithdrawalsBadge() {
+  if (typeof subsitesAPI.listWithdrawals !== 'function') return
+  try {
+    const res = await subsitesAPI.listWithdrawals({ page: 1, page_size: 1, status: 'pending' })
+    const count = Number(res?.summary?.pending_count ?? res?.total ?? 0)
+    pendingWithdrawalsCount.value = Number.isFinite(count) && count > 0 ? count : 0
+  } catch {
+    // Non-blocking badge prefetch; opening the withdrawals tab surfaces full errors.
+  }
+}
+
 async function refreshActiveTab() {
   refreshing.value = true
   try {
     if (activeTab.value === 'subsites') await Promise.all([loadSubsiteConfig(), loadSubsites()])
     else if (activeTab.value === 'applications') await loadApplications()
+    else if (activeTab.value === 'withdrawals') await adminWithdrawalsPanelRef.value?.refresh()
     else if (activeTab.value === 'groups') await loadDistributableGroups()
     else if (activeTab.value === 'selfOperated') await adminSelfOperatedPanelRef.value?.refresh()
     else if (activeTab.value === 'ledger') await loadLedger()
@@ -3677,6 +3766,7 @@ async function refreshActiveTab() {
 
 watch(activeTab, (tab) => {
   if (tab === 'applications' && !applicationsLoaded.value) void loadApplications()
+  else if (tab === 'withdrawals') void adminWithdrawalsPanelRef.value?.ensureLoaded()
   else if (tab === 'groups' && !groupsLoaded.value) void loadDistributableGroups()
   else if (tab === 'selfOperated') void adminSelfOperatedPanelRef.value?.ensureLoaded()
   else if (tab === 'ledger' && !ledgerLoaded.value) void loadLedger()
@@ -3685,7 +3775,7 @@ watch(activeTab, (tab) => {
 
 onMounted(() => {
   document.addEventListener('mousedown', handleOwnerOutsideClick)
-  void Promise.all([loadSubsiteConfig(), loadSubsites()])
+  void Promise.all([loadSubsiteConfig(), loadSubsites(), loadPendingWithdrawalsBadge()])
 })
 
 onUnmounted(() => {

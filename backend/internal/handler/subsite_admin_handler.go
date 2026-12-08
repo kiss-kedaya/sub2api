@@ -93,7 +93,9 @@ type subsiteProfileDTO struct {
 type subsiteWalletDTO struct {
 	FrozenCommission    float64 `json:"frozen_commission"`
 	AvailableCommission float64 `json:"available_commission"`
+	PendingWithdrawal   float64 `json:"pending_withdrawal"`
 	TotalEarned         float64 `json:"total_earned"`
+	TotalWithdrawn      float64 `json:"total_withdrawn"`
 	DebtBalance         float64 `json:"debt_balance"`
 	OwnerBalance        float64 `json:"owner_balance"`
 }
@@ -607,7 +609,9 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 		Wallet: subsiteWalletDTO{
 			FrozenCommission:    res.Wallet.FrozenCommission,
 			AvailableCommission: res.Wallet.AvailableCommission,
+			PendingWithdrawal:   res.Wallet.PendingWithdrawal,
 			TotalEarned:         res.Wallet.TotalEarned,
+			TotalWithdrawn:      res.Wallet.TotalWithdrawn,
 			DebtBalance:         res.Wallet.DebtBalance,
 			OwnerBalance:        res.OwnerBalance,
 		},

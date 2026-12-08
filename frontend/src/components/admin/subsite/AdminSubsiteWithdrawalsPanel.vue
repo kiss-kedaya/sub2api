@@ -1,0 +1,1495 @@
+<template>
+  <div class="space-y-5" data-testid="admin-withdrawals-panel">
+    <!-- ==================== 4-CARD KPI SUMMARY STRIP ==================== -->
+    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <button
+        type="button"
+        :class="[
+          'surface-card group flex min-w-0 flex-col p-3.5 text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-primary sm:p-5',
+          filters.status === 'pending'
+            ? 'ring-2 ring-inset ring-warning/60 bg-warning/5'
+            : summary.pending_count > 0
+              ? 'ring-1 ring-inset ring-warning/35 hover:ring-warning/55'
+              : 'hover:ring-1 hover:ring-inset hover:ring-accented',
+        ]"
+        data-testid="admin-withdrawals-kpi-pending"
+        @click="selectStatusFilter(filters.status === 'pending' ? '' : 'pending')"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="min-w-0 text-xs font-medium text-muted">
+            {{ t('admin.subsites.withdrawals.kpi.pending') }}
+          </span>
+          <UIcon name="i-lucide-clock-3" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+        </div>
+        <p
+          :class="[
+            'mt-2 break-words text-xl font-bold tracking-tight tabular-nums sm:text-2xl',
+            summary.pending_count > 0 ? 'text-warning' : 'text-highlighted',
+          ]"
+        >
+          {{ formatSubsiteUsd(summary.pending_amount) }}
+        </p>
+        <div class="mt-auto pt-2">
+          <UBadge
+            :color="summary.pending_count > 0 ? 'warning' : 'neutral'"
+            variant="subtle"
+            size="xs"
+            class="tabular-nums"
+          >
+            {{ t('admin.subsites.withdrawals.kpi.pendingCount', { count: summary.pending_count }) }}
+          </UBadge>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        :class="[
+          'surface-card group flex min-w-0 flex-col p-3.5 text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-primary sm:p-5',
+          filters.status === 'approved'
+            ? 'ring-2 ring-inset ring-info/60 bg-info/5'
+            : summary.approved_count > 0
+              ? 'ring-1 ring-inset ring-info/35 hover:ring-info/55'
+              : 'hover:ring-1 hover:ring-inset hover:ring-accented',
+        ]"
+        data-testid="admin-withdrawals-kpi-approved"
+        @click="selectStatusFilter(filters.status === 'approved' ? '' : 'approved')"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="min-w-0 text-xs font-medium text-muted">
+            {{ t('admin.subsites.withdrawals.kpi.approved') }}
+          </span>
+          <UIcon name="i-lucide-banknote-arrow-up" class="size-4 shrink-0 text-info" aria-hidden="true" />
+        </div>
+        <p
+          :class="[
+            'mt-2 break-words text-xl font-bold tracking-tight tabular-nums sm:text-2xl',
+            summary.approved_count > 0 ? 'text-info' : 'text-highlighted',
+          ]"
+        >
+          {{ formatSubsiteUsd(summary.approved_amount) }}
+        </p>
+        <div class="mt-auto pt-2">
+          <UBadge
+            :color="summary.approved_count > 0 ? 'info' : 'neutral'"
+            variant="subtle"
+            size="xs"
+            class="tabular-nums"
+          >
+            {{ t('admin.subsites.withdrawals.kpi.approvedCount', { count: summary.approved_count }) }}
+          </UBadge>
+        </div>
+      </button>
+
+      <div
+        class="surface-card flex min-w-0 flex-col p-3.5 sm:p-5"
+        data-testid="admin-withdrawals-kpi-obligation"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="min-w-0 text-xs font-medium text-muted">
+            {{ t('admin.subsites.withdrawals.kpi.obligation') }}
+          </span>
+          <UIcon name="i-lucide-wallet-cards" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+        </div>
+        <p class="mt-2 break-words text-xl font-bold tracking-tight tabular-nums text-highlighted sm:text-2xl">
+          {{ formatSubsiteUsd(totalPendingObligation) }}
+        </p>
+        <p class="mt-auto pt-2 text-[11px] text-muted tabular-nums">
+          {{ t('admin.subsites.withdrawals.kpi.obligationCount', { count: totalPendingObligationCount }) }}
+        </p>
+      </div>
+
+      <div
+        class="surface-card flex min-w-0 flex-col p-3.5 sm:p-5"
+        data-testid="admin-withdrawals-kpi-paid"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="min-w-0 text-xs font-medium text-muted">
+            {{ t('admin.subsites.withdrawals.kpi.paidTotal') }}
+          </span>
+          <UIcon name="i-lucide-badge-check" class="size-4 shrink-0 text-success" aria-hidden="true" />
+        </div>
+        <p class="mt-2 break-words text-xl font-bold tracking-tight tabular-nums text-success sm:text-2xl">
+          {{ formatSubsiteUsd(summary.paid_total_amount) }}
+        </p>
+        <p class="mt-auto pt-2 text-[11px] text-muted">
+          {{ t('admin.subsites.withdrawals.kpi.paidHint') }}
+        </p>
+      </div>
+    </div>
+
+    <!-- ==================== FILTER BAR + DATA TABLE ==================== -->
+    <div class="surface-card overflow-hidden">
+      <div class="space-y-3 border-b border-default p-4 sm:p-5">
+        <!-- Quick Status Filter Pills -->
+        <div class="flex flex-wrap items-center gap-1.5" role="group" :aria-label="t('admin.subsites.withdrawals.columns.status')">
+          <UButton
+            v-for="pill in statusPills"
+            :key="pill.value || 'all'"
+            size="xs"
+            :color="filters.status === pill.value ? 'primary' : 'neutral'"
+            :variant="filters.status === pill.value ? 'solid' : 'outline'"
+            class="gap-1.5"
+            :data-testid="`admin-withdrawals-status-pill-${pill.value || 'all'}`"
+            @click="selectStatusFilter(pill.value)"
+          >
+            <span>{{ pill.label }}</span>
+            <UBadge
+              v-if="pill.count && pill.count > 0"
+              :color="filters.status === pill.value ? 'neutral' : pill.badgeColor"
+              :variant="filters.status === pill.value ? 'solid' : 'subtle'"
+              size="xs"
+              class="tabular-nums"
+            >
+              {{ pill.count }}
+            </UBadge>
+          </UButton>
+        </div>
+
+        <!-- Secondary Filters -->
+        <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+          <div class="w-full sm:w-44">
+            <Select
+              v-model="filters.payout_method"
+              size="sm"
+              :options="payoutMethodOptions"
+              :searchable="false"
+              data-testid="admin-withdrawals-method-select"
+              @update:model-value="handleImmediateFilter"
+            />
+          </div>
+          <UInput
+            v-model="filters.subsiteIdInput"
+            type="number"
+            min="1"
+            class="w-full sm:w-32"
+            :placeholder="t('admin.subsites.withdrawals.filters.subsiteIdPlaceholder')"
+            data-testid="admin-withdrawals-subsite-id-input"
+            @update:model-value="handleDebouncedFilter"
+          />
+          <SearchInput
+            v-model="filters.search"
+            class="min-w-0 flex-1"
+            :placeholder="t('admin.subsites.withdrawals.filters.searchPlaceholder')"
+            data-testid="admin-withdrawals-search-input"
+            @search="handleImmediateFilter"
+          />
+          <UButton
+            v-if="hasActiveFilters"
+            size="sm"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-rotate-ccw"
+            class="shrink-0 justify-center"
+            :label="t('admin.subsites.withdrawals.filters.reset')"
+            data-testid="admin-withdrawals-reset-filters"
+            @click="resetFilters"
+          />
+        </div>
+      </div>
+
+      <div class="max-md:p-3">
+        <DataTable
+          :columns="columns"
+          :data="items"
+          :loading="loading"
+          row-key="id"
+        >
+          <!-- Request No & Time -->
+          <template #cell-request="{ row }">
+            <div class="min-w-0 space-y-1 whitespace-normal">
+              <div class="inline-flex max-w-full items-center gap-1">
+                <code class="font-mono text-xs font-semibold text-highlighted wrap-anywhere">
+                  {{ row.request_no }}
+                </code>
+                <button
+                  type="button"
+                  class="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-dimmed transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-primary"
+                  :title="t('admin.subsites.withdrawals.actions.copyRequestNo')"
+                  :aria-label="t('admin.subsites.withdrawals.actions.copyRequestNo')"
+                  :data-testid="`admin-withdrawal-copy-no-${row.id}`"
+                  @click.stop="copyText(row.request_no, `req-${row.id}`)"
+                >
+                  <UIcon
+                    :name="copiedKey === `req-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :class="['size-3', copiedKey === `req-${row.id}` ? 'text-success' : '']"
+                  />
+                </button>
+              </div>
+              <div class="text-xs tabular-nums text-muted">
+                {{ formatSubsiteDateTime(row.created_at) }}
+              </div>
+            </div>
+          </template>
+
+          <!-- Subsite & Owner -->
+          <template #cell-subsite="{ row }">
+            <div class="min-w-0 max-w-52 space-y-0.5 whitespace-normal break-words">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-semibold text-highlighted wrap-anywhere">
+                  {{ row.subsite_name || `#${row.subsite_id}` }}
+                </span>
+                <span class="font-mono text-[11px] tabular-nums text-muted">#{{ row.subsite_id }}</span>
+              </div>
+              <div class="text-xs text-muted wrap-anywhere">
+                {{ row.owner_email || t('admin.subsites.ownerUserFallback', { id: row.owner_user_id }) }}
+              </div>
+            </div>
+          </template>
+
+          <!-- Amount -->
+          <template #cell-amount="{ row }">
+            <div class="inline-flex flex-col items-end">
+              <span class="break-words text-sm font-bold tabular-nums text-highlighted">
+                {{ formatSubsiteExactUsd(row.amount) }}
+              </span>
+              <span class="text-[10px] font-medium uppercase tracking-wide text-muted">USD</span>
+            </div>
+          </template>
+
+          <!-- Payout Method & Locked Snapshot -->
+          <template #cell-payout="{ row }">
+            <div class="min-w-0 max-w-xs space-y-1 whitespace-normal">
+              <template v-if="row.payout_method === 'usdt'">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <UBadge color="primary" variant="subtle" size="xs" class="font-mono uppercase">
+                    USDT · {{ networkShortLabel(row.snapshot_usdt_network) }}
+                  </UBadge>
+                  <span v-if="row.snapshot_usdt_label" class="text-xs text-muted wrap-anywhere">
+                    {{ row.snapshot_usdt_label }}
+                  </span>
+                </div>
+                <div v-if="row.snapshot_usdt_address" class="inline-flex max-w-full items-center gap-1">
+                  <code class="font-mono text-xs text-default" :title="row.snapshot_usdt_address">
+                    {{ maskAddress(row.snapshot_usdt_address) }}
+                  </code>
+                  <button
+                    type="button"
+                    class="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-dimmed transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-primary"
+                    :title="t('admin.subsites.withdrawals.actions.copyAddress')"
+                    :aria-label="t('admin.subsites.withdrawals.actions.copyAddress')"
+                    :data-testid="`admin-withdrawal-copy-addr-${row.id}`"
+                    @click.stop="copyText(row.snapshot_usdt_address, `addr-${row.id}`)"
+                  >
+                    <UIcon
+                      :name="copiedKey === `addr-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :class="['size-3', copiedKey === `addr-${row.id}` ? 'text-success' : '']"
+                    />
+                  </button>
+                </div>
+              </template>
+
+              <template v-else>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <UBadge color="info" variant="subtle" size="xs" icon="i-lucide-qr-code">
+                    {{ t('admin.subsites.withdrawals.methods.alipay') }}
+                  </UBadge>
+                  <UButton
+                    v-if="row.has_snapshot_alipay_qr"
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    icon="i-lucide-scan-line"
+                    :label="t('admin.subsites.withdrawals.actions.scanOrView')"
+                    :data-testid="`admin-withdrawal-scan-qr-${row.id}`"
+                    @click.stop="openReviewModal(row)"
+                  />
+                </div>
+                <div class="text-xs text-muted wrap-anywhere">
+                  {{ row.snapshot_alipay_account_name || t('admin.subsites.withdrawals.modal.alipayRecipientFallback') }}
+                </div>
+              </template>
+            </div>
+          </template>
+
+          <!-- Status -->
+          <template #cell-status="{ row }">
+            <div class="space-y-1">
+              <UBadge :color="withdrawalStatusColor(row.status)" variant="subtle" size="sm">
+                {{ statusLabel(row.status) }}
+              </UBadge>
+              <div v-if="row.status === 'paid' && row.paid_at" class="text-[11px] tabular-nums text-muted">
+                {{ formatSubsiteDateTime(row.paid_at) }}
+              </div>
+              <div v-else-if="row.status === 'approved' && row.reviewed_at" class="text-[11px] tabular-nums text-muted">
+                {{ formatSubsiteDateTime(row.reviewed_at) }}
+              </div>
+              <div v-else-if="row.status === 'rejected' && row.reject_reason" class="max-w-40 truncate text-[11px] text-error" :title="row.reject_reason">
+                {{ row.reject_reason }}
+              </div>
+            </div>
+          </template>
+
+          <!-- Actions -->
+          <template #cell-actions="{ row }">
+            <div class="flex items-center justify-end gap-1.5">
+              <UButton
+                v-if="row.status === 'pending' || row.status === 'approved'"
+                size="xs"
+                :color="row.status === 'pending' ? 'primary' : 'info'"
+                :variant="row.status === 'pending' ? 'solid' : 'soft'"
+                icon="i-lucide-banknote-arrow-up"
+                :label="t('admin.subsites.withdrawals.actions.reviewAndPay')"
+                :data-testid="`admin-withdrawal-review-btn-${row.id}`"
+                @click="openReviewModal(row)"
+              />
+              <UButton
+                v-else
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-eye"
+                :label="t('admin.subsites.withdrawals.actions.viewDetails')"
+                :data-testid="`admin-withdrawal-detail-btn-${row.id}`"
+                @click="openReviewModal(row)"
+              />
+            </div>
+          </template>
+
+          <template #empty>
+            <EmptyState
+              v-if="hasActiveFilters"
+              icon="i-lucide-filter-x"
+              :title="t('admin.subsites.withdrawals.filters.emptyFiltered')"
+            >
+              <template #action>
+                <UButton
+                  size="sm"
+                  color="primary"
+                  variant="soft"
+                  icon="i-lucide-rotate-ccw"
+                  :label="t('admin.subsites.withdrawals.filters.reset')"
+                  @click="resetFilters"
+                />
+              </template>
+            </EmptyState>
+            <EmptyState
+              v-else
+              icon="i-lucide-banknote-arrow-up"
+              :title="t('admin.subsites.withdrawals.empty')"
+            />
+          </template>
+        </DataTable>
+      </div>
+
+      <Pagination
+        v-if="total > 0"
+        :page="pagination.page"
+        :total="total"
+        :page-size="pagination.page_size"
+        @update:page="handlePageChange"
+        @update:pageSize="handlePageSizeChange"
+      />
+    </div>
+
+    <!-- ==================== REVIEW & MANUAL PAYOUT MODAL ==================== -->
+    <BaseDialog
+      :show="Boolean(activeWithdrawal)"
+      width="extra-wide"
+      :title="modalTitle"
+      @close="closeReviewModal"
+    >
+      <div
+        v-if="activeWithdrawal"
+        class="space-y-4 text-sm"
+        data-testid="admin-withdrawal-review-modal"
+      >
+        <!-- 1. Compact Top Payout Header Banner -->
+        <div
+          class="rounded-2xl border border-default bg-elevated/60 px-4 py-3.5"
+          data-testid="admin-withdrawal-modal-banner"
+        >
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <code class="font-mono text-sm font-semibold text-highlighted wrap-anywhere">
+                  {{ activeWithdrawal.request_no }}
+                </code>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 rounded-md border border-default bg-default px-1.5 py-0.5 text-[11px] text-muted transition-colors hover:text-highlighted"
+                  :data-testid="'admin-withdrawal-modal-copy-no'"
+                  @click="copyText(activeWithdrawal.request_no, 'modal-req-no')"
+                >
+                  <UIcon
+                    :name="copiedKey === 'modal-req-no' ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :class="['size-3', copiedKey === 'modal-req-no' ? 'text-success' : '']"
+                  />
+                  <span>{{ copiedKey === 'modal-req-no' ? t('admin.subsites.withdrawals.actions.copied') : t('common.copy') }}</span>
+                </button>
+                <UBadge :color="withdrawalStatusColor(activeWithdrawal.status)" variant="subtle" size="sm">
+                  {{ statusLabel(activeWithdrawal.status) }}
+                </UBadge>
+              </div>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+                <span class="font-medium text-default wrap-anywhere">
+                  {{ activeWithdrawal.subsite_name || `#${activeWithdrawal.subsite_id}` }} (#{{ activeWithdrawal.subsite_id }})
+                </span>
+                <span aria-hidden="true">·</span>
+                <span class="wrap-anywhere">
+                  {{ activeWithdrawal.owner_email || t('admin.subsites.ownerUserFallback', { id: activeWithdrawal.owner_user_id }) }}
+                </span>
+                <span v-if="activeWithdrawal.owner_username" class="text-dimmed">
+                  ({{ activeWithdrawal.owner_username }})
+                </span>
+                <span aria-hidden="true" class="hidden sm:inline">·</span>
+                <span class="tabular-nums text-dimmed">
+                  {{ t('admin.subsites.withdrawals.modal.submittedAt', { time: formatSubsiteDateTime(activeWithdrawal.created_at) }) }}
+                </span>
+              </div>
+            </div>
+
+            <div class="shrink-0 rounded-xl border border-default bg-default px-3.5 py-2 text-left sm:text-right">
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted">
+                {{ t('admin.subsites.withdrawals.modal.amountLabel') }}
+              </p>
+              <p
+                class="mt-0.5 break-words text-xl font-bold tracking-tight tabular-nums text-highlighted sm:text-2xl"
+                data-testid="admin-withdrawal-modal-amount"
+              >
+                {{ formatSubsiteExactUsd(activeWithdrawal.amount) }}
+                <span class="text-xs font-semibold text-muted">USD</span>
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. Desktop 2-Column Split: Locked Payout Target (Left) + Action Workspace / Audit (Right) -->
+        <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+          <!-- Left: Payout Execution Card (Zero-Mistake Target) -->
+          <div class="space-y-3 rounded-2xl border border-default bg-default p-4 lg:col-span-5">
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <div class="flex items-center gap-2">
+                <UIcon name="i-lucide-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <span class="text-sm font-semibold text-highlighted">
+                  {{ t('admin.subsites.withdrawals.modal.snapshotTitle') }}
+                </span>
+              </div>
+              <span class="text-[11px] text-muted">
+                {{ t('admin.subsites.withdrawals.modal.snapshotImmutableHint') }}
+              </span>
+            </div>
+
+            <!-- USDT Target -->
+            <template v-if="activeWithdrawal.payout_method === 'usdt'">
+              <UAlert
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                :title="t('admin.subsites.withdrawals.modal.usdtChainWarningTitle', { network: networkFullLabel(activeWithdrawal.snapshot_usdt_network) })"
+                :description="t('admin.subsites.withdrawals.modal.usdtChainWarningDesc')"
+                data-testid="admin-withdrawal-usdt-network-warning"
+              />
+
+              <div class="space-y-2.5 rounded-xl border border-default bg-elevated/50 p-3.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-medium text-muted">
+                      {{ t('admin.subsites.withdrawals.modal.usdtAddressLabel') }}
+                    </span>
+                    <UBadge
+                      color="warning"
+                      variant="solid"
+                      size="sm"
+                      class="font-mono font-semibold uppercase"
+                      data-testid="admin-withdrawal-modal-network-badge"
+                    >
+                      {{ networkShortLabel(activeWithdrawal.snapshot_usdt_network) }}
+                    </UBadge>
+                  </div>
+                  <span v-if="activeWithdrawal.snapshot_usdt_label" class="text-xs text-muted wrap-anywhere">
+                    {{ t('admin.subsites.withdrawals.modal.usdtLabelField') }}: {{ activeWithdrawal.snapshot_usdt_label }}
+                  </span>
+                </div>
+
+                <div class="rounded-lg border border-default bg-default px-3 py-2.5">
+                  <code
+                    class="block break-all select-all font-mono text-xs font-semibold leading-relaxed text-highlighted sm:text-sm"
+                    data-testid="admin-withdrawal-modal-usdt-address"
+                  >
+                    {{ activeWithdrawal.snapshot_usdt_address || '—' }}
+                  </code>
+                </div>
+                <UButton
+                  v-if="activeWithdrawal.snapshot_usdt_address"
+                  block
+                  size="sm"
+                  :color="copiedKey === 'modal-usdt-address' ? 'success' : 'primary'"
+                  :variant="copiedKey === 'modal-usdt-address' ? 'soft' : 'solid'"
+                  :icon="copiedKey === 'modal-usdt-address' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  class="justify-center"
+                  :label="copiedKey === 'modal-usdt-address'
+                    ? t('admin.subsites.withdrawals.actions.copied')
+                    : t('admin.subsites.withdrawals.actions.copyAddress')"
+                  data-testid="admin-withdrawal-copy-address-btn"
+                  @click="copyText(activeWithdrawal.snapshot_usdt_address, 'modal-usdt-address')"
+                />
+              </div>
+            </template>
+
+            <!-- Alipay QR Target -->
+            <template v-else>
+              <div class="flex flex-col items-center gap-3.5">
+                <!-- Pure white quiet-zone container so Dark Mode NEVER hurts phone camera scanning -->
+                <div
+                  class="flex shrink-0 flex-col items-center justify-center rounded-2xl bg-white p-3.5 shadow-sm ring-1 ring-black/10"
+                  data-testid="admin-withdrawal-qr-container"
+                >
+                  <div
+                    v-if="qrLoading"
+                    class="flex size-44 flex-col items-center justify-center gap-2 rounded-xl bg-neutral-100 text-neutral-500"
+                    data-testid="admin-withdrawal-qr-loading"
+                  >
+                    <LoadingSpinner size="md" />
+                  </div>
+                  <img
+                    v-else-if="qrObjectUrl"
+                    :src="qrObjectUrl"
+                    :alt="t('admin.subsites.withdrawals.modal.alipayQrAlt')"
+                    class="size-44 rounded-lg object-contain"
+                    data-testid="admin-withdrawal-qr-img"
+                  />
+                  <div
+                    v-else-if="qrError"
+                    class="flex size-44 flex-col items-center justify-center gap-2 rounded-xl bg-neutral-50 p-3 text-center"
+                    data-testid="admin-withdrawal-qr-error"
+                  >
+                    <UIcon name="i-lucide-image-off" class="size-6 text-error" />
+                    <p class="text-xs text-neutral-600">{{ qrError }}</p>
+                    <UButton
+                      size="xs"
+                      color="primary"
+                      variant="soft"
+                      icon="i-lucide-refresh-cw"
+                      :label="t('admin.subsites.withdrawals.actions.retryQr')"
+                      data-testid="admin-withdrawal-qr-retry"
+                      @click="() => activeWithdrawal && loadWithdrawalQr(activeWithdrawal)"
+                    />
+                  </div>
+                  <div
+                    v-else
+                    class="flex size-44 flex-col items-center justify-center gap-2 rounded-xl bg-neutral-50 p-3 text-center text-xs text-neutral-500"
+                  >
+                    <UIcon name="i-lucide-qr-code" class="size-6 text-neutral-400" />
+                    <span>{{ t('admin.subsites.withdrawals.modal.alipayQrMissing') }}</span>
+                  </div>
+                </div>
+
+                <div class="w-full space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/40 px-3 py-2">
+                    <div class="min-w-0">
+                      <p class="text-[11px] font-medium text-muted">
+                        {{ t('admin.subsites.withdrawals.modal.alipayRecipientLabel') }}
+                      </p>
+                      <p class="text-sm font-semibold text-highlighted wrap-anywhere">
+                        {{ activeWithdrawal.snapshot_alipay_account_name || t('admin.subsites.withdrawals.modal.alipayRecipientFallback') }}
+                      </p>
+                    </div>
+                    <UButton
+                      v-if="qrObjectUrl"
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      icon="i-lucide-download"
+                      class="shrink-0"
+                      :label="t('admin.subsites.withdrawals.actions.downloadQr')"
+                      data-testid="admin-withdrawal-qr-download"
+                      @click="downloadActiveQr"
+                    />
+                  </div>
+
+                  <div v-if="activeWithdrawal.snapshot_alipay_qr_sha256" class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span class="text-muted">{{ t('admin.subsites.withdrawals.modal.alipayShaLabel') }}:</span>
+                    <code class="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-default">
+                      {{ activeWithdrawal.snapshot_alipay_qr_sha256.slice(0, 14) }}…
+                    </code>
+                    <UBadge v-if="activeWithdrawal.snapshot_alipay_qr_mime" color="neutral" variant="outline" size="xs" class="font-mono">
+                      {{ activeWithdrawal.snapshot_alipay_qr_mime }}
+                    </UBadge>
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted hover:bg-elevated hover:text-highlighted"
+                      @click="copyText(activeWithdrawal.snapshot_alipay_qr_sha256, 'modal-qr-sha')"
+                    >
+                      <UIcon
+                        :name="copiedKey === 'modal-qr-sha' ? 'i-lucide-check' : 'i-lucide-copy'"
+                        :class="['size-3', copiedKey === 'modal-qr-sha' ? 'text-success' : '']"
+                      />
+                      <span>{{ copiedKey === 'modal-qr-sha' ? t('admin.subsites.withdrawals.actions.copied') : t('admin.subsites.withdrawals.actions.copySha256') }}</span>
+                    </button>
+                  </div>
+
+                  <p class="text-[11px] leading-relaxed text-muted">
+                    {{ t('admin.subsites.withdrawals.modal.alipayScanHint') }}
+                  </p>
+                </div>
+              </div>
+            </template>
+
+            <!-- Owner Note Callout -->
+            <div
+              v-if="activeWithdrawal.owner_note"
+              class="rounded-xl border border-default bg-elevated/40 px-3 py-2"
+              data-testid="admin-withdrawal-owner-note"
+            >
+              <p class="text-[11px] font-medium uppercase tracking-wide text-muted">
+                {{ t('admin.subsites.withdrawals.modal.ownerNoteLabel') }}
+              </p>
+              <p class="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed text-default wrap-anywhere">
+                {{ activeWithdrawal.owner_note }}
+              </p>
+            </div>
+          </div>
+
+          <!-- Right: Admin Action Workspace & Audit Trail -->
+          <div class="space-y-4 lg:col-span-7">
+            <!-- 3. Claimed by another administrator notice (read-only) -->
+            <UAlert
+              v-if="isClaimedByAnotherAdmin"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-lock"
+              :title="t('admin.subsites.withdrawals.modal.claimedByOtherNotice', {
+                admin: activeWithdrawal.reviewed_by_email || `#${activeWithdrawal.reviewed_by}`
+              })"
+              data-testid="admin-withdrawal-claimed-other-notice"
+            />
+
+            <!-- 3. Admin Action Workspace (pending / claimant-owned approved) -->
+            <form
+              v-if="canActOnActive"
+              id="admin-withdrawal-action-form"
+              class="space-y-3.5 rounded-2xl border border-default bg-default p-4"
+              data-testid="admin-withdrawal-action-workspace"
+              @submit.prevent="handleSubmitAction"
+            >
+              <p class="text-sm font-semibold text-highlighted">
+                {{ t('admin.subsites.withdrawals.modal.actionSectionTitle') }}
+              </p>
+
+              <!-- Mode Selector Cards: pending -> approve_only | reject; claimant-owned approved -> pay | reject (unpaid recovery) -->
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  v-if="activeWithdrawal.status === 'approved'"
+                  type="button"
+                  :class="[
+                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
+                    actionMode === 'pay'
+                      ? 'border-success bg-success/10 text-highlighted ring-1 ring-inset ring-success/40'
+                      : 'border-default bg-elevated/30 text-default hover:bg-elevated/70',
+                  ]"
+                  data-testid="admin-withdrawal-mode-pay"
+                  @click="selectActionMode('pay')"
+                >
+                  <UIcon name="i-lucide-badge-check" :class="['size-4 shrink-0', actionMode === 'pay' ? 'text-success' : 'text-muted']" />
+                  <span class="text-xs font-semibold leading-snug">
+                    {{ t('admin.subsites.withdrawals.modal.modePayApproved') }}
+                  </span>
+                </button>
+
+                <button
+                  v-if="activeWithdrawal.status === 'pending'"
+                  type="button"
+                  :class="[
+                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
+                    actionMode === 'approve_only'
+                      ? 'border-primary bg-primary/10 text-highlighted ring-1 ring-inset ring-primary/40'
+                      : 'border-default bg-elevated/30 text-default hover:bg-elevated/70',
+                  ]"
+                  data-testid="admin-withdrawal-mode-approve-only"
+                  @click="selectActionMode('approve_only')"
+                >
+                  <UIcon name="i-lucide-clock-check" :class="['size-4 shrink-0', actionMode === 'approve_only' ? 'text-primary' : 'text-muted']" />
+                  <span class="text-xs font-semibold leading-snug">
+                    {{ t('admin.subsites.withdrawals.modal.modeApproveOnly') }}
+                  </span>
+                </button>
+
+                <button
+                  v-if="activeWithdrawal.status === 'pending' || activeWithdrawal.status === 'approved'"
+                  type="button"
+                  :class="[
+                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
+                    actionMode === 'reject'
+                      ? 'border-error bg-error/10 text-highlighted ring-1 ring-inset ring-error/40'
+                      : 'border-default bg-elevated/30 text-default hover:bg-elevated/70',
+                  ]"
+                  data-testid="admin-withdrawal-mode-reject"
+                  @click="selectActionMode('reject')"
+                >
+                  <UIcon name="i-lucide-x-circle" :class="['size-4 shrink-0', actionMode === 'reject' ? 'text-error' : 'text-muted']" />
+                  <span class="text-xs font-semibold leading-snug">
+                    {{
+                      activeWithdrawal.status === 'approved'
+                        ? t('admin.subsites.withdrawals.modal.modeRejectApproved')
+                        : t('admin.subsites.withdrawals.modal.modeReject')
+                    }}
+                  </span>
+                </button>
+              </div>
+
+              <!-- Contextual Description / Warning -->
+              <UAlert
+                v-if="actionMode === 'reject'"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-rotate-ccw"
+                :title="t('admin.subsites.withdrawals.modal.rejectWarning')"
+                data-testid="admin-withdrawal-reject-warning"
+              />
+              <p v-else class="text-xs leading-relaxed text-muted">
+                {{
+                  actionMode === 'approve_only'
+                    ? t('admin.subsites.withdrawals.modal.modeApproveOnlyDesc')
+                    : t('admin.subsites.withdrawals.modal.modePayApprovedDesc')
+                }}
+              </p>
+
+              <!-- Pay Mode Fields -->
+              <UFormField
+                v-if="actionMode === 'pay'"
+                :label="t('admin.subsites.withdrawals.modal.payoutReferenceLabel')"
+              >
+                <UInput
+                  v-model.trim="actionForm.payout_reference"
+                  class="w-full"
+                  :ui="{ base: 'font-mono placeholder:font-sans' }"
+                  maxlength="200"
+                  icon="i-lucide-hash"
+                  :placeholder="t('admin.subsites.withdrawals.modal.payoutReferencePlaceholder')"
+                  data-testid="admin-withdrawal-payout-ref-input"
+                />
+              </UFormField>
+
+              <!-- Reject Reason Field (Mandatory) -->
+              <UFormField
+                v-if="actionMode === 'reject'"
+                :label="t('admin.subsites.withdrawals.modal.rejectReasonLabel')"
+                required
+              >
+                <UTextarea
+                  v-model="actionForm.reject_reason"
+                  :rows="3"
+                  class="w-full"
+                  maxlength="500"
+                  :placeholder="t('admin.subsites.withdrawals.modal.rejectReasonPlaceholder')"
+                  data-testid="admin-withdrawal-reject-reason-input"
+                  @update:model-value="rejectReasonError = ''"
+                />
+                <p
+                  v-if="rejectReasonError"
+                  role="alert"
+                  class="mt-1.5 text-xs font-medium text-error"
+                  data-testid="admin-withdrawal-reject-reason-error"
+                >
+                  {{ rejectReasonError }}
+                </p>
+              </UFormField>
+
+              <!-- Shared Admin Internal Note -->
+              <UFormField :label="t('admin.subsites.withdrawals.modal.adminNoteLabel')">
+                <UTextarea
+                  v-model="actionForm.admin_note"
+                  :rows="2"
+                  class="w-full"
+                  maxlength="500"
+                  :placeholder="t('admin.subsites.withdrawals.modal.adminNotePlaceholder')"
+                  data-testid="admin-withdrawal-admin-note-input"
+                />
+              </UFormField>
+            </form>
+
+            <!-- 4. Read-Only Audit Trail (for terminal statuses & approved history) -->
+            <div
+              v-if="showAuditTrail"
+              class="space-y-3 rounded-2xl border border-default bg-elevated/40 p-4"
+              data-testid="admin-withdrawal-audit-trail"
+            >
+              <p class="text-xs font-semibold uppercase tracking-wide text-muted">
+                {{ t('admin.subsites.withdrawals.modal.auditTitle') }}
+              </p>
+
+              <div
+                v-if="activeWithdrawal.status === 'rejected' && activeWithdrawal.reject_reason"
+                class="rounded-xl border border-error/30 bg-error/10 p-3 text-xs text-error"
+                data-testid="admin-withdrawal-audit-reject-reason"
+              >
+                <p class="font-semibold">{{ t('admin.subsites.withdrawals.modal.rejectReasonValue') }}</p>
+                <p class="mt-1 whitespace-pre-wrap wrap-anywhere">{{ activeWithdrawal.reject_reason }}</p>
+              </div>
+
+              <dl class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                <div v-if="activeWithdrawal.reviewed_at || activeWithdrawal.reviewed_by">
+                  <dt class="text-muted">{{ t('admin.subsites.withdrawals.modal.reviewedBy') }}</dt>
+                  <dd class="mt-0.5 font-medium text-highlighted wrap-anywhere">
+                    {{ activeWithdrawal.reviewed_by_email || (activeWithdrawal.reviewed_by ? `#${activeWithdrawal.reviewed_by}` : '—') }}
+                  </dd>
+                </div>
+                <div v-if="activeWithdrawal.reviewed_at">
+                  <dt class="text-muted">{{ t('admin.subsites.withdrawals.modal.reviewedAt') }}</dt>
+                  <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(activeWithdrawal.reviewed_at) }}</dd>
+                </div>
+                <div v-if="activeWithdrawal.paid_at || activeWithdrawal.paid_by">
+                  <dt class="text-muted">{{ t('admin.subsites.withdrawals.modal.paidBy') }}</dt>
+                  <dd class="mt-0.5 font-medium text-highlighted wrap-anywhere">
+                    {{ activeWithdrawal.paid_by_email || (activeWithdrawal.paid_by ? `#${activeWithdrawal.paid_by}` : '—') }}
+                  </dd>
+                </div>
+                <div v-if="activeWithdrawal.paid_at">
+                  <dt class="text-muted">{{ t('admin.subsites.withdrawals.modal.paidAt') }}</dt>
+                  <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(activeWithdrawal.paid_at) }}</dd>
+                </div>
+              </dl>
+
+              <div v-if="activeWithdrawal.status === 'paid' || activeWithdrawal.payout_reference" class="space-y-1">
+                <p class="text-xs text-muted">{{ t('admin.subsites.withdrawals.modal.payoutReferenceValue') }}</p>
+                <div class="flex flex-wrap items-center gap-2">
+                  <code
+                    v-if="activeWithdrawal.payout_reference"
+                    class="break-all rounded-md border border-default bg-default px-2.5 py-1 font-mono text-xs text-highlighted"
+                    data-testid="admin-withdrawal-audit-reference"
+                  >
+                    {{ activeWithdrawal.payout_reference }}
+                  </code>
+                  <span v-else class="text-xs text-dimmed">
+                    {{ t('admin.subsites.withdrawals.modal.noReference') }}
+                  </span>
+                  <UButton
+                    v-if="activeWithdrawal.payout_reference"
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    :icon="copiedKey === 'audit-ref' ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :label="copiedKey === 'audit-ref'
+                      ? t('admin.subsites.withdrawals.actions.copied')
+                      : t('admin.subsites.withdrawals.actions.copyReference')"
+                    data-testid="admin-withdrawal-copy-ref-btn"
+                    @click="copyText(activeWithdrawal.payout_reference, 'audit-ref')"
+                  />
+                </div>
+              </div>
+
+              <div v-if="activeWithdrawal.admin_note" class="space-y-1">
+                <p class="text-xs text-muted">{{ t('admin.subsites.withdrawals.modal.adminNoteValue') }}</p>
+                <p class="whitespace-pre-wrap rounded-lg border border-default bg-default px-3 py-2 text-xs text-default wrap-anywhere">
+                  {{ activeWithdrawal.admin_note }}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="flex w-full flex-wrap items-center justify-end gap-2">
+          <UButton
+            color="neutral"
+            variant="subtle"
+            :label="canActOnActive ? t('common.cancel') : t('common.close')"
+            @click="closeReviewModal"
+          />
+          <UButton
+            v-if="canActOnActive"
+            type="submit"
+            form="admin-withdrawal-action-form"
+            :color="submitButtonColor"
+            :icon="submitButtonIcon"
+            :loading="submittingAction"
+            :disabled="submittingAction"
+            :label="submitButtonLabel"
+            data-testid="admin-withdrawal-submit-btn"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
+import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import Select from '@/components/common/Select.vue'
+import type { Column } from '@/components/common/types'
+import { useAppStore } from '@/stores'
+import { useAuthStore } from '@/stores/auth'
+import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import {
+  extractSubsiteErrorMessage,
+  formatSubsiteDateTime,
+  formatSubsiteExactUsd,
+  formatSubsiteUsd,
+  type UiBadgeColor,
+} from '@/utils/subsiteFormat'
+import {
+  subsitesAPI,
+  type AdminSubsiteUsdtNetwork,
+  type AdminSubsiteWithdrawalItem,
+  type AdminSubsiteWithdrawalStatus,
+  type AdminSubsiteWithdrawalSummary,
+} from '@/api/admin/subsites'
+
+type ReviewActionMode = 'pay' | 'approve_only' | 'reject'
+
+const props = withDefaults(
+  defineProps<{
+    visible?: boolean
+  }>(),
+  {
+    visible: true,
+  },
+)
+
+const emit = defineEmits<{
+  (e: 'pending-count-change', count: number): void
+}>()
+
+const { t } = useI18n()
+const appStore = useAppStore()
+let authStore: ReturnType<typeof useAuthStore> | null = null
+try {
+  authStore = typeof useAuthStore === 'function' ? useAuthStore() : null
+} catch {
+  authStore = null
+}
+
+const loaded = ref(false)
+const loading = ref(false)
+const items = ref<AdminSubsiteWithdrawalItem[]>([])
+const total = ref(0)
+const summary = reactive<AdminSubsiteWithdrawalSummary>({
+  pending_count: 0,
+  approved_count: 0,
+  pending_amount: 0,
+  approved_amount: 0,
+  paid_total_amount: 0,
+})
+
+const filters = reactive({
+  status: '',
+  payout_method: '',
+  subsiteIdInput: '',
+  search: '',
+})
+
+const pagination = reactive({
+  page: 1,
+  page_size: 20,
+})
+
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+let listRequestSeq = 0
+const copiedKey = ref('')
+
+// Review modal state
+const activeWithdrawal = ref<AdminSubsiteWithdrawalItem | null>(null)
+const actionMode = ref<ReviewActionMode>('approve_only')
+const submittingAction = ref(false)
+const rejectReasonError = ref('')
+const actionForm = reactive({
+  payout_reference: '',
+  admin_note: '',
+  reject_reason: '',
+})
+
+// Authenticated QR blob state
+const qrObjectUrl = ref('')
+const qrLoading = ref(false)
+const qrError = ref('')
+let qrLoadToken = 0
+
+const totalPendingObligation = computed(
+  () => Number(summary.pending_amount || 0) + Number(summary.approved_amount || 0),
+)
+const totalPendingObligationCount = computed(
+  () => Number(summary.pending_count || 0) + Number(summary.approved_count || 0),
+)
+
+const hasActiveFilters = computed(
+  () =>
+    Boolean(
+      filters.status ||
+        filters.payout_method ||
+        String(filters.subsiteIdInput ?? '').trim() ||
+        filters.search.trim(),
+    ),
+)
+
+const statusPills = computed<Array<{ value: string; label: string; count?: number; badgeColor: UiBadgeColor }>>(() => [
+  { value: '', label: t('admin.subsites.withdrawals.filters.statusAll'), badgeColor: 'neutral' },
+  {
+    value: 'pending',
+    label: t('admin.subsites.withdrawals.statuses.pending'),
+    count: summary.pending_count,
+    badgeColor: 'warning',
+  },
+  {
+    value: 'approved',
+    label: t('admin.subsites.withdrawals.statuses.approved'),
+    count: summary.approved_count,
+    badgeColor: 'info',
+  },
+  { value: 'paid', label: t('admin.subsites.withdrawals.statuses.paid'), badgeColor: 'success' },
+  { value: 'rejected', label: t('admin.subsites.withdrawals.statuses.rejected'), badgeColor: 'error' },
+  { value: 'cancelled', label: t('admin.subsites.withdrawals.statuses.cancelled'), badgeColor: 'neutral' },
+])
+
+const payoutMethodOptions = computed(() => [
+  { value: '', label: t('admin.subsites.withdrawals.filters.methodAll') },
+  { value: 'usdt', label: t('admin.subsites.withdrawals.methods.usdt') },
+  { value: 'alipay', label: t('admin.subsites.withdrawals.methods.alipay') },
+])
+
+const columns = computed<Column[]>(() => [
+  { key: 'request', label: t('admin.subsites.withdrawals.columns.request') },
+  { key: 'subsite', label: t('admin.subsites.withdrawals.columns.subsite') },
+  { key: 'amount', label: t('admin.subsites.withdrawals.columns.amount'), class: 'text-right' },
+  { key: 'payout', label: t('admin.subsites.withdrawals.columns.payout') },
+  { key: 'status', label: t('admin.subsites.withdrawals.columns.status') },
+  { key: 'actions', label: t('admin.subsites.withdrawals.columns.actions'), class: 'text-right' },
+])
+
+const currentAdminId = computed<number | null>(() => {
+  const id = Number(authStore?.user?.id ?? 0)
+  return Number.isInteger(id) && id > 0 ? id : null
+})
+
+const isClaimedByAnotherAdmin = computed(() => {
+  const target = activeWithdrawal.value
+  if (!target || target.status !== 'approved') return false
+  if (target.reviewed_by == null || currentAdminId.value == null) return false
+  return Number(target.reviewed_by) !== currentAdminId.value
+})
+
+const canActOnActive = computed(() => {
+  const target = activeWithdrawal.value
+  if (!target) return false
+  if (target.status === 'pending') return true
+  if (target.status === 'approved') return !isClaimedByAnotherAdmin.value
+  return false
+})
+
+const showAuditTrail = computed(() => {
+  const target = activeWithdrawal.value
+  if (!target) return false
+  if (target.status === 'paid' || target.status === 'rejected' || target.status === 'cancelled') {
+    return true
+  }
+  return Boolean(target.reviewed_at || target.admin_note || target.payout_reference)
+})
+
+const modalTitle = computed(() => {
+  if (!activeWithdrawal.value) return ''
+  return canActOnActive.value
+    ? t('admin.subsites.withdrawals.modal.titleReview')
+    : t('admin.subsites.withdrawals.modal.titleDetail')
+})
+
+const submitButtonColor = computed<'success' | 'primary' | 'error'>(() => {
+  if (actionMode.value === 'reject') return 'error'
+  if (actionMode.value === 'pay') return 'success'
+  return 'primary'
+})
+
+const submitButtonIcon = computed(() => {
+  if (actionMode.value === 'reject') return 'i-lucide-ban'
+  if (actionMode.value === 'approve_only') return 'i-lucide-check'
+  return 'i-lucide-badge-check'
+})
+
+const submitButtonLabel = computed(() => {
+  if (actionMode.value === 'reject') return t('admin.subsites.withdrawals.modal.confirmReject')
+  if (actionMode.value === 'approve_only') return t('admin.subsites.withdrawals.modal.confirmApproveOnly')
+  return t('admin.subsites.withdrawals.modal.confirmMarkPaid')
+})
+
+function withdrawalStatusColor(status: AdminSubsiteWithdrawalStatus | string): UiBadgeColor {
+  switch (status) {
+    case 'pending':
+      return 'warning'
+    case 'approved':
+      return 'info'
+    case 'paid':
+      return 'success'
+    case 'rejected':
+      return 'error'
+    case 'cancelled':
+    default:
+      return 'neutral'
+  }
+}
+
+function statusLabel(status: AdminSubsiteWithdrawalStatus | string): string {
+  if (
+    status === 'pending' ||
+    status === 'approved' ||
+    status === 'paid' ||
+    status === 'rejected' ||
+    status === 'cancelled'
+  ) {
+    return t(`admin.subsites.withdrawals.statuses.${status}`)
+  }
+  return status
+}
+
+function networkShortLabel(network: AdminSubsiteUsdtNetwork | '' | undefined): string {
+  const key = (network || '').toLowerCase()
+  if (key === 'trc20' || key === 'erc20' || key === 'bep20' || key === 'polygon' || key === 'solana') {
+    return t(`admin.subsites.withdrawals.networks.${key}`)
+  }
+  return network ? network.toUpperCase() : 'USDT'
+}
+
+function networkFullLabel(network: AdminSubsiteUsdtNetwork | '' | undefined): string {
+  const key = (network || '').toLowerCase()
+  if (key === 'trc20' || key === 'erc20' || key === 'bep20' || key === 'polygon' || key === 'solana') {
+    return t(`admin.subsites.withdrawals.networkFullNames.${key}`)
+  }
+  return network ? network.toUpperCase() : 'USDT'
+}
+
+function maskAddress(address: string): string {
+  const clean = address.trim()
+  if (clean.length <= 18) return clean
+  return `${clean.slice(0, 8)}…${clean.slice(-8)}`
+}
+
+function parsedSubsiteId(): number | undefined {
+  const trimmed = String(filters.subsiteIdInput ?? '').trim()
+  if (!trimmed) return undefined
+  const num = Number(trimmed)
+  return Number.isInteger(num) && num > 0 ? num : undefined
+}
+
+function fallbackCopyText(text: string): boolean {
+  if (typeof document === 'undefined') return false
+  const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const container =
+    (activeEl?.closest?.('[role="dialog"], .modal-overlay') as HTMLElement | null) ?? document.body
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('aria-hidden', 'true')
+  textarea.style.cssText =
+    'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none'
+  container.appendChild(textarea)
+  textarea.focus({ preventScroll: true })
+  textarea.select()
+  try {
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    container.removeChild(textarea)
+    activeEl?.focus?.({ preventScroll: true })
+  }
+}
+
+async function copyText(text: string | undefined, key: string) {
+  if (!text) return
+  let ok = false
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    } catch {
+      ok = fallbackCopyText(text)
+    }
+  } else {
+    ok = fallbackCopyText(text)
+  }
+  if (ok) {
+    copiedKey.value = key
+    if (copyResetTimer) clearTimeout(copyResetTimer)
+    copyResetTimer = setTimeout(() => {
+      copiedKey.value = ''
+      copyResetTimer = null
+    }, 2000)
+    appStore.showSuccess(t('admin.subsites.withdrawals.actions.copied'))
+  } else {
+    appStore.showError(t('common.copyFailed'))
+  }
+}
+
+function revokeQrObjectUrl() {
+  if (qrObjectUrl.value && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(qrObjectUrl.value)
+  }
+  qrObjectUrl.value = ''
+}
+
+async function loadWithdrawalQr(item: AdminSubsiteWithdrawalItem) {
+  const token = ++qrLoadToken
+  revokeQrObjectUrl()
+  qrError.value = ''
+  if (item.payout_method !== 'alipay' || !item.has_snapshot_alipay_qr) {
+    qrLoading.value = false
+    return
+  }
+  if (typeof subsitesAPI.fetchWithdrawalAlipayQRBlob !== 'function') {
+    qrLoading.value = false
+    return
+  }
+  qrLoading.value = true
+  try {
+    const blob = await subsitesAPI.fetchWithdrawalAlipayQRBlob(item.id)
+    if (token !== qrLoadToken) return
+    qrObjectUrl.value = URL.createObjectURL(blob)
+  } catch (error) {
+    if (token !== qrLoadToken) return
+    qrError.value = extractSubsiteErrorMessage(
+      error,
+      t('admin.subsites.withdrawals.modal.alipayQrLoadError'),
+      t,
+    )
+  } finally {
+    if (token === qrLoadToken) {
+      qrLoading.value = false
+    }
+  }
+}
+
+function extensionForMime(mime?: string): string {
+  const lower = (mime || '').toLowerCase()
+  if (lower.includes('jpeg') || lower.includes('jpg')) return 'jpg'
+  if (lower.includes('webp')) return 'webp'
+  if (lower.includes('gif')) return 'gif'
+  return 'png'
+}
+
+function downloadActiveQr() {
+  if (!qrObjectUrl.value || !activeWithdrawal.value || typeof document === 'undefined') return
+  const ext = extensionForMime(activeWithdrawal.value.snapshot_alipay_qr_mime)
+  const link = document.createElement('a')
+  link.href = qrObjectUrl.value
+  link.download = `alipay-qr-${activeWithdrawal.value.request_no}.${ext}`
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+}
+
+function applyLocalWithdrawalMutation(updated: AdminSubsiteWithdrawalItem | undefined) {
+  if (!updated || !updated.id) return
+  const idx = items.value.findIndex((row) => row.id === updated.id)
+  if (idx !== -1) {
+    if (filters.status && updated.status !== filters.status) {
+      items.value.splice(idx, 1)
+      total.value = Math.max(0, total.value - 1)
+    } else {
+      items.value.splice(idx, 1, updated)
+    }
+  }
+  if (activeWithdrawal.value?.id === updated.id) {
+    activeWithdrawal.value = updated
+  }
+}
+
+async function loadWithdrawals() {
+  if (typeof subsitesAPI.listWithdrawals !== 'function') return
+  const seq = ++listRequestSeq
+  loading.value = true
+  try {
+    const res = await subsitesAPI.listWithdrawals({
+      page: pagination.page,
+      page_size: pagination.page_size,
+      status: filters.status || undefined,
+      payout_method: filters.payout_method || undefined,
+      subsite_id: parsedSubsiteId(),
+      search: filters.search.trim() || undefined,
+    })
+    if (seq !== listRequestSeq) return
+    items.value = Array.isArray(res?.items) ? [...res.items] : []
+    total.value = Number(res?.total ?? items.value.length)
+    if (typeof res?.page === 'number' && Number.isFinite(res.page) && res.page > 0) {
+      pagination.page = res.page
+    }
+    if (typeof res?.page_size === 'number' && Number.isFinite(res.page_size) && res.page_size > 0) {
+      pagination.page_size = res.page_size
+    }
+    const nextSummary = res?.summary
+    summary.pending_count = Number(nextSummary?.pending_count ?? 0)
+    summary.approved_count = Number(nextSummary?.approved_count ?? 0)
+    summary.pending_amount = Number(nextSummary?.pending_amount ?? 0)
+    summary.approved_amount = Number(nextSummary?.approved_amount ?? 0)
+    summary.paid_total_amount = Number(nextSummary?.paid_total_amount ?? 0)
+    loaded.value = true
+    emit('pending-count-change', summary.pending_count)
+
+    if (activeWithdrawal.value) {
+      const updated = items.value.find((row) => row.id === activeWithdrawal.value?.id)
+      if (updated) {
+        activeWithdrawal.value = updated
+      }
+    }
+  } catch (error) {
+    if (seq !== listRequestSeq) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    if (seq === listRequestSeq) {
+      loading.value = false
+    }
+  }
+}
+
+async function ensureLoaded() {
+  if (!loaded.value) {
+    await loadWithdrawals()
+  }
+}
+
+async function refresh() {
+  await loadWithdrawals()
+}
+
+function selectStatusFilter(next: string) {
+  filters.status = next
+  pagination.page = 1
+  void loadWithdrawals()
+}
+
+function handleImmediateFilter() {
+  pagination.page = 1
+  void loadWithdrawals()
+}
+
+function handleDebouncedFilter() {
+  if (debounceTimer) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    pagination.page = 1
+    void loadWithdrawals()
+  }, 250)
+}
+
+function resetFilters() {
+  filters.status = ''
+  filters.payout_method = ''
+  filters.subsiteIdInput = ''
+  filters.search = ''
+  pagination.page = 1
+  void loadWithdrawals()
+}
+
+function handlePageChange(page: number) {
+  pagination.page = page
+  void loadWithdrawals()
+}
+
+function handlePageSizeChange(pageSize: number) {
+  pagination.page_size = pageSize
+  pagination.page = 1
+  void loadWithdrawals()
+}
+
+function selectActionMode(mode: ReviewActionMode) {
+  actionMode.value = mode
+  rejectReasonError.value = ''
+}
+
+function openReviewModal(row: AdminSubsiteWithdrawalItem) {
+  activeWithdrawal.value = row
+  actionMode.value = row.status === 'pending' ? 'approve_only' : 'pay'
+  rejectReasonError.value = ''
+  actionForm.payout_reference = row.payout_reference || ''
+  actionForm.admin_note = row.admin_note || ''
+  actionForm.reject_reason = ''
+  void loadWithdrawalQr(row)
+}
+
+function closeReviewModal() {
+  qrLoadToken += 1
+  revokeQrObjectUrl()
+  qrLoading.value = false
+  qrError.value = ''
+  rejectReasonError.value = ''
+  activeWithdrawal.value = null
+}
+
+async function handleSubmitAction() {
+  const target = activeWithdrawal.value
+  if (!target || !canActOnActive.value) return
+
+  const payoutReference = actionForm.payout_reference.trim()
+  const adminNote = actionForm.admin_note.trim()
+  const rejectReason = actionForm.reject_reason.trim()
+
+  if (actionMode.value === 'reject' && !rejectReason) {
+    rejectReasonError.value = t('admin.subsites.withdrawals.modal.rejectReasonRequired')
+    return
+  }
+
+  submittingAction.value = true
+  try {
+    let updated: AdminSubsiteWithdrawalItem | undefined
+    if (actionMode.value === 'reject') {
+      updated = await subsitesAPI.rejectWithdrawal(target.id, {
+        reject_reason: rejectReason,
+        ...(adminNote ? { admin_note: adminNote } : {}),
+      })
+      appStore.showSuccess(t('admin.subsites.withdrawals.modal.rejectSuccess'))
+    } else if (actionMode.value === 'approve_only') {
+      updated = await subsitesAPI.approveWithdrawal(target.id, {
+        mark_paid: false,
+        ...(adminNote ? { admin_note: adminNote } : {}),
+      })
+      appStore.showSuccess(t('admin.subsites.withdrawals.modal.approveSuccess'))
+    } else {
+      updated = await subsitesAPI.markWithdrawalPaid(target.id, {
+        ...(payoutReference ? { payout_reference: payoutReference } : {}),
+        ...(adminNote ? { admin_note: adminNote } : {}),
+      })
+      appStore.showSuccess(t('admin.subsites.withdrawals.modal.markPaidSuccess'))
+    }
+
+    // Apply mutation result locally BEFORE refreshing so a failed refresh never leaves stale actionable state.
+    applyLocalWithdrawalMutation(updated)
+    closeReviewModal()
+    await loadWithdrawals()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    // Reconcile server state on ambiguous payout/status errors so an already-committed transition is reflected.
+    if (actionMode.value === 'pay' || actionMode.value === 'approve_only') {
+      void loadWithdrawals()
+    }
+  } finally {
+    submittingAction.value = false
+  }
+}
+
+watch(
+  () => props.visible,
+  (isVisible) => {
+    if (isVisible && !loaded.value) {
+      void ensureLoaded()
+    }
+  },
+)
+
+onMounted(() => {
+  if (props.visible) {
+    void ensureLoaded()
+  }
+})
+
+onUnmounted(() => {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+  if (copyResetTimer) {
+    clearTimeout(copyResetTimer)
+    copyResetTimer = null
+  }
+  qrLoadToken += 1
+  revokeQrObjectUrl()
+})
+
+defineExpose({
+  ensureLoaded,
+  refresh,
+})
+</script>

@@ -1,0 +1,1296 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
+)
+
+var _ service.SubsiteWithdrawalRepository = (*subsiteRepository)(nil)
+
+const subsiteWithdrawalSelectCols = `
+	SELECT w.id,
+	       w.request_no,
+	       w.subsite_id,
+	       COALESCE(s.site_name, ''),
+	       w.owner_user_id,
+	       COALESCE(ou.email, ''),
+	       COALESCE(ou.username, ''),
+	       w.amount::double precision,
+	       w.payout_method,
+	       w.snapshot_usdt_network,
+	       w.snapshot_usdt_address,
+	       w.snapshot_usdt_label,
+	       w.snapshot_alipay_account_name,
+	       (w.snapshot_alipay_qr_data IS NOT NULL AND OCTET_LENGTH(w.snapshot_alipay_qr_data) > 0),
+	       w.snapshot_alipay_qr_mime,
+	       w.snapshot_alipay_qr_sha256,
+	       w.owner_note,
+	       w.status,
+	       w.reviewed_by,
+	       COALESCE(ru.email, ''),
+	       w.reviewed_at,
+	       w.paid_by,
+	       COALESCE(pu.email, ''),
+	       w.paid_at,
+	       w.payout_reference,
+	       w.admin_note,
+	       w.reject_reason,
+	       w.created_at,
+	       w.updated_at
+	  FROM subsite_withdrawal_requests w
+	  LEFT JOIN subsites s ON s.id = w.subsite_id
+	  LEFT JOIN users ou ON ou.id = w.owner_user_id
+	  LEFT JOIN users ru ON ru.id = w.reviewed_by
+	  LEFT JOIN users pu ON pu.id = w.paid_by`
+
+func scanSubsiteWithdrawalRow(scanner interface{ Scan(...any) error }) (*service.SubsiteWithdrawalRequest, error) {
+	var item service.SubsiteWithdrawalRequest
+	var reviewedBy, paidBy sql.NullInt64
+	var reviewedAt, paidAt sql.NullTime
+	if err := scanner.Scan(
+		&item.ID,
+		&item.RequestNo,
+		&item.SubsiteID,
+		&item.SubsiteName,
+		&item.OwnerUserID,
+		&item.OwnerEmail,
+		&item.OwnerUsername,
+		&item.Amount,
+		&item.PayoutMethod,
+		&item.SnapshotUSDTNetwork,
+		&item.SnapshotUSDTAddress,
+		&item.SnapshotUSDTLabel,
+		&item.SnapshotAlipayAccountName,
+		&item.HasSnapshotAlipayQR,
+		&item.SnapshotAlipayQRMIME,
+		&item.SnapshotAlipayQRSHA256,
+		&item.OwnerNote,
+		&item.Status,
+		&reviewedBy,
+		&item.ReviewedByEmail,
+		&reviewedAt,
+		&paidBy,
+		&item.PaidByEmail,
+		&paidAt,
+		&item.PayoutReference,
+		&item.AdminNote,
+		&item.RejectReason,
+		&item.CreatedAt,
+		&item.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if reviewedBy.Valid {
+		v := reviewedBy.Int64
+		item.ReviewedBy = &v
+	}
+	if reviewedAt.Valid {
+		t := reviewedAt.Time
+		item.ReviewedAt = &t
+	}
+	if paidBy.Valid {
+		v := paidBy.Int64
+		item.PaidBy = &v
+	}
+	if paidAt.Valid {
+		t := paidAt.Time
+		item.PaidAt = &t
+	}
+	return &item, nil
+}
+
+func scanSubsitePayoutAccountRow(scanner interface{ Scan(...any) error }) (*service.SubsitePayoutAccount, error) {
+	var acc service.SubsitePayoutAccount
+	var qrUpdatedAt, lastVerifiedAt sql.NullTime
+	if err := scanner.Scan(
+		&acc.SubsiteID,
+		&acc.USDTNetwork,
+		&acc.USDTAddress,
+		&acc.USDTLabel,
+		&acc.AlipayAccountName,
+		&acc.AlipayQRMIME,
+		&acc.AlipayQRSHA256,
+		&acc.AlipayQRSizeBytes,
+		&acc.AlipayQRWidth,
+		&acc.AlipayQRHeight,
+		&qrUpdatedAt,
+		&acc.LastVerifiedMethod,
+		&lastVerifiedAt,
+		&acc.CreatedAt,
+		&acc.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if qrUpdatedAt.Valid {
+		t := qrUpdatedAt.Time
+		acc.AlipayQRUpdatedAt = &t
+	}
+	if lastVerifiedAt.Valid {
+		t := lastVerifiedAt.Time
+		acc.LastVerifiedAt = &t
+	}
+	return &acc, nil
+}
+
+const subsitePayoutAccountMetaSelectCols = `
+	SELECT subsite_id,
+	       usdt_network,
+	       usdt_address,
+	       usdt_label,
+	       alipay_account_name,
+	       alipay_qr_mime,
+	       alipay_qr_sha256,
+	       alipay_qr_size_bytes,
+	       alipay_qr_width,
+	       alipay_qr_height,
+	       alipay_qr_updated_at,
+	       last_verified_method,
+	       last_verified_at,
+	       created_at,
+	       updated_at
+	  FROM subsite_payout_accounts`
+
+func (r *subsiteRepository) GetPayoutAccount(ctx context.Context, subsiteID int64) (*service.SubsitePayoutAccount, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	acc, err := scanSubsitePayoutAccountRow(r.db.QueryRowContext(ctx,
+		subsitePayoutAccountMetaSelectCols+` WHERE subsite_id = $1`,
+		subsiteID,
+	))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return &service.SubsitePayoutAccount{SubsiteID: subsiteID}, nil
+		}
+		return nil, err
+	}
+	return acc, nil
+}
+
+func (r *subsiteRepository) GetPayoutAlipayQRBlob(ctx context.Context, subsiteID int64) (*service.SubsitePayoutQRBlob, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	var blob service.SubsitePayoutQRBlob
+	err := r.db.QueryRowContext(ctx,
+		`SELECT alipay_qr_data, alipay_qr_mime, alipay_qr_sha256, alipay_qr_width, alipay_qr_height
+		   FROM subsite_payout_accounts
+		  WHERE subsite_id = $1`,
+		subsiteID,
+	).Scan(&blob.Data, &blob.MIME, &blob.SHA256, &blob.Width, &blob.Height)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteAlipayQRNotFound
+		}
+		return nil, err
+	}
+	if len(blob.Data) == 0 || strings.TrimSpace(blob.MIME) == "" {
+		return nil, service.ErrSubsiteAlipayQRNotFound
+	}
+	return &blob, nil
+}
+
+func (r *subsiteRepository) UpsertPayoutAccount(ctx context.Context, subsiteID int64, patch service.SubsitePayoutAccountPatch) (*service.SubsitePayoutAccount, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_payout_accounts (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+		subsiteID,
+	); err != nil {
+		return nil, err
+	}
+
+	cur, err := scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+		subsitePayoutAccountMetaSelectCols+` WHERE subsite_id = $1 FOR UPDATE`,
+		subsiteID,
+	))
+	if err != nil {
+		return nil, err
+	}
+
+	usdtNetwork := cur.USDTNetwork
+	usdtAddress := cur.USDTAddress
+	usdtLabel := cur.USDTLabel
+	if patch.ClearUSDT {
+		usdtNetwork = ""
+		usdtAddress = ""
+		usdtLabel = ""
+	} else {
+		if patch.SetUSDT {
+			usdtNetwork = patch.USDTNetwork
+			usdtAddress = patch.USDTAddress
+		}
+		if patch.SetUSDTLabel {
+			usdtLabel = patch.USDTLabel
+		}
+	}
+
+	alipayName := cur.AlipayAccountName
+	if patch.SetAlipayName {
+		alipayName = patch.AlipayAccountName
+	}
+
+	verifiedAt := patch.VerifiedAt
+	if verifiedAt.IsZero() {
+		verifiedAt = r.now().UTC()
+	}
+
+	var updated *service.SubsitePayoutAccount
+	if patch.ClearAlipayQR {
+		updated, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+			`UPDATE subsite_payout_accounts
+			    SET usdt_network = $1,
+			        usdt_address = $2,
+			        usdt_label = $3,
+			        alipay_account_name = $4,
+			        alipay_qr_data = NULL,
+			        alipay_qr_mime = '',
+			        alipay_qr_sha256 = '',
+			        alipay_qr_size_bytes = 0,
+			        alipay_qr_width = 0,
+			        alipay_qr_height = 0,
+			        alipay_qr_updated_at = NULL,
+			        last_verified_method = $5,
+			        last_verified_at = $6,
+			        updated_at = NOW()
+			  WHERE subsite_id = $7
+			  RETURNING subsite_id, usdt_network, usdt_address, usdt_label,
+			            alipay_account_name, alipay_qr_mime, alipay_qr_sha256,
+			            alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height,
+			            alipay_qr_updated_at, last_verified_method, last_verified_at,
+			            created_at, updated_at`,
+			usdtNetwork, usdtAddress, usdtLabel, alipayName, patch.VerifiedMethod, verifiedAt, subsiteID,
+		))
+	} else {
+		updated, err = scanSubsitePayoutAccountRow(tx.QueryRowContext(ctx,
+			`UPDATE subsite_payout_accounts
+			    SET usdt_network = $1,
+			        usdt_address = $2,
+			        usdt_label = $3,
+			        alipay_account_name = $4,
+			        last_verified_method = $5,
+			        last_verified_at = $6,
+			        updated_at = NOW()
+			  WHERE subsite_id = $7
+			  RETURNING subsite_id, usdt_network, usdt_address, usdt_label,
+			            alipay_account_name, alipay_qr_mime, alipay_qr_sha256,
+			            alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height,
+			            alipay_qr_updated_at, last_verified_method, last_verified_at,
+			            created_at, updated_at`,
+			usdtNetwork, usdtAddress, usdtLabel, alipayName, patch.VerifiedMethod, verifiedAt, subsiteID,
+		))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+func (r *subsiteRepository) UpsertPayoutAlipayQR(ctx context.Context, subsiteID int64, update service.SubsitePayoutAlipayQRUpdate) (*service.SubsitePayoutAccount, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	verifiedAt := update.VerifiedAt
+	if verifiedAt.IsZero() {
+		verifiedAt = r.now().UTC()
+	}
+	acc, err := scanSubsitePayoutAccountRow(r.db.QueryRowContext(ctx,
+		`INSERT INTO subsite_payout_accounts (
+			subsite_id, alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,
+			alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height, alipay_qr_updated_at,
+			last_verified_method, last_verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10)
+		ON CONFLICT (subsite_id) DO UPDATE SET
+			alipay_account_name = CASE WHEN $11 THEN EXCLUDED.alipay_account_name ELSE subsite_payout_accounts.alipay_account_name END,
+			alipay_qr_data = EXCLUDED.alipay_qr_data,
+			alipay_qr_mime = EXCLUDED.alipay_qr_mime,
+			alipay_qr_sha256 = EXCLUDED.alipay_qr_sha256,
+			alipay_qr_size_bytes = EXCLUDED.alipay_qr_size_bytes,
+			alipay_qr_width = EXCLUDED.alipay_qr_width,
+			alipay_qr_height = EXCLUDED.alipay_qr_height,
+			alipay_qr_updated_at = NOW(),
+			last_verified_method = EXCLUDED.last_verified_method,
+			last_verified_at = EXCLUDED.last_verified_at,
+			updated_at = NOW()
+		RETURNING subsite_id, usdt_network, usdt_address, usdt_label,
+		          alipay_account_name, alipay_qr_mime, alipay_qr_sha256,
+		          alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height,
+		          alipay_qr_updated_at, last_verified_method, last_verified_at,
+		          created_at, updated_at`,
+		subsiteID,
+		update.AlipayAccountName,
+		update.QR.Data,
+		update.QR.MIME,
+		update.QR.SHA256,
+		update.QR.SizeBytes,
+		update.QR.Width,
+		update.QR.Height,
+		update.VerifiedMethod,
+		verifiedAt,
+		update.SetAlipayName,
+	))
+	if err != nil {
+		return nil, err
+	}
+	return acc, nil
+}
+
+func getWithdrawalByIDTx(ctx context.Context, tx *sql.Tx, withdrawalID int64) (*service.SubsiteWithdrawalRequest, error) {
+	item, err := scanSubsiteWithdrawalRow(tx.QueryRowContext(ctx,
+		subsiteWithdrawalSelectCols+` WHERE w.id = $1`,
+		withdrawalID,
+	))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		return nil, err
+	}
+	return item, nil
+}
+
+func buildWalletSnapshot(subsiteID int64, frozen, avail, pending, totalEarned, totalWithdrawn, debt decimal.Decimal, updatedAt time.Time) *service.SubsiteWallet {
+	frozenF, _ := frozen.Float64()
+	availF, _ := avail.Float64()
+	pendingF, _ := pending.Float64()
+	earnedF, _ := totalEarned.Float64()
+	withdrawnF, _ := totalWithdrawn.Float64()
+	debtF, _ := debt.Float64()
+	return &service.SubsiteWallet{
+		SubsiteID:           subsiteID,
+		FrozenCommission:    frozenF,
+		AvailableCommission: availF,
+		PendingWithdrawal:   pendingF,
+		TotalEarned:         earnedF,
+		TotalWithdrawn:      withdrawnF,
+		DebtBalance:         debtF,
+		UpdatedAt:           updatedAt,
+	}
+}
+
+// applyWithdrawalRefundToWallet offsets debt_balance first, then credits remainder
+// to available_commission while decrementing pending_withdrawal.
+func applyWithdrawalRefundToWallet(avail, pending, debt, amount decimal.Decimal) (newAvail, newPending, newDebt decimal.Decimal, err error) {
+	newPending = subsiteTrunc8(pending.Sub(amount))
+	if newPending.IsNegative() {
+		return decimal.Zero, decimal.Zero, decimal.Zero, errors.New("pending_withdrawal underflow on withdrawal refund")
+	}
+	debtOffset := decimal.Min(debt, amount)
+	newDebt = subsiteTrunc8(debt.Sub(debtOffset))
+	remainder := subsiteTrunc8(amount.Sub(debtOffset))
+	newAvail = subsiteTrunc8(avail.Add(remainder))
+	if newDebt.IsPositive() && newAvail.IsPositive() {
+		settle := decimal.Min(newDebt, newAvail)
+		newAvail = subsiteTrunc8(newAvail.Sub(settle))
+		newDebt = subsiteTrunc8(newDebt.Sub(settle))
+	}
+	return newAvail, newPending, newDebt, nil
+}
+
+// CreateWithdrawalRequestAtomic locks in canonical order:
+// subsites FOR SHARE -> subsite_wallets FOR UPDATE -> subsite_withdrawal_requests / subsite_payout_accounts FOR SHARE.
+func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
+	ctx context.Context,
+	input service.CreateSubsiteWithdrawalAtomicInput,
+) (*service.CreateSubsiteWithdrawalAtomicResult, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	amount := subsiteTrunc8(input.Amount)
+	minAmount := subsiteTrunc8(input.MinAmount)
+	if !amount.IsPositive() {
+		return nil, service.ErrSubsiteWithdrawalAmountInvalid
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Lock 1: subsites FOR SHARE
+	var subStatus string
+	var ownerUserID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status, owner_user_id FROM subsites WHERE id = $1 FOR SHARE`,
+		input.SubsiteID,
+	).Scan(&subStatus, &ownerUserID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteNotFound
+		}
+		return nil, err
+	}
+	if subStatus != service.SubsiteStatusActive {
+		return nil, service.ErrSubsiteInactive
+	}
+	if ownerUserID != input.OwnerUserID {
+		return nil, service.ErrSubsiteNotFound
+	}
+
+	// Lock 2: subsite_wallets FOR UPDATE (also serializes concurrent idempotency-key submits for this subsite)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+		input.SubsiteID,
+	); err != nil {
+		return nil, err
+	}
+	var frozenRaw, availRaw, pendingRaw, earnedRaw, withdrawnRaw, debtRaw string
+	var walletUpdatedAt time.Time
+	if err := tx.QueryRowContext(ctx,
+		`SELECT frozen_commission::text, available_commission::text, pending_withdrawal::text,
+		        total_earned::text, total_withdrawn::text, debt_balance::text, updated_at
+		   FROM subsite_wallets
+		  WHERE subsite_id = $1
+		    FOR UPDATE`,
+		input.SubsiteID,
+	).Scan(&frozenRaw, &availRaw, &pendingRaw, &earnedRaw, &withdrawnRaw, &debtRaw, &walletUpdatedAt); err != nil {
+		return nil, err
+	}
+
+	frozen := subsiteTrunc8(subsiteParseDecimal(frozenRaw))
+	avail := subsiteTrunc8(subsiteParseDecimal(availRaw))
+	pending := subsiteTrunc8(subsiteParseDecimal(pendingRaw))
+	earned := subsiteTrunc8(subsiteParseDecimal(earnedRaw))
+	withdrawn := subsiteTrunc8(subsiteParseDecimal(withdrawnRaw))
+	debt := subsiteTrunc8(subsiteParseDecimal(debtRaw))
+
+	// Lock 3a: idempotency deduplication under wallet lock
+	if input.IdempotencyKey != "" {
+		var existingID int64
+		var existingAmtRaw, existingMethod string
+		idemErr := tx.QueryRowContext(ctx,
+			`SELECT id, amount::text, payout_method
+			   FROM subsite_withdrawal_requests
+			  WHERE subsite_id = $1 AND idempotency_key = $2
+			    FOR UPDATE`,
+			input.SubsiteID, input.IdempotencyKey,
+		).Scan(&existingID, &existingAmtRaw, &existingMethod)
+		if idemErr == nil {
+			if !subsiteTrunc8(subsiteParseDecimal(existingAmtRaw)).Equal(amount) || existingMethod != input.PayoutMethod {
+				return nil, service.ErrSubsiteWithdrawalIdempotencyConflict
+			}
+			existing, getErr := getWithdrawalByIDTx(ctx, tx, existingID)
+			if getErr != nil {
+				return nil, getErr
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return nil, commitErr
+			}
+			return &service.CreateSubsiteWithdrawalAtomicResult{
+				Withdrawal:       existing,
+				Wallet:           buildWalletSnapshot(input.SubsiteID, frozen, avail, pending, earned, withdrawn, debt, walletUpdatedAt),
+				IdempotentReplay: true,
+			}, nil
+		}
+		if !errors.Is(idemErr, sql.ErrNoRows) {
+			return nil, idemErr
+		}
+	}
+
+	if minAmount.IsPositive() && amount.LessThan(minAmount) {
+		return nil, service.ErrSubsiteWithdrawalAmountTooLow
+	}
+	if debt.IsPositive() {
+		return nil, service.ErrSubsiteWithdrawalDebtExists
+	}
+	if avail.LessThan(amount) {
+		return nil, service.ErrSubsiteInsufficientBalance
+	}
+
+	// Lock 3b: subsite_payout_accounts FOR SHARE (anti-TOCTOU immutable snapshot)
+	var usdtNet, usdtAddr, usdtLabel, alipayName, alipayMIME, alipaySHA string
+	var alipayQRData []byte
+	var alipayQRSize, alipayQRW, alipayQRH int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT usdt_network, usdt_address, usdt_label,
+		        alipay_account_name, alipay_qr_data, alipay_qr_mime, alipay_qr_sha256,
+		        alipay_qr_size_bytes, alipay_qr_width, alipay_qr_height
+		   FROM subsite_payout_accounts
+		  WHERE subsite_id = $1
+		    FOR SHARE`,
+		input.SubsiteID,
+	).Scan(
+		&usdtNet, &usdtAddr, &usdtLabel,
+		&alipayName, &alipayQRData, &alipayMIME, &alipaySHA,
+		&alipayQRSize, &alipayQRW, &alipayQRH,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsitePayoutMethodNotConfigured
+		}
+		return nil, err
+	}
+
+	var snapUSDTNet, snapUSDTAddr, snapUSDTLabel string
+	var snapAlipayName, snapAlipayMIME, snapAlipaySHA string
+	var snapAlipayData []byte
+	var snapAlipayW, snapAlipayH int
+
+	switch input.PayoutMethod {
+	case service.SubsitePayoutMethodUSDT:
+		if strings.TrimSpace(usdtNet) == "" || strings.TrimSpace(usdtAddr) == "" {
+			return nil, service.ErrSubsitePayoutMethodNotConfigured
+		}
+		if input.ExpectedPayoutVersion != "" {
+			liveVersion := service.ComputeSubsitePayoutVersion(service.SubsitePayoutMethodUSDT, usdtNet, usdtAddr, usdtLabel, "", "")
+			if liveVersion != input.ExpectedPayoutVersion {
+				return nil, service.ErrSubsitePayoutAccountChanged
+			}
+		}
+		snapUSDTNet = usdtNet
+		snapUSDTAddr = usdtAddr
+		snapUSDTLabel = usdtLabel
+	case service.SubsitePayoutMethodAlipay:
+		if len(alipayQRData) == 0 || alipayQRSize <= 0 || strings.TrimSpace(alipayMIME) == "" || strings.TrimSpace(alipaySHA) == "" {
+			return nil, service.ErrSubsitePayoutMethodNotConfigured
+		}
+		if input.ExpectedPayoutVersion != "" {
+			liveVersion := service.ComputeSubsitePayoutVersion(service.SubsitePayoutMethodAlipay, "", "", "", alipayName, alipaySHA)
+			if liveVersion != input.ExpectedPayoutVersion {
+				return nil, service.ErrSubsitePayoutAccountChanged
+			}
+		}
+		snapAlipayName = alipayName
+		snapAlipayData = alipayQRData
+		snapAlipayMIME = alipayMIME
+		snapAlipaySHA = alipaySHA
+		snapAlipayW = alipayQRW
+		snapAlipayH = alipayQRH
+	default:
+		return nil, service.ErrSubsitePayoutMethodInvalid
+	}
+
+	var snapAlipayDataArg any
+	if len(snapAlipayData) > 0 {
+		snapAlipayDataArg = snapAlipayData
+	}
+
+	var withdrawalID int64
+	if err := tx.QueryRowContext(ctx,
+		`INSERT INTO subsite_withdrawal_requests (
+			request_no, subsite_id, owner_user_id, idempotency_key, amount, payout_method,
+			snapshot_usdt_network, snapshot_usdt_address, snapshot_usdt_label,
+			snapshot_alipay_account_name, snapshot_alipay_qr_data, snapshot_alipay_qr_mime,
+			snapshot_alipay_qr_sha256, snapshot_alipay_qr_width, snapshot_alipay_qr_height,
+			owner_note, status
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'pending')
+		RETURNING id`,
+		input.RequestNo,
+		input.SubsiteID,
+		input.OwnerUserID,
+		input.IdempotencyKey,
+		amount.StringFixed(8),
+		input.PayoutMethod,
+		snapUSDTNet,
+		snapUSDTAddr,
+		snapUSDTLabel,
+		snapAlipayName,
+		snapAlipayDataArg,
+		snapAlipayMIME,
+		snapAlipaySHA,
+		snapAlipayW,
+		snapAlipayH,
+		input.OwnerNote,
+	).Scan(&withdrawalID); err != nil {
+		return nil, err
+	}
+
+	newAvail := subsiteTrunc8(avail.Sub(amount))
+	newPending := subsiteTrunc8(pending.Add(amount))
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE subsite_wallets
+		    SET available_commission = $1,
+		        pending_withdrawal = $2,
+		        updated_at = NOW()
+		  WHERE subsite_id = $3
+		  RETURNING updated_at`,
+		newAvail.StringFixed(8),
+		newPending.StringFixed(8),
+		input.SubsiteID,
+	).Scan(&walletUpdatedAt); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_commission_ledger (
+			subsite_id, source_type, source_ref_id, user_id, spread_amount, status, note
+		) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		input.SubsiteID,
+		service.SubsiteLedgerSourceWithdrawalRequest,
+		input.RequestNo,
+		input.OwnerUserID,
+		amount.Neg().StringFixed(8),
+		service.SubsiteLedgerStatusSettled,
+		fmt.Sprintf("commission withdrawal request (%s)", input.PayoutMethod),
+	); err != nil {
+		return nil, err
+	}
+
+	created, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &service.CreateSubsiteWithdrawalAtomicResult{
+		Withdrawal: created,
+		Wallet:     buildWalletSnapshot(input.SubsiteID, frozen, newAvail, newPending, earned, withdrawn, debt, walletUpdatedAt),
+	}, nil
+}
+
+// CancelWithdrawalRequestAtomic locks in canonical order:
+// subsites FOR SHARE -> subsite_wallets FOR UPDATE -> subsite_withdrawal_requests FOR UPDATE.
+func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
+	ctx context.Context,
+	subsiteID, ownerUserID, withdrawalID int64,
+) (*service.CancelSubsiteWithdrawalAtomicResult, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Lock 1: subsites FOR SHARE
+	var subStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status FROM subsites WHERE id = $1 FOR SHARE`,
+		subsiteID,
+	).Scan(&subStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteNotFound
+		}
+		return nil, err
+	}
+
+	// Lock 2: subsite_wallets FOR UPDATE
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+		subsiteID,
+	); err != nil {
+		return nil, err
+	}
+	var frozenRaw, availRaw, pendingRaw, earnedRaw, withdrawnRaw, debtRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT frozen_commission::text, available_commission::text, pending_withdrawal::text,
+		        total_earned::text, total_withdrawn::text, debt_balance::text
+		   FROM subsite_wallets
+		  WHERE subsite_id = $1
+		    FOR UPDATE`,
+		subsiteID,
+	).Scan(&frozenRaw, &availRaw, &pendingRaw, &earnedRaw, &withdrawnRaw, &debtRaw); err != nil {
+		return nil, err
+	}
+
+	// Lock 3: subsite_withdrawal_requests FOR UPDATE (scoped to subsite_id)
+	var requestNo, amtRaw, status string
+	var reqOwnerID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT request_no, owner_user_id, amount::text, status
+		   FROM subsite_withdrawal_requests
+		  WHERE id = $1 AND subsite_id = $2
+		    FOR UPDATE`,
+		withdrawalID, subsiteID,
+	).Scan(&requestNo, &reqOwnerID, &amtRaw, &status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		return nil, err
+	}
+	if status != service.SubsiteWithdrawalStatusPending {
+		return nil, service.ErrSubsiteWithdrawalStatusConflict
+	}
+
+	amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
+	frozen := subsiteTrunc8(subsiteParseDecimal(frozenRaw))
+	avail := subsiteTrunc8(subsiteParseDecimal(availRaw))
+	pending := subsiteTrunc8(subsiteParseDecimal(pendingRaw))
+	earned := subsiteTrunc8(subsiteParseDecimal(earnedRaw))
+	withdrawn := subsiteTrunc8(subsiteParseDecimal(withdrawnRaw))
+	debt := subsiteTrunc8(subsiteParseDecimal(debtRaw))
+
+	newAvail, newPending, newDebt, err := applyWithdrawalRefundToWallet(avail, pending, debt, amount)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_withdrawal_requests
+		    SET status = 'cancelled',
+		        updated_at = NOW()
+		  WHERE id = $1`,
+		withdrawalID,
+	); err != nil {
+		return nil, err
+	}
+
+	var walletUpdatedAt time.Time
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE subsite_wallets
+		    SET available_commission = $1,
+		        pending_withdrawal = $2,
+		        debt_balance = $3,
+		        updated_at = NOW()
+		  WHERE subsite_id = $4
+		  RETURNING updated_at`,
+		newAvail.StringFixed(8),
+		newPending.StringFixed(8),
+		newDebt.StringFixed(8),
+		subsiteID,
+	).Scan(&walletUpdatedAt); err != nil {
+		return nil, err
+	}
+
+	ledgerUserID := reqOwnerID
+	if ledgerUserID <= 0 {
+		ledgerUserID = ownerUserID
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_commission_ledger (
+			subsite_id, source_type, source_ref_id, user_id, spread_amount, status, note
+		) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		subsiteID,
+		service.SubsiteLedgerSourceWithdrawalRefund,
+		requestNo+":cancel",
+		ledgerUserID,
+		amount.StringFixed(8),
+		service.SubsiteLedgerStatusSettled,
+		"commission withdrawal cancelled by owner",
+	); err != nil {
+		return nil, err
+	}
+
+	updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &service.CancelSubsiteWithdrawalAtomicResult{
+		Withdrawal: updated,
+		Wallet:     buildWalletSnapshot(subsiteID, frozen, newAvail, newPending, earned, withdrawn, newDebt, walletUpdatedAt),
+	}, nil
+}
+
+// ApproveWithdrawalRequestAtomic exclusively claims and locks a pending withdrawal
+// (pending -> approved) before finance transfers funds externally. Direct pending -> paid
+// shortcuts are forbidden so an owner cannot cancel while a manual payout is underway.
+func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
+	ctx context.Context,
+	withdrawalID, adminUserID int64,
+	markPaid bool,
+	payoutReference, adminNote string,
+) (*service.SubsiteWithdrawalRequest, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	if markPaid {
+		return nil, service.ErrSubsiteWithdrawalApproveFirstRequired
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var status string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status FROM subsite_withdrawal_requests WHERE id = $1 FOR UPDATE`,
+		withdrawalID,
+	).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		return nil, err
+	}
+	if status != service.SubsiteWithdrawalStatusPending {
+		return nil, service.ErrSubsiteWithdrawalStatusConflict
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_withdrawal_requests
+		    SET status = 'approved',
+		        reviewed_by = $1,
+		        reviewed_at = NOW(),
+		        admin_note = CASE WHEN $2 <> '' THEN $2 ELSE admin_note END,
+		        updated_at = NOW()
+		  WHERE id = $3`,
+		adminUserID, adminNote, withdrawalID,
+	); err != nil {
+		return nil, err
+	}
+	updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// MarkWithdrawalRequestPaidAtomic transitions approved -> paid (requiring exclusive
+// settlement claim ownership by reviewed_by) and moves pending_withdrawal -> total_withdrawn
+// under canonical lock order.
+func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
+	ctx context.Context,
+	withdrawalID, adminUserID int64,
+	payoutReference, adminNote string,
+) (*service.SubsiteWithdrawalRequest, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Non-locking lookup of immutable subsite_id so subsite_wallets is locked first.
+	var subsiteID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`,
+		withdrawalID,
+	).Scan(&subsiteID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+		subsiteID,
+	); err != nil {
+		return nil, err
+	}
+	var pendingRaw, withdrawnRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT pending_withdrawal::text, total_withdrawn::text
+		   FROM subsite_wallets
+		  WHERE subsite_id = $1
+		    FOR UPDATE`,
+		subsiteID,
+	).Scan(&pendingRaw, &withdrawnRaw); err != nil {
+		return nil, err
+	}
+
+	var amtRaw, status string
+	var reviewedBy sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT amount::text, status, reviewed_by
+		   FROM subsite_withdrawal_requests
+		  WHERE id = $1 AND subsite_id = $2
+		    FOR UPDATE`,
+		withdrawalID, subsiteID,
+	).Scan(&amtRaw, &status, &reviewedBy); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		return nil, err
+	}
+	if status == service.SubsiteWithdrawalStatusPending {
+		return nil, service.ErrSubsiteWithdrawalApproveFirstRequired
+	}
+	if status != service.SubsiteWithdrawalStatusApproved {
+		return nil, service.ErrSubsiteWithdrawalStatusConflict
+	}
+	if reviewedBy.Valid && reviewedBy.Int64 > 0 && adminUserID > 0 && reviewedBy.Int64 != adminUserID {
+		return nil, service.ErrSubsiteWithdrawalClaimedByOther
+	}
+
+	amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
+	pending := subsiteTrunc8(subsiteParseDecimal(pendingRaw))
+	withdrawn := subsiteTrunc8(subsiteParseDecimal(withdrawnRaw))
+	newPending := subsiteTrunc8(pending.Sub(amount))
+	if newPending.IsNegative() {
+		return nil, errors.New("pending_withdrawal underflow on withdrawal payout")
+	}
+	newWithdrawn := subsiteTrunc8(withdrawn.Add(amount))
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_withdrawal_requests
+		    SET status = 'paid',
+		        reviewed_by = COALESCE(reviewed_by, $1),
+		        reviewed_at = COALESCE(reviewed_at, NOW()),
+		        paid_by = $1,
+		        paid_at = NOW(),
+		        payout_reference = CASE WHEN $2 <> '' THEN $2 ELSE payout_reference END,
+		        admin_note = CASE WHEN $3 <> '' THEN $3 ELSE admin_note END,
+		        updated_at = NOW()
+		  WHERE id = $4`,
+		adminUserID, payoutReference, adminNote, withdrawalID,
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_wallets
+		    SET pending_withdrawal = $1,
+		        total_withdrawn = $2,
+		        updated_at = NOW()
+		  WHERE subsite_id = $3`,
+		newPending.StringFixed(8),
+		newWithdrawn.StringFixed(8),
+		subsiteID,
+	); err != nil {
+		return nil, err
+	}
+
+	updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// RejectWithdrawalRequestAtomic transitions pending|approved -> rejected, refunds
+// pending_withdrawal (offsetting debt_balance first, remainder to available_commission),
+// and records a withdrawal_refund ledger row under canonical lock order.
+func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
+	ctx context.Context,
+	withdrawalID, adminUserID int64,
+	rejectReason, adminNote string,
+) (*service.SubsiteWithdrawalRequest, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	if strings.TrimSpace(rejectReason) == "" {
+		return nil, service.ErrSubsiteWithdrawalRejectReasonRequired
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Non-locking lookup of immutable subsite_id so subsite_wallets is locked first.
+	var subsiteID int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`,
+		withdrawalID,
+	).Scan(&subsiteID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+		subsiteID,
+	); err != nil {
+		return nil, err
+	}
+	var availRaw, pendingRaw, debtRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT available_commission::text, pending_withdrawal::text, debt_balance::text
+		   FROM subsite_wallets
+		  WHERE subsite_id = $1
+		    FOR UPDATE`,
+		subsiteID,
+	).Scan(&availRaw, &pendingRaw, &debtRaw); err != nil {
+		return nil, err
+	}
+
+	var requestNo, amtRaw, status string
+	var ownerUserID int64
+	var reviewedBy sql.NullInt64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT request_no, owner_user_id, amount::text, status, reviewed_by
+		   FROM subsite_withdrawal_requests
+		  WHERE id = $1 AND subsite_id = $2
+		    FOR UPDATE`,
+		withdrawalID, subsiteID,
+	).Scan(&requestNo, &ownerUserID, &amtRaw, &status, &reviewedBy); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteWithdrawalNotFound
+		}
+		return nil, err
+	}
+	// Pending (unclaimed) withdrawals may be rejected by any authorized admin.
+	// Once approved/claimed for manual transfer, only the claiming admin may reject
+	// after confirming no external transfer occurred (releasing frozen funds via
+	// debt-first refund while preventing other admins from double-refunding).
+	switch status {
+	case service.SubsiteWithdrawalStatusPending:
+	case service.SubsiteWithdrawalStatusApproved:
+		if !reviewedBy.Valid || reviewedBy.Int64 != adminUserID {
+			return nil, service.ErrSubsiteWithdrawalClaimedByOther
+		}
+	default:
+		return nil, service.ErrSubsiteWithdrawalStatusConflict
+	}
+
+	amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
+	avail := subsiteTrunc8(subsiteParseDecimal(availRaw))
+	pending := subsiteTrunc8(subsiteParseDecimal(pendingRaw))
+	debt := subsiteTrunc8(subsiteParseDecimal(debtRaw))
+
+	newAvail, newPending, newDebt, err := applyWithdrawalRefundToWallet(avail, pending, debt, amount)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_withdrawal_requests
+		    SET status = 'rejected',
+		        reviewed_by = $1,
+		        reviewed_at = NOW(),
+		        reject_reason = $2,
+		        admin_note = CASE WHEN $3 <> '' THEN $3 ELSE admin_note END,
+		        updated_at = NOW()
+		  WHERE id = $4`,
+		adminUserID, rejectReason, adminNote, withdrawalID,
+	); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_wallets
+		    SET available_commission = $1,
+		        pending_withdrawal = $2,
+		        debt_balance = $3,
+		        updated_at = NOW()
+		  WHERE subsite_id = $4`,
+		newAvail.StringFixed(8),
+		newPending.StringFixed(8),
+		newDebt.StringFixed(8),
+		subsiteID,
+	); err != nil {
+		return nil, err
+	}
+
+	ledgerNote := "commission withdrawal rejected: " + rejectReason
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_commission_ledger (
+			subsite_id, source_type, source_ref_id, user_id, spread_amount, status, note
+		) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		subsiteID,
+		service.SubsiteLedgerSourceWithdrawalRefund,
+		requestNo+":reject",
+		ownerUserID,
+		amount.StringFixed(8),
+		service.SubsiteLedgerStatusSettled,
+		ledgerNote,
+	); err != nil {
+		return nil, err
+	}
+
+	updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+func (r *subsiteRepository) ListWithdrawalRequests(
+	ctx context.Context,
+	subsiteID *int64,
+	filter service.SubsiteWithdrawalFilter,
+) ([]service.SubsiteWithdrawalRequest, *pagination.PaginationResult, error) {
+	if r == nil || r.db == nil {
+		return nil, nil, service.ErrServiceUnavailable
+	}
+	where := []string{"TRUE"}
+	args := []any{}
+
+	if subsiteID != nil && *subsiteID > 0 {
+		args = append(args, *subsiteID)
+		where = append(where, fmt.Sprintf("w.subsite_id = $%d", len(args)))
+	} else if filter.SubsiteID != nil && *filter.SubsiteID > 0 {
+		args = append(args, *filter.SubsiteID)
+		where = append(where, fmt.Sprintf("w.subsite_id = $%d", len(args)))
+	}
+
+	if status := strings.ToLower(strings.TrimSpace(filter.Status)); status != "" {
+		args = append(args, status)
+		where = append(where, fmt.Sprintf("w.status = $%d", len(args)))
+	}
+	if method := strings.ToLower(strings.TrimSpace(filter.PayoutMethod)); method != "" {
+		args = append(args, method)
+		where = append(where, fmt.Sprintf("w.payout_method = $%d", len(args)))
+	}
+	if search := strings.TrimSpace(filter.Search); search != "" {
+		pattern := "%" + escapeSQLLike(search) + "%"
+		args = append(args, pattern)
+		p := len(args)
+		where = append(where, fmt.Sprintf(
+			`(w.request_no ILIKE $%d ESCAPE '\' OR w.snapshot_usdt_address ILIKE $%d ESCAPE '\' OR w.snapshot_usdt_label ILIKE $%d ESCAPE '\' OR w.snapshot_alipay_account_name ILIKE $%d ESCAPE '\' OR w.payout_reference ILIKE $%d ESCAPE '\' OR COALESCE(s.site_name, '') ILIKE $%d ESCAPE '\' OR COALESCE(ou.email, '') ILIKE $%d ESCAPE '\' OR COALESCE(ou.username, '') ILIKE $%d ESCAPE '\')`,
+			p, p, p, p, p, p, p, p,
+		))
+	}
+
+	whereClause := " WHERE " + strings.Join(where, " AND ")
+	var total int64
+	countQuery := `SELECT COUNT(*)
+		FROM subsite_withdrawal_requests w
+		LEFT JOIN subsites s ON s.id = w.subsite_id
+		LEFT JOIN users ou ON ou.id = w.owner_user_id` + whereClause
+	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, nil, err
+	}
+
+	page := filter.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	offset := (page - 1) * pageSize
+	pages := 0
+	if total > 0 {
+		pages = int((total + int64(pageSize) - 1) / int64(pageSize))
+	}
+	pageRes := &pagination.PaginationResult{
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+		Pages:    pages,
+	}
+	if total == 0 {
+		return []service.SubsiteWithdrawalRequest{}, pageRes, nil
+	}
+
+	listArgs := append(append([]any{}, args...), pageSize, offset)
+	limitIdx := len(args) + 1
+	offsetIdx := len(args) + 2
+	listQuery := subsiteWithdrawalSelectCols + whereClause +
+		fmt.Sprintf(" ORDER BY w.created_at DESC, w.id DESC LIMIT $%d OFFSET $%d", limitIdx, offsetIdx)
+
+	rows, err := r.db.QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	items := make([]service.SubsiteWithdrawalRequest, 0, pageSize)
+	for rows.Next() {
+		item, scanErr := scanSubsiteWithdrawalRow(rows)
+		if scanErr != nil {
+			return nil, nil, scanErr
+		}
+		items = append(items, *item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return items, pageRes, nil
+}
+
+func (r *subsiteRepository) GetWithdrawalAlipayQRBlob(
+	ctx context.Context,
+	withdrawalID int64,
+	expectedSubsiteID *int64,
+) (*service.SubsitePayoutQRBlob, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	var blob service.SubsitePayoutQRBlob
+	var err error
+	if expectedSubsiteID != nil {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT snapshot_alipay_qr_data, snapshot_alipay_qr_mime, snapshot_alipay_qr_sha256,
+			        snapshot_alipay_qr_width, snapshot_alipay_qr_height
+			   FROM subsite_withdrawal_requests
+			  WHERE id = $1 AND subsite_id = $2`,
+			withdrawalID, *expectedSubsiteID,
+		).Scan(&blob.Data, &blob.MIME, &blob.SHA256, &blob.Width, &blob.Height)
+	} else {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT snapshot_alipay_qr_data, snapshot_alipay_qr_mime, snapshot_alipay_qr_sha256,
+			        snapshot_alipay_qr_width, snapshot_alipay_qr_height
+			   FROM subsite_withdrawal_requests
+			  WHERE id = $1`,
+			withdrawalID,
+		).Scan(&blob.Data, &blob.MIME, &blob.SHA256, &blob.Width, &blob.Height)
+	}
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteAlipayQRNotFound
+		}
+		return nil, err
+	}
+	if len(blob.Data) == 0 || strings.TrimSpace(blob.MIME) == "" {
+		return nil, service.ErrSubsiteAlipayQRNotFound
+	}
+	return &blob, nil
+}
+
+func (r *subsiteRepository) CountPendingWithdrawalsBySubsiteID(ctx context.Context, subsiteID int64) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, service.ErrServiceUnavailable
+	}
+	var count int64
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM subsite_withdrawal_requests WHERE subsite_id = $1 AND status IN ('pending', 'approved')`,
+		subsiteID,
+	).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *subsiteRepository) GetAdminWithdrawalSummary(ctx context.Context, subsiteID *int64) (*service.SubsiteAdminWithdrawalSummary, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	var out service.SubsiteAdminWithdrawalSummary
+	var err error
+	if subsiteID != nil && *subsiteID > 0 {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FILTER (WHERE status = 'pending'),
+			        COUNT(*) FILTER (WHERE status = 'approved'),
+			        COALESCE(SUM(amount) FILTER (WHERE status = 'pending'), 0)::double precision,
+			        COALESCE(SUM(amount) FILTER (WHERE status = 'approved'), 0)::double precision,
+			        COALESCE(SUM(amount) FILTER (WHERE status = 'paid'), 0)::double precision
+			   FROM subsite_withdrawal_requests
+			  WHERE subsite_id = $1`,
+			*subsiteID,
+		).Scan(&out.PendingCount, &out.ApprovedCount, &out.PendingAmount, &out.ApprovedAmount, &out.PaidTotalAmount)
+	} else {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FILTER (WHERE status = 'pending'),
+			        COUNT(*) FILTER (WHERE status = 'approved'),
+			        COALESCE(SUM(amount) FILTER (WHERE status = 'pending'), 0)::double precision,
+			        COALESCE(SUM(amount) FILTER (WHERE status = 'approved'), 0)::double precision,
+			        COALESCE(SUM(amount) FILTER (WHERE status = 'paid'), 0)::double precision
+			   FROM subsite_withdrawal_requests`,
+		).Scan(&out.PendingCount, &out.ApprovedCount, &out.PendingAmount, &out.ApprovedAmount, &out.PaidTotalAmount)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

@@ -310,16 +310,28 @@
                 <p class="min-w-0 truncate text-[11px] tabular-nums text-muted sm:text-xs">
                   {{ t('subsiteAdmin.overview.ownerBalanceHint', { amount: formatSubsiteUsd(overview.wallet.owner_balance) }) }}
                 </p>
-                <UButton
-                  size="xs"
-                  color="primary"
-                  variant="soft"
-                  class="shrink-0"
-                  :disabled="overview.wallet.available_commission <= 0"
-                  :label="t('subsiteAdmin.overview.transferToBalance')"
-                  data-testid="open-transfer-commission-btn"
-                  @click="openTransferCommissionModal"
-                />
+                <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <UButton
+                    size="xs"
+                    color="primary"
+                    variant="soft"
+                    class="shrink-0"
+                    :disabled="overview.wallet.available_commission <= 0"
+                    :label="t('subsiteAdmin.overview.transferToBalance')"
+                    data-testid="open-transfer-commission-btn"
+                    @click="openTransferCommissionModal"
+                  />
+                  <UButton
+                    size="xs"
+                    color="success"
+                    variant="soft"
+                    icon="i-lucide-banknote-arrow-up"
+                    class="shrink-0"
+                    :label="t('subsiteAdmin.overview.applyWithdrawal')"
+                    data-testid="open-withdrawals-shortcut-btn"
+                    @click="openWithdrawalsSubtab"
+                  />
+                </div>
               </div>
             </div>
 
@@ -3078,6 +3090,15 @@
             @users-invalidated="usersLoaded = false"
           />
 
+          <!-- Sub-panel A1: Payout Account & Commission Withdrawals -->
+          <SubsiteWithdrawalsPanel
+            v-else-if="financeSubtab === 'withdrawals'"
+            ref="withdrawalsPanelRef"
+            :read-only="isSubsiteReadOnly"
+            :wallet="overview?.wallet ?? null"
+            @overview-changed="void loadOverview()"
+          />
+
           <!-- Sub-panel A2: Zero-Cost Bonus Redeem Codes -->
           <SubsiteBonusCodesPanel
             v-else-if="financeSubtab === 'bonusCodes'"
@@ -4072,6 +4093,7 @@ import SubsiteSecurityPanel from '@/components/user/subsite/SubsiteSecurityPanel
 import SubsiteSelfOperatedPanel from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
 import SubsiteTicketsPanel from '@/components/user/subsite/SubsiteTicketsPanel.vue'
 import SubsiteUsagePanel from '@/components/user/subsite/SubsiteUsagePanel.vue'
+import SubsiteWithdrawalsPanel from '@/components/user/subsite/SubsiteWithdrawalsPanel.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -4148,7 +4170,7 @@ import {
 } from '@/utils/subsiteFormat'
 
 type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'selfOperated' | 'affiliate' | 'users' | 'usage' | 'tickets' | 'finance' | 'security'
-type FinanceSubtab = 'codesAndTransfer' | 'bonusCodes' | 'ledger' | 'orders' | 'audit'
+type FinanceSubtab = 'codesAndTransfer' | 'withdrawals' | 'bonusCodes' | 'ledger' | 'orders' | 'audit'
 type PeriodKey = 'today' | 'd7' | 'd30'
 
 const { t, te } = useI18n()
@@ -4230,6 +4252,7 @@ const selfOperatedPanelRef = ref<InstanceType<typeof SubsiteSelfOperatedPanel> |
 const affiliatePanelRef = ref<InstanceType<typeof SubsiteAffiliatePanel> | null>(null)
 const ticketsPanelRef = ref<InstanceType<typeof SubsiteTicketsPanel> | null>(null)
 const redeemCodesPanelRef = ref<InstanceType<typeof SubsiteRedeemCodesPanel> | null>(null)
+const withdrawalsPanelRef = ref<InstanceType<typeof SubsiteWithdrawalsPanel> | null>(null)
 const bonusCodesPanelRef = ref<InstanceType<typeof SubsiteBonusCodesPanel> | null>(null)
 const ordersPanelRef = ref<InstanceType<typeof SubsiteOrdersPanel> | null>(null)
 const usagePanelRef = ref<InstanceType<typeof SubsiteUsagePanel> | null>(null)
@@ -4264,6 +4287,7 @@ const periodOptions = computed(() => [
 
 const financeSubtabs = computed(() => [
   { value: 'codesAndTransfer' as const, label: t('subsiteAdmin.finance.subtabs.codesAndTransfer') },
+  { value: 'withdrawals' as const, label: t('subsiteAdmin.finance.subtabs.withdrawals') },
   { value: 'bonusCodes' as const, label: t('subsiteAdmin.finance.subtabs.bonusCodes') },
   { value: 'ledger' as const, label: t('subsiteAdmin.finance.subtabs.ledger') },
   { value: 'orders' as const, label: t('subsiteAdmin.finance.subtabs.orders') },
@@ -4354,6 +4378,15 @@ const transferringCommission = ref(false)
 function openTransferCommissionModal() {
   transferCommissionAmount.value = Number((overview.value?.wallet.available_commission ?? 0).toFixed(4))
   transferCommissionOpen.value = true
+}
+
+function openWithdrawalsSubtab() {
+  if (activeTab.value !== 'finance') {
+    financeSubtab.value = 'withdrawals'
+    activeTab.value = 'finance'
+    return
+  }
+  void switchFinanceSubtab('withdrawals')
 }
 
 async function handleTransferCommission() {
@@ -6721,6 +6754,7 @@ async function switchFinanceSubtab(next: FinanceSubtab): Promise<void> {
   financeSubtab.value = next
   await nextTick()
   if (next === 'codesAndTransfer') await redeemCodesPanelRef.value?.reload()
+  else if (next === 'withdrawals') await withdrawalsPanelRef.value?.ensureLoaded()
   else if (next === 'bonusCodes') await bonusCodesPanelRef.value?.ensureLoaded()
   else if (next === 'ledger') await loadLedger()
   else if (next === 'orders') await ordersPanelRef.value?.ensureLoaded()
@@ -6985,7 +7019,8 @@ async function refreshActiveTab() {
     else if (activeTab.value === 'usage') await usagePanelRef.value?.reload()
     else if (activeTab.value === 'tickets') await ticketsPanelRef.value?.reload()
     else if (activeTab.value === 'finance') {
-      if (financeSubtab.value === 'bonusCodes') await bonusCodesPanelRef.value?.refresh()
+      if (financeSubtab.value === 'withdrawals') await withdrawalsPanelRef.value?.refresh()
+      else if (financeSubtab.value === 'bonusCodes') await bonusCodesPanelRef.value?.refresh()
       else if (financeSubtab.value === 'orders') await ordersPanelRef.value?.refresh()
       else await switchFinanceSubtab(financeSubtab.value)
     }
