@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/gin-gonic/gin"
 )
@@ -417,7 +418,7 @@ func resolveCanonicalOrigin(c *gin.Context, site seoSiteMeta) string {
 		return ""
 	}
 	scheme := "http"
-	if c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https") {
+	if ip.IsContextHTTPS(c) {
 		scheme = "https"
 	}
 	return scheme + "://" + host

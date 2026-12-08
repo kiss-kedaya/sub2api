@@ -2081,17 +2081,30 @@ func writeGrokMediaResponse(c *gin.Context, resp *http.Response, body []byte, fi
 	c.Data(resp.StatusCode, contentType, body)
 }
 
+func safeGrokMediaContentType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(trimmed, ";")[0]))
+	switch {
+	case strings.HasPrefix(mediaType, "video/"):
+		return mediaType
+	case strings.HasPrefix(mediaType, "audio/"):
+		return mediaType
+	case mediaType == "image/png" || mediaType == "image/jpeg" || mediaType == "image/webp" || mediaType == "image/gif":
+		return mediaType
+	default:
+		return "application/octet-stream"
+	}
+}
+
 func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
 	if c == nil || resp == nil || resp.Body == nil {
 		return fmt.Errorf("grok media content response is incomplete")
 	}
 
 	for _, name := range []string{
-		"Content-Type",
 		"Content-Length",
 		"Content-Range",
 		"Accept-Ranges",
-		"Content-Disposition",
 	} {
 		if value := strings.TrimSpace(resp.Header.Get(name)); value != "" {
 			c.Header(name, value)
@@ -2100,8 +2113,11 @@ func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
 	if strings.TrimSpace(c.Writer.Header().Get("Content-Length")) == "" && resp.ContentLength >= 0 {
 		c.Header("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
-	if strings.TrimSpace(c.Writer.Header().Get("Content-Type")) == "" {
-		c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Type", safeGrokMediaContentType(resp.Header.Get("Content-Type")))
+	if strings.TrimSpace(resp.Header.Get("Content-Disposition")) == "" {
+		c.Header("Content-Disposition", "attachment")
+	} else {
+		c.Header("Content-Disposition", strings.TrimSpace(resp.Header.Get("Content-Disposition")))
 	}
 	c.Status(resp.StatusCode)
 	MarkResponseCommitted(c)

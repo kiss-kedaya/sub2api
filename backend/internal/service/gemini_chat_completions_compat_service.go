@@ -323,7 +323,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		}
 	} else if useUpstreamStream {
 		collectCtx, _ := balancePreauthorizationGuardForRequest(ctx, c)
-		collected, usageObj, stats, err := collectGeminiSSEObservedWithLimit(collectCtx, resp.Body, account.Type == AccountTypeOAuth, resolveGeminiSSELineLimit(s.cfg), nil)
+		collected, usageObj, stats, err := collectGeminiSSEObservedWithLimits(collectCtx, resp.Body, account.Type == AccountTypeOAuth, resolveGeminiSSELineLimit(s.cfg), resolveUpstreamResponseReadLimit(s.cfg), nil)
 		if err != nil {
 			if isBalanceHoldTopUpError(err) {
 				_ = resp.Body.Close()

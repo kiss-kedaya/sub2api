@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -67,6 +68,15 @@ func (h *PasskeyHandler) SetTwoFactorRateLimiter(limiter twoFactorRateLimiter) {
 		return
 	}
 	h.twoFactorLimiter = limiter
+}
+
+// SetPasswordAttemptLimiter 注入按用户维度的登录密码失败预算（由 router 装配），
+// 约束 Passkey 注册/删除时的密码校验尝试频率。
+func (h *PasskeyHandler) SetPasswordAttemptLimiter(limiter service.APIKeyPasswordAttemptLimiter) {
+	if h == nil || h.passkeys == nil {
+		return
+	}
+	h.passkeys.SetPasswordAttemptLimiter(limiter)
 }
 
 type passkeyOptionsResponse struct {
@@ -264,6 +274,31 @@ func (h *PasskeyHandler) Delete(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// 删除 Passkey 属于 2FA 因子与凭据安全状态变更：
+	// 1. 立即吊销个人接口密钥（uak_）；
+	// 2. 撤销该用户全部未过期的 2FA 凭证与各活跃会话的 step-up 授权（含当前会话与遗留 u<uid> 键）；
+	// 3. 清理本浏览器的 2FA 凭证 Cookie。
+	// 使用脱离客户端断连取消的有界上下文，避免删库成功后客户端断开导致吊销被跳过。
+	revokeCtx, cancelRevoke := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+	defer cancelRevoke()
+	if h.authService != nil {
+		h.authService.RevokePersonalAPIKeyQuietly(revokeCtx, subject.UserID, "passkey delete")
+	}
+	if h.totpService != nil {
+		if err := h.totpService.RevokeTwoFactorGrantsForUser(revokeCtx, subject.UserID); err != nil {
+			slog.Warn("revoke two-factor grants after passkey delete failed",
+				"user_id", subject.UserID, "error", err)
+		}
+		sessionKeys := []string{middleware2.StepUpSessionKey(c, subject.UserID)}
+		if h.authService != nil {
+			sessionKeys = append(sessionKeys, h.authService.ActiveSessionFamilyIDs(revokeCtx, subject.UserID)...)
+		}
+		if err := h.totpService.RevokeStepUpGrantsForSessions(revokeCtx, subject.UserID, sessionKeys); err != nil {
+			slog.Warn("revoke step-up grants after passkey delete failed",
+				"user_id", subject.UserID, "error", err)
+		}
+	}
+	clearAllTwoFactorGrantCookies(c)
 	response.Success(c, gin.H{"success": true})
 }
 

@@ -141,6 +141,7 @@ func TestAdminGetStepUpRoutesStaySecretOnly(t *testing.T) {
 		"GET /api/v1/admin/backups/s3-config":        {},
 		"GET /api/v1/admin/debug-dumps/:name":        {},
 		"GET /api/v1/admin/groups/:id/api-keys":      {},
+		"GET /api/v1/admin/plugins/:id/config":       {},
 		"GET /api/v1/admin/proxies/data":             {},
 		"GET /api/v1/admin/users/:id/api-keys":       {},
 		// 优惠码列表/详情仍回明文 code（可兑值），保持 step-up；使用记录不回 code，

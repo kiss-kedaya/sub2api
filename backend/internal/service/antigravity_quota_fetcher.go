@@ -258,10 +258,10 @@ func extractValidationURL(body string) string {
 	}
 	if json.Unmarshal([]byte(body), &parsed) == nil {
 		for _, detail := range parsed.Error.Details {
-			if u := detail.Metadata["validation_url"]; u != "" {
+			if u := sanitizeExternalHTTPURL(detail.Metadata["validation_url"]); u != "" {
 				return u
 			}
-			if u := detail.Metadata["appeal_url"]; u != "" {
+			if u := sanitizeExternalHTTPURL(detail.Metadata["appeal_url"]); u != "" {
 				return u
 			}
 		}
@@ -277,7 +277,7 @@ func extractValidationURL(body string) string {
 	// 先解码常见转义再匹配
 	normalized := strings.ReplaceAll(body, `\u0026`, "&")
 	if m := urlPattern.FindString(normalized); m != "" {
-		return m
+		return sanitizeExternalHTTPURL(m)
 	}
 	return ""
 }

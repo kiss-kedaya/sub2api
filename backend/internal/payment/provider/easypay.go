@@ -15,10 +15,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // EasyPay constants.
@@ -34,11 +37,107 @@ const (
 	deviceMobile           = "mobile"
 )
 
+// allowPrivatePaymentOutboundForTest allows unit tests in other packages
+// (e.g. service replay tests using httptest.NewServer on 127.0.0.1) to opt into
+// private loopback targets without weakening production defaults.
+var allowPrivatePaymentOutboundForTest atomic.Bool
+
+// SetAllowPrivateOutboundForTest toggles private-IP outbound validation for
+// EasyPay/EPUSDT in unit tests and returns a cleanup restore callback.
+func SetAllowPrivateOutboundForTest(allow bool) func() {
+	prev := allowPrivatePaymentOutboundForTest.Swap(allow)
+	return func() {
+		allowPrivatePaymentOutboundForTest.Store(prev)
+	}
+}
+
+var (
+	paymentProviderSafeTransportsMu sync.RWMutex
+	paymentProviderSafeTransports   = make(map[urlvalidator.OutboundPolicy]http.RoundTripper)
+)
+
+func sharedPaymentProviderTransport(policy urlvalidator.OutboundPolicy) http.RoundTripper {
+	paymentProviderSafeTransportsMu.RLock()
+	if tr, ok := paymentProviderSafeTransports[policy]; ok {
+		paymentProviderSafeTransportsMu.RUnlock()
+		return tr
+	}
+	paymentProviderSafeTransportsMu.RUnlock()
+
+	paymentProviderSafeTransportsMu.Lock()
+	defer paymentProviderSafeTransportsMu.Unlock()
+	if tr, ok := paymentProviderSafeTransports[policy]; ok {
+		return tr
+	}
+	tr := urlvalidator.NewSafeHTTPClient(policy, urlvalidator.HTTPClientOptions{}).Transport
+	paymentProviderSafeTransports[policy] = tr
+	return tr
+}
+
+func newPaymentProviderHTTPClient(policy urlvalidator.OutboundPolicy, timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport: sharedPaymentProviderTransport(policy),
+		Timeout:   timeout,
+		// Signed payment gateway calls must never follow 3xx redirects (blocks SSRF
+		// redirect pivots, HTTPS->HTTP downgrades, and query-param key leakage).
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func easyPayDefaultOutboundPolicy() urlvalidator.OutboundPolicy {
+	return urlvalidator.OutboundPolicy{
+		AllowPrivate:      allowPrivatePaymentOutboundForTest.Load(),
+		AllowInsecureHTTP: true,
+	}
+}
+
+func validateEasyPayAPIBase(raw string, policy urlvalidator.OutboundPolicy) (string, error) {
+	base := normalizeEasyPayAPIBase(raw)
+	if base == "" {
+		return "", fmt.Errorf("easypay apiBase is required")
+	}
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.User != nil {
+		return "", fmt.Errorf("easypay apiBase is invalid")
+	}
+	normalized, err := urlvalidator.ValidateHTTPURL(base, policy.AllowInsecureHTTP, urlvalidator.ValidationOptions{
+		AllowPrivate: policy.AllowPrivate,
+	})
+	if err != nil {
+		return "", fmt.Errorf("easypay apiBase is not allowed: %w", err)
+	}
+	return normalized, nil
+}
+
+func validateEasyPayCheckoutURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f || raw[i] == '\\' {
+			return "", fmt.Errorf("easypay invalid pay url")
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Opaque != "" || parsed.User != nil {
+		return "", fmt.Errorf("easypay invalid pay url")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(parsed.Hostname()) == "" {
+		return "", fmt.Errorf("easypay invalid pay url")
+	}
+	return parsed.String(), nil
+}
+
 // EasyPay implements payment.Provider for the EasyPay aggregation platform.
 type EasyPay struct {
-	instanceID string
-	config     map[string]string
-	httpClient *http.Client
+	instanceID     string
+	config         map[string]string
+	httpClient     *http.Client
+	outboundPolicy urlvalidator.OutboundPolicy
 }
 
 type easyPayCustomMethod struct {
@@ -132,6 +231,10 @@ func (m *easyPayFlexMoney) UnmarshalJSON(data []byte) error {
 // NewEasyPay creates a new EasyPay provider.
 // config keys: pid, pkey, apiBase, notifyUrl, returnUrl, cid, cidAlipay, cidWxpay
 func NewEasyPay(instanceID string, config map[string]string) (*EasyPay, error) {
+	return newEasyPayWithPolicy(instanceID, config, easyPayDefaultOutboundPolicy())
+}
+
+func newEasyPayWithPolicy(instanceID string, config map[string]string, policy urlvalidator.OutboundPolicy) (*EasyPay, error) {
 	for _, k := range []string{"pid", "pkey", "apiBase", "notifyUrl", "returnUrl"} {
 		if strings.TrimSpace(config[k]) == "" {
 			return nil, fmt.Errorf("easypay config missing required key: %s", k)
@@ -141,11 +244,16 @@ func NewEasyPay(instanceID string, config map[string]string) (*EasyPay, error) {
 	for k, v := range config {
 		cfg[k] = v
 	}
-	cfg["apiBase"] = normalizeEasyPayAPIBase(cfg["apiBase"])
+	normalizedBase, err := validateEasyPayAPIBase(cfg["apiBase"], policy)
+	if err != nil {
+		return nil, err
+	}
+	cfg["apiBase"] = normalizedBase
 	return &EasyPay{
-		instanceID: instanceID,
-		config:     cfg,
-		httpClient: &http.Client{Timeout: easypayHTTPTimeout},
+		instanceID:     instanceID,
+		config:         cfg,
+		httpClient:     newPaymentProviderHTTPClient(policy, easypayHTTPTimeout),
+		outboundPolicy: policy,
 	}, nil
 }
 
@@ -240,7 +348,10 @@ func (e *EasyPay) createRedirectPayment(req payment.CreatePaymentRequest) (*paym
 	for k, v := range params {
 		q.Set(k, v)
 	}
-	payURL := e.apiBase() + "/submit.php?" + q.Encode()
+	payURL, err := validateEasyPayCheckoutURL(e.apiBase() + "/submit.php?" + q.Encode())
+	if err != nil {
+		return nil, err
+	}
 	return &payment.CreatePaymentResponse{PayURL: payURL}, nil
 }
 
@@ -263,9 +374,12 @@ func (e *EasyPay) createAPIPayment(ctx context.Context, req payment.CreatePaymen
 	params["sign"] = easyPaySign(params, e.config["pkey"])
 	params["sign_type"] = signTypeMD5
 
-	body, err := e.post(ctx, e.apiBase()+"/mapi.php", params)
+	body, httpStatus, err := e.postRaw(ctx, e.apiBase()+"/mapi.php", params)
 	if err != nil {
 		return nil, fmt.Errorf("easypay create: %w", err)
+	}
+	if httpStatus < http.StatusOK || httpStatus >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("easypay create failed (HTTP %d)", httpStatus)
 	}
 	var resp struct {
 		Code    easyPayFlexInt `json:"code"`
@@ -286,10 +400,18 @@ func (e *EasyPay) createAPIPayment(ctx context.Context, req payment.CreatePaymen
 		payURL = resp.PayURL2
 	}
 	base := e.apiBase()
+	resolvedQRCode := resolveEasyPayReturnedRef(base, resp.QRCode)
+	resolvedPayURL, err := validateEasyPayCheckoutURL(resolveEasyPayReturnedRef(base, payURL))
+	if err != nil {
+		if strings.TrimSpace(resolvedQRCode) == "" {
+			return nil, err
+		}
+		resolvedPayURL = ""
+	}
 	return &payment.CreatePaymentResponse{
 		TradeNo: resp.TradeNo,
-		PayURL:  resolveEasyPayReturnedRef(base, payURL),
-		QRCode:  resolveEasyPayReturnedRef(base, resp.QRCode),
+		PayURL:  resolvedPayURL,
+		QRCode:  resolvedQRCode,
 	}, nil
 }
 
@@ -691,12 +813,12 @@ func (e *EasyPay) resolveCID(paymentType string) string {
 	return e.config["cid"]
 }
 
-func (e *EasyPay) post(ctx context.Context, endpoint string, params map[string]string) ([]byte, error) {
-	body, _, err := e.postRaw(ctx, endpoint, params)
-	return body, err
-}
-
 func (e *EasyPay) postRaw(ctx context.Context, endpoint string, params map[string]string) ([]byte, int, error) {
+	if !e.outboundPolicy.AllowPrivate {
+		if _, err := urlvalidator.ValidateOutboundURL(ctx, endpoint, e.outboundPolicy); err != nil {
+			return nil, 0, fmt.Errorf("easypay outbound target not allowed: %w", err)
+		}
+	}
 	form := url.Values{}
 	for k, v := range params {
 		form.Set(k, v)
@@ -708,7 +830,7 @@ func (e *EasyPay) postRaw(ctx context.Context, endpoint string, params map[strin
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	client := e.httpClient
 	if client == nil {
-		client = &http.Client{Timeout: easypayHTTPTimeout}
+		client = newPaymentProviderHTTPClient(e.outboundPolicy, easypayHTTPTimeout)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -725,6 +847,11 @@ func (e *EasyPay) postRaw(ctx context.Context, endpoint string, params map[strin
 // getRaw issues a GET with the parameters encoded in the query string. EasyPay's
 // merchant APIs are documented that way and do not read a POST body.
 func (e *EasyPay) getRaw(ctx context.Context, endpoint string, params map[string]string) ([]byte, int, error) {
+	if !e.outboundPolicy.AllowPrivate {
+		if _, err := urlvalidator.ValidateOutboundURL(ctx, endpoint, e.outboundPolicy); err != nil {
+			return nil, 0, fmt.Errorf("easypay outbound target not allowed: %w", err)
+		}
+	}
 	q := url.Values{}
 	for k, v := range params {
 		q.Set(k, v)
@@ -735,7 +862,7 @@ func (e *EasyPay) getRaw(ctx context.Context, endpoint string, params map[string
 	}
 	client := e.httpClient
 	if client == nil {
-		client = &http.Client{Timeout: easypayHTTPTimeout}
+		client = newPaymentProviderHTTPClient(e.outboundPolicy, easypayHTTPTimeout)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

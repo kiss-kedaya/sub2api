@@ -151,17 +151,16 @@ func TestOpenAIResponsesWebSocket_DuplicateIdenticalModelKeysAllowed(t *testing.
 	}
 }
 
-// session.update 轮换绕过：首帧用白名单内模型建立会话，session.update 把会话
-// 模型改为白名单外的模型，随后 response.create 携带嵌套 session.model（白名单
-// 内）让帧内候选非空。实际生效模型（轮换后的会话模型）必须始终参与校验。
+// session.update 轮换绕过：首帧用白名单内模型建立会话，session.update 试图把会话
+// 模型改为白名单外的模型时，必须在转发上游前立刻以 1008 拒绝关闭连接。
 func TestOpenAIResponsesWebSocket_SessionUpdateRotationBypassRejected(t *testing.T) {
 	runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
-		firstPayload:            `{"type":"response.create","model":"gpt-5.4","stream":false}`,
-		midPayload:              `{"type":"session.update","session":{"model":"gpt-4.1"}}`,
-		secondPayload:           `{"type":"response.create","session":{"model":"gpt-5.4"},"stream":false}`,
-		group:                   wsAllowlistGroup(true, "gpt-5.4"),
-		ingressMode:             service.OpenAIWSIngressModePassthrough,
-		secondTurnCloseExpected: true,
+		firstPayload:          `{"type":"response.create","model":"gpt-5.4","stream":false}`,
+		midPayload:            `{"type":"session.update","session":{"model":"gpt-4.1"}}`,
+		secondPayload:         `{"type":"response.create","session":{"model":"gpt-5.4"},"stream":false}`,
+		group:                 wsAllowlistGroup(true, "gpt-5.4"),
+		ingressMode:           service.OpenAIWSIngressModePassthrough,
+		midFrameCloseExpected: true,
 	})
 }
 

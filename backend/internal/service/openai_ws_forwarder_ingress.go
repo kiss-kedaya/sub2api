@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,26 @@ import (
 type openAIWSRejectedFieldRetryError struct {
 	body   []byte
 	reason string
+}
+
+// validateOpenAIWSFrameConflicts verifies that a Responses WebSocket JSON frame
+// is syntactically valid and does not redeclare framing, model, tool, session,
+// or billing-tier keys (which would split first-key-wins gjson checks from
+// last-key-wins JSON unmarshal / upstream parsers).
+func validateOpenAIWSFrameConflicts(frame []byte) error {
+	if !gjson.ValidBytes(frame) {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
+	}
+	if field, conflict := requestmodel.ConflictingWSBillingField(frame); conflict {
+		reason := fmt.Sprintf("request payload declares field %.64q more than once", field)
+		var wrapped error
+		if field == "model" {
+			reason = ErrDuplicateModelField.Error()
+			wrapped = ErrDuplicateModelField
+		}
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, reason, wrapped)
+	}
+	return nil
 }
 
 func (e *openAIWSRejectedFieldRetryError) Error() string {
@@ -241,8 +262,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if len(trimmed) == 0 {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "empty websocket request payload", nil)
 		}
-		if !gjson.ValidBytes(trimmed) {
-			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
+		if conflictErr := validateOpenAIWSFrameConflicts(trimmed); conflictErr != nil {
+			return openAIWSClientPayload{}, conflictErr
 		}
 
 		values := gjson.GetManyBytes(trimmed, "type", "model", "prompt_cache_key", "previous_response_id")

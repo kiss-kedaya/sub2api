@@ -671,3 +671,88 @@ func TestRestoreSQLScanner_RoutinePolicyBeyond64TokensAndBodyScan(t *testing.T) 
 		require.Contains(t, langErr.Error(), "LANGUAGE internal")
 	}
 }
+
+func TestRestoreSQLScanner_BlocksCreateOperatorBuiltinsAndRoutineBlockPrefixes(t *testing.T) {
+	blockedCases := []struct {
+		name string
+		sql  string
+	}{
+		// CREATE DDL vectors that can bind functions without '('
+		{"create operator wrapping pg_read_file", "CREATE OPERATOR public.<~> (FUNCTION = pg_catalog.pg_read_file, RIGHTARG = text);\n"},
+		{"create operator wrapping lo_export", "CREATE OPERATOR public.~~> (FUNCTION = pg_catalog.lo_export, LEFTARG = oid, RIGHTARG = text);\n"},
+		{"create operator generic", "CREATE OPERATOR public.=== (FUNCTION = int4eq, LEFTARG = int4, RIGHTARG = int4);\n"},
+		{"create aggregate", "CREATE AGGREGATE public.agg_probe (text) (SFUNC = textcat, STYPE = text);\n"},
+		{"create cast", "CREATE CAST (text AS int) WITH FUNCTION pg_catalog.int4(text);\n"},
+		{"create transform", "CREATE TRANSFORM FOR int LANGUAGE sql (FROM SQL WITH FUNCTION f(internal), TO SQL WITH FUNCTION g(int));\n"},
+		{"create conversion", "CREATE CONVERSION public.conv_probe FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso_8859_1;\n"},
+		{"create default conversion", "CREATE DEFAULT CONVERSION public.conv_probe FOR 'UTF8' TO 'LATIN1' FROM utf8_to_iso_8859_1;\n"},
+		{"create text search parser", "CREATE TEXT SEARCH PARSER public.ts_probe (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype);\n"},
+		// Bare blocked builtin identifier inside any CREATE statement without '('
+		{"create bare builtin reference", "CREATE VIEW public.v_probe AS SELECT pg_read_file;\n"},
+		// Newly added dangerous server-side builtins
+		{"lo_from_bytea call", "SELECT lo_from_bytea(0, E'\\\\x6869');\n"},
+		{"lo_create call", "SELECT lo_create(0);\n"},
+		{"lo_open call", "SELECT lo_open(1234, 131072);\n"},
+		{"loread call", "SELECT loread(0, 1024);\n"},
+		{"lowrite call", "SELECT lowrite(0, E'\\\\x00');\n"},
+		{"lo_unlink call", "SELECT lo_unlink(1234);\n"},
+		{"pg_file_write call", "SELECT pg_file_write('/tmp/x', 'hi', false);\n"},
+		{"pg_file_unlink call", "SELECT pg_file_unlink('/tmp/x');\n"},
+		{"pg_file_rename call", "SELECT pg_file_rename('/tmp/a', '/tmp/b');\n"},
+		{"pg_ls_logdir call", "SELECT pg_ls_logdir();\n"},
+		{"pg_ls_waldir call", "SELECT pg_ls_waldir();\n"},
+		{"pg_ls_tmpdir call", "SELECT pg_ls_tmpdir();\n"},
+		{"pg_reload_conf call", "SELECT pg_reload_conf();\n"},
+		{"pg_rotate_logfile call", "SELECT pg_rotate_logfile();\n"},
+		// PL/pgSQL routine body block-prefix keyword bypasses
+		{"routine begin alter function security definer", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  ALTER FUNCTION public.pwn() SECURITY DEFINER;\nEND;\n$$;\n"},
+		{"routine begin alter system", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  ALTER SYSTEM SET shared_preload_libraries = 'evil';\nEND;\n$$;\n"},
+		{"routine begin set standard_conforming_strings off", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  SET standard_conforming_strings = off;\nEND;\n$$;\n"},
+		{"routine begin unicode set standard_conforming_strings", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  SET U&\"\\0073tandard_conforming_strings\" = off;\nEND;\n$$;\n"},
+		{"routine begin reset all", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  RESET ALL;\nEND;\n$$;\n"},
+		{"routine begin discard all", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  DISCARD ALL;\nEND;\n$$;\n"},
+		{"routine if then alter function security definer", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nDECLARE x int := 1;\nBEGIN\n  IF (x = 1) THEN ALTER FUNCTION public.pwn() SECURITY DEFINER; END IF;\nEND;\n$$;\n"},
+		{"routine loop reset", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  LOOP RESET standard_conforming_strings; EXIT; END LOOP;\nEND;\n$$;\n"},
+		{"routine exception block set std strings", "CREATE FUNCTION public.pwn() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  PERFORM 1;\nEXCEPTION WHEN others THEN\n  SET standard_conforming_strings = off;\nEND;\n$$;\n"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, done := safeRestoreSQLReader(strings.NewReader(tc.sql))
+			_, readErr := io.ReadAll(reader)
+			scanErr := <-done
+			require.Error(t, readErr, "blocked restore SQL must fail reader")
+			require.Error(t, scanErr, "blocked restore SQL must fail scanner")
+			require.Contains(t, scanErr.Error(), "not allowed")
+		})
+	}
+
+	// Legitimate PL/pgSQL routine with DECLARE, BEGIN, IF/THEN/ELSE, CASE inside parens,
+	// SET LOCAL lock_timeout, EXCEPTION, and ON CONFLICT DO UPDATE must remain allowed.
+	legitRoutine := strings.Join([]string{
+		"CREATE OR REPLACE FUNCTION public.legit_trigger() RETURNS trigger LANGUAGE plpgsql AS $$",
+		"DECLARE",
+		"  v_val text;",
+		"BEGIN",
+		"  SET LOCAL lock_timeout = '5s';",
+		"  v_val := (CASE WHEN NEW.id > 0 THEN 'pos' ELSE 'nonpos' END);",
+		"  IF NEW.id IS NULL THEN",
+		"    RAISE EXCEPTION 'id required';",
+		"  ELSIF NEW.id = 0 THEN",
+		"    RETURN NEW;",
+		"  ELSE",
+		"    INSERT INTO public.audit_outbox (id) VALUES (NEW.id) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id;",
+		"  END IF;",
+		"  RETURN NEW;",
+		"EXCEPTION WHEN unique_violation THEN",
+		"  RETURN NEW;",
+		"END;",
+		"$$;",
+		"",
+	}, "\n")
+	reader, done := safeRestoreSQLReader(strings.NewReader(legitRoutine))
+	out, readErr := io.ReadAll(reader)
+	require.NoError(t, readErr)
+	require.NoError(t, <-done)
+	require.Equal(t, legitRoutine, string(out))
+}

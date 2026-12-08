@@ -8,11 +8,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -94,6 +97,53 @@ func TestAccountTestService_BoundedBodyAndSSELineLimit(t *testing.T) {
 			require.Contains(t, rec.Body.String(), `"type":"error"`)
 		})
 	}
+}
+
+func TestCollectStreamToNonStreamingEnforcesTotalByteLimit(t *testing.T) {
+	t.Parallel()
+	gin.SetMode(gin.TestMode)
+
+	// 1. collectGeminiSSEObservedWithLimits aborts once total bytes exceed maxTotalBytes
+	// even when every individual SSE event is far smaller than maxLineSize.
+	chunk := fmt.Sprintf("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":%q}]}}]}\n\n", strings.Repeat("a", 512))
+	oversizedStream := strings.Repeat(chunk, 128) // ~70 KiB total
+	_, _, _, err := collectGeminiSSEObservedWithLimits(context.Background(), strings.NewReader(oversizedStream), false, sseScannerTokenMax, 4096, nil)
+	require.Error(t, err)
+
+	// 2. collectClaudeStreamResponse aborts once resp.Body exceeds the configured
+	// upstream response read limit instead of accumulating unbounded collectedParts.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	svc := &AntigravityGatewayService{
+		settingService: &SettingService{
+			cfg: &config.Config{
+				Gateway: config.GatewayConfig{
+					UpstreamResponseReadMaxBytes: 4096,
+				},
+			},
+		},
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(oversizedStream)),
+	}
+	_, _, err = svc.collectClaudeStreamResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+	require.Error(t, err)
+
+	// 3. Unterminated single line exceeding maxLineSize aborts at maxLineSize before buffering maxTotalBytes.
+	cr := &sseLimitCountingReader{r: io.LimitReader(infiniteByteReader('x'), 64*1024)}
+	_, _, _, err = collectGeminiSSEObservedWithLimits(context.Background(), cr, false, 1024, 32*1024, nil)
+	require.ErrorIs(t, err, bufio.ErrTooLong)
+	require.Less(t, cr.read, int64(16*1024))
+
+	// 4. MaxInt64 total read limit does not overflow or panic on Read.
+	br := newBoundedTotalBytesReader(strings.NewReader("ok"), math.MaxInt64)
+	buf := make([]byte, 8)
+	n, err := br.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, "ok", string(buf[:n]))
 }
 
 type infiniteByteReader byte

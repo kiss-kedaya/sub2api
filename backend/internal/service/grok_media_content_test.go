@@ -474,3 +474,30 @@ func TestIsGrokMediaVideoContentURLAcceptsGenerationsPath(t *testing.T) {
 	require.True(t, isGrokMediaVideoContentURL("/v1/videos/generations/task-1/content", "task-1"))
 	require.False(t, isGrokMediaVideoContentURL("https://media-vendor.example.com/v1/videos/generations/task-2/content", "task-1"))
 }
+
+func TestWriteGrokMediaContentResponseClampsUnsafeContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		upstream string
+		want     string
+	}{
+		{"html clamped", "text/html; charset=utf-8", "application/octet-stream"},
+		{"svg clamped", "image/svg+xml", "application/octet-stream"},
+		{"video preserved", "video/mp4", "video/mp4"},
+		{"audio preserved", "audio/mpeg", "audio/mpeg"},
+		{"png preserved", "image/png", "image/png"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := grokMediaContentTestContext(http.MethodGet, "https://api.example/videos/vid-1/content", nil)
+			resp := &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: 4,
+				Header:        http.Header{"Content-Type": []string{tc.upstream}},
+				Body:          io.NopCloser(strings.NewReader("data")),
+			}
+			require.NoError(t, writeGrokMediaContentResponse(c, resp))
+			require.Equal(t, tc.want, rec.Header().Get("Content-Type"))
+			require.Equal(t, "attachment", rec.Header().Get("Content-Disposition"))
+		})
+	}
+}

@@ -214,6 +214,21 @@ func (t BodyTop) Valid() bool {
 	return validJSON(t.body) || gjson.ValidBytes(t.body)
 }
 
+// ForEachMemberFold visits all top-level object members whose key satisfies keyMatch,
+// matching gjson's full root walk when the object is well-formed and falling back to
+// gjson if the index scan encounters escaped keys or exceeds its member cap.
+func (t BodyTop) ForEachMemberFold(keyMatch func(key string) bool, fn func(key string, value gjson.Result) bool) {
+	if t.idx != nil && t.idx.forEachMemberFold(keyMatch, fn) {
+		return
+	}
+	parseRawJSONView(t.body).ForEach(func(key, value gjson.Result) bool {
+		if !keyMatch(key.Str) {
+			return true
+		}
+		return fn(key.Str, value)
+	})
+}
+
 func (t BodyTop) responsesInput() *responsesInputIndex {
 	if t.idx == nil {
 		return nil
@@ -280,6 +295,28 @@ func (x *bodyTopIndex) get(path string) (res gjson.Result, handled bool) {
 			r = detachResult(r)
 			r.Index += int(m.valStart)
 			return r, true
+		}
+	}
+}
+
+func (x *bodyTopIndex) forEachMemberFold(keyMatch func(key string) bool, fn func(key string, value gjson.Result) bool) bool {
+	for k := 0; ; k++ {
+		x.mu.Lock()
+		if k == len(x.members) && !x.advance() {
+			failed := x.scan.failed
+			x.mu.Unlock()
+			return !failed
+		}
+		m := x.members[k]
+		key := jsonView(x.body[m.keyStart:m.keyEnd])
+		if !keyMatch(key) {
+			x.mu.Unlock()
+			continue
+		}
+		val := x.valueResult(&m)
+		x.mu.Unlock()
+		if !fn(key, val) {
+			return true
 		}
 	}
 }

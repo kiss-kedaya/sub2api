@@ -4,9 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // issue #6292: mapi.php 上游若回相对形式的 payurl/payurl2/qrcode，网关原样
@@ -139,15 +142,15 @@ func newEasyPayMapiStub(t *testing.T, basePath, body string) (*EasyPay, string) 
 	t.Cleanup(server.Close)
 
 	apiBase := server.URL + basePath
-	provider, err := NewEasyPay("test-instance", map[string]string{
+	provider, err := newEasyPayWithPolicy("test-instance", map[string]string{
 		"pid":       "pid-1",
 		"pkey":      "pkey-1",
 		"apiBase":   apiBase,
 		"notifyUrl": "https://example.com/notify",
 		"returnUrl": "https://example.com/return",
-	})
+	}, urlvalidator.OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true})
 	if err != nil {
-		t.Fatalf("NewEasyPay: %v", err)
+		t.Fatalf("newEasyPayWithPolicy: %v", err)
 	}
 	return provider, server.URL
 }
@@ -225,4 +228,133 @@ func TestEasyPayCreatePaymentKeepsUpstreamAbsoluteAndOpaqueValues(t *testing.T) 
 	if resp.QRCode != deepLink {
 		t.Fatalf("QRCode = %q, want %q unchanged", resp.QRCode, deepLink)
 	}
+}
+
+func TestNewEasyPayRejectsPrivateAndInvalidAPIBase(t *testing.T) {
+	t.Parallel()
+
+	cases := []string{
+		"http://127.0.0.1:8080",
+		"https://169.254.169.254/latest/meta-data",
+		"http://10.0.0.1/epay",
+		"https://100.100.100.200",
+		"http://localhost:9000",
+		"http://[::1]:8080",
+		"ftp://pay.example.com",
+		"https://user:pass@pay.example.com",
+		`https://pay.example.com\evil`,
+	}
+	for _, apiBase := range cases {
+		_, err := NewEasyPay("test-instance", map[string]string{
+			"pid":       "pid-1",
+			"pkey":      "pkey-1",
+			"apiBase":   apiBase,
+			"notifyUrl": "https://example.com/notify",
+			"returnUrl": "https://example.com/return",
+		})
+		if err == nil {
+			t.Fatalf("NewEasyPay(%q) succeeded, want SSRF/validation error", apiBase)
+		}
+	}
+}
+
+func TestEasyPayRefusesRedirectWithoutLeakingSecret(t *testing.T) {
+	t.Parallel()
+
+	var redirectTargetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectTargetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":1,"status":1,"trade_no":"LEAKED","money":"1.00"}`))
+	}))
+	t.Cleanup(target.Close)
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+	}))
+	t.Cleanup(redirector.Close)
+
+	provider, err := newEasyPayWithPolicy("test-instance", map[string]string{
+		"pid":       "pid-1",
+		"pkey":      "top-secret-merchant-key",
+		"apiBase":   redirector.URL,
+		"notifyUrl": "https://example.com/notify",
+		"returnUrl": "https://example.com/return",
+	}, urlvalidator.OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true})
+	if err != nil {
+		t.Fatalf("newEasyPayWithPolicy: %v", err)
+	}
+
+	if _, err := provider.QueryOrder(context.Background(), "ORDER-1"); err == nil {
+		t.Fatalf("QueryOrder followed 302 redirect, want failure")
+	}
+	if _, err := provider.CreatePayment(context.Background(), payment.CreatePaymentRequest{
+		OrderID:     "ORDER-1",
+		Amount:      "1.00",
+		PaymentType: payment.TypeAlipay,
+		Subject:     "Redirect Check",
+	}); err == nil {
+		t.Fatalf("CreatePayment followed 302 redirect, want failure")
+	}
+	if got := redirectTargetHits.Load(); got != 0 {
+		t.Fatalf("redirect target received %d hits, want 0 (credentials must not leak across redirects)", got)
+	}
+}
+
+func TestEasyPayCreatePaymentRejectsUnsafePayURL(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		payURL string
+	}{
+		{name: "javascript scheme", payURL: `javascript:alert(1)`},
+		{name: "data scheme", payURL: `data:text/html,<script>alert(1)</script>`},
+		{name: "file scheme", payURL: `file:///etc/passwd`},
+		{name: "userinfo url", payURL: `https://user:pass@cashier.example.com/pay`},
+		{name: "backslash host confusion", payURL: `https://cashier.example.com\\evil.test/pay`},
+		{name: "control char", payURL: `https://cashier.example.com/pay\r\nX-Injected:1`},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			provider, _ := newEasyPayMapiStub(t, "",
+				`{"code":1,"trade_no":"TRADE_NO","payurl":"`+tc.payURL+`"}`)
+			_, err := provider.CreatePayment(context.Background(), payment.CreatePaymentRequest{
+				OrderID:     "sub2-unsafe-payurl",
+				Amount:      "1.00",
+				PaymentType: payment.TypeWxpay,
+				Subject:     "Unsafe PayURL",
+			})
+			if err == nil || !strings.Contains(err.Error(), "invalid pay url") {
+				t.Fatalf("CreatePayment(%s) err = %v, want invalid pay url error", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("strips unsafe payurl while preserving usable qrcode", func(t *testing.T) {
+		t.Parallel()
+		provider, _ := newEasyPayMapiStub(t, "",
+			`{"code":1,"trade_no":"TRADE_QR","payurl":"weixin://wxpay/invalid-payurl","qrcode":"weixin://wxpay/bizpayurl?pr=safeQR"}`)
+		resp, err := provider.CreatePayment(context.Background(), payment.CreatePaymentRequest{
+			OrderID:     "sub2-unsafe-payurl-with-qr",
+			Amount:      "1.00",
+			PaymentType: payment.TypeWxpay,
+			Subject:     "Unsafe PayURL With QR",
+		})
+		if err != nil {
+			t.Fatalf("CreatePayment returned unexpected error: %v", err)
+		}
+		if resp.TradeNo != "TRADE_QR" {
+			t.Fatalf("TradeNo = %q, want TRADE_QR", resp.TradeNo)
+		}
+		if resp.PayURL != "" {
+			t.Fatalf("PayURL = %q, want empty when unsafe payurl stripped", resp.PayURL)
+		}
+		if resp.QRCode != "weixin://wxpay/bizpayurl?pr=safeQR" {
+			t.Fatalf("QRCode = %q, want preserved QR code", resp.QRCode)
+		}
+	})
 }

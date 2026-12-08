@@ -450,6 +450,72 @@ func TestPassthroughIngressPrepareTurnPayloadBeforeTurnAndInitialTurnReplay(t *t
 		}
 		require.Equal(t, 0, dialCount, "BeforeTurn rejection on failover replay must fail BEFORE dialing upstream")
 	})
+
+	t.Run("duplicate type and unsupported control frames are rejected before forwarding upstream", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "duplicate type smuggling",
+				payload: `{"type":"noop","type":"response.create","model":"gpt-5.4-pro","input":"bypass"}`,
+			},
+			{
+				name:    "duplicate tools smuggling",
+				payload: `{"type":"response.create","model":"gpt-5.1","tools":[],"tools":[{"type":"image_generation"}]}`,
+			},
+			{
+				name:    "unsupported control event type",
+				payload: `{"type":"unknown.event","model":"gpt-5.1"}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				gin.SetMode(gin.TestMode)
+				controlCtx, cancelControl := context.WithCancelCause(context.Background())
+				defer cancelControl(context.Canceled)
+
+				upstream := newStagedPassthroughConn()
+				upstream.Send(`{"type":"response.completed","response":{"id":"resp_turn1","model":"gpt-5.1","usage":{"input_tokens":1,"output_tokens":1}}}`)
+
+				server, serverErr := startPassthroughHookRecordingServer(
+					t,
+					controlCtx,
+					newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream),
+					passthroughLifecycleAccount(),
+					&OpenAIWSIngressHooks{
+						InitialRequestModel:  "gpt-5.1",
+						InitialTurnStartedAt: time.Now(),
+					},
+				)
+				defer server.Close()
+
+				clientConn := dialPassthroughLifecycleClient(t, server)
+				defer func() { _ = clientConn.CloseNow() }()
+
+				_ = requirePassthroughUpstreamWrite(t, upstream, 3*time.Second)
+				_, err := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
+				require.NoError(t, err)
+
+				writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancelWrite()
+				require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(tc.payload)))
+
+				readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _, readErr := clientConn.Read(readCtx)
+				cancelRead()
+				require.Error(t, readErr, "malicious frame should trigger client close")
+				require.Equal(t, coderws.StatusPolicyViolation, coderws.CloseStatus(readErr))
+
+				select {
+				case gotErr := <-serverErr:
+					require.Error(t, gotErr)
+				case <-time.After(3 * time.Second):
+					t.Fatal("malicious frame did not terminate passthrough session")
+				}
+				require.Empty(t, upstream.writes, "smuggled or unsupported Turn 2 frame must never reach upstream")
+			})
+		}
+	})
 }
 
 type countingPassthroughDialer struct {

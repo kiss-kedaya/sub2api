@@ -329,12 +329,22 @@ func (s *AuthService) bindSubsitePostRegistrationWithCode(ctx context.Context, u
 	return false
 }
 
+type unconditionalPersonalAPIKeyRevoker interface {
+	Revoke(ctx context.Context, userID int64) (bool, error)
+}
+
 // RevokePersonalAPIKeyQuietly 尽力吊销目标用户的个人接口密钥（uak_），失败仅记录日志不回滚已完成的安全状态变更。
 func (s *AuthService) RevokePersonalAPIKeyQuietly(ctx context.Context, userID int64, reason string) {
 	if s == nil || s.personalAPIKeyRevoker == nil || userID <= 0 {
 		return
 	}
-	if _, err := s.personalAPIKeyRevoker.Delete(ctx, userID); err != nil {
+	var err error
+	if revoker, ok := s.personalAPIKeyRevoker.(unconditionalPersonalAPIKeyRevoker); ok {
+		_, err = revoker.Revoke(ctx, userID)
+	} else {
+		_, err = s.personalAPIKeyRevoker.Delete(ctx, userID)
+	}
+	if err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to revoke personal API key after %s for user %d: %v", reason, userID, err)
 	}
 }
@@ -2854,6 +2864,33 @@ func (s *AuthService) RevokeAccessTokensBefore(ctx context.Context, userID int64
 		return nil
 	}
 	return store.RevokeAccessTokensBefore(ctx, userID, before, accessTokenRevocationTTL)
+}
+
+// ActiveSessionFamilyIDs returns deduplicated active refresh-session family IDs
+// owned by userID (best-effort; never scans Redis). Used when revoking per-session
+// step-up grants across all active browser sessions after credential removal.
+func (s *AuthService) ActiveSessionFamilyIDs(ctx context.Context, userID int64) []string {
+	if s == nil || s.refreshTokenCache == nil || userID <= 0 {
+		return nil
+	}
+	hashes, err := s.refreshTokenCache.GetUserTokenHashes(ctx, userID)
+	if err != nil || len(hashes) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(hashes))
+	families := make([]string, 0, len(hashes))
+	for _, hash := range hashes {
+		data, err := s.refreshTokenCache.GetRefreshToken(ctx, hash)
+		if err != nil || data == nil || data.UserID != userID || data.FamilyID == "" {
+			continue
+		}
+		if _, dup := seen[data.FamilyID]; dup {
+			continue
+		}
+		seen[data.FamilyID] = struct{}{}
+		families = append(families, data.FamilyID)
+	}
+	return families
 }
 
 // IsAccessTokenRevoked reports whether the token's iat falls at or before the

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -307,6 +308,39 @@ func TestSEO_IndexNowKeyServing(t *testing.T) {
 	unknownResp := runSEORequest(srv, http.MethodGet, "/secret-notes.txt", "gateway.example.com", nil, nil)
 	require.Contains(t, unknownResp.Header().Get("Content-Type"), "text/html")
 	require.Equal(t, "noindex, nofollow", unknownResp.Header().Get("X-Robots-Tag"))
+}
+
+func TestSEO_ResolveCanonicalOriginRequiresTrustedProxyForXForwardedProto(t *testing.T) {
+	srv := newTestSEOServer(t, map[string]any{
+		"site_name": "Gateway Pro",
+	})
+
+	runWithPeer := func(remoteAddr string, trustedProxies []string, configured bool) string {
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			ip.SetTrustedProxyConfig(c, trustedProxies, configured)
+			c.Set(middleware.CSPNonceKey, "test-nonce-123")
+			c.Next()
+		})
+		r.Use(srv.Middleware())
+		req := httptest.NewRequest(http.MethodGet, "/robots.txt", nil)
+		req.Host = "gateway.example.com"
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("X-Forwarded-Proto", "https")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		return w.Body.String()
+	}
+
+	// Untrusted direct peer spoofing X-Forwarded-Proto: https must stay http://.
+	untrusted := runWithPeer("203.0.113.9:12345", []string{"10.0.0.1"}, true)
+	require.Contains(t, untrusted, "Sitemap: http://gateway.example.com/sitemap.xml")
+	require.NotContains(t, untrusted, "Sitemap: https://gateway.example.com/sitemap.xml")
+
+	// Trusted proxy peer honors X-Forwarded-Proto: https.
+	trusted := runWithPeer("10.0.0.1:44321", []string{"10.0.0.1"}, true)
+	require.Contains(t, trusted, "Sitemap: https://gateway.example.com/sitemap.xml")
 }
 
 func TestEmbeddedFrontend_BypassesAgentSetupPromptMarkdown(t *testing.T) {

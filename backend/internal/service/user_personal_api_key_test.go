@@ -326,4 +326,27 @@ func TestUserPersonalAPIKeyService_DisabledByFeatureToggle(t *testing.T) {
 	rec2, err := svc.Authenticate(ctx, plain, "203.0.113.3")
 	require.NoError(t, err)
 	require.Equal(t, int64(42), rec2.UserID)
+
+	// Security revocation (e.g. passkey delete / password reset / 2FA reset) must still delete
+	// existing keys while the feature is disabled so they cannot resurrect once re-enabled.
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyPersonalAPIKeyEnabled, "false"))
+	authSvc := &AuthService{}
+	authSvc.SetPersonalAPIKeyRevoker(svc)
+	authSvc.RevokePersonalAPIKeyQuietly(ctx, 42, "passkey_delete")
+
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyPersonalAPIKeyEnabled, "true"))
+	_, err = svc.Authenticate(ctx, plain, "203.0.113.4")
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyInvalid)
+
+	// Repeat via TotpService.revokePersonalAPIKeyQuietly.
+	plain2, _, _, err := svc.CreateOrRegenerate(ctx, 42, false)
+	require.NoError(t, err)
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyPersonalAPIKeyEnabled, "false"))
+	totpSvc := &TotpService{}
+	totpSvc.SetPersonalAPIKeyRevoker(svc)
+	totpSvc.revokePersonalAPIKeyQuietly(ctx, 42, "totp_disable")
+
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyPersonalAPIKeyEnabled, "true"))
+	_, err = svc.Authenticate(ctx, plain2, "203.0.113.5")
+	require.ErrorIs(t, err, ErrUserPersonalAPIKeyInvalid)
 }

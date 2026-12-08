@@ -146,6 +146,7 @@ func configureAccountVerificationBudgets(handlers *handler.Handlers, redisClient
 	}
 	if handlers.Passkey != nil {
 		handlers.Passkey.SetTwoFactorRateLimiter(twoFactorLimiter)
+		handlers.Passkey.SetPasswordAttemptLimiter(middleware2.NewAPIKeyPasswordRateLimiter(redisClient))
 	}
 	if handlers.APIKey != nil {
 		handlers.APIKey.SetPasswordAttemptLimiter(middleware2.NewAPIKeyPasswordRateLimiter(redisClient))

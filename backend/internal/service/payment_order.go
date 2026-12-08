@@ -781,8 +781,34 @@ func sanitizeCreatePaymentResponseDetails(pr *payment.CreatePaymentResponse) {
 		return
 	}
 	pr.TradeNo = removePostgresTextNUL(pr.TradeNo)
-	pr.PayURL = removePostgresTextNUL(pr.PayURL)
+	pr.PayURL = sanitizeExternalHTTPURL(removePostgresTextNUL(pr.PayURL))
 	pr.QRCode = removePostgresTextNUL(pr.QRCode)
+}
+
+// sanitizeExternalHTTPURL 只放行绝对 http/https 且无 userinfo、控制字符或反斜杠的外部跳转 URL，
+// 防止第三方支付网关/上游站点返回 javascript:、data:、自定义协议或钓鱼 userinfo 链接。
+func sanitizeExternalHTTPURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if ch < 0x20 || ch == 0x7f || ch == '\\' {
+			return ""
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(parsed.Scheme, "http") {
+		return ""
+	}
+	if parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	return trimmed
 }
 
 func removePostgresTextNUL(value string) string {

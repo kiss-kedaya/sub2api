@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -271,6 +272,42 @@ func openAIWSPassthroughRequestModelFromSessionFrame(payload []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(gjson.GetBytes(payload, "session.model").String())
+}
+
+func openAIWSConflictingPassthroughFrameField(payload []byte) (string, bool) {
+	if field, conflict := requestmodel.ConflictingWSBillingField(payload); conflict {
+		return field, true
+	}
+	if requestmodel.ConflictingModelCandidates(requestmodel.FromBodyCandidates("", "application/json", payload)) {
+		return "model", true
+	}
+	return "", false
+}
+
+func openAIWSDuplicateFrameCloseError(field string) error {
+	if field == "model" {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, ErrDuplicateModelField.Error(), ErrDuplicateModelField)
+	}
+	return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("request payload declares field %.64q more than once", field), nil)
+}
+
+func isAllowedOpenAIWSPassthroughControlFrameType(eventType string) bool {
+	switch eventType {
+	case "session.update",
+		"transcription_session.update",
+		"response.cancel",
+		"conversation.item.create",
+		"conversation.item.truncate",
+		"conversation.item.delete",
+		"conversation.item.retrieve",
+		"input_audio_buffer.append",
+		"input_audio_buffer.commit",
+		"input_audio_buffer.clear",
+		"output_audio_buffer.clear":
+		return true
+	default:
+		return false
+	}
 }
 
 const openaiWSV2PassthroughModeFields = "ws_mode=passthrough ws_router=v2"
@@ -819,6 +856,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// negotiated at session.update time. Without this fallback, an empty
 	// model would miss any admin-configured model whitelist and be silently
 	// passed through, defeating that policy on every frame after the first.
+	if field, conflict := openAIWSConflictingPassthroughFrameField(firstClientMessage); conflict {
+		return openAIWSDuplicateFrameCloseError(field)
+	}
 	initialTurn := 1
 	if hooks != nil && hooks.InitialTurnNumber > 1 {
 		initialTurn = hooks.InitialTurnNumber
@@ -1130,6 +1170,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
 				return payload, nil, nil
 			}
+			// Reject malformed JSON or duplicate control/model/tool/billing keys BEFORE
+			// reading "type" via gjson (first-key-wins), preventing duplicate-"type" /
+			// duplicate-"session" / duplicate-"model" / duplicate-"tools" smuggling from
+			// bypassing per-turn auth, billing, allowlist, fast-policy, or image gates.
+			if !gjson.ValidBytes(payload) {
+				return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
+			}
+			if field, conflict := openAIWSConflictingPassthroughFrameField(payload); conflict {
+				return payload, nil, openAIWSDuplicateFrameCloseError(field)
+			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
 			responseCreateAt := time.Time{}
@@ -1233,7 +1283,18 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			// 绕过路径。这里只看 session.update 事件中的 session.model
 			// 字段，response.create 自己的 model 仍然由其本帧字段决定。
 			if updated := openAIWSPassthroughPolicyModelFromSessionFrame(account, payload); updated != "" {
+				if apiKey := getAPIKeyFromContext(c); apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() && !apiKey.Group.ModelAllowlist.Allows(updated) {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", updated), nil)
+				}
 				capturedSessionModelState.Store(updated)
+			}
+			if eventType == "session.update" {
+				if apiKey := getAPIKeyFromContext(c); apiKey != nil && len(apiKey.CandidateGroupIDs()) <= 1 && !GroupAllowsImageGenerationLatest(ctx, apiKey.Group) {
+					if sessionObj := gjson.GetBytes(payload, "session"); sessionObj.IsObject() &&
+						IsExplicitImageGenerationIntent(nil, "/v1/responses", strings.TrimSpace(sessionObj.Get("model").String()), []byte(sessionObj.Raw)) {
+						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, ImageGenerationPermissionMessage(), nil)
+					}
+				}
 			}
 			usageMeta.updateSessionRequestModel(payload)
 			if requestModelForThisFrame == "" {
@@ -1313,8 +1374,18 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if readErr != nil {
 				return msgType, payload, readErr
 			}
-			if (msgType == coderws.MessageText || msgType == coderws.MessageBinary) && strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.create" {
-				return msgType, payload, nil
+			if msgType == coderws.MessageText || msgType == coderws.MessageBinary {
+				eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+				if eventType == "response.create" {
+					return msgType, payload, nil
+				}
+				if !isAllowedOpenAIWSPassthroughControlFrameType(eventType) {
+					return msgType, payload, NewOpenAIWSClientCloseError(
+						coderws.StatusPolicyViolation,
+						fmt.Sprintf("unsupported websocket event type %.64q", eventType),
+						nil,
+					)
+				}
 			}
 			if writeErr := upstreamFrameConn.WriteFrame(readCtx, msgType, payload); writeErr != nil {
 				return msgType, payload, writeErr

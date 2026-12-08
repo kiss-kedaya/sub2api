@@ -512,11 +512,19 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
-	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(resp.Body, resolveUpstreamResponseReadLimit(s.settingService.cfg)))
+	totalReadLimit := resolveUpstreamResponseReadLimit(nil)
 	maxLineSize := defaultMaxLineSize
-	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
+	if s.settingService != nil {
+		totalReadLimit = resolveUpstreamResponseReadLimit(s.settingService.cfg)
+		if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
+			maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
+		}
 	}
+	frameLimit := int64(maxLineSize)
+	if frameLimit <= 0 || frameLimit > totalReadLimit {
+		frameLimit = totalReadLimit
+	}
+	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(newBoundedTotalBytesReader(resp.Body, totalReadLimit), frameLimit))
 	scanBuf := getSSEScannerBuf64K()
 	attachSSEScannerBuffer(scanner, scanBuf[:], maxLineSize)
 
@@ -1099,11 +1107,19 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
-	scanner := bufio.NewScanner(resp.Body)
+	totalReadLimit := resolveUpstreamResponseReadLimit(nil)
 	maxLineSize := defaultMaxLineSize
-	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
+	if s.settingService != nil {
+		totalReadLimit = resolveUpstreamResponseReadLimit(s.settingService.cfg)
+		if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
+			maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
+		}
 	}
+	frameLimit := int64(maxLineSize)
+	if frameLimit <= 0 || frameLimit > totalReadLimit {
+		frameLimit = totalReadLimit
+	}
+	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(newBoundedTotalBytesReader(resp.Body, totalReadLimit), frameLimit))
 	scanBuf := getSSEScannerBuf64K()
 	attachSSEScannerBuffer(scanner, scanBuf[:], maxLineSize)
 

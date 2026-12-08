@@ -1217,11 +1217,15 @@ func (c *UpstreamChannelClient) createOrder(ctx context.Context, siteURL, proxyU
 	if err := decodeUpstreamChannelJSON(body, &order); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(order.PayURL) == "" && strings.TrimSpace(order.QRCode) == "" {
+	safePayURL := sanitizeExternalHTTPURL(order.PayURL)
+	if strings.TrimSpace(order.PayURL) != "" && safePayURL == "" && strings.TrimSpace(order.QRCode) == "" {
+		return nil, errors.New("upstream returned unsafe payment url")
+	}
+	if safePayURL == "" && strings.TrimSpace(order.QRCode) == "" {
 		return nil, errors.New("upstream returned no payment url")
 	}
 	return &UpstreamPaymentLaunch{
-		PayURL:      order.PayURL,
+		PayURL:      safePayURL,
 		QRCode:      order.QRCode,
 		ExpiresAt:   order.ExpiresAt,
 		ResultType:  order.ResultType,

@@ -117,40 +117,31 @@ func IsExplicitImageGenerationIntent(c *gin.Context, endpoint string, requestedM
 	if !top.Valid() {
 		return false
 	}
-	if top.idx != nil {
-		if isOpenAIImageGenerationModel(strings.TrimSpace(top.Get("model").String())) {
-			return true
-		}
-		if tools := top.Get("tools"); tools.Exists() && openAIJSONToolsContainNativeImageGeneration(tools) {
-			return true
-		}
-		if tc := top.Get("tool_choice"); tc.Exists() && openAIJSONToolChoiceSelectsExplicitImageGeneration(tc) {
-			return true
-		}
-		return false
-	}
-	var modelSeen, toolsSeen, toolChoiceSeen bool
 	imageIntent := false
-	parseRawJSONView(body).ForEach(func(key, value gjson.Result) bool {
-		switch key.Str {
-		case "model":
-			if !modelSeen {
-				modelSeen = true
-				imageIntent = isOpenAIImageGenerationModel(strings.TrimSpace(value.String()))
+	top.ForEachMemberFold(
+		func(key string) bool {
+			return strings.EqualFold(key, "model") ||
+				strings.EqualFold(key, "tools") ||
+				strings.EqualFold(key, "tool_choice")
+		},
+		func(key string, value gjson.Result) bool {
+			switch strings.ToLower(key) {
+			case "model":
+				if isOpenAIImageGenerationModel(strings.TrimSpace(value.String())) {
+					imageIntent = true
+				}
+			case "tools":
+				if openAIJSONToolsContainNativeImageGeneration(value) {
+					imageIntent = true
+				}
+			case "tool_choice":
+				if openAIJSONToolChoiceSelectsExplicitImageGeneration(value) {
+					imageIntent = true
+				}
 			}
-		case "tools":
-			if !toolsSeen {
-				toolsSeen = true
-				imageIntent = openAIJSONToolsContainNativeImageGeneration(value)
-			}
-		case "tool_choice":
-			if !toolChoiceSeen {
-				toolChoiceSeen = true
-				imageIntent = openAIJSONToolChoiceSelectsExplicitImageGeneration(value)
-			}
-		}
-		return !imageIntent && (!modelSeen || !toolsSeen || !toolChoiceSeen)
-	})
+			return !imageIntent
+		},
+	)
 	return imageIntent
 }
 
@@ -177,29 +168,25 @@ func isExplicitGrokImageGenerationIntent(endpoint string, requestedModel string,
 		return false
 	}
 
-	var modelSeen, toolsSeen, toolChoiceSeen bool
 	imageIntent := false
 	parseRawJSONView(body).ForEach(func(key, value gjson.Result) bool {
-		switch key.Str {
+		switch strings.ToLower(key.Str) {
 		case "model":
-			if !modelSeen {
-				modelSeen = true
-				imageIntent = isOpenAIImageGenerationModel(strings.TrimSpace(value.String()))
+			if isOpenAIImageGenerationModel(strings.TrimSpace(value.String())) {
+				imageIntent = true
 			}
 		case "tools":
-			if !toolsSeen {
-				toolsSeen = true
-				// Grok removes namespace catalogs before forwarding. Native
-				// image_generation remains an explicit capability request.
-				imageIntent = openAIJSONToolsContainNativeImageGeneration(value)
+			// Grok removes namespace catalogs before forwarding. Native
+			// image_generation remains an explicit capability request.
+			if openAIJSONToolsContainNativeImageGeneration(value) {
+				imageIntent = true
 			}
 		case "tool_choice":
-			if !toolChoiceSeen {
-				toolChoiceSeen = true
-				imageIntent = openAIJSONToolChoiceSelectsExplicitImageGeneration(value)
+			if openAIJSONToolChoiceSelectsExplicitImageGeneration(value) {
+				imageIntent = true
 			}
 		}
-		return !imageIntent && (!modelSeen || !toolsSeen || !toolChoiceSeen)
+		return !imageIntent
 	})
 	return imageIntent
 }

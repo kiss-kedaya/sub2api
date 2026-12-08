@@ -24,10 +24,13 @@ func RegisterAdminRoutes(
 	panelRateLimiter *middleware.PanelRateLimiter,
 	adminAuthProbes ...*service.AdminAuthProbeMonitor,
 ) {
-	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源。
-	v1.GET("/plugin-ui/:token/*path", h.Admin.Plugin.ServeUIAsset)
+	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源；仅主站可访问，分站域名一律中性 404。
+	v1.GET("/plugin-ui/:token/*path", middleware.NewMainSiteOnlyMiddleware(), h.Admin.Plugin.ServeUIAsset)
 
 	admin := v1.Group("/admin")
+	// 主站门禁必须挂在探测监视器与 adminAuth 之前：分站域名经 Caddy Edge 绕过主站 WAF，
+	// 严禁在分站 Host 上暴露管理面或因扫描污染 AdminAuthProbeMonitor 告警。
+	admin.Use(middleware.NewMainSiteOnlyMiddleware())
 	var adminAuthProbe *service.AdminAuthProbeMonitor
 	if len(adminAuthProbes) > 0 {
 		adminAuthProbe = adminAuthProbes[0]
@@ -1020,7 +1023,8 @@ func registerPluginRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAut
 		plugins.POST("/:id/enable", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Enable)
 		plugins.POST("/:id/disable", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Disable)
 		plugins.DELETE("/:id", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Delete)
-		plugins.GET("/:id/config", h.Admin.Plugin.GetConfig)
+		// 解密后的插件配置 JSON 可能包含上游密钥等敏感配置，与 S3 配置读取同级要求 step-up 2FA。
+		plugins.GET("/:id/config", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.GetConfig)
 		plugins.PUT("/:id/config", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.SaveConfig)
 		plugins.POST("/:id/test", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Test)
 		plugins.POST("/:id/ui-session", h.Admin.Plugin.CreateUISession)

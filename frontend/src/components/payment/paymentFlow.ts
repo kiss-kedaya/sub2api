@@ -6,6 +6,7 @@ import type {
   WechatJSAPIPayload,
   WechatOAuthInfo,
 } from '@/types/payment'
+import { hasUnsafeControlOrBackslash, sanitizeInternalRedirectPath } from '@/utils/url'
 
 export const PAYMENT_RECOVERY_STORAGE_KEY = 'payment.recovery.current'
 
@@ -146,6 +147,48 @@ export function buildCreateOrderPayload(input: BuildCreateOrderPayloadInput): Cr
   return payload
 }
 
+export function sanitizePaymentPayUrl(
+  raw: string | null | undefined,
+  options: { allowPaymentRoute?: boolean } = {},
+): string {
+  if (typeof raw !== 'string' || hasUnsafeControlOrBackslash(raw)) {
+    return ''
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return ''
+  }
+  if (options.allowPaymentRoute && trimmed.startsWith('/payment/')) {
+    const safePath = sanitizeInternalRedirectPath(trimmed, '')
+    return safePath.startsWith('/payment/') ? safePath : ''
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return ''
+  }
+  try {
+    const parsed = new URL(trimmed)
+    const protocol = parsed.protocol.toLowerCase()
+    if ((protocol !== 'http:' && protocol !== 'https:') || !parsed.host || parsed.username || parsed.password) {
+      return ''
+    }
+    return parsed.toString()
+  } catch {
+    return ''
+  }
+}
+
+export function isSameOriginPaymentUrl(raw: string): boolean {
+  const safe = sanitizePaymentPayUrl(raw, { allowPaymentRoute: true })
+  if (!safe) return false
+  if (safe.startsWith('/payment/')) return true
+  if (typeof window === 'undefined' || !window.location?.origin) return false
+  try {
+    return new URL(safe).origin === window.location.origin
+  } catch {
+    return false
+  }
+}
+
 export function decidePaymentLaunch(
   result: CreateOrderFlowResult,
   context: PaymentLaunchContext,
@@ -157,7 +200,7 @@ export function decidePaymentLaunch(
     qrCode: result.qr_code || '',
     expiresAt: result.expires_at || '',
     paymentType: visibleMethod,
-    payUrl: result.pay_url || '',
+    payUrl: sanitizePaymentPayUrl(result.pay_url),
     outTradeNo: result.out_trade_no || '',
     clientSecret: result.client_secret || '',
     intentId: result.intent_id || '',
@@ -326,7 +369,7 @@ export function readPaymentRecoverySnapshot(
       qrCode: parsed.qrCode,
       expiresAt: parsed.expiresAt,
       paymentType: parsed.paymentType,
-      payUrl: parsed.payUrl,
+      payUrl: sanitizePaymentPayUrl(parsed.payUrl, { allowPaymentRoute: true }),
       outTradeNo: parsed.outTradeNo || '',
       clientSecret: parsed.clientSecret,
       intentId: parsed.intentId || '',

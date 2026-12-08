@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -82,9 +83,20 @@ func (s *OpenAIGatewayService) forwardDeepSeekTools(
 	// 分组可以自填搜索服务地址，必须拒绝私网/回环目标：否则管理员（或被
 	// 篡改的分组配置）能把这条路径变成任意 host:port 的探测原语。
 	// 解析失败/超时/空结果与解析到私网同样拒绝（此前解析失败会放行）。
-	if group != nil && derefString(group.SearchProviderBaseURL) != "" && !accountTestAllowPrivateTargets.Load() &&
-		!outboundHostIsPublic(ctx, hostOfURL(baseURL)) {
-		return nil, errTestTargetNotAllowed
+	hasGroupSearchBaseURL := group != nil && strings.TrimSpace(derefString(group.SearchProviderBaseURL)) != ""
+	reqCtx := ctx
+	if hasGroupSearchBaseURL && !accountTestAllowPrivateTargets.Load() {
+		allowInsecureHTTP := s.cfg != nil && s.cfg.Security.URLAllowlist.AllowInsecureHTTP
+		if normalized, valErr := urlvalidator.ValidateHTTPURL(baseURL, allowInsecureHTTP, urlvalidator.ValidationOptions{
+			AllowPrivate: false,
+		}); valErr != nil || sanitizeExternalHTTPURL(normalized) == "" {
+			return nil, errTestTargetNotAllowed
+		}
+		if !outboundHostIsPublic(ctx, hostOfURL(baseURL)) {
+			return nil, errTestTargetNotAllowed
+		}
+		// 绑定拨号期 SafeDialContext 与禁用跨源/内网重定向，堵住 DNS 重绑定 TOCTOU。
+		reqCtx = WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(reqCtx))
 	}
 	if modelLabel == "" {
 		modelLabel = DeepSeekToolsLabelSearch
@@ -93,7 +105,7 @@ func (s *OpenAIGatewayService) forwardDeepSeekTools(
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, buildOpenAIEndpointURL(baseURL, path), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, buildOpenAIEndpointURL(baseURL, path), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("deepseek tools: build request: %w", err)
 	}
@@ -102,7 +114,9 @@ func (s *OpenAIGatewayService) forwardDeepSeekTools(
 	req.Header.Set("Authorization", "Bearer "+credential)
 
 	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
+	// 独立搜索服务不得复用无关模型账号的代理：既避免把分组搜索凭据泄露给账号代理，
+	// 也防止代理路径绕过本机拨号期私网 IP 校验（http_upstream 代理模式跳过本地拨号检验）。
+	if !hasGroupSearchBaseURL && account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
 

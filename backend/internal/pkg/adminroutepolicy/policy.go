@@ -308,6 +308,8 @@ var stepUpExact = []exactRule{
 	// 备份下载与 S3 凭证读取
 	{method: "GET", path: "/api/v1/admin/backups/:id/download-url", res: Resolved{ClassStepUpRequired, ReasonBackupSecrets, ResourceBackups, "exact:backups.download"}},
 	{method: "GET", path: "/api/v1/admin/backups/s3-config", res: Resolved{ClassStepUpRequired, ReasonBackupSecrets, ResourceBackups, "exact:backups.s3-config"}},
+	// 插件解密配置读取（可能含上游 API Key 等凭据原文）
+	{method: "GET", path: "/api/v1/admin/plugins/:id/config", res: Resolved{ClassStepUpRequired, ReasonPluginCode, ResourcePlugins, "exact:plugins.config"}},
 	// 上游失败 dump 正文
 	{method: "GET", path: "/api/v1/admin/debug-dumps/:name", res: Resolved{ClassStepUpRequired, ReasonDebugDumps, ResourceDebugDumps, "exact:debug-dumps.payload"}},
 	// 用户删号/建号/改余额/新增登录身份
@@ -435,10 +437,10 @@ var secretFreeExact = []exactRule{
 // DELETE routes mint or replace upstream credentials and must be step-up
 // gated, while GET status reads stay secret-free.
 var providerCredentialPrefixes = []string{
-	"/api/v1/admin/openai/",
-	"/api/v1/admin/gemini/",
-	"/api/v1/admin/antigravity/",
-	"/api/v1/admin/grok/",
+	"/api/v1/admin/openai",
+	"/api/v1/admin/gemini",
+	"/api/v1/admin/antigravity",
+	"/api/v1/admin/grok",
 }
 
 // maskedReadExact releases read-only GET routes that belong to a resource family
@@ -596,6 +598,7 @@ var stepUpReadRuleJustifications = map[string]string{
 	"exact:accounts.export":     "GET streams every upstream credential in plaintext",
 	"exact:backups.download":    "GET mints a download URL for a full database backup",
 	"exact:backups.s3-config":   "GET returns the S3 object-storage credentials",
+	"exact:plugins.config":      "GET decrypts and returns raw plugin configuration JSON which may contain secrets",
 	"exact:debug-dumps.payload": "GET returns captured request/response bodies",
 	"exact:proxies.data":        "GET exports proxy username/password in plaintext",
 	"exact:redeem-codes.export": "GET streams up to 10000 business records as CSV (masked, but bulk)",
@@ -679,6 +682,9 @@ func ruleMatches(rule *prefixRule, method, fullPath string) bool {
 // segment boundary so "/api/v1/admin/backups" never swallows
 // "/api/v1/admin/backupsomething".
 func pathHasPrefix(path, prefix string) bool {
+	if len(prefix) > 1 {
+		prefix = strings.TrimRight(prefix, "/")
+	}
 	if !strings.HasPrefix(path, prefix) {
 		return false
 	}

@@ -534,4 +534,46 @@ describe('readPaymentRecoverySnapshot', () => {
     expect(restored?.countryCode).toBe('')
     expect(restored?.paymentEnv).toBe('')
   })
+
+  it('drops unsafe pay_url schemes, userinfo, and control characters on launch and recovery', () => {
+    for (const unsafeUrl of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'file:///etc/passwd',
+      'https://trusted.example@evil.example/pay',
+      'https://pay.example.com/ok\\bad',
+      'https://pay.example.com/ok\nheader',
+    ]) {
+      const decision = decidePaymentLaunch(createOrderResult({
+        pay_url: unsafeUrl,
+        qr_code: '',
+        payment_mode: 'redirect',
+      }), {
+        visibleMethod: 'alipay',
+        orderType: 'balance',
+        isMobile: false,
+      })
+      expect(decision.paymentState.payUrl).toBe('')
+      expect(decision.kind).toBe('unhandled')
+
+      const restored = readPaymentRecoverySnapshot(JSON.stringify({
+        orderId: 46,
+        amount: 10,
+        qrCode: '',
+        expiresAt: '2099-01-01T00:10:00.000Z',
+        paymentType: 'alipay',
+        payUrl: unsafeUrl,
+        clientSecret: '',
+        payAmount: 10,
+        orderType: 'balance',
+        paymentMode: 'redirect',
+        resumeToken: 'resume-46',
+        createdAt: Date.UTC(2099, 0, 1, 0, 0, 0),
+      }), {
+        now: Date.UTC(2099, 0, 1, 0, 1, 0),
+        resumeToken: 'resume-46',
+      })
+      expect(restored?.payUrl).toBe('')
+    }
+  })
 })

@@ -21,6 +21,8 @@ import (
 )
 
 func TestEasyPaySignedSuccessRequiresProviderSettlement(t *testing.T) {
+	t.Cleanup(paymentprovider.SetAllowPrivateOutboundForTest(true))
+
 	for _, tc := range []struct {
 		name, queryBody, callbackTradeNo, wantReason string
 		httpStatus, wantQueries                      int

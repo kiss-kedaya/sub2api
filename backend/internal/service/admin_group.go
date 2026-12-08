@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // Group management implementations
@@ -717,6 +718,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		return nil, err
 	}
 
+	validatedSearchBaseURL, err := validateGroupSearchProviderBaseURL(s.cfg, trimOptionalString(input.SearchProviderBaseURL))
+	if err != nil {
+		return nil, err
+	}
 	group := &Group{
 		Name:                            input.Name,
 		Description:                     input.Description,
@@ -760,7 +765,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		FetchPricePer1k:                 fetchPricePer1k,
 		OCRPricePer1kPages:              normalizePrice(input.OCRPricePer1kPages),
 		GrokModerationRefusalPrice:      grokModerationRefusalPrice,
-		SearchProviderBaseURL:           trimOptionalString(input.SearchProviderBaseURL),
+		SearchProviderBaseURL:           validatedSearchBaseURL,
 		SearchProviderAPIKey:            trimOptionalString(input.SearchProviderAPIKey),
 		AudioRealtimePricePerMin:        audioRealtimePricePerMin,
 		AudioTTSPricePerMillionChars:    audioTTSPricePerMillionChars,
@@ -886,6 +891,35 @@ func normalizeSearchProviderValue(value *string) *string {
 	}
 	trimmed := strings.TrimSpace(*value)
 	return &trimmed
+}
+
+func validateGroupSearchProviderBaseURL(cfg *config.Config, value *string) (*string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*value)
+	if trimmed == "" {
+		return &trimmed, nil
+	}
+	allowInsecureHTTP := false
+	opts := urlvalidator.ValidationOptions{
+		AllowPrivate: false,
+	}
+	if cfg != nil {
+		allowInsecureHTTP = cfg.Security.URLAllowlist.AllowInsecureHTTP
+		if cfg.Security.URLAllowlist.Enabled {
+			opts.AllowedHosts = cfg.Security.URLAllowlist.UpstreamHosts
+			opts.RequireAllowlist = true
+			opts.AllowPrivate = cfg.Security.URLAllowlist.AllowPrivateHosts
+		} else {
+			opts.AllowPrivate = cfg.Security.URLAllowlist.UpstreamChannelAllowPrivateHosts
+		}
+	}
+	normalized, err := urlvalidator.ValidateHTTPURL(trimmed, allowInsecureHTTP, opts)
+	if err != nil || sanitizeExternalHTTPURL(normalized) == "" {
+		return nil, infraerrors.BadRequest("INVALID_SEARCH_PROVIDER_BASE_URL", "invalid search_provider_base_url")
+	}
+	return &normalized, nil
 }
 
 // validateFallbackGroup 校验降级分组的有效性
@@ -1224,8 +1258,31 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if input.GrokModerationRefusalPrice != nil {
 		group.GrokModerationRefusalPrice = normalizePrice(input.GrokModerationRefusalPrice)
 	}
+	oldSearchBaseURL := strings.TrimSpace(derefString(group.SearchProviderBaseURL))
+	hadStoredSearchKey := strings.TrimSpace(derefString(group.SearchProviderAPIKey)) != ""
+	var nextSearchBaseURLPtr *string
 	if input.SearchProviderBaseURL != nil {
-		group.SearchProviderBaseURL = normalizeSearchProviderValue(input.SearchProviderBaseURL)
+		validatedSearchBaseURL, valErr := validateGroupSearchProviderBaseURL(s.cfg, input.SearchProviderBaseURL)
+		if valErr != nil {
+			return nil, valErr
+		}
+		nextSearchBaseURLPtr = validatedSearchBaseURL
+	}
+	newSearchBaseURL := oldSearchBaseURL
+	if input.SearchProviderBaseURL != nil {
+		newSearchBaseURL = strings.TrimSpace(derefString(nextSearchBaseURLPtr))
+	}
+	searchBaseOriginChanged := input.SearchProviderBaseURL != nil &&
+		oldSearchBaseURL != newSearchBaseURL &&
+		(oldSearchBaseURL == "" || newSearchBaseURL == "" || !sameURLOrigin(oldSearchBaseURL, newSearchBaseURL))
+	if searchBaseOriginChanged && hadStoredSearchKey && input.SearchProviderAPIKey == nil {
+		return nil, infraerrors.BadRequest(
+			"SEARCH_PROVIDER_API_KEY_REQUIRED_ON_BASE_URL_CHANGE",
+			"changing search_provider_base_url origin cannot reuse the stored search_provider_api_key; clear or provide a new search_provider_api_key",
+		)
+	}
+	if input.SearchProviderBaseURL != nil {
+		group.SearchProviderBaseURL = nextSearchBaseURLPtr
 	}
 	if input.SearchProviderAPIKey != nil {
 		group.SearchProviderAPIKey = normalizeSearchProviderValue(input.SearchProviderAPIKey)

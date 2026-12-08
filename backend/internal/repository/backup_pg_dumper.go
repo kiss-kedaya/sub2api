@@ -493,6 +493,7 @@ type restoreSQLScanner struct {
 	prevIdentValue               string
 	insideRoutineBody            bool
 	pendingBodyDo                bool
+	bodyPrevToken                string
 
 	// Capturing current quoted literal/identifier when needed for policy checks.
 	captureBuf       strings.Builder
@@ -542,6 +543,7 @@ func (s *restoreSQLScanner) resetStatement() {
 	s.prevIdentKind = restoreTokOther
 	s.prevIdentValue = ""
 	s.pendingBodyDo = false
+	s.bodyPrevToken = ""
 	s.captureIsDollar = false
 	s.capturingBody = false
 	s.routineBodyOverflow = false
@@ -1055,6 +1057,46 @@ func (s *restoreSQLScanner) onSQLToken(kind restoreTokenKind, value string) erro
 }
 
 func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value string, truncated bool) error {
+	if s.insideRoutineBody && s.pendingBodyDo {
+		s.pendingBodyDo = false
+		if kind != restoreTokIdent || (value != "nothing" && value != "update") {
+			return errors.New("nested DO inside function/procedure body is not allowed")
+		}
+	}
+	if s.insideRoutineBody {
+		// In PL/pgSQL, block/control keywords introduce executable statements
+		// without a preceding ';'. Reset statement boundaries at parenDepth == 0
+		// so inner statements (e.g. `BEGIN SET U&"..." = off;`, `IF ... THEN ...`)
+		// are validated with their true leading keyword.
+		if s.parenDepth == 0 && kind == restoreTokIdent {
+			switch value {
+			case "begin", "declare", "then", "else", "elsif", "elseif", "loop", "exception":
+				if s.stmtStarted {
+					if err := s.validateStatementEnd(); err != nil {
+						return err
+					}
+					s.resetStatement()
+				}
+				return nil
+			}
+		}
+		if (kind == restoreTokIdent || kind == restoreTokQuotedIdent) && value == "standard_conforming_strings" {
+			return errors.New("modifying standard_conforming_strings inside function/procedure body is not allowed")
+		}
+		if kind == restoreTokIdent || kind == restoreTokQuotedIdent || kind == restoreTokUnicodeQuotedIdent || kind == restoreTokPlainString {
+			if s.bodyPrevToken == "security" && !truncated && value == "definer" {
+				return errors.New("SECURITY DEFINER inside function/procedure body is not allowed")
+			}
+			if truncated {
+				s.bodyPrevToken = ""
+			} else {
+				s.bodyPrevToken = value
+			}
+		} else {
+			s.bodyPrevToken = ""
+		}
+	}
+
 	if !s.stmtStarted {
 		s.stmtStarted = true
 		if kind == restoreTokIdent {
@@ -1080,12 +1122,6 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 			s.stmtTokens = append(s.stmtTokens, value)
 		}
 	}
-	if s.insideRoutineBody && s.pendingBodyDo {
-		s.pendingBodyDo = false
-		if kind != restoreTokIdent || (value != "nothing" && value != "update") {
-			return errors.New("nested DO inside function/procedure body is not allowed")
-		}
-	}
 	if s.insideRoutineBody && kind == restoreTokIdent {
 		switch value {
 		case "copy":
@@ -1096,6 +1132,12 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 			return errors.New("LOAD statement inside function/procedure body is not allowed")
 		case "create":
 			return errors.New("nested CREATE inside function/procedure body is not allowed")
+		case "alter":
+			return errors.New("ALTER statement inside function/procedure body is not allowed")
+		case "reset":
+			return errors.New("RESET statement inside function/procedure body is not allowed")
+		case "discard":
+			return errors.New("DISCARD statement inside function/procedure body is not allowed")
 		case "do":
 			s.pendingBodyDo = true
 		}
@@ -1146,6 +1188,14 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 				s.stmtCreatePrevTop = value
 			}
 		}
+	}
+
+	// Reject blocked server-side builtins anywhere inside CREATE statements
+	// (even without '(', such as `FUNCTION = pg_catalog.pg_read_file`).
+	if s.stmtFirstWord == "create" &&
+		(kind == restoreTokIdent || kind == restoreTokQuotedIdent) &&
+		isBlockedRestoreBuiltinFunc(value) {
+		return fmt.Errorf("server-side function %s in CREATE statement is not allowed", value)
 	}
 
 	// Guard top-level set_config(...) calls so standard_conforming_strings
@@ -1244,14 +1294,14 @@ func (s *restoreSQLScanner) validateStatementEnd() error {
 			return errors.New("unsupported COPY statement is not allowed")
 		}
 	}
+	if s.insideRoutineBody && (s.stmtFirstWord == "do" || s.pendingBodyDo) {
+		return errors.New("nested DO inside function/procedure body is not allowed")
+	}
 	if s.stmtFirstWord == "do" {
 		return errors.New("anonymous DO block in backup SQL is not allowed")
 	}
 	if s.stmtFirstWord == "discard" {
 		return errors.New("DISCARD statement in backup SQL is not allowed")
-	}
-	if s.insideRoutineBody && s.pendingBodyDo {
-		return errors.New("nested DO inside function/procedure body is not allowed")
 	}
 	if s.stmtFirstWord == "load" {
 		return errors.New("LOAD statement in backup SQL is not allowed")
@@ -1309,11 +1359,25 @@ func isBlockedRestoreBuiltinFunc(name string) bool {
 	case "pg_read_file",
 		"pg_read_binary_file",
 		"pg_ls_dir",
+		"pg_ls_logdir",
+		"pg_ls_waldir",
+		"pg_ls_tmpdir",
 		"pg_stat_file",
+		"pg_file_write",
+		"pg_file_unlink",
+		"pg_file_rename",
+		"pg_reload_conf",
+		"pg_rotate_logfile",
 		"lo_import",
 		"lo_export",
 		"lo_get",
 		"lo_put",
+		"lo_from_bytea",
+		"lo_create",
+		"lo_open",
+		"loread",
+		"lowrite",
+		"lo_unlink",
 		"pg_execute_server_program",
 		"dblink",
 		"dblink_exec",
@@ -1364,6 +1428,24 @@ func validateRestoreCreateStatement(tokens []string) error {
 		}
 	case "server":
 		return errors.New("CREATE SERVER in backup SQL is not allowed")
+	case "operator":
+		return errors.New("CREATE OPERATOR in backup SQL is not allowed")
+	case "aggregate":
+		return errors.New("CREATE AGGREGATE in backup SQL is not allowed")
+	case "cast":
+		return errors.New("CREATE CAST in backup SQL is not allowed")
+	case "transform":
+		return errors.New("CREATE TRANSFORM in backup SQL is not allowed")
+	case "conversion":
+		return errors.New("CREATE CONVERSION in backup SQL is not allowed")
+	case "default":
+		if idx+1 < len(tokens) && tokens[idx+1] == "conversion" {
+			return errors.New("CREATE DEFAULT CONVERSION in backup SQL is not allowed")
+		}
+	case "text":
+		if idx+1 < len(tokens) && tokens[idx+1] == "search" {
+			return errors.New("CREATE TEXT SEARCH in backup SQL is not allowed")
+		}
 	case "extension":
 		extIdx := idx + 1
 		if extIdx+2 < len(tokens) && tokens[extIdx] == "if" && tokens[extIdx+1] == "not" && tokens[extIdx+2] == "exists" {
