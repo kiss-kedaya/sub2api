@@ -815,7 +815,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			finishAccountSlot()
 			if err != nil {
 				reqLog.Warn("gemini.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-				if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && fs.LastFailoverErr != nil {
+				if !failoverClientGone(c) && !service.IsGinClientContextErrorMatch(c, err) && fs.LastFailoverErr != nil {
 					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
 					return
 				}

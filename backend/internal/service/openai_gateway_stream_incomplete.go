@@ -1,6 +1,10 @@
 package service
 
-import "github.com/gin-gonic/gin"
+import (
+	"errors"
+
+	"github.com/gin-gonic/gin"
+)
 
 // openAICompatStreamEnd settles a converted stream (Chat Completions or Messages
 // served by an OpenAI-family upstream) that ended without a terminal frame.
@@ -23,9 +27,11 @@ func (s *OpenAIGatewayService) openAICompatStreamEnd(
 	finish func(error) (*OpenAIForwardResult, error),
 ) (*OpenAIForwardResult, error) {
 	if replayable {
-		cause = markOpenAIStreamEndedWithoutTerminal(
-			s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, nil, message, upstreamModel),
-		)
+		failoverErr := s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, nil, message, upstreamModel)
+		if !errors.Is(cause, ErrUpstreamContextCanceled) {
+			failoverErr = markOpenAIStreamEndedWithoutTerminal(failoverErr)
+		}
+		cause = failoverErr
 	}
 	return finish(cause)
 }

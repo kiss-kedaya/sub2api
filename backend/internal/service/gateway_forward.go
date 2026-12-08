@@ -461,6 +461,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		// 构建上游请求（每次重试需要重新构建，因为请求体需要重新读取）
 		upstreamReq, wireBody, err := s.buildUpstreamRequest(upstream.attempt(), c, account, body, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 		if err != nil {
+			if !isClientContextEnded(ctx, c) {
+				return nil, normalizeNonClientCancelError(err)
+			}
 			return nil, err
 		}
 		// 记录本次实际发送的 wire body；只有请求成功后才写回 ParsedRequest，避免 400 retry 基于已签名 CCH 再改写。
@@ -983,7 +986,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			if upstream.departedClient(err) {
 				return anthropicClientGoneResult(account, body, originalModel, mappedModel, false, startTime, resp), newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
-			return nil, err
+			return nil, normalizeNonClientCancelError(err)
 		}
 		usage = nonStreamResult.ClaudeUsage
 		nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError

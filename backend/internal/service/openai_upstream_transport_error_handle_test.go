@@ -286,42 +286,66 @@ func TestHandleOpenAIUpstreamTransportError_HeaderTimeoutDoesNotUnschedule(t *te
 	require.Equal(t, 0, rec.Body.Len())
 }
 
-// context.Canceled means the client disconnected — do NOT fail over to another
-// account and do NOT temporarily evict this one.
+// Confirmed client context.Canceled means the client disconnected — do NOT fail over
+// to another account and do NOT temporarily evict this one.
 func TestHandleOpenAIUpstreamTransportError_ContextCanceled_NoFailoverNoEviction(t *testing.T) {
 	repo := &openaiTransportAccountRepoStub{}
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	account := &Account{ID: 77, Name: "healthy", Platform: PlatformOpenAI}
 	c, rec := newOpenAITransportErrTestContext()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = c.Request.WithContext(canceledCtx)
 
-	err := svc.handleOpenAIUpstreamTransportError(context.Background(), c, account,
+	err := svc.handleOpenAIUpstreamTransportError(canceledCtx, c, account,
 		context.Canceled, false)
 
 	// Must NOT be a failover error.
 	var fo *UpstreamFailoverError
-	require.False(t, errors.As(err, &fo), "context.Canceled must NOT return *UpstreamFailoverError")
+	require.False(t, errors.As(err, &fo), "confirmed client context.Canceled must NOT return *UpstreamFailoverError")
 	require.NotNil(t, err, "must return a non-nil error")
 
 	// Must NOT evict the account.
-	require.Empty(t, repo.tempUnschedCalls, "context.Canceled must not trigger temp-unsched DB write")
-	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account), "context.Canceled must not block account in-memory")
+	require.Empty(t, repo.tempUnschedCalls, "confirmed client context.Canceled must not trigger temp-unsched DB write")
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account), "confirmed client context.Canceled must not block account in-memory")
 
 	// Must NOT write a response body.
 	require.Equal(t, 0, rec.Body.Len())
 }
 
-// context.Canceled wrapped inside another error must also avoid failover.
+// Non-client upstream context.Canceled while the client context is still alive
+// MUST stay failover-eligible without evicting the account.
+func TestHandleOpenAIUpstreamTransportError_NonClientContextCanceled_StillFailsOver(t *testing.T) {
+	repo := &openaiTransportAccountRepoStub{}
+	svc := &OpenAIGatewayService{accountRepo: repo}
+	account := &Account{ID: 771, Name: "healthy-live", Platform: PlatformOpenAI}
+	c, rec := newOpenAITransportErrTestContext()
+
+	err := svc.handleOpenAIUpstreamTransportError(context.Background(), c, account,
+		context.Canceled, false)
+
+	var fo *UpstreamFailoverError
+	require.ErrorAs(t, err, &fo, "non-client context.Canceled with alive client must return *UpstreamFailoverError")
+	require.Empty(t, repo.tempUnschedCalls)
+	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
+	require.Equal(t, 0, rec.Body.Len())
+}
+
+// Confirmed client context.Canceled wrapped inside another error must also avoid failover.
 func TestHandleOpenAIUpstreamTransportError_WrappedContextCanceled_NoFailover(t *testing.T) {
 	repo := &openaiTransportAccountRepoStub{}
 	svc := &OpenAIGatewayService{accountRepo: repo}
 	account := &Account{ID: 78, Name: "healthy2", Platform: PlatformOpenAI}
 	c, _ := newOpenAITransportErrTestContext()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = c.Request.WithContext(canceledCtx)
 
 	wrapped := fmt.Errorf("http request failed: %w", context.Canceled)
-	err := svc.handleOpenAIUpstreamTransportError(context.Background(), c, account, wrapped, false)
+	err := svc.handleOpenAIUpstreamTransportError(canceledCtx, c, account, wrapped, false)
 
 	var fo *UpstreamFailoverError
-	require.False(t, errors.As(err, &fo), "wrapped context.Canceled must NOT return *UpstreamFailoverError")
+	require.False(t, errors.As(err, &fo), "wrapped confirmed client context.Canceled must NOT return *UpstreamFailoverError")
 	require.Empty(t, repo.tempUnschedCalls)
 	require.False(t, svc.isOpenAIAccountRuntimeBlocked(account))
 }
@@ -487,12 +511,15 @@ func TestHandleOpenAIUpstreamTransportError_ContextCanceledSkipsOllamaActivity(t
 		Credentials: map[string]any{"api_key": "k-ollama", "base_url": "https://ollama.com"},
 	}
 	c, _ := newOpenAITransportErrTestContext()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = c.Request.WithContext(canceledCtx)
 
-	err := svc.handleOpenAIUpstreamTransportError(context.Background(), c, ollama, context.Canceled, false)
+	err := svc.handleOpenAIUpstreamTransportError(canceledCtx, c, ollama, context.Canceled, false)
 
 	require.ErrorIs(t, err, context.Canceled)
 	_, ok := deferred.lastUsedUpdates.Load(int64(503))
-	require.False(t, ok, "context.Canceled is client disconnect before a fault; do not count as Ollama activity")
+	require.False(t, ok, "confirmed client context.Canceled is client disconnect before a fault; do not count as Ollama activity")
 }
 
 func TestHandleOpenAIAccountUpstreamError_RecordsOllamaActivityOnly(t *testing.T) {

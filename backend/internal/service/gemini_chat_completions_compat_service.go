@@ -123,9 +123,10 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		attemptCtx, attemptTrace := trackGeminiAttempt(ctx)
 		upstreamReq, idHeader, err := buildReq(attemptCtx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if isClientContextErrorMatch(ctx, c, err) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
+			err = normalizeNonClientCancelError(err)
 			return nil, s.writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", err.Error())
 		}
 		requestIDHeader = idHeader
@@ -352,7 +353,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		usageResp, err := s.handleChatCompletionsNonStreamingResponseFromGemini(c, resp, originalModel, account.Type == AccountTypeOAuth)
 		if err != nil {
 			if !geminiClientGoneCtx(ctx, c) {
-				return nil, err
+				return nil, normalizeNonClientCancelError(err)
 			}
 			clientGone, usage = true, nil
 		} else {
@@ -904,7 +905,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 			if geminiClientGone(c) {
 				return disconnectedResult(), nil
 			}
-			return nil, fmt.Errorf("stream read error: %w", err)
+			return nil, fmt.Errorf("stream read error: %w", normalizeNonClientCancelError(err))
 		}
 	}
 

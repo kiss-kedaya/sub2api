@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -65,14 +64,14 @@ func logGatewayForwardFailureWithWarn(log *zap.Logger, c *gin.Context, event str
 // isGatewayForwardClientGone reports a failure caused by the departed client: the
 // request context ended and the error is that cancellation, not an upstream fault.
 func isGatewayForwardClientGone(c *gin.Context, err error) bool {
-	if c == nil || c.Request == nil || c.Request.Context().Err() == nil {
+	if c == nil || c.Request == nil {
 		return false
 	}
 	var failoverErr *service.UpstreamFailoverError
 	if errors.As(err, &failoverErr) {
 		return false
 	}
-	return errors.Is(err, context.Canceled)
+	return service.IsGinClientContextErrorMatch(c, err)
 }
 
 func isGatewayForwardTimeoutFailure(err error, summary string) bool {

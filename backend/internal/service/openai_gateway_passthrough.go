@@ -3224,10 +3224,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			if errText := strings.TrimSpace(err.Error()); errText != "" {
 				msg += ": " + errText
 			}
-			return resultWithUsage(),
-				markOpenAIStreamEndedWithoutTerminal(
-					s.newOpenAIStreamFailoverErrorWithModel(c, account, true, upstreamRequestID, nil, msg, mappedModel),
-				)
+			failoverErr := s.newOpenAIStreamFailoverErrorWithModel(c, account, true, upstreamRequestID, nil, msg, mappedModel)
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrUpstreamContextCanceled) {
+				failoverErr = markOpenAIStreamEndedWithoutTerminal(failoverErr)
+			}
+			return resultWithUsage(), failoverErr
 		}
 		s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
 		s.recordOpenAIProxyStreamDisconnect(account, err, upstreamRequestID)

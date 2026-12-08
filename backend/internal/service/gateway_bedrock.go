@@ -129,6 +129,9 @@ func (s *GatewayService) forwardBedrock(
 			}
 			return gone, newAnthropicClientGoneError(anthropicGoneRequest, err)
 		}
+		if !isClientContextEnded(ctx, c) {
+			return nil, normalizeNonClientCancelError(err)
+		}
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -195,7 +198,7 @@ func (s *GatewayService) forwardBedrock(
 			if upstream.departedClient(err) {
 				return anthropicClientGoneResult(account, body, reqModel, mappedModel, false, startTime, resp), newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
-			return nil, err
+			return nil, normalizeNonClientCancelError(err)
 		}
 		usage = nonStreamResult.ClaudeUsage
 		nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError

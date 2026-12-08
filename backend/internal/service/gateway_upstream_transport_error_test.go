@@ -166,10 +166,13 @@ func TestHandleUpstreamTransportError_ClientCanceledNoFailover(t *testing.T) {
 	repo := &transportTempUnschedRepoStub{}
 	s := &GatewayService{accountRepo: repo}
 	c := newTransportErrorTestGin(t)
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = c.Request.WithContext(canceledCtx)
 	account := &Account{ID: 149, Name: "acc", Platform: PlatformAnthropic}
 
 	inErr := context.Canceled
-	err := s.handleUpstreamTransportError(context.Background(), c, account, inErr, OpsUpstreamErrorEvent{})
+	err := s.handleUpstreamTransportError(canceledCtx, c, account, inErr, OpsUpstreamErrorEvent{})
 
 	var failoverErr *UpstreamFailoverError
 	if errors.As(err, &failoverErr) {
@@ -180,6 +183,26 @@ func TestHandleUpstreamTransportError_ClientCanceledNoFailover(t *testing.T) {
 	}
 	if repo.calls != 0 {
 		t.Fatalf("SetTempUnschedulable called %d times on client cancel, want 0", repo.calls)
+	}
+}
+
+// TestHandleUpstreamTransportError_NonClientCanceledStillFailsOver pins that an
+// upstream/transport context.Canceled while the client context is still alive
+// remains failover-eligible (no eviction).
+func TestHandleUpstreamTransportError_NonClientCanceledStillFailsOver(t *testing.T) {
+	repo := &transportTempUnschedRepoStub{}
+	s := &GatewayService{accountRepo: repo}
+	c := newTransportErrorTestGin(t)
+	account := &Account{ID: 149, Name: "acc", Platform: PlatformAnthropic}
+
+	err := s.handleUpstreamTransportError(context.Background(), c, account, context.Canceled, OpsUpstreamErrorEvent{})
+
+	var failoverErr *UpstreamFailoverError
+	if !errors.As(err, &failoverErr) {
+		t.Fatalf("non-client context.Canceled with live request context must fail over, got %T: %v", err, err)
+	}
+	if repo.calls != 0 {
+		t.Fatalf("SetTempUnschedulable called %d times on non-client cancel, want 0", repo.calls)
 	}
 }
 

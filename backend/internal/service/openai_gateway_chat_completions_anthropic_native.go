@@ -231,7 +231,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	defer pump.stop()
 
 	logReadErr := func(err error) {
-		if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, io.EOF) && !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn("openai cc via native anthropic buffered: read error",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -370,6 +370,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		}
 	}
 
+	clientGone := isGinClientStreamDisconnect(c, false, watch.Gone())
 	result := &OpenAIForwardResult{
 		RequestID: requestID, UpstreamHeaders: resp.Header,
 		Usage: claudeUsageToOpenAIUsage(&usage), SearchCount: usage.WebSearchRequests,
@@ -377,7 +378,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		Model:                    originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,
 		UpstreamEndpoint: "/v1/messages", ReasoningEffort: reasoningEffort,
 		Stream: false, Duration: time.Since(startTime),
-		ClientDisconnect: watch.Gone(),
+		ClientDisconnect: clientGone,
 	}
 	if outcome.failed {
 		message := sanitizeUpstreamErrorMessage(extractOpenAISSEErrorMessage(outcome.source))
@@ -386,10 +387,10 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		return result, fmt.Errorf("upstream response failed: %s", message)
 	}
 	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
-		applyAnthropicNativeIncompleteUsage(c, result, &tally, "cc_native_anthropic_buffered", originalModel, requestID, watch.Gone(), errOpenAISSEPanic)
+		applyAnthropicNativeIncompleteUsage(c, result, &tally, "cc_native_anthropic_buffered", originalModel, requestID, clientGone, errOpenAISSEPanic)
 		return result, errOpenAISSEPanic
 	}
-	if watch.Gone() && !sawMessageStop {
+	if clientGone && !sawMessageStop {
 		replaceUpTo := 0
 		if !tally.sawFinalOutput {
 			replaceUpTo = result.Usage.OutputTokens
@@ -523,7 +524,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	defer pump.stop()
 
 	logReadErr := func(err error) {
-		if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, io.EOF) && !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn("openai cc via native anthropic stream: read error",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -682,7 +683,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		applyAnthropicNativeIncompleteUsage(c, res, &tally, "cc_native_anthropic_stream", originalModel, requestID, clientDisconnected || watch.Gone(), errOpenAISSEPanic)
 		return res, errOpenAISSEPanic
 	}
-	if gone := clientDisconnected || watch.Gone(); gone && !sawMessageStop {
+	if gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()); gone && !sawMessageStop {
 		res := resultWithUsage()
 		replaceUpTo := 0
 		if !tally.sawFinalOutput {

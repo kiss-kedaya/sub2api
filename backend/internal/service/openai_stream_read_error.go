@@ -47,13 +47,21 @@ func newOpenAIUpstreamStreamReadError(err error) error {
 // shouldClassifyOpenAIUpstreamStreamReadError excludes cancellation and
 // response-size enforcement from upstream retry.
 func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.Context) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 		return false
 	}
+	hasLiveContext := false
 	for _, ctx := range contexts {
-		if ctx != nil && ctx.Err() != nil {
+		if ctx == nil {
+			continue
+		}
+		if ctx.Err() != nil {
 			return false
 		}
+		hasLiveContext = true
+	}
+	if errors.Is(err, context.Canceled) {
+		return hasLiveContext
 	}
 	return true
 }

@@ -36,7 +36,7 @@ func TestOpenAIWSIngressEndedByClient_BareNormalClosureIsNotAccountFailure(t *te
 	// 而按关闭码读，它确实是 1000。
 	require.Equal(t, coderws.StatusNormalClosure, coderws.CloseStatus(err))
 
-	require.True(t, openAIWSIngressEndedByClient(err))
+	require.True(t, openAIWSIngressEndedByClient(context.Background(), nil, err))
 }
 
 // 同一形状被包一层（例如 ingress 把 read 错误裹进上下文）时也必须认得。
@@ -44,13 +44,15 @@ func TestOpenAIWSIngressEndedByClient_WrappedBareNormalClosureIsNotAccountFailur
 	err := fmt.Errorf("ingress turn 3: %w",
 		coderws.CloseError{Code: coderws.StatusNormalClosure, Reason: "client done"})
 
-	require.True(t, openAIWSIngressEndedByClient(err))
+	require.True(t, openAIWSIngressEndedByClient(context.Background(), nil, err))
 }
 
 // 缺陷主复现之二：客户端中途断开。ReadOpenAIWSClientMessage 在 controlCtx.Done()
 // 分支用 StatusGoingAway 收尾并把 context.Canceled 作为 cause，所以「只认 1000」
 // 这一条判据根本匹配不到它。
 func TestOpenAIWSIngressEndedByClient_ClientCancelDuringTurnIsNotAccountFailure(t *testing.T) {
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
 	err := service.NewOpenAIWSClientCloseError(
 		coderws.StatusGoingAway, "websocket request canceled", context.Canceled)
 
@@ -60,7 +62,9 @@ func TestOpenAIWSIngressEndedByClient_ClientCancelDuringTurnIsNotAccountFailure(
 	require.Equal(t, coderws.StatusGoingAway, closeErr.StatusCode())
 	require.NotEqual(t, coderws.StatusNormalClosure, closeErr.StatusCode())
 
-	require.True(t, openAIWSIngressEndedByClient(err))
+	require.True(t, openAIWSIngressEndedByClient(canceledCtx, nil, err))
+	require.False(t, openAIWSIngressEndedByClient(context.Background(), nil, err),
+		"non-client context.Canceled while client WS context is still alive must not be treated as normal client close")
 }
 
 // 既有行为不得回退：网关自己用 1000 收尾（inter-turn idle timeout 就是这条）
@@ -69,7 +73,7 @@ func TestOpenAIWSIngressEndedByClient_GatewayNormalClosureStillRecognised(t *tes
 	err := service.NewOpenAIWSClientCloseError(
 		coderws.StatusNormalClosure, "websocket idle timeout", context.DeadlineExceeded)
 
-	require.True(t, openAIWSIngressEndedByClient(err))
+	require.True(t, openAIWSIngressEndedByClient(context.Background(), nil, err))
 }
 
 // 收窄证明：1001 本身不足以豁免。网关也会因自身原因用 GoingAway 收场，
@@ -78,7 +82,7 @@ func TestOpenAIWSIngressEndedByClient_GoingAwayWithoutCancellationStillReported(
 	err := service.NewOpenAIWSClientCloseError(
 		coderws.StatusGoingAway, "upstream going away", errors.New("upstream closed session"))
 
-	require.False(t, openAIWSIngressEndedByClient(err))
+	require.False(t, openAIWSIngressEndedByClient(context.Background(), nil, err))
 	require.True(t, shouldReportOpenAIWSProxyAccountFailure(err), "真实上游故障仍须归因账号")
 }
 
@@ -117,7 +121,7 @@ func TestOpenAIWSIngressEndedByClient_AbnormalClosuresStillReportAccountFailure(
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.False(t, openAIWSIngressEndedByClient(tc.err))
+			require.False(t, openAIWSIngressEndedByClient(context.Background(), nil, tc.err))
 			require.True(t, shouldReportOpenAIWSProxyAccountFailure(tc.err))
 		})
 	}
@@ -141,7 +145,7 @@ func TestOpenAIWSIngressEndedByClient_MatchesCloseCodeReportedInLog(t *testing.T
 		t.Run(err.Error(), func(t *testing.T) {
 			closeStatus, _ := summarizeWSCloseErrorForLog(err)
 			if closeStatus == "1000(StatusNormalClosure)" {
-				require.True(t, openAIWSIngressEndedByClient(err),
+				require.True(t, openAIWSIngressEndedByClient(context.Background(), nil, err),
 					"日志按 1000 归类为正常关闭，归因侧不得同时判为账号故障")
 			}
 		})

@@ -128,10 +128,13 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 }
 
 func TestClampIncompleteInputTokens(t *testing.T) {
+	before := GatewayInputEstimateHitCapTotal()
 	require.Equal(t, 0, clampIncompleteInputTokens(0))
 	require.Equal(t, 1_700_000, clampIncompleteInputTokens(1_700_000))
-	require.Equal(t, maxIncompleteInputTokens, clampIncompleteInputTokens(maxIncompleteInputTokens))
-	require.Equal(t, maxIncompleteInputTokens, clampIncompleteInputTokens(12_319_222))
+	require.Equal(t, before, GatewayInputEstimateHitCapTotal())
+	require.Equal(t, 0, clampIncompleteInputTokens(maxIncompleteInputTokens))
+	require.Equal(t, 0, clampIncompleteInputTokens(12_319_222))
+	require.Equal(t, before+2, GatewayInputEstimateHitCapTotal())
 }
 
 // A request carrying screenshots that is cut off is billed for its text, not for the

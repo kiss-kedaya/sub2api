@@ -121,7 +121,7 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 // context.DeadlineExceeded is left out as well — the idle-timeout path wraps it
 // in a 1000 close error and stays benign through the first check, while any
 // other deadline is a genuine stall worth reporting.
-func openAIWSIngressEndedByClient(err error) bool {
+func openAIWSIngressEndedByClient(ctx context.Context, c *gin.Context, err error) bool {
 	if err == nil {
 		return true
 	}
@@ -132,7 +132,7 @@ func openAIWSIngressEndedByClient(err error) bool {
 	if coderws.CloseStatus(err) == coderws.StatusNormalClosure {
 		return true
 	}
-	return errors.Is(err, context.Canceled)
+	return service.IsClientContextErrorMatch(ctx, c, err)
 }
 
 func openAIWSTurnBillingModel(result *service.OpenAIForwardResult, mapping service.ChannelMappingResult, requestedModel, upstreamModel string) string {
@@ -1290,7 +1290,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					retainedUsage.retain(openAISettleUsage(result, submitResponsesUsage))
 					continue
 				}
-				if openAIForwardFailureCountsAsAccountFailure(err) {
+				if openAIForwardFailureCountsAsAccountFailure(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), false, nil, err)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -2070,6 +2070,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					// 断开排水期间上游已计量的 usage 必须入账（此前直接 return 丢弃，
 					// payg 上游照常计费而平台漏记）。
 					retainedUsage.settle(openAISettleUsage(result, submitMessagesUsage))
+					failoverClientGone(c)
 					return
 				}
 				if failoverClientGone(c) {
@@ -2080,7 +2081,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					retainedUsage.settle(openAISettleUsage(result, submitMessagesUsage))
 					return
 				}
-				if openAIForwardFailureCountsAsAccountFailure(err) {
+				if openAIForwardFailureCountsAsAccountFailure(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), false, nil, err)
 				}
 				wroteFallback := h.ensureAnthropicErrorResponse(c, streamStarted)
@@ -2904,10 +2905,7 @@ func openAIAccountSlotErrorShouldRotate(c *gin.Context, err error) bool {
 	if err == nil {
 		return true
 	}
-	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
-		return false
-	}
-	if errors.Is(err, context.Canceled) {
+	if service.IsClientContextEnded(nil, c) || service.IsGinClientContextErrorMatch(c, err) {
 		return false
 	}
 	var waitQueueFullErr *WaitQueueFullError
@@ -3117,10 +3115,10 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 			return nil, openAISlotAcquireBusy
 		}
 		reqLog.Warn("openai.account_slot_quick_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-		if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && emitLastFailover() {
+		if !failoverClientGone(c) && !service.IsGinClientContextErrorMatch(c, err) && emitLastFailover() {
 			return nil, openAISlotAcquireFailed
 		}
-		status, errType, code, message := concurrencyErrorResponse(err, "account")
+		status, errType, code, message := concurrencyErrorResponse(c, err, "account")
 		writeError(status, errType, code, message)
 		return nil, openAISlotAcquireFailed
 	}
@@ -3773,7 +3771,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return
 				}
 				reqLog.Warn("openai.websocket_account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-				if ctx.Err() == nil && !errors.Is(err, context.Canceled) && lastFailoverErr != nil {
+				if !service.IsClientContextEnded(ctx, c) && !service.IsClientContextErrorMatch(ctx, c, err) && lastFailoverErr != nil {
 					closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
 					return
 				}
@@ -4525,7 +4523,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 			var closeErr *service.OpenAIWSClientCloseError
 			hasClientCloseErr := errors.As(err, &closeErr)
-			if openAIWSIngressEndedByClient(err) {
+			if openAIWSIngressEndedByClient(ctx, c, err) {
 				closedFields := []zap.Field{zap.Int64("account_id", account.ID)}
 				if hasClientCloseErr {
 					closedFields = append(closedFields, zap.String("reason", closeErr.Reason()))
@@ -4760,7 +4758,7 @@ func (h *OpenAIGatewayHandler) acquireImageGenerationSlot(c *gin.Context, stream
 // handleConcurrencyError handles concurrency-related acquire errors.
 
 func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotType string, streamStarted bool) {
-	status, errType, code, message := concurrencyErrorResponse(err, slotType)
+	status, errType, code, message := concurrencyErrorResponse(c, err, slotType)
 	h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, streamStarted, false)
 }
 
@@ -5050,8 +5048,7 @@ func (h *OpenAIGatewayHandler) ensureForwardErrorResponse(c *gin.Context, stream
 	if c == nil || c.Writer == nil {
 		return false
 	}
-	if c.Request != nil && errors.Is(c.Request.Context().Err(), context.Canceled) {
-		failoverClientGone(c)
+	if failoverClientGone(c) {
 		return false
 	}
 	// 先停 compact 心跳再读 Writer 状态，避免与心跳 goroutine 竞争。
@@ -5087,9 +5084,9 @@ func (h *OpenAIGatewayHandler) ensureForwardErrorResponse(c *gin.Context, stream
 // failures (unhydratable replayed encrypted content) describe the request, not
 // the selected account: counting them would raise the account error rate and feed
 // the sticky-escape loop that produced the failure.
-func openAIForwardFailureCountsAsAccountFailure(err error) bool {
+func openAIForwardFailureCountsAsAccountFailure(c *gin.Context, err error) bool {
 	return err != nil &&
-		!errors.Is(err, context.Canceled) &&
+		!service.IsGinClientContextErrorMatch(c, err) &&
 		!service.IsOpenAIInvalidEncryptedContentError(err) &&
 		!service.IsKimiMediaValidationError(err) &&
 		!service.IsDeepSeekContentExistsRiskError(err)

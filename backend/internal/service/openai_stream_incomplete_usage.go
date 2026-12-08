@@ -121,6 +121,16 @@ func applyIncompleteOpenAIStreamUsageWithCap(account *Account, result *openaiStr
 	if isFailover && !streamEndedWithoutTerminal {
 		return
 	}
+	// Non-client upstream context cancellation with zero output (including streams
+	// that only emitted keepalive/ping frames) must stay free instead of charging
+	// estimated input tokens; genuine client disconnects keep input estimation.
+	if !result.clientDisconnect &&
+		errors.Is(streamErr, ErrUpstreamContextCanceled) &&
+		result.incompleteOutputTokens <= 0 &&
+		result.usage.OutputTokens == 0 &&
+		result.usage.ImageOutputTokens == 0 {
+		return
+	}
 	// Every other call here ended without a usage report after the upstream accepted
 	// the request. The input that was sent is billed from the request shape even when
 	// no output was produced: an abnormal upstream end does not refund the prompt

@@ -164,12 +164,12 @@ func wrapOpenAIWSIngressTurnError(stage string, cause error, wroteDownstream boo
 	}
 }
 
-func isOpenAIWSIngressTurnRetryable(err error) bool {
+func isOpenAIWSIngressTurnRetryable(ctx context.Context, err error) bool {
 	var turnErr *openAIWSIngressTurnError
 	if !errors.As(err, &turnErr) || turnErr == nil {
 		return false
 	}
-	if errors.Is(turnErr.cause, context.Canceled) || errors.Is(turnErr.cause, context.DeadlineExceeded) {
+	if isClientContextEnded(ctx, nil) || isClientContextErrorMatch(ctx, nil, turnErr.cause) || errors.Is(turnErr.cause, context.DeadlineExceeded) {
 		return false
 	}
 	if turnErr.wroteDownstream {

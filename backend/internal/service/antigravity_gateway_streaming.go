@@ -628,7 +628,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 				if nonBillableUpstreamError && lastError != nil {
 					goto returnResponse
 				}
-				return nil, ev.err
+				return nil, normalizeNonClientCancelError(ev.err)
 			}
 
 			line := ev.line
@@ -1233,7 +1233,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 				if nonBillableUpstreamError {
 					goto returnResponse
 				}
-				return nil, nil, ev.err
+				return nil, nil, normalizeNonClientCancelError(ev.err)
 			}
 
 			line := ev.line

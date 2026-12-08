@@ -461,6 +461,7 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 			SearchCount: usage.WebSearchRequests,
 		}, newAnthropicClientGoneError(anthropicGoneStream, scanErr)
 	}
+	scanErr = normalizeNonClientCancelError(scanErr)
 	if scanErr != nil {
 		if !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded) {
 			logger.L().Warn("forward_as_cc buffered: read error",

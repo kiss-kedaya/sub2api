@@ -1649,7 +1649,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return true
 	}
 	retryIngressTurn := func(relayErr error, turn int, connID string) bool {
-		if !isOpenAIWSIngressTurnRetryable(relayErr) {
+		if !isOpenAIWSIngressTurnRetryable(ctx, relayErr) {
 			return false
 		}
 		return retryIngressFailure(openAIWSIngressTurnRetryReason(relayErr), turn, connID)

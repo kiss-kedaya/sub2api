@@ -2,7 +2,6 @@
 package handler
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	coderws "github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
 )
 
 const statusClientClosedRequest = 499
@@ -98,7 +98,7 @@ func queueAuthRejectedResponse(err error) (int, string, string, string) {
 	return status, errType, ackErr.Reason, message
 }
 
-func concurrencyErrorResponse(err error, slotType string) (int, string, string, string) {
+func concurrencyErrorResponse(c *gin.Context, err error, slotType string) (int, string, string, string) {
 	var queueErr *service.APIKeyQueueError
 	if errors.As(err, &queueErr) {
 		switch queueErr.Kind {
@@ -137,7 +137,7 @@ func concurrencyErrorResponse(err error, slotType string) (int, string, string, 
 			fmt.Sprintf("Concurrency limit exceeded for %s, please retry later", slotType)
 	}
 
-	if errors.Is(err, context.Canceled) {
+	if service.IsGinClientContextErrorMatch(c, err) {
 		return statusClientClosedRequest, "api_error", "", "context canceled"
 	}
 

@@ -1082,7 +1082,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
 			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
 		}
-		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
+		return s.mapOpenAIWSPassthroughDialError(ctx, err, statusCode, handshakeHeaders)
 	}
 	defer func() {
 		_ = upstreamConn.Close()
@@ -1828,12 +1828,17 @@ func markOpenAIWSV2PassthroughCyberPolicy(c *gin.Context, payload []byte) bool {
 }
 
 func (s *OpenAIGatewayService) mapOpenAIWSPassthroughDialError(
+	ctx context.Context,
 	err error,
 	statusCode int,
 	handshakeHeaders http.Header,
 ) error {
 	if err == nil {
 		return nil
+	}
+	clientCanceled := isClientContextErrorMatch(ctx, nil, err)
+	if !clientCanceled {
+		err = normalizeNonClientCancelError(err)
 	}
 	wrappedErr := err
 	var dialErr *openAIWSDialError
@@ -1851,7 +1856,7 @@ func (s *OpenAIGatewayService) mapOpenAIWSPassthroughDialError(
 		}
 	}
 
-	if errors.Is(err, context.Canceled) {
+	if clientCanceled {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

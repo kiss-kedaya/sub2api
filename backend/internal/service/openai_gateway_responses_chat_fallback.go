@@ -245,7 +245,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 				return result, nil
 			}
 		}
-		return nil, err
+		return nil, normalizeNonClientCancelError(err)
 	}
 	if err == nil {
 		responsesResp := apicompat.ChatCompletionsResponseToResponsesWithLocalShell(ccResp, originalModel, customTools, functionTools, toolSearch, namespaceTools, localShellTools)
@@ -354,7 +354,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	}
 
 	// The stream ended without [DONE] and the client is gone: nothing more will come.
-	if gone := clientDisconnected || watch.Gone(); upstreamErr != nil || scan.Err != nil || (gone && !scan.SawDone) {
+	if gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()); upstreamErr != nil || scan.Err != nil || (gone && !scan.SawDone) {
 		nonBillable := scan.NonBillableUpstreamError
 		if isBalanceHoldTopUpError(scan.Err) {
 			nonBillable = false
@@ -382,6 +382,8 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		cause := scan.Err
 		if cause == nil {
 			cause = errors.New("missing done sentinel")
+		} else if !gone {
+			cause = normalizeNonClientCancelError(cause)
 		}
 		replaceUpTo := 0
 		if !scan.SawFinalOutput {
