@@ -83,7 +83,7 @@ function extractStaticImports(file: string): string[] {
   code = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/[^\n]*/g, '$1')
   const specifiers: string[] = []
   const staticImportRe =
-    /\b(?:import|export)\s+(?!type\b)[\s\S]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s+['"]([^'"]+)['"]/g
+    /\bimport\s+['"]([^'"]+)['"]|\b(?:import|export)\s+(?!type\b)[^;'"`]*?\bfrom\s*['"]([^'"]+)['"]/g
   let match: RegExpExecArray | null
   while ((match = staticImportRe.exec(code)) !== null) {
     const spec = match[1] || match[2]

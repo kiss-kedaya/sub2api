@@ -56,7 +56,8 @@ func (h *AvailableChannelHandler) isSubsiteScope(c *gin.Context, userID int64) b
 	}
 	if h != nil && h.apiKeyService != nil && userID > 0 {
 		if subsiteSvc := h.apiKeyService.SubsiteService(); subsiteSvc != nil {
-			if subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID); err == nil && subsiteID != nil && *subsiteID > 0 {
+			subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+			if err != nil || (subsiteID != nil && *subsiteID > 0) {
 				return true
 			}
 		}

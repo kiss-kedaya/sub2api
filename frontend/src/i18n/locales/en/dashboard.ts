@@ -1327,6 +1327,7 @@ export default {
     subscriptionRefreshFailed: 'Redeemed successfully, but failed to refresh subscription status.',
     pleaseEnterCode: 'Please enter a redeem code',
     errors: {
+      REDEEM_CODE_SITE_MISMATCH: 'This redeem code cannot be used on this site or account. Please verify the code and try again.',
       REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code cannot be used on this site or account. Please verify the code and try again.'
     }
   },

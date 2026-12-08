@@ -645,7 +645,7 @@ const handleRedeem = async () => {
     const codeKey = errorCode ? `redeem.errors.${errorCode}` : ''
     let localizedCodeMessage = stepUpMsg || ''
     if (!localizedCodeMessage && errorCode) {
-      if (te?.(codeKey) || errorCode === 'REDEEM_CODE_SUBSITE_MISMATCH') {
+      if (te?.(codeKey) || errorCode === 'REDEEM_CODE_SITE_MISMATCH' || errorCode === 'REDEEM_CODE_SUBSITE_MISMATCH') {
         localizedCodeMessage = t(codeKey)
       } else {
         const candidate = t(codeKey)

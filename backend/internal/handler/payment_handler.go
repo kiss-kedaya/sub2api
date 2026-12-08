@@ -242,7 +242,8 @@ func (h *PaymentHandler) isSubsitePaymentScope(c *gin.Context) bool {
 	if h != nil && h.paymentService != nil {
 		if subsiteSvc := h.paymentService.SubsiteService(); subsiteSvc != nil {
 			if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
-				if subID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID); err == nil && subID != nil && *subID > 0 {
+				subID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID)
+				if err != nil || (subID != nil && *subID > 0) {
 					return true
 				}
 			}

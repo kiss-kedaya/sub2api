@@ -1995,7 +1995,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         expires_in: 60,
       }
     }
-    if (method === 'POST' && path === '/api/v1/auth/subsite-exchange') {
+    if (method === 'POST' && (path === '/api/v1/auth/handoff-exchange' || path === '/api/v1/auth/subsite-exchange')) {
       const ticket = typeof body.ticket === 'string' ? body.ticket.trim() : ''
       if (!ticket || ticket === 'expired') {
         throw new PreviewError(401, '无效或已过期的分站登录票据')

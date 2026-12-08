@@ -89,13 +89,13 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if err != nil {
 		return nil, err
 	}
-	sel, err := s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
-	if err != nil {
-		return nil, err
-	}
 	if isSubsiteWeChatPaymentBypass(ctx, user) {
 		req.IsWeChatBrowser = false
 		req.OpenID = ""
+	}
+	sel, err := s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.validateSelectedCreateOrderInstance(ctx, req, sel); err != nil {
 		return nil, err

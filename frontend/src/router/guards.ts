@@ -186,8 +186,8 @@ router.beforeEach(async (to, _from, next) => {
         return
       }
     }
-    // Backend mode: block public pages for unauthenticated users (except login, key-usage, setup)
-    if (appStore.backendModeEnabled && !authStore.isAuthenticated) {
+    // Backend mode: block public pages for unauthenticated users (except login, key-usage, setup, NotFound)
+    if (appStore.backendModeEnabled && !authStore.isAuthenticated && to.name !== 'NotFound') {
       const isAllowed = isBackendModePublicRouteAllowed(to.path, authStore.hasPendingAuthSession)
       if (!isAllowed) {
         next('/login')

@@ -382,11 +382,26 @@ func (s *FrontendServer) fallbackIndexHTML(ctx context.Context) []byte {
 	if !isSubsite {
 		return s.baseHTML
 	}
-	logo := service.SanitizeSubsiteLogoURL(tenant.LogoURL, s.mainSiteURLs(ctx)...)
-	if strings.HasPrefix(strings.ToLower(logo), "data:image/") {
+	rawLogo := strings.TrimSpace(tenant.LogoURL)
+	var logo string
+	if strings.HasPrefix(strings.ToLower(rawLogo), "data:image/") {
 		logo = "/site-logo"
-	} else {
-		logo = safeImageURL(logo)
+	} else if rawLogo != "" {
+		// Bound any fallback settings lookup to a short deadline so a stalled DB never
+		// blocks fallback HTML rendering; fail closed to neutral logo if the lookup fails or times out.
+		if _, hasProvider := s.settings.(MainSiteURLsProvider); hasProvider {
+			lookupCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+			mainURLs := s.mainSiteURLs(lookupCtx)
+			lookupErr := lookupCtx.Err()
+			cancel()
+			if lookupErr != nil || len(mainURLs) == 0 {
+				logo = ""
+			} else {
+				logo = safeImageURL(service.SanitizeSubsiteLogoURL(rawLogo, mainURLs...))
+			}
+		} else {
+			logo = safeImageURL(rawLogo)
+		}
 	}
 	siteName := strings.TrimSpace(tenant.SiteName)
 	if siteName == "" || strings.EqualFold(siteName, "Sub2API") {

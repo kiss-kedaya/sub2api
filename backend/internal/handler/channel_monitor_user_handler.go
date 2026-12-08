@@ -229,7 +229,8 @@ func (h *ChannelMonitorUserHandler) isSubsiteMonitorScope(c *gin.Context, displa
 			SubsiteService() *service.SubsiteService
 		}); ok {
 			if subsiteSvc := provider.SubsiteService(); subsiteSvc != nil {
-				if subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID); err == nil && subsiteID != nil && *subsiteID > 0 {
+				subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID)
+				if err != nil || (subsiteID != nil && *subsiteID > 0) {
 					return true
 				}
 			}

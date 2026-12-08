@@ -1871,7 +1871,7 @@ func (s *SubsiteService) isMainSiteBrandURLHost(ctx context.Context, rawURL stri
 	}
 	matchHost := func(candidate string) bool {
 		candidate = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(candidate), "."))
-		return candidate != "" && host == candidate
+		return candidate != "" && (host == candidate || strings.HasSuffix(host, "."+candidate))
 	}
 	if s.cfg != nil {
 		if matchHost(extractHostFromURLString(s.cfg.Server.FrontendURL)) {

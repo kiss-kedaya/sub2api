@@ -119,8 +119,12 @@ var (
 type APIKeyVerificationFactors struct {
 	PasswordAvailable bool `json:"password_available"`
 	TOTPEnabled       bool `json:"totp_enabled"`
-	// PasskeyCount 已绑定的 Passkey 数量（0 表示不可选）。
+	// PasskeyCount 已绑定的可用 Passkey 数量（0 表示当前上下文不可选）。
 	PasskeyCount int `json:"passkey_count"`
+	// enrolledPasskeyCount 记录账号真实绑定的 Passkey 数量（不对外序列化）。
+	// 活跃分站上下文会隐藏 Passkey 选项（PasskeyCount=0），但仍须保留此计数，
+	// 防止仅绑 Passkey 的账号在默认 auto 策略下跳过创建 Key 身份校验。
+	enrolledPasskeyCount int
 	// Preferred 推荐因子：passkey / totp / password；一个都不可用时为空串。
 	Preferred string `json:"preferred"`
 	// AvailableMethods 可用因子列表（顺序即展示顺序，只含可用的）。
@@ -376,9 +380,6 @@ func (s *APIKeyVerificationService) passwordKnownByUser(ctx context.Context, use
 
 // passkeyCount 返回当前账号已绑定的 Passkey 数量（服务未启用时为 0）。
 func (s *APIKeyVerificationService) passkeyCount(ctx context.Context, userID int64) (int, error) {
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-		return 0, nil
-	}
 	if s == nil || s.passkeys == nil || !s.passkeys.Enabled() || userID <= 0 {
 		return 0, nil
 	}
@@ -442,8 +443,16 @@ func (s *APIKeyVerificationService) factorsForUser(ctx context.Context, user *Us
 	if err != nil {
 		return nil, err
 	}
+	subsitePasskeyBlocked := false
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		subsitePasskeyBlocked = true
+	}
+	usablePasskeyCount := count
+	if subsitePasskeyBlocked {
+		usablePasskeyCount = 0
+	}
 	methods := make([]string, 0, 3)
-	if count > 0 {
+	if usablePasskeyCount > 0 {
 		methods = append(methods, APIKeyFactorPasskey)
 	}
 	if totpEnabled {
@@ -459,7 +468,8 @@ func (s *APIKeyVerificationService) factorsForUser(ctx context.Context, user *Us
 	factors := &APIKeyVerificationFactors{
 		PasswordAvailable:              passwordAvailable,
 		TOTPEnabled:                    totpEnabled,
-		PasskeyCount:                   count,
+		PasskeyCount:                   usablePasskeyCount,
+		enrolledPasskeyCount:           count,
 		Preferred:                      preferred,
 		AvailableMethods:               methods,
 		SealAvailable:                  passwordAvailable,
