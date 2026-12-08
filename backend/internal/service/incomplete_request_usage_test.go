@@ -1159,7 +1159,44 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 		}
 
 		// Pure wrapped base64 data URIs (both padded and unpadded) still fold cleanly.
-		require.Less(t, estimateRequestInputTokens(marshalInput("data:application/pdf;base64,"+blobMIME76)), 50)
-		require.Less(t, estimateRequestInputTokens(marshalInput("data:image/png;base64,"+blobPEM64)), 50)
+		mimeGot := estimateRequestInputTokens(marshalInput("data:application/pdf;base64," + blobMIME76))
+		require.Greater(t, mimeGot, 0)
+		require.Less(t, mimeGot, 50)
+		pemGot := estimateRequestInputTokens(marshalInput("data:image/png;base64," + blobPEM64))
+		require.Greater(t, pemGot, 0)
+		require.Less(t, pemGot, 50)
+
+		// Terminal padding ('=' / '==' / '%3D%3D') on a full 64-char line must end folding
+		// immediately so wrapped identifier/prose lines appended after padding are billed.
+		// 144_046 raw bytes -> 192_064 base64 chars = 3001 exact 64-char lines ending in "==".
+		exactLinePadded := makeWrappedBase64(34, 144_046, 64, "\n")
+		require.True(t, strings.HasSuffix(exactLinePadded, "=="))
+		exactLinePctPadded := strings.TrimSuffix(exactLinePadded, "==") + "%3D%3D"
+		wrappedFollowingLines := strings.Repeat("billing_must_count_every_identifier_after_padding_line\n", 400)
+		wrappedFollowingBaseline := estimateRequestInputTokens(marshalInput(wrappedFollowingLines))
+		require.Greater(t, wrappedFollowingBaseline, 3000)
+
+		for _, tc := range []struct {
+			name  string
+			input string
+		}{
+			{"literal_padding_followed_by_wrapped_lines", "data:image/png;base64," + exactLinePadded + "\n" + wrappedFollowingLines},
+			{"percent_padding_followed_by_wrapped_lines", "data:image/png;base64," + exactLinePctPadded + "\n" + wrappedFollowingLines},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := estimateRequestInputTokens(marshalInput(tc.input))
+				require.InDelta(t, float64(wrappedFollowingBaseline), float64(got), 200, "lines after terminal base64 padding must stay billed: got=%d baseline=%d", got, wrappedFollowingBaseline)
+			})
+		}
+
+		// JSON Unicode-escaped \u000d\u000a / \u000D\u000A line wraps must match \r\n identically.
+		rawCRLF := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\r\n`) + `"}`)
+		rawUnicodeLower := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\u000d\u000a`) + `"}`)
+		rawUnicodeUpper := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\u000D\u000A`) + `"}`)
+		crlfGot := estimateRequestInputTokens(rawCRLF)
+		require.Greater(t, crlfGot, 0)
+		require.Less(t, crlfGot, 50)
+		require.Equal(t, crlfGot, estimateRequestInputTokens(rawUnicodeLower))
+		require.Equal(t, crlfGot, estimateRequestInputTokens(rawUnicodeUpper))
 	})
 }

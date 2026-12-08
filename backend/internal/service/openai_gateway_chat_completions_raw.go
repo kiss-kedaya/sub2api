@@ -1241,7 +1241,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				discardOrClosePartialEvent()
 				if !clientOutputStarted {
 					failoverErr := markOpenAIStreamEndedWithoutTerminal(
-						newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, timeoutErr),
+						newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, timeoutErr, &tally),
 					)
 					return finishIncomplete(failoverErr, false), failoverErr
 				}
@@ -1305,7 +1305,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		)
 		if !clientOutputStarted {
 			failoverErr := markOpenAIStreamEndedWithoutTerminal(
-				newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, eventOverflowErr),
+				newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, eventOverflowErr, &tally),
 			)
 			return finishIncomplete(failoverErr, false), failoverErr
 		}
@@ -1383,10 +1383,11 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if !clientOutputStarted {
 			// Replayable, but the upstream accepted the request and may already have
 			// billed it: keep the input estimate so the handler can settle it when no
-			// retry succeeds (issue #456). Non-client upstream cancel with zero output
-			// leaves StreamEndedWithoutTerminal false inside
-			// newOpenAIRawStreamTruncatedFailoverError so it stays unbilled if failover exhausts.
-			failoverErr := newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, cause)
+			// retry succeeds (issue #456). Non-client upstream cancel with zero buffered
+			// output leaves StreamEndedWithoutTerminal false inside
+			// newOpenAIRawStreamTruncatedFailoverError so it stays unbilled if failover
+			// exhausts, while buffered refusal/output remains billable.
+			failoverErr := newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, cause, &tally)
 			return finishIncomplete(failoverErr, false), failoverErr
 		}
 		recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")

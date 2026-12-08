@@ -1167,8 +1167,9 @@ func matchDataURIBase64Prefix(s []byte) (int, bool) {
 const dataURIMinWrappedSegmentLen = 32
 
 // consumeSingleLineBreak returns the byte width of one line break at s[i:]
-// (raw \r\n/\n/\r, JSON \r\n/\n/\r, double-escaped \\r\\n/\\n/\\r, or
-// percent-encoded %0D%0A/%0A/%0D), or 0 when s[i:] is not a line break.
+// (raw \r\n/\n/\r, JSON \r\n/\n/\r, JSON Unicode \u000d\u000a/\u000a/\u000d,
+// double-escaped \\r\\n/\\n/\\r, or percent-encoded %0D%0A/%0A/%0D), or 0 when
+// s[i:] is not a line break.
 func consumeSingleLineBreak(s []byte, i int) int {
 	n := len(s)
 	if i >= n {
@@ -1191,9 +1192,33 @@ func consumeSingleLineBreak(s []byte, i int) int {
 			if i+3 < n && s[i+2] == '\\' && s[i+3] == 'n' {
 				return 4
 			}
+			if i+8 <= n && s[i+2] == '\\' && s[i+3] == 'u' {
+				if u2, ok2 := parseFastHex4(s[i+4 : i+8]); ok2 && u2 == '\n' {
+					return 8
+				}
+			}
 			return 2
 		case 'n':
 			return 2
+		case 'u':
+			if i+6 <= n {
+				if u, ok := parseFastHex4(s[i+2 : i+6]); ok {
+					if u == '\r' {
+						if i+12 <= n && s[i+6] == '\\' && s[i+7] == 'u' {
+							if u2, ok2 := parseFastHex4(s[i+8 : i+12]); ok2 && u2 == '\n' {
+								return 12
+							}
+						}
+						if i+8 <= n && s[i+6] == '\\' && s[i+7] == 'n' {
+							return 8
+						}
+						return 6
+					}
+					if u == '\n' {
+						return 6
+					}
+				}
+			}
 		case '\\':
 			if i+2 >= n {
 				return 0
@@ -1233,11 +1258,13 @@ func consumeSingleLineBreak(s []byte, i int) int {
 //   - Valid base64 bytes, JSON-escaped slashes (\/, \\/), and decoded percent-escapes
 //     (%XX whose decoded byte is itself a valid base64 char such as %2B/%2F/%3D)
 //     extend the current base64 segment; non-base64 escapes like %20 terminate.
-//   - Single line breaks (\r\n, \n, JSON/double-escaped, %0D%0A/%0A) are allowed
-//     between wrapped base64 segments ONLY when the preceding segment has at least
-//     dataURIMinWrappedSegmentLen base64 chars; consecutive blank lines, spaces, or
-//     short prose segments terminate immediately without consuming trailing text so
-//     any prose appended after a valid data URI remains billed in InputTokens.
+//   - Terminal base64 padding (1–2 '=' or '%3D' chars) immediately commits the
+//     payload end and stops so subsequent lines/prose are never absorbed.
+//   - Single line breaks (\r\n, \n, \u000d\u000a, JSON/double-escaped, %0D%0A/%0A)
+//     are allowed between wrapped base64 segments ONLY when the preceding segment has
+//     at least dataURIMinWrappedSegmentLen base64 chars; consecutive blank lines,
+//     spaces, or short prose segments terminate immediately without advancing
+//     lastValidEnd so any prose appended after a valid data URI remains billed.
 func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
 	i := start
 	n := len(s)
@@ -1246,29 +1273,57 @@ func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
 	lastValidEnd := start
 	lastValidB64 := 0
 	hadLineBreak := false
-	lastByteWasPad := false
+
+	consumePadChar := func(pos int) int {
+		if pos >= n {
+			return 0
+		}
+		if s[pos] == '=' {
+			return 1
+		}
+		if s[pos] == '%' && pos+2 < n {
+			if dec, ok := parseFastHex2(s[pos+1], s[pos+2]); ok && dec == '=' {
+				return 3
+			}
+		}
+		return 0
+	}
+
 	for i < n {
 		ch := s[i]
-		if fastIsBlobLUT[ch] {
+		if fastIsBlobLUT[ch] && ch != '=' {
 			b64Chars++
 			segB64++
-			lastByteWasPad = ch == '='
 			i++
 			continue
+		}
+		if padStep := consumePadChar(i); padStep > 0 {
+			b64Chars++
+			segB64++
+			i += padStep
+			if padStep2 := consumePadChar(i); padStep2 > 0 {
+				b64Chars++
+				segB64++
+				i += padStep2
+			}
+			// Terminal base64 padding ends the encoded payload; commit immediately
+			// and leave any following lines or text for normal token counting.
+			lastValidEnd = i
+			lastValidB64 = b64Chars
+			segB64 = 0
+			break
 		}
 		if ch == '\\' && i+1 < n {
 			next := s[i+1]
 			if next == '/' {
 				b64Chars++
 				segB64++
-				lastByteWasPad = false
 				i += 2
 				continue
 			}
 			if next == '\\' && i+2 < n && s[i+2] == '/' {
 				b64Chars++
 				segB64++
-				lastByteWasPad = false
 				i += 3
 				continue
 			}
@@ -1277,7 +1332,6 @@ func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
 			if decoded, ok := parseFastHex2(s[i+1], s[i+2]); ok && fastIsBlobLUT[decoded] {
 				b64Chars++
 				segB64++
-				lastByteWasPad = decoded == '='
 				i += 3
 				continue
 			}
@@ -1292,17 +1346,15 @@ func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
 			lastValidB64 = b64Chars
 			segB64 = 0
 			hadLineBreak = true
-			lastByteWasPad = false
 			i += step
 			continue
 		}
 		break
 	}
-	// Commit the trailing segment when it is the sole contiguous base64 run, a full
-	// wrapped segment (>= dataURIMinWrappedSegmentLen), or a padded final base64 line
-	// ending at end-of-string (i == n). Short unpadded trailing lines or trailing prose
-	// stay uncommitted at lastValidEnd so appended prose is always billed normally.
-	if segB64 > 0 && (!hadLineBreak || segB64 >= dataURIMinWrappedSegmentLen || (i == n && lastByteWasPad)) {
+	// Commit the trailing unpadded segment when it is the sole contiguous base64 run
+	// or a full wrapped segment (>= dataURIMinWrappedSegmentLen). Short unpadded
+	// trailing segments or appended prose stay uncommitted at lastValidEnd.
+	if segB64 > 0 && (!hadLineBreak || segB64 >= dataURIMinWrappedSegmentLen) {
 		lastValidEnd = i
 		lastValidB64 = b64Chars
 	}

@@ -415,18 +415,28 @@ func TestOpenAIStreams_NonClientCancelZeroOutputUnbilled(t *testing.T) {
 		require.Zero(t, streamRes.usage.OutputTokens)
 	})
 
-	t.Run("newOpenAIRawStreamTruncatedFailoverError suppresses StreamEndedWithoutTerminal only on ErrUpstreamContextCanceled", func(t *testing.T) {
+	t.Run("newOpenAIRawStreamTruncatedFailoverError suppresses StreamEndedWithoutTerminal only on zero-output ErrUpstreamContextCanceled", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		account := &Account{ID: 9757, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 
-		nonClientCancelErr := newOpenAIRawStreamTruncatedFailoverError(c, account, "req_raw_1", ErrUpstreamContextCanceled)
+		var emptyTally compatChatTally
+		nonClientCancelErr := newOpenAIRawStreamTruncatedFailoverError(c, account, "req_raw_1", ErrUpstreamContextCanceled, &emptyTally)
 		require.NotNil(t, nonClientCancelErr)
 		require.Equal(t, http.StatusBadGateway, nonClientCancelErr.StatusCode)
 		require.False(t, nonClientCancelErr.StreamEndedWithoutTerminal,
-			"non-client ErrUpstreamContextCanceled must not mark StreamEndedWithoutTerminal")
+			"zero-output non-client ErrUpstreamContextCanceled must not mark StreamEndedWithoutTerminal")
+		require.ErrorIs(t, nonClientCancelErr, ErrUpstreamContextCanceled)
 
-		ordinaryTruncErr := newOpenAIRawStreamTruncatedFailoverError(c, account, "req_raw_2", ErrOpenAIUpstreamStreamTruncated)
+		var refusalTally compatChatTally
+		refusalTally.AddPayload(`{"choices":[{"delta":{"refusal":"Sorry, I cannot help with that request."}}]}`)
+		require.Greater(t, refusalTally.EstimateTokens(), 0)
+		bufferedRefusalCancelErr := newOpenAIRawStreamTruncatedFailoverError(c, account, "req_raw_refusal", ErrUpstreamContextCanceled, &refusalTally)
+		require.NotNil(t, bufferedRefusalCancelErr)
+		require.True(t, bufferedRefusalCancelErr.StreamEndedWithoutTerminal,
+			"buffered refusal/output before ErrUpstreamContextCanceled must remain billable via StreamEndedWithoutTerminal=true")
+
+		ordinaryTruncErr := newOpenAIRawStreamTruncatedFailoverError(c, account, "req_raw_2", ErrOpenAIUpstreamStreamTruncated, nil)
 		require.NotNil(t, ordinaryTruncErr)
 		require.True(t, ordinaryTruncErr.StreamEndedWithoutTerminal,
 			"ordinary stream truncation must preserve StreamEndedWithoutTerminal=true")
