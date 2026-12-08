@@ -26,6 +26,7 @@ type antigravityStreamResult struct {
 	// whose upstream never reported usage (gemini_family_incomplete_usage.go).
 	outputTokens             int
 	hasFinalOutput           bool
+	nonClientInterrupted     bool
 	balanceAborted           bool
 	balanceAbortErr          error
 	nonBillableUpstreamError bool

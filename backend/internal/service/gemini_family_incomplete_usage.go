@@ -181,9 +181,9 @@ func geminiUsageReported(usage *ClaudeUsage) bool {
 // from the request only when the upstream reported no input side at all: InputTokens
 // takes the normal share and CacheReadInputTokens the cache share, flagged as an
 // estimate so a model without a cache price bills it at the input price.
-func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap, filledInput int) {
+func fillIncompleteGeminiOutputWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap int) {
 	if usage == nil {
-		return 0, 0, 0, 0
+		return 0, 0, 0
 	}
 	if usage.ImageOutputTokens == 0 && (outputTokens > 0 || (!hasFinalOutput && usage.OutputTokens > 0)) {
 		effectiveCap = outputCap
@@ -206,6 +206,14 @@ func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requ
 			}
 		}
 	}
+	return filledOutput, rawOutput, effectiveCap
+}
+
+func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap, filledInput int) {
+	if usage == nil {
+		return 0, 0, 0, 0
+	}
+	filledOutput, rawOutput, effectiveCap = fillIncompleteGeminiOutputWithCap(usage, outputTokens, requestBody, outputCap, hasFinalOutput)
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 {
 		total := precomputedInputTokens
 		if !hasPrecomputed {
@@ -220,6 +228,23 @@ func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requ
 		}
 	}
 	return filledOutput, rawOutput, effectiveCap, filledInput
+}
+
+// applyIncompleteGeminiOutputOnlyWithCap bills already-delivered metered output
+// when a non-client upstream cancellation interrupts a stream mid-response, using
+// the same output cap as the disconnect path while omitting any input estimate.
+// Zero-output interruptions remain unbilled.
+func applyIncompleteGeminiOutputOnlyWithCap(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool, fallbackModels ...string) {
+	if usage == nil || outputTokens <= 0 {
+		return
+	}
+	if requestedMaxOutputTokens <= 0 && len(requestBody) > 0 {
+		requestedMaxOutputTokens = extractRequestedMaxOutputTokens(requestBody)
+	}
+	models := append([]string{model}, fallbackModels...)
+	outputCap := resolveIncompleteOutputTokenCap(requestedMaxOutputTokens, resolveModelMaxOutputTokens(nil, account, models...))
+	filledOutput, rawOutput, effectiveCap := fillIncompleteGeminiOutputWithCap(usage, outputTokens, requestBody, outputCap, hasFinalOutput)
+	logIncompleteGeminiUsageWithDisconnect(event, account, model, false, filledOutput, rawOutput, effectiveCap, 0)
 }
 
 // applyIncompleteGeminiUsage fills the missing usage of a request whose client left
@@ -247,6 +272,10 @@ func applyIncompleteGeminiUsageWithCap(event string, account *Account, model str
 }
 
 func logIncompleteGeminiUsage(event string, account *Account, model string, filledOutput, rawOutput, outputCap, filledInput int) {
+	logIncompleteGeminiUsageWithDisconnect(event, account, model, true, filledOutput, rawOutput, outputCap, filledInput)
+}
+
+func logIncompleteGeminiUsageWithDisconnect(event string, account *Account, model string, clientDisconnect bool, filledOutput, rawOutput, outputCap, filledInput int) {
 	if filledOutput == 0 && filledInput == 0 {
 		return
 	}
@@ -258,7 +287,7 @@ func logIncompleteGeminiUsage(event string, account *Account, model string, fill
 		zap.String("component", "service.gemini_family"),
 		zap.Int64("account_id", accountID),
 		zap.String("model", strings.TrimSpace(model)),
-		zap.Bool("client_disconnect", true),
+		zap.Bool("client_disconnect", clientDisconnect),
 		zap.Int("estimated_output_tokens", filledOutput),
 		zap.Int("estimated_input_tokens", filledInput),
 		zap.Int("estimated_cache_read_tokens", geminiIncompleteCacheReadTokens(filledInput)),

@@ -153,6 +153,31 @@ func IsOpenAIStreamSSEKeepaliveArmed(c *gin.Context) bool {
 	return k.gateUntilUpstream && k.started
 }
 
+// TryDisarmOpenAIStreamSSEKeepalive atomically clears k.upstreamReady when the
+// gated pre-header keepalive has not yet emitted any bytes to the client.
+// Returns true if failover is safe and keepalive has been re-gated for the next
+// attempt, or false if a gated keepalive frame was already committed.
+func TryDisarmOpenAIStreamSSEKeepalive(c *gin.Context) bool {
+	if c == nil {
+		return true
+	}
+	v, ok := c.Get(openAICompactSSEKeepaliveKey)
+	if !ok {
+		return true
+	}
+	k, ok := v.(*openAICompactSSEKeepalive)
+	if !ok || k == nil {
+		return true
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.gateUntilUpstream && k.started {
+		return false
+	}
+	k.upstreamReady = false
+	return true
+}
+
 func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration, enabled bool) func() {
 	if c == nil || c.Writer == nil || interval <= 0 || !enabled {
 		return func() {}

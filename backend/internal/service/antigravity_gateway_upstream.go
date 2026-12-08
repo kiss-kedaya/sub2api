@@ -181,6 +181,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	var hasEstimatedInputTokens bool
 	var requestedMaxOutputTokens int
 	hasFinalOutput := false
+	nonClientInterrupted := false
 
 	if claudeReq.Stream {
 		// 流式响应：透传
@@ -208,6 +209,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		clientDisconnect = streamRes.clientDisconnect
 		goneOutputTokens = streamRes.outputTokens
 		hasFinalOutput = streamRes.hasFinalOutput
+		nonClientInterrupted = streamRes.nonClientInterrupted
 		balanceAborted = streamRes.balanceAborted
 		responseErr = streamRes.balanceAbortErr
 	} else {
@@ -245,6 +247,11 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 			event = "antigravity_usage.balance_abort_estimated"
 		}
 		applyIncompleteGeminiUsageWithCap(event, account, originalModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput)
+	} else if nonClientInterrupted && goneOutputTokens > 0 {
+		// Upstream context.Canceled interrupted text output while the client stayed
+		// connected: bill only the delivered metered output under the same cap without
+		// applying any input estimate. Zero-output interruptions stay unbilled.
+		applyIncompleteGeminiOutputOnlyWithCap("antigravity_usage.upstream_canceled_output_estimated", account, originalModel, usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
 	}
 
 	// 构建计费结果
@@ -376,7 +383,13 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: disconnect, outputTokens: meter.tokens(), hasFinalOutput: hasFinalOutput && usage.OutputTokens > 0}
 				}
 				logger.LegacyPrintf("service.antigravity_gateway", "Stream read error (antigravity upstream): %v", normalizeNonClientCancelError(ev.err))
-				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, outputTokens: meter.tokens(), hasFinalOutput: hasFinalOutput && usage.OutputTokens > 0}
+				return &antigravityStreamResult{
+					usage:                usage,
+					firstTokenMs:         firstTokenMs,
+					nonClientInterrupted: errors.Is(ev.err, context.Canceled),
+					outputTokens:         meter.tokens(),
+					hasFinalOutput:       hasFinalOutput && usage.OutputTokens > 0,
+				}
 			}
 
 			lastDataAt = time.Now()
