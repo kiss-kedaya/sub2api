@@ -163,6 +163,13 @@ const (
 	// account id is 0, so no snapshot is persisted) and returns model IDs plus
 	// public capability metadata only.
 	ReasonUpstreamModelCatalogPreview Reason = "upstream_model_catalog_preview_no_secret"
+	// ReasonUpstreamRequestIDHeaderDetect covers the "自动探测" button next to
+	// the account's upstream_request_id_header input. It performs one read-only
+	// GET against the account's (or unsaved preview's) upstream models endpoint
+	// under the same URL allowlist / public-hosts-only / no-redirects guard as
+	// model sync, writes nothing to DB, and returns only detected header names
+	// plus sanitized request-ID samples.
+	ReasonUpstreamRequestIDHeaderDetect Reason = "upstream_request_id_header_detect_no_secret"
 	// ReasonEmailTemplatePreview covers the notification email template preview:
 	// it renders the unsaved subject/HTML with sample variables in memory and
 	// returns the rendered subject/HTML. No DB write, no outbound request and no
@@ -416,6 +423,10 @@ var secretFreeExact = []exactRule{
 	// mutating:accounts 保持 step_up_required。
 	{method: "POST", path: "/api/v1/admin/accounts/:id/models/sync-upstream", res: Resolved{ClassSecretFree, ReasonUpstreamModelCatalogSync, ResourceNone, "exact:accounts.sync-upstream-models"}},
 	{method: "POST", path: "/api/v1/admin/accounts/models/sync-upstream-preview", res: Resolved{ClassSecretFree, ReasonUpstreamModelCatalogPreview, ResourceNone, "exact:accounts.sync-upstream-models-preview"}},
+	// 上游请求 ID 响应头自动探测（新建/编辑账号「上游ID → 自动探测」按钮）：
+	// 只读探测上游响应头，不写库、不返回任何凭据，与 sync-upstream 同等 SSRF/公网/禁重定向护栏。
+	{method: "POST", path: "/api/v1/admin/accounts/:id/upstream-request-id-header/detect", res: Resolved{ClassSecretFree, ReasonUpstreamRequestIDHeaderDetect, ResourceNone, "exact:accounts.detect-upstream-request-id-header"}},
+	{method: "POST", path: "/api/v1/admin/accounts/upstream-request-id-header/detect-preview", res: Resolved{ClassSecretFree, ReasonUpstreamRequestIDHeaderDetect, ResourceNone, "exact:accounts.detect-upstream-request-id-header-preview"}},
 	// 上游渠道公告同步：用库内渠道会话拉公告并 upsert，响应只有 fetched/added/
 	// updated/unread 计数，不回渠道密码/子密钥/会话。
 	{method: "POST", path: "/api/v1/admin/upstream-monitor/channels/:id/announcements/sync", res: Resolved{ClassSecretFree, ReasonChannelAnnouncementSync, ResourceNone, "exact:upstream-monitor.announcements-sync"}},

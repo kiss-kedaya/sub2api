@@ -2490,14 +2490,16 @@ func stripSelfOperatedManagedExtraKeys(extra map[string]any) {
 // --- R4: Self-Operated Account Test, Model Sync & Safe Billing Probe ---
 
 type SubsiteUpstreamModelPreviewInput struct {
-	Platform     string
-	Type         string
-	BaseURL      string
-	AccountID    string
-	APIKey       string
-	APIProtocol  string
-	APIBaseURLs  map[string]string
-	ModelMapping map[string]string
+	Platform                  string
+	Type                      string
+	BaseURL                   string
+	AccountID                 string
+	APIKey                    string
+	APIProtocol               string
+	APIBaseURLs               map[string]string
+	AccountMode               string
+	AnthropicAPIKeyAuthScheme string
+	ModelMapping              map[string]string
 }
 
 func (s *SubsiteConsoleService) TestOwnerSelfOperatedAccount(
@@ -2618,6 +2620,92 @@ func (s *SubsiteConsoleService) PreviewOwnerSelfOperatedAccountUpstreamModels(
 		SubsiteID:   &subID,
 	}
 	return s.accountTestSvc.SyncUpstreamModelCatalog(ctx, tempAccount)
+}
+
+func (s *SubsiteConsoleService) DetectOwnerSelfOperatedAccountUpstreamRequestIDHeader(
+	ctx context.Context,
+	subsite *Subsite,
+	accountID int64,
+) (*UpstreamRequestIDHeaderDetectResult, error) {
+	if s == nil || subsite == nil || s.accountTestSvc == nil {
+		return nil, ErrServiceUnavailable
+	}
+	acc, err := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, accountID)
+	if err != nil {
+		return nil, err
+	}
+	return s.accountTestSvc.DetectUpstreamRequestIDHeader(ctx, acc)
+}
+
+func (s *SubsiteConsoleService) PreviewOwnerSelfOperatedAccountUpstreamRequestIDHeader(
+	ctx context.Context,
+	subsite *Subsite,
+	input SubsiteUpstreamModelPreviewInput,
+) (*UpstreamRequestIDHeaderDetectResult, error) {
+	if s == nil || subsite == nil || s.accountTestSvc == nil {
+		return nil, ErrServiceUnavailable
+	}
+	platform := strings.TrimSpace(input.Platform)
+	accountType := strings.TrimSpace(input.Type)
+	if !isValidSelfOperatedPlatform(platform) {
+		return nil, infraerrors.BadRequest("INVALID_PLATFORM", "unsupported self-operated platform")
+	}
+	if !isValidSelfOperatedAccountType(accountType) {
+		return nil, infraerrors.BadRequest("INVALID_ACCOUNT_TYPE", "unsupported self-operated account type")
+	}
+
+	credentials := make(map[string]any, 5)
+	if apiKey := strings.TrimSpace(input.APIKey); apiKey != "" {
+		credentials["api_key"] = apiKey
+	}
+	if rawBase := strings.TrimSpace(input.BaseURL); rawBase != "" {
+		normalizedBase, err := validateAdminHTTPSOutboundTarget(ctx, rawBase)
+		if err != nil {
+			return nil, infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", err.Error())
+		}
+		credentials["base_url"] = normalizedBase
+	}
+	if len(input.APIBaseURLs) > 0 {
+		apiBaseURLs := make(map[string]any, len(input.APIBaseURLs))
+		for protocol, rawURL := range input.APIBaseURLs {
+			trimmed := strings.TrimSpace(rawURL)
+			if trimmed == "" {
+				continue
+			}
+			normalized, err := validateAdminHTTPSOutboundTarget(ctx, trimmed)
+			if err != nil {
+				return nil, infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", err.Error())
+			}
+			apiBaseURLs[strings.TrimSpace(protocol)] = normalized
+		}
+		if len(apiBaseURLs) > 0 {
+			credentials["api_base_urls"] = apiBaseURLs
+		}
+	}
+	if accountID := strings.TrimSpace(input.AccountID); accountID != "" {
+		credentials["account_id"] = accountID
+	}
+	if protocol := strings.TrimSpace(input.APIProtocol); protocol != "" {
+		credentials["api_protocol"] = protocol
+	}
+	if mode := strings.TrimSpace(input.AccountMode); mode != "" {
+		credentials["account_mode"] = mode
+	}
+
+	var extra map[string]any
+	if scheme := strings.TrimSpace(input.AnthropicAPIKeyAuthScheme); scheme == "authorization_bearer" || scheme == "x_api_key" {
+		extra = map[string]any{"anthropic_apikey_auth_scheme": scheme}
+	}
+
+	subID := subsite.ID
+	tempAccount := &Account{
+		Platform:    platform,
+		Type:        accountType,
+		Credentials: credentials,
+		Extra:       extra,
+		SubsiteID:   &subID,
+	}
+	return s.accountTestSvc.DetectUpstreamRequestIDHeader(ctx, tempAccount)
 }
 
 func (s *SubsiteConsoleService) ProbeOwnerSelfOperatedAccountBilling(

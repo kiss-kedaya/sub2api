@@ -99,6 +99,8 @@ export function createAdminAccountFormAdapter(): AccountFormAdapter {
     updateAccount: (id, payload) => adminAPI.accounts.update(id, payload),
     syncUpstreamModels: (accountId) => adminAPI.accounts.syncUpstreamModels(accountId),
     syncUpstreamModelsPreview: (params) => adminAPI.accounts.syncUpstreamModelsPreview(params),
+    detectUpstreamRequestIdHeader: (accountId) => adminAPI.accounts.detectUpstreamRequestIdHeader(accountId),
+    detectUpstreamRequestIdHeaderPreview: (params) => adminAPI.accounts.detectUpstreamRequestIdHeaderPreview(params),
     probeUpstreamBilling: (accountId) => adminAPI.accounts.probeUpstreamBilling(accountId),
     checkMixedChannelRisk: (req) => adminAPI.accounts.checkMixedChannelRisk(req),
     getAntigravityDefaultMappings: () => fetchAntigravityDefaultMappings(),

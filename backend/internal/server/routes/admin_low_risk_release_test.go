@@ -39,6 +39,9 @@ func lowRiskReleasedRoutes() []adminroutepolicy.Route {
 		// 元数据，同步仅写 accounts.extra[upstream_models] 能力快照，预览不落库。
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/:id/models/sync-upstream"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/models/sync-upstream-preview"},
+		// 上游请求 ID 响应头自动探测（新建/编辑账号「自动探测」按钮）：只读探测响应头，不落库/不含凭据
+		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/:id/upstream-request-id-header/detect"},
+		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/upstream-request-id-header/detect-preview"},
 		// 上游渠道公告元数据同步
 		{Method: http.MethodPost, Path: "/api/v1/admin/upstream-monitor/channels/:id/announcements/sync"},
 		// 设置页的测试/预检动作（真实发信、保存配置仍 step-up）

@@ -25,6 +25,8 @@
     "POST /admin/accounts :: src/api/admin/accounts.ts#create",
     "DELETE /admin/accounts/${id} :: src/api/admin/accounts.ts#deleteAccount",
     "DELETE /admin/accounts/${id}/ollama-cloud-usage/session :: src/api/admin/accounts.ts#deleteOllamaCloudUsageSession",
+    "POST /admin/accounts/upstream-request-id-header/detect-preview :: src/api/admin/accounts.ts#detectUpstreamRequestIdHeaderPreview",
+    "POST /admin/accounts/${id}/upstream-request-id-header/detect :: src/api/admin/accounts.ts#detectUpstreamRequestIdHeader",
     "POST /admin/accounts/today-stats/batch :: src/api/admin/accounts.ts#getBatchTodayStats",
     "POST /admin/accounts/usage/batch :: src/api/admin/accounts.ts#getBatchUsage",
     "GET /admin/accounts/data :: src/api/admin/accounts.ts#if",

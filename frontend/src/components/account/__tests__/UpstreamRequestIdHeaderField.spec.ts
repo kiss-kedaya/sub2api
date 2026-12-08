@@ -13,7 +13,7 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
-function mountField(props: { platform?: string; type?: string; modelValue?: string }) {
+function mountField(props: Record<string, unknown>) {
   return mount(UpstreamRequestIdHeaderField, {
     attachTo: document.body,
     props,
@@ -94,5 +94,88 @@ describe('UpstreamRequestIdHeaderField', () => {
 
     await input.setValue('X-Oneapi-Request-Id')
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['X-Oneapi-Request-Id'])
+  })
+
+  it('auto-detects via preview credentials, fills detected header, and switches between candidates', async () => {
+    const detectPreviewFn = vi.fn().mockResolvedValue({
+      detected_header: 'X-Client-Request-ID',
+      candidates: [
+        { header: 'X-Client-Request-ID', sample_value: 'cid-1', source: 'known' },
+        { header: 'x-request-id', sample_value: 'req-1', source: 'known' },
+      ],
+      status_code: 200,
+      found: true,
+    })
+
+    const wrapper = mountField({
+      platform: 'openai',
+      type: 'apikey',
+      modelValue: '',
+      detectCredentials: { platform: 'openai', type: 'apikey', base_url: 'https://relay.example.com/v1' },
+      detectPreviewFn,
+    })
+
+    await wrapper.get('[data-testid="detect-upstream-request-id-header-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(detectPreviewFn).toHaveBeenCalledWith({
+      platform: 'openai',
+      type: 'apikey',
+      base_url: 'https://relay.example.com/v1',
+    })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['X-Client-Request-ID'])
+    expect(wrapper.find('[data-testid="detect-upstream-request-id-found"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="detect-candidate-x-request-id"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['x-request-id'])
+  })
+
+  it('auto-detects saved account via detectFn and respects detectBlockedReason', async () => {
+    const detectFn = vi.fn().mockResolvedValue({
+      detected_header: 'X-Oneapi-Request-Id',
+      candidates: [{ header: 'X-Oneapi-Request-Id', sample_value: 'one-1', source: 'known' }],
+      status_code: 401,
+      found: true,
+    })
+
+    const wrapper = mountField({
+      platform: 'openai',
+      type: 'apikey',
+      accountId: 42,
+      detectFn,
+    })
+
+    await wrapper.get('[data-testid="detect-upstream-request-id-header-btn"]').trigger('click')
+    await flushPromises()
+    expect(detectFn).toHaveBeenCalledWith(42)
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['X-Oneapi-Request-Id'])
+
+    await wrapper.setProps({ detectBlockedReason: 'Re-enter key for edited base URL' })
+    const btn = wrapper.get('[data-testid="detect-upstream-request-id-header-btn"]')
+    expect(btn.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="detect-upstream-request-id-blocked"]').text()).toContain('Re-enter key')
+  })
+
+  it('preserves existing value when no request ID header is found', async () => {
+    const detectPreviewFn = vi.fn().mockResolvedValue({
+      detected_header: '',
+      candidates: [],
+      status_code: 401,
+      found: false,
+    })
+
+    const wrapper = mountField({
+      platform: 'openai',
+      type: 'apikey',
+      modelValue: 'x-custom-id',
+      detectCredentials: { platform: 'openai', type: 'apikey', base_url: 'https://relay.example.com/v1' },
+      detectPreviewFn,
+    })
+
+    await wrapper.get('[data-testid="detect-upstream-request-id-header-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.find('[data-testid="detect-upstream-request-id-not-found"]').exists()).toBe(true)
   })
 })

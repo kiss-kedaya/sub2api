@@ -952,6 +952,11 @@
           v-model="upstreamRequestIdHeader"
           :platform="account.platform"
           :type="account.type"
+          :account-id="account.id"
+          :detect-credentials="editSyncCredentials"
+          :detect-blocked-reason="editSyncBlockedReason"
+          :detect-fn="activeAdapter.detectUpstreamRequestIdHeader"
+          :detect-preview-fn="activeAdapter.detectUpstreamRequestIdHeaderPreview"
         />
 
         <h4 class="pt-2 text-sm font-semibold text-highlighted">{{ t('admin.accounts.formSections.scheduling') }}</h4>

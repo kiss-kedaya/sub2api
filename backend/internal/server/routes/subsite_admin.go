@@ -191,6 +191,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfAccounts.POST("", stepUp, h.SubsiteAdmin.CreateSelfOperatedAccount)
 	selfAccounts.POST("/batch", stepUp, h.SubsiteAdmin.BatchSelfOperatedAccounts)
 	selfAccounts.POST("/models/sync-upstream-preview", stepUp, heavy, h.SubsiteAdmin.SyncSelfOperatedAccountUpstreamModelsPreview)
+	selfAccounts.POST("/upstream-request-id-header/detect-preview", stepUp, heavy, h.SubsiteAdmin.DetectSelfOperatedAccountUpstreamRequestIDHeaderPreview)
 	selfAccounts.POST("/upstream-billing-probe/batch", heavy, h.SubsiteAdmin.ProbeSelfOperatedAccountsUpstreamBillingBatch)
 	selfAccounts.GET("/:id", h.SubsiteAdmin.GetSelfOperatedAccount)
 	selfAccounts.POST("/:id/duplicate", stepUp, h.SubsiteAdmin.DuplicateSelfOperatedAccount)
@@ -201,6 +202,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfAccounts.POST("/:id/test", heavy, h.SubsiteAdmin.TestSelfOperatedAccount)
 	selfAccounts.GET("/:id/models", h.SubsiteAdmin.GetSelfOperatedAccountModels)
 	selfAccounts.POST("/:id/models/sync-upstream", stepUp, h.SubsiteAdmin.SyncSelfOperatedAccountUpstreamModels)
+	selfAccounts.POST("/:id/upstream-request-id-header/detect", stepUp, heavy, h.SubsiteAdmin.DetectSelfOperatedAccountUpstreamRequestIDHeader)
 	selfAccounts.POST("/:id/upstream-billing-probe", heavy, h.SubsiteAdmin.ProbeSelfOperatedAccountUpstreamBilling)
 	selfAccounts.PUT("/:id/upstream-billing-probe", stepUp, h.SubsiteAdmin.SetSelfOperatedAccountUpstreamBillingProbeEnabled)
 

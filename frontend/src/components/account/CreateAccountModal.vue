@@ -1892,6 +1892,8 @@
           v-model="upstreamRequestIdHeader"
           :platform="form.platform"
           :type="form.type"
+          :detect-credentials="detectUpstreamRequestIdCredentials"
+          :detect-preview-fn="activeAdapter.detectUpstreamRequestIdHeaderPreview"
         />
 
         <UCollapsible>
@@ -3404,6 +3406,63 @@ const syncPreviewCredentials = computed(() => {
     preview.base_url = baseUrl || undefined
   }
   if (form.platform === 'gemini' && accountCategory.value === 'apikey') {
+    const customBase = (baseUrl || '').toLowerCase()
+    const isOfficialGoogle = customBase.includes('generativelanguage.googleapis.com')
+    if (isGeminiProtocolAccount.value || (customBase && !isOfficialGoogle)) {
+      preview.api_protocol = isGeminiProtocolAccount.value ? apiProtocol.value : 'chat_completions'
+      if (isGeminiProtocolAccount.value && apiProtocol.value === 'adaptive') {
+        preview.api_base_urls = {
+          chat_completions: adaptiveBaseUrls.value.chat_completions.trim() || baseUrl,
+          anthropic: adaptiveBaseUrls.value.anthropic.trim(),
+          responses: adaptiveBaseUrls.value.responses.trim()
+        }
+      }
+    }
+  }
+  return preview
+})
+
+const detectUpstreamRequestIdCredentials = computed(() => {
+  if (form.type === 'bedrock') return undefined
+  const baseUrl = isAdaptiveProtocolAccount.value && apiProtocol.value === 'adaptive'
+    ? adaptiveBaseUrls.value.chat_completions.trim() || apiKeyBaseUrl.value.trim()
+    : apiKeyBaseUrl.value.trim()
+  const preview: {
+    platform: string
+    type: string
+    base_url?: string
+    account_id?: string
+    api_key?: string
+    api_protocol?: string
+    api_base_urls?: Record<string, string>
+    account_mode?: string
+    anthropic_apikey_auth_scheme?: string
+    proxy_id?: number | null
+  } = {
+    platform: form.platform,
+    type: form.type,
+    ...(apiKeyValue.value.trim() ? { api_key: apiKeyValue.value.trim() } : {}),
+    ...(form.proxy_id ? { proxy_id: form.proxy_id } : {})
+  }
+  if (form.type === 'cloudflare') {
+    preview.account_id = cloudflareAccountID.value.trim()
+  } else if (form.type === 'apikey' || form.type === 'upstream') {
+    preview.base_url = baseUrl || undefined
+  }
+  if (form.platform === 'anthropic' && form.type === 'apikey') {
+    preview.anthropic_apikey_auth_scheme = anthropicAPIKeyAuthScheme.value
+  }
+  if (isAdaptiveProtocolAccount.value && form.type === 'apikey') {
+    preview.api_protocol = apiProtocol.value
+    preview.account_mode = accountMode.value
+    if (apiProtocol.value === 'adaptive') {
+      preview.api_base_urls = {
+        chat_completions: adaptiveBaseUrls.value.chat_completions.trim() || baseUrl,
+        anthropic: adaptiveBaseUrls.value.anthropic.trim(),
+        responses: adaptiveBaseUrls.value.responses.trim()
+      }
+    }
+  } else if (form.platform === 'gemini' && accountCategory.value === 'apikey') {
     const customBase = (baseUrl || '').toLowerCase()
     const isOfficialGoogle = customBase.includes('generativelanguage.googleapis.com')
     if (isGeminiProtocolAccount.value || (customBase && !isOfficialGoogle)) {

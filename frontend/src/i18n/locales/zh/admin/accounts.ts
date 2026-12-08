@@ -852,10 +852,20 @@ export default {
       upstreamRequestIdHeader: '上游ID',
       upstreamRequestIdHeaderPlaceholder: '留空不记录',
       upstreamRequestIdHeaderHelp: {
-        intro: '填写直接上游在响应头中声明请求标识的头名，记录到用量明细的“上游ID”列；留空则不记录。',
-        examplesTitle: '常见取值',
+        intro: '填写直接上游在响应头中声明请求标识的头名（不区分大小写，如 x-client-request-id / X-Client-Request-ID 均可识别），记录到用量明细的“上游ID”列；留空则不记录。',
+        examplesTitle: '常见取值（点击填入）',
         sub2apiNote: '对应对方用量明细的请求ID列',
         official: '{platform} 官方 API'
+      },
+      upstreamRequestIdHeaderDetect: {
+        button: '自动探测',
+        detecting: '探测中...',
+        clickToFill: '点击填入该响应头名',
+        found: '已识别并填入 {header}（HTTP {status}）',
+        candidatesLabel: '全部候选',
+        notFound: '上游已响应（HTTP {status}），未识别到常见请求 ID 响应头，请手动填写。',
+        notFoundNeedKey: '上游已响应（HTTP {status}），未识别到常见请求 ID 响应头；若上游需鉴权，请先填写 API Key 后重试。',
+        failed: '自动探测失败，请检查上游地址、网络或代理配置'
       },
       // OpenAI specific hints
       openai: {
