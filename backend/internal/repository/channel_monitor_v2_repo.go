@@ -248,7 +248,15 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 		if groupID > 0 {
 			current := groupCounts[groupID]
 			current.name = groupName
-			current.platform = groupPlatform
+			resolvedPlatform := strings.ToLower(strings.TrimSpace(groupPlatform))
+			if resolvedPlatform == "" || resolvedPlatform == "unknown" || resolvedPlatform == service.PlatformComposite {
+				if current.platform != "" && current.platform != "unknown" && current.platform != service.PlatformComposite {
+					resolvedPlatform = current.platform
+				} else if normMetricPlatform := strings.ToLower(strings.TrimSpace(platform)); normMetricPlatform != "" {
+					resolvedPlatform = normMetricPlatform
+				}
+			}
+			current.platform = resolvedPlatform
 			current.count += count
 			groupCounts[groupID] = current
 		}
