@@ -104,7 +104,7 @@ export const useAppStore = defineStore('app', () => {
       ''
   )
   const teamsEnabled = computed(() => cachedPublicSettings.value?.teams_enabled !== false)
-  const subsiteEnabled = computed(() => cachedPublicSettings.value?.subsite_enabled !== false)
+  const subsiteEnabled = computed(() => cachedPublicSettings.value?.subsite_enabled === true)
   const aiToolsEnabled = computed(() => cachedPublicSettings.value?.ai_tools_enabled !== false)
   const personalApiKeyEnabled = computed(() => cachedPublicSettings.value?.personal_api_key_enabled !== false)
   const apiKeyCreateVerificationEnabled = computed(() => cachedPublicSettings.value?.api_key_create_verification_enabled !== false)

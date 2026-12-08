@@ -308,7 +308,7 @@ describe('public API documentation', () => {
     it('documents the four key endpoints with runnable examples that use the site origin and send only the key', () => {
       const page = pageOf('en', 'key-self-service')
       const endpoints = page.sections.filter(section => section.endpoint).map(section => `${section.endpoint!.method} ${section.endpoint!.path}`)
-      expect(endpoints).toEqual(['GET /v1/sub2api/key', 'GET /v1/sub2api/groups', 'GET /v1/sub2api/usage', 'GET /v1/sub2api/account'])
+      expect(endpoints).toEqual(['GET /v1/account/key', 'GET /v1/account/groups', 'GET /v1/account/usage', 'GET /v1/account'])
       for (const section of page.sections.filter(entry => entry.endpoint)) expect(section.endpoint!.auth).toBe('apiKey')
       for (const locale of ['zh', 'en']) {
         expect(pageOf(locale, 'key-self-service').sections[0].fields!.map(field => field.name), locale).toEqual(endpoints)
@@ -316,22 +316,22 @@ describe('public API documentation', () => {
 
       const overview = page.sections[0].examples!
       expect(Object.keys(overview)).toEqual(['curl', 'python', 'node'])
-      expect(overview.curl!.split('\n')).toEqual([`curl ${origin}/v1/sub2api/key \\`, '  -H "Authorization: Bearer $API_KEY"'])
-      expect(overview.python).toContain(`requests.get(\n    "${origin}/v1/sub2api/key"`)
-      expect(overview.node).toContain(`fetch("${origin}/v1/sub2api/key"`)
+      expect(overview.curl!.split('\n')).toEqual([`curl ${origin}/v1/account/key \\`, '  -H "Authorization: Bearer $API_KEY"'])
+      expect(overview.python).toContain(`requests.get(\n    "${origin}/v1/account/key"`)
+      expect(overview.node).toContain(`fetch("${origin}/v1/account/key"`)
       for (const snippet of Object.values(overview)) {
         expect(snippet).not.toContain('/v1/v1')
         expect(snippet).not.toMatch(/sk-[A-Za-z0-9]{8,}/)
       }
       const usage = page.sections.find(section => section.id === 'key-info-usage')!.examples!
-      expect(usage.curl).toContain('/v1/sub2api/usage?start_date=2026-11-01&end_date=2026-11-07&daily=1')
+      expect(usage.curl).toContain('/v1/account/usage?start_date=2026-11-01&end_date=2026-11-07&daily=1')
 
       // The account endpoint has the same three runnable requests, plus the answer it gives.
       const account = page.sections.find(section => section.id === 'key-info-account')!.examples!
       expect(Object.keys(account)).toEqual(['curl', 'python', 'node', 'json'])
-      expect(account.curl!.split('\n')).toEqual([`curl ${origin}/v1/sub2api/account \\`, '  -H "Authorization: Bearer $API_KEY"'])
-      expect(account.python).toContain(`requests.get(\n    "${origin}/v1/sub2api/account"`)
-      expect(account.node).toContain(`fetch("${origin}/v1/sub2api/account"`)
+      expect(account.curl!.split('\n')).toEqual([`curl ${origin}/v1/account \\`, '  -H "Authorization: Bearer $API_KEY"'])
+      expect(account.python).toContain(`requests.get(\n    "${origin}/v1/account"`)
+      expect(account.node).toContain(`fetch("${origin}/v1/account"`)
       for (const snippet of [account.curl!, account.python!, account.node!, account.json!]) {
         expect(snippet).not.toContain('/v1/v1')
         expect(snippet).not.toMatch(/sk-[A-Za-z0-9]{8,}/)
@@ -347,7 +347,7 @@ describe('public API documentation', () => {
         // The example is what the endpoint answers with: the same keys, in the order the handler writes them.
         const example = JSON.parse(section.examples!.json!)
         expect(Object.keys(example), locale).toEqual(['object', 'schema_version', 'timezone', 'balance', 'subscriptions', 'today', 'observed_at'])
-        expect(example.object).toBe('sub2api.account')
+        expect(example.object).toBe('account.summary')
         expect(Object.keys(example.balance)).toEqual(['wallet', 'frozen', 'unit'])
         expect(Object.keys(example.subscriptions[0])).toEqual(['group_id', 'group_name', 'expires_at', 'remaining', 'unlimited'])
         expect(Object.keys(example.today)).toEqual(['label', 'start', 'end', 'requests', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'total_tokens', 'cost', 'actual_cost'])
@@ -455,12 +455,12 @@ describe('public API documentation', () => {
           expect(() => JSON.parse(examples.json!)).not.toThrow()
         }
         const groupsJson = JSON.parse(selfService.sections.find(section => section.id === 'key-info-groups')!.examples!.json!)
-        expect(groupsJson.object).toBe('sub2api.key_groups')
+        expect(groupsJson.object).toBe('account.key_groups')
         if ('description' in groupsJson.groups[0]) {
           expect(groupsJson.groups[0].description).toBeTruthy()
         }
         const usageJson = JSON.parse(selfService.sections.find(section => section.id === 'key-info-usage')!.examples!.json!)
-        expect(usageJson.object).toBe('sub2api.key_usage')
+        expect(usageJson.object).toBe('account.key_usage')
         expect(Object.keys(usageJson.daily[0])).toEqual(['date', 'requests', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'total_tokens', 'cost', 'actual_cost'])
         const limits = selfService.sections.find(section => section.id === 'key-info-limits')!
         expect(limits.fields!.map(field => field.name)).toEqual(['401', '403', '404', '429'])

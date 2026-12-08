@@ -20,12 +20,14 @@ import (
 // skip them is middleware.isKeySelfServicePath: a new endpoint here must be added there too.
 //
 // Each endpoint has its own per-key counter (see middleware.KeyInfoRateLimit).
-func registerKeySelfServiceRoutes(gateway *gin.RouterGroup, h *handler.Handlers, redisClient *redis.Client) {
-	gateway.GET("/sub2api/key", middleware.KeyInfoRateLimit(redisClient, "key"), h.Gateway.KeyInfo)
-	gateway.GET("/sub2api/groups", middleware.KeyInfoRateLimit(redisClient, "groups"), h.Gateway.KeyGroups)
-	gateway.GET("/sub2api/usage", middleware.KeyInfoRateLimit(redisClient, "usage"), h.Gateway.KeyUsage)
-	gateway.GET("/sub2api/account", middleware.KeyInfoRateLimit(redisClient, "account"), h.Gateway.KeyAccount)
+func registerLegacySub2APISelfServiceRoutes(legacySub2API *gin.RouterGroup, h *handler.Handlers, redisClient *redis.Client) {
+	legacySub2API.GET("/key", middleware.KeyInfoRateLimit(redisClient, "key"), h.Gateway.KeyInfo)
+	legacySub2API.GET("/groups", middleware.KeyInfoRateLimit(redisClient, "groups"), h.Gateway.KeyGroups)
+	legacySub2API.GET("/usage", middleware.KeyInfoRateLimit(redisClient, "usage"), h.Gateway.KeyUsage)
+	legacySub2API.GET("/account", middleware.KeyInfoRateLimit(redisClient, "account"), h.Gateway.KeyAccount)
+}
 
+func registerKeySelfServiceRoutes(gateway *gin.RouterGroup, h *handler.Handlers, redisClient *redis.Client) {
 	// Neutral white-label self-service aliases sharing the same per-key rate-limit buckets.
 	gateway.GET("/account/key", middleware.KeyInfoRateLimit(redisClient, "key"), h.Gateway.KeyInfo)
 	gateway.GET("/account/groups", middleware.KeyInfoRateLimit(redisClient, "groups"), h.Gateway.KeyGroups)

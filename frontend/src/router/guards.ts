@@ -62,11 +62,25 @@ router.beforeEach(async (to, _from, next) => {
     authInitialized = true
   }
 
-  // Silently hide main-site-only routes on isolated tenant hosts BEFORE loading
-  // any scoped locale chunks or lazy route views (never reveal main-site-only copy).
-  if (to.meta.mainSiteOnly === true) {
+  // Silently render 404 NotFound for main-site-only (and admin) routes on isolated
+  // tenant hosts BEFORE loading any scoped locale chunks or lazy route views so
+  // subsite visitors never get a redirect oracle or main-site copy.
+  if (to.meta.mainSiteOnly === true || to.meta.requiresAdmin === true) {
+    const buildHiddenTarget = () =>
+      router.hasRoute('NotFound')
+        ? {
+            name: 'NotFound',
+            params: { pathMatch: to.path.replace(/^\/+/, '').split('/') },
+            query: to.query,
+            hash: to.hash,
+            replace: true,
+          }
+        : authStore.isAuthenticated
+          ? '/dashboard'
+          : '/home'
+
     if (authStore.isSubsiteUser) {
-      next(authStore.isAuthenticated ? '/dashboard' : '/home')
+      next(buildHiddenTarget())
       return
     }
     if (!appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate) {
@@ -77,7 +91,7 @@ router.beforeEach(async (to, _from, next) => {
       }
     }
     if (appStore.isSubsite || authStore.isSubsiteUser) {
-      next(authStore.isAuthenticated ? '/dashboard' : '/home')
+      next(buildHiddenTarget())
       return
     }
   }
@@ -87,7 +101,10 @@ router.beforeEach(async (to, _from, next) => {
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
   const requiresAdmin = to.meta.requiresAdmin === true
   const isTenantIsolated = appStore.isSubsite || authStore.isSubsiteUser
-  const localeScopes = resolveRouteLocaleScopes(to.path, authStore.isAuthenticated, authStore.isAdmin, isTenantIsolated)
+  const localeScopes =
+    to.name === 'NotFound'
+      ? []
+      : resolveRouteLocaleScopes(to.path, authStore.isAuthenticated, authStore.isAdmin, isTenantIsolated)
   if (localeScopes.length > 0 && !areLocaleScopesLoaded(localeScopes)) {
     try {
       await ensureLocaleScopes(localeScopes)
@@ -169,8 +186,8 @@ router.beforeEach(async (to, _from, next) => {
         return
       }
     }
-    // Backend mode: block public pages for unauthenticated users (except login, key-usage, setup)
-    if (appStore.backendModeEnabled && !authStore.isAuthenticated) {
+    // Backend mode: block public pages for unauthenticated users (except login, key-usage, setup, NotFound)
+    if (appStore.backendModeEnabled && !authStore.isAuthenticated && to.name !== 'NotFound') {
       const isAllowed = isBackendModePublicRouteAllowed(to.path, authStore.hasPendingAuthSession)
       if (!isAllowed) {
         next('/login')
@@ -300,7 +317,7 @@ router.beforeEach(async (to, _from, next) => {
   if (
     to.meta.requiresSubsite &&
     appStore.publicSettingsLoaded &&
-    appStore.cachedPublicSettings?.subsite_enabled === false
+    appStore.cachedPublicSettings?.subsite_enabled !== true
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

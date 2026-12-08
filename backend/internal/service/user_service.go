@@ -1025,7 +1025,7 @@ func (s *UserService) buildProviderIdentitySummary(provider string, user *User, 
 	summary.DisplayName = userAuthIdentityDisplayName(primary)
 	summary.AvatarURL = strings.TrimSpace(firstStringIdentityValue(primary.Metadata, "avatar_url", "suggested_avatar_url", "headimgurl"))
 	summary.SubjectHint = userAuthIdentitySubjectHint(primary)
-	summary.ProviderKey = strings.TrimSpace(primary.ProviderKey)
+	summary.ProviderKey = sanitizeProviderKeyForUser(primary.ProviderKey)
 	summary.VerifiedAt = primary.VerifiedAt
 	summary.CanUnbind = s.canUnbindProvider(provider, user, records)
 	if summary.CanUnbind {
@@ -1036,6 +1036,36 @@ func (s *UserService) buildProviderIdentitySummary(provider string, user *User, 
 		summary.Note = "Bind another sign-in method before unbinding."
 	}
 	return summary
+}
+
+// sanitizeProviderKeyForUser removes internal ":subsite:<id>" tenant namespace
+// segments from OAuth provider keys (e.g. "github:subsite:77" -> "github",
+// "oidc:subsite:77:https://issuer" -> "oidc:https://issuer") so user identity
+// listings never expose subsite tenancy or internal subsite IDs.
+func sanitizeProviderKeyForUser(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	const marker = ":subsite:"
+	idx := strings.Index(trimmed, marker)
+	if idx < 0 {
+		return trimmed
+	}
+	rest := trimmed[idx+len(marker):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return trimmed
+	}
+	prefix := trimmed[:idx]
+	suffix := rest[end:]
+	if suffix == "" {
+		return prefix
+	}
+	if strings.HasPrefix(suffix, ":") {
+		return prefix + suffix
+	}
+	return prefix + ":" + suffix
 }
 
 func (s *UserService) canUnbindProvider(provider string, user *User, records []UserAuthIdentityRecord) bool {

@@ -129,6 +129,10 @@ func (h *SubsiteHandler) SubsiteService() *service.SubsiteService {
 // mode and never trusts X-Forwarded-For). Returns 200 on pass, 403 on any denial.
 func (h *SubsiteHandler) TLSAsk(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.NotFound(c, "Not found")
+		return
+	}
 	if h == nil || h.subsiteService == nil {
 		c.JSON(http.StatusForbidden, gin.H{"allowed": false})
 		return

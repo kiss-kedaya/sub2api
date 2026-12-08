@@ -469,6 +469,31 @@ func (s *SettingService) CheckSubsiteOAuthPolicy(ctx context.Context, subsiteID 
 	return nil
 }
 
+// HasSubsiteSecurityReader reports whether SubsiteSecurityReader is wired on SettingService.
+func (s *SettingService) HasSubsiteSecurityReader() bool {
+	return s != nil && s.subsiteSecurityReader != nil
+}
+
+// SubsiteAllowsBrokerExchange reports whether the given subsite has at least one
+// OAuth provider configured in inherit_platform mode (requiring broker ticket exchange).
+// Fail-closed: returns false on lookup error, admin-disabled OAuth, or when all
+// providers are disabled/custom-only.
+func (s *SettingService) SubsiteAllowsBrokerExchange(ctx context.Context, subsiteID int64) bool {
+	if s == nil || s.subsiteSecurityReader == nil || subsiteID <= 0 {
+		return false
+	}
+	sec, err := s.subsiteSecurityReader.GetPublicSecurity(ctx, subsiteID)
+	if err != nil || sec == nil || sec.AdminDisabledOAuth {
+		return false
+	}
+	for _, po := range sec.OAuthProviders {
+		if normalizeSubsiteOAuthMode(po.Mode) == SubsiteOAuthModeInheritPlatform {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *SettingService) GetEmailOAuthProviderConfig(ctx context.Context, provider string) (config.EmailOAuthProviderConfig, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider != "github" && provider != "google" {

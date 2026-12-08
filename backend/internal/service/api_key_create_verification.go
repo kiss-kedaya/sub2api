@@ -175,7 +175,9 @@ func apiKeyCreateVerificationRequired(mode string, f *APIKeyVerificationFactors)
 	default:
 		// auto：改造前的规则——只认用户自己开启的更强因子（TOTP / Passkey）；
 		// 仅有登录密码的账号不强制（第三方登录用户常常根本不记得密码）。
-		return f.PasskeyCount > 0 || f.TOTPEnabled
+		// 注意：即使活跃分站隐藏了 Passkey 选项，enrolledPasskeyCount 仍保住强校验要求，
+		// 避免已绑 Passkey 的账号在分站上绕过 VERIFY_REQUIRED。
+		return f.PasskeyCount > 0 || f.enrolledPasskeyCount > 0 || f.TOTPEnabled
 	}
 }
 

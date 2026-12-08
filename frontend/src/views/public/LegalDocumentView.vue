@@ -74,8 +74,6 @@ import { sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { useAppStore } from '@/stores/app'
 import type { LoginAgreementDocument } from '@/types'
-import zhAdminCompliance from '../../../../docs/legal/admin-compliance.zh.md?raw'
-import enAdminCompliance from '../../../../docs/legal/admin-compliance.en.md?raw'
 
 const route = useRoute()
 const { t } = useI18n()
@@ -98,6 +96,33 @@ const isSubsite = computed(() =>
 )
 const isAdminComplianceDocument = computed(() => !isSubsite.value && documentId.value === 'admin-compliance')
 const locale = computed(() => getLocale())
+const adminComplianceContent = ref('')
+let adminComplianceLoadSeq = 0
+
+watch(
+  [isAdminComplianceDocument, locale],
+  ([isCompliance, activeLocale]) => {
+    const seq = ++adminComplianceLoadSeq
+    if (!isCompliance) {
+      adminComplianceContent.value = ''
+      return
+    }
+    const loader =
+      activeLocale === 'zh'
+        ? () => import('../../../../docs/legal/admin-compliance.zh.md?raw')
+        : () => import('../../../../docs/legal/admin-compliance.en.md?raw')
+    void loader()
+      .then((mod) => {
+        if (seq !== adminComplianceLoadSeq || !isAdminComplianceDocument.value) return
+        adminComplianceContent.value = mod.default
+      })
+      .catch(() => {
+        if (seq !== adminComplianceLoadSeq) return
+        adminComplianceContent.value = ''
+      })
+  },
+  { immediate: true },
+)
 const activeDomain = computed(() => {
   const configured = (settings.value?.subsite_domain || appStore.subsiteDomain || '').trim()
   if (configured) return configured
@@ -122,7 +147,7 @@ const sidebarDocuments = computed(() => {
     return [{
       id: 'admin-compliance',
       title: t('legal.adminCompliance'),
-      content_md: locale.value === 'zh' ? zhAdminCompliance : enAdminCompliance,
+      content_md: adminComplianceContent.value,
     }]
   }
   return mergeLegalDocuments(locale.value, settings.value?.login_agreement_documents)
@@ -138,7 +163,7 @@ const currentDocument = computed<LoginAgreementDocument | null>(() => {
     return {
       id: 'admin-compliance',
       title: t('adminCompliance.title'),
-      content_md: locale.value === 'zh' ? zhAdminCompliance : enAdminCompliance,
+      content_md: adminComplianceContent.value,
     }
   }
   const canonical = resolveLegalDocumentId(documentId.value) || documentId.value

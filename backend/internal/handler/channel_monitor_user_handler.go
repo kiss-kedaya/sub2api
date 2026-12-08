@@ -211,6 +211,49 @@ func userMonitorDetailToResponse(d *service.UserMonitorDetail) *channelMonitorUs
 
 // --- Handlers ---
 
+// isSubsiteMonitorScope reports whether monitor responses must strip main-site
+// admin monitor names and non-canonical provider labels for subsite white-labeling.
+func (h *ChannelMonitorUserHandler) isSubsiteMonitorScope(c *gin.Context, displayByCanonical map[string]string, unrestricted bool) bool {
+	if unrestricted {
+		return false
+	}
+	ctx := c.Request.Context()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if len(displayByCanonical) > 0 {
+		return true
+	}
+	if subject, ok := middleware.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 && h != nil && h.apiKeyService != nil {
+		if provider, ok := h.apiKeyService.(interface {
+			SubsiteService() *service.SubsiteService
+		}); ok {
+			if subsiteSvc := provider.SubsiteService(); subsiteSvc != nil {
+				subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID)
+				if err != nil || (subsiteID != nil && *subsiteID > 0) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeSubsiteMonitorProvider(provider string) string {
+	normalized := strings.ToLower(strings.TrimSpace(provider))
+	switch normalized {
+	case service.MonitorProviderAnthropic,
+		service.MonitorProviderOpenAI,
+		service.MonitorProviderGemini,
+		service.MonitorProviderAntigravity,
+		service.MonitorProviderGrok,
+		"claude", "codex", "deepseek", "kimi", "xai", "qwen", "zhipu", "minimax", "bedrock", "vertex", "azure", "composite":
+		return normalized
+	default:
+		return ""
+	}
+}
+
 // List GET /api/v1/channel-monitors
 func (h *ChannelMonitorUserHandler) List(c *gin.Context) {
 	if h == nil || h.monitorService == nil || !h.featureEnabled(c) {
@@ -227,11 +270,16 @@ func (h *ChannelMonitorUserHandler) List(c *gin.Context) {
 		return
 	}
 	includeQuota := h.quotaVisible(c)
+	isSubsite := h.isSubsiteMonitorScope(c, displayByCanonical, unrestricted)
 	items := make([]channelMonitorUserListItem, 0, len(views))
 	for _, v := range views {
 		item := userMonitorViewToItem(v, includeQuota)
 		if disp, ok := displayByCanonical[item.GroupName]; ok && disp != "" {
 			item.GroupName = disp
+		}
+		if isSubsite {
+			item.Name = item.GroupName
+			item.Provider = sanitizeSubsiteMonitorProvider(item.Provider)
 		}
 		items = append(items, item)
 	}
@@ -261,6 +309,10 @@ func (h *ChannelMonitorUserHandler) GetStatus(c *gin.Context) {
 	resp := userMonitorDetailToResponse(detail)
 	if disp, ok := displayByCanonical[resp.GroupName]; ok && disp != "" {
 		resp.GroupName = disp
+	}
+	if h.isSubsiteMonitorScope(c, displayByCanonical, unrestricted) {
+		resp.Name = resp.GroupName
+		resp.Provider = sanitizeSubsiteMonitorProvider(resp.Provider)
 	}
 	response.Success(c, resp)
 }

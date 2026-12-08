@@ -46,6 +46,25 @@ func (h *AvailableChannelHandler) featureEnabled(c *gin.Context) bool {
 	return h.settingService.GetAvailableChannelsRuntime(c.Request.Context()).Enabled
 }
 
+// isSubsiteScope reports whether the request comes from an active subsite host
+// or an authenticated subsite-attributed user. Raw platform channel names and
+// descriptions are main-site-only and must never be exposed to subsite users.
+func (h *AvailableChannelHandler) isSubsiteScope(c *gin.Context, userID int64) bool {
+	ctx := c.Request.Context()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if h != nil && h.apiKeyService != nil && userID > 0 {
+		if subsiteSvc := h.apiKeyService.SubsiteService(); subsiteSvc != nil {
+			subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+			if err != nil || (subsiteID != nil && *subsiteID > 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // userAvailableGroup 用户可见的分组概要（白名单字段）。
 //
 // 前端据此区分专属 vs 公开分组（IsExclusive）、订阅 vs 标准分组（SubscriptionType，
@@ -136,7 +155,7 @@ func (h *AvailableChannelHandler) List(c *gin.Context) {
 
 	// Feature 未启用时返回空数组（不暴露渠道信息）。检查放在认证之后，
 	// 保持与未开关前的 401 行为一致：未登录先 401，登录后再按开关决定。
-	if !h.featureEnabled(c) {
+	if !h.featureEnabled(c) || h.isSubsiteScope(c, subject.UserID) {
 		response.Success(c, []userAvailableChannel{})
 		return
 	}

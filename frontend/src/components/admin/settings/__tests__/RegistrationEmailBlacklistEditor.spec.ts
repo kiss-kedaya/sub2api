@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   showInfo: vi.fn()
 }))
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/admin', () => ({
   adminAPI: {
     settings: {
       getRegistrationEmailBlacklist: mocks.getBlacklist,

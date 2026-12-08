@@ -63,6 +63,9 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if user.BalanceDisabled && (req.OrderType == payment.OrderTypeSubscription || req.OrderType == payment.OrderTypeBalance) {
 		return nil, ErrBalanceDisabled
 	}
+	if req.OrderType == payment.OrderTypeSubscription && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		return nil, infraerrors.NotFound("PLAN_NOT_AVAILABLE", "plan not found or not for sale")
+	}
 	if s.notificationEmailService != nil {
 		s.notificationEmailService.RememberRecipientLocale(ctx, req.UserID, user.Email, req.Locale)
 	}
@@ -85,6 +88,10 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	_, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
 	if err != nil {
 		return nil, err
+	}
+	if isSubsiteWeChatPaymentBypass(ctx, user) {
+		req.IsWeChatBrowser = false
+		req.OpenID = ""
 	}
 	sel, err := s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
 	if err != nil {
@@ -165,6 +172,9 @@ func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrder
 }
 
 func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRequest) (*dbent.SubscriptionPlan, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return nil, infraerrors.NotFound("PLAN_NOT_AVAILABLE", "plan not found or not for sale")
+	}
 	if req.PlanID == 0 {
 		return nil, infraerrors.BadRequest("INVALID_INPUT", "subscription order requires a plan")
 	}
@@ -923,7 +933,19 @@ func (s *PaymentService) maybeBuildWeChatOAuthRequiredResponse(ctx context.Conte
 	return s.maybeBuildWeChatOAuthRequiredResponseForSelection(ctx, req, amount, payAmount, feeRate, nil)
 }
 
+func isSubsiteWeChatPaymentBypass(ctx context.Context, user *User) bool {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	return user != nil && user.SubsiteID != nil && *user.SubsiteID > 0
+}
+
 func (s *PaymentService) maybeBuildWeChatOAuthRequiredResponseForSelection(ctx context.Context, req CreateOrderRequest, amount, payAmount, feeRate float64, sel *payment.InstanceSelection) (*CreateOrderResponse, error) {
+	// Zero-trace white-label isolation: never trigger main-site WeChat payment OAuth
+	// redirect on active subsites; fall back to non-OAuth QR/native checkout.
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return nil, nil
+	}
 	if sel != nil && sel.ProviderKey != "" && sel.ProviderKey != payment.TypeWxpay {
 		return nil, nil
 	}

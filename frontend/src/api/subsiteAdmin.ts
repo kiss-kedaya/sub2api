@@ -181,6 +181,7 @@ export interface SubsiteDomainHTTPSCheckResult {
 export interface SubsiteGroupConfig {
   group_id: number
   group_name: string
+  group_description?: string
   platform: string
   floor_rate_multiplier: number
   max_rate_multiplier: number
@@ -189,6 +190,7 @@ export interface SubsiteGroupConfig {
   configured?: boolean
   display_name: string
   description: string
+  hide_description?: boolean
   sort_order: number
   updated_at?: string
 }
@@ -227,11 +229,18 @@ export interface UpdateSubsiteGroupRequest {
   enabled: boolean
   display_name: string
   description: string
+  hide_description?: boolean
   rate_multiplier: number
   sort_order?: number
 }
 
-export type UpdateSubsiteGroupPayload = UpdateSubsiteGroupRequest | { display_name: string }
+export interface UpdateSubsiteGroupDisplayPayload {
+  display_name?: string
+  description?: string
+  hide_description?: boolean
+}
+
+export type UpdateSubsiteGroupPayload = UpdateSubsiteGroupRequest | UpdateSubsiteGroupDisplayPayload
 
 export interface BatchSubsiteGroupItem extends UpdateSubsiteGroupRequest {
   group_id: number

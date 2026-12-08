@@ -1,6 +1,5 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { adminAPI } from '@/api'
 import type { CustomMenuItem } from '@/types'
 import type { SystemSettings } from '@/api/admin/settings'
 
@@ -58,9 +57,13 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
     loading.value = true
     try {
+      const [{ settingsAPI }, { adminPaymentAPI }] = await Promise.all([
+        import('@/api/admin/settings'),
+        import('@/api/admin/payment')
+      ])
       const [settings, paymentConfigResp] = await Promise.all([
-        adminAPI.settings.getSettings(),
-        adminAPI.payment.getConfig()
+        settingsAPI.getSettings(),
+        adminPaymentAPI.getConfig()
       ])
       opsMonitoringEnabled.value = settings.ops_monitoring_enabled ?? true
       writeCachedBool('ops_monitoring_enabled_cached', opsMonitoringEnabled.value)

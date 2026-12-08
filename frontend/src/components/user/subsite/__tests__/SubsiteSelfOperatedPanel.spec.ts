@@ -718,4 +718,63 @@ describe('SubsiteSelfOperatedPanel', () => {
 
     wrapper.unmount()
   })
+
+  it('sends empty string instead of null when clearing a self-operated group description', async () => {
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8105,
+          name: 'Self Op Group',
+          description: 'Old self description',
+          platform: 'anthropic',
+          rate_multiplier: 1.2,
+          is_exclusive: false,
+          status: 'active',
+          self_operated_funding_mode: 'bonus_only',
+          account_count: 0,
+          active_account_count: 0,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.updateSelfOperatedGroup.mockResolvedValue({
+      id: 8105,
+      name: 'Self Op Group',
+      description: '',
+      platform: 'anthropic',
+      rate_multiplier: 1.2,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-02T00:00:00Z',
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="edit-self-operated-group-8105"]').trigger('click')
+    await flushPromises()
+    const descInput = wrapper.get('[data-testid="self-operated-group-description-input"]')
+    expect((descInput.element as HTMLTextAreaElement).value).toBe('Old self description')
+    await descInput.setValue('   ')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateSelfOperatedGroup).toHaveBeenCalledWith(
+      8105,
+      expect.objectContaining({
+        name: 'Self Op Group',
+        description: '',
+      }),
+    )
+
+    wrapper.unmount()
+  })
 })

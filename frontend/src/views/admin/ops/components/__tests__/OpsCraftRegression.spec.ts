@@ -37,7 +37,7 @@ vi.mock('@/api/admin/ops', () => ({
   },
 }))
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/admin', () => ({
   adminAPI: {
     groups: {
       getAll: (...args: any[]) => mocks.getAllGroups(...args),
@@ -47,6 +47,9 @@ vi.mock('@/api', () => ({
 
 vi.mock('@/stores', () => ({
   useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }),
+}))
+
+vi.mock('@/stores/adminSettings', () => ({
   useAdminSettingsStore: () => ({ opsRealtimeMonitoringEnabled: false }),
 }))
 

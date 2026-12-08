@@ -1243,34 +1243,53 @@ func (r *subsiteRepository) DeleteOwnerDomainAtomic(ctx context.Context, subsite
 
 func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.SubsiteGroupConfig) error {
 	return r.db.QueryRowContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, sort_order)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
 		     enabled = EXCLUDED.enabled,
 		     display_name = EXCLUDED.display_name,
 		     description = EXCLUDED.description,
+		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
 		 RETURNING id, created_at, updated_at`,
-		cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.RateMultiplier, cfg.SortOrder,
+		cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.SortOrder,
 	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt)
 }
 
-// UpsertGroupDisplayName atomically updates only display_name on an existing
-// subsite_group_configs row without touching enabled, description, rate_multiplier,
-// or sort_order (or inserts a hidden floor-rate default row when absent).
-func (r *subsiteRepository) UpsertGroupDisplayName(ctx context.Context, subsiteID, groupID int64, displayName string, defaultRateMultiplier float64) (*service.SubsiteGroupConfig, error) {
+// UpsertGroupDisplay atomically updates only the specified display metadata fields
+// (display_name, description, hide_description) on an existing subsite_group_configs row
+// without touching enabled, rate_multiplier, sort_order, or unspecified display columns
+// (or inserts a hidden floor-rate default row when absent).
+func (r *subsiteRepository) UpsertGroupDisplay(ctx context.Context, subsiteID, groupID int64, patch service.SubsiteGroupDisplayPatch, defaultRateMultiplier float64) (*service.SubsiteGroupConfig, error) {
+	setDisplayName := patch.DisplayName != nil
+	displayName := ""
+	if setDisplayName {
+		displayName = *patch.DisplayName
+	}
+	setDescription := patch.Description != nil
+	description := ""
+	if setDescription {
+		description = *patch.Description
+	}
+	setHideDescription := patch.HideDescription != nil
+	hideDescription := false
+	if setHideDescription {
+		hideDescription = *patch.HideDescription
+	}
 	var c service.SubsiteGroupConfig
 	err := r.db.QueryRowContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order)
-		 VALUES ($1, $2, FALSE, $3, '', $4, 0)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, sort_order)
+		 VALUES ($1, $2, FALSE, $3, $4, $5, $6, 0)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
-		     display_name = EXCLUDED.display_name,
+		     display_name = CASE WHEN $7 THEN EXCLUDED.display_name ELSE subsite_group_configs.display_name END,
+		     description = CASE WHEN $8 THEN EXCLUDED.description ELSE subsite_group_configs.description END,
+		     hide_description = CASE WHEN $9 THEN EXCLUDED.hide_description ELSE subsite_group_configs.hide_description END,
 		     updated_at = NOW()
-		 RETURNING id, subsite_id, group_id, enabled, display_name, description, rate_multiplier::double precision, sort_order, created_at, updated_at`,
-		subsiteID, groupID, displayName, defaultRateMultiplier,
-	).Scan(&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled, &c.DisplayName, &c.Description, &c.RateMultiplier, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt)
+		 RETURNING id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, sort_order, created_at, updated_at`,
+		subsiteID, groupID, displayName, description, hideDescription, defaultRateMultiplier, setDisplayName, setDescription, setHideDescription,
+	).Scan(&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled, &c.DisplayName, &c.Description, &c.HideDescription, &c.RateMultiplier, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1288,12 +1307,13 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, sort_order)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
 		     enabled = EXCLUDED.enabled,
 		     display_name = EXCLUDED.display_name,
 		     description = EXCLUDED.description,
+		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
@@ -1306,7 +1326,7 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 
 	for _, cfg := range cfgs {
 		if err := stmt.QueryRowContext(ctx,
-			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.RateMultiplier, cfg.SortOrder,
+			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.SortOrder,
 		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt); err != nil {
 			return err
 		}
@@ -1394,11 +1414,11 @@ func (r *subsiteRepository) InsertGroupConfigsIfAbsent(ctx context.Context, cfgs
 func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, groupID int64) (*service.SubsiteGroupConfig, error) {
 	var c service.SubsiteGroupConfig
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, subsite_id, group_id, enabled, display_name, description, rate_multiplier::double precision, sort_order, created_at, updated_at
+		`SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, sort_order, created_at, updated_at
 		   FROM subsite_group_configs
 		  WHERE subsite_id = $1 AND group_id = $2`,
 		subsiteID, groupID,
-	).Scan(&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled, &c.DisplayName, &c.Description, &c.RateMultiplier, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt)
+	).Scan(&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled, &c.DisplayName, &c.Description, &c.HideDescription, &c.RateMultiplier, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -1409,7 +1429,7 @@ func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, group
 }
 
 func (r *subsiteRepository) listGroupConfigs(ctx context.Context, subsiteID int64, enabledOnly bool) ([]service.SubsiteGroupConfig, error) {
-	query := `SELECT id, subsite_id, group_id, enabled, display_name, description, rate_multiplier::double precision, sort_order, created_at, updated_at
+	query := `SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, sort_order, created_at, updated_at
 	            FROM subsite_group_configs WHERE subsite_id = $1`
 	if enabledOnly {
 		query += ` AND enabled = TRUE`
@@ -1425,7 +1445,7 @@ func (r *subsiteRepository) listGroupConfigs(ctx context.Context, subsiteID int6
 	out := make([]service.SubsiteGroupConfig, 0)
 	for rows.Next() {
 		var c service.SubsiteGroupConfig
-		if err := rows.Scan(&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled, &c.DisplayName, &c.Description, &c.RateMultiplier, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled, &c.DisplayName, &c.Description, &c.HideDescription, &c.RateMultiplier, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

@@ -207,6 +207,7 @@ describe('console navigation search', () => {
       subsite_self_apply_enabled: true,
     } as NonNullable<typeof app.cachedPublicSettings>
     auth.user = { id: 1, role: 'admin', owns_subsite: false } as NonNullable<typeof auth.user>
+    await flushPromises()
 
     await search('/admin/subsites')
     expect(wrapper.text()).toContain('nav.subsiteManagement')

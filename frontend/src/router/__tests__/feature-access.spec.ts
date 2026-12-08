@@ -392,12 +392,17 @@ describe('feature route guard', () => {
       expect(adminRes.next).toHaveBeenCalledWith()
     })
 
-    it('allows /subsite-apply by default when subsite_enabled is true or omitted', async () => {
+    it('requires explicit subsite_enabled: true (opt-in) for /subsite-apply and redirects when omitted', async () => {
       appStore.publicSettingsLoaded = true
       appStore.cachedPublicSettings = {}
-      const { navigation, next } = runGuard({ ...(applyRecord()?.meta ?? {}) }, '/subsite-apply')
-      await navigation
-      expect(next).toHaveBeenCalledWith()
+      const omittedRes = runGuard({ ...(applyRecord()?.meta ?? {}) }, '/subsite-apply')
+      await omittedRes.navigation
+      expect(omittedRes.next).toHaveBeenCalledWith('/dashboard')
+
+      appStore.cachedPublicSettings = { subsite_enabled: true }
+      const enabledRes = runGuard({ ...(applyRecord()?.meta ?? {}) }, '/subsite-apply')
+      await enabledRes.navigation
+      expect(enabledRes.next).toHaveBeenCalledWith()
     })
   })
 

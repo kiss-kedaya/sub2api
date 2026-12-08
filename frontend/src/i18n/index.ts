@@ -16,7 +16,6 @@ type LocaleCode = 'en' | 'zh'
 type LocaleMessages = Record<string, any>
 
 const LOCALE_KEY = 'app_locale'
-const LEGACY_LOCALE_KEY = 'sub2api_locale'
 const DEFAULT_LOCALE: LocaleCode = 'en'
 
 const coreLocaleLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
@@ -48,6 +47,10 @@ const scopeLocaleLoaders: Record<LocaleScope, Record<LocaleCode, () => Promise<{
   subsiteAdmin: {
     en: () => import('./locales/en/subsiteAdminLazy'),
     zh: () => import('./locales/zh/subsiteAdminLazy')
+  },
+  setup: {
+    en: () => import('./locales/en/setup'),
+    zh: () => import('./locales/zh/setup')
   }
 }
 
@@ -57,7 +60,7 @@ function isLocaleCode(value: string): value is LocaleCode {
 
 function getDefaultLocale(): LocaleCode {
   if (typeof window === 'undefined') return 'zh'
-  const saved = localStorage.getItem(LOCALE_KEY) || localStorage.getItem(LEGACY_LOCALE_KEY)
+  const saved = localStorage.getItem(LOCALE_KEY)
   if (saved && isLocaleCode(saved)) {
     return saved
   }

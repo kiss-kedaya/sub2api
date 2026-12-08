@@ -335,6 +335,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		SettingKeySiteName,
 		SettingKeySiteLogo,
 		SettingKeySiteSubtitle,
+		SettingKeyFrontendURL,
 		SettingKeyAPIBaseURL,
 		SettingKeyContactInfo,
 		SettingKeyDocURL,
@@ -612,7 +613,16 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 			pub.SiteName = defaultSiteName
 		}
 		pub.SiteSubtitle = strings.TrimSpace(tenant.SiteSubtitle)
-		pub.SiteLogo = strings.TrimSpace(tenant.LogoURL)
+		var cfgFrontendURL string
+		if s.cfg != nil {
+			cfgFrontendURL = s.cfg.Server.FrontendURL
+		}
+		pub.SiteLogo = SanitizeSubsiteLogoURL(
+			tenant.LogoURL,
+			settings[SettingKeyFrontendURL],
+			cfgFrontendURL,
+			settings[SettingKeyAPIBaseURL],
+		)
 		pub.ContactInfo = strings.TrimSpace(tenant.ContactURL)
 		pub.APIBaseURL = buildSubsiteAPIBaseURL(tenant.Domain, settings[SettingKeyAPIBaseURL])
 
@@ -1332,6 +1342,80 @@ func extractOriginFromURL(rawURL string) string {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
+}
+
+// MainSiteURLs returns configured main-site URLs (DB frontend_url, config FrontendURL,
+// and DB api_base_url) so downstream white-label sanitizers can strip main-site references.
+func (s *SettingService) MainSiteURLs(ctx context.Context) []string {
+	if s == nil {
+		return nil
+	}
+	urls := make([]string, 0, 3)
+	if s.settingRepo != nil {
+		if vals, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyFrontendURL, SettingKeyAPIBaseURL}); err == nil {
+			if v := strings.TrimSpace(vals[SettingKeyFrontendURL]); v != "" {
+				urls = append(urls, v)
+			}
+			if v := strings.TrimSpace(vals[SettingKeyAPIBaseURL]); v != "" {
+				urls = append(urls, v)
+			}
+		}
+	}
+	if s.cfg != nil {
+		if v := strings.TrimSpace(s.cfg.Server.FrontendURL); v != "" {
+			urls = append(urls, v)
+		}
+	}
+	return urls
+}
+
+// SanitizeSubsiteLogoURL trims logoURL and strips it to "" when it is an http(s) URL
+// pointing to any configured main-site host (or subdomain thereof), preventing legacy
+// or misconfigured subsite logo URLs from leaking main-site origins in HTML/API output.
+func SanitizeSubsiteLogoURL(logoURL string, mainSiteURLs ...string) string {
+	trimmed := strings.TrimSpace(logoURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return trimmed
+	}
+	logoHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if logoHost == "" {
+		return trimmed
+	}
+	for _, rawMain := range mainSiteURLs {
+		mainHost := extractNormalizedHostname(rawMain)
+		if mainHost == "" {
+			continue
+		}
+		if logoHost == mainHost || (strings.Contains(mainHost, ".") && strings.HasSuffix(logoHost, "."+mainHost)) {
+			return ""
+		}
+	}
+	return trimmed
+}
+
+func extractNormalizedHostname(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(trimmed, "://") {
+		if u, err := url.Parse(trimmed); err == nil {
+			return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+		}
+		return ""
+	}
+	if u, err := url.Parse("https://" + trimmed); err == nil {
+		return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	}
+	return ""
 }
 
 // parseCustomMenuItemURLs extracts URLs from a raw JSON array of custom menu items.

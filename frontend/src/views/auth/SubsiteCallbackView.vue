@@ -6,10 +6,10 @@
           <LoadingSpinner size="md" />
         </div>
         <h2 class="mt-4 text-lg font-semibold text-highlighted">
-          {{ t('auth.subsiteCallback.processingTitle') }}
+          {{ t('auth.handoffCallback.processingTitle') }}
         </h2>
         <p class="mt-2 text-sm text-muted">
-          {{ t('auth.subsiteCallback.processingHint') }}
+          {{ t('auth.handoffCallback.processingHint') }}
         </p>
       </div>
 
@@ -22,10 +22,10 @@
         </div>
         <div class="space-y-1.5">
           <h2 class="text-lg font-semibold text-highlighted">
-            {{ t('auth.subsiteCallback.errorTitle') }}
+            {{ t('auth.handoffCallback.errorTitle') }}
           </h2>
           <p class="text-sm text-muted wrap-anywhere" data-testid="subsite-callback-error-message">
-            {{ errorMessage || t('auth.subsiteCallback.invalidTicketHint') }}
+            {{ errorMessage || t('auth.handoffCallback.invalidTicketHint') }}
           </p>
         </div>
 
@@ -97,7 +97,7 @@ async function runTicketExchange(ticket: string, redirect: string): Promise<void
       persistOAuthTokenContext(response)
       await authStore.setToken(response.access_token)
     } else {
-      throw new Error(t('auth.subsiteCallback.missingSession'))
+      throw new Error(t('auth.handoffCallback.missingSession'))
     }
     pendingTicket.value = ''
     clearAllAffiliateReferralCodes()
@@ -107,7 +107,7 @@ async function runTicketExchange(ticket: string, redirect: string): Promise<void
   } catch (error: unknown) {
     const err = error as { status?: number; message?: string; response?: { data?: { message?: string } } }
     errorMessage.value =
-      err?.response?.data?.message || err?.message || t('auth.subsiteCallback.exchangeFailed')
+      err?.response?.data?.message || err?.message || t('auth.handoffCallback.exchangeFailed')
     // Network / 5xx failures may safely retry with the still-unconsumed ticket; 4xx ticket rejections should re-login.
     canRetryExchange.value = Boolean(pendingTicket.value) && (!err?.status || err.status >= 500)
     isProcessing.value = false
@@ -129,26 +129,26 @@ function goToLogin(): void {
 }
 
 const ALLOWED_FRAGMENT_ERROR_KEYS: Record<string, string> = {
-  access_denied: 'auth.subsiteCallback.errors.accessDenied',
-  invalid_ticket: 'auth.subsiteCallback.errors.invalidTicket',
-  expired_ticket: 'auth.subsiteCallback.errors.expiredTicket',
-  invalid_state: 'auth.subsiteCallback.errors.invalidState',
-  oauth_failed: 'auth.subsiteCallback.errors.oauthFailed',
-  subsite_unavailable: 'auth.subsiteCallback.errors.subsiteUnavailable',
-  oauth_unavailable: 'auth.subsiteCallback.errors.subsiteUnavailable',
-  oauth_ticket_invalid: 'auth.subsiteCallback.errors.invalidTicket',
-  user_disabled: 'auth.subsiteCallback.errors.userDisabled',
-  account_disabled: 'auth.subsiteCallback.errors.userDisabled',
-  oauth_handoff_failed: 'auth.subsiteCallback.errors.handoffFailed',
-  oauth_domain_mismatch: 'auth.subsiteCallback.errors.handoffFailed',
-  subsite_handoff_failed: 'auth.subsiteCallback.errors.handoffFailed',
-  subsite_domain_mismatch: 'auth.subsiteCallback.errors.handoffFailed',
-  login_blocked: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
-  account_login_forbidden: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
-  invalid_credentials: 'auth.errors.SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
-  admin_subsite_login_forbidden: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
-  subsite_main_account_login_forbidden: 'auth.errors.SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
-  subsite_cross_tenant_login_forbidden: 'auth.errors.SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',
+  access_denied: 'auth.handoffCallback.errors.accessDenied',
+  invalid_ticket: 'auth.handoffCallback.errors.invalidTicket',
+  expired_ticket: 'auth.handoffCallback.errors.expiredTicket',
+  invalid_state: 'auth.handoffCallback.errors.invalidState',
+  oauth_failed: 'auth.handoffCallback.errors.oauthFailed',
+  subsite_unavailable: 'auth.handoffCallback.errors.serviceUnavailable',
+  oauth_unavailable: 'auth.handoffCallback.errors.serviceUnavailable',
+  oauth_ticket_invalid: 'auth.handoffCallback.errors.invalidTicket',
+  user_disabled: 'auth.handoffCallback.errors.userDisabled',
+  account_disabled: 'auth.handoffCallback.errors.userDisabled',
+  oauth_handoff_failed: 'auth.handoffCallback.errors.handoffFailed',
+  oauth_domain_mismatch: 'auth.handoffCallback.errors.handoffFailed',
+  subsite_handoff_failed: 'auth.handoffCallback.errors.handoffFailed',
+  subsite_domain_mismatch: 'auth.handoffCallback.errors.handoffFailed',
+  login_blocked: 'auth.errors.INVALID_CREDENTIALS',
+  account_login_forbidden: 'auth.errors.INVALID_CREDENTIALS',
+  invalid_credentials: 'auth.errors.INVALID_CREDENTIALS',
+  admin_subsite_login_forbidden: 'auth.errors.INVALID_CREDENTIALS',
+  subsite_main_account_login_forbidden: 'auth.errors.INVALID_CREDENTIALS',
+  subsite_cross_tenant_login_forbidden: 'auth.errors.INVALID_CREDENTIALS',
   oauth_disabled: 'auth.errors.OAUTH_DISABLED',
   oauth_broker_required: 'auth.errors.OAUTH_BROKER_REQUIRED',
 }
@@ -163,7 +163,7 @@ function resolveFragmentErrorMessage(rawCode: string, rawDesc = ''): string {
   if (key) {
     return t(key)
   }
-  return t('auth.subsiteCallback.invalidTicketHint')
+  return t('auth.handoffCallback.invalidTicketHint')
 }
 
 onMounted(async () => {
@@ -187,7 +187,7 @@ onMounted(async () => {
 
   const ticket = (params.get('ticket') || '').trim()
   if (!ticket) {
-    errorMessage.value = t('auth.subsiteCallback.missingTicket')
+    errorMessage.value = t('auth.handoffCallback.missingTicket')
     isProcessing.value = false
     return
   }

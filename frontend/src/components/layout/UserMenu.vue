@@ -74,7 +74,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem } from '@nuxt/ui'
@@ -83,7 +83,6 @@ import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { THEME_MODE_OPTIONS, useSiteColorMode, type ThemeMode } from '@/composables/useSiteTheme'
 import { availableLocales, setLocale } from '@/i18n'
-import { PROJECT_GITHUB_URL } from '@/constants/project'
 import { sanitizeHttpsUrl } from '@/utils/url'
 
 // One menu for the signed-in user: the sidebar footer on desktop, the navbar on phones.
@@ -125,6 +124,23 @@ const contactUrl = computed(() =>
 const contactDisplayLabel = computed(() => contactInfo.value || contactUrl.value)
 // The onboarding tour exists for admins in standard mode only.
 const showOnboardingButton = computed(() => !authStore.isSimpleMode && user.value?.role === 'admin')
+const githubUrl = ref('')
+watch(
+  () => authStore.isAdmin && appStore.publicSettingsLoaded && !isSubsite.value,
+  (showMainSiteGithub) => {
+    if (!showMainSiteGithub) {
+      githubUrl.value = ''
+      return
+    }
+    if (githubUrl.value) return
+    void import('@/constants/project').then(({ PROJECT_GITHUB_URL }) => {
+      if (authStore.isAdmin && appStore.publicSettingsLoaded && !isSubsite.value) {
+        githubUrl.value = PROJECT_GITHUB_URL
+      }
+    })
+  },
+  { immediate: true },
+)
 
 const MODE_ICONS: Record<ThemeMode, string> = {
   system: 'i-lucide-monitor',
@@ -182,11 +198,11 @@ const items = computed<DropdownMenuItem[][]>(() => {
   ]
 
   const extras: DropdownMenuItem[] = []
-  if (authStore.isAdmin && !isSubsite.value) {
+  if (authStore.isAdmin && !isSubsite.value && githubUrl.value) {
     extras.push({
       label: t('nav.github'),
       icon: 'i-lucide-github',
-      to: PROJECT_GITHUB_URL,
+      to: githubUrl.value,
       target: '_blank',
       rel: 'noopener noreferrer'
     })

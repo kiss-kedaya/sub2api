@@ -1,8 +1,5 @@
 import { computed, ref } from 'vue'
-import {
-  getMySubsiteApplication,
-  type SubsiteApplicationStatusView,
-} from '@/api/subsiteApplication'
+import type { SubsiteApplicationStatusView } from '@/api/subsiteApplication'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
@@ -53,7 +50,7 @@ async function loadSubsiteApplicationAccess(
     statusView.value = null
     return null
   }
-  if (appStore.cachedPublicSettings?.subsite_enabled === false) {
+  if (appStore.cachedPublicSettings?.subsite_enabled !== true) {
     return null
   }
 
@@ -70,7 +67,8 @@ async function loadSubsiteApplicationAccess(
     loadId === requestId && authStore.isAuthenticated && authStore.user?.id === userId
 
   loading.value = true
-  pendingLoad = getMySubsiteApplication()
+  pendingLoad = import('@/api/subsiteApplication')
+    .then(({ getMySubsiteApplication }) => getMySubsiteApplication())
     .then((view) => {
       if (!isCurrentLoad()) return null
       statusView.value = view
@@ -98,7 +96,7 @@ export function useSubsiteApplicationAccess() {
     () =>
       appStore.isSubsite ||
       authStore.isSubsiteUser ||
-      appStore.cachedPublicSettings?.subsite_enabled === false,
+      appStore.cachedPublicSettings?.subsite_enabled !== true,
   )
   const isCurrentUser = computed(
     () => (authStore.isAuthenticated ? (authStore.user?.id ?? null) : null) === cacheUserId.value,

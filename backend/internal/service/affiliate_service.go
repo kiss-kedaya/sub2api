@@ -1440,7 +1440,7 @@ func (s *AffiliateService) CreateUserAffiliateCode(ctx context.Context, userID i
 			return nil, err
 		}
 		if inSubsite && sub != nil && !sub.IsInviteRebateEnabled() {
-			return nil, infraerrors.Forbidden("SUBSITE_INVITE_REBATE_DISABLED", "subsite invite rebate is disabled")
+			return nil, infraerrors.Forbidden("INVITE_REBATE_DISABLED", "invite rebate is disabled")
 		}
 	}
 	// 数量上限和跨表唯一都在 repo 的同一事务里加锁判断，这里不再先查一次。

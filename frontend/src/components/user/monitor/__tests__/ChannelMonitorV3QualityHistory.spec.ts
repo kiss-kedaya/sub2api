@@ -67,7 +67,9 @@ describe('ChannelMonitorV3QualityHistory', () => {
     expect(wrapper.get('[data-testid="quality-tested-model"]').text()).toContain('gpt-6-astra')
     expect(wrapper.get('[data-testid="quality-actual-model"]').text()).toContain('gpt-5.6-luna')
     expect(wrapper.get('[data-testid="quality-audit-summary"]').text()).not.toContain('monitorCommon.qualitySections.fingerprint')
-    expect(wrapper.get('[data-testid="quality-history-chip-9"]').text()).not.toContain('monitorCommon.qualityChanshui')
+    expect(wrapper.get('[data-testid="quality-history-chip-9"]').text()).not.toContain('monitorCommon.qualityDeepAudit')
+    expect(wrapper.get('[data-testid="quality-history-popover"]').text()).toContain('monitorCommon.qualityDeepAudit')
+    expect(wrapper.get('[data-testid="quality-history-popover"]').text()).not.toContain('qualityChanshui')
     expect(mockedArtwork).not.toHaveBeenCalled()
   })
   it('shows a safe Chanshui summary without requesting artwork', async () => {

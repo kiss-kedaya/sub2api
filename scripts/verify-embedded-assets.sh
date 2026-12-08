@@ -63,8 +63,8 @@ try:
 except Exception as exc:
     sys.exit(f'FAIL  manifest is not JSON: {exc}')
 files = manifest.get('files')
-if manifest.get('schema') != 1 or manifest.get('product') != 'sub2api-frontend':
-    sys.exit('FAIL  manifest schema/product is not sub2api-frontend v1')
+if manifest.get('schema') != 1 or manifest.get('product') not in ('web-frontend', 'sub2api-frontend'):
+    sys.exit('FAIL  manifest schema/product is not web-frontend v1')
 if not isinstance(files, list) or not files:
     sys.exit('FAIL  manifest lists no files')
 entry = manifest.get('entry') or 'index.html'

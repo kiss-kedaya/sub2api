@@ -257,6 +257,20 @@ func RegisterGatewayRoutes(
 		}
 	}
 
+	// Legacy /v1/sub2api/* self-service aliases are main-site-only (active subsites
+	// return neutral 404 before API-key auth; subsites use neutral /v1/account/*).
+	gatewayLegacySub2API := r.Group("/v1/sub2api")
+	gatewayLegacySub2API.Use(middleware.NewMainSiteOnlyMiddleware())
+	gatewayLegacySub2API.Use(bodyLimit)
+	gatewayLegacySub2API.Use(clientRequestID)
+	gatewayLegacySub2API.Use(opsErrorLogger)
+	gatewayLegacySub2API.Use(endpointNorm)
+	gatewayLegacySub2API.Use(gin.HandlerFunc(apiKeyAuth), regional, capture)
+	gatewayLegacySub2API.Use(ipSharing)
+	gatewayLegacySub2API.Use(ipNotice)
+	gatewayLegacySub2API.GET("/billing", h.Gateway.KeyBillingInfo)
+	registerLegacySub2APISelfServiceRoutes(gatewayLegacySub2API, h, redisClient)
+
 	// API网关（Claude API兼容）
 	gateway := r.Group("/v1")
 	gateway.Use(bodyLimit)
@@ -266,7 +280,6 @@ func RegisterGatewayRoutes(
 	gateway.Use(gin.HandlerFunc(apiKeyAuth), regional, capture)
 	gateway.Use(ipSharing)
 	gateway.Use(ipNotice)
-	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.GET("/account/billing", h.Gateway.KeyBillingInfo)
 	registerKeySelfServiceRoutes(gateway, h, redisClient)
 	gateway.Use(groupModelAllowlist)

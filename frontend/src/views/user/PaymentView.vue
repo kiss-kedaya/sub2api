@@ -124,15 +124,6 @@
                     :selected="selectedMethod"
                     @select="selectedMethod = $event"
                   />
-                  <div v-if="enabledMethods.includes('epusdt')" class="signal-exchange-links" :aria-label="t('payment.usdtExchangeAccounts')">
-                    <a href="https://www.mitnpkwxvfr.net/join/4274122" target="_blank" rel="noopener noreferrer" class="signal-exchange-link rounded-md">
-                      {{ t('payment.registerOkx') }}<UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
-                    </a>
-                    <a href="https://www.bsmkweb.cc/register?ref=TXUH99P0" target="_blank" rel="noopener noreferrer" class="signal-exchange-link rounded-md">
-                      {{ t('payment.registerBinance') }}<UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
-                    </a>
-                    <span>{{ t('payment.exchangeNetworkHint') }}</span>
-                  </div>
                 </section>
               </div>
               <aside class="pay-card pay-summary rounded-lg">
@@ -458,7 +449,6 @@ import { useSubscriptionStore } from '@/stores/subscriptions'
 import { useTeamsStore } from '@/stores/teams'
 import { useAppStore } from '@/stores'
 import { paymentAPI } from '@/api/payment'
-import { adminPaymentAPI } from '@/api/admin/payment'
 import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel, type PeakRateFields } from '@/utils/peak-rate'
@@ -843,6 +833,7 @@ const tabs = computed(() => {
 })
 
 async function persistTabLayout(nextOrder: string[], nextDefault: string) {
+  if (!isAdmin.value) return
   const previousOrder = tabOrderOverride.value
   const previousDefault = defaultTabOverride.value
   // Optimistic local update: the page reflects the administrator's choice
@@ -850,6 +841,7 @@ async function persistTabLayout(nextOrder: string[], nextDefault: string) {
   tabOrderOverride.value = nextOrder
   defaultTabOverride.value = nextDefault
   try {
+    const { adminPaymentAPI } = await import('@/api/admin/payment')
     await stepUp.run(() =>
       adminPaymentAPI.updateConfig({
         payment_tab_order: nextOrder,
@@ -1760,13 +1752,7 @@ onUnmounted(() => {
 .pay-section :deep(.payment-method-selector > label) { display: none; }
 .pay-warning { margin: 10px 0 0; color: var(--payment-amber); font-size: 12px; }
 
-.signal-exchange-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 14px; color: var(--ui-text-muted); font-size: 12px; }
-.signal-exchange-link { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 10px; border-radius: 6px; color: var(--ui-text-highlighted); font-weight: 500; box-shadow: inset 0 0 0 1px var(--ui-border-accented); transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
-.signal-exchange-link:focus-visible,
 .signal-tool-button:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
-@media (hover: hover) and (pointer: fine) {
-  .signal-exchange-link:hover { background: var(--ui-bg-elevated); }
-}
 
 .pay-summary { position: sticky; top: 82px; overflow: hidden; }
 .pay-summary__account { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-width: 0; padding: 16px 18px; border-bottom: 1px solid var(--ui-border); }
@@ -1854,13 +1840,12 @@ onUnmounted(() => {
 }
 
 @media (max-width: 639px) {
-  .signal-exchange-link,
   .signal-tool-button,
   .recharge-center-channel-btn { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .signal-exchange-link, .signal-tool-button, .recharge-center-channel-btn { transition: none; }
+  .signal-tool-button, .recharge-center-channel-btn { transition: none; }
 }
 </style>
 
@@ -1869,17 +1854,6 @@ html.dark .signal-payment .pay-card,
 html.dark .signal-payment .payment-status-card,
 html.dark .signal-payment .payment-subscription-plan {
   box-shadow: 0 0 0 1px var(--ui-border), var(--app-shadow-card);
-}
-
-html.dark .signal-payment .signal-exchange-link {
-  color: var(--payment-accent);
-  box-shadow: inset 0 0 0 1px currentColor;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  html.dark .signal-payment .signal-exchange-link:hover {
-    background: var(--payment-accent-soft);
-  }
 }
 
 html:not(.dark) .signal-payment .pay-submit:is(.btn-alipay, .btn-wxpay, .btn-stripe, .btn-airwallex) {

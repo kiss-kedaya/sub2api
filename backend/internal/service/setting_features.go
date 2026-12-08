@@ -357,9 +357,12 @@ func (s *SettingService) LoginShapeDisguiseEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
-// PasskeyEnabled reports the effective runtime switch. WebAuthn deployment
+// PasskeyEnabled reports the effective global runtime switch. WebAuthn deployment
 // configuration remains the security boundary; the database setting can only
 // disable a valid configured relying party, never replace or weaken it.
+// Per-request/subsite usability checks belong in PasskeyUsableForRequest so
+// LoginRequiredFactors never downgrades platform admins or main-site users on
+// untrusted subsite domains.
 func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 	if !s.passkeyConfigured() {
 		return false, nil
@@ -380,8 +383,13 @@ func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 // PasskeyUsableForRequest reports whether Passkeys are enabled globally AND usable
 // for the current request environment (active subsite domain, request Host, and
 // Origin header against configured WebAuthn RPID / RPOrigins).
+// Active subsite domains never expose WebAuthn Passkeys because RPID / RPDisplayName
+// are bound to the main deployment and would leak main-site identity.
 // Storage read errors are returned so security gates can fail closed.
 func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, origin string) (bool, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return false, nil
+	}
 	enabled, err := s.PasskeyEnabled(ctx)
 	if err != nil {
 		return false, err
@@ -393,12 +401,6 @@ func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, orig
 	rpID = strings.ToLower(strings.TrimSpace(rpID))
 	if rpID == "" {
 		return false, nil
-	}
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-		domain, domainPort := parseWebAuthnHostCandidate(tenant.Domain)
-		if domain == "" || !isWebAuthnHostAllowed(domain, domainPort, rpID, rpOrigins, domainPort != "") {
-			return false, nil
-		}
 	}
 	if trimmedOrigin := strings.TrimSpace(origin); trimmedOrigin != "" {
 		if !isWebAuthnOriginAllowed(trimmedOrigin, rpID, rpOrigins) {

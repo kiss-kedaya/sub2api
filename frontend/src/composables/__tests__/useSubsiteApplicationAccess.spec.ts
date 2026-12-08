@@ -19,6 +19,7 @@ describe('useSubsiteApplicationAccess', () => {
   it('hides cached application/owner flags whenever subsite context or subsite user is active', async () => {
     const authStore = useAuthStore()
     const appStore = useAppStore()
+    appStore.cachedPublicSettings = { subsite_enabled: true } as never
     authStore.token = 'demo-token'
     authStore.user = {
       id: 77,

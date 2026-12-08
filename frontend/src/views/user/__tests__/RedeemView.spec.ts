@@ -661,10 +661,10 @@ describe('RedeemView balance history and negative balance', () => {
     expect(wrapper.find('[data-testid="redeem-subsite-bonus-balance"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="redeem-subsite-bonus-banner"]').exists()).toBe(true)
     const modal = document.body.querySelector('[data-testid="redeem-result-modal-content"]')
-    expect(modal?.textContent).toContain('redeem.subsiteBonusAdded')
+    expect(modal?.textContent).toContain('redeem.bonusAdded')
     expect(modal?.textContent).toContain('+$15.00')
     expect(modal?.textContent).toContain('$20.00')
-    expect(wrapper.get('[data-testid="redeem-history"]').text()).toContain('redeem.subsiteBonusAdded')
+    expect(wrapper.get('[data-testid="redeem-history"]').text()).toContain('redeem.bonusAdded')
     wrapper.unmount()
   })
 
@@ -677,7 +677,7 @@ describe('RedeemView balance history and negative balance', () => {
 
     expect(wrapper.find('[data-testid="redeem-subsite-bonus-balance"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="redeem-subsite-bonus-banner"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('redeem.codeRuleSubsiteBonus')
+    expect(wrapper.text()).not.toContain('redeem.codeRuleBonus')
     wrapper.unmount()
   })
 })

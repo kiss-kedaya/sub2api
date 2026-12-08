@@ -158,7 +158,8 @@ import {
   type OpsThroughputTrendResponse,
   type OpsMetricThresholds
 } from '@/api/admin/ops'
-import { useAdminSettingsStore, useAppStore } from '@/stores'
+import { useAppStore } from '@/stores'
+import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'

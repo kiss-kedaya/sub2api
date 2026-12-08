@@ -565,8 +565,8 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 	authH.WeChatPaymentOAuthStart(cBad)
 	require.Equal(t, http.StatusBadRequest, wBad.Code)
 
-	// Subsite-origin start (simulating browser following CreateOrder's relative authorize_url on pay.sub.example.com)
-	// MUST 302-redirect to main-site broker start URL with ?subsite_domain=pay.sub.example.com and ZERO cookies set on subsite host!
+	// Zero-trace white-label isolation: active subsite hosts MUST return neutral 404
+	// with no Location header and zero cookies (never 302-redirecting to main.example.com).
 	subTenant := &service.SubsiteTenant{
 		ID:           1,
 		Status:       service.SubsiteStatusActive,
@@ -578,22 +578,21 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 	reqSubBad := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/payment/start?payment_type=wxpay&subsite_domain=evil.example.com", nil)
 	cSubBad.Request = reqSubBad.WithContext(service.WithSubsiteTenant(reqSubBad.Context(), subTenant))
 	authH.WeChatPaymentOAuthStart(cSubBad)
-	require.Equal(t, http.StatusBadRequest, wSubBad.Code)
+	require.Equal(t, http.StatusNotFound, wSubBad.Code)
+	require.Empty(t, wSubBad.Header().Get("Location"))
+	require.Empty(t, wSubBad.Result().Cookies())
 
 	wSubHop := httptest.NewRecorder()
 	cSubHop, _ := gin.CreateTestContext(wSubHop)
 	reqSubHop := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/payment/start?payment_type=wxpay&amount=25&order_type=balance&redirect=/purchase", nil)
 	cSubHop.Request = reqSubHop.WithContext(service.WithSubsiteTenant(reqSubHop.Context(), subTenant))
 	authH.WeChatPaymentOAuthStart(cSubHop)
-	require.Equal(t, http.StatusFound, wSubHop.Code)
+	require.Equal(t, http.StatusNotFound, wSubHop.Code)
+	require.Empty(t, wSubHop.Header().Get("Location"))
 	require.Empty(t, wSubHop.Result().Cookies(), "must not strand OAuth cookies on subsite host")
-	hopLocation := wSubHop.Header().Get("Location")
-	require.Contains(t, hopLocation, "https://main.example.com/api/v1/auth/oauth/wechat/payment/start?")
-	require.Contains(t, hopLocation, "subsite_domain=pay.sub.example.com")
-	require.Contains(t, hopLocation, "payment_type=wxpay")
-	require.Contains(t, hopLocation, "amount=25")
 
-	// Broker host receives the hopped start URL -> 302 redirect to WeChat + payment-specific subsite origin & state cookies set on broker host
+	// Broker host receives explicit subsite payment start URL -> 302 redirect to WeChat + payment-specific subsite origin & state cookies set on broker host
+	hopLocation := "https://main.example.com/api/v1/auth/oauth/wechat/payment/start?subsite_domain=pay.sub.example.com&payment_type=wxpay&amount=25&order_type=balance&redirect=/purchase"
 	wOK := httptest.NewRecorder()
 	cOK, _ := gin.CreateTestContext(wOK)
 	cOK.Request = httptest.NewRequest(http.MethodGet, hopLocation, nil)

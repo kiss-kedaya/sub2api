@@ -106,6 +106,9 @@ const localeRef = vi.hoisted(() => ({ value: "zh-CN" }));
 
 vi.mock("@/api", () => ({
   totpAPI: { stepUp: verifyStepUp },
+}));
+
+vi.mock("@/api/admin", () => ({
   adminAPI: {
     settings: {
       getSettings,

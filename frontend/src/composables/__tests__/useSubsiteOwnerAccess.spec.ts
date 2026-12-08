@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
 const getOverviewMock = vi.hoisted(() => vi.fn())
@@ -15,6 +16,7 @@ describe('useSubsiteOwnerAccess', () => {
     vi.resetModules()
     getOverviewMock.mockReset()
     setActivePinia(createPinia())
+    useAppStore().cachedPublicSettings = { subsite_enabled: true } as any
   })
 
   it('does not cache negative ownership on transient 500/network errors and succeeds on retry', async () => {

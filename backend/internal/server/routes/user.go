@@ -30,6 +30,7 @@ func RegisterUserRoutes(
 		mainSiteUser.Use(gin.HandlerFunc(auditLog))
 		mainSiteUser.GET("/subsite-application", h.Subsite.GetMyApplication)
 		mainSiteUser.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+		mainSiteUser.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
 	}
 
 	authenticated := v1.Group("")
@@ -155,7 +156,6 @@ func RegisterUserRoutes(
 
 			if h.Subsite != nil {
 				user.GET("/bonus-wallet", h.Subsite.GetMySubsiteBonus)
-				user.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
 			}
 		}
 

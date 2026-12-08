@@ -2823,6 +2823,12 @@ func (h *AuthHandler) ExchangePendingOAuthCompletion(c *gin.Context) {
 			}
 			next := factors[0]
 			if next == service.FactorPasskey {
+				if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+					_ = h.totpService.DeleteLoginSession(c.Request.Context(), tempToken)
+					clearCookies()
+					response.ErrorFrom(c, service.ErrTwoFactorPasskeyUnavailable)
+					return
+				}
 				if h.passkeys == nil {
 					_ = h.totpService.DeleteLoginSession(c.Request.Context(), tempToken)
 					clearCookies()

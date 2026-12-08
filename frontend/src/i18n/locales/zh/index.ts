@@ -2,7 +2,9 @@ import adminAccessKeys from './adminAccessKeys'
 import opsCenter from './opsCenter'
 import upstreamChannels from './upstreamChannels'
 import landing from './landing'
+import setup from './setup'
 import common from './common'
+import onboardingAdmin from './onboardingAdmin'
 import dashboard from './dashboard'
 import channelMonitorV2 from './channelMonitorV2'
 import channelMonitorV3 from './channelMonitorV3'
@@ -40,6 +42,7 @@ export default {
   qualityOps: { refresh: '刷新', accounts: '账号', loadMore: '加载更多' },
   adminAccessKeys,
   ...landing,
+  ...setup,
   ...common,
   ...dashboard,
   ...channelMonitorV2,
@@ -50,6 +53,10 @@ export default {
   ...tickets,
   admin,
   ...misc,
+  onboarding: {
+    ...misc.onboarding,
+    admin: onboardingAdmin,
+  },
   ...deposit,
   ...docs,
   connectHub,

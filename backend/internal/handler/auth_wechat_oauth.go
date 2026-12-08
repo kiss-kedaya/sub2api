@@ -365,6 +365,13 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 // WeChatPaymentOAuthStart starts the WeChat payment OAuth flow.
 // GET /api/v1/auth/oauth/wechat/payment/start?payment_type=wxpay&redirect=/purchase
 func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
+	// Zero-trace white-label isolation: never redirect subsite visitors to the
+	// main-site payment OAuth broker or expose subsite_domain errors.
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.NotFound(c, "Not found")
+		return
+	}
+
 	cfg, err := h.getPlatformWeChatPaymentOAuthConfig(c.Request.Context(), c)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -399,42 +406,6 @@ func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
 	}
 
 	scope := normalizeWeChatPaymentScope(c.Query("scope"))
-	// N-7: When payment OAuth starts directly on a custom subsite domain (for example
-	// via the relative authorize_url returned by CreateOrder), WeChat's registered
-	// callback URI still lands on the main-site broker origin. Hop to the broker
-	// start URL BEFORE writing any cookies so state and oauth_subsite_origin cookies
-	// live on the callback origin instead of getting stranded on the subsite host.
-	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
-		tenantDomain := strings.TrimSpace(ctxTenant.Domain)
-		if rawSubsite := strings.TrimSpace(c.Query("subsite_domain")); rawSubsite != "" && !strings.EqualFold(rawSubsite, tenantDomain) {
-			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
-			return
-		}
-		if tenantDomain != "" {
-			brokerStartURL := h.resolveWeChatOAuthCallbackURL(c.Request.Context(), c, "/api/v1/auth/oauth/wechat/payment/start")
-			if parsedBroker, parseErr := url.Parse(brokerStartURL); parseErr == nil &&
-				parsedBroker.IsAbs() && parsedBroker.Host != "" &&
-				!strings.EqualFold(parsedBroker.Hostname(), tenantDomain) {
-				q := parsedBroker.Query()
-				q.Set("payment_type", paymentType)
-				if amount := strings.TrimSpace(c.Query("amount")); amount != "" {
-					q.Set("amount", amount)
-				}
-				if orderType := strings.TrimSpace(c.Query("order_type")); orderType != "" {
-					q.Set("order_type", orderType)
-				}
-				if planID := parseWeChatPaymentPlanID(c.Query("plan_id")); planID > 0 {
-					q.Set("plan_id", strconv.FormatInt(planID, 10))
-				}
-				q.Set("scope", scope)
-				q.Set("redirect", redirectTo)
-				q.Set("subsite_domain", tenantDomain)
-				parsedBroker.RawQuery = q.Encode()
-				c.Redirect(http.StatusFound, parsedBroker.String())
-				return
-			}
-		}
-	}
 
 	secureCookie := h.isRequestHTTPS(c)
 	// N-7: Bind optional subsite origin to a payment-specific signed cookie so an

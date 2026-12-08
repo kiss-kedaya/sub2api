@@ -306,7 +306,7 @@ export function sanitizeSubsiteHandoffUrl(value: unknown, expectedDomain?: strin
     if (protocol !== 'https:' && !(protocol === 'http:' && isLocalDevHostname(parsed.hostname))) {
       return ''
     }
-    if (parsed.pathname !== '/auth/subsite-callback') {
+    if (parsed.pathname !== '/auth/handoff-callback' && parsed.pathname !== '/auth/subsite-callback') {
       return ''
     }
     if (parsed.hostname.toLowerCase() !== normalizedExpected) {

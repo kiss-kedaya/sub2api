@@ -249,36 +249,44 @@ const requestConfig = (filter: MonitorFilter, signal?: AbortSignal, extraParams:
   signal,
 })
 
-export type MonitorScope = 'user' | 'admin' | 'subsite'
+export type MonitorScope = 'user' | 'admin' | 'subsite' | `/${string}`
 
-function base(scope: boolean | MonitorScope = false): string {
+async function resolveBase(scope: boolean | MonitorScope = false): Promise<string> {
+  if (typeof scope === 'string' && scope.startsWith('/')) return scope.replace(/\/+$/, '')
   if (scope === true || scope === 'admin') return '/admin/channel-monitor-v2'
-  if (scope === 'subsite') return '/subsite-admin/self-operated/channel-monitor-v2'
-  return '/channel-monitor-v2'
+  if (!scope || scope === 'user') return '/channel-monitor-v2'
+  const { resolveScopedMonitorV2Base } = await import('./subsiteMonitorV2Scope')
+  return resolveScopedMonitorV2Base(scope)
 }
 
 export async function getDimensions(filter: MonitorFilter, scope: boolean | MonitorScope = false, signal?: AbortSignal) {
-  const { data } = await apiClient.get<MonitorDimensions>(`${base(scope)}/dimensions`, requestConfig(filter, signal))
+  const basePath = await resolveBase(scope)
+  const { data } = await apiClient.get<MonitorDimensions>(`${basePath}/dimensions`, requestConfig(filter, signal))
   return data
 }
 export async function getSnapshot(filter: MonitorFilter, scope: boolean | MonitorScope = false, signal?: AbortSignal) {
-  const { data } = await apiClient.get<MonitorSnapshot>(`${base(scope)}/snapshot`, requestConfig(filter, signal))
+  const basePath = await resolveBase(scope)
+  const { data } = await apiClient.get<MonitorSnapshot>(`${basePath}/snapshot`, requestConfig(filter, signal))
   return data
 }
 export async function getMatrix(filter: MonitorFilter, groupBy: MonitorMatrixGroupBy, scope: boolean | MonitorScope = false, signal?: AbortSignal) {
-  const { data } = await apiClient.get<MonitorMatrixResponse>(`${base(scope)}/matrix`, requestConfig(filter, signal, { group_by: groupBy }))
+  const basePath = await resolveBase(scope)
+  const { data } = await apiClient.get<MonitorMatrixResponse>(`${basePath}/matrix`, requestConfig(filter, signal, { group_by: groupBy }))
   return data
 }
 export async function getModels(filter: MonitorFilter, scope: boolean | MonitorScope = false, signal?: AbortSignal) {
-  const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorModelRow[] }>(`${base(scope)}/models`, requestConfig(filter, signal))
+  const basePath = await resolveBase(scope)
+  const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorModelRow[] }>(`${basePath}/models`, requestConfig(filter, signal))
   return data
 }
 export async function getErrors(filter: MonitorFilter, scope: boolean | MonitorScope = false, signal?: AbortSignal) {
-  const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorErrorRow[] }>(`${base(scope)}/errors`, requestConfig(filter, signal))
+  const basePath = await resolveBase(scope)
+  const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorErrorRow[] }>(`${basePath}/errors`, requestConfig(filter, signal))
   return data
 }
 export async function getUsers(filter: MonitorFilter, scope: boolean | MonitorScope = false, signal?: AbortSignal) {
-  const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorUserRow[] }>(`${base(scope)}/users`, requestConfig(filter, signal))
+  const basePath = await resolveBase(scope)
+  const { data } = await apiClient.get<{ coverage: MonitorCoverage; items: MonitorUserRow[] }>(`${basePath}/users`, requestConfig(filter, signal))
   return data
 }
 export async function getConfig() {
@@ -312,8 +320,9 @@ export async function getQualityEvents(
   signal?: AbortSignal,
   scope: boolean | MonitorScope = false,
 ) {
+  const basePath = await resolveBase(scope)
   const { data } = await apiClient.get<{ group_id: number; events: MonitorQualityEvent[] }>(
-    `${base(scope)}/quality-events`,
+    `${basePath}/quality-events`,
     { params: { group_id: groupId, limit }, signal },
   )
   return data?.events ?? []
@@ -325,8 +334,9 @@ export async function getQualityArtwork(
   signal?: AbortSignal,
   scope: boolean | MonitorScope = false,
 ) {
+  const basePath = await resolveBase(scope)
   const { data } = await apiClient.get<{ response_text: string }>(
-    `${base(scope)}/quality-events/${resultId}/artwork`,
+    `${basePath}/quality-events/${resultId}/artwork`,
     { params: { group_id: groupId }, signal },
   )
   return typeof data?.response_text === 'string' ? data.response_text : ''

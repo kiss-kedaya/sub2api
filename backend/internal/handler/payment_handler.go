@@ -47,17 +47,17 @@ func (h *PaymentHandler) GetPaymentConfig(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.isSubsitePaymentScope(c) {
+		copied := *cfg
+		service.StripSubsitePaymentConfigBranding(&copied)
+		cfg = &copied
+	}
 	response.Success(c, cfg)
 }
 
 // GetPlans returns subscription plans available for sale.
 // GET /api/v1/payment/plans
 func (h *PaymentHandler) GetPlans(c *gin.Context) {
-	plans, err := h.configService.ListPlansForSale(c.Request.Context())
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
 	// Enrich plans with group platform for frontend color coding
 	type planWithPlatform struct {
 		ID                 int64    `json:"id"`
@@ -80,6 +80,15 @@ func (h *PaymentHandler) GetPlans(c *gin.Context) {
 		ProductName        string   `json:"product_name"`
 		ForSale            bool     `json:"for_sale"`
 		SortOrder          int      `json:"sort_order"`
+	}
+	if h.isSubsitePaymentScope(c) {
+		response.Success(c, []planWithPlatform{})
+		return
+	}
+	plans, err := h.configService.ListPlansForSale(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
 	groupInfo := h.configService.GetGroupInfoMap(c.Request.Context(), plans)
 	result := make([]planWithPlatform, 0, len(plans))
@@ -104,6 +113,7 @@ func (h *PaymentHandler) GetPlans(c *gin.Context) {
 // GET /api/v1/payment/checkout-info
 func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	ctx := c.Request.Context()
+	subsiteScope := h.isSubsitePaymentScope(c)
 
 	// Fetch limits (methods + global range)
 	limitsResp, err := h.configService.GetAvailableMethodLimits(ctx)
@@ -118,6 +128,11 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if subsiteScope {
+		copied := *cfg
+		service.StripSubsitePaymentConfigBranding(&copied)
+		cfg = &copied
+	}
 	alipayMobilePrecreateDeepLink := false
 	if cfg.AlipayMobilePrecreateDeepLink {
 		alipayMobilePrecreateDeepLink, err = h.configService.UsesOfficialAlipayVisibleMethod(ctx)
@@ -127,26 +142,29 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		}
 	}
 
-	// Fetch plans with group info
-	plans, _ := h.configService.ListPlansForSale(ctx)
-	groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
-	planList := make([]checkoutPlan, 0, len(plans))
-	for _, p := range plans {
-		gi := h.overlaySubsitePlanGroupInfo(c, p.GroupID, groupInfo[p.GroupID])
-		planList = append(planList, checkoutPlan{
-			ID: int64(p.ID), GroupID: p.GroupID,
-			GroupPlatform: gi.Platform, GroupName: gi.Name,
-			RateMultiplier:  gi.RateMultiplier,
-			PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
-			PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
-			DailyLimitUSD:  gi.DailyLimitUSD,
-			WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
-			ModelScopes: gi.ModelScopes,
-			Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
-			Currency:     p.Currency,
-			ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
-			ProductName: p.ProductName,
-		})
+	// Fetch plans with group info (main-site only; subsites never sell platform subscription plans).
+	planList := make([]checkoutPlan, 0)
+	if !subsiteScope {
+		plans, _ := h.configService.ListPlansForSale(ctx)
+		groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
+		planList = make([]checkoutPlan, 0, len(plans))
+		for _, p := range plans {
+			gi := h.overlaySubsitePlanGroupInfo(c, p.GroupID, groupInfo[p.GroupID])
+			planList = append(planList, checkoutPlan{
+				ID: int64(p.ID), GroupID: p.GroupID,
+				GroupPlatform: gi.Platform, GroupName: gi.Name,
+				RateMultiplier:  gi.RateMultiplier,
+				PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
+				PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
+				DailyLimitUSD:  gi.DailyLimitUSD,
+				WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
+				ModelScopes: gi.ModelScopes,
+				Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
+				Currency:     p.Currency,
+				ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
+				ProductName: p.ProductName,
+			})
+		}
 	}
 
 	response.Success(c, checkoutInfoResponse{
@@ -211,6 +229,27 @@ type checkoutPlan struct {
 	ValidityUnit       string   `json:"validity_unit"`
 	Features           []string `json:"features"`
 	ProductName        string   `json:"product_name"`
+}
+
+func (h *PaymentHandler) isSubsitePaymentScope(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	ctx := c.Request.Context()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if h != nil && h.paymentService != nil {
+		if subsiteSvc := h.paymentService.SubsiteService(); subsiteSvc != nil {
+			if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+				subID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID)
+				if err != nil || (subID != nil && *subID > 0) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // overlaySubsitePlanGroupInfo overlays subsite DisplayName and retail rate on

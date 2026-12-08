@@ -12,11 +12,13 @@ describe('project GitHub link', () => {
     expect(PROJECT_GITHUB_URL).toBe('https://github.com/kiss-kedaya/sub2api')
   })
 
-  it('is the only GitHub project URL used by the home, key usage and user menu entries', () => {
+  it('is lazily imported only on non-subsite hosts by home, key usage and user menu entries', () => {
     const entries = Object.entries(userFacingSources)
     expect(entries).toHaveLength(3)
     for (const [path, source] of entries) {
       expect(source, path).not.toContain('github.com/Wei-Shaw/sub2api')
+      expect(source, path).not.toMatch(/^\s*import\s+\{[^}]*PROJECT_GITHUB_URL[^}]*\}\s+from\s+['"]@\/constants\/project['"]/m)
+      expect(source, path).toContain("import('@/constants/project')")
       expect(source, path).toContain('PROJECT_GITHUB_URL')
     }
   })

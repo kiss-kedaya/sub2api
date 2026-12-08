@@ -463,8 +463,8 @@ export function getAgentSetupCatalog(
     defaultSlug: 'gateway',
   })
   const routedEnvKey = resolveSiteEnvKeyName(providerSlug)
-  const keyCheckPath = options.isSubsite ? '/v1/account/key' : '/v1/sub2api/key'
-  const accountSummaryPath = options.isSubsite ? '/v1/account/summary' : '/v1/sub2api/account'
+  const keyCheckPath = '/v1/account/key'
+  const accountSummaryPath = '/v1/account/summary'
 
   const siteDefaults = options.siteDefaultModels ?? {}
   const claudeDefault = sanitizeModelId(siteDefaults.claude, 'claude-sonnet-5-5')

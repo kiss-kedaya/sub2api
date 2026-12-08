@@ -19,6 +19,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -288,14 +289,15 @@ func extractSEOSiteMeta(settingsJSON []byte) seoSiteMeta {
 	}
 
 	var cfg struct {
-		SiteName       string `json:"site_name"`
-		SiteSubtitle   string `json:"site_subtitle"`
-		SiteLogo       string `json:"site_logo"`
-		APIBaseURL     string `json:"api_base_url"`
-		DocURL         string `json:"doc_url"`
-		TenantIsolated bool   `json:"tenant_isolated"`
-		SubsiteID      *int64 `json:"subsite_id"`
-		SubsiteDomain  string `json:"subsite_domain"`
+		SiteName          string `json:"site_name"`
+		SiteSubtitle      string `json:"site_subtitle"`
+		SiteLogo          string `json:"site_logo"`
+		APIBaseURL        string `json:"api_base_url"`
+		DocURL            string `json:"doc_url"`
+		OAuthBrokerOrigin string `json:"oauth_broker_origin"`
+		TenantIsolated    bool   `json:"tenant_isolated"`
+		SubsiteID         *int64 `json:"subsite_id"`
+		SubsiteDomain     string `json:"subsite_domain"`
 	}
 	if err := json.Unmarshal(settingsJSON, &cfg); err != nil {
 		return meta
@@ -313,6 +315,9 @@ func extractSEOSiteMeta(settingsJSON []byte) seoSiteMeta {
 	meta.SiteName = siteName
 	meta.SiteSubtitle = strings.TrimSpace(cfg.SiteSubtitle)
 	rawLogo := strings.TrimSpace(cfg.SiteLogo)
+	if isSubsite {
+		rawLogo = service.SanitizeSubsiteLogoURL(rawLogo, cfg.OAuthBrokerOrigin)
+	}
 	lowerLogo := strings.ToLower(rawLogo)
 	switch {
 	case strings.HasPrefix(lowerLogo, "data:image/svg+xml"):
@@ -867,7 +872,7 @@ func buildStructuredDataJSON(spec routeSEO, site seoSiteMeta, canonicalOrigin, c
 	return encoded
 }
 
-func buildRobotsTxt(canonicalOrigin string) []byte {
+func buildRobotsTxt(canonicalOrigin string, isSubsite bool) []byte {
 	var b strings.Builder
 	_, _ = b.WriteString("User-agent: *\n")
 	_, _ = b.WriteString("Allow: /\n")
@@ -875,7 +880,7 @@ func buildRobotsTxt(canonicalOrigin string) []byte {
 	_, _ = b.WriteString("Allow: /model-plaza\n")
 	_, _ = b.WriteString("Allow: /key-usage\n")
 	_, _ = b.WriteString("Allow: /legal/\n")
-	for _, disallowed := range []string{
+	disallowedPaths := []string{
 		"/api/",
 		"/v1/",
 		"/v1beta/",
@@ -907,10 +912,16 @@ func buildRobotsTxt(canonicalOrigin string) []byte {
 		"/teams",
 		"/connect",
 		"/batch-image",
-		"/infinite-canvas",
-		"/canvas",
-		"/subsite-admin",
-		"/subsite-apply",
+	}
+	if !isSubsite {
+		disallowedPaths = append(disallowedPaths,
+			"/infinite-canvas",
+			"/canvas",
+			"/subsite-admin",
+			"/subsite-apply",
+		)
+	}
+	disallowedPaths = append(disallowedPaths,
 		"/login",
 		"/register",
 		"/forgot-password",
@@ -918,7 +929,8 @@ func buildRobotsTxt(canonicalOrigin string) []byte {
 		"/email-verify",
 		"/auth/",
 		"/payment/",
-	} {
+	)
+	for _, disallowed := range disallowedPaths {
 		_, _ = b.WriteString("Disallow: ")
 		_, _ = b.WriteString(disallowed)
 		_, _ = b.WriteString("\n")
@@ -1045,7 +1057,7 @@ func (s *FrontendServer) serveRobotsTxt(c *gin.Context) {
 	site := s.resolveSEOSiteMetaForRequest(c)
 	origin := resolveCanonicalOrigin(c, site)
 	c.Header("Cache-Control", "public, max-age=3600")
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", buildRobotsTxt(origin))
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", buildRobotsTxt(origin, site.IsSubsite))
 	c.Abort()
 }
 

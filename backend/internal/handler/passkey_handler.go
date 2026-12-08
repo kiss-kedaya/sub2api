@@ -416,7 +416,15 @@ func (h *PasskeyHandler) requirePasskeysEnabled(c *gin.Context) bool {
 		response.ErrorFrom(c, service.ErrPasskeysDisabled)
 		return false
 	}
-	enabled, err := h.settingSvc.PasskeyEnabled(c.Request.Context())
+	ctx := c.Request.Context()
+	// Zero-trace white-label isolation: custom subsite domains can never match
+	// the main-site WebAuthn RPID; fail closed before minting any options that
+	// would embed main-site rpId or rp.name.
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		response.ErrorFrom(c, service.ErrPasskeysDisabled)
+		return false
+	}
+	enabled, err := h.settingSvc.PasskeyEnabled(ctx)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return false

@@ -37,8 +37,6 @@ import subscriptionsAPI from '@/api/subscriptions'
 import userAPI from '@/api/user'
 import { ticketsAPI } from '@/api/tickets'
 import { teamsAPI } from '@/api/teams'
-import subsiteAdminAPI from '@/api/subsiteAdmin'
-import { getMySubsiteApplication } from '@/api/subsiteApplication'
 import {
   FeatureFlags,
   isChannelMonitorRouteEnabled,
@@ -421,9 +419,10 @@ export function registerUserRoutePrefetchers(): void {
     if (appStore.isSubsite || authStore.isSubsiteUser) return
     if (!isFeatureFlagEnabled(FeatureFlags.subsite)) return
 
-    await prefetchViewCache('user:subsite-admin:overview', () =>
-      subsiteAdminAPI.getOverview({ silentStepUp: true }),
-    )
+    await prefetchViewCache('user:subsite-admin:overview', async () => {
+      const { default: subsiteAdminAPI } = await import('@/api/subsiteAdmin')
+      return subsiteAdminAPI.getOverview({ silentStepUp: true })
+    })
   })
 
   // /subsite-apply — SubsiteApplyView (main-site only)
@@ -434,6 +433,9 @@ export function registerUserRoutePrefetchers(): void {
     if (appStore.isSubsite || authStore.isSubsiteUser) return
     if (!isFeatureFlagEnabled(FeatureFlags.subsite) || !isFeatureFlagEnabled(FeatureFlags.subsiteSelfApply)) return
 
-    await prefetchViewCache('user:subsite-apply:status', () => getMySubsiteApplication())
+    await prefetchViewCache('user:subsite-apply:status', async () => {
+      const { getMySubsiteApplication } = await import('@/api/subsiteApplication')
+      return getMySubsiteApplication()
+    })
   })
 }

@@ -442,7 +442,7 @@
             class="inline-flex min-h-11 items-center rounded-md px-1 text-sm text-muted transition-colors hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0"
           >{{ t('home.docs') }}</router-link>
           <a
-            v-if="!isSubsite"
+            v-if="!isSubsite && githubUrl"
             :href="githubUrl"
             target="_blank"
             rel="noopener noreferrer"
@@ -466,7 +466,6 @@ import { formatDateLocalInput } from '@/utils/format'
 import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
 import { INTERNAL_DOCS_URL, isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
-import { PROJECT_GITHUB_URL } from '@/constants/project'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
@@ -489,7 +488,23 @@ const docUrl = computed(() =>
 const docUrlExternal = computed(() => isExternalDocsUrl(docUrl.value))
 const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
 const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
-const githubUrl = PROJECT_GITHUB_URL
+const githubUrl = ref('')
+watch(
+  () => appStore.publicSettingsLoaded && !isSubsite.value,
+  (showMainSiteGithub) => {
+    if (!showMainSiteGithub) {
+      githubUrl.value = ''
+      return
+    }
+    if (githubUrl.value) return
+    void import('@/constants/project').then(({ PROJECT_GITHUB_URL }) => {
+      if (appStore.publicSettingsLoaded && !isSubsite.value) {
+        githubUrl.value = PROJECT_GITHUB_URL
+      }
+    })
+  },
+  { immediate: true },
+)
 
 // ==================== Theme (same as HomeView) ====================
 

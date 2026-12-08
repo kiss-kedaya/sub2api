@@ -472,11 +472,13 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   const subsiteGroups: SubsiteGroupConfig[] = distributableGroups
     .filter((g) => g.subsite_distributable)
     .map((g, idx) => {
+      const platformDesc = `平台默认 ${g.group_name} 通道说明`
       if (idx === 3) {
         // Newly opened platform distributable group: unconfigured and hidden by default.
         return {
           group_id: g.group_id,
           group_name: g.group_name,
+          group_description: platformDesc,
           platform: g.platform,
           floor_rate_multiplier: g.effective_floor_rate,
           max_rate_multiplier: 0,
@@ -485,6 +487,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           configured: false,
           display_name: g.group_name,
           description: '',
+          hide_description: false,
           sort_order: idx + 1,
         }
       }
@@ -493,6 +496,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return {
           group_id: g.group_id,
           group_name: g.group_name,
+          group_description: platformDesc,
           platform: g.platform,
           floor_rate_multiplier: g.effective_floor_rate,
           max_rate_multiplier: 0,
@@ -501,6 +505,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           configured: true,
           display_name: g.group_name.replace('演示', '分站通道'),
           description: '已配置加价并手动隐藏的演示分组',
+          hide_description: false,
           sort_order: idx + 1,
           updated_at: at(-2 * DAY),
         }
@@ -508,6 +513,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       return {
         group_id: g.group_id,
         group_name: g.group_name,
+        group_description: platformDesc,
         platform: g.platform,
         floor_rate_multiplier: g.effective_floor_rate,
         max_rate_multiplier: 0,
@@ -515,7 +521,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         enabled: true,
         configured: true,
         display_name: g.group_name.replace('演示', '分站通道'),
-        description: '本地演示分站分组定价',
+        description: idx === 0 ? '本地演示分站分组定价' : '',
+        hide_description: false,
         sort_order: idx + 1,
         updated_at: at(-DAY),
       }
@@ -1988,7 +1995,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         expires_in: 60,
       }
     }
-    if (method === 'POST' && path === '/api/v1/auth/subsite-exchange') {
+    if (method === 'POST' && (path === '/api/v1/auth/handoff-exchange' || path === '/api/v1/auth/subsite-exchange')) {
       const ticket = typeof body.ticket === 'string' ? body.ticket.trim() : ''
       if (!ticket || ticket === 'expired') {
         throw new PreviewError(401, '无效或已过期的分站登录票据')
@@ -2355,7 +2362,14 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           target.enabled = row.enabled !== false
           target.configured = true
           target.display_name = String(row.display_name || target.group_name).trim()
-          target.description = String(row.description || '').trim()
+          if (row.description !== undefined) {
+            target.description = String(row.description || '').trim()
+          }
+          if (row.hide_description !== undefined) {
+            target.hide_description = Boolean(row.hide_description)
+          } else if (row.description !== undefined && target.description !== '') {
+            target.hide_description = false
+          }
           target.rate_multiplier = rate
           if (row.sort_order !== undefined && Number.isFinite(Number(row.sort_order))) {
             target.sort_order = Number(row.sort_order)
@@ -2369,19 +2383,30 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       if (method === 'PUT' && putGroup) {
         const target = subsiteGroups.find((g) => g.group_id === Number(putGroup[1]))
         if (!target) throw new PreviewError(404, '分组不存在')
-        const isNameOnly =
-          body.display_name !== undefined &&
+        const isDisplayOnly =
+          (body.display_name !== undefined || body.description !== undefined || body.hide_description !== undefined) &&
           body.rate_multiplier === undefined &&
           body.enabled === undefined &&
-          body.description === undefined &&
           body.sort_order === undefined
-        if (isNameOnly) {
-          target.display_name = String(body.display_name || target.group_name).trim() || target.group_name
+        if (isDisplayOnly) {
+          if (body.display_name !== undefined) {
+            target.display_name = String(body.display_name || target.group_name).trim() || target.group_name
+          }
+          if (body.description !== undefined) {
+            target.description = String(body.description || '').trim()
+          }
+          if (body.hide_description !== undefined) {
+            target.hide_description = Boolean(body.hide_description)
+          } else if (body.description !== undefined && target.description !== '') {
+            target.hide_description = false
+          }
           target.configured = true
           target.updated_at = new Date().toISOString()
           recordAudit(s.id, 'subsite.group.update', 'group', String(target.group_id), {
             display_name: target.display_name,
-            name_only: true,
+            display_only: true,
+            description_updated: body.description !== undefined,
+            hide_description: Boolean(target.hide_description),
           })
           return clone(target)
         }
@@ -2392,7 +2417,14 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         target.enabled = body.enabled !== false
         target.configured = true
         target.display_name = String(body.display_name || target.group_name).trim()
-        target.description = String(body.description || '').trim()
+        if (body.description !== undefined) {
+          target.description = String(body.description || '').trim()
+        }
+        if (body.hide_description !== undefined) {
+          target.hide_description = Boolean(body.hide_description)
+        } else if (body.description !== undefined && target.description !== '') {
+          target.hide_description = false
+        }
         target.rate_multiplier = rate
         target.updated_at = new Date().toISOString()
         recordAudit(s.id, 'subsite.group.update', 'group', String(target.group_id), { rate_multiplier: rate })

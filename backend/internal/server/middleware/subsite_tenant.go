@@ -46,7 +46,13 @@ func SubsiteTenant(subsiteService *service.SubsiteService, cfg *config.Config) g
 	}
 
 	return func(c *gin.Context) {
-		if c.Request != nil && c.Request.URL != nil && c.Request.URL.Path == "/internal/subsites/tls-ask" {
+		// Only bypass tenant resolution for internal Caddy tls-ask probes (which carry
+		// no X-Subsite-Host). Public subsite edge requests carrying X-Subsite-Host must
+		// resolve their subsite tenant so TLSAsk returns neutral 404 without revealing
+		// internal endpoint existence.
+		if c.Request != nil && c.Request.URL != nil &&
+			c.Request.URL.Path == "/internal/subsites/tls-ask" &&
+			strings.TrimSpace(c.GetHeader(SubsiteHostHeader)) == "" {
 			c.Next()
 			return
 		}

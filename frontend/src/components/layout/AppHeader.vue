@@ -160,7 +160,7 @@ const showSubsiteBonus = computed(() => subsiteBonusBalance.value > 0)
 const balanceAvailableText = computed(() => t('common.availableBalance') === 'common.availableBalance' ? '可用余额' : t('common.availableBalance'))
 const balanceFrozenText = computed(() => t('common.frozenBalance') === 'common.frozenBalance' ? '冻结金额' : t('common.frozenBalance'))
 const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
-const balanceSubsiteBonusText = computed(() => t('common.subsiteBonusBalance') === 'common.subsiteBonusBalance' ? '赠金余额' : t('common.subsiteBonusBalance'))
+const balanceSubsiteBonusText = computed(() => t('common.bonusBalance') === 'common.bonusBalance' ? '赠金余额' : t('common.bonusBalance'))
 const balanceFrozenLabel = computed(() => `${balanceFrozenText.value} ${formatHeaderMoney(frozenBalance.value)}`)
 const headerT = (key: string, fallback: string) => {
   const translated = t(key)
