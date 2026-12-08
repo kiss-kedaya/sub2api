@@ -333,4 +333,28 @@ func TestEasyPayCreatePaymentRejectsUnsafePayURL(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("strips unsafe payurl while preserving usable qrcode", func(t *testing.T) {
+		t.Parallel()
+		provider, _ := newEasyPayMapiStub(t, "",
+			`{"code":1,"trade_no":"TRADE_QR","payurl":"weixin://wxpay/invalid-payurl","qrcode":"weixin://wxpay/bizpayurl?pr=safeQR"}`)
+		resp, err := provider.CreatePayment(context.Background(), payment.CreatePaymentRequest{
+			OrderID:     "sub2-unsafe-payurl-with-qr",
+			Amount:      "1.00",
+			PaymentType: payment.TypeWxpay,
+			Subject:     "Unsafe PayURL With QR",
+		})
+		if err != nil {
+			t.Fatalf("CreatePayment returned unexpected error: %v", err)
+		}
+		if resp.TradeNo != "TRADE_QR" {
+			t.Fatalf("TradeNo = %q, want TRADE_QR", resp.TradeNo)
+		}
+		if resp.PayURL != "" {
+			t.Fatalf("PayURL = %q, want empty when unsafe payurl stripped", resp.PayURL)
+		}
+		if resp.QRCode != "weixin://wxpay/bizpayurl?pr=safeQR" {
+			t.Fatalf("QRCode = %q, want preserved QR code", resp.QRCode)
+		}
+	})
 }

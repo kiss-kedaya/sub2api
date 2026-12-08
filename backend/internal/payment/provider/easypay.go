@@ -51,15 +51,27 @@ func SetAllowPrivateOutboundForTest(allow bool) func() {
 	}
 }
 
-var paymentProviderSafeTransports sync.Map // map[urlvalidator.OutboundPolicy]http.RoundTripper
+var (
+	paymentProviderSafeTransportsMu sync.RWMutex
+	paymentProviderSafeTransports   = make(map[urlvalidator.OutboundPolicy]http.RoundTripper)
+)
 
 func sharedPaymentProviderTransport(policy urlvalidator.OutboundPolicy) http.RoundTripper {
-	if cached, ok := paymentProviderSafeTransports.Load(policy); ok {
-		return cached.(http.RoundTripper)
+	paymentProviderSafeTransportsMu.RLock()
+	if tr, ok := paymentProviderSafeTransports[policy]; ok {
+		paymentProviderSafeTransportsMu.RUnlock()
+		return tr
+	}
+	paymentProviderSafeTransportsMu.RUnlock()
+
+	paymentProviderSafeTransportsMu.Lock()
+	defer paymentProviderSafeTransportsMu.Unlock()
+	if tr, ok := paymentProviderSafeTransports[policy]; ok {
+		return tr
 	}
 	tr := urlvalidator.NewSafeHTTPClient(policy, urlvalidator.HTTPClientOptions{}).Transport
-	actual, _ := paymentProviderSafeTransports.LoadOrStore(policy, tr)
-	return actual.(http.RoundTripper)
+	paymentProviderSafeTransports[policy] = tr
+	return tr
 }
 
 func newPaymentProviderHTTPClient(policy urlvalidator.OutboundPolicy, timeout time.Duration) *http.Client {
@@ -388,14 +400,18 @@ func (e *EasyPay) createAPIPayment(ctx context.Context, req payment.CreatePaymen
 		payURL = resp.PayURL2
 	}
 	base := e.apiBase()
+	resolvedQRCode := resolveEasyPayReturnedRef(base, resp.QRCode)
 	resolvedPayURL, err := validateEasyPayCheckoutURL(resolveEasyPayReturnedRef(base, payURL))
 	if err != nil {
-		return nil, err
+		if strings.TrimSpace(resolvedQRCode) == "" {
+			return nil, err
+		}
+		resolvedPayURL = ""
 	}
 	return &payment.CreatePaymentResponse{
 		TradeNo: resp.TradeNo,
 		PayURL:  resolvedPayURL,
-		QRCode:  resolveEasyPayReturnedRef(base, resp.QRCode),
+		QRCode:  resolvedQRCode,
 	}, nil
 }
 
