@@ -130,6 +130,53 @@
       </div>
     </div>
 
+    <!-- Top-level Unresolved Attempt Recovery Strip (stays accessible even if debt blocks new requests) -->
+    <div
+      v-for="attempt in visibleUnresolvedAttempts"
+      :key="`top-${attempt.key}`"
+      class="flex flex-col gap-2 rounded-xl border border-warning/35 bg-warning/10 p-3.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+      data-testid="panel-unresolved-attempt-banner"
+    >
+      <div class="min-w-0 space-y-0.5">
+        <p class="font-semibold text-highlighted">
+          {{
+            t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedRetryTitle', {
+              amount: formatSubsiteExactUsd(attempt.amount),
+              method:
+                attempt.payout_method === 'usdt'
+                  ? t('subsiteAdmin.finance.withdrawals.applyModal.usdtOptionTitle')
+                  : t('subsiteAdmin.finance.withdrawals.applyModal.alipayOptionTitle'),
+            })
+          }}
+        </p>
+        <p class="text-[11px] leading-relaxed text-muted">
+          {{ t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedRetryDesc') }}
+        </p>
+      </div>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <UButton
+          type="button"
+          size="xs"
+          color="warning"
+          variant="solid"
+          :loading="submittingWithdrawal"
+          :disabled="submittingWithdrawal"
+          :label="t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedRetryButton')"
+          :data-testid="`panel-retry-unresolved-attempt-${attempt.idempotencyKey}`"
+          @click="() => handleRetryUnresolvedAttempt(attempt)"
+        />
+        <UButton
+          type="button"
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          :disabled="submittingWithdrawal"
+          :label="t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedDismissButton')"
+          @click="dismissUnresolvedAttempt(attempt.key)"
+        />
+      </div>
+    </div>
+
     <!-- Section 2: Dual Payout Method Cards -->
     <div
       ref="payoutSectionRef"
@@ -1428,7 +1475,7 @@
 
         <!-- Unresolved Ambiguous-Outcome Recovery Strip (survives subtab unmount & balance drops) -->
         <div
-          v-for="attempt in scopedUnresolvedAttempts"
+          v-for="attempt in visibleUnresolvedAttempts"
           :key="attempt.key"
           class="flex flex-col gap-2 rounded-xl border border-warning/35 bg-warning/10 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
           data-testid="apply-unresolved-attempt-banner"
@@ -1836,6 +1883,7 @@ interface UnresolvedWithdrawalAttempt {
   owner_note: string
   expected_payout_version: string
   idempotencyKey: string
+  dismissed?: boolean
 }
 
 // Module-scoped so unresolved ambiguous-outcome withdrawal retries survive
@@ -2708,8 +2756,14 @@ const scopedUnresolvedAttempts = computed<UnresolvedWithdrawalAttempt[]>(() => {
   return list
 })
 
+const visibleUnresolvedAttempts = computed<UnresolvedWithdrawalAttempt[]>(() =>
+  scopedUnresolvedAttempts.value.filter((item) => !item.dismissed),
+)
+
 function dismissUnresolvedAttempt(key: string) {
-  unresolvedWithdrawalStore.delete(key)
+  const existing = unresolvedWithdrawalStore.get(key)
+  if (!existing) return
+  existing.dismissed = true
   unresolvedAttemptsVersion.value += 1
 }
 const applyForm = reactive<{
@@ -2884,6 +2938,21 @@ async function executeWithdrawalSubmission(payload: {
   idempotencyKey: string
   isUnresolvedRetry?: boolean
 }) {
+  // Reserve the attempt in module-scoped store BEFORE sending the POST so even if
+  // the owner switches finance subtabs while the request is in-flight, the remounted
+  // panel still knows the exact idempotency key and payout snapshot.
+  unresolvedWithdrawalStore.set(payload.intentKey, {
+    key: payload.intentKey,
+    scopeKey: payload.scopeKey,
+    payout_method: payload.payout_method,
+    amount: payload.amount,
+    amountText: payload.amountText,
+    owner_note: payload.owner_note,
+    expected_payout_version: payload.expected_payout_version,
+    idempotencyKey: payload.idempotencyKey,
+    dismissed: false,
+  })
+  unresolvedAttemptsVersion.value += 1
   submittingWithdrawal.value = true
   try {
     const res = await subsiteAdminAPI.createSubsiteWithdrawal({
@@ -2893,9 +2962,10 @@ async function executeWithdrawalSubmission(payload: {
       ...(payload.expected_payout_version ? { expected_payout_version: payload.expected_payout_version } : {}),
       idempotency_key: payload.idempotencyKey,
     })
-    if (isUnmounted) return
+    // Settle shared retry state unconditionally even if the component unmounted mid-flight.
     unresolvedWithdrawalStore.delete(payload.intentKey)
     unresolvedAttemptsVersion.value += 1
+    if (isUnmounted) return
     if (applyIdempotencyIntentKey === payload.intentKey) {
       applyIdempotencyKey.value = ''
       applyIdempotencyIntentKey = ''
@@ -2918,34 +2988,38 @@ async function executeWithdrawalSubmission(payload: {
     emit('overview-changed')
     await loadWithdrawals()
   } catch (error) {
-    if (!isUnmounted && !isStepUpCancelled(error)) {
-      const code = extractErrorCode(error)
-      const status = extractHttpStatus(error)
-      if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED') {
-        unresolvedWithdrawalStore.delete(payload.intentKey)
+    const code = extractErrorCode(error)
+    const status = extractHttpStatus(error)
+    const stepUpCancelled = isStepUpCancelled(error)
+    // Only discard the reserved retry key when the server definitively rejected this intent
+    // (never discard on timeout/5xx/429 rate-limit/408/401/403/423/425 or cancelled step-up).
+    const isDefinitiveClientReject =
+      !stepUpCancelled &&
+      status >= 400 &&
+      status < 500 &&
+      status !== 401 &&
+      status !== 403 &&
+      status !== 408 &&
+      status !== 423 &&
+      status !== 425 &&
+      status !== 429
+    if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED' || isDefinitiveClientReject) {
+      unresolvedWithdrawalStore.delete(payload.intentKey)
+      unresolvedAttemptsVersion.value += 1
+    } else {
+      const existing = unresolvedWithdrawalStore.get(payload.intentKey)
+      if (existing) {
+        existing.dismissed = false
         unresolvedAttemptsVersion.value += 1
+      }
+    }
+    if (!isUnmounted && !stepUpCancelled) {
+      if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED') {
         applyIdempotencyKey.value = newClientID()
         applyIdempotencyIntentKey = ''
         appStore.showError(t('subsiteAdmin.finance.withdrawals.applyModal.errors.payoutChanged'))
         void loadPayoutAccount()
       } else {
-        // Preserve retry identity if server outcome is ambiguous (timeout / network / 5xx).
-        if (!status || status >= 500) {
-          unresolvedWithdrawalStore.set(payload.intentKey, {
-            key: payload.intentKey,
-            scopeKey: payload.scopeKey,
-            payout_method: payload.payout_method,
-            amount: payload.amount,
-            amountText: payload.amountText,
-            owner_note: payload.owner_note,
-            expected_payout_version: payload.expected_payout_version,
-            idempotencyKey: payload.idempotencyKey,
-          })
-          unresolvedAttemptsVersion.value += 1
-        } else if (status >= 400 && status < 500) {
-          unresolvedWithdrawalStore.delete(payload.intentKey)
-          unresolvedAttemptsVersion.value += 1
-        }
         appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
       }
     }

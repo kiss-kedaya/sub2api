@@ -571,8 +571,17 @@ export function consolePreviewPlugin(): Plugin {
         if (req.method === 'GET' && path === '/api/v1/subsite-admin/payout-account/alipay-qr') {
           const ref = api.getSubsitePayoutAlipayQRKey()
           const blob = ref ? alipayQrBlobs.get(ref.blobKey) : undefined
-          if (!blob) {
+          if (!blob || !ref) {
             send(res, 404, { code: 404, message: '尚未上传支付宝收款码' })
+            return
+          }
+          const expectedSha = (url.searchParams.get('sha256') || '').trim().toLowerCase()
+          if (expectedSha && ref.sha256 && expectedSha !== ref.sha256.trim().toLowerCase()) {
+            send(res, 409, {
+              code: 409,
+              reason: 'SUBSITE_PAYOUT_ACCOUNT_CHANGED',
+              message: '收款码已更新，请重新加载',
+            })
             return
           }
           sendPrivateQrImage(res, blob)

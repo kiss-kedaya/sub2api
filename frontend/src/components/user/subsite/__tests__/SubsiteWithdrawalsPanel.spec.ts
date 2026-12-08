@@ -648,9 +648,14 @@ describe('SubsiteWithdrawalsPanel', () => {
     await remounted.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
     await flushPromises()
 
-    // Unresolved $30 attempt survived unmount AND can be retried with its original idempotency key & payout version
+    // Unresolved $30 attempt survived unmount AND stays preserved on 429 rate-limit before succeeding
+    apiMock.createSubsiteWithdrawal.mockRejectedValueOnce({ response: { status: 429, data: { message: 'rate limited' } } })
     const retryBtn = remounted.get(`[data-testid="retry-unresolved-attempt-${unresolvedKey}"]`)
     await retryBtn.trigger('click')
+    await flushPromises()
+    expect(remounted.find(`[data-testid="retry-unresolved-attempt-${unresolvedKey}"]`).exists()).toBe(true)
+
+    await remounted.get(`[data-testid="retry-unresolved-attempt-${unresolvedKey}"]`).trigger('click')
     await flushPromises()
 
     const lastCall = apiMock.createSubsiteWithdrawal.mock.calls.at(-1)?.[0]
