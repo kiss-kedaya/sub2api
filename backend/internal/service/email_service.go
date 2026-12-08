@@ -78,9 +78,14 @@ type PasswordResetTokenData struct {
 }
 
 const (
-	verifyCodeTTL         = 15 * time.Minute
-	verifyCodeCooldown    = 1 * time.Minute
-	maxVerifyCodeAttempts = 5
+	verifyCodeTTL                   = 15 * time.Minute
+	verifyCodeCooldown              = 1 * time.Minute
+	maxVerifyCodeAttempts           = 5
+	subsitePayoutVerifyCodeTTL      = 10 * time.Minute
+	subsitePayoutVerifyCodeCooldown = 1 * time.Minute
+
+	SubsitePayoutVerifyCodeCooldownSeconds = int(subsitePayoutVerifyCodeCooldown / time.Second)
+	SubsitePayoutVerifyCodeTTLSeconds      = int(subsitePayoutVerifyCodeTTL / time.Second)
 
 	// Password reset token settings
 	passwordResetTokenTTL = 30 * time.Minute
@@ -303,6 +308,26 @@ func (s *EmailService) getPlatformSMTPConfig(ctx context.Context) (*SMTPConfig, 
 		return effective[0].toSMTPConfig(snap.primary), nil
 	}
 	return nil, ErrEmailNotConfigured
+}
+
+// IsPlatformEmailDeliveryConfigured reports whether at least one platform email
+// delivery channel (primary SMTP, enabled SMTP relay, or Cloudflare auth relay)
+// is configured and usable for sending verification codes.
+func (s *EmailService) IsPlatformEmailDeliveryConfigured(ctx context.Context) bool {
+	if s == nil || s.cache == nil {
+		return false
+	}
+	if s.settingRepo == nil {
+		return s.notificationEmailService != nil
+	}
+	snap, err := s.getPlatformSMTPPool(WithoutSubsiteTenant(ctx))
+	if err != nil || snap == nil {
+		return false
+	}
+	if snap.primary != nil && strings.TrimSpace(snap.primary.Host) != "" {
+		return true
+	}
+	return len(buildEffectiveSMTPRelays(snap, true)) > 0
 }
 
 // SendEmail 发送邮件（使用数据库中保存的配置；平台默认路径走多 SMTP 中继池调度与自动故障转移）
@@ -715,10 +740,102 @@ type verificationCodeAtomicConsumer interface {
 
 // VerifyCode 验证验证码
 func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error {
+	return s.verifyCodeWithCacheKey(ctx, email, email, code)
+}
+
+func subsitePayoutVerifyCodeCacheKey(userID int64, email string) string {
+	return "subsite_payout:" + strconv.FormatInt(userID, 10) + ":" + strings.ToLower(strings.TrimSpace(email))
+}
+
+// SendSubsitePayoutVerifyCode sends a 6-digit email verification code bound to
+// the owner's userID and email using a purpose-isolated Redis cache key so
+// registration/login codes cannot be replayed against payout mutations.
+func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID int64, email, siteName string, locale ...string) error {
+	if s == nil || s.cache == nil {
+		return ErrEmailNotConfigured
+	}
+	cleanEmail := strings.TrimSpace(email)
+	if userID <= 0 || cleanEmail == "" {
+		return ErrSubsitePayoutEmailUnavailable
+	}
+	cacheKey := subsitePayoutVerifyCodeCacheKey(userID, cleanEmail)
+
+	existing, err := s.cache.GetVerificationCode(ctx, cacheKey)
+	if err == nil && existing != nil {
+		if time.Since(existing.CreatedAt) < subsitePayoutVerifyCodeCooldown {
+			return ErrVerifyCodeTooFrequent
+		}
+	}
+
+	code, err := s.GenerateVerifyCode()
+	if err != nil {
+		return fmt.Errorf("generate code: %w", err)
+	}
+
+	now := time.Now()
+	data := &VerificationCodeData{
+		Code:      code,
+		Attempts:  0,
+		CreatedAt: now,
+		ExpiresAt: now.Add(subsitePayoutVerifyCodeTTL),
+	}
+	if err := s.cache.SetVerificationCode(ctx, cacheKey, data, subsitePayoutVerifyCodeTTL); err != nil {
+		return fmt.Errorf("save verify code: %w", err)
+	}
+
+	fallbackSiteName := strings.TrimSpace(siteName)
+	if fallbackSiteName == "" {
+		fallbackSiteName = resolveMainSiteNameFromRepo(WithoutSubsiteTenant(ctx), s.settingRepo)
+	}
+	if fallbackSiteName == "" {
+		fallbackSiteName = defaultSiteName
+	}
+
+	expiresMinutes := int(subsitePayoutVerifyCodeTTL / time.Minute)
+	sendCtx := WithCloudflareEligibleEmail(WithoutSubsiteTenant(ctx))
+	if _, err := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
+		Event:          NotificationEmailEventAuthVerifyCode,
+		Locale:         firstEmailLocale(locale),
+		RecipientEmail: cleanEmail,
+		RecipientName:  emailRecipientName(cleanEmail),
+		Variables: map[string]string{
+			"verification_code":  code,
+			"expires_in_minutes": strconv.Itoa(expiresMinutes),
+		},
+	}, templatedEmailFallback{
+		LogMsg: "failed to send templated subsite payout verification email, falling back to legacy template",
+		Build: func() (string, string) {
+			return fmt.Sprintf("[%s] Payout Security Verification Code", sanitizeEmailHeader(fallbackSiteName)),
+				s.buildVerifyCodeEmailBodyWithMinutes(code, fallbackSiteName, expiresMinutes)
+		},
+	}); err != nil {
+		_ = s.cache.DeleteVerificationCode(ctx, cacheKey)
+		return fmt.Errorf("send email: %w", err)
+	}
+
+	return nil
+}
+
+// VerifySubsitePayoutCode verifies and atomically consumes a subsite payout
+// verification code bound to userID + email.
+func (s *EmailService) VerifySubsitePayoutCode(ctx context.Context, userID int64, email, code string) error {
+	if s == nil || s.cache == nil {
+		return ErrEmailNotConfigured
+	}
+	cleanEmail := strings.TrimSpace(email)
+	cleanCode := strings.TrimSpace(code)
+	if userID <= 0 || cleanEmail == "" || cleanCode == "" {
+		return ErrInvalidVerifyCode
+	}
+	cacheKey := subsitePayoutVerifyCodeCacheKey(userID, cleanEmail)
+	return s.verifyCodeWithCacheKey(ctx, cacheKey, cleanEmail, cleanCode)
+}
+
+func (s *EmailService) verifyCodeWithCacheKey(ctx context.Context, cacheKey, logEmail, code string) error {
 	if atomic, ok := s.cache.(verificationCodeAtomicConsumer); ok {
-		status, _, err := atomic.ConsumeVerificationCode(ctx, email, code, maxVerifyCodeAttempts)
+		status, _, err := atomic.ConsumeVerificationCode(ctx, cacheKey, code, maxVerifyCodeAttempts)
 		if err != nil {
-			slog.Error("failed to consume verification code", "email", logredact.MaskEmail(email), "error", err)
+			slog.Error("failed to consume verification code", "email", logredact.MaskEmail(logEmail), "error", err)
 			return ErrInvalidVerifyCode
 		}
 		switch status {
@@ -730,7 +847,7 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 			return ErrInvalidVerifyCode
 		}
 	}
-	data, err := s.cache.GetVerificationCode(ctx, email)
+	data, err := s.cache.GetVerificationCode(ctx, cacheKey)
 	if err != nil || data == nil {
 		return ErrInvalidVerifyCode
 	}
@@ -747,8 +864,8 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 		if remaining <= 0 {
 			return ErrInvalidVerifyCode
 		}
-		if err := s.cache.SetVerificationCode(ctx, email, data, remaining); err != nil {
-			slog.Error("failed to update verification attempt count", "email", logredact.MaskEmail(email), "error", err)
+		if err := s.cache.SetVerificationCode(ctx, cacheKey, data, remaining); err != nil {
+			slog.Error("failed to update verification attempt count", "email", logredact.MaskEmail(logEmail), "error", err)
 		}
 		if data.Attempts >= maxVerifyCodeAttempts {
 			return ErrVerifyCodeMaxAttempts
@@ -757,14 +874,21 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 	}
 
 	// 验证成功，删除验证码
-	if err := s.cache.DeleteVerificationCode(ctx, email); err != nil {
-		slog.Error("failed to delete verification code after success", "email", logredact.MaskEmail(email), "error", err)
+	if err := s.cache.DeleteVerificationCode(ctx, cacheKey); err != nil {
+		slog.Error("failed to delete verification code after success", "email", logredact.MaskEmail(logEmail), "error", err)
 	}
 	return nil
 }
 
 // buildVerifyCodeEmailBody 构建验证码邮件HTML内容
 func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
+	return s.buildVerifyCodeEmailBodyWithMinutes(code, siteName, int(verifyCodeTTL/time.Minute))
+}
+
+func (s *EmailService) buildVerifyCodeEmailBodyWithMinutes(code, siteName string, expiresMinutes int) string {
+	if expiresMinutes <= 0 {
+		expiresMinutes = int(verifyCodeTTL / time.Minute)
+	}
 	return fmt.Sprintf(`
 <!DOCTYPE html>
 <html>
@@ -790,7 +914,7 @@ func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
             <p style="font-size: 18px; color: #333;">Your verification code is:</p>
             <div class="code">%s</div>
             <div class="info">
-                <p>This code will expire in <strong>15 minutes</strong>.</p>
+                <p>This code will expire in <strong>%d minutes</strong>.</p>
                 <p>If you did not request this code, please ignore this email.</p>
             </div>
         </div>
@@ -800,7 +924,7 @@ func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
     </div>
 </body>
 </html>
-`, html.EscapeString(siteName), code)
+`, html.EscapeString(siteName), code, expiresMinutes)
 }
 
 // TestSMTPConnectionWithConfig 使用指定配置测试SMTP连接。

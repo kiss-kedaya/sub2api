@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { deflateSync } from 'node:zlib'
 import vue from '@vitejs/plugin-vue'
 import ui from '@nuxt/ui/vite'
 import type { InlineConfig, Plugin } from 'vite'
@@ -33,6 +34,220 @@ import { createMockApi, PreviewError } from './mock-api'
 export const PREVIEW_MODE = 'console-preview'
 const BODY_LIMIT = 64 * 1024
 const TICKET_UPLOAD_LIMIT = 5 * 1024 * 1024
+const ALIPAY_QR_UPLOAD_LIMIT = 2 * 1024 * 1024
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+    }
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii')
+  const lenBuf = Buffer.alloc(4)
+  lenBuf.writeUInt32BE(data.length, 0)
+  const crcBuf = Buffer.alloc(4)
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0)
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf])
+}
+
+/**
+ * Generates a crisp deterministic 240x240 QR-code-style PNG buffer for local console preview
+ * so Alipay payout QR cards and admin manual-payout review modals render cleanly in Light & Dark themes.
+ */
+function generateDemoQrPng(seed: string): Buffer {
+  const modules = 30
+  const scale = 8
+  const size = modules * scale
+  const grid: Array<'w' | 'k' | 'b'> = new Array(modules * modules).fill('w')
+  const setCell = (r: number, c: number, color: 'w' | 'k' | 'b') => {
+    if (r >= 0 && r < modules && c >= 0 && c < modules) {
+      grid[r * modules + c] = color
+    }
+  }
+  const drawFinder = (top: number, left: number) => {
+    for (let dr = -1; dr <= 7; dr++) {
+      for (let dc = -1; dc <= 7; dc++) {
+        const r = top + dr
+        const c = left + dc
+        if (dr === -1 || dr === 7 || dc === -1 || dc === 7) {
+          setCell(r, c, 'w')
+        } else if (dr === 0 || dr === 6 || dc === 0 || dc === 6) {
+          setCell(r, c, 'k')
+        } else if (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4) {
+          setCell(r, c, 'k')
+        } else {
+          setCell(r, c, 'w')
+        }
+      }
+    }
+  }
+
+  // Deterministic pseudo-random data modules inside the 26x26 matrix (2-module white quiet zone)
+  const digest = createHash('sha256').update(seed).digest()
+  for (let r = 2; r < modules - 2; r++) {
+    for (let c = 2; c < modules - 2; c++) {
+      const idx = (r * 31 + c * 17) & 31
+      const bit = (digest[idx] >>> ((r + c) & 7)) & 1
+      setCell(r, c, bit ? 'k' : 'w')
+    }
+  }
+
+  // Timing patterns
+  for (let i = 10; i < modules - 10; i++) {
+    setCell(8, i, i % 2 === 0 ? 'k' : 'w')
+    setCell(i, 8, i % 2 === 0 ? 'k' : 'w')
+  }
+
+  // Finder patterns (TL, TR, BL)
+  drawFinder(2, 2)
+  drawFinder(2, modules - 9)
+  drawFinder(modules - 9, 2)
+
+  // Bottom-right alignment pattern (5x5)
+  for (let dr = 0; dr < 5; dr++) {
+    for (let dc = 0; dc < 5; dc++) {
+      const border = dr === 0 || dr === 4 || dc === 0 || dc === 4
+      const center = dr === 2 && dc === 2
+      setCell(modules - 9 + dr, modules - 9 + dc, border || center ? 'k' : 'w')
+    }
+  }
+
+  // Center Alipay-blue badge with white quiet frame
+  for (let r = 11; r <= 18; r++) {
+    for (let c = 11; c <= 18; c++) {
+      const isFrame = r === 11 || r === 18 || c === 11 || c === 18
+      setCell(r, c, isFrame ? 'w' : 'b')
+    }
+  }
+  // Clean white cross/bar glyph inside the blue badge
+  for (let c = 13; c <= 16; c++) setCell(13, c, 'w')
+  for (let r = 13; r <= 16; r++) setCell(r, 14, 'w')
+  setCell(15, 15, 'w')
+  setCell(16, 16, 'w')
+
+  const raw = Buffer.alloc(size * (1 + size * 3))
+  for (let y = 0; y < size; y++) {
+    const rowOffset = y * (1 + size * 3)
+    raw[rowOffset] = 0 // filter None
+    const mr = Math.floor(y / scale)
+    for (let x = 0; x < size; x++) {
+      const mc = Math.floor(x / scale)
+      const cell = grid[mr * modules + mc]
+      const px = rowOffset + 1 + x * 3
+      if (cell === 'k') {
+        raw[px] = 0x11
+        raw[px + 1] = 0x18
+        raw[px + 2] = 0x27
+      } else if (cell === 'b') {
+        raw[px] = 0x16
+        raw[px + 1] = 0x77
+        raw[px + 2] = 0xff
+      } else {
+        raw[px] = 0xff
+        raw[px + 1] = 0xff
+        raw[px + 2] = 0xff
+      }
+    }
+  }
+
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // RGB
+  ihdr[10] = 0
+  ihdr[11] = 0
+  ihdr[12] = 0
+
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+function parseMultipartForm(
+  raw: Buffer,
+  contentType: string,
+): {
+  fields: Record<string, string>
+  file: { fileName: string; mime: string; data: Buffer } | null
+} {
+  const match = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i)
+  const boundary = match?.[1] || match?.[2]
+  if (!boundary) throw new PreviewError(400, '缺少 multipart boundary')
+  const marker = Buffer.from(`--${boundary}`)
+  const fields: Record<string, string> = {}
+  let file: { fileName: string; mime: string; data: Buffer } | null = null
+
+  let pos = raw.indexOf(marker)
+  if (pos < 0) throw new PreviewError(400, '无效的 multipart 请求体')
+
+  while (pos >= 0) {
+    const afterMarker = pos + marker.length
+    if (raw.subarray(afterMarker, afterMarker + 2).toString('ascii') === '--') break
+    const headerStart = afterMarker + (raw.subarray(afterMarker, afterMarker + 2).toString('ascii') === '\r\n' ? 2 : 0)
+    const sep = raw.indexOf(Buffer.from('\r\n\r\n'), headerStart)
+    if (sep < 0) break
+    const nextPos = raw.indexOf(Buffer.from(`\r\n--${boundary}`), sep + 4)
+    const bodyEnd = nextPos >= 0 ? nextPos : raw.length
+    const headersText = raw.subarray(headerStart, sep).toString('utf8')
+    const bodyBuf = raw.subarray(sep + 4, bodyEnd)
+
+    const fieldNameMatch = headersText.match(/name="([^"]+)"/i)
+    const fileNameMatch = headersText.match(/filename="([^"]*)"/i)
+    const mimeMatch = headersText.match(/content-type:\s*([^\r\n;]+)/i)
+    const fieldName = fieldNameMatch?.[1] || ''
+    if (fileNameMatch || fieldName === 'file') {
+      file = {
+        fileName: fileNameMatch?.[1] || 'alipay-qr.png',
+        mime: (mimeMatch?.[1] || 'image/png').trim().toLowerCase(),
+        data: Buffer.from(bodyBuf),
+      }
+    } else if (fieldName) {
+      fields[fieldName] = bodyBuf.toString('utf8')
+    }
+    pos = nextPos >= 0 ? nextPos + 2 : -1
+  }
+
+  return { fields, file }
+}
+
+function extensionForImageMime(mime: string): string {
+  if (mime === 'image/jpeg') return 'jpg'
+  if (mime === 'image/webp') return 'webp'
+  if (mime === 'image/gif') return 'gif'
+  return 'png'
+}
+
+function sendPrivateQrImage(res: ServerResponse, blob: { contentType: string; data: Buffer }) {
+  const ext = extensionForImageMime(blob.contentType)
+  res.writeHead(200, {
+    'Content-Type': blob.contentType,
+    'Cache-Control': 'private, no-store',
+    Vary: 'Authorization, Cookie',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Content-Disposition': `inline; filename="alipay-qr.${ext}"`,
+  })
+  res.end(blob.data)
+}
 
 // Real bundled WebP screenshot (with valid PNG fallback) for seeded demo ticket attachment preview.
 const DEMO_TICKET_IMAGE = (() => {
@@ -111,6 +326,12 @@ export function consolePreviewPlugin(): Plugin {
   let nextAttachmentId = 502
   const ticketAttachmentBlobs = new Map<number, { contentType: string; data: Buffer }>([
     [501, DEMO_TICKET_IMAGE],
+  ])
+  let nextAlipayQrSeq = 1
+  const alipayQrBlobs = new Map<string, { contentType: string; data: Buffer }>([
+    ['seed-alipay-qr-current', { contentType: 'image/png', data: generateDemoQrPng('subsite-101-current-qr') }],
+    ['seed-alipay-qr-7101', { contentType: 'image/png', data: generateDemoQrPng('subsite-101-withdrawal-7101') }],
+    ['seed-alipay-qr-7105', { contentType: 'image/png', data: generateDemoQrPng('subsite-101-withdrawal-7105') }],
   ])
   let active = false
   return {
@@ -284,6 +505,90 @@ export function consolePreviewPlugin(): Plugin {
             'Cache-Control': 'no-store',
           })
           res.end(csv)
+          return
+        }
+        if (req.method === 'POST' && path === '/api/v1/subsite-admin/payout-account/alipay-qr') {
+          void (async () => {
+            try {
+              const ct = String(req.headers['content-type'] || '')
+              if (!ct.toLowerCase().startsWith('multipart/form-data')) {
+                throw new PreviewError(415, '收款码上传仅接受 multipart/form-data')
+              }
+              const chunks: Buffer[] = []
+              let size = 0
+              for await (const chunk of req) {
+                size += Buffer.byteLength(chunk)
+                if (size > ALIPAY_QR_UPLOAD_LIMIT) {
+                  throw new PreviewError(413, '收款码图片不能超过 2MB')
+                }
+                chunks.push(Buffer.from(chunk))
+              }
+              const parsed = parseMultipartForm(Buffer.concat(chunks), ct)
+              if (!parsed.file || parsed.file.data.length === 0) {
+                throw new PreviewError(400, '请上传有效的收款码图片文件', 'FILE_REQUIRED')
+              }
+              const headAscii = parsed.file.data.subarray(0, 64).toString('utf8').trimStart().toLowerCase()
+              if (
+                parsed.file.mime.includes('svg') ||
+                parsed.file.fileName.toLowerCase().endsWith('.svg') ||
+                headAscii.startsWith('<svg') ||
+                headAscii.startsWith('<?xml')
+              ) {
+                throw new PreviewError(400, '出于安全原因禁止上传 SVG 图片，请上传 PNG/JPG/WebP/GIF', 'SVG_FORBIDDEN')
+              }
+              const allowedMimes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+              if (!allowedMimes.includes(parsed.file.mime)) {
+                throw new PreviewError(400, '仅支持 PNG、JPEG、WebP 或 GIF 图片格式', 'UNSUPPORTED_IMAGE_FORMAT')
+              }
+              const sha256 = createHash('sha256').update(parsed.file.data).digest('hex')
+              const blobKey = `uploaded-alipay-qr-${nextAlipayQrSeq++}`
+              const updated = api.uploadSubsitePayoutAlipayQR({
+                mime: parsed.file.mime,
+                sha256,
+                width: 240,
+                height: 240,
+                alipay_account_name: parsed.fields.alipay_account_name,
+                verify_method: parsed.fields.verify_method || '',
+                verify_code: parsed.fields.verify_code || '',
+                blobKey,
+              })
+              alipayQrBlobs.set(blobKey, { contentType: parsed.file.mime, data: parsed.file.data })
+              send(res, 200, { code: 0, message: '本地演示数据', data: updated })
+            } catch (error) {
+              const status = error instanceof PreviewError ? error.status : 500
+              const payload: Record<string, unknown> = {
+                code: status,
+                message: error instanceof PreviewError ? error.message : '演示收款码上传失败',
+              }
+              if (error instanceof PreviewError && error.reason) {
+                payload.reason = error.reason
+              }
+              send(res, status, payload)
+            }
+          })()
+          return
+        }
+        if (req.method === 'GET' && path === '/api/v1/subsite-admin/payout-account/alipay-qr') {
+          const ref = api.getSubsitePayoutAlipayQRKey()
+          const blob = ref ? alipayQrBlobs.get(ref.blobKey) : undefined
+          if (!blob) {
+            send(res, 404, { code: 404, message: '尚未上传支付宝收款码' })
+            return
+          }
+          sendPrivateQrImage(res, blob)
+          return
+        }
+        const withdrawalQrMatch = path.match(/^\/api\/v1\/(admin\/subsites|subsite-admin)\/withdrawals\/(\d+)\/alipay-qr$/)
+        if (req.method === 'GET' && withdrawalQrMatch) {
+          const isAdmin = withdrawalQrMatch[1] === 'admin/subsites'
+          const withdrawalId = Number(withdrawalQrMatch[2])
+          const ref = api.getSubsiteWithdrawalAlipayQRKey(withdrawalId, isAdmin)
+          const blob = ref ? alipayQrBlobs.get(ref.blobKey) : undefined
+          if (!blob) {
+            send(res, 404, { code: 404, message: '该提现记录无支付宝收款码快照' })
+            return
+          }
+          sendPrivateQrImage(res, blob)
           return
         }
         const subsiteTestMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/test$/)

@@ -5,6 +5,7 @@ export default {
     tabs: {
       subsites: 'Subsites & Domains',
       applications: 'Applications',
+      withdrawals: 'Withdrawals',
       groups: 'Groups',
       selfOperated: 'Self-Operated',
       ledger: 'Ledger',
@@ -12,16 +13,18 @@ export default {
     },
     selfApplyConfig: {
       title: 'Self-Service Application Rules',
-      description: 'Configure main-site subsite self-application toggle, instant auto-approval, and the either-or threshold (cumulative recharge waiver vs balance fee).',
+      description: 'Configure main-site subsite self-application toggle, instant auto-approval, onboarding thresholds, and minimum subsite commission withdrawal amount.',
       enabledLabel: 'Allow Self-Application',
       autoApproveLabel: 'Auto-Approve on Submit',
       autoApproveOnBadge: 'Auto-Approve · Instant',
       autoApproveOffBadge: 'Manual Review',
       minTotalRechargedLabel: 'Free Threshold (Cumulative Recharge $)',
       balanceFeeLabel: 'Fallback Balance Fee ($)',
+      minWithdrawalAmountLabel: 'Min Withdrawal Amount ($)',
       save: 'Save Rules',
       saveSuccess: 'Self-application rules updated',
-      validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000'
+      validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000',
+      minWithdrawalValidationError: 'Minimum withdrawal amount must be a number between 1 and 100,000'
     },
     cnameConfig: {
       title: 'CNAME Target',
@@ -376,6 +379,125 @@ export default {
         confirmEnable: 'Confirm Enable',
         confirmDisable: 'Confirm Disable',
         success: 'Self-operated resource status updated'
+      }
+    },
+    withdrawals: {
+      empty: 'No subsite withdrawal requests yet.',
+      kpi: {
+        pending: 'Pending Review',
+        approved: 'Approved · Awaiting Payout',
+        obligation: 'Total Pending Obligation',
+        paidTotal: 'Total Paid Out',
+        pendingCount: '{count} pending',
+        approvedCount: '{count} awaiting payout',
+        obligationCount: '{count} awaiting manual payout',
+        paidHint: 'Cumulative completed payouts'
+      },
+      filters: {
+        statusAll: 'All Statuses',
+        methodAll: 'All Payout Methods',
+        subsiteIdPlaceholder: 'Subsite ID',
+        searchPlaceholder: 'Search request no, subsite, owner email, or address...',
+        reset: 'Reset Filters',
+        emptyFiltered: 'No withdrawal requests match the current filters'
+      },
+      statuses: {
+        pending: 'Pending',
+        approved: 'Awaiting Payout',
+        paid: 'Paid',
+        rejected: 'Rejected',
+        cancelled: 'Cancelled'
+      },
+      methods: {
+        usdt: 'USDT On-Chain',
+        alipay: 'Alipay QR Code'
+      },
+      networks: {
+        trc20: 'TRC20',
+        erc20: 'ERC20',
+        bep20: 'BEP20',
+        polygon: 'Polygon',
+        solana: 'Solana'
+      },
+      networkFullNames: {
+        trc20: 'TRC20 (TRON)',
+        erc20: 'ERC20 (Ethereum)',
+        bep20: 'BEP20 (BNB Smart Chain)',
+        polygon: 'Polygon (PoS)',
+        solana: 'Solana (SPL)'
+      },
+      columns: {
+        request: 'Request & Time',
+        subsite: 'Subsite & Owner',
+        amount: 'Amount',
+        payout: 'Payout Snapshot',
+        status: 'Status',
+        actions: 'Actions'
+      },
+      actions: {
+        reviewAndPay: 'Review / Pay',
+        viewDetails: 'Details',
+        scanOrView: 'Scan / View',
+        copyRequestNo: 'Copy request number',
+        copyAddress: 'Copy Address',
+        copyReference: 'Copy Reference',
+        copySha256: 'Copy SHA-256',
+        copied: 'Copied',
+        downloadQr: 'Download Original',
+        retryQr: 'Retry'
+      },
+      modal: {
+        titleReview: 'Withdrawal Review & Manual Payout',
+        titleDetail: 'Withdrawal Request Details',
+        amountLabel: 'Payout Amount',
+        submittedAt: 'Submitted {time}',
+        snapshotTitle: 'Locked Payout Snapshot',
+        snapshotImmutableHint: 'Captured on submission; immune to later account edits',
+        usdtChainWarningTitle: 'Verify Network Before Sending: {network}',
+        usdtChainWarningDesc: 'Always verify the exact chain network before sending funds. Transfers on the wrong network are irreversible.',
+        usdtAddressLabel: 'Destination Wallet Address',
+        usdtLabelField: 'Wallet Label',
+        alipayRecipientLabel: 'Recipient Name / Note',
+        alipayRecipientFallback: 'No recipient name provided',
+        alipayShaLabel: 'Original SHA-256 Fingerprint',
+        alipayScanHint: 'Scan the QR code above with Alipay to complete the manual transfer, then record the reference number and mark as paid.',
+        alipayQrAlt: 'Alipay payout QR snapshot',
+        alipayQrMissing: 'No Alipay QR image snapshot attached to this request',
+        alipayQrLoadError: 'Failed to load QR image. Please retry.',
+        ownerNoteLabel: 'Owner Note',
+        actionSectionTitle: 'Review & Payout Actions',
+        modePayPending: 'Approve & Mark Paid',
+        modePayApproved: 'Confirm Manual Payout',
+        modeApproveOnly: 'Approve Only (Pay Later)',
+        modeReject: 'Reject & Refund Commission',
+        modePayPendingDesc: 'One-step completion after sending funds manually: approves the request, marks it paid, and moves frozen funds to total withdrawn.',
+        modePayApprovedDesc: 'Confirm manual transfer completion and record the transaction hash or transfer reference.',
+        modeApproveOnlyDesc: 'Moves the request to the Awaiting Payout queue so the owner cannot cancel while finance prepares the transfer.',
+        rejectWarning: 'Rejecting immediately refunds the frozen withdrawal amount back to the subsite available commission (offsetting any debt balance first).',
+        payoutReferenceLabel: 'Payout Reference / On-Chain TxHash (Recommended)',
+        payoutReferencePlaceholder: 'e.g. On-chain TxHash or Alipay transfer reference for owner reconciliation',
+        adminNoteLabel: 'Internal Admin Note (Optional)',
+        adminNotePlaceholder: 'Internal note visible only to administrators',
+        rejectReasonLabel: 'Rejection Reason (Required, Visible to Owner)',
+        rejectReasonPlaceholder: 'Explain why this withdrawal is rejected (e.g. unreadable QR image or address mismatch)',
+        rejectReasonRequired: 'Please enter a rejection reason before submitting',
+        confirmApproveAndPay: 'Approve & Mark Paid',
+        confirmMarkPaid: 'Confirm Paid',
+        confirmApproveOnly: 'Confirm Approval',
+        confirmReject: 'Reject & Refund',
+        auditTitle: 'Review & Settlement Trail',
+        reviewedBy: 'Reviewed By',
+        reviewedAt: 'Reviewed At',
+        paidBy: 'Paid Confirmed By',
+        paidAt: 'Paid At',
+        payoutReferenceValue: 'Payout Reference / TxHash',
+        adminNoteValue: 'Admin Note',
+        rejectReasonValue: 'Rejection Reason',
+        noReference: 'No reference recorded',
+        approveSuccess: 'Withdrawal approved and queued for manual payout',
+        approveAndPaySuccess: 'Withdrawal approved and marked as paid',
+        markPaidSuccess: 'Withdrawal marked as paid',
+        rejectSuccess: 'Withdrawal rejected and commission refunded to subsite wallet'
       }
     }
   }

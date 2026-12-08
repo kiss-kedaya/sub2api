@@ -808,6 +808,7 @@ const (
 	SettingKeySubsiteApplyAutoApprove       = "subsite_apply_auto_approve"
 	SettingKeySubsiteApplyMinTotalRecharged = "subsite_apply_min_total_recharged"
 	SettingKeySubsiteApplyBalanceFee        = "subsite_apply_balance_fee"
+	SettingKeySubsiteMinWithdrawalAmount    = "subsite_min_withdrawal_amount"
 )
 
 const (
@@ -815,6 +816,9 @@ const (
 	SubsiteDefaultApplyAutoApprove       = true
 	SubsiteDefaultApplyMinTotalRecharged = 1000.0
 	SubsiteDefaultApplyBalanceFee        = 188.0
+	SubsiteDefaultMinWithdrawalAmount    = 10.0
+	SubsiteMinWithdrawalAmountMin        = 1.0
+	SubsiteMinWithdrawalAmountMax        = 100000.0
 )
 
 // Teams feature flag key and default.
