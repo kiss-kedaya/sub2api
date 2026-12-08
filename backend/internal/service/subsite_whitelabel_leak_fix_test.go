@@ -112,7 +112,9 @@ func TestSubsiteWhiteLabel_PasskeyDisabledOnActiveSubsite(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, enabledMain)
 
-	// Active subsite (even a subdomain matching RPID) must disable Passkey.
+	// Active subsite (even a subdomain matching RPID) must keep global PasskeyEnabled
+	// intact (preventing 2FA factor downgrades for admins/main-site users) while
+	// marking PasskeyUsableForRequest strictly false so zero main-site rpId is emitted.
 	subCtx := WithSubsiteTenant(context.Background(), &SubsiteTenant{
 		ID:           55,
 		Status:       SubsiteStatusActive,
@@ -121,7 +123,7 @@ func TestSubsiteWhiteLabel_PasskeyDisabledOnActiveSubsite(t *testing.T) {
 	})
 	enabledSub, err := settingSvc.PasskeyEnabled(subCtx)
 	require.NoError(t, err)
-	require.False(t, enabledSub)
+	require.True(t, enabledSub)
 
 	usableSub, err := settingSvc.PasskeyUsableForRequest(subCtx, "sub.main.example.com", "https://sub.main.example.com")
 	require.NoError(t, err)

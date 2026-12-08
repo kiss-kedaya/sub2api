@@ -936,7 +936,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
-	// 5. PasskeyHandler.FinishLogin on active subsite
+	// 5. PasskeyHandler.FinishLogin on active subsite fails closed before verifying any credential
 	pkOpts, pkChallenge, err := discoverablePasskeys.BeginLogin(ctx)
 	require.NoError(t, err)
 	pkAssertion := passkeyFixture.signAssertionJSON(t, pkOpts)
@@ -950,7 +950,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	passkeyHandler.FinishLogin(c)
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "PASSKEY_DISABLED")
 
 	// 6. AuthHandler.IssueSubsiteOAuthTicket rejects admin user
 	w = httptest.NewRecorder()
