@@ -98,6 +98,52 @@ func isGinClientStreamDisconnect(c *gin.Context, clientDisconnected, watchGone b
 	return isClientStreamDisconnect(ginRequestContext(c), c, clientDisconnected, watchGone)
 }
 
+// IsClientContextEnded reports whether either the caller execution context or
+// the Gin HTTP request context has terminated.
+func IsClientContextEnded(ctx context.Context, c *gin.Context) bool {
+	return isClientContextEnded(ctx, c)
+}
+
+// IsGinClientContextEnded is the Gin-only sibling of IsClientContextEnded for
+// call sites that do not carry a separate context.Context.
+func IsGinClientContextEnded(c *gin.Context) bool {
+	return isClientContextEnded(ginRequestContext(c), c)
+}
+
+// IsClientContextErrorMatch reports whether err matches a confirmed client
+// context termination (never trusting bare context.Canceled or
+// context.DeadlineExceeded surfaced by an upstream transport while the client
+// is still attached, and never cross-matching a client deadline against an
+// upstream cancellation or vice versa).
+func IsClientContextErrorMatch(ctx context.Context, c *gin.Context, err error) bool {
+	return isClientContextErrorMatch(ctx, c, err)
+}
+
+// IsGinClientContextErrorMatch is the Gin-only sibling of
+// IsClientContextErrorMatch for call sites that do not carry a separate ctx.
+func IsGinClientContextErrorMatch(c *gin.Context, err error) bool {
+	return isGinClientContextErrorMatch(c, err)
+}
+
+// IsClientStreamDisconnect reports whether an incomplete stream ended because
+// the downstream client departed.
+func IsClientStreamDisconnect(ctx context.Context, c *gin.Context, clientDisconnected, watchGone bool) bool {
+	return isClientStreamDisconnect(ctx, c, clientDisconnected, watchGone)
+}
+
+// IsGinClientStreamDisconnect is the Gin-only sibling of
+// IsClientStreamDisconnect for call sites that do not carry a separate ctx.
+func IsGinClientStreamDisconnect(c *gin.Context, clientDisconnected, watchGone bool) bool {
+	return isGinClientStreamDisconnect(c, clientDisconnected, watchGone)
+}
+
+// NormalizeNonClientCancelError strips the context.Canceled error chain from a
+// non-client upstream cancellation error and replaces it with
+// ErrUpstreamContextCanceled.
+func NormalizeNonClientCancelError(err error) error {
+	return normalizeNonClientCancelError(err)
+}
+
 // normalizeNonClientCancelError strips the context.Canceled error chain from a
 // non-client upstream cancellation error and replaces it with
 // ErrUpstreamContextCanceled so downstream handlers and failover logic never

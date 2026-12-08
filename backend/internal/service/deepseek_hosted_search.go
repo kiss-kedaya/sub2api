@@ -147,9 +147,18 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 	// What the client has been sent so far, SSE heartbeats not counted. The handler fails over only while this
 	// is unchanged, so nothing here may change it before the hosted layer has produced something.
 	writtenAtEntry := OpenAICompactKeepaliveAdjustedWrittenSize(c)
+	clientContextErr := func() error {
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ginRequestContext(c).Err()
+	}
 	fail := func(cause error) (*OpenAIForwardResult, bool, error) {
-		if ctx.Err() != nil {
+		if isClientContextEnded(ctx, c) {
 			state.clientDisconnected = true
+		}
+		if !state.clientDisconnected {
+			cause = normalizeNonClientCancelError(cause)
 		}
 		if cause != nil && !state.clientDisconnected && state.attempted == 0 && state.sequence == 0 &&
 			OpenAICompactKeepaliveAdjustedWrittenSize(c) == writtenAtEntry {
@@ -195,7 +204,7 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 	}
 	request := prepared
 	for round := 0; round <= deepSeekHostedMaxRounds; round++ {
-		if err := ctx.Err(); err != nil {
+		if err := clientContextErr(); err != nil {
 			return fail(err)
 		}
 		shadow := c.Copy()
@@ -217,10 +226,11 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 			errors.As(forwardErr, &failover) && failover.IsUpstreamWaitLimit() {
 			state.nonBillableUpstreamError = true
 		}
-		if writer.err != nil && !state.clientDisconnected && ctx.Err() == nil && result != nil && result.ClientDisconnect {
+		if !isClientStreamDisconnect(ctx, c, state.clientDisconnected, false) && result != nil && result.ClientDisconnect {
 			// The ordinary streaming forwarder sees a Write error for both a
-			// closed socket and this writer's protocol validation. Only the former
-			// is a client disconnect; retain the provider failure attribution.
+			// closed socket and this writer's protocol validation (or a
+			// non-client cancel). Only a confirmed client disconnect belongs in
+			// ClientDisconnect; retain the provider failure attribution.
 			partial := *result
 			partial.ClientDisconnect = false
 			result = &partial
@@ -247,8 +257,8 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 			// The forward error is the real cause, and it may be the failover error the handler must see.
 			writer.err = nil
 		}
-		if ctx.Err() != nil {
-			return fail(ctx.Err())
+		if err := clientContextErr(); err != nil {
+			return fail(err)
 		}
 		if result != nil && result.ClientDisconnect {
 			state.clientDisconnected = true
@@ -296,7 +306,7 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 			state.callIDs[call.callID] = struct{}{}
 		}
 		for _, call := range writer.calls {
-			if err := ctx.Err(); err != nil {
+			if err := clientContextErr(); err != nil {
 				return fail(err)
 			}
 			call.query, _ = deepSeekSearchCallQuery(call.arguments)
@@ -311,8 +321,8 @@ func (s *OpenAIGatewayService) forwardDeepSeekHostedSearch(ctx context.Context, 
 					outputs[call.callID] = s.runDeepSeekHostedSearch(ctx, c, account, group, state, call)
 				}
 			}
-			if ctx.Err() != nil {
-				return fail(ctx.Err())
+			if err := clientContextErr(); err != nil {
+				return fail(err)
 			}
 			if state.clientDisconnected {
 				return fail(context.Canceled)
@@ -636,6 +646,9 @@ func (w *deepSeekHostedRoundWriter) frame(frame []byte) error {
 	if len(data) == 0 {
 		if w.state.stream && w.state.c.Writer.Written() {
 			_, err := w.state.c.Writer.Write(append(frame, '\n', '\n'))
+			if err != nil {
+				w.state.clientDisconnected = true
+			}
 			return err
 		}
 		return nil

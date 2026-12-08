@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -51,7 +50,9 @@ func (s *GatewayService) handleUpstreamTransportError(ctx context.Context, c *gi
 
 	// Client disconnected: do NOT fail over to another account and do NOT
 	// evict this one — the upstream never had a chance to exhibit a fault.
-	if errors.Is(err, context.Canceled) || (errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+	// Require a confirmed client context match so an upstream/transport-side
+	// context.Canceled while the client is still alive stays failover-eligible.
+	if isClientContextErrorMatch(ctx, c, err) {
 		return err
 	}
 

@@ -377,7 +377,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			if upstream.departedClient(err) {
 				return anthropicClientGoneResult(account, sentBody, input.OriginalModel, input.RequestModel, false, input.StartTime, resp), newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
-			return nil, err
+			return nil, normalizeAnthropicNonStreamingReadError(c, resp, err)
 		}
 		usage = nonStreamResult.ClaudeUsage
 		nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError

@@ -87,6 +87,11 @@ func wrapOpenAIWSFallback(reason string, err error) error {
 	return &openAIWSFallbackError{Reason: strings.TrimSpace(reason), Err: err}
 }
 
+// ErrOpenAIWSClientDisconnected explicitly marks an ingress turn error caused
+// by a confirmed downstream WebSocket disconnect (such as a client socket write
+// failure before the HTTP request context has finished propagating cancellation).
+var ErrOpenAIWSClientDisconnected = errors.New("openai ws client disconnected")
+
 // OpenAIWSClientCloseError 表示应以指定 WebSocket close code 主动关闭客户端连接的错误。
 type OpenAIWSClientCloseError struct {
 	statusCode coderws.StatusCode
@@ -164,12 +169,13 @@ func wrapOpenAIWSIngressTurnError(stage string, cause error, wroteDownstream boo
 	}
 }
 
-func isOpenAIWSIngressTurnRetryable(err error) bool {
+func isOpenAIWSIngressTurnRetryable(ctx context.Context, err error) bool {
 	var turnErr *openAIWSIngressTurnError
 	if !errors.As(err, &turnErr) || turnErr == nil {
 		return false
 	}
-	if errors.Is(turnErr.cause, context.Canceled) || errors.Is(turnErr.cause, context.DeadlineExceeded) {
+	if isClientContextEnded(ctx, nil) || isClientContextErrorMatch(ctx, nil, turnErr.cause) ||
+		errors.Is(turnErr.cause, ErrOpenAIWSClientDisconnected) || errors.Is(turnErr.cause, context.DeadlineExceeded) {
 		return false
 	}
 	if turnErr.wroteDownstream {

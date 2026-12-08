@@ -1128,7 +1128,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				// is not a fault of the account.
 				return nil, wrapOpenAIWSIngressTurnError(
 					"write_client",
-					fmt.Errorf("client left after an upstream error event: %w", context.Canceled),
+					fmt.Errorf("client left after an upstream error event: %w", errors.Join(ErrOpenAIWSClientDisconnected, context.Canceled)),
 					wroteDownstream,
 				)
 			}
@@ -1649,7 +1649,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return true
 	}
 	retryIngressTurn := func(relayErr error, turn int, connID string) bool {
-		if !isOpenAIWSIngressTurnRetryable(relayErr) {
+		if !isOpenAIWSIngressTurnRetryable(ctx, relayErr) {
 			return false
 		}
 		return retryIngressFailure(openAIWSIngressTurnRetryReason(relayErr), turn, connID)

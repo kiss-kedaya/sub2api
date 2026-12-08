@@ -441,7 +441,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if errors.Is(err, errOpenAIUpstreamWaitLimit) && sawSuccessfulFinish && !st.NonBillableUpstreamError {
 			return st
 		}
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn(logPrefix+": stream read error",
 				zap.Error(err),
 				zap.String("request_id", requestID),

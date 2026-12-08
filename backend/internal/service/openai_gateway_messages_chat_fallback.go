@@ -259,7 +259,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 				return result, nil
 			}
 		}
-		return nil, err
+		return nil, normalizeNonClientCancelError(err)
 	}
 	if err == nil {
 		anthropicResp := apicompat.ChatCompletionsResponseToAnthropic(ccResp, originalModel)
@@ -345,7 +345,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	if scan.NonBillableUpstreamError && !errors.Is(scan.Err, errOpenAIUpstreamWaitLimit) && !isBalanceHoldTopUpError(scan.Err) {
 		upstreamErr = writeCompatUpstreamStreamError(c, "messages", originalModel, scan.UpstreamError)
 	}
-	if gone := clientDisconnected || watch.Gone(); upstreamErr != nil || scan.Err != nil || (gone && !scan.SawDone) {
+	if gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()); upstreamErr != nil || scan.Err != nil || (gone && !scan.SawDone) {
 		nonBillable := scan.NonBillableUpstreamError
 		if isBalanceHoldTopUpError(scan.Err) {
 			nonBillable = false
@@ -372,6 +372,8 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 		cause := scan.Err
 		if cause == nil {
 			cause = errors.New("missing done sentinel")
+		} else if !gone {
+			cause = normalizeNonClientCancelError(cause)
 		}
 		replaceUpTo := 0
 		if !scan.SawFinalOutput {

@@ -147,7 +147,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 			return nil, clientErr
 		}
 		logger.LegacyPrintf("service.antigravity_gateway", "%s upstream request failed: %v", prefix, err)
-		return nil, fmt.Errorf("upstream request failed: %w", err)
+		return nil, fmt.Errorf("upstream request failed: %w", normalizeNonClientCancelError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -220,7 +220,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 				return nil, err
 			}
 			if !geminiClientGoneCtx(ctx, c) {
-				return nil, fmt.Errorf("read upstream response: %w", err)
+				return nil, fmt.Errorf("read upstream response: %w", normalizeNonClientCancelError(err))
 			}
 			// The client left while the body was being read: the upstream is closed by the
 			// deferred close above and the accepted request is billed from the estimate.

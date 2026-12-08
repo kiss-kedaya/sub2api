@@ -709,7 +709,7 @@ urlFallbackLoop:
 				}
 				logger.LegacyPrintf("service.antigravity_gateway", "%s status=request_failed retries_exhausted error=%v", p.prefix, err)
 				setOpsUpstreamError(p.c, 0, safeErr, "")
-				return nil, fmt.Errorf("upstream request failed after retries: %w", err)
+				return nil, fmt.Errorf("upstream request failed after retries: %w", normalizeNonClientCancelError(err))
 			}
 
 			// 统一处理错误响应

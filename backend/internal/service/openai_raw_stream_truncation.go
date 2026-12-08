@@ -187,6 +187,7 @@ func newOpenAIRawStreamTruncatedFailoverError(
 	account *Account,
 	upstreamRequestID string,
 	cause error,
+	tally *compatChatTally,
 ) *UpstreamFailoverError {
 	recordOpenAIRawStreamTruncation(c, account, upstreamRequestID, cause, "failover")
 
@@ -194,6 +195,7 @@ func newOpenAIRawStreamTruncatedFailoverError(
 	if id := strings.TrimSpace(upstreamRequestID); id != "" {
 		headers.Set("x-request-id", id)
 	}
+	hasBufferedOutput := tally != nil && tally.EstimateTokens() > 0
 	return &UpstreamFailoverError{
 		StatusCode:      http.StatusBadGateway,
 		ResponseBody:    openAIRawStreamTruncatedErrorBody(cause),
@@ -201,7 +203,10 @@ func newOpenAIRawStreamTruncatedFailoverError(
 		// The upstream accepted the request and then ended the stream without any
 		// terminal chunk. It may already have billed the prompt, so the handler keeps
 		// this attempt's estimate and settles it only when no retry succeeds (#456).
-		StreamEndedWithoutTerminal: true,
+		// Non-client upstream cancel with zero buffered output stays unbilled even
+		// if failover exhausts, while buffered refusal/output remains billable.
+		StreamEndedWithoutTerminal: !errors.Is(cause, ErrUpstreamContextCanceled) || hasBufferedOutput,
+		Cause:                      cause,
 	}
 }
 

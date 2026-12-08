@@ -6,7 +6,9 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
 )
 
 // Billing policy for a request that ends without any usage report (the client left,
@@ -160,15 +162,51 @@ func openAIIncompleteCacheReadTokens(total int) int {
 	return splitOpenAIIncompleteInput(total).CacheRead
 }
 
+// IncompleteInputEstimateMetricsSnapshot reports process-local counters for
+// the incomplete-request input token estimator.
+type IncompleteInputEstimateMetricsSnapshot struct {
+	GatewayInputEstimateHitCapTotal int64 `json:"gateway_input_estimate_hit_cap_total"`
+}
+
+var gatewayInputEstimateHitCapTotal atomic.Int64
+
+// GatewayInputEstimateHitCapTotal returns the number of times incomplete-request
+// input estimation hit or exceeded maxIncompleteInputTokens and was skipped
+// instead of billed at the cap.
+func GatewayInputEstimateHitCapTotal() int64 {
+	return gatewayInputEstimateHitCapTotal.Load()
+}
+
+// SnapshotIncompleteInputEstimateMetrics returns a snapshot of incomplete input
+// estimator counters.
+func SnapshotIncompleteInputEstimateMetrics() IncompleteInputEstimateMetricsSnapshot {
+	return IncompleteInputEstimateMetricsSnapshot{
+		GatewayInputEstimateHitCapTotal: gatewayInputEstimateHitCapTotal.Load(),
+	}
+}
+
 // maxIncompleteInputTokens bounds an estimated input. No supported model takes more
 // than about 2M tokens of context and the largest completed request seen in
-// production was 1.7M, so a larger estimate is an estimator fault, never a real
-// request. It is a backstop behind inline opaque-blob folding, not a substitute for it.
+// production was 1.7M, so hitting or exceeding this cap is an estimator fault
+// (e.g. unfolded binary, malformed JSON, or oversized rejected payload), never a
+// valid billable input. Per issue #975, cap hits return 0 (skip estimated input
+// charge), emit a structured Warn log, and increment gateway.input_estimate_hit_cap.
 const maxIncompleteInputTokens = 2_000_000
 
 func clampIncompleteInputTokens(tokens int) int {
-	if tokens > maxIncompleteInputTokens {
-		return maxIncompleteInputTokens
+	if tokens <= 0 {
+		return 0
+	}
+	if tokens >= maxIncompleteInputTokens {
+		hitTotal := gatewayInputEstimateHitCapTotal.Add(1)
+		logger.L().Warn("gateway.input_estimate_hit_cap",
+			zap.String("component", "service.incomplete_request_usage"),
+			zap.String("metric", "gateway.input_estimate_hit_cap"),
+			zap.Int("estimated_tokens", tokens),
+			zap.Int("cap_tokens", maxIncompleteInputTokens),
+			zap.Int64("hit_cap_total", hitTotal),
+		)
+		return 0
 	}
 	return tokens
 }
@@ -518,14 +556,11 @@ func resolveRunawayStreamOutputLimit(modelMaxOutputTokens int) int {
 // full json.Unmarshal. Explicit /count_tokens and /input_tokens endpoints keep exact
 // tiktoken BPE in EstimateAnthropicCountTokens / EstimateOpenAIResponsesInputTokens.
 // 0 means "unknown", nothing is invented.
-func estimateRequestInputTokens(body []byte) int {
-	spans, ok := scanIncompleteRequestSpans(body)
-	if !ok {
-		return 0
-	}
-	// Evaluate every present protocol shape and keep the largest estimate so a
+func estimateRequestInputTokensFromSpans(body []byte, spans incompleteRequestSpans) int {
+	// Evaluate every present protocol shape and keep the largest raw estimate so a
 	// smuggled empty/tiny foreign field (e.g. "contents":[] on an Anthropic or
-	// OpenAI messages payload) can never hijack the dispatcher and return 0.
+	// OpenAI messages payload) can never hijack the dispatcher and return 0, and a
+	// cap-hitting shape is never masked by a smaller sibling field.
 	best := 0
 	if spans.hasGemini {
 		if estimated := estimateGeminiInputTokensFast(body, spans); estimated > best {
@@ -542,35 +577,34 @@ func estimateRequestInputTokens(body []byte) int {
 			best = estimated
 		}
 	}
-	if best <= 0 {
-		return 0
-	}
-	return clampIncompleteInputTokens(best)
+	return best
 }
 
-// estimateResponsesInputTokensForBilling is the same for a body known to be an
-// OpenAI Responses request, including one without an input field (it may only carry
-// instructions and a previous_response_id).
-func estimateResponsesInputTokensForBilling(body []byte) (int, error) {
+func estimateRequestInputTokens(body []byte) int {
 	spans, ok := scanIncompleteRequestSpans(body)
 	if !ok {
-		return 0, fmt.Errorf("parse responses input_tokens request: invalid JSON")
+		return 0
 	}
-	if !spans.hasModel {
-		return 0, fmt.Errorf("parse responses input_tokens request: model is required")
-	}
-	return clampIncompleteInputTokens(estimateResponsesInputTokensFast(body, spans)), nil
+	return clampIncompleteInputTokens(estimateRequestInputTokensFromSpans(body, spans))
 }
 
 // estimateIncompleteResponsesInput estimates the input of an OpenAI Responses
 // request that ended without usage. The shape dispatcher goes first; a body it cannot
 // place, for example one that only carries instructions and a previous_response_id,
-// falls back to the Responses estimator.
+// falls back to the Responses estimator in a single scan so cap-hitting payloads
+// never double-scan or double-count gateway.input_estimate_hit_cap.
 func estimateIncompleteResponsesInput(body []byte) (int, error) {
-	if tokens := estimateRequestInputTokens(body); tokens > 0 {
-		return tokens, nil
+	spans, ok := scanIncompleteRequestSpans(body)
+	if !ok {
+		return 0, fmt.Errorf("parse responses input_tokens request: invalid JSON")
 	}
-	return estimateResponsesInputTokensForBilling(body)
+	if raw := estimateRequestInputTokensFromSpans(body, spans); raw > 0 {
+		return clampIncompleteInputTokens(raw), nil
+	}
+	if !spans.hasModel {
+		return 0, fmt.Errorf("parse responses input_tokens request: model is required")
+	}
+	return clampIncompleteInputTokens(estimateResponsesInputTokensFast(body, spans)), nil
 }
 
 // estimateRequestInputTokensRaw returns the estimated input tokens of a request body
@@ -925,7 +959,7 @@ type fastTokenCounter struct {
 }
 
 func (c *fastTokenCounter) saturated() bool {
-	return c.weight >= fastMaxWeightCap
+	return c.weight+int64(c.overheadTokens)*fastTokenScale >= fastMaxWeightCap
 }
 
 func (c *fastTokenCounter) tokens() int {
@@ -936,7 +970,7 @@ func (c *fastTokenCounter) tokens() int {
 	if total <= 0 && c.weight > 0 {
 		total = 1
 	}
-	return clampIncompleteInputTokens(total)
+	return total
 }
 
 func parseFastHex4(b []byte) (uint32, bool) {
@@ -1068,9 +1102,294 @@ func observeShortJSONStringWeight(s []byte) int64 {
 	return weight
 }
 
+func parseFastHexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func parseFastHex2(hi, lo byte) (byte, bool) {
+	h, ok1 := parseFastHexNibble(hi)
+	l, ok2 := parseFastHexNibble(lo)
+	if !ok1 || !ok2 {
+		return 0, false
+	}
+	return (h << 4) | l, true
+}
+
+func hasASCIIPrefixFold(s []byte, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// matchDataURIBase64Prefix reports whether raw JSON string inner slice s starts
+// with an RFC 2397 base64 data URI ("data:<mediatype>;base64,") and returns the
+// byte offset right after ";base64,".
+func matchDataURIBase64Prefix(s []byte) (int, bool) {
+	const marker = ";base64,"
+	if len(s) < 5+len(marker) || !hasASCIIPrefixFold(s, "data:") {
+		return 0, false
+	}
+	limit := len(s)
+	if limit > 160 {
+		limit = 160
+	}
+	for i := 5; i+len(marker) <= limit; i++ {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '"' || c == '\'' || c < 0x20 || c >= 0x7f {
+			return 0, false
+		}
+		if c == ';' && hasASCIIPrefixFold(s[i:], marker) {
+			return i + len(marker), true
+		}
+	}
+	return 0, false
+}
+
+const dataURIMinWrappedSegmentLen = 32
+
+// consumeSingleLineBreak returns the byte width of one line break at s[i:]
+// (raw \r\n/\n/\r, JSON \r\n/\n/\r, JSON Unicode \u000d\u000a/\u000a/\u000d,
+// double-escaped \\r\\n/\\n/\\r, or percent-encoded %0D%0A/%0A/%0D), or 0 when
+// s[i:] is not a line break.
+func consumeSingleLineBreak(s []byte, i int) int {
+	n := len(s)
+	if i >= n {
+		return 0
+	}
+	switch s[i] {
+	case '\r':
+		if i+1 < n && s[i+1] == '\n' {
+			return 2
+		}
+		return 1
+	case '\n':
+		return 1
+	case '\\':
+		if i+1 >= n {
+			return 0
+		}
+		switch s[i+1] {
+		case 'r':
+			if i+3 < n && s[i+2] == '\\' && s[i+3] == 'n' {
+				return 4
+			}
+			if i+8 <= n && s[i+2] == '\\' && s[i+3] == 'u' {
+				if u2, ok2 := parseFastHex4(s[i+4 : i+8]); ok2 && u2 == '\n' {
+					return 8
+				}
+			}
+			return 2
+		case 'n':
+			return 2
+		case 'u':
+			if i+6 <= n {
+				if u, ok := parseFastHex4(s[i+2 : i+6]); ok {
+					if u == '\r' {
+						if i+12 <= n && s[i+6] == '\\' && s[i+7] == 'u' {
+							if u2, ok2 := parseFastHex4(s[i+8 : i+12]); ok2 && u2 == '\n' {
+								return 12
+							}
+						}
+						if i+8 <= n && s[i+6] == '\\' && s[i+7] == 'n' {
+							return 8
+						}
+						return 6
+					}
+					if u == '\n' {
+						return 6
+					}
+				}
+			}
+		case '\\':
+			if i+2 >= n {
+				return 0
+			}
+			if s[i+2] == 'r' {
+				if i+5 < n && s[i+3] == '\\' && s[i+4] == '\\' && s[i+5] == 'n' {
+					return 6
+				}
+				return 3
+			}
+			if s[i+2] == 'n' {
+				return 3
+			}
+		}
+	case '%':
+		if i+2 < n {
+			if decoded, ok := parseFastHex2(s[i+1], s[i+2]); ok {
+				if decoded == '\r' {
+					if i+5 < n && s[i+3] == '%' {
+						if nextDec, ok2 := parseFastHex2(s[i+4], s[i+5]); ok2 && nextDec == '\n' {
+							return 6
+						}
+					}
+					return 3
+				}
+				if decoded == '\n' {
+					return 3
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// scanDataURIBase64PayloadEnd consumes an opaque base64 payload after ";base64,"
+// using local per-segment validation (never whole-payload average density):
+//   - Valid base64 bytes, JSON-escaped slashes (\/, \\/), and decoded percent-escapes
+//     (%XX whose decoded byte is itself a valid base64 char such as %2B/%2F/%3D)
+//     extend the current base64 segment; non-base64 escapes like %20 terminate.
+//   - Terminal base64 padding (1–2 '=' or '%3D' chars) immediately commits the
+//     payload end and stops so subsequent lines/prose are never absorbed.
+//   - Single line breaks (\r\n, \n, \u000d\u000a, JSON/double-escaped, %0D%0A/%0A)
+//     are allowed between wrapped base64 segments ONLY when the preceding segment has
+//     at least dataURIMinWrappedSegmentLen base64 chars; consecutive blank lines,
+//     spaces, or short prose segments terminate immediately without advancing
+//     lastValidEnd so any prose appended after a valid data URI remains billed.
+func scanDataURIBase64PayloadEnd(s []byte, start int) (int, bool) {
+	i := start
+	n := len(s)
+	b64Chars := 0
+	segB64 := 0
+	lastValidEnd := start
+	lastValidB64 := 0
+	hadLineBreak := false
+
+	consumePadChar := func(pos int) int {
+		if pos >= n {
+			return 0
+		}
+		if s[pos] == '=' {
+			return 1
+		}
+		if s[pos] == '%' && pos+2 < n {
+			if dec, ok := parseFastHex2(s[pos+1], s[pos+2]); ok && dec == '=' {
+				return 3
+			}
+		}
+		return 0
+	}
+
+	for i < n {
+		ch := s[i]
+		if fastIsBlobLUT[ch] && ch != '=' {
+			b64Chars++
+			segB64++
+			i++
+			continue
+		}
+		if padStep := consumePadChar(i); padStep > 0 {
+			b64Chars++
+			i += padStep
+			if padStep2 := consumePadChar(i); padStep2 > 0 {
+				b64Chars++
+				i += padStep2
+			}
+			// Terminal base64 padding ends the encoded payload; commit immediately
+			// and leave any following lines or text for normal token counting.
+			lastValidEnd = i
+			lastValidB64 = b64Chars
+			segB64 = 0
+			break
+		}
+		if ch == '\\' && i+1 < n {
+			next := s[i+1]
+			if next == '/' {
+				b64Chars++
+				segB64++
+				i += 2
+				continue
+			}
+			if next == '\\' && i+2 < n && s[i+2] == '/' {
+				b64Chars++
+				segB64++
+				i += 3
+				continue
+			}
+		}
+		if ch == '%' && i+2 < n {
+			if decoded, ok := parseFastHex2(s[i+1], s[i+2]); ok && fastIsBlobLUT[decoded] {
+				b64Chars++
+				segB64++
+				i += 3
+				continue
+			}
+		}
+		if step := consumeSingleLineBreak(s, i); step > 0 {
+			if segB64 < dataURIMinWrappedSegmentLen {
+				// Consecutive line break (\n\n) or short segment (e.g. prose line):
+				// stop and keep lastValidEnd before the break.
+				break
+			}
+			lastValidEnd = i
+			lastValidB64 = b64Chars
+			segB64 = 0
+			hadLineBreak = true
+			i += step
+			continue
+		}
+		break
+	}
+	// Commit the trailing unpadded segment when it is the sole contiguous base64 run
+	// or a full wrapped segment (>= dataURIMinWrappedSegmentLen). Short unpadded
+	// trailing segments or appended prose stay uncommitted at lastValidEnd.
+	if segB64 > 0 && (!hadLineBreak || segB64 >= dataURIMinWrappedSegmentLen) {
+		lastValidEnd = i
+		lastValidB64 = b64Chars
+	}
+	if lastValidB64 < opaqueBlobMinRun {
+		return start, false
+	}
+	return lastValidEnd, true
+}
+
+func isWrappedBase64LineLen(segLen int) bool {
+	return segLen == 64 || segLen == 76
+}
+
+func nextIsBase64After(s []byte, pos int) bool {
+	if pos >= len(s) {
+		return false
+	}
+	ch := s[pos]
+	if fastIsBlobLUT[ch] {
+		return true
+	}
+	if ch == '\\' && pos+1 < len(s) {
+		if s[pos+1] == '/' {
+			return true
+		}
+		if s[pos+1] == '\\' && pos+2 < len(s) && s[pos+2] == '/' {
+			return true
+		}
+	}
+	return false
+}
+
 // observeJSONString scans a JSON string span [start, end) in a single pass with
-// zero allocations, folding any >= opaqueBlobMinRun base64 run inline into
-// fastWeightOpaqueBlob so screenshots/signatures are never billed as text.
+// zero allocations, folding any >= opaqueBlobMinRun base64 run (including base64
+// data URIs, MIME/PEM 64/76-col wrapped base64, and double-escaped JSON-in-JSON
+// slashes) inline into fastWeightOpaqueBlob so screenshots/files/signatures are
+// never billed as text.
 func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {
 	if c.saturated() || end-start <= 2 || b[start] != '"' || b[end-1] != '"' {
 		return
@@ -1084,11 +1403,24 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {
 		c.weight += observeShortJSONStringWeight(s)
 		return
 	}
+	if n >= opaqueBlobMinRun {
+		if payloadStart, ok := matchDataURIBase64Prefix(s); ok {
+			if payloadEnd, ok := scanDataURIBase64PayloadEnd(s, payloadStart); ok {
+				c.weight += observeShortJSONStringWeight(s[:payloadStart]) + fastWeightOpaqueBlob
+				if payloadEnd == n || c.saturated() {
+					return
+				}
+				s = s[payloadEnd:]
+				n = len(s)
+			}
+		}
+	}
 
 	weight := c.weight
 	prevState := fastStateNone
 	var prevByte byte
 	runLen := 0
+	segLen := 0
 	var runWeight int64
 
 	flushBlob := func() {
@@ -1096,6 +1428,7 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {
 			weight = weight - runWeight + fastWeightOpaqueBlob
 		}
 		runLen = 0
+		segLen = 0
 		runWeight = 0
 	}
 
@@ -1109,15 +1442,39 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {
 			} else {
 				w = int64(fastTransitionWeight[prevState][st])
 			}
-			prevState = st
-			prevByte = ch
 			if fastIsBlobLUT[ch] {
+				prevState = st
+				prevByte = ch
 				runLen++
+				segLen++
 				runWeight += w
 				weight += w
 				i++
 				continue
 			}
+			if runLen > 0 && isWrappedBase64LineLen(segLen) {
+				if ch == '\r' && i+1 < n && s[i+1] == '\n' && nextIsBase64After(s, i+2) {
+					w2 := fastASCIIByteStepWeight(fastStateNewline, '\r', '\n', fastStateNewline)
+					prevState = fastStateNewline
+					prevByte = '\n'
+					runWeight += w + w2
+					weight += w + w2
+					segLen = 0
+					i += 2
+					continue
+				}
+				if ch == '\n' && nextIsBase64After(s, i+1) {
+					prevState = st
+					prevByte = ch
+					runWeight += w
+					weight += w
+					segLen = 0
+					i++
+					continue
+				}
+			}
+			prevState = st
+			prevByte = ch
 			if runLen > 0 {
 				flushBlob()
 			}
@@ -1137,10 +1494,75 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {
 					prevState = fastStatePunct
 					prevByte = '/'
 					runLen += 2
+					segLen++
 					runWeight += w
 					weight += w
 					i += 2
 					continue
+				}
+				if runLen > 0 && next == '\\' && i+2 < n {
+					third := s[i+2]
+					if third == '/' {
+						w1 := fastASCIIByteStepWeight(prevState, prevByte, '\\', fastStatePunct)
+						w2 := fastASCIIByteStepWeight(fastStatePunct, '\\', '/', fastStatePunct)
+						prevState = fastStatePunct
+						prevByte = '/'
+						runLen++
+						segLen++
+						runWeight += w1 + w2
+						weight += w1 + w2
+						i += 3
+						continue
+					}
+					if isWrappedBase64LineLen(segLen) {
+						if third == 'r' && i+5 < n && s[i+3] == '\\' && s[i+4] == '\\' && s[i+5] == 'n' && nextIsBase64After(s, i+6) {
+							w1 := fastASCIIByteStepWeight(prevState, prevByte, '\\', fastStatePunct)
+							w2 := fastASCIIByteStepWeight(fastStatePunct, '\\', 'r', fastStateLower)
+							w3 := fastASCIIByteStepWeight(fastStateLower, 'r', '\\', fastStatePunct)
+							w4 := fastASCIIByteStepWeight(fastStatePunct, '\\', 'n', fastStateLower)
+							prevState = fastStateLower
+							prevByte = 'n'
+							runWeight += w1 + w2 + w3 + w4
+							weight += w1 + w2 + w3 + w4
+							segLen = 0
+							i += 6
+							continue
+						}
+						if third == 'n' && nextIsBase64After(s, i+3) {
+							w1 := fastASCIIByteStepWeight(prevState, prevByte, '\\', fastStatePunct)
+							w2 := fastASCIIByteStepWeight(fastStatePunct, '\\', 'n', fastStateLower)
+							prevState = fastStateLower
+							prevByte = 'n'
+							runWeight += w1 + w2
+							weight += w1 + w2
+							segLen = 0
+							i += 3
+							continue
+						}
+					}
+				}
+				if runLen > 0 && isWrappedBase64LineLen(segLen) {
+					if next == 'r' && i+3 < n && s[i+2] == '\\' && s[i+3] == 'n' && nextIsBase64After(s, i+4) {
+						w1 := fastASCIIByteStepWeight(prevState, prevByte, '\r', fastStateNewline)
+						w2 := fastASCIIByteStepWeight(fastStateNewline, '\r', '\n', fastStateNewline)
+						prevState = fastStateNewline
+						prevByte = '\n'
+						runWeight += w1 + w2
+						weight += w1 + w2
+						segLen = 0
+						i += 4
+						continue
+					}
+					if next == 'n' && nextIsBase64After(s, i+2) {
+						w := fastASCIIByteStepWeight(prevState, prevByte, '\n', fastStateNewline)
+						prevState = fastStateNewline
+						prevByte = '\n'
+						runWeight += w
+						weight += w
+						segLen = 0
+						i += 2
+						continue
+					}
 				}
 				if next == 'u' && i+6 <= n {
 					if u, ok := parseFastHex4(s[i+2 : i+6]); ok {
@@ -1152,6 +1574,7 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {
 							prevByte = decoded
 							if fastIsBlobLUT[decoded] {
 								runLen++
+								segLen++
 								runWeight += w
 								weight += w
 								i += 6
@@ -1319,7 +1742,29 @@ func shouldSkipMetadataKey(mode fastWalkMode, key string) bool {
 	switch key {
 	case "role", "type", "id", "call_id", "tool_use_id", "tool_call_id",
 		"status", "index", "media_type", "mime_type", "mimeType",
-		"cache_control", "encrypted_content", "signature", "detail":
+		"cache_control", "encrypted_content", "encrypted_reasoning",
+		"signature", "thoughtSignature", "thought_signature", "thinking_signature",
+		"detail":
+		return true
+	}
+	return false
+}
+
+func isOpaqueBinaryStringField(key string) bool {
+	switch key {
+	case "file_data", "b64_json", "bytesBase64Encoded":
+		return true
+	}
+	return false
+}
+
+func isBinaryMediaFormatJSONString(b []byte, vs, ve int) bool {
+	if ve-vs < 4 || ve-vs > 8 || b[vs] != '"' || b[ve-1] != '"' {
+		return false
+	}
+	switch string(b[vs+1 : ve-1]) {
+	case "wav", "mp3", "pcm", "pcm16", "ogg", "opus", "flac", "aac", "m4a",
+		"webm", "mp4", "png", "jpeg", "jpg", "webp", "gif", "pdf":
 		return true
 	}
 	return false
@@ -1338,10 +1783,10 @@ func (c *fastTokenCounter) observeJSONValue(b []byte, start, end, depth int, mod
 			return !c.saturated()
 		})
 	case '{':
-		// Skip inline base64 image/binary data objects (e.g. Anthropic image source
-		// {"type":"base64","media_type":"image/png","data":"..."}) without counting
-		// binary payloads as text. For Anthropic tool_use blocks, walk "input" in
-		// schema mode so argument keys and numeric/boolean values are counted.
+		// Skip inline base64 image/audio/file/redacted_thinking binary data objects
+		// (e.g. Anthropic image source, redacted_thinking, OpenAI input_audio/input_file)
+		// without counting binary payloads as text. For Anthropic tool_use blocks, walk
+		// "input" in schema mode so argument keys and numeric/boolean values are counted.
 		skipDataField := false
 		isToolUse := false
 		if mode != fastWalkSchema {
@@ -1350,8 +1795,15 @@ func (c *fastTokenCounter) observeJSONValue(b []byte, start, end, depth int, mod
 				case "media_type", "mime_type", "mimeType":
 					skipDataField = true
 					return false
+				case "format":
+					if isBinaryMediaFormatJSONString(b, vs, ve) {
+						skipDataField = true
+						return false
+					}
 				case "type":
-					if ve-vs == 8 && string(b[vs:ve]) == `"base64"` {
+					if (ve-vs == 8 && string(b[vs:ve]) == `"base64"`) ||
+						(ve-vs == 19 && string(b[vs:ve]) == `"redacted_thinking"`) ||
+						(ve-vs == 13 && string(b[vs:ve]) == `"input_audio"`) {
 						skipDataField = true
 						return false
 					}
@@ -1363,15 +1815,25 @@ func (c *fastTokenCounter) observeJSONValue(b []byte, start, end, depth int, mod
 				return true
 			})
 		}
-		jsonForEachMemberSpan(b, start, end, func(key string, vs, ve, ks, ke int) bool {
-			if skipDataField && key == "data" {
+		jsonForEachMemberSpan(b, start, end, func(key string, vs, ve, memberStart, _ int) bool {
+			if skipDataField && key == "data" && ve > vs && b[vs] == '"' {
+				return true
+			}
+			if mode != fastWalkSchema && ve > vs && b[vs] == '"' && isOpaqueBinaryStringField(key) {
 				return true
 			}
 			if shouldSkipMetadataKey(mode, key) {
 				return true
 			}
 			if mode == fastWalkSchema {
-				c.observeJSONString(b, ks, ke)
+				// jsonForEachMemberSpan passes (memberStart, memberEnd) where memberEnd == valEnd
+				// and rejects escaped keys, so the key's exact JSON string span is
+				// [memberStart, memberStart+len(key)+2). Using memberEnd previously counted
+				// every string value in tools/tool_use.input twice and skipped non-string keys.
+				keyEnd := memberStart + len(key) + 2
+				if keyEnd <= vs {
+					c.observeJSONString(b, memberStart, keyEnd)
+				}
 				c.weight += fastWeightPunctFirst
 			}
 			childMode := mode
@@ -1402,7 +1864,7 @@ func estimateGeminiInputTokensFast(body []byte, spans incompleteRequestSpans) in
 	if total <= 0 {
 		return 0
 	}
-	return clampIncompleteInputTokens(total)
+	return total
 }
 
 func estimateGeminiPartsObjectFast(body []byte, objStart, objEnd int) int {
@@ -1495,6 +1957,21 @@ func countGeminiTextJSONStringFast(b []byte, start, end int) int {
 	}
 
 	i := start + 1
+	if inner := b[i:limit]; len(inner) >= opaqueBlobMinRun {
+		if payloadStart, ok := matchDataURIBase64Prefix(inner); ok {
+			if payloadEnd, ok := scanDataURIBase64PayloadEnd(inner, payloadStart); ok {
+				for j := 0; j < payloadStart; j++ {
+					addRune(true, isFastASCIISpace(inner[j]), false, 0)
+				}
+				const blobRunes = 6 // len("[blob]")
+				seenNonSpace = true
+				trailingSpace = 0
+				totalRunes += blobRunes
+				asciiRunes += blobRunes
+				i += payloadEnd
+			}
+		}
+	}
 	for i < limit {
 		ch := b[i]
 		if ch == '\\' {

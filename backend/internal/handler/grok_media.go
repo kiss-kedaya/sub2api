@@ -602,11 +602,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				if failoverClientGone(c) {
 					return
 				}
-				if !errors.Is(waitErr, context.Canceled) && lastFailoverErr != nil {
+				if !service.IsGinClientContextErrorMatch(c, waitErr) && lastFailoverErr != nil {
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
-				status, errType, code, message := concurrencyErrorResponse(waitErr, "account")
+				status, errType, code, message := concurrencyErrorResponse(c, waitErr, "account")
 				h.handleStreamingAwareErrorWithCode(c, status, errType, code, message, streamStarted, false)
 				return
 			}

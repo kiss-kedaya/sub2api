@@ -1241,7 +1241,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				discardOrClosePartialEvent()
 				if !clientOutputStarted {
 					failoverErr := markOpenAIStreamEndedWithoutTerminal(
-						newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, timeoutErr),
+						newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, timeoutErr, &tally),
 					)
 					return finishIncomplete(failoverErr, false), failoverErr
 				}
@@ -1305,7 +1305,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		)
 		if !clientOutputStarted {
 			failoverErr := markOpenAIStreamEndedWithoutTerminal(
-				newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, eventOverflowErr),
+				newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, eventOverflowErr, &tally),
 			)
 			return finishIncomplete(failoverErr, false), failoverErr
 		}
@@ -1340,26 +1340,22 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		return resultWithUsage(), openAIStreamSilenceError(scanErr)
 	}
-	if scanErr != nil && !clientGone && !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded) {
+	if scanErr != nil && !clientGone && !isGinClientContextErrorMatch(c, scanErr) && !errors.Is(scanErr, context.DeadlineExceeded) {
 		logger.L().Warn("openai chat_completions raw: stream read error",
 			zap.Error(scanErr),
 			zap.String("request_id", requestID),
 		)
 	}
-	requestContextCanceled := false
-	if c != nil && c.Request != nil {
-		requestContextCanceled = c.Request.Context().Err() != nil
-	}
 	// A client that left (or whose request was canceled) is not an upstream failure: the
 	// upstream is closed and the stream is billed with what it produced. A transport
-	// timeout that did not cancel the request context is an upstream failure and must
-	// not be silently treated as a client abort.
-	clientAborted := clientGone ||
-		(errors.Is(scanErr, context.Canceled) && requestContextCanceled) ||
-		(errors.Is(scanErr, context.DeadlineExceeded) && requestContextCanceled)
+	// timeout or upstream cancel that did not cancel the request context is an upstream
+	// failure and must not be silently treated as a client abort.
+	clientAborted := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()) ||
+		isGinClientContextErrorMatch(c, scanErr)
 	if clientAborted {
 		return finishIncomplete(scanErr, true), nil
 	}
+	scanErr = normalizeNonClientCancelError(scanErr)
 	if errors.Is(scanErr, errOpenAISSEPanic) {
 		discardOrClosePartialEvent()
 		if terminal.Terminated() {
@@ -1387,10 +1383,11 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if !clientOutputStarted {
 			// Replayable, but the upstream accepted the request and may already have
 			// billed it: keep the input estimate so the handler can settle it when no
-			// retry succeeds (issue #456).
-			failoverErr := markOpenAIStreamEndedWithoutTerminal(
-				newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, cause),
-			)
+			// retry succeeds (issue #456). Non-client upstream cancel with zero buffered
+			// output leaves StreamEndedWithoutTerminal false inside
+			// newOpenAIRawStreamTruncatedFailoverError so it stays unbilled if failover
+			// exhausts, while buffered refusal/output remains billable.
+			failoverErr := newOpenAIRawStreamTruncatedFailoverError(c, account, requestID, cause, &tally)
 			return finishIncomplete(failoverErr, false), failoverErr
 		}
 		recordOpenAIRawStreamTruncation(c, account, requestID, cause, "http_error")

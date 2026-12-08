@@ -4,20 +4,36 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 func TestConcurrencyErrorResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	newCtx := func(cancelClient bool) *gin.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		reqCtx := context.Background()
+		if cancelClient {
+			var cancel context.CancelFunc
+			reqCtx, cancel = context.WithCancel(reqCtx)
+			cancel()
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+		return c
+	}
+
 	tests := []struct {
-		name        string
-		err         error
-		slotType    string
-		wantStatus  int
-		wantType    string
-		wantCode    string
-		wantMessage string
+		name         string
+		cancelClient bool
+		err          error
+		slotType     string
+		wantStatus   int
+		wantType     string
+		wantCode     string
+		wantMessage  string
 	}{
 		{
 			name:        "true concurrency timeout remains rate limit",
@@ -38,12 +54,22 @@ func TestConcurrencyErrorResponse(t *testing.T) {
 			wantMessage: "Too many pending requests, please retry later",
 		},
 		{
-			name:        "client cancellation is not classified as concurrency limit",
-			err:         context.Canceled,
-			slotType:    "user",
-			wantStatus:  statusClientClosedRequest,
-			wantType:    "api_error",
-			wantMessage: "context canceled",
+			name:         "confirmed client cancellation is classified 499",
+			cancelClient: true,
+			err:          context.Canceled,
+			slotType:     "user",
+			wantStatus:   statusClientClosedRequest,
+			wantType:     "api_error",
+			wantMessage:  "context canceled",
+		},
+		{
+			name:         "non-client context canceled while client alive is service unavailable not 499",
+			cancelClient: false,
+			err:          context.Canceled,
+			slotType:     "account",
+			wantStatus:   http.StatusServiceUnavailable,
+			wantType:     "api_error",
+			wantMessage:  "Service temporarily unavailable, please retry later",
 		},
 		{
 			name:        "deadline exceeded is service unavailable",
@@ -65,7 +91,7 @@ func TestConcurrencyErrorResponse(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status, errType, code, message := concurrencyErrorResponse(tt.err, tt.slotType)
+			status, errType, code, message := concurrencyErrorResponse(newCtx(tt.cancelClient), tt.err, tt.slotType)
 			require.Equal(t, tt.wantStatus, status)
 			require.Equal(t, tt.wantType, errType)
 			require.Equal(t, tt.wantCode, code)

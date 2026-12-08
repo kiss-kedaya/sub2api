@@ -877,9 +877,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		attemptCtx, attemptTrace := trackGeminiAttempt(ctx)
 		upstreamReq, idHeader, err := buildReq(attemptCtx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if isClientContextErrorMatch(ctx, c, err) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
+			err = normalizeNonClientCancelError(err)
 			// Local build error: don't retry.
 			if strings.Contains(err.Error(), "missing project_id") {
 				return nil, s.writeClaudeError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -1319,7 +1320,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					responseErr = err
 				} else {
 					if !geminiClientGoneCtx(ctx, c) {
-						return nil, err
+						return nil, normalizeNonClientCancelError(err)
 					}
 					clientGone, usage = true, nil
 				}
@@ -1564,9 +1565,10 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		attemptCtx, attemptTrace := trackGeminiAttempt(ctx)
 		upstreamReq, idHeader, err := buildReq(attemptCtx)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if isClientContextErrorMatch(ctx, c, err) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
+			err = normalizeNonClientCancelError(err)
 			// Local build error: don't retry, and always sanitize before writing
 			// so malformed or private relay base URLs never leak even when the
 			// group disables upstream-error redaction.
@@ -1986,7 +1988,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			nonBillableUpstreamError = c.GetBool(geminiNativeNonBillableErrorKey)
 			if err != nil {
 				if errors.Is(err, ErrUpstreamResponseBodyTooLarge) || !geminiClientGoneCtx(ctx, c) {
-					return nil, err
+					return nil, normalizeNonClientCancelError(err)
 				}
 				if action == "countTokens" {
 					return nil, geminiClientErr(ctx, c, err)
@@ -2626,7 +2628,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			if nonBillableUpstreamError {
 				return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, s.writeGeminiMessagesSignalError(c, errorSignal, true)
 			}
-			return nil, fmt.Errorf("stream read error: %w", readErr)
+			return nil, fmt.Errorf("stream read error: %w", normalizeNonClientCancelError(readErr))
 		}
 
 		trimmed := strings.TrimRight(line, "\r\n")
@@ -3762,7 +3764,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, normalizeNonClientCancelError(err)
 		}
 	}
 

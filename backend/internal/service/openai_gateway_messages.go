@@ -1395,16 +1395,17 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				if errors.Is(ev.err, errOpenAISSEPanic) {
 					return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), errOpenAISSEPanic
 				}
-				if watch.Gone() {
+				if isGinClientStreamDisconnect(c, false, watch.Gone()) {
 					return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), &compatClientGoneError{cause: ev.err}
 				}
-				if !errors.Is(ev.err, context.Canceled) && !errors.Is(ev.err, context.DeadlineExceeded) {
+				readErr := normalizeNonClientCancelError(ev.err)
+				if !errors.Is(readErr, context.DeadlineExceeded) {
 					logger.L().Warn(logPrefix+": read error",
-						zap.Error(ev.err),
+						zap.Error(readErr),
 						zap.String("request_id", requestID),
 					)
 				}
-				return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), &openAICompatBufferedReadError{cause: ev.err}
+				return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), &openAICompatBufferedReadError{cause: readErr}
 			}
 
 			if isOpenAICompatDoneSentinelLine(ev.line) {

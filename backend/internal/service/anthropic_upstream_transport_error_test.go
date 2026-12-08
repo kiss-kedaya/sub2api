@@ -78,6 +78,28 @@ func TestHandleAnthropicUpstreamTransportError_TransientFailsOverWithoutUnschedu
 
 func TestHandleAnthropicUpstreamTransportError_ContextCanceledDoesNotFailOverOrUnschedule(t *testing.T) {
 	c, rec := newAnthropicTransportErrorTestContext()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.Request = c.Request.WithContext(canceledCtx)
+	repo := &anthropicTransportErrorRepoStub{}
+	svc := &GatewayService{accountRepo: repo}
+	account := newAnthropicAPIKeyAccountForTest()
+
+	err := svc.handleAnthropicUpstreamTransportError(
+		canceledCtx, c, account, "https://api.anthropic.com/v1/messages", false,
+		context.Canceled,
+	)
+
+	var failoverErr *UpstreamFailoverError
+	require.Error(t, err)
+	require.False(t, errors.As(err, &failoverErr))
+	require.Zero(t, repo.calls)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, rec.Body.String())
+}
+
+func TestHandleAnthropicUpstreamTransportError_NonClientContextCanceledFailsOverWithoutUnschedule(t *testing.T) {
+	c, rec := newAnthropicTransportErrorTestContext()
 	repo := &anthropicTransportErrorRepoStub{}
 	svc := &GatewayService{accountRepo: repo}
 	account := newAnthropicAPIKeyAccountForTest()
@@ -88,8 +110,7 @@ func TestHandleAnthropicUpstreamTransportError_ContextCanceledDoesNotFailOverOrU
 	)
 
 	var failoverErr *UpstreamFailoverError
-	require.Error(t, err)
-	require.False(t, errors.As(err, &failoverErr))
+	require.ErrorAs(t, err, &failoverErr, "non-client upstream cancel while client is alive must remain failover-eligible")
 	require.Zero(t, repo.calls)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Empty(t, rec.Body.String())

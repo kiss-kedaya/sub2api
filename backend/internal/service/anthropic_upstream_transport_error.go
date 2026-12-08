@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -72,8 +71,9 @@ func (s *GatewayService) handleAnthropicUpstreamTransportError(
 
 	// A client that has gone away must not trigger account failover or health
 	// penalties. Keep the legacy error text for callers that surface it in logs.
-	if errors.Is(err, context.Canceled) ||
-		(errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+	// Require a confirmed client context match so an upstream/transport-side
+	// context.Canceled while the client is still alive stays failover-eligible.
+	if isClientContextErrorMatch(ctx, c, err) {
 		return fmt.Errorf("upstream request failed: %s", safeErr)
 	}
 

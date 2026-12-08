@@ -482,6 +482,9 @@ handleSuccess:
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
 			hasObservedWork := antigravityStreamHasSettledWork(streamRes, err, observedGeminiImageOutputs(c))
 			if !isBalanceAbort && !hasObservedWork && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+				if !isClientContextEnded(ctx, c) {
+					return nil, normalizeNonClientCancelError(err)
+				}
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort
@@ -502,6 +505,9 @@ handleSuccess:
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_collect_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
 			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+				if !isClientContextEnded(ctx, c) {
+					return nil, normalizeNonClientCancelError(err)
+				}
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort

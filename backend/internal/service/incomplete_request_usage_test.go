@@ -4,6 +4,7 @@ package service
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"math/rand"
 	"strings"
@@ -250,7 +251,7 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 		require.Greater(t, estimateRequestInputTokens(richInput), estimateRequestInputTokens(emptyInput)+8)
 	})
 
-	t.Run("large_16MiB_clamped_deterministically", func(t *testing.T) {
+	t.Run("large_16MiB_cap_hit_skips_charge_and_counts", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			body []byte
@@ -270,7 +271,9 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				require.Greater(t, len(tc.body), 15<<20)
-				require.Equal(t, maxIncompleteInputTokens, estimateRequestInputTokens(tc.body))
+				before := GatewayInputEstimateHitCapTotal()
+				require.Zero(t, estimateRequestInputTokens(tc.body), "hitting hard cap must skip billing instead of charging 2,000,000")
+				require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
 			})
 		}
 	})
@@ -404,10 +407,23 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 	if c.saturated() || end-start <= 2 || b[start] != '"' || b[end-1] != '"' {
 		return
 	}
-	limit := end - 1
+	s := b[start+1 : end-1]
+	if len(s) >= opaqueBlobMinRun {
+		if payloadStart, ok := matchDataURIBase64Prefix(s); ok {
+			if payloadEnd, ok := scanDataURIBase64PayloadEnd(s, payloadStart); ok {
+				c.weight += observeShortJSONStringWeight(s[:payloadStart]) + fastWeightOpaqueBlob
+				if payloadEnd == len(s) || c.saturated() {
+					return
+				}
+				s = s[payloadEnd:]
+			}
+		}
+	}
+	limit := len(s)
 	prevState := fastStateNone
 	var prevByte byte
 	runLen := 0
+	segLen := 0
 	var runWeight int64
 	flushBlob := func() {
 		if runLen >= opaqueBlobMinRun {
@@ -415,6 +431,7 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 			c.weight += fastWeightOpaqueBlob
 		}
 		runLen = 0
+		segLen = 0
 		runWeight = 0
 	}
 	stepASCII := func(decoded byte, blobStep int) {
@@ -425,6 +442,7 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 		if blobStep > 0 && isOpaqueBlobByte(decoded) {
 			c.weight += w
 			runLen += blobStep
+			segLen++
 			runWeight += w
 			return
 		}
@@ -434,19 +452,83 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 		c.weight += w
 	}
 
-	i := start + 1
+	i := 0
 	for i < limit {
-		ch := b[i]
+		ch := s[i]
 		if ch == '\\' {
 			if i+1 < limit {
-				next := b[i+1]
+				next := s[i+1]
 				if next == '/' {
 					stepASCII('/', 2)
 					i += 2
 					continue
 				}
+				if runLen > 0 && next == '\\' && i+2 < limit {
+					third := s[i+2]
+					if third == '/' {
+						w1 := fastASCIIByteStepWeight(prevState, prevByte, '\\', fastStatePunct)
+						w2 := fastASCIIByteStepWeight(fastStatePunct, '\\', '/', fastStatePunct)
+						prevState = fastStatePunct
+						prevByte = '/'
+						c.weight += w1 + w2
+						runWeight += w1 + w2
+						runLen++
+						segLen++
+						i += 3
+						continue
+					}
+					if isWrappedBase64LineLen(segLen) {
+						if third == 'r' && i+5 < limit && s[i+3] == '\\' && s[i+4] == '\\' && s[i+5] == 'n' && nextIsBase64After(s, i+6) {
+							w1 := fastASCIIByteStepWeight(prevState, prevByte, '\\', fastStatePunct)
+							w2 := fastASCIIByteStepWeight(fastStatePunct, '\\', 'r', fastStateLower)
+							w3 := fastASCIIByteStepWeight(fastStateLower, 'r', '\\', fastStatePunct)
+							w4 := fastASCIIByteStepWeight(fastStatePunct, '\\', 'n', fastStateLower)
+							prevState = fastStateLower
+							prevByte = 'n'
+							c.weight += w1 + w2 + w3 + w4
+							runWeight += w1 + w2 + w3 + w4
+							segLen = 0
+							i += 6
+							continue
+						}
+						if third == 'n' && nextIsBase64After(s, i+3) {
+							w1 := fastASCIIByteStepWeight(prevState, prevByte, '\\', fastStatePunct)
+							w2 := fastASCIIByteStepWeight(fastStatePunct, '\\', 'n', fastStateLower)
+							prevState = fastStateLower
+							prevByte = 'n'
+							c.weight += w1 + w2
+							runWeight += w1 + w2
+							segLen = 0
+							i += 3
+							continue
+						}
+					}
+				}
+				if runLen > 0 && isWrappedBase64LineLen(segLen) {
+					if next == 'r' && i+3 < limit && s[i+2] == '\\' && s[i+3] == 'n' && nextIsBase64After(s, i+4) {
+						w1 := fastASCIIByteStepWeight(prevState, prevByte, '\r', fastStateNewline)
+						w2 := fastASCIIByteStepWeight(fastStateNewline, '\r', '\n', fastStateNewline)
+						prevState = fastStateNewline
+						prevByte = '\n'
+						c.weight += w1 + w2
+						runWeight += w1 + w2
+						segLen = 0
+						i += 4
+						continue
+					}
+					if next == 'n' && nextIsBase64After(s, i+2) {
+						w := fastASCIIByteStepWeight(prevState, prevByte, '\n', fastStateNewline)
+						prevState = fastStateNewline
+						prevByte = '\n'
+						c.weight += w
+						runWeight += w
+						segLen = 0
+						i += 2
+						continue
+					}
+				}
 				if next == 'u' && i+6 <= limit {
-					if u, ok := parseFastHex4(b[i+2 : i+6]); ok {
+					if u, ok := parseFastHex4(s[i+2 : i+6]); ok {
 						if u < 0x80 {
 							decoded := byte(u)
 							if isOpaqueBlobByte(decoded) {
@@ -464,8 +546,8 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 						if runLen > 0 {
 							flushBlob()
 						}
-						if u >= 0xD800 && u <= 0xDBFF && i+12 <= limit && b[i+6] == '\\' && b[i+7] == 'u' {
-							if u2, ok2 := parseFastHex4(b[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
+						if u >= 0xD800 && u <= 0xDBFF && i+12 <= limit && s[i+6] == '\\' && s[i+7] == 'u' {
+							if u2, ok2 := parseFastHex4(s[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
 								c.weight += fastWeightUTF8_4
 								prevState = fastStateUTF8
 								prevByte = 0
@@ -513,6 +595,29 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 			continue
 		}
 		if ch < 0x80 {
+			if runLen > 0 && isWrappedBase64LineLen(segLen) {
+				if ch == '\r' && i+1 < limit && s[i+1] == '\n' && nextIsBase64After(s, i+2) {
+					w1 := fastASCIIByteStepWeight(prevState, prevByte, '\r', fastStateNewline)
+					w2 := fastASCIIByteStepWeight(fastStateNewline, '\r', '\n', fastStateNewline)
+					prevState = fastStateNewline
+					prevByte = '\n'
+					c.weight += w1 + w2
+					runWeight += w1 + w2
+					segLen = 0
+					i += 2
+					continue
+				}
+				if ch == '\n' && nextIsBase64After(s, i+1) {
+					w := fastASCIIByteStepWeight(prevState, prevByte, '\n', fastStateNewline)
+					prevState = fastStateNewline
+					prevByte = '\n'
+					c.weight += w
+					runWeight += w
+					segLen = 0
+					i++
+					continue
+				}
+			}
 			stepASCII(ch, 1)
 			i++
 			if c.weight >= fastMaxWeightCap && runLen == 0 {
@@ -643,6 +748,10 @@ func TestObserveJSONString_BitForBitParityWithReference(t *testing.T) {
 		`"` + strings.Repeat("中文", 600) + `"`,
 		`"` + strings.Repeat("éΩ", 600) + `"`,
 		`"` + strings.Repeat("🚀", 400) + `"`,
+		`"` + strings.Repeat(strings.Repeat("AbCd", 19)+`\r\n`, 20) + `"`,
+		`"` + strings.Repeat(strings.Repeat("XyZ0", 16)+`\n`, 20) + `"`,
+		`"` + strings.Repeat(`ab\\/`, 300) + `"`,
+		`"data:image/png;base64,` + strings.Repeat(strings.Repeat("AbCd", 19)+`\r\n`, 20) + `"`,
 		string([]byte{'"', 'a', 0x80, 0xBF, 0xC2, 0xE0, 0xF0, '"'}),
 	}
 	for _, tc := range explicitCases {
@@ -761,5 +870,333 @@ func BenchmarkObserveJSONString_Long256KiB(b *testing.B) {
 				b.Fatal("zero")
 			}
 		}
+	})
+}
+
+func makeWrappedBase64(seed int64, rawBytes, lineWidth int, sep string) string {
+	raw := make([]byte, rawBytes)
+	_, _ = rand.New(rand.NewSource(seed)).Read(raw)
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	if lineWidth <= 0 || sep == "" {
+		return encoded
+	}
+	var sb strings.Builder
+	sb.Grow(len(encoded) + (len(encoded)/lineWidth+1)*len(sep))
+	for i := 0; i < len(encoded); i += lineWidth {
+		end := i + lineWidth
+		if end > len(encoded) {
+			end = len(encoded)
+		}
+		if i > 0 {
+			sb.WriteString(sep)
+		}
+		sb.WriteString(encoded[i:end])
+	}
+	return sb.String()
+}
+
+func TestEstimateRequestInputTokens_CapHitSkipsChargeLogsAndCounts(t *testing.T) {
+	sink, cleanup := captureStructuredLog(t)
+	defer cleanup()
+
+	startTotal := GatewayInputEstimateHitCapTotal()
+
+	// Direct clampIncompleteInputTokens boundaries.
+	require.Zero(t, clampIncompleteInputTokens(-10))
+	require.Zero(t, clampIncompleteInputTokens(0))
+	require.Equal(t, maxIncompleteInputTokens-1, clampIncompleteInputTokens(maxIncompleteInputTokens-1))
+	require.Equal(t, startTotal, GatewayInputEstimateHitCapTotal())
+
+	require.Zero(t, clampIncompleteInputTokens(maxIncompleteInputTokens))
+	require.Zero(t, clampIncompleteInputTokens(12_319_222))
+	require.Equal(t, startTotal+2, GatewayInputEstimateHitCapTotal())
+	require.Equal(t, startTotal+2, SnapshotIncompleteInputEstimateMetrics().GatewayInputEstimateHitCapTotal)
+	require.True(t, sink.ContainsMessageAtLevel("gateway.input_estimate_hit_cap", "warn"))
+	require.True(t, sink.ContainsFieldValue("metric", "gateway.input_estimate_hit_cap"))
+
+	// OpenAI Responses cap-hitting body via estimateIncompleteResponsesInput must
+	// skip charging AND increment the counter exactly once (no double scan/count).
+	oversizedResponses := []byte(`{"model":"gpt-5.4","stream":true,"input":"` + strings.Repeat("token ", 2_800_000) + `"}`)
+	before := GatewayInputEstimateHitCapTotal()
+	gotResp, err := estimateIncompleteResponsesInput(oversizedResponses)
+	require.NoError(t, err)
+	require.Zero(t, gotResp)
+	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal(), "estimateIncompleteResponsesInput must not double-count cap hits")
+
+	var openAIUsage OpenAIUsage
+	_, _, _, filledOpenAI := fillIncompleteStreamUsageWithCap(&openAIUsage, 0, oversizedResponses, 0, false, 0, false)
+	require.Zero(t, filledOpenAI)
+	require.Zero(t, openAIUsage.InputTokens)
+	require.Zero(t, openAIUsage.CacheReadInputTokens)
+
+	// Anthropic / Chat Completions cap-hitting body (also with a smuggled tiny
+	// Gemini "contents" field that must NOT mask the cap hit).
+	oversizedAnthropic := []byte(`{"model":"claude-sonnet-4","contents":[{"role":"user","parts":[{"text":"hi"}]}],"messages":[{"role":"user","content":"` + strings.Repeat("reasoning-and-context ", 800_000) + `"}]}`)
+	before = GatewayInputEstimateHitCapTotal()
+	var claudeUsage ClaudeUsage
+	_, _, _, filledClaude := fillIncompleteAnthropicUsageWithCap(&claudeUsage, nil, oversizedAnthropic, 0, false, 0)
+	require.Zero(t, filledClaude)
+	require.Zero(t, claudeUsage.InputTokens)
+	require.Zero(t, claudeUsage.CacheReadInputTokens)
+	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
+
+	// Gemini cap-hitting body.
+	oversizedGemini := []byte(`{"contents":[{"role":"user","parts":[{"text":"` + strings.Repeat("gemini context text ", 450_000) + `"}]}]}`)
+	before = GatewayInputEstimateHitCapTotal()
+	var geminiUsage ClaudeUsage
+	_, _, _, filledGemini := fillIncompleteGeminiUsageWithCap(&geminiUsage, 0, oversizedGemini, 0, false, 0, false)
+	require.Zero(t, filledGemini)
+	require.Zero(t, geminiUsage.InputTokens)
+	require.Zero(t, geminiUsage.CacheReadInputTokens)
+	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
+}
+
+func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *testing.T) {
+	t.Run("anthropic_tool_use_input_not_double_counted", func(t *testing.T) {
+		codePayload := strings.Repeat("func processOrder(id int64, status string) error { return nil }\n", 1500)
+		body, err := json.Marshal(map[string]any{
+			"model":      "claude-sonnet-4",
+			"max_tokens": 64,
+			"messages": []any{
+				map[string]any{
+					"role": "assistant",
+					"content": []any{
+						map[string]any{
+							"type": "tool_use",
+							"id":   "tu_write_1",
+							"name": "write_file",
+							"input": map[string]any{
+								"path":    "backend/internal/service/orders.go",
+								"content": codePayload,
+								"line":    42,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		exact, err := EstimateAnthropicCountTokens(body)
+		require.NoError(t, err)
+		got := estimateRequestInputTokens(body)
+		require.InDelta(t, float64(exact), float64(got), float64(exact)*0.25, "tool_use.input must not be 2x double-counted: fast=%d exact=%d", got, exact)
+		require.Zero(t, testing.AllocsPerRun(10, func() {
+			if estimateRequestInputTokens(body) != got {
+				t.Fatal("non-deterministic")
+			}
+		}))
+	})
+
+	t.Run("wrapped_base64_and_structured_binary_fields_never_hit_cap", func(t *testing.T) {
+		// ~4 MiB base64 payload (~2.2M tokens if unfolded as text — previously hit the 2M cap).
+		mime76 := makeWrappedBase64(11, 3_000_000, 76, "\r\n")
+		pem64 := makeWrappedBase64(12, 3_000_000, 64, "\n")
+		urlEncoded := strings.NewReplacer("+", "%2B", "/", "%2F", "=", "%3D").Replace(makeWrappedBase64(13, 3_000_000, 0, ""))
+		doubleEscapedSlash := strings.ReplaceAll(makeWrappedBase64(14, 3_000_000, 0, ""), "/", `\/`)
+
+		marshal := func(v any) []byte {
+			b, err := json.Marshal(v)
+			require.NoError(t, err)
+			return b
+		}
+
+		cases := map[string][]byte{
+			"openai_responses_input_file_mime76": marshal(map[string]any{
+				"model": "gpt-5.4",
+				"input": []any{map[string]any{
+					"role": "user",
+					"content": []any{
+						map[string]any{"type": "input_text", "text": "summarize this pdf"},
+						map[string]any{"type": "input_file", "filename": "report.pdf", "file_data": "data:application/pdf;base64," + mime76},
+					},
+				}},
+			}),
+			"openai_chat_input_audio_mime76": marshal(map[string]any{
+				"model": "gpt-5.4",
+				"messages": []any{map[string]any{
+					"role": "user",
+					"content": []any{
+						map[string]any{"type": "text", "text": "transcribe audio"},
+						map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": mime76, "format": "wav"}},
+					},
+				}},
+			}),
+			"openai_chat_image_url_mime76": marshal(map[string]any{
+				"model": "gpt-5.4",
+				"messages": []any{map[string]any{
+					"role": "user",
+					"content": []any{
+						map[string]any{"type": "text", "text": "describe image"},
+						map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64," + mime76}},
+					},
+				}},
+			}),
+			"openai_chat_image_url_percent_encoded_escaped_slash": []byte(
+				`{"model":"gpt-5.4","messages":[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:image\/png;base64,` + urlEncoded + `"}}]}]}`,
+			),
+			"openai_responses_raw_pem64_tool_output": marshal(map[string]any{
+				"model": "gpt-5.4",
+				"input": []any{
+					map[string]any{"type": "function_call_output", "call_id": "c1", "output": pem64},
+				},
+			}),
+			"openai_responses_double_escaped_json_in_json_arguments": marshal(map[string]any{
+				"model": "gpt-5.4",
+				"input": []any{
+					map[string]any{
+						"type":      "function_call",
+						"call_id":   "c1",
+						"name":      "upload_blob",
+						"arguments": `{"blob":"` + doubleEscapedSlash + `"}`,
+					},
+				},
+			}),
+			"anthropic_redacted_thinking_and_thought_signature": marshal(map[string]any{
+				"model":      "claude-sonnet-4",
+				"max_tokens": 64,
+				"messages": []any{map[string]any{
+					"role": "assistant",
+					"content": []any{
+						map[string]any{"type": "redacted_thinking", "data": mime76},
+						map[string]any{"type": "text", "text": "done", "thoughtSignature": mime76},
+					},
+				}},
+			}),
+			"gemini_text_wrapped_data_uri": marshal(map[string]any{
+				"contents": []any{map[string]any{
+					"role":  "user",
+					"parts": []any{map[string]any{"text": "data:image/png;base64," + mime76}},
+				}},
+			}),
+		}
+
+		beforeHits := GatewayInputEstimateHitCapTotal()
+		for name, body := range cases {
+			t.Run(name, func(t *testing.T) {
+				got := estimateRequestInputTokens(body)
+				require.Greater(t, got, 0, "%s should still count non-blob text/metadata", name)
+				require.Less(t, got, 200, "%s must fold opaque binary payload instead of inflating to 2M", name)
+			})
+		}
+		require.Equal(t, beforeHits, GatewayInputEstimateHitCapTotal(), "properly folded binary payloads must not trigger cap hits")
+	})
+
+	t.Run("prose_smuggled_under_data_uri_is_still_counted", func(t *testing.T) {
+		prose := strings.Repeat("This is normal English prompt text that must never be folded as base64 ", 500)
+		body, err := json.Marshal(map[string]any{
+			"model": "gpt-5.4",
+			"input": "data:text/plain;base64," + prose,
+		})
+		require.NoError(t, err)
+		got := estimateRequestInputTokens(body)
+		require.Greater(t, got, 5000, "natural prose after data:;base64, must not bypass billing")
+	})
+
+	t.Run("percent_escape_only_extends_base64_for_valid_base64_bytes", func(t *testing.T) {
+		// Valid percent-encoded base64 (+ -> %2B, / -> %2F, = -> %3D) still folds.
+		validPctB64 := strings.NewReplacer("+", "%2B", "/", "%2F", "=", "%3D").Replace(makeWrappedBase64(21, 100_000, 0, ""))
+		validBody, err := json.Marshal(map[string]any{
+			"model": "gpt-5.4",
+			"input": "data:image/png;base64," + validPctB64,
+		})
+		require.NoError(t, err)
+		require.Less(t, estimateRequestInputTokens(validBody), 50)
+
+		// %20-encoded prose under data:;base64, must NEVER be treated as base64.
+		pctProse := strings.Repeat("hello%20world%20billing%20must%20count%20every%20token%20", 300)
+		pctProseBody, err := json.Marshal(map[string]any{
+			"model": "gpt-5.4",
+			"input": "data:text/plain;base64," + pctProse,
+		})
+		require.NoError(t, err)
+		require.Greater(t, estimateRequestInputTokens(pctProseBody), 3000, "%%20 must not extend base64 runs")
+
+		// Valid data URI followed by %20-encoded trailing prose folds only the blob and bills the prose.
+		mixedBody, err := json.Marshal(map[string]any{
+			"model": "gpt-5.4",
+			"input": "data:image/png;base64," + validPctB64 + "%20" + pctProse,
+		})
+		require.NoError(t, err)
+		mixedGot := estimateRequestInputTokens(mixedBody)
+		proseOnlyGot := estimateRequestInputTokens(pctProseBody)
+		require.InDelta(t, float64(proseOnlyGot), float64(mixedGot), 200, "trailing %%20 prose after valid data URI must still be billed: mixed=%d prose=%d", mixedGot, proseOnlyGot)
+	})
+
+	t.Run("trailing_prose_after_valid_data_uri_is_always_billed", func(t *testing.T) {
+		blobSingle := makeWrappedBase64(31, 150_000, 0, "")      // ~200 KB single-line base64
+		blobMIME76 := makeWrappedBase64(32, 150_000, 76, "\r\n") // ~200 KB 76-col wrapped base64
+		blobPEM64 := makeWrappedBase64(33, 150_001, 64, "\n")    // ~200 KB 64-col wrapped base64 ending with '='
+		prose := strings.Repeat("Please summarize the invoice line items and reconcile total tax amounts carefully. ", 300)
+		newlineWords := strings.Repeat("invoice\nsummary\nreconcile\ntotal\n", 400)
+
+		marshalInput := func(val string) []byte {
+			b, err := json.Marshal(map[string]any{"model": "gpt-5.4", "input": val})
+			require.NoError(t, err)
+			return b
+		}
+		proseBaseline := estimateRequestInputTokens(marshalInput(prose))
+		newlineBaseline := estimateRequestInputTokens(marshalInput(newlineWords))
+		require.Greater(t, proseBaseline, 3000)
+		require.Greater(t, newlineBaseline, 1500)
+
+		for _, tc := range []struct {
+			name     string
+			input    string
+			baseline int
+		}{
+			{"single_line_blob_plus_space_prose", "data:image/png;base64," + blobSingle + " " + prose, proseBaseline},
+			{"single_line_blob_plus_newline_prose", "data:image/png;base64," + blobSingle + "\n" + prose, proseBaseline},
+			{"mime76_blob_plus_newline_prose", "data:application/pdf;base64," + blobMIME76 + "\n" + prose, proseBaseline},
+			{"mime76_blob_plus_blank_line_prose", "data:application/pdf;base64," + blobMIME76 + "\n\n" + prose, proseBaseline},
+			{"pem64_padded_blob_plus_newline_prose", "data:image/png;base64," + blobPEM64 + "\n" + prose, proseBaseline},
+			{"single_line_blob_plus_newline_short_words", "data:image/png;base64," + blobSingle + "\n" + newlineWords, newlineBaseline},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := estimateRequestInputTokens(marshalInput(tc.input))
+				require.InDelta(t, float64(tc.baseline), float64(got), 200, "blob must fold while trailing prose stays billed: got=%d baseline=%d", got, tc.baseline)
+			})
+		}
+
+		// Pure wrapped base64 data URIs (both padded and unpadded) still fold cleanly.
+		mimeGot := estimateRequestInputTokens(marshalInput("data:application/pdf;base64," + blobMIME76))
+		require.Greater(t, mimeGot, 0)
+		require.Less(t, mimeGot, 50)
+		pemGot := estimateRequestInputTokens(marshalInput("data:image/png;base64," + blobPEM64))
+		require.Greater(t, pemGot, 0)
+		require.Less(t, pemGot, 50)
+
+		// Terminal padding ('=' / '==' / '%3D%3D') on a full 64-char line must end folding
+		// immediately so wrapped identifier/prose lines appended after padding are billed.
+		// 144_046 raw bytes -> 192_064 base64 chars = 3001 exact 64-char lines ending in "==".
+		exactLinePadded := makeWrappedBase64(34, 144_046, 64, "\n")
+		require.True(t, strings.HasSuffix(exactLinePadded, "=="))
+		exactLinePctPadded := strings.TrimSuffix(exactLinePadded, "==") + "%3D%3D"
+		wrappedFollowingLines := strings.Repeat("billing_must_count_every_identifier_after_padding_line\n", 400)
+		wrappedFollowingBaseline := estimateRequestInputTokens(marshalInput(wrappedFollowingLines))
+		require.Greater(t, wrappedFollowingBaseline, 3000)
+
+		for _, tc := range []struct {
+			name  string
+			input string
+		}{
+			{"literal_padding_followed_by_wrapped_lines", "data:image/png;base64," + exactLinePadded + "\n" + wrappedFollowingLines},
+			{"percent_padding_followed_by_wrapped_lines", "data:image/png;base64," + exactLinePctPadded + "\n" + wrappedFollowingLines},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := estimateRequestInputTokens(marshalInput(tc.input))
+				require.InDelta(t, float64(wrappedFollowingBaseline), float64(got), 200, "lines after terminal base64 padding must stay billed: got=%d baseline=%d", got, wrappedFollowingBaseline)
+			})
+		}
+
+		// JSON Unicode-escaped \u000d\u000a / \u000D\u000A line wraps must match \r\n identically.
+		rawCRLF := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\r\n`) + `"}`)
+		rawUnicodeLower := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\u000d\u000a`) + `"}`)
+		rawUnicodeUpper := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\u000D\u000A`) + `"}`)
+		crlfGot := estimateRequestInputTokens(rawCRLF)
+		require.Greater(t, crlfGot, 0)
+		require.Less(t, crlfGot, 50)
+		require.Equal(t, crlfGot, estimateRequestInputTokens(rawUnicodeLower))
+		require.Equal(t, crlfGot, estimateRequestInputTokens(rawUnicodeUpper))
 	})
 }

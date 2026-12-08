@@ -163,7 +163,7 @@ func (s *OpenAIGatewayService) forwardSelectedExcelBPS(ctx context.Context, c *g
 		result.UpstreamResponseModelConflict = observer.Conflict()
 		result.UpstreamResponseServiceTier = observer.ServiceTier()
 	}
-	if err != nil && clientCtx.Err() != nil {
+	if err != nil && isClientContextEnded(clientCtx, c) {
 		// The client left mid-turn and the upstream body was closed with it. What the
 		// upstream already reported is kept; an input side it never reported is
 		// estimated from the request (95% as cache read). Output is not invented here.
@@ -180,12 +180,12 @@ func (s *OpenAIGatewayService) forwardSelectedExcelBPS(ctx context.Context, c *g
 			}
 			c.JSON(status, gin.H{"error": gin.H{"type": "upstream_error", "message": "Excel upstream did not complete this turn"}})
 		}
-		if errors.Is(err, context.Canceled) {
+		if result.ClientDisconnect || isClientContextErrorMatch(clientCtx, c, err) {
 			return result, true, fmt.Errorf("excel relay canceled: %w", context.Canceled)
 		}
 		// Shared relay can return a typed failover after a generation has been
 		// accepted. Do not replay that paid generation on another account.
-		return result, true, fmt.Errorf("excel relay failed: %v", err)
+		return result, true, fmt.Errorf("excel relay failed: %v", normalizeNonClientCancelError(err))
 	}
 	return result, true, nil
 }

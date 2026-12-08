@@ -591,7 +591,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					retainedUsage.settle(openAISettleUsage(result, submitChatUsage))
 					return
 				}
-				if openAIForwardFailureCountsAsAccountFailure(err) {
+				if openAIForwardFailureCountsAsAccountFailure(c, err) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 				}
 				upstreamErrorAlreadyCommunicated := openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
