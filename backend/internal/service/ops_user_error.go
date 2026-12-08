@@ -26,6 +26,7 @@ type UserErrorRequest struct {
 	KeyName         string    `json:"key_name"`
 	KeyDeleted      bool      `json:"key_deleted"`
 	ClientIP        string    `json:"client_ip,omitempty"`
+	GroupID         *int64    `json:"-"`
 	GroupName       string    `json:"group_name,omitempty"`
 	RequestType     *int16    `json:"request_type,omitempty"`
 	Stream          bool      `json:"stream"`
@@ -123,6 +124,7 @@ func ToUserErrorRequest(e *OpsErrorLog) *UserErrorRequest {
 		KeyName:         e.APIKeyName,
 		KeyDeleted:      e.APIKeyDeleted,
 		ClientIP:        clientIP,
+		GroupID:         e.GroupID,
 		GroupName:       e.GroupName,
 		RequestType:     e.RequestType,
 		Stream:          e.Stream,

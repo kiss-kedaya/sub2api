@@ -6,7 +6,8 @@
 import { defineStore, getActivePinia } from 'pinia'
 import { ref, computed, readonly, onScopeDispose, watch } from 'vue'
 import { getAppRuntimeContext } from '@runtime/context'
-import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { authAPI, isTotp2FARequired, type LoginResponse } from '@/api/auth'
+import { passkeyAPI } from '@/api/passkey'
 import { clearUserDialogDrafts, setDialogDraftUserIdResolver } from '@/composables/useDialogDraft'
 import { resetKeyRotationGate } from '@/composables/useKeyRotationGate'
 import { resetTodaySpendCache } from '@/composables/useTodaySpendSummary'
@@ -181,7 +182,6 @@ export const useAuthStore = defineStore('auth', () => {
     if (typeof localStorage !== 'undefined') {
       try {
         localStorage.removeItem('app.active_team_id')
-        localStorage.removeItem('sub2api.active_team_id')
       } catch {
         // Ignore storage errors in restricted browsing modes
       }

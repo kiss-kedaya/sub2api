@@ -30,7 +30,7 @@
           </p>
         </div>
         <div v-if="showSubsiteBonusCard" class="min-w-0 px-3 py-3 sm:px-6 sm:py-4" data-testid="redeem-subsite-bonus-balance">
-          <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.subsiteBonusBalance') }}</p>
+          <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.bonusBalance') }}</p>
           <p class="mt-0.5 break-words text-base font-semibold tabular-nums text-emerald-600 sm:mt-1 sm:text-2xl dark:text-emerald-400">
             ${{ Number(user?.bonus_balance ?? user?.subsite_bonus_balance ?? 0).toFixed(2) }}
           </p>
@@ -47,7 +47,7 @@
         color="info"
         variant="subtle"
         icon="i-lucide-gift"
-        :description="t('redeem.subsiteBonusIsolationBanner')"
+        :description="t('redeem.bonusIsolationBanner')"
         data-testid="redeem-subsite-bonus-banner"
       />
       <div
@@ -146,7 +146,7 @@
               </UBadge>
             </li>
             <li>{{ t('redeem.codeRule4') }}</li>
-            <li v-if="showSubsiteBonusCard">{{ t('redeem.codeRuleSubsiteBonus') }}</li>
+            <li v-if="showSubsiteBonusCard">{{ t('redeem.codeRuleBonus') }}</li>
           </ul>
         </template>
       </UAlert>
@@ -356,14 +356,14 @@
               </div>
               <div v-else-if="isBonusRedeemType(redeemResult.type)" class="space-y-2">
                 <p class="font-semibold tabular-nums">
-                  {{ t('redeem.subsiteBonusAdded') }}:
+                  {{ t('redeem.bonusAdded') }}:
                   {{ formatSignedCurrency(redeemResult.value) }}
                 </p>
                 <p v-if="redeemSubsiteBonusAfter !== null" class="text-sm">
-                  {{ t('redeem.newSubsiteBonusBalance') }}:
+                  {{ t('redeem.newBonusBalance') }}:
                   <span class="font-semibold tabular-nums">${{ redeemSubsiteBonusAfter.toFixed(2) }}</span>
                 </p>
-                <p class="text-xs text-muted">{{ t('redeem.subsiteBonusIsolationBanner') }}</p>
+                <p class="text-xs text-muted">{{ t('redeem.bonusIsolationBanner') }}</p>
               </div>
               <p v-else class="font-medium">{{ t('redeem.resultRecorded') }}</p>
             </template>
@@ -514,7 +514,7 @@ const getHistoryItemTitle = (item: RedeemHistoryItem) => {
   if (item.type === 'balance') {
     return t('redeem.balanceAddedRedeem')
   } else if (isBonusRedeemType(item.type)) {
-    return t('redeem.subsiteBonusAdded')
+    return t('redeem.bonusAdded')
   } else if (item.type === 'payment_balance') {
     return t('redeem.balanceAddedCrypto')
   } else if (item.type === 'affiliate_balance') {

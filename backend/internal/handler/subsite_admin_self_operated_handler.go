@@ -476,7 +476,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 	}
 	var req struct {
 		Name                        *string                       `json:"name"`
-		Description                 *string                       `json:"description"`
+		Description                 optionalNullableString        `json:"description"`
 		Platform                    *string                       `json:"platform"`
 		RateMultiplier              *float64                      `json:"rate_multiplier"`
 		IsExclusive                 *bool                         `json:"is_exclusive"`
@@ -508,9 +508,14 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 	if mode == nil {
 		mode = req.FundingMode
 	}
+	var descriptionPtr *string
+	if req.Description.Set {
+		desc := req.Description.Value
+		descriptionPtr = &desc
+	}
 	grp, err := h.consoleSvc.UpdateOwnerSelfOperatedGroup(c.Request.Context(), subsite, groupID, service.SubsiteSelfOperatedGroupUpdateInput{
 		Name:                        req.Name,
-		Description:                 req.Description,
+		Description:                 descriptionPtr,
 		Platform:                    req.Platform,
 		RateMultiplier:              req.RateMultiplier,
 		IsExclusive:                 req.IsExclusive,

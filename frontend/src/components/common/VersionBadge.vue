@@ -338,9 +338,12 @@ import {
 } from '@/api/admin/system'
 import { useClipboard } from '@/composables/useClipboard'
 
-const GITHUB_REPO = 'kiss-kedaya/sub2api'
-// GHCR image published by CI (tags carry no "v" prefix).
-const DOCKER_IMAGE = 'ghcr.io/kiss-kedaya/sub2api'
+const adminReleaseCoords = ref<{ GITHUB_REPO: string; DOCKER_IMAGE: string } | null>(null)
+
+async function ensureAdminReleaseCoords() {
+  if (!canManageSystem.value || adminReleaseCoords.value) return
+  adminReleaseCoords.value = await import('@/constants/adminRelease')
+}
 
 const { t } = useI18n()
 
@@ -411,16 +414,16 @@ const manualTabs = computed(() => [
 ])
 
 const scriptRollbackCommand = computed(() => {
-  if (!selectedRollbackVersion.value) return ''
+  if (!selectedRollbackVersion.value || !adminReleaseCoords.value) return ''
   const tag = `v${selectedRollbackVersion.value}`
-  return `curl -sSL https://raw.githubusercontent.com/${GITHUB_REPO}/${tag}/deploy/install.sh | sudo bash -s -- rollback ${tag}`
+  return `curl -sSL https://raw.githubusercontent.com/${adminReleaseCoords.value.GITHUB_REPO}/${tag}/deploy/install.sh | sudo bash -s -- rollback ${tag}`
 })
 
 const dockerRollbackCommand = computed(() => {
-  if (!selectedRollbackVersion.value) return ''
+  if (!selectedRollbackVersion.value || !adminReleaseCoords.value) return ''
   return [
     `# ${t('version.dockerEditCompose')}`,
-    `image: ${DOCKER_IMAGE}:${selectedRollbackVersion.value}`,
+    `image: ${adminReleaseCoords.value.DOCKER_IMAGE}:${selectedRollbackVersion.value}`,
     '',
     `# ${t('version.dockerRecreate')}`,
     'docker compose up -d'
@@ -488,6 +491,9 @@ function resetRollbackState() {
 async function toggleRollbackPanel() {
   if (!canManageSystem.value) return
   rollbackPanelOpen.value = !rollbackPanelOpen.value
+  if (rollbackPanelOpen.value) {
+    void ensureAdminReleaseCoords()
+  }
   // Source builds only show a hint, no version list to fetch
   if (
     rollbackPanelOpen.value &&

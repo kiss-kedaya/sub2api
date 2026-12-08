@@ -358,7 +358,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ticketEnvelope))
 	require.NotEmpty(t, ticketEnvelope.Data.Ticket)
 	require.Equal(t, "sub-a.example.com", ticketEnvelope.Data.SubsiteDomain)
-	require.Contains(t, ticketEnvelope.Data.CallbackURL, "https://sub-a.example.com/auth/subsite-callback#")
+	require.Contains(t, ticketEnvelope.Data.CallbackURL, "https://sub-a.example.com/auth/handoff-callback#")
 
 	// 5. POST /subsite-exchange without active SubsiteTenant context fails (401)
 	exBody := bytes.NewBufferString(`{"ticket":"` + ticketEnvelope.Data.Ticket + `"}`)
@@ -545,7 +545,7 @@ func TestAuthHandler_Login2FA_SubsiteHandoffAndDualFactorGate(t *testing.T) {
 	require.Empty(t, env.Data.RefreshToken, "subsite 2FA handoff MUST clear platform refresh_token")
 	require.Equal(t, "sub-a.example.com", env.Data.SubsiteDomain)
 	require.NotEmpty(t, env.Data.SubsiteTicket)
-	require.Contains(t, env.Data.SubsiteCallbackURL, "https://sub-a.example.com/auth/subsite-callback#")
+	require.Contains(t, env.Data.SubsiteCallbackURL, "https://sub-a.example.com/auth/handoff-callback#")
 	require.Equal(t, env.Data.SubsiteCallbackURL, env.Data.SubsiteHandoffURL)
 
 	// Ticket minted by Login2FA exchanges cleanly once on the target subsite domain

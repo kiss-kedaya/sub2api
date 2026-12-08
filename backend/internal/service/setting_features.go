@@ -361,6 +361,11 @@ func (s *SettingService) LoginShapeDisguiseEnabled(ctx context.Context) bool {
 // configuration remains the security boundary; the database setting can only
 // disable a valid configured relying party, never replace or weaken it.
 func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
+	// Active subsite domains never expose WebAuthn Passkeys because RPID / RPDisplayName
+	// are bound to the main deployment and would leak main-site identity.
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return false, nil
+	}
 	if !s.passkeyConfigured() {
 		return false, nil
 	}

@@ -155,14 +155,14 @@ describe('agentSetupGuides data', () => {
     expect(ccsEcosystem.verifyCommands.cmd).toContain('/v1/account/summary')
     expect(JSON.stringify(catalog)).not.toMatch(/sub2api/i)
 
-    // Main-site guides keep the legacy /v1/sub2api/* endpoints intact.
+    // Both main-site and subsite guides use neutral /v1/account/* self-service endpoints so no /v1/sub2api/* literal ships in frontend chunks.
     const mainCatalog = getAgentSetupCatalog('en', 'https://gateway.example.test')
     const mainOpenclaw = resolveAgentGuide(mainCatalog.agents, 'openclaw')!
     const mainCcsEcosystem = resolveAgentGuide(mainCatalog.agents, 'ccswitch-ecosystem')!
-    expect(mainOpenclaw.troubleshooting[0].answer).toContain('/v1/sub2api/key')
-    expect(mainCcsEcosystem.verifyCommands.unix).toContain('/v1/sub2api/account')
-    expect(mainCcsEcosystem.verifyCommands.powershell).toContain('/v1/sub2api/account')
-    expect(mainCcsEcosystem.verifyCommands.cmd).toContain('/v1/sub2api/account')
+    expect(mainOpenclaw.troubleshooting[0].answer).toContain('/v1/account/key')
+    expect(mainCcsEcosystem.verifyCommands.unix).toContain('/v1/account/summary')
+    expect(mainCcsEcosystem.verifyCommands.powershell).toContain('/v1/account/summary')
+    expect(mainCcsEcosystem.verifyCommands.cmd).toContain('/v1/account/summary')
   })
 
   describe('mobile chat app guides & device detection', () => {

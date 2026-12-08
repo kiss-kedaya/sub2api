@@ -397,7 +397,7 @@ apiClient.interceptors.response.use(
       const isInteractiveAuthPath =
         url.includes('/auth/login') ||
         url.includes('/auth/register') ||
-        url.includes('/auth/subsite-exchange') ||
+        url.includes('/auth/handoff-exchange') ||
         url.includes('/auth/oauth/') ||
         url.includes('/auth/passkey/login')
       if (isSubsiteLoginBlocked && !isInteractiveAuthPath && typeof window !== 'undefined') {
@@ -418,13 +418,14 @@ apiClient.interceptors.response.use(
       }
 
       if (cookieSession && status === 401 && typeof window !== 'undefined') {
-        const isSubsiteExchange = url.includes('/auth/subsite-exchange')
-        if (!isSubsiteExchange) {
+        const isHandoffExchange = url.includes('/auth/handoff-exchange')
+        if (!isHandoffExchange) {
           window.dispatchEvent(new CustomEvent('auth-session-expired'))
         }
         if (
           !window.location.pathname.includes('/login') &&
-          !window.location.pathname.startsWith('/auth/subsite-callback')
+          !window.location.pathname.startsWith('/auth/handoff-callback') &&
+          !window.location.pathname.endsWith('-callback')
         ) {
           window.location.href = '/login'
         }
@@ -450,7 +451,7 @@ apiClient.interceptors.response.use(
           url.includes('/auth/login') ||
           url.includes('/auth/register') ||
           url.includes('/auth/refresh') ||
-          url.includes('/auth/subsite-exchange')
+          url.includes('/auth/handoff-exchange')
 
         // If we have a refresh token and this is not an auth endpoint, try to refresh
         if (refreshToken && !isAuthEndpoint) {
@@ -521,7 +522,7 @@ apiClient.interceptors.response.use(
         }
 
         // No refresh token or is auth endpoint - clear auth and redirect
-        const isSubsiteExchange = url.includes('/auth/subsite-exchange')
+        const isHandoffExchange = url.includes('/auth/handoff-exchange')
         const hasToken = !!localStorage.getItem('auth_token')
         const headers = error.config?.headers as Record<string, unknown> | undefined
         const authHeader = headers?.Authorization ?? headers?.authorization
@@ -532,7 +533,7 @@ apiClient.interceptors.response.use(
               ? authHeader.length > 0
               : !!authHeader
 
-        if (!isSubsiteExchange) {
+        if (!isHandoffExchange) {
           localStorage.removeItem('auth_token')
           localStorage.removeItem('refresh_token')
           localStorage.removeItem('auth_user')
@@ -541,10 +542,11 @@ apiClient.interceptors.response.use(
         if ((hasToken || sentAuth) && !isAuthEndpoint) {
           sessionStorage.setItem('auth_expired', '1')
         }
-        // Only redirect if not already on login page or subsite callback error flow
+        // Only redirect if not already on login page or handoff callback error flow
         if (
           !window.location.pathname.includes('/login') &&
-          !window.location.pathname.startsWith('/auth/subsite-callback')
+          !window.location.pathname.startsWith('/auth/handoff-callback') &&
+          !window.location.pathname.endsWith('-callback')
         ) {
           window.location.href = '/login'
         }

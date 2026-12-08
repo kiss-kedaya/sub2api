@@ -300,12 +300,12 @@ describe('public API documentation page', () => {
     const { wrapper } = await openDocs('key-self-service')
     const key = wrapper.get('[data-testid="docs-endpoint-key-info-key"]')
     expect(key.text()).toContain('GET')
-    expect(key.text()).toContain('/v1/sub2api/key')
+    expect(key.text()).toContain('/v1/account/key')
     expect(key.text()).toContain('API key')
     expect(key.text()).not.toContain('Login token')
     const account = wrapper.get('[data-testid="docs-endpoint-key-info-account"]')
     expect(account.text()).toContain('GET')
-    expect(account.text()).toContain('/v1/sub2api/account')
+    expect(account.text()).toContain('/v1/account')
     expect(account.text()).toContain('API key')
     expect(account.text()).not.toContain('Login token')
 
@@ -550,7 +550,7 @@ describe('public API documentation page', () => {
     // Endpoint copy button copies the full endpoint URL for the current origin.
     await wrapper.get('[data-testid="docs-copy-endpoint-key-info-account"]').trigger('click')
     await flushPromises()
-    expect(mocks.copy).toHaveBeenCalledWith(expect.stringContaining('/v1/sub2api/account'), 'Copied')
+    expect(mocks.copy).toHaveBeenCalledWith(expect.stringContaining('/v1/account'), 'Copied')
 
     // Related `authentication` doc page also surfaces the quick-create action.
     await router.push('/docs?page=authentication')

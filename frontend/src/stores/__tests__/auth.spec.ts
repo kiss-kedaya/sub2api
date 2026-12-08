@@ -29,7 +29,7 @@ const mockRegister = vi.fn()
 const mockRefreshToken = vi.fn()
 const mockRevokeAllSessions = vi.fn()
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/auth', () => ({
   authAPI: {
     login: (...args: any[]) => mockLogin(...args),
     login2FA: (...args: any[]) => mockLogin2FA(...args),

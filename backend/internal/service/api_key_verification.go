@@ -376,6 +376,9 @@ func (s *APIKeyVerificationService) passwordKnownByUser(ctx context.Context, use
 
 // passkeyCount 返回当前账号已绑定的 Passkey 数量（服务未启用时为 0）。
 func (s *APIKeyVerificationService) passkeyCount(ctx context.Context, userID int64) (int, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return 0, nil
+	}
 	if s == nil || s.passkeys == nil || !s.passkeys.Enabled() || userID <= 0 {
 		return 0, nil
 	}
@@ -778,6 +781,9 @@ func (s *APIKeyVerificationService) ConsumeRevealGrant(ctx context.Context, toke
 
 // BeginPasskeyVerification 为「创建 / 二次查看 Key」生成 Passkey assertion 挑战。
 func (s *APIKeyVerificationService) BeginPasskeyVerification(ctx context.Context, userID int64) (*protocol.CredentialAssertion, string, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return nil, "", ErrAPIKeyFactorUnavailable
+	}
 	if s == nil || s.passkeys == nil || !s.passkeys.Enabled() {
 		return nil, "", ErrAPIKeyFactorUnavailable
 	}
@@ -798,6 +804,9 @@ func (s *APIKeyVerificationService) FinishPasskeyVerification(
 	sessionToken string,
 	request *http.Request,
 ) (*APIKeyPasskeyVerificationTicket, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return nil, ErrAPIKeyFactorUnavailable
+	}
 	if s == nil || s.passkeys == nil || !s.passkeys.Enabled() {
 		return nil, ErrAPIKeyFactorUnavailable
 	}

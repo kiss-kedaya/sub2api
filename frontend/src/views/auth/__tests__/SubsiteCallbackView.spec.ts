@@ -178,7 +178,7 @@ describe('SubsiteCallbackView', () => {
 
     expect(exchangeSubsiteTicketMock).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="subsite-callback-error"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="subsite-callback-error-message"]').text()).toBe('auth.subsiteCallback.missingTicket')
+    expect(wrapper.get('[data-testid="subsite-callback-error-message"]').text()).toBe('auth.handoffCallback.missingTicket')
 
     await wrapper.get('[data-testid="subsite-callback-back-login"]').trigger('click')
     expect(routerReplaceMock).toHaveBeenCalledWith('/login')
@@ -245,7 +245,7 @@ describe('SubsiteCallbackView', () => {
     expect(wrapperUnknown.text()).not.toContain('Phishing')
     expect(wrapperUnknown.text()).not.toContain('custom_evil')
     expect(wrapperUnknown.get('[data-testid="subsite-callback-error-message"]').text()).toBe(
-      'auth.subsiteCallback.invalidTicketHint',
+      'auth.handoffCallback.invalidTicketHint',
     )
     wrapperUnknown.unmount()
 
@@ -259,7 +259,7 @@ describe('SubsiteCallbackView', () => {
 
     expect(wrapperKnown.text()).not.toContain('Raw Spoofed Text')
     expect(wrapperKnown.get('[data-testid="subsite-callback-error-message"]').text()).toBe(
-      'auth.subsiteCallback.errors.handoffFailed',
+      'auth.handoffCallback.errors.handoffFailed',
     )
     wrapperKnown.unmount()
 
@@ -272,8 +272,20 @@ describe('SubsiteCallbackView', () => {
     await flushPromises()
     expect(wrapperExpired.text()).not.toContain('Ignored')
     expect(wrapperExpired.get('[data-testid="subsite-callback-error-message"]').text()).toBe(
-      'auth.subsiteCallback.errors.expiredTicket',
+      'auth.handoffCallback.errors.expiredTicket',
     )
     wrapperExpired.unmount()
+
+    window.history.replaceState(
+      {},
+      '',
+      '/auth/handoff-callback#error=login_blocked&error_description=SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',
+    )
+    const wrapperForbidden = mountCallback()
+    await flushPromises()
+    expect(wrapperForbidden.get('[data-testid="subsite-callback-error-message"]').text()).toBe(
+      'auth.errors.INVALID_CREDENTIALS',
+    )
+    wrapperForbidden.unmount()
   })
 })

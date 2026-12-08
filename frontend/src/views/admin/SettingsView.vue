@@ -7325,7 +7325,7 @@
 import { ref, reactive, computed, getCurrentInstance, nextTick, onMounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { TableColumn, TabsItem } from "@nuxt/ui";
-import { adminAPI } from "@/api";
+import { adminAPI } from "@/api/admin";
 import {
   appendAuthSourceDefaultsToUpdateRequest,
   buildAuthSourceDefaultsState,

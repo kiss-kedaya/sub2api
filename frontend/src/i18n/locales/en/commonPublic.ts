@@ -73,7 +73,7 @@ export default {
 	    availableBalance: 'Available balance',
 	    frozenBalance: 'Frozen balance',
 	    totalBalance: 'Total balance',
-	    subsiteBonusBalance: 'Bonus balance',
+	    bonusBalance: 'Bonus balance',
 	    available: 'Available',
     copiedToClipboard: 'Copied to clipboard',
     copied: 'Copied',
@@ -134,23 +134,6 @@ export default {
     }
   },
 
-  adminCompliance: {
-    title: 'Deployment and Operation Compliance Acknowledgment',
-    blockingNotice: 'Deployment and operation compliance acknowledgment is required before continuing to use the console.',
-    riskNotice: 'This acknowledgment provides clear, conspicuous, and reproducible notice of compliance obligations and operation risks for self-hosted instances.',
-    version: 'Document Version',
-    openDocument: 'Open the GitHub document',
-    documentSource: 'The agreement text comes from Markdown files in this project repository. When the agreement content changes, the document version must be incremented; acknowledgments of older versions become invalid and console users must acknowledge again.',
-    inputLabel: 'Type the following confirmation phrase exactly',
-    inputPlaceholder: 'Type the confirmation phrase to continue',
-    inputMismatch: 'The confirmation phrase does not match. Type the displayed text exactly.',
-    legalNote: 'This acknowledgment defines the no-affiliation relationship and responsibility boundary between self-hosted instances and the open-source project, copyright holders, contributors, and maintainers. The party that deploys, operates, or controls the relevant instance remains independently responsible for its applicable obligations.',
-    logout: 'Log out',
-    accept: 'Acknowledge and Continue',
-    accepted: 'Compliance acknowledgment recorded',
-    acceptFailed: 'Failed to submit acknowledgment'
-  },
-
   legal: {
     loadFailed: 'Failed to load document',
     retryLater: 'Refresh the page and try again later.',
@@ -160,7 +143,6 @@ export default {
     empty: 'No content',
     navLabel: 'Legal & Policies',
     loginAgreement: 'Login Agreement',
-    adminCompliance: 'Deployment and Operation Compliance Commitment',
     loginAgreementPrompt: {
       checkboxPrefix: 'I have read and agree to ',
       documentSeparator: ', ',
@@ -311,16 +293,9 @@ export default {
       USER_NOT_ACTIVE: 'Account has been disabled.',
       EMAIL_FORMAT_INVALID: 'Invalid email address: check the length or special characters.',
       EMAIL_BLOCKED: 'This email address is not allowed. Please use a different one.',
-      ADMIN_SUBSITE_LOGIN_FORBIDDEN: 'This administrator account cannot sign in on this domain.',
-      SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN: 'This account cannot sign in on this site. Please sign in with an account for this site or register a new one.',
-      SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN: 'This account belongs to another site. Please sign in on its original site or register a new account here.',
       OAUTH_BROKER_REQUIRED: 'Please restart this third-party sign-in from the login page.',
       OAUTH_DISABLED: 'This third-party sign-in method is currently disabled on this site.',
       OAUTH_CUSTOM_DIRECT_REQUIRED: 'Please start this third-party sign-in directly from this site’s login page.',
-      SUBSITE_SECURITY_ADMIN_DISABLED: 'This security configuration has been disabled by an administrator.',
-      SUBSITE_SMTP_PASSWORD_REQUIRED: 'SMTP password is required when configuring or testing custom SMTP.',
-      SMTP_HEADER_INJECTION_REJECTED: 'SMTP fields contain disallowed line breaks or control characters.',
-      SMTP_TARGET_BLOCKED: 'The SMTP server target is blocked by security policy (private or disallowed network address).',
     },
     registrationFailed: 'Registration failed. Please try again.',
     emailDomainRegistrationLimit:
@@ -523,7 +498,7 @@ export default {
     invalidOrExpiredToken: 'The password reset link is invalid or has expired. Please request a new one.',
     defaultSubtitle: 'Subscription to API Conversion Platform',
     invalidAuthorizeUrl: 'Invalid OAuth authorization URL. Please try again.',
-    subsiteCallback: {
+    handoffCallback: {
       pageTitle: 'Sign-In',
       processingTitle: 'Signing in...',
       processingHint: 'Verifying your sign-in session.',
@@ -538,7 +513,7 @@ export default {
         expiredTicket: 'Sign-in ticket expired. Please sign in again.',
         invalidState: 'Sign-in state verification failed. Please start again.',
         oauthFailed: 'Third-party sign-in failed. Please try again.',
-        subsiteUnavailable: 'This site is currently unavailable. Contact the site administrator.',
+        serviceUnavailable: 'This site is currently unavailable. Contact the site administrator.',
         userDisabled: 'Your account has been disabled. Contact support.',
         handoffFailed: 'Sign-in callback failed. Please return to login and try again.'
       }

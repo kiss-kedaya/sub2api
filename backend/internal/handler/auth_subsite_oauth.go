@@ -27,7 +27,7 @@ const (
 	oauthSubsiteOriginCookieName       = "oauth_origin"
 	legacyOAuthSubsiteOriginCookieName = "oauth_subsite_origin"
 	oauthSubsiteOriginCookiePath       = oauthPendingBrowserCookiePath
-	oauthSubsiteCallbackPath           = "/auth/subsite-callback"
+	oauthSubsiteCallbackPath           = "/auth/handoff-callback"
 
 	oauthSubsiteIDStateKey     = "subsite_id"
 	oauthSubsiteDomainStateKey = "subsite_domain"
@@ -192,7 +192,7 @@ func (h *AuthHandler) captureSubsiteOriginCookieTenantForProvider(c *gin.Context
 	if ctxTenant, hasCtx := service.SubsiteTenantFromContext(ctx); hasCtx && ctxTenant != nil && ctxTenant.IsActive() {
 		if rawDomain != "" && !strings.EqualFold(rawDomain, ctxTenant.Domain) {
 			clearSubsiteOriginCookie(c, cookieName, cookiePath, secure)
-			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
+			response.ErrorFrom(c, infraerrors.BadRequest("INVALID_REQUEST", "invalid request"))
 			return nil, false
 		}
 		if provider != "" && h != nil && h.settingSvc != nil {
@@ -811,6 +811,10 @@ func (h *AuthHandler) IssueSubsiteOAuthTicket(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Pragma", "no-cache")
 
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.NotFound(c, "Not found")
+		return
+	}
 	if c.GetString("auth_method") == service.AuditAuthMethodUserAPIKey {
 		response.ErrorFrom(c, infraerrors.Forbidden(
 			"PERSONAL_API_KEY_FORBIDDEN",
@@ -881,12 +885,18 @@ func (h *AuthHandler) ExchangeSubsiteOAuthTicket(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Pragma", "no-cache")
 
+	ctx := c.Request.Context()
+	tenant, ok := service.SubsiteTenantFromContext(ctx)
+	if ok && tenant != nil && tenant.IsActive() {
+		if h != nil && h.settingSvc != nil && h.settingSvc.HasSubsiteSecurityReader() && !h.settingSvc.SubsiteAllowsBrokerExchange(ctx, tenant.ID) {
+			response.NotFound(c, "Not found")
+			return
+		}
+	}
 	if h == nil || h.authService == nil || h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
 		response.ErrorFrom(c, service.ErrSubsiteOAuthUnavailable)
 		return
 	}
-	ctx := c.Request.Context()
-	tenant, ok := service.SubsiteTenantFromContext(ctx)
 	if !ok || tenant == nil || !tenant.IsActive() {
 		response.ErrorFrom(c, service.ErrSubsiteOAuthTicketInvalid)
 		return
@@ -894,7 +904,7 @@ func (h *AuthHandler) ExchangeSubsiteOAuthTicket(c *gin.Context) {
 
 	var req SubsiteOAuthExchangeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.BadRequest(c, "Invalid request")
 		return
 	}
 

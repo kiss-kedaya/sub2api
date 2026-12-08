@@ -192,6 +192,7 @@ type subsiteDomainHTTPSCheckDTO struct {
 type subsiteGroupConfigDTO struct {
 	GroupID             int64      `json:"group_id"`
 	GroupName           string     `json:"group_name"`
+	GroupDescription    string     `json:"group_description"`
 	Platform            string     `json:"platform"`
 	FloorRateMultiplier float64    `json:"floor_rate_multiplier"`
 	MaxRateMultiplier   float64    `json:"max_rate_multiplier"`
@@ -200,6 +201,7 @@ type subsiteGroupConfigDTO struct {
 	Configured          bool       `json:"configured"`
 	DisplayName         string     `json:"display_name"`
 	Description         string     `json:"description"`
+	HideDescription     bool       `json:"hide_description"`
 	SortOrder           int        `json:"sort_order"`
 	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
 }
@@ -428,6 +430,7 @@ func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfig
 	return subsiteGroupConfigDTO{
 		GroupID:             v.GroupID,
 		GroupName:           v.GroupName,
+		GroupDescription:    v.GroupDescription,
 		Platform:            v.Platform,
 		FloorRateMultiplier: v.FloorRateMultiplier,
 		MaxRateMultiplier:   v.MaxRateMultiplier,
@@ -436,6 +439,7 @@ func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfig
 		Configured:          v.Configured,
 		DisplayName:         v.DisplayName,
 		Description:         v.Description,
+		HideDescription:     v.HideDescription,
 		SortOrder:           v.SortOrder,
 		UpdatedAt:           v.UpdatedAt,
 	}
@@ -973,28 +977,42 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Enabled        *bool    `json:"enabled"`
-		DisplayName    *string  `json:"display_name"`
-		Description    *string  `json:"description"`
-		RateMultiplier *float64 `json:"rate_multiplier"`
-		SortOrder      *int     `json:"sort_order"`
+		Enabled         *bool    `json:"enabled"`
+		DisplayName     *string  `json:"display_name"`
+		Description     *string  `json:"description"`
+		HideDescription *bool    `json:"hide_description"`
+		RateMultiplier  *float64 `json:"rate_multiplier"`
+		SortOrder       *int     `json:"sort_order"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	// Name-only inline rename: atomically update display_name without touching
-	// stored enabled/description/rate_multiplier/sort_order (prevents stale overwrites).
-	if req.DisplayName != nil && req.RateMultiplier == nil && req.Enabled == nil && req.Description == nil && req.SortOrder == nil {
-		updated, err := h.consoleSvc.UpdateOwnerGroupDisplayName(c.Request.Context(), subsite, groupID, *req.DisplayName)
+	// Display-only inline update (display_name, description, and/or hide_description):
+	// atomically update only the provided metadata columns without touching stored
+	// enabled/rate_multiplier/sort_order (prevents stale overwrites).
+	isDisplayOnly := (req.DisplayName != nil || req.Description != nil || req.HideDescription != nil) &&
+		req.RateMultiplier == nil && req.Enabled == nil && req.SortOrder == nil
+	if isDisplayOnly {
+		updated, err := h.consoleSvc.UpdateOwnerGroupDisplay(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupDisplayInput{
+			DisplayName:     req.DisplayName,
+			Description:     req.Description,
+			HideDescription: req.HideDescription,
+		})
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), map[string]any{
-			"display_name": updated.DisplayName,
-			"name_only":    true,
-		}, ip.GetClientIP(c))
+		auditMeta := map[string]any{
+			"display_name":        updated.DisplayName,
+			"display_only":        true,
+			"description_updated": req.Description != nil,
+			"hide_description":    updated.HideDescription,
+		}
+		if req.DisplayName != nil && req.Description == nil && req.HideDescription == nil {
+			auditMeta["name_only"] = true
+		}
+		h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), auditMeta, ip.GetClientIP(c))
 		response.Success(c, toSubsiteGroupConfigDTO(*updated))
 		return
 	}
@@ -1006,32 +1024,32 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	var displayName, description string
+	var displayName string
 	if req.DisplayName != nil {
 		displayName = *req.DisplayName
-	}
-	if req.Description != nil {
-		description = *req.Description
 	}
 	var sortOrder int
 	if req.SortOrder != nil {
 		sortOrder = *req.SortOrder
 	}
 	updated, err := h.consoleSvc.UpdateOwnerGroup(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupUpdateInput{
-		Enabled:        enabled,
-		DisplayName:    displayName,
-		Description:    description,
-		RateMultiplier: *req.RateMultiplier,
-		SortOrder:      sortOrder,
+		Enabled:          enabled,
+		DisplayName:      displayName,
+		DescriptionPatch: req.Description,
+		HideDescription:  req.HideDescription,
+		RateMultiplier:   *req.RateMultiplier,
+		SortOrder:        sortOrder,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), map[string]any{
-		"enabled":         updated.Enabled,
-		"rate_multiplier": updated.RateMultiplier,
-		"display_name":    updated.DisplayName,
+		"enabled":             updated.Enabled,
+		"rate_multiplier":     updated.RateMultiplier,
+		"display_name":        updated.DisplayName,
+		"description_updated": req.Description != nil,
+		"hide_description":    updated.HideDescription,
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteGroupConfigDTO(*updated))
 }
@@ -1044,12 +1062,13 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	}
 	var req struct {
 		Items []struct {
-			GroupID        int64   `json:"group_id" binding:"required"`
-			Enabled        bool    `json:"enabled"`
-			DisplayName    string  `json:"display_name"`
-			Description    string  `json:"description"`
-			RateMultiplier float64 `json:"rate_multiplier" binding:"required"`
-			SortOrder      int     `json:"sort_order"`
+			GroupID         int64   `json:"group_id" binding:"required"`
+			Enabled         bool    `json:"enabled"`
+			DisplayName     string  `json:"display_name"`
+			Description     *string `json:"description"`
+			HideDescription *bool   `json:"hide_description"`
+			RateMultiplier  float64 `json:"rate_multiplier" binding:"required"`
+			SortOrder       int     `json:"sort_order"`
 		} `json:"items" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1060,12 +1079,13 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	groupIDs := make([]int64, 0, len(req.Items))
 	for _, it := range req.Items {
 		inputs = append(inputs, service.SubsiteOwnerGroupBatchUpdateItem{
-			GroupID:        it.GroupID,
-			Enabled:        it.Enabled,
-			DisplayName:    it.DisplayName,
-			Description:    it.Description,
-			RateMultiplier: it.RateMultiplier,
-			SortOrder:      it.SortOrder,
+			GroupID:          it.GroupID,
+			Enabled:          it.Enabled,
+			DisplayName:      it.DisplayName,
+			DescriptionPatch: it.Description,
+			HideDescription:  it.HideDescription,
+			RateMultiplier:   it.RateMultiplier,
+			SortOrder:        it.SortOrder,
 		})
 		groupIDs = append(groupIDs, it.GroupID)
 	}
@@ -2650,6 +2670,26 @@ func (h *SubsiteAdminHandler) TestSecuritySMTP(c *gin.Context) {
 }
 
 // --- R1: Subsite Custom Invite Rebate Config & Per-User Rates ---
+
+type optionalNullableString struct {
+	Set   bool
+	Value string
+}
+
+func (o *optionalNullableString) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = ""
+		return nil
+	}
+	var v string
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = v
+	return nil
+}
 
 type optionalNullableFloat64 struct {
 	Set   bool

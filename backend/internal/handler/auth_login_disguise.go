@@ -123,6 +123,10 @@ func (h *AuthHandler) mimicTwoFactorGrantChecks(c *gin.Context, accountKey int64
 func (h *AuthHandler) respondDisguisedLoginChallenge(c *gin.Context, email, password string) {
 	ctx := c.Request.Context()
 	passkeyReady := h.passkeys != nil && h.passkeys.Enabled()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		// Active subsites never issue WebAuthn Passkey challenges (main-site RPID/RPDisplayName would leak).
+		passkeyReady = false
+	}
 	factors, mirror := h.disguiseFactors(ctx, email, passkeyReady)
 	h.mimicTwoFactorGrantChecks(c, disguiseAccountKey(email, mirror), factors)
 

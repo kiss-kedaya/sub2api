@@ -225,6 +225,29 @@ func (h *TeamHandler) requireSensitiveVerification(
 	return true
 }
 
+// sanitizeTeamSummaryForUser strips internal tenant attribution fields before
+// returning team responses to end users.
+func sanitizeTeamSummaryForUser(item *service.TeamSummary) {
+	if item == nil {
+		return
+	}
+	item.SubsiteID = nil
+}
+
+func sanitizeTeamDetailForUser(detail *service.TeamDetail) {
+	if detail == nil {
+		return
+	}
+	detail.SubsiteID = nil
+}
+
+func sanitizeTeamForUser(team *service.Team) {
+	if team == nil {
+		return
+	}
+	team.SubsiteID = nil
+}
+
 // ListMyTeams handles GET /api/v1/teams
 func (h *TeamHandler) ListMyTeams(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
@@ -236,6 +259,9 @@ func (h *TeamHandler) ListMyTeams(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	for i := range teams {
+		sanitizeTeamSummaryForUser(&teams[i])
 	}
 	response.Success(c, gin.H{"items": teams})
 }
@@ -257,6 +283,7 @@ func (h *TeamHandler) CreateTeam(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	sanitizeTeamDetailForUser(detail)
 	response.Success(c, detail)
 }
 
@@ -276,6 +303,7 @@ func (h *TeamHandler) GetTeamDetail(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	sanitizeTeamDetailForUser(detail)
 	response.Success(c, detail)
 }
 
@@ -300,6 +328,7 @@ func (h *TeamHandler) UpdateTeam(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	sanitizeTeamForUser(updated)
 	response.Success(c, updated)
 }
 
@@ -566,6 +595,7 @@ func (h *TeamHandler) TransferOwnership(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	sanitizeTeamForUser(updated)
 	response.Success(c, updated)
 }
 

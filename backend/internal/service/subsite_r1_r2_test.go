@@ -843,7 +843,7 @@ func TestSubsiteR1_EffectiveRebateRateDetailAndCodeCreationGate(t *testing.T) {
 
 	_, err = affSvc.CreateUserAffiliateCode(ctx, 102, "BLOCKED1", false)
 	require.Error(t, err)
-	require.Equal(t, "SUBSITE_INVITE_REBATE_DISABLED", infraerrors.Reason(err))
+	require.Equal(t, "INVITE_REBATE_DISABLED", infraerrors.Reason(err))
 
 	// Admin override still permitted even while subsite invite rebate is off.
 	adminCreated, err := affSvc.CreateUserAffiliateCode(ctx, 102, "ADM102", true)

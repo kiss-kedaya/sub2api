@@ -25,12 +25,7 @@ export { passkeyAPI, type PasskeyCredentialSummary } from './passkey'
 export { default as announcementsAPI } from './announcements'
 export { groupWatchAPI } from './groupWatch'
 export { channelMonitorUserAPI } from './channelMonitor'
-export { subsiteAdminAPI } from './subsiteAdmin'
-export { subsiteApplicationAPI } from './subsiteApplication'
 export { teamsAPI } from './teams'
-
-// Admin APIs
-export { adminAPI } from './admin'
 
 // Default export
 export { default } from './client'

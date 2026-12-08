@@ -311,7 +311,23 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 	cfg := s.parsePaymentConfig(vals)
 	// Load Stripe publishable key from the first enabled Stripe provider instance
 	cfg.StripePublishableKey = s.getStripePublishableKey(ctx)
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		StripSubsitePaymentConfigBranding(cfg)
+	}
 	return cfg, nil
+}
+
+// StripSubsitePaymentConfigBranding clears main-site branding/support fields
+// from PaymentConfig so subsite hosts and subsite-attributed users never receive
+// main-site product affixes, support text, or QR image URLs.
+func StripSubsitePaymentConfigBranding(cfg *PaymentConfig) {
+	if cfg == nil {
+		return
+	}
+	cfg.ProductNamePrefix = ""
+	cfg.ProductNameSuffix = ""
+	cfg.HelpText = ""
+	cfg.HelpImageURL = ""
 }
 
 func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *PaymentConfig {

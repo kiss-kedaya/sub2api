@@ -2391,7 +2391,7 @@ var (
 	errOpenAIWSTeamMemberInactive     = errors.New("team member is no longer active")
 	errOpenAIWSTeamMemberQuotaExhaust = errors.New("team member quota exhausted")
 	errOpenAIWSTeamBudgetExhausted    = errors.New("team budget limit exceeded")
-	errOpenAIWSTeamSubsiteMismatch    = errors.New("team subsite mismatch")
+	errOpenAIWSTeamSubsiteMismatch    = errors.New("team site mismatch")
 )
 
 func openAIWSInt64PtrEqual(a, b *int64) bool {
@@ -2435,7 +2435,7 @@ func openAIWSAPIKeyCloseStatusAndReason(err error) (coderws.StatusCode, string) 
 	case errors.Is(err, errOpenAIWSTeamBudgetExhausted):
 		return coderws.StatusPolicyViolation, "team budget limit exceeded"
 	case errors.Is(err, errOpenAIWSTeamSubsiteMismatch):
-		return coderws.StatusPolicyViolation, "team subsite mismatch"
+		return coderws.StatusPolicyViolation, "team site mismatch"
 	case errors.Is(err, errOpenAIWSAPIKeyDisabled):
 		return coderws.StatusPolicyViolation, "api key disabled"
 	case errors.Is(err, service.ErrAPIKeyNotFound):
@@ -2567,7 +2567,7 @@ func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, lookup openAIWSA
 func resolveOpenAIWSTurnSelfOperatedContext(ctx, turnBillingCtx context.Context, turnKey *service.APIKey) (context.Context, context.Context, error) {
 	if turnKey != nil && turnKey.Group != nil && turnKey.Group.IsSelfOperated() {
 		if turnKey.TeamID != nil && *turnKey.TeamID > 0 {
-			return ctx, turnBillingCtx, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "team api keys are not supported on self-operated groups", service.ErrTeamSelfOperatedNotSupported)
+			return ctx, turnBillingCtx, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "team api keys are not supported on this group", service.ErrTeamSelfOperatedNotSupported)
 		}
 		snap := service.ResolveSubsiteSelfOperatedSnapshot(turnKey.Group, nil)
 		ctx = service.WithSubsiteSelfOperatedSnapshot(ctx, snap)

@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 
 export const MANIFEST_NAME = 'frontend-build.json'
 export const MANIFEST_SCHEMA = 1
-export const PRODUCT = 'sub2api-frontend'
+export const PRODUCT = 'web-frontend'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const REPO_ROOT = resolve(HERE, '../..')

@@ -451,10 +451,11 @@
 
         <UFormField :label="t('subsiteAdmin.selfOperated.groups.descriptionLabel')">
           <UTextarea
-            v-model.trim="groupForm.description"
+            v-model="groupForm.description"
             :rows="2"
             class="w-full"
-            maxlength="300"
+            maxlength="500"
+            data-testid="self-operated-group-description-input"
             :placeholder="t('subsiteAdmin.selfOperated.groups.descriptionPlaceholder')"
           />
         </UFormField>
@@ -1243,7 +1244,7 @@ async function handleSaveGroup() {
     if (editingGroup.value) {
       await subsiteAdminAPI.updateSelfOperatedGroup(editingGroup.value.id, {
         name: groupForm.name.trim(),
-        description: groupForm.description.trim() || null,
+        description: groupForm.description.trim(),
         rate_multiplier: groupForm.rate_multiplier,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
@@ -1256,7 +1257,7 @@ async function handleSaveGroup() {
     } else {
       await subsiteAdminAPI.createSelfOperatedGroup({
         name: groupForm.name.trim(),
-        description: groupForm.description.trim() || null,
+        description: groupForm.description.trim(),
         platform: groupForm.platform,
         rate_multiplier: groupForm.rate_multiplier,
         is_exclusive: groupForm.is_exclusive,

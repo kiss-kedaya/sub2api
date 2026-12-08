@@ -42,7 +42,7 @@ var (
 	ErrTeamMemberQuotaExhausted     = infraerrors.TooManyRequests("TEAM_MEMBER_QUOTA_EXHAUSTED", "Team member quota exhausted")
 	ErrTeamBudgetExhausted          = infraerrors.TooManyRequests("TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded")
 	ErrTeamSubscriptionDenied       = infraerrors.Forbidden("TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys")
-	ErrTeamSelfOperatedNotSupported = infraerrors.Forbidden("TEAM_SELF_OPERATED_NOT_SUPPORTED", "Team API keys are not supported on subsite self-operated groups")
+	ErrTeamSelfOperatedNotSupported = infraerrors.Forbidden("TEAM_GROUP_NOT_SUPPORTED", "Team API keys are not supported on this group")
 	// ErrBalanceDisabled is a neutral white-label error returned when a user's
 	// balance spending has been frozen (login, billing views, and tickets stay open).
 	ErrBalanceDisabled = infraerrors.Forbidden("BALANCE_DISABLED", "Account balance is disabled")

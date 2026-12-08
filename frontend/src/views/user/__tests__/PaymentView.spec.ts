@@ -651,17 +651,11 @@ describe('PaymentView recharge center visibility', () => {
     expectSafeOpenLinks(wrapper)
   })
 
-  it('keeps the two USDT registration links visible without opening checkout', async () => {
+  it('never renders hardcoded personal exchange referral links even when epusdt is enabled', async () => {
     const wrapper = await mountEntry()
-    const links = wrapper.findAll('.signal-exchange-link')
-    expect(links.map(link => link.attributes('href'))).toEqual([
-      'https://www.mitnpkwxvfr.net/join/4274122',
-      'https://www.bsmkweb.cc/register?ref=TXUH99P0',
-    ])
-    for (const link of links) {
-      expect(link.attributes('target')).toBe('_blank')
-      expect(link.attributes('rel')).toContain('noopener')
-    }
+    expect(wrapper.findAll('.signal-exchange-link')).toHaveLength(0)
+    expect(wrapper.html()).not.toContain('mitnpkwxvfr')
+    expect(wrapper.html()).not.toContain('bsmkweb')
     expect(createOrder).not.toHaveBeenCalled()
     wrapper.unmount()
   })

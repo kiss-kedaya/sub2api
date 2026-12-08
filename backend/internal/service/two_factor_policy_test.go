@@ -496,12 +496,12 @@ func TestPasskeyUsableForRequest_OriginlessPortAndHostValidation(t *testing.T) {
 			want:      true,
 		},
 		{
-			name:      "https non-default origin 8443 with subsite domain (no port in DB) still works when Host matches 8443",
+			name:      "active subsite domain disables passkey even when Host matches RPOrigins 8443",
 			rpID:      "example.com",
 			rpOrigins: []string{"https://sub.example.com:8443"},
 			host:      "sub.example.com:8443",
 			subDomain: "sub.example.com",
-			want:      true,
+			want:      false,
 		},
 		{
 			name:      "https non-default origin 8443 with subsite domain rejects bare Host 443",

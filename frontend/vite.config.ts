@@ -129,7 +129,7 @@ export function createBootGraph() {
 
 const isLoadedAtBoot = createBootGraph()
 
-const SENSITIVE_CHUNK_NAME_RE = /subsite|sub2api|kedaya/i
+const SENSITIVE_CHUNK_NAME_RE = /subsite|sub2api|kedaya|admin-compliance|chanshui/i
 
 function sanitizeOutputChunkName(rawName: string | undefined): string {
   const name = (rawName || 'chunk').trim()

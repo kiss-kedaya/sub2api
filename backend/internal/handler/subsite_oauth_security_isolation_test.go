@@ -305,14 +305,15 @@ func TestSubsiteOAuth_StartAndBrokerPolicyMatrix(t *testing.T) {
 		ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, Domain: "sub1.example.test", DomainStatus: service.SubsiteDomainStatusActive,
 	}
 
-	// 1. Subsite active + mismatched ?subsite_domain -> 400 SUBSITE_DOMAIN_INVALID
+	// 1. Subsite active + mismatched ?subsite_domain -> 400 INVALID_REQUEST (neutralized for white-labeling)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/github/start?subsite_domain=sub2.example.test", nil)
 	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), sub1Tenant))
 	require.False(t, authH.captureOAuthSubsiteOriginForProvider(c, "github", true))
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_DOMAIN_INVALID")
+	require.Contains(t, w.Body.String(), "INVALID_REQUEST")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 
 	// 2. Subsite active + disabled google -> 404 OAUTH_DISABLED
 	w = httptest.NewRecorder()
@@ -603,6 +604,7 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 	loc := w1b.Header().Get("Location")
 	require.Contains(t, loc, "/auth/callback#")
 	require.NotContains(t, loc, "/auth/subsite-callback")
+	require.NotContains(t, loc, "/auth/handoff-callback")
 	require.NotContains(t, loc, "subsite_ticket=")
 	require.NotContains(t, loc, "subsite_domain=")
 	require.True(t, strings.Contains(loc, "oauth_code=") || strings.Contains(loc, "access_token="), loc)
@@ -766,20 +768,21 @@ func TestSubsiteOAuth_WeChatPayJSAPIIsolatedFromSubsiteWeChatDisable(t *testing.
 	require.Equal(t, http.StatusNotFound, wLogin.Code)
 	require.Contains(t, wLogin.Body.String(), "OAUTH_DISABLED")
 
-	// Platform WeChat Pay JSAPI still works using platform MP config even under sub1Tenant!
+	// White-label P0: Subsite WeChat Pay JSAPI OAuth MUST fail closed with neutral 404
+	// (never redirect browser to main.example.test broker with subsite_domain).
 	wPay := httptest.NewRecorder()
 	cPay, _ := gin.CreateTestContext(wPay)
 	reqPay := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/payment/start?payment_type=wxpay&redirect=/purchase", nil)
 	cPay.Request = reqPay.WithContext(service.WithSubsiteTenant(reqPay.Context(), sub1Tenant))
 	authH.WeChatPaymentOAuthStart(cPay)
-	require.Equal(t, http.StatusFound, wPay.Code)
-	brokerLoc := wPay.Header().Get("Location")
-	require.Contains(t, brokerLoc, "https://main.example.test/api/v1/auth/oauth/wechat/payment/start")
+	require.Equal(t, http.StatusNotFound, wPay.Code)
+	require.Empty(t, wPay.Header().Get("Location"))
+	require.NotContains(t, wPay.Body.String(), "main.example.test")
 
-	// Follow the broker redirect with a fresh main-site request context and verify platform MP appid & payment redirect_uri.
+	// Main-site platform WeChat Pay JSAPI still works using platform MP config even when sub1 disabled WeChat.
 	wBrokerPay := httptest.NewRecorder()
 	cBrokerPay, _ := gin.CreateTestContext(wBrokerPay)
-	cBrokerPay.Request = httptest.NewRequest(http.MethodGet, brokerLoc, nil)
+	cBrokerPay.Request = httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/wechat/payment/start?payment_type=wxpay&redirect=/purchase", nil)
 	authH.WeChatPaymentOAuthStart(cBrokerPay)
 	require.Equal(t, http.StatusFound, wBrokerPay.Code)
 	providerLoc := wBrokerPay.Header().Get("Location")

@@ -122,16 +122,31 @@ type SubsiteDomain struct {
 }
 
 type SubsiteGroupConfig struct {
-	ID             int64     `json:"id"`
-	SubsiteID      int64     `json:"subsite_id"`
-	GroupID        int64     `json:"group_id"`
-	Enabled        bool      `json:"enabled"`
-	DisplayName    string    `json:"display_name"`
-	Description    string    `json:"description"`
-	RateMultiplier float64   `json:"rate_multiplier"`
-	SortOrder      int       `json:"sort_order"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID              int64     `json:"id"`
+	SubsiteID       int64     `json:"subsite_id"`
+	GroupID         int64     `json:"group_id"`
+	Enabled         bool      `json:"enabled"`
+	DisplayName     string    `json:"display_name"`
+	Description     string    `json:"description"`
+	HideDescription bool      `json:"hide_description"`
+	RateMultiplier  float64   `json:"rate_multiplier"`
+	SortOrder       int       `json:"sort_order"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// SubsiteGroupDisplayPatch selectively updates display metadata on a
+// subsite_group_configs row without touching unspecified columns.
+type SubsiteGroupDisplayPatch struct {
+	DisplayName     *string
+	Description     *string
+	HideDescription *bool
+}
+
+// SubsiteGroupDisplayRepository is an optional SubsiteRepository extension
+// providing atomic partial display-metadata upserts on subsite_group_configs.
+type SubsiteGroupDisplayRepository interface {
+	UpsertGroupDisplay(ctx context.Context, subsiteID, groupID int64, patch SubsiteGroupDisplayPatch, defaultRateMultiplier float64) (*SubsiteGroupConfig, error)
 }
 
 type SubsiteUserGroupRate struct {
@@ -1846,6 +1861,36 @@ func (s *SubsiteService) isReservedDomain(ctx context.Context, normalizedDomain 
 	return false
 }
 
+func (s *SubsiteService) isMainSiteBrandURLHost(ctx context.Context, rawURL string) bool {
+	if s == nil {
+		return false
+	}
+	host := extractHostFromURLString(rawURL)
+	if host == "" {
+		return false
+	}
+	matchHost := func(candidate string) bool {
+		candidate = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(candidate), "."))
+		return candidate != "" && host == candidate
+	}
+	if s.cfg != nil {
+		if matchHost(extractHostFromURLString(s.cfg.Server.FrontendURL)) {
+			return true
+		}
+	}
+	if s.settingService != nil {
+		if matchHost(extractHostFromURLString(s.settingService.GetFrontendURL(ctx))) {
+			return true
+		}
+		if pub, err := s.settingService.GetPublicSettings(context.Background()); err == nil && pub != nil {
+			if matchHost(extractHostFromURLString(pub.APIBaseURL)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func extractHostFromURLString(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -2097,6 +2142,9 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 		v, err := SanitizeSubsiteBrandURL(*input.LogoURL, true)
 		if err != nil {
 			return nil, err
+		}
+		if v != "" && s.isMainSiteBrandURLHost(ctx, v) {
+			return nil, infraerrors.BadRequest("INVALID_BRAND_URL", "logo_url cannot reference the main platform host")
 		}
 		sanitized.LogoURL = &v
 	}

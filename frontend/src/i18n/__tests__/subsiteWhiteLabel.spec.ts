@@ -1,40 +1,14 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, relative, resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, extname, join, relative, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import zhCommon from '@/i18n/locales/zh/common'
-import enCommon from '@/i18n/locales/en/common'
-import zhDashboard from '@/i18n/locales/zh/dashboard'
-import enDashboard from '@/i18n/locales/en/dashboard'
-import zhLanding from '@/i18n/locales/zh/landing'
-import enLanding from '@/i18n/locales/en/landing'
-import zhDocs from '@/i18n/locales/zh/docs'
-import enDocs from '@/i18n/locales/en/docs'
-import zhConnectHub from '@/i18n/locales/zh/connectHub'
-import enConnectHub from '@/i18n/locales/en/connectHub'
-import zhBilling from '@/i18n/locales/zh/billing'
-import enBilling from '@/i18n/locales/en/billing'
-import { ccswitchDemoZh } from '@/i18n/locales/zh/ccswitchDemo'
-import { ccswitchDemoEn } from '@/i18n/locales/en/ccswitchDemo'
-import zhDeposit from '@/i18n/locales/zh/deposit'
-import enDeposit from '@/i18n/locales/en/deposit'
-import zhTickets from '@/i18n/locales/zh/tickets'
-import enTickets from '@/i18n/locales/en/tickets'
-import zhTeams from '@/i18n/locales/zh/teams'
-import enTeams from '@/i18n/locales/en/teams'
-import zhBatchImage from '@/i18n/locales/zh/batchImage'
-import enBatchImage from '@/i18n/locales/en/batchImage'
-import zhChannelMonitorV2 from '@/i18n/locales/zh/channelMonitorV2'
-import enChannelMonitorV2 from '@/i18n/locales/en/channelMonitorV2'
-import zhChannelMonitorV3 from '@/i18n/locales/zh/channelMonitorV3'
-import enChannelMonitorV3 from '@/i18n/locales/en/channelMonitorV3'
-import zhVendorStatus from '@/i18n/locales/zh/vendorStatus'
-import enVendorStatus from '@/i18n/locales/en/vendorStatus'
-import zhGroupSignals from '@/i18n/locales/zh/groupSignals'
-import enGroupSignals from '@/i18n/locales/en/groupSignals'
-import zhMisc from '@/i18n/locales/zh/misc'
-import enMisc from '@/i18n/locales/en/misc'
-import zhRequestTiming from '@/i18n/locales/zh/requestTiming'
-import enRequestTiming from '@/i18n/locales/en/requestTiming'
+import zhCore from '@/i18n/locales/zh/core'
+import enCore from '@/i18n/locales/en/core'
+import zhConsoleLazy from '@/i18n/locales/zh/consoleLazy'
+import enConsoleLazy from '@/i18n/locales/en/consoleLazy'
+import zhDocsLazy from '@/i18n/locales/zh/docsLazy'
+import enDocsLazy from '@/i18n/locales/en/docsLazy'
+import zhMonitorLazy from '@/i18n/locales/zh/monitorLazy'
+import enMonitorLazy from '@/i18n/locales/en/monitorLazy'
 
 function flattenStrings(obj: unknown, prefix = ''): Array<[string, string]> {
   if (typeof obj === 'string') return [[prefix, obj]]
@@ -47,76 +21,15 @@ function flattenStrings(obj: unknown, prefix = ''): Array<[string, string]> {
   )
 }
 
-function omitKeys<T extends Record<string, unknown>>(obj: T, keys: readonly string[]): Record<string, unknown> {
-  const skip = new Set(keys)
-  return Object.fromEntries(Object.entries(obj).filter(([k]) => !skip.has(k)))
-}
-
-// Keep admin-only / subsite-owner console navigation & onboarding sections excluded;
-// everything else in end-user locales must remain white-label clean.
-function buildEndUserLocaleTree(
-  common: typeof zhCommon | typeof enCommon,
-  dashboard: typeof zhDashboard | typeof enDashboard,
-  landing: typeof zhLanding | typeof enLanding,
-  docs: typeof zhDocs | typeof enDocs,
-  connectHub: typeof zhConnectHub | typeof enConnectHub,
-  billing: typeof zhBilling | typeof enBilling,
-  ccswitchDemo: typeof ccswitchDemoZh | typeof ccswitchDemoEn,
-  deposit: typeof zhDeposit | typeof enDeposit,
-  tickets: typeof zhTickets | typeof enTickets,
-  teams: typeof zhTeams | typeof enTeams,
-  batchImage: typeof zhBatchImage | typeof enBatchImage,
-  channelMonitorV2: typeof zhChannelMonitorV2 | typeof enChannelMonitorV2,
-  channelMonitorV3: typeof zhChannelMonitorV3 | typeof enChannelMonitorV3,
-  vendorStatus: typeof zhVendorStatus | typeof enVendorStatus,
-  groupSignals: typeof zhGroupSignals | typeof enGroupSignals,
-  misc: typeof zhMisc | typeof enMisc,
-  requestTiming: typeof zhRequestTiming | typeof enRequestTiming,
-): Array<[string, unknown]> {
-  return [
-    [
-      'common',
-      {
-        ...omitKeys(common as Record<string, unknown>, ['adminCompliance', 'nav']),
-        nav: omitKeys(common.nav as Record<string, unknown>, [
-          'subsiteAdmin',
-          'openSubsite',
-          'subsitePendingBadge',
-          'subsiteManagement',
-        ]),
-      },
-    ],
-    ['dashboard', dashboard],
-    ['landing', omitKeys(landing as Record<string, unknown>, ['setup'])],
-    ['docs', docs],
-    ['connectHub', connectHub],
-    ['billing', billing],
-    ['ccswitchDemo', ccswitchDemo],
-    ['deposit', deposit],
-    ['tickets', tickets],
-    ['teams', teams],
-    ['batchImage', batchImage],
-    ['channelMonitorV2', channelMonitorV2],
-    ['channelMonitorV3', channelMonitorV3],
-    ['vendorStatus', vendorStatus],
-    ['groupSignals', groupSignals],
-    [
-      'misc',
-      {
-        ...omitKeys(misc as Record<string, unknown>, ['version', 'onboarding', 'payment']),
-        onboarding: omitKeys(misc.onboarding as Record<string, unknown>, ['admin']),
-        payment: omitKeys(misc.payment as Record<string, unknown>, ['admin']),
-      },
-    ],
-    ['requestTiming', requestTiming],
-  ]
-}
-
-// Standalone brand mentions and legacy SUB2API_API_KEY examples are forbidden in end-user copy.
-const ZH_FORBIDDEN = /分站|主站|站长|自营|可达鸭|kedaya|平台管理员|sub2api/i
-const EN_FORBIDDEN = /\bsubsite\b|\bmain[- ]site\b|\bself[- ]operated\b|owner transfers?|kedaya|platform administrator|sub2api/i
-const LEGAL_DOC_FORBIDDEN = /kedaya(?:\.ai)?|sub2api/i
-const STORAGE_WRITE_FORBIDDEN = /(?:localStorage|sessionStorage)\.setItem\s*\(\s*['"`][^'"`]*sub2api|storage-key\s*=\s*['"`][^'"`]*sub2api/i
+// Standalone brand mentions, sister-site names, referral domains, and legacy SUB2API_API_KEY
+// examples are strictly forbidden across ALL end-user locale bundles (zero key omissions).
+const ZH_FORBIDDEN =
+  /分站|主站|站长|自营|可达鸭|kedaya|平台管理员|sub2api|chanshui|掺水|kiss-kedaya|Wei-Shaw|mitnpkwxvfr|bsmkweb/i
+const EN_FORBIDDEN =
+  /\bsubsite\b|\bmain[- ]site\b|\bself[- ]operated\b|owner transfers?|kedaya|platform administrator|sub2api|chanshui|kiss-kedaya|Wei-Shaw|mitnpkwxvfr|bsmkweb/i
+const LEGAL_DOC_FORBIDDEN = /kedaya(?:\.ai)?|sub2api|kiss-kedaya|Wei-Shaw|chanshui/i
+const STORAGE_WRITE_FORBIDDEN =
+  /(?:localStorage|sessionStorage)\.setItem\s*\(\s*['"`][^'"`]*sub2api|storage-key\s*=\s*['"`][^'"`]*sub2api/i
 
 function walkSourceFiles(dir: string): string[] {
   const results: string[] = []
@@ -133,64 +46,82 @@ function walkSourceFiles(dir: string): string[] {
   return results
 }
 
-describe('end-user subsite white-label i18n guard', () => {
-  it('never leaks reseller/subsite/main-site/brand terminology across all zh end-user locales', () => {
-    const endUserSections = buildEndUserLocaleTree(
-      zhCommon,
-      zhDashboard,
-      zhLanding,
-      zhDocs,
-      zhConnectHub,
-      zhBilling,
-      ccswitchDemoZh,
-      zhDeposit,
-      zhTickets,
-      zhTeams,
-      zhBatchImage,
-      zhChannelMonitorV2,
-      zhChannelMonitorV3,
-      zhVendorStatus,
-      zhGroupSignals,
-      zhMisc,
-      zhRequestTiming,
-    )
+function resolveStaticImport(srcDir: string, fromFile: string, specifier: string): string | null {
+  let target: string
+  if (specifier.startsWith('@/')) {
+    target = join(srcDir, specifier.slice(2))
+  } else if (specifier.startsWith('.')) {
+    target = resolve(dirname(fromFile), specifier)
+  } else {
+    return null
+  }
+  const clean = target.split('?')[0]
+  const candidates = [
+    clean,
+    `${clean}.ts`,
+    `${clean}.tsx`,
+    `${clean}.js`,
+    `${clean}.vue`,
+    join(clean, 'index.ts'),
+    join(clean, 'index.js'),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) {
+      return candidate
+    }
+  }
+  return clean
+}
 
-    for (const [section, value] of endUserSections) {
-      for (const [path, text] of flattenStrings(value, section)) {
+function extractStaticImports(file: string): string[] {
+  let code = readFileSync(file, 'utf8')
+  if (file.endsWith('.vue')) {
+    const scripts = [...code.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((match) => match[1])
+    code = scripts.join('\n')
+  }
+  // Strip comments so commented-out imports never create false positives.
+  code = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/[^\n]*/g, '$1')
+  const specifiers: string[] = []
+  const staticImportRe =
+    /\b(?:import|export)\s+(?!type\b)[\s\S]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s+['"]([^'"]+)['"]/g
+  let match: RegExpExecArray | null
+  while ((match = staticImportRe.exec(code)) !== null) {
+    const spec = match[1] || match[2]
+    if (spec) specifiers.push(spec)
+  }
+  return specifiers
+}
+
+describe('end-user subsite white-label i18n & bundle isolation guard', () => {
+  it('never leaks reseller/subsite/main-site/brand terminology across zh core/consoleLazy/docsLazy/monitorLazy (zero omissions)', () => {
+    const bundles: Array<[string, unknown]> = [
+      ['zh/core', zhCore],
+      ['zh/consoleLazy', zhConsoleLazy],
+      ['zh/docsLazy', zhDocsLazy],
+      ['zh/monitorLazy', zhMonitorLazy],
+    ]
+    for (const [bundleName, messages] of bundles) {
+      for (const [path, text] of flattenStrings(messages, bundleName)) {
         expect(text, `zh key "${path}" leaked forbidden term`).not.toMatch(ZH_FORBIDDEN)
       }
     }
   })
 
-  it('never leaks reseller/subsite/main-site/brand terminology across all en end-user locales', () => {
-    const endUserSections = buildEndUserLocaleTree(
-      enCommon,
-      enDashboard,
-      enLanding,
-      enDocs,
-      enConnectHub,
-      enBilling,
-      ccswitchDemoEn,
-      enDeposit,
-      enTickets,
-      enTeams,
-      enBatchImage,
-      enChannelMonitorV2,
-      enChannelMonitorV3,
-      enVendorStatus,
-      enGroupSignals,
-      enMisc,
-      enRequestTiming,
-    )
-
-    for (const [section, value] of endUserSections) {
-      for (const [path, text] of flattenStrings(value, section)) {
+  it('never leaks reseller/subsite/main-site/brand terminology across en core/consoleLazy/docsLazy/monitorLazy (zero omissions)', () => {
+    const bundles: Array<[string, unknown]> = [
+      ['en/core', enCore],
+      ['en/consoleLazy', enConsoleLazy],
+      ['en/docsLazy', enDocsLazy],
+      ['en/monitorLazy', enMonitorLazy],
+    ]
+    for (const [bundleName, messages] of bundles) {
+      for (const [path, text] of flattenStrings(messages, bundleName)) {
         expect(text, `en key "${path}" leaked forbidden term`).not.toMatch(EN_FORBIDDEN)
       }
     }
   })
 
-  it('never hardcodes kedaya.ai or sub2api inside public built-in legal docs', () => {
+  it('never hardcodes kedaya.ai or sub2api inside public built-in legal docs, logo.svg, or build-manifest.mjs', () => {
     const legalDir = resolve(__dirname, '../../../../docs/legal')
     const publicLegalFiles = readdirSync(legalDir).filter(
       (name) => name.endsWith('.md') && !name.startsWith('admin-'),
@@ -200,6 +131,88 @@ describe('end-user subsite white-label i18n guard', () => {
       const content = readFileSync(join(legalDir, file), 'utf8')
       expect(content, `docs/legal/${file} leaked forbidden brand`).not.toMatch(LEGAL_DOC_FORBIDDEN)
     }
+
+    const logoSvg = readFileSync(resolve(__dirname, '../../../public/logo.svg'), 'utf8')
+    expect(logoSvg).not.toMatch(/sub2api|s2a-|kedaya/i)
+
+    const buildManifest = readFileSync(resolve(__dirname, '../../../scripts/build-manifest.mjs'), 'utf8')
+    expect(buildManifest).not.toMatch(/sub2api|kedaya/i)
+  })
+
+  it('never embeds personal exchange referral links or static admin APIs in PaymentView', () => {
+    const paymentView = readFileSync(resolve(__dirname, '../../views/user/PaymentView.vue'), 'utf8')
+    expect(paymentView).not.toMatch(/mitnpkwxvfr|bsmkweb|kiss-kedaya/i)
+    expect(paymentView).not.toMatch(/^\s*import\s+.*from\s+['"]@\/api\/admin\/payment['"]/m)
+  })
+
+  it('keeps public and end-user entry modules statically isolated from admin, subsite, VersionBadge, project GitHub, and admin-compliance modules', () => {
+    const srcDir = resolve(__dirname, '../..')
+    const entryModules = [
+      'main.ts',
+      'App.vue',
+      'api/index.ts',
+      'stores/index.ts',
+      'stores/auth.ts',
+      'stores/app.ts',
+      'components/layout/AppLayout.vue',
+      'components/layout/AppSidebar.vue',
+      'components/layout/ConsoleNavigationSearch.vue',
+      'components/layout/UserMenu.vue',
+      'router/prefetchUserRoutes.ts',
+      'views/HomeView.vue',
+      'views/KeyUsageView.vue',
+      'views/public/LegalDocumentView.vue',
+      'views/user/PaymentView.vue',
+      'views/user/ChannelStatusV3View.vue',
+    ]
+
+    const forbiddenTargets: Array<{ label: string; pattern: RegExp }> = [
+      { label: 'adminAPI', pattern: /api\/admin(?:\/|$)/ },
+      { label: 'subsiteAdminAPI', pattern: /api\/subsiteAdmin(?:\.ts)?$/ },
+      { label: 'subsiteApplicationAPI', pattern: /api\/subsiteApplication(?:\.ts)?$/ },
+      { label: 'subsiteMonitorV2Scope', pattern: /api\/subsiteMonitorV2Scope(?:\.ts)?$/ },
+      { label: 'adminComplianceStore', pattern: /stores\/adminCompliance(?:\.ts)?$/ },
+      { label: 'VersionBadge', pattern: /components\/common\/VersionBadge\.vue$/ },
+      { label: 'PROJECT_GITHUB_URL', pattern: /constants\/project(?:\.ts)?$/ },
+      { label: 'adminRelease', pattern: /constants\/adminRelease(?:\.ts)?$/ },
+      { label: 'consolePartnerSearchEntries', pattern: /consolePartnerSearchEntries(?:\.ts)?$/ },
+      { label: 'admin-compliance markdown', pattern: /docs\/legal\/admin-compliance/ },
+    ]
+
+    const visited = new Set<string>()
+    const parentOf = new Map<string, string>()
+    const queue = entryModules.map((entry) => join(srcDir, entry))
+    for (const file of queue) visited.add(file)
+
+    const violations: string[] = []
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      if (!existsSync(current)) continue
+      for (const specifier of extractStaticImports(current)) {
+        const resolved = resolveStaticImport(srcDir, current, specifier)
+        if (!resolved) continue
+        const normalized = resolved.replace(/\\/g, '/')
+        for (const rule of forbiddenTargets) {
+          if (rule.pattern.test(normalized)) {
+            const chain = [relative(srcDir, current).replace(/\\/g, '/'), '->', `${rule.label} (${specifier})`]
+            let cursor = parentOf.get(current)
+            while (cursor) {
+              chain.unshift(relative(srcDir, cursor).replace(/\\/g, '/'), '->')
+              cursor = parentOf.get(cursor)
+            }
+            violations.push(chain.join(' '))
+          }
+        }
+        if (!visited.has(resolved) && resolved.startsWith(srcDir)) {
+          visited.add(resolved)
+          parentOf.set(resolved, current)
+          queue.push(resolved)
+        }
+      }
+    }
+
+    expect(visited.size).toBeGreaterThan(20)
+    expect(violations).toEqual([])
   })
 
   it('never writes sub2api* browser storage keys anywhere in frontend/src', () => {

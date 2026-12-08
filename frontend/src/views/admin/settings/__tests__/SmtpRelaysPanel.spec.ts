@@ -8,7 +8,7 @@ const { testSmtpConnection, showSuccess, showError } = vi.hoisted(() => ({
   showError: vi.fn(),
 }))
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/admin', () => ({
   adminAPI: {
     settings: {
       testSmtpConnection,

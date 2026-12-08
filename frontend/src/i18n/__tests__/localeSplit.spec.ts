@@ -8,6 +8,7 @@ import enMonitorLazy from '../locales/en/monitorLazy'
 import enPartnerNavLazy from '../locales/en/partnerNavLazy'
 import enAdminLazy from '../locales/en/adminLazy'
 import enSubsiteAdminLazy from '../locales/en/subsiteAdminLazy'
+import enSetup from '../locales/en/setup'
 
 import zhFull from '../locales/zh'
 import zhCore from '../locales/zh/core'
@@ -17,6 +18,7 @@ import zhMonitorLazy from '../locales/zh/monitorLazy'
 import zhPartnerNavLazy from '../locales/zh/partnerNavLazy'
 import zhAdminLazy from '../locales/zh/adminLazy'
 import zhSubsiteAdminLazy from '../locales/zh/subsiteAdminLazy'
+import zhSetup from '../locales/zh/setup'
 
 import i18n, { loadLocaleMessages, loadLocaleScopes } from '../index'
 import { resolveRouteLocaleScopes } from '../scopes'
@@ -40,10 +42,10 @@ function deepMerge(target: Record<string, any>, source: Record<string, any>): Re
   return out
 }
 
-describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/admin/subsiteAdmin)', () => {
+describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/admin/subsiteAdmin/setup)', () => {
   it.each([
-    ['zh', zhFull, [zhCore, zhConsoleLazy, zhDocsLazy, zhMonitorLazy, zhPartnerNavLazy, zhAdminLazy, zhSubsiteAdminLazy]],
-    ['en', enFull, [enCore, enConsoleLazy, enDocsLazy, enMonitorLazy, enPartnerNavLazy, enAdminLazy, enSubsiteAdminLazy]],
+    ['zh', zhFull, [zhCore, zhConsoleLazy, zhDocsLazy, zhMonitorLazy, zhPartnerNavLazy, zhAdminLazy, zhSubsiteAdminLazy, zhSetup]],
+    ['en', enFull, [enCore, enConsoleLazy, enDocsLazy, enMonitorLazy, enPartnerNavLazy, enAdminLazy, enSubsiteAdminLazy, enSetup]],
   ] as const)(
     '%s: merging core + all lazy scopes matches full locale index 1:1',
     (_locale, full, bundles) => {
@@ -88,6 +90,11 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
       expect(core.nav?.subsiteAdmin).toBeUndefined()
       expect(core.nav?.openSubsite).toBeUndefined()
       expect(core.nav?.subsiteManagement).toBeUndefined()
+      expect(core.setup).toBeUndefined()
+      expect(core.adminCompliance).toBeUndefined()
+      expect(core.legal?.adminCompliance).toBeUndefined()
+      expect(core.auth?.errors?.SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN).toBeUndefined()
+      expect(core.auth?.errors?.ADMIN_SUBSITE_LOGIN_FORBIDDEN).toBeUndefined()
 
       // Boot/public essentials remain in core
       expect(core.home?.login).toBeTruthy()
@@ -117,6 +124,10 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
     // Public specialized routes load only what they need
     expect(resolveRouteLocaleScopes('/docs', false, false)).toEqual(['docs'])
     expect(resolveRouteLocaleScopes('/agent-setup/claude', false, false)).toEqual(['docs'])
+    expect(resolveRouteLocaleScopes('/setup', false, false)).toEqual(['setup'])
+    expect(resolveRouteLocaleScopes('/setup', false, false, true)).toEqual([])
+    expect(resolveRouteLocaleScopes('/legal/admin-compliance', false, false)).toEqual(['admin'])
+    expect(resolveRouteLocaleScopes('/legal/admin-compliance', false, false, true)).toEqual([])
     expect(resolveRouteLocaleScopes('/payment/result', false, false)).toEqual(['console'])
     expect(resolveRouteLocaleScopes('/teams/invite/tok', false, false)).toEqual(['console'])
     expect(resolveRouteLocaleScopes('/model-plaza', false, false)).toEqual(['console'])
@@ -156,6 +167,8 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
       expect(consoleLazy.admin?.users?.expired).toBeTruthy()
       expect(consoleLazy.admin?.groups?.rateLabel).toBeTruthy()
       expect(consoleLazy.admin?.usage?.billingModeToken).toBeTruthy()
+      expect(consoleLazy.admin?.backup).toBeUndefined()
+      expect(consoleLazy.onboarding?.admin).toBeUndefined()
       // Keys used by SubsiteApplyView (/subsite-apply loads subsiteAdmin scope)
       expect(subsiteAdminLazy.subsiteApply?.title).toBeTruthy()
       expect(subsiteAdminLazy.subsiteAdmin?.status?.active).toBeTruthy()

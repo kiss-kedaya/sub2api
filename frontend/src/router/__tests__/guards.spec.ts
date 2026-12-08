@@ -48,6 +48,11 @@ vi.mock('@/api/admin/system', () => ({
 
 vi.mock('@/api/auth', () => ({
   getPublicSettings: vi.fn(),
+  authAPI: {
+    getCurrentUser: vi.fn().mockResolvedValue({ data: {} }),
+    logout: vi.fn(),
+  },
+  isTotp2FARequired: () => false,
 }))
 
 

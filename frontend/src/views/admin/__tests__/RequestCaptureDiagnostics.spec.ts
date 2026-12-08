@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { ref } from 'vue'
 import RequestCaptureView from '../RequestCaptureView.vue'
-import { adminAPI } from '@/api'
+import { adminAPI } from '@/api/admin'
 import * as captures from '@/api/admin/requestCaptures'
 import type { CaptureConfig, CaptureRecord, CaptureTask } from '@/api/admin/requestCaptures'
 
@@ -11,7 +11,7 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
 vi.mock('@/components/auth/TotpStepUpDialog.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('@/composables/useStepUp', () => ({ isStepUpCancelled: () => false, useStepUp: () => ({ visible: ref(false), run: state.stepUp, onCancel: vi.fn() }) }))
-vi.mock('@/api', () => ({ adminAPI: { users: { list: vi.fn(async () => ({ items: [], total: 0 })) } } }))
+vi.mock('@/api/admin', () => ({ adminAPI: { users: { list: vi.fn(async () => ({ items: [], total: 0 })) } } }))
 vi.mock('@/api/admin/requestCaptures', () => ({
   getConfig: vi.fn(), saveConfig: vi.fn(), saveSmallConfig: vi.fn(), listTasks: vi.fn(), listRecords: vi.fn(), getRecord: vi.fn(),
   getContent: vi.fn(), createTask: vi.fn(), stopTask: vi.fn(), deleteTask: vi.fn(),

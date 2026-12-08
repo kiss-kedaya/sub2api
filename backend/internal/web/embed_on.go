@@ -53,6 +53,13 @@ type SettingsInjectionCacheTTLProvider interface {
 	SettingsInjectionCacheTTL() time.Duration
 }
 
+// MainSiteURLsProvider is an optional extension implemented by SettingService
+// so fallback HTML and SEO injection can strip subsite logo URLs pointing to
+// main-site hosts.
+type MainSiteURLsProvider interface {
+	MainSiteURLs(ctx context.Context) []string
+}
+
 // FrontendServer serves the embedded frontend with settings injection
 type FrontendServer struct {
 	distFS      fs.FS
@@ -158,6 +165,18 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
+		subsiteTenant, isSubsite := activeSubsiteTenant(c.Request.Context())
+
+		// Hide internal build metadata on subsite hosts so visitors cannot
+		// correlate commit/build metadata with the main deployment.
+		if cleanPath == "frontend-build.json" {
+			middleware.AppendVaryHeader(c, "Host")
+			if isSubsite {
+				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
+		}
+
 		// For index.html or SPA routes, serve with injected settings.
 		// Hashed /assets/* must 404 when missing so Vue lazy imports do not
 		// receive HTML and fail with "Failed to fetch dynamically imported module".
@@ -170,8 +189,6 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			s.serveIndexHTML(c)
 			return
 		}
-
-		subsiteTenant, isSubsite := activeSubsiteTenant(c.Request.Context())
 
 		if cleanPath == "logo.svg" {
 			middleware.AppendVaryHeader(c, "Host")
@@ -305,6 +322,9 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	rendered := s.injectSettings(settingsJSON)
 	_ = s.cache.SetForKeyAndVersion(tenantKey, rendered, settingsJSON, version)
 	siteMeta := extractSEOSiteMeta(settingsJSON)
+	if siteMeta.IsSubsite && siteMeta.SiteLogo != "" {
+		siteMeta.SiteLogo = service.SanitizeSubsiteLogoURL(siteMeta.SiteLogo, s.mainSiteURLs(ctx)...)
+	}
 	spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), siteMeta)
 	if !spec.Indexable {
 		c.Header("X-Robots-Tag", "noindex, nofollow")
@@ -344,6 +364,16 @@ func (s *FrontendServer) serveFallbackIndexHTML(c *gin.Context, nonce string) {
 	c.Abort()
 }
 
+func (s *FrontendServer) mainSiteURLs(ctx context.Context) []string {
+	if s == nil || s.settings == nil {
+		return nil
+	}
+	if p, ok := s.settings.(MainSiteURLsProvider); ok {
+		return p.MainSiteURLs(ctx)
+	}
+	return nil
+}
+
 // fallbackIndexHTML renders a safe fallback index.html when settings injection
 // cannot load from the provider, ensuring active subsites never flash main-site
 // titles or the default Sub2API logo.
@@ -352,7 +382,7 @@ func (s *FrontendServer) fallbackIndexHTML(ctx context.Context) []byte {
 	if !isSubsite {
 		return s.baseHTML
 	}
-	logo := strings.TrimSpace(tenant.LogoURL)
+	logo := service.SanitizeSubsiteLogoURL(tenant.LogoURL, s.mainSiteURLs(ctx)...)
 	if strings.HasPrefix(strings.ToLower(logo), "data:image/") {
 		logo = "/site-logo"
 	} else {

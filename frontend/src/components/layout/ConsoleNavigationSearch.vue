@@ -33,7 +33,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import type { CommandPaletteGroup, CommandPaletteItem } from '@nuxt/ui'
@@ -62,6 +62,31 @@ const operationsNavigation = useOperationsNavigation()
 const colorMode = useSiteColorMode()
 const open = ref(false)
 const query = ref('')
+
+type PartnerSearchModule = typeof import('./consolePartnerSearchEntries')
+const partnerSearchModule = shallowRef<PartnerSearchModule | null>(null)
+let partnerSearchLoadPromise: Promise<PartnerSearchModule> | null = null
+
+const canLoadPartnerSearchEntries = computed(() => {
+  const isSubsite = Boolean(app.isSubsite || (app.subsiteId ?? 0) > 0)
+  return !isSubsite && !auth.isSubsiteUser && isFeatureFlagEnabled(FeatureFlags.subsite)
+})
+
+watch(
+  canLoadPartnerSearchEntries,
+  (allowed) => {
+    if (!allowed || partnerSearchModule.value || partnerSearchLoadPromise) return
+    partnerSearchLoadPromise = import('./consolePartnerSearchEntries')
+      .then((mod) => {
+        partnerSearchModule.value = mod
+        return mod
+      })
+      .finally(() => {
+        partnerSearchLoadPromise = null
+      })
+  },
+  { immediate: true },
+)
 
 interface Destination {
   path: string
@@ -115,8 +140,13 @@ const destinations = computed((): Destination[] => {
     ...(!auth.isSimpleMode ? [{ path: '/subscriptions', label: t('nav.mySubscriptions'), icon: 'i-lucide-credit-card', group: 'personal' as const, keywords: ['subscriptions', '我的订阅'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/redeem', label: t('nav.redeem'), icon: 'i-lucide-gift', group: 'personal' as const }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.affiliate) ? [{ path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', group: 'personal' as const, keywords: ['affiliate', 'invite', 'rebate', '邀请返利'] }] : []),
-    ...(!auth.isSimpleMode && !auth.isAdminObserver && ownsSubsiteResolved ? [{ path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', group: 'personal' as const, keywords: ['subsite', '分站', '分站后台'] }] : []),
-    ...(showSubsiteApply ? [{ path: '/subsite-apply', label: t('nav.openSubsite'), icon: 'i-lucide-store', group: 'personal' as const, keywords: ['subsite', 'apply', '开通分站'] }] : []),
+    ...(partnerSearchModule.value
+      ? partnerSearchModule.value.buildPersonalPartnerSearchEntries({
+          t,
+          showOwnerEntry: !auth.isSimpleMode && !auth.isAdminObserver && ownsSubsiteResolved,
+          showApplyEntry: showSubsiteApply,
+        })
+      : []),
     { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle', group: 'personal', keywords: ['ticket', 'support', '工单'] },
     { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user', group: 'personal' },
     { path: '/security', label: t('nav.securityRecords'), icon: 'i-lucide-shield-check', group: 'personal', keywords: ['security', 'login', '安全记录'] },
@@ -165,7 +195,12 @@ const destinations = computed((): Destination[] => {
       { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: 'i-lucide-user-plus', group: 'admin' as const, keywords: ['affiliate', 'rebates', '返利记录'] },
       { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-lucide-user-plus', group: 'admin' as const, keywords: ['affiliate', 'transfers', '提取记录', '划转记录'] },
     ] : []),
-    ...(!auth.isSimpleMode && subsiteFeatureEnabled ? [{ path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', group: 'admin' as const, keywords: ['subsite', '分站', '分销', '域名'] }] : []),
+    ...(partnerSearchModule.value
+      ? partnerSearchModule.value.buildAdminPartnerSearchEntries({
+          t,
+          enabled: !auth.isSimpleMode && subsiteFeatureEnabled,
+        })
+      : []),
     ...(!auth.isSimpleMode ? [{ path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', group: 'admin' as const, keywords: ['team', 'teams', '团队', '团队管理', '钱包'] }] : []),
     ...(!auth.isSimpleMode && adminSettings.paymentEnabled ? [
       { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-lucide-clipboard-list', group: 'admin' as const, keywords: ['payment', 'dashboard', '支付概览', '支付看板'] },

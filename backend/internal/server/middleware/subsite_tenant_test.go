@@ -137,14 +137,22 @@ func TestSubsiteTenantMiddleware_SecurityAndBlocking(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 	require.Contains(t, w.Body.String(), "Service Temporarily Unavailable")
 
-	// 5. /internal/subsites/tls-ask bypasses tenant blocking
+	// 5a. Internal Caddy /internal/subsites/tls-ask probe (no X-Subsite-Host) bypasses tenant blocking
+	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=suspended.example.com", nil)
+	req.Header.Set(SubsiteEdgeSecretHeader, "edge-shared-secret-test-value")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "ask-ok", w.Body.String())
+
+	// 5b. Public subsite edge request to /internal/subsites/tls-ask WITH X-Subsite-Host does NOT bypass tenant middleware
 	req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=suspended.example.com", nil)
 	req.Header.Set(SubsiteEdgeSecretHeader, "edge-shared-secret-test-value")
 	req.Header.Set(SubsiteHostHeader, "suspended.example.com")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Equal(t, "ask-ok", w.Body.String())
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.NotContains(t, w.Body.String(), "ask-ok")
 }
 
 func TestSubsiteTenantMiddleware_DualSecretRotationAndFailClosed(t *testing.T) {

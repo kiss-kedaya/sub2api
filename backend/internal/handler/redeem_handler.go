@@ -57,6 +57,14 @@ func parseRedeemHistoryTypeQuery(c *gin.Context) (string, bool) {
 	if codeType == "" {
 		return "", true
 	}
+	if codeType == "bonus" {
+		return service.RedeemTypeSubsiteBonus, true
+	}
+	if codeType == service.RedeemTypeSubsiteBonus {
+		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+			return "", false
+		}
+	}
 	if _, ok := allowedRedeemHistoryTypes[codeType]; !ok {
 		return "", false
 	}

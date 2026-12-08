@@ -682,6 +682,7 @@ func (h *UsageHandler) ListErrors(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	h.overlaySubsiteUserErrorRequests(c.Request.Context(), subject.UserID, result.Items)
 	response.Paginated(c, result.Items, int64(result.Total), result.Page, result.PageSize)
 }
 
@@ -710,6 +711,9 @@ func (h *UsageHandler) GetErrorDetail(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if detail != nil {
+		h.overlaySubsiteUserErrorRequests(c.Request.Context(), subject.UserID, []*service.UserErrorRequest{&detail.UserErrorRequest})
 	}
 	response.Success(c, detail)
 }
@@ -1522,6 +1526,32 @@ func (h *UsageHandler) overlaySubsiteGroupStats(ctx context.Context, userID int6
 		if stats[i].GroupID > 0 {
 			stats[i].GroupName = subsiteSvc.GroupDisplayNameForUser(ctx, userID, subsiteID, stats[i].GroupID, stats[i].GroupName)
 		}
+	}
+}
+
+func (h *UsageHandler) overlaySubsiteUserErrorRequests(ctx context.Context, userID int64, items []*service.UserErrorRequest) {
+	if h == nil || h.apiKeyService == nil || userID <= 0 || len(items) == 0 {
+		return
+	}
+	subsiteSvc := h.apiKeyService.SubsiteService()
+	if subsiteSvc == nil {
+		return
+	}
+	var subsiteID *int64
+	if id, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID); err == nil && id != nil && *id > 0 {
+		subsiteID = id
+	} else if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		id := tenant.ID
+		subsiteID = &id
+	}
+	if subsiteID == nil || *subsiteID <= 0 {
+		return
+	}
+	for _, item := range items {
+		if item == nil || item.GroupID == nil || *item.GroupID <= 0 {
+			continue
+		}
+		item.GroupName = subsiteSvc.GroupDisplayNameForUser(ctx, userID, subsiteID, *item.GroupID, item.GroupName)
 	}
 }
 

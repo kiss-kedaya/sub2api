@@ -124,14 +124,14 @@ export function getApiDocs(
   const zh = locale.toLowerCase().startsWith('zh')
   const l = (cn: string, en: string) => zh ? cn : en
   const origin = resolveDocsOrigin(originValue)
-  const isSubsite = Boolean(options.isSubsite)
-  const selfServiceBase = isSubsite ? '/v1/account' : '/v1/sub2api'
+  void options.isSubsite
+  const selfServiceBase = '/v1/account'
   const selfServiceKeyPath = `${selfServiceBase}/key`
   const selfServiceGroupsPath = `${selfServiceBase}/groups`
   const selfServiceUsagePath = `${selfServiceBase}/usage`
-  const selfServiceAccountPath = isSubsite ? '/v1/account' : '/v1/sub2api/account'
-  const selfServiceObjPrefix = isSubsite ? 'account' : 'sub2api'
-  const selfServiceAccountObj = isSubsite ? 'account.summary' : 'sub2api.account'
+  const selfServiceAccountPath = '/v1/account'
+  const selfServiceObjPrefix = 'account'
+  const selfServiceAccountObj = 'account.summary'
   const textRequest = { model: 'YOUR_MODEL_ID', messages: [{ role: 'user', content: 'Hello!' }] }
   const multimodalChatRequest = {
     model: 'kimi-k3.1-pro',

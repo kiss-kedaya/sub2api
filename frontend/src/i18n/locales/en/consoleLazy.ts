@@ -1,6 +1,6 @@
 import dashboard from './dashboard'
 import misc from './misc'
-import adminOverview from './admin/overview'
+import adminSharedConsole from './adminSharedConsole'
 import adminUsage from './admin/usage'
 import billing from './billing'
 import deposit from './deposit'
@@ -16,7 +16,7 @@ export default {
   ...dashboard,
   ...misc,
   admin: {
-    ...adminOverview,
+    ...adminSharedConsole,
     // Shared with user UsageView, TrafficIdentityFilters, billingMode
     usage: adminUsage,
   },

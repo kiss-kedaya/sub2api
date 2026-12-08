@@ -184,6 +184,10 @@ func (h *APIKeyHandler) BeginKeyPasskeyVerification(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.ErrorFrom(c, service.ErrPasskeysDisabled)
+		return
+	}
 	svc := h.requireVerificationService(c)
 	if svc == nil {
 		return
@@ -203,6 +207,10 @@ func (h *APIKeyHandler) FinishKeyPasskeyVerification(c *gin.Context) {
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.ErrorFrom(c, service.ErrPasskeysDisabled)
 		return
 	}
 	svc := h.requireVerificationService(c)

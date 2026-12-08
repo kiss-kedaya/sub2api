@@ -531,7 +531,7 @@ export interface SubsiteExchangeResponse extends AuthResponse {
  * Exchange a single-use short-lived subsite broker ticket for a full subsite auth session.
  */
 export async function exchangeSubsiteTicket(ticket: string): Promise<SubsiteExchangeResponse> {
-  const { data } = await apiClient.post<SubsiteExchangeResponse>('/auth/subsite-exchange', { ticket })
+  const { data } = await apiClient.post<SubsiteExchangeResponse>('/auth/handoff-exchange', { ticket })
   if (data?.access_token) {
     persistAuthData(data)
   }

@@ -197,7 +197,7 @@ import { useSectionRoute } from './sysSectionRoute'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
-import { adminAPI } from '@/api'
+import { adminAPI } from '@/api/admin'
 import * as api from '@/api/admin/requestCaptures'
 import type { CaptureTask, CaptureRecord, CapturePart, CaptureStats, CaptureTarget } from '@/api/admin/requestCaptures'
 

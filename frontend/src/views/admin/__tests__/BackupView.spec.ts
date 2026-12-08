@@ -29,7 +29,7 @@ const {
   restoreBackup: vi.fn(),
 }))
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/admin', () => ({
   adminAPI: {
     backup: {
       getS3Config,

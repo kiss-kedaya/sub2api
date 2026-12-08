@@ -136,12 +136,12 @@ export const FeatureFlags = {
   }),
   subsite: defineFlag({
     key: 'subsite_enabled',
-    mode: 'opt-out',
+    mode: 'opt-in',
     label: 'Subsite',
   }),
   subsiteSelfApply: defineFlag({
     key: 'subsite_self_apply_enabled',
-    mode: 'opt-out',
+    mode: 'opt-in',
     label: 'Subsite Self Apply',
   }),
   teams: defineFlag({

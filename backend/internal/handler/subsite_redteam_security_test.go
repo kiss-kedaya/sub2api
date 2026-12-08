@@ -1392,7 +1392,7 @@ func TestRedTeamSubsite_OAuthBrokerAttacks(t *testing.T) {
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
 				require.Equal(t, "/dashboard", env.Data.Redirect,
 					"hostile redirect %q MUST sanitize to /dashboard, got %q", badRedirect, env.Data.Redirect)
-				require.True(t, strings.HasPrefix(env.Data.CallbackURL, "https://sub-a.example.test/auth/subsite-callback#"))
+				require.True(t, strings.HasPrefix(env.Data.CallbackURL, "https://sub-a.example.test/auth/handoff-callback#"))
 				require.NotContains(t, env.Data.CallbackURL, "evil.test")
 				require.NotContains(t, env.Data.CallbackURL, "\r")
 				require.NotContains(t, env.Data.CallbackURL, "\n")

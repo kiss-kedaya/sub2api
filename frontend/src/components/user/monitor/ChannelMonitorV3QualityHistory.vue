@@ -58,9 +58,9 @@
               {{ hoveredEvent.status === 'degraded' ? t('monitorCommon.qualityHistoryDegraded') : t('monitorCommon.qualityHistoryPass') }}
             </span>
             <span class="font-mono tabular-nums text-amber-300/90" data-testid="quality-history-event-id">#{{ hoveredEvent.id }}</span>
-            <span>{{ t(hoveredEvent.quality_provider === 'chanshui' ? 'monitorCommon.qualityChanshui' : 'monitorCommon.qualityPelican') }}</span>
+            <span>{{ t(isStructuredQualityAudit(hoveredEvent) ? 'monitorCommon.qualityDeepAudit' : 'monitorCommon.qualityVisualCheck') }}</span>
             <span class="tabular-nums text-white/80">{{ formatFullTime(hoveredEvent.created_at) }}</span>
-            <span v-if="hoveredEvent.model_id && hoveredEvent.quality_provider !== 'chanshui'" class="min-w-0 truncate font-mono text-white/60">{{ hoveredEvent.model_id }}</span>
+            <span v-if="hoveredEvent.model_id && !isStructuredQualityAudit(hoveredEvent)" class="min-w-0 truncate font-mono text-white/60">{{ hoveredEvent.model_id }}</span>
           </div>
           <div
             v-if="hoveredEvent.status === 'degraded' && hoveredEvent.error_message"
@@ -68,7 +68,7 @@
           >
             {{ hoveredEvent.error_message }}
           </div>
-          <div v-if="hoveredEvent.quality_provider === 'chanshui'" class="space-y-2 p-3 text-xs text-white/90" data-testid="quality-audit-summary">
+          <div v-if="isStructuredQualityAudit(hoveredEvent)" class="space-y-2 p-3 text-xs text-white/90" data-testid="quality-audit-summary">
             <div class="tabular-nums">{{ t('monitorCommon.qualityAuditTotal') }}: {{ hoveredEvent.audit_summary?.score ?? '—' }} / 100</div>
             <div class="wrap-anywhere" data-testid="quality-tested-model">{{ t('monitorCommon.qualityAuditTestedModel') }}: {{ hoveredEvent.model_id || '—' }}</div>
             <div class="wrap-anywhere" data-testid="quality-actual-model">{{ t('monitorCommon.qualityAuditActualModel') }}: {{ hoveredEvent.audit_summary?.candidate_model || '—' }}</div>
@@ -297,8 +297,14 @@ function handleWindowScroll() {
   if (hovered.value) clearHover()
 }
 
+function isStructuredQualityAudit(event: MonitorQualityEvent): boolean {
+  if (event.audit_summary) return true
+  const provider = (event.quality_provider || '').trim().toLowerCase()
+  return Boolean(provider) && provider !== 'pelican'
+}
+
 async function loadArtwork(event: MonitorQualityEvent) {
-  if (event.quality_provider === 'chanshui') {
+  if (isStructuredQualityAudit(event)) {
     artworkAbort?.abort()
     artworkAbort = null
     artworkState.value = 'idle'

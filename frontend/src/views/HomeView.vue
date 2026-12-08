@@ -755,7 +755,7 @@
             {{ t('home.docs') }}
           </a>
           <a
-            v-if="!isSubsite"
+            v-if="!isSubsite && githubUrl"
             :href="githubUrl"
             target="_blank"
             rel="noopener noreferrer"
@@ -789,7 +789,6 @@ import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency, formatNumber } from '@/utils/format'
 import { getModelPlaza, type ModelPlazaResponse } from '@/api/modelPlaza'
 import { getHomeAgentHighlights } from '@/data/agentSetupGuides'
-import { PROJECT_GITHUB_URL } from '@/constants/project'
 import type { GroupPlatform } from '@/types'
 
 const i18nContext = useI18n()
@@ -834,8 +833,24 @@ const isHomeContentUrl = computed(() => {
 // Theme
 const isDark = ref(typeof document !== 'undefined' && document.documentElement.classList.contains('dark'))
 
-// GitHub URL
-const githubUrl = PROJECT_GITHUB_URL
+// GitHub URL (loaded lazily on main site only after public settings confirm !isSubsite)
+const githubUrl = ref('')
+watch(
+  () => appStore.publicSettingsLoaded && !isSubsite.value,
+  (showMainSiteGithub) => {
+    if (!showMainSiteGithub) {
+      githubUrl.value = ''
+      return
+    }
+    if (githubUrl.value) return
+    void import('@/constants/project').then(({ PROJECT_GITHUB_URL }) => {
+      if (appStore.publicSettingsLoaded && !isSubsite.value) {
+        githubUrl.value = PROJECT_GITHUB_URL
+      }
+    })
+  },
+  { immediate: true },
+)
 
 // Auth state
 const isAuthenticated = computed(() => authStore.isAuthenticated)

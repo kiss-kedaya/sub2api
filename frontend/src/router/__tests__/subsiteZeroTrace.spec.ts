@@ -19,6 +19,10 @@ vi.mock('@/api/auth', async (importOriginal) => {
   return {
     ...actual,
     getPublicSettings: mocks.getPublicSettings,
+    authAPI: {
+      ...actual.authAPI,
+      getCurrentUser: mocks.getCurrentUser,
+    },
   }
 })
 
@@ -116,7 +120,7 @@ describe('subsite zero-trace white-label frontend contract', () => {
     expect(authStore.ownsSubsite).toBe(false)
   })
 
-  it('silently redirects mainSiteOnly routes on isolated tenant hosts before loading scoped locales or views', async () => {
+  it('silently renders NotFound for mainSiteOnly and admin routes on isolated tenant hosts without redirect oracle or scoped locales', async () => {
     const isolatedSettings = {
       site_name: 'Alpha AI',
       tenant_isolated: true,
@@ -160,10 +164,11 @@ describe('subsite zero-trace white-label frontend contract', () => {
     })
     installNavigationGuards(router, false)
 
-    for (const restrictedPath of ['/subsite-admin', '/subsite-apply', '/admin/subsites']) {
+    for (const restrictedPath of ['/subsite-admin', '/subsite-apply', '/admin/subsites', '/admin/accounts']) {
       mocks.ensureLocaleScopes.mockClear()
       await router.push(restrictedPath)
-      expect(router.currentRoute.value.path).toBe('/home')
+      expect(router.currentRoute.value.name).toBe('NotFound')
+      expect(router.currentRoute.value.path).toBe(restrictedPath)
       const loadedScopes = mocks.ensureLocaleScopes.mock.calls.flatMap((call) => call[0] ?? [])
       expect(loadedScopes).not.toContain('subsiteAdmin')
       expect(loadedScopes).not.toContain('admin')

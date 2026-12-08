@@ -6,11 +6,14 @@ const { getSettings, getPaymentConfig } = vi.hoisted(() => ({
   getPaymentConfig: vi.fn(),
 }))
 
-vi.mock('@/api', () => ({
-  adminAPI: {
-    settings: { getSettings },
-    payment: { getConfig: getPaymentConfig },
-  },
+vi.mock('@/api/admin/settings', () => ({
+  settingsAPI: { getSettings },
+  default: { getSettings },
+}))
+
+vi.mock('@/api/admin/payment', () => ({
+  adminPaymentAPI: { getConfig: getPaymentConfig },
+  default: { getConfig: getPaymentConfig },
 }))
 
 import { useAdminSettingsStore } from '@/stores/adminSettings'
@@ -42,8 +45,9 @@ describe('useAdminSettingsStore', () => {
     const first = store.fetch()
     const second = store.fetch()
 
-    await Promise.resolve()
-    expect(getSettings).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(getSettings).toHaveBeenCalledTimes(1)
+    })
 
     resolveSettings(settingsPayload({ ops_query_mode_default: 'native' }))
     await Promise.all([first, second])

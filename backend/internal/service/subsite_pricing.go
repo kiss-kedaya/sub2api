@@ -1675,6 +1675,20 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 	return hasCfg && gCfg.Enabled
 }
 
+// resolveSubsiteGroupDescription resolves the 3-state subsite group description:
+//   - HideDescription == true -> "" (explicitly suppress platform description)
+//   - non-blank custom Description -> custom Description
+//   - otherwise -> inherit platform rawDesc
+func resolveSubsiteGroupDescription(rawDesc string, cfg SubsiteGroupConfig) string {
+	if cfg.HideDescription {
+		return ""
+	}
+	if strings.TrimSpace(cfg.Description) != "" {
+		return cfg.Description
+	}
+	return rawDesc
+}
+
 // OverlaySubsiteGroupForUser applies subsite display_name, description, and clamped
 // effective rate multiplier to a copy of group for subsite downstream users.
 func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *User, group Group) Group {
@@ -1709,9 +1723,7 @@ func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *U
 				}
 				group.Name = gCfg.DisplayName
 			}
-			if strings.TrimSpace(gCfg.Description) != "" {
-				group.Description = gCfg.Description
-			}
+			group.Description = resolveSubsiteGroupDescription(group.Description, gCfg)
 		}
 	}
 	return group
@@ -1771,9 +1783,7 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 			}
 			group.Name = gCfg.DisplayName
 		}
-		if strings.TrimSpace(gCfg.Description) != "" {
-			group.Description = gCfg.Description
-		}
+		group.Description = resolveSubsiteGroupDescription(group.Description, gCfg)
 	}
 	return group, true
 }
@@ -1839,9 +1849,7 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 			if strings.TrimSpace(gCfg.DisplayName) != "" {
 				proj.DisplayName = gCfg.DisplayName
 			}
-			if strings.TrimSpace(gCfg.Description) != "" {
-				proj.Description = gCfg.Description
-			}
+			proj.Description = resolveSubsiteGroupDescription(proj.Description, gCfg)
 		}
 	}
 	return proj

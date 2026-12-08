@@ -138,6 +138,8 @@ export function extractI18nErrorMessage(
     if (ticketBalanceMessage) return ticketBalanceMessage
     const passkeyMessage = localizePasskeyError(err)
     if (passkeyMessage) return passkeyMessage
+    const subsiteSecurityMessage = localizeSubsiteSecurityError(err, t)
+    if (subsiteSecurityMessage) return subsiteSecurityMessage
     const key = `${namespace}.${code}`
     const rawMetadata = extractApiErrorMetadata(err) ?? {}
     const metadata = localizeMetadata(rawMetadata, t)

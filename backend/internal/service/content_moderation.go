@@ -2760,21 +2760,22 @@ func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx contex
 func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
 	userID := contentModerationEmailUserID(log)
 	siteName := s.siteNameForUser(ctx, userID)
+	emailLog := s.emailLogForUser(ctx, userID, log)
 	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
 		Event:            NotificationEmailEventContentModerationViolation,
-		RecipientEmail:   log.UserEmail,
-		RecipientName:    emailRecipientName(log.UserEmail),
+		RecipientEmail:   emailLog.UserEmail,
+		RecipientName:    emailRecipientName(emailLog.UserEmail),
 		UserID:           userID,
 		SourceType:       "content_moderation",
-		SourceID:         contentModerationEmailSourceID(log),
+		SourceID:         contentModerationEmailSourceID(emailLog),
 		CooldownOverride: contentModerationEmailCooldownOverride(cfg),
-		Variables:        contentModerationEmailVariables(log, cfg),
+		Variables:        contentModerationEmailVariables(emailLog, cfg),
 	}, templatedEmailFallback{
 		LogMsg:  "template content moderation violation email failed; falling back to built-in body",
-		LogArgs: []any{"log_id", log.ID},
+		LogArgs: []any{"log_id", emailLog.ID},
 		Build: func() (string, string) {
 			subject := fmt.Sprintf("[%s] 账户风控提醒 / Risk Control Notice", sanitizeEmailHeader(siteName))
-			return subject, buildContentModerationViolationEmailBody(siteName, log, cfg)
+			return subject, buildContentModerationViolationEmailBody(siteName, emailLog, cfg)
 		},
 	})
 }
@@ -2782,22 +2783,50 @@ func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *
 func (s *ContentModerationService) sendAccountDisabledEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
 	userID := contentModerationEmailUserID(log)
 	siteName := s.siteNameForUser(ctx, userID)
+	emailLog := s.emailLogForUser(ctx, userID, log)
 	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventContentModerationDisabled,
-		RecipientEmail: log.UserEmail,
-		RecipientName:  emailRecipientName(log.UserEmail),
+		RecipientEmail: emailLog.UserEmail,
+		RecipientName:  emailRecipientName(emailLog.UserEmail),
 		UserID:         userID,
 		SourceType:     "content_moderation",
-		SourceID:       contentModerationEmailSourceID(log),
-		Variables:      contentModerationEmailVariables(log, cfg),
+		SourceID:       contentModerationEmailSourceID(emailLog),
+		Variables:      contentModerationEmailVariables(emailLog, cfg),
 	}, templatedEmailFallback{
 		LogMsg:  "template content moderation disabled email failed; falling back to built-in body",
-		LogArgs: []any{"log_id", log.ID},
+		LogArgs: []any{"log_id", emailLog.ID},
 		Build: func() (string, string) {
 			subject := fmt.Sprintf("[%s] 账户已被禁用 / Account Disabled", sanitizeEmailHeader(siteName))
-			return subject, buildContentModerationAccountDisabledEmailBody(siteName, log, cfg)
+			return subject, buildContentModerationAccountDisabledEmailBody(siteName, emailLog, cfg)
 		},
 	})
+}
+
+func (s *ContentModerationService) emailLogForUser(ctx context.Context, userID int64, log *ContentModerationLog) *ContentModerationLog {
+	if log == nil || log.GroupID == nil || *log.GroupID <= 0 || userID <= 0 || s == nil || s.emailService == nil {
+		return log
+	}
+	subSvc := s.emailService.resolveSubsiteService()
+	if subSvc == nil {
+		return log
+	}
+	var subsiteID *int64
+	if id, err := subSvc.GetUserSubsiteIDCached(ctx, userID); err == nil && id != nil && *id > 0 {
+		subsiteID = id
+	} else if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		id := tenant.ID
+		subsiteID = &id
+	}
+	if subsiteID == nil || *subsiteID <= 0 {
+		return log
+	}
+	displayName := subSvc.GroupDisplayNameForUser(ctx, userID, subsiteID, *log.GroupID, log.GroupName)
+	if displayName == log.GroupName {
+		return log
+	}
+	cloned := *log
+	cloned.GroupName = displayName
+	return &cloned
 }
 
 func contentModerationEmailUserID(log *ContentModerationLog) int64 {
@@ -3972,26 +4001,27 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog) (bool, error) {
 	userID := contentModerationEmailUserID(log)
 	siteName := s.siteNameForUser(ctx, userID)
+	emailLog := s.emailLogForUser(ctx, userID, log)
 	variables := map[string]string{
-		"triggered_at":     log.CreatedAt.UTC().Format(time.RFC3339),
-		"model":            defaultContentModerationString(log.Model, "-"),
-		"group_name":       defaultContentModerationString(log.GroupName, "-"),
-		"upstream_message": defaultContentModerationString(log.Error, "-"),
+		"triggered_at":     emailLog.CreatedAt.UTC().Format(time.RFC3339),
+		"model":            defaultContentModerationString(emailLog.Model, "-"),
+		"group_name":       defaultContentModerationString(emailLog.GroupName, "-"),
+		"upstream_message": defaultContentModerationString(emailLog.Error, "-"),
 	}
 	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
 		Event:            NotificationEmailEventCyberPolicyNotice,
-		RecipientEmail:   log.UserEmail,
-		RecipientName:    emailRecipientName(log.UserEmail),
+		RecipientEmail:   emailLog.UserEmail,
+		RecipientName:    emailRecipientName(emailLog.UserEmail),
 		UserID:           userID,
 		SourceType:       "content_moderation",
-		SourceID:         contentModerationEmailSourceID(log),
+		SourceID:         contentModerationEmailSourceID(emailLog),
 		CooldownOverride: contentModerationEmailCooldownOverride(cfg),
 		Variables:        variables,
 	}, templatedEmailFallback{
 		LogMsg: "template cyber policy email failed; falling back",
 		Build: func() (string, string) {
 			subject := fmt.Sprintf("[%s] 网络安全策略拦截 / Cyber Policy Notice", sanitizeEmailHeader(siteName))
-			return subject, buildCyberPolicyNoticeEmailBody(siteName, log)
+			return subject, buildCyberPolicyNoticeEmailBody(siteName, emailLog)
 		},
 	})
 }

@@ -360,6 +360,126 @@ func TestEmbeddedFrontend_BypassesAgentSetupPromptMarkdown(t *testing.T) {
 	require.Contains(t, pageResp.Header().Get("Content-Type"), "text/html")
 }
 
+type seoTestSettingsWithMainURLs struct {
+	seoTestSettingsProvider
+	mainURLs []string
+}
+
+func (p *seoTestSettingsWithMainURLs) MainSiteURLs(_ context.Context) []string {
+	return p.mainURLs
+}
+
+func TestSEO_RobotsTxtSubsiteOmitsMainOnlyPaths(t *testing.T) {
+	srv := newTestSEOServer(t, map[string]any{
+		"site_name":    "Gateway Pro",
+		"api_base_url": "https://gateway.example.com/v1",
+	})
+
+	mainResp := runSEORequest(srv, http.MethodGet, "/robots.txt", "gateway.example.com", nil, nil)
+	require.Equal(t, http.StatusOK, mainResp.Code)
+	mainBody := mainResp.Body.String()
+	require.Contains(t, mainBody, "Disallow: /subsite-admin")
+	require.Contains(t, mainBody, "Disallow: /subsite-apply")
+	require.Contains(t, mainBody, "Disallow: /infinite-canvas")
+	require.Contains(t, mainBody, "Disallow: /canvas")
+
+	subsite := &service.SubsiteTenant{
+		ID:           88,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "partner.example.org",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Partner Hub",
+	}
+	subResp := runSEORequest(srv, http.MethodGet, "/robots.txt", "partner.example.org", subsite, nil)
+	require.Equal(t, http.StatusOK, subResp.Code)
+	require.Contains(t, subResp.Header().Get("Vary"), "Host")
+	subBody := subResp.Body.String()
+	require.Contains(t, subBody, "Disallow: /api/")
+	require.Contains(t, subBody, "Sitemap: https://partner.example.org/sitemap.xml")
+	require.NotContains(t, subBody, "/subsite-admin")
+	require.NotContains(t, subBody, "/subsite-apply")
+	require.NotContains(t, subBody, "/infinite-canvas")
+	require.NotContains(t, subBody, "/canvas")
+	require.NotContains(t, strings.ToLower(subBody), "subsite")
+}
+
+func TestFrontendServer_SubsiteHidesFrontendBuildJSON(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	distDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(distDir, "frontend-build.json"), []byte(`{"build":"commit-abc123"}`), 0o600))
+
+	baseHTML := []byte(`<!doctype html><html><head><title>App</title></head><body><div id="app"></div></body></html>`)
+	cache := NewHTMLCache()
+	cache.SetBaseHTML(baseHTML)
+	srv := &FrontendServer{
+		distFS:     os.DirFS(distDir),
+		fileServer: http.FileServer(http.FS(os.DirFS(distDir))),
+		baseHTML:   baseHTML,
+		cache:      cache,
+		settings:   &seoTestSettingsProvider{mainSettings: map[string]any{"site_name": "Main"}},
+	}
+
+	// Main site still serves frontend-build.json with Vary: Host.
+	mainResp := runSEORequest(srv, http.MethodGet, "/frontend-build.json", "main.example.com", nil, nil)
+	require.Equal(t, http.StatusOK, mainResp.Code)
+	require.Contains(t, mainResp.Header().Get("Vary"), "Host")
+	require.Contains(t, mainResp.Body.String(), "commit-abc123")
+
+	// Active subsite returns neutral 404 with Vary: Host and zero build metadata.
+	subsite := &service.SubsiteTenant{
+		ID:           89,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "partner.example.org",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Partner Hub",
+	}
+	subResp := runSEORequest(srv, http.MethodGet, "/frontend-build.json", "partner.example.org", subsite, nil)
+	require.Equal(t, http.StatusNotFound, subResp.Code)
+	require.Contains(t, subResp.Header().Get("Vary"), "Host")
+	require.NotContains(t, subResp.Body.String(), "commit-abc123")
+}
+
+func TestFrontendServer_SubsiteStripsMainSiteLogoURLInFallbackAndSEO(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	baseHTML := []byte(`<!doctype html><html><head><link rel="icon" type="image/svg+xml" href="/logo.svg" /><title>AI API Gateway</title></head><body><div id="app"></div></body></html>`)
+	cache := NewHTMLCache()
+	cache.SetBaseHTML(baseHTML)
+	srv := &FrontendServer{
+		distFS:   os.DirFS(t.TempDir()),
+		baseHTML: baseHTML,
+		cache:    cache,
+		settings: &seoTestSettingsWithMainURLs{
+			seoTestSettingsProvider: seoTestSettingsProvider{mainSettings: map[string]any{"site_name": "Main"}},
+			mainURLs:                []string{"https://main.example.com", "https://api.main.example.com"},
+		},
+	}
+
+	subWithMainLogo := &service.SubsiteTenant{
+		ID:           90,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "partner.example.org",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Partner Hub",
+		LogoURL:      "https://cdn.main.example.com/logo.png",
+	}
+	fallback := string(srv.fallbackIndexHTML(service.WithSubsiteTenant(context.Background(), subWithMainLogo)))
+	require.NotContains(t, fallback, "main.example.com")
+
+	meta := extractSEOSiteMeta([]byte(`{"site_name":"Partner Hub","site_logo":"https://main.example.com/site-logo","oauth_broker_origin":"https://main.example.com","tenant_isolated":true}`))
+	require.Empty(t, meta.SiteLogo)
+
+	subWithExternalLogo := &service.SubsiteTenant{
+		ID:           91,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "partner.example.org",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Partner Hub",
+		LogoURL:      "https://partner-cdn.example.org/logo.png",
+	}
+	fallbackExt := string(srv.fallbackIndexHTML(service.WithSubsiteTenant(context.Background(), subWithExternalLogo)))
+	require.Contains(t, fallbackExt, "https://partner-cdn.example.org/logo.png")
+}
+
 func extractBetween(s, start, end string) string {
 	i := strings.Index(s, start)
 	if i == -1 {

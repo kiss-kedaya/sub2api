@@ -73,7 +73,7 @@ export default {
 	    availableBalance: '可用余额',
 	    frozenBalance: '冻结金额',
 	    totalBalance: '总余额',
-	    subsiteBonusBalance: '赠金余额',
+	    bonusBalance: '赠金余额',
 	    available: '可用',
     copiedToClipboard: '已复制到剪贴板',
     copied: '已复制',
@@ -134,23 +134,6 @@ export default {
     }
   },
 
-  adminCompliance: {
-    title: '部署与运营合规确认',
-    blockingNotice: '继续使用控制台前，须完成部署与运营合规确认。',
-    riskNotice: '本确认用于以清晰、显著、可留痕的方式提示自部署实例的合规义务与运营风险。',
-    version: '协议版本',
-    openDocument: '在 GitHub 查看协议文件',
-    documentSource: '协议正文来自本项目仓库中的 Markdown 文件。修改协议内容时必须同步递增协议版本；已确认的旧版本将失效，控制台使用者须重新确认。',
-    inputLabel: '请逐字输入以下确认短语',
-    inputPlaceholder: '输入确认短语以继续',
-    inputMismatch: '确认短语不匹配，请逐字输入提示内容。',
-    legalNote: '本确认用于明确自部署实例与开源项目、著作权人、贡献者及维护者之间的非关联关系和责任边界；部署、运营或控制相关实例的主体应独立承担其适用义务。',
-    logout: '退出登录',
-    accept: '确认并继续',
-    accepted: '合规确认已记录',
-    acceptFailed: '提交确认失败'
-  },
-
   legal: {
     loadFailed: '文档加载失败',
     retryLater: '请稍后刷新页面重试。',
@@ -160,7 +143,6 @@ export default {
     empty: '暂无正文内容',
     navLabel: '法律与政策',
     loginAgreement: '登录条款',
-    adminCompliance: '部署与运营合规承诺',
     loginAgreementPrompt: {
       checkboxPrefix: '我已阅读并同意',
       documentSeparator: '、',
@@ -311,16 +293,9 @@ export default {
       USER_NOT_ACTIVE: '账号已被禁用',
       EMAIL_FORMAT_INVALID: '邮箱格式不正确，请检查长度或特殊字符。',
       EMAIL_BLOCKED: '该邮箱不允许注册，请更换其他邮箱。',
-      ADMIN_SUBSITE_LOGIN_FORBIDDEN: '该管理员账号不支持在当前域名登录。',
-      SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN: '该账号无法在当前站点登录，请使用本站账号登录或注册新账号。',
-      SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN: '该账号归属其他站点，请在原注册站点登录或在此注册新账号。',
       OAUTH_BROKER_REQUIRED: '该第三方登录需从登录页重新发起，请返回登录页重试。',
       OAUTH_DISABLED: '当前站点未启用该第三方登录方式。',
       OAUTH_CUSTOM_DIRECT_REQUIRED: '请直接在本站登录页发起该第三方登录。',
-      SUBSITE_SECURITY_ADMIN_DISABLED: '该安全配置已被管理员禁用，暂不可修改。',
-      SUBSITE_SMTP_PASSWORD_REQUIRED: '配置或测试自定义 SMTP 时必须填写 SMTP 密码。',
-      SMTP_HEADER_INJECTION_REJECTED: 'SMTP 字段包含不允许的换行符或控制字符，已被拒绝。',
-      SMTP_TARGET_BLOCKED: 'SMTP 目标地址被安全策略拦截（禁止内网、回环或受限地址）。',
     },
     registrationFailed: '注册失败，请重试。',
     emailDomainRegistrationLimit:
@@ -522,7 +497,7 @@ export default {
     invalidOrExpiredToken: '密码重置链接无效或已过期。请重新请求一个新链接。',
     defaultSubtitle: '订阅转 API 转换平台',
     invalidAuthorizeUrl: '第三方登录授权链接无效，请重试。',
-    subsiteCallback: {
+    handoffCallback: {
       pageTitle: '正在登录',
       processingTitle: '正在登录...',
       processingHint: '正在验证登录会话，请稍候。',
@@ -537,7 +512,7 @@ export default {
         expiredTicket: '登录凭据已过期，请重新登录。',
         invalidState: '登录状态校验失败，请重新发起登录。',
         oauthFailed: '第三方登录验证失败，请稍后重试。',
-        subsiteUnavailable: '当前站点暂不可用，请联系站点管理员。',
+        serviceUnavailable: '当前站点暂不可用，请联系站点管理员。',
         userDisabled: '当前账号已被禁用，请联系管理员处理。',
         handoffFailed: '登录回调失败，请返回登录页重试。'
       }

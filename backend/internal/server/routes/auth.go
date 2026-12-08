@@ -78,9 +78,12 @@ func RegisterAuthRoutes(
 			FailureMode: middleware.RateLimitFailClose,
 		}), h.Auth.OAuthCodeExchange)
 		// 分站跨域名 OAuth 一次性票据兑换（30 秒有效、严格校验目标分站域名与单次消费）
-		auth.POST("/subsite-exchange", rateLimiter.LimitWithOptions("subsite-oauth-exchange", 10, time.Minute, middleware.RateLimitOptions{
+		// /handoff-exchange 为白标中性路径，/subsite-exchange 保留向后兼容。
+		handoffExchangeLimiter := rateLimiter.LimitWithOptions("subsite-oauth-exchange", 10, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
-		}), h.Auth.ExchangeSubsiteOAuthTicket)
+		})
+		auth.POST("/handoff-exchange", handoffExchangeLimiter, h.Auth.ExchangeSubsiteOAuthTicket)
+		auth.POST("/subsite-exchange", handoffExchangeLimiter, h.Auth.ExchangeSubsiteOAuthTicket)
 		// 优惠码验证接口添加速率限制：每分钟最多 10 次（Redis 故障时 fail-close）
 		auth.POST("/validate-promo-code", rateLimiter.LimitWithOptions("validate-promo", 10, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
@@ -153,8 +156,12 @@ func RegisterAuthRoutes(
 			h.Auth.WeChatOAuthStart(c)
 		})
 		auth.GET("/oauth/wechat/callback", h.Auth.WeChatOAuthCallback)
-		auth.GET("/oauth/wechat/payment/start", h.Auth.WeChatPaymentOAuthStart)
-		auth.GET("/oauth/wechat/payment/callback", h.Auth.WeChatPaymentOAuthCallback)
+		wechatPaymentOAuth := auth.Group("/oauth/wechat/payment")
+		wechatPaymentOAuth.Use(servermiddleware.NewMainSiteOnlyMiddleware())
+		{
+			wechatPaymentOAuth.GET("/start", h.Auth.WeChatPaymentOAuthStart)
+			wechatPaymentOAuth.GET("/callback", h.Auth.WeChatPaymentOAuthCallback)
+		}
 		auth.POST("/oauth/pending/exchange",
 			rateLimiter.LimitWithOptions("oauth-pending-exchange", 20, time.Minute, middleware.RateLimitOptions{
 				FailureMode: middleware.RateLimitFailClose,
@@ -298,8 +305,19 @@ func RegisterAuthRoutes(
 		// 撤销所有会话（需要认证）
 		authenticated.POST("/auth/revoke-all-sessions", h.Auth.RevokeAllSessions)
 		authenticated.POST("/auth/oauth/bind-token", h.Auth.PrepareOAuthBindAccessTokenCookie)
-		// 主站登录/2FA 完成后为目标活跃分站签发 30s 一次性跨域名登录票据
-		authenticated.POST("/auth/subsite-ticket", rateLimiter.LimitWithOptions("subsite-oauth-ticket", 20, time.Minute, middleware.RateLimitOptions{
+	}
+
+	// 主站登录/2FA 完成后为目标活跃分站签发 30s 一次性跨域名登录票据（分站域一律 404，防止未登录探测返回 401 暴露端点存在）
+	mainSiteAuth := v1.Group("")
+	mainSiteAuth.Use(servermiddleware.NewMainSiteOnlyMiddleware())
+	mainSiteAuth.Use(gin.HandlerFunc(jwtAuth))
+	mainSiteAuth.Use(servermiddleware.BackendModeUserGuard(settingService))
+	mainSiteAuth.Use(panelRateLimiter.Global())
+	if auditLog != nil {
+		mainSiteAuth.Use(gin.HandlerFunc(auditLog))
+	}
+	{
+		mainSiteAuth.POST("/auth/subsite-ticket", rateLimiter.LimitWithOptions("subsite-oauth-ticket", 20, time.Minute, middleware.RateLimitOptions{
 			FailureMode: middleware.RateLimitFailClose,
 		}), h.Auth.IssueSubsiteOAuthTicket)
 	}

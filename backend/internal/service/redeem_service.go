@@ -23,7 +23,7 @@ var (
 	ErrInsufficientBalance       = infraerrors.BadRequest("INSUFFICIENT_BALANCE", "insufficient balance")
 	ErrRedeemRateLimited         = infraerrors.TooManyRequests("REDEEM_RATE_LIMITED", "too many failed attempts, please try again later")
 	ErrRedeemCodeLocked          = infraerrors.Conflict("REDEEM_CODE_LOCKED", "redeem code is being processed, please try again")
-	ErrRedeemCodeSubsiteMismatch = infraerrors.Forbidden("REDEEM_CODE_SUBSITE_MISMATCH", "this redeem code is restricted to its issuing site")
+	ErrRedeemCodeSubsiteMismatch = infraerrors.Forbidden("REDEEM_CODE_SITE_MISMATCH", "this redeem code is restricted to its issuing site")
 )
 
 const (
