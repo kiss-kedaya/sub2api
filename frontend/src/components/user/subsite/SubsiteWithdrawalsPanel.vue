@@ -1886,12 +1886,72 @@ interface UnresolvedWithdrawalAttempt {
   dismissed?: boolean
 }
 
-// Module-scoped so unresolved ambiguous-outcome withdrawal retries survive
-// finance subtab unmounts/remounts and keep distinct withdrawal intents isolated.
+const UNRESOLVED_WITHDRAWAL_STORAGE_KEY = 'subsite_unresolved_withdrawals_v1'
+
+// Module-scoped + sessionStorage-backed so unresolved ambiguous-outcome withdrawal
+// retries survive finance subtab unmounts, remounts, and full page reloads while
+// keeping distinct withdrawal intents isolated.
 const unresolvedWithdrawalStore = new Map<string, UnresolvedWithdrawalAttempt>()
+
+function hydrateUnresolvedWithdrawalStore() {
+  if (typeof window === 'undefined') return
+  try {
+    const raw = window.sessionStorage?.getItem(UNRESOLVED_WITHDRAWAL_STORAGE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return
+    for (const item of parsed) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.key === 'string' &&
+        typeof item.scopeKey === 'string' &&
+        typeof item.idempotencyKey === 'string' &&
+        (item.payout_method === 'usdt' || item.payout_method === 'alipay') &&
+        typeof item.amount === 'number' &&
+        Number.isFinite(item.amount) &&
+        item.amount > 0
+      ) {
+        unresolvedWithdrawalStore.set(item.key, {
+          key: item.key,
+          scopeKey: item.scopeKey,
+          payout_method: item.payout_method,
+          amount: item.amount,
+          amountText: typeof item.amountText === 'string' ? item.amountText : item.amount.toFixed(2),
+          owner_note: typeof item.owner_note === 'string' ? item.owner_note : '',
+          expected_payout_version:
+            typeof item.expected_payout_version === 'string' ? item.expected_payout_version : '',
+          idempotencyKey: item.idempotencyKey,
+          dismissed: Boolean(item.dismissed),
+        })
+      }
+    }
+  } catch {
+    // Ignore storage read/parse errors in restricted contexts.
+  }
+}
+
+function persistUnresolvedWithdrawalStore() {
+  if (typeof window === 'undefined') return
+  try {
+    if (unresolvedWithdrawalStore.size === 0) {
+      window.sessionStorage?.removeItem(UNRESOLVED_WITHDRAWAL_STORAGE_KEY)
+    } else {
+      window.sessionStorage?.setItem(
+        UNRESOLVED_WITHDRAWAL_STORAGE_KEY,
+        JSON.stringify(Array.from(unresolvedWithdrawalStore.values())),
+      )
+    }
+  } catch {
+    // Ignore storage quota/access errors.
+  }
+}
+
+hydrateUnresolvedWithdrawalStore()
 
 export function __resetUnresolvedWithdrawalStoreForTest() {
   unresolvedWithdrawalStore.clear()
+  persistUnresolvedWithdrawalStore()
 }
 </script>
 
@@ -2764,6 +2824,7 @@ function dismissUnresolvedAttempt(key: string) {
   const existing = unresolvedWithdrawalStore.get(key)
   if (!existing) return
   existing.dismissed = true
+  persistUnresolvedWithdrawalStore()
   unresolvedAttemptsVersion.value += 1
 }
 const applyForm = reactive<{
@@ -2952,6 +3013,7 @@ async function executeWithdrawalSubmission(payload: {
     idempotencyKey: payload.idempotencyKey,
     dismissed: false,
   })
+  persistUnresolvedWithdrawalStore()
   unresolvedAttemptsVersion.value += 1
   submittingWithdrawal.value = true
   try {
@@ -2962,11 +3024,15 @@ async function executeWithdrawalSubmission(payload: {
       ...(payload.expected_payout_version ? { expected_payout_version: payload.expected_payout_version } : {}),
       idempotency_key: payload.idempotencyKey,
     })
-    // Settle shared retry state unconditionally even if the component unmounted mid-flight.
-    unresolvedWithdrawalStore.delete(payload.intentKey)
-    unresolvedAttemptsVersion.value += 1
+    // Settle shared retry state unconditionally even if the component unmounted mid-flight,
+    // but only when the stored attempt still matches this completing idempotency key.
+    if (unresolvedWithdrawalStore.get(payload.intentKey)?.idempotencyKey === payload.idempotencyKey) {
+      unresolvedWithdrawalStore.delete(payload.intentKey)
+      persistUnresolvedWithdrawalStore()
+      unresolvedAttemptsVersion.value += 1
+    }
     if (isUnmounted) return
-    if (applyIdempotencyIntentKey === payload.intentKey) {
+    if (applyIdempotencyIntentKey === payload.intentKey && applyIdempotencyKey.value === payload.idempotencyKey) {
       applyIdempotencyKey.value = ''
       applyIdempotencyIntentKey = ''
     }
@@ -3003,13 +3069,15 @@ async function executeWithdrawalSubmission(payload: {
       status !== 423 &&
       status !== 425 &&
       status !== 429
-    if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED' || isDefinitiveClientReject) {
-      unresolvedWithdrawalStore.delete(payload.intentKey)
-      unresolvedAttemptsVersion.value += 1
-    } else {
-      const existing = unresolvedWithdrawalStore.get(payload.intentKey)
-      if (existing) {
+    const existing = unresolvedWithdrawalStore.get(payload.intentKey)
+    if (existing && existing.idempotencyKey === payload.idempotencyKey) {
+      if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED' || isDefinitiveClientReject) {
+        unresolvedWithdrawalStore.delete(payload.intentKey)
+        persistUnresolvedWithdrawalStore()
+        unresolvedAttemptsVersion.value += 1
+      } else {
         existing.dismissed = false
+        persistUnresolvedWithdrawalStore()
         unresolvedAttemptsVersion.value += 1
       }
     }

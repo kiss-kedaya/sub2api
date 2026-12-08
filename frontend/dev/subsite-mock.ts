@@ -2232,7 +2232,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       has_snapshot_alipay_qr: false,
       owner_note: 'ERC20 通道提现测试',
       status: 'approved',
-      reviewed_by: 900001,
+      reviewed_by: 1,
       reviewed_by_email: 'admin-preview@example.test',
       reviewed_at: at(-18 * 3600_000),
       paid_by: null,
@@ -5935,7 +5935,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           throw new PreviewError(409, '请先审核通过并锁定待打款，再标记已打款', 'SUBSITE_WITHDRAWAL_APPROVE_FIRST')
         }
         const adminNote = typeof body.admin_note === 'string' ? body.admin_note.trim().slice(0, 500) : ''
-        target.reviewed_by = 900001
+        target.reviewed_by = 1
         target.reviewed_by_email = 'admin-preview@example.test'
         target.reviewed_at = nowIso
         if (adminNote) target.admin_note = adminNote
@@ -5957,19 +5957,19 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (target.status !== 'approved') {
           throw new PreviewError(409, '当前状态不可标记为已打款', 'WITHDRAWAL_INVALID_TRANSITION')
         }
-        if (target.reviewed_by != null && target.reviewed_by !== 900001) {
+        if (target.reviewed_by != null && target.reviewed_by !== 1) {
           throw new PreviewError(409, '该笔申请已由其他管理员锁定处理中', 'SUBSITE_WITHDRAWAL_CLAIMED_BY_OTHER')
         }
         const nowIso = new Date().toISOString()
         const adminNote = typeof body.admin_note === 'string' ? body.admin_note.trim().slice(0, 500) : ''
         const payoutRef = typeof body.payout_reference === 'string' ? body.payout_reference.trim().slice(0, 200) : ''
         if (!target.reviewed_at) {
-          target.reviewed_by = 900001
+          target.reviewed_by = 1
           target.reviewed_by_email = 'admin-preview@example.test'
           target.reviewed_at = nowIso
         }
         target.status = 'paid'
-        target.paid_by = 900001
+        target.paid_by = 1
         target.paid_by_email = 'admin-preview@example.test'
         target.paid_at = nowIso
         if (payoutRef) target.payout_reference = payoutRef
@@ -5991,7 +5991,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const target = withdrawals.find((w) => w.id === id)
         if (!target) throw new PreviewError(404, '提现申请不存在', 'WITHDRAWAL_NOT_FOUND')
         if (target.status === 'approved') {
-          if (target.reviewed_by == null || target.reviewed_by !== 900001) {
+          if (target.reviewed_by == null || target.reviewed_by !== 1) {
             throw new PreviewError(409, '该笔申请已由其他管理员锁定处理中', 'SUBSITE_WITHDRAWAL_CLAIMED_BY_OTHER')
           }
         } else if (target.status !== 'pending') {
@@ -6005,7 +6005,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const adminNote = typeof body.admin_note === 'string' ? body.admin_note.trim().slice(0, 500) : ''
         target.status = 'rejected'
         if (!target.reviewed_at) {
-          target.reviewed_by = 900001
+          target.reviewed_by = 1
           target.reviewed_by_email = 'admin-preview@example.test'
           target.reviewed_at = nowIso
         }
