@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminSubsiteWithdrawalsPanel from '../AdminSubsiteWithdrawalsPanel.vue'
 import type { AdminSubsiteWithdrawalItem, AdminSubsiteWithdrawalListResponse } from '@/api/admin/subsites'
 
-const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+const { apiMock, showSuccessMock, showErrorMock, mockAuthUser } = vi.hoisted(() => ({
   apiMock: {
     listWithdrawals: vi.fn(),
     fetchWithdrawalAlipayQRBlob: vi.fn(),
@@ -13,6 +13,7 @@ const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
+  mockAuthUser: { id: 1 },
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -33,6 +34,9 @@ vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showSuccess: (...args: unknown[]) => showSuccessMock(...args),
     showError: (...args: unknown[]) => showErrorMock(...args),
+  }),
+  useAuthStore: () => ({
+    user: mockAuthUser,
   }),
 }))
 
@@ -198,6 +202,7 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
     createObjectUrlMock.mockReset()
     revokeObjectUrlMock.mockReset()
     clipboardWriteTextMock.mockReset()
+    mockAuthUser.id = 1
 
     let urlSeq = 0
     createObjectUrlMock.mockImplementation(() => `blob:demo-qr-${++urlSeq}`)
@@ -327,11 +332,11 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
     })
     expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.withdrawals.modal.approveSuccess')
 
-    // 2. Already-approved withdrawal allows ONLY mark-paid (no approve-only and no reject-after-claim)
+    // 2. Claimed (approved) withdrawal owned by current admin (id=1) allows mark-paid AND confirmed-unpaid reject recovery (no approve-only)
     await wrapper.get('[data-testid="admin-withdrawal-review-btn-7103"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="admin-withdrawal-mode-approve-only"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="admin-withdrawal-mode-reject"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-withdrawal-mode-reject"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="admin-withdrawal-mode-pay"]').exists()).toBe(true)
     await wrapper.get('[data-testid="admin-withdrawal-payout-ref-input"]').setValue('0xerc20tx999')
     await wrapper.get('#admin-withdrawal-action-form').trigger('submit')
@@ -342,6 +347,16 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
       admin_note: 'Approved for manual transfer',
     })
     expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.withdrawals.modal.markPaidSuccess')
+
+    // 3. Another admin (id=2) sees read-only claimant notice on an approved claim owned by admin 1
+    mockAuthUser.id = 2
+    const otherWrapper = mountPanel()
+    await flushPromises()
+    await otherWrapper.get('[data-testid="admin-withdrawal-review-btn-7103"]').trigger('click')
+    await flushPromises()
+    expect(otherWrapper.find('[data-testid="admin-withdrawal-action-workspace"]').exists()).toBe(false)
+    expect(otherWrapper.find('[data-testid="admin-withdrawal-claimed-other-notice"]').exists()).toBe(true)
+    otherWrapper.unmount()
 
     wrapper.unmount()
   })
@@ -364,8 +379,23 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    // Exact amount preserved in table & modal
+    // Exact amount preserved in table & modal; effective page_size=100 adopted by Pagination
     expect(wrapper.text()).toContain('$10.004')
+    const paginationStub = wrapper.findComponent({ name: 'Pagination' })
+    expect(paginationStub.exists()).toBe(true)
+    expect(paginationStub.props('pageSize')).toBe(100)
+    apiMock.listWithdrawals.mockResolvedValueOnce({
+      ...makeListResponse([exactItem]),
+      total: 150,
+      page: 2,
+      page_size: 100,
+      pages: 2,
+    })
+    paginationStub.vm.$emit('update:page', 2)
+    await flushPromises()
+    expect(apiMock.listWithdrawals).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 2, page_size: 100 }),
+    )
     await wrapper.get('[data-testid="admin-withdrawal-review-btn-7199"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="admin-withdrawal-modal-amount"]').text()).toContain('$10.004')

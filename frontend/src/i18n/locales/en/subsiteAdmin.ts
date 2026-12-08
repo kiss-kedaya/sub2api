@@ -1007,6 +1007,12 @@ export default {
         notePlaceholder: 'Optional note for the settlement reviewer (max 300 chars)',
         submitButton: 'Submit Withdrawal',
         submitSuccess: 'Withdrawal {requestNo} submitted for review',
+        unresolvedRetryTitle: 'Unresolved withdrawal attempt ({amount} · {method})',
+        unresolvedRetryDesc: 'The previous submission did not return a clear confirmation. Retry with the original idempotency key and payout snapshot without risking duplicate debits.',
+        unresolvedRetryButton: 'Retry & Reconcile',
+        unresolvedDismissButton: 'Dismiss',
+        unresolvedResolvedNotice: 'Original withdrawal {requestNo} confirmed ({method}). Please review the record.',
+        passkeyExpired: 'Passkey verification expired. Re-verify and submit again — your form draft has been kept.',
         errors: {
           methodRequired: 'Select a configured payout method',
           invalidAmount: 'Enter a valid withdrawal amount',

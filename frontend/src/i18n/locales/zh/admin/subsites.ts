@@ -469,6 +469,8 @@ export default {
         modePayApproved: '确认已手动打款',
         modeApproveOnly: '审核通过并锁定待打款',
         modeReject: '拒绝并退回佣金',
+        modeRejectApproved: '确认未打款并退回佣金',
+        claimedByOtherNotice: '该笔申请已由管理员 {admin} 锁定处理中，仅锁定人可执行确认打款或退回操作。',
         modePayApprovedDesc: '该笔申请已由您锁定（站长不可撤销）。完成线下/链上人工转账后，请回填流水号或 TxHash 并确认结案。',
         modeApproveOnlyDesc: '先审核通过并锁定该笔提现（防止打款期间站长撤销或他人重复处理），锁定后再按快照信息执行人工打款。',
         rejectWarning: '拒绝后冻结的提现金额将立即原路退回分站可提现佣金（若分站存在欠款，将按账本规则优先冲抵欠款）。',

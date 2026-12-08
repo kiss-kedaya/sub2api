@@ -1007,6 +1007,12 @@ export default {
         notePlaceholder: '如有特殊说明可留言给平台审核人员（最多 300 字）',
         submitButton: '确认提交提现',
         submitSuccess: '提现申请 {requestNo} 已提交，请等待平台审核打款',
+        unresolvedRetryTitle: '存在待确认的提现请求（{amount} · {method}）',
+        unresolvedRetryDesc: '上次提交未收到服务器明确响应，可直接使用原幂等键与原收款快照重试核对，不会重复扣款。',
+        unresolvedRetryButton: '重试核对原申请',
+        unresolvedDismissButton: '忽略',
+        unresolvedResolvedNotice: '原提现申请 {requestNo} 已确认受理（收款方式：{method}），请核对记录详情。',
+        passkeyExpired: 'Passkey 验证已过期，请重新验证后再次提交（已保留当前表单内容）',
         errors: {
           methodRequired: '请选择已配置的收款方式',
           invalidAmount: '请输入有效的提现金额',

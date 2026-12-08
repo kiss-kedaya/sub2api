@@ -2106,13 +2106,26 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     return state
   }
 
+  function hashMockPayoutVersion(payload: string): string {
+    let h1 = 0x811c9dc5
+    let h2 = 0x01000193
+    for (let i = 0; i < payload.length; i++) {
+      const ch = payload.charCodeAt(i)
+      h1 ^= ch
+      h1 = Math.imul(h1, 0x01000193)
+      h2 ^= ch + i
+      h2 = Math.imul(h2, 0x85ebca6b)
+    }
+    return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`
+  }
+
   function computeMockPayoutVersion(method: 'usdt' | 'alipay', state: MockPayoutAccountState): string {
     if (method === 'usdt') {
       if (!state.usdt_network || !state.usdt_address) return ''
-      return `usdt-${state.usdt_network}-${state.usdt_address.slice(-8)}-${state.usdt_label.length}`
+      return `usdt-${hashMockPayoutVersion(`${state.usdt_network}\0${state.usdt_address}\0${state.usdt_label}`)}`
     }
     if (!state.alipay_qr_blob_key || !state.alipay_qr_sha256) return ''
-    return `alipay-${state.alipay_qr_sha256.slice(0, 12)}-${state.alipay_account_name.length}`
+    return `alipay-${hashMockPayoutVersion(`${state.alipay_qr_blob_key}\0${state.alipay_qr_sha256}\0${state.alipay_account_name}`)}`
   }
 
   function serializePayoutAccount(subsiteId: number) {

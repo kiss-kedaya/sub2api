@@ -469,6 +469,8 @@ export default {
         modePayApproved: 'Confirm Manual Payout',
         modeApproveOnly: 'Approve & Lock for Payout',
         modeReject: 'Reject & Refund Commission',
+        modeRejectApproved: 'Confirm Unpaid & Refund',
+        claimedByOtherNotice: 'This withdrawal is locked by administrator {admin}. Only the claimant can confirm payout or release it as unpaid.',
         modePayApprovedDesc: 'This request is locked to you (owner cancellation disabled). After sending funds externally, record the reference/TxHash and mark as paid.',
         modeApproveOnlyDesc: 'Approve and exclusively claim this request first so the owner cannot cancel or trigger a concurrent refund while you transfer funds manually.',
         rejectWarning: 'Rejecting immediately refunds the frozen withdrawal amount back to the subsite available commission (offsetting any debt balance first).',

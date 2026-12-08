@@ -642,7 +642,19 @@
 
           <!-- Right: Admin Action Workspace & Audit Trail -->
           <div class="space-y-4 lg:col-span-7">
-            <!-- 3. Admin Action Workspace (pending / approved) -->
+            <!-- 3. Claimed by another administrator notice (read-only) -->
+            <UAlert
+              v-if="isClaimedByAnotherAdmin"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-lock"
+              :title="t('admin.subsites.withdrawals.modal.claimedByOtherNotice', {
+                admin: activeWithdrawal.reviewed_by_email || `#${activeWithdrawal.reviewed_by}`
+              })"
+              data-testid="admin-withdrawal-claimed-other-notice"
+            />
+
+            <!-- 3. Admin Action Workspace (pending / claimant-owned approved) -->
             <form
               v-if="canActOnActive"
               id="admin-withdrawal-action-form"
@@ -654,13 +666,8 @@
                 {{ t('admin.subsites.withdrawals.modal.actionSectionTitle') }}
               </p>
 
-              <!-- Mode Selector Cards: pending -> approve_only | reject; approved -> pay only -->
-              <div
-                :class="[
-                  'grid grid-cols-1 gap-2',
-                  activeWithdrawal.status === 'pending' ? 'sm:grid-cols-2' : '',
-                ]"
-              >
+              <!-- Mode Selector Cards: pending -> approve_only | reject; claimant-owned approved -> pay | reject (unpaid recovery) -->
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button
                   v-if="activeWithdrawal.status === 'approved'"
                   type="button"
@@ -698,7 +705,7 @@
                 </button>
 
                 <button
-                  v-if="activeWithdrawal.status === 'pending'"
+                  v-if="activeWithdrawal.status === 'pending' || activeWithdrawal.status === 'approved'"
                   type="button"
                   :class="[
                     'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
@@ -711,7 +718,11 @@
                 >
                   <UIcon name="i-lucide-x-circle" :class="['size-4 shrink-0', actionMode === 'reject' ? 'text-error' : 'text-muted']" />
                   <span class="text-xs font-semibold leading-snug">
-                    {{ t('admin.subsites.withdrawals.modal.modeReject') }}
+                    {{
+                      activeWithdrawal.status === 'approved'
+                        ? t('admin.subsites.withdrawals.modal.modeRejectApproved')
+                        : t('admin.subsites.withdrawals.modal.modeReject')
+                    }}
                   </span>
                 </button>
               </div>
@@ -904,7 +915,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import type { Column } from '@/components/common/types'
-import { useAppStore } from '@/stores'
+import { useAppStore, useAuthStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
   extractSubsiteErrorMessage,
@@ -938,6 +949,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = typeof useAuthStore === 'function' ? useAuthStore() : null
 
 const loaded = ref(false)
 const loading = ref(false)
@@ -1036,9 +1048,25 @@ const columns = computed<Column[]>(() => [
   { key: 'actions', label: t('admin.subsites.withdrawals.columns.actions'), class: 'text-right' },
 ])
 
-const canActOnActive = computed(
-  () => activeWithdrawal.value?.status === 'pending' || activeWithdrawal.value?.status === 'approved',
-)
+const currentAdminId = computed<number | null>(() => {
+  const id = Number(authStore?.user?.id ?? 0)
+  return Number.isInteger(id) && id > 0 ? id : null
+})
+
+const isClaimedByAnotherAdmin = computed(() => {
+  const target = activeWithdrawal.value
+  if (!target || target.status !== 'approved') return false
+  if (target.reviewed_by == null || currentAdminId.value == null) return false
+  return Number(target.reviewed_by) !== currentAdminId.value
+})
+
+const canActOnActive = computed(() => {
+  const target = activeWithdrawal.value
+  if (!target) return false
+  if (target.status === 'pending') return true
+  if (target.status === 'approved') return !isClaimedByAnotherAdmin.value
+  return false
+})
 
 const showAuditTrail = computed(() => {
   const target = activeWithdrawal.value

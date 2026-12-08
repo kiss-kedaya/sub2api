@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import SubsiteWithdrawalsPanel from '../SubsiteWithdrawalsPanel.vue'
+import SubsiteWithdrawalsPanel, { __resetUnresolvedWithdrawalStoreForTest } from '../SubsiteWithdrawalsPanel.vue'
 import type {
   SubsitePayoutAccount,
   SubsiteWithdrawalItem,
@@ -54,6 +54,12 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showSuccess: showSuccessMock,
     showError: showErrorMock,
+  }),
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    user: { id: 901 },
   }),
 }))
 
@@ -240,6 +246,7 @@ describe('SubsiteWithdrawalsPanel', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    __resetUnresolvedWithdrawalStoreForTest()
     blobSeq = 0
     createObjectURLSpy = vi.fn(() => `blob:test-qr-${++blobSeq}`)
     revokeObjectURLSpy = vi.fn()
@@ -545,13 +552,16 @@ describe('SubsiteWithdrawalsPanel', () => {
       verify_method: 'passkey',
     })
 
-    // 2. Replacement Alipay QR upload invalidates previous preview URL when replacement blob fetch fails
+    // 2. Replacement Alipay QR upload invalidates & revokes previous preview URL when replacement blob fetch fails
+    const originalQrSrc = wrapper.get('[data-testid="payout-alipay-qr-img"]').attributes('src')
+    expect(originalQrSrc).toBeTruthy()
     apiMock.uploadSubsitePayoutAlipayQR.mockResolvedValueOnce(
       makePayoutAccount({
         alipay_account_name: 'New Recipient',
         alipay_qr_sha256: 'newsha99999999999999999999999999',
         alipay_qr_updated_at: '2026-12-08T09:00:00Z',
         alipay_version: 'ver-alipay-002',
+        verification: passkeyOnlyVerification,
       }),
     )
     apiMock.fetchSubsitePayoutAlipayQRBlob.mockRejectedValueOnce(new Error('503 temporary'))
@@ -567,6 +577,7 @@ describe('SubsiteWithdrawalsPanel', () => {
     await wrapper.get('#subsite-alipay-qr-form').trigger('submit')
     await flushPromises()
 
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith(originalQrSrc)
     expect(wrapper.find('[data-testid="payout-alipay-qr-img"]').exists()).toBe(false)
 
     // 3. Cent-precision guard blocks 3-decimal input; idempotency key stays unchanged when re-selecting same method or retrying after timeout; 409 payout-changed reloads payout account
@@ -596,6 +607,61 @@ describe('SubsiteWithdrawalsPanel', () => {
     expect(apiMock.getSubsitePayoutAccount).toHaveBeenCalledTimes(2)
 
     wrapper.unmount()
+  })
+
+  it('preserves unresolved withdrawal attempt across unmount/remount, keeps it when another withdrawal succeeds, and allows retry after balance drops', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('30')
+    apiMock.createSubsiteWithdrawal.mockRejectedValueOnce(new Error('gateway timeout'))
+    await wrapper.get('#subsite-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+
+    const unresolvedKey = apiMock.createSubsiteWithdrawal.mock.calls[0][0].idempotency_key
+    expect(wrapper.find('[data-testid="apply-unresolved-attempt-banner"]').exists()).toBe(true)
+
+    // Submit a DIFFERENT amount ($20) successfully: must NOT clear the unresolved $30 attempt
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('20')
+    await wrapper.get('#subsite-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+
+    // Unmount and remount (simulating finance subtab switch) with lower available balance ($15 < $30)
+    wrapper.unmount()
+    apiMock.listSubsiteWithdrawals.mockResolvedValue(
+      makeListResponse({
+        summary: {
+          available_commission: 15,
+          frozen_commission: 0,
+          pending_withdrawal: 20,
+          total_withdrawn: 0,
+          debt_balance: 0,
+          min_withdrawal_amount: 10,
+          pending_count: 1,
+        },
+      }),
+    )
+    const remounted = mountPanel()
+    await flushPromises()
+    await remounted.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+
+    // Unresolved $30 attempt survived unmount AND can be retried with its original idempotency key & payout version
+    const retryBtn = remounted.get(`[data-testid="retry-unresolved-attempt-${unresolvedKey}"]`)
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    const lastCall = apiMock.createSubsiteWithdrawal.mock.calls.at(-1)?.[0]
+    expect(lastCall).toMatchObject({
+      amount: 30,
+      payout_method: 'usdt',
+      idempotency_key: unresolvedKey,
+      expected_payout_version: 'ver-usdt-001',
+    })
+
+    remounted.unmount()
   })
 
   it('blocks withdrawal requests when refund debt is outstanding', async () => {

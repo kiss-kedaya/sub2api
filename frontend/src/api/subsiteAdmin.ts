@@ -2479,9 +2479,13 @@ export async function uploadSubsitePayoutAlipayQR(
   return data
 }
 
-export async function fetchSubsitePayoutAlipayQRBlob(signal?: AbortSignal): Promise<Blob> {
+export async function fetchSubsitePayoutAlipayQRBlob(
+  signal?: AbortSignal,
+  expectedSha256?: string,
+): Promise<Blob> {
   const { data } = await apiClient.get<Blob>('/subsite-admin/payout-account/alipay-qr', {
     responseType: 'blob',
+    ...(expectedSha256 ? { params: { sha256: expectedSha256 } } : {}),
     signal,
   })
   return data

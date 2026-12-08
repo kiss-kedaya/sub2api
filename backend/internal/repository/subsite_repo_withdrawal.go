@@ -1018,21 +1018,30 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 
 	var requestNo, amtRaw, status string
 	var ownerUserID int64
+	var reviewedBy sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT request_no, owner_user_id, amount::text, status
+		`SELECT request_no, owner_user_id, amount::text, status, reviewed_by
 		   FROM subsite_withdrawal_requests
 		  WHERE id = $1 AND subsite_id = $2
 		    FOR UPDATE`,
 		withdrawalID, subsiteID,
-	).Scan(&requestNo, &ownerUserID, &amtRaw, &status); err != nil {
+	).Scan(&requestNo, &ownerUserID, &amtRaw, &status, &reviewedBy); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
-	// Only pending (unclaimed) withdrawals may be rejected and refunded; once approved/claimed
-	// for manual payout, rejecting could refund commission after an external transfer was sent.
-	if status != service.SubsiteWithdrawalStatusPending {
+	// Pending (unclaimed) withdrawals may be rejected by any authorized admin.
+	// Once approved/claimed for manual transfer, only the claiming admin may reject
+	// after confirming no external transfer occurred (releasing frozen funds via
+	// debt-first refund while preventing other admins from double-refunding).
+	switch status {
+	case service.SubsiteWithdrawalStatusPending:
+	case service.SubsiteWithdrawalStatusApproved:
+		if !reviewedBy.Valid || reviewedBy.Int64 != adminUserID {
+			return nil, service.ErrSubsiteWithdrawalClaimedByOther
+		}
+	default:
 		return nil, service.ErrSubsiteWithdrawalStatusConflict
 	}
 

@@ -68,6 +68,10 @@ func (h *SubsiteAdminHandler) GetPayoutAlipayQR(c *gin.Context) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
+	if expectedSHA := strings.TrimSpace(c.Query("sha256")); expectedSHA != "" && !strings.EqualFold(expectedSHA, strings.TrimSpace(blob.SHA256)) {
+		_ = response.ErrorFrom(c, service.ErrSubsitePayoutAccountChanged)
+		return
+	}
 	writeSubsiteAlipayQRBlob(c, blob)
 }
 

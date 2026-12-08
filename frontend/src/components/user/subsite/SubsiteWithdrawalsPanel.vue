@@ -1426,6 +1426,53 @@
           :title="t('subsiteAdmin.finance.withdrawals.applyModal.errors.debtBlocked')"
         />
 
+        <!-- Unresolved Ambiguous-Outcome Recovery Strip (survives subtab unmount & balance drops) -->
+        <div
+          v-for="attempt in scopedUnresolvedAttempts"
+          :key="attempt.key"
+          class="flex flex-col gap-2 rounded-xl border border-warning/35 bg-warning/10 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+          data-testid="apply-unresolved-attempt-banner"
+        >
+          <div class="min-w-0 space-y-0.5">
+            <p class="font-semibold text-highlighted">
+              {{
+                t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedRetryTitle', {
+                  amount: formatSubsiteExactUsd(attempt.amount),
+                  method:
+                    attempt.payout_method === 'usdt'
+                      ? t('subsiteAdmin.finance.withdrawals.applyModal.usdtOptionTitle')
+                      : t('subsiteAdmin.finance.withdrawals.applyModal.alipayOptionTitle'),
+                })
+              }}
+            </p>
+            <p class="text-[11px] leading-relaxed text-muted">
+              {{ t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedRetryDesc') }}
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <UButton
+              type="button"
+              size="xs"
+              color="warning"
+              variant="solid"
+              :loading="submittingWithdrawal"
+              :disabled="submittingWithdrawal"
+              :label="t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedRetryButton')"
+              :data-testid="`retry-unresolved-attempt-${attempt.idempotencyKey}`"
+              @click="() => handleRetryUnresolvedAttempt(attempt)"
+            />
+            <UButton
+              type="button"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              :disabled="submittingWithdrawal"
+              :label="t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedDismissButton')"
+              @click="dismissUnresolvedAttempt(attempt.key)"
+            />
+          </div>
+        </div>
+
         <!-- Method Selector Cards -->
         <div class="space-y-2">
           <label class="block text-xs font-medium text-highlighted">
@@ -1779,6 +1826,27 @@
   </div>
 </template>
 
+<script lang="ts">
+interface UnresolvedWithdrawalAttempt {
+  key: string
+  scopeKey: string
+  payout_method: 'usdt' | 'alipay'
+  amount: number
+  amountText: string
+  owner_note: string
+  expected_payout_version: string
+  idempotencyKey: string
+}
+
+// Module-scoped so unresolved ambiguous-outcome withdrawal retries survive
+// finance subtab unmounts/remounts and keep distinct withdrawal intents isolated.
+const unresolvedWithdrawalStore = new Map<string, UnresolvedWithdrawalAttempt>()
+
+export function __resetUnresolvedWithdrawalStoreForTest() {
+  unresolvedWithdrawalStore.clear()
+}
+</script>
+
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -1793,6 +1861,7 @@ import type { Column } from '@/components/common/types'
 import { createObjectURLSafe, revokeObjectURLSafe } from '@/components/tickets/ticketImages'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteExactUsd, formatSubsiteUsd, type UiBadgeColor } from '@/utils/subsiteFormat'
 import { passkeyAPI } from '@/api/passkey'
@@ -1826,6 +1895,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = typeof useAuthStore === 'function' ? useAuthStore() : null
 const { copyToClipboard } = useClipboard()
 
 const MAX_ALIPAY_QR_BYTES = 2 * 1024 * 1024
@@ -2032,9 +2102,17 @@ async function loadPayoutQrBlob(expectedIdentity?: string) {
   payoutQrController = controller
   payoutQrLoading.value = true
   payoutQrLoadError.value = false
+  const expectedSha256 = (payoutAccount.value?.alipay_qr_sha256 || '').trim()
   try {
-    const blob = await subsiteAdminAPI.fetchSubsitePayoutAlipayQRBlob(controller.signal)
+    const blob = expectedSha256
+      ? await subsiteAdminAPI.fetchSubsitePayoutAlipayQRBlob(controller.signal, expectedSha256)
+      : await subsiteAdminAPI.fetchSubsitePayoutAlipayQRBlob(controller.signal)
     if (isUnmounted || seq !== payoutQrFetchSeq || controller.signal.aborted) return
+    if (getPayoutQrIdentity(payoutAccount.value) !== identity) {
+      clearPayoutQrObjectUrl()
+      void loadPayoutAccount()
+      return
+    }
     if (!isSupportedImageBlob(blob)) {
       clearPayoutQrObjectUrl()
       payoutQrLoadError.value = true
@@ -2049,8 +2127,13 @@ async function loadPayoutQrBlob(expectedIdentity?: string) {
     clearPayoutQrObjectUrl()
     payoutQrObjectUrl.value = nextUrl
     payoutQrLoadedKey = identity
-  } catch {
+  } catch (error) {
     if (!isUnmounted && seq === payoutQrFetchSeq && !controller.signal.aborted) {
+      if (extractErrorCode(error) === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED' || extractHttpStatus(error) === 409) {
+        clearPayoutQrObjectUrl()
+        void loadPayoutAccount()
+        return
+      }
       if (payoutQrLoadedKey !== identity) {
         clearPayoutQrObjectUrl()
       }
@@ -2179,7 +2262,27 @@ const verifyCooldown = ref(0)
 const sentMaskedEmail = ref('')
 const verifyingPasskey = ref(false)
 const passkeyVerified = ref(false)
+let passkeyGrantExpiresAt = 0
+let passkeyExpiryTimer: ReturnType<typeof setTimeout> | null = null
 let verifyTimer: ReturnType<typeof setInterval> | null = null
+
+function clearPasskeyVerification() {
+  passkeyVerified.value = false
+  passkeyGrantExpiresAt = 0
+  if (passkeyExpiryTimer) {
+    clearTimeout(passkeyExpiryTimer)
+    passkeyExpiryTimer = null
+  }
+}
+
+function isPasskeyGrantValid(): boolean {
+  if (!passkeyVerified.value) return false
+  if (passkeyGrantExpiresAt > 0 && Date.now() >= passkeyGrantExpiresAt) {
+    clearPasskeyVerification()
+    return false
+  }
+  return true
+}
 
 const totpAvailable = computed(() => Boolean(payoutAccount.value?.verification?.totp_enabled))
 const passkeyAvailable = computed(() => Boolean(payoutAccount.value?.verification?.passkey_enabled))
@@ -2214,7 +2317,7 @@ function resetVerifyForm() {
   }
   verifyCode.value = ''
   verifyError.value = ''
-  passkeyVerified.value = false
+  clearPasskeyVerification()
 }
 
 function switchVerifyMethod(next: SubsitePayoutVerifyMethod) {
@@ -2224,7 +2327,7 @@ function switchVerifyMethod(next: SubsitePayoutVerifyMethod) {
   verifyMethod.value = next
   verifyCode.value = ''
   verifyError.value = ''
-  passkeyVerified.value = false
+  clearPasskeyVerification()
 }
 
 async function handleVerifyPasskey() {
@@ -2236,9 +2339,27 @@ async function handleVerifyPasskey() {
   verifyingPasskey.value = true
   verifyError.value = ''
   try {
-    await passkeyAPI.stepUp()
+    const grant = await passkeyAPI.stepUp()
     if (isUnmounted) return
+    clearPasskeyVerification()
     passkeyVerified.value = true
+    const expiresAtMs =
+      grant && typeof grant.expires_at === 'number' && grant.expires_at > 0
+        ? grant.expires_at > 1e12
+          ? grant.expires_at
+          : grant.expires_at * 1000
+        : grant && typeof grant.expires_in === 'number' && grant.expires_in > 0
+          ? Date.now() + grant.expires_in * 1000
+          : 0
+    if (expiresAtMs > Date.now()) {
+      passkeyGrantExpiresAt = expiresAtMs
+      const delayMs = Math.max(250, expiresAtMs - Date.now())
+      passkeyExpiryTimer = setTimeout(() => {
+        if (!isUnmounted) {
+          clearPasskeyVerification()
+        }
+      }, delayMs)
+    }
   } catch (error) {
     if (!isUnmounted && !isStepUpCancelled(error)) {
       verifyError.value = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
@@ -2246,6 +2367,17 @@ async function handleVerifyPasskey() {
   } finally {
     if (!isUnmounted) verifyingPasskey.value = false
   }
+}
+
+function handlePayoutMutationError(error: unknown) {
+  if (isUnmounted || isStepUpCancelled(error)) return
+  if (verifyMethod.value === 'passkey' && extractErrorCode(error) === 'PAYOUT_PASSKEY_STEP_UP_REQUIRED') {
+    clearPasskeyVerification()
+    verifyError.value = t('subsiteAdmin.finance.withdrawals.applyModal.passkeyExpired')
+    appStore.showError(verifyError.value)
+    return
+  }
+  appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
 }
 
 function startVerifyCooldown(seconds: number) {
@@ -2289,7 +2421,7 @@ async function handleSendVerifyCode() {
 
 function validateVerifyCodeBeforeSubmit(): boolean {
   if (verifyMethod.value === 'passkey') {
-    if (!passkeyVerified.value) {
+    if (!isPasskeyGrantValid()) {
       verifyError.value = t('subsiteAdmin.finance.withdrawals.verify.passkeyRequired')
       return false
     }
@@ -2380,9 +2512,7 @@ async function handleSaveUsdt() {
     usdtModalOpen.value = false
     appStore.showSuccess(t('subsiteAdmin.finance.withdrawals.usdtModal.saveSuccess'))
   } catch (error) {
-    if (!isUnmounted && !isStepUpCancelled(error)) {
-      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-    }
+    handlePayoutMutationError(error)
   } finally {
     if (!isUnmounted) savingUsdt.value = false
   }
@@ -2504,9 +2634,7 @@ async function handleUploadAlipayQr() {
     appStore.showSuccess(t('subsiteAdmin.finance.withdrawals.alipayModal.uploadSuccess'))
     void loadPayoutQrBlob(nextIdentity)
   } catch (error) {
-    if (!isUnmounted && !isStepUpCancelled(error)) {
-      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-    }
+    handlePayoutMutationError(error)
   } finally {
     if (!isUnmounted) uploadingAlipay.value = false
   }
@@ -2549,9 +2677,7 @@ async function handleConfirmClearPayout() {
         : t('subsiteAdmin.finance.withdrawals.clearModal.alipayCleared'),
     )
   } catch (error) {
-    if (!isUnmounted && !isStepUpCancelled(error)) {
-      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-    }
+    handlePayoutMutationError(error)
   } finally {
     if (!isUnmounted) clearingPayout.value = false
   }
@@ -2563,8 +2689,29 @@ const applyModalOpen = ref(false)
 const submittingWithdrawal = ref(false)
 const applyIdempotencyKey = ref('')
 let applyIdempotencyIntentKey = ''
-let pendingUnknownWithdrawalAttempt: { intentKey: string; idempotencyKey: string } | null = null
+const unresolvedAttemptsVersion = ref(0)
 const applyAmountTouched = ref(false)
+
+function getWithdrawalScopeKey(): string {
+  const userId = Number(authStore?.user?.id ?? 0)
+  const host = typeof window !== 'undefined' ? window.location.host : ''
+  return `${userId}:${host}`
+}
+
+const scopedUnresolvedAttempts = computed<UnresolvedWithdrawalAttempt[]>(() => {
+  void unresolvedAttemptsVersion.value
+  const scope = getWithdrawalScopeKey()
+  const list: UnresolvedWithdrawalAttempt[] = []
+  for (const item of unresolvedWithdrawalStore.values()) {
+    if (item.scopeKey === scope) list.push(item)
+  }
+  return list
+})
+
+function dismissUnresolvedAttempt(key: string) {
+  unresolvedWithdrawalStore.delete(key)
+  unresolvedAttemptsVersion.value += 1
+}
 const applyForm = reactive<{
   payout_method: SubsitePayoutMethod | ''
   amountText: string
@@ -2625,16 +2772,24 @@ const canSubmitWithdrawal = computed(() => {
   return true
 })
 
+function currentExpectedPayoutVersion(method: SubsitePayoutMethod | ''): string {
+  if (method === 'usdt') return (payoutAccount.value?.usdt_version || '').trim()
+  if (method === 'alipay') return (payoutAccount.value?.alipay_version || '').trim()
+  return ''
+}
+
 function buildNormalizedApplyIntentKey(): string {
   const amt = parsedApplyAmount.value
   const amtNorm = Number.isFinite(amt) && amt > 0 ? amt.toFixed(2) : ''
-  return `${applyForm.payout_method}|${amtNorm}|${applyForm.owner_note.trim()}`
+  const payoutVer = currentExpectedPayoutVersion(applyForm.payout_method)
+  return `${getWithdrawalScopeKey()}|${applyForm.payout_method}|${amtNorm}|${applyForm.owner_note.trim()}|${payoutVer}`
 }
 
 function syncApplyIdempotencyKey() {
   const nextIntent = buildNormalizedApplyIntentKey()
-  if (pendingUnknownWithdrawalAttempt && pendingUnknownWithdrawalAttempt.intentKey === nextIntent) {
-    applyIdempotencyKey.value = pendingUnknownWithdrawalAttempt.idempotencyKey
+  const existingUnresolved = unresolvedWithdrawalStore.get(nextIntent)
+  if (existingUnresolved) {
+    applyIdempotencyKey.value = existingUnresolved.idempotencyKey
     applyIdempotencyIntentKey = nextIntent
     return
   }
@@ -2718,6 +2873,102 @@ function extractHttpStatus(error: unknown): number {
   return Number(err?.response?.status ?? err?.status ?? 0)
 }
 
+async function executeWithdrawalSubmission(payload: {
+  intentKey: string
+  scopeKey: string
+  payout_method: SubsitePayoutMethod
+  amount: number
+  amountText: string
+  owner_note: string
+  expected_payout_version: string
+  idempotencyKey: string
+  isUnresolvedRetry?: boolean
+}) {
+  submittingWithdrawal.value = true
+  try {
+    const res = await subsiteAdminAPI.createSubsiteWithdrawal({
+      amount: payload.amount,
+      payout_method: payload.payout_method,
+      ...(payload.owner_note ? { owner_note: payload.owner_note } : {}),
+      ...(payload.expected_payout_version ? { expected_payout_version: payload.expected_payout_version } : {}),
+      idempotency_key: payload.idempotencyKey,
+    })
+    if (isUnmounted) return
+    unresolvedWithdrawalStore.delete(payload.intentKey)
+    unresolvedAttemptsVersion.value += 1
+    if (applyIdempotencyIntentKey === payload.intentKey) {
+      applyIdempotencyKey.value = ''
+      applyIdempotencyIntentKey = ''
+    }
+    applyModalOpen.value = false
+    const resolvedMethod =
+      res.withdrawal.payout_method === 'usdt'
+        ? t('subsiteAdmin.finance.withdrawals.applyModal.usdtOptionTitle')
+        : t('subsiteAdmin.finance.withdrawals.applyModal.alipayOptionTitle')
+    appStore.showSuccess(
+      payload.isUnresolvedRetry
+        ? t('subsiteAdmin.finance.withdrawals.applyModal.unresolvedResolvedNotice', {
+            requestNo: res.withdrawal.request_no,
+            method: resolvedMethod,
+          })
+        : t('subsiteAdmin.finance.withdrawals.applyModal.submitSuccess', {
+            requestNo: res.withdrawal.request_no,
+          }),
+    )
+    emit('overview-changed')
+    await loadWithdrawals()
+  } catch (error) {
+    if (!isUnmounted && !isStepUpCancelled(error)) {
+      const code = extractErrorCode(error)
+      const status = extractHttpStatus(error)
+      if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED') {
+        unresolvedWithdrawalStore.delete(payload.intentKey)
+        unresolvedAttemptsVersion.value += 1
+        applyIdempotencyKey.value = newClientID()
+        applyIdempotencyIntentKey = ''
+        appStore.showError(t('subsiteAdmin.finance.withdrawals.applyModal.errors.payoutChanged'))
+        void loadPayoutAccount()
+      } else {
+        // Preserve retry identity if server outcome is ambiguous (timeout / network / 5xx).
+        if (!status || status >= 500) {
+          unresolvedWithdrawalStore.set(payload.intentKey, {
+            key: payload.intentKey,
+            scopeKey: payload.scopeKey,
+            payout_method: payload.payout_method,
+            amount: payload.amount,
+            amountText: payload.amountText,
+            owner_note: payload.owner_note,
+            expected_payout_version: payload.expected_payout_version,
+            idempotencyKey: payload.idempotencyKey,
+          })
+          unresolvedAttemptsVersion.value += 1
+        } else if (status >= 400 && status < 500) {
+          unresolvedWithdrawalStore.delete(payload.intentKey)
+          unresolvedAttemptsVersion.value += 1
+        }
+        appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+      }
+    }
+  } finally {
+    if (!isUnmounted) submittingWithdrawal.value = false
+  }
+}
+
+async function handleRetryUnresolvedAttempt(attempt: UnresolvedWithdrawalAttempt) {
+  if (submittingWithdrawal.value) return
+  await executeWithdrawalSubmission({
+    intentKey: attempt.key,
+    scopeKey: attempt.scopeKey,
+    payout_method: attempt.payout_method,
+    amount: attempt.amount,
+    amountText: attempt.amountText,
+    owner_note: attempt.owner_note,
+    expected_payout_version: attempt.expected_payout_version,
+    idempotencyKey: attempt.idempotencyKey,
+    isUnresolvedRetry: true,
+  })
+}
+
 async function handleSubmitWithdrawal() {
   applyAmountTouched.value = true
   if (effectiveSummary.value.debt_balance > 0) {
@@ -2734,55 +2985,18 @@ async function handleSubmitWithdrawal() {
   const idemKey = applyIdempotencyKey.value || newClientID()
   applyIdempotencyKey.value = idemKey
   applyIdempotencyIntentKey = intentKey
-  const expectedPayoutVersion =
-    applyForm.payout_method === 'usdt'
-      ? payoutAccount.value?.usdt_version
-      : payoutAccount.value?.alipay_version
+  const expectedPayoutVersion = currentExpectedPayoutVersion(applyForm.payout_method)
 
-  submittingWithdrawal.value = true
-  try {
-    const res = await subsiteAdminAPI.createSubsiteWithdrawal({
-      amount: parsedApplyAmount.value,
-      payout_method: applyForm.payout_method,
-      ...(applyForm.owner_note.trim() ? { owner_note: applyForm.owner_note.trim() } : {}),
-      ...(expectedPayoutVersion ? { expected_payout_version: expectedPayoutVersion } : {}),
-      idempotency_key: idemKey,
-    })
-    if (isUnmounted) return
-    pendingUnknownWithdrawalAttempt = null
-    applyIdempotencyKey.value = ''
-    applyIdempotencyIntentKey = ''
-    applyModalOpen.value = false
-    appStore.showSuccess(
-      t('subsiteAdmin.finance.withdrawals.applyModal.submitSuccess', {
-        requestNo: res.withdrawal.request_no,
-      }),
-    )
-    emit('overview-changed')
-    await loadWithdrawals()
-  } catch (error) {
-    if (!isUnmounted && !isStepUpCancelled(error)) {
-      const code = extractErrorCode(error)
-      const status = extractHttpStatus(error)
-      if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED') {
-        pendingUnknownWithdrawalAttempt = null
-        applyIdempotencyKey.value = newClientID()
-        applyIdempotencyIntentKey = ''
-        appStore.showError(t('subsiteAdmin.finance.withdrawals.applyModal.errors.payoutChanged'))
-        void loadPayoutAccount()
-      } else {
-        // Preserve retry identity if server outcome is ambiguous (timeout / network / 5xx).
-        if (!status || status >= 500) {
-          pendingUnknownWithdrawalAttempt = { intentKey, idempotencyKey: idemKey }
-        } else if (status >= 400 && status < 500) {
-          pendingUnknownWithdrawalAttempt = null
-        }
-        appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-      }
-    }
-  } finally {
-    if (!isUnmounted) submittingWithdrawal.value = false
-  }
+  await executeWithdrawalSubmission({
+    intentKey,
+    scopeKey: getWithdrawalScopeKey(),
+    payout_method: applyForm.payout_method,
+    amount: parsedApplyAmount.value,
+    amountText: String(applyForm.amountText ?? '').trim(),
+    owner_note: applyForm.owner_note.trim(),
+    expected_payout_version: expectedPayoutVersion,
+    idempotencyKey: idemKey,
+  })
 }
 
 // ==================== Modal 5: Cancel Pending Withdrawal ====================
@@ -2906,6 +3120,7 @@ onUnmounted(() => {
   clearPayoutQrObjectUrl()
   revokeAlipayLocalPreview()
   releaseLightboxUrl()
+  clearPasskeyVerification()
   if (verifyTimer) {
     clearInterval(verifyTimer)
     verifyTimer = null
