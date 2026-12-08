@@ -397,32 +397,42 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		s.rateLimitService.UpdateSessionWindow(ctx, account, resp.Header)
 	}
 
-	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	// 上游已确认 2xx + SSE，允许 handler 的 pre-header keepalive 写下游。
 	ArmOpenAIStreamSSEKeepalive(c)
-
-	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if contentType == "" {
-		contentType = "text/event-stream"
-	}
-	c.Header("Content-Type", contentType)
-	if c.Writer.Header().Get("Cache-Control") == "" {
-		c.Header("Cache-Control", "no-cache")
-	}
-	if c.Writer.Header().Get("Connection") == "" {
-		c.Header("Connection", "keep-alive")
-	}
-	c.Header("X-Accel-Buffering", "no")
-	if v := resp.Header.Get("x-request-id"); v != "" {
-		c.Header("x-request-id", v)
-	}
 
 	w := c.Writer
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
-	TriggerRequestBodyRelease(ctx, c, account)
+
+	// Delay response header emission and request-body release until the first
+	// downstream SSE write so a pre-frame upstream cancellation can cleanly fail
+	// over and replay the request body on another account.
+	clientOutputStarted := false
+	commitStreamOutput := func() {
+		if clientOutputStarted {
+			return
+		}
+		clientOutputStarted = true
+		writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+		if contentType == "" {
+			contentType = "text/event-stream"
+		}
+		c.Header("Content-Type", contentType)
+		if c.Writer.Header().Get("Cache-Control") == "" {
+			c.Header("Cache-Control", "no-cache")
+		}
+		if c.Writer.Header().Get("Connection") == "" {
+			c.Header("Connection", "keep-alive")
+		}
+		c.Header("X-Accel-Buffering", "no")
+		if v := resp.Header.Get("x-request-id"); v != "" {
+			c.Header("x-request-id", v)
+		}
+		TriggerRequestBodyRelease(ctx, c, account)
+	}
 
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
@@ -608,6 +618,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		pendingErrorLines.Reset()
 		discardOrClosePartialEvent()
 		if !clientDisconnected {
+			commitStreamOutput()
 			wire := header + "\n" + extra + "data: " + anthropicSSEInterruptedErrorPayload + "\n\n"
 			if _, err := io.WriteString(w, wire); err != nil {
 				markGone()
@@ -629,6 +640,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				if !sawTerminalEvent {
 					discardOrClosePartialEvent()
 					if !clientDisconnected {
+						commitStreamOutput()
 						flusher.Flush()
 					}
 					return finishIncomplete(fmt.Errorf("stream usage incomplete: missing terminal event"))
@@ -656,17 +668,30 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					return finishIncomplete(errOpenAISSEPanic)
 				}
 				discardOrClosePartialEvent()
-				if clientDisconnected || watch.Gone() {
+				if isClientStreamDisconnect(ctx, c, clientDisconnected, watch.Gone()) {
 					return finishIncomplete(fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err))
 				}
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
-					return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", ev.err))
+				readErr := normalizeNonClientCancelError(ev.err)
+				if errors.Is(readErr, ErrUpstreamContextCanceled) && !clientOutputStarted && !w.Written() && TryDisarmOpenAIStreamSSEKeepalive(c) {
+					return nil, s.newOpenAIStreamFailoverErrorWithModel(
+						c,
+						account,
+						false,
+						resp.Header.Get("x-request-id"),
+						nil,
+						"Upstream stream canceled before first frame",
+						upstreamModel,
+						resp.Header,
+					)
 				}
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
-					return buildResult(), ev.err
+				if errors.Is(readErr, context.DeadlineExceeded) {
+					return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", readErr))
 				}
-				return finishIncomplete(fmt.Errorf("stream read error: %w", ev.err))
+				if errors.Is(readErr, bufio.ErrTooLong) {
+					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, readErr)
+					return buildResult(), readErr
+				}
+				return finishIncomplete(fmt.Errorf("stream read error: %w", readErr))
 			}
 
 			line := ev.line
@@ -762,6 +787,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 
 			if !clientDisconnected {
 				if line == "" {
+					commitStreamOutput()
 					var writeErr error
 					if len(eventBuf) > 0 {
 						eventBuf = append(eventBuf, '\n')
@@ -804,6 +830,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					if !inPartialEvent && !completeDataLine && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, out...)
 					} else if len(eventBuf) > 0 && len(eventBuf)+len(out) <= anthropicSSEEventBufferCap {
+						commitStreamOutput()
 						eventBuf = append(eventBuf, out...)
 						_, writeErr = w.Write(eventBuf)
 						if cap(eventBuf) <= anthropicSSEEventBufferCap {
@@ -815,6 +842,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 							inPartialEvent = true
 						}
 					} else {
+						commitStreamOutput()
 						if len(eventBuf) > 0 {
 							_, writeErr = w.Write(eventBuf)
 							eventBuf = eventBuf[:0]
@@ -841,6 +869,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
 					if !clientDisconnected {
 						if len(eventBuf) > 0 {
+							commitStreamOutput()
 							eventBuf = append(eventBuf, '\n')
 							_, _ = w.Write(eventBuf)
 							eventBuf = eventBuf[:0]
@@ -894,6 +923,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				resetKeepaliveTimer()
 				continue
 			}
+			commitStreamOutput()
 			if _, err := fmt.Fprint(w, "event: ping\ndata: {\"type\": \"ping\"}\n\n"); err != nil {
 				markGone()
 				logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during keepalive ping, upstream closed: account=%d", account.ID)

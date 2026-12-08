@@ -26,6 +26,7 @@ type antigravityStreamResult struct {
 	// whose upstream never reported usage (gemini_family_incomplete_usage.go).
 	outputTokens             int
 	hasFinalOutput           bool
+	nonClientInterrupted     bool
 	balanceAborted           bool
 	balanceAbortErr          error
 	nonBillableUpstreamError bool
@@ -176,14 +177,11 @@ func preserveAntigravityMeteredOutput(usage *ClaudeUsage, outputTokens int, requ
 
 // handleStreamReadError 处理上游读取错误的通用逻辑。
 // 返回 (clientDisconnect, handled)：handled=true 表示错误已处理，调用方应返回已收集的 usage。
-// 客户端仍在线时的 context.DeadlineExceeded 属于上游超时，绝不归类为 clientDisconnect。
+// 客户端仍在线时的 context.Canceled / context.DeadlineExceeded 均属于上游/传输中断，
+// 绝不归类为 clientDisconnect。
 func handleStreamReadError(err error, clientDisconnected bool, prefix string) (disconnect bool, handled bool) {
 	if clientDisconnected {
 		logger.LegacyPrintf("service.antigravity_gateway", "Upstream read error after client disconnect (%s): %v, returning collected usage", prefix, err)
-		return true, true
-	}
-	if errors.Is(err, context.Canceled) {
-		logger.LegacyPrintf("service.antigravity_gateway", "Context canceled during streaming (%s), returning collected usage", prefix)
 		return true, true
 	}
 	return false, false
@@ -335,7 +333,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				}, nil
 			}
 			if ev.err != nil {
-				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected() || geminiClientGone(c), "antigravity gemini"); handled {
+				if disconnect, handled := handleStreamReadError(ev.err, isGinClientStreamDisconnect(c, cw.Disconnected(), geminiClientGone(c)), "antigravity gemini"); handled {
 					return &antigravityStreamResult{
 						usage:                    usage,
 						firstTokenMs:             firstTokenMs,
@@ -345,10 +343,11 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 						nonBillableUpstreamError: nonBillableUpstreamError,
 					}, nil
 				}
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (antigravity): max_size=%d error=%v", maxLineSize, ev.err)
+				readErr := normalizeNonClientCancelError(ev.err)
+				if errors.Is(readErr, bufio.ErrTooLong) {
+					logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (antigravity): max_size=%d error=%v", maxLineSize, readErr)
 					sendErrorEvent("response_too_large")
-					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
+					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, readErr
 				}
 				sendErrorEvent("stream_read_error")
 				return &antigravityStreamResult{
@@ -357,7 +356,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					outputTokens:             meter.tokens(),
 					hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
 					nonBillableUpstreamError: nonBillableUpstreamError,
-				}, ev.err
+				}, readErr
 			}
 
 			line := ev.line
@@ -1455,7 +1454,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 			return nil, err
 		}
 
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if isGinClientContextErrorMatch(c, err) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 
@@ -1704,7 +1703,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				}, nil
 			}
 			if ev.err != nil {
-				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected() || geminiClientGone(c), "antigravity claude"); handled {
+				if disconnect, handled := handleStreamReadError(ev.err, isGinClientStreamDisconnect(c, cw.Disconnected(), geminiClientGone(c)), "antigravity claude"); handled {
 					u := finishUsage()
 					return &antigravityStreamResult{
 						usage:                    u,
@@ -1718,10 +1717,11 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				if nonBillableUpstreamError {
 					return writeClaudeStreamSignalError()
 				}
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (antigravity): max_size=%d error=%v", maxLineSize, ev.err)
+				readErr := normalizeNonClientCancelError(ev.err)
+				if errors.Is(readErr, bufio.ErrTooLong) {
+					logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (antigravity): max_size=%d error=%v", maxLineSize, readErr)
 					sendErrorEvent("response_too_large")
-					return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, ev.err
+					return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, readErr
 				}
 				sendErrorEvent("stream_read_error")
 				u := finishUsage()
@@ -1731,7 +1731,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 					outputTokens:             meter.tokens(),
 					hasFinalOutput:           sawFinishReason && u.OutputTokens > 0,
 					nonBillableUpstreamError: nonBillableUpstreamError,
-				}, fmt.Errorf("stream read error: %w", ev.err)
+				}, fmt.Errorf("stream read error: %w", readErr)
 			}
 
 			lastDataAt = time.Now()

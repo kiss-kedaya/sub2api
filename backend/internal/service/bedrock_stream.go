@@ -273,16 +273,15 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 					}
 					return streamRes, streamErr
 				}
-				if clientDisconnected || clientWatch.isGone() {
+				if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 					markClientGone("request context ended")
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 				}
-				// 客户端未断开却收到 context.DeadlineExceeded：属于上游/传输超时而非客户端断开，
-				// 交由下方 bedrock stream read error 处理（clientDisconnect=false）。
-				if errors.Is(ev.err, context.Canceled) {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
-				}
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("bedrock stream read error: %w", ev.err)
+				// 客户端未断开却收到 context.Canceled / context.DeadlineExceeded：属于上游/传输中断
+				// 而非客户端断开，剥离 context.Canceled 链并交由下方 bedrock stream read error 处理
+				// （clientDisconnect=false）。
+				readErr := normalizeNonClientCancelError(ev.err)
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("bedrock stream read error: %w", readErr)
 			}
 
 			// payload 是 JSON，提取 chunk.bytes（base64 编码的 Claude SSE 事件数据）

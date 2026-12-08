@@ -431,12 +431,13 @@ type anthropicAttempt struct {
 // client, so a departed client closes the upstream at once, also while the
 // response headers are still awaited.
 type anthropicUpstreamCall struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	release context.CancelFunc
-	clients []context.Context
-	stops   []func() bool
-	current atomic.Pointer[anthropicAttempt]
+	ctx         context.Context
+	cancel      context.CancelFunc
+	release     context.CancelFunc
+	clients     []context.Context
+	stops       []func() bool
+	current     atomic.Pointer[anthropicAttempt]
+	clientCause atomic.Pointer[error]
 }
 
 func newAnthropicUpstreamCall(ctx context.Context, c *gin.Context, stream bool) *anthropicUpstreamCall {
@@ -444,7 +445,18 @@ func newAnthropicUpstreamCall(ctx context.Context, c *gin.Context, stream bool) 
 	callCtx, cancel := context.WithCancel(base)
 	call := &anthropicUpstreamCall{ctx: callCtx, cancel: cancel, release: release, clients: anthropicClientContexts(ctx, c)}
 	for _, clientCtx := range call.clients {
-		call.stops = append(call.stops, context.AfterFunc(clientCtx, cancel))
+		clientCtx := clientCtx
+		if cause := clientCtx.Err(); cause != nil {
+			call.clientCause.CompareAndSwap(nil, &cause)
+			cancel()
+			continue
+		}
+		call.stops = append(call.stops, context.AfterFunc(clientCtx, func() {
+			if cause := clientCtx.Err(); cause != nil {
+				call.clientCause.CompareAndSwap(nil, &cause)
+			}
+			cancel()
+		}))
 	}
 	return call
 }
@@ -500,9 +512,20 @@ func (u *anthropicUpstreamCall) departedClient(err error) bool {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {
-		return true
+		if cause := u.clientCause.Load(); cause != nil && (errors.Is(*cause, context.Canceled) || errors.Is(*cause, context.DeadlineExceeded)) {
+			return true
+		}
+		for _, clientCtx := range u.clients {
+			if errors.Is(clientCtx.Err(), context.Canceled) {
+				return true
+			}
+		}
+		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
+		if cause := u.clientCause.Load(); cause != nil && errors.Is(*cause, context.DeadlineExceeded) {
+			return true
+		}
 		for _, clientCtx := range u.clients {
 			if errors.Is(clientCtx.Err(), context.DeadlineExceeded) {
 				return true

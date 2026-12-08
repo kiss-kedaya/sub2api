@@ -226,6 +226,8 @@ func sanitizeStreamError(err error) string {
 		return "unexpected EOF"
 	case errors.Is(err, io.EOF):
 		return "EOF"
+	case errors.Is(err, ErrUpstreamContextCanceled):
+		return "upstream canceled"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -1409,7 +1411,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 				// 上游完成，返回结果
 				if !sawTerminalEvent {
-					if clientDisconnected || clientWatch.isGone() {
+					if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 						markClientGone("request context ended")
 						return goneResult(errors.New("missing terminal event"))
 					}
@@ -1426,20 +1428,19 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 				// 客户端已走（写失败或请求 context 结束）：上游是被我们自己关掉的，
 				// 读错误只是关闭的结果，不是上游故障。
-				if clientDisconnected || clientWatch.isGone() {
+				if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 					markClientGone("request context ended")
 					return goneResult(ev.err)
 				}
-				// 客户端未断开却收到 context.DeadlineExceeded：属于上游/传输超时而非客户端断开，
-				// 交由下方上游读错误路径处理（尚未写任何输出时走 failover 不计费，已写输出按真实产出结算）。
-				if errors.Is(ev.err, context.Canceled) {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
-				}
+				// 客户端未断开却收到 context.Canceled / context.DeadlineExceeded：属于上游/传输中断
+				// 而非客户端断开；剥离 context.Canceled 链并交由下方上游读错误路径处理
+				// （尚未写任何输出时走 failover 不计费，已写输出按真实产出结算）。
+				readErr := normalizeNonClientCancelError(ev.err)
 				// 客户端未断开，正常的错误处理
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.gateway", "SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
+				if errors.Is(readErr, bufio.ErrTooLong) {
+					logger.LegacyPrintf("service.gateway", "SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, readErr)
 					sendErrorEvent("response_too_large", fmt.Sprintf("upstream SSE line exceeded %d bytes", maxLineSize))
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, readErr
 				}
 				// 上游中途读错误（unexpected EOF / connection reset 等，常见于 HTTP/2 GOAWAY）：
 				// 若尚未向客户端写过任何字节，包成 UpstreamFailoverError 让 handler 层走 failover/重试。
@@ -1447,7 +1448,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				// 注意:面向客户端的 disconnectMsg 必须用 sanitizeStreamError 剥离地址,
 				// 默认 *net.OpError 的 Error() 会泄露内部 IP/端口和上游地址。完整 ev.err
 				// 仅在下方 LegacyPrintf 内部日志中保留供运维诊断。
-				disconnectMsg := "upstream stream disconnected: " + sanitizeStreamError(ev.err)
+				disconnectMsg := "upstream stream disconnected: " + sanitizeStreamError(readErr)
 				if !c.Writer.Written() {
 					logger.LegacyPrintf("service.gateway", "Upstream stream read error before any client output (account=%d), failing over: %v", account.ID, ev.err)
 					body, _ := json.Marshal(map[string]any{
@@ -1464,7 +1465,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 				}
 				sendErrorEvent("stream_read_error", disconnectMsg)
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", readErr)
 			}
 			line := jsonView(ev.line)
 			trimmed := strings.TrimSpace(line)

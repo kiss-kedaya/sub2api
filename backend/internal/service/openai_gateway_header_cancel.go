@@ -26,13 +26,7 @@ func isOpenAIClientCancelError(clientCtx context.Context, err error) bool {
 	if errors.Is(err, errOpenAIUpstreamWaitLimit) {
 		return false
 	}
-	if errors.Is(err, context.Canceled) {
-		return true
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return errors.Is(clientCtx.Err(), context.DeadlineExceeded)
-	}
-	return false
+	return isClientContextErrorMatch(clientCtx, nil, err)
 }
 
 // openAIClientErr returns ctx.Err() safely when ctx may be nil (e.g. unit tests

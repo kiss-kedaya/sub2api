@@ -1248,7 +1248,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		return result, cause
 	}
 	handleScanErr := func(err error) {
-		if err != nil && !watch.Gone() && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if err != nil && !watch.Gone() && !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.FromContext(c.Request.Context()).Warn("openai chat_completions stream: read error",
 				zap.Error(err),
 				zap.String("upstream_request_id", requestID),
@@ -1304,14 +1304,18 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		}
 		if err := scanner.Err(); err != nil {
 			handleScanErr(err)
-			// Only treat client disconnect or explicit cancellation as client-gone;
-			// an upstream DeadlineExceeded while the client is still attached must
-			// stay eligible for pre-output failover.
-			gone := clientDisconnected || watch.Gone() || errors.Is(err, context.Canceled)
+			// Only treat confirmed client disconnect / ended client context as client-gone;
+			// an upstream Canceled or DeadlineExceeded while the client is still attached
+			// must stay eligible for pre-output failover.
+			gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
+			errForEnd := err
+			if !gone {
+				errForEnd = normalizeNonClientCancelError(err)
+			}
 			return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 				"OpenAI chat_completions stream disconnected before completion",
 				!gone && !clientOutputStarted,
-				newOpenAIUpstreamStreamReadError(err),
+				newOpenAIUpstreamStreamReadError(errForEnd),
 				finishIncomplete,
 			)
 		}
@@ -1399,11 +1403,15 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					return finishIncomplete(errOpenAISSEPanic)
 				}
 				handleScanErr(ev.err)
-				gone := clientDisconnected || watch.Gone() || errors.Is(ev.err, context.Canceled)
+				gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
+				errForEnd := ev.err
+				if !gone {
+					errForEnd = normalizeNonClientCancelError(ev.err)
+				}
 				return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 					"OpenAI chat_completions stream disconnected before completion",
 					!gone && !clientOutputStarted,
-					newOpenAIUpstreamStreamReadError(ev.err),
+					newOpenAIUpstreamStreamReadError(errForEnd),
 					finishIncomplete,
 				)
 			}

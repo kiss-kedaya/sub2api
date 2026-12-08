@@ -479,7 +479,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	maxLineSize int,
 	prefix string,
 ) (*antigravityStreamResult, error) {
-	if session.writer.Disconnected() || geminiClientGone(c) {
+	if isGinClientStreamDisconnect(c, session.writer.Disconnected(), geminiClientGone(c)) {
 		return session.collectResult(true), nil
 	}
 	if !session.hasMeaningfulData() {
@@ -488,16 +488,17 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	if disconnect, handled := handleStreamReadError(err, session.writer.Disconnected(), prefix); handled {
 		return session.collectResult(disconnect), nil
 	}
-	if errors.Is(err, bufio.ErrTooLong) {
-		logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (%s): max_size=%d error=%v", prefix, maxLineSize, err)
+	readErr := normalizeNonClientCancelError(err)
+	if errors.Is(readErr, bufio.ErrTooLong) {
+		logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (%s): max_size=%d error=%v", prefix, maxLineSize, readErr)
 		writeAntigravityCompatStreamError(c, session.adapter, session.writer, "response_too_large")
-		return session.result(false), err
+		return session.result(false), readErr
 	}
 	writeAntigravityCompatStreamError(c, session.adapter, session.writer, "stream_read_error")
-	if errors.Is(err, context.DeadlineExceeded) {
-		return session.collectResult(false), fmt.Errorf("stream read error: %w", err)
+	if errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, ErrUpstreamContextCanceled) {
+		return session.collectResult(false), fmt.Errorf("stream read error: %w", readErr)
 	}
-	return nil, fmt.Errorf("stream read error: %w", err)
+	return nil, fmt.Errorf("stream read error: %w", readErr)
 }
 
 func writeAntigravityCompatStreamError(
