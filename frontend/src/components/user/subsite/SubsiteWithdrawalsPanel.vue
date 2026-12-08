@@ -546,7 +546,7 @@
 
           <template #cell-amount="{ row }">
             <span class="font-semibold tabular-nums text-highlighted">
-              {{ formatSubsiteUsd(row.amount, 2) }}
+              {{ formatSubsiteExactUsd(row.amount) }}
             </span>
           </template>
 
@@ -649,14 +649,11 @@
               >
                 {{ t('subsiteAdmin.finance.withdrawals.history.rejectReasonPrefix') }}{{ row.reject_reason }}
               </p>
-              <p v-if="row.admin_note" class="text-muted wrap-anywhere">
-                {{ t('subsiteAdmin.finance.withdrawals.history.adminNotePrefix') }}{{ row.admin_note }}
-              </p>
               <p v-if="row.owner_note" class="text-muted wrap-anywhere">
                 {{ t('subsiteAdmin.finance.withdrawals.history.ownerNotePrefix') }}{{ row.owner_note }}
               </p>
               <span
-                v-if="!row.payout_reference && !row.paid_at && !row.reject_reason && !row.admin_note && !row.owner_note"
+                v-if="!row.payout_reference && !row.paid_at && !row.reject_reason && !row.owner_note"
                 class="text-muted"
               >
                 —
@@ -800,8 +797,15 @@
             </div>
           </div>
 
-          <div v-if="totpAvailable" class="grid grid-cols-2 gap-1.5 rounded-xl bg-default p-1 ring-1 ring-inset ring-default">
+          <div
+            v-if="availableVerifyMethods.length > 1"
+            :class="[
+              'grid gap-1.5 rounded-xl bg-default p-1 ring-1 ring-inset ring-default',
+              availableVerifyMethods.length === 3 ? 'grid-cols-3' : 'grid-cols-2',
+            ]"
+          >
             <button
+              v-if="totpAvailable"
               type="button"
               :class="[
                 'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
@@ -815,10 +819,24 @@
               {{ t('subsiteAdmin.finance.withdrawals.verify.totpTab') }}
             </button>
             <button
+              v-if="passkeyAvailable"
               type="button"
-              :disabled="!emailAvailable"
               :class="[
-                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+                verifyMethod === 'passkey'
+                  ? 'bg-primary text-inverted shadow-xs'
+                  : 'text-muted hover:text-highlighted',
+              ]"
+              data-testid="verify-method-passkey"
+              @click="switchVerifyMethod('passkey')"
+            >
+              {{ t('subsiteAdmin.finance.withdrawals.verify.passkeyTab') }}
+            </button>
+            <button
+              v-if="emailAvailable"
+              type="button"
+              :class="[
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
                 verifyMethod === 'email_code'
                   ? 'bg-primary text-inverted shadow-xs'
                   : 'text-muted hover:text-highlighted',
@@ -829,6 +847,9 @@
               {{ t('subsiteAdmin.finance.withdrawals.verify.emailTab') }}
             </button>
           </div>
+          <p v-else-if="totpAvailable || passkeyAvailable" class="text-[11px] leading-4 text-muted" data-testid="verify-2fa-required-tip">
+            {{ t('subsiteAdmin.finance.withdrawals.verify.twoFactorRequiredTip') }}
+          </p>
           <p v-else class="text-[11px] leading-4 text-muted" data-testid="verify-no-totp-tip">
             {{ t('subsiteAdmin.finance.withdrawals.verify.noTotpTip') }}
           </p>
@@ -840,6 +861,34 @@
             icon="i-lucide-mail-warning"
             :title="t('subsiteAdmin.finance.withdrawals.verify.emailUnavailable')"
           />
+
+          <div v-else-if="verifyMethod === 'passkey'" class="space-y-2" data-testid="payout-verify-passkey-box">
+            <p class="text-[11px] text-muted">
+              {{ t('subsiteAdmin.finance.withdrawals.verify.passkeyHint') }}
+            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                type="button"
+                :color="passkeyVerified ? 'success' : 'primary'"
+                :variant="passkeyVerified ? 'soft' : 'outline'"
+                :icon="passkeyVerified ? 'i-lucide-badge-check' : 'i-lucide-fingerprint'"
+                :loading="verifyingPasskey"
+                :disabled="verifyingPasskey || passkeyVerified"
+                :label="
+                  verifyingPasskey
+                    ? t('subsiteAdmin.finance.withdrawals.verify.passkeyVerifying')
+                    : passkeyVerified
+                      ? t('subsiteAdmin.finance.withdrawals.verify.passkeyVerified')
+                      : t('subsiteAdmin.finance.withdrawals.verify.passkeyVerifyBtn')
+                "
+                data-testid="verify-passkey-btn"
+                @click="handleVerifyPasskey"
+              />
+            </div>
+            <p v-if="verifyError" class="text-xs text-error" data-testid="payout-verify-error">
+              {{ verifyError }}
+            </p>
+          </div>
 
           <div v-else class="space-y-2">
             <p v-if="verifyMethod === 'email_code' && effectiveMaskedEmail" class="text-[11px] text-muted">
@@ -1023,8 +1072,15 @@
             </div>
           </div>
 
-          <div v-if="totpAvailable" class="grid grid-cols-2 gap-1.5 rounded-xl bg-default p-1 ring-1 ring-inset ring-default">
+          <div
+            v-if="availableVerifyMethods.length > 1"
+            :class="[
+              'grid gap-1.5 rounded-xl bg-default p-1 ring-1 ring-inset ring-default',
+              availableVerifyMethods.length === 3 ? 'grid-cols-3' : 'grid-cols-2',
+            ]"
+          >
             <button
+              v-if="totpAvailable"
               type="button"
               :class="[
                 'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
@@ -1037,10 +1093,23 @@
               {{ t('subsiteAdmin.finance.withdrawals.verify.totpTab') }}
             </button>
             <button
+              v-if="passkeyAvailable"
               type="button"
-              :disabled="!emailAvailable"
               :class="[
-                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+                verifyMethod === 'passkey'
+                  ? 'bg-primary text-inverted shadow-xs'
+                  : 'text-muted hover:text-highlighted',
+              ]"
+              @click="switchVerifyMethod('passkey')"
+            >
+              {{ t('subsiteAdmin.finance.withdrawals.verify.passkeyTab') }}
+            </button>
+            <button
+              v-if="emailAvailable"
+              type="button"
+              :class="[
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
                 verifyMethod === 'email_code'
                   ? 'bg-primary text-inverted shadow-xs'
                   : 'text-muted hover:text-highlighted',
@@ -1050,6 +1119,9 @@
               {{ t('subsiteAdmin.finance.withdrawals.verify.emailTab') }}
             </button>
           </div>
+          <p v-else-if="totpAvailable || passkeyAvailable" class="text-[11px] leading-4 text-muted">
+            {{ t('subsiteAdmin.finance.withdrawals.verify.twoFactorRequiredTip') }}
+          </p>
           <p v-else class="text-[11px] leading-4 text-muted">
             {{ t('subsiteAdmin.finance.withdrawals.verify.noTotpTip') }}
           </p>
@@ -1061,6 +1133,32 @@
             icon="i-lucide-mail-warning"
             :title="t('subsiteAdmin.finance.withdrawals.verify.emailUnavailable')"
           />
+
+          <div v-else-if="verifyMethod === 'passkey'" class="space-y-2">
+            <p class="text-[11px] text-muted">
+              {{ t('subsiteAdmin.finance.withdrawals.verify.passkeyHint') }}
+            </p>
+            <UButton
+              type="button"
+              :color="passkeyVerified ? 'success' : 'primary'"
+              :variant="passkeyVerified ? 'soft' : 'outline'"
+              :icon="passkeyVerified ? 'i-lucide-badge-check' : 'i-lucide-fingerprint'"
+              :loading="verifyingPasskey"
+              :disabled="verifyingPasskey || passkeyVerified"
+              :label="
+                verifyingPasskey
+                  ? t('subsiteAdmin.finance.withdrawals.verify.passkeyVerifying')
+                  : passkeyVerified
+                    ? t('subsiteAdmin.finance.withdrawals.verify.passkeyVerified')
+                    : t('subsiteAdmin.finance.withdrawals.verify.passkeyVerifyBtn')
+              "
+              data-testid="alipay-verify-passkey-btn"
+              @click="handleVerifyPasskey"
+            />
+            <p v-if="verifyError" class="text-xs text-error">
+              {{ verifyError }}
+            </p>
+          </div>
 
           <div v-else class="space-y-2">
             <p v-if="verifyMethod === 'email_code' && effectiveMaskedEmail" class="text-[11px] text-muted">
@@ -1155,8 +1253,15 @@
             </div>
           </div>
 
-          <div v-if="totpAvailable" class="grid grid-cols-2 gap-1.5 rounded-xl bg-default p-1 ring-1 ring-inset ring-default">
+          <div
+            v-if="availableVerifyMethods.length > 1"
+            :class="[
+              'grid gap-1.5 rounded-xl bg-default p-1 ring-1 ring-inset ring-default',
+              availableVerifyMethods.length === 3 ? 'grid-cols-3' : 'grid-cols-2',
+            ]"
+          >
             <button
+              v-if="totpAvailable"
               type="button"
               :class="[
                 'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
@@ -1169,10 +1274,23 @@
               {{ t('subsiteAdmin.finance.withdrawals.verify.totpTab') }}
             </button>
             <button
+              v-if="passkeyAvailable"
               type="button"
-              :disabled="!emailAvailable"
               :class="[
-                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+                verifyMethod === 'passkey'
+                  ? 'bg-primary text-inverted shadow-xs'
+                  : 'text-muted hover:text-highlighted',
+              ]"
+              @click="switchVerifyMethod('passkey')"
+            >
+              {{ t('subsiteAdmin.finance.withdrawals.verify.passkeyTab') }}
+            </button>
+            <button
+              v-if="emailAvailable"
+              type="button"
+              :class="[
+                'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
                 verifyMethod === 'email_code'
                   ? 'bg-primary text-inverted shadow-xs'
                   : 'text-muted hover:text-highlighted',
@@ -1182,6 +1300,9 @@
               {{ t('subsiteAdmin.finance.withdrawals.verify.emailTab') }}
             </button>
           </div>
+          <p v-else-if="totpAvailable || passkeyAvailable" class="text-[11px] leading-4 text-muted">
+            {{ t('subsiteAdmin.finance.withdrawals.verify.twoFactorRequiredTip') }}
+          </p>
           <p v-else class="text-[11px] leading-4 text-muted">
             {{ t('subsiteAdmin.finance.withdrawals.verify.noTotpTip') }}
           </p>
@@ -1193,6 +1314,32 @@
             icon="i-lucide-mail-warning"
             :title="t('subsiteAdmin.finance.withdrawals.verify.emailUnavailable')"
           />
+
+          <div v-else-if="verifyMethod === 'passkey'" class="space-y-2">
+            <p class="text-[11px] text-muted">
+              {{ t('subsiteAdmin.finance.withdrawals.verify.passkeyHint') }}
+            </p>
+            <UButton
+              type="button"
+              :color="passkeyVerified ? 'success' : 'primary'"
+              :variant="passkeyVerified ? 'soft' : 'outline'"
+              :icon="passkeyVerified ? 'i-lucide-badge-check' : 'i-lucide-fingerprint'"
+              :loading="verifyingPasskey"
+              :disabled="verifyingPasskey || passkeyVerified"
+              :label="
+                verifyingPasskey
+                  ? t('subsiteAdmin.finance.withdrawals.verify.passkeyVerifying')
+                  : passkeyVerified
+                    ? t('subsiteAdmin.finance.withdrawals.verify.passkeyVerified')
+                    : t('subsiteAdmin.finance.withdrawals.verify.passkeyVerifyBtn')
+              "
+              data-testid="clear-verify-passkey-btn"
+              @click="handleVerifyPasskey"
+            />
+            <p v-if="verifyError" class="text-xs text-error">
+              {{ verifyError }}
+            </p>
+          </div>
 
           <div v-else class="space-y-2">
             <p v-if="verifyMethod === 'email_code' && effectiveMaskedEmail" class="text-[11px] text-muted">
@@ -1647,7 +1794,8 @@ import { createObjectURLSafe, revokeObjectURLSafe } from '@/components/tickets/t
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
-import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteUsd, type UiBadgeColor } from '@/utils/subsiteFormat'
+import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteExactUsd, formatSubsiteUsd, type UiBadgeColor } from '@/utils/subsiteFormat'
+import { passkeyAPI } from '@/api/passkey'
 import { newClientID } from '@/api/tickets'
 import {
   subsiteAdminAPI,
@@ -1708,6 +1856,8 @@ const payoutQrLoading = ref(false)
 const payoutQrLoadError = ref(false)
 let payoutQrController: AbortController | null = null
 let payoutQrFetchSeq = 0
+let payoutQrLoadedKey = ''
+let listRequestSeq = 0
 
 const withdrawals = ref<SubsiteWithdrawalItem[]>([])
 const total = ref(0)
@@ -1842,11 +1992,17 @@ function scrollToPayoutConfig() {
 }
 
 // ==================== Payout QR Blob Lifecycle ====================
+function getPayoutQrIdentity(acc: SubsitePayoutAccount | null | undefined): string {
+  if (!acc?.alipay_configured) return ''
+  return `${acc.alipay_qr_sha256 || ''}|${acc.alipay_qr_updated_at || ''}`
+}
+
 function clearPayoutQrObjectUrl() {
   if (payoutQrObjectUrl.value) {
     revokeObjectURLSafe(payoutQrObjectUrl.value)
     payoutQrObjectUrl.value = ''
   }
+  payoutQrLoadedKey = ''
 }
 
 function isSupportedImageBlob(blob: unknown): blob is Blob {
@@ -1857,13 +2013,19 @@ function isSupportedImageBlob(blob: unknown): blob is Blob {
   return ALLOWED_QR_MIMES.has(mime)
 }
 
-async function loadPayoutQrBlob() {
+async function loadPayoutQrBlob(expectedIdentity?: string) {
   payoutQrController?.abort()
   if (!payoutAccount.value?.alipay_configured) {
     clearPayoutQrObjectUrl()
     payoutQrLoading.value = false
     payoutQrLoadError.value = false
     return
+  }
+  const identity = expectedIdentity ?? getPayoutQrIdentity(payoutAccount.value)
+  // If QR identity changed (replacement upload / remote edit), immediately invalidate
+  // the previous object URL so a failed fetch never leaves a stale QR next to the new recipient.
+  if (payoutQrObjectUrl.value && payoutQrLoadedKey !== identity) {
+    clearPayoutQrObjectUrl()
   }
   const seq = ++payoutQrFetchSeq
   const controller = new AbortController()
@@ -1886,8 +2048,12 @@ async function loadPayoutQrBlob() {
     }
     clearPayoutQrObjectUrl()
     payoutQrObjectUrl.value = nextUrl
+    payoutQrLoadedKey = identity
   } catch {
     if (!isUnmounted && seq === payoutQrFetchSeq && !controller.signal.aborted) {
+      if (payoutQrLoadedKey !== identity) {
+        clearPayoutQrObjectUrl()
+      }
       payoutQrLoadError.value = true
     }
   } finally {
@@ -1901,24 +2067,22 @@ async function loadPayoutQrBlob() {
 async function loadPayoutAccount() {
   payoutLoading.value = true
   try {
-    const prevSha = payoutAccount.value?.alipay_qr_sha256 || ''
-    const prevUpdated = payoutAccount.value?.alipay_qr_updated_at || ''
+    const prevIdentity = getPayoutQrIdentity(payoutAccount.value)
     const wasConfigured = Boolean(payoutAccount.value?.alipay_configured)
     const data = await subsiteAdminAPI.getSubsitePayoutAccount()
     if (isUnmounted) return
     payoutAccount.value = data
+    const nextIdentity = getPayoutQrIdentity(data)
     if (!data.alipay_configured) {
       payoutQrController?.abort()
       clearPayoutQrObjectUrl()
       payoutQrLoadError.value = false
       payoutQrLoading.value = false
-    } else if (
-      !wasConfigured ||
-      !payoutQrObjectUrl.value ||
-      (data.alipay_qr_sha256 && data.alipay_qr_sha256 !== prevSha) ||
-      (data.alipay_qr_updated_at && data.alipay_qr_updated_at !== prevUpdated)
-    ) {
-      void loadPayoutQrBlob()
+    } else if (!wasConfigured || !payoutQrObjectUrl.value || nextIdentity !== prevIdentity) {
+      if (nextIdentity !== prevIdentity) {
+        clearPayoutQrObjectUrl()
+      }
+      void loadPayoutQrBlob(nextIdentity)
     }
   } catch (error) {
     if (!isUnmounted && !isStepUpCancelled(error)) {
@@ -1930,6 +2094,7 @@ async function loadPayoutAccount() {
 }
 
 async function loadWithdrawals() {
+  const seq = ++listRequestSeq
   listLoading.value = true
   try {
     const res = await subsiteAdminAPI.listSubsiteWithdrawals({
@@ -1939,18 +2104,24 @@ async function loadWithdrawals() {
       ...(query.payout_method ? { payout_method: query.payout_method } : {}),
       ...(query.search.trim() ? { search: query.search.trim() } : {}),
     })
-    if (isUnmounted) return
+    if (isUnmounted || seq !== listRequestSeq) return
     withdrawals.value = Array.isArray(res.items) ? res.items : []
     total.value = Number(res.total ?? withdrawals.value.length)
+    if (typeof res.page === 'number' && Number.isFinite(res.page) && res.page > 0) {
+      query.page = res.page
+    }
+    if (typeof res.page_size === 'number' && Number.isFinite(res.page_size) && res.page_size > 0) {
+      query.page_size = res.page_size
+    }
     if (res.summary) {
       summary.value = res.summary
     }
   } catch (error) {
-    if (!isUnmounted && !isStepUpCancelled(error)) {
+    if (!isUnmounted && seq === listRequestSeq && !isStepUpCancelled(error)) {
       appStore.showError(extractSubsiteErrorMessage(error, t('subsiteAdmin.states.loadFailed'), t))
     }
   } finally {
-    if (!isUnmounted) listLoading.value = false
+    if (!isUnmounted && seq === listRequestSeq) listLoading.value = false
   }
 }
 
@@ -2006,34 +2177,75 @@ const verifyError = ref('')
 const sendingVerifyCode = ref(false)
 const verifyCooldown = ref(0)
 const sentMaskedEmail = ref('')
+const verifyingPasskey = ref(false)
+const passkeyVerified = ref(false)
 let verifyTimer: ReturnType<typeof setInterval> | null = null
 
 const totpAvailable = computed(() => Boolean(payoutAccount.value?.verification?.totp_enabled))
+const passkeyAvailable = computed(() => Boolean(payoutAccount.value?.verification?.passkey_enabled))
 const emailAvailable = computed(() => {
   if (!payoutAccount.value?.verification) return true
   return Boolean(payoutAccount.value.verification.email_available)
+})
+const availableVerifyMethods = computed<SubsitePayoutVerifyMethod[]>(() => {
+  const list: SubsitePayoutVerifyMethod[] = []
+  if (totpAvailable.value) list.push('totp')
+  if (passkeyAvailable.value) list.push('passkey')
+  if (emailAvailable.value) list.push('email_code')
+  return list
 })
 const effectiveMaskedEmail = computed(
   () => sentMaskedEmail.value || payoutAccount.value?.verification?.owner_email_masked || '',
 )
 const normalizedVerifyCode = computed(() => String(verifyCode.value ?? '').replace(/\s+/g, ''))
 const isVerifyCodeReady = computed(() => {
+  if (verifyMethod.value === 'passkey') return passkeyAvailable.value && passkeyVerified.value
   if (verifyMethod.value === 'email_code' && !emailAvailable.value) return false
   return /^\d{6}$/.test(normalizedVerifyCode.value)
 })
 
 function resetVerifyForm() {
-  verifyMethod.value = totpAvailable.value ? 'totp' : 'email_code'
+  if (totpAvailable.value) {
+    verifyMethod.value = 'totp'
+  } else if (passkeyAvailable.value) {
+    verifyMethod.value = 'passkey'
+  } else {
+    verifyMethod.value = 'email_code'
+  }
   verifyCode.value = ''
   verifyError.value = ''
+  passkeyVerified.value = false
 }
 
 function switchVerifyMethod(next: SubsitePayoutVerifyMethod) {
   if (next === 'email_code' && !emailAvailable.value) return
   if (next === 'totp' && !totpAvailable.value) return
+  if (next === 'passkey' && !passkeyAvailable.value) return
   verifyMethod.value = next
   verifyCode.value = ''
   verifyError.value = ''
+  passkeyVerified.value = false
+}
+
+async function handleVerifyPasskey() {
+  if (verifyingPasskey.value || !passkeyAvailable.value) return
+  if (typeof passkeyAPI.isSupported === 'function' && !passkeyAPI.isSupported()) {
+    verifyError.value = t('subsiteAdmin.finance.withdrawals.verify.passkeyUnsupported')
+    return
+  }
+  verifyingPasskey.value = true
+  verifyError.value = ''
+  try {
+    await passkeyAPI.stepUp()
+    if (isUnmounted) return
+    passkeyVerified.value = true
+  } catch (error) {
+    if (!isUnmounted && !isStepUpCancelled(error)) {
+      verifyError.value = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
+    }
+  } finally {
+    if (!isUnmounted) verifyingPasskey.value = false
+  }
 }
 
 function startVerifyCooldown(seconds: number) {
@@ -2076,6 +2288,14 @@ async function handleSendVerifyCode() {
 }
 
 function validateVerifyCodeBeforeSubmit(): boolean {
+  if (verifyMethod.value === 'passkey') {
+    if (!passkeyVerified.value) {
+      verifyError.value = t('subsiteAdmin.finance.withdrawals.verify.passkeyRequired')
+      return false
+    }
+    verifyError.value = ''
+    return true
+  }
   if (!isVerifyCodeReady.value) {
     verifyError.value = t('subsiteAdmin.finance.withdrawals.verify.codeRequired')
     return false
@@ -2153,7 +2373,7 @@ async function handleSaveUsdt() {
       usdt_address: usdtForm.address.trim(),
       usdt_label: usdtForm.label.trim(),
       verify_method: verifyMethod.value,
-      verify_code: normalizedVerifyCode.value,
+      ...(verifyMethod.value !== 'passkey' ? { verify_code: normalizedVerifyCode.value } : {}),
     })
     if (isUnmounted) return
     payoutAccount.value = updated
@@ -2271,13 +2491,18 @@ async function handleUploadAlipayQr() {
       file: alipaySelectedFile.value,
       alipay_account_name: alipayAccountName.value.trim(),
       verify_method: verifyMethod.value,
-      verify_code: normalizedVerifyCode.value,
+      ...(verifyMethod.value !== 'passkey' ? { verify_code: normalizedVerifyCode.value } : {}),
     })
     if (isUnmounted) return
+    const prevIdentity = getPayoutQrIdentity(payoutAccount.value)
     payoutAccount.value = updated
+    const nextIdentity = getPayoutQrIdentity(updated)
+    if (nextIdentity !== prevIdentity) {
+      clearPayoutQrObjectUrl()
+    }
     closeAlipayModal()
     appStore.showSuccess(t('subsiteAdmin.finance.withdrawals.alipayModal.uploadSuccess'))
-    void loadPayoutQrBlob()
+    void loadPayoutQrBlob(nextIdentity)
   } catch (error) {
     if (!isUnmounted && !isStepUpCancelled(error)) {
       appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -2309,7 +2534,7 @@ async function handleConfirmClearPayout() {
     const updated = await subsiteAdminAPI.updateSubsitePayoutAccount({
       ...(target === 'usdt' ? { clear_usdt: true } : { clear_alipay_qr: true }),
       verify_method: verifyMethod.value,
-      verify_code: normalizedVerifyCode.value,
+      ...(verifyMethod.value !== 'passkey' ? { verify_code: normalizedVerifyCode.value } : {}),
     })
     if (isUnmounted) return
     payoutAccount.value = updated
@@ -2333,9 +2558,12 @@ async function handleConfirmClearPayout() {
 }
 
 // ==================== Modal 4: Apply Commission Withdrawal ====================
+const CENT_AMOUNT_RE = /^\d+(?:\.\d{1,2})?$/
 const applyModalOpen = ref(false)
 const submittingWithdrawal = ref(false)
 const applyIdempotencyKey = ref('')
+let applyIdempotencyIntentKey = ''
+let pendingUnknownWithdrawalAttempt: { intentKey: string; idempotencyKey: string } | null = null
 const applyAmountTouched = ref(false)
 const applyForm = reactive<{
   payout_method: SubsitePayoutMethod | ''
@@ -2354,11 +2582,20 @@ const parsedApplyAmount = computed(() => {
   return Number.isFinite(num) ? num : Number.NaN
 })
 
+const hasValidCentPrecision = computed(() => {
+  const raw = String(applyForm.amountText ?? '').trim()
+  if (!raw) return false
+  return CENT_AMOUNT_RE.test(raw)
+})
+
 const applyAmountError = computed(() => {
   if (!applyAmountTouched.value && !String(applyForm.amountText ?? '').trim()) return ''
   const amount = parsedApplyAmount.value
   if (!Number.isFinite(amount) || amount <= 0) {
     return t('subsiteAdmin.finance.withdrawals.applyModal.errors.invalidAmount')
+  }
+  if (!hasValidCentPrecision.value) {
+    return t('subsiteAdmin.finance.withdrawals.applyModal.errors.invalidPrecision')
   }
   const minAmount = effectiveSummary.value.min_withdrawal_amount
   if (amount + 1e-8 < minAmount) {
@@ -2382,11 +2619,30 @@ const canSubmitWithdrawal = computed(() => {
   if (applyForm.payout_method === 'usdt' && !payoutAccount.value?.usdt_configured) return false
   if (applyForm.payout_method === 'alipay' && !payoutAccount.value?.alipay_configured) return false
   const amount = parsedApplyAmount.value
-  if (!Number.isFinite(amount) || amount <= 0) return false
+  if (!Number.isFinite(amount) || amount <= 0 || !hasValidCentPrecision.value) return false
   if (amount + 1e-8 < effectiveSummary.value.min_withdrawal_amount) return false
   if (amount > effectiveSummary.value.available_commission + 1e-8) return false
   return true
 })
+
+function buildNormalizedApplyIntentKey(): string {
+  const amt = parsedApplyAmount.value
+  const amtNorm = Number.isFinite(amt) && amt > 0 ? amt.toFixed(2) : ''
+  return `${applyForm.payout_method}|${amtNorm}|${applyForm.owner_note.trim()}`
+}
+
+function syncApplyIdempotencyKey() {
+  const nextIntent = buildNormalizedApplyIntentKey()
+  if (pendingUnknownWithdrawalAttempt && pendingUnknownWithdrawalAttempt.intentKey === nextIntent) {
+    applyIdempotencyKey.value = pendingUnknownWithdrawalAttempt.idempotencyKey
+    applyIdempotencyIntentKey = nextIntent
+    return
+  }
+  if (nextIntent !== applyIdempotencyIntentKey || !applyIdempotencyKey.value) {
+    applyIdempotencyKey.value = newClientID()
+    applyIdempotencyIntentKey = nextIntent
+  }
+}
 
 function openApplyModal() {
   if (props.readOnly) return
@@ -2400,6 +2656,7 @@ function openApplyModal() {
   applyForm.amountText = ''
   applyForm.owner_note = ''
   applyAmountTouched.value = false
+  applyIdempotencyIntentKey = ''
   applyIdempotencyKey.value = newClientID()
   applyModalOpen.value = true
 }
@@ -2411,18 +2668,19 @@ function closeApplyModal() {
 function onApplyAmountInput(val: string | number | null | undefined) {
   applyForm.amountText = val == null ? '' : String(val)
   applyAmountTouched.value = true
-  applyIdempotencyKey.value = newClientID()
+  syncApplyIdempotencyKey()
 }
 
 function onApplyNoteInput() {
-  applyIdempotencyKey.value = newClientID()
+  syncApplyIdempotencyKey()
 }
 
 function selectApplyMethod(method: SubsitePayoutMethod) {
   if (method === 'usdt' && !payoutAccount.value?.usdt_configured) return
   if (method === 'alipay' && !payoutAccount.value?.alipay_configured) return
+  if (applyForm.payout_method === method) return
   applyForm.payout_method = method
-  applyIdempotencyKey.value = newClientID()
+  syncApplyIdempotencyKey()
 }
 
 function jumpFromApplyToConfig(method: SubsitePayoutMethod) {
@@ -2433,10 +2691,31 @@ function jumpFromApplyToConfig(method: SubsitePayoutMethod) {
 
 function fillQuickAmount(ratio: number) {
   const available = Math.max(0, effectiveSummary.value.available_commission)
-  const raw = ratio >= 1 ? Math.floor(available * 100) / 100 : Math.floor(available * ratio * 100) / 100
+  const raw = ratio >= 1 ? Math.floor(available * 100 + 1e-9) / 100 : Math.floor(available * ratio * 100 + 1e-9) / 100
   applyForm.amountText = raw > 0 ? raw.toFixed(2) : ''
   applyAmountTouched.value = true
-  applyIdempotencyKey.value = newClientID()
+  syncApplyIdempotencyKey()
+}
+
+function extractErrorCode(error: unknown): string {
+  const err = error as {
+    code?: string
+    reason?: string
+    response?: { status?: number; data?: { code?: string; reason?: string; error?: { code?: string; reason?: string } } }
+  } | null
+  return String(
+    err?.response?.data?.reason ||
+      err?.response?.data?.error?.reason ||
+      err?.response?.data?.code ||
+      err?.reason ||
+      err?.code ||
+      '',
+  )
+}
+
+function extractHttpStatus(error: unknown): number {
+  const err = error as { status?: number; response?: { status?: number } } | null
+  return Number(err?.response?.status ?? err?.status ?? 0)
 }
 
 async function handleSubmitWithdrawal() {
@@ -2450,15 +2729,29 @@ async function handleSubmitWithdrawal() {
     return
   }
   if (!canSubmitWithdrawal.value) return
+  syncApplyIdempotencyKey()
+  const intentKey = buildNormalizedApplyIntentKey()
+  const idemKey = applyIdempotencyKey.value || newClientID()
+  applyIdempotencyKey.value = idemKey
+  applyIdempotencyIntentKey = intentKey
+  const expectedPayoutVersion =
+    applyForm.payout_method === 'usdt'
+      ? payoutAccount.value?.usdt_version
+      : payoutAccount.value?.alipay_version
+
   submittingWithdrawal.value = true
   try {
     const res = await subsiteAdminAPI.createSubsiteWithdrawal({
       amount: parsedApplyAmount.value,
       payout_method: applyForm.payout_method,
       ...(applyForm.owner_note.trim() ? { owner_note: applyForm.owner_note.trim() } : {}),
-      idempotency_key: applyIdempotencyKey.value || newClientID(),
+      ...(expectedPayoutVersion ? { expected_payout_version: expectedPayoutVersion } : {}),
+      idempotency_key: idemKey,
     })
     if (isUnmounted) return
+    pendingUnknownWithdrawalAttempt = null
+    applyIdempotencyKey.value = ''
+    applyIdempotencyIntentKey = ''
     applyModalOpen.value = false
     appStore.showSuccess(
       t('subsiteAdmin.finance.withdrawals.applyModal.submitSuccess', {
@@ -2469,7 +2762,23 @@ async function handleSubmitWithdrawal() {
     await loadWithdrawals()
   } catch (error) {
     if (!isUnmounted && !isStepUpCancelled(error)) {
-      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+      const code = extractErrorCode(error)
+      const status = extractHttpStatus(error)
+      if (code === 'SUBSITE_PAYOUT_ACCOUNT_CHANGED') {
+        pendingUnknownWithdrawalAttempt = null
+        applyIdempotencyKey.value = newClientID()
+        applyIdempotencyIntentKey = ''
+        appStore.showError(t('subsiteAdmin.finance.withdrawals.applyModal.errors.payoutChanged'))
+        void loadPayoutAccount()
+      } else {
+        // Preserve retry identity if server outcome is ambiguous (timeout / network / 5xx).
+        if (!status || status >= 500) {
+          pendingUnknownWithdrawalAttempt = { intentKey, idempotencyKey: idemKey }
+        } else if (status >= 400 && status < 500) {
+          pendingUnknownWithdrawalAttempt = null
+        }
+        appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+      }
     }
   } finally {
     if (!isUnmounted) submittingWithdrawal.value = false

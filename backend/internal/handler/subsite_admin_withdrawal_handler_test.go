@@ -87,10 +87,11 @@ func (c *withdrawalHandlerTestEmailCache) GetNotifyCodeUserRate(context.Context,
 
 type withdrawalHandlerTestRepo struct {
 	service.SubsiteRepository
-	account *service.SubsitePayoutAccount
-	qrBlob  *service.SubsitePayoutQRBlob
-	wallet  *service.SubsiteWallet
-	lastKey string
+	account             *service.SubsitePayoutAccount
+	qrBlob              *service.SubsitePayoutQRBlob
+	wallet              *service.SubsiteWallet
+	lastKey             string
+	lastExpectedVersion string
 }
 
 func (r *withdrawalHandlerTestRepo) CreateAuditLog(context.Context, *service.SubsiteAuditLog) error {
@@ -153,6 +154,7 @@ func (r *withdrawalHandlerTestRepo) UpsertPayoutAlipayQR(_ context.Context, subs
 }
 func (r *withdrawalHandlerTestRepo) CreateWithdrawalRequestAtomic(_ context.Context, input service.CreateSubsiteWithdrawalAtomicInput) (*service.CreateSubsiteWithdrawalAtomicResult, error) {
 	r.lastKey = input.IdempotencyKey
+	r.lastExpectedVersion = input.ExpectedPayoutVersion
 	amt, _ := input.Amount.Float64()
 	now := time.Now().UTC()
 	return &service.CreateSubsiteWithdrawalAtomicResult{
@@ -165,6 +167,7 @@ func (r *withdrawalHandlerTestRepo) CreateWithdrawalRequestAtomic(_ context.Cont
 			Amount:       amt,
 			PayoutMethod: input.PayoutMethod,
 			Status:       service.SubsiteWithdrawalStatusPending,
+			AdminNote:    "secret admin memo must never leak to owner",
 			CreatedAt:    now,
 			UpdatedAt:    now,
 		},
@@ -193,7 +196,26 @@ func (r *withdrawalHandlerTestRepo) RejectWithdrawalRequestAtomic(context.Contex
 	return nil, nil
 }
 func (r *withdrawalHandlerTestRepo) ListWithdrawalRequests(_ context.Context, _ *int64, filter service.SubsiteWithdrawalFilter) ([]service.SubsiteWithdrawalRequest, *pagination.PaginationResult, error) {
-	return []service.SubsiteWithdrawalRequest{}, &pagination.PaginationResult{Total: 0, Page: filter.Page, PageSize: filter.PageSize, Pages: 0}, nil
+	now := time.Now().UTC()
+	effectiveSize := filter.PageSize
+	if effectiveSize <= 0 {
+		effectiveSize = 20
+	}
+	if effectiveSize > 100 {
+		effectiveSize = 100
+	}
+	return []service.SubsiteWithdrawalRequest{{
+		ID:           55,
+		RequestNo:    "SW-55",
+		SubsiteID:    10,
+		OwnerUserID:  7,
+		Amount:       20,
+		PayoutMethod: service.SubsitePayoutMethodAlipay,
+		Status:       service.SubsiteWithdrawalStatusPending,
+		AdminNote:    "secret admin memo must never leak in list",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}}, &pagination.PaginationResult{Total: 1, Page: filter.Page, PageSize: effectiveSize, Pages: 1}, nil
 }
 func (r *withdrawalHandlerTestRepo) GetWithdrawalAlipayQRBlob(_ context.Context, _ int64, expectedSubsiteID *int64) (*service.SubsitePayoutQRBlob, error) {
 	if expectedSubsiteID != nil && *expectedSubsiteID != 10 {
@@ -232,9 +254,10 @@ func TestSubsiteAdminWithdrawalHandler_QRHeadersAndIdempotencyHeader(t *testing.
 	}}
 	emailSvc := service.NewEmailService(nil, emailCache)
 	userRepo := &withdrawalHandlerTestUserRepo{user: &service.User{ID: 7, Email: "owner@example.test", Balance: 55.5}}
+	totpSvc := service.NewTotpService(userRepo, nil, nil, nil, emailSvc, nil)
 	repo := &withdrawalHandlerTestRepo{}
 	subSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
-	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, emailSvc, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, emailSvc, totpSvc, nil, nil, nil)
 	h := NewSubsiteAdminHandler(consoleSvc)
 
 	r := gin.New()
@@ -281,14 +304,16 @@ func TestSubsiteAdminWithdrawalHandler_QRHeadersAndIdempotencyHeader(t *testing.
 		require.Equal(t, `inline; filename="alipay-qr.png"`, gw.Header().Get("Content-Disposition"))
 	}
 
-	// 3. POST /withdrawals honors Idempotency-Key header and returns { withdrawal, wallet } with pending_withdrawal & total_withdrawn
+	// 3. POST /withdrawals honors Idempotency-Key header, forwards expected_payout_version,
+	// omits admin_note (CWE-200), and returns { withdrawal, wallet } with pending_withdrawal & total_withdrawn
 	cw := httptest.NewRecorder()
-	creq := httptest.NewRequest(http.MethodPost, "/withdrawals", bytes.NewBufferString(`{"amount":20,"payout_method":"alipay","owner_note":"test"}`))
+	creq := httptest.NewRequest(http.MethodPost, "/withdrawals", bytes.NewBufferString(`{"amount":20,"payout_method":"alipay","owner_note":"test","expected_payout_version":"abc123def4567890"}`))
 	creq.Header.Set("Content-Type", "application/json")
 	creq.Header.Set("Idempotency-Key", "hdr-idem-99")
 	r.ServeHTTP(cw, creq)
 	require.Equal(t, http.StatusOK, cw.Code)
 	require.Equal(t, "hdr-idem-99", repo.lastKey)
+	require.Equal(t, "abc123def4567890", repo.lastExpectedVersion)
 
 	var env struct {
 		Code int `json:"code"`
@@ -302,7 +327,11 @@ func TestSubsiteAdminWithdrawalHandler_QRHeadersAndIdempotencyHeader(t *testing.
 	require.Equal(t, float64(20), env.Data.Wallet["pending_withdrawal"])
 	require.Equal(t, float64(80), env.Data.Wallet["total_withdrawn"])
 
-	// Verify locked 29 SubsiteWithdrawalItem fields exist on response JSON
+	// CWE-200: admin_note MUST NOT be exposed in owner responses
+	_, hasAdminNote := env.Data.Withdrawal["admin_note"]
+	require.False(t, hasAdminNote, "owner withdrawal response must omit internal admin_note")
+
+	// Verify locked owner-safe SubsiteWithdrawalItem fields exist on response JSON
 	for _, key := range []string{
 		"id", "request_no", "subsite_id", "subsite_name", "owner_user_id",
 		"owner_email", "owner_username", "amount", "payout_method",
@@ -311,9 +340,25 @@ func TestSubsiteAdminWithdrawalHandler_QRHeadersAndIdempotencyHeader(t *testing.
 		"snapshot_alipay_qr_mime", "snapshot_alipay_qr_sha256",
 		"owner_note", "status", "reviewed_by", "reviewed_by_email", "reviewed_at",
 		"paid_by", "paid_by_email", "paid_at", "payout_reference",
-		"admin_note", "reject_reason", "created_at", "updated_at",
+		"reject_reason", "created_at", "updated_at",
 	} {
 		_, exists := env.Data.Withdrawal[key]
-		require.True(t, exists, "missing locked withdrawal JSON field %q", key)
+		require.True(t, exists, "missing owner withdrawal JSON field %q", key)
 	}
+
+	// 4. GET /withdrawals omits admin_note and returns effective clamped page_size
+	lw := httptest.NewRecorder()
+	r.ServeHTTP(lw, httptest.NewRequest(http.MethodGet, "/withdrawals?page=1&page_size=500", nil))
+	require.Equal(t, http.StatusOK, lw.Code)
+	var listEnv struct {
+		Data struct {
+			Items    []map[string]any `json:"items"`
+			PageSize int              `json:"page_size"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(lw.Body.Bytes(), &listEnv))
+	require.Equal(t, 100, listEnv.Data.PageSize)
+	require.Len(t, listEnv.Data.Items, 1)
+	_, listHasAdminNote := listEnv.Data.Items[0]["admin_note"]
+	require.False(t, listHasAdminNote, "owner withdrawal list must omit internal admin_note")
 }

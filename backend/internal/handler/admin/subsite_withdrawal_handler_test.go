@@ -117,7 +117,14 @@ func (r *fakeAdminWithdrawalRepo) RejectWithdrawalRequestAtomic(_ context.Contex
 	}, nil
 }
 func (r *fakeAdminWithdrawalRepo) ListWithdrawalRequests(_ context.Context, _ *int64, filter service.SubsiteWithdrawalFilter) ([]service.SubsiteWithdrawalRequest, *pagination.PaginationResult, error) {
-	return r.items, &pagination.PaginationResult{Total: int64(len(r.items)), Page: filter.Page, PageSize: filter.PageSize, Pages: 1}, nil
+	effectiveSize := filter.PageSize
+	if effectiveSize <= 0 {
+		effectiveSize = 20
+	}
+	if effectiveSize > 100 {
+		effectiveSize = 100
+	}
+	return r.items, &pagination.PaginationResult{Total: int64(len(r.items)), Page: filter.Page, PageSize: effectiveSize, Pages: 1}, nil
 }
 func (r *fakeAdminWithdrawalRepo) GetWithdrawalAlipayQRBlob(_ context.Context, _ int64, _ *int64) (*service.SubsitePayoutQRBlob, error) {
 	if r.qrBlob == nil {
@@ -226,19 +233,21 @@ func TestAdminSubsiteWithdrawalHandler_EndpointsAndConfigMinWithdrawal(t *testin
 	require.NoError(t, json.Unmarshal(uw.Body.Bytes(), &cfgResp))
 	require.InDelta(t, 25.5, cfgResp.Data.MinWithdrawalAmount, 1e-9)
 
-	// 2. GET /withdrawals returns items + summary
+	// 2. GET /withdrawals returns items + summary + effective clamped page_size
 	lw := httptest.NewRecorder()
-	r.ServeHTTP(lw, httptest.NewRequest(http.MethodGet, "/withdrawals", nil))
+	r.ServeHTTP(lw, httptest.NewRequest(http.MethodGet, "/withdrawals?page=1&page_size=500", nil))
 	require.Equal(t, http.StatusOK, lw.Code)
 	var listResp struct {
 		Data struct {
-			Items   []map[string]any `json:"items"`
-			Total   int64            `json:"total"`
-			Summary map[string]any   `json:"summary"`
+			Items    []map[string]any `json:"items"`
+			Total    int64            `json:"total"`
+			PageSize int              `json:"page_size"`
+			Summary  map[string]any   `json:"summary"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(lw.Body.Bytes(), &listResp))
 	require.Equal(t, int64(1), listResp.Data.Total)
+	require.Equal(t, 100, listResp.Data.PageSize)
 	require.Equal(t, float64(75.5), listResp.Data.Summary["pending_amount"])
 	require.Equal(t, float64(210), listResp.Data.Summary["paid_total_amount"])
 
@@ -253,12 +262,24 @@ func TestAdminSubsiteWithdrawalHandler_EndpointsAndConfigMinWithdrawal(t *testin
 	require.Equal(t, "default-src 'none'; sandbox", qw.Header().Get("Content-Security-Policy"))
 	require.Equal(t, `inline; filename="alipay-qr.webp"`, qw.Header().Get("Content-Disposition"))
 
-	// 4. POST /approve (mark_paid=true)
+	// 4. POST /approve (mark_paid=true rejected; mark_paid=false locks for payout; mark-paid finishes)
+	awShortcut := httptest.NewRecorder()
+	areqShortcut := httptest.NewRequest(http.MethodPost, "/withdrawals/1/approve", bytes.NewBufferString(`{"mark_paid":true,"payout_reference":"tx-99","admin_note":"secret"}`))
+	areqShortcut.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(awShortcut, areqShortcut)
+	require.Equal(t, http.StatusConflict, awShortcut.Code)
+
 	aw := httptest.NewRecorder()
-	areq := httptest.NewRequest(http.MethodPost, "/withdrawals/1/approve", bytes.NewBufferString(`{"mark_paid":true,"payout_reference":"tx-99","admin_note":"ok"}`))
+	areq := httptest.NewRequest(http.MethodPost, "/withdrawals/1/approve", bytes.NewBufferString(`{"mark_paid":false,"admin_note":"internal secret note"}`))
 	areq.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(aw, areq)
 	require.Equal(t, http.StatusOK, aw.Code)
+
+	mpw := httptest.NewRecorder()
+	mpreq := httptest.NewRequest(http.MethodPost, "/withdrawals/1/mark-paid", bytes.NewBufferString(`{"payout_reference":"tx-99","admin_note":"internal paid note"}`))
+	mpreq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(mpw, mpreq)
+	require.Equal(t, http.StatusOK, mpw.Code)
 
 	// 5. POST /reject requires non-empty reject_reason
 	rwBad := httptest.NewRecorder()
@@ -268,8 +289,14 @@ func TestAdminSubsiteWithdrawalHandler_EndpointsAndConfigMinWithdrawal(t *testin
 	require.Equal(t, http.StatusBadRequest, rwBad.Code)
 
 	rwGood := httptest.NewRecorder()
-	rreqGood := httptest.NewRequest(http.MethodPost, "/withdrawals/1/reject", bytes.NewBufferString(`{"reject_reason":"QR blurry"}`))
+	rreqGood := httptest.NewRequest(http.MethodPost, "/withdrawals/1/reject", bytes.NewBufferString(`{"reject_reason":"QR blurry","admin_note":"internal reject note"}`))
 	rreqGood.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(rwGood, rreqGood)
 	require.Equal(t, http.StatusOK, rwGood.Code)
+
+	// 6. CWE-200: None of the owner-visible subsite audit logs may contain admin_note
+	require.Len(t, repo.auditLogs, 3)
+	for _, entry := range repo.auditLogs {
+		require.NotContains(t, entry.DetailJSON, "admin_note")
+	}
 }

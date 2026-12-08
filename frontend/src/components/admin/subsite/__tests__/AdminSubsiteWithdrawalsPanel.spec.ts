@@ -149,7 +149,7 @@ const SAMPLE_ITEMS: AdminSubsiteWithdrawalItem[] = [
 
 function makeListResponse(items = SAMPLE_ITEMS): AdminSubsiteWithdrawalListResponse {
   return {
-    items,
+    items: items.map((item) => ({ ...item })),
     total: items.length,
     page: 1,
     page_size: 20,
@@ -215,7 +215,7 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
 
     apiMock.listWithdrawals.mockResolvedValue(makeListResponse())
     apiMock.fetchWithdrawalAlipayQRBlob.mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
-    apiMock.approveWithdrawal.mockResolvedValue({ ...SAMPLE_ITEMS[1], status: 'paid' })
+    apiMock.approveWithdrawal.mockResolvedValue({ ...SAMPLE_ITEMS[1], status: 'approved' })
     apiMock.markWithdrawalPaid.mockResolvedValue({ ...SAMPLE_ITEMS[2], status: 'paid' })
     apiMock.rejectWithdrawal.mockResolvedValue({ ...SAMPLE_ITEMS[1], status: 'rejected', reject_reason: 'Bad address' })
   })
@@ -305,43 +305,34 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
     wrapper.unmount()
   })
 
-  it('supports 1-click approve+mark-paid, approve-only, and mark-paid on approved withdrawals', async () => {
+  it('enforces 2-step approve-and-lock before manual payout and supports mark-paid on approved withdrawals', async () => {
     const wrapper = mountPanel()
     await flushPromises()
 
-    // 1. 1-click approve + mark-paid on pending withdrawal
-    await wrapper.get('[data-testid="admin-withdrawal-review-btn-7102"]').trigger('click')
-    await flushPromises()
-    await wrapper.get('[data-testid="admin-withdrawal-payout-ref-input"]').setValue('tx-hash-one-click')
-    await wrapper.get('[data-testid="admin-withdrawal-admin-note-input"]').setValue('Sent immediately')
-    await wrapper.get('#admin-withdrawal-action-form').trigger('submit')
-    await flushPromises()
-
-    expect(apiMock.approveWithdrawal).toHaveBeenCalledWith(7102, {
-      mark_paid: true,
-      payout_reference: 'tx-hash-one-click',
-      admin_note: 'Sent immediately',
-    })
-    expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.withdrawals.modal.approveAndPaySuccess')
-
-    // 2. Approve-only (queue for later payout) on pending withdrawal
+    // 1. Pending withdrawal defaults to approve-only (pay shortcut is not offered before claim/lock)
     await wrapper.get('[data-testid="admin-withdrawal-review-btn-7101"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="admin-withdrawal-mode-approve-only"]').trigger('click')
-    await wrapper.get('[data-testid="admin-withdrawal-admin-note-input"]').setValue('Queued for afternoon batch')
+    expect(wrapper.find('[data-testid="admin-withdrawal-mode-pay"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-withdrawal-mode-approve-only"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="admin-withdrawal-admin-note-input"]').setValue('Locked for afternoon transfer')
+    // Submit via the modal footer submit button (form="admin-withdrawal-action-form")
+    const submitBtn = wrapper.get('[data-testid="admin-withdrawal-submit-btn"]')
+    expect(submitBtn.attributes('form')).toBe('admin-withdrawal-action-form')
     await wrapper.get('#admin-withdrawal-action-form').trigger('submit')
     await flushPromises()
 
-    expect(apiMock.approveWithdrawal).toHaveBeenLastCalledWith(7101, {
+    expect(apiMock.approveWithdrawal).toHaveBeenCalledWith(7101, {
       mark_paid: false,
-      admin_note: 'Queued for afternoon batch',
+      admin_note: 'Locked for afternoon transfer',
     })
     expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.withdrawals.modal.approveSuccess')
 
-    // 3. Mark-paid on already-approved withdrawal (approve-only option hidden)
+    // 2. Already-approved withdrawal allows ONLY mark-paid (no approve-only and no reject-after-claim)
     await wrapper.get('[data-testid="admin-withdrawal-review-btn-7103"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="admin-withdrawal-mode-approve-only"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-withdrawal-mode-reject"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-withdrawal-mode-pay"]').exists()).toBe(true)
     await wrapper.get('[data-testid="admin-withdrawal-payout-ref-input"]').setValue('0xerc20tx999')
     await wrapper.get('#admin-withdrawal-action-form').trigger('submit')
     await flushPromises()
@@ -351,6 +342,63 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
       admin_note: 'Approved for manual transfer',
     })
     expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.withdrawals.modal.markPaidSuccess')
+
+    wrapper.unmount()
+  })
+
+  it('shows exact sub-cent precision in payout modal, ignores superseded list responses, applies mutation locally on refresh error, and adopts effective page_size', async () => {
+    const exactItem: AdminSubsiteWithdrawalItem = {
+      ...SAMPLE_ITEMS[2],
+      id: 7199,
+      amount: 10.004,
+      status: 'approved',
+    }
+    apiMock.listWithdrawals.mockResolvedValueOnce({
+      ...makeListResponse([exactItem]),
+      total: 150,
+      page: 1,
+      page_size: 100,
+      pages: 2,
+    })
+
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    // Exact amount preserved in table & modal
+    expect(wrapper.text()).toContain('$10.004')
+    await wrapper.get('[data-testid="admin-withdrawal-review-btn-7199"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-amount"]').text()).toContain('$10.004')
+
+    // Apply mutation locally even when follow-up list refresh fails
+    apiMock.markWithdrawalPaid.mockResolvedValueOnce({ ...exactItem, status: 'paid', payout_reference: 'tx-exact' })
+    apiMock.listWithdrawals.mockRejectedValueOnce(new Error('network blip'))
+    await wrapper.get('[data-testid="admin-withdrawal-payout-ref-input"]').setValue('tx-exact')
+    await wrapper.get('#admin-withdrawal-action-form').trigger('submit')
+    await flushPromises()
+
+    // Row 7199 should now be read-only detail (paid) instead of stale actionable review button
+    expect(wrapper.find('[data-testid="admin-withdrawal-review-btn-7199"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-withdrawal-detail-btn-7199"]').exists()).toBe(true)
+
+    // Superseded list request must not overwrite newer filter result
+    let resolveSlow!: (v: AdminSubsiteWithdrawalListResponse) => void
+    const slowPromise = new Promise<AdminSubsiteWithdrawalListResponse>((resolve) => {
+      resolveSlow = resolve
+    })
+    apiMock.listWithdrawals
+      .mockReturnValueOnce(slowPromise)
+      .mockResolvedValueOnce(makeListResponse([SAMPLE_ITEMS[3]]))
+
+    await wrapper.get('[data-testid="admin-withdrawals-status-pill-pending"]').trigger('click')
+    await wrapper.get('[data-testid="admin-withdrawals-status-pill-paid"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('WD202612040004')
+
+    resolveSlow(makeListResponse([SAMPLE_ITEMS[0]]))
+    await flushPromises()
+    expect(wrapper.text()).toContain('WD202612040004')
+    expect(wrapper.text()).not.toContain('WD202612080001')
 
     wrapper.unmount()
   })

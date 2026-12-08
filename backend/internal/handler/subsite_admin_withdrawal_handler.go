@@ -228,6 +228,83 @@ func (h *SubsiteAdminHandler) UploadPayoutAlipayQR(c *gin.Context) {
 	response.Success(c, view)
 }
 
+// ownerSubsiteWithdrawalDTO is the owner-safe projection of SubsiteWithdrawalRequest.
+// It deliberately omits internal admin_note (CWE-200).
+type ownerSubsiteWithdrawalDTO struct {
+	ID                        int64   `json:"id"`
+	RequestNo                 string  `json:"request_no"`
+	SubsiteID                 int64   `json:"subsite_id"`
+	SubsiteName               string  `json:"subsite_name"`
+	OwnerUserID               int64   `json:"owner_user_id"`
+	OwnerEmail                string  `json:"owner_email"`
+	OwnerUsername             string  `json:"owner_username"`
+	Amount                    float64 `json:"amount"`
+	PayoutMethod              string  `json:"payout_method"`
+	SnapshotUSDTNetwork       string  `json:"snapshot_usdt_network"`
+	SnapshotUSDTAddress       string  `json:"snapshot_usdt_address"`
+	SnapshotUSDTLabel         string  `json:"snapshot_usdt_label"`
+	SnapshotAlipayAccountName string  `json:"snapshot_alipay_account_name"`
+	HasSnapshotAlipayQR       bool    `json:"has_snapshot_alipay_qr"`
+	SnapshotAlipayQRMIME      string  `json:"snapshot_alipay_qr_mime"`
+	SnapshotAlipayQRSHA256    string  `json:"snapshot_alipay_qr_sha256"`
+	OwnerNote                 string  `json:"owner_note"`
+	Status                    string  `json:"status"`
+	ReviewedBy                *int64  `json:"reviewed_by"`
+	ReviewedByEmail           string  `json:"reviewed_by_email"`
+	ReviewedAt                any     `json:"reviewed_at"`
+	PaidBy                    *int64  `json:"paid_by"`
+	PaidByEmail               string  `json:"paid_by_email"`
+	PaidAt                    any     `json:"paid_at"`
+	PayoutReference           string  `json:"payout_reference"`
+	RejectReason              string  `json:"reject_reason"`
+	CreatedAt                 any     `json:"created_at"`
+	UpdatedAt                 any     `json:"updated_at"`
+}
+
+func toOwnerWithdrawalDTO(w *service.SubsiteWithdrawalRequest) *ownerSubsiteWithdrawalDTO {
+	if w == nil {
+		return nil
+	}
+	return &ownerSubsiteWithdrawalDTO{
+		ID:                        w.ID,
+		RequestNo:                 w.RequestNo,
+		SubsiteID:                 w.SubsiteID,
+		SubsiteName:               w.SubsiteName,
+		OwnerUserID:               w.OwnerUserID,
+		OwnerEmail:                w.OwnerEmail,
+		OwnerUsername:             w.OwnerUsername,
+		Amount:                    w.Amount,
+		PayoutMethod:              w.PayoutMethod,
+		SnapshotUSDTNetwork:       w.SnapshotUSDTNetwork,
+		SnapshotUSDTAddress:       w.SnapshotUSDTAddress,
+		SnapshotUSDTLabel:         w.SnapshotUSDTLabel,
+		SnapshotAlipayAccountName: w.SnapshotAlipayAccountName,
+		HasSnapshotAlipayQR:       w.HasSnapshotAlipayQR,
+		SnapshotAlipayQRMIME:      w.SnapshotAlipayQRMIME,
+		SnapshotAlipayQRSHA256:    w.SnapshotAlipayQRSHA256,
+		OwnerNote:                 w.OwnerNote,
+		Status:                    w.Status,
+		ReviewedBy:                w.ReviewedBy,
+		ReviewedByEmail:           w.ReviewedByEmail,
+		ReviewedAt:                w.ReviewedAt,
+		PaidBy:                    w.PaidBy,
+		PaidByEmail:               w.PaidByEmail,
+		PaidAt:                    w.PaidAt,
+		PayoutReference:           w.PayoutReference,
+		RejectReason:              w.RejectReason,
+		CreatedAt:                 w.CreatedAt,
+		UpdatedAt:                 w.UpdatedAt,
+	}
+}
+
+func toOwnerWithdrawalDTOs(items []service.SubsiteWithdrawalRequest) []ownerSubsiteWithdrawalDTO {
+	out := make([]ownerSubsiteWithdrawalDTO, 0, len(items))
+	for i := range items {
+		out = append(out, *toOwnerWithdrawalDTO(&items[i]))
+	}
+	return out
+}
+
 // ListWithdrawals GET /api/v1/subsite-admin/withdrawals
 func (h *SubsiteAdminHandler) ListWithdrawals(c *gin.Context) {
 	subsite, _, ok := h.requireSubsite(c)
@@ -245,16 +322,24 @@ func (h *SubsiteAdminHandler) ListWithdrawals(c *gin.Context) {
 		return
 	}
 	var total int64
+	effectivePage := page
+	effectivePageSize := pageSize
 	pages := 0
 	if res.Pagination != nil {
 		total = res.Pagination.Total
+		if res.Pagination.Page > 0 {
+			effectivePage = res.Pagination.Page
+		}
+		if res.Pagination.PageSize > 0 {
+			effectivePageSize = res.Pagination.PageSize
+		}
 		pages = res.Pagination.Pages
 	}
 	response.Success(c, gin.H{
-		"items":     res.Items,
+		"items":     toOwnerWithdrawalDTOs(res.Items),
 		"total":     total,
-		"page":      page,
-		"page_size": pageSize,
+		"page":      effectivePage,
+		"page_size": effectivePageSize,
 		"pages":     pages,
 		"summary":   res.Summary,
 	})
@@ -267,10 +352,11 @@ func (h *SubsiteAdminHandler) CreateWithdrawal(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Amount         float64 `json:"amount"`
-		PayoutMethod   string  `json:"payout_method"`
-		OwnerNote      string  `json:"owner_note"`
-		IdempotencyKey string  `json:"idempotency_key"`
+		Amount                float64 `json:"amount"`
+		PayoutMethod          string  `json:"payout_method"`
+		OwnerNote             string  `json:"owner_note"`
+		IdempotencyKey        string  `json:"idempotency_key"`
+		ExpectedPayoutVersion string  `json:"expected_payout_version"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -288,10 +374,11 @@ func (h *SubsiteAdminHandler) CreateWithdrawal(c *gin.Context) {
 	}
 
 	res, err := h.consoleSvc.CreateOwnerWithdrawal(c.Request.Context(), subsite, service.CreateSubsiteWithdrawalInput{
-		Amount:         req.Amount,
-		PayoutMethod:   req.PayoutMethod,
-		OwnerNote:      req.OwnerNote,
-		IdempotencyKey: idemKey,
+		Amount:                req.Amount,
+		PayoutMethod:          req.PayoutMethod,
+		OwnerNote:             req.OwnerNote,
+		IdempotencyKey:        idemKey,
+		ExpectedPayoutVersion: req.ExpectedPayoutVersion,
 	})
 	if response.ErrorFrom(c, err) {
 		return
@@ -304,7 +391,7 @@ func (h *SubsiteAdminHandler) CreateWithdrawal(c *gin.Context) {
 		}, ip.GetClientIP(c))
 	}
 	response.Success(c, gin.H{
-		"withdrawal": res.Withdrawal,
+		"withdrawal": toOwnerWithdrawalDTO(res.Withdrawal),
 		"wallet":     toSubsiteWalletDTOFromResult(res.Wallet, res.OwnerBalance),
 	})
 }
@@ -330,7 +417,7 @@ func (h *SubsiteAdminHandler) CancelWithdrawal(c *gin.Context) {
 		}, ip.GetClientIP(c))
 	}
 	response.Success(c, gin.H{
-		"withdrawal": res.Withdrawal,
+		"withdrawal": toOwnerWithdrawalDTO(res.Withdrawal),
 		"wallet":     toSubsiteWalletDTOFromResult(res.Wallet, res.OwnerBalance),
 	})
 }

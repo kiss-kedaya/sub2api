@@ -1131,7 +1131,7 @@ func parseSubsiteMinWithdrawalSetting(raw string) float64 {
 			"key", SettingKeySubsiteMinWithdrawalAmount, "raw", trimmed, "default", SubsiteDefaultMinWithdrawalAmount)
 		return SubsiteDefaultMinWithdrawalAmount
 	}
-	dec := decimal.NewFromFloat(parsed).Truncate(8)
+	dec := decimal.NewFromFloat(parsed).Truncate(2)
 	out, _ := dec.Float64()
 	return out
 }
@@ -1211,6 +1211,10 @@ func ValidateSelfApplyConfigUpdate(input SubsiteSelfApplyConfigUpdate) error {
 		v := *input.MinWithdrawalAmount
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < SubsiteMinWithdrawalAmountMin || v > SubsiteMinWithdrawalAmountMax {
 			return infraerrors.BadRequest("INVALID_MIN_WITHDRAWAL_AMOUNT", "min_withdrawal_amount must be between 1 and 100000")
+		}
+		dec := decimal.NewFromFloat(v)
+		if !dec.Equal(dec.Truncate(2)) {
+			return infraerrors.BadRequest("INVALID_MIN_WITHDRAWAL_AMOUNT", "min_withdrawal_amount supports at most 2 decimal places")
 		}
 	}
 	return nil
@@ -1293,7 +1297,7 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 		updates[SettingKeySubsiteApplyBalanceFee] = dec.String()
 	}
 	if selfApply.MinWithdrawalAmount != nil {
-		dec := decimal.NewFromFloat(*selfApply.MinWithdrawalAmount).Truncate(8)
+		dec := decimal.NewFromFloat(*selfApply.MinWithdrawalAmount).Truncate(2)
 		selfApplyCfg.MinWithdrawalAmount, _ = dec.Float64()
 		updates[SettingKeySubsiteMinWithdrawalAmount] = dec.String()
 	}

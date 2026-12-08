@@ -927,14 +927,22 @@ export default {
         title: 'Security Verification',
         description: 'Complete one of the verification methods below before updating payout details.',
         totpTab: '2FA Code',
+        passkeyTab: 'Passkey',
         emailTab: 'Email Code',
         totpPlaceholder: 'Enter 6-digit 2FA code',
+        passkeyHint: 'Verify with your enrolled Passkey (biometric or security key) before saving changes.',
+        passkeyVerifyBtn: 'Verify with Passkey',
+        passkeyVerifying: 'Verifying Passkey...',
+        passkeyVerified: 'Passkey verified — ready to submit',
+        passkeyRequired: 'Complete Passkey verification before submitting',
+        passkeyUnsupported: 'Passkey verification is not supported in this browser',
         emailTarget: 'Code will be sent to your bound email: {email}',
         emailPlaceholder: 'Enter 6-digit email code',
         sendCode: 'Send Code',
         resendCountdown: 'Resend in {seconds}s',
         codeSent: 'Verification code sent to {email} (valid for 10 min)',
         noTotpTip: '2FA is not enabled; switched to Email Code automatically. Enable 2FA in Security settings for faster verification.',
+        twoFactorRequiredTip: '2FA is enrolled on this account; use your TOTP authenticator or Passkey to verify payout edits.',
         emailUnavailable: 'No verified email is available on this account. Bind an email or enable 2FA first.',
         codeRequired: 'Enter a valid 6-digit verification code'
       },
@@ -1002,9 +1010,11 @@ export default {
         errors: {
           methodRequired: 'Select a configured payout method',
           invalidAmount: 'Enter a valid withdrawal amount',
+          invalidPrecision: 'Withdrawal amount supports at most 2 decimal places',
           belowMin: 'Minimum withdrawal amount is {min}',
           exceedsAvailable: 'Amount exceeds your available commission ({available})',
-          debtBlocked: 'Withdrawals are blocked while refund debt is outstanding'
+          debtBlocked: 'Withdrawals are blocked while refund debt is outstanding',
+          payoutChanged: 'Payout destination changed while reviewing; reloaded latest details — please verify and submit again'
         }
       },
       history: {
@@ -1042,7 +1052,6 @@ export default {
         payoutRefLabel: 'Ref',
         paidAt: 'Paid {time}',
         rejectReasonPrefix: 'Rejected: ',
-        adminNotePrefix: 'Admin note: ',
         ownerNotePrefix: 'Your note: ',
         cancelButton: 'Cancel',
         cancelConfirmTitle: 'Cancel Withdrawal Request',

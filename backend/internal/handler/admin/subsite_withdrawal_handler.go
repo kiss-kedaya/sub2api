@@ -47,16 +47,24 @@ func (h *SubsiteHandler) ListWithdrawals(c *gin.Context) {
 		return
 	}
 	var total int64
+	effectivePage := page
+	effectivePageSize := pageSize
 	pages := 0
 	if res.Pagination != nil {
 		total = res.Pagination.Total
+		if res.Pagination.Page > 0 {
+			effectivePage = res.Pagination.Page
+		}
+		if res.Pagination.PageSize > 0 {
+			effectivePageSize = res.Pagination.PageSize
+		}
 		pages = res.Pagination.Pages
 	}
 	response.Success(c, gin.H{
 		"items":     res.Items,
 		"total":     total,
-		"page":      page,
-		"page_size": pageSize,
+		"page":      effectivePage,
+		"page_size": effectivePageSize,
 		"pages":     pages,
 		"summary":   res.Summary,
 	})
@@ -111,9 +119,7 @@ func (h *SubsiteHandler) ApproveWithdrawal(c *gin.Context) {
 		"request_no":       updated.RequestNo,
 		"amount":           updated.Amount,
 		"status":           updated.Status,
-		"mark_paid":        req.MarkPaid,
 		"payout_reference": updated.PayoutReference,
-		"admin_note":       updated.AdminNote,
 	}, ip.GetClientIP(c))
 	response.Success(c, updated)
 }
@@ -145,7 +151,6 @@ func (h *SubsiteHandler) MarkWithdrawalPaid(c *gin.Context) {
 		"request_no":       updated.RequestNo,
 		"amount":           updated.Amount,
 		"payout_reference": updated.PayoutReference,
-		"admin_note":       updated.AdminNote,
 	}, ip.GetClientIP(c))
 	response.Success(c, updated)
 }
@@ -177,7 +182,6 @@ func (h *SubsiteHandler) RejectWithdrawal(c *gin.Context) {
 		"request_no":    updated.RequestNo,
 		"amount":        updated.Amount,
 		"reject_reason": updated.RejectReason,
-		"admin_note":    updated.AdminNote,
 	}, ip.GetClientIP(c))
 	response.Success(c, updated)
 }

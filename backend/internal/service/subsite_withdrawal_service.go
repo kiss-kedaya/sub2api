@@ -56,6 +56,7 @@ type SubsitePayoutAccountView struct {
 	USDTNetwork        string                           `json:"usdt_network"`
 	USDTAddress        string                           `json:"usdt_address"`
 	USDTLabel          string                           `json:"usdt_label"`
+	USDTVersion        string                           `json:"usdt_version,omitempty"`
 	AlipayConfigured   bool                             `json:"alipay_configured"`
 	AlipayAccountName  string                           `json:"alipay_account_name"`
 	AlipayQRMIME       string                           `json:"alipay_qr_mime"`
@@ -63,6 +64,7 @@ type SubsitePayoutAccountView struct {
 	AlipayQRWidth      int                              `json:"alipay_qr_width"`
 	AlipayQRHeight     int                              `json:"alipay_qr_height"`
 	AlipayQRUpdatedAt  *time.Time                       `json:"alipay_qr_updated_at"`
+	AlipayVersion      string                           `json:"alipay_version,omitempty"`
 	LastVerifiedMethod string                           `json:"last_verified_method"`
 	LastVerifiedAt     *time.Time                       `json:"last_verified_at"`
 	UpdatedAt          *time.Time                       `json:"updated_at"`
@@ -195,21 +197,23 @@ type SubsiteAdminWithdrawalListResult struct {
 }
 
 type CreateSubsiteWithdrawalInput struct {
-	Amount         float64
-	PayoutMethod   string
-	OwnerNote      string
-	IdempotencyKey string
+	Amount                float64
+	PayoutMethod          string
+	OwnerNote             string
+	IdempotencyKey        string
+	ExpectedPayoutVersion string
 }
 
 type CreateSubsiteWithdrawalAtomicInput struct {
-	SubsiteID      int64
-	OwnerUserID    int64
-	RequestNo      string
-	IdempotencyKey string
-	Amount         decimal.Decimal
-	MinAmount      decimal.Decimal
-	PayoutMethod   string
-	OwnerNote      string
+	SubsiteID             int64
+	OwnerUserID           int64
+	RequestNo             string
+	IdempotencyKey        string
+	Amount                decimal.Decimal
+	MinAmount             decimal.Decimal
+	PayoutMethod          string
+	OwnerNote             string
+	ExpectedPayoutVersion string
 }
 
 type CreateSubsiteWithdrawalAtomicResult struct {
@@ -267,21 +271,48 @@ func (s *SubsiteConsoleService) loadOwnerUser(ctx context.Context, ownerUserID i
 	return owner, nil
 }
 
+func (s *SubsiteConsoleService) ownerHasEnrolledSecondFactor(ctx context.Context, owner *User) (bool, []Factor, error) {
+	if owner == nil {
+		return false, nil, ErrUserNotFound
+	}
+	if owner.TotpEnabled {
+		if s.totpService == nil {
+			return true, []Factor{FactorTOTP}, nil
+		}
+		factors, err := s.totpService.RequiredFactorsForUser(ctx, owner)
+		if err != nil {
+			return true, []Factor{FactorTOTP}, nil
+		}
+		return true, factors, nil
+	}
+	if s.totpService == nil {
+		return false, nil, ErrServiceUnavailable
+	}
+	factors, err := s.totpService.RequiredFactorsForUser(ctx, owner)
+	if err != nil {
+		return false, nil, err
+	}
+	hasSecondFactor := HasFactor(factors, FactorTOTP) || HasFactor(factors, FactorPasskey)
+	return hasSecondFactor, factors, nil
+}
+
 func (s *SubsiteConsoleService) buildPayoutVerificationInfo(ctx context.Context, owner *User, host, origin string) SubsitePayoutAccountVerification {
 	if owner == nil {
 		return SubsitePayoutAccountVerification{}
 	}
 	email := strings.TrimSpace(owner.Email)
-	emailAvail := email != "" && s.emailService != nil && s.emailService.IsPlatformEmailDeliveryConfigured(ctx)
+	hasSecondFactor, factors, factorErr := s.ownerHasEnrolledSecondFactor(ctx, owner)
 	passkeyEnabled := false
-	if s.totpService != nil {
-		if factors, err := s.totpService.RequiredFactorsForUser(ctx, owner); err == nil && HasFactor(factors, FactorPasskey) {
-			usable, uErr := s.totpService.PasskeyUsableForRequest(ctx, host, origin)
-			if uErr == nil && usable {
-				passkeyEnabled = true
-			}
+	if factorErr == nil && s.totpService != nil && HasFactor(factors, FactorPasskey) {
+		usable, uErr := s.totpService.PasskeyUsableForRequest(ctx, host, origin)
+		if uErr == nil && usable {
+			passkeyEnabled = true
 		}
 	}
+	// Fail closed: email verification is only offered when factor lookup succeeds
+	// AND the owner has no enrolled 2FA factor (TOTP or Passkey).
+	emailAvail := factorErr == nil && !hasSecondFactor &&
+		email != "" && s.emailService != nil && s.emailService.IsPlatformEmailDeliveryConfigured(ctx)
 	return SubsitePayoutAccountVerification{
 		OwnerEmailMasked: logredact.MaskEmail(email),
 		EmailAvailable:   emailAvail,
@@ -301,6 +332,11 @@ func buildPayoutAccountView(acc *SubsitePayoutAccount, verification SubsitePayou
 	view.USDTNetwork = acc.USDTNetwork
 	view.USDTAddress = acc.USDTAddress
 	view.USDTLabel = acc.USDTLabel
+	if view.USDTConfigured {
+		view.USDTVersion = ComputeSubsitePayoutVersion(
+			SubsitePayoutMethodUSDT, acc.USDTNetwork, acc.USDTAddress, acc.USDTLabel, "", "",
+		)
+	}
 	view.AlipayConfigured = acc.HasAlipayQR()
 	view.AlipayAccountName = acc.AlipayAccountName
 	view.AlipayQRMIME = acc.AlipayQRMIME
@@ -308,6 +344,11 @@ func buildPayoutAccountView(acc *SubsitePayoutAccount, verification SubsitePayou
 	view.AlipayQRWidth = acc.AlipayQRWidth
 	view.AlipayQRHeight = acc.AlipayQRHeight
 	view.AlipayQRUpdatedAt = acc.AlipayQRUpdatedAt
+	if view.AlipayConfigured {
+		view.AlipayVersion = ComputeSubsitePayoutVersion(
+			SubsitePayoutMethodAlipay, "", "", "", acc.AlipayAccountName, acc.AlipayQRSHA256,
+		)
+	}
 	view.LastVerifiedMethod = acc.LastVerifiedMethod
 	view.LastVerifiedAt = acc.LastVerifiedAt
 	if !acc.UpdatedAt.IsZero() {
@@ -317,8 +358,8 @@ func buildPayoutAccountView(acc *SubsitePayoutAccount, verification SubsitePayou
 	return view
 }
 
-// verifyOwnerPayoutMutation verifies Email Code OR TOTP OR Passkey step-up grant
-// before mutating payout destination settings. Must only be called AFTER all input
+// verifyOwnerPayoutMutation verifies Email Code (only for owners without 2FA) OR TOTP OR Passkey
+// step-up grant before mutating payout destination settings. Must only be called AFTER all input
 // validation has succeeded so malformed requests never burn a single-use verify code.
 func (s *SubsiteConsoleService) verifyOwnerPayoutMutation(
 	ctx context.Context,
@@ -333,6 +374,13 @@ func (s *SubsiteConsoleService) verifyOwnerPayoutMutation(
 
 	switch method {
 	case SubsitePayoutVerifyMethodEmailCode:
+		hasSecondFactor, _, factorErr := s.ownerHasEnrolledSecondFactor(ctx, owner)
+		if factorErr != nil {
+			return "", ErrServiceUnavailable
+		}
+		if hasSecondFactor {
+			return "", ErrSubsitePayoutEmailForbiddenWith2FA
+		}
 		if s.emailService == nil {
 			return "", ErrEmailNotConfigured
 		}
@@ -439,6 +487,13 @@ func (s *SubsiteConsoleService) SendOwnerPayoutVerifyCode(ctx context.Context, s
 	owner, err := s.loadOwnerUser(ctx, subsite.OwnerUserID)
 	if err != nil {
 		return nil, err
+	}
+	hasSecondFactor, _, factorErr := s.ownerHasEnrolledSecondFactor(ctx, owner)
+	if factorErr != nil {
+		return nil, ErrServiceUnavailable
+	}
+	if hasSecondFactor {
+		return nil, ErrSubsitePayoutEmailForbiddenWith2FA
 	}
 	ownerEmail := strings.TrimSpace(owner.Email)
 	if ownerEmail == "" {
@@ -679,7 +734,11 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
 		return nil, ErrSubsiteWithdrawalAmountInvalid
 	}
-	amtDec := decimal.NewFromFloat(input.Amount).Truncate(8)
+	rawAmtDec := decimal.NewFromFloat(input.Amount)
+	if !rawAmtDec.Equal(rawAmtDec.Truncate(2)) {
+		return nil, ErrSubsiteWithdrawalAmountPrecision
+	}
+	amtDec := rawAmtDec.Truncate(2)
 	if !amtDec.IsPositive() {
 		return nil, ErrSubsiteWithdrawalAmountInvalid
 	}
@@ -687,10 +746,7 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	if err != nil {
 		return nil, err
 	}
-	minDec := decimal.NewFromFloat(minAmount).Truncate(8)
-	if amtDec.LessThan(minDec) {
-		return nil, ErrSubsiteWithdrawalAmountTooLow
-	}
+	minDec := decimal.NewFromFloat(minAmount).Truncate(2)
 
 	method, err := NormalizeSubsitePayoutMethod(input.PayoutMethod)
 	if err != nil {
@@ -700,9 +756,19 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	if err != nil {
 		return nil, err
 	}
-	idemKey, err := SanitizeSubsiteWithdrawalText(input.IdempotencyKey, "idempotency_key", SubsiteWithdrawalIdempotencyMaxChar, false)
+	idemKey, err := ValidateSubsiteWithdrawalIdempotencyKey(input.IdempotencyKey)
 	if err != nil {
 		return nil, err
+	}
+	// Only fail early on minimum amount when there is no idempotency key; keyed replays
+	// must check existing withdrawals inside the transaction first in case min_withdrawal_amount
+	// was raised after the original submission committed.
+	if idemKey == "" && amtDec.LessThan(minDec) {
+		return nil, ErrSubsiteWithdrawalAmountTooLow
+	}
+	expectedVersion := strings.TrimSpace(input.ExpectedPayoutVersion)
+	if len(expectedVersion) > 64 || containsDisallowedControlChars(expectedVersion, false) {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "invalid expected_payout_version")
 	}
 	reqNo, err := generateSubsiteWithdrawalRequestNo()
 	if err != nil {
@@ -710,14 +776,15 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	}
 
 	res, err := wRepo.CreateWithdrawalRequestAtomic(ctx, CreateSubsiteWithdrawalAtomicInput{
-		SubsiteID:      subsite.ID,
-		OwnerUserID:    subsite.OwnerUserID,
-		RequestNo:      reqNo,
-		IdempotencyKey: idemKey,
-		Amount:         amtDec,
-		MinAmount:      minDec,
-		PayoutMethod:   method,
-		OwnerNote:      ownerNote,
+		SubsiteID:             subsite.ID,
+		OwnerUserID:           subsite.OwnerUserID,
+		RequestNo:             reqNo,
+		IdempotencyKey:        idemKey,
+		Amount:                amtDec,
+		MinAmount:             minDec,
+		PayoutMethod:          method,
+		OwnerNote:             ownerNote,
+		ExpectedPayoutVersion: expectedVersion,
 	})
 	if err != nil {
 		return nil, err
@@ -857,11 +924,12 @@ func (s *SubsiteConsoleService) AdminApproveSubsiteWithdrawal(
 	if withdrawalID <= 0 {
 		return nil, ErrSubsiteWithdrawalNotFound
 	}
-	wRepo, err := s.withdrawalRepo()
-	if err != nil {
-		return nil, err
+	if markPaid {
+		// Require an explicit approve-and-lock step (pending -> approved) before sending funds
+		// externally so owners cannot cancel and receive a refund while finance is transferring.
+		return nil, ErrSubsiteWithdrawalApproveFirstRequired
 	}
-	cleanRef, err := SanitizeSubsiteWithdrawalText(payoutReference, "payout_reference", SubsiteWithdrawalReferenceMaxRunes, false)
+	wRepo, err := s.withdrawalRepo()
 	if err != nil {
 		return nil, err
 	}
@@ -869,10 +937,7 @@ func (s *SubsiteConsoleService) AdminApproveSubsiteWithdrawal(
 	if err != nil {
 		return nil, err
 	}
-	if !markPaid {
-		cleanRef = ""
-	}
-	return wRepo.ApproveWithdrawalRequestAtomic(ctx, withdrawalID, adminUserID, markPaid, cleanRef, cleanNote)
+	return wRepo.ApproveWithdrawalRequestAtomic(ctx, withdrawalID, adminUserID, false, "", cleanNote)
 }
 
 func (s *SubsiteConsoleService) AdminMarkSubsiteWithdrawalPaid(

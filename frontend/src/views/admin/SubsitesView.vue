@@ -218,7 +218,7 @@
                 type="number"
                 min="1"
                 max="100000"
-                step="any"
+                step="0.01"
                 class="w-full"
                 data-testid="admin-self-apply-min-withdrawal-input"
                 @update:model-value="minWithdrawalDirty = true"
@@ -2416,7 +2416,12 @@ async function handleSaveSelfApplyConfig() {
       return
     }
     const parsedMinWithdrawal = Number(rawMinWithdrawal)
-    if (!Number.isFinite(parsedMinWithdrawal) || parsedMinWithdrawal < 1 || parsedMinWithdrawal > 100000) {
+    if (
+      !Number.isFinite(parsedMinWithdrawal) ||
+      parsedMinWithdrawal < 1 ||
+      parsedMinWithdrawal > 100000 ||
+      !/^\d+(?:\.\d{1,2})?$/.test(rawMinWithdrawal)
+    ) {
       appStore.showError(t('admin.subsites.selfApplyConfig.minWithdrawalValidationError'))
       return
     }

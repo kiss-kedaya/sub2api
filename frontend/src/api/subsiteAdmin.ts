@@ -2323,6 +2323,7 @@ export interface SubsitePayoutAccount {
   usdt_network: SubsiteUsdtNetwork | ''
   usdt_address: string
   usdt_label: string
+  usdt_version?: string
   alipay_configured: boolean
   alipay_account_name: string
   alipay_qr_mime?: string
@@ -2330,6 +2331,7 @@ export interface SubsitePayoutAccount {
   alipay_qr_width?: number
   alipay_qr_height?: number
   alipay_qr_updated_at?: string | null
+  alipay_version?: string
   last_verified_method?: string
   last_verified_at?: string | null
   updated_at?: string | null
@@ -2386,7 +2388,6 @@ export interface SubsiteWithdrawalItem {
   paid_by_email?: string
   paid_at?: string | null
   payout_reference?: string
-  admin_note?: string
   reject_reason?: string
   created_at: string
   updated_at: string
@@ -2424,6 +2425,7 @@ export interface CreateSubsiteWithdrawalRequest {
   payout_method: SubsitePayoutMethod
   owner_note?: string
   idempotency_key?: string
+  expected_payout_version?: string
 }
 
 export interface SubsiteWithdrawalMutationResponse {
@@ -2502,6 +2504,9 @@ export async function createSubsiteWithdrawal(
     amount: payload.amount,
     payout_method: payload.payout_method,
     ...(payload.owner_note?.trim() ? { owner_note: payload.owner_note.trim() } : {}),
+    ...(payload.expected_payout_version?.trim()
+      ? { expected_payout_version: payload.expected_payout_version.trim() }
+      : {}),
     idempotency_key: key,
   }
   const { data } = await apiClient.post<SubsiteWithdrawalMutationResponse>(

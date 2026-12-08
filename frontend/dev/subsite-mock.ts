@@ -2106,6 +2106,15 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     return state
   }
 
+  function computeMockPayoutVersion(method: 'usdt' | 'alipay', state: MockPayoutAccountState): string {
+    if (method === 'usdt') {
+      if (!state.usdt_network || !state.usdt_address) return ''
+      return `usdt-${state.usdt_network}-${state.usdt_address.slice(-8)}-${state.usdt_label.length}`
+    }
+    if (!state.alipay_qr_blob_key || !state.alipay_qr_sha256) return ''
+    return `alipay-${state.alipay_qr_sha256.slice(0, 12)}-${state.alipay_account_name.length}`
+  }
+
   function serializePayoutAccount(subsiteId: number) {
     const state = getOrCreatePayoutAccount(subsiteId)
     return clone({
@@ -2113,6 +2122,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       usdt_network: state.usdt_network,
       usdt_address: state.usdt_address,
       usdt_label: state.usdt_label,
+      usdt_version: computeMockPayoutVersion('usdt', state) || undefined,
       alipay_configured: Boolean(state.alipay_qr_blob_key),
       alipay_account_name: state.alipay_account_name,
       alipay_qr_mime: state.alipay_qr_mime || undefined,
@@ -2120,12 +2130,13 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       alipay_qr_width: state.alipay_qr_width || undefined,
       alipay_qr_height: state.alipay_qr_height || undefined,
       alipay_qr_updated_at: state.alipay_qr_updated_at,
+      alipay_version: computeMockPayoutVersion('alipay', state) || undefined,
       last_verified_method: state.last_verified_method || undefined,
       last_verified_at: state.last_verified_at,
       updated_at: state.updated_at,
       verification: {
         owner_email_masked: maskDemoEmail(ownerUser.email),
-        email_available: true,
+        email_available: false,
         totp_enabled: true,
         passkey_enabled: false,
       },
@@ -2283,6 +2294,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
 
   function serializeWithdrawal(rec: MockWithdrawalRecord): AdminSubsiteWithdrawalItem {
     const { idempotency_key: _ik, snapshot_alipay_qr_blob_key: _bk, ...dto } = rec
+    return clone(dto)
+  }
+
+  function serializeOwnerWithdrawal(rec: MockWithdrawalRecord) {
+    const { idempotency_key: _ik, snapshot_alipay_qr_blob_key: _bk, admin_note: _an, ...dto } = rec
     return clone(dto)
   }
 
@@ -2632,7 +2648,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             return true
           })
           return {
-            ...paginate(filtered.map(serializeWithdrawal), query),
+            ...paginate(filtered.map(serializeOwnerWithdrawal), query),
             summary: {
               available_commission: s.available_commission,
               frozen_commission: s.frozen_commission,
@@ -2656,7 +2672,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             const existing = withdrawals.find((w) => w.subsite_id === s.id && w.idempotency_key === rawIdem)
             if (existing) {
               return {
-                withdrawal: serializeWithdrawal(existing),
+                withdrawal: serializeOwnerWithdrawal(existing),
                 wallet: buildOwnerWalletSnapshot(s),
               }
             }
@@ -2664,12 +2680,16 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           if (s.debt_balance > 0) {
             throw new PreviewError(409, '分站存在未结清欠款，暂无法提现', 'SUBSITE_DEBT_OUTSTANDING')
           }
-          const amount = Number(Number(body.amount).toFixed(4))
-          if (!Number.isFinite(amount) || amount < minWithdrawalAmount) {
+          const rawAmt = Number(body.amount)
+          if (!Number.isFinite(rawAmt) || Math.abs(Math.round(rawAmt * 100) - rawAmt * 100) > 1e-6) {
+            throw new PreviewError(400, '提现金额最多支持两位小数', 'SUBSITE_WITHDRAWAL_AMOUNT_PRECISION')
+          }
+          const amount = Number(rawAmt.toFixed(2))
+          if (amount < minWithdrawalAmount) {
             throw new PreviewError(
               400,
               `提现金额不能低于 $${minWithdrawalAmount.toFixed(2)}`,
-              'WITHDRAWAL_AMOUNT_TOO_LOW',
+              'SUBSITE_WITHDRAWAL_AMOUNT_TOO_LOW',
             )
           }
           if (amount > s.available_commission) {
@@ -2687,6 +2707,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           }
           if (payoutMethod === 'alipay' && !account.alipay_qr_blob_key) {
             throw new PreviewError(400, '请先上传支付宝收款码', 'PAYOUT_METHOD_NOT_CONFIGURED')
+          }
+          const expectedVer =
+            typeof body.expected_payout_version === 'string' ? body.expected_payout_version.trim() : ''
+          if (expectedVer && expectedVer !== computeMockPayoutVersion(payoutMethod, account)) {
+            throw new PreviewError(409, '收款信息已变更，请刷新后重新确认', 'SUBSITE_PAYOUT_ACCOUNT_CHANGED')
           }
           const nowIso = new Date().toISOString()
           const id = nextWithdrawalId++
@@ -2750,7 +2775,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             payout_method: payoutMethod,
           })
           return {
-            withdrawal: serializeWithdrawal(created),
+            withdrawal: serializeOwnerWithdrawal(created),
             wallet: buildOwnerWalletSnapshot(s),
           }
         }
@@ -2770,7 +2795,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           amount: target.amount,
         })
         return {
-          withdrawal: serializeWithdrawal(target),
+          withdrawal: serializeOwnerWithdrawal(target),
           wallet: buildOwnerWalletSnapshot(s),
         }
       }
@@ -5889,30 +5914,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         }
         const nowIso = new Date().toISOString()
         const markPaid = body.mark_paid === true
+        if (markPaid) {
+          throw new PreviewError(409, '请先审核通过并锁定待打款，再标记已打款', 'SUBSITE_WITHDRAWAL_APPROVE_FIRST')
+        }
         const adminNote = typeof body.admin_note === 'string' ? body.admin_note.trim().slice(0, 500) : ''
-        const payoutRef = typeof body.payout_reference === 'string' ? body.payout_reference.trim().slice(0, 200) : ''
         target.reviewed_by = 1
         target.reviewed_by_email = 'admin-preview@example.test'
         target.reviewed_at = nowIso
         if (adminNote) target.admin_note = adminNote
-        if (markPaid) {
-          target.status = 'paid'
-          target.paid_by = 1
-          target.paid_by_email = 'admin-preview@example.test'
-          target.paid_at = nowIso
-          if (payoutRef) target.payout_reference = payoutRef
-          const sub = subsites.find((item) => item.id === target.subsite_id)
-          if (sub) {
-            sub.pending_withdrawal = Math.max(0, Number(((sub.pending_withdrawal ?? 0) - target.amount).toFixed(4)))
-            sub.total_withdrawn = Number(((sub.total_withdrawn ?? 0) + target.amount).toFixed(4))
-          }
-        } else {
-          target.status = 'approved'
-        }
+        target.status = 'approved'
         target.updated_at = nowIso
         recordAudit(target.subsite_id, 'admin.subsite.withdrawal.approve', 'withdrawal_request', target.request_no, {
-          mark_paid: markPaid,
-          payout_reference: payoutRef || undefined,
+          status: target.status,
         })
         return serializeWithdrawal(target)
       }
@@ -5921,7 +5934,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const id = Number(adminMarkPaidWithdrawal[1])
         const target = withdrawals.find((w) => w.id === id)
         if (!target) throw new PreviewError(404, '提现申请不存在', 'WITHDRAWAL_NOT_FOUND')
-        if (target.status !== 'pending' && target.status !== 'approved') {
+        if (target.status === 'pending') {
+          throw new PreviewError(409, '请先审核通过并锁定待打款，再标记已打款', 'SUBSITE_WITHDRAWAL_APPROVE_FIRST')
+        }
+        if (target.status !== 'approved') {
           throw new PreviewError(409, '当前状态不可标记为已打款', 'WITHDRAWAL_INVALID_TRANSITION')
         }
         const nowIso = new Date().toISOString()
@@ -5954,8 +5970,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const id = Number(adminRejectWithdrawal[1])
         const target = withdrawals.find((w) => w.id === id)
         if (!target) throw new PreviewError(404, '提现申请不存在', 'WITHDRAWAL_NOT_FOUND')
-        if (target.status !== 'pending' && target.status !== 'approved') {
-          throw new PreviewError(409, '当前状态不可拒绝', 'WITHDRAWAL_INVALID_TRANSITION')
+        if (target.status !== 'pending') {
+          throw new PreviewError(409, '仅待审核状态的提现申请可拒绝并退回', 'WITHDRAWAL_INVALID_TRANSITION')
         }
         const rejectReason = typeof body.reject_reason === 'string' ? body.reject_reason.trim().slice(0, 500) : ''
         if (!rejectReason) {

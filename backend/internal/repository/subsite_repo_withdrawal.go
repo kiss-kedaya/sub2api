@@ -419,9 +419,6 @@ func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
 	if !amount.IsPositive() {
 		return nil, service.ErrSubsiteWithdrawalAmountInvalid
 	}
-	if minAmount.IsPositive() && amount.LessThan(minAmount) {
-		return nil, service.ErrSubsiteWithdrawalAmountTooLow
-	}
 
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -508,6 +505,9 @@ func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
 		}
 	}
 
+	if minAmount.IsPositive() && amount.LessThan(minAmount) {
+		return nil, service.ErrSubsiteWithdrawalAmountTooLow
+	}
 	if debt.IsPositive() {
 		return nil, service.ErrSubsiteWithdrawalDebtExists
 	}
@@ -548,12 +548,24 @@ func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
 		if strings.TrimSpace(usdtNet) == "" || strings.TrimSpace(usdtAddr) == "" {
 			return nil, service.ErrSubsitePayoutMethodNotConfigured
 		}
+		if input.ExpectedPayoutVersion != "" {
+			liveVersion := service.ComputeSubsitePayoutVersion(service.SubsitePayoutMethodUSDT, usdtNet, usdtAddr, usdtLabel, "", "")
+			if liveVersion != input.ExpectedPayoutVersion {
+				return nil, service.ErrSubsitePayoutAccountChanged
+			}
+		}
 		snapUSDTNet = usdtNet
 		snapUSDTAddr = usdtAddr
 		snapUSDTLabel = usdtLabel
 	case service.SubsitePayoutMethodAlipay:
 		if len(alipayQRData) == 0 || alipayQRSize <= 0 || strings.TrimSpace(alipayMIME) == "" || strings.TrimSpace(alipaySHA) == "" {
 			return nil, service.ErrSubsitePayoutMethodNotConfigured
+		}
+		if input.ExpectedPayoutVersion != "" {
+			liveVersion := service.ComputeSubsitePayoutVersion(service.SubsitePayoutMethodAlipay, "", "", "", alipayName, alipaySHA)
+			if liveVersion != input.ExpectedPayoutVersion {
+				return nil, service.ErrSubsitePayoutAccountChanged
+			}
 		}
 		snapAlipayName = alipayName
 		snapAlipayData = alipayQRData
@@ -781,8 +793,9 @@ func (r *subsiteRepository) CancelWithdrawalRequestAtomic(
 	}, nil
 }
 
-// ApproveWithdrawalRequestAtomic transitions pending -> approved (markPaid=false) or
-// pending -> paid (markPaid=true, moving pending_withdrawal -> total_withdrawn).
+// ApproveWithdrawalRequestAtomic exclusively claims and locks a pending withdrawal
+// (pending -> approved) before finance transfers funds externally. Direct pending -> paid
+// shortcuts are forbidden so an owner cannot cancel while a manual payout is underway.
 func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 	ctx context.Context,
 	withdrawalID, adminUserID int64,
@@ -792,85 +805,20 @@ func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
+	if markPaid {
+		return nil, service.ErrSubsiteWithdrawalApproveFirstRequired
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if !markPaid {
-		var status string
-		if err := tx.QueryRowContext(ctx,
-			`SELECT status FROM subsite_withdrawal_requests WHERE id = $1 FOR UPDATE`,
-			withdrawalID,
-		).Scan(&status); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, service.ErrSubsiteWithdrawalNotFound
-			}
-			return nil, err
-		}
-		if status != service.SubsiteWithdrawalStatusPending {
-			return nil, service.ErrSubsiteWithdrawalStatusConflict
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE subsite_withdrawal_requests
-			    SET status = 'approved',
-			        reviewed_by = $1,
-			        reviewed_at = NOW(),
-			        admin_note = CASE WHEN $2 <> '' THEN $2 ELSE admin_note END,
-			        updated_at = NOW()
-			  WHERE id = $3`,
-			adminUserID, adminNote, withdrawalID,
-		); err != nil {
-			return nil, err
-		}
-		updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
-		if err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return updated, nil
-	}
-
-	// markPaid == true: preserve canonical lock order subsite_wallets FOR UPDATE -> subsite_withdrawal_requests FOR UPDATE
-	var subsiteID int64
+	var status string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT subsite_id FROM subsite_withdrawal_requests WHERE id = $1`,
+		`SELECT status FROM subsite_withdrawal_requests WHERE id = $1 FOR UPDATE`,
 		withdrawalID,
-	).Scan(&subsiteID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, service.ErrSubsiteWithdrawalNotFound
-		}
-		return nil, err
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
-		subsiteID,
-	); err != nil {
-		return nil, err
-	}
-	var pendingRaw, withdrawnRaw string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT pending_withdrawal::text, total_withdrawn::text
-		   FROM subsite_wallets
-		  WHERE subsite_id = $1
-		    FOR UPDATE`,
-		subsiteID,
-	).Scan(&pendingRaw, &withdrawnRaw); err != nil {
-		return nil, err
-	}
-
-	var amtRaw, status string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT amount::text, status
-		   FROM subsite_withdrawal_requests
-		  WHERE id = $1 AND subsite_id = $2
-		    FOR UPDATE`,
-		withdrawalID, subsiteID,
-	).Scan(&amtRaw, &status); err != nil {
+	).Scan(&status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
@@ -879,45 +827,18 @@ func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 	if status != service.SubsiteWithdrawalStatusPending {
 		return nil, service.ErrSubsiteWithdrawalStatusConflict
 	}
-
-	amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
-	pending := subsiteTrunc8(subsiteParseDecimal(pendingRaw))
-	withdrawn := subsiteTrunc8(subsiteParseDecimal(withdrawnRaw))
-	newPending := subsiteTrunc8(pending.Sub(amount))
-	if newPending.IsNegative() {
-		return nil, errors.New("pending_withdrawal underflow on withdrawal payout")
-	}
-	newWithdrawn := subsiteTrunc8(withdrawn.Add(amount))
-
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE subsite_withdrawal_requests
-		    SET status = 'paid',
+		    SET status = 'approved',
 		        reviewed_by = $1,
 		        reviewed_at = NOW(),
-		        paid_by = $1,
-		        paid_at = NOW(),
-		        payout_reference = CASE WHEN $2 <> '' THEN $2 ELSE payout_reference END,
-		        admin_note = CASE WHEN $3 <> '' THEN $3 ELSE admin_note END,
+		        admin_note = CASE WHEN $2 <> '' THEN $2 ELSE admin_note END,
 		        updated_at = NOW()
-		  WHERE id = $4`,
-		adminUserID, payoutReference, adminNote, withdrawalID,
+		  WHERE id = $3`,
+		adminUserID, adminNote, withdrawalID,
 	); err != nil {
 		return nil, err
 	}
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE subsite_wallets
-		    SET pending_withdrawal = $1,
-		        total_withdrawn = $2,
-		        updated_at = NOW()
-		  WHERE subsite_id = $3`,
-		newPending.StringFixed(8),
-		newWithdrawn.StringFixed(8),
-		subsiteID,
-	); err != nil {
-		return nil, err
-	}
-
 	updated, err := getWithdrawalByIDTx(ctx, tx, withdrawalID)
 	if err != nil {
 		return nil, err
@@ -928,8 +849,9 @@ func (r *subsiteRepository) ApproveWithdrawalRequestAtomic(
 	return updated, nil
 }
 
-// MarkWithdrawalRequestPaidAtomic transitions pending|approved -> paid and moves
-// pending_withdrawal -> total_withdrawn under canonical lock order.
+// MarkWithdrawalRequestPaidAtomic transitions approved -> paid (requiring exclusive
+// settlement claim ownership by reviewed_by) and moves pending_withdrawal -> total_withdrawn
+// under canonical lock order.
 func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
 	ctx context.Context,
 	withdrawalID, adminUserID int64,
@@ -974,20 +896,27 @@ func (r *subsiteRepository) MarkWithdrawalRequestPaidAtomic(
 	}
 
 	var amtRaw, status string
+	var reviewedBy sql.NullInt64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT amount::text, status
+		`SELECT amount::text, status, reviewed_by
 		   FROM subsite_withdrawal_requests
 		  WHERE id = $1 AND subsite_id = $2
 		    FOR UPDATE`,
 		withdrawalID, subsiteID,
-	).Scan(&amtRaw, &status); err != nil {
+	).Scan(&amtRaw, &status, &reviewedBy); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrSubsiteWithdrawalNotFound
 		}
 		return nil, err
 	}
-	if status != service.SubsiteWithdrawalStatusPending && status != service.SubsiteWithdrawalStatusApproved {
+	if status == service.SubsiteWithdrawalStatusPending {
+		return nil, service.ErrSubsiteWithdrawalApproveFirstRequired
+	}
+	if status != service.SubsiteWithdrawalStatusApproved {
 		return nil, service.ErrSubsiteWithdrawalStatusConflict
+	}
+	if reviewedBy.Valid && reviewedBy.Int64 > 0 && adminUserID > 0 && reviewedBy.Int64 != adminUserID {
+		return nil, service.ErrSubsiteWithdrawalClaimedByOther
 	}
 
 	amount := subsiteTrunc8(subsiteParseDecimal(amtRaw))
@@ -1101,7 +1030,9 @@ func (r *subsiteRepository) RejectWithdrawalRequestAtomic(
 		}
 		return nil, err
 	}
-	if status != service.SubsiteWithdrawalStatusPending && status != service.SubsiteWithdrawalStatusApproved {
+	// Only pending (unclaimed) withdrawals may be rejected and refunded; once approved/claimed
+	// for manual payout, rejecting could refund commission after an external transfer was sent.
+	if status != service.SubsiteWithdrawalStatusPending {
 		return nil, service.ErrSubsiteWithdrawalStatusConflict
 	}
 

@@ -240,7 +240,7 @@
           <template #cell-amount="{ row }">
             <div class="inline-flex flex-col items-end">
               <span class="break-words text-sm font-bold tabular-nums text-highlighted">
-                {{ formatSubsiteUsd(row.amount) }}
+                {{ formatSubsiteExactUsd(row.amount) }}
               </span>
               <span class="text-[10px] font-medium uppercase tracking-wide text-muted">USD</span>
             </div>
@@ -446,7 +446,7 @@
                 class="mt-0.5 break-words text-xl font-bold tracking-tight tabular-nums text-highlighted sm:text-2xl"
                 data-testid="admin-withdrawal-modal-amount"
               >
-                {{ formatSubsiteUsd(activeWithdrawal.amount) }}
+                {{ formatSubsiteExactUsd(activeWithdrawal.amount) }}
                 <span class="text-xs font-semibold text-muted">USD</span>
               </p>
             </div>
@@ -654,14 +654,15 @@
                 {{ t('admin.subsites.withdrawals.modal.actionSectionTitle') }}
               </p>
 
-              <!-- Mode Selector Cards -->
+              <!-- Mode Selector Cards: pending -> approve_only | reject; approved -> pay only -->
               <div
                 :class="[
                   'grid grid-cols-1 gap-2',
-                  activeWithdrawal.status === 'pending' ? 'sm:grid-cols-3' : 'sm:grid-cols-2',
+                  activeWithdrawal.status === 'pending' ? 'sm:grid-cols-2' : '',
                 ]"
               >
                 <button
+                  v-if="activeWithdrawal.status === 'approved'"
                   type="button"
                   :class="[
                     'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
@@ -674,9 +675,7 @@
                 >
                   <UIcon name="i-lucide-badge-check" :class="['size-4 shrink-0', actionMode === 'pay' ? 'text-success' : 'text-muted']" />
                   <span class="text-xs font-semibold leading-snug">
-                    {{ activeWithdrawal.status === 'pending'
-                      ? t('admin.subsites.withdrawals.modal.modePayPending')
-                      : t('admin.subsites.withdrawals.modal.modePayApproved') }}
+                    {{ t('admin.subsites.withdrawals.modal.modePayApproved') }}
                   </span>
                 </button>
 
@@ -699,6 +698,7 @@
                 </button>
 
                 <button
+                  v-if="activeWithdrawal.status === 'pending'"
                   type="button"
                   :class="[
                     'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
@@ -729,9 +729,7 @@
                 {{
                   actionMode === 'approve_only'
                     ? t('admin.subsites.withdrawals.modal.modeApproveOnlyDesc')
-                    : activeWithdrawal.status === 'pending'
-                      ? t('admin.subsites.withdrawals.modal.modePayPendingDesc')
-                      : t('admin.subsites.withdrawals.modal.modePayApprovedDesc')
+                    : t('admin.subsites.withdrawals.modal.modePayApprovedDesc')
                 }}
               </p>
 
@@ -911,6 +909,7 @@ import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
   extractSubsiteErrorMessage,
   formatSubsiteDateTime,
+  formatSubsiteExactUsd,
   formatSubsiteUsd,
   type UiBadgeColor,
 } from '@/utils/subsiteFormat'
@@ -966,11 +965,12 @@ const pagination = reactive({
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+let listRequestSeq = 0
 const copiedKey = ref('')
 
 // Review modal state
 const activeWithdrawal = ref<AdminSubsiteWithdrawalItem | null>(null)
-const actionMode = ref<ReviewActionMode>('pay')
+const actionMode = ref<ReviewActionMode>('approve_only')
 const submittingAction = ref(false)
 const rejectReasonError = ref('')
 const actionForm = reactive({
@@ -1071,9 +1071,7 @@ const submitButtonIcon = computed(() => {
 const submitButtonLabel = computed(() => {
   if (actionMode.value === 'reject') return t('admin.subsites.withdrawals.modal.confirmReject')
   if (actionMode.value === 'approve_only') return t('admin.subsites.withdrawals.modal.confirmApproveOnly')
-  return activeWithdrawal.value?.status === 'pending'
-    ? t('admin.subsites.withdrawals.modal.confirmApproveAndPay')
-    : t('admin.subsites.withdrawals.modal.confirmMarkPaid')
+  return t('admin.subsites.withdrawals.modal.confirmMarkPaid')
 })
 
 function withdrawalStatusColor(status: AdminSubsiteWithdrawalStatus | string): UiBadgeColor {
@@ -1240,8 +1238,25 @@ function downloadActiveQr() {
   document.body.removeChild(link)
 }
 
+function applyLocalWithdrawalMutation(updated: AdminSubsiteWithdrawalItem | undefined) {
+  if (!updated || !updated.id) return
+  const idx = items.value.findIndex((row) => row.id === updated.id)
+  if (idx !== -1) {
+    if (filters.status && updated.status !== filters.status) {
+      items.value.splice(idx, 1)
+      total.value = Math.max(0, total.value - 1)
+    } else {
+      items.value.splice(idx, 1, updated)
+    }
+  }
+  if (activeWithdrawal.value?.id === updated.id) {
+    activeWithdrawal.value = updated
+  }
+}
+
 async function loadWithdrawals() {
   if (typeof subsitesAPI.listWithdrawals !== 'function') return
+  const seq = ++listRequestSeq
   loading.value = true
   try {
     const res = await subsitesAPI.listWithdrawals({
@@ -1252,8 +1267,15 @@ async function loadWithdrawals() {
       subsite_id: parsedSubsiteId(),
       search: filters.search.trim() || undefined,
     })
-    items.value = Array.isArray(res?.items) ? res.items : []
+    if (seq !== listRequestSeq) return
+    items.value = Array.isArray(res?.items) ? [...res.items] : []
     total.value = Number(res?.total ?? items.value.length)
+    if (typeof res?.page === 'number' && Number.isFinite(res.page) && res.page > 0) {
+      pagination.page = res.page
+    }
+    if (typeof res?.page_size === 'number' && Number.isFinite(res.page_size) && res.page_size > 0) {
+      pagination.page_size = res.page_size
+    }
     const nextSummary = res?.summary
     summary.pending_count = Number(nextSummary?.pending_count ?? 0)
     summary.approved_count = Number(nextSummary?.approved_count ?? 0)
@@ -1270,9 +1292,12 @@ async function loadWithdrawals() {
       }
     }
   } catch (error) {
+    if (seq !== listRequestSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    loading.value = false
+    if (seq === listRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -1332,7 +1357,7 @@ function selectActionMode(mode: ReviewActionMode) {
 
 function openReviewModal(row: AdminSubsiteWithdrawalItem) {
   activeWithdrawal.value = row
-  actionMode.value = 'pay'
+  actionMode.value = row.status === 'pending' ? 'approve_only' : 'pay'
   rejectReasonError.value = ''
   actionForm.payout_reference = row.payout_reference || ''
   actionForm.admin_note = row.admin_note || ''
@@ -1364,38 +1389,38 @@ async function handleSubmitAction() {
 
   submittingAction.value = true
   try {
+    let updated: AdminSubsiteWithdrawalItem | undefined
     if (actionMode.value === 'reject') {
-      await subsitesAPI.rejectWithdrawal(target.id, {
+      updated = await subsitesAPI.rejectWithdrawal(target.id, {
         reject_reason: rejectReason,
         ...(adminNote ? { admin_note: adminNote } : {}),
       })
       appStore.showSuccess(t('admin.subsites.withdrawals.modal.rejectSuccess'))
     } else if (actionMode.value === 'approve_only') {
-      await subsitesAPI.approveWithdrawal(target.id, {
+      updated = await subsitesAPI.approveWithdrawal(target.id, {
         mark_paid: false,
         ...(adminNote ? { admin_note: adminNote } : {}),
       })
       appStore.showSuccess(t('admin.subsites.withdrawals.modal.approveSuccess'))
-    } else if (target.status === 'pending') {
-      await subsitesAPI.approveWithdrawal(target.id, {
-        mark_paid: true,
-        ...(payoutReference ? { payout_reference: payoutReference } : {}),
-        ...(adminNote ? { admin_note: adminNote } : {}),
-      })
-      appStore.showSuccess(t('admin.subsites.withdrawals.modal.approveAndPaySuccess'))
     } else {
-      await subsitesAPI.markWithdrawalPaid(target.id, {
+      updated = await subsitesAPI.markWithdrawalPaid(target.id, {
         ...(payoutReference ? { payout_reference: payoutReference } : {}),
         ...(adminNote ? { admin_note: adminNote } : {}),
       })
       appStore.showSuccess(t('admin.subsites.withdrawals.modal.markPaidSuccess'))
     }
 
+    // Apply mutation result locally BEFORE refreshing so a failed refresh never leaves stale actionable state.
+    applyLocalWithdrawalMutation(updated)
     closeReviewModal()
     await loadWithdrawals()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    // Reconcile server state on ambiguous payout/status errors so an already-committed transition is reflected.
+    if (actionMode.value === 'pay' || actionMode.value === 'approve_only') {
+      void loadWithdrawals()
+    }
   } finally {
     submittingAction.value = false
   }

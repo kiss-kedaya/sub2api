@@ -9,6 +9,7 @@ import type {
 
 const {
   apiMock,
+  passkeyApiMock,
   showSuccessMock,
   showErrorMock,
   copyToClipboardMock,
@@ -23,6 +24,10 @@ const {
     createSubsiteWithdrawal: vi.fn(),
     cancelSubsiteWithdrawal: vi.fn(),
     fetchSubsiteWithdrawalAlipayQRBlob: vi.fn(),
+  },
+  passkeyApiMock: {
+    isSupported: vi.fn(() => true),
+    stepUp: vi.fn(),
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
@@ -62,6 +67,10 @@ vi.mock('@/api/subsiteAdmin', () => ({
   subsiteAdminAPI: apiMock,
 }))
 
+vi.mock('@/api/passkey', () => ({
+  passkeyAPI: passkeyApiMock,
+}))
+
 const VALID_TRC20_ADDR = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE'
 const VALID_EVM_ADDR = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F'
 const VALID_SOLANA_ADDR = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'
@@ -72,6 +81,7 @@ function makePayoutAccount(overrides: Partial<SubsitePayoutAccount> = {}): Subsi
     usdt_network: 'trc20',
     usdt_address: VALID_TRC20_ADDR,
     usdt_label: 'Main TRC20',
+    usdt_version: 'ver-usdt-001',
     alipay_configured: true,
     alipay_account_name: 'Owner Alipay',
     alipay_qr_mime: 'image/png',
@@ -79,6 +89,7 @@ function makePayoutAccount(overrides: Partial<SubsitePayoutAccount> = {}): Subsi
     alipay_qr_width: 320,
     alipay_qr_height: 320,
     alipay_qr_updated_at: '2026-12-08T06:00:00Z',
+    alipay_version: 'ver-alipay-001',
     last_verified_method: 'totp',
     last_verified_at: '2026-12-08T06:00:00Z',
     updated_at: '2026-12-08T06:00:00Z',
@@ -481,9 +492,108 @@ describe('SubsiteWithdrawalsPanel', () => {
     expect(callArg.amount).toBe(160.25)
     expect(callArg.payout_method).toBe('usdt')
     expect(callArg.owner_note).toBe('Urgent payout please')
+    expect(callArg.expected_payout_version).toBe('ver-usdt-001')
     expect(typeof callArg.idempotency_key).toBe('string')
     expect(callArg.idempotency_key.length).toBeGreaterThan(8)
     expect(wrapper.emitted('overview-changed')).toBeTruthy()
+
+    wrapper.unmount()
+  })
+
+  it('supports Passkey-only verification, preserves idempotency key on unchanged retry, invalidates stale QR on replacement fetch failure, and reloads on payout-version conflict', async () => {
+    passkeyApiMock.isSupported.mockReturnValue(true)
+    passkeyApiMock.stepUp.mockResolvedValue({ verified: true, factor: 'passkey', expires_at: 0, expires_in: 300 })
+
+    // 1. Passkey-only owner (no TOTP, no email_available) can verify with Passkey and save without verify_code
+    const passkeyOnlyVerification = {
+      owner_email_masked: 'o***@partner.test',
+      email_available: false,
+      totp_enabled: false,
+      passkey_enabled: true,
+    }
+    apiMock.getSubsitePayoutAccount.mockResolvedValue(
+      makePayoutAccount({
+        verification: passkeyOnlyVerification,
+      }),
+    )
+    apiMock.updateSubsitePayoutAccount.mockResolvedValueOnce(
+      makePayoutAccount({
+        verification: passkeyOnlyVerification,
+      }),
+    )
+
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="edit-usdt-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="payout-verify-passkey-box"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="payout-verify-code-input"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="verify-passkey-btn"]').trigger('click')
+    await flushPromises()
+    expect(passkeyApiMock.stepUp).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-testid="usdt-address-input"]').setValue(VALID_TRC20_ADDR)
+    await wrapper.get('#subsite-usdt-payout-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateSubsitePayoutAccount).toHaveBeenCalledWith({
+      usdt_network: 'trc20',
+      usdt_address: VALID_TRC20_ADDR,
+      usdt_label: 'Main TRC20',
+      verify_method: 'passkey',
+    })
+
+    // 2. Replacement Alipay QR upload invalidates previous preview URL when replacement blob fetch fails
+    apiMock.uploadSubsitePayoutAlipayQR.mockResolvedValueOnce(
+      makePayoutAccount({
+        alipay_account_name: 'New Recipient',
+        alipay_qr_sha256: 'newsha99999999999999999999999999',
+        alipay_qr_updated_at: '2026-12-08T09:00:00Z',
+        alipay_version: 'ver-alipay-002',
+      }),
+    )
+    apiMock.fetchSubsitePayoutAlipayQRBlob.mockRejectedValueOnce(new Error('503 temporary'))
+
+    await wrapper.get('[data-testid="upload-alipay-qr-btn"]').trigger('click')
+    await flushPromises()
+    const fileInput = wrapper.get('[data-testid="alipay-qr-file-input"]').element as HTMLInputElement
+    const pngFile = new File([new Uint8Array([137, 80, 78, 71])], 'new-qr.png', { type: 'image/png' })
+    Object.defineProperty(fileInput, 'files', { value: [pngFile], configurable: true })
+    await wrapper.get('[data-testid="alipay-qr-file-input"]').trigger('change')
+    await wrapper.get('[data-testid="alipay-verify-passkey-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('#subsite-alipay-qr-form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="payout-alipay-qr-img"]').exists()).toBe(false)
+
+    // 3. Cent-precision guard blocks 3-decimal input; idempotency key stays unchanged when re-selecting same method or retrying after timeout; 409 payout-changed reloads payout account
+    await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('20.005')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="apply-amount-error"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="apply-amount-input"]').setValue('20')
+    await flushPromises()
+
+    apiMock.createSubsiteWithdrawal
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockRejectedValueOnce({ response: { status: 409, data: { reason: 'SUBSITE_PAYOUT_ACCOUNT_CHANGED' } } })
+
+    await wrapper.get('#subsite-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+    const firstKey = apiMock.createSubsiteWithdrawal.mock.calls[0][0].idempotency_key
+
+    // Re-clicking already-selected USDT card must NOT regenerate idempotency key
+    await wrapper.get('[data-testid="apply-method-usdt"]').trigger('click')
+    await wrapper.get('#subsite-withdrawal-apply-form').trigger('submit')
+    await flushPromises()
+    const secondKey = apiMock.createSubsiteWithdrawal.mock.calls[1][0].idempotency_key
+    expect(secondKey).toBe(firstKey)
+    expect(apiMock.getSubsitePayoutAccount).toHaveBeenCalledTimes(2)
 
     wrapper.unmount()
   })

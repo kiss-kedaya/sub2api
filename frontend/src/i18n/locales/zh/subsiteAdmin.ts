@@ -927,14 +927,22 @@ export default {
         title: '安全身份校验',
         description: '为保障资金安全，变更收款方式前请先完成以下任一验证。',
         totpTab: '2FA 动态验证码',
+        passkeyTab: '通行密钥 (Passkey)',
         emailTab: '邮箱验证码',
         totpPlaceholder: '请输入 6 位 2FA 动态码',
+        passkeyHint: '点击下方按钮通过设备通行密钥（生物识别 / 安全密钥）完成身份校验。',
+        passkeyVerifyBtn: '验证通行密钥',
+        passkeyVerifying: '正在验证通行密钥...',
+        passkeyVerified: '通行密钥已验证通过，可直接提交保存',
+        passkeyRequired: '请先完成通行密钥验证',
+        passkeyUnsupported: '当前浏览器不支持通行密钥验证',
         emailTarget: '验证码将发送至已绑定邮箱：{email}',
         emailPlaceholder: '请输入 6 位邮箱验证码',
         sendCode: '发送验证码',
         resendCountdown: '{seconds}s 后重发',
         codeSent: '验证码已发送至 {email}，10 分钟内有效',
         noTotpTip: '未开启 2FA，已自动切换为邮箱验证码；在账号安全设置开启 2FA 后可更快完成校验。',
+        twoFactorRequiredTip: '当前账号已开启 2FA，修改收款信息须使用已绑定的 2FA 或通行密钥校验。',
         emailUnavailable: '当前账号未绑定可用邮箱，请先绑定邮箱或开启 2FA。',
         codeRequired: '请输入 6 位数字验证码'
       },
@@ -1002,9 +1010,11 @@ export default {
         errors: {
           methodRequired: '请选择已配置的收款方式',
           invalidAmount: '请输入有效的提现金额',
+          invalidPrecision: '提现金额最多支持两位小数（分）',
           belowMin: '单笔提现金额不能低于 {min}',
           exceedsAvailable: '提现金额不能超过当前可提现佣金 {available}',
-          debtBlocked: '存在待抵扣退款欠款，清零前暂无法发起提现'
+          debtBlocked: '存在待抵扣退款欠款，清零前暂无法发起提现',
+          payoutChanged: '检测到收款信息已更新，已为您刷新最新快照，请重新核对后再提交'
         }
       },
       history: {
@@ -1042,7 +1052,6 @@ export default {
         payoutRefLabel: '回执',
         paidAt: '打款于 {time}',
         rejectReasonPrefix: '拒绝原因：',
-        adminNotePrefix: '平台备注：',
         ownerNotePrefix: '申请备注：',
         cancelButton: '撤销申请',
         cancelConfirmTitle: '确认撤销提现申请',

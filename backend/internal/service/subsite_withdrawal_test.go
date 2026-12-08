@@ -220,6 +220,22 @@ func TestSanitizeSubsiteWithdrawalText(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestValidateSubsiteWithdrawalIdempotencyKey_NoRewrite(t *testing.T) {
+	got, err := ValidateSubsiteWithdrawalIdempotencyKey("  wd-2026:abc_123.xyz  ")
+	require.NoError(t, err)
+	require.Equal(t, "wd-2026:abc_123.xyz", got)
+
+	empty, err := ValidateSubsiteWithdrawalIdempotencyKey("   ")
+	require.NoError(t, err)
+	require.Equal(t, "", empty)
+
+	// HTML entities and tags must be rejected rather than silently rewritten or emptied.
+	for _, bad := range []string{"A&amp;B", "<b>only</b>", "has space", "bad\nline", strings.Repeat("a", SubsiteWithdrawalIdempotencyMaxChar+1)} {
+		_, err := ValidateSubsiteWithdrawalIdempotencyKey(bad)
+		require.ErrorIs(t, err, ErrSubsiteWithdrawalIdempotencyInvalid, "expected rejection for %q", bad)
+	}
+}
+
 type testPayoutEmailCache struct {
 	mu    sync.Mutex
 	codes map[string]*VerificationCodeData
@@ -639,6 +655,7 @@ func TestSubsiteConsole_PayoutVerificationGate_ValidationBeforeCodeConsumeAndAll
 	}, "main.example.test", "https://main.example.test")
 	require.NoError(t, err)
 	require.True(t, view.USDTConfigured)
+	require.NotEmpty(t, view.USDTVersion)
 	require.Equal(t, "erc20", view.USDTNetwork)
 	require.Equal(t, "0xdAC17F958D2ee523a2206206994597C13D831ec7", view.USDTAddress)
 	require.Equal(t, "Main USDT", view.USDTLabel)
@@ -663,6 +680,21 @@ func TestSubsiteConsole_PayoutVerificationGate_ValidationBeforeCodeConsumeAndAll
 	require.ErrorIs(t, err, ErrSubsitePayoutTOTPNotEnabled)
 
 	totpUserRepo.user.TotpEnabled = true
+	// Once TOTP is enrolled, email verification MUST be blocked (CWE-287).
+	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &VerificationCodeData{
+		Code:      "998877",
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	}, 10*time.Minute))
+	_, err = consoleSvc.SendOwnerPayoutVerifyCode(ctx, subsite, "zh")
+	require.ErrorIs(t, err, ErrSubsitePayoutEmailForbiddenWith2FA)
+	_, err = consoleSvc.UpdateOwnerPayoutAccount(ctx, subsite, "sess-1", SubsitePayoutAccountUpdateInput{
+		AlipayAccountName: &newName,
+		VerifyMethod:      SubsitePayoutVerifyMethodEmailCode,
+		VerifyCode:        "998877",
+	}, "main.example.test", "https://main.example.test")
+	require.ErrorIs(t, err, ErrSubsitePayoutEmailForbiddenWith2FA)
+
 	view, err = consoleSvc.UploadOwnerPayoutAlipayQR(ctx, subsite, "sess-1", SubsitePayoutAlipayQRUploadInput{
 		ImageData:         makeTestPNG(t, 10, 10),
 		AlipayAccountName: &newName,
@@ -671,17 +703,20 @@ func TestSubsiteConsole_PayoutVerificationGate_ValidationBeforeCodeConsumeAndAll
 	}, "main.example.test", "https://main.example.test")
 	require.NoError(t, err)
 	require.True(t, view.AlipayConfigured)
+	require.NotEmpty(t, view.AlipayVersion)
 	require.Equal(t, "Alice", view.AlipayAccountName)
 	require.Equal(t, SubsitePayoutVerifyMethodTOTP, view.LastVerifiedMethod)
+	require.False(t, view.Verification.EmailAvailable)
 
-	// 6. Passkey rejected without bound passkey or without active session step-up grant, accepted with grant
+	// 6. Passkey-only owner also cannot downgrade to email_code
+	totpUserRepo.user.TotpEnabled = false
+	passkeyRepo.records = []PasskeyCredentialRecord{{ID: 1, UserID: 7, Name: "YubiKey"}}
 	_, err = consoleSvc.UpdateOwnerPayoutAccount(ctx, subsite, "sess-pk", SubsitePayoutAccountUpdateInput{
 		ClearAlipayQR: true,
-		VerifyMethod:  SubsitePayoutVerifyMethodPasskey,
+		VerifyMethod:  SubsitePayoutVerifyMethodEmailCode,
+		VerifyCode:    "998877",
 	}, "main.example.test", "https://main.example.test")
-	require.ErrorIs(t, err, ErrSubsitePayoutPasskeyNotVerified)
-
-	passkeyRepo.records = []PasskeyCredentialRecord{{ID: 1, UserID: 7, Name: "YubiKey"}}
+	require.ErrorIs(t, err, ErrSubsitePayoutEmailForbiddenWith2FA)
 	_, err = consoleSvc.UpdateOwnerPayoutAccount(ctx, subsite, "sess-pk", SubsitePayoutAccountUpdateInput{
 		ClearAlipayQR: true,
 		VerifyMethod:  SubsitePayoutVerifyMethodPasskey,
@@ -698,15 +733,18 @@ func TestSubsiteConsole_PayoutVerificationGate_ValidationBeforeCodeConsumeAndAll
 	require.False(t, view.AlipayConfigured)
 	require.Equal(t, SubsitePayoutVerifyMethodPasskey, view.LastVerifiedMethod)
 	require.True(t, view.Verification.PasskeyEnabled)
+	require.False(t, view.Verification.EmailAvailable)
 
-	// 7. Audit scrubbing MUST strip verify_code & email_code
+	// 7. Audit scrubbing MUST strip verify_code, email_code, and admin_note
 	scrubbed := sanitizeSubsiteAuditDetail(map[string]any{
 		"verify_code": "123456",
 		"email_code":  "654321",
+		"admin_note":  "internal finance memo",
 		"method":      "email_code",
 	})
 	require.NotContains(t, scrubbed, "verify_code")
 	require.NotContains(t, scrubbed, "email_code")
+	require.NotContains(t, scrubbed, "admin_note")
 	require.Equal(t, "email_code", scrubbed["method"])
 }
 
@@ -723,8 +761,8 @@ func TestSubsiteConsole_MinWithdrawalAmountConfigAndThresholdEnforcement(t *test
 	require.NoError(t, err)
 	require.InDelta(t, 10.0, minAmt, 1e-9)
 
-	// Invalid range rejected (<1, >100000, NaN, Inf)
-	for _, bad := range []float64{0, 0.99, -5, 100000.01, math.NaN(), math.Inf(1)} {
+	// Invalid range or sub-cent precision rejected (<1, >100000, >2 decimals, NaN, Inf)
+	for _, bad := range []float64{0, 0.99, -5, 10.005, 100000.01, math.NaN(), math.Inf(1)} {
 		v := bad
 		_, err := subSvc.UpdateAdminSubsiteConfig(ctx, nil, SubsiteSelfApplyConfigUpdate{MinWithdrawalAmount: &v})
 		require.Error(t, err)
@@ -736,13 +774,24 @@ func TestSubsiteConsole_MinWithdrawalAmountConfigAndThresholdEnforcement(t *test
 	require.NoError(t, err)
 	require.InDelta(t, 50.0, resCfg.SelfApplyConfig.MinWithdrawalAmount, 1e-9)
 
-	// Withdrawal below 50 rejected
+	// Sub-cent withdrawal amount rejected
 	subsite := &Subsite{ID: 1, OwnerUserID: 7, Status: SubsiteStatusActive}
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:       50.004,
+		PayoutMethod: SubsitePayoutMethodUSDT,
+	})
+	require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountPrecision)
+
+	// Unkeyed withdrawal below 50 rejected early
 	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
 		Amount:       49.99,
 		PayoutMethod: SubsitePayoutMethodUSDT,
 	})
 	require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountTooLow)
+
+	// Approve with markPaid=true rejected (must approve/lock first before manual payout)
+	_, err = consoleSvc.AdminApproveSubsiteWithdrawal(ctx, 1, 99, true, "tx-1", "")
+	require.ErrorIs(t, err, ErrSubsiteWithdrawalApproveFirstRequired)
 
 	// Withdrawal >= 50 accepted
 	created, err := consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{

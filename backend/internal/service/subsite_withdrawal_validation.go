@@ -302,3 +302,52 @@ func SanitizeSubsiteWithdrawalText(raw, fieldName string, maxRunes int, allowMul
 	}
 	return cleaned, nil
 }
+
+// ValidateSubsiteWithdrawalIdempotencyKey validates an optional idempotency key
+// strictly without rewriting it (preventing HTML entity decoding collisions or
+// silent emptying into unkeyed submissions). Allowed characters: [A-Za-z0-9._:-].
+func ValidateSubsiteWithdrawalIdempotencyKey(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", ErrSubsiteWithdrawalIdempotencyInvalid
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > SubsiteWithdrawalIdempotencyMaxChar {
+		return "", ErrSubsiteWithdrawalIdempotencyInvalid
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '-' && c != '_' && c != '.' && c != ':' {
+			return "", ErrSubsiteWithdrawalIdempotencyInvalid
+		}
+	}
+	return trimmed, nil
+}
+
+// ComputeSubsitePayoutVersion computes a deterministic short SHA-256 fingerprint
+// for the active payout destination fields of a given payout method so withdrawal
+// submission can bind atomically to the exact destination reviewed by the owner.
+func ComputeSubsitePayoutVersion(method, usdtNet, usdtAddr, usdtLabel, alipayName, alipaySHA string) string {
+	switch method {
+	case SubsitePayoutMethodUSDT:
+		net := strings.TrimSpace(usdtNet)
+		addr := strings.TrimSpace(usdtAddr)
+		if net == "" || addr == "" {
+			return ""
+		}
+		sum := sha256.Sum256([]byte("usdt\x00" + net + "\x00" + addr + "\x00" + strings.TrimSpace(usdtLabel)))
+		return hex.EncodeToString(sum[:8])
+	case SubsitePayoutMethodAlipay:
+		sha := strings.TrimSpace(alipaySHA)
+		if sha == "" {
+			return ""
+		}
+		sum := sha256.Sum256([]byte("alipay\x00" + sha + "\x00" + strings.TrimSpace(alipayName)))
+		return hex.EncodeToString(sum[:8])
+	default:
+		return ""
+	}
+}
