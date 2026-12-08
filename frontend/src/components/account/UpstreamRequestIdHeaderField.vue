@@ -94,12 +94,40 @@ function resetDetectFeedback() {
   detectedCandidates.value = []
 }
 
-watch(
-  [() => props.accountId, () => props.platform, () => props.type],
-  () => {
-    resetDetectFeedback()
-  }
-)
+const detectContextSignature = computed(() => {
+  const creds = props.detectCredentials
+  const apiBaseUrls = creds?.api_base_urls
+  return JSON.stringify([
+    props.accountId ?? null,
+    props.platform ?? '',
+    props.type ?? '',
+    props.detectBlockedReason ?? '',
+    creds
+      ? {
+          platform: creds.platform ?? '',
+          type: creds.type ?? '',
+          base_url: creds.base_url ?? '',
+          account_id: creds.account_id ?? '',
+          api_key: creds.api_key ?? '',
+          api_protocol: creds.api_protocol ?? '',
+          account_mode: creds.account_mode ?? '',
+          anthropic_apikey_auth_scheme: creds.anthropic_apikey_auth_scheme ?? '',
+          proxy_id: creds.proxy_id ?? null,
+          api_base_urls: apiBaseUrls
+            ? {
+                chat_completions: apiBaseUrls.chat_completions ?? '',
+                anthropic: apiBaseUrls.anthropic ?? '',
+                responses: apiBaseUrls.responses ?? '',
+              }
+            : null,
+        }
+      : null,
+  ])
+})
+
+watch(detectContextSignature, () => {
+  resetDetectFeedback()
+})
 
 function extractDetectError(err: unknown): string {
   if (err && typeof err === 'object') {
@@ -174,7 +202,7 @@ async function handleAutoDetect() {
   <div class="space-y-1.5">
     <div class="flex items-center">
       <label class="input-label">{{ t('admin.accounts.upstreamRequestIdHeader') }}</label>
-      <HelpTooltip width-class="w-80">
+      <HelpTooltip trigger="auto" width-class="w-80">
         <p>{{ t('admin.accounts.upstreamRequestIdHeaderHelp.intro') }}</p>
         <template v-if="examples.length">
           <p class="mt-3 font-medium text-highlighted">{{ t('admin.accounts.upstreamRequestIdHeaderHelp.examplesTitle') }}</p>
@@ -247,7 +275,7 @@ async function handleAutoDetect() {
         }}
       </span>
       <template v-if="detectedCandidates.length > 1">
-        <span class="text-muted">·</span>
+        <span class="hidden text-muted sm:inline">·</span>
         <span class="text-muted">{{ t('admin.accounts.upstreamRequestIdHeaderDetect.candidatesLabel') }}</span>
         <button
           v-for="cand in detectedCandidates"

@@ -146,7 +146,7 @@ func TestDetectUpstreamRequestIDHeaderFromHeaders_PriorityAndFiltering(t *testin
 		require.Equal(t, "X-Client-Request-ID", detected)
 		require.Len(t, candidates, 2)
 		require.Equal(t, "X-Client-Request-ID", candidates[0].Header)
-		require.Equal(t, "sub2-cid-99", candidates[0].SampleValue)
+		require.Equal(t, "known", candidates[0].Source)
 		require.Equal(t, "x-request-id", candidates[1].Header)
 	})
 
@@ -172,7 +172,16 @@ func TestDetectUpstreamRequestIDHeaderFromHeaders_PriorityAndFiltering(t *testin
 		require.Equal(t, "X-Partner-Request-ID", detected)
 		require.Len(t, candidates, 1)
 		require.Equal(t, "heuristic", candidates[0].Source)
-		require.Equal(t, "partner-id-1", candidates[0].SampleValue)
+	})
+
+	t.Run("ignores control-char-only header values", func(t *testing.T) {
+		h := http.Header{
+			"X-Client-Request-ID": []string{"\r\n\t "},
+			"x-request-id":        []string{"req-valid-1"},
+		}
+		detected, candidates := DetectUpstreamRequestIDHeaderFromHeaders(h)
+		require.Equal(t, "x-request-id", detected)
+		require.Len(t, candidates, 1)
 	})
 
 	t.Run("no matching headers returns empty", func(t *testing.T) {
@@ -283,5 +292,94 @@ func TestAccountTestService_DetectUpstreamRequestIDHeader(t *testing.T) {
 		_, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
 		require.Error(t, err)
 		require.Nil(t, stub.lastReq)
+	})
+
+	t.Run("kimi anthropic protocol probes custom base_url instead of official OpenAI endpoint", func(t *testing.T) {
+		stub := &probeStubHTTPUpstream{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"X-Client-Request-ID": []string{"relay-kimi-1"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[]}`)),
+			},
+		}
+		svc := &AccountTestService{
+			cfg:          &config.Config{},
+			httpUpstream: stub,
+		}
+		account := &Account{
+			Platform: PlatformKimi,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url":     "https://relay.example.com/anthropic",
+				"api_key":      "test-key-must-not-leak",
+				"api_protocol": APIProtocolAnthropic,
+			},
+		}
+
+		res, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
+		require.NoError(t, err)
+		require.True(t, res.Found)
+		require.Equal(t, "X-Client-Request-ID", res.DetectedHeader)
+		require.NotNil(t, stub.lastReq)
+		require.Equal(t, "https://relay.example.com/anthropic/v1/models", stub.lastReq.URL.String())
+		require.Equal(t, "2023-06-01", stub.lastReq.Header.Get("anthropic-version"))
+		require.Equal(t, "test-key-must-not-leak", stub.lastReq.Header.Get("x-api-key"))
+	})
+
+	t.Run("gemini Code Assist OAuth with project_id returns unsupported without probing AI Studio", func(t *testing.T) {
+		stub := &probeStubHTTPUpstream{}
+		svc := &AccountTestService{
+			cfg:          &config.Config{},
+			httpUpstream: stub,
+		}
+		account := &Account{
+			Platform: PlatformGemini,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"project_id":   "my-gcp-project",
+				"access_token": "oauth-token-1",
+			},
+		}
+
+		_, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
+		require.Error(t, err)
+		var syncErr *UpstreamModelSyncError
+		require.True(t, errorsAsUpstreamModelSyncError(err, &syncErr))
+		require.Equal(t, UpstreamModelSyncErrorUnsupported, syncErr.Kind)
+		require.Nil(t, stub.lastReq)
+	})
+
+	t.Run("gemini AI Studio OAuth stays read-only even with auto_detect_project_id enabled", func(t *testing.T) {
+		stub := &probeStubHTTPUpstream{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"x-goog-request-id": []string{"goog-req-1"}},
+				Body:       io.NopCloser(strings.NewReader(`{"models":[]}`)),
+			},
+		}
+		svc := &AccountTestService{
+			cfg:                 &config.Config{},
+			httpUpstream:        stub,
+			geminiTokenProvider: &GeminiTokenProvider{},
+		}
+		account := &Account{
+			ID:       77,
+			Platform: PlatformGemini,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token":           "oauth-token-readonly",
+				"auto_detect_project_id": "true",
+				"tier_id":                "existing-tier",
+			},
+		}
+
+		res, err := svc.DetectUpstreamRequestIDHeader(context.Background(), account)
+		require.NoError(t, err)
+		require.True(t, res.Found)
+		require.Equal(t, "x-goog-request-id", res.DetectedHeader)
+		require.NotNil(t, stub.lastReq)
+		require.Equal(t, "Bearer oauth-token-readonly", stub.lastReq.Header.Get("Authorization"))
+		require.Empty(t, account.GetCredential("project_id"))
+		require.Equal(t, "existing-tier", account.GetCredential("tier_id"))
 	})
 }

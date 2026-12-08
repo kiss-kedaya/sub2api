@@ -1891,7 +1891,7 @@
         <UpstreamRequestIdHeaderField
           v-model="upstreamRequestIdHeader"
           :platform="form.platform"
-          :type="form.type"
+          :type="form.platform === 'antigravity' && antigravityAccountType === 'upstream' ? 'apikey' : form.type"
           :detect-credentials="detectUpstreamRequestIdCredentials"
           :detect-preview-fn="activeAdapter.detectUpstreamRequestIdHeaderPreview"
         />
@@ -3424,9 +3424,15 @@ const syncPreviewCredentials = computed(() => {
 
 const detectUpstreamRequestIdCredentials = computed(() => {
   if (form.type === 'bedrock') return undefined
-  const baseUrl = isAdaptiveProtocolAccount.value && apiProtocol.value === 'adaptive'
-    ? adaptiveBaseUrls.value.chat_completions.trim() || apiKeyBaseUrl.value.trim()
-    : apiKeyBaseUrl.value.trim()
+  const isAntigravityUpstream =
+    form.platform === 'antigravity' && antigravityAccountType.value === 'upstream'
+  const effectiveType = isAntigravityUpstream ? 'apikey' : form.type
+  const rawApiKey = isAntigravityUpstream ? upstreamApiKey.value.trim() : apiKeyValue.value.trim()
+  const baseUrl = isAntigravityUpstream
+    ? upstreamBaseUrl.value.trim()
+    : isAdaptiveProtocolAccount.value && apiProtocol.value === 'adaptive'
+      ? adaptiveBaseUrls.value.chat_completions.trim() || apiKeyBaseUrl.value.trim()
+      : apiKeyBaseUrl.value.trim()
   const preview: {
     platform: string
     type: string
@@ -3440,13 +3446,13 @@ const detectUpstreamRequestIdCredentials = computed(() => {
     proxy_id?: number | null
   } = {
     platform: form.platform,
-    type: form.type,
-    ...(apiKeyValue.value.trim() ? { api_key: apiKeyValue.value.trim() } : {}),
+    type: effectiveType,
+    ...(rawApiKey ? { api_key: rawApiKey } : {}),
     ...(form.proxy_id ? { proxy_id: form.proxy_id } : {})
   }
-  if (form.type === 'cloudflare') {
+  if (effectiveType === 'cloudflare') {
     preview.account_id = cloudflareAccountID.value.trim()
-  } else if (form.type === 'apikey' || form.type === 'upstream') {
+  } else if (effectiveType === 'apikey' || effectiveType === 'upstream') {
     preview.base_url = baseUrl || undefined
   }
   if (form.platform === 'anthropic' && form.type === 'apikey') {

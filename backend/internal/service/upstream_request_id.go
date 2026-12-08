@@ -22,10 +22,10 @@ const (
 )
 
 // UpstreamRequestIDHeaderCandidate 表示自动探测从上游响应头中识别出的一个候选请求 ID 头。
+// 为满足无 step-up 探测路由的 secret-free 契约，响应仅返回头名与来源，不回传上游头值。
 type UpstreamRequestIDHeaderCandidate struct {
-	Header      string `json:"header"`
-	SampleValue string `json:"sample_value,omitempty"`
-	Source      string `json:"source"`
+	Header string `json:"header"`
+	Source string `json:"source"`
 }
 
 // UpstreamRequestIDHeaderDetectResult 是自动探测上游请求标识响应头的结果。
@@ -128,27 +128,16 @@ func lookupHeaderCaseInsensitive(h http.Header, name string) string {
 	return bestVal
 }
 
-func sanitizeDetectedRequestIDSample(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
+func hasNonEmptyRequestIDHeaderValue(raw string) bool {
+	for _, r := range strings.TrimSpace(raw) {
 		if r < 0x20 || r == 0x7f {
 			continue
 		}
-		_, _ = b.WriteRune(r)
-	}
-	cleaned := strings.TrimSpace(b.String())
-	if len(cleaned) > maxUsageUpstreamRequestIDLen {
-		cleaned = cleaned[:maxUsageUpstreamRequestIDLen]
-		for len(cleaned) > 0 && !utf8.ValidString(cleaned) {
-			cleaned = cleaned[:len(cleaned)-1]
+		if r != ' ' && r != '\t' {
+			return true
 		}
 	}
-	return cleaned
+	return false
 }
 
 func isIgnoredHeuristicRequestIDHeader(lower string) bool {
@@ -181,8 +170,7 @@ func DetectUpstreamRequestIDHeaderFromHeaders(h http.Header) (string, []Upstream
 	seenLower := make(map[string]struct{}, 8)
 
 	for _, known := range knownUpstreamRequestIDHeaders {
-		val := sanitizeDetectedRequestIDSample(lookupHeaderCaseInsensitive(h, known))
-		if val == "" {
+		if !hasNonEmptyRequestIDHeaderValue(lookupHeaderCaseInsensitive(h, known)) {
 			continue
 		}
 		lower := strings.ToLower(known)
@@ -191,9 +179,8 @@ func DetectUpstreamRequestIDHeaderFromHeaders(h http.Header) (string, []Upstream
 		}
 		seenLower[lower] = struct{}{}
 		candidates = append(candidates, UpstreamRequestIDHeaderCandidate{
-			Header:      known,
-			SampleValue: val,
-			Source:      "known",
+			Header: known,
+			Source: "known",
 		})
 	}
 
@@ -215,15 +202,13 @@ func DetectUpstreamRequestIDHeaderFromHeaders(h http.Header) (string, []Upstream
 		if isIgnoredHeuristicRequestIDHeader(lower) || !matchesHeuristicRequestIDHeader(lower) {
 			continue
 		}
-		val := sanitizeDetectedRequestIDSample(firstNonEmptyHeaderValue(h[key]))
-		if val == "" {
+		if !hasNonEmptyRequestIDHeaderValue(firstNonEmptyHeaderValue(h[key])) {
 			continue
 		}
 		seenLower[lower] = struct{}{}
 		candidates = append(candidates, UpstreamRequestIDHeaderCandidate{
-			Header:      trimmedKey,
-			SampleValue: val,
-			Source:      "heuristic",
+			Header: trimmedKey,
+			Source: "heuristic",
 		})
 	}
 

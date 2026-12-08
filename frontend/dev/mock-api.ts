@@ -3628,8 +3628,8 @@ export function createMockApi(now = new Date()) {
           return {
             detected_header: 'X-Oneapi-Request-Id',
             candidates: [
-              { header: 'X-Oneapi-Request-Id', sample_value: '20261208demo01', source: 'known' },
-              { header: 'x-request-id', sample_value: 'req-demo-01', source: 'known' },
+              { header: 'X-Oneapi-Request-Id', source: 'known' },
+              { header: 'x-request-id', source: 'known' },
             ],
             status_code: 200,
             found: true,
@@ -3638,8 +3638,8 @@ export function createMockApi(now = new Date()) {
         return {
           detected_header: 'X-Client-Request-ID',
           candidates: [
-            { header: 'X-Client-Request-ID', sample_value: 'demo-cid-9f8e7d6c', source: 'known' },
-            { header: 'x-request-id', sample_value: 'req-demo-01', source: 'known' },
+            { header: 'X-Client-Request-ID', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
           ],
           status_code: 200,
           found: true,
@@ -3650,8 +3650,8 @@ export function createMockApi(now = new Date()) {
         return {
           detected_header: 'X-Client-Request-ID',
           candidates: [
-            { header: 'X-Client-Request-ID', sample_value: 'demo-cid-saved', source: 'known' },
-            { header: 'x-request-id', sample_value: 'req-demo-saved', source: 'known' },
+            { header: 'X-Client-Request-ID', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
           ],
           status_code: 200,
           found: true,

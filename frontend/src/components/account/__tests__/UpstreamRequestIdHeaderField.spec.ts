@@ -100,8 +100,8 @@ describe('UpstreamRequestIdHeaderField', () => {
     const detectPreviewFn = vi.fn().mockResolvedValue({
       detected_header: 'X-Client-Request-ID',
       candidates: [
-        { header: 'X-Client-Request-ID', sample_value: 'cid-1', source: 'known' },
-        { header: 'x-request-id', sample_value: 'req-1', source: 'known' },
+        { header: 'X-Client-Request-ID', source: 'known' },
+        { header: 'x-request-id', source: 'known' },
       ],
       status_code: 200,
       found: true,
@@ -133,7 +133,7 @@ describe('UpstreamRequestIdHeaderField', () => {
   it('auto-detects saved account via detectFn and respects detectBlockedReason', async () => {
     const detectFn = vi.fn().mockResolvedValue({
       detected_header: 'X-Oneapi-Request-Id',
-      candidates: [{ header: 'X-Oneapi-Request-Id', sample_value: 'one-1', source: 'known' }],
+      candidates: [{ header: 'X-Oneapi-Request-Id', source: 'known' }],
       status_code: 401,
       found: true,
     })
@@ -177,5 +177,67 @@ describe('UpstreamRequestIdHeaderField', () => {
 
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     expect(wrapper.find('[data-testid="detect-upstream-request-id-not-found"]').exists()).toBe(true)
+  })
+
+  it('opens help examples on keyboard focus so example buttons are keyboard-reachable', async () => {
+    const wrapper = mountField({ platform: 'openai', type: 'apikey', modelValue: '' })
+    await wrapper.get('.group').trigger('focusin')
+    await flushPromises()
+
+    const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"]')
+    const exampleBtn = tooltip?.querySelector<HTMLButtonElement>('[data-test="header-example"] button')
+    expect(exampleBtn).not.toBeNull()
+    exampleBtn?.click()
+    await flushPromises()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['X-Client-Request-ID'])
+  })
+
+  it('invalidates in-flight and completed detection results when connection settings change', async () => {
+    let resolveProbe!: (value: {
+      detected_header: string
+      candidates: Array<{ header: string; source: string }>
+      status_code: number
+      found: boolean
+    }) => void
+    const detectPreviewFn = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve
+        })
+    )
+
+    const wrapper = mountField({
+      platform: 'openai',
+      type: 'apikey',
+      modelValue: '',
+      detectCredentials: {
+        platform: 'openai',
+        type: 'apikey',
+        base_url: 'https://relay-a.example.com/v1',
+        api_key: 'key-a',
+      },
+      detectPreviewFn,
+    })
+
+    await wrapper.get('[data-testid="detect-upstream-request-id-header-btn"]').trigger('click')
+    await wrapper.setProps({
+      detectCredentials: {
+        platform: 'openai',
+        type: 'apikey',
+        base_url: 'https://relay-b.example.com/v1',
+        api_key: 'key-a',
+      },
+    })
+
+    resolveProbe({
+      detected_header: 'X-Client-Request-ID',
+      candidates: [{ header: 'X-Client-Request-ID', source: 'known' }],
+      status_code: 200,
+      found: true,
+    })
+    await flushPromises()
+
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    expect(wrapper.find('[data-testid="detect-upstream-request-id-found"]').exists()).toBe(false)
   })
 })

@@ -25,7 +25,7 @@ const (
 //   - 出站 URL 必须通过 validateUpstreamBaseURLForAccount；
 //   - 统一挂载 WithHTTPUpstreamPublicHostsOnly + WithHTTPUpstreamRedirectsDisabled
 //     （及分站自营账号的 applySelfOperatedAccountOutboundGuard），阻断私网/回环/3xx 重定向；
-//   - 只丢弃最多 4 KB 响应体，不落库、不修改账号状态，响应仅返回头名与截断清洗后的示例值。
+//   - 只丢弃最多 4 KB 响应体，不落库、不修改账号状态，响应仅返回候选头名与来源（不回传头值）。
 func (s *AccountTestService) DetectUpstreamRequestIDHeader(ctx context.Context, account *Account) (*UpstreamRequestIDHeaderDetectResult, error) {
 	if s == nil {
 		return nil, newUpstreamModelSyncConfigError("Account test service is not configured", nil)
@@ -68,6 +68,20 @@ func (s *AccountTestService) buildUpstreamRequestIDProbeRequest(ctx context.Cont
 	if account.IsCloudflareOpenAI() {
 		return s.buildCloudflareRequestIDProbeRequest(ctx, account)
 	}
+	if account.IsAnthropic() && account.IsBedrock() {
+		return nil, newUpstreamModelSyncUnsupportedError("Auto-detect is not supported for Bedrock accounts; use x-amzn-requestid", nil)
+	}
+	// Gemini 原生（非 OpenAI 兼容协议）账号走严格只读探测路径：
+	// - Code Assist（含 project_id 的 OAuth）不误打 AI Studio，直接返回不支持提示；
+	// - AI Studio OAuth 仅读取缓存/已有 access_token，不调用可能触发项目自动发现并落库写回配置的 GetAccessToken。
+	if account.IsGemini() && !account.IsGeminiOpenAIProtocol() {
+		return s.buildGeminiRequestIDProbeRequest(ctx, account)
+	}
+	// 国产供应商或 Gemini 兼容账号配置了 api_protocol=anthropic 时，必须探测其配置的 Anthropic 协议端点
+	//（如自定义中转 base_url），避免复用模型同步里 GetOpenAIFormatBaseURL 回落到厂商官方 OpenAI 地址。
+	if (account.IsCNProvider() || account.IsGeminiOpenAIProtocol()) && account.IsAnthropicProtocol() {
+		return s.buildAnthropicProtocolRequestIDProbeRequest(ctx, account)
+	}
 	// 凭据完整时优先复用现有各平台模型列表构造器（保留 OAuth / 鉴权方案 / 账号自定义请求头）。
 	if req, err := s.buildUpstreamModelsRequest(ctx, account); err == nil {
 		return req, nil
@@ -76,6 +90,91 @@ func (s *AccountTestService) buildUpstreamRequestIDProbeRequest(ctx context.Cont
 		return nil, err
 	}
 	return s.buildFallbackUpstreamRequestIDProbeRequest(ctx, account)
+}
+
+func (s *AccountTestService) readOnlyGeminiOAuthAccessToken(ctx context.Context, account *Account) string {
+	if account == nil {
+		return ""
+	}
+	if s.geminiTokenProvider != nil && s.geminiTokenProvider.tokenCache != nil {
+		if token, err := s.geminiTokenProvider.tokenCache.GetAccessToken(ctx, GeminiTokenCacheKey(account)); err == nil && strings.TrimSpace(token) != "" {
+			return strings.TrimSpace(token)
+		}
+	}
+	return strings.TrimSpace(account.GetCredential("access_token"))
+}
+
+func (s *AccountTestService) buildGeminiRequestIDProbeRequest(ctx context.Context, account *Account) (*http.Request, error) {
+	switch account.Type {
+	case AccountTypeOAuth:
+		if strings.TrimSpace(account.GetCredential("project_id")) != "" {
+			return nil, newUpstreamModelSyncUnsupportedError(
+				"Auto-detect is not supported for Gemini Code Assist accounts; use x-goog-request-id", nil,
+			)
+		}
+	case AccountTypeAPIKey:
+		// AI Studio API Key，继续构造只读探测请求。
+	default:
+		return nil, newUpstreamModelSyncUnsupportedError(
+			fmt.Sprintf("Auto-detect is not supported for Gemini account type %s; use x-goog-request-id", account.Type), nil,
+		)
+	}
+
+	baseURL := strings.TrimSpace(account.GetGeminiBaseURL(geminicli.AIStudioBaseURL))
+	if baseURL == "" {
+		baseURL = geminicli.AIStudioBaseURL
+	}
+	normalizedBase, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid Gemini base URL", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildGeminiModelsURL(normalizedBase), nil)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid Gemini probe URL", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	if account.Type == AccountTypeOAuth {
+		if token := s.readOnlyGeminiOAuthAccessToken(ctx, account); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+	} else if apiKey := strings.TrimSpace(account.GetCredential("api_key")); apiKey != "" {
+		req.Header.Set("x-goog-api-key", apiKey)
+	}
+	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
+	return req, nil
+}
+
+func (s *AccountTestService) buildAnthropicProtocolRequestIDProbeRequest(ctx context.Context, account *Account) (*http.Request, error) {
+	baseURL := strings.TrimSpace(account.GetAnthropicProtocolBaseURL())
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(account.GetCredential("base_url"))
+	}
+	if baseURL == "" {
+		return nil, newUpstreamModelSyncConfigError("Upstream base URL is required to auto-detect request ID header", nil)
+	}
+	normalizedBase, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid upstream base URL", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildV1ModelsURL(normalizedBase), nil)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid upstream probe URL", err)
+	}
+	for k, v := range claude.DefaultHeaders {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
+	apiKey := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(account.GetCredential("api_key"))
+	}
+	if apiKey != "" {
+		setAnthropicAPIKeyAuthHeader(req.Header, account, apiKey, normalizedBase)
+	}
+	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
+	return req, nil
 }
 
 func isUpstreamProbeURLValidationError(err error) bool {
@@ -161,15 +260,7 @@ func (s *AccountTestService) buildFallbackUpstreamRequestIDProbeRequest(ctx cont
 		}
 		probeURL = buildOpenAIModelsURL(normalizedBase)
 	case account.IsGemini() && !account.IsGeminiOpenAIProtocol():
-		baseURL = strings.TrimSpace(account.GetGeminiBaseURL(geminicli.AIStudioBaseURL))
-		if baseURL == "" {
-			baseURL = geminicli.AIStudioBaseURL
-		}
-		normalizedBase, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
-		if err != nil {
-			return nil, newUpstreamModelSyncConfigError("Invalid Gemini base URL", err)
-		}
-		probeURL = buildGeminiModelsURL(normalizedBase)
+		return s.buildGeminiRequestIDProbeRequest(ctx, account)
 	case account.IsAnthropic():
 		if account.IsBedrock() {
 			return nil, newUpstreamModelSyncUnsupportedError("Auto-detect is not supported for Bedrock accounts; use x-amzn-requestid", nil)
@@ -184,6 +275,9 @@ func (s *AccountTestService) buildFallbackUpstreamRequestIDProbeRequest(ctx cont
 		}
 		probeURL = buildV1ModelsURL(normalizedBase)
 	case account.IsOpenAI() || account.IsCNProvider() || account.IsGeminiOpenAIProtocol():
+		if (account.IsCNProvider() || account.IsGeminiOpenAIProtocol()) && account.IsAnthropicProtocol() {
+			return s.buildAnthropicProtocolRequestIDProbeRequest(ctx, account)
+		}
 		if apiKey == "" {
 			apiKey = strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 		}

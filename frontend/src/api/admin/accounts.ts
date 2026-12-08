@@ -706,7 +706,6 @@ export async function syncUpstreamModelsPreview(params: SyncUpstreamPreviewParam
 
 export interface UpstreamRequestIdHeaderCandidate {
   header: string
-  sample_value?: string
   source: 'known' | 'heuristic' | string
 }
 

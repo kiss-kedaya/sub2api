@@ -4235,8 +4235,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return {
           detected_header: 'X-Client-Request-ID',
           candidates: [
-            { header: 'X-Client-Request-ID', sample_value: 'demo-req-1234', source: 'known' },
-            { header: 'x-request-id', sample_value: 'req-demo-5678', source: 'known' },
+            { header: 'X-Client-Request-ID', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
           ],
           status_code: 200,
           found: true,
@@ -4253,8 +4253,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return {
           detected_header: 'X-Oneapi-Request-Id',
           candidates: [
-            { header: 'X-Oneapi-Request-Id', sample_value: '20261208demo', source: 'known' },
-            { header: 'x-request-id', sample_value: 'req-demo-5678', source: 'known' },
+            { header: 'X-Oneapi-Request-Id', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
           ],
           status_code: 200,
           found: true,
