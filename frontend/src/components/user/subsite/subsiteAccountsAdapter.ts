@@ -347,6 +347,8 @@ export function createSubsiteAccountsAdapter(
     },
     syncUpstreamModels: (accountId) => subsiteAdminAPI.syncSelfOperatedAccountModels(accountId),
     syncUpstreamModelsPreview: (params) => subsiteAdminAPI.syncSelfOperatedAccountModelsPreview(params),
+    detectUpstreamRequestIdHeader: (accountId) => subsiteAdminAPI.detectSelfOperatedAccountUpstreamRequestIdHeader(accountId),
+    detectUpstreamRequestIdHeaderPreview: (params) => subsiteAdminAPI.detectSelfOperatedAccountUpstreamRequestIdHeaderPreview(params),
     probeUpstreamBilling: (accountId) => subsiteAdminAPI.probeSelfOperatedUpstreamBilling(accountId),
     extractError: (error, fallback) => extractSubsiteErrorMessage(error, fallback, t),
     hiddenColumnsStorageKey: 'subsite-self-operated-account-hidden-columns',

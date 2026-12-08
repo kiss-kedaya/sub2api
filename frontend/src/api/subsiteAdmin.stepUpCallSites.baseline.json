@@ -35,6 +35,8 @@
     "DELETE /subsite-admin/self-operated/groups/${id} :: src/api/subsiteAdmin.ts#deleteSelfOperatedGroup",
     "DELETE /subsite-admin/users/${userId}/affiliate-rate :: src/api/subsiteAdmin.ts#deleteUserAffiliateRate",
     "DELETE /subsite-admin/users/${id}/group-rates/${groupId} :: src/api/subsiteAdmin.ts#deleteUserGroupRate",
+    "POST /subsite-admin/self-operated/accounts/upstream-request-id-header/detect-preview :: src/api/subsiteAdmin.ts#detectSelfOperatedAccountUpstreamRequestIdHeaderPreview",
+    "POST /subsite-admin/self-operated/accounts/${accountId}/upstream-request-id-header/detect :: src/api/subsiteAdmin.ts#detectSelfOperatedAccountUpstreamRequestIdHeader",
     "POST /subsite-admin/users/${id}/disable-and-reclaim :: src/api/subsiteAdmin.ts#disableUserAndReclaim",
     "POST /subsite-admin/users/${id}/api-keys/${keyId}/disable :: src/api/subsiteAdmin.ts#disableUserApiKey",
     "POST /subsite-admin/self-operated/accounts/${id}/duplicate :: src/api/subsiteAdmin.ts#duplicateSelfOperatedAccount",

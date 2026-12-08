@@ -1,4 +1,6 @@
 import type {
+  DetectUpstreamRequestIdHeaderPreviewParams,
+  DetectUpstreamRequestIdHeaderResult,
   SyncUpstreamModelsResult,
   SyncUpstreamPreviewParams,
 } from '@/api/admin/accounts'
@@ -191,6 +193,10 @@ export interface AccountFormAdapter {
   updateAccount: (id: number, payload: Record<string, unknown>) => Promise<Account>
   syncUpstreamModels?: (accountId: number) => Promise<SyncUpstreamModelsResult>
   syncUpstreamModelsPreview?: (params: SyncUpstreamPreviewParams) => Promise<SyncUpstreamModelsResult>
+  detectUpstreamRequestIdHeader?: (accountId: number) => Promise<DetectUpstreamRequestIdHeaderResult>
+  detectUpstreamRequestIdHeaderPreview?: (
+    params: DetectUpstreamRequestIdHeaderPreviewParams,
+  ) => Promise<DetectUpstreamRequestIdHeaderResult>
   probeUpstreamBilling?: (accountId: number) => Promise<UpstreamBillingProbeResult | void>
   checkMixedChannelRisk?: (req: CheckMixedChannelRequest) => Promise<CheckMixedChannelResponse>
   getAntigravityDefaultMappings?: () => Promise<{ from: string; to: string }[]>

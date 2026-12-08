@@ -759,10 +759,20 @@ export default {
       upstreamRequestIdHeader: 'Upstream ID',
       upstreamRequestIdHeaderPlaceholder: 'Leave empty to record nothing',
       upstreamRequestIdHeaderHelp: {
-        intro: 'Name of the response header in which the direct upstream declares its request ID. The value is recorded in the "Upstream ID" column of the usage log; leave empty to record nothing.',
-        examplesTitle: 'Common values',
+        intro: 'Name of the response header in which the direct upstream declares its request ID (case-insensitive, e.g. x-client-request-id and X-Client-Request-ID both match). The value is recorded in the "Upstream ID" column of the usage log; leave empty to record nothing.',
+        examplesTitle: 'Common values (click to fill)',
         sub2apiNote: 'Matches the request ID column of its usage log',
         official: '{platform} official API'
+      },
+      upstreamRequestIdHeaderDetect: {
+        button: 'Auto-detect',
+        detecting: 'Detecting...',
+        clickToFill: 'Click to fill this header name',
+        found: 'Detected and filled {header} (HTTP {status})',
+        candidatesLabel: 'All matches',
+        notFound: 'Upstream responded (HTTP {status}), but no known request ID header was found. Enter it manually.',
+        notFoundNeedKey: 'Upstream responded (HTTP {status}), but no known request ID header was found. If the upstream requires auth, enter the API Key and retry.',
+        failed: 'Auto-detect failed. Check the upstream URL, network, or proxy settings.'
       },
       // OpenAI specific hints
       openai: {

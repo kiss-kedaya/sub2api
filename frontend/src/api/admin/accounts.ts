@@ -704,6 +704,54 @@ export async function syncUpstreamModelsPreview(params: SyncUpstreamPreviewParam
   return data
 }
 
+export interface UpstreamRequestIdHeaderCandidate {
+  header: string
+  source: 'known' | 'heuristic' | string
+}
+
+export interface DetectUpstreamRequestIdHeaderResult {
+  detected_header: string
+  candidates: UpstreamRequestIdHeaderCandidate[]
+  status_code: number
+  found: boolean
+}
+
+export interface DetectUpstreamRequestIdHeaderPreviewParams {
+  platform: string
+  type: string
+  base_url?: string
+  account_id?: string
+  api_key?: string
+  api_protocol?: string
+  api_base_urls?: Record<string, string>
+  account_mode?: string
+  anthropic_apikey_auth_scheme?: string
+  proxy_id?: number | null
+}
+
+/**
+ * Auto-detect upstream request ID header name from a saved account's live upstream response headers.
+ */
+export async function detectUpstreamRequestIdHeader(id: number): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    `/admin/accounts/${id}/upstream-request-id-header/detect`
+  )
+  return data
+}
+
+/**
+ * Auto-detect upstream request ID header name using unsaved form credentials (create/edit preview).
+ */
+export async function detectUpstreamRequestIdHeaderPreview(
+  params: DetectUpstreamRequestIdHeaderPreviewParams
+): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    '/admin/accounts/upstream-request-id-header/detect-preview',
+    params
+  )
+  return data
+}
+
 export interface CRSPreviewAccount {
   crs_account_id: string
   kind: string
@@ -1193,6 +1241,8 @@ export const accountsAPI = {
   getAvailableModels,
   syncUpstreamModels,
   syncUpstreamModelsPreview,
+  detectUpstreamRequestIdHeader,
+  detectUpstreamRequestIdHeaderPreview,
   generateAuthUrl,
   exchangeCode,
   refreshOpenAIToken,

@@ -8,6 +8,8 @@ import { apiClient, buildApiUrl } from './client'
 import { SILENT_STEP_UP } from './silentStepUp'
 import type {
   AccountUpstreamBillingRatesWithEtagResult,
+  DetectUpstreamRequestIdHeaderPreviewParams,
+  DetectUpstreamRequestIdHeaderResult,
   SyncUpstreamModelsResult,
   SyncUpstreamPreviewParams
 } from './admin/accounts'
@@ -1689,6 +1691,25 @@ export async function syncSelfOperatedAccountModelsPreview(
   return data
 }
 
+export async function detectSelfOperatedAccountUpstreamRequestIdHeader(
+  accountId: number,
+): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    `/subsite-admin/self-operated/accounts/${accountId}/upstream-request-id-header/detect`,
+  )
+  return data
+}
+
+export async function detectSelfOperatedAccountUpstreamRequestIdHeaderPreview(
+  params: DetectUpstreamRequestIdHeaderPreviewParams,
+): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    '/subsite-admin/self-operated/accounts/upstream-request-id-header/detect-preview',
+    params,
+  )
+  return data
+}
+
 export interface SubsiteUpstreamBillingProbeConfigRequest {
   enabled: boolean
   rate_sync_enabled?: boolean
@@ -2617,6 +2638,8 @@ export const subsiteAdminAPI = {
   getSelfOperatedAccountModels,
   syncSelfOperatedAccountModels,
   syncSelfOperatedAccountModelsPreview,
+  detectSelfOperatedAccountUpstreamRequestIdHeader,
+  detectSelfOperatedAccountUpstreamRequestIdHeaderPreview,
   setSelfOperatedUpstreamBillingProbeConfig,
   probeSelfOperatedUpstreamBilling,
   probeSelfOperatedUpstreamBillingBatch,

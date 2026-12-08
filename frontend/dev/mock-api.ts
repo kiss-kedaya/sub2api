@@ -3640,6 +3640,41 @@ export function createMockApi(now = new Date()) {
         if (!Array.isArray(body.account_ids) || body.account_ids.some(id => !Number.isSafeInteger(id))) throw new PreviewError(422, '无效的账号列表')
         return { stats: Object.fromEntries(body.account_ids.map(id => [String(id), data.todayStatsByAccount[String(id)] ?? { requests: 0, tokens: 0, cost: 0 }])) }
       }
+      if (method === 'POST' && path === '/api/v1/admin/accounts/upstream-request-id-header/detect-preview') {
+        const baseUrl = typeof body.base_url === 'string' ? body.base_url.trim().toLowerCase() : ''
+        if (baseUrl.includes('oneapi') || baseUrl.includes('newapi')) {
+          return {
+            detected_header: 'X-Oneapi-Request-Id',
+            candidates: [
+              { header: 'X-Oneapi-Request-Id', source: 'known' },
+              { header: 'x-request-id', source: 'known' },
+            ],
+            status_code: 200,
+            found: true,
+          }
+        }
+        return {
+          detected_header: 'X-Client-Request-ID',
+          candidates: [
+            { header: 'X-Client-Request-ID', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
+          ],
+          status_code: 200,
+          found: true,
+        }
+      }
+      const adminDetectReqIdMatch = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/upstream-request-id-header\/detect$/)
+      if (method === 'POST' && adminDetectReqIdMatch) {
+        return {
+          detected_header: 'X-Client-Request-ID',
+          candidates: [
+            { header: 'X-Client-Request-ID', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
+          ],
+          status_code: 200,
+          found: true,
+        }
+      }
       if (method === 'POST' && path === '/api/v1/admin/user-attributes/batch') {
         if (!Array.isArray(body.user_ids) || body.user_ids.some(id => !Number.isSafeInteger(id))) throw new PreviewError(422, '无效的用户列表')
         return { attributes: Object.fromEntries(body.user_ids.map(id => [String(id), {}])) }

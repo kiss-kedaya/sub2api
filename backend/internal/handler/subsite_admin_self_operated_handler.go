@@ -1099,6 +1099,65 @@ func (h *SubsiteAdminHandler) SyncSelfOperatedAccountUpstreamModelsPreview(c *gi
 	response.Success(c, catalog)
 }
 
+// DetectSelfOperatedAccountUpstreamRequestIDHeader POST /api/v1/subsite-admin/self-operated/accounts/:id/upstream-request-id-header/detect
+func (h *SubsiteAdminHandler) DetectSelfOperatedAccountUpstreamRequestIDHeader(c *gin.Context) {
+	middleware2.SkipAudit(c)
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	accountID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	result, err := h.consoleSvc.DetectOwnerSelfOperatedAccountUpstreamRequestIDHeader(c.Request.Context(), subsite, accountID)
+	if err != nil {
+		respondSubsiteUpstreamModelSyncError(c, "subsite_detect_upstream_request_id_header_failed", subsite.ID, accountID, "", err)
+		return
+	}
+	response.Success(c, result)
+}
+
+// DetectSelfOperatedAccountUpstreamRequestIDHeaderPreview POST /api/v1/subsite-admin/self-operated/accounts/upstream-request-id-header/detect-preview
+func (h *SubsiteAdminHandler) DetectSelfOperatedAccountUpstreamRequestIDHeaderPreview(c *gin.Context) {
+	middleware2.SkipAudit(c)
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Platform                  string            `json:"platform" binding:"required"`
+		Type                      string            `json:"type" binding:"required"`
+		BaseURL                   string            `json:"base_url"`
+		AccountID                 string            `json:"account_id"`
+		APIKey                    string            `json:"api_key"`
+		APIProtocol               string            `json:"api_protocol"`
+		APIBaseURLs               map[string]string `json:"api_base_urls"`
+		AccountMode               string            `json:"account_mode"`
+		AnthropicAPIKeyAuthScheme string            `json:"anthropic_apikey_auth_scheme"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	result, err := h.consoleSvc.PreviewOwnerSelfOperatedAccountUpstreamRequestIDHeader(c.Request.Context(), subsite, service.SubsiteUpstreamModelPreviewInput{
+		Platform:                  req.Platform,
+		Type:                      req.Type,
+		BaseURL:                   req.BaseURL,
+		AccountID:                 req.AccountID,
+		APIKey:                    req.APIKey,
+		APIProtocol:               req.APIProtocol,
+		APIBaseURLs:               req.APIBaseURLs,
+		AccountMode:               req.AccountMode,
+		AnthropicAPIKeyAuthScheme: req.AnthropicAPIKeyAuthScheme,
+	})
+	if err != nil {
+		respondSubsiteUpstreamModelSyncError(c, "subsite_detect_upstream_request_id_header_preview_failed", subsite.ID, 0, req.Platform, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 // ProbeSelfOperatedAccountUpstreamBilling POST /api/v1/subsite-admin/self-operated/accounts/:id/upstream-billing-probe
 func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountUpstreamBilling(c *gin.Context) {
 	subsite, actorID, ok := h.requireSubsite(c)

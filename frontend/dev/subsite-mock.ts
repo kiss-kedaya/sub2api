@@ -4934,6 +4934,38 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const platform = String(body.platform || 'anthropic').trim().toLowerCase()
         return { models: clone(platformPreviewModels[platform] ?? [`${platform}-preview`]) }
       }
+      const selfAccDetectReqIdMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/upstream-request-id-header\/detect$/)
+      if (method === 'POST' && selfAccDetectReqIdMatch) {
+        const acc = selfOperatedAccounts.find((a) => a.id === Number(selfAccDetectReqIdMatch[1]))
+        if (!acc) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        return {
+          detected_header: 'X-Client-Request-ID',
+          candidates: [
+            { header: 'X-Client-Request-ID', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
+          ],
+          status_code: 200,
+          found: true,
+        }
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/self-operated/accounts/upstream-request-id-header/detect-preview') {
+        const rawBaseUrl = typeof body.base_url === 'string' ? body.base_url : ''
+        if (rawBaseUrl.trim()) assertSubsitePublicOutboundTarget(rawBaseUrl)
+        if (body.api_base_urls && typeof body.api_base_urls === 'object' && !Array.isArray(body.api_base_urls)) {
+          for (const val of Object.values(body.api_base_urls as Record<string, unknown>)) {
+            if (typeof val === 'string' && val.trim()) assertSubsitePublicOutboundTarget(val)
+          }
+        }
+        return {
+          detected_header: 'X-Oneapi-Request-Id',
+          candidates: [
+            { header: 'X-Oneapi-Request-Id', source: 'known' },
+            { header: 'x-request-id', source: 'known' },
+          ],
+          status_code: 200,
+          found: true,
+        }
+      }
       if (method === 'GET' && path === '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates') {
         const search = (query.get('search') || '').trim().slice(0, 100).toLowerCase()
         const platform = (query.get('platform') || '').trim().toLowerCase()
