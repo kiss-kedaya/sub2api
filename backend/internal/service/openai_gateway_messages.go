@@ -1139,7 +1139,15 @@ func applyCompatIncompleteUsage(c *gin.Context, usage *OpenAIUsage, in compatInc
 			filledOutput = clamped
 		}
 	}
-	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
+	// Non-client upstream context cancellation with zero output (including streams
+	// that only emitted a keepalive/ping frame) must stay free instead of charging
+	// estimated input tokens; genuine client disconnects keep input estimation.
+	zeroOutputNonClientCancel := !in.ClientGone &&
+		errors.Is(in.Cause, ErrUpstreamContextCanceled) &&
+		filledOutput == 0 &&
+		usage.OutputTokens == 0 &&
+		usage.ImageOutputTokens == 0
+	if !zeroOutputNonClientCancel && usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
 		usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
 		if estimatedInput > 0 {
 			split := splitOpenAIIncompleteInput(estimatedInput)

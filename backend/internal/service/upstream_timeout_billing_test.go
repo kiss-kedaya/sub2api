@@ -953,4 +953,47 @@ func TestOpenAIGateway_NativeAnthropicStream_PreOutputUpstreamCancelFailsOverAnd
 		require.True(t, res.ClientDisconnect)
 		require.Greater(t, res.Usage.InputTokens, 0)
 	})
+
+	t.Run("ping-only upstream cancel stays free without estimated input billing", func(t *testing.T) {
+		body := []byte(`{"model":"deepseek-v4","stream":true,"messages":[{"role":"user","content":"` + strings.Repeat("hello ", 60) + `"}]}`)
+		c, _ := newOpenAIPartialUsageContext(t, body)
+		stashCompatUpstreamRequestBody(c, account, body)
+
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body: &timeoutErrReader{
+				payload: []byte("event: ping\ndata: {\"type\":\"ping\"}\n\n"),
+				err:     context.Canceled,
+			},
+		}
+
+		res, err := svc.handleNativeAnthropicStreamingResponse(context.Background(), resp, c, account, "deepseek-v4", "deepseek-v4", "deepseek-v4", nil, time.Now())
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrUpstreamContextCanceled)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect)
+		require.Zero(t, res.Usage.InputTokens, "ping-only non-client upstream cancel must not bill estimated input")
+		require.Zero(t, res.Usage.OutputTokens)
+	})
+
+	t.Run("empty upstream EOF commits SSE headers before flush", func(t *testing.T) {
+		body := []byte(`{"model":"deepseek-v4","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+		c, rec := newOpenAIPartialUsageContext(t, body)
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}
+
+		_, err := svc.handleNativeAnthropicStreamingResponse(context.Background(), resp, c, account, "deepseek-v4", "deepseek-v4", "deepseek-v4", nil, time.Now())
+		require.Error(t, err)
+		require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+	})
 }

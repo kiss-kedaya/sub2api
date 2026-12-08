@@ -640,6 +640,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				if !sawTerminalEvent {
 					discardOrClosePartialEvent()
 					if !clientDisconnected {
+						commitStreamOutput()
 						flusher.Flush()
 					}
 					return finishIncomplete(fmt.Errorf("stream usage incomplete: missing terminal event"))
