@@ -61,4 +61,62 @@ describe('monitor settings presentation', () => {
     expect(monitor.updateConfig).not.toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('auto-enables a disabled platform when selecting one of its groups', async () => {
+    vi.mocked(monitor.getConfig).mockResolvedValue({
+      ...config(),
+      platforms: [
+        { platform: 'openai', enabled: true, models: [] },
+        { platform: 'deepseek', enabled: false, models: [] },
+      ],
+    })
+    vi.mocked(adminAPI.groups.getAllIncludingInactive).mockResolvedValue([
+      { id: 7, name: 'Demo group', platform: 'openai', status: 'active' },
+      { id: 99, name: 'DS 分组', platform: 'deepseek', status: 'active' },
+    ] as Awaited<ReturnType<typeof adminAPI.groups.getAllIncludingInactive>>)
+
+    const wrapper = await render()
+    wrapper.findAllComponents(UCheckbox).find(box => box.props('label') === 'DS 分组')!.vm.$emit('update:modelValue', true)
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === 'channelMonitorV2.settings.save')!.trigger('click')
+    await flushPromises()
+
+    expect(monitor.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      group_ids: [99],
+      platforms: expect.arrayContaining([
+        expect.objectContaining({ platform: 'deepseek', enabled: true }),
+      ]),
+    }))
+    wrapper.unmount()
+  })
+
+  it('warns when saved selected groups belong to a disabled platform and offers one-click enable', async () => {
+    vi.mocked(monitor.getConfig).mockResolvedValue({
+      ...config(),
+      group_ids: [99],
+      platforms: [
+        { platform: 'openai', enabled: true, models: [] },
+        { platform: 'deepseek', enabled: false, models: [] },
+      ],
+    })
+    vi.mocked(adminAPI.groups.getAllIncludingInactive).mockResolvedValue([
+      { id: 99, name: 'DS 分组', platform: 'deepseek', status: 'active' },
+    ] as Awaited<ReturnType<typeof adminAPI.groups.getAllIncludingInactive>>)
+
+    const wrapper = await render()
+    expect(wrapper.find('[data-testid="monitor-settings-disabled-platform-warning"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="monitor-settings-enable-disabled-platforms"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="monitor-settings-disabled-platform-warning"]').exists()).toBe(false)
+
+    await wrapper.findAll('button').find(button => button.text() === 'channelMonitorV2.settings.save')!.trigger('click')
+    await flushPromises()
+    expect(monitor.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      group_ids: [99],
+      platforms: expect.arrayContaining([
+        expect.objectContaining({ platform: 'deepseek', enabled: true }),
+      ]),
+    }))
+    wrapper.unmount()
+  })
 })

@@ -236,6 +236,40 @@ func TestChannelMonitorV2MatrixSeedsMiniMaxGroupWhenKnownPlatformsEnabled(t *tes
 	require.Equal(t, "MiniMax 官Key", accs[key].groupName)
 }
 
+func TestChannelMonitorV2LoadGroupInfoResolvesCompositePlatformAndNormalizesEnabledPlatforms(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &channelMonitorV2Repository{db: db}
+
+	mock.ExpectQuery(`SELECT g\.id,[\s\S]*WHEN lower\(COALESCE\(NULLIF\(TRIM\(g\.platform\), ''\), 'unknown'\)\) = 'composite'[\s\S]*FROM account_groups ag[\s\S]*FROM groups g[\s\S]*WHERE g\.id = ANY\(\$1\)`).
+		WithArgs(pq.Array([]int64{99, 200})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform"}).
+			AddRow(int64(99), "DeepSeek 官key", "deepseek").
+			AddRow(int64(200), "DS 混合分组", "deepseek"))
+
+	info, err := repo.loadChannelMonitorV2GroupInfo(context.Background(), []int64{99, 200})
+	require.NoError(t, err)
+	require.Equal(t, channelMonitorV2GroupInfo{name: "DeepSeek 官key", platform: "deepseek"}, info[99])
+	require.Equal(t, channelMonitorV2GroupInfo{name: "DS 混合分组", platform: "deepseek"}, info[200])
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: []service.ChannelMonitorV2PlatformConfig{
+			{Platform: " DeepSeek ", Enabled: true},
+		},
+		GroupIDs: []int64{99, 200},
+	}
+	accs := seedChannelMonitorV2MatrixAccumulators(
+		service.ChannelMonitorV2Filter{},
+		cfg,
+		service.ChannelMonitorV2GroupByPlatformGroup,
+		info,
+	)
+	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: service.PlatformDeepseek, groupID: 99})
+	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: service.PlatformDeepseek, groupID: 200})
+}
+
 func TestChannelMonitorV2EmptyRestrictedScopeReturnsEmptyInventory(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

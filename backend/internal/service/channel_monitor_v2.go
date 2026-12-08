@@ -1251,9 +1251,10 @@ func ensureChannelMonitorV2KnownPlatforms(cfg *ChannelMonitorV2Config) {
 		return
 	}
 	seen := make(map[string]struct{}, len(cfg.Platforms))
-	for _, p := range cfg.Platforms {
-		name := strings.ToLower(strings.TrimSpace(p.Platform))
+	for i := range cfg.Platforms {
+		name := strings.ToLower(strings.TrimSpace(cfg.Platforms[i].Platform))
 		if name != "" {
+			cfg.Platforms[i].Platform = name
 			seen[name] = struct{}{}
 		}
 	}
