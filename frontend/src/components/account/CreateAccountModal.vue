@@ -160,6 +160,7 @@
           <label class="mb-1.5 block text-sm font-medium text-default">{{ t('admin.accounts.accountType') }}</label>
           <div class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4" data-tour="account-form-type">
             <UPageCard
+              v-if="formCaps.allowInteractiveOAuth"
               as="button"
               type="button"
               variant="outline"
@@ -221,6 +222,7 @@
           <label class="mb-1.5 block text-sm font-medium text-default">{{ t('admin.accounts.accountType') }}</label>
           <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3" data-tour="account-form-type">
             <UPageCard
+              v-if="formCaps.allowInteractiveOAuth"
               as="button"
               type="button"
               variant="outline"
@@ -267,6 +269,7 @@
           <label class="mb-1.5 block text-sm font-medium text-default">{{ t('admin.accounts.accountType') }}</label>
           <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2" data-tour="account-form-type">
             <UPageCard
+              v-if="formCaps.allowInteractiveOAuth"
               as="button"
               type="button"
               variant="outline"
@@ -367,6 +370,7 @@
           </div>
           <div class="mt-2 grid grid-cols-2 gap-3 lg:grid-cols-3" data-tour="account-form-type">
             <UPageCard
+              v-if="formCaps.allowInteractiveOAuth"
               as="button"
               type="button"
               variant="outline"
@@ -593,6 +597,7 @@
           <label class="mb-1.5 block text-sm font-medium text-default">{{ t('admin.accounts.accountType') }}</label>
           <div class="mt-2 grid grid-cols-2 gap-3">
             <UPageCard
+              v-if="formCaps.allowInteractiveOAuth"
               as="button"
               type="button"
               variant="outline"
@@ -656,7 +661,7 @@
           ></UTextarea>
         </HintFormField>
       </div>
-      <div v-show="showWizardStep(1)" data-wizard-step="1" class="space-y-6">
+      <div v-if="shouldMountWizardStep(1)" v-show="showWizardStep(1)" data-wizard-step="1" class="space-y-6">
         <HintFormField v-if="form.platform === 'antigravity' && antigravityAccountType === 'oauth'" :label="t('admin.accounts.antigravityProjectIdLabel')" :hint="t('admin.accounts.antigravityProjectIdHint')">
           <UInput
             v-model="antigravityProjectId"
@@ -1027,7 +1032,7 @@
           </div>
         </div>
       </div>
-      <div v-show="showWizardStep(2)" data-wizard-step="2" class="space-y-6">
+      <div v-if="shouldMountWizardStep(2)" v-show="showWizardStep(2)" data-wizard-step="2" class="space-y-6">
 
         <!-- Antigravity model restriction (applies to OAuth + Upstream) -->
         <!-- Antigravity 只支持模型映射模式，不支持白名单模式 -->
@@ -1042,6 +1047,8 @@
               :model-value="antigravityMappingFromKeys"
               platform="antigravity"
               :sync-credentials="syncPreviewCredentials"
+              :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+              :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
               @upstream-models="importUpstreamModelsToAntigravityMapping"
             />
   
@@ -1140,6 +1147,8 @@
                 v-model="allowedModels"
                 :platform="form.platform"
                 :sync-credentials="syncPreviewCredentials"
+                :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                 @upstream-models="importUpstreamModelsToMapping"
                 @upstream-synced="upstreamModelsPreviewed = true"
               />
@@ -1159,6 +1168,8 @@
                 :model-value="modelMappingFromKeys"
                 :platform="form.platform"
                 :sync-credentials="syncPreviewCredentials"
+                :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                 @upstream-models="importUpstreamModelsToMapping"
               />
   
@@ -1253,6 +1264,8 @@
                   v-model="allowedModels"
                   :platform="form.platform"
                   :sync-credentials="syncPreviewCredentials"
+                  :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                  :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                   @upstream-models="importUpstreamModelsToMapping"
                   @upstream-synced="upstreamModelsPreviewed = true"
                 />
@@ -1272,6 +1285,8 @@
                   :model-value="modelMappingFromKeys"
                   :platform="form.platform"
                   :sync-credentials="syncPreviewCredentials"
+                  :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                  :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                   @upstream-models="importUpstreamModelsToMapping"
                 />
   
@@ -1361,6 +1376,8 @@
                 v-model="allowedModels"
                 platform="anthropic"
                 :sync-credentials="syncPreviewCredentials"
+                :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                 @upstream-models="importUpstreamModelsToMapping"
                 @upstream-synced="upstreamModelsPreviewed = true"
               />
@@ -1377,6 +1394,8 @@
                 :model-value="modelMappingFromKeys"
                 platform="anthropic"
                 :sync-credentials="syncPreviewCredentials"
+                :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                 @upstream-models="importUpstreamModelsToMapping"
               />
               <div v-for="(mapping, index) in modelMappings" :key="index" class="flex items-center gap-2">
@@ -1473,7 +1492,7 @@
 
         <div class="pt-2">
           <!-- Mixed Scheduling (only for antigravity accounts) -->
-          <div v-if="form.platform === 'antigravity'" class="flex items-center gap-2">
+          <div v-if="form.platform === 'antigravity' && formCaps.allowMixedScheduling" class="flex items-center gap-2">
             <UCheckbox v-model="mixedScheduling" :label="t('admin.accounts.mixedScheduling')" />
             <div class="group relative">
               <span
@@ -1516,12 +1535,13 @@
             v-model="form.group_ids"
             :groups="groups"
             :platform="form.platform"
-            :mixed-scheduling="mixedScheduling"
+            :mixed-scheduling="formCaps.allowMixedScheduling && mixedScheduling"
+            :strict-platform-match="formCaps.strictGroupPlatformMatch"
             data-tour="account-form-groups"
           />
         </div>
       </div>
-      <div v-show="showWizardStep(3)" data-wizard-step="3" class="space-y-6">
+      <div v-if="shouldMountWizardStep(3)" v-show="showWizardStep(3)" data-wizard-step="3" class="space-y-6">
         <SettingPanel>
         <SettingGroup v-if="[(form.platform === 'anthropic' && (form.type === 'apikey' || form.type === 'bedrock')), supportsAccountQuota(form.type), form.type === 'cloudflare'].some(Boolean)" :title="t('admin.accounts.formSections.limits')">
 
@@ -1535,7 +1555,7 @@
             :totalLimit="editQuotaLimit"
             :dailyLimit="editQuotaDailyLimit"
             :weeklyLimit="editQuotaWeeklyLimit"
-            :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
+            :quotaNotifyGlobalEnabled="formCaps.allowQuotaNotify && quotaNotifyGlobalEnabled"
             :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
             :quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold"
             :quotaNotifyDailyThresholdType="quotaNotifyState.daily.thresholdType"
@@ -1582,7 +1602,7 @@
             :totalLimit="editQuotaLimit"
             :dailyLimit="editQuotaDailyLimit"
             :weeklyLimit="editQuotaWeeklyLimit"
-            :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
+            :quotaNotifyGlobalEnabled="formCaps.allowQuotaNotify && quotaNotifyGlobalEnabled"
             :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
             :quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold"
             :quotaNotifyDailyThresholdType="quotaNotifyState.daily.thresholdType"
@@ -1861,7 +1881,7 @@
 
         <h4 class="pt-2 text-sm font-semibold text-highlighted">{{ t('admin.accounts.formSections.network') }}</h4>
 
-        <div>
+        <div v-if="formCaps.allowProxy">
           <div class="mb-1 flex items-center gap-2">
             <label class="block text-sm font-medium text-default">{{ t('admin.accounts.proxy') }}</label>
           </div>
@@ -1874,8 +1894,8 @@
           :type="form.type"
         />
 
-        <UCollapsible :unmount-on-hide="false">
-          <UButton type="button" color="neutral" variant="ghost" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-lucide-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" />
+        <UCollapsible>
+          <UButton type="button" color="neutral" variant="ghost" data-testid="create-advanced-options-toggle" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-lucide-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" />
           <template #content>
             <div class="grid min-w-0 gap-[18px] pt-4">
               <SettingGroup :title="t('admin.accounts.formSections.scheduling')">
@@ -2103,7 +2123,7 @@
               </div>
 
               <!-- Anthropic API Key: Web Search Emulation (hidden when global disabled) -->
-              <div v-if="form.platform === 'anthropic' && accountCategory === 'apikey' && webSearchGlobalEnabled">
+              <div v-if="form.platform === 'anthropic' && accountCategory === 'apikey' && formCaps.allowWebSearchEmulation && webSearchGlobalEnabled">
                 <SettingRow
                   :label="t('admin.accounts.anthropic.webSearchEmulation')"
                   :hint="t('admin.accounts.anthropic.webSearchEmulationDesc')"
@@ -2488,6 +2508,7 @@
 
                 <!-- TLS Fingerprint -->
                 <SettingRow
+                  v-if="formCaps.allowTLSFingerprint"
                   :label="t('admin.accounts.quotaControl.tlsFingerprint.label')"
                   :hint="t('admin.accounts.quotaControl.tlsFingerprint.hint')"
                   :on="tlsFingerprintEnabled"
@@ -2571,7 +2592,7 @@
         </UCollapsible>
         </SettingPanel>
       </div>
-      <div v-show="showWizardStep(4)" data-wizard-step="4" class="space-y-4">
+      <div v-if="shouldMountWizardStep(4)" v-show="showWizardStep(4)" data-wizard-step="4" class="space-y-4">
         <p class="text-sm text-muted">{{ t('admin.accounts.wizard.confirmHint') }}</p>
         <dl class="divide-y divide-default rounded-md border border-default">
           <div v-for="row in wizardSummary" :key="row.label" class="flex items-start justify-between gap-4 px-3 py-2 text-sm">
@@ -2648,13 +2669,27 @@
           {{ t('common.next') }}
         </UButton>
         <UButton
+          v-if="formCaps.allowSaveAndTest && !isOAuthFlow"
+          v-show="wizardOnLastStep || wizardShowsAll"
+          color="primary"
+          variant="soft"
+          icon="i-lucide-play"
+          type="button"
+          :disabled="submitting"
+          :loading="submitting && pendingSaveAndTest"
+          data-testid="create-account-save-and-test"
+          @click="handleSaveAndTestClick"
+        >
+          {{ t('admin.accounts.saveAndTest') }}
+        </UButton>
+        <UButton
           v-show="wizardOnLastStep || wizardShowsAll"
           color="primary"
           variant="solid"
           type="submit"
           form="create-account-form"
           :disabled="submitting"
-          data-tour="account-form-submit" :loading="submitting"
+          data-tour="account-form-submit" :loading="submitting && !pendingSaveAndTest"
         >
           {{
             isOAuthFlow
@@ -2767,12 +2802,27 @@
         <p class="mb-4 text-xs text-warning">
           {{ t('admin.accounts.gemini.quotaPolicy.note') }}
         </p>
-        <div class="overflow-x-auto">
-          <UTable
-            :data="geminiQuotaPolicyRows"
-            :columns="geminiQuotaPolicyColumns"
-            :ui="{ th: 'px-3 py-2 text-xs font-medium text-toned', td: 'px-3 py-2 text-xs text-toned whitespace-normal' }"
-          />
+        <div class="overflow-x-auto rounded-lg border border-default">
+          <table class="w-full border-collapse text-left text-xs">
+            <thead class="border-b border-default bg-elevated/60">
+              <tr>
+                <th
+                  v-for="col in geminiQuotaPolicyColumns"
+                  :key="col.accessorKey"
+                  class="px-3 py-2 font-medium text-toned"
+                >
+                  {{ col.header }}
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-default">
+              <tr v-for="(row, rowIdx) in geminiQuotaPolicyRows" :key="rowIdx">
+                <td class="px-3 py-2 font-medium text-highlighted whitespace-normal">{{ row.channel }}</td>
+                <td class="px-3 py-2 text-toned whitespace-normal">{{ row.account }}</td>
+                <td class="px-3 py-2 text-toned whitespace-normal">{{ row.limits }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <div class="mt-4 flex flex-wrap gap-3">
           <a
@@ -2856,7 +2906,7 @@ import CopilotSDKFields from '@/components/account/CopilotSDKFields.vue'
 import GeminiCacheAccountFields from '@/components/account/GeminiCacheAccountFields.vue'
 import { readGeminiCacheSettings, applyGeminiCacheSettings } from '@/components/account/geminiCacheSettings'
 
-import { ref, reactive, computed, watch, nextTick } from 'vue'
+import { ref, reactive, computed, watch, nextTick, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 
@@ -2866,11 +2916,15 @@ import {
   getModelsByPlatform,
   commonErrorCodes,
   buildModelMappingObject,
-  fetchAntigravityDefaultMappings,
   mergeUpstreamIdentityMappings,
   isValidWildcardPattern
 } from '@/composables/useModelWhitelist'
 import { adminAPI } from '@/api/admin'
+import {
+  createAdminAccountFormAdapter,
+  resolveAccountFormCapabilities,
+  type AccountFormAdapter
+} from '@/components/admin/account/accountAdapter'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import {
@@ -2883,8 +2937,10 @@ import { useGeminiOAuth } from '@/composables/useGeminiOAuth'
 import { useAntigravityOAuth } from '@/composables/useAntigravityOAuth'
 import { useGrokOAuth } from '@/composables/useGrokOAuth'
 import type {
+  Account,
   Proxy,
   AdminGroup,
+  Group,
   AccountPlatform,
   AccountType,
   CheckMixedChannelResponse,
@@ -2956,7 +3012,8 @@ import {
   resolveOpenAIWSModeConcurrencyHintKey,
   type OpenAIWSMode
 } from '@/utils/openaiWsMode'
-import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
+const loadOAuthAuthorizationFlow = () => import('./OAuthAuthorizationFlow.vue')
+const OAuthAuthorizationFlow = defineAsyncComponent(loadOAuthAuthorizationFlow)
 import { getActivePinia } from 'pinia'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { confirm } from '@/composables/useConfirmation'
@@ -3076,20 +3133,32 @@ const apiKeyValuePlaceholder = computed(() => {
 
 interface Props {
   show: boolean
-  proxies: Proxy[]
-  groups: AdminGroup[]
+  proxies?: Proxy[]
+  groups: (AdminGroup | (Group & { account_count?: number }))[]
+  adapter?: AccountFormAdapter
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  proxies: () => [],
+})
 const emit = defineEmits<{
   close: []
-  created: []
+  created: [account?: Account]
+  'created-and-test': [account: Account]
 }>()
+
+const defaultAdminAdapter = createAdminAccountFormAdapter()
+const activeAdapter = computed<AccountFormAdapter>(() => props.adapter ?? defaultAdminAdapter)
+const formCaps = computed(() => resolveAccountFormCapabilities(activeAdapter.value))
+const pendingSaveAndTest = ref(false)
+const defaultAccountCategory = () => (formCaps.value.allowInteractiveOAuth ? 'oauth-based' : 'apikey')
+const defaultAntigravityAccountType = (): 'oauth' | 'upstream' =>
+  formCaps.value.allowInteractiveOAuth ? 'oauth' : 'upstream'
 
 const appStore = useAppStore()
 
 const hideAccountLongContextBilling = computed(() => {
-  return allSelectedGroupsEnableLongContextPricing(form.group_ids, props.groups)
+  return allSelectedGroupsEnableLongContextPricing(form.group_ids, props.groups as AdminGroup[])
 })
 
 // OAuth composables
@@ -3150,8 +3219,10 @@ interface TempUnschedRuleForm {
 
 // State
 const step = ref(1)
+const wizardStep = ref(0)
+const wizardVisitedSteps = reactive(new Set<number>([0]))
 const submitting = ref(false)
-const accountCategory = ref<'oauth-based' | 'apikey' | 'cloudflare' | 'bedrock' | 'service_account'>('oauth-based') // UI selection for account category
+const accountCategory = ref<'oauth-based' | 'apikey' | 'cloudflare' | 'bedrock' | 'service_account'>(defaultAccountCategory()) // UI selection for account category
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 const apiKeyBaseUrl = ref('https://api.anthropic.com')
 const apiKeyValue = ref('')
@@ -3475,15 +3546,22 @@ const {
   writeToExtra: writeQuotaNotifyToExtra,
 } = useQuotaNotifyState()
 
-// Load global feature states once
-adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
-  webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
-}).catch(() => { webSearchGlobalEnabled.value = false })
+// Load global feature states once (gated by adapter capabilities so subsite never calls /admin/settings/*)
+if (formCaps.value.allowWebSearchEmulation && activeAdapter.value.getWebSearchEmulationEnabled) {
+  activeAdapter.value
+    .getWebSearchEmulationEnabled()
+    .then(enabled => {
+      webSearchGlobalEnabled.value = enabled === true
+    })
+    .catch(() => { webSearchGlobalEnabled.value = false })
+}
 
-loadQuotaNotifyGlobal()
+if (formCaps.value.allowQuotaNotify && activeAdapter.value.getQuotaNotifyGlobalEnabled) {
+  loadQuotaNotifyGlobal(activeAdapter.value.getQuotaNotifyGlobalEnabled)
+}
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
-const antigravityAccountType = ref<'oauth' | 'upstream'>('oauth') // For antigravity: oauth or upstream
+const antigravityAccountType = ref<'oauth' | 'upstream'>(defaultAntigravityAccountType()) // For antigravity: oauth or upstream
 const antigravityProjectId = ref('')
 const upstreamBaseUrl = ref('') // For upstream type: base URL
 const upstreamApiKey = ref('') // For upstream type: API key
@@ -3735,7 +3813,7 @@ const form = reactive({
   name: '',
   notes: '',
   platform: 'anthropic' as AccountPlatform,
-  type: 'oauth' as AccountType, // Will be 'oauth', 'setup-token', or 'apikey'
+  type: (formCaps.value.allowInteractiveOAuth ? 'oauth' : 'apikey') as AccountType, // Will be 'oauth', 'setup-token', or 'apikey'
   credentials: {} as Record<string, unknown>,
   proxy_id: null as number | null,
   concurrency: 10,
@@ -3748,6 +3826,9 @@ const form = reactive({
 
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
+  if (!formCaps.value.allowInteractiveOAuth) {
+    return false
+  }
   // Antigravity upstream 类型不需要 OAuth 流程
   if (form.platform === 'antigravity' && antigravityAccountType.value === 'upstream') {
     return false
@@ -3758,6 +3839,15 @@ const isOAuthFlow = computed(() => {
   }
   return accountCategory.value === 'oauth-based'
 })
+
+watch(
+  [() => props.show, isOAuthFlow],
+  ([open, oauthActive]) => {
+    if (open && oauthActive && formCaps.value.allowInteractiveOAuth) {
+      void loadOAuthAuthorizationFlow().catch(() => {})
+    }
+  },
+)
 
 const isGrokSSOInputMethod = computed(() => form.platform === 'grok' && oauthFlowRef.value?.inputMethod === 'sso_cookie')
 
@@ -3790,32 +3880,52 @@ const canExchangeCode = computed(() => {
 })
 
 // Watchers
+const loadAntigravityDefaultMappingsForForm = () => {
+  const fetcher = activeAdapter.value.getAntigravityDefaultMappings
+  if (!fetcher) {
+    antigravityModelMappings.value = []
+    return
+  }
+  fetcher()
+    .then(mappings => {
+      antigravityModelMappings.value = [...mappings]
+    })
+    .catch(() => {
+      antigravityModelMappings.value = []
+    })
+}
+
 watch(
   () => props.show,
-  (newVal) => {
+  (newVal, oldVal) => {
     if (newVal) {
-      // Load TLS fingerprint profiles
-      adminAPI.tlsFingerprintProfiles.list()
-        .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
-        .catch(() => { tlsFingerprintProfiles.value = [] })
+      pendingSaveAndTest.value = false
+      // Load TLS fingerprint profiles only when permitted by adapter
+      if (formCaps.value.allowTLSFingerprint && activeAdapter.value.listTlsFingerprintProfiles) {
+        activeAdapter.value
+          .listTlsFingerprintProfiles()
+          .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
+          .catch(() => { tlsFingerprintProfiles.value = [] })
+      } else {
+        tlsFingerprintProfiles.value = []
+      }
       // Modal opened - fill related models
       allowedModels.value = [...getModelsByPlatform(form.platform)]
       // Antigravity: 默认使用映射模式并填充默认映射
       if (form.platform === 'antigravity') {
         antigravityModelRestrictionMode.value = 'mapping'
-        fetchAntigravityDefaultMappings().then(mappings => {
-          antigravityModelMappings.value = [...mappings]
-        })
+        loadAntigravityDefaultMappingsForForm()
         antigravityWhitelistModels.value = []
       } else {
         antigravityWhitelistModels.value = []
         antigravityModelMappings.value = []
         antigravityModelRestrictionMode.value = 'mapping'
       }
-    } else {
+    } else if (oldVal) {
       resetForm()
     }
-  }
+  },
+  { immediate: true }
 )
 
 // Sync form.type based on accountCategory, addMethod, and platform-specific type
@@ -3882,12 +3992,10 @@ watch(
     // Antigravity: 默认使用映射模式并填充默认映射
     if (newPlatform === 'antigravity') {
       antigravityModelRestrictionMode.value = 'mapping'
-      fetchAntigravityDefaultMappings().then(mappings => {
-        antigravityModelMappings.value = [...mappings]
-      })
+      loadAntigravityDefaultMappingsForForm()
       antigravityWhitelistModels.value = []
-      accountCategory.value = 'oauth-based'
-      antigravityAccountType.value = 'oauth'
+      accountCategory.value = defaultAccountCategory()
+      antigravityAccountType.value = defaultAntigravityAccountType()
     } else {
       allowOverages.value = false
       antigravityProjectId.value = ''
@@ -3896,17 +4004,17 @@ watch(
       antigravityModelRestrictionMode.value = 'mapping'
     }
     if (newPlatform === 'grok') {
-      accountCategory.value = 'oauth-based'
+      accountCategory.value = defaultAccountCategory()
       addMethod.value = 'oauth'
       modelRestrictionMode.value = 'mapping'
       form.concurrency = 1
       form.load_factor = null
     }
     if (newPlatform !== 'gemini' && newPlatform !== 'anthropic' && accountCategory.value === 'service_account') {
-      accountCategory.value = 'oauth-based'
+      accountCategory.value = defaultAccountCategory()
     }
     if (newPlatform !== 'anthropic' && accountCategory.value === 'bedrock') {
-      accountCategory.value = 'oauth-based'
+      accountCategory.value = defaultAccountCategory()
     }
     if (newPlatform !== 'openai' && accountCategory.value === 'cloudflare') {
       accountCategory.value = 'apikey'
@@ -3978,7 +4086,7 @@ watch(
 watch(
   [() => props.show, () => form.platform, accountCategory],
   async ([show, platform, category]) => {
-    if (!show || platform !== 'gemini' || category !== 'oauth-based') {
+    if (!show || !formCaps.value.allowInteractiveOAuth || platform !== 'gemini' || category !== 'oauth-based') {
       geminiAIStudioOAuthEnabled.value = false
       return
     }
@@ -4249,6 +4357,9 @@ const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccoun
 }
 
 const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<void>): Promise<boolean> => {
+  if (!formCaps.value.allowMixedScheduling || !activeAdapter.value.checkMixedChannelRisk) {
+    return true
+  }
   if (!needsMixedChannelCheck(form.platform)) {
     return true
   }
@@ -4257,7 +4368,7 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
   }
 
   try {
-    const result = await adminAPI.accounts.checkMixedChannelRisk({
+    const result = await activeAdapter.value.checkMixedChannelRisk({
       platform: form.platform,
       group_ids: form.group_ids
     })
@@ -4273,15 +4384,32 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
     })
     return false
   } catch (error: any) {
-    appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    const msg = activeAdapter.value.extractError
+      ? activeAdapter.value.extractError(error, t('admin.accounts.failedToCreate'))
+      : (error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    appStore.showError(msg)
     return false
+  }
+}
+
+const handleSaveAndTestClick = () => {
+  pendingSaveAndTest.value = true
+  if (createFormRef.value) {
+    createFormRef.value.requestSubmit?.()
+    if (typeof createFormRef.value.requestSubmit !== 'function') {
+      void handleSubmit()
+    }
+  } else {
+    void handleSubmit()
   }
 }
 
 const submitCreateAccount = async (payload: CreateAccountRequest) => {
   submitting.value = true
+  const shouldOpenTest = pendingSaveAndTest.value
   try {
-    const account = await adminAPI.accounts.create(withAntigravityConfirmFlag(payload))
+    const requestPayload = formCaps.value.allowProxy ? payload : { ...payload, proxy_id: undefined }
+    const account = await activeAdapter.value.createAccount(withAntigravityConfirmFlag(requestPayload))
     const modelMapping = payload.credentials.model_mapping
     const hasConcreteMappedTarget = payload.type === 'apikey' &&
       typeof modelMapping === 'object' &&
@@ -4289,9 +4417,9 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       Object.values(modelMapping).some((target) =>
         typeof target === 'string' && target.trim() !== '' && !target.includes('*')
       )
-    if (upstreamModelsPreviewed.value || hasConcreteMappedTarget) {
+    if ((upstreamModelsPreviewed.value || hasConcreteMappedTarget) && activeAdapter.value.syncUpstreamModels) {
       try {
-        const result = await adminAPI.accounts.syncUpstreamModels(account.id)
+        const result = await activeAdapter.value.syncUpstreamModels(account.id)
         const warnings = result.warnings ?? []
         if (warnings.some(warning => warning.code === 'upstream_model_metadata_incomplete')) {
           appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataIncomplete'))
@@ -4304,19 +4432,29 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
     }
     if (
       payload.type === 'apikey' &&
-      payload.upstream_billing_probe_enabled === true
+      payload.upstream_billing_probe_enabled === true &&
+      activeAdapter.value.probeUpstreamBilling
     ) {
       try {
-        await adminAPI.accounts.probeUpstreamBilling(account.id)
+        await activeAdapter.value.probeUpstreamBilling(account.id)
       } catch {
         appStore.showWarning(t('admin.accounts.upstreamBilling.probeFailed'))
       }
     }
     appStore.showSuccess(t('admin.accounts.accountCreated'))
-    emit('created')
+    if (shouldOpenTest && account) {
+      emit('created-and-test', account)
+    } else {
+      emit('created', account)
+    }
     handleClose()
   } catch (error: any) {
-    if (error.response?.status === 409 && error.response?.data?.error === 'mixed_channel_warning' && needsMixedChannelCheck(form.platform)) {
+    if (
+      formCaps.value.allowMixedScheduling &&
+      error.response?.status === 409 &&
+      error.response?.data?.error === 'mixed_channel_warning' &&
+      needsMixedChannelCheck(form.platform)
+    ) {
       openMixedChannelDialog({
         message: error.response?.data?.message,
         onConfirm: async () => {
@@ -4326,8 +4464,12 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       })
       return
     }
-    appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    const msg = activeAdapter.value.extractError
+      ? activeAdapter.value.extractError(error, t('admin.accounts.failedToCreate'))
+      : (error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    appStore.showError(msg)
   } finally {
+    pendingSaveAndTest.value = false
     submitting.value = false
   }
 }
@@ -4335,10 +4477,13 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 // Methods
 const resetForm = () => {
   step.value = 1
+  pendingSaveAndTest.value = false
+  wizardVisitedSteps.clear()
+  wizardVisitedSteps.add(0)
   form.name = ''
   form.notes = ''
   form.platform = 'anthropic'
-  form.type = 'oauth'
+  form.type = formCaps.value.allowInteractiveOAuth ? 'oauth' : 'apikey'
   copilotSDKEnabled.value = false
   form.credentials = {}
   geminiCacheSettings.value = readGeminiCacheSettings()
@@ -4349,7 +4494,7 @@ const resetForm = () => {
   form.rate_multiplier = 1
   form.group_ids = []
   form.expires_at = null
-  accountCategory.value = 'oauth-based'
+  accountCategory.value = defaultAccountCategory()
   addMethod.value = 'oauth'
   geminiUseCustomProtocol.value = false
   accountMode.value = 'payg'
@@ -4378,9 +4523,7 @@ const resetForm = () => {
 
   antigravityModelRestrictionMode.value = 'mapping'
   antigravityWhitelistModels.value = []
-  fetchAntigravityDefaultMappings().then(mappings => {
-    antigravityModelMappings.value = [...mappings]
-  })
+  loadAntigravityDefaultMappingsForForm()
   poolModeEnabled.value = false
   poolModeRetryCount.value = DEFAULT_POOL_MODE_RETRY_COUNT
   poolModeRetryStatusCodesInput.value = ''
@@ -4430,7 +4573,7 @@ const resetForm = () => {
   customBaseUrlEnabled.value = false
   customBaseUrl.value = ''
   allowOverages.value = false
-  antigravityAccountType.value = 'oauth'
+  antigravityAccountType.value = defaultAntigravityAccountType()
   antigravityProjectId.value = ''
   upstreamBaseUrl.value = ''
   upstreamApiKey.value = ''
@@ -4676,7 +4819,9 @@ const applyAPIKeyQuotaExtra = (extra: Record<string, unknown> | undefined, type:
   if (editDailyResetMode.value === 'fixed' || editWeeklyResetMode.value === 'fixed') {
     quotaExtra.quota_reset_timezone = editResetTimezone.value || 'UTC'
   }
-  writeQuotaNotifyToExtra(quotaExtra, 'create')
+  if (formCaps.value.allowQuotaNotify) {
+    writeQuotaNotifyToExtra(quotaExtra, 'create')
+  }
   return Object.keys(quotaExtra).length > 0 ? quotaExtra : extra
 }
 
@@ -6207,11 +6352,9 @@ const handleCookieAuth = async (sessionKey: string) => {
   }
 }
 // ── Step flow (platform/type → credentials → models/schedule → limits/network → confirm) ──
-// Every step stays mounted (v-show): fields, defaults and the request payload do not depend on
-// the visible step. "Next" validates the current step; a native submit that hits an invalid field
-// on a hidden step jumps to that step. While the onboarding tour runs, all steps are shown.
+// Steps 1..4 defer DOM mount until first visit (or onboarding tour mode), so Step 0 paints
+// instantaneously on modal open; visited steps stay mounted so form inputs persist when stepping back.
 const WIZARD_STEP_KEYS = ['platform', 'credentials', 'modelsSchedule', 'limitsNetwork', 'confirm'] as const
-const wizardStep = ref(0)
 const wizardAvailable = ref<boolean[]>([true, true, true, true, true])
 const wizardShowsAll = ref(false)
 const createFormRef = ref<HTMLFormElement | null>(null)
@@ -6226,6 +6369,8 @@ function onboardingTourActive(): boolean {
     return false
   }
 }
+const shouldMountWizardStep = (index: number) =>
+  index === 0 || wizardShowsAll.value || wizardStep.value === index || wizardVisitedSteps.has(index)
 const showWizardStep = (index: number) => wizardShowsAll.value || wizardStep.value === index
 const wizardSteps = computed(() =>
   WIZARD_STEP_KEYS.map((key, index) => ({ key, index })).filter((s) => wizardAvailable.value[s.index])
@@ -6249,7 +6394,9 @@ function refreshWizardSteps() {
     return Array.from(el.children).some((child) => child.tagName !== 'H4')
   })
   if (!wizardAvailable.value[wizardStep.value]) {
-    wizardStep.value = wizardSteps.value.find((s) => s.index > wizardStep.value)?.index ?? WIZARD_STEP_KEYS.length - 1
+    const nextIdx = wizardSteps.value.find((s) => s.index > wizardStep.value)?.index ?? WIZARD_STEP_KEYS.length - 1
+    wizardVisitedSteps.add(nextIdx)
+    wizardStep.value = nextIdx
   }
 }
 
@@ -6294,14 +6441,19 @@ function goToWizardStep(target: number) {
       if (s.index < wizardStep.value || s.index >= target) continue
       const invalid = firstInvalidIn(s.index)
       if (invalid) {
+        wizardVisitedSteps.add(s.index)
         wizardStep.value = s.index
         nextTick(() => reportInvalid(invalid))
         return
       }
     }
   }
+  wizardVisitedSteps.add(target)
   wizardStep.value = target
-  nextTick(() => scrollDialogBodyTop(createFormRef.value))
+  nextTick(() => {
+    refreshWizardSteps()
+    scrollDialogBodyTop(createFormRef.value)
+  })
 }
 function wizardNext() {
   const next = wizardSteps.value.find((s) => s.index > wizardStep.value)
@@ -6317,6 +6469,7 @@ function onWizardStepperSelect(value: string | number | undefined) {
   if (step.value === 2) {
     goBackToBasicInfo()
     nextTick(() => {
+      wizardVisitedSteps.add(target)
       wizardStep.value = target
       refreshWizardSteps()
     })
@@ -6331,6 +6484,7 @@ function onWizardInvalid(event: Event) {
   const index = section ? Number(section.dataset.wizardStep) : NaN
   if (!Number.isInteger(index) || index === wizardStep.value) return
   wizardInvalidJumpPending = true
+  wizardVisitedSteps.add(index)
   wizardStep.value = index
   nextTick(() => {
     reportInvalid(event.target as HTMLElement)

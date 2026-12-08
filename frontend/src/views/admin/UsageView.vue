@@ -186,7 +186,7 @@
           />
         </div>
       </section>
-      <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
+      <OpsErrorDetailModal v-if="showErrorModal" v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
     </div>
   </AppLayout>
   <UsageExportProgress :show="exportProgress.show" :progress="exportProgress.progress" :current="exportProgress.current" :total="exportProgress.total" :estimated-time="exportProgress.estimatedTime" @cancel="cancelExport" />
@@ -201,7 +201,7 @@
   />
   <!-- Balance history modal triggered from usage table user click -->
   <UserBalanceHistoryModal
-    v-if="!isObserver"
+    v-if="!isObserver && showBalanceHistoryModal"
     :show="showBalanceHistoryModal"
     :user="balanceHistoryUser"
     :hide-actions="true"
@@ -228,10 +228,25 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; impo
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import InflightUsagePanel from '@/components/admin/usage/InflightUsagePanel.vue'
-import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
-import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
-import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const usageCleanupDialog = defineAsyncModal(
+  () => import('@/components/admin/usage/UsageCleanupDialog.vue'),
+  { name: 'UsageCleanupDialog', titleKey: 'admin.usage.cleanup.title', width: 'wide' },
+)
+const UsageCleanupDialog = usageCleanupDialog.component
+const userBalanceHistoryModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserBalanceHistoryModal.vue'),
+  { name: 'UserBalanceHistoryModal', width: 'wide' },
+)
+const UserBalanceHistoryModal = userBalanceHistoryModal.component
+const opsErrorDetailModal = defineAsyncModal(
+  () => import('@/views/admin/ops/components/OpsErrorDetailModal.vue'),
+  { name: 'OpsErrorDetailModal', width: 'full' },
+)
+const OpsErrorDetailModal = opsErrorDetailModal.component
+const idleUsageModalsPrewarm = useIdleModalPrewarm([opsErrorDetailModal, usageCleanupDialog])
 import { listErrorLogs } from '@/api/admin/ops'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'; import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'; import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -1218,9 +1233,11 @@ onMounted(() => {
   }, 120)
   loadSavedColumns()
   loadSavedErrColumns()
+  idleUsageModalsPrewarm.start()
 })
 onUnmounted(() => {
   unmounted = true
+  idleUsageModalsPrewarm.cancel()
   if (chartInitTimer !== null) {
     clearTimeout(chartInitTimer)
     chartInitTimer = null

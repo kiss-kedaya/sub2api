@@ -434,6 +434,137 @@ func TestGroupAndAccountRepositories_SelfOperatedIsolation_SQLite(t *testing.T) 
 	require.Len(t, allSelfOpAccs, 2)
 }
 
+func TestAccountRepository_ListBySubsiteIDWithFilters_GroupSortAndUpstreamHost(t *testing.T) {
+	client := newSelfOperatedSQLiteClient(t, "file:self_operated_list_filters?mode=memory&cache=shared")
+	ctx := context.Background()
+
+	groupRepo := newGroupRepositoryWithSQL(client, nil)
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+	var filteredRepo service.SubsiteFilteredAccountRepository = accountRepo
+
+	sub1 := int64(101)
+	sub2 := int64(202)
+	modeBal := service.SubsiteFundingModeBalanceOnly
+
+	mainGroup := &service.Group{
+		Name:             "main-g-filter",
+		Platform:         service.PlatformOpenAI,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+	}
+	require.NoError(t, groupRepo.Create(ctx, mainGroup))
+
+	sub1Group := &service.Group{
+		Name:                    "sub1-g-filter",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.2,
+		SubsiteID:               &sub1,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	require.NoError(t, groupRepo.Create(ctx, sub1Group))
+
+	accAlpha := &service.Account{
+		Name:        "alpha-bound",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Concurrency: 5,
+		Priority:    10,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub1,
+	}
+	require.NoError(t, accountRepo.Create(ctx, accAlpha))
+	accBeta := &service.Account{
+		Name:        "beta-ungrouped",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Concurrency: 5,
+		Priority:    50,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub1,
+	}
+	require.NoError(t, accountRepo.Create(ctx, accBeta))
+	accOtherSub := &service.Account{
+		Name:        "other-subsite",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Concurrency: 5,
+		Priority:    99,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		SubsiteID:   &sub2,
+	}
+	require.NoError(t, accountRepo.Create(ctx, accOtherSub))
+
+	// Bind accAlpha to sub1Group (and simulate a mis-bound mainGroup link to verify defense-in-depth).
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(accAlpha.ID).SetGroupID(sub1Group.ID).SetPriority(1).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(accAlpha.ID).SetGroupID(mainGroup.ID).SetPriority(2).Exec(ctx))
+
+	// 1. Owned group filter returns only accAlpha
+	boundList, boundPage, err := filteredRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, service.SubsiteAccountListFilter{
+		GroupID: sub1Group.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), boundPage.Total)
+	require.Len(t, boundList, 1)
+	require.Equal(t, accAlpha.ID, boundList[0].ID)
+
+	// 2. Ungrouped filter returns only accBeta
+	ungroupedList, ungroupedPage, err := filteredRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, service.SubsiteAccountListFilter{
+		GroupID: service.AccountListGroupUngrouped,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), ungroupedPage.Total)
+	require.Len(t, ungroupedList, 1)
+	require.Equal(t, accBeta.ID, ungroupedList[0].ID)
+
+	// 3. Defense-in-depth: filtering by mainGroup ID returns 0 rows even if a stale account_groups row exists
+	foreignList, foreignPage, err := filteredRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, service.SubsiteAccountListFilter{
+		GroupID: mainGroup.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(0), foreignPage.Total)
+	require.Empty(t, foreignList)
+
+	// 4. Sort by priority desc puts accBeta (50) before accAlpha (10)
+	sortedDesc, _, err := filteredRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{
+		Page:      1,
+		PageSize:  20,
+		SortBy:    "priority",
+		SortOrder: "desc",
+	}, service.SubsiteAccountListFilter{})
+	require.NoError(t, err)
+	require.Len(t, sortedDesc, 2)
+	require.Equal(t, accBeta.ID, sortedDesc[0].ID)
+	require.Equal(t, accAlpha.ID, sortedDesc[1].ID)
+
+	// 5. Upstream host SQL predicate emits normalized host filter + subsite_id filter (Postgres dialect via sqlmock)
+	var capturedCountSQL string
+	pgCounter := &countingQueryMatcher{sql: &capturedCountSQL}
+	pgMockRepo, pgMock := newModelAvailabilityCandidateRepo(t, pgCounter)
+	pgMock.ExpectQuery("accounts").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	pgMock.ExpectQuery("accounts").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	hostItems, hostPage, err := pgMockRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{
+		Page:      1,
+		PageSize:  20,
+		SortBy:    "priority",
+		SortOrder: "desc",
+	}, service.SubsiteAccountListFilter{
+		UpstreamHost: "https://API.Relay.Test:443/v1",
+	})
+	require.NoError(t, err)
+	require.Empty(t, hostItems)
+	require.Equal(t, int64(0), hostPage.Total)
+	require.NoError(t, pgMock.ExpectationsWereMet())
+	require.Contains(t, capturedCountSQL, `"subsite_id"`)
+	require.Contains(t, capturedCountSQL, `regexp_replace`)
+	require.Contains(t, capturedCountSQL, `ORDER BY`)
+}
+
 func TestListModelAvailabilityCandidates_ProjectedSQL_EnforcesSubsiteIsolation(t *testing.T) {
 	// Grouped path enforces a.subsite_id IS NOT DISTINCT FROM g.subsite_id
 	{

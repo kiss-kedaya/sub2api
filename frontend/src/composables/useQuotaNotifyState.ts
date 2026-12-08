@@ -1,5 +1,5 @@
 import { reactive, ref } from 'vue'
-import { adminAPI } from '@/api/admin'
+import { getCachedQuotaNotifyGlobalEnabled } from '@/components/admin/account/accountAdapter'
 import { QUOTA_THRESHOLD_TYPE_FIXED, type QuotaThresholdType } from '@/constants/account'
 
 export const QUOTA_NOTIFY_DIMS = ['daily', 'weekly', 'total'] as const
@@ -19,11 +19,12 @@ export function useQuotaNotifyState() {
     total: { enabled: null, threshold: null, thresholdType: null },
   })
 
-  function loadGlobalState() {
-    adminAPI.settings
-      .getSettings()
-      .then((settings) => {
-        globalEnabled.value = settings.account_quota_notify_enabled === true
+  function loadGlobalState(loader?: () => Promise<boolean>) {
+    const fetchEnabled = loader ?? getCachedQuotaNotifyGlobalEnabled
+    Promise.resolve()
+      .then(() => fetchEnabled())
+      .then((enabled) => {
+        globalEnabled.value = enabled === true
       })
       .catch(() => {
         globalEnabled.value = false

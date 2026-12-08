@@ -36,7 +36,7 @@
               <dt>{{ t('admin.accounts.columns.groups') }}</dt>
               <dd><AccountGroupsCell :groups="groups" :max-display="12" /></dd>
             </div>
-            <div class="detail-row">
+            <div v-if="caps.allowProxyColumn" class="detail-row">
               <dt>{{ t('admin.accounts.columns.proxy') }}</dt>
               <dd>
                 <span v-if="account.proxy" class="text-default">{{ account.proxy.name }}<span v-if="account.proxy.country_code" class="text-muted"> ({{ account.proxy.country_code }})</span></span>
@@ -68,27 +68,31 @@
 
         <template #usage>
           <div class="space-y-5">
-            <section class="space-y-2">
-              <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.usageWindows') }}</h4>
-              <AccountUsageCell :account="account" :manual-refresh-token="usageRefreshKey" @account-updated="emit('account-updated', $event)" />
-            </section>
-            <USeparator />
-            <section class="space-y-2">
-              <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.todayStats') }}</h4>
-              <AccountTodayStatsCell :stats="todayStats" />
-            </section>
+            <template v-if="caps.allowDetailUsageWindows">
+              <section class="space-y-2">
+                <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.usageWindows') }}</h4>
+                <AccountUsageCell :account="account" :manual-refresh-token="usageRefreshKey" @account-updated="emit('account-updated', $event)" />
+              </section>
+              <USeparator v-if="caps.allowTodayStatsColumn || account.type === 'apikey'" />
+            </template>
+            <template v-if="caps.allowTodayStatsColumn">
+              <section class="space-y-2">
+                <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.todayStats') }}</h4>
+                <AccountTodayStatsCell :stats="todayStats" />
+              </section>
+              <USeparator v-if="account.type === 'apikey'" />
+            </template>
             <template v-if="account.type === 'apikey'">
-              <USeparator />
               <section class="space-y-2">
                 <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.upstreamBillingRate') }}</h4>
-                <UpstreamBillingRateCell :account="account" :now="now" :global-probe-enabled="globalProbeEnabled" @probe="emit('probe-upstream-billing', account)" />
+                <UpstreamBillingRateCell :account="account" :now="now" :global-probe-enabled="globalProbeEnabled" :read-only="readOnly" @probe="emit('probe-upstream-billing', account)" />
               </section>
               <section class="space-y-2" data-testid="account-detail-upstream-balance">
                 <div class="flex items-center gap-2">
                   <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.columns.upstreamBalance') }}</h4>
                   <UpstreamKindBadge v-if="upstreamKindOf(account)" :kind="upstreamKindOf(account)!" />
                 </div>
-                <UpstreamBalanceCell :account="account" :now="now" align="start" @probe="emit('probe-upstream-billing', account)" />
+                <UpstreamBalanceCell :account="account" :now="now" align="start" :read-only="readOnly" @probe="emit('probe-upstream-billing', account)" />
               </section>
               <section class="space-y-1.5" data-testid="account-detail-upstream-balance-alert">
                 <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.upstreamBalanceAlert.detailTitle') }}</h4>
@@ -135,32 +139,34 @@
                   </UBadge>
                 </div>
               </section>
-              <USeparator />
-              <section class="space-y-1.5" data-testid="account-detail-model-auto-sync">
-                <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.modelAutoSync.statusTitle') }}</h4>
-                <div class="flex flex-wrap items-center gap-2 text-xs">
-                  <UBadge :color="modelAutoSyncInfo.enabled ? 'success' : 'neutral'" variant="subtle" size="sm">
-                    {{
-                      modelAutoSyncInfo.enabled
-                        ? modelAutoSyncInfo.intervalHours !== null
-                          ? t('admin.accounts.modelAutoSync.statusEnabled', { hours: modelAutoSyncInfo.intervalHours })
-                          : t('admin.accounts.modelAutoSync.statusEnabledDefault')
-                        : t('admin.accounts.modelAutoSync.statusDisabled')
-                    }}
-                  </UBadge>
-                  <span v-if="modelAutoSyncInfo.state?.last_success_at" class="text-muted">
-                    {{
-                      t('admin.accounts.modelAutoSync.lastSuccess', {
-                        time: formatDateTime(modelAutoSyncInfo.state.last_success_at),
-                        count: modelAutoSyncInfo.state.last_applied_models ?? 0
-                      })
-                    }}
-                  </span>
-                  <UBadge v-if="modelAutoSyncInfo.state?.last_error" color="error" variant="subtle" size="sm" :title="modelAutoSyncInfo.state.last_error">
-                    {{ t('admin.accounts.modelAutoSync.lastErrorBadge', { count: modelAutoSyncInfo.state.consecutive_failures ?? 1 }) }}
-                  </UBadge>
-                </div>
-              </section>
+              <template v-if="caps.allowDetailModelAutoSync">
+                <USeparator />
+                <section class="space-y-1.5" data-testid="account-detail-model-auto-sync">
+                  <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.modelAutoSync.statusTitle') }}</h4>
+                  <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <UBadge :color="modelAutoSyncInfo.enabled ? 'success' : 'neutral'" variant="subtle" size="sm">
+                      {{
+                        modelAutoSyncInfo.enabled
+                          ? modelAutoSyncInfo.intervalHours !== null
+                            ? t('admin.accounts.modelAutoSync.statusEnabled', { hours: modelAutoSyncInfo.intervalHours })
+                            : t('admin.accounts.modelAutoSync.statusEnabledDefault')
+                          : t('admin.accounts.modelAutoSync.statusDisabled')
+                      }}
+                    </UBadge>
+                    <span v-if="modelAutoSyncInfo.state?.last_success_at" class="text-muted">
+                      {{
+                        t('admin.accounts.modelAutoSync.lastSuccess', {
+                          time: formatDateTime(modelAutoSyncInfo.state.last_success_at),
+                          count: modelAutoSyncInfo.state.last_applied_models ?? 0
+                        })
+                      }}
+                    </span>
+                    <UBadge v-if="modelAutoSyncInfo.state?.last_error" color="error" variant="subtle" size="sm" :title="modelAutoSyncInfo.state.last_error">
+                      {{ t('admin.accounts.modelAutoSync.lastErrorBadge', { count: modelAutoSyncInfo.state.consecutive_failures ?? 1 }) }}
+                    </UBadge>
+                  </div>
+                </section>
+              </template>
             </template>
           </div>
         </template>
@@ -184,7 +190,7 @@
                   {{ t('admin.accounts.schedulableRateGuardPause') }}
                 </UBadge>
                 <SchedulableTimerControl
-                  v-if="showTimer"
+                  v-if="showTimer && caps.allowSchedulableTimer"
                   :account-id="account.id"
                   :refresh-key="timerRefreshKey"
                   :batch-mode="timerSummary !== undefined"
@@ -196,8 +202,9 @@
             </section>
             <USeparator />
             <div class="flex flex-wrap gap-2">
-              <UButton color="neutral" variant="outline" icon="i-lucide-play" :label="t('admin.accounts.testConnection')" @click="emit('test', account)" />
-              <UButton color="neutral" variant="outline" icon="i-lucide-calendar-clock" :label="t('admin.scheduledTests.schedule')" @click="emit('schedule', account)" />
+              <UButton color="neutral" variant="outline" icon="i-lucide-play" :disabled="readOnly" :label="t('admin.accounts.testConnection')" @click="emit('test', account)" />
+              <UButton v-if="caps.allowViewModels" color="neutral" variant="outline" icon="i-lucide-cpu" :label="t('admin.accounts.viewModels')" @click="emit('view-models', account)" />
+              <UButton v-if="caps.allowSchedule" color="neutral" variant="outline" icon="i-lucide-calendar-clock" :label="t('admin.scheduledTests.schedule')" @click="emit('schedule', account)" />
             </div>
           </div>
         </template>
@@ -206,8 +213,8 @@
 
     <template #footer>
       <div v-if="account" class="flex w-full justify-end gap-2">
-        <UButton color="neutral" variant="outline" icon="i-lucide-chart-column" :label="t('admin.accounts.viewStats')" @click="emit('stats', account)" />
-        <UButton icon="i-lucide-pencil" :label="t('common.edit')" @click="emit('edit', account)" />
+        <UButton v-if="caps.allowStats" color="neutral" variant="outline" icon="i-lucide-chart-column" :label="t('admin.accounts.viewStats')" @click="emit('stats', account)" />
+        <UButton v-if="!readOnly" icon="i-lucide-pencil" :label="t('common.edit')" @click="emit('edit', account)" />
       </div>
     </template>
   </USlideover>
@@ -231,11 +238,16 @@ import type { TimerSummary } from '@/api/admin/schedulableTimers'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { formatMultiplier } from '@/utils/formatters'
+import {
+  resolveAccountTableCapabilities,
+  type AccountMode,
+  type AccountTableCapabilities,
+} from './accountCapabilities'
 
 const props = withDefaults(defineProps<{
   open: boolean
   account: Account | null
-  groups?: AdminGroup[]
+  groups?: (AdminGroup | Pick<AdminGroup, 'id' | 'name' | 'platform' | 'subscription_type' | 'rate_multiplier'>)[]
   todayStats?: WindowStats | null
   showTimer?: boolean
   timerRefreshKey?: number
@@ -243,6 +255,9 @@ const props = withDefaults(defineProps<{
   usageRefreshKey?: number
   globalProbeEnabled?: boolean
   now?: number
+  mode?: AccountMode
+  capabilities?: Partial<AccountTableCapabilities>
+  readOnly?: boolean
 }>(), {
   groups: () => [],
   todayStats: null,
@@ -250,8 +265,12 @@ const props = withDefaults(defineProps<{
   timerRefreshKey: 0,
   usageRefreshKey: 0,
   globalProbeEnabled: true,
-  now: () => Date.now()
+  now: () => Date.now(),
+  mode: 'admin',
+  readOnly: false,
 })
+
+const caps = computed(() => resolveAccountTableCapabilities(props.capabilities, props.mode))
 
 const rateGuardPause = computed(() => {
   if (!props.account || props.account.schedulable) return null
@@ -321,6 +340,7 @@ const emit = defineEmits<{
   close: []
   edit: [account: Account]
   test: [account: Account]
+  'view-models': [account: Account]
   stats: [account: Account]
   schedule: [account: Account]
   'timer-executed': []
@@ -333,11 +353,20 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const onOpenChange = (value: boolean) => { if (!value) emit('close') }
 
-const tabItems = computed(() => [
-  { label: t('admin.accounts.accountDetail.overview'), slot: 'overview' as const, value: 'overview' },
-  { label: t('admin.accounts.accountDetail.usage'), slot: 'usage' as const, value: 'usage' },
-  { label: t('admin.accounts.accountDetail.schedule'), slot: 'schedule' as const, value: 'schedule' }
-])
+const tabItems = computed(() => {
+  const showUsageTab =
+    caps.value.allowDetailUsageWindows ||
+    caps.value.allowTodayStatsColumn ||
+    props.account?.type === 'apikey'
+  const items: Array<{ label: string; slot: 'overview' | 'usage' | 'schedule'; value: 'overview' | 'usage' | 'schedule' }> = [
+    { label: t('admin.accounts.accountDetail.overview'), slot: 'overview', value: 'overview' },
+  ]
+  if (showUsageTab) {
+    items.push({ label: t('admin.accounts.accountDetail.usage'), slot: 'usage', value: 'usage' })
+  }
+  items.push({ label: t('admin.accounts.accountDetail.schedule'), slot: 'schedule', value: 'schedule' })
+  return items
+})
 </script>
 
 <style scoped>

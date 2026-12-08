@@ -359,10 +359,13 @@ func (r *r1r2SettingRepo) GetValue(_ context.Context, key string) (string, error
 
 type r1r2AccountRepo struct {
 	AccountRepository
-	mu       sync.Mutex
-	accounts map[int64]*Account
-	bound    map[int64][]int64
-	nextID   int64
+	mu                  sync.Mutex
+	accounts            map[int64]*Account
+	bound               map[int64][]int64
+	nextID              int64
+	lastListParams      pagination.PaginationParams
+	lastListFilter      SubsiteAccountListFilter
+	lastListUpstreamCtx string
 }
 
 func newR1R2AccountRepo() *r1r2AccountRepo {
@@ -421,14 +424,44 @@ func (r *r1r2AccountRepo) BindGroups(_ context.Context, accountID int64, groupID
 	return nil
 }
 
-func (r *r1r2AccountRepo) ListBySubsiteID(_ context.Context, subsiteID int64, params pagination.PaginationParams, _, _, _, _ string) ([]Account, *pagination.PaginationResult, error) {
+func (r *r1r2AccountRepo) ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]Account, *pagination.PaginationResult, error) {
+	return r.ListBySubsiteIDWithFilters(ctx, subsiteID, params, SubsiteAccountListFilter{
+		Platform:     platform,
+		AccountType:  accountType,
+		Status:       status,
+		Search:       search,
+		UpstreamHost: AccountListUpstreamHostFromContext(ctx),
+	})
+}
+
+func (r *r1r2AccountRepo) ListBySubsiteIDWithFilters(ctx context.Context, subsiteID int64, params pagination.PaginationParams, filter SubsiteAccountListFilter) ([]Account, *pagination.PaginationResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lastListParams = params
+	r.lastListFilter = filter
+	r.lastListUpstreamCtx = AccountListUpstreamHostFromContext(ctx)
 	out := make([]Account, 0)
 	for _, a := range r.accounts {
-		if a.SubsiteID != nil && *a.SubsiteID == subsiteID {
-			out = append(out, *a)
+		if a.SubsiteID == nil || *a.SubsiteID != subsiteID {
+			continue
 		}
+		if filter.GroupID == AccountListGroupUngrouped {
+			if len(a.GroupIDs) > 0 {
+				continue
+			}
+		} else if filter.GroupID > 0 {
+			matched := false
+			for _, gid := range a.GroupIDs {
+				if gid == filter.GroupID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, *a)
 	}
 	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: params.Page, PageSize: params.Limit()}, nil
 }
@@ -1349,6 +1382,208 @@ func TestSubsiteR2_SelfOperatedExtraCustomBaseURLAndBedrockRegionHardening(t *te
 	})
 	require.Error(t, err)
 	require.Equal(t, "SELF_OPERATED_SECRET_REQUIRED_ON_ORIGIN_CHANGE", infraerrors.Reason(err))
+}
+
+type r1r2LoadReaderStub struct {
+	loads map[int64]*AccountLoadInfo
+	err   error
+	calls int
+}
+
+func (s *r1r2LoadReaderStub) GetAccountsLoadBatch(_ context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	out := make(map[int64]*AccountLoadInfo, len(accounts))
+	for _, a := range accounts {
+		if info, ok := s.loads[a.ID]; ok {
+			out[a.ID] = info
+		}
+	}
+	return out, nil
+}
+
+func TestSubsiteR2_StripAdminOnlyExtraKeysOnCreateAndUpdate(t *testing.T) {
+	ctx := context.Background()
+	subRepo := newR1R2SubsiteRepo()
+	subRepo.subsites[10] = &Subsite{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	accRepo := newR1R2AccountRepo()
+	grpRepo := newR1R2GroupRepo()
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(accRepo, grpRepo, nil)
+	sub10 := subRepo.subsites[10]
+
+	forbiddenKeys := map[string]any{
+		"enable_tls_fingerprint":                     true,
+		"tls_fingerprint_profile_id":                 int64(7),
+		"web_search_emulation":                       true,
+		"quota_notify_daily_enabled":                 true,
+		"quota_notify_daily_threshold":               50.0,
+		"quota_notify_weekly_threshold_type":         "percentage",
+		"quota_notify_total_enabled":                 true,
+		"mixed_scheduling":                           true,
+		GrokMediaEligibleExtraKey:                    true,
+		OpenAIAutoResetCreditEnabledExtraKey:         true,
+		OpenAIAutoResetCredit5hThresholdExtraKey:     0.8,
+		OpenAIAutoResetCredit7dThresholdExtraKey:     0.9,
+		OpenAIAutoResetCreditExpiryEnabledExtraKey:   true,
+		OpenAIAutoResetCreditExpiryMinutesExtraKey:   60,
+		OpenAIAutoResetCreditStateExtraKey:           map[string]any{"status": "success"},
+		"openai_auto_reset_credit_enabled":           true,
+		"openai_auto_reset_credit_custom_probe_flag": true,
+	}
+
+	createExtra := map[string]any{
+		"pool_mode":               "session",
+		"upstream_request_id_hdr": "X-Upstream-Req-ID",
+	}
+	for k, v := range forbiddenKeys {
+		createExtra[k] = v
+	}
+
+	acc, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-strip-test",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-strip"},
+		Extra:       createExtra,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "session", acc.Extra["pool_mode"])
+	for k := range forbiddenKeys {
+		require.NotContains(t, acc.Extra, k, "create must strip admin-only extra key %q", k)
+	}
+
+	updateExtra := map[string]any{
+		"pool_mode": "sticky",
+	}
+	for k, v := range forbiddenKeys {
+		updateExtra[k] = v
+	}
+	updated, err := consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, acc.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Extra: updateExtra,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "sticky", updated.Extra["pool_mode"])
+	for k := range forbiddenKeys {
+		require.NotContains(t, updated.Extra, k, "update must strip admin-only extra key %q", k)
+	}
+}
+
+func TestSubsiteR2_ListAccountsFiltersSortIsolationAndConcurrency(t *testing.T) {
+	ctx := context.Background()
+	subRepo := newR1R2SubsiteRepo()
+	subRepo.subsites[10] = &Subsite{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive}
+	subRepo.subsites[20] = &Subsite{ID: 20, OwnerUserID: 2, Status: SubsiteStatusActive}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	accRepo := newR1R2AccountRepo()
+	grpRepo := newR1R2GroupRepo()
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(accRepo, grpRepo, nil)
+
+	sub10 := subRepo.subsites[10]
+	sub20 := subRepo.subsites[20]
+
+	mainGrp := &Group{Name: "main-grp", Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: 1.0}
+	require.NoError(t, grpRepo.Create(ctx, mainGrp))
+	grp10, err := consoleSvc.CreateOwnerSelfOperatedGroup(ctx, sub10, SubsiteSelfOperatedGroupCreateInput{
+		Name:                    "sub10-grp",
+		Platform:                PlatformOpenAI,
+		RateMultiplier:          1.2,
+		SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
+	})
+	require.NoError(t, err)
+	grp20, err := consoleSvc.CreateOwnerSelfOperatedGroup(ctx, sub20, SubsiteSelfOperatedGroupCreateInput{
+		Name:                    "sub20-grp",
+		Platform:                PlatformOpenAI,
+		RateMultiplier:          1.2,
+		SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
+	})
+	require.NoError(t, err)
+
+	accBound, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-bound",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-b"},
+		GroupIDs:    []int64{grp10.ID},
+	})
+	require.NoError(t, err)
+	accUngrouped, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-ungrouped",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-u"},
+	})
+	require.NoError(t, err)
+
+	// Fail-closed isolation on foreign/main/unknown group_id
+	for _, badGroupID := range []int64{mainGrp.ID, grp20.ID, 999999} {
+		_, _, err := consoleSvc.ListOwnerSelfOperatedAccountsWithFilters(ctx, sub10, pagination.PaginationParams{Page: 1, PageSize: 20}, SubsiteAccountListFilter{
+			GroupID: badGroupID,
+		})
+		require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation, "group_id=%d must fail closed", badGroupID)
+	}
+
+	// Negative group_id other than AccountListGroupUngrouped rejected
+	_, _, err = consoleSvc.ListOwnerSelfOperatedAccountsWithFilters(ctx, sub10, pagination.PaginationParams{Page: 1, PageSize: 20}, SubsiteAccountListFilter{
+		GroupID: -42,
+	})
+	require.Error(t, err)
+	require.Equal(t, "INVALID_GROUP_FILTER", infraerrors.Reason(err))
+
+	// Valid owned group_id + sort + normalized upstream_host
+	items, _, err := consoleSvc.ListOwnerSelfOperatedAccountsWithFilters(ctx, sub10, pagination.PaginationParams{
+		Page:      1,
+		PageSize:  20,
+		SortBy:    "priority",
+		SortOrder: "desc",
+	}, SubsiteAccountListFilter{
+		GroupID:      grp10.ID,
+		UpstreamHost: "https://API.Relay.Example:443/v1",
+	})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, accBound.ID, items[0].ID)
+	require.Equal(t, "priority", accRepo.lastListParams.SortBy)
+	require.Equal(t, "desc", accRepo.lastListParams.SortOrder)
+	require.Equal(t, "api.relay.example", accRepo.lastListFilter.UpstreamHost)
+	require.Equal(t, "api.relay.example", accRepo.lastListUpstreamCtx)
+
+	// Ungrouped filter
+	ungroupedItems, _, err := consoleSvc.ListOwnerSelfOperatedAccountsWithFilters(ctx, sub10, pagination.PaginationParams{Page: 1, PageSize: 20}, SubsiteAccountListFilter{
+		GroupID: AccountListGroupUngrouped,
+	})
+	require.NoError(t, err)
+	require.Len(t, ungroupedItems, 1)
+	require.Equal(t, accUngrouped.ID, ungroupedItems[0].ID)
+
+	// Concurrency enrichment: nil degrades gracefully
+	counts, ok := consoleSvc.LoadOwnerSelfOperatedAccountsConcurrency(ctx, []Account{*accBound, *accUngrouped})
+	require.False(t, ok)
+	require.Nil(t, counts)
+
+	// Concurrency enrichment: error degrades gracefully
+	errStub := &r1r2LoadReaderStub{err: errors.New("redis down")}
+	consoleSvc.SetConcurrencyService(errStub)
+	counts, ok = consoleSvc.LoadOwnerSelfOperatedAccountsConcurrency(ctx, []Account{*accBound, *accUngrouped})
+	require.False(t, ok)
+	require.Nil(t, counts)
+	require.Equal(t, 1, errStub.calls)
+
+	// Concurrency enrichment: live counts populated (missing ID defaults to 0)
+	okStub := &r1r2LoadReaderStub{
+		loads: map[int64]*AccountLoadInfo{
+			accBound.ID: {AccountID: accBound.ID, CurrentConcurrency: 3, LoadRate: 60},
+		},
+	}
+	consoleSvc.SetConcurrencyService(okStub)
+	counts, ok = consoleSvc.LoadOwnerSelfOperatedAccountsConcurrency(ctx, []Account{*accBound, *accUngrouped})
+	require.True(t, ok)
+	require.Equal(t, 3, counts[accBound.ID])
+	require.Equal(t, 0, counts[accUngrouped.ID])
 }
 
 type r1r2UserSubRepo struct {

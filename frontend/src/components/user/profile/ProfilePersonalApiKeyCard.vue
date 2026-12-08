@@ -1,10 +1,10 @@
 <template>
   <div
-    class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none"
+    class="rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none"
     data-test="personal-api-key-card"
   >
     <!-- Header -->
-    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-default px-5 py-4 sm:px-6">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default px-5 py-3.5 sm:px-6">
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-base font-semibold text-highlighted">
@@ -33,20 +33,20 @@
             }}
           </UBadge>
         </div>
-        <p class="mt-1 text-sm text-muted">
+        <p class="mt-1 text-xs leading-5 text-muted sm:text-sm">
           {{ t('profile.personalApiKey.description') }}
         </p>
       </div>
     </div>
 
     <!-- Body -->
-    <div class="space-y-4 p-5 sm:p-6">
+    <div class="space-y-3.5 p-5 sm:px-6 sm:py-5">
       <div
         v-if="loading"
-        class="flex items-center justify-center py-6"
+        class="flex items-center justify-center py-5"
         data-test="personal-api-key-loading"
       >
-        <div class="h-7 w-7 animate-spin rounded-full border-b-2 border-primary-500"></div>
+        <div class="h-6 w-6 animate-spin rounded-full border-b-2 border-primary-500"></div>
       </div>
 
       <div
@@ -62,60 +62,34 @@
           variant="outline"
           size="sm"
           data-test="personal-api-key-refresh"
-          @click="load"
+          @click="() => load()"
         >
           {{ t('common.refresh') }}
         </UButton>
       </div>
 
-      <!-- Empty state: not created yet -->
+      <!-- Empty state: AI-era minimalist layout -->
       <div
         v-else-if="status && !status.exists"
-        class="space-y-4"
+        class="space-y-3.5"
         data-test="personal-api-key-empty"
       >
-        <div class="rounded-lg bg-elevated/60 p-4 ring ring-inset ring-default">
-          <div class="flex items-start gap-3">
-            <div class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary-500/10 text-primary-600 dark:text-primary-400">
-              <UIcon name="i-lucide-key-round" class="size-4.5" aria-hidden="true" />
-            </div>
-            <div class="min-w-0 flex-1 space-y-2">
-              <p class="text-sm font-medium text-highlighted">
-                {{ t('profile.personalApiKey.emptyTitle') }}
-              </p>
-              <p class="text-xs leading-5 text-muted">
-                {{ t('profile.personalApiKey.emptyHint') }}
-              </p>
-              <ul class="space-y-1 text-xs leading-5 text-muted">
-                <li class="flex items-start gap-1.5">
-                  <UIcon name="i-lucide-shield-check" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
-                  <span>{{ t('profile.personalApiKey.bulletOnce') }}</span>
-                </li>
-                <li class="flex items-start gap-1.5">
-                  <UIcon name="i-lucide-terminal" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
-                  <span>{{ t('profile.personalApiKey.bulletHeaders') }}</span>
-                </li>
-                <li class="flex items-start gap-1.5">
-                  <UIcon name="i-lucide-lock" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
-                  <span>{{ t('profile.personalApiKey.bulletScope') }}</span>
-                </li>
-                <li class="flex items-start gap-1.5">
-                  <UIcon name="i-lucide-gauge" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
-                  <span>
-                    {{
-                      t('profile.personalApiKey.bulletRateLimit', {
-                        read: status.rate_limit_rpm,
-                        write: status.write_rate_limit_rpm,
-                      })
-                    }}
-                  </span>
-                </li>
-              </ul>
-            </div>
-          </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-elevated/80 px-3 py-1 text-xs font-medium text-toned ring ring-inset ring-default">
+            <UIcon name="i-lucide-eye-off" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+            <span>{{ t('profile.personalApiKey.chipOnce') }}</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-elevated/80 px-3 py-1 text-xs font-medium text-toned ring ring-inset ring-default">
+            <UIcon name="i-lucide-shield-check" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+            <span>{{ t('profile.personalApiKey.chipScope') }}</span>
+          </span>
+          <span class="inline-flex items-center gap-1.5 rounded-full bg-elevated/80 px-3 py-1 text-xs font-medium tabular-nums text-toned ring ring-inset ring-default">
+            <UIcon name="i-lucide-gauge" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+            <span>{{ t('profile.personalApiKey.chipRateLimit', { read: status.rate_limit_rpm }) }}</span>
+          </span>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2.5">
           <UButton
             type="button"
             color="primary"
@@ -123,79 +97,40 @@
             :loading="submitting"
             :disabled="submitting"
             data-test="personal-api-key-create"
+            @pointerenter="prefetchFactors"
+            @focus="prefetchFactors"
             @click="startCreateOrRegenerate(false)"
           >
             {{ t('profile.personalApiKey.createAction') }}
           </UButton>
+          <AgentSetupPillButton
+            :label="t('profile.personalApiKey.agentPillLabel')"
+            :copied-label="t('profile.personalApiKey.agentPillCopied')"
+            :tooltip="t('profile.personalApiKey.agentPillTooltip')"
+            tooltip-align="start"
+            data-test="personal-api-key-agent-pill"
+          />
         </div>
       </div>
 
-      <!-- Active state: key exists (masked prefix + metadata) -->
+      <!-- Active state: compact identity bar + inline metadata + clean actions -->
       <div
         v-else-if="status && status.exists"
-        class="space-y-4"
+        class="space-y-3.5"
         data-test="personal-api-key-active"
       >
-        <div class="grid gap-3 rounded-lg bg-elevated/60 p-4 ring ring-inset ring-default sm:grid-cols-2">
-          <div class="space-y-1">
-            <div class="text-xs text-muted">{{ t('profile.personalApiKey.keyPrefixLabel') }}</div>
-            <div class="flex items-center gap-2">
-              <code
-                class="rounded bg-default px-2 py-0.5 font-mono text-xs font-medium text-highlighted ring ring-inset ring-default"
-                data-test="personal-api-key-prefix"
-              >{{ status.key_prefix }}</code>
-            </div>
-          </div>
-
-          <div class="space-y-1">
-            <div class="text-xs text-muted">{{ t('profile.personalApiKey.rateLimitLabel') }}</div>
-            <div class="text-xs font-medium text-highlighted" data-test="personal-api-key-rate-limit">
-              {{
-                status.allow_api_key_write
-                  ? t('profile.personalApiKey.rateLimitValue', {
-                      read: status.rate_limit_rpm,
-                      write: status.write_rate_limit_rpm,
-                    })
-                  : t('profile.personalApiKey.rateLimitReadOnlyValue', {
-                      read: status.rate_limit_rpm,
-                    })
-              }}
-            </div>
-          </div>
-
-          <div class="space-y-1">
-            <div class="text-xs text-muted">{{ t('profile.personalApiKey.createdAtLabel') }}</div>
-            <div class="text-xs text-highlighted" data-test="personal-api-key-created-at">
-              {{ formatTimestamp(status.created_at) }}
-            </div>
-          </div>
-
-          <div class="space-y-1">
-            <div class="text-xs text-muted">{{ t('profile.personalApiKey.lastUsedLabel') }}</div>
-            <div class="text-xs text-highlighted" data-test="personal-api-key-last-used">
-              {{ lastUsedDisplay }}
-            </div>
-          </div>
-
-          <!-- Permission scope & in-place toggle -->
-          <div class="space-y-2 border-t border-default/70 pt-3 sm:col-span-2">
-            <div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="text-xs text-muted">{{ t('profile.personalApiKey.scopeLabel') }}</span>
-                  <UBadge
-                    :color="status.allow_api_key_write ? 'warning' : 'info'"
-                    variant="soft"
-                    size="sm"
-                  >
-                    {{
-                      status.allow_api_key_write
-                        ? t('profile.personalApiKey.scopeBadgeReadWrite')
-                        : t('profile.personalApiKey.scopeBadgeReadOnly')
-                    }}
-                  </UBadge>
-                </div>
-                <p class="text-xs leading-5 text-muted">
+        <div class="rounded-xl bg-elevated/55 px-4 py-3.5 ring ring-inset ring-default">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+              <div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary-500/10 text-primary-600 dark:text-primary-400">
+                <UIcon name="i-lucide-key-round" class="size-4" aria-hidden="true" />
+              </div>
+              <div class="min-w-0 space-y-0.5">
+                <code
+                  class="inline-block rounded-md bg-default px-2 py-0.5 font-mono text-xs font-semibold text-highlighted ring ring-inset ring-default"
+                  data-test="personal-api-key-prefix"
+                >{{ status.key_prefix }}</code>
+                <p class="text-xs text-muted">
                   {{
                     status.allow_api_key_write
                       ? t('profile.personalApiKey.scopeReadWriteDesc')
@@ -203,34 +138,75 @@
                   }}
                 </p>
               </div>
-              <UButton
-                type="button"
-                :color="status.allow_api_key_write ? 'neutral' : 'primary'"
-                :variant="status.allow_api_key_write ? 'outline' : 'soft'"
-                size="xs"
-                :icon="status.allow_api_key_write ? 'i-lucide-shield-minus' : 'i-lucide-shield-plus'"
-                class="shrink-0 self-start"
-                :disabled="submitting || deleting"
-                data-test="personal-api-key-toggle-write"
-                @click="startToggleWritePermission(!status.allow_api_key_write)"
-              >
+            </div>
+
+            <UButton
+              type="button"
+              :color="status.allow_api_key_write ? 'neutral' : 'primary'"
+              :variant="status.allow_api_key_write ? 'outline' : 'soft'"
+              size="xs"
+              :icon="status.allow_api_key_write ? 'i-lucide-shield-minus' : 'i-lucide-shield-plus'"
+              class="shrink-0"
+              :disabled="submitting || deleting"
+              data-test="personal-api-key-toggle-write"
+              @pointerenter="prefetchFactors"
+              @focus="prefetchFactors"
+              @click="startToggleWritePermission(!status.allow_api_key_write)"
+            >
+              {{
+                status.allow_api_key_write
+                  ? t('profile.personalApiKey.disableWriteAction')
+                  : t('profile.personalApiKey.enableWriteAction')
+              }}
+            </UButton>
+          </div>
+
+          <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-default/60 pt-2.5 text-xs text-muted">
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('profile.personalApiKey.createdAtLabel') }}</span>
+              <span class="font-medium tabular-nums text-highlighted" data-test="personal-api-key-created-at">
+                {{ formatTimestamp(status.created_at) }}
+              </span>
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('profile.personalApiKey.lastUsedLabel') }}</span>
+              <span class="font-medium tabular-nums text-highlighted" data-test="personal-api-key-last-used">
+                {{ lastUsedDisplay }}
+              </span>
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('profile.personalApiKey.rateLimitLabel') }}</span>
+              <span class="font-medium tabular-nums text-highlighted" data-test="personal-api-key-rate-limit">
                 {{
                   status.allow_api_key_write
-                    ? t('profile.personalApiKey.disableWriteAction')
-                    : t('profile.personalApiKey.enableWriteAction')
+                    ? t('profile.personalApiKey.rateLimitValue', {
+                        read: status.rate_limit_rpm,
+                        write: status.write_rate_limit_rpm,
+                      })
+                    : t('profile.personalApiKey.rateLimitReadOnlyValue', {
+                        read: status.rate_limit_rpm,
+                      })
                 }}
-              </UButton>
-            </div>
+              </span>
+            </span>
           </div>
         </div>
 
-        <p class="flex items-start gap-1.5 text-xs leading-5 text-amber-600 dark:text-amber-400">
-          <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <p class="flex items-center gap-1.5 text-xs text-muted">
+          <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
           <span>{{ t('profile.personalApiKey.securityNote') }}</span>
         </p>
 
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2.5">
           <div class="flex flex-wrap items-center gap-2">
+            <AgentSetupPillButton
+              variant="compact"
+              :label="t('profile.personalApiKey.agentPillLabel')"
+              :copied-label="t('profile.personalApiKey.agentPillCopied')"
+              :tooltip="t('profile.personalApiKey.agentPillTooltip')"
+              tooltip-align="start"
+              data-test="personal-api-key-agent-pill"
+            />
             <UButton
               type="button"
               color="neutral"
@@ -240,6 +216,8 @@
               :loading="submitting"
               :disabled="submitting || deleting"
               data-test="personal-api-key-regenerate"
+              @pointerenter="prefetchFactors"
+              @focus="prefetchFactors"
               @click="startCreateOrRegenerate(true)"
             >
               {{ t('profile.personalApiKey.regenerateAction') }}
@@ -462,8 +440,34 @@
           <span>{{ t('profile.personalApiKey.writeRiskNotice') }}</span>
         </div>
 
+        <div
+          v-if="dialogNeedsFactorsFetch && factorsLoading"
+          class="flex items-center gap-2 rounded-xl border border-default bg-elevated/50 px-3.5 py-3 text-xs text-muted"
+          data-test="personal-api-key-factors-loading"
+        >
+          <div class="size-4 animate-spin rounded-full border-2 border-primary-500/30 border-t-primary-500"></div>
+          <span>{{ t('profile.personalApiKey.factorsLoading') }}</span>
+        </div>
+        <div
+          v-else-if="dialogNeedsFactorsFetch && factorsLoadError"
+          role="alert"
+          class="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50/70 px-3.5 py-2.5 text-xs text-red-600 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-400"
+          data-test="personal-api-key-factors-error"
+        >
+          <span>{{ factorsLoadError }}</span>
+          <UButton
+            type="button"
+            color="neutral"
+            variant="outline"
+            size="xs"
+            data-test="personal-api-key-factors-retry"
+            @click="() => loadFactorsForDialog()"
+          >
+            {{ t('profile.personalApiKey.factorsRetry') }}
+          </UButton>
+        </div>
         <KeyFactorVerification
-          v-if="dialogNeedsVerification && factors"
+          v-else-if="dialogNeedsVerification && factors"
           ref="verificationRef"
           :factors="factors"
           mode="create"
@@ -495,7 +499,7 @@
             type="button"
             :color="verifyConfirmColor"
             :loading="submitting"
-            :disabled="submitting"
+            :disabled="submitting || (dialogNeedsFactorsFetch && (factorsLoading || Boolean(factorsLoadError) || !factors))"
             data-test="personal-api-key-verify-confirm"
             @click="confirmDialogAction"
           >
@@ -671,6 +675,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysAPI, userAPI } from '@/api'
+import AgentSetupPillButton from '@/components/common/AgentSetupPillButton.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
 import { useAppStore } from '@/stores/app'
@@ -689,6 +694,9 @@ const loading = ref(true)
 const loadError = ref('')
 const status = ref<UserPersonalApiKeyStatus | null>(null)
 const factors = ref<ApiKeyVerificationFactors | null>(null)
+const factorsLoading = ref(false)
+const factorsLoadError = ref('')
+let factorsInFlight: Promise<ApiKeyVerificationFactors | null> | null = null
 
 type DialogMode = 'create' | 'regenerate' | 'enableWrite' | 'disableWrite'
 
@@ -711,12 +719,14 @@ const showExamples = ref(false)
 const headerMode = ref<'bearer' | 'apikey'>('bearer')
 let disposed = false
 
+const dialogNeedsFactorsFetch = computed(() => dialogMode.value !== 'disableWrite')
+
 const requiresFactorVerification = computed(() =>
   Boolean(factors.value && Array.isArray(factors.value.available_methods) && factors.value.available_methods.length > 0),
 )
 
 const dialogNeedsVerification = computed(() =>
-  dialogMode.value !== 'disableWrite' && requiresFactorVerification.value,
+  dialogNeedsFactorsFetch.value && requiresFactorVerification.value,
 )
 
 const apiOrigin = computed(() => {
@@ -835,17 +845,50 @@ function revealCurlExample(token: string): string {
   return status.value?.allow_api_key_write ? createKeyCurlExample(token) : profileCurlExample(token)
 }
 
+function prefetchFactors(): Promise<ApiKeyVerificationFactors | null> {
+  if (factors.value) return Promise.resolve(factors.value)
+  if (factorsInFlight) return factorsInFlight
+  factorsInFlight = keysAPI
+    .getVerificationFactors()
+    .then((result) => {
+      if (!disposed) {
+        factors.value = result
+        factorsLoadError.value = ''
+      }
+      return result
+    })
+    .catch(() => null)
+    .finally(() => {
+      factorsInFlight = null
+    })
+  return factorsInFlight
+}
+
+async function loadFactorsForDialog(): Promise<void> {
+  if (factors.value) {
+    factorsLoading.value = false
+    factorsLoadError.value = ''
+    return
+  }
+  factorsLoading.value = true
+  factorsLoadError.value = ''
+  const loaded = await prefetchFactors()
+  if (disposed) return
+  factorsLoading.value = false
+  if (!loaded && !factors.value) {
+    factorsLoadError.value = t('profile.personalApiKey.factorsLoadFailed')
+  }
+}
+
 async function load() {
   loading.value = true
   loadError.value = ''
+  // Prefetch verification factors in background without delaying card paint.
+  void prefetchFactors()
   try {
-    const [keyStatus, verifyFactors] = await Promise.all([
-      userAPI.getPersonalApiKey(),
-      keysAPI.getVerificationFactors().catch(() => null),
-    ])
+    const keyStatus = await userAPI.getPersonalApiKey()
     if (disposed) return
     status.value = keyStatus
-    factors.value = verifyFactors
   } catch {
     if (disposed) return
     status.value = null
@@ -867,48 +910,37 @@ onUnmounted(() => {
   revealedSecret.value = ''
 })
 
-async function ensureFactorsLoaded(): Promise<boolean> {
-  if (factors.value) return true
-  try {
-    factors.value = await keysAPI.getVerificationFactors()
-    return true
-  } catch {
-    factors.value = null
-    appStore.showError(t('profile.personalApiKey.loadFailed'))
-    return false
-  }
-}
-
-async function startCreateOrRegenerate(isRegenerate: boolean) {
+function startCreateOrRegenerate(isRegenerate: boolean) {
   if (submitting.value) return
   dialogMode.value = isRegenerate ? 'regenerate' : 'create'
   draftAllowWrite.value = isRegenerate ? Boolean(status.value?.allow_api_key_write) : false
   verifyError.value = ''
+  factorsLoadError.value = ''
 
-  if (!(await ensureFactorsLoaded())) {
-    return
-  }
-
-  // 无论账号是否有验证因子，创建/重置都弹确认窗让用户显式确认权限范围（默认仅只读）。
+  // Open dialog immediately with zero click-to-modal network stall; factors load inline if not yet cached.
   showVerifyDialog.value = true
+  if (!factors.value) {
+    void loadFactorsForDialog()
+  }
 }
 
-async function startToggleWritePermission(enableWrite: boolean) {
+function startToggleWritePermission(enableWrite: boolean) {
   if (submitting.value || deleting.value) return
   dialogMode.value = enableWrite ? 'enableWrite' : 'disableWrite'
   verifyError.value = ''
-
-  if (enableWrite && !(await ensureFactorsLoaded())) {
-    return
-  }
+  factorsLoadError.value = ''
 
   showVerifyDialog.value = true
+  if (enableWrite && !factors.value) {
+    void loadFactorsForDialog()
+  }
 }
 
 function closeVerifyDialog() {
   if (submitting.value) return
   showVerifyDialog.value = false
   verifyError.value = ''
+  factorsLoadError.value = ''
   verificationRef.value?.reset()
 }
 

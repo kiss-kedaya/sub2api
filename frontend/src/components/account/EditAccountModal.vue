@@ -46,7 +46,7 @@
           </UFormField>
   
           <!-- Mixed Scheduling (only for antigravity accounts, read-only in edit mode) -->
-          <div v-if="account?.platform === 'antigravity'" class="flex items-center gap-2">
+          <div v-if="account?.platform === 'antigravity' && formCaps.allowMixedScheduling" class="flex items-center gap-2">
             <UCheckbox v-model="mixedScheduling" disabled :label="t('admin.accounts.mixedScheduling')" />
             <div class="group relative">
               <span
@@ -90,7 +90,8 @@
           v-model="form.group_ids"
           :groups="selectableGroups"
           :platform="account?.platform"
-          :mixed-scheduling="mixedScheduling"
+          :mixed-scheduling="formCaps.allowMixedScheduling && mixedScheduling"
+          :strict-platform-match="formCaps.strictGroupPlatformMatch"
           data-tour="account-form-groups"
         />
       </div>
@@ -249,7 +250,7 @@
               "
               class="w-full font-mono"
             >
-              <template #trailing>
+              <template v-if="formCaps.allowRevealApiKey" #trailing>
                 <ApiKeyFieldActions
                   :visible="apiKeyVisible"
                   :revealing="revealingApiKey"
@@ -260,7 +261,16 @@
                 />
               </template>
             </UInput>
-            <template #help><span class="block">{{ t('admin.accounts.leaveEmptyToKeep') }}</span><span v-if="account.type === 'cloudflare'" class="block">{{ t('admin.accounts.openai.cloudflareApiTokenHint') }}</span></template>
+            <UAlert
+              v-if="formCaps.showOriginChangeSecretWarning && editSyncBlockedReason"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-triangle-alert"
+              data-testid="edit-account-origin-change-warning"
+              :description="t('admin.accounts.originChangeSecretWarning')"
+              class="mt-2"
+            />
+            <template #help><span class="block">{{ t('admin.accounts.leaveEmptyToKeep') }}</span><span v-if="formCaps.showOriginChangeSecretWarning" class="block text-warning">{{ t('admin.accounts.originChangeSecretWarning') }}</span><span v-if="account.type === 'cloudflare'" class="block">{{ t('admin.accounts.openai.cloudflareApiTokenHint') }}</span></template>
           </UFormField>
         </div>
 
@@ -281,7 +291,7 @@
               placeholder="sk-..."
               class="w-full font-mono"
             >
-              <template #trailing>
+              <template v-if="formCaps.allowRevealApiKey" #trailing>
                 <ApiKeyFieldActions
                   :visible="apiKeyVisible"
                   :revealing="revealingApiKey"
@@ -292,6 +302,15 @@
                 />
               </template>
             </UInput>
+            <UAlert
+              v-if="formCaps.showOriginChangeSecretWarning && editSyncBlockedReason"
+              color="warning"
+              variant="subtle"
+              icon="i-lucide-triangle-alert"
+              data-testid="edit-account-origin-change-warning"
+              :description="t('admin.accounts.originChangeSecretWarning')"
+              class="mt-2"
+            />
           </UFormField>
         </div>
 
@@ -348,7 +367,7 @@
   
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
+              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" :sync-upstream-models-fn="activeAdapter.syncUpstreamModels" :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview" @upstream-models="importUpstreamModelsToMapping" />
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -370,6 +389,8 @@
                 :account-id="account?.id"
                 :sync-credentials="editSyncCredentials"
                 :sync-blocked-reason="editSyncBlockedReason"
+                :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                 @upstream-models="importUpstreamModelsToMapping"
               />
   
@@ -547,9 +568,9 @@
   
               <!-- Whitelist Mode -->
               <div v-if="modelRestrictionMode === 'whitelist'">
-                <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
+                <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" :sync-upstream-models-fn="activeAdapter.syncUpstreamModels" :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview" @upstream-models="importUpstreamModelsToMapping" />
               <ModelWhitelistAutoSyncPanel
-                v-if="account?.type === 'apikey'"
+                v-if="account?.type === 'apikey' && formCaps.allowModelWhitelistAutoSync"
                 v-model:enabled="modelAutoSyncEnabled"
                 v-model:interval-hours="modelAutoSyncIntervalHours"
                 :account-id="account?.id"
@@ -580,6 +601,8 @@
                   :account-id="account?.id"
                   :sync-credentials="editSyncCredentials"
                   :sync-blocked-reason="editSyncBlockedReason"
+                  :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                  :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                   @upstream-models="importUpstreamModelsToMapping"
                 />
   
@@ -665,7 +688,7 @@
   
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector v-model="allowedModels" platform="anthropic" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
+              <ModelWhitelistSelector v-model="allowedModels" platform="anthropic" :account-id="account?.id" :sync-upstream-models-fn="activeAdapter.syncUpstreamModels" :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview" @upstream-models="importUpstreamModelsToMapping" />
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{ t('admin.accounts.supportsAllModels') }}</span>
@@ -682,6 +705,8 @@
                 :model-value="modelMappingFromKeys"
                 platform="anthropic"
                 :account-id="account?.id"
+                :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                 @upstream-models="importUpstreamModelsToMapping"
               />
               <div v-for="(mapping, index) in modelMappings" :key="getModelMappingKey(mapping)" class="flex items-center gap-2">
@@ -754,7 +779,7 @@
   
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
+              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" :sync-upstream-models-fn="activeAdapter.syncUpstreamModels" :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview" @upstream-models="importUpstreamModelsToMapping" />
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -776,6 +801,8 @@
                 :account-id="account?.id"
                 :sync-credentials="editSyncCredentials"
                 :sync-blocked-reason="editSyncBlockedReason"
+                :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+                :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
                 @upstream-models="importUpstreamModelsToMapping"
               />
   
@@ -849,6 +876,8 @@
               :account-id="account?.id"
               :sync-credentials="editSyncCredentials"
               :sync-blocked-reason="editSyncBlockedReason"
+              :sync-upstream-models-fn="activeAdapter.syncUpstreamModels"
+              :sync-upstream-preview-fn="activeAdapter.syncUpstreamModelsPreview"
               @upstream-models="importUpstreamModelsToAntigravityMapping"
             />
   
@@ -912,7 +941,7 @@
       <div v-show="showEditSection('network')" data-edit-section="network" class="space-y-6">
         <h4 class="pt-2 text-sm font-semibold text-highlighted">{{ t('admin.accounts.formSections.network') }}</h4>
 
-        <div v-if="!isSparkShadow">
+        <div v-if="!isSparkShadow && formCaps.allowProxy">
           <div class="mb-1 flex items-center gap-2">
             <label class="block text-sm font-medium text-default">{{ t('admin.accounts.proxy') }}</label>
           </div>
@@ -1036,7 +1065,7 @@
             </SettingRow>
 
             <!-- Grok OAuth media generation eligibility override -->
-            <div v-if="isGrokOAuthAccount" data-testid="grok-media-eligibility-card">
+            <div v-if="isGrokOAuthAccount && formCaps.allowGrokMediaEligibility" data-testid="grok-media-eligibility-card">
               <SettingRow
                 :label="t('admin.accounts.grokMediaEligibility.title')"
                 :hint="t('admin.accounts.grokMediaEligibility.hint')"
@@ -1810,7 +1839,7 @@
               </div>
 
               <!-- Anthropic API Key: Web Search Emulation (hidden when global disabled) -->
-              <div v-if="account?.platform === 'anthropic' && account?.type === 'apikey' && webSearchGlobalEnabled">
+              <div v-if="account?.platform === 'anthropic' && account?.type === 'apikey' && formCaps.allowWebSearchEmulation && webSearchGlobalEnabled">
                 <SettingRow
                   :label="t('admin.accounts.anthropic.webSearchEmulation')"
                   :hint="t('admin.accounts.anthropic.webSearchEmulationDesc')"
@@ -1986,7 +2015,7 @@
               />
 
               <OllamaCloudUsageSettings
-                v-if="account?.ollama_cloud_usage?.eligible"
+                v-if="formCaps.allowOllamaCloudUsage && account?.ollama_cloud_usage?.eligible"
                 :account="account"
                 @updated="handleOllamaCloudUsageUpdated"
               />
@@ -2005,7 +2034,7 @@
               </div>
 
               <!-- OpenAI 订阅档位手动覆盖（Plus/Pro/Free），仅 OAuth 非影子账号 -->
-              <div v-if="account?.platform === 'openai' && account?.type === 'oauth' && !isSparkShadow">
+              <div v-if="formCaps.allowAdminOAuthQuotas && account?.platform === 'openai' && account?.type === 'oauth' && !isSparkShadow">
                 <SettingRow
                   :label="t('admin.accounts.openai.planType')"
                   :hint="t('admin.accounts.openai.planTypeDesc')"
@@ -2041,7 +2070,7 @@
                   :weeklyResetDay="editWeeklyResetDay"
                   :weeklyResetHour="editWeeklyResetHour"
                   :resetTimezone="editResetTimezone"
-                  :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
+                  :quotaNotifyGlobalEnabled="formCaps.allowQuotaNotify && quotaNotifyGlobalEnabled"
                   :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
                   :quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold"
                   :quotaNotifyDailyThresholdType="quotaNotifyState.daily.thresholdType"
@@ -2084,7 +2113,7 @@
                   :weeklyResetDay="editWeeklyResetDay"
                   :weeklyResetHour="editWeeklyResetHour"
                   :resetTimezone="editResetTimezone"
-                  :quotaNotifyGlobalEnabled="quotaNotifyGlobalEnabled"
+                  :quotaNotifyGlobalEnabled="formCaps.allowQuotaNotify && quotaNotifyGlobalEnabled"
                   :quotaNotifyDailyEnabled="quotaNotifyState.daily.enabled"
                   :quotaNotifyDailyThreshold="quotaNotifyState.daily.threshold"
                   :quotaNotifyDailyThresholdType="quotaNotifyState.daily.thresholdType"
@@ -2116,7 +2145,7 @@
               </div>
 
               <!-- 配额控制 (Anthropic OAuth/SetupToken: 亲和 + 窗口费用 + 会话 + RPM 等) -->
-              <div v-if="account?.platform === 'anthropic' && (account?.type === 'oauth' || account?.type === 'setup-token')">
+              <div v-if="formCaps.allowAdminOAuthQuotas && account?.platform === 'anthropic' && (account?.type === 'oauth' || account?.type === 'setup-token')">
 
                 <!-- Window Cost Limit -->
                 <SettingRow
@@ -2301,6 +2330,7 @@
 
                 <!-- TLS Fingerprint -->
                 <SettingRow
+                  v-if="formCaps.allowTLSFingerprint"
                   :label="t('admin.accounts.quotaControl.tlsFingerprint.label')"
                   :hint="t('admin.accounts.quotaControl.tlsFingerprint.hint')"
                   :on="tlsFingerprintEnabled"
@@ -2448,7 +2478,11 @@ import { useI18n } from 'vue-i18n'
 import { useIntervalFn } from '@vueuse/core'
 import { useAppStore } from '@/stores/app'
 
-import { adminAPI } from '@/api/admin'
+import {
+  createAdminAccountFormAdapter,
+  resolveAccountFormCapabilities,
+  type AccountFormAdapter
+} from '@/components/admin/account/accountAdapter'
 import { SCHEDULING_THRESHOLD_PLATFORMS } from '@/api/admin/settings'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
 import type {
@@ -2567,28 +2601,35 @@ const choiceCardUi = { root: 'cursor-pointer text-start hover:bg-elevated/50 foc
 interface Props {
   show: boolean
   account: Account | null
-  proxies: Proxy[]
-  groups: AdminGroup[]
+  proxies?: Proxy[]
+  groups: (AdminGroup | (Group & { account_count?: number }))[]
   /**
    * The account editor is mounted before GET /admin/accounts/:id resolves so
    * the dialog opens immediately. While loading, render a skeleton instead of
    * a half-filled form.
    */
   loading?: boolean
+  adapter?: AccountFormAdapter
 }
 
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  proxies: () => [],
+})
 const emit = defineEmits<{
   close: []
   updated: [account: Account]
 }>()
+
+const defaultAdminAdapter = createAdminAccountFormAdapter()
+const activeAdapter = computed<AccountFormAdapter>(() => props.adapter ?? defaultAdminAdapter)
+const formCaps = computed(() => resolveAccountFormCapabilities(activeAdapter.value))
 
 const { t } = useI18n()
 const appStore = useAppStore()
 const browserTimeZone = getBrowserTimeZone()
 
 const selectableGroups = computed(() => {
-  const groups = new Map<number, Group>(props.groups.map(group => [group.id, group]))
+  const groups = new Map<number, Group>(props.groups.map(group => [group.id, group as Group]))
   const assignedIds = new Set(props.account?.group_ids ?? [])
   for (const group of props.account?.groups ?? []) {
     if (assignedIds.has(group.id) && !groups.has(group.id)) {
@@ -2612,7 +2653,7 @@ function formatCodexTicketRemaining(seconds: number) {
 }
 
 const hideAccountLongContextBilling = computed(() => {
-  return allSelectedGroupsEnableLongContextPricing(form.group_ids, props.groups)
+  return allSelectedGroupsEnableLongContextPricing(form.group_ids, props.groups as AdminGroup[])
 })
 
 const handleOllamaCloudUsageUpdated = (state: OllamaCloudUsageState) => {
@@ -2687,6 +2728,7 @@ const resetApiKeyReveal = () => {
 onBeforeUnmount(resetApiKeyReveal)
 
 const canRevealApiKey = computed(() => {
+  if (!formCaps.value.allowRevealApiKey || !activeAdapter.value.revealApiKey) return false
   const account = props.account
   if (!account) return false
   if (account.type !== 'apikey' && account.type !== 'cloudflare' && account.type !== 'upstream') return false
@@ -2707,10 +2749,11 @@ const scheduleApiKeyAutoHide = () => {
 }
 
 const fetchRevealedApiKey = async (): Promise<string> => {
-  if (!props.account || revealingApiKey.value) return ''
+  const revealFn = activeAdapter.value.revealApiKey
+  if (!props.account || revealingApiKey.value || !formCaps.value.allowRevealApiKey || !revealFn) return ''
   revealingApiKey.value = true
   try {
-    const revealed = await stepUp.run(() => adminAPI.accounts.revealAPIKey(props.account!.id))
+    const revealed = await stepUp.run(() => revealFn(props.account!.id))
     revealedApiKey.value = revealed.value
     scheduleApiKeyAutoHide()
     return revealed.value
@@ -3056,14 +3099,15 @@ const modeFromGrokMediaExtra = (extra: Record<string, unknown> | undefined): Gro
 }
 
 const loadGrokMediaEligibility = async (accountID: number): Promise<GrokMediaEligibilityState | null> => {
-  if (!isGrokOAuthAccount.value || typeof adminAPI.accounts.getGrokMediaEligibility !== 'function') {
+  const fetcher = activeAdapter.value.getGrokMediaEligibility
+  if (!formCaps.value.allowGrokMediaEligibility || !isGrokOAuthAccount.value || typeof fetcher !== 'function') {
     return null
   }
   const requestVersion = ++grokMediaEligibilityRequestVersion
   grokMediaEligibilityLoading.value = true
   grokMediaEligibilityError.value = ''
   try {
-    const state = await adminAPI.accounts.getGrokMediaEligibility(accountID)
+    const state = await fetcher(accountID)
     if (requestVersion !== grokMediaEligibilityRequestVersion) return null
     grokMediaEligibilityState.value = state
     grokMediaEligibilityMode.value = state.mode
@@ -3276,12 +3320,19 @@ const {
   reset: resetQuotaNotify,
 } = useQuotaNotifyState()
 
-// Load global feature states once
-adminAPI.settings.getWebSearchEmulationConfig().then(cfg => {
-  webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
-}).catch(() => { webSearchGlobalEnabled.value = false })
+// Load global feature states once (gated by adapter capabilities so subsite never calls /admin/settings/*)
+if (formCaps.value.allowWebSearchEmulation && activeAdapter.value.getWebSearchEmulationEnabled) {
+  activeAdapter.value
+    .getWebSearchEmulationEnabled()
+    .then(enabled => {
+      webSearchGlobalEnabled.value = enabled === true
+    })
+    .catch(() => { webSearchGlobalEnabled.value = false })
+}
 
-loadQuotaNotifyGlobal()
+if (formCaps.value.allowQuotaNotify && activeAdapter.value.getQuotaNotifyGlobalEnabled) {
+  loadQuotaNotifyGlobal(activeAdapter.value.getQuotaNotifyGlobalEnabled)
+}
 const editQuotaLimit = ref<number | null>(null)
 const editQuotaDailyLimit = ref<number | null>(null)
 const editQuotaWeeklyLimit = ref<number | null>(null)
@@ -3654,7 +3705,7 @@ const form = reactive({
   load_factor: null as number | null,
   priority: 1,
   rate_multiplier: 1,
-  status: 'active' as 'active' | 'inactive' | 'error',
+  status: 'active' as 'active' | 'inactive' | 'disabled' | 'error',
   group_ids: [] as number[],
   expires_at: null as number | null
 })
@@ -3676,7 +3727,7 @@ const handleUpstreamBillingAutoProbeChange = (enabled: boolean) => {
 const statusOptions = computed(() => {
   const options = [
     { value: 'active', label: t('common.active') },
-    { value: 'inactive', label: t('common.inactive') }
+    { value: formCaps.value.disabledStatusValue, label: t('common.inactive') }
   ]
   if (form.status === 'error') {
     options.push({ value: 'error', label: t('admin.accounts.status.error') })
@@ -3766,9 +3817,12 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   form.load_factor = newAccount.load_factor ?? null
   form.priority = newAccount.priority
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
-  form.status = (newAccount.status === 'active' || newAccount.status === 'inactive' || newAccount.status === 'error')
-    ? newAccount.status
-    : 'active'
+  form.status =
+    newAccount.status === 'active' || newAccount.status === 'error'
+      ? newAccount.status
+      : (newAccount.status === 'inactive' || (newAccount.status as string) === 'disabled')
+        ? formCaps.value.disabledStatusValue
+        : 'active'
   form.group_ids = newAccount.group_ids || []
   form.expires_at = newAccount.expires_at ?? null
 
@@ -4222,8 +4276,13 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 }
 
 async function loadTLSProfiles() {
+  const loader = activeAdapter.value.listTlsFingerprintProfiles
+  if (!formCaps.value.allowTLSFingerprint || !loader) {
+    tlsFingerprintProfiles.value = []
+    return
+  }
   try {
-    const profiles = await adminAPI.tlsFingerprintProfiles.list()
+    const profiles = await loader()
     tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name }))
   } catch {
     tlsFingerprintProfiles.value = []
@@ -4666,6 +4725,9 @@ const withAntigravityConfirmFlag = (payload: Record<string, unknown>) => {
 }
 
 const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<void>): Promise<boolean> => {
+  if (!formCaps.value.allowMixedScheduling || !activeAdapter.value.checkMixedChannelRisk) {
+    return true
+  }
   if (!needsMixedChannelCheck()) {
     return true
   }
@@ -4677,7 +4739,7 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
   }
 
   try {
-    const result = await adminAPI.accounts.checkMixedChannelRisk({
+    const result = await activeAdapter.value.checkMixedChannelRisk({
       platform: props.account.platform,
       group_ids: form.group_ids,
       account_id: props.account.id
@@ -4694,7 +4756,10 @@ const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<v
     })
     return false
   } catch (error: any) {
-    appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
+    const msg = activeAdapter.value.extractError
+      ? activeAdapter.value.extractError(error, t('admin.accounts.failedToUpdate'))
+      : (error.message || t('admin.accounts.failedToUpdate'))
+    appStore.showError(msg)
     return false
   }
 }
@@ -4710,16 +4775,18 @@ const handleClose = () => {
 }
 
 const persistGrokMediaEligibility = async (accountID: number, updatedAccount: Account): Promise<Account> => {
+  const updater = activeAdapter.value.updateGrokMediaEligibility
   if (
+    !formCaps.value.allowGrokMediaEligibility ||
     !isGrokOAuthAccount.value ||
     grokMediaEligibilityMode.value === grokMediaEligibilityInitialMode.value ||
-    typeof adminAPI.accounts.updateGrokMediaEligibility !== 'function'
+    typeof updater !== 'function'
   ) {
     return updatedAccount
   }
 
   try {
-    const state = await adminAPI.accounts.updateGrokMediaEligibility(accountID, grokMediaEligibilityMode.value)
+    const state = await updater(accountID, grokMediaEligibilityMode.value)
     grokMediaEligibilityState.value = state
     grokMediaEligibilityInitialMode.value = state.mode
     const nextExtra = { ...((updatedAccount.extra as Record<string, unknown> | undefined) || {}) }
@@ -4749,13 +4816,18 @@ const persistGrokMediaEligibility = async (accountID: number, updatedAccount: Ac
 const submitUpdateAccount = async (accountID: number, updatePayload: Record<string, unknown>) => {
   submitting.value = true
   try {
-    let updatedAccount = await adminAPI.accounts.update(accountID, withAntigravityConfirmFlag(updatePayload))
+    const payloadToSend = formCaps.value.allowProxy ? updatePayload : (() => {
+      const cloned = { ...updatePayload }
+      delete cloned.proxy_id
+      return cloned
+    })()
+    let updatedAccount = await activeAdapter.value.updateAccount(accountID, withAntigravityConfirmFlag(payloadToSend))
     updatedAccount = await persistGrokMediaEligibility(accountID, updatedAccount)
     appStore.showSuccess(t('admin.accounts.accountUpdated'))
     emit('updated', updatedAccount)
     handleClose()
   } catch (error: any) {
-    if (error.status === 409 && error.error === 'mixed_channel_warning' && needsMixedChannelCheck()) {
+    if (formCaps.value.allowMixedScheduling && error.status === 409 && error.error === 'mixed_channel_warning' && needsMixedChannelCheck()) {
       openMixedChannelDialog({
         message: error.message,
         onConfirm: async () => {
@@ -4765,7 +4837,10 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
       })
       return
     }
-    appStore.showError(error.message || t('admin.accounts.failedToUpdate'))
+    const msg = activeAdapter.value.extractError
+      ? activeAdapter.value.extractError(error, t('admin.accounts.failedToUpdate'))
+      : (error.message || t('admin.accounts.failedToUpdate'))
+    appStore.showError(msg)
   } finally {
     submitting.value = false
   }
@@ -4775,7 +4850,11 @@ const handleSubmit = async () => {
   if (!props.account) return
   const accountID = props.account.id
 
-  if (form.status !== 'active' && form.status !== 'inactive' && form.status !== 'error') {
+  if (
+    form.status !== 'active' &&
+    form.status !== formCaps.value.disabledStatusValue &&
+    form.status !== 'error'
+  ) {
     appStore.showError(t('admin.accounts.pleaseSelectStatus'))
     return
   }
@@ -5510,7 +5589,9 @@ const handleSubmit = async () => {
         delete newExtra.quota_reset_timezone
       }
       // Quota notify config
-      writeQuotaNotifyToExtra(newExtra, 'update')
+      if (formCaps.value.allowQuotaNotify) {
+        writeQuotaNotifyToExtra(newExtra, 'update')
+      }
       updatePayload.extra = newExtra
     }
 
@@ -5534,7 +5615,7 @@ const handleSubmit = async () => {
       updatePayload.extra = newExtra
     }
 
-    if (props.account.type === 'apikey') {
+    if (props.account.type === 'apikey' && formCaps.value.allowModelWhitelistAutoSync) {
       const autoSyncDirty =
         modelAutoSyncEnabled.value !== initialModelAutoSyncEnabled.value ||
         modelAutoSyncIntervalHours.value !== initialModelAutoSyncIntervalHours.value

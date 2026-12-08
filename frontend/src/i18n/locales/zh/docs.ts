@@ -309,6 +309,9 @@ export default {
       keyBarCopyKeyBtn: '复制密钥',
       keyBarMobileReadyDesc: '下方手机端参数卡片已自动填入你的真实密钥，可直接点「复制密钥」或逐项复制粘贴到手机 App。',
       keyBarMobileEmptyDesc: '在手机浏览器内直接创建、解锁或粘贴你的 API 密钥，即可一键复制并自动填充下方所有参数与连通测试。',
+      agentPillLabel: '让 Agent 一键接入',
+      agentPillCopied: '已复制 Agent 提示词',
+      agentPillTooltip: '一键复制给编程 Agent 的接入指令，自动查实时状态并配置工具',
     },
   },
 }

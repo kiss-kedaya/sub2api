@@ -1,5 +1,5 @@
 <template>
-  <BaseDialog :show="show" :title="operation === 'add' ? t('admin.users.deposit') : t('admin.users.withdraw')" width="narrow" @close="$emit('close')">
+  <BaseDialog :show="show" :title="operation === 'add' ? t('admin.users.deposit') : t('admin.users.withdraw')" width="narrow" @close="handleClose">
     <UForm v-if="user" id="balance-form" :state="form" class="space-y-4" @submit="handleBalanceSubmit">
       <div class="flex items-center gap-3">
         <UAvatar :alt="user.email" :text="(user.email).charAt(0).toUpperCase()" size="md" />
@@ -26,7 +26,7 @@
     </UForm>
     <template #footer>
       <div class="flex justify-end gap-2">
-        <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="$emit('close')" />
+        <UButton color="neutral" variant="subtle" :disabled="submitting" :label="t('common.cancel')" @click="handleClose" />
         <UButton
           type="submit"
           form="balance-form"
@@ -57,7 +57,12 @@ const emit = defineEmits(['close', 'success']); const { t } = useI18n(); const a
 const submitting = ref(false); const form = reactive({ amount: 0, notes: '' })
 // 增减余额是资金操作：后端要求 step-up 二次验证，这里负责弹码并重试一次。
 const stepUp = useStepUp()
-watch(() => props.show, (v) => { if(v) { form.amount = 0; form.notes = '' } })
+watch(() => props.show, (v) => { if (v && !submitting.value) { form.amount = 0; form.notes = '' } }, { immediate: true })
+
+const handleClose = () => {
+  if (submitting.value) return
+  emit('close')
+}
 
 // 格式化余额：显示完整精度，去除尾部多余的0
 const formatBalance = (value: number) => {

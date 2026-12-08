@@ -322,6 +322,7 @@
           color="neutral"
           variant="subtle"
           class="min-h-10 justify-center"
+          :disabled="submitting"
           :label="t('common.cancel')"
           @click="handleClose"
         />
@@ -697,6 +698,9 @@ watch(
       previewSeq++
       return
     }
+    if (submitting.value) {
+      return
+    }
     resetState()
     if (props.user) {
       selectedUserId.value = props.user.id
@@ -706,6 +710,7 @@ watch(
       void fetchUsers('')
     }
   },
+  { immediate: true },
 )
 
 watch(selectedUserId, (uid) => {
@@ -714,6 +719,7 @@ watch(selectedUserId, (uid) => {
 })
 
 function handleClose() {
+  if (submitting.value) return
   emit('close')
 }
 

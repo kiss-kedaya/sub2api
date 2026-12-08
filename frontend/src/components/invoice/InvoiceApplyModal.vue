@@ -491,6 +491,7 @@ watch(
     previewError.value = ''
     void fetchOptions()
   },
+  { immediate: true },
 )
 
 watch(

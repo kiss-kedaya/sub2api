@@ -1440,6 +1440,7 @@
 
     <!-- Bulk Edit: applies only the ticked fields to every selected key. -->
     <BulkEditKeysModal
+      v-if="showBulkEditDialog"
       :open="showBulkEditDialog"
       :selected-ids="selectedKeyIds.map((id) => Number(id))"
       :group-options="groupOptions"
@@ -1541,6 +1542,7 @@
           <UButton
             color="primary"
             size="lg"
+            :disabled="rotateVerifyLoading"
             data-test="rotate-verify-submit"
             @click="confirmRotateVerification"
           >
@@ -1714,12 +1716,14 @@
 
     <!-- Use Key Modal -->
     <KeyUsageDialog
+      v-if="showUsageDialog"
       :show="showUsageDialog"
       :api-key="usageDialogKey"
       @close="closeUsageDialog"
     />
 
     <UseKeyModal
+      v-if="showUseKeyModal"
       :show="showUseKeyModal"
       :api-key="useKeyPlaintext"
       :base-url="effectiveApiBaseUrl"
@@ -1736,6 +1740,7 @@
     <!-- 明文密钥只展示这一次：复制、使用引导、导入 CCS 都从这里进入。
          同时在这里让用户用登录密码把 key 加密后存到服务端，刷新后才能再查看。 -->
     <ApiKeySecretDialog
+      v-if="showSecretDialog"
       :show="showSecretDialog"
       :api-key="secretRow"
       :secret="secretPlaintext"
@@ -1751,6 +1756,7 @@
 
     <!-- 刷新后查看 key：只在浏览器本地用登录密码解密服务端密文；解密后同样可直接导入 CCS 或查看使用配置 -->
     <RevealApiKeyDialog
+      v-if="showRevealDialog"
       :show="showRevealDialog"
       :api-key="revealRow"
       :hide-ccs-import="!!publicSettings?.hide_ccs_import_button"
@@ -1773,6 +1779,7 @@
 
     <!-- CCS import: pick platform + model, then open ccswitch:// deeplink -->
     <CcsImportModal
+      v-if="showCcsImportModal"
       :show="showCcsImportModal"
       :api-key="pendingCcsRow?.key || ''"
       :platform="pendingCcsRow?.group?.platform || 'anthropic'"
@@ -1879,8 +1886,8 @@ import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { useTeamsStore } from '@/stores/teams'
 import { teamsAPI } from '@/api/teams'
 import { cancelCollapseMotion, collapseHeight, expandHeight } from '@/utils/collapseMotion'
-import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 import IpWhitelistAssist from '@/components/keys/IpWhitelistAssist.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
@@ -1910,10 +1917,8 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import Pagination from '@/components/common/Pagination.vue'
 	import BaseDialog from '@/components/common/BaseDialog.vue'
 	import QuietStepHead from '@/components/common/QuietStepHead.vue'
-	import KeyUsageDialog from '@/components/user/KeyUsageDialog.vue'
 	import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
 	import EphemeralKeyBanner from '@/components/keys/EphemeralKeyBanner.vue'
-	import RevealApiKeyDialog from '@/components/keys/RevealApiKeyDialog.vue'
 	import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 	import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 	import EmptyState from '@/components/common/EmptyState.vue'
@@ -1921,9 +1926,33 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import SearchInput from '@/components/common/SearchInput.vue'
 	import Toggle from '@/components/common/Toggle.vue'
 	import Icon from '@/components/icons/Icon.vue'
-	import UseKeyModal from '@/components/keys/UseKeyModal.vue'
 	import CcsImportModal from '@/components/keys/CcsImportModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
+
+const bulkEditKeysModal = defineAsyncModal(
+  () => import('@/components/keys/BulkEditKeysModal.vue'),
+  { name: 'BulkEditKeysModal', width: 'normal' },
+)
+const BulkEditKeysModal = bulkEditKeysModal.component
+const keyUsageDialog = defineAsyncModal(
+  () => import('@/components/user/KeyUsageDialog.vue'),
+  { name: 'KeyUsageDialog', width: 'wide' },
+)
+const KeyUsageDialog = keyUsageDialog.component
+const revealApiKeyDialog = defineAsyncModal(
+  () => import('@/components/keys/RevealApiKeyDialog.vue'),
+  { name: 'RevealApiKeyDialog', width: 'normal' },
+)
+const RevealApiKeyDialog = revealApiKeyDialog.component
+const useKeyModal = defineAsyncModal(
+  () => import('@/components/keys/UseKeyModal.vue'),
+  { name: 'UseKeyModal', width: 'wide' },
+)
+const UseKeyModal = useKeyModal.component
+const idleKeysModalsPrewarm = useIdleModalPrewarm([
+  useKeyModal,
+  revealApiKeyDialog,
+])
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 	import { loadGroupStatusClasses } from '@/features/channel-monitor-v2/groupStatusDot'
@@ -3311,18 +3340,24 @@ const rotateKeyValue = async (key: ApiKey) => {
 }
 
 const ROTATE_VERIFY_NO_FACTOR = 'no-factor'
+let rotateVerifySeq = 0
 
-/** 单条轮换的身份校验：有可用因子时弹校验步；返回 null 表示用户取消。 */
+/** 单条轮换的身份校验：先开弹窗展示加载态，再确认是否需要因子校验；返回 null 表示用户取消。 */
 const requestKeyRotateVerification = async (): Promise<ApiKeyVerificationPayload | null | 'no-factor'> => {
+  const seq = ++rotateVerifySeq
+  rotateVerifyPayload.value = null
   rotateVerifyLoading.value = true
+  showRotateVerifyDialog.value = true
   const factors = await loadVerificationFactors()
+  if (seq !== rotateVerifySeq) {
+    return null
+  }
   rotateVerifyLoading.value = false
   if (!needsKeyVerification(factors)) {
-    // 不需要校验（没开 TOTP / Passkey）：服务端显式放行（skipped_no_factor），不弹校验步。
+    // 不需要校验（没开 TOTP / Passkey）：服务端显式放行（skipped_no_factor），立刻关闭。
+    showRotateVerifyDialog.value = false
     return 'no-factor'
   }
-  rotateVerifyPayload.value = null
-  showRotateVerifyDialog.value = true
   return await new Promise<ApiKeyVerificationPayload | null>((resolve) => {
     rotateVerifyResolve = resolve
   })
@@ -3338,6 +3373,8 @@ const confirmRotateVerification = () => {
 }
 
 const cancelRotateVerification = () => {
+  rotateVerifySeq += 1
+  rotateVerifyLoading.value = false
   showRotateVerifyDialog.value = false
   rotateVerifyResolve?.(null)
   rotateVerifyResolve = null
@@ -4368,9 +4405,11 @@ onMounted(() => {
   window.addEventListener('resize', handleFloatingDropdownReposition)
   window.addEventListener('scroll', handleFloatingDropdownReposition, true)
   resetTimer = setInterval(() => { now.value = new Date() }, 60000)
+  idleKeysModalsPrewarm.start()
 })
 
 onUnmounted(() => {
+  idleKeysModalsPrewarm.cancel()
   document.removeEventListener('click', closeGroupSelector)
   window.removeEventListener('resize', handleFloatingDropdownReposition)
   window.removeEventListener('scroll', handleFloatingDropdownReposition, true)

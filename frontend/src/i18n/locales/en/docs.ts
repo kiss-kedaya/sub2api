@@ -309,6 +309,9 @@ export default {
       keyBarCopyKeyBtn: 'Copy key',
       keyBarMobileReadyDesc: 'Your real API key is auto-filled across all mobile cards below—tap "Copy key" or copy each field into your app.',
       keyBarMobileEmptyDesc: 'Create, unlock, or paste your API key right here to copy it with one tap and auto-fill all setup fields and tests below.',
+      agentPillLabel: 'Onboard your Agent',
+      agentPillCopied: 'Agent prompt copied',
+      agentPillTooltip: 'Copy a one-line setup prompt so your AI coding agent checks live status and configures tools',
     },
   },
 }

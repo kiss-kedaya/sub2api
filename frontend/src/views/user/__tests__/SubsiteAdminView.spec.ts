@@ -2099,7 +2099,16 @@ describe('SubsiteAdminView', () => {
       self_operated_funding_mode: 'balance_only',
     })
     apiMock.bindSelfOperatedGroupAccounts.mockResolvedValue({ group_id: 8101, account_ids: [9101] })
-    apiMock.createSelfOperatedAccount.mockResolvedValue({ id: 9102, name: 'Anthropic Key #2' })
+    apiMock.createSelfOperatedAccount.mockResolvedValue({
+      id: 9102,
+      name: 'Anthropic Key #2',
+      platform: 'anthropic',
+      type: 'apikey',
+      status: 'active',
+      schedulable: true,
+      concurrency: 5,
+      priority: 50,
+    })
 
     const wrapper = mountView()
     await flushPromises()
@@ -2124,9 +2133,13 @@ describe('SubsiteAdminView', () => {
     expect(wrapper.text()).toContain('Anthropic Key #1')
 
     await wrapper.get('[data-testid="open-create-self-operated-account-btn"]').trigger('click')
-    await wrapper.get('[data-testid="self-operated-account-name-input"]').setValue('Anthropic Key #2')
-    await wrapper.get('[data-testid="self-operated-account-apikey-input"]').setValue('test-key-must-not-leak')
-    await wrapper.get('#self-operated-account-form').trigger('submit')
+    await vi.dynamicImportSettled()
+    await flushPromises()
+    await wrapper.get('form#create-account-form input[type="text"]').setValue('Anthropic Key #2')
+    await wrapper.get('[data-testid="wizard-next"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-key-must-not-leak')
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(apiMock.createSelfOperatedAccount).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -514,8 +514,8 @@
         <UButton
           type="submit"
           form="channel-form"
-          :disabled="submitting || readOnly"
-          :loading="submitting"
+          :disabled="submitting || readOnly || groupsLoading || !groupsReady"
+          :loading="submitting || groupsLoading || !groupsReady"
           :label="submitting
             ? t('common.submitting', 'Submitting...')
             : channel
@@ -579,11 +579,15 @@ const props = withDefaults(defineProps<{
   adapter: ChannelsAdapter
   groups: ChannelGroupOption[]
   groupsLoading?: boolean
+  groupsReady?: boolean
+  groupsVersion?: number
   allChannelsForConflict: Channel[]
   webSearchGlobalEnabled?: boolean
   readOnly?: boolean
 }>(), {
   groupsLoading: false,
+  groupsReady: true,
+  groupsVersion: 0,
   webSearchGlobalEnabled: false,
   readOnly: false,
 })
@@ -1792,16 +1796,55 @@ async function initFormFromChannel(channel: Channel | null) {
   }
 }
 
+let hydratedGroupsVersion: number | null = null
+let globalListenersAttached = false
+
+function attachGlobalListeners() {
+  if (globalListenersAttached || typeof document === 'undefined' || typeof window === 'undefined') return
+  globalListenersAttached = true
+  document.addEventListener('click', handleRuleAccountClickOutside)
+  window.addEventListener('resize', updateAllOpenRuleAccountDropdowns)
+  window.addEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+}
+
+function detachGlobalListeners() {
+  if (!globalListenersAttached || typeof document === 'undefined' || typeof window === 'undefined') return
+  globalListenersAttached = false
+  document.removeEventListener('click', handleRuleAccountClickOutside)
+  window.removeEventListener('resize', updateAllOpenRuleAccountDropdowns)
+  window.removeEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+}
+
 watch(
-  [() => props.show, () => props.channel, () => props.groups],
-  ([show]) => {
+  [() => props.show, () => props.channel],
+  ([show, channel]) => {
     if (show) {
-      void initFormFromChannel(props.channel)
+      attachGlobalListeners()
+      hydratedGroupsVersion = props.groupsReady ? props.groupsVersion : null
+      void initFormFromChannel(channel)
     } else {
+      detachGlobalListeners()
+      hydratedGroupsVersion = null
       resetForm()
     }
   },
   { immediate: true },
+)
+
+watch(
+  [() => props.groupsReady, () => props.groupsVersion, () => props.groups],
+  ([ready, version]) => {
+    if (!props.show || !props.channel || !ready) return
+    if (hydratedGroupsVersion !== version) {
+      hydratedGroupsVersion = version
+      const sessionToken = dialogSessionToken.value
+      form.platforms = apiToForm(props.channel)
+      if (allowAccountStatsRules.value) {
+        distributeRulesToPlatforms(props.channel.account_stats_pricing_rules || [])
+        void populateRuleAccountNameCache(sessionToken)
+      }
+    }
+  },
 )
 
 function closeDialog() {
@@ -1809,7 +1852,7 @@ function closeDialog() {
 }
 
 async function handleSubmit() {
-  if (submitting.value || props.readOnly || syncingTimePricingSectionUids.size > 0) return
+  if (submitting.value || props.readOnly || props.groupsLoading || !props.groupsReady || syncingTimePricingSectionUids.size > 0) return
   if (!form.name.trim()) {
     activeTab.value = 'basic'
     appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))
@@ -2024,17 +2067,15 @@ async function handleSubmit() {
 }
 
 onMounted(() => {
-  document.addEventListener('click', handleRuleAccountClickOutside)
-  window.addEventListener('resize', updateAllOpenRuleAccountDropdowns)
-  window.addEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+  if (props.show) {
+    attachGlobalListeners()
+  }
 })
 
 onUnmounted(() => {
   dialogSessionToken.value++
   syncingSectionUids.clear()
-  document.removeEventListener('click', handleRuleAccountClickOutside)
-  window.removeEventListener('resize', updateAllOpenRuleAccountDropdowns)
-  window.removeEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+  detachGlobalListeners()
   ruleAccountSearchRunner.clearAll()
   clearAllRuleAccountSearchState()
 })

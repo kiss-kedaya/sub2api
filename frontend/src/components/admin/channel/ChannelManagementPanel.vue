@@ -12,6 +12,7 @@
               :disabled="readOnly"
               data-testid="channel-create-btn"
               :label="t('admin.channels.createChannel', 'Create Channel')"
+              v-on="channelFormDialog.prefetchHandlers"
               @click="openCreateDialog"
             />
           </template>
@@ -122,6 +123,7 @@
                 icon="edit"
                 tone="primary"
                 :disabled="readOnly"
+                v-on="channelFormDialog.prefetchHandlers"
                 @click="openEditDialog(row)"
               />
               <AdminRowAction
@@ -199,6 +201,7 @@
             :disabled="readOnly"
             data-testid="channel-create-btn"
             :label="t('admin.channels.createChannel', 'Create Channel')"
+            v-on="channelFormDialog.prefetchHandlers"
             @click="openCreateDialog"
           />
         </div>
@@ -307,6 +310,7 @@
               icon="edit"
               tone="primary"
               :disabled="readOnly"
+              v-on="channelFormDialog.prefetchHandlers"
               @click="openEditDialog(row)"
             />
             <AdminRowAction
@@ -340,11 +344,14 @@
     </div>
 
     <ChannelFormDialog
+      v-if="showDialog"
       :show="showDialog"
       :channel="editingChannel"
       :adapter="adapter"
       :groups="allGroups"
       :groups-loading="groupsLoading"
+      :groups-ready="groupsReady"
+      :groups-version="groupsVersion"
       :all-channels-for-conflict="allChannelsForConflict"
       :web-search-global-enabled="webSearchGlobalEnabled"
       :read-only="readOnly"
@@ -399,8 +406,15 @@ import Select from '@/components/common/Select.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
-import ChannelFormDialog from '@/components/admin/channel/ChannelFormDialog.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
+
+const channelFormDialog = defineAsyncModal(
+  () => import('@/components/admin/channel/ChannelFormDialog.vue'),
+  { name: 'ChannelFormDialog', titleKey: 'admin.channels.createChannel', width: 'extra-wide' },
+)
+const ChannelFormDialog = channelFormDialog.component
+const idleChannelModalPrewarm = useIdleModalPrewarm([channelFormDialog])
 import type {
   ChannelBatchAction,
   ChannelGroupOption,
@@ -553,6 +567,8 @@ const batchConfirmButtonText = computed(() => {
 const allGroups = ref<ChannelGroupOption[]>([])
 const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
+const groupsReady = ref(false)
+const groupsVersion = ref(0)
 const groupsLoadError = ref('')
 const allChannelsForConflict = ref<Channel[]>([])
 
@@ -675,29 +691,45 @@ function handleSort(key: string, order: 'asc' | 'desc') {
 async function openCreateDialog() {
   if (props.readOnly) return
   const seq = ++dialogOpenSeq
+  editingChannel.value = null
+  groupsReady.value = false
+  showDialog.value = true
   const [groupsOk] = await Promise.all([
     loadGroups({ notifyOnError: true }),
     loadAllChannelsForConflict(),
   ])
-  if (seq !== dialogOpenSeq || !groupsOk) return
-  editingChannel.value = null
-  showDialog.value = true
+  if (seq !== dialogOpenSeq) return
+  if (!groupsOk) {
+    showDialog.value = false
+    return
+  }
+  groupsVersion.value += 1
+  groupsReady.value = true
 }
 
 async function openEditDialog(channel: Channel, reservedSeq?: number) {
   if (props.readOnly) return
   const seq = reservedSeq ?? ++dialogOpenSeq
+  editingChannel.value = channel
+  groupsReady.value = false
+  showDialog.value = true
   const [groupsOk] = await Promise.all([
     loadGroups({ notifyOnError: true }),
     loadAllChannelsForConflict(),
   ])
-  if (seq !== dialogOpenSeq || !groupsOk) return
-  editingChannel.value = channel
-  showDialog.value = true
+  if (seq !== dialogOpenSeq) return
+  if (!groupsOk) {
+    showDialog.value = false
+    editingChannel.value = null
+    return
+  }
+  groupsVersion.value += 1
+  groupsReady.value = true
 }
 
 function closeDialog() {
   dialogOpenSeq++
+  groupsReady.value = false
   showDialog.value = false
   editingChannel.value = null
 }
@@ -814,12 +846,14 @@ onMounted(() => {
   void loadChannels()
   void loadGroups()
   void loadWebSearchGlobalState()
+  idleChannelModalPrewarm.start()
 })
 
 onUnmounted(() => {
   dialogOpenSeq++
   clearTimeout(searchTimeout)
   abortController?.abort()
+  idleChannelModalPrewarm.cancel()
 })
 
 defineExpose({

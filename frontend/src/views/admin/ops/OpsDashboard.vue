@@ -105,13 +105,14 @@
 
       <!-- Settings Dialog (hidden in fullscreen mode) -->
       <template v-if="!isFullscreen">
-        <OpsSettingsDialog :show="showSettingsDialog" @close="showSettingsDialog = false" @saved="onSettingsSaved" />
+        <OpsSettingsDialog v-if="showSettingsDialog" :show="showSettingsDialog" @close="showSettingsDialog = false" @saved="onSettingsSaved" />
 
         <BaseDialog :show="showAlertRulesCard" :title="t('admin.ops.alertRules.title')" width="extra-wide" @close="showAlertRulesCard = false">
           <OpsAlertRulesCard />
         </BaseDialog>
 
         <OpsErrorDetailsModal
+          v-if="hasOpenedErrorDetails || showErrorDetails"
           :show="showErrorDetails"
           :time-range="timeRange"
           :custom-start-time="customStartTime"
@@ -124,9 +125,10 @@
           @openErrorDetail="openError"
         />
 
-        <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="errorDetailsType" :back-to-list="detailReturnTarget !== null" @back="handleBackToList" />
+        <OpsErrorDetailModal v-if="showErrorModal" v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="errorDetailsType" :back-to-list="detailReturnTarget !== null" @back="handleBackToList" />
 
         <OpsRequestDetailsModal
+          v-if="hasOpenedRequestDetails || showRequestDetails"
           v-model="showRequestDetails"
           :time-range="timeRange"
           :preset="requestDetailsPreset"
@@ -159,12 +161,11 @@ import {
 import { useAdminSettingsStore, useAppStore } from '@/stores'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
 import OpsDashboardHeader from './components/OpsDashboardHeader.vue'
 import OpsDashboardSkeleton from './components/OpsDashboardSkeleton.vue'
 import OpsConcurrencyCard from './components/OpsConcurrencyCard.vue'
-import OpsErrorDetailModal from './components/OpsErrorDetailModal.vue'
 import OpsErrorDistributionChart from './components/OpsErrorDistributionChart.vue'
-import OpsErrorDetailsModal from './components/OpsErrorDetailsModal.vue'
 import OpsErrorTrendChart from './components/OpsErrorTrendChart.vue'
 import OpsLatencyChart from './components/OpsLatencyChart.vue'
 import OpsThroughputTrendChart from './components/OpsThroughputTrendChart.vue'
@@ -172,9 +173,34 @@ import OpsSwitchRateTrendChart from './components/OpsSwitchRateTrendChart.vue'
 import OpsAlertEventsCard from './components/OpsAlertEventsCard.vue'
 import OpsOpenAITokenStatsCard from './components/OpsOpenAITokenStatsCard.vue'
 import OpsSystemLogTable from './components/OpsSystemLogTable.vue'
-import OpsRequestDetailsModal, { type OpsRequestDetailsPreset } from './components/OpsRequestDetailsModal.vue'
-import OpsSettingsDialog from './components/OpsSettingsDialog.vue'
+import type { OpsRequestDetailsPreset } from './components/OpsRequestDetailsModal.vue'
 import OpsAlertRulesCard from './components/OpsAlertRulesCard.vue'
+
+const opsSettingsDialog = defineAsyncModal(
+  () => import('./components/OpsSettingsDialog.vue'),
+  { name: 'OpsSettingsDialog', titleKey: 'admin.ops.settings.title', width: 'extra-wide' },
+)
+const OpsSettingsDialog = opsSettingsDialog.component
+const opsErrorDetailsModal = defineAsyncModal(
+  () => import('./components/OpsErrorDetailsModal.vue'),
+  { name: 'OpsErrorDetailsModal', width: 'extra-wide' },
+)
+const OpsErrorDetailsModal = opsErrorDetailsModal.component
+const opsErrorDetailModal = defineAsyncModal(
+  () => import('./components/OpsErrorDetailModal.vue'),
+  { name: 'OpsErrorDetailModal', width: 'full' },
+)
+const OpsErrorDetailModal = opsErrorDetailModal.component
+const opsRequestDetailsModal = defineAsyncModal(
+  () => import('./components/OpsRequestDetailsModal.vue'),
+  { name: 'OpsRequestDetailsModal', titleKey: 'admin.ops.requestDetails.title', width: 'full' },
+)
+const OpsRequestDetailsModal = opsRequestDetailsModal.component
+const idleOpsModalsPrewarm = useIdleModalPrewarm([
+  opsErrorDetailModal,
+  opsSettingsDialog,
+  opsRequestDetailsModal,
+])
 
 const route = useRoute()
 const router = useRouter()
@@ -373,9 +399,19 @@ const selectedErrorId = ref<number | null>(null)
 const showErrorModal = ref(false)
 
 const showErrorDetails = ref(false)
+const hasOpenedErrorDetails = ref(false)
 const errorDetailsType = ref<'request' | 'upstream'>('request')
 
 const showRequestDetails = ref(false)
+const hasOpenedRequestDetails = ref(false)
+
+watch(showErrorDetails, (open) => {
+  if (open) hasOpenedErrorDetails.value = true
+}, { immediate: true })
+
+watch(showRequestDetails, (open) => {
+  if (open) hasOpenedRequestDetails.value = true
+}, { immediate: true })
 const requestDetailsPreset = ref<OpsRequestDetailsPreset>({
   title: '',
   kind: 'all',
@@ -962,6 +998,7 @@ onMounted(async () => {
   if (autoRefreshEnabled.value) {
     resumeCountdown()
   }
+  idleOpsModalsPrewarm.start()
 })
 
 async function loadThresholds() {
@@ -979,6 +1016,7 @@ async function loadThresholds() {
 }
 
 onUnmounted(() => {
+  idleOpsModalsPrewarm.cancel()
   window.removeEventListener('keydown', handleKeydown)
   abortDashboardFetch()
   pauseCountdown()
