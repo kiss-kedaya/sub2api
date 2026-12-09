@@ -519,10 +519,9 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAcco
 		if err != nil {
 			return nil, fmt.Errorf("restore responses client tools: %w", err)
 		}
-		if sawSynthCacheBuckets {
-			respBytes = injectResponsesCacheCreationWithBuckets(respBytes, synthCacheFiveMinute, synthCacheOneHour)
+		if usage.CacheCreationInputTokens > 0 && (usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0) {
+			respBytes = injectResponsesCacheCreationWithBuckets(respBytes, usage.CacheCreation5mTokens, usage.CacheCreation1hTokens)
 		}
-		respBytes = InjectResponsesCacheCreation(respBytes, resp.Header)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
 	} else {
 		c.JSON(http.StatusOK, responsesResp)
@@ -721,14 +720,15 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 				continue
 			}
 			for _, restored := range payloads {
-				if sawSynthCacheBuckets {
-					if injected, ok := InjectResponsesCacheCreationIntoDataBytes(restored, synthCacheFiveMinute, synthCacheOneHour); ok {
-						restored = injected
+				if usage.CacheCreationInputTokens > 0 {
+					five, one := usage.CacheCreation5mTokens, usage.CacheCreation1hTokens
+					if five == 0 && one == 0 && headerCacheBucketsOK && !usage.cacheCreation5mTokensZero && !usage.cacheCreation1hTokensZero {
+						five, one = headerCacheFiveMinute, headerCacheOneHour
 					}
-				}
-				if headerCacheBucketsOK {
-					if injected, changed := InjectResponsesCacheCreationIntoDataBytes(restored, headerCacheFiveMinute, headerCacheOneHour); changed {
-						restored = injected
+					if five > 0 || one > 0 {
+						if injected, ok := InjectResponsesCacheCreationIntoDataBytes(restored, five, one); ok {
+							restored = injected
+						}
 					}
 				}
 				commitStreamHeaders()
@@ -856,14 +856,15 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 				continue
 			}
 			for _, restored := range payloads {
-				if sawSynthCacheBuckets {
-					if injected, ok := InjectResponsesCacheCreationIntoDataBytes(restored, synthCacheFiveMinute, synthCacheOneHour); ok {
-						restored = injected
+				if usage.CacheCreationInputTokens > 0 {
+					five, one := usage.CacheCreation5mTokens, usage.CacheCreation1hTokens
+					if five == 0 && one == 0 && headerCacheBucketsOK && !usage.cacheCreation5mTokensZero && !usage.cacheCreation1hTokensZero {
+						five, one = headerCacheFiveMinute, headerCacheOneHour
 					}
-				}
-				if headerCacheBucketsOK {
-					if injected, changed := InjectResponsesCacheCreationIntoDataBytes(restored, headerCacheFiveMinute, headerCacheOneHour); changed {
-						restored = injected
+					if five > 0 || one > 0 {
+						if injected, ok := InjectResponsesCacheCreationIntoDataBytes(restored, five, one); ok {
+							restored = injected
+						}
 					}
 				}
 				commitStreamHeaders()

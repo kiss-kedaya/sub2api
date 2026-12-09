@@ -950,6 +950,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	var streamSearchSeen map[string]struct{}
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
 	resultWithUsage := func() *openaiStreamingResult {
+		applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 		balanceAborted := isBalanceHoldTopUpError(streamEarlyErr)
 		incompleteStream := (!sawTerminalEvent && !nonBillableUpstreamError) || balanceAborted
 		incompleteOutputTokens := 0
@@ -1193,6 +1194,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if sawResponseFailed && (eventType == "response.failed" || eventType == "error") {
 				if frame.mayContainUsage() {
 					s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+					applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 				}
 				return
 			}
@@ -1236,6 +1238,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// generic terminal sanitization/failover must not replace either.
 				if frame.mayContainUsage() {
 					s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+					applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 				}
 				s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "stream_failed", dataBytes, extractOpenAISSEErrorMessage(dataBytes))
 				s.markOpenAIStreamFinalFailure(c, account, false, upstreamRequestID, true)
@@ -1285,6 +1288,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
 				if frame.mayContainUsage() {
 					s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+					applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 				}
 				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
 					cyberHit = true

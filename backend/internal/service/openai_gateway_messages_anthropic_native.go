@@ -422,6 +422,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK := ParseMSHCacheWriteBuckets(resp.Header)
 	var synthCacheFiveMinute, synthCacheOneHour int
 	sawSynthCacheBuckets := false
+	sawInitialStreamFrame := false
+	awaitingKimiSynthHeaders := func() bool {
+		return account != nil && account.Platform == PlatformKimi && !streamCacheBucketsOK && !sawInitialStreamFrame
+	}
 	clientOutputStarted := false
 	commitStreamOutput := func() {
 		if clientOutputStarted {
@@ -760,7 +764,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					line = prefix + normalizedData
 					root = gjson.Parse(trimmed)
 				}
-				if root.Get("type").String() == "message_start" {
+				frameType := root.Get("type").String()
+				if frameType == "message_start" {
 					if streamCacheBucketsOK {
 						if injectedData, injected := InjectAnthropicMessageStartCacheCreationIntoDataBytes([]byte(trimmed), streamCacheFiveMinute, streamCacheOneHour); injected {
 							prefix := line[:len(line)-len(data)]
@@ -770,11 +775,14 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 							root = gjson.Parse(trimmed)
 						}
 					}
-					if !sawSynthCacheBuckets {
+					if !streamCacheBucketsOK && !sawSynthCacheBuckets {
 						if five, one, ok := parseCacheCreationBucketsFromUsageGJSON(root.Get("message.usage")); ok {
 							synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
 						}
 					}
+					sawInitialStreamFrame = true
+				} else if frameType != "ping" && trimmed != "" {
+					sawInitialStreamFrame = true
 				}
 				observer.ObserveAnthropic([]byte(trimmed))
 				if pendingTerminalHeader {
@@ -819,6 +827,12 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 
 			if !clientDisconnected {
 				if line == "" {
+					if awaitingKimiSynthHeaders() && len(eventBuf)+1 <= anthropicSSEEventBufferCap {
+						eventBuf = append(eventBuf, '\n')
+						lastDataAt = time.Now()
+						resetKeepaliveTimer()
+						continue
+					}
 					commitStreamOutput()
 					var writeErr error
 					if len(eventBuf) > 0 {
@@ -859,7 +873,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						out = append(out, '\n')
 					}
 					var writeErr error
-					if !inPartialEvent && !completeDataLine && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
+					if !inPartialEvent && (!completeDataLine || awaitingKimiSynthHeaders()) && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, out...)
 					} else if len(eventBuf) > 0 && len(eventBuf)+len(out) <= anthropicSSEEventBufferCap {
 						commitStreamOutput()
@@ -952,6 +966,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				continue
 			}
 			if time.Since(lastDataAt) < keepaliveInterval {
+				resetKeepaliveTimer()
+				continue
+			}
+			if awaitingKimiSynthHeaders() {
 				resetKeepaliveTimer()
 				continue
 			}

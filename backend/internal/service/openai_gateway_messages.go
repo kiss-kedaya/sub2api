@@ -2179,10 +2179,14 @@ func copyOpenAIUsageFromResponsesUsage(usage *apicompat.ResponsesUsage) OpenAIUs
 	}
 	if usage.CacheCreation != nil {
 		if value := usage.CacheCreation.Ephemeral5mInputTokens; value != nil {
-			result.CacheCreation5mTokens = max(*value, 0)
+			v := max(*value, 0)
+			result.CacheCreation5mTokens = v
+			result.cacheCreation5mTokensZero = v == 0
 		}
 		if value := usage.CacheCreation.Ephemeral1hInputTokens; value != nil {
-			result.CacheCreation1hTokens = max(*value, 0)
+			v := max(*value, 0)
+			result.CacheCreation1hTokens = v
+			result.cacheCreation1hTokensZero = v == 0
 		}
 	}
 	return result

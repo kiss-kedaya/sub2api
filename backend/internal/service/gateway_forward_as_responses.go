@@ -436,10 +436,14 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 	}
 	if src.CacheCreation != nil {
 		if value := src.CacheCreation.Ephemeral5mInputTokens; value != nil {
-			dst.CacheCreation5mTokens = max(*value, 0)
+			v := max(*value, 0)
+			dst.CacheCreation5mTokens = v
+			dst.cacheCreation5mTokensZero = v == 0
 		}
 		if value := src.CacheCreation.Ephemeral1hInputTokens; value != nil {
-			dst.CacheCreation1hTokens = max(*value, 0)
+			v := max(*value, 0)
+			dst.CacheCreation1hTokens = v
+			dst.cacheCreation1hTokensZero = v == 0
 		}
 		if !src.HasCacheCreationInputTokens() {
 			dst.CacheCreationInputTokens = dst.CacheCreation5mTokens + dst.CacheCreation1hTokens
@@ -447,6 +451,8 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 	} else if src.HasCacheCreationInputTokens() && src.CacheCreationInputTokens == 0 {
 		dst.CacheCreation5mTokens = 0
 		dst.CacheCreation1hTokens = 0
+		dst.cacheCreation5mTokensZero = false
+		dst.cacheCreation1hTokensZero = false
 	}
 	if src.HasOutputTokens() {
 		dst.OutputTokens = src.OutputTokens

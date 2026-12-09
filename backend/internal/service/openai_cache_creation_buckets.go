@@ -24,6 +24,10 @@ import (
 //
 // These helpers bridge both directions additively: an existing usage split or
 // upstream header is never overwritten, and absent/invalid inputs are no-ops.
+// MSH header intake is intentionally platform-agnostic (matching the existing
+// Chat Completions path for new-api relays configured under any platform, since
+// non-Moonshot upstreams never emit Msh-* headers), whereas synthetic MSH
+// header generation from body usage.cache_creation is restricted to PlatformKimi.
 const (
 	mshCacheWrite5mHeader = "Msh-Usage-Cache-Write-Tokens-5m"
 	mshCacheWrite1hHeader = "Msh-Usage-Cache-Write-Tokens-1h"
@@ -97,18 +101,20 @@ func parseCacheCreationBucketsFromUsageGJSON(usage gjson.Result) (fiveMinute, on
 	return fiveMinute, oneHour, true
 }
 
-// parseCacheCreationBucketsFromJSONBytes locates usage.cache_creation (or
-// response.usage.cache_creation / message.usage.cache_creation) in a JSON
-// document without full decoding.
+// parseCacheCreationBucketsFromJSONBytes locates usage.cache_creation across
+// the same usage paths supported by extractOpenAIUsageFromJSONBytes plus
+// Anthropic streaming message.usage, without full decoding.
 func parseCacheCreationBucketsFromJSONBytes(body []byte) (fiveMinute, oneHour int, ok bool) {
 	if len(body) == 0 || !bytes.Contains(body, []byte("cache_creation")) || !gjson.ValidBytes(body) {
 		return 0, 0, false
 	}
 	root := gjson.ParseBytes(body)
-	for _, path := range []string{"usage", "response.usage", "message.usage"} {
-		if five, one, parsed := parseCacheCreationBucketsFromUsageGJSON(root.Get(path)); parsed {
-			return five, one, true
+	for _, path := range []string{"usage", "response.usage", "data.usage", "data.response.usage", "message.usage"} {
+		usage := root.Get(path)
+		if !usage.IsObject() {
+			continue
 		}
+		return parseCacheCreationBucketsFromUsageGJSON(usage)
 	}
 	return 0, 0, false
 }
@@ -165,7 +171,8 @@ func applyMSHCacheWriteBucketsToOpenAIUsage(usage *OpenAIUsage, h http.Header) {
 // upstreams that emit MSH headers without usage.cache_creation in the body.
 func applyMSHCacheWriteBucketsToClaudeUsage(usage *ClaudeUsage, h http.Header) {
 	if usage == nil || usage.CacheCreationInputTokens <= 0 ||
-		usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 {
+		usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 ||
+		usage.cacheCreation5mTokensZero || usage.cacheCreation1hTokensZero {
 		return
 	}
 	fiveMinute, oneHour, ok := ParseMSHCacheWriteBuckets(h)
@@ -198,6 +205,30 @@ func injectCacheCreationAtUsagePathBytes(body []byte, usagePath string, fiveMinu
 	return next, true
 }
 
+// injectCacheCreationAtFirstUsagePathBytes locates the first matching usage
+// object in paths (preserving extractOpenAIUsageFromJSONBytes precedence) and
+// injects cache_creation only if that usage object does not already carry one.
+func injectCacheCreationAtFirstUsagePathBytes(body []byte, paths []string, fiveMinute, oneHour int) ([]byte, bool) {
+	if len(body) == 0 || !bytes.Contains(body, []byte("usage")) || !gjson.ValidBytes(body) {
+		return body, false
+	}
+	for _, path := range paths {
+		usage := gjson.GetBytes(body, path)
+		if !usage.IsObject() {
+			continue
+		}
+		if usage.Get("cache_creation").IsObject() {
+			return body, false
+		}
+		next, err := sjson.SetRawBytes(body, path+".cache_creation", cacheCreationBucketsJSON(fiveMinute, oneHour))
+		if err != nil {
+			return body, false
+		}
+		return next, true
+	}
+	return body, false
+}
+
 // InjectChatCompletionCacheCreation adds usage.cache_creation to a Chat
 // Completions response body when the upstream reported the TTL buckets in
 // headers but not in the body. It returns the input unchanged when there is
@@ -212,9 +243,10 @@ func InjectChatCompletionCacheCreation(body []byte, h http.Header) []byte {
 	return next
 }
 
-// InjectResponsesCacheCreation adds usage.cache_creation (or
-// response.usage.cache_creation) to a Responses JSON response body when the
-// upstream reported the TTL buckets in MSH headers but not in the body.
+// InjectResponsesCacheCreation adds usage.cache_creation across the Responses
+// JSON usage paths accepted by extractOpenAIUsageFromJSONBytes (usage,
+// response.usage, data.usage, data.response.usage) when upstream reported the
+// TTL buckets in MSH headers but not in the body.
 func InjectResponsesCacheCreation(body []byte, h http.Header) []byte {
 	fiveMinute, oneHour, ok := ParseMSHCacheWriteBuckets(h)
 	if !ok || len(body) == 0 {
@@ -224,32 +256,25 @@ func InjectResponsesCacheCreation(body []byte, h http.Header) []byte {
 }
 
 func injectResponsesCacheCreationWithBuckets(body []byte, fiveMinute, oneHour int) []byte {
-	if len(body) == 0 || !bytes.Contains(body, []byte("usage")) || !gjson.ValidBytes(body) {
-		return body
-	}
-	if next, changed := injectCacheCreationAtUsagePathBytes(body, "usage", fiveMinute, oneHour); changed {
-		return next
-	}
-	if next, changed := injectCacheCreationAtUsagePathBytes(body, "response.usage", fiveMinute, oneHour); changed {
-		return next
-	}
-	return body
+	next, _ := injectCacheCreationAtFirstUsagePathBytes(
+		body,
+		[]string{"usage", "response.usage", "data.usage", "data.response.usage"},
+		fiveMinute,
+		oneHour,
+	)
+	return next
 }
 
 // InjectResponsesCacheCreationIntoDataBytes is the streaming Responses payload
-// counterpart: injects cache_creation into response.usage or usage on JSON
-// payloads that carry a usage object without an existing cache_creation.
+// counterpart: injects cache_creation into response.usage, usage, or wrapped
+// data.* usage objects without overwriting an existing cache_creation.
 func InjectResponsesCacheCreationIntoDataBytes(data []byte, fiveMinute, oneHour int) ([]byte, bool) {
-	if len(data) == 0 || !bytes.Contains(data, []byte("usage")) || !gjson.ValidBytes(data) {
-		return data, false
-	}
-	if next, changed := injectCacheCreationAtUsagePathBytes(data, "response.usage", fiveMinute, oneHour); changed {
-		return next, true
-	}
-	if next, changed := injectCacheCreationAtUsagePathBytes(data, "usage", fiveMinute, oneHour); changed {
-		return next, true
-	}
-	return data, false
+	return injectCacheCreationAtFirstUsagePathBytes(
+		data,
+		[]string{"response.usage", "usage", "data.response.usage", "data.usage"},
+		fiveMinute,
+		oneHour,
+	)
 }
 
 // InjectAnthropicMessageStartCacheCreationIntoDataBytes adds
@@ -307,21 +332,16 @@ func InjectResponsesCacheCreationIntoSSELine(line string, fiveMinute, oneHour in
 	return prefix + separator + string(nextBytes)
 }
 
-// normalizeKimiAnthropicCacheControl adapts Anthropic /v1/messages cache TTL
-// settings for Kimi's native Anthropic endpoint, which honors only top-level
-// cache_control (5m or 1h) and ignores block-level cache_control or
-// prompt_cache_options.
-//
-// Behavior:
-//   - If top-level cache_control already exists: ensures type="ephemeral" when
-//     only ttl is provided (Kimi docs allow {"ttl":"1h"}), and drops any
-//     redundant prompt_cache_options.
+// normalizeKimiAnthropicCacheControl adapts non-standard Kimi TTL shorthands on
+// /v1/messages without mutating standard Anthropic block-level passthrough
+// payloads:
+//   - If top-level cache_control exists without type (Kimi docs allow {"ttl":"1h"}):
+//     fills type="ephemeral" and drops any redundant prompt_cache_options.
 //   - Else if prompt_cache_options.ttl is "5m" or "1h": promotes it to
 //     top-level cache_control={"type":"ephemeral","ttl":...} and removes
 //     prompt_cache_options.
-//   - Else if any block-level cache_control (system/tools/messages) requests
-//     ttl="1h": promotes top-level cache_control={"type":"ephemeral","ttl":"1h"}.
-//   - Otherwise returns body untouched.
+//   - Otherwise returns body byte-identical so standard Anthropic passthrough
+//     bodies remain untouched.
 func normalizeKimiAnthropicCacheControl(body []byte) []byte {
 	if len(body) == 0 {
 		return body
@@ -367,12 +387,6 @@ func normalizeKimiAnthropicCacheControl(body []byte) []byte {
 			}
 		}
 	}
-
-	if hasCacheControl && bytes.Contains(body, []byte(`"`+cacheTTLTarget1h+`"`)) && anthropicBodyHasBlockLevel1hTTL(view) {
-		if next, err := sjson.SetRawBytes(out, "cache_control", []byte(`{"type":"ephemeral","ttl":"1h"}`)); err == nil {
-			out = next
-		}
-	}
 	return out
 }
 
@@ -385,44 +399,4 @@ func normalizeKimiCacheTTL(raw string) string {
 	default:
 		return ""
 	}
-}
-
-func anthropicBodyHasBlockLevel1hTTL(view string) bool {
-	is1h := func(cc gjson.Result) bool {
-		return cc.IsObject() && normalizeKimiCacheTTL(cc.Get("ttl").String()) == "1h"
-	}
-	found := false
-	for _, field := range []string{"system", "tools"} {
-		arr := gjson.Get(view, field)
-		if !arr.IsArray() {
-			continue
-		}
-		arr.ForEach(func(_, item gjson.Result) bool {
-			if is1h(item.Get("cache_control")) {
-				found = true
-				return false
-			}
-			return true
-		})
-		if found {
-			return true
-		}
-	}
-	if msgs := gjson.Get(view, "messages"); msgs.IsArray() {
-		msgs.ForEach(func(_, msg gjson.Result) bool {
-			content := msg.Get("content")
-			if !content.IsArray() {
-				return true
-			}
-			content.ForEach(func(_, block gjson.Result) bool {
-				if is1h(block.Get("cache_control")) {
-					found = true
-					return false
-				}
-				return true
-			})
-			return !found
-		})
-	}
-	return found
 }
