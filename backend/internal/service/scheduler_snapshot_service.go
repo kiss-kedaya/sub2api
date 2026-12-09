@@ -1427,6 +1427,7 @@ func cloneSchedulerGroup(group *Group) *Group {
 	cp.AccountGroups = append([]AccountGroup(nil), group.AccountGroups...)
 	cp.MessagesDispatchModelConfig = cloneGroupMessagesDispatchModelConfig(group.MessagesDispatchModelConfig)
 	cp.ModelAllowlist.Models = append([]string(nil), group.ModelAllowlist.Models...)
+	cp.SubsiteDisabledModels = append([]string(nil), group.SubsiteDisabledModels...)
 	return &cp
 }
 

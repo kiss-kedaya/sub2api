@@ -1030,25 +1030,241 @@ func resolveAPIKeyImageConfigWithSubsite(
 	return subsiteSvc.ResolveSubsiteImageConfig(ctx, user, group, userID, group.ID)
 }
 
-// applySubsiteRuntimeGroupConstraints clones apiKey.Group and disables image
-// generation permissions when the user's or team's subsite restricts it (or
-// when loading the pricing snapshot fails for a known subsite user/team).
+// applySubsiteRuntimeGroupConstraints clones apiKey.Group and projects
+// subsite-level image generation restrictions and per-group model blacklists
+// onto the runtime APIKey/Group (fail-closed if loading the subsite snapshot
+// fails for a known subsite user or subsite team).
 func applySubsiteRuntimeGroupConstraints(ctx context.Context, subsiteSvc *SubsiteService, apiKey *APIKey) {
 	if subsiteSvc == nil || apiKey == nil || apiKey.Group == nil {
 		return
 	}
-	if apiKey.Group.SubsiteID != nil && *apiKey.Group.SubsiteID > 0 {
+	applySubsiteRuntimeGroupConstraintsWithScope(ctx, subsiteSvc, apiKey, true)
+}
+
+// applySubsiteRuntimeGroupConstraintsForSingleGroup projects subsite-level
+// image generation restrictions and model blacklists onto apiKey.Group for a
+// specific hydrated candidate group without recomputing multi-group intersections.
+func applySubsiteRuntimeGroupConstraintsForSingleGroup(ctx context.Context, subsiteSvc *SubsiteService, apiKey *APIKey) {
+	if subsiteSvc == nil || apiKey == nil || apiKey.Group == nil {
 		return
 	}
-	if !apiKey.Group.AllowImageGeneration && !apiKey.Group.AllowBatchImageGeneration {
+	applySubsiteRuntimeGroupConstraintsWithScope(ctx, subsiteSvc, apiKey, false)
+}
+
+// applySubsiteRuntimeGroupConstraintsForGroup returns a group with subsite
+// runtime constraints applied (cloning if modified) for the given apiKey.
+func applySubsiteRuntimeGroupConstraintsForGroup(ctx context.Context, subsiteSvc *SubsiteService, apiKey *APIKey, group *Group) *Group {
+	if subsiteSvc == nil || apiKey == nil || group == nil {
+		return group
+	}
+	tmp := *apiKey
+	gid := group.ID
+	tmp.GroupID = &gid
+	tmp.Group = group
+	applySubsiteRuntimeGroupConstraintsWithScope(ctx, subsiteSvc, &tmp, false)
+	return tmp.Group
+}
+
+func resolveAPIKeySubsiteSnapshotForConstraints(
+	ctx context.Context,
+	subsiteSvc *SubsiteService,
+	apiKey *APIKey,
+) (snap *cachedSubsitePricingSnapshot, failClosed bool) {
+	if subsiteSvc == nil || subsiteSvc.repo == nil || apiKey == nil {
+		return nil, false
+	}
+	if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+		teamSubsiteID := teamSubsiteIDFromAPIKey(apiKey)
+		if teamSubsiteID == nil || *teamSubsiteID <= 0 {
+			// Main-site team keys never inherit a member's personal subsite rules.
+			return nil, false
+		}
+		s, err := subsiteSvc.loadPricingSnapshot(ctx, *teamSubsiteID)
+		if err != nil || s == nil || !s.found || s.subsite == nil {
+			return nil, true
+		}
+		return s, false
+	}
+
+	user := apiKey.User
+	var userID int64
+	if user != nil {
+		userID = user.ID
+	} else {
+		userID = apiKey.UserID
+	}
+	if userID <= 0 {
+		return nil, false
+	}
+
+	var subsiteID *int64
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		v := *user.SubsiteID
+		subsiteID = &v
+		if subsiteSvc.userSubsiteIDCache != nil {
+			subsiteSvc.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: &v}, subsitePricingCachePositiveTTL)
+		}
+	} else if user != nil && user.SubsiteID == nil && (user.Email != "" || user.Role != "") {
+		if subsiteSvc.userSubsiteIDCache != nil {
+			subsiteSvc.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: nil}, subsiteUserSubsiteNegativeCacheTTL)
+		}
+		return nil, false
+	} else {
+		var err error
+		subsiteID, err = subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+		if err != nil {
+			return nil, true
+		}
+		if subsiteID == nil || *subsiteID <= 0 {
+			return nil, false
+		}
+	}
+
+	s, err := subsiteSvc.loadPricingSnapshot(ctx, *subsiteID)
+	if err != nil || s == nil || !s.found || s.subsite == nil {
+		return nil, true
+	}
+	return s, false
+}
+
+func evaluateSubsiteDisabledModelsFromSnapshot(snap *cachedSubsitePricingSnapshot, group *Group, groupID int64) []string {
+	if snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status == SubsiteStatusClosed {
+		return nil
+	}
+	if group != nil {
+		if group.IsSubscriptionType() || (group.SubsiteID != nil && *group.SubsiteID > 0) {
+			return nil
+		}
+		if groupID <= 0 {
+			groupID = group.ID
+		}
+	} else if snap.selfOperatedGroupIDs != nil {
+		if _, isSelfOperated := snap.selfOperatedGroupIDs[groupID]; isSelfOperated {
+			return nil
+		}
+	}
+	if groupID <= 0 {
+		return nil
+	}
+	gCfg, hasCfg := snap.groupConfigs[groupID]
+	if !hasCfg || len(gCfg.DisabledModels) == 0 {
+		return nil
+	}
+	return cloneStringSlice(gCfg.DisabledModels)
+}
+
+func intersectDisabledModels(lists [][]string) []string {
+	if len(lists) == 0 {
+		return nil
+	}
+	base := lists[0]
+	if len(base) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(base))
+	for _, candidate := range base {
+		inAll := true
+		for i := 1; i < len(lists); i++ {
+			if !SubsiteDisabledModelsContains(lists[i], candidate) {
+				inAll = false
+				break
+			}
+		}
+		if inAll {
+			out = append(out, candidate)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func applySubsiteRuntimeGroupConstraintsWithScope(
+	ctx context.Context,
+	subsiteSvc *SubsiteService,
+	apiKey *APIKey,
+	includeMultiGroupSummary bool,
+) {
+	if subsiteSvc == nil || apiKey == nil || apiKey.Group == nil {
 		return
 	}
-	imgRes := resolveAPIKeyImageConfigWithSubsite(ctx, subsiteSvc, apiKey, apiKey.User, apiKey.Group)
-	if imgRes.Applied && !imgRes.AllowImageGeneration {
-		cloned := *apiKey.Group
-		cloned.AllowImageGeneration = false
-		cloned.AllowBatchImageGeneration = false
-		apiKey.Group = &cloned
+	isSelfOperated := apiKey.Group.SubsiteID != nil && *apiKey.Group.SubsiteID > 0
+	isSubscription := apiKey.Group.IsSubscriptionType()
+
+	// 1. Image generation restriction (only relevant when group allows images and is a main-site group).
+	var cloned *Group
+	ensureCloned := func() *Group {
+		if cloned == nil {
+			cp := *apiKey.Group
+			cloned = &cp
+		}
+		return cloned
+	}
+
+	if !isSelfOperated && (apiKey.Group.AllowImageGeneration || apiKey.Group.AllowBatchImageGeneration) {
+		imgRes := resolveAPIKeyImageConfigWithSubsite(ctx, subsiteSvc, apiKey, apiKey.User, apiKey.Group)
+		if imgRes.Applied && !imgRes.AllowImageGeneration {
+			c := ensureCloned()
+			c.AllowImageGeneration = false
+			c.AllowBatchImageGeneration = false
+		}
+	}
+
+	// 2. Per-group subsite model blacklist (and fail-closed snapshot lookup guard).
+	snap, failClosed := resolveAPIKeySubsiteSnapshotForConstraints(ctx, subsiteSvc, apiKey)
+	if failClosed {
+		if !isSelfOperated && !isSubscription {
+			c := ensureCloned()
+			c.SubsiteDisabledModels = nil
+			c.SubsiteModelsFailClosed = true
+		}
+		if includeMultiGroupSummary {
+			apiKey.SubsiteAllGroupsDisabledModels = nil
+			apiKey.SubsiteAllGroupsModelsFailClosed = true
+			apiKey.SubsiteHasAnyModelRestrictions = true
+		}
+	} else if snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status != SubsiteStatusClosed {
+		if !isSelfOperated && !isSubscription {
+			disabled := evaluateSubsiteDisabledModelsFromSnapshot(snap, apiKey.Group, apiKey.Group.ID)
+			if len(disabled) > 0 || apiKey.Group.SubsiteModelsFailClosed || len(apiKey.Group.SubsiteDisabledModels) > 0 {
+				c := ensureCloned()
+				c.SubsiteDisabledModels = disabled
+				c.SubsiteModelsFailClosed = false
+			}
+			if len(disabled) > 0 && includeMultiGroupSummary {
+				apiKey.SubsiteHasAnyModelRestrictions = true
+			}
+		}
+		if includeMultiGroupSummary {
+			apiKey.SubsiteAllGroupsModelsFailClosed = false
+			apiKey.SubsiteAllGroupsDisabledModels = nil
+			if candidateIDs := apiKey.CandidateGroupIDs(); len(candidateIDs) > 1 {
+				lists := make([][]string, 0, len(candidateIDs))
+				anyRestricted := apiKey.SubsiteHasAnyModelRestrictions
+				for _, gid := range candidateIDs {
+					var grp *Group
+					if apiKey.Group.ID == gid {
+						grp = apiKey.Group
+					}
+					d := evaluateSubsiteDisabledModelsFromSnapshot(snap, grp, gid)
+					if len(d) > 0 {
+						anyRestricted = true
+					}
+					lists = append(lists, d)
+				}
+				apiKey.SubsiteHasAnyModelRestrictions = anyRestricted
+				apiKey.SubsiteAllGroupsDisabledModels = intersectDisabledModels(lists)
+			}
+		}
+	} else if includeMultiGroupSummary {
+		apiKey.SubsiteAllGroupsDisabledModels = nil
+		apiKey.SubsiteAllGroupsModelsFailClosed = false
+		apiKey.SubsiteHasAnyModelRestrictions = false
+	}
+
+	if cloned != nil {
+		apiKey.Group = cloned
 	}
 }
 
@@ -2157,13 +2373,17 @@ func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *U
 	}
 	snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
 	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-		// Fail closed on image generation for subsite users when snapshot fails to load.
+		// Fail closed on image generation and model blacklist for subsite users when snapshot fails to load.
 		group.AllowImageGeneration = false
 		group.AllowBatchImageGeneration = false
+		group.SubsiteModelsFailClosed = true
 		return group
 	}
 	if snap.subsite.Status == SubsiteStatusClosed {
 		return group
+	}
+	if disabled := evaluateSubsiteDisabledModelsFromSnapshot(snap, &group, group.ID); len(disabled) > 0 {
+		group.SubsiteDisabledModels = disabled
 	}
 	distGroups, _ := s.loadDistributableGroupsMap(ctx)
 	imgRes := evaluateSubsiteImageConfig(snap, distGroups, &group, group.ID)
@@ -2257,6 +2477,9 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 		}
 	}
 	if hasCfg && gCfg.Enabled {
+		if len(gCfg.DisabledModels) > 0 {
+			group.SubsiteDisabledModels = cloneStringSlice(gCfg.DisabledModels)
+		}
 		if strings.TrimSpace(gCfg.DisplayName) != "" {
 			if group.OriginalName == "" {
 				group.OriginalName = group.Name
@@ -2277,6 +2500,8 @@ type SubsiteGroupProjection struct {
 	AllowImageGeneration *bool
 	HasCustomImageRate   bool
 	EffectiveImageRate   float64
+	DisabledModels       []string
+	ModelsFailClosed     bool
 	Applied              bool
 }
 
@@ -2306,9 +2531,10 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 		var err error
 		sid, err = s.GetUserSubsiteIDCached(ctx, userID)
 		if err != nil {
-			// Fail closed on image generation when user subsite membership cannot be verified.
+			// Fail closed on image generation and model blacklist when user subsite membership cannot be verified.
 			deny := false
 			proj.AllowImageGeneration = &deny
+			proj.ModelsFailClosed = true
 			return proj
 		}
 	}
@@ -2317,9 +2543,10 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 	}
 	snap, err := s.loadPricingSnapshot(ctx, *sid)
 	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-		// Fail closed on image generation for known subsite users when snapshot fails.
+		// Fail closed on image generation and model blacklist for known subsite users when snapshot fails.
 		deny := false
 		proj.AllowImageGeneration = &deny
+		proj.ModelsFailClosed = true
 		return proj
 	}
 	if snap.subsite.Status == SubsiteStatusClosed {
@@ -2357,6 +2584,10 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 				proj.EffectiveImageRate = imgRes.EffectiveImageRate
 				proj.Applied = true
 			}
+		}
+		if gCfg, ok := snap.groupConfigs[groupID]; ok && len(gCfg.DisabledModels) > 0 {
+			proj.DisabledModels = cloneStringSlice(gCfg.DisabledModels)
+			proj.Applied = true
 		}
 	}
 	if snap.subsite.Status == SubsiteStatusActive && ownerAllowedForExclusiveGroup(snap, distGroups, nil, groupID) {

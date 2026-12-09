@@ -372,8 +372,8 @@ func (s *OpenAIGatewayService) FetchPinnedOpenAIModelsList(ctx context.Context, 
 			}
 		}
 	}
-	if group.ModelAllowlistEnabled() {
-		models = selectModelCatalogEntries(byID, group.ModelAllowlist.FilterForListing(modelIDs))
+	if group.HasModelRestrictions() {
+		models = selectModelCatalogEntries(byID, group.FilterModelsForListing(modelIDs))
 	}
 	body, err := json.Marshal(struct {
 		Object string            `json:"object"`

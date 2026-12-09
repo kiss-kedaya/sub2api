@@ -257,13 +257,13 @@ func apiKeyQueueCoreIdentityChanged(initial apiKeyQueueInitialIdentity, latest *
 }
 
 // apiKeyQueueBlockedModel re-checks only the client-written model candidates
-// this request may bind, and only when the latest group has the allowlist on.
+// this request may bind whenever the latest group has an allowlist or subsite blacklist.
 func apiKeyQueueBlockedModel(latest *service.APIKey, permissions service.APIKeyQueueRequestPermissions) string {
-	if latest == nil || latest.Group == nil || !latest.Group.ModelAllowlistEnabled() {
+	if latest == nil || latest.Group == nil || !latest.HasModelRestrictionsAtIngress() {
 		return ""
 	}
 	for _, candidate := range permissions.Models {
-		if !latest.Group.ModelAllowlist.Allows(candidate) {
+		if !latest.AllowsModelAtIngress(candidate) {
 			return candidate
 		}
 	}

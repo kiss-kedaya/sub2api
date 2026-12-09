@@ -28,6 +28,7 @@ const {
     getGroupAutoSyncRule: vi.fn(),
     updateGroupAutoSyncRule: vi.fn(),
     listAssignableGroups: vi.fn(),
+    listGroupModels: vi.fn(),
     updateGroup: vi.fn(),
     batchUpdateGroups: vi.fn(),
     listAnnouncements: vi.fn(),
@@ -329,6 +330,7 @@ describe('SubsiteAdminView', () => {
       ],
     })
     apiMock.listAssignableGroups.mockResolvedValue({ items: [] })
+    apiMock.listGroupModels.mockResolvedValue({ models: [] })
     apiMock.listUsers.mockResolvedValue({
       items: [
         {
@@ -3867,6 +3869,94 @@ describe('SubsiteAdminView', () => {
     await wrapper.get('[data-testid="user-exclusive-rate-submit"]').trigger('click')
     await flushPromises()
     expect(apiMock.setUserGroupRate).toHaveBeenCalledWith(910001, 31, 0.09)
+
+    wrapper.unmount()
+  })
+
+  it('Issue #945: manages per-group disabled_models blacklist and omits disabled_models on untouched edits', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 31,
+          group_name: 'OpenAI Core',
+          platform: 'openai',
+          floor_rate_multiplier: 1.0,
+          max_rate_multiplier: 0,
+          rate_multiplier: 1.2,
+          enabled: true,
+          configured: true,
+          display_name: 'OpenAI Sub',
+          description: '',
+          hide_description: false,
+          sort_order: 1,
+          disabled_models: ['gpt-4o'],
+        },
+      ],
+      max_markup_ratio: 3.0,
+    })
+    apiMock.listGroupModels.mockResolvedValue({
+      models: ['gpt-4o', 'gpt-5.4', 'gpt-5.4-mini'],
+    })
+    apiMock.updateGroup.mockResolvedValue({
+      group_id: 31,
+      group_name: 'OpenAI Core',
+      platform: 'openai',
+      floor_rate_multiplier: 1.0,
+      max_rate_multiplier: 0,
+      rate_multiplier: 1.2,
+      enabled: true,
+      configured: true,
+      display_name: 'OpenAI Sub',
+      description: '',
+      hide_description: false,
+      sort_order: 1,
+      disabled_models: ['gpt-5.4', 'o3-pro'],
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // Pricing table renders disabled models badge
+    expect(wrapper.get('[data-testid="pricing-group-disabled-models-badge-31"]').exists()).toBe(true)
+
+    // Opening edit modal loads candidate models and shows existing chip
+    await wrapper.get('[data-testid="edit-group-31"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listGroupModels).toHaveBeenCalledWith(31)
+    expect(wrapper.get('[data-testid="disabled-model-chip-gpt-4o"]').exists()).toBe(true)
+
+    // Saving an unrelated display_name change omits disabled_models from payload
+    await wrapper.get('[data-testid="edit-group-display-name-input"]').setValue('OpenAI Sub Renamed')
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledTimes(1)
+    const untouchedPayload = apiMock.updateGroup.mock.calls[0][1]
+    expect(untouchedPayload.display_name).toBe('OpenAI Sub Renamed')
+    expect('disabled_models' in untouchedPayload).toBe(false)
+
+    // Re-open, remove gpt-4o, toggle candidate gpt-5.4, add custom o3-pro, and save
+    apiMock.updateGroup.mockClear()
+    await wrapper.get('[data-testid="edit-group-31"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="remove-disabled-model-gpt-4o"]').trigger('click')
+    await wrapper.get('[data-testid="toggle-disabled-model-candidate-gpt-5.4"]').trigger('click')
+    await wrapper.get('[data-testid="edit-group-disabled-models-custom-input"]').setValue('o3-pro, GPT-5.4')
+    await wrapper.get('[data-testid="edit-group-disabled-models-add-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="disabled-model-chip-gpt-4o"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="disabled-model-chip-gpt-5.4"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="disabled-model-chip-o3-pro"]').exists()).toBe(true)
+
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(
+      31,
+      expect.objectContaining({
+        disabled_models: ['gpt-5.4', 'o3-pro'],
+      }),
+    )
 
     wrapper.unmount()
   })

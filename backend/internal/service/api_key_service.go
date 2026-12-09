@@ -652,6 +652,23 @@ func filterOutSelfOperatedPlazaGroups(groups []PlazaGroup) []PlazaGroup {
 	return out
 }
 
+func filterPlazaModelsBySubsiteDisabled(models []PlazaModel, disabled []string, failClosed bool) []PlazaModel {
+	if failClosed {
+		return nil
+	}
+	if len(disabled) == 0 || len(models) == 0 {
+		return models
+	}
+	out := make([]PlazaModel, 0, len(models))
+	for i := range models {
+		if SubsiteDisabledModelsContains(disabled, models[i].Name) {
+			continue
+		}
+		out = append(out, models[i])
+	}
+	return out
+}
+
 // FilterAndOverlaySubsitePlazaGroups filters Model Plaza groups by subsite
 // authorization and overlays subsite DisplayName, Description, and retail rate
 // multipliers so subsite users and anonymous subsite visitors never see raw
@@ -730,6 +747,15 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 			}
 			if s.subsiteService != nil {
 				proj := s.subsiteService.ProjectSubsiteGroupForUser(ctx, user.ID, user.SubsiteID, pg.ID, pg.Name, pg.Description, pg.RateMultiplier)
+				if proj.ModelsFailClosed {
+					continue
+				}
+				if len(proj.DisabledModels) > 0 {
+					pg.Models = filterPlazaModelsBySubsiteDisabled(pg.Models, proj.DisabledModels, false)
+					if len(pg.Models) == 0 {
+						continue
+					}
+				}
 				if proj.Applied {
 					pg.Name = proj.DisplayName
 					pg.Description = proj.Description
@@ -786,6 +812,12 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 			})
 			if !allowed {
 				continue
+			}
+			if overlaid.HasSubsiteModelRestrictions() {
+				pg.Models = filterPlazaModelsBySubsiteDisabled(pg.Models, overlaid.SubsiteDisabledModels, overlaid.SubsiteModelsFailClosed)
+				if len(pg.Models) == 0 {
+					continue
+				}
 			}
 			pg.Name = overlaid.Name
 			pg.Description = overlaid.Description

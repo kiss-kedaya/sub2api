@@ -124,6 +124,12 @@ func (s *GatewayService) selectAccountAlongKeyRoutesOnce(ctx context.Context, ap
 	if lastErr == nil {
 		lastErr = routes.err
 	}
+	if lastErr == nil && routes.allSkippedForModelRestriction() {
+		if summary := routes.skipSummary(); summary != "" {
+			return nil, apiKey, fmt.Errorf("%w: %w (%s)", ErrNoAvailableAccounts, ErrGroupModelNotAllowed, summary)
+		}
+		return nil, apiKey, fmt.Errorf("%w: %w", ErrNoAvailableAccounts, ErrGroupModelNotAllowed)
+	}
 	// 路由层把候选组全部过滤时此前返回裸 ErrNoAvailableAccounts，线上只能看到
 	// "No available accounts: no available accounts"。这里补上每个候选被过滤的
 	// 原因摘要；selection 层返回的裸 no-available 也一并带上。摘要只进错误文本

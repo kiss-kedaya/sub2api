@@ -219,6 +219,7 @@ type subsiteGroupConfigDTO struct {
 	EffectiveAllowImageGeneration  bool       `json:"effective_allow_image_generation"`
 	ImageRateMultiplier            *float64   `json:"image_rate_multiplier"`
 	EffectiveImageRateMultiplier   float64    `json:"effective_image_rate_multiplier"`
+	DisabledModels                 []string   `json:"disabled_models"`
 	UpdatedAt                      *time.Time `json:"updated_at,omitempty"`
 }
 
@@ -453,6 +454,10 @@ func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 }
 
 func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfigDTO {
+	disabledModels := v.DisabledModels
+	if disabledModels == nil {
+		disabledModels = []string{}
+	}
 	return subsiteGroupConfigDTO{
 		GroupID:                        v.GroupID,
 		GroupName:                      v.GroupName,
@@ -481,6 +486,7 @@ func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfig
 		EffectiveAllowImageGeneration:  v.EffectiveAllowImageGeneration,
 		ImageRateMultiplier:            v.ImageRateMultiplier,
 		EffectiveImageRateMultiplier:   v.EffectiveImageRateMultiplier,
+		DisabledModels:                 disabledModels,
 		UpdatedAt:                      v.UpdatedAt,
 	}
 }
@@ -1020,6 +1026,26 @@ func (h *SubsiteAdminHandler) ListAssignableGroups(c *gin.Context) {
 	})
 }
 
+// ListGroupModels GET /api/v1/subsite-admin/groups/:group_id/models
+func (h *SubsiteAdminHandler) ListGroupModels(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	groupID, valid := parsePositiveInt64Param(c, "group_id")
+	if !valid {
+		return
+	}
+	models, err := h.consoleSvc.GetOwnerGroupAvailableModelsWithChannel(c.Request.Context(), subsite, groupID, h.channelSvc)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"models": models,
+	})
+}
+
 // UpdateGroup PUT /api/v1/subsite-admin/groups/:group_id
 func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 	subsite, actorID, ok := h.requireSubsite(c)
@@ -1038,6 +1064,7 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		RateMultiplier       *float64                `json:"rate_multiplier"`
 		AllowImageGeneration optionalNullableBool    `json:"allow_image_generation"`
 		ImageRateMultiplier  optionalNullableFloat64 `json:"image_rate_multiplier"`
+		DisabledModels       optionalStringSlice     `json:"disabled_models"`
 		SortOrder            *int                    `json:"sort_order"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1046,10 +1073,10 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 	}
 	// Display-only inline update (display_name, description, and/or hide_description):
 	// atomically update only the provided metadata columns without touching stored
-	// enabled/rate_multiplier/allow_image_generation/image_rate_multiplier/sort_order (prevents stale overwrites).
+	// enabled/rate_multiplier/allow_image_generation/image_rate_multiplier/disabled_models/sort_order (prevents stale overwrites).
 	isDisplayOnly := (req.DisplayName != nil || req.Description != nil || req.HideDescription != nil) &&
 		req.RateMultiplier == nil && req.Enabled == nil && req.SortOrder == nil &&
-		!req.AllowImageGeneration.Set && !req.ImageRateMultiplier.Set
+		!req.AllowImageGeneration.Set && !req.ImageRateMultiplier.Set && !req.DisabledModels.Set
 	if isDisplayOnly {
 		updated, err := h.consoleSvc.UpdateOwnerGroupDisplay(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupDisplayInput{
 			DisplayName:     req.DisplayName,
@@ -1099,6 +1126,8 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		AllowImageGeneration:    req.AllowImageGeneration.Value,
 		ImageRateMultiplierSet:  req.ImageRateMultiplier.Set,
 		ImageRateMultiplier:     req.ImageRateMultiplier.Value,
+		DisabledModelsSet:       req.DisabledModels.Set,
+		DisabledModels:          req.DisabledModels.Value,
 		SortOrder:               sortOrder,
 	})
 	if err != nil {
@@ -1114,6 +1143,7 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		"allow_image_generation":           updated.AllowImageGeneration,
 		"effective_allow_image_generation": updated.EffectiveAllowImageGeneration,
 		"image_rate_multiplier":            updated.ImageRateMultiplier,
+		"disabled_models_count":            len(updated.DisabledModels),
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteGroupConfigDTO(*updated))
 }
@@ -1134,6 +1164,7 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 			RateMultiplier       float64                 `json:"rate_multiplier" binding:"required"`
 			AllowImageGeneration optionalNullableBool    `json:"allow_image_generation"`
 			ImageRateMultiplier  optionalNullableFloat64 `json:"image_rate_multiplier"`
+			DisabledModels       optionalStringSlice     `json:"disabled_models"`
 			SortOrder            int                     `json:"sort_order"`
 		} `json:"items" binding:"required"`
 	}
@@ -1155,6 +1186,8 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 			AllowImageGeneration:    it.AllowImageGeneration.Value,
 			ImageRateMultiplierSet:  it.ImageRateMultiplier.Set,
 			ImageRateMultiplier:     it.ImageRateMultiplier.Value,
+			DisabledModelsSet:       it.DisabledModels.Set,
+			DisabledModels:          it.DisabledModels.Value,
 			SortOrder:               it.SortOrder,
 		})
 		groupIDs = append(groupIDs, it.GroupID)
@@ -2795,6 +2828,26 @@ func (o *optionalNullableBool) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	o.Value = &v
+	return nil
+}
+
+type optionalStringSlice struct {
+	Set   bool
+	Value []string
+}
+
+func (o *optionalStringSlice) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v []string
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = v
 	return nil
 }
 

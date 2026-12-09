@@ -2338,6 +2338,15 @@
                       >
                         {{ t('subsiteAdmin.pricing.imageConfig.tableCustomRateBadge', { rate: row.image_rate_multiplier }) }}
                       </UBadge>
+                      <UBadge
+                        v-if="(row.disabled_models?.length ?? 0) > 0"
+                        color="warning"
+                        variant="subtle"
+                        size="xs"
+                        :data-testid="`pricing-group-disabled-models-badge-${row.group_id}`"
+                      >
+                        {{ t('subsiteAdmin.pricing.disabledModels.tableBadge', { count: row.disabled_models?.length ?? 0 }) }}
+                      </UBadge>
                     </div>
                   </div>
                 </template>
@@ -3685,6 +3694,146 @@
               </div>
             </div>
           </template>
+        </div>
+
+        <div
+          class="space-y-3 rounded-xl border border-default bg-elevated/40 p-3.5"
+          data-testid="edit-group-disabled-models"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold text-highlighted">
+                {{ t('subsiteAdmin.pricing.disabledModels.title') }}
+              </span>
+              <UBadge
+                v-if="groupForm.disabled_models.length === 0"
+                color="neutral"
+                variant="subtle"
+                size="xs"
+              >
+                {{ t('subsiteAdmin.pricing.disabledModels.noneBadge') }}
+              </UBadge>
+              <UBadge
+                v-else
+                color="warning"
+                variant="subtle"
+                size="xs"
+                data-testid="edit-group-disabled-models-count-badge"
+              >
+                {{ t('subsiteAdmin.pricing.disabledModels.countBadge', { count: groupForm.disabled_models.length }) }}
+              </UBadge>
+            </div>
+            <UButton
+              v-if="groupForm.disabled_models.length > 0"
+              type="button"
+              size="xs"
+              color="neutral"
+              variant="subtle"
+              :label="t('subsiteAdmin.pricing.disabledModels.clearAll')"
+              data-testid="edit-group-disabled-models-clear-btn"
+              @click="clearGroupDisabledModels"
+            />
+          </div>
+
+          <p class="text-[11px] leading-relaxed text-muted">
+            {{ t('subsiteAdmin.pricing.disabledModels.description') }}
+          </p>
+
+          <div
+            v-if="groupForm.disabled_models.length > 0"
+            class="flex flex-wrap gap-1.5 rounded-lg border border-default bg-default/70 p-2.5"
+            data-testid="edit-group-disabled-models-chips"
+          >
+            <span
+              v-for="modelId in groupForm.disabled_models"
+              :key="modelId"
+              class="inline-flex items-center gap-1 rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 font-mono text-xs text-warning"
+              :data-testid="`disabled-model-chip-${modelId}`"
+            >
+              <span class="max-w-[220px] truncate">{{ modelId }}</span>
+              <button
+                type="button"
+                class="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-warning/20"
+                :aria-label="t('subsiteAdmin.pricing.disabledModels.removeAria', { model: modelId })"
+                :data-testid="`remove-disabled-model-${modelId}`"
+                @click="removeGroupDisabledModel(modelId)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          <p v-else class="text-[11px] text-muted" data-testid="edit-group-disabled-models-empty">
+            {{ t('subsiteAdmin.pricing.disabledModels.emptySelected') }}
+          </p>
+
+          <div class="space-y-2 rounded-lg border border-default bg-default/70 p-2.5" data-testid="edit-group-disabled-models-picker">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] font-medium text-default">
+                {{ t('subsiteAdmin.pricing.disabledModels.pickerLabel') }}
+              </span>
+              <UInput
+                v-if="groupModelCandidates.length > 6"
+                v-model="groupDisabledModelsSearch"
+                size="xs"
+                class="w-44 max-w-full"
+                :placeholder="t('subsiteAdmin.pricing.disabledModels.pickerSearchPlaceholder')"
+                data-testid="edit-group-disabled-models-search"
+              />
+            </div>
+
+            <p v-if="loadingGroupModelCandidates" class="text-[11px] text-muted" data-testid="edit-group-disabled-models-loading">
+              {{ t('subsiteAdmin.pricing.disabledModels.loadingCandidates') }}
+            </p>
+            <p v-else-if="groupModelCandidates.length === 0" class="text-[11px] text-muted">
+              {{ t('subsiteAdmin.pricing.disabledModels.noCandidates') }}
+            </p>
+            <p v-else-if="filteredGroupModelCandidates.length === 0" class="text-[11px] text-muted">
+              {{ t('subsiteAdmin.pricing.disabledModels.noMatches') }}
+            </p>
+            <div
+              v-else
+              class="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1"
+            >
+              <button
+                v-for="candidate in filteredGroupModelCandidates"
+                :key="candidate"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition-colors"
+                :class="
+                  isGroupModelDisabled(candidate)
+                    ? 'border-warning/40 bg-warning/15 text-warning line-through'
+                    : 'border-default bg-elevated/60 text-default hover:border-primary/40 hover:text-highlighted'
+                "
+                :data-testid="`toggle-disabled-model-candidate-${candidate}`"
+                @click="toggleGroupDisabledModel(candidate)"
+              >
+                <span>{{ candidate }}</span>
+              </button>
+            </div>
+          </div>
+
+          <UFormField :label="t('subsiteAdmin.pricing.disabledModels.customInputLabel')">
+            <div class="flex items-center gap-2">
+              <UInput
+                v-model="groupDisabledModelCustomInput"
+                size="sm"
+                class="min-w-0 flex-1 font-mono"
+                :placeholder="t('subsiteAdmin.pricing.disabledModels.customInputPlaceholder')"
+                data-testid="edit-group-disabled-models-custom-input"
+                @keydown.enter.prevent="addCustomGroupDisabledModels"
+              />
+              <UButton
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="subtle"
+                :disabled="!groupDisabledModelCustomInput.trim()"
+                :label="t('subsiteAdmin.pricing.disabledModels.addButton')"
+                data-testid="edit-group-disabled-models-add-btn"
+                @click="addCustomGroupDisabledModels"
+              />
+            </div>
+          </UFormField>
         </div>
       </form>
       <template #footer>
@@ -5563,10 +5712,109 @@ const groupForm = reactive({
   rate_multiplier_input: '1',
   allow_image_generation: true,
   image_rate_multiplier_input: '',
+  disabled_models: [] as string[],
   sort_order: 0,
 })
 const initialGroupAllowImageGeneration = ref(true)
 const initialGroupImageRateInput = ref('')
+const initialGroupDisabledModels = ref<string[]>([])
+const groupModelCandidates = ref<string[]>([])
+const loadingGroupModelCandidates = ref(false)
+const groupDisabledModelsSearch = ref('')
+const groupDisabledModelCustomInput = ref('')
+let groupModelCandidatesSeq = 0
+
+function normalizeDisabledModelsClient(list: string[] | undefined | null): string[] {
+  if (!Array.isArray(list) || list.length === 0) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of list) {
+    const trimmed = String(raw ?? '').trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function sameDisabledModelsList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].toLowerCase() !== b[i].toLowerCase()) return false
+  }
+  return true
+}
+
+const filteredGroupModelCandidates = computed(() => {
+  const q = groupDisabledModelsSearch.value.trim().toLowerCase()
+  if (!q) return groupModelCandidates.value
+  return groupModelCandidates.value.filter((m) => m.toLowerCase().includes(q))
+})
+
+function isGroupModelDisabled(modelId: string): boolean {
+  const target = modelId.trim().toLowerCase()
+  return groupForm.disabled_models.some((m) => m.toLowerCase() === target)
+}
+
+function toggleGroupDisabledModel(modelId: string) {
+  const trimmed = modelId.trim()
+  if (!trimmed) return
+  const key = trimmed.toLowerCase()
+  const idx = groupForm.disabled_models.findIndex((m) => m.toLowerCase() === key)
+  if (idx >= 0) {
+    groupForm.disabled_models.splice(idx, 1)
+  } else {
+    groupForm.disabled_models.push(trimmed)
+  }
+}
+
+function removeGroupDisabledModel(modelId: string) {
+  const key = modelId.trim().toLowerCase()
+  groupForm.disabled_models = groupForm.disabled_models.filter((m) => m.toLowerCase() !== key)
+}
+
+function clearGroupDisabledModels() {
+  groupForm.disabled_models = []
+}
+
+function addCustomGroupDisabledModels() {
+  const raw = groupDisabledModelCustomInput.value
+  if (!raw.trim()) return
+  const parts = raw
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  for (const part of parts) {
+    if (!isGroupModelDisabled(part)) {
+      groupForm.disabled_models.push(part)
+    }
+  }
+  groupDisabledModelCustomInput.value = ''
+}
+
+async function loadGroupModelCandidates(groupId: number) {
+  const reqSeq = ++groupModelCandidatesSeq
+  groupModelCandidates.value = []
+  if (typeof subsiteAdminAPI.listGroupModels !== 'function') {
+    loadingGroupModelCandidates.value = false
+    return
+  }
+  loadingGroupModelCandidates.value = true
+  try {
+    const res = await subsiteAdminAPI.listGroupModels(groupId)
+    if (reqSeq !== groupModelCandidatesSeq) return
+    groupModelCandidates.value = normalizeDisabledModelsClient(res?.models)
+  } catch {
+    if (reqSeq !== groupModelCandidatesSeq) return
+    groupModelCandidates.value = []
+  } finally {
+    if (reqSeq === groupModelCandidatesSeq) {
+      loadingGroupModelCandidates.value = false
+    }
+  }
+}
 
 function hasOwnerWholesaleDiscount(
   group:
@@ -6182,6 +6430,12 @@ function openGroupEditModal(group: SubsiteGroupConfig, options?: { presetEnabled
   groupForm.image_rate_multiplier_input = initImageRateInput
   initialGroupAllowImageGeneration.value = initAllowImage
   initialGroupImageRateInput.value = initImageRateInput
+  const initDisabledModels = normalizeDisabledModelsClient(group.disabled_models)
+  groupForm.disabled_models = [...initDisabledModels]
+  initialGroupDisabledModels.value = [...initDisabledModels]
+  groupDisabledModelsSearch.value = ''
+  groupDisabledModelCustomInput.value = ''
+  void loadGroupModelCandidates(group.group_id)
   groupForm.sort_order = group.sort_order ?? 0
 }
 
@@ -6417,6 +6671,10 @@ async function handleSaveGroup() {
     if (rawImageRate !== initialGroupImageRateInput.value) {
       payload.image_rate_multiplier = rawImageRate === '' ? null : Number(rawImageRate)
     }
+  }
+  const normalizedDisabledModels = normalizeDisabledModelsClient(groupForm.disabled_models)
+  if (!sameDisabledModelsList(normalizedDisabledModels, initialGroupDisabledModels.value)) {
+    payload.disabled_models = normalizedDisabledModels
   }
   savingGroup.value = true
   try {

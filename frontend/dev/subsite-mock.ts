@@ -3136,6 +3136,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             target.hide_description = false
           }
           target.rate_multiplier = rate
+          if (row.disabled_models !== undefined) {
+            target.disabled_models = Array.isArray(row.disabled_models)
+              ? Array.from(
+                  new Set(
+                    row.disabled_models
+                      .map((m) => String(m || '').trim())
+                      .filter(Boolean),
+                  ),
+                )
+              : []
+          }
           if (row.sort_order !== undefined && Number.isFinite(Number(row.sort_order))) {
             target.sort_order = Number(row.sort_order)
           }
@@ -3143,6 +3154,20 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         }
         recordAudit(s.id, 'subsite.group.batch_update', 'group', 'batch', { updated_count: validated.length })
         return { items: clone(subsiteGroups), updated_count: validated.length, max_markup_ratio: s.max_markup_ratio }
+      }
+      const getGroupModels = path.match(/^\/api\/v1\/subsite-admin\/groups\/(\d+)\/models$/)
+      if (method === 'GET' && getGroupModels) {
+        const target = subsiteGroups.find((g) => g.group_id === Number(getGroupModels[1]))
+        if (!target) throw new PreviewError(404, '分组不存在')
+        const byPlatform: Record<string, string[]> = {
+          anthropic: ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-haiku-4-5'],
+          openai: ['gpt-5.4', 'gpt-5.4-mini', 'gpt-4o', 'gpt-4o-mini'],
+          gemini: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-image'],
+          antigravity: ['claude-sonnet-4-6', 'gemini-2.5-pro', 'gemini-2.5-flash'],
+          grok: ['grok-4', 'grok-4-fast', 'grok-imagine-image'],
+          deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+        }
+        return { models: clone(byPlatform[target.platform] ?? ['gpt-4o', 'claude-sonnet-4-6']) }
       }
       const putGroup = path.match(/^\/api\/v1\/subsite-admin\/groups\/(\d+)$/)
       if (method === 'PUT' && putGroup) {
@@ -3154,7 +3179,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           body.enabled === undefined &&
           body.sort_order === undefined &&
           body.allow_image_generation === undefined &&
-          body.image_rate_multiplier === undefined
+          body.image_rate_multiplier === undefined &&
+          body.disabled_models === undefined
         if (isDisplayOnly) {
           if (body.display_name !== undefined) {
             target.display_name = String(body.display_name || target.group_name).trim() || target.group_name
@@ -3219,6 +3245,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             : target.group_image_rate_independent
               ? (target.group_image_rate_multiplier ?? 1)
               : target.rate_multiplier
+        if (body.disabled_models !== undefined) {
+          target.disabled_models = Array.isArray(body.disabled_models)
+            ? Array.from(
+                new Set(
+                  body.disabled_models
+                    .map((m) => String(m || '').trim())
+                    .filter(Boolean),
+                ),
+              )
+            : []
+        }
         target.updated_at = new Date().toISOString()
         recordAudit(s.id, 'subsite.group.update', 'group', String(target.group_id), { rate_multiplier: rate })
         return clone(target)

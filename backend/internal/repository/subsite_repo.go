@@ -1242,14 +1242,37 @@ func (r *subsiteRepository) DeleteOwnerDomainAtomic(ctx context.Context, subsite
 
 // --- L1 / L2 Pricing Configs (M3) ---
 
+func marshalSubsiteDisabledModels(models []string) []byte {
+	if len(models) == 0 {
+		return []byte("[]")
+	}
+	raw, err := json.Marshal(models)
+	if err != nil {
+		return []byte("[]")
+	}
+	return raw
+}
+
+func unmarshalSubsiteDisabledModels(raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var parsed []string
+	if err := json.Unmarshal(raw, &parsed); err != nil || len(parsed) == 0 {
+		return nil
+	}
+	return parsed
+}
+
 func scanSubsiteGroupConfigRow(scanner interface{ Scan(...any) error }) (service.SubsiteGroupConfig, error) {
 	var c service.SubsiteGroupConfig
 	var allowImg sql.NullBool
 	var imgRate sql.NullFloat64
+	var disabledModelsRaw []byte
 	if err := scanner.Scan(
 		&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled,
 		&c.DisplayName, &c.Description, &c.HideDescription,
-		&c.RateMultiplier, &allowImg, &imgRate, &c.SortOrder,
+		&c.RateMultiplier, &allowImg, &imgRate, &disabledModelsRaw, &c.SortOrder,
 		&c.CreatedAt, &c.UpdatedAt,
 	); err != nil {
 		return c, err
@@ -1262,31 +1285,34 @@ func scanSubsiteGroupConfigRow(scanner interface{ Scan(...any) error }) (service
 		v := imgRate.Float64
 		c.ImageRateMultiplier = &v
 	}
+	c.DisabledModels = unmarshalSubsiteDisabledModels(disabledModelsRaw)
 	return c, nil
 }
 
 func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.SubsiteGroupConfig) error {
 	var (
-		allowImage sql.NullBool
-		imageRate  sql.NullFloat64
+		allowImage        sql.NullBool
+		imageRate         sql.NullFloat64
+		disabledModelsRaw []byte
 	)
 	if err := r.db.QueryRowContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, sort_order)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, disabled_models, sort_order)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
 		     enabled = EXCLUDED.enabled,
 		     display_name = EXCLUDED.display_name,
 		     description = EXCLUDED.description,
 		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
-		     allow_image_generation = CASE WHEN $11::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
-		     image_rate_multiplier = CASE WHEN $12::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
+		     allow_image_generation = CASE WHEN $12::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
+		     image_rate_multiplier = CASE WHEN $13::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
+		     disabled_models = CASE WHEN $14::boolean THEN EXCLUDED.disabled_models ELSE subsite_group_configs.disabled_models END,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
-		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier`,
-		cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, cfg.SortOrder,
-		cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet,
-	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate); err != nil {
+		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier, disabled_models`,
+		cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, marshalSubsiteDisabledModels(cfg.DisabledModels), cfg.SortOrder,
+		cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet, cfg.DisabledModelsSet,
+	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate, &disabledModelsRaw); err != nil {
 		return err
 	}
 	if allowImage.Valid {
@@ -1301,13 +1327,14 @@ func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.
 	} else {
 		cfg.ImageRateMultiplier = nil
 	}
+	cfg.DisabledModels = unmarshalSubsiteDisabledModels(disabledModelsRaw)
 	return nil
 }
 
 // UpsertGroupDisplay atomically updates only the specified display metadata fields
 // (display_name, description, hide_description) on an existing subsite_group_configs row
 // without touching enabled, rate_multiplier, allow_image_generation, image_rate_multiplier,
-// sort_order, or unspecified display columns (or inserts a hidden floor-rate default row when absent).
+// disabled_models, sort_order, or unspecified display columns (or inserts a hidden floor-rate default row when absent).
 func (r *subsiteRepository) UpsertGroupDisplay(ctx context.Context, subsiteID, groupID int64, patch service.SubsiteGroupDisplayPatch, defaultRateMultiplier float64) (*service.SubsiteGroupConfig, error) {
 	setDisplayName := patch.DisplayName != nil
 	displayName := ""
@@ -1332,7 +1359,7 @@ func (r *subsiteRepository) UpsertGroupDisplay(ctx context.Context, subsiteID, g
 		     description = CASE WHEN $8 THEN EXCLUDED.description ELSE subsite_group_configs.description END,
 		     hide_description = CASE WHEN $9 THEN EXCLUDED.hide_description ELSE subsite_group_configs.hide_description END,
 		     updated_at = NOW()
-		 RETURNING id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, sort_order, created_at, updated_at`,
+		 RETURNING id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, sort_order, created_at, updated_at`,
 		subsiteID, groupID, displayName, description, hideDescription, defaultRateMultiplier, setDisplayName, setDescription, setHideDescription,
 	))
 	if err != nil {
@@ -1352,19 +1379,20 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, sort_order)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, disabled_models, sort_order)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
 		     enabled = EXCLUDED.enabled,
 		     display_name = EXCLUDED.display_name,
 		     description = EXCLUDED.description,
 		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
-		     allow_image_generation = CASE WHEN $11::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
-		     image_rate_multiplier = CASE WHEN $12::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
+		     allow_image_generation = CASE WHEN $12::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
+		     image_rate_multiplier = CASE WHEN $13::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
+		     disabled_models = CASE WHEN $14::boolean THEN EXCLUDED.disabled_models ELSE subsite_group_configs.disabled_models END,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
-		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier`,
+		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier, disabled_models`,
 	)
 	if err != nil {
 		return err
@@ -1373,13 +1401,14 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 
 	for _, cfg := range cfgs {
 		var (
-			allowImage sql.NullBool
-			imageRate  sql.NullFloat64
+			allowImage        sql.NullBool
+			imageRate         sql.NullFloat64
+			disabledModelsRaw []byte
 		)
 		if err := stmt.QueryRowContext(ctx,
-			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, cfg.SortOrder,
-			cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet,
-		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate); err != nil {
+			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, marshalSubsiteDisabledModels(cfg.DisabledModels), cfg.SortOrder,
+			cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet, cfg.DisabledModelsSet,
+		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate, &disabledModelsRaw); err != nil {
 			return err
 		}
 		if allowImage.Valid {
@@ -1394,6 +1423,7 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 		} else {
 			cfg.ImageRateMultiplier = nil
 		}
+		cfg.DisabledModels = unmarshalSubsiteDisabledModels(disabledModelsRaw)
 	}
 	return tx.Commit()
 }
@@ -1477,7 +1507,7 @@ func (r *subsiteRepository) InsertGroupConfigsIfAbsent(ctx context.Context, cfgs
 
 func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, groupID int64) (*service.SubsiteGroupConfig, error) {
 	c, err := scanSubsiteGroupConfigRow(r.db.QueryRowContext(ctx,
-		`SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, sort_order, created_at, updated_at
+		`SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, sort_order, created_at, updated_at
 		   FROM subsite_group_configs
 		  WHERE subsite_id = $1 AND group_id = $2`,
 		subsiteID, groupID,
@@ -1492,7 +1522,7 @@ func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, group
 }
 
 func (r *subsiteRepository) listGroupConfigs(ctx context.Context, subsiteID int64, enabledOnly bool) ([]service.SubsiteGroupConfig, error) {
-	query := `SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, sort_order, created_at, updated_at
+	query := `SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, sort_order, created_at, updated_at
 	            FROM subsite_group_configs WHERE subsite_id = $1`
 	if enabledOnly {
 		query += ` AND enabled = TRUE`

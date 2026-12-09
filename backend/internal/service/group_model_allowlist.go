@@ -82,10 +82,225 @@ func normalizeGroupModelAllowlist(cfg GroupModelAllowlist) (GroupModelAllowlist,
 	return out, nil
 }
 
+// ErrGroupModelNotAllowed indicates every candidate group deterministically
+// rejected the requested model via group allowlist or subsite blacklist.
+var ErrGroupModelNotAllowed = infraerrors.New(
+	http.StatusNotFound,
+	"MODEL_NOT_AVAILABLE",
+	"Model is not available for this group",
+)
+
 // ModelAllowlistEnabled 报告该分组是否启用了模型白名单。
 // 开启后所有携带模型的网关请求与模型列表接口都受白名单约束。
 func (g *Group) ModelAllowlistEnabled() bool {
 	return g != nil && g.ModelAllowlist.Enabled
+}
+
+// HasSubsiteModelRestrictions reports whether a runtime subsite blacklist or
+// fail-closed model gate is active on this group.
+func (g *Group) HasSubsiteModelRestrictions() bool {
+	return g != nil && (g.SubsiteModelsFailClosed || len(g.SubsiteDisabledModels) > 0)
+}
+
+// HasModelRestrictions reports whether either the main-site group allowlist or
+// a subsite-level model blacklist/fail-closed gate is active on this group.
+func (g *Group) HasModelRestrictions() bool {
+	return g != nil && (g.ModelAllowlistEnabled() || g.HasSubsiteModelRestrictions())
+}
+
+// IsModelDisabledBySubsite reports whether model is blocked by this group's
+// runtime subsite blacklist or fail-closed gate. Empty model names pass through
+// so handlers return their standard "model is required" validation error.
+func (g *Group) IsModelDisabledBySubsite(model string) bool {
+	if g == nil {
+		return false
+	}
+	if strings.TrimSpace(model) == "" {
+		return false
+	}
+	if g.SubsiteModelsFailClosed {
+		return true
+	}
+	return SubsiteDisabledModelsContains(g.SubsiteDisabledModels, model)
+}
+
+// AllowsModel reports whether model satisfies both the group's main-site
+// ModelAllowlist and any runtime subsite model blacklist/fail-closed gate.
+func (g *Group) AllowsModel(model string) bool {
+	if g == nil {
+		return true
+	}
+	if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(model) {
+		return false
+	}
+	if g.IsModelDisabledBySubsite(model) {
+		return false
+	}
+	return true
+}
+
+// FilterSubsiteDisabledModels removes any model blocked by the group's runtime
+// subsite blacklist (or returns nil when fail-closed), preserving order.
+func (g *Group) FilterSubsiteDisabledModels(source []string) []string {
+	if g == nil || !g.HasSubsiteModelRestrictions() {
+		return source
+	}
+	if g.SubsiteModelsFailClosed {
+		return nil
+	}
+	if len(source) == 0 {
+		return source
+	}
+	filtered := make([]string, 0, len(source))
+	for _, model := range source {
+		if g.IsModelDisabledBySubsite(model) {
+			continue
+		}
+		filtered = append(filtered, model)
+	}
+	return filtered
+}
+
+// FilterModelsForListing applies the group's main-site allowlist (when enabled)
+// followed by any runtime subsite model blacklist.
+func (g *Group) FilterModelsForListing(source []string) []string {
+	if g == nil {
+		return source
+	}
+	out := source
+	if g.ModelAllowlistEnabled() {
+		out = g.ModelAllowlist.FilterForListing(out)
+	}
+	return g.FilterSubsiteDisabledModels(out)
+}
+
+// SubsiteDisabledModelsContains checks whether model matches any entry in
+// disabled using case-insensitive comparison, Gemini "models/" prefix stripping,
+// Claude "-thinking" / dated-vs-short alias normalization, and OpenAI reasoning
+// suffix normalization.
+func SubsiteDisabledModelsContains(disabled []string, model string) bool {
+	if len(disabled) == 0 {
+		return false
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	candidates := subsiteDisabledModelCandidates(model)
+	if len(candidates) == 0 {
+		return false
+	}
+	for _, entry := range disabled {
+		e := strings.ToLower(strings.TrimSpace(entry))
+		if e == "" {
+			continue
+		}
+		eNoModels := strings.TrimPrefix(e, "models/")
+		for _, candidate := range candidates {
+			if candidate == e || (eNoModels != "" && candidate == eNoModels) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func subsiteDisabledModelCandidates(model string) []string {
+	candidates := make([]string, 0, 6)
+	add := func(value string) {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if existing == value {
+				return
+			}
+		}
+		candidates = append(candidates, value)
+	}
+
+	trimmed := strings.TrimSpace(model)
+	lower := strings.ToLower(trimmed)
+	noModels := strings.TrimPrefix(lower, "models/")
+	noThinking := strings.TrimSuffix(noModels, "-thinking")
+
+	add(lower)
+	add(noModels)
+	add(noThinking)
+	add(claude.NormalizeModelID(noThinking))
+	add(claude.DenormalizeModelID(noThinking))
+	add(NormalizeOpenAICompatRequestedModel(trimmed))
+	add(NormalizeOpenAICompatRequestedModel(noModels))
+	return candidates
+}
+
+// HasAnySubsiteModelRestrictions reports whether the API key (or any of its
+// smart-routing candidate groups) has a runtime subsite model blacklist or
+// fail-closed gate active.
+func (k *APIKey) HasAnySubsiteModelRestrictions() bool {
+	if k == nil {
+		return false
+	}
+	return k.SubsiteHasAnyModelRestrictions ||
+		k.SubsiteAllGroupsModelsFailClosed ||
+		len(k.SubsiteAllGroupsDisabledModels) > 0 ||
+		(k.Group != nil && k.Group.HasSubsiteModelRestrictions())
+}
+
+// HasModelRestrictionsAtIngress reports whether HTTP/WS ingress admission must
+// inspect request model names for this API key.
+func (k *APIKey) HasModelRestrictionsAtIngress() bool {
+	if k == nil || k.Group == nil {
+		return false
+	}
+	if k.Group.ModelAllowlistEnabled() {
+		return true
+	}
+	if len(k.CandidateGroupIDs()) > 1 {
+		return k.SubsiteAllGroupsModelsFailClosed || len(k.SubsiteAllGroupsDisabledModels) > 0
+	}
+	return k.Group.HasSubsiteModelRestrictions()
+}
+
+// AllowsModelAtIngress checks whether model may proceed past ingress admission.
+// For single-group keys this enforces both Group.ModelAllowlist and the group's
+// subsite blacklist; for multi-group smart-routing keys it blocks models that
+// are disabled across ALL candidate groups (or when fail-closed) while letting
+// per-group smart routing skip only the candidate groups that blacklisted it.
+func (k *APIKey) AllowsModelAtIngress(model string) bool {
+	if k == nil || k.Group == nil {
+		return true
+	}
+	if strings.TrimSpace(model) == "" {
+		return true
+	}
+	if len(k.CandidateGroupIDs()) > 1 {
+		if k.Group.ModelAllowlistEnabled() && !k.Group.ModelAllowlist.Allows(model) {
+			return false
+		}
+		if k.SubsiteAllGroupsModelsFailClosed {
+			return false
+		}
+		if SubsiteDisabledModelsContains(k.SubsiteAllGroupsDisabledModels, model) {
+			return false
+		}
+		return true
+	}
+	return k.Group.AllowsModel(model)
+}
+
+// IsModelDisabledBySubsiteAtIngress reports whether model is blocked by subsite
+// blacklist/fail-closed constraints at ingress (used after composite alias
+// resolution so aliases targeting a blacklisted model cannot bypass the gate).
+func (k *APIKey) IsModelDisabledBySubsiteAtIngress(model string) bool {
+	if k == nil || strings.TrimSpace(model) == "" {
+		return false
+	}
+	if len(k.CandidateGroupIDs()) > 1 {
+		return k.SubsiteAllGroupsModelsFailClosed || SubsiteDisabledModelsContains(k.SubsiteAllGroupsDisabledModels, model)
+	}
+	return k.Group != nil && k.Group.IsModelDisabledBySubsite(model)
 }
 
 // Allows 判断客户端请求的模型是否命中白名单。

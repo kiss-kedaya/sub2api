@@ -100,12 +100,25 @@ func groupAllowsRequestedModel(group *Group, model string) bool {
 	}
 	model = strings.TrimSpace(model)
 	if model == "" {
-		return !group.CustomModelsListEnabled()
+		return !group.CustomModelsListEnabled() && !group.SubsiteModelsFailClosed
+	}
+	if group.IsModelDisabledBySubsite(model) {
+		return false
 	}
 	if !group.CustomModelsListEnabled() {
 		return true
 	}
 	return ModelsListAllows(group.ModelAllowlist, model)
+}
+
+// ApplySubsiteRuntimeGroupConstraintsForGroup projects subsite-level runtime
+// constraints (image generation and disabled_models blacklist) onto a cloned
+// copy of group for apiKey without mutating the caller's shared group pointer.
+func (s *GatewayService) ApplySubsiteRuntimeGroupConstraintsForGroup(ctx context.Context, apiKey *APIKey, group *Group) *Group {
+	if s == nil || s.subsiteService == nil || apiKey == nil || group == nil {
+		return group
+	}
+	return applySubsiteRuntimeGroupConstraintsForGroup(ctx, s.subsiteService, apiKey, group)
 }
 
 func IsOpenAICompatibleUpstreamPlatform(platform string) bool {
@@ -387,15 +400,20 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 		}
 	}
 	sawCatalog := false
+	allowedGroups := make([]*Group, 0, len(ids))
+	allowedIDs := make([]int64, 0, len(ids))
 	for _, gid := range ids {
 		gid := gid
 		group := s.GroupPolicyForRequest(ctx, gid)
 		if group == nil && apiKey.Group != nil && apiKey.Group.ID == gid {
 			group = apiKey.Group
 		}
+		group = applySubsiteRuntimeGroupConstraintsForGroup(ctx, s.subsiteService, apiKey, group)
 		if !groupAllowsRequestedModel(group, model) {
 			continue
 		}
+		allowedGroups = append(allowedGroups, group)
+		allowedIDs = append(allowedIDs, gid)
 		for _, platform := range prefer {
 			models := s.GetAvailableModels(ctx, &gid, platform)
 			if models == nil {
@@ -410,16 +428,9 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 	// Catalog miss is not a closed world. A grok-* (or gpt-*, claude-*) ID that
 	// no mapping lists yet still belongs on a matching-platform candidate group.
 	if detectedOK {
-		for _, gid := range ids {
+		for idx, gid := range allowedIDs {
 			gid := gid
-			group := s.GroupPolicyForRequest(ctx, gid)
-			if group == nil && apiKey.Group != nil && apiKey.Group.ID == gid {
-				group = apiKey.Group
-			}
-			if !groupAllowsRequestedModel(group, model) {
-				continue
-			}
-			if groupPassthroughsRequestedModel(group, model, s.GetSchedulablePlatforms(ctx, &gid)) {
+			if groupPassthroughsRequestedModel(allowedGroups[idx], model, s.GetSchedulablePlatforms(ctx, &gid)) {
 				return detected, true
 			}
 		}
@@ -427,7 +438,7 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 	if sawCatalog {
 		return "", false
 	}
-	for _, gid := range ids {
+	for _, gid := range allowedIDs {
 		gid := gid
 		for platform := range s.GetSchedulablePlatforms(ctx, &gid) {
 			if isOpenAICompatibleUpstreamPlatform(platform) {
@@ -535,6 +546,21 @@ func (r *apiKeyRouteIterator) recordSkip(reason string) {
 	r.skipReasons[reason]++
 }
 
+func (r *apiKeyRouteIterator) allSkippedForModelRestriction() bool {
+	if r == nil || len(r.skipReasons) == 0 {
+		return false
+	}
+	if r.skipReasons[keyRouteSkipModelNotAllowed] <= 0 {
+		return false
+	}
+	for reason, count := range r.skipReasons {
+		if count > 0 && reason != keyRouteSkipModelNotAllowed {
+			return false
+		}
+	}
+	return true
+}
+
 // skipSummary renders the collected skip counts in a stable order.
 func (r *apiKeyRouteIterator) skipSummary() string {
 	if r == nil || len(r.skipReasons) == 0 {
@@ -627,15 +653,20 @@ func (r *apiKeyRouteIterator) loadNext() bool {
 			}
 			continue
 		}
+		applySubsiteRuntimeGroupConstraintsForSingleGroup(r.ctx, r.subsiteService, routed)
 		if !groupAllowsRequestedModel(routed.Group, r.requestedModel) {
 			r.recordSkip(keyRouteSkipModelNotAllowed)
 			continue
 		}
 		if r.resolveCandidate != nil {
+			prevGroupID := routed.GroupID
 			routed, err = r.resolveCandidate(ContextWithAPIKeyRoute(r.ctx, routed), routed)
 			if err != nil {
 				r.err = err
 				continue
+			}
+			if routed != nil && routed.Group != nil && (prevGroupID == nil || routed.GroupID == nil || *prevGroupID != *routed.GroupID) {
+				applySubsiteRuntimeGroupConstraintsForSingleGroup(r.ctx, r.subsiteService, routed)
 			}
 		}
 		if err := CheckSecurityPenaltySelectedGroup(r.ctx, routed); err != nil {
@@ -643,9 +674,9 @@ func (r *apiKeyRouteIterator) loadNext() bool {
 			continue
 		}
 		if routed == nil || routed.Group == nil || !groupAllowsRequestedModel(routed.Group, r.requestedModel) {
+			r.recordSkip(keyRouteSkipModelNotAllowed)
 			continue
 		}
-		applySubsiteRuntimeGroupConstraints(r.ctx, r.subsiteService, routed)
 		if OpenAIImageGenerationIntentFromContext(r.ctx) && !GroupAllowsImageGeneration(routed.Group) {
 			continue
 		}
@@ -658,6 +689,10 @@ func (r *apiKeyRouteIterator) loadNext() bool {
 		model := mapping.MappedModel
 		if !mapping.Mapped && r.fallbackModel != nil {
 			model = r.fallbackModel(routeCtx, routed.Group, r.requestedModel)
+		}
+		if strings.TrimSpace(model) != "" && routed.Group.IsModelDisabledBySubsite(model) {
+			r.recordSkip(keyRouteSkipModelNotAllowed)
+			continue
 		}
 		cat := r.catalog(routeCtx, routed.GroupID)
 		presence := catalogHasRequestedModel(cat, r.requestedModel)
