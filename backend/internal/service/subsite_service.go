@@ -122,21 +122,21 @@ type SubsiteDomain struct {
 }
 
 type SubsiteGroupConfig struct {
-	ID                   int64     `json:"id"`
-	SubsiteID            int64     `json:"subsite_id"`
-	GroupID              int64     `json:"group_id"`
-	Enabled              bool      `json:"enabled"`
-	DisplayName          string    `json:"display_name"`
-	Description          string    `json:"description"`
-	HideDescription      bool      `json:"hide_description"`
-	RateMultiplier       float64   `json:"rate_multiplier"`
+	ID                      int64     `json:"id"`
+	SubsiteID               int64     `json:"subsite_id"`
+	GroupID                 int64     `json:"group_id"`
+	Enabled                 bool      `json:"enabled"`
+	DisplayName             string    `json:"display_name"`
+	Description             string    `json:"description"`
+	HideDescription         bool      `json:"hide_description"`
+	RateMultiplier          float64   `json:"rate_multiplier"`
 	AllowImageGeneration    *bool     `json:"allow_image_generation,omitempty"`
 	ImageRateMultiplier     *float64  `json:"image_rate_multiplier,omitempty"`
 	AllowImageGenerationSet bool      `json:"-"`
 	ImageRateMultiplierSet  bool      `json:"-"`
-	SortOrder            int       `json:"sort_order"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	SortOrder               int       `json:"sort_order"`
+	CreatedAt               time.Time `json:"created_at"`
+	UpdatedAt               time.Time `json:"updated_at"`
 }
 
 // SubsiteGroupDisplayPatch selectively updates display metadata on a
