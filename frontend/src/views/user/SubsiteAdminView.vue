@@ -2537,8 +2537,32 @@
                 </template>
 
                 <template #cell-floor_rate="{ row }">
-                  <div class="text-right tabular-nums text-muted">
-                    <div>{{ formatSubsiteRate(row.floor_rate_multiplier) }}</div>
+                  <div class="flex flex-col items-end gap-0.5 text-right tabular-nums">
+                    <div class="flex items-center justify-end gap-1.5">
+                      <span
+                        v-if="hasOwnerWholesaleDiscount(row)"
+                        class="text-xs text-muted line-through"
+                        :data-testid="`group-base-floor-${row.group_id}`"
+                      >
+                        {{ formatSubsiteRate(row.base_floor_rate_multiplier!) }}
+                      </span>
+                      <span
+                        :class="hasOwnerWholesaleDiscount(row) ? 'font-semibold text-success' : 'text-muted'"
+                        :data-testid="`group-effective-floor-${row.group_id}`"
+                      >
+                        {{ formatSubsiteRate(row.floor_rate_multiplier) }}
+                      </span>
+                    </div>
+                    <UBadge
+                      v-if="hasOwnerWholesaleDiscount(row)"
+                      color="success"
+                      variant="subtle"
+                      size="xs"
+                      class="whitespace-nowrap"
+                      :data-testid="`group-owner-discount-badge-${row.group_id}`"
+                    >
+                      {{ t('subsiteAdmin.pricing.ownerDiscountBadge') }}
+                    </UBadge>
                   </div>
                 </template>
 
@@ -3483,6 +3507,29 @@
           })"
           required
         >
+          <div
+            v-if="hasOwnerWholesaleDiscount(editingGroup)"
+            class="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs"
+            data-testid="edit-group-owner-discount-banner"
+          >
+            <UBadge color="success" variant="subtle" size="xs" class="shrink-0">
+              {{ t('subsiteAdmin.pricing.ownerDiscountBadge') }}
+            </UBadge>
+            <span class="tabular-nums text-muted line-through" data-testid="edit-group-base-floor">
+              {{ formatSubsiteRate(editingGroup.base_floor_rate_multiplier!) }}
+            </span>
+            <span class="font-semibold tabular-nums text-success" data-testid="edit-group-discount-floor">
+              {{ formatSubsiteRate(editingGroup.floor_rate_multiplier) }}
+            </span>
+            <p class="w-full text-[11px] text-muted">
+              {{
+                t('subsiteAdmin.pricing.ownerDiscountModalHint', {
+                  discountFloor: editingGroup.floor_rate_multiplier,
+                  baseFloor: editingGroup.base_floor_rate_multiplier,
+                })
+              }}
+            </p>
+          </div>
           <UInput
             v-model.number="groupForm.rate_multiplier"
             type="number"
@@ -3761,9 +3808,14 @@
             {{
               selectedUserRateGroup.is_self_operated
                 ? t('subsiteAdmin.users.exclusiveRateSelfOperatedHint')
-                : t('subsiteAdmin.users.exclusiveRateRangeHint', {
-                    floor: selectedUserRateGroup.floor_rate_multiplier
-                  })
+                : hasOwnerWholesaleDiscount(selectedUserRateGroup)
+                  ? t('subsiteAdmin.users.exclusiveRateWholesaleRangeHint', {
+                      floor: selectedUserRateGroup.floor_rate_multiplier,
+                      baseFloor: selectedUserRateGroup.base_floor_rate_multiplier,
+                    })
+                  : t('subsiteAdmin.users.exclusiveRateRangeHint', {
+                      floor: selectedUserRateGroup.floor_rate_multiplier
+                    })
             }}
           </p>
 
@@ -5519,6 +5571,25 @@ const groupForm = reactive({
 })
 const initialGroupAllowImageGeneration = ref(true)
 const initialGroupImageRateInput = ref('')
+
+function hasOwnerWholesaleDiscount(
+  group:
+    | Pick<SubsiteGroupConfig, 'floor_rate_multiplier' | 'base_floor_rate_multiplier' | 'owner_discount_rate_multiplier'>
+    | null
+    | undefined,
+): boolean {
+  if (!group) return false
+  const discount = group.owner_discount_rate_multiplier
+  const baseFloor = group.base_floor_rate_multiplier
+  return (
+    typeof discount === 'number' &&
+    Number.isFinite(discount) &&
+    discount > 0 &&
+    typeof baseFloor === 'number' &&
+    Number.isFinite(baseFloor) &&
+    discount < baseFloor - 1e-9
+  )
+}
 
 function isGroupConfigured(group: SubsiteGroupConfig): boolean {
   if (typeof group.configured === 'boolean') return group.configured

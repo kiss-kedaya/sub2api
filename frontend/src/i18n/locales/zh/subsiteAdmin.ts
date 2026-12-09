@@ -459,6 +459,8 @@ export default {
     rateRangeHint: '最低 {floor}x（不设上限）',
     rateOutOfBounds: '倍率不能低于平台底价 {floor}x',
     spreadPreview: '预计单次差额：+{delta}x（+{pct}%）',
+    ownerDiscountBadge: '专属进货价',
+    ownerDiscountModalHint: '已享专属进货底价 {discountFloor}x（原标准底价 {baseFloor}x），分站标价高于 {discountFloor}x 的差额均计入分润。',
     imageConfig: {
       title: '图片生成配置',
       mainEnabledBadge: '主站已开启',
@@ -681,6 +683,7 @@ export default {
     exclusiveRatesSection: '专属分组倍率',
     exclusiveRatesHint: '优先于默认标价：分销分组不低于平台底价，自营分组支持任意正数倍率。',
     exclusiveRateRangeHint: '最低 {floor}x（不设上限）',
+    exclusiveRateWholesaleRangeHint: '最低 {floor}x（专属进货价，原标准底价 {baseFloor}x，不设上限）',
     exclusiveRateSelfOperatedHint: '自营分组不受平台底价限制，支持 0.0001x – 999999x',
     exclusiveRateSelfOperatedInvalid: '自营分组倍率须大于 0 且不超过 999999',
     selfOperatedGroupBadge: '自营',

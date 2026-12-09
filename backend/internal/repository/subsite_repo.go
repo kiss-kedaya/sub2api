@@ -4469,6 +4469,80 @@ func (r *subsiteRepository) ListUsersAllowedGroupIDs(ctx context.Context, userID
 	return out, rows.Err()
 }
 
+func (r *subsiteRepository) GetUserGroupRateMultipliers(ctx context.Context, userID int64) (map[int64]float64, error) {
+	out := make(map[int64]float64)
+	if r == nil || r.db == nil || userID <= 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT group_id, rate_multiplier FROM user_group_rate_multipliers WHERE user_id = $1 AND rate_multiplier > 0`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var gid int64
+		var rate float64
+		if err := rows.Scan(&gid, &rate); err != nil {
+			return nil, err
+		}
+		if gid > 0 && rate > 0 {
+			out[gid] = rate
+		}
+	}
+	return out, rows.Err()
+}
+
+func (r *subsiteRepository) ListUsersGroupRateMultipliers(ctx context.Context, userIDs []int64) (map[int64]map[int64]float64, error) {
+	out := make(map[int64]map[int64]float64)
+	if r == nil || r.db == nil || len(userIDs) == 0 {
+		return out, nil
+	}
+	seen := make(map[int64]struct{}, len(userIDs))
+	cleaned := make([]int64, 0, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		if _, ok := seen[uid]; ok {
+			continue
+		}
+		seen[uid] = struct{}{}
+		cleaned = append(cleaned, uid)
+	}
+	if len(cleaned) == 0 {
+		return out, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT user_id, group_id, rate_multiplier FROM user_group_rate_multipliers WHERE user_id = ANY($1::bigint[]) AND rate_multiplier > 0`,
+		pq.Array(cleaned),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var uid, gid int64
+		var rate float64
+		if err := rows.Scan(&uid, &gid, &rate); err != nil {
+			return nil, err
+		}
+		if uid <= 0 || gid <= 0 || rate <= 0 {
+			continue
+		}
+		if out[uid] == nil {
+			out[uid] = make(map[int64]float64)
+		}
+		out[uid][gid] = rate
+	}
+	return out, rows.Err()
+}
+
 func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, subsiteID, userID int64, groupIDs []int64, restrictPublicGroups bool) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

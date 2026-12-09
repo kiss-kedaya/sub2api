@@ -188,6 +188,8 @@ export interface SubsiteGroupConfig {
   group_description?: string
   platform: string
   floor_rate_multiplier: number
+  base_floor_rate_multiplier?: number
+  owner_discount_rate_multiplier?: number | null
   max_rate_multiplier: number
   rate_multiplier: number
   enabled: boolean
@@ -236,6 +238,8 @@ export interface SubsiteAssignableGroup {
   display_name: string
   platform: string
   floor_rate_multiplier: number
+  base_floor_rate_multiplier?: number
+  owner_discount_rate_multiplier?: number | null
   rate_multiplier: number
   enabled: boolean
   is_self_operated: boolean

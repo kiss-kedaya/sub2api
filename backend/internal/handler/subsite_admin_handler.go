@@ -197,6 +197,8 @@ type subsiteGroupConfigDTO struct {
 	GroupDescription               string     `json:"group_description"`
 	Platform                       string     `json:"platform"`
 	FloorRateMultiplier            float64    `json:"floor_rate_multiplier"`
+	BaseFloorRateMultiplier        float64    `json:"base_floor_rate_multiplier"`
+	OwnerDiscountRateMultiplier    *float64   `json:"owner_discount_rate_multiplier,omitempty"`
 	MaxRateMultiplier              float64    `json:"max_rate_multiplier"`
 	RateMultiplier                 float64    `json:"rate_multiplier"`
 	Enabled                        bool       `json:"enabled"`
@@ -457,6 +459,8 @@ func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfig
 		GroupDescription:               v.GroupDescription,
 		Platform:                       v.Platform,
 		FloorRateMultiplier:            v.FloorRateMultiplier,
+		BaseFloorRateMultiplier:        v.BaseFloorRateMultiplier,
+		OwnerDiscountRateMultiplier:    v.OwnerDiscountRateMultiplier,
 		MaxRateMultiplier:              v.MaxRateMultiplier,
 		RateMultiplier:                 v.RateMultiplier,
 		Enabled:                        v.Enabled,

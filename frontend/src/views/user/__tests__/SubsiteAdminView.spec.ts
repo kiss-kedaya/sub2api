@@ -3636,4 +3636,109 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('displays owner wholesale discount badge and strikethrough standard floor in table and edit modal', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 31,
+          group_name: 'Claude Partner Pool',
+          platform: 'anthropic',
+          floor_rate_multiplier: 0.75,
+          base_floor_rate_multiplier: 0.8,
+          owner_discount_rate_multiplier: 0.75,
+          max_rate_multiplier: 0,
+          rate_multiplier: 0.8,
+          enabled: true,
+          configured: true,
+          display_name: 'Claude Partner Pool',
+          description: '',
+          hide_description: false,
+          sort_order: 1,
+        },
+        {
+          group_id: 32,
+          group_name: 'Standard Pool',
+          platform: 'openai',
+          floor_rate_multiplier: 1.0,
+          base_floor_rate_multiplier: 1.0,
+          owner_discount_rate_multiplier: null,
+          max_rate_multiplier: 0,
+          rate_multiplier: 1.2,
+          enabled: true,
+          configured: true,
+          display_name: 'Standard Pool',
+          description: '',
+          hide_description: false,
+          sort_order: 2,
+        },
+      ],
+      max_markup_ratio: 3.0,
+    })
+    apiMock.updateGroup.mockResolvedValue({
+      group_id: 31,
+      group_name: 'Claude Partner Pool',
+      platform: 'anthropic',
+      floor_rate_multiplier: 0.75,
+      base_floor_rate_multiplier: 0.8,
+      owner_discount_rate_multiplier: 0.75,
+      max_rate_multiplier: 0,
+      rate_multiplier: 0.76,
+      enabled: true,
+      configured: true,
+      display_name: 'Claude Partner Pool',
+      description: '',
+      hide_description: false,
+      sort_order: 1,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // Discounted group shows strikethrough base floor, active discounted floor, and wholesale badge
+    expect(wrapper.get('[data-testid="group-base-floor-31"]').text()).toContain('0.8')
+    expect(wrapper.get('[data-testid="group-effective-floor-31"]').text()).toContain('0.75')
+    expect(wrapper.get('[data-testid="group-owner-discount-badge-31"]').text()).toContain(
+      'subsiteAdmin.pricing.ownerDiscountBadge',
+    )
+    // Retail equal to main-site 0.80 earns +0.0500x spread against 0.75 wholesale floor
+    expect(wrapper.text()).toContain('+0.0500x')
+
+    // Non-discounted group does NOT show wholesale badge or strikethrough base floor
+    expect(wrapper.find('[data-testid="group-base-floor-32"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="group-owner-discount-badge-32"]').exists()).toBe(false)
+
+    // Open edit modal for discounted group: banner renders and allows setting retail 0.76 (>= 0.75, < 0.80)
+    await wrapper.get('[data-testid="edit-group-31"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-group-owner-discount-banner"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="edit-group-base-floor"]').text()).toContain('0.8')
+    expect(wrapper.get('[data-testid="edit-group-discount-floor"]').text()).toContain('0.75')
+
+    const rateInput = wrapper.get('[data-testid="edit-group-rate-input"]')
+    await rateInput.setValue('0.74')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-group-rate-error"]').exists()).toBe(true)
+
+    await rateInput.setValue('0.76')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="edit-group-rate-error"]').exists()).toBe(false)
+
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(
+      31,
+      expect.objectContaining({
+        rate_multiplier: 0.76,
+      }),
+    )
+
+    // Non-discounted group modal does NOT show discount banner
+    await wrapper.get('[data-testid="edit-group-32"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="edit-group-owner-discount-banner"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
 })
