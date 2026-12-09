@@ -27,12 +27,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -47,7 +49,7 @@ import (
 
 type cliDeps struct {
 	openDB    func(dsn string) (*sql.DB, error)
-	openRedis func(addr, password string, db int) (redis.UniversalClient, error)
+	openRedis func(addr, password string, db int, enableTLS bool) (redis.UniversalClient, error)
 	getenv    func(string) string
 }
 
@@ -56,18 +58,56 @@ func defaultDeps() cliDeps {
 		openDB: func(dsn string) (*sql.DB, error) {
 			return sql.Open("postgres", dsn)
 		},
-		openRedis: func(addr, password string, db int) (redis.UniversalClient, error) {
-			return redis.NewClient(&redis.Options{
-				Addr:         addr,
-				Password:     password,
-				DB:           db,
-				DialTimeout:  5 * time.Second,
-				ReadTimeout:  5 * time.Second,
-				WriteTimeout: 5 * time.Second,
-			}), nil
+		openRedis: func(addr, password string, db int, enableTLS bool) (redis.UniversalClient, error) {
+			return redis.NewClient(buildRedisOptions(addr, password, db, enableTLS)), nil
 		},
 		getenv: os.Getenv,
 	}
+}
+
+func buildRedisOptions(addr, password string, db int, enableTLS bool) *redis.Options {
+	opts := &redis.Options{
+		Addr:         addr,
+		Password:     password,
+		DB:           db,
+		DialTimeout:  5 * time.Second,
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 5 * time.Second,
+	}
+	if enableTLS {
+		opts.TLSConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: extractRedisHost(addr),
+		}
+	}
+	return opts
+}
+
+func extractRedisHost(addr string) string {
+	trimmed := strings.TrimSpace(addr)
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		return host
+	}
+	return strings.Trim(trimmed, "[]")
+}
+
+func isLoopbackRedisAddr(addr string) bool {
+	host := strings.ToLower(strings.TrimSpace(extractRedisHost(addr)))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validateRedisTransportSecurity(addr, password string, enableTLS, allowPlaintext bool) error {
+	if strings.TrimSpace(addr) == "" || password == "" || enableTLS || allowPlaintext {
+		return nil
+	}
+	if isLoopbackRedisAddr(addr) {
+		return nil
+	}
+	return fmt.Errorf("refusing to send Redis credentials in plaintext to non-loopback address %q; pass --redis-tls (or REDIS_TLS=true) or explicitly opt in with --redis-allow-plaintext", strings.TrimSpace(addr))
 }
 
 func main() {
@@ -107,19 +147,21 @@ func printUsage(w io.Writer) {
 }
 
 type commonFlags struct {
-	dsn              string
-	schema           string
-	redisAddr        string
-	redisPassword    string
-	redisDB          int
-	runID            string
-	dryRun           bool
-	apply            bool
-	rollback         bool
-	syncRedisOnly    bool
-	lockTimeout      time.Duration
-	statementTimeout time.Duration
-	jsonOutput       bool
+	dsn                 string
+	schema              string
+	redisAddr           string
+	redisPassword       string
+	redisDB             int
+	redisTLS            bool
+	redisAllowPlaintext bool
+	runID               string
+	dryRun              bool
+	apply               bool
+	rollback            bool
+	syncRedisOnly       bool
+	lockTimeout         time.Duration
+	statementTimeout    time.Duration
+	jsonOutput          bool
 }
 
 func bindCommonFlags(fs *flag.FlagSet, cf *commonFlags) {
@@ -128,6 +170,8 @@ func bindCommonFlags(fs *flag.FlagSet, cf *commonFlags) {
 	fs.StringVar(&cf.redisAddr, "redis-addr", "", "optional Redis host:port for targeted cache refresh (env: OPS_RECONCILE_REDIS_ADDR, REDIS_ADDR)")
 	fs.StringVar(&cf.redisPassword, "redis-password", "", "optional Redis password (env: OPS_RECONCILE_REDIS_PASSWORD, REDIS_PASSWORD)")
 	fs.IntVar(&cf.redisDB, "redis-db", 0, "optional Redis DB index (env: OPS_RECONCILE_REDIS_DB, REDIS_DB)")
+	fs.BoolVar(&cf.redisTLS, "redis-tls", false, "enable TLS (min TLS 1.2) for Redis connections (env: OPS_RECONCILE_REDIS_TLS, REDIS_TLS)")
+	fs.BoolVar(&cf.redisAllowPlaintext, "redis-allow-plaintext", false, "explicitly allow plaintext credentials to a non-loopback Redis host")
 	fs.StringVar(&cf.runID, "run-id", "", "required unique run identifier matching ^[a-z0-9_]{1,40}$")
 	fs.BoolVar(&cf.dryRun, "dry-run", true, "execute inside BEGIN; ... ROLLBACK; with full reconciliation output (default)")
 	fs.BoolVar(&cf.apply, "apply", false, "commit changes only if every reconciliation assertion passes")
@@ -165,8 +209,8 @@ func resolveCommonFlags(fs *flag.FlagSet, cf *commonFlags, getenv func(string) s
 	if strings.TrimSpace(cf.redisAddr) == "" {
 		cf.redisAddr = firstNonEmptyEnv(getenv, "OPS_RECONCILE_REDIS_ADDR", "REDIS_ADDR")
 	}
-	if strings.TrimSpace(cf.redisPassword) == "" {
-		cf.redisPassword = firstNonEmptyEnv(getenv, "OPS_RECONCILE_REDIS_PASSWORD", "REDIS_PASSWORD")
+	if !setFlags["redis-password"] && cf.redisPassword == "" {
+		cf.redisPassword = firstNonEmptyEnvRaw(getenv, "OPS_RECONCILE_REDIS_PASSWORD", "REDIS_PASSWORD")
 	}
 	if !setFlags["redis-db"] {
 		if raw := firstNonEmptyEnv(getenv, "OPS_RECONCILE_REDIS_DB", "REDIS_DB"); raw != "" {
@@ -180,8 +224,20 @@ func resolveCommonFlags(fs *flag.FlagSet, cf *commonFlags, getenv func(string) s
 	if cf.redisDB < 0 {
 		return "", errors.New("--redis-db must not be negative")
 	}
+	if !setFlags["redis-tls"] {
+		if raw := firstNonEmptyEnv(getenv, "OPS_RECONCILE_REDIS_TLS", "REDIS_TLS"); raw != "" {
+			parsed, parseErr := strconv.ParseBool(raw)
+			if parseErr != nil {
+				return "", fmt.Errorf("invalid REDIS_TLS value %q", raw)
+			}
+			cf.redisTLS = parsed
+		}
+	}
 	if mode == opsreconcile.ModeSyncRedisOnly && strings.TrimSpace(cf.redisAddr) == "" {
 		return "", errors.New("--sync-redis-only requires --redis-addr (or OPS_RECONCILE_REDIS_ADDR / REDIS_ADDR)")
+	}
+	if err := validateRedisTransportSecurity(cf.redisAddr, cf.redisPassword, cf.redisTLS, cf.redisAllowPlaintext); err != nil {
+		return "", err
 	}
 	return mode, nil
 }
@@ -300,7 +356,7 @@ func runRepriceRefundCmd(ctx context.Context, args []string, deps cliDeps, stdou
 
 	var redisSync *opsreconcile.RedisCacheSyncer
 	if strings.TrimSpace(cf.redisAddr) != "" && mode != opsreconcile.ModeDryRun {
-		rdb, err := deps.openRedis(strings.TrimSpace(cf.redisAddr), cf.redisPassword, cf.redisDB)
+		rdb, err := deps.openRedis(strings.TrimSpace(cf.redisAddr), cf.redisPassword, cf.redisDB, cf.redisTLS)
 		if err != nil {
 			return fmt.Errorf("open redis: %w", err)
 		}
@@ -372,7 +428,7 @@ func runMergeGroupCmd(ctx context.Context, args []string, deps cliDeps, stdout, 
 
 	var redisSync *opsreconcile.RedisCacheSyncer
 	if strings.TrimSpace(cf.redisAddr) != "" && mode != opsreconcile.ModeDryRun {
-		rdb, err := deps.openRedis(strings.TrimSpace(cf.redisAddr), cf.redisPassword, cf.redisDB)
+		rdb, err := deps.openRedis(strings.TrimSpace(cf.redisAddr), cf.redisPassword, cf.redisDB, cf.redisTLS)
 		if err != nil {
 			return fmt.Errorf("open redis: %w", err)
 		}
@@ -487,6 +543,17 @@ func printMergeGroupReport(w io.Writer, r *opsreconcile.MergeGroupReport) {
 func firstNonEmptyEnv(getenv func(string) string, names ...string) string {
 	for _, name := range names {
 		if v := strings.TrimSpace(getenv(name)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// firstNonEmptyEnvRaw returns the first non-empty environment variable without
+// trimming whitespace (preserves exact bytes for passwords/secrets).
+func firstNonEmptyEnvRaw(getenv func(string) string, names ...string) string {
+	for _, name := range names {
+		if v := getenv(name); v != "" {
 			return v
 		}
 	}

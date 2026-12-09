@@ -337,37 +337,40 @@ type MergeGroupReport struct {
 }
 
 type mergeAppTables struct {
-	groups          string
-	apiKeys         string
-	routes          string
-	allowed         string
-	accountGroups   string
-	accounts        string
-	compositeRoutes string
-	authOutbox      string
-	schedulerOutbox string
+	groups            string
+	apiKeys           string
+	routes            string
+	allowed           string
+	accountGroups     string
+	accounts          string
+	compositeRoutes   string
+	userSubscriptions string
+	authOutbox        string
+	schedulerOutbox   string
 }
 
 func newMergeAppTables(schema string) mergeAppTables {
 	return mergeAppTables{
-		groups:          mustQualifyAppTable(schema, "groups"),
-		apiKeys:         mustQualifyAppTable(schema, "api_keys"),
-		routes:          mustQualifyAppTable(schema, "api_key_group_routes"),
-		allowed:         mustQualifyAppTable(schema, "user_allowed_groups"),
-		accountGroups:   mustQualifyAppTable(schema, "account_groups"),
-		accounts:        mustQualifyAppTable(schema, "accounts"),
-		compositeRoutes: mustQualifyAppTable(schema, "composite_model_routes"),
-		authOutbox:      mustQualifyAppTable(schema, "auth_cache_invalidation_outbox"),
-		schedulerOutbox: mustQualifyAppTable(schema, "scheduler_outbox"),
+		groups:            mustQualifyAppTable(schema, "groups"),
+		apiKeys:           mustQualifyAppTable(schema, "api_keys"),
+		routes:            mustQualifyAppTable(schema, "api_key_group_routes"),
+		allowed:           mustQualifyAppTable(schema, "user_allowed_groups"),
+		accountGroups:     mustQualifyAppTable(schema, "account_groups"),
+		accounts:          mustQualifyAppTable(schema, "accounts"),
+		compositeRoutes:   mustQualifyAppTable(schema, "composite_model_routes"),
+		userSubscriptions: mustQualifyAppTable(schema, "user_subscriptions"),
+		authOutbox:        mustQualifyAppTable(schema, "auth_cache_invalidation_outbox"),
+		schedulerOutbox:   mustQualifyAppTable(schema, "scheduler_outbox"),
 	}
 }
 
 type lockedGroupInfo struct {
-	ID        int64
-	Name      string
-	Platform  string
-	Status    string
-	DeletedAt sql.NullTime
+	ID               int64
+	Name             string
+	Platform         string
+	SubscriptionType string
+	Status           string
+	DeletedAt        sql.NullTime
 }
 
 type otherRoutesSignature struct {
@@ -451,17 +454,18 @@ func runMergeGroupApply(
 
 	// 2. Check existing run metadata for idempotency / collision / pending Redis sync.
 	var prevSrc, prevTgt int64
+	var prevDeleteSource bool
 	var prevStatus string
 	var redisApplySyncedAt sql.NullTime
 	metaErr := tx.QueryRowContext(
 		ctx,
 		fmt.Sprintf(`
-			SELECT source_group_id, target_group_id, status, redis_apply_synced_at
+			SELECT source_group_id, target_group_id, delete_source, status, redis_apply_synced_at
 			FROM %s
 			WHERE run_id = $1
 			FOR UPDATE`, tables.Meta),
 		opts.RunID,
-	).Scan(&prevSrc, &prevTgt, &prevStatus, &redisApplySyncedAt)
+	).Scan(&prevSrc, &prevTgt, &prevDeleteSource, &prevStatus, &redisApplySyncedAt)
 	if metaErr == nil {
 		if prevSrc != opts.SourceGroupID || prevTgt != opts.TargetGroupID {
 			return nil, fmt.Errorf("run_id %q already recorded for merge %d -> %d (requested %d -> %d)",
@@ -471,6 +475,10 @@ func runMergeGroupApply(
 			return nil, fmt.Errorf("run_id %q was previously rolled back; use a new --run-id to preserve audit trail", opts.RunID)
 		}
 		if prevStatus == "applied" {
+			if prevDeleteSource != opts.DeleteSource {
+				return nil, fmt.Errorf("run_id %q was already applied with delete_source=%t (requested delete_source=%t); use a new --run-id",
+					opts.RunID, prevDeleteSource, opts.DeleteSource)
+			}
 			report.AlreadyApplied = true
 			if err := tx.Rollback(); err != nil {
 				return nil, fmt.Errorf("rollback idempotent merge transaction: %w", err)
@@ -526,6 +534,15 @@ func runMergeGroupApply(
 		opts.SourceGroupID,
 	); err != nil {
 		return nil, fmt.Errorf("lock affected api_keys: %w", err)
+	}
+
+	// 5b. Preflight subscription coverage when merging into a subscription group:
+	// verify every non-team migrated key owner holds an active subscription on target
+	// so keys do not start failing with 403 SUBSCRIPTION_NOT_FOUND after merge.
+	if tgtGroup.SubscriptionType == service.SubscriptionTypeSubscription {
+		if err := verifyTargetSubscriptionCoverage(ctx, tx, app, opts.SourceGroupID, opts.TargetGroupID); err != nil {
+			return nil, err
+		}
 	}
 
 	// 6. Snapshot baseline active accounts count and untouched other-group routes signature.
@@ -1341,7 +1358,7 @@ func lockAndValidateMergeGroups(
 	rows, err := tx.QueryContext(
 		ctx,
 		fmt.Sprintf(`
-			SELECT id, name, platform, status, deleted_at
+			SELECT id, name, platform, subscription_type, status, deleted_at
 			FROM %s
 			WHERE id IN ($1, $2)
 			ORDER BY id
@@ -1357,7 +1374,7 @@ func lockAndValidateMergeGroups(
 	var foundSrc, foundTgt bool
 	for rows.Next() {
 		var g lockedGroupInfo
-		if err := rows.Scan(&g.ID, &g.Name, &g.Platform, &g.Status, &g.DeletedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Platform, &g.SubscriptionType, &g.Status, &g.DeletedAt); err != nil {
 			return src, tgt, fmt.Errorf("scan group: %w", err)
 		}
 		switch g.ID {
@@ -1389,6 +1406,48 @@ func lockAndValidateMergeGroups(
 			sourceGroupID, src.Platform, targetGroupID, tgt.Platform)
 	}
 	return src, tgt, nil
+}
+
+func verifyTargetSubscriptionCoverage(
+	ctx context.Context,
+	tx *sql.Tx,
+	app mergeAppTables,
+	sourceGroupID, targetGroupID int64,
+) error {
+	var missingOwners, sampleUserID int64
+	if err := tx.QueryRowContext(
+		ctx,
+		fmt.Sprintf(`
+			SELECT COUNT(DISTINCT k.user_id)::bigint,
+			       COALESCE(MIN(k.user_id), 0)::bigint
+			FROM %s k
+			WHERE k.deleted_at IS NULL
+			  AND k.team_id IS NULL
+			  AND (
+			      k.group_id = $1
+			      OR EXISTS (
+			          SELECT 1 FROM %s r
+			          WHERE r.api_key_id = k.id AND r.group_id = $1
+			      )
+			  )
+			  AND NOT EXISTS (
+			      SELECT 1 FROM %s us
+			      WHERE us.user_id = k.user_id
+			        AND us.group_id = $2
+			        AND us.deleted_at IS NULL
+			        AND us.status = 'active'
+			        AND us.expires_at > NOW()
+			  )`, app.apiKeys, app.routes, app.userSubscriptions),
+		sourceGroupID,
+		targetGroupID,
+	).Scan(&missingOwners, &sampleUserID); err != nil {
+		return fmt.Errorf("preflight verify target subscription coverage: %w", err)
+	}
+	if missingOwners > 0 {
+		return fmt.Errorf("target group %d has subscription_type='subscription', but %d non-team migrated key owner(s) lack an active subscription on target group (first missing user_id=%d); assign target subscriptions before merging to prevent 403 SUBSCRIPTION_NOT_FOUND",
+			targetGroupID, missingOwners, sampleUserID)
+	}
+	return nil
 }
 
 func backupMergeRoutes(ctx context.Context, tx *sql.Tx, app mergeAppTables, routesTable string, sourceGroupID, targetGroupID int64) error {
@@ -1565,7 +1624,7 @@ func deleteMergeSourceGroup(
 	if err != nil {
 		return fmt.Errorf("select active composite_model_routes: %w", err)
 	}
-	var compIDs []int64
+	compIDs := make([]int64, 0)
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {

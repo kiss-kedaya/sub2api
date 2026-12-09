@@ -27,6 +27,8 @@ export OPS_RECONCILE_SCHEMA="public"
 export REDIS_ADDR="127.0.0.1:6379"
 export REDIS_PASSWORD="<redis_password>"
 export REDIS_DB="0"
+# Enable TLS 1.2+ for remote Redis (required for non-loopback authenticated Redis unless --redis-allow-plaintext is set)
+export REDIS_TLS="false"
 ```
 
 ### Identifier Rules (`--run-id` & `--schema`)
@@ -131,6 +133,7 @@ When `REDIS_ADDR` / `--redis-addr` is configured (skipped during `--dry-run`; ne
 ### Scope & Safety Guards
 
 - Locks `groups WHERE id IN (source, target) ORDER BY id FOR UPDATE`; verifies both exist, neither is soft-deleted, `source != target`, and both share the same `platform` (unless `--allow-cross-platform` is set).
+- When the target group has `subscription_type = 'subscription'`, preflight verifies all non-team migrated key owners hold an active target subscription (`status = 'active' AND deleted_at IS NULL AND expires_at > NOW()`) and aborts early if any lack coverage (preventing `403 SUBSCRIPTION_NOT_FOUND` after merge).
 - Creates idempotent backup tables in the pinned schema:
   - `ops_merge_<run_id>_meta` (including `redis_apply_synced_at` / `redis_rollback_synced_at`)
   - `ops_merge_<run_id>_api_keys`

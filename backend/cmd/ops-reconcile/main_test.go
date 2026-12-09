@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"testing"
@@ -156,7 +157,7 @@ func TestCLI_RepriceRefundEnvFallbackSchemaAndJSONOutput(t *testing.T) {
 			gotDSN = dsn
 			return db, nil
 		},
-		openRedis: func(addr, password string, dbIdx int) (redis.UniversalClient, error) {
+		openRedis: func(addr, password string, dbIdx int, enableTLS bool) (redis.UniversalClient, error) {
 			t.Fatal("dry-run must not connect to Redis")
 			return nil, nil
 		},
@@ -216,16 +217,25 @@ func TestCLI_MergeGroupApplyWithRedisSync(t *testing.T) {
 	}
 	mock.ExpectQuery(`FROM "public"\."ops_merge_` + runID + `_meta"`).
 		WithArgs(runID).
-		WillReturnRows(sqlmock.NewRows([]string{"src", "tgt", "status", "synced"}).
-			AddRow(int64(101), int64(102), "applied", time.Now().UTC()))
+		WillReturnRows(sqlmock.NewRows([]string{"src", "tgt", "del", "status", "synced"}).
+			AddRow(int64(101), int64(102), false, "applied", time.Now().UTC()))
 	mock.ExpectRollback()
 
+	var gotPassword string
+	var gotTLS bool
 	deps := cliDeps{
 		openDB: func(dsn string) (*sql.DB, error) { return db, nil },
-		openRedis: func(addr, password string, dbIdx int) (redis.UniversalClient, error) {
+		openRedis: func(addr, password string, dbIdx int, enableTLS bool) (redis.UniversalClient, error) {
+			gotPassword = password
+			gotTLS = enableTLS
 			return redis.NewClient(&redis.Options{Addr: addr, Password: password, DB: dbIdx}), nil
 		},
-		getenv: func(k string) string { return "" },
+		getenv: func(k string) string {
+			if k == "REDIS_PASSWORD" {
+				return "  exact-pass-with-spaces  "
+			}
+			return ""
+		},
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -239,7 +249,58 @@ func TestCLI_MergeGroupApplyWithRedisSync(t *testing.T) {
 		"--apply",
 	}, deps, &stdout, &stderr)
 	require.NoError(t, err)
+	require.Equal(t, "  exact-pass-with-spaces  ", gotPassword, "REDIS_PASSWORD must not be TrimSpace'd")
+	require.False(t, gotTLS, "loopback Redis stays plaintext unless --redis-tls is set")
 	require.Contains(t, stdout.String(), "workflow=merge-group")
 	require.Contains(t, stdout.String(), "already_applied=true")
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCLI_RedisTransportSecurityAndTLSConfig(t *testing.T) {
+	t.Parallel()
+
+	// Loopback addresses stay plaintext by default even with credentials.
+	for _, addr := range []string{"127.0.0.1:6379", "localhost:6379", "[::1]:6379"} {
+		require.True(t, isLoopbackRedisAddr(addr), "expected loopback for %q", addr)
+		require.NoError(t, validateRedisTransportSecurity(addr, "secret", false, false))
+	}
+
+	// Non-loopback + credentials without TLS or explicit opt-in -> rejected (CWE-319).
+	require.False(t, isLoopbackRedisAddr("redis.example.com:6379"))
+	err := validateRedisTransportSecurity("redis.example.com:6379", "secret", false, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "--redis-tls")
+	require.Contains(t, err.Error(), "--redis-allow-plaintext")
+
+	// Non-loopback + credentials with TLS enabled -> allowed, configures TLS 1.2 + ServerName.
+	require.NoError(t, validateRedisTransportSecurity("redis.example.com:6379", "secret", true, false))
+	opts := buildRedisOptions("redis.example.com:6379", "secret", 2, true)
+	require.NotNil(t, opts.TLSConfig)
+	require.Equal(t, uint16(tls.VersionTLS12), opts.TLSConfig.MinVersion)
+	require.Equal(t, "redis.example.com", opts.TLSConfig.ServerName)
+
+	// Non-loopback + credentials with explicit plaintext opt-in -> allowed.
+	require.NoError(t, validateRedisTransportSecurity("redis.example.com:6379", "secret", false, true))
+
+	// CLI end-to-end: rejects non-loopback credentialed plaintext Redis via env.
+	var stdout, stderr bytes.Buffer
+	err = runCLI(context.Background(), []string{
+		"reprice-refund",
+		"--dsn", "postgres://127.0.0.1:5432/sub2api",
+		"--run-id", "tls_guard_01",
+		"--sync-redis-only",
+	}, cliDeps{
+		getenv: func(k string) string {
+			switch k {
+			case "REDIS_ADDR":
+				return "redis.example.com:6379"
+			case "REDIS_PASSWORD":
+				return "secret"
+			default:
+				return ""
+			}
+		},
+	}, &stdout, &stderr)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "plaintext")
 }

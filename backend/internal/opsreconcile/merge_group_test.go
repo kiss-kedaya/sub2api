@@ -112,15 +112,15 @@ func expectMergeBackupTables(mock sqlmock.Sqlmock, runID string) {
 }
 
 func expectMergeCoreApply(mock sqlmock.Sqlmock, runID string, srcID, tgtID int64, srcPlat, tgtPlat string) {
-	mock.ExpectQuery(`SELECT source_group_id, target_group_id, status, redis_apply_synced_at\s+FROM "public"\."ops_merge_` + runID + `_meta"`).
+	mock.ExpectQuery(`SELECT source_group_id, target_group_id, delete_source, status, redis_apply_synced_at\s+FROM "public"\."ops_merge_` + runID + `_meta"`).
 		WithArgs(runID).
 		WillReturnError(sql.ErrNoRows)
 
-	mock.ExpectQuery(`SELECT id, name, platform, status, deleted_at\s+FROM "public"\."groups"\s+WHERE id IN \(\$1, \$2\)\s+ORDER BY id\s+FOR UPDATE`).
+	mock.ExpectQuery(`SELECT id, name, platform, subscription_type, status, deleted_at\s+FROM "public"\."groups"\s+WHERE id IN \(\$1, \$2\)\s+ORDER BY id\s+FOR UPDATE`).
 		WithArgs(srcID, tgtID).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "status", "deleted_at"}).
-			AddRow(srcID, "group-source", srcPlat, "active", nil).
-			AddRow(tgtID, "group-target", tgtPlat, "active", nil))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "subscription_type", "status", "deleted_at"}).
+			AddRow(srcID, "group-source", srcPlat, "standard", "active", nil).
+			AddRow(tgtID, "group-target", tgtPlat, "standard", "active", nil))
 
 	mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_meta"`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -244,9 +244,9 @@ func TestRunMergeGroup_MalformedKeyHashFailsPreflightWithKeyID(t *testing.T) {
 	expectMergeBackupTables(mock, runID)
 	mock.ExpectQuery(`FROM "public"\."ops_merge_` + runID + `_meta"`).WithArgs(runID).WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(`FROM "public"\."groups"`).WithArgs(int64(101), int64(102)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "status", "deleted_at"}).
-			AddRow(int64(101), "src", "anthropic", "active", nil).
-			AddRow(int64(102), "tgt", "anthropic", "active", nil))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "subscription_type", "status", "deleted_at"}).
+			AddRow(int64(101), "src", "anthropic", "standard", "active", nil).
+			AddRow(int64(102), "tgt", "anthropic", "standard", "active", nil))
 	mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_meta"`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`FROM "public"\."api_keys".*FOR UPDATE`).WithArgs(int64(101)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(777)))
@@ -327,6 +327,154 @@ func TestRunMergeGroup_ApplyWithDeleteSourceNeverTouchesAccounts(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestRunMergeGroup_DeleteSourceWithZeroCompositeRoutesEncodesEmptyArray(t *testing.T) {
+	t.Parallel()
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	runID := "mg_empty_comp"
+	mock.ExpectBegin()
+	expectMergeTimeouts(mock)
+	expectMergeBackupTables(mock, runID)
+	expectMergeCoreApply(mock, runID, 101, 102, "openai", "openai")
+	expectMergePreDeleteInvariants(mock, runID, 0, 0, 0, 0, 4, 9, 805, 0)
+
+	mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_account_groups"`).
+		WithArgs(int64(101)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	// Zero active composite_model_routes: must pass non-nil pq.Array([]int64{}) -> "{}" (NOT SQL NULL).
+	mock.ExpectQuery(`SELECT id FROM "public"\."composite_model_routes" WHERE group_id = \$1 AND deleted_at IS NULL ORDER BY id`).
+		WithArgs(int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectExec(`INSERT INTO "public"\."ops_merge_`+runID+`_group"`).
+		WithArgs(int64(101), "group-source", "openai", "active", sql.NullTime{}, pq.Array([]int64{})).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DELETE FROM "public"\."account_groups" WHERE group_id = \$1`).
+		WithArgs(int64(101)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`UPDATE "public"\."composite_model_routes" SET deleted_at = NOW\(\)`).
+		WithArgs(int64(101)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`UPDATE "public"\."groups" SET deleted_at = NOW\(\)`).
+		WithArgs(int64(101)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "public"\."scheduler_outbox"`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT COUNT\(\*\)::bigint FROM "public"\."accounts" WHERE deleted_at IS NULL`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(25)))
+	mock.ExpectCommit()
+
+	report, err := RunMergeGroup(context.Background(), db, nil, MergeGroupOptions{
+		RunID:         runID,
+		SourceGroupID: 101,
+		TargetGroupID: 102,
+		Mode:          ModeApply,
+		DeleteSource:  true,
+	})
+	require.NoError(t, err)
+	require.True(t, report.Committed)
+	require.True(t, report.SourceGroupSoftDeleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRunMergeGroup_SubscriptionTargetPreflightCoverage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects_when_owners_lack_target_subscription", func(t *testing.T) {
+		t.Parallel()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		runID := "mg_sub_miss"
+		mock.ExpectBegin()
+		expectMergeTimeouts(mock)
+		expectMergeBackupTables(mock, runID)
+		mock.ExpectQuery(`FROM "public"\."ops_merge_` + runID + `_meta"`).WithArgs(runID).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`FROM "public"\."groups"`).WithArgs(int64(101), int64(102)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "subscription_type", "status", "deleted_at"}).
+				AddRow(int64(101), "src", "anthropic", "standard", "active", nil).
+				AddRow(int64(102), "tgt", "anthropic", "subscription", "active", nil))
+		mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_meta"`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`FROM "public"\."api_keys".*FOR UPDATE`).WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+
+		// 2 non-team owners lack active subscription on target group 102 (first missing user_id=42).
+		mock.ExpectQuery(`FROM "public"\."api_keys" k.*k\.team_id IS NULL.*FROM "public"\."user_subscriptions" us`).
+			WithArgs(int64(101), int64(102)).
+			WillReturnRows(sqlmock.NewRows([]string{"missing", "sample_uid"}).AddRow(int64(2), int64(42)))
+		mock.ExpectRollback()
+
+		_, err = RunMergeGroup(context.Background(), db, nil, MergeGroupOptions{
+			RunID:         runID,
+			SourceGroupID: 101,
+			TargetGroupID: 102,
+			Mode:          ModeApply,
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "subscription_type='subscription'")
+		require.Contains(t, err.Error(), "2 non-team")
+		require.Contains(t, err.Error(), "user_id=42")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("passes_when_all_owners_covered", func(t *testing.T) {
+		t.Parallel()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		runID := "mg_sub_ok"
+		mock.ExpectBegin()
+		expectMergeTimeouts(mock)
+		expectMergeBackupTables(mock, runID)
+		mock.ExpectQuery(`FROM "public"\."ops_merge_` + runID + `_meta"`).WithArgs(runID).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`FROM "public"\."groups"`).WithArgs(int64(101), int64(102)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "subscription_type", "status", "deleted_at"}).
+				AddRow(int64(101), "src", "anthropic", "subscription", "active", nil).
+				AddRow(int64(102), "tgt", "anthropic", "subscription", "active", nil))
+		mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_meta"`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`FROM "public"\."api_keys".*FOR UPDATE`).WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+
+		// All non-team owners have active subscription on target group 102.
+		mock.ExpectQuery(`FROM "public"\."api_keys" k.*k\.team_id IS NULL.*FROM "public"\."user_subscriptions" us`).
+			WithArgs(int64(101), int64(102)).
+			WillReturnRows(sqlmock.NewRows([]string{"missing", "sample_uid"}).AddRow(int64(0), int64(0)))
+
+		mock.ExpectQuery(`FROM "public"\."accounts"`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(10)))
+		mock.ExpectQuery(`FROM "public"\."api_key_group_routes" r`).WillReturnRows(sqlmock.NewRows([]string{"cnt", "pos", "grp"}).AddRow(int64(0), int64(0), int64(0)))
+		mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_api_keys"`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE "public"\."api_keys" k`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_routes"`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_routes"`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT k\.id\s+FROM "public"\."ops_merge_` + runID + `_routes" r`).WillReturnError(sql.ErrNoRows)
+		mock.ExpectExec(`DELETE FROM "public"\."api_key_group_routes" r`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`DELETE FROM "public"\."api_key_group_routes" r`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`DELETE FROM "public"\."api_key_group_routes" r`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`UPDATE "public"\."api_key_group_routes" r`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO "public"\."ops_merge_` + runID + `_allowed"`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO "public"\."user_allowed_groups"`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`DELETE FROM "public"\."user_allowed_groups"`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`INSERT INTO "public"\."auth_cache_invalidation_outbox"`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectMergePreDeleteInvariants(mock, runID, 0, 0, 0, 0, 0, 0, 0, 0)
+		mock.ExpectQuery(`FROM "public"\."accounts"`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(10)))
+		mock.ExpectRollback()
+
+		report, err := RunMergeGroup(context.Background(), db, nil, MergeGroupOptions{
+			RunID:         runID,
+			SourceGroupID: 101,
+			TargetGroupID: 102,
+			Mode:          ModeDryRun,
+		})
+		require.NoError(t, err)
+		require.True(t, report.Reconciliation.AllPassed())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
 func TestRunMergeGroup_CrossPlatformGuardAndOverride(t *testing.T) {
 	t.Parallel()
 
@@ -345,9 +493,9 @@ func TestRunMergeGroup_CrossPlatformGuardAndOverride(t *testing.T) {
 			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`FROM "public"\."groups"\s+WHERE id IN \(\$1, \$2\)\s+ORDER BY id\s+FOR UPDATE`).
 			WithArgs(int64(101), int64(102)).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "status", "deleted_at"}).
-				AddRow(int64(101), "src", "anthropic", "active", nil).
-				AddRow(int64(102), "tgt", "openai", "active", nil))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "subscription_type", "status", "deleted_at"}).
+				AddRow(int64(101), "src", "anthropic", "standard", "active", nil).
+				AddRow(int64(102), "tgt", "openai", "standard", "active", nil))
 		mock.ExpectRollback()
 
 		_, err = RunMergeGroup(context.Background(), db, nil, MergeGroupOptions{
@@ -486,8 +634,8 @@ func TestRunMergeGroup_IdempotentReRunAndSyncRedisOnly(t *testing.T) {
 		expectMergeBackupTables(mock, runID)
 		mock.ExpectQuery(`FROM "public"\."ops_merge_` + runID + `_meta"`).
 			WithArgs(runID).
-			WillReturnRows(sqlmock.NewRows([]string{"src", "tgt", "status", "synced"}).
-				AddRow(int64(101), int64(102), "applied", time.Now().UTC()))
+			WillReturnRows(sqlmock.NewRows([]string{"src", "tgt", "del", "status", "synced"}).
+				AddRow(int64(101), int64(102), false, "applied", time.Now().UTC()))
 		mock.ExpectRollback()
 
 		report, err := RunMergeGroup(context.Background(), db, nil, MergeGroupOptions{
@@ -499,6 +647,35 @@ func TestRunMergeGroup_IdempotentReRunAndSyncRedisOnly(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, report.AlreadyApplied)
 		require.False(t, report.RedisSyncPending)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("applied_replay_mismatched_delete_source_rejected", func(t *testing.T) {
+		t.Parallel()
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		runID := "mg_idem_diff"
+		mock.ExpectBegin()
+		expectMergeTimeouts(mock)
+		expectMergeBackupTables(mock, runID)
+		mock.ExpectQuery(`FROM "public"\."ops_merge_` + runID + `_meta"`).
+			WithArgs(runID).
+			WillReturnRows(sqlmock.NewRows([]string{"src", "tgt", "del", "status", "synced"}).
+				AddRow(int64(101), int64(102), false, "applied", time.Now().UTC()))
+		mock.ExpectRollback()
+
+		_, err = RunMergeGroup(context.Background(), db, nil, MergeGroupOptions{
+			RunID:         runID,
+			SourceGroupID: 101,
+			TargetGroupID: 102,
+			DeleteSource:  true,
+			Mode:          ModeApply,
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "delete_source=false")
+		require.Contains(t, err.Error(), "new --run-id")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
