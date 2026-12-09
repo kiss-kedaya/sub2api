@@ -18,14 +18,23 @@ type ServiceTierBillingResolution struct {
 // ResolveBillingServiceTier picks the tier to bill. The upstream declaration is
 // trusted only to lower the bill: a request served below the tier it asked for
 // (OpenAI "priority" answered with service_tier "default", Anthropic speed=fast
-// answered with usage.speed "standard") is billed at the cheaper tier. A response
-// that claims a more expensive tier, an unknown one, or none at all leaves the
-// requested tier in place, which is also the behaviour for upstreams that never
-// declare a tier.
+// answered with usage.speed "standard") is billed at the cheaper tier.
+// Exception: a requested "flex" (0.5x discount) requires explicit upstream
+// confirmation (observed == "flex"); any other observed tier (including empty,
+// "default", or "priority") normalizes back to "default" (1.0x) so clients
+// cannot bypass pricing by sending service_tier="flex" to upstreams that ignore
+// or upgrade it. A response that claims a more expensive tier, an unknown one,
+// or none at all otherwise leaves the requested tier in place.
 func ResolveBillingServiceTier(requested, observed string) ServiceTierBillingResolution {
 	requested = normalizeBillingServiceTier(requested)
 	observed = normalizeBillingServiceTier(observed)
 	resolution := ServiceTierBillingResolution{Requested: requested, Observed: observed, Billing: requested}
+	if requested == "flex" {
+		if observed != "flex" {
+			resolution.Billing = "default"
+		}
+		return resolution
+	}
 	if observed == "" || observed == requested {
 		return resolution
 	}
@@ -66,14 +75,18 @@ func serviceTierCostRank(tier string) (rank int, known bool) {
 // reports default for effective Fast turns, so OAuth-like credentials retain
 // the final outbound tier while still exposing the observed value.
 func ResolveOpenAIServiceTierBilling(account *Account, requested, observed string) ServiceTierBillingResolution {
-	if account != nil && account.IsOpenAIOAuthLike() && codexOAuthResponseTierIsNonAuthoritative(observed) {
+	requestedNorm := normalizeBillingServiceTier(requested)
+	observedNorm := normalizeBillingServiceTier(observed)
+	requestedRank, _ := serviceTierCostRank(requestedNorm)
+	defaultRank, _ := serviceTierCostRank("default")
+	if account != nil && account.IsOpenAIOAuthLike() && codexOAuthResponseTierIsNonAuthoritative(observedNorm) && requestedRank > defaultRank {
 		return ServiceTierBillingResolution{
-			Requested: normalizeBillingServiceTier(requested),
-			Observed:  normalizeBillingServiceTier(observed),
-			Billing:   normalizeBillingServiceTier(requested),
+			Requested: requestedNorm,
+			Observed:  observedNorm,
+			Billing:   requestedNorm,
 		}
 	}
-	return ResolveBillingServiceTier(requested, observed)
+	return ResolveBillingServiceTier(requestedNorm, observedNorm)
 }
 
 func codexOAuthResponseTierIsNonAuthoritative(observed string) bool {
@@ -85,14 +98,15 @@ func codexOAuthResponseTierIsNonAuthoritative(observed string) bool {
 	}
 }
 
-// ApplyOpenAIServiceTierBillingResolution lowers result.ServiceTier only when
-// the selected credential's upstream response tier is authoritative.
+// ApplyOpenAIServiceTierBillingResolution rewrites result.ServiceTier whenever
+// the settled billing tier differs from the requested tier (e.g. an
+// authoritative downgrade or an unconfirmed flex normalized back to default).
 func ApplyOpenAIServiceTierBillingResolution(account *Account, result *OpenAIForwardResult) ServiceTierBillingResolution {
 	if result == nil {
 		return ServiceTierBillingResolution{}
 	}
 	resolution := ResolveOpenAIServiceTierBilling(account, optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
-	if resolution.Downgraded {
+	if resolution.Billing != resolution.Requested {
 		billing := resolution.Billing
 		result.ServiceTier = &billing
 	}
@@ -106,7 +120,7 @@ func ApplyForwardServiceTierBillingResolution(result *ForwardResult) ServiceTier
 		return ServiceTierBillingResolution{}
 	}
 	resolution := ResolveBillingServiceTier(optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
-	if resolution.Downgraded {
+	if resolution.Billing != resolution.Requested {
 		billing := resolution.Billing
 		result.ServiceTier = &billing
 	}

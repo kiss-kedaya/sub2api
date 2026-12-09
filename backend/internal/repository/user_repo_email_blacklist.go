@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -66,10 +65,6 @@ func (r *userRepository) ListActiveUsersByEmailAliasProbeKeys(ctx context.Contex
 }
 
 // BatchDisableUsers 见 service.UserEmailBlacklistRepository。
-//
-// 与 userRepository.Update 停用单个用户的口径一致：停用与吊销 MCP 授权在同一事务内分两条语句
-// 执行，恢复账号后旧授权不会复活。吊销语句在停用语句拿到用户行锁之后才取快照，能看到持有该行锁
-// 并发新建、随后提交的授权。
 func (r *userRepository) BatchDisableUsers(ctx context.Context, userIDs []int64) ([]int64, error) {
 	if len(userIDs) == 0 {
 		return []int64{}, nil
@@ -94,14 +89,6 @@ func (r *userRepository) BatchDisableUsers(ctx context.Context, userIDs []int64)
 	disabled, err := batchDisableUserRows(txCtx, exec, userIDs)
 	if err != nil {
 		return nil, err
-	}
-	if len(disabled) > 0 {
-		if _, err := exec.ExecContext(txCtx,
-			`UPDATE mcp_oauth_grants SET revoked_at = $2 WHERE user_id = ANY($1) AND revoked_at IS NULL`,
-			pq.Array(disabled), time.Now().UTC(),
-		); err != nil {
-			return nil, fmt.Errorf("revoke mcp grants of disabled users: %w", err)
-		}
 	}
 	if tx != nil {
 		if err := tx.Commit(); err != nil {

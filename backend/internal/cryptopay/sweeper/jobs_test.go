@@ -212,8 +212,7 @@ func (c *localChain) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		c.txs[hash] = true
 		var tx types.Transaction
-		_ = tx.UnmarshalBinary(common.FromHex(raw))
-		if tx.Value().Sign() > 0 && c.mined {
+		if err := tx.UnmarshalBinary(common.FromHex(raw)); err == nil && tx.Value().Sign() > 0 && c.mined {
 			c.native = 1_000_000_000_000_000
 		}
 		if c.sendUnknown {

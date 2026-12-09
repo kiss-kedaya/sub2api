@@ -72,6 +72,7 @@ func TestDefaultCriticalExcludeTableData_Invariants(t *testing.T) {
 		"public.request_capture_records",
 		"public.request_capture_tasks",
 		"public.request_connection_traces",
+		"public.usage_zero_output_diagnostics",
 		"public.small_request_blobs",
 		"public.small_request_records",
 		"public.small_request_responses",

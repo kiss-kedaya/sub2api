@@ -252,3 +252,25 @@ func Outcome(ctx context.Context, result string, disconnected bool) {
 		c.data.ClientDisconnect = disconnected
 	}
 }
+
+// CurrentProgress returns the latest downstream bytes written and whether any
+// upstream attempt recorded request_written, without finalizing the collector.
+func (c *Collector) CurrentProgress() (downstreamBytes int64, requestWritten bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	downstreamBytes = c.data.DownstreamBytes
+	for i := len(c.data.Attempts) - 1; i >= 0; i-- {
+		if _, ok := c.data.Attempts[i].Events["request_written"]; ok {
+			requestWritten = true
+			break
+		}
+		if c.data.Attempts[i].Status > 0 {
+			requestWritten = true
+			break
+		}
+	}
+	return downstreamBytes, requestWritten
+}

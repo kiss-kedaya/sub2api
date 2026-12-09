@@ -180,3 +180,70 @@ func TestChannelModelPricingTimePricingCreateAndUpdateWriteNullWhenDisabled(t *t
 		})
 	}
 }
+
+func TestChannelModelPricingNormalizesUnicodeDashesOnWrite(t *testing.T) {
+	const rawUnicodeModel = "qwen3.8\u20112.4t\u2011a95b"
+	const asciiJSON = `["qwen3.8-2.4t-a95b"]`
+
+	t.Run("create normalizes unicode dashes", func(t *testing.T) {
+		repo, mock := newChannelModelPricingTimePricingRepo(t)
+		pricing := &service.ChannelModelPricing{
+			ChannelID: 6,
+			Platform:  "openai",
+			Models:    []string{rawUnicodeModel},
+		}
+		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing)")).
+			WithArgs(
+				int64(6), "openai", []byte(asciiJSON), service.BillingModeToken,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil,
+			).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(874), time.Time{}, time.Time{}))
+
+		require.NoError(t, repo.CreateModelPricing(context.Background(), pricing))
+		require.Equal(t, []string{"qwen3.8-2.4t-a95b"}, pricing.Models)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("update normalizes unicode dashes", func(t *testing.T) {
+		repo, mock := newChannelModelPricingTimePricingRepo(t)
+		pricing := &service.ChannelModelPricing{
+			ID:        874,
+			ChannelID: 6,
+			Platform:  "openai",
+			Models:    []string{rawUnicodeModel},
+		}
+		mock.ExpectExec(`(?s)UPDATE channel_model_pricing.*WHERE id = \$21`).
+			WithArgs(
+				[]byte(asciiJSON), service.BillingModeToken,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "openai", service.PricingCurrencyUSD, nil, nil, int64(874),
+			).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		require.NoError(t, repo.UpdateModelPricing(context.Background(), pricing))
+		require.Equal(t, []string{"qwen3.8-2.4t-a95b"}, pricing.Models)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("replace normalizes unicode dashes", func(t *testing.T) {
+		repo, mock := newChannelModelPricingTimePricingRepo(t)
+		list := []service.ChannelModelPricing{{
+			Platform: "openai",
+			Models:   []string{rawUnicodeModel},
+		}}
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta("DELETE FROM channel_model_pricing WHERE channel_id = $1")).
+			WithArgs(int64(6)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing)")).
+			WithArgs(
+				int64(6), "openai", []byte(asciiJSON), service.BillingModeToken,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil,
+			).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(874), time.Time{}, time.Time{}))
+		mock.ExpectCommit()
+
+		require.NoError(t, repo.ReplaceModelPricing(context.Background(), 6, list))
+		require.Equal(t, []string{"qwen3.8-2.4t-a95b"}, list[0].Models)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}

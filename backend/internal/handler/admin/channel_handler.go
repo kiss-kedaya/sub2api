@@ -480,9 +480,13 @@ func pricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 			ultrafastMultiplier = r.UltrafastMultiplier
 			maxReasoningEffortMultiplier = r.MaxReasoningEffortMultiplier
 		}
+		models := make([]string, len(r.Models))
+		for i, m := range r.Models {
+			models[i] = service.NormalizeModelNameDashes(m)
+		}
 		result = append(result, service.ChannelModelPricing{
 			Platform:                     platform,
-			Models:                       r.Models,
+			Models:                       models,
 			BillingMode:                  billingMode,
 			PricingCurrency:              r.PricingCurrency,
 			CNYExchangeRate:              r.CNYExchangeRate,

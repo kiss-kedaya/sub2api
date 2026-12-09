@@ -177,11 +177,11 @@ func (c *Channel) normalizeBillingModelSource() {
 // GetModelPricing 根据模型名查找渠道定价，未找到返回 nil。
 // 精确匹配，大小写不敏感。返回值拷贝，不污染缓存。
 func (c *Channel) GetModelPricing(model string) *ChannelModelPricing {
-	modelLower := strings.ToLower(model)
+	modelLower := strings.ToLower(NormalizeModelNameDashes(model))
 
 	for i := range c.ModelPricing {
 		for _, m := range c.ModelPricing[i].Models {
-			if strings.ToLower(m) == modelLower {
+			if strings.ToLower(NormalizeModelNameDashes(m)) == modelLower {
 				cp := c.ModelPricing[i].Clone()
 				return &cp
 			}

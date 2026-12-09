@@ -65,24 +65,25 @@ const (
 	// masked metadata (code prefix/mask + accounting columns), but a single
 	// request still walks up to 10000 business records off the box, so it keeps
 	// the same step-up bar as the backup exports.
-	ReasonRedeemCodeExport    Reason = "redeem_code_bulk_export_metadata"
-	ReasonPromoCodes          Reason = "promo_code_grant_value"
-	ReasonProxyPasswords      Reason = "proxy_passwords"
-	ReasonChannelKeys         Reason = "channel_upstream_keys"
-	ReasonAdminSecrets        Reason = "settings_secret_writes_and_key_management"
-	ReasonPaymentSecrets      Reason = "payment_provider_keys_and_finance"
-	ReasonBackupSecrets       Reason = "backup_artifacts_and_s3_credentials"
-	ReasonCapturedTraffic     Reason = "captured_traffic_write_operations"
-	ReasonPluginCode          Reason = "plugin_install_and_config_writes"
-	ReasonDebugDumps          Reason = "debug_dump_payloads"
-	ReasonAccountOpsSecrets   Reason = "account_ops_webhook_and_channel_writes"
-	ReasonCredentialGuard     Reason = "credential_guard_writes_and_relogin"
-	ReasonExcelGrantSecrets   Reason = "excel_grant_authorization_writes"
-	ReasonMihomoConfig        Reason = "mihomo_proxy_config_writes"
-	ReasonUserAPIKeys         Reason = "user_api_key_material"
-	ReasonRevenueOperations   Reason = "money_moving_operation"
-	ReasonDataManagementWrite Reason = "backup_source_and_s3_writes"
-	ReasonHostLifecycleWrite  Reason = "dangerous_host_lifecycle_action"
+	ReasonRedeemCodeExport      Reason = "redeem_code_bulk_export_metadata"
+	ReasonPromoCodes            Reason = "promo_code_grant_value"
+	ReasonProxyPasswords        Reason = "proxy_passwords"
+	ReasonChannelKeys           Reason = "channel_upstream_keys"
+	ReasonAdminSecrets          Reason = "settings_secret_writes_and_key_management"
+	ReasonPaymentSecrets        Reason = "payment_provider_keys_and_finance"
+	ReasonBackupSecrets         Reason = "backup_artifacts_and_s3_credentials"
+	ReasonCapturedTraffic       Reason = "captured_traffic_write_operations"
+	ReasonPluginCode            Reason = "plugin_install_and_config_writes"
+	ReasonDebugDumps            Reason = "debug_dump_payloads"
+	ReasonZeroOutputDiagnostics Reason = "zero_output_upstream_diagnostics"
+	ReasonAccountOpsSecrets     Reason = "account_ops_webhook_and_channel_writes"
+	ReasonCredentialGuard       Reason = "credential_guard_writes_and_relogin"
+	ReasonExcelGrantSecrets     Reason = "excel_grant_authorization_writes"
+	ReasonMihomoConfig          Reason = "mihomo_proxy_config_writes"
+	ReasonUserAPIKeys           Reason = "user_api_key_material"
+	ReasonRevenueOperations     Reason = "money_moving_operation"
+	ReasonDataManagementWrite   Reason = "backup_source_and_s3_writes"
+	ReasonHostLifecycleWrite    Reason = "dangerous_host_lifecycle_action"
 	// ReasonAccountSecurityReset covers the break-glass 2FA reset: an admin
 	// wipes another account's TOTP (including their own when they locked
 	// themselves out) and revokes every factor's step-up grant. It weakens the
@@ -319,6 +320,8 @@ var stepUpExact = []exactRule{
 	{method: "GET", path: "/api/v1/admin/plugins/:id/config", res: Resolved{ClassStepUpRequired, ReasonPluginCode, ResourcePlugins, "exact:plugins.config"}},
 	// 上游失败 dump 正文
 	{method: "GET", path: "/api/v1/admin/debug-dumps/:name", res: Resolved{ClassStepUpRequired, ReasonDebugDumps, ResourceDebugDumps, "exact:debug-dumps.payload"}},
+	// 零输出计费请求的上游原始响应诊断（可能包含部分上游响应体，仅超管 step-up 可读）
+	{method: "GET", path: "/api/v1/admin/usage/:id/zero-output-diagnostic", res: Resolved{ClassStepUpRequired, ReasonZeroOutputDiagnostics, ResourceDebugDumps, "exact:usage.zero-output-diagnostic"}},
 	// 用户删号/建号/改余额/新增登录身份
 	// 建号会按请求体写入初始余额与授权分组：绕过 step-up 等于凭空发钱与授权。
 	// 任何建号都要求真人 2FA；余额写入本身已由 service 拒绝，必须走带流水与
@@ -607,17 +610,18 @@ var secretFreeFamilies = []prefixRule{
 // resolves to step_up_required through a rule missing here, so adding a new
 // read gate requires an explicit, reviewable reason.
 var stepUpReadRuleJustifications = map[string]string{
-	"exact:users.api-keys":      "GET returns plaintext user API keys",
-	"exact:groups.api-keys":     "GET returns plaintext group API keys",
-	"exact:accounts.credential": "GET returns the decrypted upstream credential",
-	"exact:accounts.export":     "GET streams every upstream credential in plaintext",
-	"exact:backups.download":    "GET mints a download URL for a full database backup",
-	"exact:backups.s3-config":   "GET returns the S3 object-storage credentials",
-	"exact:plugins.config":      "GET decrypts and returns raw plugin configuration JSON which may contain secrets",
-	"exact:debug-dumps.payload": "GET returns captured request/response bodies",
-	"exact:proxies.data":        "GET exports proxy username/password in plaintext",
-	"exact:redeem-codes.export": "GET streams up to 10000 business records as CSV (masked, but bulk)",
-	"prefix:promo-codes":        "read model returns promo grant values",
+	"exact:users.api-keys":               "GET returns plaintext user API keys",
+	"exact:groups.api-keys":              "GET returns plaintext group API keys",
+	"exact:accounts.credential":          "GET returns the decrypted upstream credential",
+	"exact:accounts.export":              "GET streams every upstream credential in plaintext",
+	"exact:backups.download":             "GET mints a download URL for a full database backup",
+	"exact:backups.s3-config":            "GET returns the S3 object-storage credentials",
+	"exact:plugins.config":               "GET decrypts and returns raw plugin configuration JSON which may contain secrets",
+	"exact:debug-dumps.payload":          "GET returns captured request/response bodies",
+	"exact:usage.zero-output-diagnostic": "GET returns captured raw upstream response headers and body snippets for zero-output requests",
+	"exact:proxies.data":                 "GET exports proxy username/password in plaintext",
+	"exact:redeem-codes.export":          "GET streams up to 10000 business records as CSV (masked, but bulk)",
+	"prefix:promo-codes":                 "read model returns promo grant values",
 }
 
 // StepUpReadRuleJustification returns the documented reason why a registry rule

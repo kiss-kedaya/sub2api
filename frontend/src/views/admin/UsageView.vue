@@ -146,6 +146,7 @@
           </InflightUsagePanel>
           <UsageTable
             :observer="isObserver"
+            :allow-zero-output-diagnostic="!isObserver"
             flat
             :data="usageLogs"
             :loading="tableLoading"
@@ -156,6 +157,7 @@
             :default-sort-order="'desc'"
             @sort="handleSort"
             @userClick="handleUserClick"
+            @inspectZeroOutput="openZeroOutputDiagnostic"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
           <Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" />
@@ -207,6 +209,13 @@
     :hide-actions="true"
     @close="showBalanceHistoryModal = false; balanceHistoryUser = null"
   />
+  <!-- Super-admin-only zero-output raw upstream diagnostic modal -->
+  <UsageZeroOutputDiagnosticModal
+    v-if="!isObserver && zeroOutputDiagVisible"
+    :show="zeroOutputDiagVisible"
+    :row="zeroOutputDiagRow"
+    @close="closeZeroOutputDiagnostic"
+  />
 </template>
 
 <script setup lang="ts">
@@ -246,6 +255,11 @@ const opsErrorDetailModal = defineAsyncModal(
   { name: 'OpsErrorDetailModal', width: 'full' },
 )
 const OpsErrorDetailModal = opsErrorDetailModal.component
+const usageZeroOutputDiagnosticModal = defineAsyncModal(
+  () => import('@/components/admin/usage/UsageZeroOutputDiagnosticModal.vue'),
+  { name: 'UsageZeroOutputDiagnosticModal', titleKey: 'admin.usage.zeroOutputDiag.title', width: 'wide' },
+)
+const UsageZeroOutputDiagnosticModal = usageZeroOutputDiagnosticModal.component
 const idleUsageModalsPrewarm = useIdleModalPrewarm([opsErrorDetailModal, usageCleanupDialog])
 import { listErrorLogs } from '@/api/admin/ops'
 import type { OpsErrorLog } from '@/api/admin/ops'
@@ -1206,6 +1220,18 @@ const onErrSort = (sortBy: string, sortOrder: 'asc' | 'desc') => {
 const onErrPage = (p: number) => { errPage.value = p; loadAdminErrors() }
 const onErrPageSize = (s: number) => { errPageSize.value = s; errPage.value = 1; loadAdminErrors() }
 const openError = (id: number) => { selectedErrorId.value = id; showErrorModal.value = true }
+
+const zeroOutputDiagVisible = ref(false)
+const zeroOutputDiagRow = ref<AdminUsageLog | null>(null)
+const openZeroOutputDiagnostic = (row: AdminUsageLog) => {
+  if (isObserver.value) return
+  zeroOutputDiagRow.value = row
+  zeroOutputDiagVisible.value = true
+}
+const closeZeroOutputDiagnostic = () => {
+  zeroOutputDiagVisible.value = false
+  zeroOutputDiagRow.value = null
+}
 
 // 列设置收进筛选卡的「更多」菜单（UsageFilters 渲染），默认显示全部列（行为与改前一致）。
 const columnMenuItems = computed<DropdownMenuItem[]>(() => (

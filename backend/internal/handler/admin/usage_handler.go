@@ -919,3 +919,33 @@ func writeAdminUsagePage(c *gin.Context, records []dto.AdminUsageLog, total int6
 	}
 	response.Paginated(c, records, total, page, pageSize)
 }
+
+// GetZeroOutputDiagnostic returns the bounded, redacted raw upstream response
+// diagnostic captured for a billed zero-output LLM usage log row.
+// Super-admin only (ClassStepUpRequired; observers are strictly denied).
+// GET /api/v1/admin/usage/:id/zero-output-diagnostic
+func (h *UsageHandler) GetZeroOutputDiagnostic(c *gin.Context) {
+	if middleware.IsAdminObserver(c) {
+		response.Forbidden(c, "Zero-output upstream diagnostics are unavailable for observers")
+		return
+	}
+	idStr := strings.TrimSpace(c.Param("id"))
+	usageLogID, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || usageLogID <= 0 {
+		response.BadRequest(c, "Invalid usage log id")
+		return
+	}
+	if h.usageService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Usage service unavailable")
+		return
+	}
+	diag, err := h.usageService.GetZeroOutputDiagnostic(c.Request.Context(), usageLogID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"found":      diag != nil,
+		"diagnostic": diag,
+	})
+}

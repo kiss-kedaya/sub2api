@@ -140,5 +140,43 @@ export default {
       failed: '失败',
       canceled: '已取消'
     }
+  },
+  zeroOutputDiag: {
+    inspectTooltip: '查看 0 输出上游原始响应诊断',
+    title: '0 输出上游原始响应诊断',
+    loading: '正在加载诊断快照...',
+    loadFailed: '加载诊断快照失败',
+    retry: '重试',
+    actualCost: '实际扣费',
+    notFoundTitle: '暂无诊断记录',
+    notFoundDesc: '该记录可能早于诊断采集上线时间、已超过 3 天保留期，或未触发 0 输出采集。',
+    upstreamStatus: '上游状态码',
+    noUpstreamResponse: '0（未返回响应头）',
+    requestWritten: '请求已发出至上游',
+    duration: '总耗时',
+    bytesTransfer: '上游 / 下游字节',
+    bytesSummary: '上游 {up} B / 下游 {down} B',
+    sseEvents: 'SSE 事件数',
+    errorSummary: '错误摘要',
+    upstreamHeaders: '上游响应头（已脱敏）',
+    noHeaders: '未收到上游响应头',
+    upstreamBody: '上游原始响应体片段（已脱敏）',
+    noBody: '无上游响应体字节',
+    bodyTruncatedBadge: '已截断（总计 {bytes} B）',
+    copied: '已复制',
+    phases: {
+      preHeaderClientCancelTitle: '上游未返回响应头前客户端已断开',
+      preHeaderClientCancelDesc: '网关已将请求写入上游，但在上游返回 HTTP 响应头之前客户端主动断开或超时，因此无上游请求 ID 与上游响应体，本次仅按已发出请求体估算输入计费。',
+      postHeaderClientCancelTitle: '上游已返回响应头，传输期间客户端断开',
+      postHeaderClientCancelDesc: '上游已受理并返回响应头，但在收到有效输出 token 之前客户端断开了连接。下方为断开前已捕获的上游原始响应头与片段。',
+      upstreamZeroOutputTitle: '上游已返回响应但 0 输出',
+      upstreamZeroOutputDesc: '上游返回了完整响应但未产生任何输出 token。请检查下方脱敏后的上游原始响应头与响应体片段定位原因。',
+      streamTruncatedTitle: '上游流异常中断且 0 输出',
+      streamTruncatedDesc: '上游已返回响应头但流在产生输出 token 之前异常中断或未正常结束。下方为中断前捕获的响应片段。',
+      policyRefusalTitle: '上游安全策略拒答（0 输出）',
+      policyRefusalDesc: '上游返回了安全策略拒答标记（policy refusal），无输出 token。下方为脱敏后的上游原始响应片段。',
+      unknownTitle: '0 输出诊断快照',
+      unknownDesc: '以下为该 0 输出计费请求捕获的上游诊断信息。'
+    }
   }
 }

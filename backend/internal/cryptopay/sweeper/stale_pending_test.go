@@ -55,19 +55,98 @@ func TestStaleSweepKeepsTransactionANodeCanSee(t *testing.T) {
 	}
 }
 
-// The nonce slot is free: the transaction may simply be waiting in a mempool.
-// Releasing here is what would cause a duplicate sweep.
+// A young job with a free nonce slot is kept: the transaction may still be
+// waiting in a mempool until the free-nonce age gate is crossed.
 func TestStaleSweepKeepsWhenNonceIsStillFree(t *testing.T) {
-	e, _, chain, entry := setupExecutor(t)
+	e, mock, chain, entry := setupExecutor(t)
 	chain.childNonce, chain.childPending = "0x2", "0x2"
 	job := staleJobForTest(entry, 95)
+	expectStaleAge(mock, 95, 30)
 
 	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, false, true)
 	if err != nil || released {
-		t.Fatalf("a free nonce must never be released: released=%v err=%v", released, err)
+		t.Fatalf("a young free nonce must not be released: released=%v err=%v", released, err)
 	}
 	if job.Status != "sweep_pending" {
 		t.Fatalf("status changed to %s", job.Status)
+	}
+}
+
+func TestStaleSweepFreeNonceReleasesChildAfterAcceptedReplaysStillAbsent(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	chain.childNonce, chain.childPending = "0x2", "0x2"
+	job := staleJobForTest(entry, 100)
+	e.config.StalePendingAge = 45 * time.Minute
+	e.config.StalePendingRebroadcastDelay = time.Nanosecond
+	expectStaleAge(mock, 100, 90)
+	expectStaleRelease(mock, 100)
+
+	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, false, true)
+	if err != nil || !released || job.Status != "failed" {
+		t.Fatalf("expected child free-nonce release, got released=%v status=%s err=%v", released, job.Status, err)
+	}
+	if got := rpc.SafeRecordedError(job.Error); got != job.Error {
+		t.Fatalf("release reason must survive SafeRecordedError: %q -> %q", job.Error, got)
+	}
+	chain.mu.Lock()
+	defer chain.mu.Unlock()
+	if len(chain.raws) != staleRebroadcasts {
+		t.Fatalf("expected %d replays, got %d", staleRebroadcasts, len(chain.raws))
+	}
+}
+
+func TestStaleSweepFreeNonceReleasesGasWhenAllReplaysRejectedKnown(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	chain.payerNonce = "0x2"
+	chain.sendError = "insufficient funds for gas * price + value"
+	job := staleJobForTest(entry, 101)
+	job.Status = "gas_pending"
+	job.GasPayer = chain.payer
+	job.GasNonce = "2"
+	job.GasRaw = "0xfeedface"
+	job.GasHash = "0xgashash101"
+	e.config.StalePendingAge = 45 * time.Minute
+	e.config.StalePendingRebroadcastDelay = time.Nanosecond
+	expectStaleAge(mock, 101, 100)
+	expectStaleRelease(mock, 101)
+
+	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, true, true)
+	if err != nil || !released || job.Status != "failed" {
+		t.Fatalf("expected rejected-known gas release, got released=%v status=%s err=%v", released, job.Status, err)
+	}
+	if got := rpc.SafeRecordedError(job.Error); got != job.Error {
+		t.Fatalf("release reason must survive SafeRecordedError: %q -> %q", job.Error, got)
+	}
+}
+
+func TestStaleSweepFreeNonceNeverBlindReleasesGasWhenSendSucceeds(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	chain.payerNonce = "0x2"
+	job := staleJobForTest(entry, 102)
+	job.Status = "gas_pending"
+	job.GasPayer = chain.payer
+	job.GasNonce = "2"
+	job.GasRaw = "0xfeedface"
+	job.GasHash = "0xgashash102"
+	e.config.StalePendingAge = 45 * time.Minute
+	e.config.StalePendingRebroadcastDelay = time.Nanosecond
+	expectStaleAge(mock, 102, 180)
+
+	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, true, true)
+	if err != nil || released || job.Status != "gas_pending" {
+		t.Fatalf("must never blind-release gas job when sendErr==nil: released=%v status=%s err=%v", released, job.Status, err)
+	}
+}
+
+func TestStaleSweepFreeNonceNeverReleasesOnNonceGap(t *testing.T) {
+	e, _, chain, entry := setupExecutor(t)
+	chain.childNonce, chain.childPending = "0x1", "0x2"
+	job := staleJobForTest(entry, 103)
+	e.config.StalePendingRebroadcastDelay = time.Nanosecond
+
+	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, false, true)
+	if err != nil || released || job.Status != "sweep_pending" {
+		t.Fatalf("must never release on nonce gap latest<nonce: released=%v status=%s err=%v", released, job.Status, err)
 	}
 }
 

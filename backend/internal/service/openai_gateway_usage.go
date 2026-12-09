@@ -716,6 +716,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		billingMode := string(BillingModeToken)
 		usageLog.BillingMode = &billingMode
 	}
+	// Token-mode rows without independent image input pricing must not record
+	// ghost ImageInputTokens alongside ImageInputCost == 0.
+	if cost != nil && cost.ImageInputCost == 0 && (usageLog.BillingMode == nil || *usageLog.BillingMode == "" || *usageLog.BillingMode == string(BillingModeToken)) {
+		usageLog.ImageInputTokens = 0
+	}
 	// 添加 UserAgent
 	if input.UserAgent != "" {
 		usageLog.UserAgent = &input.UserAgent
@@ -771,6 +776,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		observeSmallUsage(ctx, usageLog, account, errSmallSimpleMode, false)
 		if !nonBillableUpstreamError {
 			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+			recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, hasNonTokenOutput, nonBillableUpstreamError)
 			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
 		}
 		logger.LegacyPrintf("service.openai_gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
@@ -803,7 +809,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		SubsiteSpreadEligible:    subsiteEligible,
 		SubsiteSnapshot:          subsiteSnap,
 	}
-	return applyAndLogUsageBilling(
+	billingErr := applyAndLogUsageBilling(
 		ctx,
 		requestID,
 		usageLog,
@@ -813,6 +819,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		s.usageLogRepo,
 		"service.openai_gateway",
 	)
+	recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, hasNonTokenOutput, nonBillableUpstreamError)
+	return billingErr
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，

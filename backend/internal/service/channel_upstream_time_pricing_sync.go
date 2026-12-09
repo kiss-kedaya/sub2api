@@ -186,7 +186,7 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	unscheduledSet := make(map[string]struct{})
 	var allUnscheduled []string
 	addUnscheduled := func(model string) {
-		trimmed := strings.TrimSpace(model)
+		trimmed := NormalizeModelNameDashes(model)
 		if trimmed == "" || len(allUnscheduled) >= upstreamTimePricingSyncMaxModels {
 			return
 		}
@@ -200,7 +200,7 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	ambiguousSet := make(map[string]struct{})
 	var allAmbiguous []string
 	addAmbiguous := func(model string) {
-		trimmed := strings.TrimSpace(model)
+		trimmed := NormalizeModelNameDashes(model)
 		if trimmed == "" {
 			return
 		}
@@ -632,7 +632,7 @@ func sanitizeUpstreamUnscheduledModelsRaw(raw json.RawMessage) []string {
 		if len(out) >= maxBillingInfoModelTimePricingEntries {
 			break
 		}
-		v := strings.TrimSpace(m)
+		v := NormalizeModelNameDashes(m)
 		if v == "" || len(v) > 128 || strings.HasSuffix(v, "*") {
 			continue
 		}
@@ -722,7 +722,7 @@ func sanitizeUpstreamModelTimePricing(raw map[string]*ChannelTimePricing) map[st
 		if len(out) >= maxBillingInfoModelTimePricingEntries {
 			break
 		}
-		model := strings.TrimSpace(k)
+		model := NormalizeModelNameDashes(k)
 		if model == "" || len(model) > 128 {
 			continue
 		}
@@ -910,7 +910,7 @@ func extractTimePricingFromPlazaGroups(
 			if platform != "" && platform != PlatformComposite && mPlatform != "" && mPlatform != platform {
 				continue
 			}
-			name := strings.TrimSpace(m.Name)
+			name := NormalizeModelNameDashes(m.Name)
 			if name == "" {
 				continue
 			}

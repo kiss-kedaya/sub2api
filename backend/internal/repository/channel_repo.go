@@ -863,7 +863,19 @@ func marshalModelMapping(m map[string]map[string]string) ([]byte, error) {
 	if len(m) == 0 {
 		return []byte("{}"), nil
 	}
-	data, err := json.Marshal(m)
+	normalized := make(map[string]map[string]string, len(m))
+	for platform, platformMap := range m {
+		if platformMap == nil {
+			normalized[platform] = nil
+			continue
+		}
+		normPlatform := make(map[string]string, len(platformMap))
+		for src, dst := range platformMap {
+			normPlatform[service.NormalizeModelNameDashes(src)] = dst
+		}
+		normalized[platform] = normPlatform
+	}
+	data, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, fmt.Errorf("marshal model_mapping: %w", err)
 	}

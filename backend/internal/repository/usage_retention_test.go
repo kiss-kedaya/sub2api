@@ -60,6 +60,9 @@ func TestDiagnosticRetentionAcquiresAdvisoryLockAndPrunesBothTables(t *testing.T
 	// Traffic events finish on the first partial batch.
 	mock.ExpectExec(regexp.QuoteMeta(userTrafficEventPruneSQL())).
 		WillReturnResult(sqlmock.NewResult(0, 7))
+	// Zero-output diagnostics finish on the first partial batch.
+	mock.ExpectExec(regexp.QuoteMeta(zeroOutputDiagPruneSQL())).
+		WillReturnResult(sqlmock.NewResult(0, 5))
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_unlock($1)`)).
 		WithArgs(diagnosticRetentionLockKey).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -95,6 +98,8 @@ func TestDiagnosticRetentionTableFailureStillCleansSecondTableAndUnlocks(t *test
 		WillReturnError(errors.New("statement timeout"))
 	mock.ExpectExec(regexp.QuoteMeta(userTrafficEventPruneSQL())).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(regexp.QuoteMeta(zeroOutputDiagPruneSQL())).
+		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_unlock($1)`)).
 		WithArgs(diagnosticRetentionLockKey).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -115,6 +120,8 @@ func TestDiagnosticRetentionUnlockFailureDiscardsConnection(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(connectionTracePruneSQL())).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta(userTrafficEventPruneSQL())).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(zeroOutputDiagPruneSQL())).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_unlock($1)`)).
 		WithArgs(diagnosticRetentionLockKey).

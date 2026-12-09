@@ -167,6 +167,15 @@ type usageLogRepository struct {
 	connectionQueueDrops connectionDropCounter // trace queue full
 	connectionWriteDrops connectionDropCounter // trace oversize, bad value or database failure
 
+	zeroOutputDiagOnce       sync.Once
+	zeroOutputDiagStarted    atomic.Bool
+	zeroOutputDiagQueue      chan service.UsageZeroOutputDiagnostic
+	zeroOutputDiagDone       chan struct{}
+	zeroOutputDiagStop       sync.Once
+	zeroOutputDiagExited     chan struct{}
+	zeroOutputDiagQueueDrops connectionDropCounter
+	zeroOutputDiagWriteDrops connectionDropCounter
+
 	createBatchOnce      sync.Once
 	createBatchCh        chan usageLogCreateRequest
 	bestEffortBatchOnce  sync.Once
