@@ -292,9 +292,13 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 							hasDeclaredRate = true
 						}
 						mtp, mtpAmbiguous := decodeModelTimePricingWithConflictsFromMap(parsedData["model_time_pricing"])
-						if len(mtpAmbiguous) > 0 {
+						parsedAmbiguous := decodeAmbiguousModelsFromAny(parsedData["ambiguous_time_pricing_models"])
+						if len(mtpAmbiguous) > 0 || len(parsedAmbiguous) > 0 {
 							addWarning("ambiguous_upstream_schedule")
 							for _, m := range mtpAmbiguous {
+								addAmbiguous(m)
+							}
+							for _, m := range parsedAmbiguous {
 								addAmbiguous(m)
 							}
 						}
@@ -615,8 +619,12 @@ func parseUpstreamBillingSyncResponse(body []byte) (map[string]any, error) {
 			return nil, fmt.Errorf("inconsistent effective billing multiplier")
 		}
 	}
-	if sanitizedTP := sanitizeUpstreamModelTimePricingRaw(response.ModelTimePricing); len(sanitizedTP) > 0 {
+	sanitizedTP, ambiguousTP := sanitizeUpstreamModelTimePricingRawWithConflicts(response.ModelTimePricing)
+	if len(sanitizedTP) > 0 {
 		data["model_time_pricing"] = sanitizedTP
+	}
+	if len(ambiguousTP) > 0 {
+		data["ambiguous_time_pricing_models"] = ambiguousTP
 	}
 	if unscheduled := sanitizeUpstreamUnscheduledModelsRaw(response.UnscheduledModels); len(unscheduled) > 0 {
 		data["unscheduled_time_pricing_models"] = unscheduled
@@ -650,6 +658,45 @@ func sanitizeUpstreamUnscheduledModelsRaw(raw json.RawMessage) []string {
 		seen[norm] = struct{}{}
 		out = append(out, v)
 	}
+	return out
+}
+
+func decodeAmbiguousModelsFromAny(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	var list []string
+	if direct, ok := raw.([]string); ok {
+		list = direct
+	} else {
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return nil
+		}
+		if err := json.Unmarshal(encoded, &list); err != nil {
+			return nil
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(list))
+	out := make([]string, 0, len(list))
+	for _, m := range list {
+		if len(out) >= maxBillingInfoModelTimePricingEntries {
+			break
+		}
+		norm := normalizeChannelPricingModelName(m)
+		if norm == "" || len(norm) > 128 {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -695,13 +742,21 @@ func upstreamBillingPeakMultiplierWithOvernightAt(start, end, timezoneName strin
 // sanitizeUpstreamModelTimePricingRaw decodes each model schedule independently
 // so one malformed optional entry never fails core billing response parsing.
 func sanitizeUpstreamModelTimePricingRaw(raw json.RawMessage) map[string]*ChannelTimePricing {
+	out, _ := sanitizeUpstreamModelTimePricingRawWithConflicts(raw)
+	return out
+}
+
+// sanitizeUpstreamModelTimePricingRawWithConflicts decodes each model schedule
+// independently and returns both non-conflicting schedules and normalized model
+// keys whose equivalent raw entries carried conflicting schedules.
+func sanitizeUpstreamModelTimePricingRawWithConflicts(raw json.RawMessage) (map[string]*ChannelTimePricing, []string) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
-		return nil
+		return nil, nil
 	}
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rawMap); err != nil || len(rawMap) == 0 {
-		return nil
+		return nil, nil
 	}
 	parsed := make(map[string]*ChannelTimePricing, len(rawMap))
 	for k, entryRaw := range rawMap {
@@ -711,7 +766,7 @@ func sanitizeUpstreamModelTimePricingRaw(raw json.RawMessage) map[string]*Channe
 		}
 		parsed[k] = &tp
 	}
-	return sanitizeUpstreamModelTimePricing(parsed)
+	return sanitizeUpstreamModelTimePricingWithConflicts(parsed)
 }
 
 func sanitizeUpstreamModelTimePricing(raw map[string]*ChannelTimePricing) map[string]*ChannelTimePricing {

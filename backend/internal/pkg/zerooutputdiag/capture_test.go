@@ -247,3 +247,17 @@ func TestCaptureDetectsTerminalEventsWithoutEOF(t *testing.T) {
 	require.True(t, snap.SawTerminalEvent)
 	require.Equal(t, "response.completed", snap.LastSSEEventType)
 }
+
+func TestScrubSensitiveTokensHandlesJSONEscapedQuotedSecrets(t *testing.T) {
+	raw := `{"authToken":"sec\"ret\\part1","api_key":"val\\with\"quote","nested":"{\"access_token\":\"inner-secret-99\"}","ok":true}`
+	got := ScrubSensitiveTokens(raw)
+	require.NotContains(t, got, "sec")
+	require.NotContains(t, got, "part1")
+	require.NotContains(t, got, "val")
+	require.NotContains(t, got, "quote")
+	require.NotContains(t, got, "inner-secret-99")
+	require.Contains(t, got, `"authToken":"[redacted]"`)
+	require.Contains(t, got, `"api_key":"[redacted]"`)
+	require.Contains(t, got, `\"access_token\":\"[redacted]\"`)
+	require.Contains(t, got, `"ok":true`)
+}

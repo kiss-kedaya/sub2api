@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
@@ -154,6 +155,11 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 				// Unreadable chain: leave the record untouched.
 				return false, nil
 			}
+			if isTemporaryPoolCapacityRejection(sendErr) {
+				// Pool capacity exhaustion is temporary, not proof that the signed
+				// tx is permanently un-admissible; keep the reservation for retry.
+				allRejectedKnown = false
+			}
 		} else {
 			allRejectedKnown = false
 		}
@@ -199,6 +205,16 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 		return true, e.markStaleReleased(ctx, j, gas, reason)
 	}
 	return false, nil
+}
+
+func isTemporaryPoolCapacityRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "txpool is full") ||
+		strings.Contains(msg, "mempool is full") ||
+		strings.Contains(msg, "transaction pool is full")
 }
 
 func (e *Executor) markStaleReleased(ctx context.Context, j *sweepJob, gas bool, reason string) error {

@@ -204,5 +204,36 @@ func TestChannelModelPricingUnicodeDashNormalization(t *testing.T) {
 		require.True(t, isAmb2)
 		require.Equal(t, []string{asciiModel}, ambModels2)
 		require.Empty(t, matched2)
+
+		// Both billing parsers preserve exact-model conflicts into ambiguous_time_pricing_models
+		// alongside surviving wildcard entries so a wildcard cannot silently override conflicts.
+		billingPayload := []byte(`{
+			"object":"sub2api.key_billing",
+			"schema_version":1,
+			"billing_scope":"token",
+			"group_rate_multiplier":1.0,
+			"resolved_rate_multiplier":1.0,
+			"effective_rate_multiplier":1.0,
+			"peak_rate_enabled":false,
+			"observed_at":"2026-12-09T12:00:00Z",
+			"model_time_pricing":{
+				"qwen3.8-*":{"timezone":"Asia/Shanghai","weekdays_only":false,"periods":[{"start_time":"00:00:00","end_time":"08:00:00","multiplier":0.6}]},
+				"qwen3.8-2.4t-a95b":{"timezone":"Asia/Shanghai","weekdays_only":false,"periods":[{"start_time":"00:00:00","end_time":"08:00:00","multiplier":0.5}]},
+				"qwen3.8\u20112.4t\u2011a95b":{"timezone":"Asia/Shanghai","weekdays_only":false,"periods":[{"start_time":"00:00:00","end_time":"08:00:00","multiplier":0.8}]}
+			}
+		}`)
+		syncData, err := parseUpstreamBillingSyncResponse(billingPayload)
+		require.NoError(t, err)
+		require.Equal(t, []string{asciiModel}, decodeAmbiguousModelsFromAny(syncData["ambiguous_time_pricing_models"]))
+		syncTP := decodeModelTimePricingFromMap(syncData["model_time_pricing"])
+		require.Contains(t, syncTP, "qwen3.8-*")
+		require.NotContains(t, syncTP, asciiModel)
+
+		probeData, err := parseUpstreamBillingProbeResponse(billingPayload)
+		require.NoError(t, err)
+		require.Equal(t, []string{asciiModel}, decodeAmbiguousModelsFromAny(probeData["ambiguous_time_pricing_models"]))
+		probeTP := decodeModelTimePricingFromMap(probeData["model_time_pricing"])
+		require.Contains(t, probeTP, "qwen3.8-*")
+		require.NotContains(t, probeTP, asciiModel)
 	})
 }

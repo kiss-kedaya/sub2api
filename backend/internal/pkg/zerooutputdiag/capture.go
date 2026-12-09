@@ -29,16 +29,17 @@ const (
 )
 
 var (
-	reBearerToken     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
-	reBasicToken      = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]{6,}`)
-	reSKToken         = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}`)
-	reUAKToken        = regexp.MustCompile(`\buak_[A-Za-z0-9_-]{8,}`)
-	reAIzaToken       = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{16,}`)
-	reAdminSCTok      = regexp.MustCompile(`\badm_sc_[A-Za-z0-9_-]{8,}`)
-	reQuotedCredField = regexp.MustCompile(`(?i)(\\?"(?:auth[_-]?token|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key|x-goog-api-key)\\?"\s*:\s*\\?")([^"\\]*)(\\?")`)
+	reBearerToken            = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+	reBasicToken             = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]{6,}`)
+	reSKToken                = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}`)
+	reUAKToken               = regexp.MustCompile(`\buak_[A-Za-z0-9_-]{8,}`)
+	reAIzaToken              = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{16,}`)
+	reAdminSCTok             = regexp.MustCompile(`\badm_sc_[A-Za-z0-9_-]{8,}`)
+	reQuotedCredField        = regexp.MustCompile(`(?i)("(?:auth[_-]?token|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key|x-goog-api-key)"\s*:\s*")((?:\\.|[^"\\])*)(")`)
+	reEscapedQuotedCredField = regexp.MustCompile(`(?i)(\\"(?:auth[_-]?token|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key|x-goog-api-key)\\"\s*:\s*\\")((?:\\\\.|[^"\\])*)(\\")`)
 
 	// Boundary-safe partial secret patterns used when truncation splits head/tail.
-	reTrailingPartialQuotedCred = regexp.MustCompile(`(?i)(\\?"(?:auth[_-]?token|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key|x-goog-api-key)\\?"\s*:\s*\\?")([^"\\]*)$`)
+	reTrailingPartialQuotedCred = regexp.MustCompile(`(?i)("(?:auth[_-]?token|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key|x-goog-api-key)"\s*:\s*")((?:\\.|[^"\\])*)$`)
 	reTrailingPartialBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+$`)
 	reTrailingPartialBasic      = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]+$`)
 	reTrailingPartialPrefix     = regexp.MustCompile(`\b(sk-|uak_|AIza|adm_sc_)[A-Za-z0-9_-]*$`)
@@ -628,6 +629,7 @@ func ScrubSensitiveTokens(s string) string {
 	s = reUAKToken.ReplaceAllString(s, "uak_[redacted]")
 	s = reAIzaToken.ReplaceAllString(s, "AIza[redacted]")
 	s = reAdminSCTok.ReplaceAllString(s, "adm_sc_[redacted]")
+	s = reEscapedQuotedCredField.ReplaceAllString(s, "${1}[redacted]${3}")
 	s = reQuotedCredField.ReplaceAllString(s, "${1}[redacted]${3}")
 	return s
 }
