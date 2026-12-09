@@ -4176,11 +4176,14 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		}
 		users[i].BonusBalance, _ = bonusDec.Float64()
 
-		netFunded := subsiteTrunc8(transferMap[uid].Add(redeemMap[uid]).Sub(clawbackMap[uid]))
-		if netFunded.IsNegative() {
-			netFunded = decimal.Zero
-		}
-		users[i].OwnerNetFunded, _ = netFunded.Float64()
+		breakdown, netFunded := computeSubsiteUserFundingBreakdown(
+			users[i].TotalRecharged,
+			transferMap[uid],
+			redeemMap[uid],
+			clawbackMap[uid],
+		)
+		users[i].OwnerNetFunded = breakdown.OwnerNetFunded
+		users[i].FundingBreakdown = breakdown
 
 		withdrawable := subsiteTrunc8(decimal.NewFromFloat(users[i].Balance).Sub(unsettledMap[uid]))
 		if withdrawable.IsNegative() {
@@ -4193,6 +4196,57 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		users[i].MaxRefundableClawback, _ = maxRefundable.Float64()
 		users[i].MaxBalanceClawback, _ = withdrawable.Float64()
 	}
+}
+
+func computeSubsiteUserFundingBreakdown(
+	totalRecharged float64,
+	transferIn, redeemIn, clawbackOut decimal.Decimal,
+) (service.SubsiteUserFundingBreakdown, decimal.Decimal) {
+	transferDec := subsiteTrunc8(transferIn)
+	if transferDec.IsNegative() {
+		transferDec = decimal.Zero
+	}
+	redeemDec := subsiteTrunc8(redeemIn)
+	if redeemDec.IsNegative() {
+		redeemDec = decimal.Zero
+	}
+	clawbackDec := subsiteTrunc8(clawbackOut)
+	if clawbackDec.IsNegative() {
+		clawbackDec = decimal.Zero
+	}
+
+	netFunded := subsiteTrunc8(transferDec.Add(redeemDec).Sub(clawbackDec))
+	if netFunded.IsNegative() {
+		netFunded = decimal.Zero
+	}
+
+	var totalRechargedDec decimal.Decimal
+	if !math.IsNaN(totalRecharged) && !math.IsInf(totalRecharged, 0) && totalRecharged > 0 {
+		totalRechargedDec = subsiteTrunc8(decimal.NewFromFloat(totalRecharged))
+	}
+	// users.total_recharged already includes redeemed subsite balance codes via redeem_service -> UpdateBalance.
+	// Subtract owner_redeem_in (clamped at 0) so owner redeem codes are never double-counted as self-recharge.
+	userRechargedDec := subsiteTrunc8(totalRechargedDec.Sub(redeemDec))
+	if userRechargedDec.IsNegative() {
+		userRechargedDec = decimal.Zero
+	}
+	totalFundedDec := subsiteTrunc8(userRechargedDec.Add(transferDec).Add(redeemDec))
+
+	ownerTransferInF, _ := transferDec.Float64()
+	ownerRedeemInF, _ := redeemDec.Float64()
+	ownerClawbackOutF, _ := clawbackDec.Float64()
+	ownerNetFundedF, _ := netFunded.Float64()
+	userRechargedF, _ := userRechargedDec.Float64()
+	totalFundedF, _ := totalFundedDec.Float64()
+
+	return service.SubsiteUserFundingBreakdown{
+		OwnerTransferIn:  ownerTransferInF,
+		OwnerRedeemIn:    ownerRedeemInF,
+		OwnerClawbackOut: ownerClawbackOutF,
+		OwnerNetFunded:   ownerNetFundedF,
+		UserRecharged:    userRechargedF,
+		TotalFunded:      totalFundedF,
+	}, netFunded
 }
 
 func (r *subsiteRepository) GetSubsiteUserByID(ctx context.Context, subsiteID, userID int64) (*service.SubsiteUserSummary, error) {

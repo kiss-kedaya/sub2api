@@ -278,6 +278,15 @@ export interface SaveSubsiteAnnouncementRequest {
   ends_at?: string | null
 }
 
+export interface SubsiteUserFundingBreakdown {
+  owner_transfer_in: number
+  owner_redeem_in: number
+  owner_clawback_out: number
+  owner_net_funded: number
+  user_recharged: number
+  total_funded: number
+}
+
 export interface SubsiteDownstreamUser {
   id: number
   email: string
@@ -291,6 +300,7 @@ export interface SubsiteDownstreamUser {
   max_balance_clawback?: number
   total_spent: number
   total_recharged: number
+  funding_breakdown?: SubsiteUserFundingBreakdown
   total_requests?: number
   allowed_groups: number[] | null
   group_rates?: Record<number, number>

@@ -314,16 +314,27 @@ func newM3HandlerTestSetup(t *testing.T) (*SubsiteAdminHandler, *m3HandlerOrderR
 		seenKeys:          make(map[string]string),
 		usersList: []service.SubsiteUserSummary{
 			{
-				ID:                 101,
-				Email:              "alice@sub.test",
-				Username:           "Alice",
-				Status:             service.StatusActive,
-				Balance:            bal,
-				BonusBalance:       25.0,
-				OwnerNetFunded:     35.0,
-				MaxBalanceClawback: 35.0,
-				SubsiteID:          subID,
-				CreatedAt:          now,
+				ID:                    101,
+				Email:                 "alice@sub.test",
+				Username:              "Alice",
+				Status:                service.StatusActive,
+				Balance:               bal,
+				BonusBalance:          25.0,
+				OwnerNetFunded:        35.0,
+				MaxRefundableClawback: 35.0,
+				MaxBalanceClawback:    35.0,
+				TotalSpent:            42.5,
+				TotalRecharged:        60.0,
+				FundingBreakdown: service.SubsiteUserFundingBreakdown{
+					OwnerTransferIn:  30.0,
+					OwnerRedeemIn:    15.0,
+					OwnerClawbackOut: 10.0,
+					OwnerNetFunded:   35.0,
+					UserRecharged:    45.0,
+					TotalFunded:      90.0,
+				},
+				SubsiteID: subID,
+				CreatedAt: now,
 			},
 		},
 		previews: map[int64]*service.SubsiteUserClawbackPreview{
@@ -604,16 +615,21 @@ func TestSubsiteOrders_SubmitOrderRefundRequestHandler(t *testing.T) {
 func TestSubsiteUsers_ClawbackHandlersAndEnrichedDTO(t *testing.T) {
 	h, _, _, _, sub := newM3HandlerTestSetup(t)
 
-	// 1. ListUsers & GetUser include bonus_balance, owner_net_funded, max_balance_clawback
+	// 1. ListUsers & GetUser include bonus_balance, owner_net_funded, max_balance_clawback, and funding_breakdown
 	wList := runSubsiteHandlerReq(h.ListUsers, sub, http.MethodGet, "/api/v1/subsite-admin/users", nil)
 	require.Equal(t, http.StatusOK, wList.Code)
 	require.Contains(t, wList.Body.String(), `"bonus_balance":25`)
 	require.Contains(t, wList.Body.String(), `"owner_net_funded":35`)
+	require.Contains(t, wList.Body.String(), `"max_refundable_clawback":35`)
 	require.Contains(t, wList.Body.String(), `"max_balance_clawback":35`)
+	require.Contains(t, wList.Body.String(), `"total_spent":42.5`)
+	require.Contains(t, wList.Body.String(), `"total_recharged":60`)
+	require.Contains(t, wList.Body.String(), `"funding_breakdown":{"owner_transfer_in":30,"owner_redeem_in":15,"owner_clawback_out":10,"owner_net_funded":35,"user_recharged":45,"total_funded":90}`)
 
 	wGet := runM3SubsiteHandlerReqWithParams(h.GetUser, sub, http.MethodGet, "/api/v1/subsite-admin/users/101", nil, gin.Params{{Key: "id", Value: "101"}})
 	require.Equal(t, http.StatusOK, wGet.Code)
 	require.Contains(t, wGet.Body.String(), `"bonus_balance":25`)
+	require.Contains(t, wGet.Body.String(), `"funding_breakdown":{"owner_transfer_in":30,"owner_redeem_in":15,"owner_clawback_out":10,"owner_net_funded":35,"user_recharged":45,"total_funded":90}`)
 
 	// 2. Preview endpoint
 	wPrev := runM3SubsiteHandlerReqWithParams(h.GetUserClawbackPreview, sub, http.MethodGet, "/api/v1/subsite-admin/users/101/clawback-preview", nil, gin.Params{{Key: "id", Value: "101"}})

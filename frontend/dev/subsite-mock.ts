@@ -561,7 +561,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       balance_disabled: false,
       balance: 106.0,
       total_spent: 120.4,
-      total_recharged: 226.4,
+      total_recharged: 146.4,
       total_requests: 842,
       allowed_groups: null,
       group_rates: { [subsiteGroups[0]?.group_id ?? 1]: 1.2 },
@@ -577,7 +577,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       balance_disabled: false,
       balance: 18.2,
       total_spent: 45.8,
-      total_recharged: 64.0,
+      total_recharged: 54.0,
       total_requests: 310,
       allowed_groups: [subsiteGroups[0]?.group_id ?? 1],
       group_rates: {},
@@ -608,6 +608,21 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     [910002, 12.5],
     [910003, 0],
   ])
+  const userOwnerTransferIn = new Map<number, number>([
+    [910001, 80.0],
+    [910002, 10.0],
+    [910003, 0],
+  ])
+  const userOwnerRedeemIn = new Map<number, number>([
+    [910001, 20.0],
+    [910002, 0],
+    [910003, 1.0],
+  ])
+  const userOwnerClawbackOut = new Map<number, number>([
+    [910001, 0],
+    [910002, 0],
+    [910003, 0],
+  ])
   const userOwnerNetFunded = new Map<number, number>([
     [910001, 100.0],
     [910002, 10.0],
@@ -623,7 +638,12 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     const bonusBalance = Number((userBonusBalances.get(u.id) ?? 0).toFixed(4))
     const unsettled = Number((userUnsettledBalance.get(u.id) ?? 0).toFixed(4))
     const available = Math.max(0, Number((u.balance - unsettled).toFixed(4)))
+    const ownerTransferIn = Number((userOwnerTransferIn.get(u.id) ?? 0).toFixed(4))
+    const ownerRedeemIn = Number((userOwnerRedeemIn.get(u.id) ?? 0).toFixed(4))
+    const ownerClawbackOut = Number((userOwnerClawbackOut.get(u.id) ?? 0).toFixed(4))
     const ownerNetFunded = Number((userOwnerNetFunded.get(u.id) ?? 0).toFixed(4))
+    const userRecharged = Math.max(0, Number((u.total_recharged - ownerRedeemIn).toFixed(4)))
+    const totalFunded = Number((userRecharged + ownerTransferIn + ownerRedeemIn).toFixed(4))
     const maxRefundable = Number(Math.min(available, ownerNetFunded).toFixed(4))
     return {
       ...clone(u),
@@ -632,6 +652,14 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       owner_net_funded: ownerNetFunded,
       max_refundable_clawback: maxRefundable,
       max_balance_clawback: available,
+      funding_breakdown: {
+        owner_transfer_in: ownerTransferIn,
+        owner_redeem_in: ownerRedeemIn,
+        owner_clawback_out: ownerClawbackOut,
+        owner_net_funded: ownerNetFunded,
+        user_recharged: userRecharged,
+        total_funded: totalFunded,
+      },
     }
   }
 
@@ -3329,6 +3357,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         s.debt_balance = Number(Math.max(0, s.debt_balance - debtOffset).toFixed(8))
         ownerUser.balance = Number((ownerUser.balance + ownerRefunded).toFixed(8))
         const nextNetFunded = Number(Math.max(0, ownerNetFunded - refundable).toFixed(8))
+        userOwnerClawbackOut.set(userId, Number(((userOwnerClawbackOut.get(userId) ?? 0) + refundable).toFixed(8)))
         userOwnerNetFunded.set(userId, nextNetFunded)
         const nextAvailable = Math.max(0, Number((afterBalance - unsettled).toFixed(8)))
         const maxRefundRemaining = Number(Math.min(nextAvailable, nextNetFunded).toFixed(8))
@@ -3416,6 +3445,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         u.balance = Number(Math.max(0, beforeBal - balDed).toFixed(8))
         s.debt_balance = Number(Math.max(0, s.debt_balance - debtOffset).toFixed(8))
         ownerUser.balance = Number((ownerUser.balance + ownerRefunded).toFixed(8))
+        userOwnerClawbackOut.set(u.id, Number(((userOwnerClawbackOut.get(u.id) ?? 0) + refundable).toFixed(8)))
         userOwnerNetFunded.set(u.id, Number(Math.max(0, ownerNetFunded - refundable).toFixed(8)))
         if (bonusDed > 0) userBonusBalances.set(u.id, 0)
         recordAudit(s.id, 'subsite.user.disable_and_reclaim', 'user', String(u.id), {
@@ -3749,6 +3779,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           ownerUser.balance = Number((ownerUser.balance - amount).toFixed(4))
         }
         target.balance = Number((target.balance + amount).toFixed(4))
+        userOwnerTransferIn.set(userId, Number(((userOwnerTransferIn.get(userId) ?? 0) + amount).toFixed(4)))
         userOwnerNetFunded.set(userId, Number(((userOwnerNetFunded.get(userId) ?? 0) + amount).toFixed(4)))
         recordAudit(s.id, 'subsite.balance.transfer', 'user', String(userId), { amount })
         return {
@@ -4387,6 +4418,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
               const forf = Math.max(0, balDed - ref)
               u.balance = Number(Math.max(0, u.balance - balDed).toFixed(8))
               ownerUser.balance = Number((ownerUser.balance + ref).toFixed(8))
+              userOwnerClawbackOut.set(id, Number(((userOwnerClawbackOut.get(id) ?? 0) + ref).toFixed(8)))
               userOwnerNetFunded.set(id, Number(Math.max(0, net - ref).toFixed(8)))
               let bonusDed = 0
               if (reclaimMode === 'all_available') {

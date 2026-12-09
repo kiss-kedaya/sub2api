@@ -256,28 +256,47 @@ type SubsiteDashboardSummary struct {
 	DebtBalance         float64 `json:"debt_balance"`
 }
 
+// SubsiteUserFundingBreakdown splits a subsite downstream user's funding inflows
+// and owner-reclaimed clawbacks for display without altering users.total_recharged
+// or total_spent ledger semantics:
+//   - OwnerTransferIn: settled direct owner-to-sub-user balance transfers (subsite_commission_ledger source_type='sub_user_transfer').
+//   - OwnerRedeemIn: used subsite-issued balance redeem codes (redeem_codes subsite_id=$1, type='balance', status='used').
+//   - OwnerClawbackOut: owner-funded balance clawbacks returned to owner / owner debt (subsite_offline_clawbacks channel='balance', SUM(debt_offset + owner_refunded)).
+//   - OwnerNetFunded: max(0, OwnerTransferIn + OwnerRedeemIn - OwnerClawbackOut), matching top-level OwnerNetFunded.
+//   - UserRecharged: max(0, TotalRecharged - OwnerRedeemIn), avoiding double-counting owner balance redeem codes that also increment users.total_recharged.
+//   - TotalFunded: UserRecharged + OwnerTransferIn + OwnerRedeemIn (reconciled gross funding received).
+type SubsiteUserFundingBreakdown struct {
+	OwnerTransferIn  float64 `json:"owner_transfer_in"`
+	OwnerRedeemIn    float64 `json:"owner_redeem_in"`
+	OwnerClawbackOut float64 `json:"owner_clawback_out"`
+	OwnerNetFunded   float64 `json:"owner_net_funded"`
+	UserRecharged    float64 `json:"user_recharged"`
+	TotalFunded      float64 `json:"total_funded"`
+}
+
 type SubsiteUserSummary struct {
-	ID                    int64             `json:"id"`
-	Email                 string            `json:"email"`
-	Username              string            `json:"username"`
-	Status                string            `json:"status"`
-	BalanceDisabled       bool              `json:"balance_disabled"`
-	Balance               float64           `json:"balance"`
-	BonusBalance          float64           `json:"bonus_balance"`
-	OwnerNetFunded        float64           `json:"owner_net_funded"`
-	MaxRefundableClawback float64           `json:"max_refundable_clawback"`
-	MaxBalanceClawback    float64           `json:"max_balance_clawback"`
-	TotalSpent            float64           `json:"total_spent"`
-	TotalRecharged        float64           `json:"total_recharged"`
-	TotalRequests         int64             `json:"total_requests"`
-	RestrictPublicGroups  bool              `json:"restrict_public_groups"`
-	AllowedGroups         []int64           `json:"allowed_groups"`
-	GroupRates            map[int64]float64 `json:"group_rates,omitempty"`
-	APIKeysCount          int64             `json:"api_keys_count"`
-	SubsiteID             int64             `json:"subsite_id"`
-	LastLoginAt           *time.Time        `json:"last_login_at,omitempty"`
-	LastActiveAt          *time.Time        `json:"last_active_at,omitempty"`
-	CreatedAt             time.Time         `json:"created_at"`
+	ID                    int64                       `json:"id"`
+	Email                 string                      `json:"email"`
+	Username              string                      `json:"username"`
+	Status                string                      `json:"status"`
+	BalanceDisabled       bool                        `json:"balance_disabled"`
+	Balance               float64                     `json:"balance"`
+	BonusBalance          float64                     `json:"bonus_balance"`
+	OwnerNetFunded        float64                     `json:"owner_net_funded"`
+	MaxRefundableClawback float64                     `json:"max_refundable_clawback"`
+	MaxBalanceClawback    float64                     `json:"max_balance_clawback"`
+	TotalSpent            float64                     `json:"total_spent"`
+	TotalRecharged        float64                     `json:"total_recharged"`
+	FundingBreakdown      SubsiteUserFundingBreakdown `json:"funding_breakdown"`
+	TotalRequests         int64                       `json:"total_requests"`
+	RestrictPublicGroups  bool                        `json:"restrict_public_groups"`
+	AllowedGroups         []int64                     `json:"allowed_groups"`
+	GroupRates            map[int64]float64           `json:"group_rates,omitempty"`
+	APIKeysCount          int64                       `json:"api_keys_count"`
+	SubsiteID             int64                       `json:"subsite_id"`
+	LastLoginAt           *time.Time                  `json:"last_login_at,omitempty"`
+	LastActiveAt          *time.Time                  `json:"last_active_at,omitempty"`
+	CreatedAt             time.Time                   `json:"created_at"`
 }
 
 type SubsiteDistributableGroup struct {

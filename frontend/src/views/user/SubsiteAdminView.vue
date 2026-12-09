@@ -2803,25 +2803,29 @@
                   </div>
                 </div>
 
-                <div class="grid grid-cols-3 gap-2 rounded-xl bg-elevated/55 p-2.5 text-xs">
+                <div class="grid grid-cols-2 gap-2.5 rounded-xl bg-elevated/55 p-2.5 text-xs">
                   <div class="min-w-0">
                     <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.columns.balance') }}</p>
                     <p :class="['mt-0.5 truncate font-mono text-sm font-semibold tabular-nums', row.balance > 0 ? 'text-success' : 'text-highlighted']">
                       {{ formatSubsiteUsd(row.balance, 2) }}
                     </p>
+                    <p v-if="(row.bonus_balance ?? 0) > 0" class="mt-0.5 truncate text-[10px] tabular-nums text-warning">
+                      {{ t('subsiteAdmin.users.mobileCardBonus') }} {{ formatSubsiteUsd(row.bonus_balance ?? 0, 2) }}
+                    </p>
                   </div>
                   <div class="min-w-0">
+                    <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.mobileCardSpent') }}</p>
+                    <p class="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-highlighted">
+                      {{ formatSubsiteUsd(row.total_spent, 2) }}
+                    </p>
+                  </div>
+                  <div class="min-w-0 border-t border-default/60 pt-2">
+                    <SubsiteUserFundingBreakdownCell :user="row" variant="mobile" />
+                  </div>
+                  <div class="min-w-0 border-t border-default/60 pt-2">
                     <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.mobileCardRefundable') }}</p>
                     <p class="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-primary">
                       {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
-                    </p>
-                  </div>
-                  <div class="min-w-0">
-                    <p class="truncate text-[11px] text-muted">
-                      {{ (row.bonus_balance ?? 0) > 0 ? t('subsiteAdmin.users.mobileCardBonus') : t('subsiteAdmin.users.mobileCardSpent') }}
-                    </p>
-                    <p class="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-highlighted">
-                      {{ (row.bonus_balance ?? 0) > 0 ? formatSubsiteUsd(row.bonus_balance ?? 0, 2) : formatSubsiteUsd(row.total_spent, 2) }}
                     </p>
                   </div>
                 </div>
@@ -2945,6 +2949,10 @@
                       </span>
                     </div>
                   </div>
+                </template>
+
+                <template #cell-funding_breakdown="{ row }">
+                  <SubsiteUserFundingBreakdownCell :user="row" variant="table" />
                 </template>
 
                 <template #cell-total_spent="{ row }">
@@ -4093,6 +4101,7 @@ import SubsiteSecurityPanel from '@/components/user/subsite/SubsiteSecurityPanel
 import SubsiteSelfOperatedPanel from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
 import SubsiteTicketsPanel from '@/components/user/subsite/SubsiteTicketsPanel.vue'
 import SubsiteUsagePanel from '@/components/user/subsite/SubsiteUsagePanel.vue'
+import SubsiteUserFundingBreakdownCell from '@/components/user/subsite/SubsiteUserFundingBreakdownCell.vue'
 import SubsiteWithdrawalsPanel from '@/components/user/subsite/SubsiteWithdrawalsPanel.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -4317,6 +4326,7 @@ const userColumns = computed<Column[]>(() => [
   { key: 'user', label: t('subsiteAdmin.users.columns.user') },
   { key: 'status', label: t('subsiteAdmin.users.columns.status') },
   { key: 'balance', label: t('subsiteAdmin.users.columns.balance'), class: 'text-right' },
+  { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right' },
   { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right' },
   { key: 'groups', label: t('subsiteAdmin.users.columns.groups') },
   { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt') },
