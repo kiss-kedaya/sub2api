@@ -291,7 +291,14 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 							declaredGroupRate = rate
 							hasDeclaredRate = true
 						}
-						if mtp := decodeModelTimePricingFromMap(parsedData["model_time_pricing"]); len(mtp) > 0 {
+						mtp, mtpAmbiguous := decodeModelTimePricingWithConflictsFromMap(parsedData["model_time_pricing"])
+						if len(mtpAmbiguous) > 0 {
+							addWarning("ambiguous_upstream_schedule")
+							for _, m := range mtpAmbiguous {
+								addAmbiguous(m)
+							}
+						}
+						if len(mtp) > 0 {
 							for model, tp := range mtp {
 								accMatchedModels[model] = tp
 							}
@@ -708,8 +715,13 @@ func sanitizeUpstreamModelTimePricingRaw(raw json.RawMessage) map[string]*Channe
 }
 
 func sanitizeUpstreamModelTimePricing(raw map[string]*ChannelTimePricing) map[string]*ChannelTimePricing {
+	out, _ := sanitizeUpstreamModelTimePricingWithConflicts(raw)
+	return out
+}
+
+func sanitizeUpstreamModelTimePricingWithConflicts(raw map[string]*ChannelTimePricing) (map[string]*ChannelTimePricing, []string) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
@@ -718,24 +730,51 @@ func sanitizeUpstreamModelTimePricing(raw map[string]*ChannelTimePricing) map[st
 	sort.Strings(keys)
 
 	out := make(map[string]*ChannelTimePricing)
+	sigs := make(map[string]string)
+	chosenKey := make(map[string]string)
+	ambiguous := make(map[string]struct{})
 	for _, k := range keys {
-		if len(out) >= maxBillingInfoModelTimePricingEntries {
-			break
-		}
 		model := NormalizeModelNameDashes(k)
 		if model == "" || len(model) > 128 {
+			continue
+		}
+		norm := normalizeChannelPricingModelName(model)
+		if _, isAmb := ambiguous[norm]; isAmb {
+			continue
+		}
+		_, alreadyChosen := chosenKey[norm]
+		if !alreadyChosen && len(out) >= maxBillingInfoModelTimePricingEntries {
 			continue
 		}
 		tp := normalizeAndValidateChannelTimePricing(raw[k])
 		if tp == nil {
 			continue
 		}
+		sig := canonicalTimePricingSignatureGo(tp)
+		if prevSig, exists := sigs[norm]; exists {
+			if prevSig != sig {
+				ambiguous[norm] = struct{}{}
+				delete(out, chosenKey[norm])
+				delete(chosenKey, norm)
+			}
+			continue
+		}
+		sigs[norm] = sig
+		chosenKey[norm] = model
 		out[model] = tp
 	}
-	if len(out) == 0 {
-		return nil
+	var ambiguousNames []string
+	if len(ambiguous) > 0 {
+		ambiguousNames = make([]string, 0, len(ambiguous))
+		for norm := range ambiguous {
+			ambiguousNames = append(ambiguousNames, norm)
+		}
+		sort.Strings(ambiguousNames)
 	}
-	return out
+	if len(out) == 0 {
+		return nil, ambiguousNames
+	}
+	return out, ambiguousNames
 }
 
 func normalizeAndValidateChannelTimePricing(raw *ChannelTimePricing) *ChannelTimePricing {
@@ -848,18 +887,35 @@ func extractPeakRateFromBillingData(data map[string]any) *ChannelTimePricing {
 	return channelTimePricingFromPeakRate(start, end, tz, mult)
 }
 
-func decodeModelTimePricingFromMap(raw any) map[string]*ChannelTimePricing {
+func decodeModelTimePricingWithConflictsFromMap(raw any) (map[string]*ChannelTimePricing, []string) {
 	if raw == nil {
-		return nil
+		return nil, nil
 	}
 	if direct, ok := raw.(map[string]*ChannelTimePricing); ok {
-		return sanitizeUpstreamModelTimePricing(direct)
+		return sanitizeUpstreamModelTimePricingWithConflicts(direct)
 	}
 	encoded, err := json.Marshal(raw)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return sanitizeUpstreamModelTimePricingRaw(encoded)
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &rawMap); err != nil {
+		return nil, nil
+	}
+	parsed := make(map[string]*ChannelTimePricing, len(rawMap))
+	for k, entryRaw := range rawMap {
+		var tp ChannelTimePricing
+		if err := json.Unmarshal(entryRaw, &tp); err != nil {
+			continue
+		}
+		parsed[k] = &tp
+	}
+	return sanitizeUpstreamModelTimePricingWithConflicts(parsed)
+}
+
+func decodeModelTimePricingFromMap(raw any) map[string]*ChannelTimePricing {
+	out, _ := decodeModelTimePricingWithConflictsFromMap(raw)
+	return out
 }
 
 func parseUpstreamModelPlazaGroups(body []byte) ([]upstreamModelPlazaGroup, error) {
@@ -886,6 +942,7 @@ func extractTimePricingFromPlazaGroups(
 	type scoredGroup struct {
 		group       upstreamModelPlazaGroup
 		modelTP     map[string]*ChannelTimePricing
+		ambiguous   map[string]struct{}
 		unscheduled []string
 		groupPeakTP *ChannelTimePricing
 		rateMatch   bool
@@ -903,6 +960,9 @@ func extractTimePricingFromPlazaGroups(
 		}
 
 		modelTP := make(map[string]*ChannelTimePricing)
+		modelSigs := make(map[string]string)
+		modelKeyByNorm := make(map[string]string)
+		groupAmbiguous := make(map[string]struct{})
 		var unscheduled []string
 		overlap := 0
 		for _, m := range g.Models {
@@ -914,10 +974,25 @@ func extractTimePricingFromPlazaGroups(
 			if name == "" {
 				continue
 			}
-			if _, wanted := requestedModels[normalizeChannelPricingModelName(name)]; wanted {
+			norm := normalizeChannelPricingModelName(name)
+			if _, wanted := requestedModels[norm]; wanted {
 				overlap++
 			}
 			if tp := normalizeAndValidateChannelTimePricing(m.TimePricing); tp != nil {
+				if _, isAmb := groupAmbiguous[norm]; isAmb {
+					continue
+				}
+				sig := canonicalTimePricingSignatureGo(tp)
+				if prevSig, exists := modelSigs[norm]; exists {
+					if prevSig != sig {
+						groupAmbiguous[norm] = struct{}{}
+						delete(modelTP, modelKeyByNorm[norm])
+						delete(modelKeyByNorm, norm)
+					}
+					continue
+				}
+				modelSigs[norm] = sig
+				modelKeyByNorm[norm] = name
 				modelTP[name] = tp
 			} else if !strings.HasSuffix(name, "*") {
 				unscheduled = append(unscheduled, name)
@@ -932,7 +1007,7 @@ func extractTimePricingFromPlazaGroups(
 				groupPeakTP = channelTimePricingFromPeakRate(g.PeakStart, g.PeakEnd, g.Timezone, g.PeakRateMultiplier)
 			}
 		}
-		if len(modelTP) == 0 && groupPeakTP == nil {
+		if len(modelTP) == 0 && len(groupAmbiguous) == 0 && groupPeakTP == nil {
 			continue
 		}
 
@@ -949,6 +1024,7 @@ func extractTimePricingFromPlazaGroups(
 		scored = append(scored, scoredGroup{
 			group:       g,
 			modelTP:     modelTP,
+			ambiguous:   groupAmbiguous,
 			unscheduled: unscheduled,
 			groupPeakTP: groupPeakTP,
 			rateMatch:   rateMatch,
@@ -993,7 +1069,22 @@ func extractTimePricingFromPlazaGroups(
 	ambiguous := false
 
 	for _, sg := range scored {
-		for model, tp := range sg.modelTP {
+		for norm := range sg.ambiguous {
+			ambiguousModels[norm] = struct{}{}
+			ambiguous = true
+			for k := range matchedModels {
+				if normalizeChannelPricingModelName(k) == norm {
+					delete(matchedModels, k)
+				}
+			}
+		}
+		modelKeys := make([]string, 0, len(sg.modelTP))
+		for model := range sg.modelTP {
+			modelKeys = append(modelKeys, model)
+		}
+		sort.Strings(modelKeys)
+		for _, model := range modelKeys {
+			tp := sg.modelTP[model]
 			norm := normalizeChannelPricingModelName(model)
 			if _, isAmb := ambiguousModels[norm]; isAmb {
 				continue

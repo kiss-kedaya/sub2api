@@ -263,6 +263,7 @@ var auditSensitiveReads = map[string]string{
 	"GET /api/v1/admin/groups/:id/api-keys":                                   "admin.groups.api_keys.read",
 	"GET /api/v1/admin/backups/s3-config":                                     "admin.backups.s3_config.read",
 	"GET /api/v1/admin/data-management/s3/config":                             "admin.data_management.s3_config.read",
+	"GET /api/v1/admin/usage/:id/zero-output-diagnostic":                      "admin.usage.read_zero_output_diagnostic",
 	// 查看 API Key 的浏览器端封存密文是一条敏感读：它把（加密后的）凭据交回前端，
 	// 必须留痕，用户事后也能在审计里看到自己何时被读取过。
 	"GET /api/v1/user/api-keys/:id/secret-seal": service.AuditActionAPIKeySecretFetch,

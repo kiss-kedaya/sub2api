@@ -72,18 +72,38 @@ func TestStaleSweepKeepsWhenNonceIsStillFree(t *testing.T) {
 	}
 }
 
-func TestStaleSweepFreeNonceReleasesChildAfterAcceptedReplaysStillAbsent(t *testing.T) {
+func TestStaleSweepFreeNonceKeepsChildWhenReplaysAccepted(t *testing.T) {
 	e, mock, chain, entry := setupExecutor(t)
 	chain.childNonce, chain.childPending = "0x2", "0x2"
 	job := staleJobForTest(entry, 100)
 	e.config.StalePendingAge = 45 * time.Minute
 	e.config.StalePendingRebroadcastDelay = time.Nanosecond
 	expectStaleAge(mock, 100, 90)
-	expectStaleRelease(mock, 100)
+
+	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, false, true)
+	if err != nil || released || job.Status != "sweep_pending" {
+		t.Fatalf("accepted replays on a rotating RPC pool must keep child reservation: released=%v status=%s err=%v", released, job.Status, err)
+	}
+	chain.mu.Lock()
+	defer chain.mu.Unlock()
+	if len(chain.raws) != staleRebroadcasts {
+		t.Fatalf("expected %d replays, got %d", staleRebroadcasts, len(chain.raws))
+	}
+}
+
+func TestStaleSweepFreeNonceReleasesChildWhenAllReplaysRejectedKnown(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	chain.childNonce, chain.childPending = "0x2", "0x2"
+	chain.sendError = "insufficient funds for gas * price + value"
+	job := staleJobForTest(entry, 104)
+	e.config.StalePendingAge = 45 * time.Minute
+	e.config.StalePendingRebroadcastDelay = time.Nanosecond
+	expectStaleAge(mock, 104, 90)
+	expectStaleRelease(mock, 104)
 
 	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, false, true)
 	if err != nil || !released || job.Status != "failed" {
-		t.Fatalf("expected child free-nonce release, got released=%v status=%s err=%v", released, job.Status, err)
+		t.Fatalf("expected rejected-known child free-nonce release, got released=%v status=%s err=%v", released, job.Status, err)
 	}
 	if got := rpc.SafeRecordedError(job.Error); got != job.Error {
 		t.Fatalf("release reason must survive SafeRecordedError: %q -> %q", job.Error, got)
@@ -135,6 +155,30 @@ func TestStaleSweepFreeNonceNeverBlindReleasesGasWhenSendSucceeds(t *testing.T) 
 	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, true, true)
 	if err != nil || released || job.Status != "gas_pending" {
 		t.Fatalf("must never blind-release gas job when sendErr==nil: released=%v status=%s err=%v", released, job.Status, err)
+	}
+}
+
+func TestStaleSweepFreeNonceKeepsGasWhenAcceptedReplayBumpsPending(t *testing.T) {
+	e, mock, chain, entry := setupExecutor(t)
+	chain.payerNonce = "0x2"
+	// Simulate an initially-free gas job whose accepted replay bumps pending
+	// on another RPC node while latest remains 2 and TransactionByHash lags.
+	chain.beforeSend = func() {
+		chain.payerPending = "0x3"
+	}
+	job := staleJobForTest(entry, 105)
+	job.Status = "gas_pending"
+	job.GasPayer = chain.payer
+	job.GasNonce = "2"
+	job.GasRaw = "0xfeedface"
+	job.GasHash = "0xgashash105"
+	e.config.StalePendingAge = 45 * time.Minute
+	e.config.StalePendingRebroadcastDelay = time.Nanosecond
+	expectStaleAge(mock, 105, 180)
+
+	released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, true, true)
+	if err != nil || released || job.Status != "gas_pending" {
+		t.Fatalf("initially-free gas job whose replay bumps pending must stay reserved: released=%v status=%s err=%v", released, job.Status, err)
 	}
 }
 

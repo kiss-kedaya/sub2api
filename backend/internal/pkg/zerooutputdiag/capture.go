@@ -29,11 +29,22 @@ const (
 )
 
 var (
-	reBearerToken = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
-	reSKToken     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}`)
-	reUAKToken    = regexp.MustCompile(`\buak_[A-Za-z0-9_-]{8,}`)
-	reAIzaToken   = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{16,}`)
-	reAdminSCTok  = regexp.MustCompile(`\badm_sc_[A-Za-z0-9_-]{8,}`)
+	reBearerToken     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+	reBasicToken      = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]{6,}`)
+	reSKToken         = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{12,}`)
+	reUAKToken        = regexp.MustCompile(`\buak_[A-Za-z0-9_-]{8,}`)
+	reAIzaToken       = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{16,}`)
+	reAdminSCTok      = regexp.MustCompile(`\badm_sc_[A-Za-z0-9_-]{8,}`)
+	reQuotedCredField = regexp.MustCompile(`(?i)(\\?"(?:auth[_-]?token|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key|x-goog-api-key)\\?"\s*:\s*\\?")([^"\\]*)(\\?")`)
+
+	// Boundary-safe partial secret patterns used when truncation splits head/tail.
+	reTrailingPartialQuotedCred = regexp.MustCompile(`(?i)(\\?"(?:auth[_-]?token|authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key|x-api-key|x-goog-api-key)\\?"\s*:\s*\\?")([^"\\]*)$`)
+	reTrailingPartialBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+$`)
+	reTrailingPartialBasic      = regexp.MustCompile(`(?i)\bBasic\s+[A-Za-z0-9+/=]+$`)
+	reTrailingPartialPrefix     = regexp.MustCompile(`\b(sk-|uak_|AIza|adm_sc_)[A-Za-z0-9_-]*$`)
+	reLeadingLongToken          = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{6,}`)
+	reLeadingQuotedSuffix       = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]+(\\?")`)
+	reNonNullFinishReason       = regexp.MustCompile(`"(?:finish_reason|finishReason)"\s*:\s*"[^"]+"`)
 )
 
 type captureCtxKey struct{}
@@ -51,6 +62,7 @@ type Snapshot struct {
 	BodyTruncated     bool
 	SSEEventCount     int
 	LastSSEEventType  string
+	SawTerminalEvent  bool
 	ResponseBytes     int64
 	DownstreamBytes   int64
 	BodyEOF           bool
@@ -164,6 +176,7 @@ type Attempt struct {
 	pendingEventType string
 	sseEventCount    int
 	lastSSEEventType string
+	sawTerminalEvent bool
 }
 
 // StartAttempt attaches a lightweight httptrace hook to req when ctx carries
@@ -354,6 +367,9 @@ func (a *Attempt) flushLineLocked() {
 		if ev != "" {
 			a.pendingEventType = truncateUTF8(SanitizePGText(ev), MaxSSEEventTypeBytes)
 			a.lastSSEEventType = a.pendingEventType
+			if IsTerminalSSEEventType(a.pendingEventType) {
+				a.sawTerminalEvent = true
+			}
 		}
 		return
 	}
@@ -363,15 +379,25 @@ func (a *Attempt) flushLineLocked() {
 		if bytes.Equal(payload, []byte("[DONE]")) {
 			a.lastSSEEventType = "[DONE]"
 			a.pendingEventType = ""
+			a.sawTerminalEvent = true
 			return
+		}
+		if reNonNullFinishReason.Match(payload) {
+			a.sawTerminalEvent = true
 		}
 		if a.pendingEventType != "" {
 			a.lastSSEEventType = a.pendingEventType
+			if IsTerminalSSEEventType(a.pendingEventType) {
+				a.sawTerminalEvent = true
+			}
 			a.pendingEventType = ""
 			return
 		}
 		if typ := extractShallowJSONType(payload); typ != "" {
 			a.lastSSEEventType = truncateUTF8(SanitizePGText(typ), MaxSSEEventTypeBytes)
+			if IsTerminalSSEEventType(a.lastSSEEventType) {
+				a.sawTerminalEvent = true
+			}
 		}
 	}
 }
@@ -428,20 +454,14 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 	upstreamReqID := a.upstreamRequestID
 	headers := a.headers
 	bodyBytesTotal := a.bodyBytesTotal
-	bodyTruncated := a.bodyTruncated
 	sseEventCount := a.sseEventCount
 	lastSSEEventType := a.lastSSEEventType
+	sawTerminal := a.sawTerminalEvent || IsTerminalSSEEventType(lastSSEEventType) || a.bodyContainsTerminalSignalLocked()
 	responseBytes := a.responseBytes
 	bodyEOF := a.bodyEOF
 	errorSummary := a.errorSummary
-	rawBody := a.assembleBodyLocked()
+	scrubbedBody, bodyTruncated := a.assembleScrubbedBodyLocked()
 	a.mu.Unlock()
-
-	scrubbedBody := ScrubSensitiveTokens(rawBody)
-	if len(scrubbedBody) > MaxBodySnippetBytes {
-		scrubbedBody = truncateUTF8(scrubbedBody, MaxBodySnippetBytes)
-		bodyTruncated = true
-	}
 
 	return &Snapshot{
 		RequestWritten:    requestWritten,
@@ -453,6 +473,7 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 		BodyTruncated:     bodyTruncated,
 		SSEEventCount:     sseEventCount,
 		LastSSEEventType:  truncateUTF8(SanitizePGText(lastSSEEventType), MaxSSEEventTypeBytes),
+		SawTerminalEvent:  sawTerminal,
 		ResponseBytes:     responseBytes,
 		DownstreamBytes:   downstreamBytes,
 		BodyEOF:           bodyEOF,
@@ -460,40 +481,122 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 	}
 }
 
-func (a *Attempt) assembleBodyLocked() string {
+// IsTerminalSSEEventType returns true when an SSE event type marks a clean
+// protocol-level terminal event across OpenAI Responses, Chat Completions,
+// and Anthropic Messages streams.
+func IsTerminalSSEEventType(eventType string) bool {
+	switch strings.ToLower(strings.TrimSpace(eventType)) {
+	case "[done]",
+		"response.completed",
+		"response.done",
+		"response.failed",
+		"response.incomplete",
+		"response.cancelled",
+		"response.canceled",
+		"message_stop",
+		"turn.completed",
+		"error":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *Attempt) bodyContainsTerminalSignalLocked() bool {
+	tailBytes := a.linearTailLocked()
+	if len(tailBytes) > 0 && reNonNullFinishReason.Match(tailBytes) {
+		return true
+	}
+	if len(a.head) > 0 && reNonNullFinishReason.Match(a.head) {
+		return true
+	}
+	return false
+}
+
+func (a *Attempt) linearTailLocked() []byte {
+	if len(a.tail) == 0 {
+		return nil
+	}
+	if a.tailWrapped {
+		out := make([]byte, MaxBodyTailBytes)
+		n := copy(out, a.tail[a.tailPos:])
+		copy(out[n:], a.tail[:a.tailPos])
+		return out
+	}
+	return a.tail[:a.tailPos]
+}
+
+func (a *Attempt) assembleScrubbedBodyLocked() (string, bool) {
 	if len(a.head) == 0 && len(a.tail) == 0 {
-		return ""
+		return "", false
 	}
 	if !a.bodyTruncated {
-		return string(a.head)
+		scrubbed := ScrubSensitiveTokens(string(a.head))
+		if len(scrubbed) > MaxBodySnippetBytes {
+			return RedactTrailingPartialSecret(truncateUTF8(scrubbed, MaxBodySnippetBytes)), true
+		}
+		return scrubbed, false
 	}
-	var tailBytes []byte
-	if a.tailWrapped {
-		tailBytes = make([]byte, MaxBodyTailBytes)
-		n := copy(tailBytes, a.tail[a.tailPos:])
-		copy(tailBytes[n:], a.tail[:a.tailPos])
-	} else {
-		tailBytes = a.tail[:a.tailPos]
-	}
+
+	tailBytes := a.linearTailLocked()
 	omitted := a.bodyBytesTotal - int64(len(a.head)) - int64(len(tailBytes))
-	if omitted < 0 {
-		omitted = 0
+	if omitted <= 0 {
+		// Head and tail are contiguous (total body fits within head+tail):
+		// join BEFORE credential scrubbing so secrets straddling the head/tail
+		// boundary are never split by a truncation marker.
+		var joined strings.Builder
+		joined.Grow(len(a.head) + len(tailBytes))
+		_, _ = joined.Write(a.head)
+		_, _ = joined.Write(tailBytes)
+		scrubbed := ScrubSensitiveTokens(joined.String())
+		if len(scrubbed) > MaxBodySnippetBytes {
+			return RedactTrailingPartialSecret(truncateUTF8(scrubbed, MaxBodySnippetBytes)), true
+		}
+		return scrubbed, false
 	}
+
+	headSlice := a.head
 	marker := fmt.Sprintf("\n...[truncated %d bytes]...\n", omitted)
-	maxHead := MaxBodySnippetBytes - len(marker) - len(tailBytes)
-	head := a.head
-	if maxHead < 0 {
-		maxHead = 0
+	if maxHead := MaxBodySnippetBytes - len(marker) - len(tailBytes); maxHead < len(headSlice) {
+		if maxHead < 0 {
+			maxHead = 0
+		}
+		headSlice = headSlice[:maxHead]
+		omitted = a.bodyBytesTotal - int64(len(headSlice)) - int64(len(tailBytes))
+		if omitted < 0 {
+			omitted = 0
+		}
+		marker = fmt.Sprintf("\n...[truncated %d bytes]...\n", omitted)
 	}
-	if len(head) > maxHead {
-		head = head[:maxHead]
+
+	headStr := RedactTrailingPartialSecret(ScrubSensitiveTokens(string(headSlice)))
+	tailStr := RedactLeadingPartialSecret(ScrubSensitiveTokens(string(tailBytes)))
+
+	if budget := MaxBodySnippetBytes - len(marker) - len(tailStr); len(headStr) > budget {
+		if budget < 0 {
+			budget = 0
+		}
+		headStr = RedactTrailingPartialSecret(truncateUTF8(headStr, budget))
+		if len(headStr) > budget {
+			headStr = truncateUTF8(headStr, budget)
+		}
 	}
+	if len(headStr)+len(marker)+len(tailStr) > MaxBodySnippetBytes {
+		tailBudget := MaxBodySnippetBytes - len(headStr) - len(marker)
+		if tailBudget < 0 {
+			tailBudget = 0
+		}
+		if len(tailStr) > tailBudget {
+			tailStr = RedactLeadingPartialSecret(SanitizePGText(tailStr[len(tailStr)-tailBudget:]))
+		}
+	}
+
 	var b strings.Builder
-	b.Grow(len(head) + len(marker) + len(tailBytes))
-	_, _ = b.Write(head)
+	b.Grow(len(headStr) + len(marker) + len(tailStr))
+	_, _ = b.WriteString(headStr)
 	_, _ = b.WriteString(marker)
-	_, _ = b.Write(tailBytes)
-	return b.String()
+	_, _ = b.WriteString(tailStr)
+	return b.String(), true
 }
 
 // SanitizePGText strips NUL bytes and replaces invalid UTF-8 sequences so
@@ -512,17 +615,58 @@ func SanitizePGText(s string) string {
 }
 
 // ScrubSensitiveTokens sanitizes text for PostgreSQL and scrubs secret-like
-// credential tokens (Bearer, sk-, uak_, AIza, adm_sc_).
+// credential tokens (Bearer, Basic, sk-, uak_, AIza, adm_sc_, and quoted
+// credential JSON fields such as authToken/Authorization/api_key/apiKey/access_token).
 func ScrubSensitiveTokens(s string) string {
 	s = SanitizePGText(s)
 	if s == "" {
 		return ""
 	}
 	s = reBearerToken.ReplaceAllString(s, "Bearer [redacted]")
+	s = reBasicToken.ReplaceAllString(s, "Basic [redacted]")
 	s = reSKToken.ReplaceAllString(s, "sk-[redacted]")
 	s = reUAKToken.ReplaceAllString(s, "uak_[redacted]")
 	s = reAIzaToken.ReplaceAllString(s, "AIza[redacted]")
 	s = reAdminSCTok.ReplaceAllString(s, "adm_sc_[redacted]")
+	s = reQuotedCredField.ReplaceAllString(s, "${1}[redacted]${3}")
+	return s
+}
+
+// RedactTrailingPartialSecret conservatively redacts any partial secret or
+// unterminated quoted credential field right at the end of a truncated head.
+func RedactTrailingPartialSecret(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = reTrailingPartialQuotedCred.ReplaceAllString(s, "${1}[redacted]")
+	s = reTrailingPartialBearer.ReplaceAllString(s, "Bearer [redacted]")
+	s = reTrailingPartialBasic.ReplaceAllString(s, "Basic [redacted]")
+	s = reTrailingPartialPrefix.ReplaceAllString(s, "${1}[redacted]")
+	return s
+}
+
+// RedactLeadingPartialSecret conservatively redacts an orphaned token fragment
+// left at offset 0 of a truncated tail so split secret suffixes cannot survive.
+func RedactLeadingPartialSecret(s string) string {
+	if s == "" {
+		return ""
+	}
+	// Preserve clean JSON key fragments such as `model":"gpt-5"` (quote followed by ':').
+	if loc := reLeadingQuotedSuffix.FindStringSubmatchIndex(s); loc != nil {
+		quoteEnd := loc[1]
+		after := strings.TrimLeft(s[quoteEnd:], " \t")
+		if len(after) == 0 || after[0] != ':' {
+			quoteToken := s[loc[2]:loc[3]]
+			return "[redacted]" + quoteToken + s[quoteEnd:]
+		}
+	}
+	if loc := reLeadingLongToken.FindStringIndex(s); loc != nil {
+		rest := s[loc[1]:]
+		// Do not touch clean JSON keys (`token_usage":...`) or SSE headers (`event:...`).
+		if !strings.HasPrefix(rest, ":") && !strings.HasPrefix(rest, `":`) && !strings.HasPrefix(rest, `\":`) {
+			return "[redacted]" + rest
+		}
+	}
 	return s
 }
 

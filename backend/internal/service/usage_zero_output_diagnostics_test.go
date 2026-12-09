@@ -170,7 +170,7 @@ func TestRecordZeroOutputDiagnosticPhases(t *testing.T) {
 			DurationMs:      &dur,
 			CreatedAt:       time.Now().UTC(),
 		}
-		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, true, false, false)
+		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, true, "", false, false)
 		require.Len(t, repo.recorded, 1)
 		got := repo.recorded[0]
 		require.Equal(t, ZeroOutputPhasePreHeaderClientCancel, got.Phase)
@@ -207,7 +207,7 @@ func TestRecordZeroOutputDiagnosticPhases(t *testing.T) {
 			Stream:            true,
 			DurationMs:        &dur,
 		}
-		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, false, false, false)
+		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false)
 		require.Len(t, repo.recorded, 1)
 		got := repo.recorded[0]
 		require.Equal(t, ZeroOutputPhaseUpstreamZeroOutput, got.Phase)
@@ -217,11 +217,35 @@ func TestRecordZeroOutputDiagnosticPhases(t *testing.T) {
 		require.Equal(t, "response.completed", got.LastSSEEventType)
 	})
 
-	t.Run("post_header_client_cancel, stream_truncated, policy_refusal", func(t *testing.T) {
+	t.Run("post_header_client_cancel, stream_truncated, policy_refusal, capture_unavailable, and completed-without-EOF", func(t *testing.T) {
 		snapPost := &zerooutputdiag.Snapshot{UpstreamStatus: http.StatusOK, BodyEOF: false}
-		require.Equal(t, ZeroOutputPhasePostHeaderClientCancel, classifyZeroOutputPhase(&UsageLog{Stream: true}, snapPost, true))
-		require.Equal(t, ZeroOutputPhaseStreamTruncated, classifyZeroOutputPhase(&UsageLog{Stream: true}, snapPost, false))
-		require.Equal(t, ZeroOutputPhasePolicyRefusal, classifyZeroOutputPhase(&UsageLog{RequestType: RequestTypeClaudeRefusal}, snapPost, false))
+		require.Equal(t, ZeroOutputPhasePostHeaderClientCancel, classifyZeroOutputPhase(&UsageLog{Stream: true}, snapPost, true, ""))
+		require.Equal(t, ZeroOutputPhaseStreamTruncated, classifyZeroOutputPhase(&UsageLog{Stream: true}, snapPost, false, ""))
+		require.Equal(t, ZeroOutputPhasePolicyRefusal, classifyZeroOutputPhase(&UsageLog{RequestType: RequestTypeClaudeRefusal}, snapPost, false, ""))
+
+		// Missing HTTP capture (e.g. WebSocket GET) without client disconnect must NOT be misclassified as pre_header_client_cancel.
+		require.Equal(t, ZeroOutputPhaseCaptureUnavailable, classifyZeroOutputPhase(&UsageLog{RequestType: RequestTypeWSV2}, nil, false, ""))
+		require.Equal(t, ZeroOutputPhasePreHeaderClientCancel, classifyZeroOutputPhase(&UsageLog{Stream: true}, nil, true, ""))
+
+		// Completed Responses SSE stream where parser closed body after response.completed (BodyEOF==false) must be upstream_zero_output.
+		snapCompletedNoEOF := &zerooutputdiag.Snapshot{
+			UpstreamStatus:   http.StatusOK,
+			BodyEOF:          false,
+			SSEEventCount:    2,
+			LastSSEEventType: "response.completed",
+			SawTerminalEvent: true,
+		}
+		require.Equal(t, ZeroOutputPhaseUpstreamZeroOutput, classifyZeroOutputPhase(&UsageLog{Stream: true}, snapCompletedNoEOF, false, ""))
+
+		// Stream closed at EOF after non-terminal SSE event (no response.completed/message_stop/[DONE]) must be stream_truncated.
+		snapEOFNoTerminal := &zerooutputdiag.Snapshot{
+			UpstreamStatus:   http.StatusOK,
+			BodyEOF:          true,
+			SSEEventCount:    1,
+			LastSSEEventType: "response.created",
+			SawTerminalEvent: false,
+		}
+		require.Equal(t, ZeroOutputPhaseStreamTruncated, classifyZeroOutputPhase(&UsageLog{Stream: true}, snapEOFNoTerminal, false, ""))
 	})
 }
 

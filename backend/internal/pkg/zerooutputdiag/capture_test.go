@@ -141,3 +141,109 @@ func TestRedactHeadersRespects4KBCapAndPriority(t *testing.T) {
 	require.Equal(t, "keep-me-first", decoded["X-Request-Id"])
 	require.Equal(t, "application/json", decoded["Content-Type"])
 }
+
+func TestCaptureContiguousHeadTailScrubsBoundarySplitAndExtendedCredentials(t *testing.T) {
+	cap := NewCapture()
+	req, err := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/responses", nil)
+	require.NoError(t, err)
+	_, attempt := StartAttempt(req)
+
+	// Place a secret right across the 12KB head/tail boundary while total body <= 16KB (omitted == 0).
+	boundarySecret := "Bearer " + strings.Repeat("S", 28)
+	basicCred := "Basic dXNlcjpzZWNyZXRwYXNz"
+	authTokenVal := "tok-auth-secret-999"
+	apiKeyVal := "api-key-secret-888"
+	accessTokenVal := "acc-tok-secret-777"
+
+	prefix := strings.Repeat("x", MaxBodyHeadBytes-11) + " "
+	suffix := ` ` + basicCred + ` {"authToken":"` + authTokenVal + `","Authorization":"` + basicCred + `","api_key":"` + apiKeyVal + `","apiKey":"` + apiKeyVal + `","access_token":"` + accessTokenVal + `"}`
+	body := prefix + boundarySecret + suffix
+	require.Greater(t, len(body), MaxBodyHeadBytes)
+	require.Less(t, len(body), MaxBodySnippetBytes)
+
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	attempt.ObserveResponse(resp, nil)
+	_, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	snap := cap.Snapshot(0, true)
+	require.NotNil(t, snap)
+	require.False(t, snap.BodyTruncated, "contiguous head+tail with omitted==0 must not insert truncation marker")
+	require.NotContains(t, snap.UpstreamBody, "...[truncated")
+	require.NotContains(t, snap.UpstreamBody, boundarySecret)
+	require.NotContains(t, snap.UpstreamBody, strings.Repeat("S", 10))
+	require.NotContains(t, snap.UpstreamBody, basicCred)
+	require.NotContains(t, snap.UpstreamBody, authTokenVal)
+	require.NotContains(t, snap.UpstreamBody, apiKeyVal)
+	require.NotContains(t, snap.UpstreamBody, accessTokenVal)
+	require.Contains(t, snap.UpstreamBody, "Bearer [redacted]")
+	require.Contains(t, snap.UpstreamBody, "Basic [redacted]")
+	require.Contains(t, snap.UpstreamBody, `"authToken":"[redacted]"`)
+	require.Contains(t, snap.UpstreamBody, `"Authorization":"[redacted]"`)
+	require.Contains(t, snap.UpstreamBody, `"api_key":"[redacted]"`)
+	require.Contains(t, snap.UpstreamBody, `"apiKey":"[redacted]"`)
+	require.Contains(t, snap.UpstreamBody, `"access_token":"[redacted]"`)
+}
+
+func TestCaptureTruncatedHeadTailRedactsPartialBoundarySecrets(t *testing.T) {
+	cap := NewCapture()
+	req, err := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/responses", nil)
+	require.NoError(t, err)
+	_, attempt := StartAttempt(req)
+
+	// Force omitted > 0 with partial secrets right at the end of head and start of tail.
+	// Note: head gets trimmed by len(marker) (~27 bytes), so place partial authToken near MaxBodyHeadBytes-45.
+	headLead := strings.Repeat("a", MaxBodyHeadBytes-60) + `{"authToken":"partial_head_secret_value_should_redact`
+	mid := strings.Repeat("m", 6000)
+	tailSecretSuffix := `tail_secret_suffix_123456","status":"ok"}` + strings.Repeat(" ", MaxBodyTailBytes-45)
+	body := headLead + mid + tailSecretSuffix
+
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	attempt.ObserveResponse(resp, nil)
+	_, err = io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	snap := cap.Snapshot(0, true)
+	require.NotNil(t, snap)
+	require.True(t, snap.BodyTruncated)
+	require.LessOrEqual(t, len(snap.UpstreamBody), MaxBodySnippetBytes)
+	require.NotContains(t, snap.UpstreamBody, "partial_head_secret")
+	require.NotContains(t, snap.UpstreamBody, "tail_secret_suffix")
+	require.Contains(t, snap.UpstreamBody, "...[truncated ")
+}
+
+func TestCaptureDetectsTerminalEventsWithoutEOF(t *testing.T) {
+	cap := NewCapture()
+	req, err := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/responses", nil)
+	require.NoError(t, err)
+	_, attempt := StartAttempt(req)
+
+	// Simulate Responses parser closing body right after response.completed (no io.EOF).
+	pr, pw := io.Pipe()
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       pr,
+	}
+	attempt.ObserveResponse(resp, nil)
+	go func() {
+		_, _ = pw.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"output_tokens\":0}}}\n\n"))
+	}()
+	buf := make([]byte, 512)
+	_, err = resp.Body.Read(buf)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	_ = pw.Close()
+
+	snap := cap.Snapshot(0, true)
+	require.NotNil(t, snap)
+	require.False(t, snap.BodyEOF)
+	require.True(t, snap.SawTerminalEvent)
+	require.Equal(t, "response.completed", snap.LastSSEEventType)
+}

@@ -15,6 +15,7 @@ const (
 	ZeroOutputPhaseUpstreamZeroOutput     = "upstream_zero_output"
 	ZeroOutputPhaseStreamTruncated        = "stream_truncated"
 	ZeroOutputPhasePolicyRefusal          = "policy_refusal"
+	ZeroOutputPhaseCaptureUnavailable     = "capture_unavailable"
 )
 
 // UsageZeroOutputDiagnostic captures a bounded, redacted snapshot of the
@@ -126,18 +127,35 @@ func isExcludedZeroOutputDiagnosticModel(model string) bool {
 	return false
 }
 
-func classifyZeroOutputPhase(usageLog *UsageLog, snap *zerooutputdiag.Snapshot, clientDisconnect bool) string {
+func classifyZeroOutputPhase(usageLog *UsageLog, snap *zerooutputdiag.Snapshot, clientDisconnect bool, upstreamTerminalEvent string) string {
 	if usageLog != nil && usageLog.RequestType == RequestTypeClaudeRefusal {
 		return ZeroOutputPhasePolicyRefusal
 	}
 	if snap == nil || snap.UpstreamStatus == 0 {
-		return ZeroOutputPhasePreHeaderClientCancel
+		if clientDisconnect {
+			return ZeroOutputPhasePreHeaderClientCancel
+		}
+		return ZeroOutputPhaseCaptureUnavailable
 	}
 	if clientDisconnect {
 		return ZeroOutputPhasePostHeaderClientCancel
 	}
-	if usageLog != nil && usageLog.Stream && (!snap.BodyEOF || snap.ErrorSummary != "") {
-		return ZeroOutputPhaseStreamTruncated
+	if usageLog != nil && usageLog.Stream {
+		if snap.ErrorSummary != "" {
+			return ZeroOutputPhaseStreamTruncated
+		}
+		sawTerminal := snap.SawTerminalEvent ||
+			zerooutputdiag.IsTerminalSSEEventType(snap.LastSSEEventType) ||
+			zerooutputdiag.IsTerminalSSEEventType(upstreamTerminalEvent)
+		if sawTerminal {
+			return ZeroOutputPhaseUpstreamZeroOutput
+		}
+		// An SSE stream that emitted events without any protocol terminal event
+		// (even if TCP closed cleanly at EOF), or ended before EOF with no
+		// terminal signal, is truncated.
+		if snap.SSEEventCount > 0 || !snap.BodyEOF {
+			return ZeroOutputPhaseStreamTruncated
+		}
 	}
 	return ZeroOutputPhaseUpstreamZeroOutput
 }
@@ -148,6 +166,7 @@ func recordZeroOutputDiagnosticIfEligible(
 	usageLog *UsageLog,
 	account *Account,
 	clientDisconnect bool,
+	upstreamTerminalEvent string,
 	hasNonTokenOutput bool,
 	nonBillableUpstreamError bool,
 ) {
@@ -196,8 +215,8 @@ func recordZeroOutputDiagnosticIfEligible(
 		GroupID:           groupID,
 		Model:             model,
 		Platform:          platform,
-		Phase:             classifyZeroOutputPhase(usageLog, snap, clientDisconnect),
-		RequestWritten:    true,
+		Phase:             classifyZeroOutputPhase(usageLog, snap, clientDisconnect, upstreamTerminalEvent),
+		RequestWritten:    snap != nil || clientDisconnect,
 		UpstreamRequestID: upstreamReqID,
 		DurationMs:        durationMs,
 		CreatedAt:         createdAt,

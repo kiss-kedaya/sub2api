@@ -60,6 +60,12 @@ func (r *usageLogRepository) RecordZeroOutputDiagnostic(record service.UsageZero
 }
 
 func (r *usageLogRepository) startZeroOutputDiagWriter() {
+	if r.db != nil {
+		// Ensure the hourly diagnostic retention prune loop runs even in
+		// processes that only emit zero-output diagnostics and never record
+		// connection traces.
+		r.startConnectionWriter()
+	}
 	r.zeroOutputDiagOnce.Do(func() {
 		r.zeroOutputDiagQueue = make(chan service.UsageZeroOutputDiagnostic, zeroOutputDiagQueueCap)
 		r.zeroOutputDiagDone = make(chan struct{})
@@ -215,8 +221,12 @@ func appendZeroOutputDiagArgs(args []any, v service.UsageZeroOutputDiagnostic) [
 	}
 	bodySnippet := zerooutputdiag.ScrubSensitiveTokens(v.UpstreamBodySnippet)
 	if len(bodySnippet) > zerooutputdiag.MaxBodySnippetBytes {
-		bodySnippet = bodySnippet[:zerooutputdiag.MaxBodySnippetBytes]
-		bodySnippet = zerooutputdiag.SanitizePGText(bodySnippet)
+		bodySnippet = zerooutputdiag.RedactTrailingPartialSecret(
+			truncateZeroDiagCol(bodySnippet, zerooutputdiag.MaxBodySnippetBytes),
+		)
+		if len(bodySnippet) > zerooutputdiag.MaxBodySnippetBytes {
+			bodySnippet = truncateZeroDiagCol(bodySnippet, zerooutputdiag.MaxBodySnippetBytes)
+		}
 		v.BodyTruncated = true
 	}
 	return append(args,
@@ -306,11 +316,15 @@ func (r *usageLogRepository) GetZeroOutputDiagnosticByUsageLogID(ctx context.Con
 		return nil, err
 	}
 
-	// Fallback: resolve request_id / client_request_id / created_at from usage_logs.
+	// Fallback: resolve request_id / client_request_id / created_at / transport
+	// mode from usage_logs. Multi-turn WebSocket rows share client_request_id
+	// across turns, so they must never fall back to client_request_id.
 	var requestID, clientRequestID string
 	var createdAt time.Time
+	var requestType int16
+	var openAIWSMode bool
 	rows, err := r.sql.QueryContext(ctx,
-		`SELECT COALESCE(request_id, ''), COALESCE(client_request_id, ''), created_at FROM usage_logs WHERE id = $1 LIMIT 1`,
+		`SELECT COALESCE(request_id, ''), COALESCE(client_request_id, ''), created_at, COALESCE(request_type, 0), COALESCE(openai_ws_mode, false) FROM usage_logs WHERE id = $1 LIMIT 1`,
 		usageLogID,
 	)
 	if err != nil {
@@ -318,7 +332,7 @@ func (r *usageLogRepository) GetZeroOutputDiagnosticByUsageLogID(ctx context.Con
 	}
 	foundUsage := false
 	if rows.Next() {
-		if scanErr := rows.Scan(&requestID, &clientRequestID, &createdAt); scanErr != nil {
+		if scanErr := rows.Scan(&requestID, &clientRequestID, &createdAt, &requestType, &openAIWSMode); scanErr != nil {
 			_ = rows.Close()
 			return nil, scanErr
 		}
@@ -337,6 +351,7 @@ func (r *usageLogRepository) GetZeroOutputDiagnosticByUsageLogID(ctx context.Con
 	winEnd := createdAt.Add(zeroOutputDiagFallbackWindow)
 	requestID = strings.TrimSpace(requestID)
 	clientRequestID = strings.TrimSpace(clientRequestID)
+	isWebSocketTurn := openAIWSMode || service.RequestTypeFromInt16(requestType) == service.RequestTypeWSV2
 
 	if requestID != "" {
 		diag, err = r.queryZeroOutputDiag(ctx,
@@ -351,7 +366,7 @@ func (r *usageLogRepository) GetZeroOutputDiagnosticByUsageLogID(ctx context.Con
 		}
 	}
 
-	if clientRequestID != "" {
+	if clientRequestID != "" && !isWebSocketTurn {
 		diag, err = r.queryZeroOutputDiag(ctx,
 			`SELECT `+zeroOutputDiagSelectColumns+` FROM usage_zero_output_diagnostics WHERE client_request_id = $1 AND created_at >= $2 AND created_at <= $3 ORDER BY id DESC LIMIT 1`,
 			clientRequestID, winStart, winEnd,

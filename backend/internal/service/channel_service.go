@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -440,6 +441,28 @@ func expandPricingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 	}
 }
 
+// preferMappingSourceKey deterministically chooses which raw source key wins
+// when two distinct persisted keys normalize to the same lowercase cache key
+// (e.g. "qwen-foo" vs "qwen\u2011foo"):
+//  1. Prefer an already-normalized ASCII key over a Unicode-dash/padded variant.
+//  2. Prefer exact lowercase ASCII over mixed-case.
+//  3. Break remaining ties lexicographically.
+func preferMappingSourceKey(candidateRaw, existingRaw string) bool {
+	candNorm := NormalizeModelNameDashes(candidateRaw)
+	existNorm := NormalizeModelNameDashes(existingRaw)
+	candASCII := candidateRaw == candNorm
+	existASCII := existingRaw == existNorm
+	if candASCII != existASCII {
+		return candASCII
+	}
+	candLower := candidateRaw == strings.ToLower(candNorm)
+	existLower := existingRaw == strings.ToLower(existNorm)
+	if candLower != existLower {
+		return candLower
+	}
+	return candidateRaw < existingRaw
+}
+
 // expandMappingToCache 将渠道的模型映射展开到缓存（按分组+平台维度）。
 // 各平台严格独立：antigravity 分组只匹配 antigravity 映射。
 func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform string) {
@@ -450,16 +473,57 @@ func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 		}
 		// 使用映射条目的原始平台作为缓存 key，防止跨平台同名映射冲突
 		gpKey := channelGroupPlatformKey{groupID: gid, platform: mappingPlatform}
-		for src, dst := range platformMapping {
+		rawKeys := make([]string, 0, len(platformMapping))
+		for src := range platformMapping {
+			rawKeys = append(rawKeys, src)
+		}
+		sort.Strings(rawKeys)
+
+		chosenExact := make(map[string]string, len(rawKeys))
+		chosenWildcardIdx := make(map[string]int)
+		chosenWildcardRaw := make(map[string]string)
+
+		for _, src := range rawKeys {
+			dst := platformMapping[src]
 			normSrc := NormalizeModelNameDashes(src)
 			if strings.HasSuffix(normSrc, "*") {
 				prefix := strings.ToLower(strings.TrimSuffix(normSrc, "*"))
+				if prevRaw, exists := chosenWildcardRaw[prefix]; exists {
+					keepCandidate := preferMappingSourceKey(src, prevRaw)
+					kept, ignored := prevRaw, src
+					if keepCandidate {
+						kept, ignored = src, prevRaw
+						chosenWildcardRaw[prefix] = src
+						cache.wildcardMappingByGP[gpKey][chosenWildcardIdx[prefix]].target = dst
+					}
+					slog.Warn("channel model mapping wildcard key collision after unicode dash normalization",
+						"channel_id", ch.ID, "group_id", gid, "platform", mappingPlatform,
+						"normalized_prefix", prefix, "kept_key", kept, "ignored_key", ignored)
+					continue
+				}
+				chosenWildcardRaw[prefix] = src
+				chosenWildcardIdx[prefix] = len(cache.wildcardMappingByGP[gpKey])
 				cache.wildcardMappingByGP[gpKey] = append(cache.wildcardMappingByGP[gpKey], &wildcardMappingEntry{
 					prefix: prefix,
 					target: dst,
 				})
 			} else {
-				key := channelModelKey{groupID: gid, platform: mappingPlatform, model: strings.ToLower(normSrc)}
+				normLower := strings.ToLower(normSrc)
+				key := channelModelKey{groupID: gid, platform: mappingPlatform, model: normLower}
+				if prevRaw, exists := chosenExact[normLower]; exists {
+					keepCandidate := preferMappingSourceKey(src, prevRaw)
+					kept, ignored := prevRaw, src
+					if keepCandidate {
+						kept, ignored = src, prevRaw
+						chosenExact[normLower] = src
+						cache.mappingByGroupModel[key] = dst
+					}
+					slog.Warn("channel model mapping key collision after unicode dash normalization",
+						"channel_id", ch.ID, "group_id", gid, "platform", mappingPlatform,
+						"normalized_key", normLower, "kept_key", kept, "ignored_key", ignored)
+					continue
+				}
+				chosenExact[normLower] = src
 				cache.mappingByGroupModel[key] = dst
 			}
 		}

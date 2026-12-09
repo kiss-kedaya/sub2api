@@ -175,6 +175,8 @@ export default {
       streamTruncatedDesc: '上游已返回响应头但流在产生输出 token 之前异常中断或未正常结束。下方为中断前捕获的响应片段。',
       policyRefusalTitle: '上游安全策略拒答（0 输出）',
       policyRefusalDesc: '上游返回了安全策略拒答标记（policy refusal），无输出 token。下方为脱敏后的上游原始响应片段。',
+      captureUnavailableTitle: '未捕获 HTTP 上游响应快照',
+      captureUnavailableDesc: '该请求未经过 HTTP 响应体捕获（例如 WebSocket 长连接），因此无原始响应头与响应体快照，不代表客户端断连。',
       unknownTitle: '0 输出诊断快照',
       unknownDesc: '以下为该 0 输出计费请求捕获的上游诊断信息。'
     }

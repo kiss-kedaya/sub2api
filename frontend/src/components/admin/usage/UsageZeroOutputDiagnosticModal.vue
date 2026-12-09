@@ -311,6 +311,8 @@ const phaseTitle = computed(() => {
       return t('admin.usage.zeroOutputDiag.phases.streamTruncatedTitle')
     case 'policy_refusal':
       return t('admin.usage.zeroOutputDiag.phases.policyRefusalTitle')
+    case 'capture_unavailable':
+      return t('admin.usage.zeroOutputDiag.phases.captureUnavailableTitle')
     default:
       return t('admin.usage.zeroOutputDiag.phases.unknownTitle')
   }
@@ -329,6 +331,8 @@ const phaseDescription = computed(() => {
       return t('admin.usage.zeroOutputDiag.phases.streamTruncatedDesc')
     case 'policy_refusal':
       return t('admin.usage.zeroOutputDiag.phases.policyRefusalDesc')
+    case 'capture_unavailable':
+      return t('admin.usage.zeroOutputDiag.phases.captureUnavailableDesc')
     default:
       return t('admin.usage.zeroOutputDiag.phases.unknownDesc')
   }

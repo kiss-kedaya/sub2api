@@ -135,7 +135,6 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	}
 	delay := e.staleRebroadcastDelay()
 	allRejectedKnown := true
-	allAccepted := true
 	for i := 0; i < staleRebroadcasts; i++ {
 		if delay > 0 {
 			timer := time.NewTimer(delay)
@@ -148,7 +147,6 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 		}
 		// Reuse the exact persisted bytes; never sign a replacement here.
 		if _, sendErr := pool.SendRawTransaction(ctx, raw); sendErr != nil {
-			allAccepted = false
 			if rpc.IsAlreadyKnown(sendErr) {
 				return false, nil // a node holds these bytes: it can still land
 			}
@@ -176,24 +174,27 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	if err != nil {
 		return false, nil
 	}
-	if pending > nonce {
-		reason := fmt.Sprintf("%stx absent after %d replays; nonce %d is taken in the pending pool; released",
-			staleReleasePrefix, staleRebroadcasts, nonce)
-		return true, e.markStaleReleased(ctx, j, gas, reason)
-	}
+	// Restrict pending-only release strictly to jobs that entered on the
+	// pool-consumed path (!freeNoncePath). When an initially-free job's
+	// accepted replay bumps pending across a rotating RPC pool, keep the
+	// reservation until confirmed consumption (latest > nonce) proves the
+	// signed tx cannot mine.
 	if !freeNoncePath {
+		if pending > nonce {
+			reason := fmt.Sprintf("%stx absent after %d replays; nonce %d is taken in the pending pool; released",
+				staleReleasePrefix, staleRebroadcasts, nonce)
+			return true, e.markStaleReleased(ctx, j, gas, reason)
+		}
 		return false, nil // the slot came back: never release a live nonce
 	}
-	if latest != nonce {
+	if latest != nonce || pending > nonce {
 		return false, nil
 	}
+	// On a rotating RPC pool, an accepted replay on one node can still read
+	// absent/free on another node. Release a free-nonce reservation only when
+	// every replay was explicitly rejected as un-admissible by RPC nodes.
 	if allRejectedKnown {
 		reason := fmt.Sprintf("%stx absent and rejected across %d replays; nonce %d is still free; released",
-			staleReleasePrefix, staleRebroadcasts, nonce)
-		return true, e.markStaleReleased(ctx, j, gas, reason)
-	}
-	if !gas && allAccepted {
-		reason := fmt.Sprintf("%stx absent after %d replays; child sweep nonce %d is still free; released",
 			staleReleasePrefix, staleRebroadcasts, nonce)
 		return true, e.markStaleReleased(ctx, j, gas, reason)
 	}

@@ -58,8 +58,8 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
 		mock.ExpectQuery(`FROM usage_logs WHERE id = \$1`).
 			WithArgs(int64(613074197)).
-			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at"}).
-				AddRow("client:abc-123", "abc-123", now))
+			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at", "request_type", "openai_ws_mode"}).
+				AddRow("client:abc-123", "abc-123", now, int16(service.RequestTypeStream), false))
 		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1 AND created_at >= \$2 AND created_at <= \$3`).
 			WithArgs("client:abc-123", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow)).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns).AddRow(
@@ -88,8 +88,8 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
 		mock.ExpectQuery(`FROM usage_logs WHERE id = \$1`).
 			WithArgs(int64(700)).
-			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at"}).
-				AddRow("req-700", "cli-700", now))
+			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at", "request_type", "openai_ws_mode"}).
+				AddRow("req-700", "cli-700", now, int16(service.RequestTypeStream), false))
 		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1`).
 			WithArgs("req-700", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow)).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
@@ -106,6 +106,30 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, got)
 		require.Equal(t, "post_header_client_cancel", got.Phase)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("multi-turn WebSocket rows skip client_request_id fallback and return nil", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1`).
+			WithArgs(int64(801)).
+			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
+		mock.ExpectQuery(`FROM usage_logs WHERE id = \$1`).
+			WithArgs(int64(801)).
+			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at", "request_type", "openai_ws_mode"}).
+				AddRow("ws-turn-2", "shared-ws-client-id", now, int16(service.RequestTypeWSV2), true))
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1`).
+			WithArgs("ws-turn-2", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow)).
+			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
+		// No client_request_id query may be issued for WebSocket rows.
+
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		got, err := repo.GetZeroOutputDiagnosticByUsageLogID(context.Background(), 801)
+		require.NoError(t, err)
+		require.Nil(t, got)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

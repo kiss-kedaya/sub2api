@@ -175,6 +175,8 @@ export default {
       streamTruncatedDesc: 'Upstream returned response headers, but the stream ended abnormally before generating output tokens. Inspect the partial upstream payload below.',
       policyRefusalTitle: 'Upstream policy refusal (0 output tokens)',
       policyRefusalDesc: 'Upstream returned a policy refusal without output tokens. Review the redacted raw upstream response below.',
+      captureUnavailableTitle: 'HTTP upstream capture unavailable',
+      captureUnavailableDesc: 'This request did not traverse HTTP response-body capture (for example, a WebSocket session). No raw HTTP headers or body were captured, and this does not indicate a client disconnect.',
       unknownTitle: 'Zero-output diagnostic snapshot',
       unknownDesc: 'Captured upstream diagnostic details for this billed zero-output request.'
     }

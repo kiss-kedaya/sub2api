@@ -1722,7 +1722,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		observeSmallUsage(ctx, usageLog, account, errSmallSimpleMode, false)
 		if !nonBillableUpstreamError {
 			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
-			recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, hasNonTokenOutput, nonBillableUpstreamError)
+			recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError)
 			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
 		}
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
@@ -1769,7 +1769,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		s.usageLogRepo,
 		"service.gateway",
 	)
-	recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, hasNonTokenOutput, nonBillableUpstreamError)
+	recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError)
 	return billingErr
 }
 

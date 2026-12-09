@@ -129,4 +129,80 @@ func TestChannelModelPricingUnicodeDashNormalization(t *testing.T) {
 		_, hasUnicodeKey := normalized[PlatformOpenAI][rawUnicodeModel]
 		require.False(t, hasUnicodeKey)
 	})
+
+	t.Run("expandMappingToCache resolves legacy unicode/ascii collisions deterministically favoring exact ASCII", func(t *testing.T) {
+		ch := &Channel{
+			ID:     7,
+			Status: StatusActive,
+			ModelMapping: map[string]map[string]string{
+				PlatformOpenAI: {
+					rawUnicodeModel:  "unicode-target",
+					asciiModel:       "ascii-target",
+					"qwen3.8\u2011*": "unicode-wildcard-target",
+					"qwen3.8-*":      "ascii-wildcard-target",
+				},
+			},
+		}
+		for i := 0; i < 20; i++ {
+			cache := newEmptyChannelCache()
+			expandMappingToCache(cache, ch, 10, PlatformOpenAI)
+			require.Equal(t, "ascii-target", lookupMappingAcrossPlatforms(cache, 10, PlatformOpenAI, asciiModel))
+			require.Equal(t, "ascii-wildcard-target", lookupMappingAcrossPlatforms(cache, 10, PlatformOpenAI, "qwen3.8-other"))
+			require.Len(t, cache.wildcardMappingByGP[channelGroupPlatformKey{groupID: 10, platform: PlatformOpenAI}], 1)
+		}
+	})
+
+	t.Run("upstream time pricing sync merges identical normalized schedules and marks conflicting ones ambiguous", func(t *testing.T) {
+		schedA := &ChannelTimePricing{
+			Timezone: "Asia/Shanghai",
+			Periods:  []ChannelTimePricingPeriod{{StartTime: "00:00:00", EndTime: "08:00:00", Multiplier: 0.5}},
+		}
+		schedB := &ChannelTimePricing{
+			Timezone: "Asia/Shanghai",
+			Periods:  []ChannelTimePricingPeriod{{StartTime: "00:00:00", EndTime: "08:00:00", Multiplier: 0.8}},
+		}
+
+		// Identical schedules in sanitizeUpstreamModelTimePricingWithConflicts merge into one.
+		merged, mergedAmb := sanitizeUpstreamModelTimePricingWithConflicts(map[string]*ChannelTimePricing{
+			rawUnicodeModel: schedA,
+			asciiModel:      schedA,
+		})
+		require.Empty(t, mergedAmb)
+		require.Len(t, merged, 1)
+		require.NotNil(t, merged[asciiModel])
+
+		// Conflicting schedules in sanitizeUpstreamModelTimePricingWithConflicts are dropped and flagged ambiguous.
+		conflicted, confAmb := sanitizeUpstreamModelTimePricingWithConflicts(map[string]*ChannelTimePricing{
+			rawUnicodeModel: schedA,
+			asciiModel:      schedB,
+		})
+		require.Nil(t, conflicted)
+		require.Equal(t, []string{asciiModel}, confAmb)
+
+		// Within a single plaza group: identical merges, conflicting preserves ambiguity.
+		groupsIdentical := []upstreamModelPlazaGroup{{
+			Platform: PlatformOpenAI,
+			Models: []upstreamModelPlazaModel{
+				{Name: rawUnicodeModel, Platform: PlatformOpenAI, TimePricing: schedA},
+				{Name: asciiModel, Platform: PlatformOpenAI, TimePricing: schedA},
+			},
+		}}
+		matched, _, ambModels, _, _, isAmb := extractTimePricingFromPlazaGroups(groupsIdentical, PlatformOpenAI, 0, false, nil)
+		require.False(t, isAmb)
+		require.Empty(t, ambModels)
+		require.Len(t, matched, 1)
+		require.NotNil(t, matched[asciiModel])
+
+		groupsConflicting := []upstreamModelPlazaGroup{{
+			Platform: PlatformOpenAI,
+			Models: []upstreamModelPlazaModel{
+				{Name: rawUnicodeModel, Platform: PlatformOpenAI, TimePricing: schedA},
+				{Name: asciiModel, Platform: PlatformOpenAI, TimePricing: schedB},
+			},
+		}}
+		matched2, _, ambModels2, _, _, isAmb2 := extractTimePricingFromPlazaGroups(groupsConflicting, PlatformOpenAI, 0, false, nil)
+		require.True(t, isAmb2)
+		require.Equal(t, []string{asciiModel}, ambModels2)
+		require.Empty(t, matched2)
+	})
 }
