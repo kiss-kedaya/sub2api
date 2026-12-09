@@ -177,8 +177,18 @@ func ResolveValidKeyHash(storedHash, plaintextKey string) (string, bool) {
 	return "", false
 }
 
-// applyTxTimeouts configures transaction-local lock and statement timeouts.
-func applyTxTimeouts(ctx context.Context, tx *sql.Tx, lockTimeout, stmtTimeout time.Duration) error {
+// applyTxSessionSettings pins transaction-local search_path to the validated
+// schema (so PostgreSQL triggers such as enqueue_api_key_auth_cache_invalidation
+// and enqueue_live_balance_adjustment stay scoped to --schema) and configures
+// transaction-local lock and statement timeouts.
+func applyTxSessionSettings(ctx context.Context, tx *sql.Tx, schema string, lockTimeout, stmtTimeout time.Duration) error {
+	resolvedSchema, err := ResolveSchema(schema)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL search_path = %s, pg_catalog`, quotePGIdent(resolvedSchema))); err != nil {
+		return fmt.Errorf("set local search_path: %w", err)
+	}
 	if lockTimeout <= 0 {
 		lockTimeout = DefaultLockTimeout
 	}

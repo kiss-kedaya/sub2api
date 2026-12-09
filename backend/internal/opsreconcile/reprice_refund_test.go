@@ -81,6 +81,8 @@ func TestPlanRateHistoryCollapse_HalfOpenBoundaryAndPrevEqualTo(t *testing.T) {
 }
 
 func expectRepriceTimeouts(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(`SET LOCAL search_path = "public", pg_catalog`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT set_config\('lock_timeout'`).
 		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("5000ms"))
 	mock.ExpectQuery(`SELECT set_config\('statement_timeout'`).

@@ -35,7 +35,7 @@ export REDIS_TLS="false"
 
 - `--run-id` is strictly validated against `^[a-z0-9_]{1,40}$`.
 - PostgreSQL enforces a 63-byte identifier limit (`NAMEDATALEN - 1`), so keep `--run-id` at `<= 39` chars for `reprice-refund` (`ops_refund_<run_id>_rate_history`) and `<= 38` chars for `merge-group` (`ops_merge_<run_id>_account_groups`).
-- `--schema` defaults to `public` and is strictly validated against `^[a-z_][a-z0-9_]{0,62}$`. Every backup table, application table, and `to_regclass(...)` call is qualified as `"<schema>"."<table>"`.
+- `--schema` defaults to `public` and is strictly validated against `^[a-z_][a-z0-9_]{0,62}$`. Every backup table, application table, and `to_regclass(...)` call is qualified as `"<schema>"."<table>"`, and every transaction executes `SET LOCAL search_path = "<schema>", pg_catalog` right after `BEGIN` so PostgreSQL triggers (such as auth-cache and live-balance outbox triggers) remain scoped to the pinned schema.
 - Always use a fresh, descriptive `--run-id` per incident (e.g., `20260601_grp101_ratefix`).
 
 ---
@@ -132,29 +132,29 @@ When `REDIS_ADDR` / `--redis-addr` is configured (skipped during `--dry-run`; ne
 
 ### Scope & Safety Guards
 
-- Locks `groups WHERE id IN (source, target) ORDER BY id FOR UPDATE`; verifies both exist, neither is soft-deleted, `source != target`, and both share the same `platform` (unless `--allow-cross-platform` is set).
-- When the target group has `subscription_type = 'subscription'`, preflight verifies all non-team migrated key owners hold an active target subscription (`status = 'active' AND deleted_at IS NULL AND expires_at > NOW()`) and aborts early if any lack coverage (preventing `403 SUBSCRIPTION_NOT_FOUND` after merge).
+- Locks `groups WHERE id IN (source, target) ORDER BY id FOR UPDATE`; verifies both exist, neither is soft-deleted, target group has `status = 'active'` (a disabled source may still merge into an active target), `source != target`, and both share the same `platform` (unless `--allow-cross-platform` is set).
+- When the target group has `subscription_type = 'subscription'`, preflight rejects any active team-scoped migrated keys (`team_id IS NOT NULL`, preventing `403 TEAM_SUBSCRIPTION_NOT_SUPPORTED`) and verifies all non-team migrated key owners hold an active target subscription (`status = 'active' AND deleted_at IS NULL AND expires_at > NOW()`, preventing `403 SUBSCRIPTION_NOT_FOUND`).
 - Creates idempotent backup tables in the pinned schema:
   - `ops_merge_<run_id>_meta` (including `redis_apply_synced_at` / `redis_rollback_synced_at`)
   - `ops_merge_<run_id>_api_keys`
   - `ops_merge_<run_id>_routes`
-  - `ops_merge_<run_id>_allowed`
+  - `ops_merge_<run_id>_allowed` (records `target_existed` and `target_created_at` from `INSERT ... RETURNING`)
   - `ops_merge_<run_id>_account_groups`
   - `ops_merge_<run_id>_group`
-- Migrates active `api_keys.group_id` from `source` to `target` (existing DB trigger enqueues auth cache invalidations).
+- Validates directly-bound active keys do not carry malformed non-empty `key_hash` values (which would fail the `auth_cache_invalidation_outbox` 64-hex CHECK inside the DB trigger), then migrates active `api_keys.group_id` from `source` to `target`.
 - Deduplicates active `api_key_group_routes` across all 3 cases while keeping unrelated group routes completely untouched:
   1. **Non-overlapping (`target` absent)**: `UPDATE group_id = target` in-place (preserves `position`).
   2. **Overlapping with `pos(target) < pos(source)`**: `DELETE` source row (keeps earlier `target` position).
   3. **Overlapping with `pos(source) < pos(target)`**: `DELETE` later target row first, then `UPDATE` source row `group_id = target` (keeps earlier `source` position).
 - Cleans stale `source` routes on soft-deleted keys.
 - Validates every route-only migrated active key resolves a valid `^[0-9a-f]{64}$` hash (falling back to `sha256(key)` if stored `key_hash` is empty/malformed, or aborting preflight with the offending `api_key_id` if neither is valid), then enqueues into `auth_cache_invalidation_outbox`.
-- Migrates `user_allowed_groups` (`INSERT ... ON CONFLICT DO NOTHING`, then `DELETE` source rows; records `target_existed` in backup for exact rollback).
+- Migrates `user_allowed_groups` (`INSERT ... ON CONFLICT DO NOTHING RETURNING user_id, created_at`, recording `target_existed = FALSE` and `target_created_at` for newly inserted target grants, then `DELETE` source rows).
 - With `--delete-source` (executed only after all pre-delete invariants pass):
   - Backs up and detaches `account_groups WHERE group_id = source`.
   - Soft-deletes `composite_model_routes` and the source row in `groups` (`deleted_at = NOW()`).
   - Enqueues `group_changed` in `scheduler_outbox`.
   - **Never modifies `accounts`** and asserts active `accounts` count is unchanged.
-- **Rollback drift guard**: `--rollback` locks affected `api_keys` and verifies current `api_keys.group_id` and `api_key_group_routes` still match expected post-merge state before reverting; aborts (`ErrRollbackDrift`) on post-merge user edits rather than silently overwriting or dropping rows.
+- **Rollback drift guard**: `--rollback` locks both groups (aborting with `ErrRollbackDrift` if `delete_source = false` and source was independently soft-deleted after the merge) and all affected `api_keys`, verifying current `api_keys.group_id`, `api_key_group_routes`, and newly granted `user_allowed_groups` (`created_at` identity) still match expected post-merge state before reverting.
 
 ### Mandatory Invariant Assertions
 

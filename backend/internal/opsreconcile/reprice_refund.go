@@ -398,7 +398,7 @@ func runRepriceRefundApply(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := applyTxTimeouts(ctx, tx, opts.LockTimeout, opts.StatementTimeout); err != nil {
+	if err := applyTxSessionSettings(ctx, tx, tables.Schema, opts.LockTimeout, opts.StatementTimeout); err != nil {
 		return nil, err
 	}
 
@@ -898,7 +898,7 @@ func runRepriceRefundRollback(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := applyTxTimeouts(ctx, tx, opts.LockTimeout, opts.StatementTimeout); err != nil {
+	if err := applyTxSessionSettings(ctx, tx, tables.Schema, opts.LockTimeout, opts.StatementTimeout); err != nil {
 		return nil, err
 	}
 
@@ -1272,7 +1272,7 @@ func runRepriceRefundSyncRedisOnly(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := applyTxTimeouts(ctx, tx, opts.LockTimeout, opts.StatementTimeout); err != nil {
+	if err := applyTxSessionSettings(ctx, tx, tables.Schema, opts.LockTimeout, opts.StatementTimeout); err != nil {
 		return nil, err
 	}
 

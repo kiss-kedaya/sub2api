@@ -139,6 +139,8 @@ func TestCLI_RepriceRefundEnvFallbackSchemaAndJSONOutput(t *testing.T) {
 	require.NoError(t, err)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL search_path = "custom_app", pg_catalog`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT set_config\('lock_timeout'`).
 		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("5000ms"))
 	mock.ExpectQuery(`SELECT set_config\('statement_timeout'`).
@@ -207,6 +209,8 @@ func TestCLI_MergeGroupApplyWithRedisSync(t *testing.T) {
 
 	runID := "cli_mg_01"
 	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL search_path = "public", pg_catalog`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT set_config\('lock_timeout'`).
 		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("5000ms"))
 	mock.ExpectQuery(`SELECT set_config\('statement_timeout'`).
@@ -303,4 +307,53 @@ func TestCLI_RedisTransportSecurityAndTLSConfig(t *testing.T) {
 	}, &stdout, &stderr)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "plaintext")
+
+	// CLI end-to-end: --dry-run skips Redis transport validation (never connects to Redis).
+	dryDB, dryMock, err := sqlmock.New()
+	require.NoError(t, err)
+	dryMock.ExpectBegin()
+	dryMock.ExpectExec(`SET LOCAL search_path = "public", pg_catalog`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	dryMock.ExpectQuery(`SELECT set_config\('lock_timeout'`).
+		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("5000ms"))
+	dryMock.ExpectQuery(`SELECT set_config\('statement_timeout'`).
+		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("60000ms"))
+	dryMock.ExpectQuery(`FROM "public"\."usage_logs" ul`).
+		WillReturnRows(sqlmock.NewRows([]string{"total", "eligible", "sub", "team", "bonus", "subsite", "nonpos"}).
+			AddRow(int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), int64(0)))
+	dryMock.ExpectQuery(`SELECT to_regclass\(\$1\) IS NOT NULL`).
+		WithArgs(`"public"."ops_refund_dry_skip_redis_meta"`).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	dryMock.ExpectRollback()
+
+	stdout.Reset()
+	stderr.Reset()
+	err = runCLI(context.Background(), []string{
+		"reprice-refund",
+		"--dsn", "postgres://127.0.0.1:5432/sub2api",
+		"--run-id", "dry_skip_redis",
+		"--group-id", "101",
+		"--from-rate", "2.0",
+		"--to-rate", "1.0",
+		"--since", "2026-06-01T00:00:00Z",
+		"--until", "2026-06-01T01:00:00Z",
+	}, cliDeps{
+		openDB: func(string) (*sql.DB, error) { return dryDB, nil },
+		openRedis: func(string, string, int, bool) (redis.UniversalClient, error) {
+			t.Fatal("dry-run must not open Redis")
+			return nil, nil
+		},
+		getenv: func(k string) string {
+			switch k {
+			case "REDIS_ADDR":
+				return "redis.example.com:6379"
+			case "REDIS_PASSWORD":
+				return "secret"
+			default:
+				return ""
+			}
+		},
+	}, &stdout, &stderr)
+	require.NoError(t, err)
+	require.NoError(t, dryMock.ExpectationsWereMet())
 }

@@ -443,7 +443,7 @@ func runMergeGroupApply(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := applyTxTimeouts(ctx, tx, opts.LockTimeout, opts.StatementTimeout); err != nil {
+	if err := applyTxSessionSettings(ctx, tx, tables.Schema, opts.LockTimeout, opts.StatementTimeout); err != nil {
 		return nil, err
 	}
 
@@ -572,7 +572,13 @@ func runMergeGroupApply(
 		return nil, fmt.Errorf("snapshot other-group routes signature: %w", err)
 	}
 
-	// 7. Backup & migrate active api_keys.group_id = source -> target.
+	// 7. Preflight directly-bound active keys for malformed non-empty key_hash
+	// (the DB trigger prefers non-empty key_hash and would abort on
+	// auth_cache_invalidation_outbox's 64-hex CHECK), then backup & migrate.
+	if err := verifyDirectBoundKeysHaveValidTriggerHash(ctx, tx, app, opts.SourceGroupID); err != nil {
+		return nil, err
+	}
+
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
@@ -689,6 +695,8 @@ func runMergeGroupApply(
 	report.RouteStats.SourceUpdatedToTarget, _ = res.RowsAffected()
 
 	// 9. Backup & migrate user_allowed_groups (ON CONFLICT DO NOTHING + delete source).
+	// Default target_existed = TRUE and flip to FALSE with the exact target_created_at
+	// only for rows actually inserted by this merge's RETURNING clause (race-free).
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
@@ -696,16 +704,12 @@ func runMergeGroupApply(
 			SELECT uag.user_id,
 			       uag.group_id,
 			       uag.created_at,
-			       EXISTS (
-			           SELECT 1 FROM %s t
-			           WHERE t.user_id = uag.user_id AND t.group_id = $2
-			       )
+			       TRUE
 			FROM %s uag
 			WHERE uag.group_id = $1
 			ORDER BY uag.user_id
-			ON CONFLICT (user_id, group_id) DO NOTHING`, tables.Allowed, app.allowed, app.allowed),
+			ON CONFLICT (user_id, group_id) DO NOTHING`, tables.Allowed, app.allowed),
 		opts.SourceGroupID,
-		opts.TargetGroupID,
 	); err != nil {
 		return nil, fmt.Errorf("backup user_allowed_groups: %w", err)
 	}
@@ -713,10 +717,18 @@ func runMergeGroupApply(
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			INSERT INTO %s (user_id, group_id)
-			SELECT user_id, $1
-			FROM %s
-			ON CONFLICT (user_id, group_id) DO NOTHING`, app.allowed, tables.Allowed),
+			WITH inserted AS (
+				INSERT INTO %s (user_id, group_id)
+				SELECT user_id, $1
+				FROM %s
+				ON CONFLICT (user_id, group_id) DO NOTHING
+				RETURNING user_id, created_at
+			)
+			UPDATE %s b
+			SET target_existed = FALSE,
+			    target_created_at = i.created_at
+			FROM inserted i
+			WHERE b.user_id = i.user_id`, app.allowed, tables.Allowed, tables.Allowed),
 		opts.TargetGroupID,
 	); err != nil {
 		return nil, fmt.Errorf("insert target user_allowed_groups: %w", err)
@@ -824,7 +836,7 @@ func runMergeGroupRollback(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := applyTxTimeouts(ctx, tx, opts.LockTimeout, opts.StatementTimeout); err != nil {
+	if err := applyTxSessionSettings(ctx, tx, tables.Schema, opts.LockTimeout, opts.StatementTimeout); err != nil {
 		return nil, err
 	}
 
@@ -869,14 +881,10 @@ func runMergeGroupRollback(
 	report.TargetPlatform = tgtPlatform
 	report.DeleteSource = deleteSource
 
-	// Lock both groups and all affected api_keys in deterministic ORDER BY id FOR UPDATE.
-	if err := lockRowsByOrderedQuery(
-		ctx,
-		tx,
-		fmt.Sprintf(`SELECT id FROM %s WHERE id IN ($1, $2) ORDER BY id FOR UPDATE`, app.groups),
-		srcID, tgtID,
-	); err != nil {
-		return nil, fmt.Errorf("lock groups for rollback: %w", err)
+	// Lock both groups (and verify source was not independently soft-deleted when
+	// delete_source=false), plus all affected api_keys, in deterministic ORDER BY id FOR UPDATE.
+	if err := lockGroupsForRollback(ctx, tx, app.groups, srcID, tgtID, deleteSource, opts.RunID); err != nil {
+		return nil, err
 	}
 	if err := lockRowsByOrderedQuery(
 		ctx,
@@ -951,6 +959,29 @@ func runMergeGroupRollback(
 		return nil, fmt.Errorf("%w: %d api_key_group_routes rows drifted after merge %q", ErrRollbackDrift, routeDrift, opts.RunID)
 	}
 
+	// Verify newly granted target user_allowed_groups rows were not revoked or
+	// deleted-and-recreated after the merge (comparing exact target_created_at).
+	var allowedDrift int64
+	if err := tx.QueryRowContext(
+		ctx,
+		fmt.Sprintf(`
+			SELECT COUNT(*)::bigint
+			FROM %s b
+			LEFT JOIN %s uag
+			  ON uag.user_id = b.user_id AND uag.group_id = $1
+			WHERE b.target_existed = FALSE
+			  AND (
+			      uag.user_id IS NULL
+			      OR uag.created_at IS DISTINCT FROM b.target_created_at
+			  )`, tables.Allowed, app.allowed),
+		tgtID,
+	).Scan(&allowedDrift); err != nil {
+		return nil, fmt.Errorf("verify user_allowed_groups rollback drift: %w", err)
+	}
+	if allowedDrift > 0 {
+		return nil, fmt.Errorf("%w: %d user_allowed_groups target grants were modified or replaced after merge %q", ErrRollbackDrift, allowedDrift, opts.RunID)
+	}
+
 	// Validate route-only active keys still have resolvable 64-hex hashes for outbox invalidation.
 	if err := verifyRouteOnlyKeysHaveValidHash(ctx, tx, app, tables); err != nil {
 		return nil, err
@@ -1016,7 +1047,8 @@ func runMergeGroupRollback(
 		}
 	}
 
-	// 2. Restore user_allowed_groups (remove newly added target entries, re-insert source entries).
+	// 2. Restore user_allowed_groups (remove ONLY matching grants inserted by this
+	// merge, then re-insert source entries).
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
@@ -1024,7 +1056,8 @@ func runMergeGroupRollback(
 			USING %s b
 			WHERE uag.user_id = b.user_id
 			  AND uag.group_id = $1
-			  AND b.target_existed = FALSE`, app.allowed, tables.Allowed),
+			  AND b.target_existed = FALSE
+			  AND uag.created_at = b.target_created_at`, app.allowed, tables.Allowed),
 		tgtID,
 	); err != nil {
 		return nil, fmt.Errorf("remove newly migrated target user_allowed_groups: %w", err)
@@ -1154,7 +1187,7 @@ func runMergeGroupSyncRedisOnly(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := applyTxTimeouts(ctx, tx, opts.LockTimeout, opts.StatementTimeout); err != nil {
+	if err := applyTxSessionSettings(ctx, tx, tables.Schema, opts.LockTimeout, opts.StatementTimeout); err != nil {
 		return nil, err
 	}
 
@@ -1178,6 +1211,12 @@ func runMergeGroupSyncRedisOnly(
 		opts.RunID,
 	).Scan(&srcID, &tgtID, &status, &applySyncedAt, &rollbackSyncedAt); err != nil {
 		return nil, fmt.Errorf("load merge metadata for Redis sync: %w", err)
+	}
+	if opts.SourceGroupID > 0 && opts.SourceGroupID != srcID {
+		return nil, fmt.Errorf("run_id %q source_group_id is %d, not %d", opts.RunID, srcID, opts.SourceGroupID)
+	}
+	if opts.TargetGroupID > 0 && opts.TargetGroupID != tgtID {
+		return nil, fmt.Errorf("run_id %q target_group_id is %d, not %d", opts.RunID, tgtID, opts.TargetGroupID)
 	}
 	report.SourceGroupID = srcID
 	report.TargetGroupID = tgtID
@@ -1231,6 +1270,30 @@ func markMergeRedisSynced(ctx context.Context, db *sql.DB, metaTable, column, ru
 		runID,
 	)
 	return err
+}
+
+func verifyDirectBoundKeysHaveValidTriggerHash(ctx context.Context, tx *sql.Tx, app mergeAppTables, sourceGroupID int64) error {
+	var badKeyID int64
+	err := tx.QueryRowContext(
+		ctx,
+		fmt.Sprintf(`
+			SELECT k.id
+			FROM %s k
+			WHERE k.group_id = $1
+			  AND k.deleted_at IS NULL
+			  AND NULLIF(k.key_hash, '') IS NOT NULL
+			  AND NOT (lower(k.key_hash) ~ '^[0-9a-f]{64}$')
+			ORDER BY k.id
+			LIMIT 1`, app.apiKeys),
+		sourceGroupID,
+	).Scan(&badKeyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("preflight validate direct api_key hashes: %w", err)
+	}
+	return fmt.Errorf("active api_key %d bound to source group %d has malformed non-empty key_hash (trigger requires ^[0-9a-f]{64}$)", badKeyID, sourceGroupID)
 }
 
 func verifyRouteOnlyKeysHaveValidHash(ctx context.Context, tx *sql.Tx, app mergeAppTables, tables MergeTableNames) error {
@@ -1319,6 +1382,7 @@ func createMergeBackupTables(ctx context.Context, tx *sql.Tx, tables MergeTableN
 				group_id BIGINT NOT NULL,
 				created_at TIMESTAMPTZ NOT NULL,
 				target_existed BOOLEAN NOT NULL DEFAULT FALSE,
+				target_created_at TIMESTAMPTZ NULL,
 				PRIMARY KEY (user_id, group_id)
 			)`, tables.Allowed),
 		fmt.Sprintf(`
@@ -1401,11 +1465,57 @@ func lockAndValidateMergeGroups(
 	if tgt.DeletedAt.Valid {
 		return src, tgt, fmt.Errorf("target group %d is soft-deleted", targetGroupID)
 	}
+	if !strings.EqualFold(tgt.Status, service.StatusActive) {
+		return src, tgt, fmt.Errorf("target group %d status is %q (expected active)", targetGroupID, tgt.Status)
+	}
 	if !allowCrossPlatform && !strings.EqualFold(src.Platform, tgt.Platform) {
 		return src, tgt, fmt.Errorf("platform mismatch: source group %d is %q, target group %d is %q (pass --allow-cross-platform to override)",
 			sourceGroupID, src.Platform, targetGroupID, tgt.Platform)
 	}
 	return src, tgt, nil
+}
+
+func lockGroupsForRollback(
+	ctx context.Context,
+	tx *sql.Tx,
+	groupsTable string,
+	srcID, tgtID int64,
+	deleteSource bool,
+	runID string,
+) error {
+	rows, err := tx.QueryContext(
+		ctx,
+		fmt.Sprintf(`SELECT id, deleted_at FROM %s WHERE id IN ($1, $2) ORDER BY id FOR UPDATE`, groupsTable),
+		srcID, tgtID,
+	)
+	if err != nil {
+		return fmt.Errorf("lock groups for rollback: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var foundSrc bool
+	var srcDeletedAt sql.NullTime
+	for rows.Next() {
+		var id int64
+		var del sql.NullTime
+		if err := rows.Scan(&id, &del); err != nil {
+			return fmt.Errorf("scan group for rollback: %w", err)
+		}
+		if id == srcID {
+			foundSrc = true
+			srcDeletedAt = del
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate groups for rollback: %w", err)
+	}
+	if !foundSrc {
+		return fmt.Errorf("%w: source group %d no longer exists", ErrRollbackDrift, srcID)
+	}
+	if !deleteSource && srcDeletedAt.Valid {
+		return fmt.Errorf("%w: source group %d was soft-deleted after merge %q", ErrRollbackDrift, srcID, runID)
+	}
+	return nil
 }
 
 func verifyTargetSubscriptionCoverage(
@@ -1414,34 +1524,52 @@ func verifyTargetSubscriptionCoverage(
 	app mergeAppTables,
 	sourceGroupID, targetGroupID int64,
 ) error {
-	var missingOwners, sampleUserID int64
+	var teamKeys, sampleTeamKeyID, missingOwners, sampleUserID int64
 	if err := tx.QueryRowContext(
 		ctx,
 		fmt.Sprintf(`
-			SELECT COUNT(DISTINCT k.user_id)::bigint,
-			       COALESCE(MIN(k.user_id), 0)::bigint
+			SELECT
+				COUNT(*) FILTER (WHERE k.team_id IS NOT NULL)::bigint AS team_keys,
+				COALESCE(MIN(k.id) FILTER (WHERE k.team_id IS NOT NULL), 0)::bigint AS sample_team_key_id,
+				COUNT(DISTINCT k.user_id) FILTER (
+					WHERE k.team_id IS NULL
+					  AND NOT EXISTS (
+					      SELECT 1 FROM %s us
+					      WHERE us.user_id = k.user_id
+					        AND us.group_id = $2
+					        AND us.deleted_at IS NULL
+					        AND us.status = 'active'
+					        AND us.expires_at > NOW()
+					  )
+				)::bigint AS missing_owners,
+				COALESCE(MIN(k.user_id) FILTER (
+					WHERE k.team_id IS NULL
+					  AND NOT EXISTS (
+					      SELECT 1 FROM %s us
+					      WHERE us.user_id = k.user_id
+					        AND us.group_id = $2
+					        AND us.deleted_at IS NULL
+					        AND us.status = 'active'
+					        AND us.expires_at > NOW()
+					  )
+				), 0)::bigint AS sample_missing_user_id
 			FROM %s k
 			WHERE k.deleted_at IS NULL
-			  AND k.team_id IS NULL
 			  AND (
 			      k.group_id = $1
 			      OR EXISTS (
 			          SELECT 1 FROM %s r
 			          WHERE r.api_key_id = k.id AND r.group_id = $1
 			      )
-			  )
-			  AND NOT EXISTS (
-			      SELECT 1 FROM %s us
-			      WHERE us.user_id = k.user_id
-			        AND us.group_id = $2
-			        AND us.deleted_at IS NULL
-			        AND us.status = 'active'
-			        AND us.expires_at > NOW()
-			  )`, app.apiKeys, app.routes, app.userSubscriptions),
+			  )`, app.userSubscriptions, app.userSubscriptions, app.apiKeys, app.routes),
 		sourceGroupID,
 		targetGroupID,
-	).Scan(&missingOwners, &sampleUserID); err != nil {
+	).Scan(&teamKeys, &sampleTeamKeyID, &missingOwners, &sampleUserID); err != nil {
 		return fmt.Errorf("preflight verify target subscription coverage: %w", err)
+	}
+	if teamKeys > 0 {
+		return fmt.Errorf("target group %d has subscription_type='subscription', but %d active team-scoped migrated key(s) cannot use subscription groups (first key_id=%d); migrate team keys separately to prevent 403 TEAM_SUBSCRIPTION_NOT_SUPPORTED",
+			targetGroupID, teamKeys, sampleTeamKeyID)
 	}
 	if missingOwners > 0 {
 		return fmt.Errorf("target group %d has subscription_type='subscription', but %d non-team migrated key owner(s) lack an active subscription on target group (first missing user_id=%d); assign target subscriptions before merging to prevent 403 SUBSCRIPTION_NOT_FOUND",

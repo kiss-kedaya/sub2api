@@ -236,8 +236,10 @@ func resolveCommonFlags(fs *flag.FlagSet, cf *commonFlags, getenv func(string) s
 	if mode == opsreconcile.ModeSyncRedisOnly && strings.TrimSpace(cf.redisAddr) == "" {
 		return "", errors.New("--sync-redis-only requires --redis-addr (or OPS_RECONCILE_REDIS_ADDR / REDIS_ADDR)")
 	}
-	if err := validateRedisTransportSecurity(cf.redisAddr, cf.redisPassword, cf.redisTLS, cf.redisAllowPlaintext); err != nil {
-		return "", err
+	if mode != opsreconcile.ModeDryRun {
+		if err := validateRedisTransportSecurity(cf.redisAddr, cf.redisPassword, cf.redisTLS, cf.redisAllowPlaintext); err != nil {
+			return "", err
+		}
 	}
 	return mode, nil
 }
