@@ -635,6 +635,7 @@ const requestTypeOptions = computed<SelectOption[]>(() => [
   { value: 'sync', label: t('usage.sync'), icon: 'i-lucide-arrow-left-right' },
   { value: 'cyber', label: t('usage.cyber'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
   { value: 'claude_refusal', label: t('usage.claudeRefusal'), icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
+  { value: 'upstream_zero_output', label: t('usage.upstreamZeroOutput'), icon: 'i-lucide-alert-triangle', iconClass: 'text-orange-500' },
 ])
 const compactionOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('usage.allCompactionTypes'), icon: 'i-lucide-layers' },
@@ -1151,6 +1152,7 @@ const getRequestTypeExportText = (log: UsageLog): string => {
   const requestType = resolveUsageRequestType(log)
   if (requestType === 'cyber') return 'Cyber'
   if (requestType === 'claude_refusal') return 'Claude policy refusal'
+  if (requestType === 'upstream_zero_output') return 'Upstream zero output'
   if (requestType === 'live') return 'Live'
   if (requestType === 'ws_v2') return 'WS'
   if (requestType === 'stream') return 'Stream'

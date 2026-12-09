@@ -577,6 +577,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			}
 			base := &OpenAIForwardResult{
 				RequestID:                     requestID,
+				UpstreamHeaders:               resp.Header,
 				Usage:                         usage,
 				Model:                         originalModel,
 				BillingModel:                  billingModel,
@@ -604,6 +605,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			// sent; nothing is written to a client that is no longer there.
 			base := &OpenAIForwardResult{
 				RequestID:                     requestID,
+				UpstreamHeaders:               resp.Header,
 				Model:                         originalModel,
 				BillingModel:                  billingModel,
 				UpstreamModel:                 upstreamModel,
@@ -701,6 +703,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 
 	result := &OpenAIForwardResult{
 		RequestID:                     requestID,
+		UpstreamHeaders:               resp.Header,
 		Usage:                         usage,
 		Model:                         originalModel,
 		BillingModel:                  billingModel,
@@ -866,6 +869,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	resultWithUsage := func() *OpenAIForwardResult {
 		out := &OpenAIForwardResult{
 			RequestID:                     requestID,
+			UpstreamHeaders:               resp.Header,
 			Usage:                         usage,
 			Model:                         originalModel,
 			BillingModel:                  billingModel,

@@ -877,7 +877,8 @@ const requestTypeOptions = ref<SelectOption[]>([
   { value: 'stream', label: t('usage.stream'), icon: 'i-lucide-waves' },
   { value: 'sync', label: t('usage.sync'), icon: 'i-lucide-arrow-left-right' },
   { value: 'cyber', label: t('usage.cyber'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
-  { value: 'claude_refusal', label: t('usage.claudeRefusal'), icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' }
+  { value: 'claude_refusal', label: t('usage.claudeRefusal'), icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
+  { value: 'upstream_zero_output', label: t('usage.upstreamZeroOutput'), icon: 'i-lucide-alert-triangle', iconClass: 'text-orange-500' }
 ])
 
 const compactionOptions = ref<SelectOption[]>([

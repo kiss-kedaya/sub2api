@@ -744,6 +744,9 @@ type ForwardResult struct {
 	FixedToolBilling          bool // tool surcharges use DeepSeek tool pricing & tool multiplier; model tokens retain their multiplier
 	AudioUsage                *AudioUsage
 	OCRPages                  int
+	// noOutputExpected 标记天然无文本输出 token 的非生成类动作（如 Gemini countTokens / embedContent），
+	// 防止其被归类为 RequestTypeUpstreamZeroOutput。
+	noOutputExpected bool
 }
 
 // GatewayFailureStage identifies which request stage failed. The zero value is

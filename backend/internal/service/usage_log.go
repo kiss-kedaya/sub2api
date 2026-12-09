@@ -14,18 +14,19 @@ const (
 type RequestType int16
 
 const (
-	RequestTypeUnknown       RequestType = 0
-	RequestTypeSync          RequestType = 1
-	RequestTypeStream        RequestType = 2
-	RequestTypeWSV2          RequestType = 3
-	RequestTypeCyberBlocked  RequestType = 4 // cyber_policy 命中（透传但被上游安全策略拒绝）
-	RequestTypeLive          RequestType = 5
-	RequestTypeClaudeRefusal RequestType = 6 // Claude 以 stop_reason=refusal 结束（违规拒答，上游照常收费，只打类型标记）
+	RequestTypeUnknown            RequestType = 0
+	RequestTypeSync               RequestType = 1
+	RequestTypeStream             RequestType = 2
+	RequestTypeWSV2               RequestType = 3
+	RequestTypeCyberBlocked       RequestType = 4 // cyber_policy 命中（透传但被上游安全策略拒绝）
+	RequestTypeLive               RequestType = 5
+	RequestTypeClaudeRefusal      RequestType = 6 // Claude 以 stop_reason=refusal 结束（违规拒答，上游照常收费，只打类型标记）
+	RequestTypeUpstreamZeroOutput RequestType = 7 // 上游已受理（存在 upstream_request_id）但最终零输出且非拒答/非客户端断开（照常收费，只打类型标记）
 )
 
 func (t RequestType) IsValid() bool {
 	switch t {
-	case RequestTypeUnknown, RequestTypeSync, RequestTypeStream, RequestTypeWSV2, RequestTypeCyberBlocked, RequestTypeLive, RequestTypeClaudeRefusal:
+	case RequestTypeUnknown, RequestTypeSync, RequestTypeStream, RequestTypeWSV2, RequestTypeCyberBlocked, RequestTypeLive, RequestTypeClaudeRefusal, RequestTypeUpstreamZeroOutput:
 		return true
 	default:
 		return false
@@ -53,6 +54,8 @@ func (t RequestType) String() string {
 		return "live"
 	case RequestTypeClaudeRefusal:
 		return "claude_refusal"
+	case RequestTypeUpstreamZeroOutput:
+		return "upstream_zero_output"
 	default:
 		return "unknown"
 	}
@@ -78,8 +81,10 @@ func ParseUsageRequestType(value string) (RequestType, error) {
 		return RequestTypeLive, nil
 	case "claude_refusal":
 		return RequestTypeClaudeRefusal, nil
+	case "upstream_zero_output":
+		return RequestTypeUpstreamZeroOutput, nil
 	default:
-		return RequestTypeUnknown, fmt.Errorf("invalid request_type, allowed values: unknown, sync, stream, ws_v2, cyber, live, claude_refusal")
+		return RequestTypeUnknown, fmt.Errorf("invalid request_type, allowed values: unknown, sync, stream, ws_v2, cyber, live, claude_refusal, upstream_zero_output")
 	}
 }
 
@@ -265,4 +270,74 @@ func (u *UsageLog) SyncRequestTypeAndLegacyFields() {
 	requestType := u.EffectiveRequestType()
 	u.RequestType = requestType
 	u.Stream, u.OpenAIWSMode = ApplyLegacyRequestFields(requestType, u.Stream, u.OpenAIWSMode)
+}
+
+// usageLogRequestTypeInput 汇总落库前判定 usage_logs.request_type 所需的全部信号。
+// 统一由 resolveUsageLogRequestType 判定，避免在多条网关计费路径里分散拷贝 if 判断。
+type usageLogRequestTypeInput struct {
+	CurrentType              RequestType
+	Stream                   bool
+	OpenAIWSMode             bool
+	ClaudeRefusal            bool
+	ClientDisconnect         bool
+	NonBillableUpstreamError bool
+	OutputTokens             int
+	UpstreamRequestID        string
+	// HasNonTokenOutput 标记本次请求属于天然无文本 output_tokens 的非文本/非生成类调用
+	// （如图片/视频/音频/OCR/独立工具/向量嵌入/显式缓存存储/countTokens），不归类为上游零输出。
+	HasNonTokenOutput bool
+}
+
+// resolveUsageLogRequestType 在计费落库前统一判定 usageLog.RequestType：
+//  1. 已显式归类为 CyberBlocked(4) / Live(5) / WSV2(3) 时保持不变；
+//  2. Claude 违规拒答（type=6）优先于上游零输出（type=7），避免拒答被覆写；
+//  3. 仅当有效类型为 Sync(1) 或 Stream(2)，且上游已受理（upstream_request_id 非空）、
+//     output_tokens==0、非拒答、非客户端断开、非免扣上游错误且非天然无文本输出类型时，
+//     归类为 RequestTypeUpstreamZeroOutput(7)；
+//  4. 其余场景保持 CurrentType 原值（正常 Sync/Stream 继续在落库时由 legacy 字段推导，
+//     保证既有用量行语义不变）。
+func resolveUsageLogRequestType(in usageLogRequestTypeInput) RequestType {
+	current := in.CurrentType.Normalize()
+	if current == RequestTypeCyberBlocked || current == RequestTypeLive || current == RequestTypeWSV2 {
+		return current
+	}
+	if in.ClaudeRefusal || current == RequestTypeClaudeRefusal {
+		return RequestTypeClaudeRefusal
+	}
+	effective := current
+	if effective == RequestTypeUnknown {
+		effective = RequestTypeFromLegacy(in.Stream, in.OpenAIWSMode)
+	}
+	if (effective == RequestTypeSync || effective == RequestTypeStream) &&
+		in.OutputTokens == 0 &&
+		!in.ClientDisconnect &&
+		!in.NonBillableUpstreamError &&
+		!in.HasNonTokenOutput &&
+		strings.TrimSpace(in.UpstreamRequestID) != "" {
+		return RequestTypeUpstreamZeroOutput
+	}
+	return in.CurrentType
+}
+
+func usageLogUpstreamRequestIDValue(ptr *string) string {
+	if ptr == nil {
+		return ""
+	}
+	return strings.TrimSpace(*ptr)
+}
+
+func isZeroOutputByDesignEndpoint(inboundEndpoint, upstreamEndpoint string) bool {
+	for _, raw := range []string{inboundEndpoint, upstreamEndpoint} {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if lower == "" {
+			continue
+		}
+		if strings.Contains(lower, "/embeddings") ||
+			strings.Contains(lower, ":counttokens") ||
+			strings.Contains(lower, ":embedcontent") ||
+			strings.Contains(lower, ":batchembedcontents") {
+			return true
+		}
+	}
+	return false
 }

@@ -60,6 +60,7 @@ const messages: Record<string, string> = {
   'usage.stream': 'Stream',
   'usage.sync': 'Sync',
   'usage.claudeRefusal': 'Claude policy refusal',
+  'usage.upstreamZeroOutput': 'Upstream zero output',
   'usage.nativeCompactionV2': 'Compaction',
   'admin.usage.billingModeToken': 'Token',
   'admin.usage.billingModePerRequest': 'Per request',
@@ -306,6 +307,8 @@ describe('admin UsageTable tooltip', () => {
           { ...baseImageRow, request_id: 'req-refusal-stream', request_type: 'claude_refusal', stream: true, actual_cost: 0, total_cost: 0 },
           { ...baseImageRow, request_id: 'req-refusal-sync', request_type: 'claude_refusal', stream: false, actual_cost: 0, total_cost: 0 },
           { ...baseImageRow, request_id: 'req-cyber', request_type: 'cyber', stream: false },
+          { ...baseImageRow, request_id: 'req-zero-output-sync', request_type: 'upstream_zero_output', stream: false, output_tokens: 0, actual_cost: 0.06, total_cost: 0.06 },
+          { ...baseImageRow, request_id: 'req-zero-output-stream', request_type: 'upstream_zero_output', stream: true, output_tokens: 0, actual_cost: 0.06, total_cost: 0.06 },
         ],
         loading: false,
         columns: [],
@@ -321,7 +324,7 @@ describe('admin UsageTable tooltip', () => {
     })
 
     const badges = wrapper.findAll('[data-testid="request-type-badge"]')
-    expect(badges).toHaveLength(3)
+    expect(badges).toHaveLength(5)
     expect(badges[0].text()).toBe('Claude policy refusal')
     expect(badges[1].text()).toBe('Claude policy refusal')
     expect(badges[0].classes()).toContain('bg-orange-100')
@@ -329,6 +332,13 @@ describe('admin UsageTable tooltip', () => {
     // 与 cyber（红）、unknown/其它类型的颜色区分开
     expect(badges[2].classes()).toContain('bg-red-100')
     expect(badges[2].classes()).not.toContain('bg-orange-100')
+    // upstream_zero_output 无论 stream=false/true 都显示独立标签与琥珀警告徽章，与拒答和 cyber 区分
+    expect(badges[3].text()).toBe('Upstream zero output')
+    expect(badges[4].text()).toBe('Upstream zero output')
+    expect(badges[3].classes()).toContain('bg-amber-100')
+    expect(badges[3].classes()).toContain('ring-1')
+    expect(badges[3].classes()).not.toContain('bg-orange-100')
+    expect(badges[3].classes()).not.toContain('bg-red-100')
   })
 
   it('shows service tier and billing breakdown in cost tooltip', async () => {

@@ -784,6 +784,7 @@ export default {
     compactionOnly: 'Compaction Only',
     cyber: 'Cyber',
     claudeRefusal: 'Claude policy refusal',
+    upstreamZeroOutput: 'Upstream zero output',
     live: 'Live',
     unknown: 'Unknown',
     in: 'In',

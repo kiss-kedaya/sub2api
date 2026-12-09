@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { requestTypeBadgeClass, requestTypeLabelKey } from '../errorBadges'
+import { numericRequestTypeKind, requestTypeBadgeClass, requestTypeLabelKey } from '../errorBadges'
 import { isUsageRequestType, requestTypeToLegacyStream, resolveUsageRequestType } from '../usageRequestType'
 
 describe('usage request type claude_refusal', () => {
@@ -30,5 +30,31 @@ describe('usage request type claude_refusal', () => {
     expect(refusal).not.toBe(requestTypeBadgeClass('cyber'))
     expect(refusal).not.toBe(requestTypeBadgeClass('unknown'))
     expect(refusal).not.toBe(requestTypeBadgeClass('sync'))
+  })
+})
+
+describe('usage request type upstream_zero_output', () => {
+  it('is a known request type and preserves its identity regardless of legacy stream flags', () => {
+    expect(isUsageRequestType('upstream_zero_output')).toBe(true)
+    expect(isUsageRequestType('zero_output')).toBe(false)
+    for (const stream of [true, false]) {
+      expect(resolveUsageRequestType({ request_type: 'upstream_zero_output', stream })).toBe('upstream_zero_output')
+    }
+    expect(numericRequestTypeKind(7, false)).toBe('upstream_zero_output')
+    expect(numericRequestTypeKind(6, true)).toBe('claude_refusal')
+  })
+
+  it('is orthogonal to stream: filtering by it never maps onto the legacy stream dimension', () => {
+    expect(requestTypeToLegacyStream('upstream_zero_output')).toBeNull()
+  })
+
+  it('has its own label key and an amber/orange badge distinct from claude_refusal, cyber, and unknown', () => {
+    expect(requestTypeLabelKey('upstream_zero_output')).toBe('usage.upstreamZeroOutput')
+    const badge = requestTypeBadgeClass('upstream_zero_output')
+    expect(badge).toContain('bg-amber-100')
+    expect(badge).not.toBe(requestTypeBadgeClass('claude_refusal'))
+    expect(badge).not.toBe(requestTypeBadgeClass('cyber'))
+    expect(badge).not.toBe(requestTypeBadgeClass('unknown'))
+    expect(badge).not.toBe(requestTypeBadgeClass('sync'))
   })
 })

@@ -22,6 +22,7 @@ func TestParseUsageRequestType(t *testing.T) {
 		{name: "stream", input: "stream", want: RequestTypeStream},
 		{name: "ws_v2", input: "ws_v2", want: RequestTypeWSV2},
 		{name: "claude_refusal", input: "claude_refusal", want: RequestTypeClaudeRefusal},
+		{name: "upstream_zero_output", input: "upstream_zero_output", want: RequestTypeUpstreamZeroOutput},
 		{name: "case_insensitive", input: "WS_V2", want: RequestTypeWSV2},
 		{name: "trim_spaces", input: "  stream  ", want: RequestTypeStream},
 		{name: "invalid", input: "xxx", wantErr: true},
@@ -52,6 +53,8 @@ func TestRequestTypeNormalizeAndString(t *testing.T) {
 	require.Equal(t, "ws_v2", RequestTypeWSV2.String())
 	require.Equal(t, "claude_refusal", RequestTypeClaudeRefusal.String())
 	require.Equal(t, RequestTypeClaudeRefusal, RequestType(6).Normalize())
+	require.Equal(t, "upstream_zero_output", RequestTypeUpstreamZeroOutput.String())
+	require.Equal(t, RequestTypeUpstreamZeroOutput, RequestType(7).Normalize())
 }
 
 func TestRequestTypeFromLegacy(t *testing.T) {

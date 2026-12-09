@@ -123,6 +123,20 @@ func TestUserUsageListClaudeRefusalRequestType(t *testing.T) {
 	require.Nil(t, repo.listFilters.Stream, "按拒答类型筛选时不再叠加 stream 推导")
 }
 
+func TestUserUsageListUpstreamZeroOutputRequestType(t *testing.T) {
+	repo := &userUsageRepoCapture{}
+	router := newUserUsageRequestTypeTestRouter(repo)
+
+	req := httptest.NewRequest(http.MethodGet, "/usage?request_type=upstream_zero_output&stream=false", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, repo.listFilters.RequestType)
+	require.Equal(t, int16(service.RequestTypeUpstreamZeroOutput), *repo.listFilters.RequestType)
+	require.Nil(t, repo.listFilters.Stream, "按上游零输出类型筛选时不再叠加 stream 推导")
+}
+
 func TestUserUsageListInvalidRequestType(t *testing.T) {
 	repo := &userUsageRepoCapture{}
 	router := newUserUsageRequestTypeTestRouter(repo)

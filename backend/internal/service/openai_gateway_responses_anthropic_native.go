@@ -364,12 +364,15 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 					finalResp.Usage.Merge(*event.Usage)
 				}
 			}
-			if event.Delta != nil && finalResp != nil {
-				if event.Delta.StopReason != "" {
-					finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
-				}
-				if event.Delta.StopDetails != nil {
-					finalResp.StopDetails = event.Delta.StopDetails
+			if event.Delta != nil {
+				usage.noteStopReason(event.Delta.StopReason)
+				if finalResp != nil {
+					if event.Delta.StopReason != "" {
+						finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
+					}
+					if event.Delta.StopDetails != nil {
+						finalResp.StopDetails = event.Delta.StopDetails
+					}
 				}
 			}
 		}
@@ -625,8 +628,13 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 			}
 			sawMessageStop = true
 		}
-		if event.Type == "message_delta" && event.Usage != nil {
-			mergeAnthropicUsage(&usage, *event.Usage)
+		if event.Type == "message_delta" {
+			if event.Usage != nil {
+				mergeAnthropicUsage(&usage, *event.Usage)
+			}
+			if event.Delta != nil {
+				usage.noteStopReason(event.Delta.StopReason)
+			}
 		}
 		if event.Type == "message_start" && event.Message != nil {
 			mergeAnthropicUsage(&usage, event.Message.Usage)

@@ -247,6 +247,10 @@ type OpenAIUsage struct {
 	// when no usage frame arrived (see incomplete_request_usage.go). It never comes
 	// from the upstream, so it is not part of the wire format.
 	CacheReadEstimated bool `json:"-"`
+	// Refusal preserves Anthropic stop_reason=refusal across OpenAI-gateway native
+	// Anthropic passthrough/compat paths so type=6 (claude_refusal) always takes
+	// precedence over type=7 (upstream_zero_output).
+	Refusal bool `json:"-"`
 }
 
 // OpenAIForwardResult represents the result of forwarding

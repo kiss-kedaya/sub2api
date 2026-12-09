@@ -20,6 +20,7 @@ const messages: Record<string, string> = {
   'usage.sync': 'Sync',
   'usage.cyber': 'Cyber',
   'usage.claudeRefusal': 'Claude policy refusal',
+  'usage.upstreamZeroOutput': 'Upstream zero output',
   'usage.compactionFilter': 'Request Kind',
   'usage.compactionOnly': 'Compaction Only',
   'admin.usage.billingType': 'Billing Type',

@@ -21,6 +21,7 @@ const messages: Record<string, string> = {
   'usage.stream': 'Stream',
   'usage.sync': 'Sync',
   'usage.claudeRefusal': 'Claude policy refusal',
+  'usage.upstreamZeroOutput': 'Upstream zero output',
   'usage.compactionFilter': 'Request Kind',
   'usage.allCompactionTypes': 'All Requests',
   'usage.compactionOnly': 'Compaction Only',
@@ -688,12 +689,17 @@ describe('UsageFilters — request type filter', () => {
     expect(typeSelect!.props('options')).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ value: 'claude_refusal', label: 'Claude policy refusal' }),
+        expect.objectContaining({ value: 'upstream_zero_output', label: 'Upstream zero output' }),
       ])
     )
 
     typeSelect!.vm.$emit('update:modelValue', 'claude_refusal')
     await wrapper.vm.$nextTick()
     expect(filters.request_type).toBe('claude_refusal')
+
+    typeSelect!.vm.$emit('update:modelValue', 'upstream_zero_output')
+    await wrapper.vm.$nextTick()
+    expect(filters.request_type).toBe('upstream_zero_output')
     wrapper.unmount()
   })
 })
