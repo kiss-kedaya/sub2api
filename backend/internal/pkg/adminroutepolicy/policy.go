@@ -417,14 +417,17 @@ var secretFreeExact = []exactRule{
 	//     ID=0，不落库、不改账号配置。
 	// 二者 base_url 都走 validateUpstreamBaseURL（urlvalidator allowlist + 私网拦截），
 	// 与已放开的「账号测试」同一出站校验口径；响应只有模型列表与公开元数据。
-	// 每次点击都要求 TOTP 会让「配模型白名单」变成不可用的逐次弹码，属误伤。
+	// 路由层已挂载 panelRateLimiter.Heavy() 限流；当 sync-upstream-preview /
+	// detect-preview 传入 proxy_id（使用库内已保存代理凭据与出口）时，处理器内强制
+	// 触发 middleware.EnforceStepUp 二次验证，未传 proxy_id 的直连探测保持免弹码。
 	// 凭据回读（GET /:id/credential）、账号导出（GET /data）、账号写操作
 	// （PUT /:id、batch-update-credentials 等）仍由 stepUpExact /
 	// mutating:accounts 保持 step_up_required。
 	{method: "POST", path: "/api/v1/admin/accounts/:id/models/sync-upstream", res: Resolved{ClassSecretFree, ReasonUpstreamModelCatalogSync, ResourceNone, "exact:accounts.sync-upstream-models"}},
 	{method: "POST", path: "/api/v1/admin/accounts/models/sync-upstream-preview", res: Resolved{ClassSecretFree, ReasonUpstreamModelCatalogPreview, ResourceNone, "exact:accounts.sync-upstream-models-preview"}},
 	// 上游请求 ID 响应头自动探测（新建/编辑账号「上游ID → 自动探测」按钮）：
-	// 只读探测上游响应头，不写库、不返回任何凭据，与 sync-upstream 同等 SSRF/公网/禁重定向护栏。
+	// 只读探测上游响应头，不写库、不返回任何凭据，与 sync-upstream 同等 SSRF/公网/禁重定向护栏；
+	// 路由层挂载 panelRateLimiter.Heavy()，preview 传入 proxy_id 时处理器内强制 step-up。
 	{method: "POST", path: "/api/v1/admin/accounts/:id/upstream-request-id-header/detect", res: Resolved{ClassSecretFree, ReasonUpstreamRequestIDHeaderDetect, ResourceNone, "exact:accounts.detect-upstream-request-id-header"}},
 	{method: "POST", path: "/api/v1/admin/accounts/upstream-request-id-header/detect-preview", res: Resolved{ClassSecretFree, ReasonUpstreamRequestIDHeaderDetect, ResourceNone, "exact:accounts.detect-upstream-request-id-header-preview"}},
 	// 上游渠道公告同步：用库内渠道会话拉公告并 upsert，响应只有 fetched/added/

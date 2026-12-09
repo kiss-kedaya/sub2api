@@ -1406,6 +1406,9 @@ func (h *AccountHandler) Update(c *gin.Context) {
 	if len(req.Credentials) > 0 {
 		h.scheduleOpenAIResponsesProbe(account)
 	}
+	if h.upstreamBillingProbe != nil {
+		h.upstreamBillingProbe.InvalidateAccountCache(accountID)
+	}
 	invalidateDashboardStatsCaches(c.Request.Context())
 
 	response.Success(c, h.buildAccountResponseWithRuntime(c.Request.Context(), account))
@@ -1449,6 +1452,9 @@ func (h *AccountHandler) Delete(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if h.upstreamBillingProbe != nil {
+		h.upstreamBillingProbe.InvalidateAccountCache(accountID)
 	}
 	invalidateDashboardStatsCaches(c.Request.Context())
 
@@ -2119,6 +2125,11 @@ func (h *AccountHandler) BatchDelete(c *gin.Context) {
 		return errorsByAccount[i].AccountID < errorsByAccount[j].AccountID
 	})
 	if len(successIDs) > 0 {
+		if h.upstreamBillingProbe != nil {
+			for _, id := range successIDs {
+				h.upstreamBillingProbe.InvalidateAccountCache(id)
+			}
+		}
 		invalidateDashboardStatsCaches(c.Request.Context())
 	}
 
@@ -2633,6 +2644,11 @@ func (h *AccountHandler) BulkUpdate(c *gin.Context) {
 	}
 
 	if result != nil && result.Success > 0 {
+		if h.upstreamBillingProbe != nil {
+			for _, id := range req.AccountIDs {
+				h.upstreamBillingProbe.InvalidateAccountCache(id)
+			}
+		}
 		invalidateDashboardStatsCaches(c.Request.Context())
 	}
 	response.Success(c, result)
@@ -3366,6 +3382,12 @@ func (h *AccountHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 		Extra:       extra,
 	}
 	if req.ProxyID != nil && *req.ProxyID > 0 {
+		// Using a saved proxy routes an unsaved preview URL through stored
+		// proxy credentials and egress; require step-up 2FA before touching
+		// the proxy record or making outbound requests.
+		if !middleware.EnforceStepUp(c, h.totpService, h.userService, h.settingService) {
+			return
+		}
 		if h.adminService == nil {
 			response.InternalError(c, "Proxy service is not configured")
 			return
@@ -3455,7 +3477,6 @@ func (h *AccountHandler) DetectUpstreamRequestIDHeader(c *gin.Context) {
 // unsaved connection settings from the account create/edit modal.
 // POST /api/v1/admin/accounts/upstream-request-id-header/detect-preview
 func (h *AccountHandler) DetectUpstreamRequestIDHeaderPreview(c *gin.Context) {
-	middleware.SkipAudit(c)
 	var req struct {
 		Platform                  string            `json:"platform" binding:"required"`
 		Type                      string            `json:"type" binding:"required"`
@@ -3469,8 +3490,12 @@ func (h *AccountHandler) DetectUpstreamRequestIDHeaderPreview(c *gin.Context) {
 		ProxyID                   *int64            `json:"proxy_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.SkipAudit(c)
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
+	}
+	if req.ProxyID == nil || *req.ProxyID <= 0 {
+		middleware.SkipAudit(c)
 	}
 
 	credentials := make(map[string]any, 6)
@@ -3509,6 +3534,12 @@ func (h *AccountHandler) DetectUpstreamRequestIDHeaderPreview(c *gin.Context) {
 		Extra:       extra,
 	}
 	if req.ProxyID != nil && *req.ProxyID > 0 {
+		// Using a saved proxy routes an unsaved preview URL through stored
+		// proxy credentials and egress; require step-up 2FA before touching
+		// the proxy record or making outbound requests.
+		if !middleware.EnforceStepUp(c, h.totpService, h.userService, h.settingService) {
+			return
+		}
 		if h.adminService == nil {
 			response.InternalError(c, "Proxy service is not configured")
 			return

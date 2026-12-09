@@ -359,9 +359,9 @@ type UpstreamBillingProbeService struct {
 	probeGroup          singleflight.Group
 	balanceCache        sync.Map
 	statusCache         sync.Map
-	sharedWalletCache   sync.Map
-	sameKeyBalanceCache sync.Map
-	siteGates           sync.Map
+	sharedWalletCache   boundedSharedBalanceCache
+	sameKeyBalanceCache boundedSharedBalanceCache
+	siteGates           boundedSiteGatePool
 	probeSlots          chan struct{}
 	now                 func() time.Time
 	lockCache           LeaderLockCache
@@ -700,6 +700,7 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	defer releaseUpstreamBillingProbeLeaderLock(cadenceRelease, lockNow.Truncate(upstreamBillingProbeCycleInterval).Add(upstreamBillingProbeCycleInterval))
 
 	now := s.currentTime()
+	s.sweepDedupCaches(now)
 	accounts, err := s.listDueAccounts(ctx, now)
 	if err != nil {
 		return fmt.Errorf("list enabled upstream billing probes: %w", err)

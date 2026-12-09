@@ -1244,3 +1244,202 @@ func TestUpstreamBillingProbeSiteGateDoesNotStarveOtherHosts(t *testing.T) {
 		<-doneA
 	}
 }
+
+func TestBoundedSharedBalanceCache_CapacityLRUExpiryAndRace(t *testing.T) {
+	t.Run("enforces maxEntries with LRU eviction", func(t *testing.T) {
+		cache := &boundedSharedBalanceCache{maxEntries: 3, maxTTL: time.Hour}
+		base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+		cache.StoreAt("k1", upstreamBalanceSharedEntry{donorAccountID: 1, observedAt: base}, base)
+		cache.StoreAt("k2", upstreamBalanceSharedEntry{donorAccountID: 2, observedAt: base}, base)
+		cache.StoreAt("k3", upstreamBalanceSharedEntry{donorAccountID: 3, observedAt: base}, base)
+		require.Equal(t, 3, cache.Len())
+
+		// Touch k1 so k2 becomes the least-recently-used entry.
+		got, ok := cache.LoadAt("k1", base.Add(time.Minute))
+		require.True(t, ok)
+		require.EqualValues(t, 1, got.donorAccountID)
+
+		// Inserting k4 must evict k2 and keep k1, k3, k4.
+		cache.StoreAt("k4", upstreamBalanceSharedEntry{donorAccountID: 4, observedAt: base}, base.Add(2*time.Minute))
+		require.Equal(t, 3, cache.Len())
+		_, ok = cache.LoadAt("k2", base.Add(2*time.Minute))
+		require.False(t, ok, "LRU key k2 must be evicted at capacity")
+		_, ok = cache.LoadAt("k1", base.Add(2*time.Minute))
+		require.True(t, ok, "recently touched k1 must survive eviction")
+		_, ok = cache.LoadAt("k3", base.Add(2*time.Minute))
+		require.True(t, ok)
+		_, ok = cache.LoadAt("k4", base.Add(2*time.Minute))
+		require.True(t, ok)
+	})
+
+	t.Run("expires entries by TTL and supports donor account invalidation", func(t *testing.T) {
+		cache := &boundedSharedBalanceCache{maxEntries: 8, maxTTL: 10 * time.Minute}
+		base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+		cache.StoreAt("old-a", upstreamBalanceSharedEntry{donorAccountID: 10, observedAt: base}, base)
+		cache.StoreAt("old-b", upstreamBalanceSharedEntry{donorAccountID: 11, observedAt: base}, base)
+		cache.StoreAt("fresh-c", upstreamBalanceSharedEntry{donorAccountID: 10, observedAt: base.Add(6 * time.Minute)}, base.Add(6*time.Minute))
+
+		// At +11m, old-a and old-b are expired while fresh-c is still valid.
+		_, ok := cache.LoadAt("old-a", base.Add(11*time.Minute))
+		require.False(t, ok, "expired entry must be lazily evicted on LoadAt")
+		swept := cache.SweepExpired(base.Add(11 * time.Minute))
+		require.Equal(t, 1, swept, "SweepExpired must reclaim remaining expired entry old-b")
+		require.Equal(t, 1, cache.Len())
+
+		// Donor invalidation clears entries donated by account 10.
+		removed := cache.DeleteByDonorAccountID(10)
+		require.Equal(t, 1, removed)
+		require.Zero(t, cache.Len())
+	})
+
+	t.Run("UpstreamBillingProbeService.InvalidateAccountCache clears both dedup caches", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{now: func() time.Time { return now }}
+		svc.sameKeyBalanceCache.StoreAt("exact-1", upstreamBalanceSharedEntry{donorAccountID: 77, observedAt: now}, now)
+		svc.sameKeyBalanceCache.StoreAt("exact-2", upstreamBalanceSharedEntry{donorAccountID: 88, observedAt: now}, now)
+		svc.sharedWalletCache.StoreAt("wallet-1", upstreamBalanceSharedEntry{donorAccountID: 77, observedAt: now}, now)
+		svc.sharedWalletCache.StoreAt("wallet-2", upstreamBalanceSharedEntry{donorAccountID: 88, observedAt: now}, now)
+
+		svc.InvalidateAccountCache(77)
+
+		require.Equal(t, 1, svc.sameKeyBalanceCache.Len())
+		require.Equal(t, 1, svc.sharedWalletCache.Len())
+		_, ok := svc.sameKeyBalanceCache.LoadAt("exact-1", now)
+		require.False(t, ok)
+		_, ok = svc.sharedWalletCache.LoadAt("wallet-1", now)
+		require.False(t, ok)
+		_, ok = svc.sameKeyBalanceCache.LoadAt("exact-2", now)
+		require.True(t, ok)
+		_, ok = svc.sharedWalletCache.LoadAt("wallet-2", now)
+		require.True(t, ok)
+	})
+
+	t.Run("concurrent stress stays bounded and race-free", func(t *testing.T) {
+		cache := &boundedSharedBalanceCache{maxEntries: 64, maxTTL: 5 * time.Minute}
+		base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 200 {
+					now := base.Add(time.Duration(i) * time.Second)
+					key := fmt.Sprintf("subsite:%d:key:%d", worker, i)
+					cache.StoreAt(key, upstreamBalanceSharedEntry{
+						donorAccountID: int64(worker*1000 + i),
+						observedAt:     now,
+					}, now)
+					_, _ = cache.LoadAt(key, now)
+					if i%17 == 0 {
+						cache.DeleteByDonorAccountID(int64(worker*1000 + i))
+					}
+					if i%29 == 0 {
+						cache.SweepExpired(now.Add(10 * time.Minute))
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		require.LessOrEqual(t, cache.Len(), 64)
+	})
+}
+
+func TestBoundedSiteGatePool_RefCountEvictionTTLAndRace(t *testing.T) {
+	t.Run("caps idle gates at maxEntries and reclaims expired idle entries", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{
+			siteGates: boundedSiteGatePool{maxEntries: 4, idleTTL: 10 * time.Minute},
+			now:       func() time.Time { return now },
+		}
+
+		for i := range 20 {
+			rel, _, ok := svc.acquireSiteGate(context.Background(), fmt.Sprintf("https://rot-%d.example.invalid", i))
+			require.True(t, ok)
+			rel()
+		}
+		require.LessOrEqual(t, svc.siteGates.Len(), 4, "rotating URLs must never grow siteGates past maxEntries")
+
+		now = now.Add(15 * time.Minute)
+		swept := svc.siteGates.SweepIdle(now)
+		require.Equal(t, 4, swept)
+		require.Zero(t, svc.siteGates.Len(), "idle gates past idleTTL must be reclaimed")
+	})
+
+	t.Run("active burst never evicts held gate and reclaims immediately on release", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{
+			siteGates: boundedSiteGatePool{maxEntries: 2, idleTTL: 10 * time.Minute},
+			now:       func() time.Time { return now },
+		}
+
+		// Hold 4 distinct active sites simultaneously (> maxEntries=2).
+		releases := make([]func(), 0, 4)
+		for i := range 4 {
+			rel, _, ok := svc.acquireSiteGate(context.Background(), fmt.Sprintf("https://active-%d.example.invalid", i))
+			require.True(t, ok)
+			releases = append(releases, rel)
+		}
+		require.Equal(t, 4, svc.siteGates.Len(), "active gates must not be evicted while held")
+
+		// Contending on active-0 must still serialize against the held gate!
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		_, waited, ok := svc.acquireSiteGate(cancelCtx, "https://active-0.example.invalid")
+		require.False(t, ok, "contending on an active gate must block until released or canceled")
+		require.True(t, waited)
+
+		// Releasing all 4 active gates brings total retained entries back down to <= maxEntries (2).
+		for _, rel := range releases {
+			rel()
+		}
+		require.LessOrEqual(t, svc.siteGates.Len(), 2, "excess active gates must be reclaimed once idle")
+	})
+
+	t.Run("concurrent rotation and same-host contention stay serialized and race-free", func(t *testing.T) {
+		svc := &UpstreamBillingProbeService{
+			siteGates: boundedSiteGatePool{maxEntries: 16, idleTTL: 5 * time.Minute},
+		}
+		var hotActive atomic.Int32
+		var hotMax atomic.Int32
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 60 {
+					var site string
+					if i%3 == 0 {
+						site = "https://hot-relay.example.invalid"
+					} else {
+						site = fmt.Sprintf("https://churn-%d-%d.example.invalid", worker, i)
+					}
+					rel, _, ok := svc.acquireSiteGate(context.Background(), site)
+					require.True(t, ok)
+					if site == "https://hot-relay.example.invalid" {
+						cur := hotActive.Add(1)
+						for {
+							prev := hotMax.Load()
+							if cur <= prev || hotMax.CompareAndSwap(prev, cur) {
+								break
+							}
+						}
+						time.Sleep(100 * time.Microsecond)
+						hotActive.Add(-1)
+					}
+					rel()
+					// Verify double-release is safe no-op.
+					rel()
+				}
+			}()
+		}
+		wg.Wait()
+		require.EqualValues(t, 1, hotMax.Load(), "hot site must never allow concurrent execution even under heavy site gate churn")
+		require.LessOrEqual(t, svc.siteGates.Len(), 16)
+	})
+}

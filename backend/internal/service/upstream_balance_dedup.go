@@ -1,6 +1,7 @@
 package service
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,9 +12,352 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
+
+const (
+	// defaultUpstreamBalanceSharedCacheMaxEntries bounds in-memory dedup caches
+	// so rotating subsite URLs or API keys cannot grow heap unboundedly.
+	defaultUpstreamBalanceSharedCacheMaxEntries = 4096
+	// defaultUpstreamBalanceSharedCacheMaxTTL matches the maximum configurable
+	// balance probe interval so stale entries expire automatically.
+	defaultUpstreamBalanceSharedCacheMaxTTL = time.Duration(upstreamBillingProbeMaxIntervalMinutes) * time.Minute
+	// defaultUpstreamSiteGateMaxEntries caps retained idle per-host gates.
+	defaultUpstreamSiteGateMaxEntries = 4096
+	// defaultUpstreamSiteGateIdleTTL evicts idle per-host gates after inactivity.
+	defaultUpstreamSiteGateIdleTTL = 30 * time.Minute
+)
+
+type boundedSharedBalanceItem struct {
+	key       string
+	entry     upstreamBalanceSharedEntry
+	expiresAt time.Time
+}
+
+// boundedSharedBalanceCache is a concurrency-safe, zero-value-ready LRU+TTL
+// cache for upstream balance dedup observations.
+type boundedSharedBalanceCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	maxTTL     time.Duration
+	order      *list.List // front = MRU, back = LRU
+	items      map[string]*list.Element
+}
+
+func (c *boundedSharedBalanceCache) initLocked() {
+	if c.maxEntries <= 0 {
+		c.maxEntries = defaultUpstreamBalanceSharedCacheMaxEntries
+	}
+	if c.maxTTL <= 0 {
+		c.maxTTL = defaultUpstreamBalanceSharedCacheMaxTTL
+	}
+	if c.order == nil {
+		c.order = list.New()
+	}
+	if c.items == nil {
+		c.items = make(map[string]*list.Element)
+	}
+}
+
+func (c *boundedSharedBalanceCache) removeElementLocked(elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	item := elem.Value.(*boundedSharedBalanceItem)
+	delete(c.items, item.key)
+	c.order.Remove(elem)
+}
+
+func (c *boundedSharedBalanceCache) sweepExpiredLocked(now time.Time) int {
+	if c.order == nil || now.IsZero() {
+		return 0
+	}
+	removed := 0
+	for elem := c.order.Back(); elem != nil; {
+		prev := elem.Prev()
+		item := elem.Value.(*boundedSharedBalanceItem)
+		if !item.expiresAt.IsZero() && !now.Before(item.expiresAt) {
+			c.removeElementLocked(elem)
+			removed++
+		}
+		elem = prev
+	}
+	return removed
+}
+
+func (c *boundedSharedBalanceCache) StoreAt(key string, entry upstreamBalanceSharedEntry, now time.Time) {
+	if key == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.initLocked()
+
+	expiresAt := now.Add(c.maxTTL)
+	if elem, ok := c.items[key]; ok {
+		item := elem.Value.(*boundedSharedBalanceItem)
+		item.entry = entry
+		item.expiresAt = expiresAt
+		c.order.MoveToFront(elem)
+		return
+	}
+
+	if len(c.items) >= c.maxEntries {
+		c.sweepExpiredLocked(now)
+	}
+	for len(c.items) >= c.maxEntries {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		c.removeElementLocked(back)
+	}
+
+	item := &boundedSharedBalanceItem{
+		key:       key,
+		entry:     entry,
+		expiresAt: expiresAt,
+	}
+	c.items[key] = c.order.PushFront(item)
+}
+
+func (c *boundedSharedBalanceCache) LoadAt(key string, now time.Time) (upstreamBalanceSharedEntry, bool) {
+	if key == "" {
+		return upstreamBalanceSharedEntry{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		return upstreamBalanceSharedEntry{}, false
+	}
+	elem, ok := c.items[key]
+	if !ok {
+		return upstreamBalanceSharedEntry{}, false
+	}
+	item := elem.Value.(*boundedSharedBalanceItem)
+	if !now.IsZero() && !item.expiresAt.IsZero() && !now.Before(item.expiresAt) {
+		c.removeElementLocked(elem)
+		return upstreamBalanceSharedEntry{}, false
+	}
+	c.order.MoveToFront(elem)
+	return item.entry, true
+}
+
+// Load reads an entry without applying a wall-clock cutoff; runtime paths use
+// LoadAt with the service clock so fake-clock tests stay deterministic.
+func (c *boundedSharedBalanceCache) Load(key string) (upstreamBalanceSharedEntry, bool) {
+	return c.LoadAt(key, time.Time{})
+}
+
+func (c *boundedSharedBalanceCache) Delete(key string) {
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		return
+	}
+	if elem, ok := c.items[key]; ok {
+		c.removeElementLocked(elem)
+	}
+}
+
+func (c *boundedSharedBalanceCache) DeleteByDonorAccountID(accountID int64) int {
+	if accountID <= 0 {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.order == nil {
+		return 0
+	}
+	removed := 0
+	for elem := c.order.Front(); elem != nil; {
+		next := elem.Next()
+		item := elem.Value.(*boundedSharedBalanceItem)
+		if item.entry.donorAccountID == accountID {
+			c.removeElementLocked(elem)
+			removed++
+		}
+		elem = next
+	}
+	return removed
+}
+
+func (c *boundedSharedBalanceCache) SweepExpired(now time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sweepExpiredLocked(now)
+}
+
+func (c *boundedSharedBalanceCache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.items)
+}
+
+type siteGateEntry struct {
+	key      string
+	ch       chan struct{}
+	refs     int
+	lastUsed time.Time
+	lruElem  *list.Element // non-nil only while refs == 0
+}
+
+// boundedSiteGatePool provides per-site serialization gates with reference
+// counting and bounded LRU+TTL reclamation of idle gates. Active gates
+// (refs > 0) are never evicted so per-site mutual exclusion is preserved.
+type boundedSiteGatePool struct {
+	mu         sync.Mutex
+	maxEntries int
+	idleTTL    time.Duration
+	gates      map[string]*siteGateEntry
+	idleLRU    *list.List // front = MRU idle, back = LRU idle
+}
+
+func (p *boundedSiteGatePool) initLocked() {
+	if p.maxEntries <= 0 {
+		p.maxEntries = defaultUpstreamSiteGateMaxEntries
+	}
+	if p.idleTTL <= 0 {
+		p.idleTTL = defaultUpstreamSiteGateIdleTTL
+	}
+	if p.gates == nil {
+		p.gates = make(map[string]*siteGateEntry)
+	}
+	if p.idleLRU == nil {
+		p.idleLRU = list.New()
+	}
+}
+
+func (p *boundedSiteGatePool) evictIdleElemLocked(elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	entry := elem.Value.(*siteGateEntry)
+	p.idleLRU.Remove(elem)
+	entry.lruElem = nil
+	if entry.refs == 0 {
+		delete(p.gates, entry.key)
+	}
+}
+
+func (p *boundedSiteGatePool) sweepExpiredIdleLocked(now time.Time) int {
+	if p.idleLRU == nil || now.IsZero() || p.idleTTL <= 0 {
+		return 0
+	}
+	removed := 0
+	for elem := p.idleLRU.Back(); elem != nil; {
+		prev := elem.Prev()
+		entry := elem.Value.(*siteGateEntry)
+		if !entry.lastUsed.IsZero() && !now.Before(entry.lastUsed.Add(p.idleTTL)) {
+			p.evictIdleElemLocked(elem)
+			removed++
+		} else {
+			// idleLRU is ordered most-recently-used at Front, oldest at Back.
+			break
+		}
+		elem = prev
+	}
+	return removed
+}
+
+func (p *boundedSiteGatePool) checkout(siteKey string, now time.Time) *siteGateEntry {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.initLocked()
+
+	if existing, ok := p.gates[siteKey]; ok {
+		existing.refs++
+		existing.lastUsed = now
+		if existing.lruElem != nil {
+			p.idleLRU.Remove(existing.lruElem)
+			existing.lruElem = nil
+		}
+		return existing
+	}
+
+	p.sweepExpiredIdleLocked(now)
+	for len(p.gates) >= p.maxEntries && p.idleLRU.Len() > 0 {
+		p.evictIdleElemLocked(p.idleLRU.Back())
+	}
+
+	created := &siteGateEntry{
+		key:      siteKey,
+		ch:       make(chan struct{}, 1),
+		refs:     1,
+		lastUsed: now,
+	}
+	p.gates[siteKey] = created
+	return created
+}
+
+func (p *boundedSiteGatePool) checkin(entry *siteGateEntry, now time.Time) {
+	if entry == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry.refs > 0 {
+		entry.refs--
+	}
+	entry.lastUsed = now
+	if entry.refs > 0 {
+		return
+	}
+	// If we grew above maxEntries during an active burst, reclaim immediately.
+	if len(p.gates) > p.maxEntries {
+		delete(p.gates, entry.key)
+		return
+	}
+	entry.lruElem = p.idleLRU.PushFront(entry)
+	p.sweepExpiredIdleLocked(now)
+}
+
+func (p *boundedSiteGatePool) SweepIdle(now time.Time) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sweepExpiredIdleLocked(now)
+}
+
+func (p *boundedSiteGatePool) DeleteIdle(siteKey string) bool {
+	if siteKey == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.gates == nil {
+		return false
+	}
+	entry, ok := p.gates[siteKey]
+	if !ok || entry.refs > 0 {
+		return false
+	}
+	if entry.lruElem != nil {
+		p.idleLRU.Remove(entry.lruElem)
+		entry.lruElem = nil
+	}
+	delete(p.gates, siteKey)
+	return true
+}
+
+func (p *boundedSiteGatePool) Len() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.gates)
+}
 
 // upstreamSameHostProbeStaggerDelay inserts a brief cancellable pause between
 // consecutive network probes targeting the same upstream host in scheduled
@@ -215,37 +559,53 @@ func upstreamSharedWalletCacheKey(account *Account) string {
 	return upstreamProbeSubsiteScope(account) + ":" + walletID
 }
 
-func (s *UpstreamBillingProbeService) siteGateFor(siteKey string) chan struct{} {
-	if siteKey == "" {
-		return nil
-	}
-	if existing, ok := s.siteGates.Load(siteKey); ok {
-		if gate, ok := existing.(chan struct{}); ok {
-			return gate
-		}
-	}
-	created := make(chan struct{}, 1)
-	actual, _ := s.siteGates.LoadOrStore(siteKey, created)
-	gate, _ := actual.(chan struct{})
-	return gate
-}
-
 func (s *UpstreamBillingProbeService) acquireSiteGate(ctx context.Context, siteKey string) (func(), bool, bool) {
-	gate := s.siteGateFor(siteKey)
-	if gate == nil {
+	if s == nil || siteKey == "" {
 		return func() {}, false, true
 	}
+	entry := s.siteGates.checkout(siteKey, s.currentTime())
+	releaseRef := func(held bool) {
+		if held {
+			<-entry.ch
+		}
+		s.siteGates.checkin(entry, s.currentTime())
+	}
 	select {
-	case gate <- struct{}{}:
-		return func() { <-gate }, false, true
+	case entry.ch <- struct{}{}:
+		return sync.OnceFunc(func() { releaseRef(true) }), false, true
 	default:
 	}
 	select {
-	case gate <- struct{}{}:
-		return func() { <-gate }, true, true
+	case entry.ch <- struct{}{}:
+		return sync.OnceFunc(func() { releaseRef(true) }), true, true
 	case <-ctx.Done():
+		releaseRef(false)
 		return nil, true, false
 	}
+}
+
+// sweepDedupCaches reclaims expired entries from the bounded balance dedup
+// caches and idle per-site serialization gates.
+func (s *UpstreamBillingProbeService) sweepDedupCaches(now time.Time) {
+	if s == nil {
+		return
+	}
+	s.sameKeyBalanceCache.SweepExpired(now)
+	s.sharedWalletCache.SweepExpired(now)
+	s.siteGates.SweepIdle(now)
+}
+
+// InvalidateAccountCache evicts any cached balance dedup observations donated
+// by accountID and sweeps expired entries across dedup caches and site gates.
+// Callers invoke this on account updates or deletions so rotated URLs/keys do
+// not linger in memory.
+func (s *UpstreamBillingProbeService) InvalidateAccountCache(accountID int64) {
+	if s == nil {
+		return
+	}
+	s.sameKeyBalanceCache.DeleteByDonorAccountID(accountID)
+	s.sharedWalletCache.DeleteByDonorAccountID(accountID)
+	s.sweepDedupCaches(s.currentTime())
 }
 
 func cloneBalanceValue(v any) any {
@@ -312,8 +672,9 @@ func (s *UpstreamBillingProbeService) recordSharedBalanceObservation(
 		data:           cloneBalanceData(bal.Data),
 	}
 
+	now := s.currentTime()
 	if exactKey := upstreamExactKeyBalanceCacheKey(account, target, baseURL); exactKey != "" {
-		s.sameKeyBalanceCache.Store(exactKey, entry)
+		s.sameKeyBalanceCache.StoreAt(exactKey, entry, now)
 	}
 
 	// Only share wallet-level observations across different API keys when the
@@ -331,7 +692,7 @@ func (s *UpstreamBillingProbeService) recordSharedBalanceObservation(
 	}
 	donorAccount.Extra[UpstreamBillingProbeExtraKey] = snapshot
 	if walletKey := upstreamSharedWalletCacheKey(&donorAccount); walletKey != "" {
-		s.sharedWalletCache.Store(walletKey, entry)
+		s.sharedWalletCache.StoreAt(walletKey, entry, now)
 	}
 }
 
@@ -413,34 +774,32 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 		provedKind = normalizeUpstreamKind(snapshot.UpstreamKind)
 	}
 	if exactKey := upstreamExactKeyBalanceCacheKey(account, target, baseURL); exactKey != "" {
-		if raw, ok := s.sameKeyBalanceCache.Load(exactKey); ok {
-			if entry, ok := raw.(upstreamBalanceSharedEntry); ok &&
-				entry.donorAccountID != account.ID &&
-				entry.source != UpstreamBalanceSourceCustomUsage &&
-				(provedKind == "" || entry.upstreamKind == "" || entry.upstreamKind == provedKind) &&
-				upstreamSharedEntryReusable(ctx, entry, balanceIntervalMinutes, now) {
-				cloned := cloneBalanceData(entry.data)
-				// Stamp THIS account's own route proof (includes local platform).
-				cloned["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
-				if provedKind == "" && entry.upstreamKind != "" {
-					snapshot.UpstreamKind = entry.upstreamKind
-				}
-				nextAt := entry.observedAt.Add(nextProbeDelay(balanceIntervalMinutes, 0))
-				if !nextAt.After(now) {
-					nextAt = now.Add(nextProbeDelay(balanceIntervalMinutes, 0))
-				}
-				snapshot.Balance = &UpstreamBalanceSnapshot{
-					Status:        UpstreamBillingProbeStatusOK,
-					Data:          cloned,
-					ReceivedAt:    probeTimePtr(entry.observedAt),
-					FreshUntil:    probeTimePtr(entry.observedAt.Add(2 * time.Duration(balanceIntervalMinutes) * time.Minute)),
-					LastAttemptAt: now,
-					NextProbeAt:   probeTimePtr(nextAt),
-					HTTPStatus:    entry.httpStatus,
-					Source:        entry.source,
-				}
-				return true
+		if entry, ok := s.sameKeyBalanceCache.LoadAt(exactKey, now); ok &&
+			entry.donorAccountID != account.ID &&
+			entry.source != UpstreamBalanceSourceCustomUsage &&
+			(provedKind == "" || entry.upstreamKind == "" || entry.upstreamKind == provedKind) &&
+			upstreamSharedEntryReusable(ctx, entry, balanceIntervalMinutes, now) {
+			cloned := cloneBalanceData(entry.data)
+			// Stamp THIS account's own route proof (includes local platform).
+			cloned["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
+			if provedKind == "" && entry.upstreamKind != "" {
+				snapshot.UpstreamKind = entry.upstreamKind
 			}
+			nextAt := entry.observedAt.Add(nextProbeDelay(balanceIntervalMinutes, 0))
+			if !nextAt.After(now) {
+				nextAt = now.Add(nextProbeDelay(balanceIntervalMinutes, 0))
+			}
+			snapshot.Balance = &UpstreamBalanceSnapshot{
+				Status:        UpstreamBillingProbeStatusOK,
+				Data:          cloned,
+				ReceivedAt:    probeTimePtr(entry.observedAt),
+				FreshUntil:    probeTimePtr(entry.observedAt.Add(2 * time.Duration(balanceIntervalMinutes) * time.Minute)),
+				LastAttemptAt: now,
+				NextProbeAt:   probeTimePtr(nextAt),
+				HTTPStatus:    entry.httpStatus,
+				Source:        entry.source,
+			}
+			return true
 		}
 	}
 
@@ -464,11 +823,7 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 	if walletKey == "" {
 		return false
 	}
-	raw, ok := s.sharedWalletCache.Load(walletKey)
-	if !ok {
-		return false
-	}
-	entry, ok := raw.(upstreamBalanceSharedEntry)
+	entry, ok := s.sharedWalletCache.LoadAt(walletKey, now)
 	if !ok ||
 		entry.donorAccountID == account.ID ||
 		entry.source == UpstreamBalanceSourceCustomUsage ||
