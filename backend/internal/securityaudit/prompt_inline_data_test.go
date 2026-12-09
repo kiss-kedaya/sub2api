@@ -527,39 +527,102 @@ func TestSanitizePromptAuditTextHardensExifWebPSubtypeAndBudget(t *testing.T) {
 		require.Equal(t, uriTrailingAlph, sanitizePromptAuditText(uriTrailingAlph), "ALPH after VP8L must be rejected")
 
 		// 3. VP8X(alpha=1) + ALPH + VP8L must be rejected (ALPH cannot coexist with VP8L).
-		vp8xAlpha := []byte{0x10, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}
+		vp8xAlpha := []byte{0x10, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00} // 16x16
+		validUncompressedAlph := append([]byte{0x00}, bytes.Repeat([]byte{0xff}, 16*16)...)
 		vp8lPayload := webpBytes[20:] // raw VP8L chunk payload from real fixture
 		vp8xAlphVP8L := wrapRIFF(
 			makeChunk("VP8X", vp8xAlpha),
-			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+			makeChunk("ALPH", validUncompressedAlph),
 			makeChunk("VP8L", vp8lPayload),
 		)
-		require.False(t, validateInlineWebPContainer(vp8xAlphVP8L), "ALPH must not coexist with VP8L")
+		_, _, ok := validateInlineWebPContainer(vp8xAlphVP8L)
+		require.False(t, ok, "ALPH must not coexist with VP8L")
 
 		// 4. VP8X(alpha=1) + VP8  + ALPH (ALPH after VP8 ) must be rejected.
 		vp8AfterAlph := wrapRIFF(
 			makeChunk("VP8X", vp8xAlpha),
 			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
-			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+			makeChunk("ALPH", validUncompressedAlph),
 		)
-		require.False(t, validateInlineWebPContainer(vp8AfterAlph), "ALPH after VP8 must be rejected")
+		_, _, ok = validateInlineWebPContainer(vp8AfterAlph)
+		require.False(t, ok, "ALPH after VP8 must be rejected")
 
 		// 5. VP8X(alpha=0) + ALPH + VP8  must be rejected (VP8X alpha bit unset).
 		vp8xNoAlpha := []byte{0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}
 		noAlphaFlag := wrapRIFF(
 			makeChunk("VP8X", vp8xNoAlpha),
-			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+			makeChunk("ALPH", validUncompressedAlph),
 			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
 		)
-		require.False(t, validateInlineWebPContainer(noAlphaFlag), "ALPH without VP8X alpha flag must be rejected")
+		_, _, ok = validateInlineWebPContainer(noAlphaFlag)
+		require.False(t, ok, "ALPH without VP8X alpha flag must be rejected")
 
-		// 6. Valid extended container order: VP8X(alpha=1) + ALPH + VP8  passes container check.
+		// 6. Valid extended container order: VP8X(alpha=1) + exact uncompressed ALPH (1+16*16) + VP8  passes container check.
 		validExtended := wrapRIFF(
 			makeChunk("VP8X", vp8xAlpha),
-			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+			makeChunk("ALPH", validUncompressedAlph),
 			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
 		)
-		require.True(t, validateInlineWebPContainer(validExtended), "valid VP8X(alpha)+ALPH+VP8 container must be accepted")
+		w, h, ok := validateInlineWebPContainer(validExtended)
+		require.True(t, ok, "valid VP8X(alpha)+uncompressed ALPH+VP8 container must be accepted")
+		require.Equal(t, 16, w)
+		require.Equal(t, 16, h)
+
+		// 7. Oversized uncompressed ALPH payload (trailing smuggled bytes beyond 1+W*H) must be rejected.
+		oversizedAlph := append(append([]byte(nil), validUncompressedAlph...), []byte("SMUGGLED_ALPH_TAIL")...)
+		oversizedAlphWebP := wrapRIFF(
+			makeChunk("VP8X", vp8xAlpha),
+			makeChunk("ALPH", oversizedAlph),
+			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
+		)
+		_, _, ok = validateInlineWebPContainer(oversizedAlphWebP)
+		require.False(t, ok, "uncompressed ALPH with trailing bytes beyond 1+W*H must be rejected")
+
+		// 8. Compressed ALPH (compression != 0) must fail closed (keep Data URI intact).
+		compressedAlph := append([]byte{0x01}, bytes.Repeat([]byte{0xaa}, 32)...)
+		compressedAlphWebP := wrapRIFF(
+			makeChunk("VP8X", vp8xAlpha),
+			makeChunk("ALPH", compressedAlph),
+			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
+		)
+		_, _, ok = validateInlineWebPContainer(compressedAlphWebP)
+		require.False(t, ok, "compressed ALPH must fail closed")
+
+		// 9. ALPH with non-zero reserved bits (bits 7..6) must be rejected.
+		reservedAlph := append([]byte{0x80}, bytes.Repeat([]byte{0xff}, 16*16)...)
+		reservedAlphWebP := wrapRIFF(
+			makeChunk("VP8X", vp8xAlpha),
+			makeChunk("ALPH", reservedAlph),
+			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
+		)
+		_, _, ok = validateInlineWebPContainer(reservedAlphWebP)
+		require.False(t, ok, "ALPH with non-zero reserved bits must be rejected")
+
+		// 10. VP8X with non-zero reserved bits (vp8x[0]&0xC1 != 0) or reserved bytes [1..3] must be rejected.
+		for _, badVP8X := range [][]byte{
+			{0x80, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}, // bit 7
+			{0x40, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}, // bit 6
+			{0x01, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}, // bit 0
+			{0x00, 0x01, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}, // reserved byte 1
+			{0x00, 0x00, 0x42, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}, // reserved byte 2
+			{0x00, 0x00, 0x00, 0x99, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}, // reserved byte 3
+		} {
+			badWebP := wrapRIFF(
+				makeChunk("VP8X", badVP8X),
+				makeChunk("VP8L", vp8lPayload),
+			)
+			_, _, ok = validateInlineWebPContainer(badWebP)
+			require.False(t, ok, "VP8X with non-zero reserved header %x must be rejected", badVP8X[:4])
+		}
+
+		// 11. VP8X canvas dimensions mismatching decoded bitstream (32x32 VP8X around 16x16 VP8L) must fail full verify.
+		vp8x32x32 := []byte{0x00, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x1f, 0x00, 0x00}
+		mismatchWebP := wrapRIFF(
+			makeChunk("VP8X", vp8x32x32),
+			makeChunk("VP8L", vp8lPayload),
+		)
+		mismatchURI := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(mismatchWebP)
+		require.Equal(t, mismatchURI, sanitizePromptAuditText(mismatchURI), "VP8X canvas size mismatch must fail closed")
 	})
 
 	t.Run("SVG guard inspects only media subtype and allows svg in parameter values", func(t *testing.T) {
@@ -602,6 +665,24 @@ func TestSanitizePromptAuditTextHardensExifWebPSubtypeAndBudget(t *testing.T) {
 		require.Contains(t, snap.ScanText, "latest-turn data:image/png;base64,"+promptInlineImagePlaceholder,
 			"latest user turn image must be omitted using fresh budget rather than starved by discarded history")
 		require.NotContains(t, snap.ScanText, dataURI)
+	})
+
+	t.Run("full blocking mode prioritizes latest user segment before spending decode budget on historical turns", func(t *testing.T) {
+		dataURI := syntheticInlineImageDataURI(t, 16)
+		msgs := make([]string, 0, promptInlineImageMaxRequestCandidates*2+1)
+		for i := 0; i < promptInlineImageMaxRequestCandidates; i++ {
+			msgs = append(msgs, `{"role":"user","content":`+string(mustJSON(t, "hist-turn "+dataURI))+`}`)
+			msgs = append(msgs, `{"role":"assistant","content":"ack"}`)
+		}
+		msgs = append(msgs, `{"role":"user","content":`+string(mustJSON(t, "latest-priority-turn "+dataURI))+`}`)
+		body := []byte(`{"messages":[` + strings.Join(msgs, ",") + `]}`)
+
+		snap, err := ExtractBlockingPromptSnapshot(Request{Protocol: "openai_chat_completions", Body: body}, false)
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(snap.ScanText, "latest-priority-turn data:image/png;base64,"+promptInlineImagePlaceholder),
+			"priority latest user turn must claim decode budget before historical turns")
+		require.Equal(t, promptInlineImageMaxRequestCandidates, strings.Count(snap.ScanText, promptInlineImagePlaceholder))
+		require.Equal(t, 1, strings.Count(snap.ScanText, dataURI), "excess historical turn image must stay intact once shared budget is spent")
 	})
 
 	t.Run("request-level byte and pixel budgets fail closed", func(t *testing.T) {

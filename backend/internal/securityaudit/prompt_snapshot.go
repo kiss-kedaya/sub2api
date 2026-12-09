@@ -552,26 +552,71 @@ func contentTexts(value any) []string {
 	return nil
 }
 
-func normalizeSegmentsLatestUserFirst(values []promptSegment) []string {
-	return prioritizeNormalizedSegmentsLatestUserFirst(normalizedPromptSegments(values))
+func trimNonEmptyPromptSegments(values []promptSegment) []promptSegment {
+	candidates := make([]promptSegment, 0, len(values))
+	for _, value := range values {
+		value.text = strings.TrimSpace(value.text)
+		if value.text != "" {
+			candidates = append(candidates, value)
+		}
+	}
+	return candidates
 }
 
-func prioritizeNormalizedSegmentsLatestUserFirst(normalized []promptSegment) []string {
-	if len(normalized) == 0 {
+// normalizeSegmentsLatestUserFirst normalizes all segments under one shared
+// per-request inline image decode budget while spending budget on the priority
+// (latest user) segment(s) first, so historical turns carrying many images
+// cannot starve verification of the latest user turn's screenshots.
+func normalizeSegmentsLatestUserFirst(values []promptSegment) []string {
+	candidates := trimNonEmptyPromptSegments(values)
+	if len(candidates) == 0 {
 		return nil
 	}
-	priorityIndex := len(normalized) - 1
-	for index := len(normalized) - 1; index >= 0; index-- {
-		if isUserSegment(normalized[index]) {
+	priorityIndex := len(candidates) - 1
+	for index := len(candidates) - 1; index >= 0; index-- {
+		if isUserSegment(candidates[index]) {
 			priorityIndex = index
 			break
 		}
 	}
-	result := make([]string, 0, len(normalized))
-	result = append(result, normalized[priorityIndex].text)
-	for index, segment := range normalized {
-		if index != priorityIndex {
-			result = append(result, segment.text)
+	latestUserStart := latestUserSegmentStart(candidates)
+	latestUserEnd := latestUserStart
+	if latestUserStart >= 0 {
+		for latestUserEnd < len(candidates) && isUserSegment(candidates[latestUserEnd]) {
+			latestUserEnd++
+		}
+	}
+
+	budget := newInlineImageDecodeBudget()
+	sanitized := make([]string, len(candidates))
+	done := make([]bool, len(candidates))
+	normalizeIdx := func(index int) {
+		if done[index] {
+			return
+		}
+		done[index] = true
+		sanitized[index] = sanitizePromptAuditTextWithBudget(candidates[index].text, budget)
+	}
+
+	// Spend shared image decode budget on the priority segment (and any sibling
+	// segments of the latest user turn) first.
+	normalizeIdx(priorityIndex)
+	if latestUserStart >= 0 {
+		for index := latestUserStart; index < latestUserEnd; index++ {
+			normalizeIdx(index)
+		}
+	}
+	for index := range candidates {
+		normalizeIdx(index)
+	}
+
+	result := make([]string, 0, len(candidates))
+	if sanitized[priorityIndex] != "" {
+		result = append(result, sanitized[priorityIndex])
+	}
+	for index, text := range sanitized {
+		if index != priorityIndex && text != "" {
+			result = append(result, text)
 		}
 	}
 	return result
@@ -586,18 +631,12 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 	// we can slice down to only the retained turns BEFORE decoding inline base64
 	// images. Otherwise historical turns could exhaust the shared per-request
 	// image decode budget before the latest user turn is normalized.
-	candidates := make([]promptSegment, 0, len(values))
-	for _, value := range values {
-		value.text = strings.TrimSpace(value.text)
-		if value.text != "" {
-			candidates = append(candidates, value)
-		}
-	}
+	candidates := trimNonEmptyPromptSegments(values)
 	latestUserStart := latestUserSegmentStart(candidates)
 	if latestUserStart < 0 {
 		// A request without user content cannot be narrowed safely. Preserve the
 		// established full-snapshot behavior under a single decode budget.
-		return prioritizeNormalizedSegmentsLatestUserFirst(normalizedPromptSegments(candidates))
+		return normalizeSegmentsLatestUserFirst(candidates)
 	}
 	latestUserEnd := latestUserStart
 	for latestUserEnd < len(candidates) && isUserSegment(candidates[latestUserEnd]) {
@@ -650,22 +689,6 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 		break
 	}
 	return promptSegmentTexts(selected)
-}
-
-func normalizedPromptSegments(values []promptSegment) []promptSegment {
-	normalized := make([]promptSegment, 0, len(values))
-	budget := newInlineImageDecodeBudget()
-	for _, value := range values {
-		// Inline base64 raster images serialized into ordinary text are replaced by
-		// a placeholder before scanning so embedded images do not turn into
-		// hundreds of scanner chunks. Non-image text is never truncated, and a
-		// shared per-request decode budget bounds total image verification work.
-		value.text = sanitizePromptAuditTextWithBudget(strings.TrimSpace(value.text), budget)
-		if value.text != "" {
-			normalized = append(normalized, value)
-		}
-	}
-	return normalized
 }
 
 func latestUserSegmentStart(values []promptSegment) int {

@@ -317,7 +317,11 @@ func verifyDecodedInlineRasterImage(raw []byte, expectedFormat string, budget *i
 	if len(raw) == 0 || len(raw) > promptInlineImageMaxDecodedBytes {
 		return false
 	}
-	var gifFramePixels int64
+	var (
+		gifFramePixels int64
+		vp8xWidth      int
+		vp8xHeight     int
+	)
 	switch expectedFormat {
 	case "png":
 		if !validateInlinePNGContainer(raw) {
@@ -334,7 +338,9 @@ func verifyDecodedInlineRasterImage(raw []byte, expectedFormat string, budget *i
 			return false
 		}
 	case "webp":
-		if !validateInlineWebPContainer(raw) {
+		var ok bool
+		vp8xWidth, vp8xHeight, ok = validateInlineWebPContainer(raw)
+		if !ok {
 			return false
 		}
 	default:
@@ -343,6 +349,9 @@ func verifyDecodedInlineRasterImage(raw []byte, expectedFormat string, budget *i
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || format != expectedFormat {
+		return false
+	}
+	if expectedFormat == "webp" && vp8xWidth > 0 && (cfg.Width != vp8xWidth || cfg.Height != vp8xHeight) {
 		return false
 	}
 	pixels := int64(cfg.Width) * int64(cfg.Height)
@@ -902,33 +911,35 @@ func skipGIFSubBlocks(raw []byte, pos int) (int, int, bool) {
 	return 0, 0, false
 }
 
-func validateInlineWebPContainer(raw []byte) bool {
+func validateInlineWebPContainer(raw []byte) (int, int, bool) {
 	if len(raw) < 20 || !bytes.Equal(raw[:4], []byte("RIFF")) || !bytes.Equal(raw[8:12], []byte("WEBP")) {
-		return false
+		return 0, 0, false
 	}
 	riffSize := uint64(binary.LittleEndian.Uint32(raw[4:8]))
 	if riffSize != uint64(len(raw)-8) {
-		return false
+		return 0, 0, false
 	}
 	pos := 12
 	imageChunks := 0
 	imageFourCC := ""
 	vp8xChunks := 0
 	vp8xHasAlpha := false
+	vp8xWidth := 0
+	vp8xHeight := 0
 	alphChunks := 0
 	metaBytes := 0
 	for pos < len(raw) {
 		if len(raw)-pos < 8 {
-			return false
+			return 0, 0, false
 		}
 		fourCC := string(raw[pos : pos+4])
 		chunkSize := uint64(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
 		paddedSize := chunkSize + (chunkSize & 1)
 		if paddedSize > uint64(len(raw)-pos-8) {
-			return false
+			return 0, 0, false
 		}
 		if chunkSize&1 == 1 && raw[pos+8+int(chunkSize)] != 0 {
-			return false
+			return 0, 0, false
 		}
 		switch fourCC {
 		case "VP8 ":
@@ -936,55 +947,90 @@ func validateInlineWebPContainer(raw []byte) bool {
 			// append a second un-decoded VP8/VP8L chunk carrying hidden data.
 			imageChunks++
 			if imageChunks > 1 {
-				return false
+				return 0, 0, false
 			}
 			imageFourCC = fourCC
 		case "VP8L":
 			// Lossless VP8L carries alpha natively and MUST NOT coexist with an
 			// ALPH chunk (RFC 9649).
 			if alphChunks > 0 {
-				return false
+				return 0, 0, false
 			}
 			imageChunks++
 			if imageChunks > 1 {
-				return false
+				return 0, 0, false
 			}
 			imageFourCC = fourCC
 		case "VP8X":
 			// Extended format header must appear first and be exactly 10 bytes.
 			if pos != 12 || vp8xChunks > 0 || chunkSize != 10 {
-				return false
+				return 0, 0, false
+			}
+			vp8x := raw[pos+8 : pos+18]
+			// RFC 9649 Section 2.7: reserved bits (7, 6, 0) and reserved bytes
+			// [1..3] must all be zero so no hidden bytes can be smuggled.
+			if vp8x[0]&0xC1 != 0 || vp8x[1] != 0 || vp8x[2] != 0 || vp8x[3] != 0 {
+				return 0, 0, false
+			}
+			w := (int(vp8x[4]) | int(vp8x[5])<<8 | int(vp8x[6])<<16) + 1
+			h := (int(vp8x[7]) | int(vp8x[8])<<8 | int(vp8x[9])<<16) + 1
+			if w <= 0 || h <= 0 ||
+				w > promptInlineImageMaxDimension || h > promptInlineImageMaxDimension ||
+				int64(w)*int64(h) > promptInlineImageMaxPixels {
+				return 0, 0, false
 			}
 			vp8xChunks++
-			vp8xHasAlpha = raw[pos+8]&0x10 != 0
+			vp8xHasAlpha = vp8x[0]&0x10 != 0
+			vp8xWidth = w
+			vp8xHeight = h
 		case "ALPH":
 			// ALPH is only valid in extended format when VP8X declares alpha,
 			// and MUST precede the lossy VP8 bitstream (never after VP8/VP8L).
-			if vp8xChunks == 0 || !vp8xHasAlpha || imageChunks > 0 || alphChunks > 0 {
-				return false
+			if vp8xChunks == 0 || !vp8xHasAlpha || imageChunks > 0 || alphChunks > 0 || chunkSize < 1 {
+				return 0, 0, false
+			}
+			alph := raw[pos+8 : pos+8+int(chunkSize)]
+			// RFC 9649 Section 2.7.1.3: reserved bits 7..6 must be 0.
+			if alph[0]&0xC0 != 0 {
+				return 0, 0, false
+			}
+			compression := alph[0] & 0x03
+			// Only uncompressed alpha (compression == 0) has an exact,
+			// verifiable byte length (1 + canvasWidth*canvasHeight). Compressed
+			// ALPH bitstreams (compression != 0) fail closed so unread trailing
+			// payload bytes cannot be smuggled past prompt audit.
+			if compression != 0 {
+				return 0, 0, false
+			}
+			expectedLen := 1 + uint64(vp8xWidth)*uint64(vp8xHeight)
+			if uint64(len(alph)) != expectedLen {
+				return 0, 0, false
 			}
 			alphChunks++
 		case "EXIF":
 			if !validateTIFFExifBytes(raw[pos+8 : pos+8+int(chunkSize)]) {
-				return false
+				return 0, 0, false
 			}
 			metaBytes += int(chunkSize)
 			if metaBytes > promptInlineImageMaxMetadataBytes {
-				return false
+				return 0, 0, false
 			}
 		case "ICCP":
 			metaBytes += int(chunkSize)
 			if metaBytes > promptInlineImageMaxMetadataBytes {
-				return false
+				return 0, 0, false
 			}
 		default:
 			// Reject XMP and unknown chunks.
-			return false
+			return 0, 0, false
 		}
 		pos += 8 + int(paddedSize)
 	}
 	if alphChunks > 0 && imageFourCC != "VP8 " {
-		return false
+		return 0, 0, false
 	}
-	return imageChunks == 1 && pos == len(raw)
+	if imageChunks != 1 || pos != len(raw) {
+		return 0, 0, false
+	}
+	return vp8xWidth, vp8xHeight, true
 }
