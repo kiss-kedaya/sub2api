@@ -1,12 +1,37 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick, ref } from 'vue'
 import { Line } from 'vue-chartjs'
 
 import TokenUsageTrend from '../TokenUsageTrend.vue'
 
-const messages: Record<string, string> = {
-  'admin.dashboard.tokenUsageTrend': 'Token Usage Trend',
-  'admin.dashboard.noDataAvailable': 'No data available',
+const mockLocale = ref<'en' | 'zh'>('en')
+
+const localeMessages: Record<'en' | 'zh', Record<string, string>> = {
+  en: {
+    'admin.dashboard.tokenUsageTrend': 'Token Usage Trend',
+    'admin.dashboard.noDataAvailable': 'No data available',
+    'dashboard.totalUsage': 'Total usage',
+    'usage.legendInput': 'Input',
+    'usage.legendOutput': 'Output',
+    'usage.legendCacheCreation': 'Cache Creation',
+    'usage.legendCacheRead': 'Cache Read',
+    'usage.legendCacheHitRate': 'Cache Hit Rate',
+    'usage.actualCost': 'Actual',
+    'usage.standardCost': 'Standard',
+  },
+  zh: {
+    'admin.dashboard.tokenUsageTrend': 'Token 使用趋势',
+    'admin.dashboard.noDataAvailable': '暂无数据',
+    'dashboard.totalUsage': '总用量',
+    'usage.legendInput': '输入',
+    'usage.legendOutput': '输出',
+    'usage.legendCacheCreation': '缓存创建',
+    'usage.legendCacheRead': '缓存读取',
+    'usage.legendCacheHitRate': '缓存命中率',
+    'usage.actualCost': '实际',
+    'usage.standardCost': '标准',
+  },
 }
 
 vi.mock('vue-i18n', async () => {
@@ -14,7 +39,8 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => messages[key] ?? key,
+      locale: mockLocale,
+      t: (key: string) => localeMessages[mockLocale.value][key] ?? key,
     }),
   }
 })
@@ -27,6 +53,10 @@ vi.mock('vue-chartjs', () => ({
 }))
 
 describe('TokenUsageTrend', () => {
+  beforeEach(() => {
+    mockLocale.value = 'en'
+  })
+
   const sampleTrend = [{
     date: '2026-09-17', requests: 1, input_tokens: 100, output_tokens: 50,
     total_tokens: 470,
@@ -188,5 +218,26 @@ describe('TokenUsageTrend', () => {
     expect(bare.find('h3').exists()).toBe(false)
     expect(bare.findComponent(Line).exists()).toBe(true)
     bare.unmount()
+  })
+
+  it('localizes dataset labels, tooltip footer, and heading casing reactively on locale change', async () => {
+    const wrapper = mount(TokenUsageTrend, { props: { trendData: sampleTrend } })
+
+    const labels = () => wrapper.getComponent(Line).props('data').datasets.map((d: { label: string }) => d.label)
+    const footer = () => wrapper.getComponent(Line).props('options').plugins.tooltip.callbacks.footer([{ dataIndex: 0 }])
+
+    expect(labels()).toEqual(['Input', 'Output', 'Cache Creation', 'Cache Read', 'Cache Hit Rate'])
+    expect(footer()).toBe('Actual: $0.010 | Standard: $0.020')
+    expect(wrapper.find('h3').classes()).toContain('uppercase')
+
+    mockLocale.value = 'zh'
+    await nextTick()
+
+    expect(labels()).toEqual(['输入', '输出', '缓存创建', '缓存读取', '缓存命中率'])
+    expect(footer()).toBe('实际: $0.010 | 标准: $0.020')
+    expect(wrapper.find('h3').text()).toBe('Token 使用趋势')
+    expect(wrapper.find('h3').classes()).not.toContain('uppercase')
+
+    wrapper.unmount()
   })
 })
