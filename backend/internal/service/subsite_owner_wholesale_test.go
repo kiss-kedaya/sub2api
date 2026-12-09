@@ -616,7 +616,18 @@ func TestSubsiteOwnerWholesalePricingImageAndSpreadSettlement(t *testing.T) {
 	require.Len(t, repo.hourlyCalls, prevHourlyDegraded+1, "frozen settlement must still record hourly rollup on owner-rate read failure")
 	require.InDelta(t, 0.45, repo.creditCalls[len(repo.creditCalls)-1].SpreadAmount.InexactFloat64(), 1e-8)
 
-	// 8d. Disabled group image config must not expose owner wholesale discount floor.
+	// 8d. Independent-image group stays spread-eligible during owner-rate read error
+	// because its floor does not depend on owner personal rates.
+	indepImgCustom := 1.50
+	repo.groupConfigs[subID][2].ImageRateMultiplier = &indepImgCustom
+	degradedIndepImg := subsiteSvc.ResolveSubsiteImageConfig(ctx, downstreamUser, indepImgGroup, downstreamUserID, groupIndepImgID)
+	require.True(t, degradedIndepImg.Applied)
+	require.True(t, degradedIndepImg.HasCustomImageRate)
+	require.InDelta(t, 1.20, degradedIndepImg.ImageFloorRate, 1e-9)
+	require.InDelta(t, 1.50, degradedIndepImg.EffectiveImageRate, 1e-9)
+	require.True(t, degradedIndepImg.EligibleForSpread, "independent image floor does not depend on owner discount")
+
+	// 8e. Disabled group image config must not expose owner wholesale discount floor.
 	repo.ownerPersonalRatesErr = nil
 	subsiteSvc.InvalidateLocalCaches()
 	disabledImgRes := subsiteSvc.ResolveSubsiteImageConfig(ctx, downstreamUser, disabledPublicGroup, downstreamUserID, groupDisabledID)

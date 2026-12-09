@@ -863,7 +863,7 @@ func evaluateSubsiteImageConfig(
 		effRate := ComputeSubsiteEffectiveRate(imageFloor, *gCfg.ImageRateMultiplier, 0)
 		res.HasCustomImageRate = true
 		res.EffectiveImageRate = effRate
-		res.EligibleForSpread = !snap.ownerPersonalRatesUnavailable && effRate > imageFloor && imageFloor > 0
+		res.EligibleForSpread = (imgIndependent || !snap.ownerPersonalRatesUnavailable) && effRate > imageFloor && imageFloor > 0
 	}
 	return res
 }
