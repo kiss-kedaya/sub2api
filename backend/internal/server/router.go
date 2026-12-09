@@ -328,15 +328,29 @@ func SetupRouter(
 	} else {
 		r.Use(middleware2.CORS(cfg.CORS))
 	}
+	isAIToolsEnabled := func(ctx context.Context) bool {
+		if settingService == nil {
+			return true
+		}
+		enabled, err := settingService.IsAIToolsEnabled(ctx)
+		if err != nil {
+			return false
+		}
+		return enabled
+	}
 	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func() []string {
 		if p := cachedFrameOrigins.Load(); p != nil {
 			return *p
 		}
 		return nil
-	}))
+	}, middleware2.WithAIToolsEnabledCheck(isAIToolsEnabled)))
 	r.Use(middleware2.ServerTiming(cfg.Server.EnableServerTiming))
 	r.Use(middleware2.Honeypot(redisClient, cfg.Security.HoneypotExemptNets...))
-	r.Use(web.InfiniteCanvasHandler())
+	var canvasOpts []web.InfiniteCanvasOption
+	if settingService != nil {
+		canvasOpts = append(canvasOpts, web.WithAIToolsEnabledProvider(settingService))
+	}
+	r.Use(web.InfiniteCanvasHandler(canvasOpts...))
 
 	// Serve embedded frontend with settings injection if available
 	if web.HasEmbeddedFrontend() {

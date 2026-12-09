@@ -44,6 +44,16 @@ describe('AccountTableFilters', () => {
     await nextTick()
     expect(wrapper.emitted('update:searchQuery')).toEqual([['grok']])
     expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.emitted('search')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('forwards explicit SearchInput submit as search without emitting change', async () => {
+    const wrapper = mountFilters()
+    wrapper.getComponent(SearchInput).vm.$emit('submit', '#42001')
+    await nextTick()
+    expect(wrapper.emitted('search')).toEqual([['#42001']])
+    expect(wrapper.emitted('change')).toBeUndefined()
     wrapper.unmount()
   })
 

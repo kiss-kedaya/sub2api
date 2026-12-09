@@ -1,17 +1,21 @@
 package web
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -193,4 +197,100 @@ func TestInfiniteCanvasHandler_NotInstalledReturns404AndStatusHeader(t *testing.
 	require.Equal(t, http.StatusNotFound, headRec.Code)
 	require.Equal(t, "not-installed", headRec.Header().Get("X-Infinite-Canvas-Status"))
 	require.Empty(t, headRec.Body.String())
+}
+
+type stubCanvasAIToolsProvider struct {
+	enabled bool
+	err     error
+}
+
+func (s *stubCanvasAIToolsProvider) IsAIToolsEnabled(_ context.Context) (bool, error) {
+	return s.enabled, s.err
+}
+
+func TestInfiniteCanvasHandler_DisabledAIToolsAndActiveSubsiteReturn404ZeroTrace(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>canvas</html>"), 0o644))
+	t.Setenv("INFINITE_CANVAS_STATIC_DIR", dir)
+	t.Setenv("INFINITE_CANVAS_UPSTREAM", "")
+
+	t.Run("ai_tools_disabled_returns_404_without_canvas_headers_or_csp_hashes", func(t *testing.T) {
+		provider := &stubCanvasAIToolsProvider{enabled: false}
+		r := gin.New()
+		r.Use(middleware.SecurityHeaders(config.CSPConfig{Enabled: true, Policy: ""}, nil, middleware.WithAIToolsEnabledCheck(func(ctx context.Context) bool {
+			ok, err := provider.IsAIToolsEnabled(ctx)
+			return err == nil && ok
+		})))
+		r.Use(InfiniteCanvasHandler(WithAIToolsEnabledProvider(provider)))
+
+		for _, target := range []string{"/canvas", "/canvas/", "/canvas/app.js"} {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+			require.Equal(t, http.StatusNotFound, w.Code, target)
+			require.Empty(t, w.Header().Get("X-Infinite-Canvas-Status"), target)
+			require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"), target)
+			csp := w.Header().Get("Content-Security-Policy")
+			require.Contains(t, csp, "frame-ancestors 'none'", target)
+			require.NotContains(t, csp, "frame-ancestors 'self'", target)
+			for _, hash := range canvasBootstrapScriptHashes {
+				require.NotContains(t, csp, hash, target)
+			}
+			require.Empty(t, w.Body.String(), target)
+		}
+	})
+
+	t.Run("ai_tools_error_fails_closed_404", func(t *testing.T) {
+		provider := &stubCanvasAIToolsProvider{enabled: true, err: errors.New("db timeout")}
+		r := gin.New()
+		r.Use(middleware.SecurityHeaders(config.CSPConfig{Enabled: true, Policy: ""}, nil, middleware.WithAIToolsEnabledCheck(func(ctx context.Context) bool {
+			ok, err := provider.IsAIToolsEnabled(ctx)
+			return err == nil && ok
+		})))
+		r.Use(InfiniteCanvasHandler(WithAIToolsEnabledProvider(provider)))
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/canvas/", nil))
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.Empty(t, w.Header().Get("X-Infinite-Canvas-Status"))
+		require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+	})
+
+	t.Run("active_subsite_returns_404_zero_trace_even_when_ai_tools_enabled", func(t *testing.T) {
+		provider := &stubCanvasAIToolsProvider{enabled: true}
+		tenant := &service.SubsiteTenant{
+			ID:           77,
+			Status:       service.SubsiteStatusActive,
+			Domain:       "partner.example.org",
+			DomainStatus: service.SubsiteDomainStatusActive,
+			SiteName:     "Partner Hub",
+		}
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Request = c.Request.WithContext(service.WithSubsiteTenant(c.Request.Context(), tenant))
+			c.Set(middleware.SubsiteTenantContextKey, tenant)
+			c.Next()
+		})
+		r.Use(middleware.SecurityHeaders(config.CSPConfig{Enabled: true, Policy: ""}, nil, middleware.WithAIToolsEnabledCheck(func(ctx context.Context) bool {
+			ok, err := provider.IsAIToolsEnabled(ctx)
+			return err == nil && ok
+		})))
+		r.Use(InfiniteCanvasHandler(WithAIToolsEnabledProvider(provider)))
+
+		for _, target := range []string{"/canvas", "/canvas/", "/canvas/assets/index.js"} {
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+			require.Equal(t, http.StatusNotFound, w.Code, target)
+			require.Empty(t, w.Header().Get("X-Infinite-Canvas-Status"), target)
+			require.Contains(t, strings.ToLower(strings.Join(w.Header().Values("Vary"), ",")), "host", target)
+			require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"), target)
+			csp := w.Header().Get("Content-Security-Policy")
+			require.Contains(t, csp, "frame-ancestors 'none'", target)
+			require.NotContains(t, csp, "frame-ancestors 'self'", target)
+			for _, hash := range canvasBootstrapScriptHashes {
+				require.NotContains(t, csp, hash, target)
+			}
+			require.Empty(t, w.Body.String(), target)
+		}
+	})
 }

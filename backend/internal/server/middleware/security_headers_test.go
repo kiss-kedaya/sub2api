@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -709,6 +710,45 @@ func TestSecurityHeaders_SkipsMainSiteFrameSrcOriginsOnSubsites(t *testing.T) {
 	require.NotEmpty(t, subCSP)
 	require.NotContains(t, subCSP, "https://pay.main-site.test")
 	require.NotContains(t, subCSP, "https://docs.main-site.test")
+}
+
+func TestSecurityHeaders_CanvasEmbedDeniedOnSubsiteAndWhenAIToolsDisabled(t *testing.T) {
+	cfg := config.CSPConfig{Enabled: true, Policy: ""}
+
+	t.Run("active_subsite_keeps_deny_on_canvas", func(t *testing.T) {
+		mw := SecurityHeaders(cfg, nil)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodGet, "/canvas/", nil)
+		tenant := &service.SubsiteTenant{
+			ID:           15,
+			Status:       service.SubsiteStatusActive,
+			Domain:       "sub.example.test",
+			DomainStatus: service.SubsiteDomainStatusActive,
+		}
+		req = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+		c.Request = req
+		c.Set(SubsiteTenantContextKey, tenant)
+
+		mw(c)
+		require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+		csp := w.Header().Get("Content-Security-Policy")
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+		require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+	})
+
+	t.Run("ai_tools_disabled_keeps_deny_on_canvas", func(t *testing.T) {
+		mw := SecurityHeaders(cfg, nil, WithAIToolsEnabledCheck(func(context.Context) bool { return false }))
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/canvas/", nil)
+
+		mw(c)
+		require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+		csp := w.Header().Get("Content-Security-Policy")
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+		require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+	})
 }
 
 // Benchmark tests

@@ -225,6 +225,7 @@ func (s *adminServiceImpl) CreateCompositeRoute(ctx context.Context, groupID int
 		return nil, err
 	}
 	s.refreshCompositeRouteCache(ctx, groupID)
+	s.invalidateModelPlazaCache()
 	return route, nil
 }
 
@@ -252,6 +253,7 @@ func (s *adminServiceImpl) UpdateCompositeRoute(ctx context.Context, groupID, ro
 		return nil, err
 	}
 	s.refreshCompositeRouteCache(ctx, groupID)
+	s.invalidateModelPlazaCache()
 	return route, nil
 }
 
@@ -274,6 +276,7 @@ func (s *adminServiceImpl) DeleteCompositeRoute(ctx context.Context, groupID, ro
 		return err
 	}
 	s.refreshCompositeRouteCache(ctx, groupID)
+	s.invalidateModelPlazaCache()
 	return nil
 }
 
@@ -849,6 +852,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if s.subsiteService != nil && group.SubsiteDistributable && group.Status == StatusActive && !group.IsSubscriptionType() && (group.SubsiteID == nil || *group.SubsiteID == 0) {
 		s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, []int64{group.ID}, "CreateGroup")
 	}
+	s.invalidateModelPlazaCache()
 
 	return group, nil
 }
@@ -1493,6 +1497,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	if group.Platform != previousPlatform && s.channelCacheInvalidator != nil {
 		s.channelCacheInvalidator.InvalidateCache()
 	}
+	// 分组状态、专属属性、倍率、名称或模型白名单变更后必须立刻失效模型广场缓存，
+	// 避免刚停用或改为专属的分组滞留暴露至 TTL 到期。
+	s.invalidateModelPlazaCache()
 
 	if s.groupPriceChangeNotifier != nil {
 		s.groupPriceChangeNotifier.NotifyGroupPriceChanged(ctx, beforePricing, SnapshotGroupPricing(group))
@@ -1677,6 +1684,7 @@ func (s *adminServiceImpl) deleteGroup(ctx context.Context, id int64, requireEmp
 			s.authCacheInvalidator.InvalidateAuthCacheByHash(ctx, hash)
 		}
 	}
+	s.invalidateModelPlazaCache()
 
 	return nil
 }
@@ -1768,7 +1776,11 @@ func (s *adminServiceImpl) UpdateGroupSortOrders(ctx context.Context, updates []
 	if err := s.ValidateSimpleModeGroupOperation(AdminGroupOperationSort); err != nil {
 		return err
 	}
-	return s.groupRepo.UpdateSortOrders(ctx, updates)
+	if err := s.groupRepo.UpdateSortOrders(ctx, updates); err != nil {
+		return err
+	}
+	s.invalidateModelPlazaCache()
+	return nil
 }
 
 // AdminUpdateAPIKeyGroupID 管理员修改 API Key 分组绑定

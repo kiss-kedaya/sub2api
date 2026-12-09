@@ -16,6 +16,7 @@
           @update:filters="handleFiltersUpdate"
           @change="debouncedReload"
           @update:searchQuery="debouncedReload"
+          @search="handleImmediateSearch"
         >
           <template #actions>
             <AccountBulkActionsBar
@@ -448,6 +449,45 @@
               />
             </div>
           </template>
+          <template #empty>
+            <div
+              v-if="!embedded && subsiteSelfOperatedMatch"
+              class="mx-auto flex max-w-md flex-col items-center gap-3 rounded-xl border border-default bg-elevated/50 px-5 py-6 text-center"
+              data-testid="accounts-subsite-self-operated-hint"
+            >
+              <div class="inline-flex size-10 items-center justify-center rounded-full bg-primary/10 text-primary">
+                <UIcon name="i-lucide-network" class="size-5" aria-hidden="true" />
+              </div>
+              <div class="space-y-1">
+                <p class="text-sm font-semibold text-highlighted">
+                  {{ t('admin.accounts.subsiteSelfOperatedHint.title', {
+                    id: subsiteSelfOperatedMatch.id,
+                    name: subsiteSelfOperatedMatch.name
+                  }) }}
+                </p>
+                <p class="text-xs leading-relaxed text-muted">
+                  {{ t('admin.accounts.subsiteSelfOperatedHint.description', {
+                    subsite: subsiteSelfOperatedMatch.subsite_name || `#${subsiteSelfOperatedMatch.subsite_id}`,
+                    subsiteId: subsiteSelfOperatedMatch.subsite_id
+                  }) }}
+                </p>
+              </div>
+              <UButton
+                size="sm"
+                color="primary"
+                variant="soft"
+                icon="i-lucide-arrow-right"
+                trailing
+                :label="t('admin.accounts.subsiteSelfOperatedHint.action')"
+                data-testid="accounts-go-subsite-self-operated"
+                @click="() => goToSubsiteSelfOperatedAccount(subsiteSelfOperatedMatch)"
+              />
+            </div>
+            <div v-else class="flex flex-col items-center gap-2">
+              <UIcon name="i-lucide-inbox" class="size-8 text-dimmed" />
+              <p class="text-sm text-muted">{{ t('empty.noData') }}</p>
+            </div>
+          </template>
         </DataTable>
         </DefineAccountTable>
 
@@ -692,6 +732,8 @@ import SchedulableTimerControl from '@/components/account/SchedulableTimerContro
 import timerZh from '@/components/account/schedulableTimer.zh'
 import timerEn from '@/components/account/schedulableTimer.en'
 import { adminAPI } from '@/api/admin'
+import type { AdminSelfOperatedAccount } from '@/api/admin/subsites'
+import { SILENT_STEP_UP } from '@/api/silentStepUp'
 import { schedulableTimersAPI, type TimerSummary } from '@/api/admin/schedulableTimers'
 import { useTableLoader } from '@/composables/useTableLoader'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
@@ -726,6 +768,7 @@ import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
+import { parsePositiveSearchId } from '@/utils/searchId'
 import { shouldConfirmImmediateSchedulableToggle } from '@/utils/schedulableTimerState'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
@@ -1396,6 +1439,10 @@ const syncAccountListDerivedParams = () => {
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
 }
 
+const lastLoadedSearch = ref('')
+const subsiteSelfOperatedMatch = ref<AdminSelfOperatedAccount | null>(null)
+let subsiteLookupSeq = 0
+
 const {
   items: accounts,
   loading,
@@ -1403,11 +1450,15 @@ const {
   pagination,
   load: baseLoad,
   reload: baseReload,
-  debouncedReload: baseDebouncedReload,
   handlePageChange: baseHandlePageChange,
   handlePageSizeChange: baseHandlePageSizeChange
 } = useTableLoader<AccountListItem, any>({
-  fetchFn: adminAPI.accounts.list,
+  fetchFn: async (page, pageSize, queryParams, options) => {
+    const submittedSearch = String(queryParams?.search ?? '').trim()
+    const res = await adminAPI.accounts.list(page, pageSize, queryParams, options)
+    lastLoadedSearch.value = submittedSearch
+    return res
+  },
   initialParams: {
     platform: '',
     type: '',
@@ -1615,6 +1666,7 @@ const refreshTimerSummariesBatch = async () => {
 }
 
 const load = async (options: AccountLoadOptions = {}) => {
+  clearPendingReloadDebounce()
   const requestParams = params as any
   const cacheGen = getViewCacheGeneration()
   bumpListMutationEpoch()
@@ -1634,6 +1686,7 @@ const load = async (options: AccountLoadOptions = {}) => {
 }
 
 const reload = async () => {
+  clearPendingReloadDebounce()
   invalidateViewCache('admin:accounts')
   invalidateViewCache('admin:dashboard:init')
   const cacheGen = getViewCacheGeneration()
@@ -1772,6 +1825,14 @@ const refreshUpstreamBillingSortedList = async (force = false) => {
 
 useIntervalFn(() => { void refreshUpstreamBillingRates() }, 5 * 60_000, { immediate: false })
 
+let reloadDebounceTimer: ReturnType<typeof setTimeout> | null = null
+const clearPendingReloadDebounce = () => {
+  if (reloadDebounceTimer !== null) {
+    clearTimeout(reloadDebounceTimer)
+    reloadDebounceTimer = null
+  }
+}
+
 const debouncedReload = () => {
   bumpListMutationEpoch()
   clearSelection()
@@ -1779,8 +1840,90 @@ const debouncedReload = () => {
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = true
-  baseDebouncedReload()
+  clearPendingReloadDebounce()
+  reloadDebounceTimer = setTimeout(() => {
+    reloadDebounceTimer = null
+    void baseReload()
+  }, 300)
 }
+
+const handleImmediateSearch = (value?: unknown) => {
+  if (typeof value === 'string' && params.search !== value) {
+    params.search = value
+  }
+  clearPendingReloadDebounce()
+  bumpListMutationEpoch()
+  clearSelection()
+  syncAccountListDerivedParams()
+  hasPendingListSync.value = false
+  resetAutoRefreshCache()
+  pendingTodayStatsRefresh.value = true
+  void baseReload()
+}
+
+const lookupSubsiteSelfOperatedAccount = async () => {
+  if (loading.value || accounts.value.length > 0 || !hasLoadedOnce.value) {
+    subsiteLookupSeq += 1
+    subsiteSelfOperatedMatch.value = null
+    return
+  }
+  const parsedId = parsePositiveSearchId(lastLoadedSearch.value)
+  if (parsedId === null || parsedId !== parsePositiveSearchId(params.search)) {
+    subsiteLookupSeq += 1
+    subsiteSelfOperatedMatch.value = null
+    return
+  }
+  const canCheckSubsite = Boolean(authStore.isAdmin && !authStore.isAdminObserver && appStore.subsiteEnabled)
+  if (!canCheckSubsite || typeof adminAPI.subsites?.listSelfOperatedAccounts !== 'function') {
+    subsiteLookupSeq += 1
+    subsiteSelfOperatedMatch.value = null
+    return
+  }
+  if (subsiteSelfOperatedMatch.value?.id === parsedId) return
+
+  const seq = ++subsiteLookupSeq
+  subsiteSelfOperatedMatch.value = null
+  try {
+    const res = await adminAPI.subsites.listSelfOperatedAccounts(
+      { page: 1, page_size: 5, search: String(parsedId) },
+      SILENT_STEP_UP
+    )
+    if (seq !== subsiteLookupSeq) return
+    subsiteSelfOperatedMatch.value = (res?.items ?? []).find((item) => item.id === parsedId) ?? null
+  } catch {
+    if (seq !== subsiteLookupSeq) return
+    subsiteSelfOperatedMatch.value = null
+  }
+}
+
+const goToSubsiteSelfOperatedAccount = (match: AdminSelfOperatedAccount | null) => {
+  if (!match) return
+  void router.push({
+    path: '/admin/subsites',
+    query: {
+      tab: 'self-operated',
+      subtab: 'accounts',
+      search: String(match.id)
+    }
+  })
+}
+
+watch(
+  () => params.search,
+  (nextSearch) => {
+    if (subsiteSelfOperatedMatch.value && parsePositiveSearchId(nextSearch) !== subsiteSelfOperatedMatch.value.id) {
+      subsiteLookupSeq += 1
+      subsiteSelfOperatedMatch.value = null
+    }
+  }
+)
+
+watch(
+  [() => accounts.value.length, () => loading.value, lastLoadedSearch, () => hasLoadedOnce.value],
+  () => {
+    void lookupSubsiteSelfOperatedAccount()
+  }
+)
 
 const handlePageChange = (page: number) => {
   bumpListMutationEpoch()
@@ -3005,8 +3148,14 @@ const accountMatchesCurrentFilters = (account: Account) => {
       return false
     }
   }
-  const search = String(filters.search || '').trim().toLowerCase()
-  if (search && !account.name.toLowerCase().includes(search)) return false
+  const rawSearch = String(filters.search || '').trim()
+  if (rawSearch) {
+    const parsedSearchId = parsePositiveSearchId(rawSearch)
+    const search = rawSearch.toLowerCase()
+    const matchesId = parsedSearchId !== null && account.id === parsedSearchId
+    const matchesName = account.name.toLowerCase().includes(search)
+    if (!matchesId && !matchesName) return false
+  }
   return true
 }
 const mergeRuntimeFields = (oldAccount: Account, updatedAccount: Account): Account => ({
@@ -3530,6 +3679,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  clearPendingReloadDebounce()
+  subsiteLookupSeq += 1
   clearTimeout(timerListRefresh)
   if (accountDetailPrefetchTimer !== null) {
     clearTimeout(accountDetailPrefetchTimer)

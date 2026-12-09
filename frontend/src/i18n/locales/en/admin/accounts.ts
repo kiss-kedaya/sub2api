@@ -2099,6 +2099,11 @@ export default {
         thresholdHint: 'Trigger a notification when balance drops below this value (USD)',
         rechargeUrl: 'Recharge URL',
       },
+      subsiteSelfOperatedHint: {
+        title: 'Account #{id} ({name}) is a subsite self-operated account',
+        description: 'This account belongs to subsite "{subsite}" (#{subsiteId}) and is isolated from the main-site account pool.',
+        action: 'View in Subsite Self-Operated Monitor',
+      },
     },
 
     // Scheduled Tests

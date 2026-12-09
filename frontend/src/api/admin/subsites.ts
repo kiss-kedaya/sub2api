@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../client'
+import type { SilentStepUpConfig } from '../silentStepUp'
 import type { PaginatedResponse } from '@/types'
 import type {
   SubsiteAuditLogItem,
@@ -432,10 +433,11 @@ export async function updateSelfOperatedGroupStatus(
 
 export async function listSelfOperatedAccounts(
   params?: AdminSelfOperatedAccountQuery,
+  config?: SilentStepUpConfig,
 ): Promise<PaginatedResponse<AdminSelfOperatedAccount>> {
   const { data } = await apiClient.get<PaginatedResponse<AdminSelfOperatedAccount>>(
     '/admin/subsites/self-operated/accounts',
-    { params },
+    { ...config, params },
   )
   return data
 }

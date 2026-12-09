@@ -9,6 +9,7 @@
           :placeholder="t('admin.accounts.searchAccounts')"
           class="account-filter-search"
           @update:model-value="$emit('update:searchQuery', $event)"
+          @submit="$emit('search', $event)"
         />
         <div class="account-filter-inline">
           <Select
@@ -57,6 +58,7 @@
           :placeholder="t('admin.accounts.searchAccounts')"
           class="account-filter-search"
           @update:model-value="$emit('update:searchQuery', $event)"
+          @submit="$emit('search', $event)"
         />
         <!-- The two most used filters stay in the toolbar row, like the template's status select. -->
         <div class="account-filter-inline">
@@ -199,7 +201,7 @@ const props = withDefaults(defineProps<{
   disabledStatusValue: 'inactive',
 })
 
-const emit = defineEmits(['update:searchQuery', 'update:filters', 'change'])
+const emit = defineEmits(['update:searchQuery', 'update:filters', 'change', 'search'])
 const { t } = useI18n()
 const filtersExpanded = ref(false)
 const rootEl = ref<HTMLElement | null>(null)

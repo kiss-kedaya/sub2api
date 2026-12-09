@@ -1,9 +1,17 @@
 import DOMPurify from 'dompurify'
 import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeUrl } from './url'
 
+const SVG_FORBID_TAGS = ['style', 'a', 'image', 'feImage', 'foreignObject', 'script']
+const SVG_FORBID_ATTR = ['href', 'xlink:href', 'style']
+
 export function sanitizeSvg(svg: string): string {
   if (!svg) return ''
-  return DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } })
+  return DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: SVG_FORBID_TAGS,
+    FORBID_ATTR: SVG_FORBID_ATTR,
+    ALLOW_DATA_ATTR: false,
+  })
 }
 
 // sanitizeHtml is used for admin-authored page content (home_content). It keeps

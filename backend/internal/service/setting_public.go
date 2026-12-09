@@ -63,7 +63,7 @@ func (s *SettingService) PublicSettingsCacheToken(ctx context.Context) (repoVers
 	if !ok || vp == nil {
 		return 0, "", false
 	}
-	repoVersion = vp.CacheVersion()
+	repoVersion = vp.CacheVersion() + s.SettingsInjectionVersion()
 
 	if tenant, hasTenant := SubsiteTenantFromContext(ctx); hasTenant && tenant != nil && tenant.IsActive() {
 		if secSvc, ok := s.subsiteSecurityReader.(*SubsiteSecurityService); ok && secSvc != nil {

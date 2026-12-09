@@ -46,6 +46,7 @@
             :placeholder="t('admin.subsites.selfOperated.filters.searchPlaceholder')"
             data-testid="admin-self-operated-search"
             @update:model-value="handleFilterDebounce"
+            @submit="handleImmediateFilter"
           />
           <div class="w-full sm:w-40">
             <Select
@@ -442,9 +443,28 @@ async function switchSubtab(next: 'groups' | 'accounts') {
   else await loadAccounts()
 }
 
+async function applyQueryFilters(query: { subtab?: 'groups' | 'accounts'; search?: string }) {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+  if (query.subtab === 'groups' || query.subtab === 'accounts') {
+    activeSubtab.value = query.subtab
+  }
+  if (typeof query.search === 'string') {
+    filters.search = query.search.trim()
+  }
+  pagination.page = 1
+  if (activeSubtab.value === 'accounts') {
+    await loadAccounts()
+  } else {
+    await loadGroups()
+  }
+}
+
 async function ensureLoaded() {
-  if (activeSubtab.value === 'groups' && !groupsLoaded.value) await loadGroups()
-  else if (activeSubtab.value === 'accounts' && !accountsLoaded.value) await loadAccounts()
+  if (activeSubtab.value === 'groups' && !groupsLoaded.value && !groupsLoading.value) await loadGroups()
+  else if (activeSubtab.value === 'accounts' && !accountsLoaded.value && !accountsLoading.value) await loadAccounts()
 }
 
 async function refresh() {
@@ -453,6 +473,10 @@ async function refresh() {
 }
 
 function handleImmediateFilter() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
   pagination.page = 1
   void refresh()
 }
@@ -533,5 +557,6 @@ onUnmounted(() => {
 defineExpose({
   ensureLoaded,
   refresh,
+  applyQueryFilters,
 })
 </script>

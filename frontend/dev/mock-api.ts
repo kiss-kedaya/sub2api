@@ -12,6 +12,7 @@ import type {
 } from '../src/types'
 import type { MonitorMatrixGroupBy, MonitorMatrixRow } from '../src/api/channelMonitorV2'
 import { VENDOR_STATUS_CATALOG, type VendorStatusSnapshot } from '../src/api/vendorStatusCatalog'
+import { parsePositiveSearchId } from '../src/utils/searchId'
 import type { DashboardStats as PaymentDashboardStats, PaymentOrder } from '../src/types/payment'
 import type { PluginInstallation } from '../src/api/admin/plugins'
 import type { TrafficDeliveryHealth, TrafficPeriod, TrafficReport } from '../src/api/traffic'
@@ -107,14 +108,6 @@ export class PreviewError extends Error {
     public reason?: string,
     public metadata?: Record<string, unknown>,
   ) { super(message) }
-}
-
-function parsePositiveSearchId(raw: string | null | undefined): number | null {
-  const trimmed = (raw ?? '').trim()
-  const match = /^#?([1-9]\d*)$/.exec(trimmed)
-  if (!match) return null
-  const parsed = Number(match[1])
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
 }
 
 function prioritizeExactId<T extends { id: number }>(items: T[], exactId: number | null): T[] {

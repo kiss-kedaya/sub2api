@@ -2097,7 +2097,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
@@ -2158,6 +2159,7 @@ type AdminTab = 'subsites' | 'applications' | 'withdrawals' | 'groups' | 'selfOp
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
+const route = useRoute()
 
 function translateOptional(key: string, fallback: string): string {
   if (typeof te === 'function' && !te(key)) {
@@ -3764,18 +3766,82 @@ async function refreshActiveTab() {
   }
 }
 
+let skipNextSelfOperatedEnsure = false
+
+function firstQueryString(raw: unknown): string {
+  if (Array.isArray(raw)) {
+    return typeof raw[0] === 'string' ? raw[0].trim() : ''
+  }
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+function parseAdminTabQuery(raw: string): AdminTab | null {
+  switch (raw) {
+    case 'subsites':
+    case 'applications':
+    case 'withdrawals':
+    case 'groups':
+    case 'ledger':
+    case 'audit':
+      return raw
+    case 'self-operated':
+    case 'selfOperated':
+    case 'self_operated':
+      return 'selfOperated'
+    default:
+      return null
+  }
+}
+
+async function applyRouteQuery() {
+  const targetTab = parseAdminTabQuery(firstQueryString(route.query.tab))
+  if (!targetTab) return
+
+  const rawSubtab = firstQueryString(route.query.subtab)
+  const subtab: 'groups' | 'accounts' | undefined =
+    rawSubtab === 'accounts' || rawSubtab === 'groups' ? rawSubtab : undefined
+  const rawSearch = firstQueryString(route.query.search)
+  const hasSelfOperatedFilters = targetTab === 'selfOperated' && (Boolean(subtab) || Boolean(rawSearch))
+
+  if (hasSelfOperatedFilters && activeTab.value !== 'selfOperated') {
+    skipNextSelfOperatedEnsure = true
+  }
+  activeTab.value = targetTab
+
+  if (hasSelfOperatedFilters) {
+    await nextTick()
+    await adminSelfOperatedPanelRef.value?.applyQueryFilters({
+      subtab,
+      search: rawSearch || undefined,
+    })
+  }
+}
+
 watch(activeTab, (tab) => {
   if (tab === 'applications' && !applicationsLoaded.value) void loadApplications()
   else if (tab === 'withdrawals') void adminWithdrawalsPanelRef.value?.ensureLoaded()
   else if (tab === 'groups' && !groupsLoaded.value) void loadDistributableGroups()
-  else if (tab === 'selfOperated') void adminSelfOperatedPanelRef.value?.ensureLoaded()
-  else if (tab === 'ledger' && !ledgerLoaded.value) void loadLedger()
+  else if (tab === 'selfOperated') {
+    if (skipNextSelfOperatedEnsure) {
+      skipNextSelfOperatedEnsure = false
+      return
+    }
+    void adminSelfOperatedPanelRef.value?.ensureLoaded()
+  } else if (tab === 'ledger' && !ledgerLoaded.value) void loadLedger()
   else if (tab === 'audit' && !auditLoaded.value) void loadAuditLogs()
 })
+
+watch(
+  () => [route.query.tab, route.query.subtab, route.query.search],
+  () => {
+    void applyRouteQuery()
+  },
+)
 
 onMounted(() => {
   document.addEventListener('mousedown', handleOwnerOutsideClick)
   void Promise.all([loadSubsiteConfig(), loadSubsites(), loadPendingWithdrawalsBadge()])
+  void applyRouteQuery()
 })
 
 onUnmounted(() => {

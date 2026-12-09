@@ -789,6 +789,24 @@ type adminServiceImpl struct {
 	teamRepo TeamRepository
 	// 平台限额仓库，用于在后台创建普通用户时初始化默认平台限额；可为 nil
 	userPlatformQuotaRepo UserPlatformQuotaRepository
+	// 分组变更后失效模型广场缓存（并广播跨实例失效）；可为 nil
+	modelPlazaInvalidator func()
+}
+
+// SetModelPlazaCacheInvalidator wires a callback invoked after group mutations
+// so Model Plaza caches invalidate immediately (locally and across instances).
+func (s *adminServiceImpl) SetModelPlazaCacheInvalidator(fn func()) {
+	if s == nil {
+		return
+	}
+	s.modelPlazaInvalidator = fn
+}
+
+func (s *adminServiceImpl) invalidateModelPlazaCache() {
+	if s == nil || s.modelPlazaInvalidator == nil {
+		return
+	}
+	s.modelPlazaInvalidator()
 }
 
 // SetUserPlatformQuotaRepository wires optional UserPlatformQuotaRepository for initializing

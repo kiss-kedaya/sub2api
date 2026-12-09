@@ -155,6 +155,21 @@ func (r *settingRepository) InvalidateKeys(keys ...string) {
 	r.allCache = nil
 }
 
+// InvalidateAll clears all cached setting entries (both per-key and GetAll) and
+// bumps the cache version so cross-instance invalidation broadcasts immediately
+// drop stale values and prevent concurrent singleflight reads from repopulating
+// outdated entries.
+func (r *settingRepository) InvalidateAll() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.version.Add(1)
+	clear(r.keyCache)
+	r.allCache = nil
+}
+
 func (r *settingRepository) loadSetting(ctx context.Context, key string) (*service.Setting, bool, error) {
 	m, err := r.client.Setting.Query().Where(setting.KeyEQ(key)).Only(ctx)
 	if err != nil {
