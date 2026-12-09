@@ -914,14 +914,13 @@ func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		preludeWritten := make(chan struct{})
-		reader, writer := io.Pipe()
-		go func() {
-			defer func() { _ = writer.Close() }()
-			_, _ = io.WriteString(writer, "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"cyber_policy\",\"message\":\"blocked by policy\"},\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}\n\n")
-			close(preludeWritten)
-			<-ctx.Done()
-		}()
+		preludeConsumed := make(chan struct{})
+		preludePayload := []byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"cyber_policy\",\"message\":\"blocked by policy\"},\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}\n\n")
+		reader := &zeroOutputPreludeThenWaitReader{
+			ctx:      ctx,
+			payload:  preludePayload,
+			onSecond: func() { close(preludeConsumed) },
+		}
 
 		svc := &GeminiMessagesCompatService{
 			httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
@@ -947,8 +946,7 @@ func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
 			done <- out{res: res, err: err}
 		}()
 
-		<-preludeWritten
-		time.Sleep(30 * time.Millisecond)
+		<-preludeConsumed
 		cancel()
 
 		got := <-done
@@ -1106,4 +1104,72 @@ func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
 		}))
 		require.False(t, shouldRecordZeroOutputDiagnostic(log, false, false, false))
 	})
+
+	t.Run("gemini_chat_whitespace_finish_reason_stays_incomplete_456", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		sse := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"   \"}],\"usageMetadata\":{\"promptTokenCount\":120,\"candidatesTokenCount\":0}}\n\n"
+		svc := newGeminiSignalService("text/event-stream; charset=utf-8", sse)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		reqBody := []byte(`{"model":"gemini-3.7-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody))
+
+		res, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiSignalTestAccount(), reqBody)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.IncompleteStream, "whitespace-only finishReason must not count as upstream terminal")
+	})
+
+	t.Run("excel_bps_local_synthetic_failed_marks_IncompleteStream_456", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		wire := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_excel_syn\",\"status\":\"in_progress\",\"usage\":{\"input_tokens\":250,\"output_tokens\":0}}}\n\n" +
+			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"unterminated"
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}}
+		svc, account := excelBPSGatewayFixture(t, upstream)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body := []byte(`{"model":"gpt-fixture","stream":false,"prompt_cache_key":"conversation-syn","input":"hello"}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		c.Set("api_key", &APIKey{ID: 8})
+
+		res, handled, err := svc.forwardSelectedExcelBPS(c.Request.Context(), c, account, body, time.Now(), "gpt-fixture")
+		require.True(t, handled)
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.NonBillableUpstreamError)
+		require.True(t, res.IncompleteStream, "local synthetic response.failed must not count as upstream terminal completion")
+	})
 }
+
+type zeroOutputPreludeThenWaitReader struct {
+	ctx      context.Context
+	payload  []byte
+	sent     bool
+	signaled bool
+	onSecond func()
+}
+
+func (r *zeroOutputPreludeThenWaitReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		n := copy(p, r.payload)
+		r.payload = r.payload[n:]
+		if len(r.payload) > 0 {
+			r.sent = false
+		}
+		return n, nil
+	}
+	if !r.signaled {
+		r.signaled = true
+		if r.onSecond != nil {
+			r.onSecond()
+		}
+	}
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
+
+func (r *zeroOutputPreludeThenWaitReader) Close() error { return nil }

@@ -2736,7 +2736,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			errorSignal = signal
 		}
 		hasFinish := geminiChunkHasFinishReason(unwrappedBytes)
-		if fr := extractGeminiFinishReason(geminiResp); fr != "" {
+		if fr := strings.TrimSpace(extractGeminiFinishReason(geminiResp)); fr != "" {
 			finishReason = fr
 			hasFinish = true
 		}

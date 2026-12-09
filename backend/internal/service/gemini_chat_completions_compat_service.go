@@ -773,7 +773,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							firstTokenMs = &ms
 						}
 						hasFinish := geminiChunkHasFinishReason(rawBytes)
-						if fr := extractGeminiFinishReason(geminiResp); fr != "" {
+						if fr := strings.TrimSpace(extractGeminiFinishReason(geminiResp)); fr != "" {
 							finishReason = fr
 							hasFinish = true
 						}

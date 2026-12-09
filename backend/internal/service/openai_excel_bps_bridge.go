@@ -159,6 +159,7 @@ func (s *OpenAIGatewayService) forwardSelectedExcelBPS(ctx context.Context, c *g
 	}
 	if localFailure != nil && localFailure.LocalFailure() {
 		result.NonBillableUpstreamError = false
+		result.IncompleteStream = true
 	}
 	result.Duration = time.Since(start)
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
