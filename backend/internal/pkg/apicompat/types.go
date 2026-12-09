@@ -33,9 +33,10 @@ type AnthropicRequest struct {
 	// 时丢弃该字段，网关侧后续的 metadata 重写(ensureClaudeOAuthMetadataUserID/
 	// RewriteUserIDWithMasking) 在 body 里拿不到起点，就无法重建一个合法的
 	// user_id，进而导致请求被归类为第三方 app。
-	Metadata     json.RawMessage        `json:"metadata,omitempty"`
-	OutputConfig *AnthropicOutputConfig `json:"output_config,omitempty"`
-	SafetyCheck  json.RawMessage        `json:"safety_check,omitempty"`
+	Metadata           json.RawMessage        `json:"metadata,omitempty"`
+	OutputConfig       *AnthropicOutputConfig `json:"output_config,omitempty"`
+	PromptCacheOptions json.RawMessage        `json:"prompt_cache_options,omitempty"`
+	SafetyCheck        json.RawMessage        `json:"safety_check,omitempty"`
 }
 
 // AnthropicOutputConfig controls output generation parameters.

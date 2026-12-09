@@ -235,6 +235,9 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	// 的 base 取值同源（GetAnthropicProtocolBaseURL，adaptive 时是 Anthropic 协议
 	// 地址而非 CC/Responses 地址），详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, account.GetAnthropicProtocolBaseURL(), body)
+	if account != nil && account.Platform == PlatformKimi {
+		body = normalizeKimiAnthropicCacheControl(body)
+	}
 	body = enforceCacheControlLimit(body)
 	body = normalizeCacheControlTTLOrder(body)
 
@@ -338,6 +341,11 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	}
 
 	usage := parseClaudeUsageFromResponseBody(body)
+	explicitBucketsPresent := gjson.GetBytes(body, "usage.cache_creation").IsObject()
+	applyMSHCacheWriteBucketsToClaudeUsage(usage, resp.Header, explicitBucketsPresent)
+	if usage.CacheCreationInputTokens > 0 && !explicitBucketsPresent {
+		body = InjectChatCompletionCacheCreation(body, resp.Header)
+	}
 	if upstreamFinancialFailureEnvelope(body) {
 		defer GuardUpstreamFinancialError(c, 0, body)()
 	}
@@ -349,6 +357,11 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	}
 
 	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if account != nil && account.Platform == PlatformKimi {
+		if five, one, ok := parseCacheCreationBucketsFromJSONBytes(body); ok {
+			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)
+		}
+	}
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
 		contentType = "application/json"
@@ -409,6 +422,14 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	// Delay response header emission and request-body release until the first
 	// downstream SSE write so a pre-frame upstream cancellation can cleanly fail
 	// over and replay the request body on another account.
+	streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK := ParseMSHCacheWriteBuckets(resp.Header)
+	var synthCacheFiveMinute, synthCacheOneHour int
+	sawSynthCacheBuckets := false
+	sawExplicitCacheCreationBuckets := false
+	sawInitialStreamFrame := false
+	awaitingKimiSynthHeaders := func() bool {
+		return account != nil && account.Platform == PlatformKimi && !streamCacheBucketsOK && !sawInitialStreamFrame
+	}
 	clientOutputStarted := false
 	commitStreamOutput := func() {
 		if clientOutputStarted {
@@ -416,6 +437,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		}
 		clientOutputStarted = true
 		writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if account != nil && account.Platform == PlatformKimi && sawSynthCacheBuckets {
+			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, synthCacheFiveMinute, synthCacheOneHour)
+		}
 		contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 		if contentType == "" {
 			contentType = "text/event-stream"
@@ -474,6 +498,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		}
 	}
 	buildResult := func() *OpenAIForwardResult {
+		applyMSHCacheWriteBucketsToClaudeUsage(usage, resp.Header, sawExplicitCacheCreationBuckets)
 		result := s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected || watch.Gone(), originalModel, billingModel, upstreamModel, reasoningEffort, startTime)
 		result.NonBillableUpstreamError = nonBillableUpstreamError
 		return result
@@ -744,14 +769,53 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					line = prefix + normalizedData
 					root = gjson.Parse(trimmed)
 				}
+				frameType := root.Get("type").String()
+				// Parse upstream usage BEFORE decorating the client line so an
+				// explicit zero cache_creation_input_tokens in message_start
+				// can never be inflated by header-derived cache_creation injection.
+				parseSSEUsagePassthrough(data, usage)
+				switch frameType {
+				case "message_start":
+					if root.Get("message.usage.cache_creation").IsObject() {
+						sawExplicitCacheCreationBuckets = true
+					}
+					if streamCacheBucketsOK && !sawExplicitCacheCreationBuckets && usage.CacheCreationInputTokens > 0 {
+						if injectedData, injected := InjectAnthropicMessageStartCacheCreationIntoDataBytes([]byte(trimmed), streamCacheFiveMinute, streamCacheOneHour); injected {
+							prefix := line[:len(line)-len(data)]
+							data = string(injectedData)
+							trimmed = data
+							line = prefix + data
+							root = gjson.Parse(trimmed)
+						}
+					}
+					if !streamCacheBucketsOK && !sawSynthCacheBuckets {
+						if five, one, ok := parseCacheCreationBucketsFromUsageGJSON(root.Get("message.usage")); ok {
+							synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
+						}
+					}
+					sawInitialStreamFrame = true
+				case "message_delta":
+					if topUsage := root.Get("usage"); topUsage.Exists() {
+						if topUsage.Get("cache_creation").IsObject() {
+							sawExplicitCacheCreationBuckets = true
+						} else if v := topUsage.Get("cache_creation_input_tokens"); v.Exists() && v.Type != gjson.Null && v.Int() <= 0 {
+							sawExplicitCacheCreationBuckets = false
+						}
+					}
+					sawInitialStreamFrame = true
+				default:
+					if frameType != "ping" && trimmed != "" {
+						sawInitialStreamFrame = true
+					}
+				}
 				observer.ObserveAnthropic([]byte(trimmed))
 				if pendingTerminalHeader {
 					pendingTerminalHasData = true
 				}
-				if completeDataLine && (trimmed == "[DONE]" || root.Get("type").String() == "message_stop" || pendingTerminalHeader) {
+				if completeDataLine && (trimmed == "[DONE]" || frameType == "message_stop" || pendingTerminalHeader) {
 					sawTerminalEvent = true
 					// A sentinel ends reading but cannot overturn a provider error.
-					if root.Get("type").String() == "message_stop" || pendingTerminalHeader {
+					if frameType == "message_stop" || pendingTerminalHeader {
 						nonBillableUpstreamError = false
 					}
 					pendingTerminalHeader = false
@@ -761,7 +825,6 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
-				parseSSEUsagePassthrough(data, usage)
 				observedBytes = tally.AddData(data)
 			} else if pendingErrorHeader != "" {
 				if pendingErrorLines.Len()+len(line)+1 <= anthropicSSEEventBufferCap {
@@ -787,6 +850,12 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 
 			if !clientDisconnected {
 				if line == "" {
+					if awaitingKimiSynthHeaders() && len(eventBuf)+1 <= anthropicSSEEventBufferCap {
+						eventBuf = append(eventBuf, '\n')
+						lastDataAt = time.Now()
+						resetKeepaliveTimer()
+						continue
+					}
 					commitStreamOutput()
 					var writeErr error
 					if len(eventBuf) > 0 {
@@ -827,7 +896,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						out = append(out, '\n')
 					}
 					var writeErr error
-					if !inPartialEvent && !completeDataLine && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
+					if !inPartialEvent && (!completeDataLine || awaitingKimiSynthHeaders()) && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, out...)
 					} else if len(eventBuf) > 0 && len(eventBuf)+len(out) <= anthropicSSEEventBufferCap {
 						commitStreamOutput()
@@ -920,6 +989,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				continue
 			}
 			if time.Since(lastDataAt) < keepaliveInterval {
+				resetKeepaliveTimer()
+				continue
+			}
+			if awaitingKimiSynthHeaders() {
 				resetKeepaliveTimer()
 				continue
 			}

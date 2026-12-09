@@ -83,8 +83,9 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	// assistant turn without a tool call. Other compatible providers reject
 	// this vendor field, so keep the generic bridge default elsewhere.
 	chatReq, err := apicompat.AnthropicToChatCompletionsRequestWithOptions(&anthropicReq, &apicompat.AnthropicToChatCompletionsOptions{
-		PreserveThinking:    account != nil && account.Platform == PlatformDeepseek,
-		PreserveSafetyCheck: account != nil && account.Platform == PlatformDeepseek,
+		PreserveThinking:           account != nil && account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck:        account != nil && account.Platform == PlatformDeepseek,
+		PreservePromptCacheOptions: account != nil && account.Platform == PlatformKimi,
 	})
 	if err != nil {
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())

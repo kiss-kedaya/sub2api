@@ -17,8 +17,9 @@ func AnthropicToResponses(req *AnthropicRequest) (*ResponsesRequest, error) {
 }
 
 type AnthropicToResponsesOptions struct {
-	PreserveThinkingContent bool
-	PreserveSafetyCheck     bool
+	PreserveThinkingContent    bool
+	PreserveSafetyCheck        bool
+	PreservePromptCacheOptions bool
 }
 
 func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToResponsesOptions) (*ResponsesRequest, error) {
@@ -104,6 +105,9 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToRes
 
 	if opts != nil && opts.PreserveSafetyCheck {
 		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
+	}
+	if opts != nil && opts.PreservePromptCacheOptions {
+		out.PromptCacheOptions = promptCacheOptionsFromAnthropic(req)
 	}
 
 	return out, nil

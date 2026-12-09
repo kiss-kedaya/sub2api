@@ -27,11 +27,12 @@ import (
 // resolve account model_mapping before conversion, so model-aware defaults
 // (such as defaultAnthropicMaxTokens) recognize aliased Kimi/MiniMax models.
 type ResponsesToAnthropicOptions struct {
-	PreserveReasoningText     bool
-	PassthroughReasoning      bool
-	PassthroughUnmappedFields bool
-	PreserveSafetyCheck       bool
-	TargetModel               string
+	PreserveReasoningText      bool
+	PassthroughReasoning       bool
+	PassthroughUnmappedFields  bool
+	PreserveSafetyCheck        bool
+	PreservePromptCacheOptions bool
+	TargetModel                string
 }
 
 // ResponsesToAnthropicRequest converts a Responses API request into an
@@ -144,6 +145,15 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 
 	if opts != nil && (opts.PreserveSafetyCheck || opts.PassthroughUnmappedFields) {
 		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
+	}
+	if opts != nil && opts.PreservePromptCacheOptions {
+		if out.CacheControl == nil {
+			out.CacheControl = cacheControlFromPromptCacheOptions(req.PromptCacheOptions)
+		} else if strings.TrimSpace(out.CacheControl.Type) == "" && normalizePromptCacheTTL(out.CacheControl.TTL) != "" {
+			cc := *out.CacheControl
+			cc.Type = "ephemeral"
+			out.CacheControl = &cc
+		}
 	}
 
 	return out, nil

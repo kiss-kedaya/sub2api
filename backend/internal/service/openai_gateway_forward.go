@@ -731,6 +731,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			markPatchDelete("max_completion_tokens")
 		}
 		for _, unsupportedField := range []string{"prompt_cache_retention", "safety_identifier", "prompt_cache_options"} {
+			if unsupportedField == "prompt_cache_options" && account.Platform == PlatformKimi {
+				// Kimi Responses API accepts prompt_cache_options (e.g. {"mode":"implicit","ttl":"1h"})
+				// to control prompt cache TTL and emit per-TTL Msh-Usage-Cache-Write-Tokens-* headers.
+				continue
+			}
 			if requestTop.Get(unsupportedField).Exists() {
 				markPatchDelete(unsupportedField)
 			}

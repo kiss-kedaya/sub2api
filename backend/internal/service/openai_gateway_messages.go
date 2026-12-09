@@ -193,8 +193,9 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 
 	// 3. Convert Anthropic → Responses after compatibility-only replay guard.
 	responsesReq, err := apicompat.AnthropicToResponsesWithOptions(&anthropicReq, &apicompat.AnthropicToResponsesOptions{
-		PreserveThinkingContent: account.Platform == PlatformDeepseek,
-		PreserveSafetyCheck:     account.Platform == PlatformDeepseek,
+		PreserveThinkingContent:    account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
+		PreservePromptCacheOptions: account.Platform == PlatformKimi,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("convert anthropic to responses: %w", err)
@@ -823,6 +824,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 		writeAnthropicError(c, http.StatusBadGateway, "api_error", message)
 		return nil, fmt.Errorf("upstream response failed: %s", message)
 	}
+	applyMSHCacheWriteBucketsToOpenAIUsage(&usage, resp.Header)
 	if strings.TrimSpace(finalResponse.Status) == "completed" {
 		logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, &usage, "response.completed", false)
 	}
@@ -1595,6 +1597,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	// resultWithUsage builds the final result snapshot.
 	sawFinalOutput := false
 	resultWithUsage := func() *OpenAIForwardResult {
+		applyMSHCacheWriteBucketsToOpenAIUsage(&usage, resp.Header)
 		out := &OpenAIForwardResult{
 			RequestID:                     requestID,
 			UpstreamHeaders:               resp.Header,
@@ -2176,10 +2179,14 @@ func copyOpenAIUsageFromResponsesUsage(usage *apicompat.ResponsesUsage) OpenAIUs
 	}
 	if usage.CacheCreation != nil {
 		if value := usage.CacheCreation.Ephemeral5mInputTokens; value != nil {
-			result.CacheCreation5mTokens = max(*value, 0)
+			v := max(*value, 0)
+			result.CacheCreation5mTokens = v
+			result.cacheCreation5mTokensZero = v == 0
 		}
 		if value := usage.CacheCreation.Ephemeral1hInputTokens; value != nil {
-			result.CacheCreation1hTokens = max(*value, 0)
+			v := max(*value, 0)
+			result.CacheCreation1hTokens = v
+			result.cacheCreation1hTokensZero = v == 0
 		}
 	}
 	return result
