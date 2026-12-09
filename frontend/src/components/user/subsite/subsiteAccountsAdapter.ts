@@ -91,10 +91,13 @@ export function normalizeSubsiteGroupToGroup(
     weekly_limit_usd: raw.weekly_limit_usd ?? null,
     monthly_limit_usd: raw.monthly_limit_usd ?? null,
     long_context_pricing_enabled: false,
-    allow_image_generation: false,
-    allow_batch_image_generation: false,
-    image_rate_independent: false,
-    image_rate_multiplier: 1,
+    allow_image_generation: Boolean(raw.allow_image_generation),
+    allow_batch_image_generation: Boolean(raw.allow_batch_image_generation),
+    image_rate_independent: Boolean(raw.image_rate_independent),
+    image_rate_multiplier:
+      typeof raw.image_rate_multiplier === 'number' && Number.isFinite(raw.image_rate_multiplier)
+        ? raw.image_rate_multiplier
+        : 1,
     batch_image_discount_multiplier: 1,
     batch_image_hold_multiplier: 1,
     image_price_1k: raw.image_price_1k ?? null,

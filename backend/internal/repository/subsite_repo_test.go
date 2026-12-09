@@ -662,7 +662,9 @@ func TestSubsiteRepo_ExclusiveGroupIsolationAndRevocation(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "name", "description", "platform", "status", "subscription_type",
 				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
-			}).AddRow(int64(99), "VIP", "desc", "anthropic", "active", "standard", 1.0, true, true, 1.2))
+				"allow_image_generation", "allow_batch_image_generation", "image_rate_independent", "image_rate_multiplier",
+				"image_price_1k", "image_price_2k", "image_price_4k",
+			}).AddRow(int64(99), "VIP", "desc", "anthropic", "active", "standard", 1.0, true, true, 1.2, false, false, false, 1.0, nil, nil, nil))
 
 		dist, err := repo.ListDistributableGroups(context.Background())
 		require.NoError(t, err)
@@ -673,8 +675,10 @@ func TestSubsiteRepo_ExclusiveGroupIsolationAndRevocation(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`owner_uag.user_id = s.owner_user_id`)).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "name", "description", "platform", "status", "subscription_type",
-				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier", "active_subsites_count",
-			}).AddRow(int64(99), "VIP", "desc", "anthropic", "active", "standard", 1.0, true, true, nil, int64(1)))
+				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
+				"allow_image_generation", "allow_batch_image_generation", "image_rate_independent", "image_rate_multiplier",
+				"image_price_1k", "image_price_2k", "image_price_4k", "active_subsites_count",
+			}).AddRow(int64(99), "VIP", "desc", "anthropic", "active", "standard", 1.0, true, true, nil, false, false, false, 1.0, nil, nil, nil, int64(1)))
 
 		all, err := repo.ListAllGroupsForSubsiteAdmin(context.Background())
 		require.NoError(t, err)
@@ -1383,20 +1387,29 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "name", "description", "platform", "status", "subscription_type",
 				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
-			}).AddRow(int64(10), "Discount Pool", "", "anthropic", "active", "standard", 0.30, true, false, 0.24).
-				AddRow(int64(11), "Low Rate Pool", "", "openai", "active", "standard", 0.02, true, false, 0.016))
+				"allow_image_generation", "allow_batch_image_generation", "image_rate_independent", "image_rate_multiplier",
+				"image_price_1k", "image_price_2k", "image_price_4k",
+			}).AddRow(int64(10), "Discount Pool", "", "anthropic", "active", "standard", 0.30, true, false, 0.24, false, false, false, 1.0, nil, nil, nil).
+				AddRow(int64(11), "Low Rate Pool", "", "openai", "active", "standard", 0.02, true, false, 0.016, true, false, true, 1.5, 0.04, 0.08, 0.16))
 
 		distGroups, err := repo.ListDistributableGroups(context.Background())
 		require.NoError(t, err)
 		require.Len(t, distGroups, 2)
 		require.InDelta(t, 0.24, distGroups[0].FloorRateMultiplier, 1e-9)
 		require.InDelta(t, 0.016, distGroups[1].FloorRateMultiplier, 1e-9)
+		require.True(t, distGroups[1].AllowImageGeneration)
+		require.True(t, distGroups[1].ImageRateIndependent)
+		require.InDelta(t, 1.5, distGroups[1].ImageRateMultiplier, 1e-9)
+		require.NotNil(t, distGroups[1].ImagePrice1K)
+		require.InDelta(t, 0.04, *distGroups[1].ImagePrice1K, 1e-9)
 
 		mock.ExpectQuery(`FROM groups g`).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "name", "description", "platform", "status", "subscription_type",
-				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier", "active_subsites_count",
-			}).AddRow(int64(10), "Discount Pool", "", "anthropic", "active", "standard", 0.30, true, false, 0.24, int64(2)))
+				"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
+				"allow_image_generation", "allow_batch_image_generation", "image_rate_independent", "image_rate_multiplier",
+				"image_price_1k", "image_price_2k", "image_price_4k", "active_subsites_count",
+			}).AddRow(int64(10), "Discount Pool", "", "anthropic", "active", "standard", 0.30, true, false, 0.24, false, false, false, 1.0, nil, nil, nil, int64(2)))
 
 		adminGroups, err := repo.ListAllGroupsForSubsiteAdmin(context.Background())
 		require.NoError(t, err)

@@ -137,6 +137,21 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
 
+	bodyHasChatImageIntent := service.IsChatCompletionsImageGenerationRequest("", "", body)
+	isChatImageReq := func(reqM, mappedM string) bool {
+		return bodyHasChatImageIntent || service.IsChatCompletionsImageGenerationRequest(reqM, mappedM, nil)
+	}
+	if isChatImageReq(reqModel, channelMapping.MappedModel) {
+		if len(apiKey.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(apiKey.Group) {
+			h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
+			return
+		}
+		imgCtx := service.WithOpenAIImageGenerationIntent(c.Request.Context())
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(imgCtx)
+		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+		c.Request = c.Request.WithContext(service.WithAPIKeyQueueRequestPermissions(imgCtx, permissions))
+	}
+
 	if h.errorPassthroughService != nil {
 		service.BindErrorPassthroughService(c, h.errorPassthroughService)
 	}
@@ -297,6 +312,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 			apiKey = routedKey
+		}
+		if err == nil && isChatImageReq(reqModel, channelMapping.MappedModel) && !service.GroupAllowsImageGeneration(apiKey.Group) {
+			releaseRejectedKeyRouteSelection(selection)
+			h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage(), streamStarted)
+			return
 		}
 		if err != nil {
 			if failoverClientGone(c) {

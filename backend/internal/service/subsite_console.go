@@ -450,20 +450,100 @@ func (s *SubsiteConsoleService) CheckOwnerDomainHTTPS(ctx context.Context, subsi
 // --- Owner Group Pricing ---
 
 type SubsiteOwnerGroupView struct {
-	GroupID             int64
-	GroupName           string
-	GroupDescription    string
-	Platform            string
-	FloorRateMultiplier float64
-	MaxRateMultiplier   float64
-	RateMultiplier      float64
-	Enabled             bool
-	Configured          bool
-	DisplayName         string
-	Description         string
-	HideDescription     bool
-	SortOrder           int
-	UpdatedAt           *time.Time
+	GroupID                        int64
+	GroupName                      string
+	GroupDescription               string
+	Platform                       string
+	FloorRateMultiplier            float64
+	MaxRateMultiplier              float64
+	RateMultiplier                 float64
+	Enabled                        bool
+	Configured                     bool
+	DisplayName                    string
+	Description                    string
+	HideDescription                bool
+	SortOrder                      int
+	GroupAllowImageGeneration      bool
+	GroupAllowBatchImageGeneration bool
+	GroupImageRateIndependent      bool
+	GroupImageRateMultiplier       float64
+	ImageFloorRateMultiplier       float64
+	GroupImagePrice1K              *float64
+	GroupImagePrice2K              *float64
+	GroupImagePrice4K              *float64
+	AllowImageGeneration           *bool
+	EffectiveAllowImageGeneration  bool
+	ImageRateMultiplier            *float64
+	EffectiveImageRateMultiplier   float64
+	UpdatedAt                      *time.Time
+}
+
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
+func buildSubsiteOwnerGroupView(dg SubsiteDistributableGroup, cfg *SubsiteGroupConfig) SubsiteOwnerGroupView {
+	floor := ComputeSubsiteFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier)
+	imageFloor := ComputeSubsiteImageFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier, dg.ImageRateIndependent, dg.ImageRateMultiplier)
+	item := SubsiteOwnerGroupView{
+		GroupID:                        dg.ID,
+		GroupName:                      dg.Name,
+		GroupDescription:               dg.Description,
+		Platform:                       dg.Platform,
+		FloorRateMultiplier:            floor,
+		MaxRateMultiplier:              0,
+		RateMultiplier:                 floor,
+		Enabled:                        false,
+		DisplayName:                    dg.Name,
+		Description:                    "",
+		HideDescription:                false,
+		SortOrder:                      0,
+		GroupAllowImageGeneration:      dg.AllowImageGeneration,
+		GroupAllowBatchImageGeneration: dg.AllowBatchImageGeneration,
+		GroupImageRateIndependent:      dg.ImageRateIndependent,
+		GroupImageRateMultiplier:       dg.ImageRateMultiplier,
+		ImageFloorRateMultiplier:       imageFloor,
+		GroupImagePrice1K:              cloneFloat64Ptr(dg.ImagePrice1K),
+		GroupImagePrice2K:              cloneFloat64Ptr(dg.ImagePrice2K),
+		GroupImagePrice4K:              cloneFloat64Ptr(dg.ImagePrice4K),
+		EffectiveAllowImageGeneration:  dg.AllowImageGeneration,
+	}
+	if cfg != nil {
+		item.Enabled = cfg.Enabled
+		item.Configured = true
+		if strings.TrimSpace(cfg.DisplayName) != "" {
+			item.DisplayName = cfg.DisplayName
+		}
+		item.Description = cfg.Description
+		item.HideDescription = cfg.HideDescription
+		item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
+		item.SortOrder = cfg.SortOrder
+		item.AllowImageGeneration = cloneBoolPtr(cfg.AllowImageGeneration)
+		if !dg.AllowImageGeneration || (cfg.AllowImageGeneration != nil && !*cfg.AllowImageGeneration) {
+			item.EffectiveAllowImageGeneration = false
+		}
+		if cfg.ImageRateMultiplier != nil && !math.IsNaN(*cfg.ImageRateMultiplier) && !math.IsInf(*cfg.ImageRateMultiplier, 0) && *cfg.ImageRateMultiplier > 0 {
+			raw := *cfg.ImageRateMultiplier
+			item.ImageRateMultiplier = &raw
+		}
+		updatedAt := cfg.UpdatedAt
+		if updatedAt.IsZero() {
+			updatedAt = time.Now().UTC()
+		}
+		item.UpdatedAt = &updatedAt
+	}
+	if item.ImageRateMultiplier != nil {
+		item.EffectiveImageRateMultiplier = ComputeSubsiteEffectiveRate(imageFloor, *item.ImageRateMultiplier, 0)
+	} else if dg.ImageRateIndependent {
+		item.EffectiveImageRateMultiplier = dg.ImageRateMultiplier
+	} else {
+		item.EffectiveImageRateMultiplier = item.RateMultiplier
+	}
+	return item
 }
 
 // listOwnerAuthorizedDistributableGroups returns active distributable groups visible
@@ -769,47 +849,28 @@ func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Su
 
 	out := make([]SubsiteOwnerGroupView, 0, len(distGroups))
 	for _, dg := range distGroups {
-		floor := ComputeSubsiteFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier)
-		item := SubsiteOwnerGroupView{
-			GroupID:             dg.ID,
-			GroupName:           dg.Name,
-			GroupDescription:    dg.Description,
-			Platform:            dg.Platform,
-			FloorRateMultiplier: floor,
-			MaxRateMultiplier:   0,
-			RateMultiplier:      floor,
-			Enabled:             false,
-			DisplayName:         dg.Name,
-			Description:         "",
-			HideDescription:     false,
-			SortOrder:           0,
-		}
+		var cfgPtr *SubsiteGroupConfig
 		if cfg, ok := cfgByGroup[dg.ID]; ok {
-			item.Enabled = cfg.Enabled
-			item.Configured = true
-			if strings.TrimSpace(cfg.DisplayName) != "" {
-				item.DisplayName = cfg.DisplayName
-			}
-			item.Description = cfg.Description
-			item.HideDescription = cfg.HideDescription
-			item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
-			item.SortOrder = cfg.SortOrder
-			t := cfg.UpdatedAt
-			item.UpdatedAt = &t
+			copied := cfg
+			cfgPtr = &copied
 		}
-		out = append(out, item)
+		out = append(out, buildSubsiteOwnerGroupView(dg, cfgPtr))
 	}
 	return out, nil
 }
 
 type SubsiteOwnerGroupUpdateInput struct {
-	Enabled          bool
-	DisplayName      string
-	Description      string
-	DescriptionPatch *string
-	HideDescription  *bool
-	RateMultiplier   float64
-	SortOrder        int
+	Enabled                 bool
+	DisplayName             string
+	Description             string
+	DescriptionPatch        *string
+	HideDescription         *bool
+	RateMultiplier          float64
+	AllowImageGenerationSet bool
+	AllowImageGeneration    *bool
+	ImageRateMultiplierSet  bool
+	ImageRateMultiplier     *float64
+	SortOrder               int
 }
 
 type SubsiteOwnerGroupDisplayInput struct {
@@ -819,14 +880,18 @@ type SubsiteOwnerGroupDisplayInput struct {
 }
 
 type SubsiteOwnerGroupBatchUpdateItem struct {
-	GroupID          int64
-	Enabled          bool
-	DisplayName      string
-	Description      string
-	DescriptionPatch *string
-	HideDescription  *bool
-	RateMultiplier   float64
-	SortOrder        int
+	GroupID                 int64
+	Enabled                 bool
+	DisplayName             string
+	Description             string
+	DescriptionPatch        *string
+	HideDescription         *bool
+	RateMultiplier          float64
+	AllowImageGenerationSet bool
+	AllowImageGeneration    *bool
+	ImageRateMultiplierSet  bool
+	ImageRateMultiplier     *float64
+	SortOrder               int
 }
 
 type SubsiteDistributableGroupBatchUpdateItem struct {
@@ -861,6 +926,49 @@ func resolveOwnerGroupDescriptionFields(descPatch *string, legacyDesc string, hi
 		hide = false
 	}
 	return desc, hide
+}
+
+func resolveOwnerGroupImageFields(
+	target SubsiteDistributableGroup,
+	allowSet bool,
+	allowVal *bool,
+	rateSet bool,
+	rateVal *float64,
+	existing *SubsiteGroupConfig,
+) (*bool, *float64, error) {
+	var resolvedAllow *bool
+	var resolvedRate *float64
+	if existing != nil {
+		resolvedAllow = cloneBoolPtr(existing.AllowImageGeneration)
+		resolvedRate = cloneFloat64Ptr(existing.ImageRateMultiplier)
+	}
+	if allowSet {
+		if allowVal == nil {
+			resolvedAllow = nil
+		} else {
+			if *allowVal && !target.AllowImageGeneration {
+				return nil, nil, infraerrors.BadRequest("SUBSITE_IMAGE_GENERATION_NOT_SUPPORTED", "image generation is disabled on the main-site group")
+			}
+			v := *allowVal
+			resolvedAllow = &v
+		}
+	}
+	if rateSet {
+		if rateVal == nil {
+			resolvedRate = nil
+		} else {
+			if !target.AllowImageGeneration {
+				return nil, nil, infraerrors.BadRequest("SUBSITE_IMAGE_GENERATION_NOT_SUPPORTED", "image generation is disabled on the main-site group")
+			}
+			imageFloor := ComputeSubsiteImageFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier, target.ImageRateIndependent, target.ImageRateMultiplier)
+			v := *rateVal
+			if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v < imageFloor-1e-9 || v > subsiteMaxDBRateMultiplier {
+				return nil, nil, ErrSubsiteRateOutOfBounds
+			}
+			resolvedRate = &v
+		}
+	}
+	return resolvedAllow, resolvedRate, nil
 }
 
 type subsiteDistributionRevokeRepository interface {
@@ -964,7 +1072,10 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		return nil, ErrSubsiteRateOutOfBounds
 	}
 
-	needsPreserve := (input.DescriptionPatch == nil && input.Description == "") || input.HideDescription == nil
+	needsPreserve := (input.DescriptionPatch == nil && input.Description == "") ||
+		input.HideDescription == nil ||
+		!input.AllowImageGenerationSet ||
+		!input.ImageRateMultiplierSet
 	var (
 		existingByGroup map[int64]SubsiteGroupConfig
 		existingCfg     *SubsiteGroupConfig
@@ -991,15 +1102,30 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	}
 
 	resolvedDesc, resolvedHide := resolveOwnerGroupDescriptionFields(input.DescriptionPatch, input.Description, input.HideDescription, existingCfg)
+	resolvedAllowImage, resolvedImageRate, imgErr := resolveOwnerGroupImageFields(
+		*target,
+		input.AllowImageGenerationSet,
+		input.AllowImageGeneration,
+		input.ImageRateMultiplierSet,
+		input.ImageRateMultiplier,
+		existingCfg,
+	)
+	if imgErr != nil {
+		return nil, imgErr
+	}
 	cfg := &SubsiteGroupConfig{
-		SubsiteID:       subsite.ID,
-		GroupID:         groupID,
-		Enabled:         input.Enabled,
-		DisplayName:     SanitizeSubsitePlainText(input.DisplayName, 120),
-		Description:     resolvedDesc,
-		HideDescription: resolvedHide,
-		RateMultiplier:  input.RateMultiplier,
-		SortOrder:       input.SortOrder,
+		SubsiteID:               subsite.ID,
+		GroupID:                 groupID,
+		Enabled:                 input.Enabled,
+		DisplayName:             SanitizeSubsitePlainText(input.DisplayName, 120),
+		Description:             resolvedDesc,
+		HideDescription:         resolvedHide,
+		RateMultiplier:          input.RateMultiplier,
+		AllowImageGeneration:    resolvedAllowImage,
+		ImageRateMultiplier:     resolvedImageRate,
+		AllowImageGenerationSet: input.AllowImageGenerationSet,
+		ImageRateMultiplierSet:  input.ImageRateMultiplierSet,
+		SortOrder:               input.SortOrder,
 	}
 
 	if existingByGroup != nil && s.groupPriceChangeNotifier != nil {
@@ -1011,34 +1137,12 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	}
 	s.subsiteService.InvalidateCaches(ctx)
 
-	displayName := cfg.DisplayName
-	if displayName == "" {
-		displayName = target.Name
-	}
-	updatedAt := cfg.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
+	view := buildSubsiteOwnerGroupView(*target, cfg)
 	if shouldNotify {
-		priceChange.UpdatedAt = updatedAt
+		priceChange.UpdatedAt = *view.UpdatedAt
 		s.dispatchSubsiteGroupPriceChanges(ctx, []SubsiteGroupPriceChangeInput{priceChange})
 	}
-	return &SubsiteOwnerGroupView{
-		GroupID:             target.ID,
-		GroupName:           target.Name,
-		GroupDescription:    target.Description,
-		Platform:            target.Platform,
-		FloorRateMultiplier: floor,
-		MaxRateMultiplier:   0,
-		RateMultiplier:      cfg.RateMultiplier,
-		Enabled:             cfg.Enabled,
-		Configured:          true,
-		DisplayName:         displayName,
-		Description:         cfg.Description,
-		HideDescription:     cfg.HideDescription,
-		SortOrder:           cfg.SortOrder,
-		UpdatedAt:           &updatedAt,
-	}, nil
+	return &view, nil
 }
 
 // UpdateOwnerGroupDisplayName updates only the subsite custom display_name for groupID
@@ -1142,30 +1246,8 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplay(ctx context.Context, sub
 	}
 	s.subsiteService.InvalidateCaches(ctx)
 
-	displayName := cfg.DisplayName
-	if displayName == "" {
-		displayName = target.Name
-	}
-	updatedAt := cfg.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
-	return &SubsiteOwnerGroupView{
-		GroupID:             target.ID,
-		GroupName:           target.Name,
-		GroupDescription:    target.Description,
-		Platform:            target.Platform,
-		FloorRateMultiplier: floor,
-		MaxRateMultiplier:   0,
-		RateMultiplier:      ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0),
-		Enabled:             cfg.Enabled,
-		Configured:          true,
-		DisplayName:         displayName,
-		Description:         cfg.Description,
-		HideDescription:     cfg.HideDescription,
-		SortOrder:           cfg.SortOrder,
-		UpdatedAt:           &updatedAt,
-	}, nil
+	view := buildSubsiteOwnerGroupView(*target, cfg)
+	return &view, nil
 }
 
 func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subsite *Subsite, items []SubsiteOwnerGroupBatchUpdateItem) error {
@@ -1191,7 +1273,10 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 
 	needsPreserve := false
 	for _, item := range items {
-		if (item.DescriptionPatch == nil && item.Description == "") || item.HideDescription == nil {
+		if (item.DescriptionPatch == nil && item.Description == "") ||
+			item.HideDescription == nil ||
+			!item.AllowImageGenerationSet ||
+			!item.ImageRateMultiplierSet {
 			needsPreserve = true
 			break
 		}
@@ -1246,15 +1331,30 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 			}
 		}
 		resolvedDesc, resolvedHide := resolveOwnerGroupDescriptionFields(item.DescriptionPatch, item.Description, item.HideDescription, existingPtr)
+		resolvedAllowImage, resolvedImageRate, imgErr := resolveOwnerGroupImageFields(
+			target,
+			item.AllowImageGenerationSet,
+			item.AllowImageGeneration,
+			item.ImageRateMultiplierSet,
+			item.ImageRateMultiplier,
+			existingPtr,
+		)
+		if imgErr != nil {
+			return imgErr
+		}
 		cfg := &SubsiteGroupConfig{
-			SubsiteID:       subsite.ID,
-			GroupID:         item.GroupID,
-			Enabled:         item.Enabled,
-			DisplayName:     SanitizeSubsitePlainText(item.DisplayName, 120),
-			Description:     resolvedDesc,
-			HideDescription: resolvedHide,
-			RateMultiplier:  item.RateMultiplier,
-			SortOrder:       item.SortOrder,
+			SubsiteID:               subsite.ID,
+			GroupID:                 item.GroupID,
+			Enabled:                 item.Enabled,
+			DisplayName:             SanitizeSubsitePlainText(item.DisplayName, 120),
+			Description:             resolvedDesc,
+			HideDescription:         resolvedHide,
+			RateMultiplier:          item.RateMultiplier,
+			AllowImageGeneration:    resolvedAllowImage,
+			ImageRateMultiplier:     resolvedImageRate,
+			AllowImageGenerationSet: item.AllowImageGenerationSet,
+			ImageRateMultiplierSet:  item.ImageRateMultiplierSet,
+			SortOrder:               item.SortOrder,
 		}
 		cfgs = append(cfgs, cfg)
 		if hasExistingSnapshot && s.groupPriceChangeNotifier != nil {

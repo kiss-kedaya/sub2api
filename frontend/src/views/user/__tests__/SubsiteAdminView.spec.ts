@@ -3500,4 +3500,140 @@ describe('SubsiteAdminView', () => {
     expect(wrapper.text()).toContain('$15.00')
     wrapper.unmount()
   })
+
+  it('configures main-site distributed group image generation, validates floor, previews live retail price, and preserves Chinese spaces', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 21,
+          group_name: '主站生图分组',
+          platform: 'gemini',
+          floor_rate_multiplier: 1.0,
+          max_rate_multiplier: 0,
+          rate_multiplier: 1.2,
+          enabled: true,
+          configured: true,
+          display_name: '主站生图分组',
+          description: '',
+          hide_description: false,
+          sort_order: 1,
+          group_allow_image_generation: true,
+          group_allow_batch_image_generation: true,
+          group_image_rate_independent: true,
+          group_image_rate_multiplier: 1.5,
+          image_floor_rate_multiplier: 1.5,
+          group_image_price_1k: 0.1,
+          group_image_price_2k: 0.2,
+          group_image_price_4k: 0.4,
+          allow_image_generation: null,
+          effective_allow_image_generation: true,
+          image_rate_multiplier: null,
+          effective_image_rate_multiplier: 1.5,
+        },
+        {
+          group_id: 22,
+          group_name: '主站纯文本分组',
+          platform: 'openai',
+          floor_rate_multiplier: 1.0,
+          max_rate_multiplier: 0,
+          rate_multiplier: 1.2,
+          enabled: true,
+          configured: true,
+          display_name: '主站纯文本分组',
+          description: '',
+          hide_description: false,
+          sort_order: 2,
+          group_allow_image_generation: false,
+          effective_allow_image_generation: false,
+        },
+      ],
+      max_markup_ratio: 3.0,
+    })
+    apiMock.updateGroup.mockResolvedValue({
+      group_id: 21,
+      group_name: '主站生图分组',
+      platform: 'gemini',
+      floor_rate_multiplier: 1.0,
+      max_rate_multiplier: 0,
+      rate_multiplier: 1.2,
+      enabled: true,
+      configured: true,
+      display_name: '「分站」中文 生图通道',
+      description: '',
+      hide_description: false,
+      sort_order: 1,
+      group_allow_image_generation: true,
+      image_floor_rate_multiplier: 1.5,
+      allow_image_generation: false,
+      effective_allow_image_generation: false,
+      image_rate_multiplier: 2.5,
+      effective_image_rate_multiplier: 2.5,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // Open image-enabled group edit modal
+    await wrapper.get('[data-testid="edit-group-21"]').trigger('click')
+    await flushPromises()
+
+    // Base preview initially uses main-site independent image floor 1.5x -> 1K $0.10 * 1.5 = $0.1500
+    expect(wrapper.get('[data-testid="edit-group-image-config"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="edit-group-image-retail-1k"]').text()).toBe('$0.1500')
+
+    // Chinese name input preserves trailing spaces while typing (no v-model.trim IME breakage)
+    const displayNameInput = wrapper.get('[data-testid="edit-group-display-name-input"]')
+    await displayNameInput.setValue('「分站」中文 生图通道 ')
+    expect((displayNameInput.element as HTMLInputElement).value).toBe('「分站」中文 生图通道 ')
+
+    // Setting image rate below floor (1.4 < 1.5) shows error and disables save
+    const imageRateInput = wrapper.get('[data-testid="edit-group-image-rate-input"]')
+    await imageRateInput.setValue('1.4')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-group-image-rate-error"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="edit-group-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Setting valid image rate 2.5 updates live retail preview -> 1K $0.10 * 2.5 = $0.2500
+    await imageRateInput.setValue('2.5')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="edit-group-image-rate-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="edit-group-image-retail-1k"]').text()).toBe('$0.2500')
+    expect(wrapper.get('[data-testid="edit-group-image-retail-4k"]').text()).toBe('$1.0000')
+
+    // Toggle subsite allow_image_generation off and submit
+    await wrapper.get('[data-testid="edit-group-allow-image-switch"]').trigger('click')
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(
+      21,
+      expect.objectContaining({
+        display_name: '「分站」中文 生图通道',
+        allow_image_generation: false,
+        image_rate_multiplier: 2.5,
+      }),
+    )
+
+    // Saving an unrelated description change on an image-enabled group omits untouched image fields
+    apiMock.updateGroup.mockClear()
+    await wrapper.get('[data-testid="edit-group-21"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="edit-group-display-name-input"]').setValue('「分站」仅改名称')
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledTimes(1)
+    const untouchedPayload = apiMock.updateGroup.mock.calls[0][1]
+    expect(untouchedPayload.display_name).toBe('「分站」仅改名称')
+    expect('allow_image_generation' in untouchedPayload).toBe(false)
+    expect('image_rate_multiplier' in untouchedPayload).toBe(false)
+
+    // Opening upstream-disabled group shows read-only notice and omits image fields on save
+    await wrapper.get('[data-testid="edit-group-22"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="edit-group-image-main-disabled-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-group-allow-image-switch"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
 })

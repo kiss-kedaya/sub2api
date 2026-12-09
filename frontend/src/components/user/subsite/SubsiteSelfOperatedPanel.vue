@@ -403,9 +403,9 @@
       <form id="self-operated-group-form" class="space-y-4" @submit.prevent="handleSaveGroup">
         <UFormField :label="t('subsiteAdmin.selfOperated.groups.nameLabel')" required>
           <UInput
-            v-model.trim="groupForm.name"
+            v-model="groupForm.name"
             class="w-full"
-            maxlength="80"
+            maxlength="100"
             :placeholder="t('subsiteAdmin.selfOperated.groups.namePlaceholder')"
             data-testid="self-operated-group-name-input"
           />
@@ -700,7 +700,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import ChannelManagementPanel from '@/components/admin/channel/ChannelManagementPanel.vue'
@@ -831,8 +831,12 @@ const groupsQuery = reactive({
 
 let groupsSearchTimer: ReturnType<typeof setTimeout> | null = null
 
-function createEmptyGroupMediaPricing(): SubsiteGroupMediaPricingForm {
+function createEmptyGroupMediaPricing(platform = 'anthropic'): SubsiteGroupMediaPricingForm {
   return {
+    allow_image_generation: platform === 'grok',
+    allow_batch_image_generation: false,
+    image_rate_independent: false,
+    image_rate_multiplier: '1',
     image_price_1k: '',
     image_price_2k: '',
     image_price_4k: '',
@@ -858,6 +862,13 @@ function groupToMediaPricingForm(group: SubsiteSelfOperatedGroup): SubsiteGroupM
     }
   }
   return {
+    allow_image_generation: Boolean(group.allow_image_generation),
+    allow_batch_image_generation: Boolean(group.allow_batch_image_generation),
+    image_rate_independent: Boolean(group.image_rate_independent),
+    image_rate_multiplier:
+      group.image_rate_multiplier != null && Number.isFinite(Number(group.image_rate_multiplier))
+        ? String(group.image_rate_multiplier)
+        : '1',
     image_price_1k: group.image_price_1k != null ? String(group.image_price_1k) : '',
     image_price_2k: group.image_price_2k != null ? String(group.image_price_2k) : '',
     image_price_4k: group.image_price_4k != null ? String(group.image_price_4k) : '',
@@ -907,6 +918,26 @@ const groupForm = reactive({
   monthly_limit_usd: '',
   media_pricing: createEmptyGroupMediaPricing(),
 })
+
+watch(
+  () => groupForm.platform,
+  (nextPlatform) => {
+    if (!editingGroup.value && nextPlatform === 'grok') {
+      groupForm.media_pricing = {
+        ...groupForm.media_pricing,
+        allow_image_generation: true,
+        allow_batch_image_generation: false,
+      }
+      return
+    }
+    if (nextPlatform !== 'gemini' && groupForm.media_pricing.allow_batch_image_generation) {
+      groupForm.media_pricing = {
+        ...groupForm.media_pricing,
+        allow_batch_image_generation: false,
+      }
+    }
+  },
+)
 
 const pendingModeSwitch = ref<{
   group: SubsiteSelfOperatedGroup
@@ -1191,7 +1222,7 @@ function openCreateGroupDialog() {
   groupForm.daily_limit_usd = ''
   groupForm.weekly_limit_usd = ''
   groupForm.monthly_limit_usd = ''
-  groupForm.media_pricing = createEmptyGroupMediaPricing()
+  groupForm.media_pricing = createEmptyGroupMediaPricing('anthropic')
   groupDialogOpen.value = true
 }
 
@@ -1217,6 +1248,19 @@ async function handleSaveGroup() {
     return
   }
 
+  const imgRateRaw = String(groupForm.media_pricing.image_rate_multiplier ?? '').trim()
+  const imgRateVal = imgRateRaw === '' ? 1 : Number(imgRateRaw)
+  if (!Number.isFinite(imgRateVal) || imgRateVal < 0 || imgRateVal > 999999) {
+    appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
+    return
+  }
+  const allowImageGeneration = Boolean(groupForm.media_pricing.allow_image_generation)
+  const allowBatchImageGeneration =
+    allowImageGeneration &&
+    groupForm.platform === 'gemini' &&
+    Boolean(groupForm.media_pricing.allow_batch_image_generation)
+  const imageRateIndependent = Boolean(groupForm.media_pricing.image_rate_independent)
+
   const img1k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_1k)
   const img2k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_2k)
   const img4k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_4k)
@@ -1230,6 +1274,10 @@ async function handleSaveGroup() {
   }
 
   const mediaPayload = {
+    allow_image_generation: allowImageGeneration,
+    allow_batch_image_generation: allowBatchImageGeneration,
+    image_rate_independent: imageRateIndependent,
+    image_rate_multiplier: imgRateVal,
     image_price_1k: img1k.value,
     image_price_2k: img2k.value,
     image_price_4k: img4k.value,

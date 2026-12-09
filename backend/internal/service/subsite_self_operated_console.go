@@ -69,51 +69,59 @@ type SubsiteSelfOperatedAccountBatchUpdateFields struct {
 }
 
 type SubsiteSelfOperatedGroupCreateInput struct {
-	Name                    string
-	Description             string
-	Platform                string
-	RateMultiplier          float64
-	IsExclusive             bool
-	SelfOperatedFundingMode string
-	DailyLimitUSD           *float64
-	WeeklyLimitUSD          *float64
-	MonthlyLimitUSD         *float64
-	ImagePrice1K            *float64
-	ImagePrice2K            *float64
-	ImagePrice4K            *float64
-	VideoPrice480P          *float64
-	VideoPrice720P          *float64
-	VideoPrice1080P         *float64
-	VideoModelPrices        map[string]map[string]float64
-	SupportedModelScopes    []string
-	AccountIDs              []int64
+	Name                      string
+	Description               string
+	Platform                  string
+	RateMultiplier            float64
+	IsExclusive               bool
+	SelfOperatedFundingMode   string
+	DailyLimitUSD             *float64
+	WeeklyLimitUSD            *float64
+	MonthlyLimitUSD           *float64
+	AllowImageGeneration      *bool
+	AllowBatchImageGeneration bool
+	ImageRateIndependent      bool
+	ImageRateMultiplier       *float64
+	ImagePrice1K              *float64
+	ImagePrice2K              *float64
+	ImagePrice4K              *float64
+	VideoPrice480P            *float64
+	VideoPrice720P            *float64
+	VideoPrice1080P           *float64
+	VideoModelPrices          map[string]map[string]float64
+	SupportedModelScopes      []string
+	AccountIDs                []int64
 }
 
 type SubsiteSelfOperatedGroupUpdateInput struct {
-	Name                    *string
-	Description             *string
-	Platform                *string
-	RateMultiplier          *float64
-	IsExclusive             *bool
-	Status                  *string
-	SelfOperatedFundingMode *string
-	DailyLimitUSD           *float64
-	WeeklyLimitUSD          *float64
-	MonthlyLimitUSD         *float64
-	ImagePrice1K            *float64
-	ImagePrice1KSet         bool
-	ImagePrice2K            *float64
-	ImagePrice2KSet         bool
-	ImagePrice4K            *float64
-	ImagePrice4KSet         bool
-	VideoPrice480P          *float64
-	VideoPrice480PSet       bool
-	VideoPrice720P          *float64
-	VideoPrice720PSet       bool
-	VideoPrice1080P         *float64
-	VideoPrice1080PSet      bool
-	VideoModelPrices        map[string]map[string]float64
-	SupportedModelScopes    *[]string
+	Name                      *string
+	Description               *string
+	Platform                  *string
+	RateMultiplier            *float64
+	IsExclusive               *bool
+	Status                    *string
+	SelfOperatedFundingMode   *string
+	DailyLimitUSD             *float64
+	WeeklyLimitUSD            *float64
+	MonthlyLimitUSD           *float64
+	AllowImageGeneration      *bool
+	AllowBatchImageGeneration *bool
+	ImageRateIndependent      *bool
+	ImageRateMultiplier       *float64
+	ImagePrice1K              *float64
+	ImagePrice1KSet           bool
+	ImagePrice2K              *float64
+	ImagePrice2KSet           bool
+	ImagePrice4K              *float64
+	ImagePrice4KSet           bool
+	VideoPrice480P            *float64
+	VideoPrice480PSet         bool
+	VideoPrice720P            *float64
+	VideoPrice720PSet         bool
+	VideoPrice1080P           *float64
+	VideoPrice1080PSet        bool
+	VideoModelPrices          map[string]map[string]float64
+	SupportedModelScopes      *[]string
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
 	FallbackGroupIDOnInvalidReq *int64
@@ -1714,11 +1722,12 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 	if s == nil || s.groupRepo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	name := strings.TrimSpace(input.Name)
-	if name == "" || utf8.RuneCountInString(name) > 100 {
-		return nil, infraerrors.BadRequest("INVALID_GROUP_NAME", "group name must be 1..100 characters")
+	name, err := normalizeGroupName(input.Name)
+	if err != nil {
+		return nil, err
 	}
-	if !isValidSelfOperatedPlatform(input.Platform) {
+	platform := strings.TrimSpace(input.Platform)
+	if !isValidSelfOperatedPlatform(platform) {
 		return nil, infraerrors.BadRequest("INVALID_PLATFORM", "unsupported self-operated group platform")
 	}
 	rateMult := input.RateMultiplier
@@ -1728,6 +1737,19 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 	if math.IsNaN(rateMult) || math.IsInf(rateMult, 0) || rateMult <= 0 || rateMult > subsiteMaxDBRateMultiplier {
 		return nil, ErrSubsiteRateOutOfBounds
 	}
+	imageRateMult := 1.0
+	if input.ImageRateMultiplier != nil {
+		ir := *input.ImageRateMultiplier
+		if math.IsNaN(ir) || math.IsInf(ir, 0) || ir < 0 || ir > subsiteMaxDBRateMultiplier {
+			return nil, ErrSubsiteRateOutOfBounds
+		}
+		imageRateMult = ir
+	}
+	allowImageGen := defaultAllowImageGenerationForPlatform(platform)
+	if input.AllowImageGeneration != nil {
+		allowImageGen = *input.AllowImageGeneration
+	}
+	allowBatchImageGen := input.AllowBatchImageGeneration && allowImageGen && platform == PlatformGemini
 	fundingMode, err := normalizeSelfOperatedFundingMode(input.SelfOperatedFundingMode)
 	if err != nil {
 		return nil, err
@@ -1791,28 +1813,34 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 
 	subID := subsite.ID
 	group := &Group{
-		Name:                    name,
-		Description:             SanitizeSubsitePlainText(input.Description, 500),
-		Platform:                strings.TrimSpace(input.Platform),
-		RateMultiplier:          rateMult,
-		IsExclusive:             false,
-		Status:                  StatusActive,
-		SubscriptionType:        SubscriptionTypeStandard,
-		DailyResetMode:          "calendar",
-		DailyLimitUSD:           input.DailyLimitUSD,
-		WeeklyLimitUSD:          input.WeeklyLimitUSD,
-		MonthlyLimitUSD:         input.MonthlyLimitUSD,
-		ImagePrice1K:            imagePrice1K,
-		ImagePrice2K:            imagePrice2K,
-		ImagePrice4K:            imagePrice4K,
-		VideoPrice480P:          videoPrice480P,
-		VideoPrice720P:          videoPrice720P,
-		VideoPrice1080P:         videoPrice1080P,
-		VideoModelPrices:        videoModelPrices,
-		SupportedModelScopes:    input.SupportedModelScopes,
-		SubsiteDistributable:    false,
-		SubsiteID:               &subID,
-		SelfOperatedFundingMode: &fundingMode,
+		Name:                         name,
+		Description:                  SanitizeSubsitePlainText(input.Description, 500),
+		Platform:                     platform,
+		RateMultiplier:               rateMult,
+		IsExclusive:                  false,
+		Status:                       StatusActive,
+		SubscriptionType:             SubscriptionTypeStandard,
+		DailyResetMode:               "calendar",
+		DailyLimitUSD:                input.DailyLimitUSD,
+		WeeklyLimitUSD:               input.WeeklyLimitUSD,
+		MonthlyLimitUSD:              input.MonthlyLimitUSD,
+		AllowImageGeneration:         allowImageGen,
+		AllowBatchImageGeneration:    allowBatchImageGen,
+		ImageRateIndependent:         input.ImageRateIndependent,
+		ImageRateMultiplier:          imageRateMult,
+		BatchImageDiscountMultiplier: defaultBatchImageDiscountMultiplier,
+		BatchImageHoldMultiplier:     defaultBatchImageHoldMultiplier,
+		ImagePrice1K:                 imagePrice1K,
+		ImagePrice2K:                 imagePrice2K,
+		ImagePrice4K:                 imagePrice4K,
+		VideoPrice480P:               videoPrice480P,
+		VideoPrice720P:               videoPrice720P,
+		VideoPrice1080P:              videoPrice1080P,
+		VideoModelPrices:             videoModelPrices,
+		SupportedModelScopes:         input.SupportedModelScopes,
+		SubsiteDistributable:         false,
+		SubsiteID:                    &subID,
+		SelfOperatedFundingMode:      &fundingMode,
 	}
 	if err := s.groupRepo.Create(ctx, group); err != nil {
 		return nil, err
@@ -1849,9 +1877,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 
 	if input.Name != nil {
-		name := strings.TrimSpace(*input.Name)
-		if name == "" || utf8.RuneCountInString(name) > 100 {
-			return nil, infraerrors.BadRequest("INVALID_GROUP_NAME", "group name must be 1..100 characters")
+		name, nErr := normalizeGroupName(*input.Name)
+		if nErr != nil {
+			return nil, nErr
 		}
 		group.Name = name
 	}
@@ -1906,6 +1934,25 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	if input.MonthlyLimitUSD != nil {
 		group.MonthlyLimitUSD = input.MonthlyLimitUSD
+	}
+	if input.AllowImageGeneration != nil {
+		group.AllowImageGeneration = *input.AllowImageGeneration
+	}
+	if input.AllowBatchImageGeneration != nil {
+		group.AllowBatchImageGeneration = *input.AllowBatchImageGeneration
+	}
+	if !group.AllowImageGeneration || group.Platform != PlatformGemini {
+		group.AllowBatchImageGeneration = false
+	}
+	if input.ImageRateIndependent != nil {
+		group.ImageRateIndependent = *input.ImageRateIndependent
+	}
+	if input.ImageRateMultiplier != nil {
+		ir := *input.ImageRateMultiplier
+		if math.IsNaN(ir) || math.IsInf(ir, 0) || ir < 0 || ir > subsiteMaxDBRateMultiplier {
+			return nil, ErrSubsiteRateOutOfBounds
+		}
+		group.ImageRateMultiplier = ir
 	}
 	if input.ImagePrice1KSet || input.ImagePrice1K != nil {
 		val, vErr := validateAndNormalizeSubsiteMediaPrice("image_price_1k", input.ImagePrice1K)
@@ -2218,11 +2265,12 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedGroup(
 		return s.groupRepo.Create(ctx, duplicate)
 	}
 
-	if trimmed := strings.TrimSpace(customName); trimmed != "" {
-		if utf8.RuneCountInString(trimmed) > maxGroupNameRunes {
-			return nil, infraerrors.BadRequest("INVALID_GROUP_NAME", "group name must be 1..100 characters")
+	if strings.TrimSpace(customName) != "" {
+		normalizedName, nErr := normalizeGroupName(customName)
+		if nErr != nil {
+			return nil, nErr
 		}
-		duplicate.Name = trimmed
+		duplicate.Name = normalizedName
 		if err := createGroupCopy(); err != nil {
 			if errors.Is(err, ErrGroupExists) && operationID != "" {
 				recovered, recErr := s.findDuplicateSelfOperatedGroupByOperationID(ctx, subsite.ID, operationID)

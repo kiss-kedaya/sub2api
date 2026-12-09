@@ -467,12 +467,13 @@ type InflightEstimateRequest struct {
 
 // inflightEstimateDeps 两种网关 service 共用的估算依赖。
 type inflightEstimateDeps struct {
-	cfg            *config.Config
-	billing        *BillingService
-	resolver       *ModelPricingResolver
-	resolveMapping func(ctx context.Context, groupID int64, model string) ChannelMappingResult
-	userGroupRate  func(ctx context.Context, userID, groupID int64, groupDefault float64) float64
-	apiKeyRate     func(ctx context.Context, apiKey *APIKey, groupID int64, groupDefault float64) float64
+	cfg              *config.Config
+	billing          *BillingService
+	resolver         *ModelPricingResolver
+	resolveMapping   func(ctx context.Context, groupID int64, model string) ChannelMappingResult
+	userGroupRate    func(ctx context.Context, userID, groupID int64, groupDefault float64) float64
+	apiKeyRate       func(ctx context.Context, apiKey *APIKey, groupID int64, groupDefault float64) float64
+	subsiteImageRate func(ctx context.Context, apiKey *APIKey) (float64, bool)
 	// accountMappedModels 返回调度器可选账号对 model 的账号级映射结果（去重，不含 model 本身）。
 	// 准入时账号尚未选定，计费侧 billableModelWithFallback 会回退到实际转发模型（UpstreamModel，
 	// 即账号映射后的模型），因此这里取所有候选映射模型的最高估算。
@@ -588,7 +589,13 @@ func (d inflightEstimateDeps) baseRate(ctx context.Context, apiKey *APIKey) floa
 }
 
 func (d inflightEstimateDeps) rates(ctx context.Context, apiKey *APIKey) (text, image float64) {
-	return computePeakAwareMultipliers(apiKey, d.baseRate(ctx, apiKey), timezone.Now())
+	text, image = computePeakAwareMultipliers(apiKey, d.baseRate(ctx, apiKey), timezone.Now())
+	if d.subsiteImageRate != nil {
+		if customImageRate, ok := d.subsiteImageRate(ctx, apiKey); ok {
+			image = customImageRate
+		}
+	}
+	return text, image
 }
 
 func tokenCounts(cfg config.InflightReservationConfig, bodyBytes, maxTokens int) (int, int) {
@@ -691,7 +698,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			cost = tokenCost()
 		}
 	case InflightEstimateVideo:
-		videoRate := math.Max(textRate, imageRate)
+		videoRate := math.Max(textRate, resolveVideoRateMultiplier(apiKey, d.baseRate(ctx, apiKey)))
 		seedanceTokenCost := func() float64 {
 			var pricing *ModelPricing
 			if resolved != nil && (resolved.Mode == BillingModeToken || resolved.Mode == "") && d.resolver != nil {
@@ -826,7 +833,9 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		apiKey.Group != nil &&
 		apiKey.Group.Platform == PlatformDeepseek &&
 		resolveToolRateMultiplier(apiKey, d.baseRate(ctx, apiKey)) > 0
-	if textRate <= 0 && imageRate <= 0 && !hasPositiveDeepSeekHostedToolRate {
+	hasPositiveVideoRate := req.Kind == InflightEstimateVideo &&
+		resolveVideoRateMultiplier(apiKey, d.baseRate(ctx, apiKey)) > 0
+	if textRate <= 0 && imageRate <= 0 && !hasPositiveDeepSeekHostedToolRate && !hasPositiveVideoRate {
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}
@@ -900,6 +909,19 @@ func (s *GatewayService) inflightEstimateDeps() inflightEstimateDeps {
 	}
 	d.userGroupRate = s.getUserGroupRateMultiplier
 	d.apiKeyRate = s.resolveAPIKeyRateMultiplier
+	if s.subsiteService != nil {
+		subSvc := s.subsiteService
+		d.subsiteImageRate = func(ctx context.Context, apiKey *APIKey) (float64, bool) {
+			if apiKey == nil || apiKey.Group == nil {
+				return 0, false
+			}
+			imgRes := resolveAPIKeyImageConfigWithSubsite(ctx, subSvc, apiKey, apiKey.User, apiKey.Group)
+			if imgRes.HasCustomImageRate {
+				return imgRes.EffectiveImageRate, true
+			}
+			return 0, false
+		}
+	}
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(
@@ -932,6 +954,19 @@ func (s *OpenAIGatewayService) inflightEstimateDeps() inflightEstimateDeps {
 	}
 	d.userGroupRate = s.ResolveUserGroupRateMultiplier
 	d.apiKeyRate = s.resolveAPIKeyRateMultiplier
+	if s.subsiteService != nil {
+		subSvc := s.subsiteService
+		d.subsiteImageRate = func(ctx context.Context, apiKey *APIKey) (float64, bool) {
+			if apiKey == nil || apiKey.Group == nil {
+				return 0, false
+			}
+			imgRes := resolveAPIKeyImageConfigWithSubsite(ctx, subSvc, apiKey, apiKey.User, apiKey.Group)
+			if imgRes.HasCustomImageRate {
+				return imgRes.EffectiveImageRate, true
+			}
+			return 0, false
+		}
+	}
 	if s.schedulerSnapshot != nil {
 		snap := s.schedulerSnapshot
 		d.accountMappedModels = inflightAccountMappedModelsFromSnapshot(

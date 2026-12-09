@@ -140,6 +140,8 @@ func TestSubsiteRepository_DistributableGroupListsExcludeSelfOperated(t *testing
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "name", "description", "platform", "status", "subscription_type",
 			"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
+			"allow_image_generation", "allow_batch_image_generation", "image_rate_independent", "image_rate_multiplier",
+			"image_price_1k", "image_price_2k", "image_price_4k",
 		}))
 	_, err = repo.ListDistributableGroups(context.Background())
 	require.NoError(t, err)
@@ -147,7 +149,9 @@ func TestSubsiteRepository_DistributableGroupListsExcludeSelfOperated(t *testing
 	mock.ExpectQuery(regexp.QuoteMeta(`AND g.subsite_id IS NULL`)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "name", "description", "platform", "status", "subscription_type",
-			"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier", "active_subsites_count",
+			"rate_multiplier", "subsite_distributable", "is_exclusive", "subsite_min_rate_multiplier",
+			"allow_image_generation", "allow_batch_image_generation", "image_rate_independent", "image_rate_multiplier",
+			"image_price_1k", "image_price_2k", "image_price_4k", "active_subsites_count",
 		}))
 	_, err = repo.ListAllGroupsForSubsiteAdmin(context.Background())
 	require.NoError(t, err)

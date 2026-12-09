@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -58,6 +59,97 @@ func ImageGenerationPermissionMessage() string {
 // GroupAllowsImageGeneration preserves ungrouped-key behavior and enforces the flag when a group is present.
 func GroupAllowsImageGeneration(group *Group) bool {
 	return group == nil || group.AllowImageGeneration
+}
+
+func isGeminiImageModelOrAction(model string) bool {
+	modelLower := strings.ToLower(strings.TrimSpace(model))
+	if modelLower == "" {
+		return false
+	}
+	modelLower = strings.TrimPrefix(modelLower, "models/")
+	if strings.HasSuffix(modelLower, ":predict") {
+		return true
+	}
+	baseModel := modelLower
+	if idx := strings.IndexByte(baseModel, ':'); idx > 0 {
+		baseModel = baseModel[:idx]
+	}
+	if isImageGenerationModel(baseModel) {
+		return true
+	}
+	return baseModel == "imagen" || strings.HasPrefix(baseModel, "imagen-") || strings.HasPrefix(baseModel, "imagen_")
+}
+
+func isChatCompletionsImageModel(model string) bool {
+	if isGeminiImageModelOrAction(model) || isOpenAIImageGenerationModel(model) {
+		return true
+	}
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	normalized = strings.TrimPrefix(normalized, "xai/")
+	normalized = strings.TrimPrefix(normalized, "x-ai/")
+	if isOpenAIImageGenerationModel(normalized) {
+		return true
+	}
+	return strings.HasPrefix(normalized, "grok-imagine") && !xai.IsGrokImagineVideoModel(normalized)
+}
+
+// IsGeminiImageGenerationRequest returns true when a Gemini/Antigravity native
+// generateContent or predict request targets an image generation / Imagen model
+// or requests IMAGE output modalities / imageConfig in generationConfig.
+func IsGeminiImageGenerationRequest(requestedModel, mappedModel string, body []byte) bool {
+	if isGeminiImageModelOrAction(requestedModel) || isGeminiImageModelOrAction(mappedModel) {
+		return true
+	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	for _, path := range []string{"generationConfig.responseModalities", "generation_config.response_modalities"} {
+		modalities := gjson.GetBytes(body, path)
+		if modalities.IsArray() {
+			found := false
+			modalities.ForEach(func(_, value gjson.Result) bool {
+				if strings.EqualFold(strings.TrimSpace(value.String()), "image") {
+					found = true
+					return false
+				}
+				return true
+			})
+			if found {
+				return true
+			}
+		}
+	}
+	for _, path := range []string{"generationConfig.imageConfig", "generation_config.image_config"} {
+		if cfg := gjson.GetBytes(body, path); cfg.Exists() && cfg.IsObject() {
+			return true
+		}
+	}
+	return false
+}
+
+// IsChatCompletionsImageGenerationRequest returns true when a /v1/chat/completions
+// request targets an image generation model or requests "image" output modality.
+func IsChatCompletionsImageGenerationRequest(requestedModel, mappedModel string, body []byte) bool {
+	if isChatCompletionsImageModel(requestedModel) || isChatCompletionsImageModel(mappedModel) {
+		return true
+	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	if modalities := gjson.GetBytes(body, "modalities"); modalities.IsArray() {
+		found := false
+		modalities.ForEach(func(_, value gjson.Result) bool {
+			if strings.EqualFold(strings.TrimSpace(value.String()), "image") {
+				found = true
+				return false
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 // IsImageGenerationIntent classifies requests that can produce generated images.

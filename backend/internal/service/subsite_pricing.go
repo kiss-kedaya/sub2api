@@ -54,6 +54,20 @@ type SubsiteRateResolution struct {
 	FreezeDays        int
 }
 
+// SubsiteImageResolution is the authoritative image generation permission and
+// independent image rate multiplier decision for a subsite user/team on a group.
+type SubsiteImageResolution struct {
+	Applied              bool
+	AllowImageGeneration bool
+	HasCustomImageRate   bool
+	EffectiveImageRate   float64
+	ImageFloorRate       float64
+	SubsiteID            *int64
+	SubsiteStatus        string
+	EligibleForSpread    bool
+	FreezeDays           int
+}
+
 // SubsiteSpreadSettlementInput describes one completed billable consumption event.
 type SubsiteSpreadSettlementInput struct {
 	User                    *User
@@ -100,6 +114,26 @@ func ComputeSubsiteFloorRate(groupDefault float64, subsiteMinRate *float64) floa
 		floor = 0
 	}
 	return floor
+}
+
+// ComputeSubsiteImageFloorRate returns the platform wholesale floor multiplier
+// for image generation on a distributable main-site group.
+// When imageRateIndependent is true, the group's independent image_rate_multiplier
+// is the authoritative floor; otherwise it shares ComputeSubsiteFloorRate.
+func ComputeSubsiteImageFloorRate(
+	groupRateMultiplier float64,
+	subsiteMinRate *float64,
+	imageRateIndependent bool,
+	groupImageRateMultiplier float64,
+) float64 {
+	if imageRateIndependent {
+		floor := groupImageRateMultiplier
+		if math.IsNaN(floor) || math.IsInf(floor, 0) || floor < 0 {
+			return 0
+		}
+		return floor
+	}
+	return ComputeSubsiteFloorRate(groupRateMultiplier, subsiteMinRate)
 }
 
 // ComputeSubsiteEffectiveRate ensures configuredRate never drops below floorRate.
@@ -388,11 +422,15 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 	return snap, nil
 }
 
+func (s *SubsiteService) distGroupsCacheKeyForGen(gen uint64) string {
+	return fmt.Sprintf("dist_groups:%d", gen)
+}
+
 func (s *SubsiteService) getDistributableGroupsCachedOnly() (map[int64]SubsiteDistributableGroup, bool) {
 	if s == nil || s.distGroupsCache == nil {
 		return nil, false
 	}
-	cached, hit := s.distGroupsCache.Get("dist_groups")
+	cached, hit := s.distGroupsCache.Get(s.distGroupsCacheKeyForGen(s.pricingCacheGen.Load()))
 	if !hit {
 		return nil, false
 	}
@@ -407,10 +445,16 @@ func (s *SubsiteService) loadDistributableGroupsMap(ctx context.Context) (map[in
 	if s == nil || s.repo == nil {
 		return nil, nil
 	}
-	if m, hit := s.getDistributableGroupsCachedOnly(); hit {
-		return m, nil
+	gen := s.pricingCacheGen.Load()
+	cacheKey := s.distGroupsCacheKeyForGen(gen)
+	if s.distGroupsCache != nil {
+		if cached, hit := s.distGroupsCache.Get(cacheKey); hit {
+			if m, ok := cached.(map[int64]SubsiteDistributableGroup); ok {
+				return m, nil
+			}
+		}
 	}
-	val, err, _ := s.sf.Do("dist_groups", func() (any, error) {
+	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		list, repoErr := s.repo.ListDistributableGroups(sfCtx)
@@ -421,8 +465,8 @@ func (s *SubsiteService) loadDistributableGroupsMap(ctx context.Context) (map[in
 		for _, g := range list {
 			m[g.ID] = g
 		}
-		if s.distGroupsCache != nil {
-			s.distGroupsCache.Set("dist_groups", m, subsitePricingCachePositiveTTL)
+		if s.distGroupsCache != nil && s.pricingCacheGen.Load() == gen {
+			s.distGroupsCache.Set(cacheKey, m, subsitePricingCachePositiveTTL)
 		}
 		return m, nil
 	})
@@ -605,6 +649,312 @@ func evaluateSubsiteRate(
 		SubsiteStatus:     sub.Status,
 		EligibleForSpread: effectiveRate > floorRate,
 		FreezeDays:        sub.CommissionFreezeDays,
+	}
+}
+
+func evaluateSubsiteImageConfig(
+	snap *cachedSubsitePricingSnapshot,
+	distGroups map[int64]SubsiteDistributableGroup,
+	group *Group,
+	groupID int64,
+) SubsiteImageResolution {
+	mainAllowImage := group != nil && group.AllowImageGeneration
+	if distGroups != nil {
+		if dg, ok := distGroups[groupID]; ok {
+			if group != nil && group.ID == groupID {
+				if dg.ImageConfigKnown {
+					mainAllowImage = group.AllowImageGeneration && dg.AllowImageGeneration
+				}
+			} else if dg.ImageConfigKnown || dg.AllowImageGeneration {
+				mainAllowImage = dg.AllowImageGeneration
+			}
+		}
+	}
+
+	if snap == nil || !snap.found || snap.subsite == nil {
+		return SubsiteImageResolution{
+			Applied:              false,
+			AllowImageGeneration: mainAllowImage,
+		}
+	}
+	sub := snap.subsite
+	sid := sub.ID
+
+	if sub.Status == SubsiteStatusClosed {
+		return SubsiteImageResolution{
+			Applied:              false,
+			AllowImageGeneration: mainAllowImage,
+			SubsiteID:            &sid,
+			SubsiteStatus:        sub.Status,
+			FreezeDays:           sub.CommissionFreezeDays,
+		}
+	}
+
+	// Self-operated groups use their own Group fields directly (no wholesale subsite_group_configs).
+	isSelfOperated := group != nil && group.SubsiteID != nil && *group.SubsiteID == sub.ID
+	if !isSelfOperated && group == nil && snap.selfOperatedGroupIDs != nil {
+		_, isSelfOperated = snap.selfOperatedGroupIDs[groupID]
+	}
+	if isSelfOperated {
+		return SubsiteImageResolution{
+			Applied:              true,
+			AllowImageGeneration: mainAllowImage,
+			HasCustomImageRate:   false,
+			SubsiteID:            &sid,
+			SubsiteStatus:        sub.Status,
+			EligibleForSpread:    false,
+			FreezeDays:           sub.CommissionFreezeDays,
+		}
+	}
+
+	var minRate *float64
+	distributable := false
+	groupRate := 1.0
+	imgIndependent := false
+	groupImgRate := 1.0
+	if group != nil && group.ID == groupID {
+		distributable = group.SubsiteDistributable
+		minRate = group.SubsiteMinRateMultiplier
+		groupRate = group.RateMultiplier
+		imgIndependent = group.ImageRateIndependent
+		groupImgRate = group.ImageRateMultiplier
+	}
+	if distGroups != nil {
+		if dg, ok := distGroups[groupID]; ok {
+			distributable = dg.SubsiteDistributable
+			minRate = dg.SubsiteMinRateMultiplier
+			if group == nil && dg.RateMultiplier > 0 {
+				groupRate = dg.RateMultiplier
+			}
+			if dg.ImageConfigKnown || group == nil {
+				imgIndependent = dg.ImageRateIndependent
+				groupImgRate = dg.ImageRateMultiplier
+			}
+		} else {
+			distributable = false
+			minRate = nil
+		}
+	}
+	if distributable && !ownerAllowedForExclusiveGroup(snap, distGroups, group, groupID) {
+		distributable = false
+		minRate = nil
+	}
+
+	gCfg, hasCfg := snap.groupConfigs[groupID]
+
+	// Invariant #1: main-site allow_image_generation=false can NEVER be overridden
+	// to true by subsite config; subsite allow_image_generation=false blocks all paths.
+	allowImage := mainAllowImage
+	if allowImage && hasCfg && gCfg.AllowImageGeneration != nil && !*gCfg.AllowImageGeneration {
+		allowImage = false
+	}
+
+	imageFloor := ComputeSubsiteImageFloorRate(groupRate, minRate, imgIndependent, groupImgRate)
+	res := SubsiteImageResolution{
+		Applied:              true,
+		AllowImageGeneration: allowImage,
+		ImageFloorRate:       imageFloor,
+		SubsiteID:            &sid,
+		SubsiteStatus:        sub.Status,
+		FreezeDays:           sub.CommissionFreezeDays,
+	}
+
+	// Invariant #2: explicit subsite image_rate_multiplier only applies on active
+	// subsites for enabled distributable groups and is strictly clamped >= imageFloor.
+	// When unset (nil), HasCustomImageRate stays false to preserve legacy behavior.
+	if sub.Status == SubsiteStatusActive && distributable && hasCfg && gCfg.Enabled &&
+		gCfg.ImageRateMultiplier != nil &&
+		!math.IsNaN(*gCfg.ImageRateMultiplier) && !math.IsInf(*gCfg.ImageRateMultiplier, 0) &&
+		*gCfg.ImageRateMultiplier > 0 {
+		effRate := ComputeSubsiteEffectiveRate(imageFloor, *gCfg.ImageRateMultiplier, 0)
+		res.HasCustomImageRate = true
+		res.EffectiveImageRate = effRate
+		res.EligibleForSpread = effRate > imageFloor && imageFloor > 0
+	}
+	return res
+}
+
+// ResolveSubsiteImageConfig resolves the authoritative image generation permission
+// and independent subsite image rate override for a personal subsite user on group.
+// Fails closed (AllowImageGeneration=false) if loading the pricing snapshot fails
+// for a known subsite user.
+func (s *SubsiteService) ResolveSubsiteImageConfig(
+	ctx context.Context,
+	user *User,
+	group *Group,
+	userID, groupID int64,
+) SubsiteImageResolution {
+	mainAllowImage := group != nil && group.AllowImageGeneration
+	fallback := SubsiteImageResolution{
+		Applied:              false,
+		AllowImageGeneration: mainAllowImage,
+	}
+	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
+		return SubsiteImageResolution{
+			Applied:              true,
+			AllowImageGeneration: group.AllowImageGeneration,
+		}
+	}
+	if s == nil || s.repo == nil {
+		return fallback
+	}
+	if userID <= 0 && user != nil {
+		userID = user.ID
+	}
+	if groupID <= 0 && group != nil {
+		groupID = group.ID
+	}
+	if userID <= 0 || groupID <= 0 {
+		return fallback
+	}
+
+	var subsiteID *int64
+	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
+		v := *user.SubsiteID
+		subsiteID = &v
+		if s.userSubsiteIDCache != nil {
+			s.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: &v}, subsitePricingCachePositiveTTL)
+		}
+	} else if user != nil && user.SubsiteID == nil && (user.Email != "" || user.Role != "") {
+		if s.userSubsiteIDCache != nil {
+			s.userSubsiteIDCache.Set(fmt.Sprintf("usid:%d", userID), &cachedUserSubsiteEntry{subsiteID: nil}, subsiteUserSubsiteNegativeCacheTTL)
+		}
+		return fallback
+	} else {
+		var err error
+		subsiteID, err = s.GetUserSubsiteIDCached(ctx, userID)
+		if err != nil {
+			// Fail closed when user subsite membership cannot be verified.
+			return SubsiteImageResolution{
+				Applied:              true,
+				AllowImageGeneration: false,
+			}
+		}
+		if subsiteID == nil || *subsiteID <= 0 {
+			return fallback
+		}
+	}
+
+	snap, err := s.loadPricingSnapshot(ctx, *subsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		// Fail closed for a known subsite user when the subsite snapshot cannot be loaded.
+		return SubsiteImageResolution{
+			Applied:              true,
+			AllowImageGeneration: false,
+			SubsiteID:            subsiteID,
+		}
+	}
+	distGroups, distErr := s.loadDistributableGroupsMap(ctx)
+	if distErr != nil {
+		distGroups = nil
+	}
+	return evaluateSubsiteImageConfig(snap, distGroups, group, groupID)
+}
+
+// ResolveSubsiteImageConfigForTeam resolves the authoritative image generation
+// permission and independent subsite image rate override for a subsite-bound team.
+// Fails closed (AllowImageGeneration=false) on subsite snapshot load failure.
+func (s *SubsiteService) ResolveSubsiteImageConfigForTeam(
+	ctx context.Context,
+	subsiteID int64,
+	group *Group,
+	groupID int64,
+) SubsiteImageResolution {
+	mainAllowImage := group != nil && group.AllowImageGeneration
+	fallback := SubsiteImageResolution{
+		Applied:              false,
+		AllowImageGeneration: mainAllowImage,
+	}
+	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
+		return SubsiteImageResolution{
+			Applied:              true,
+			AllowImageGeneration: group.AllowImageGeneration,
+		}
+	}
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return fallback
+	}
+	if groupID <= 0 && group != nil {
+		groupID = group.ID
+	}
+	if groupID <= 0 {
+		return fallback
+	}
+	sid := subsiteID
+	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		return SubsiteImageResolution{
+			Applied:              true,
+			AllowImageGeneration: false,
+			SubsiteID:            &sid,
+		}
+	}
+	distGroups, distErr := s.loadDistributableGroupsMap(ctx)
+	if distErr != nil {
+		distGroups = nil
+	}
+	return evaluateSubsiteImageConfig(snap, distGroups, group, groupID)
+}
+
+// resolveAPIKeyImageConfigWithSubsite resolves the authoritative subsite image
+// generation permission and custom image rate override for an API key (handling
+// both team-scoped and personal subsite keys).
+func resolveAPIKeyImageConfigWithSubsite(
+	ctx context.Context,
+	subsiteSvc *SubsiteService,
+	apiKey *APIKey,
+	user *User,
+	group *Group,
+) SubsiteImageResolution {
+	if group == nil && apiKey != nil {
+		group = apiKey.Group
+	}
+	mainAllow := group != nil && group.AllowImageGeneration
+	if subsiteSvc == nil || group == nil || group.ID <= 0 {
+		return SubsiteImageResolution{AllowImageGeneration: mainAllow}
+	}
+	if apiKey != nil {
+		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+			if teamSubsiteID := teamSubsiteIDFromAPIKey(apiKey); teamSubsiteID != nil && *teamSubsiteID > 0 {
+				return subsiteSvc.ResolveSubsiteImageConfigForTeam(ctx, *teamSubsiteID, group, group.ID)
+			}
+			return SubsiteImageResolution{AllowImageGeneration: mainAllow}
+		}
+		if user == nil {
+			user = apiKey.User
+		}
+	}
+	var userID int64
+	if user != nil {
+		userID = user.ID
+	} else if apiKey != nil {
+		userID = apiKey.UserID
+	}
+	if userID <= 0 {
+		return SubsiteImageResolution{AllowImageGeneration: mainAllow}
+	}
+	return subsiteSvc.ResolveSubsiteImageConfig(ctx, user, group, userID, group.ID)
+}
+
+// applySubsiteRuntimeGroupConstraints clones apiKey.Group and disables image
+// generation permissions when the user's or team's subsite restricts it (or
+// when loading the pricing snapshot fails for a known subsite user/team).
+func applySubsiteRuntimeGroupConstraints(ctx context.Context, subsiteSvc *SubsiteService, apiKey *APIKey) {
+	if subsiteSvc == nil || apiKey == nil || apiKey.Group == nil {
+		return
+	}
+	if apiKey.Group.SubsiteID != nil && *apiKey.Group.SubsiteID > 0 {
+		return
+	}
+	if !apiKey.Group.AllowImageGeneration && !apiKey.Group.AllowBatchImageGeneration {
+		return
+	}
+	imgRes := resolveAPIKeyImageConfigWithSubsite(ctx, subsiteSvc, apiKey, apiKey.User, apiKey.Group)
+	if imgRes.Applied && !imgRes.AllowImageGeneration {
+		cloned := *apiKey.Group
+		cloned.AllowImageGeneration = false
+		cloned.AllowBatchImageGeneration = false
+		apiKey.Group = &cloned
 	}
 }
 
@@ -1689,17 +2039,18 @@ func resolveSubsiteGroupDescription(rawDesc string, cfg SubsiteGroupConfig) stri
 	return rawDesc
 }
 
-// OverlaySubsiteGroupForUser applies subsite display_name, description, and clamped
-// effective rate multiplier to a copy of group for subsite downstream users.
+// OverlaySubsiteGroupForUser applies subsite display_name, description, image
+// generation overrides, and clamped effective rate multiplier to a copy of group
+// for subsite downstream users.
 func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *User, group Group) Group {
 	if s == nil || s.repo == nil || user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
 		return group
 	}
-	snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
-	if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status != SubsiteStatusActive {
-		return group
-	}
 	if group.SubsiteID != nil && *group.SubsiteID > 0 {
+		snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
+		if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status != SubsiteStatusActive {
+			return group
+		}
 		if *group.SubsiteID != *user.SubsiteID {
 			return group
 		}
@@ -1710,7 +2061,31 @@ func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *U
 		}
 		return group
 	}
+	snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		// Fail closed on image generation for subsite users when snapshot fails to load.
+		group.AllowImageGeneration = false
+		group.AllowBatchImageGeneration = false
+		return group
+	}
+	if snap.subsite.Status == SubsiteStatusClosed {
+		return group
+	}
 	distGroups, _ := s.loadDistributableGroupsMap(ctx)
+	imgRes := evaluateSubsiteImageConfig(snap, distGroups, &group, group.ID)
+	if imgRes.Applied {
+		if !imgRes.AllowImageGeneration {
+			group.AllowImageGeneration = false
+			group.AllowBatchImageGeneration = false
+		}
+		if imgRes.HasCustomImageRate {
+			group.ImageRateIndependent = true
+			group.ImageRateMultiplier = imgRes.EffectiveImageRate
+		}
+	}
+	if snap.subsite.Status != SubsiteStatusActive {
+		return group
+	}
 	res := evaluateSubsiteRate(snap, distGroups, &group, user.ID, group.ID, group.RateMultiplier)
 	if res.Applied {
 		group.RateMultiplier = res.EffectiveRate
@@ -1776,6 +2151,17 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 	if res.Applied {
 		group.RateMultiplier = res.EffectiveRate
 	}
+	imgRes := evaluateSubsiteImageConfig(snap, distGroups, &group, group.ID)
+	if imgRes.Applied {
+		if !imgRes.AllowImageGeneration {
+			group.AllowImageGeneration = false
+			group.AllowBatchImageGeneration = false
+		}
+		if imgRes.HasCustomImageRate {
+			group.ImageRateIndependent = true
+			group.ImageRateMultiplier = imgRes.EffectiveImageRate
+		}
+	}
 	if hasCfg && gCfg.Enabled {
 		if strings.TrimSpace(gCfg.DisplayName) != "" {
 			if group.OriginalName == "" {
@@ -1790,16 +2176,19 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 
 // SubsiteGroupProjection contains the subsite-overlaid retail group metadata for a user.
 type SubsiteGroupProjection struct {
-	DisplayName   string
-	Description   string
-	L1Rate        float64
-	EffectiveRate float64
-	Applied       bool
+	DisplayName          string
+	Description          string
+	L1Rate               float64
+	EffectiveRate        float64
+	AllowImageGeneration *bool
+	HasCustomImageRate   bool
+	EffectiveImageRate   float64
+	Applied              bool
 }
 
 // ProjectSubsiteGroupForUser computes a user's subsite display name, description,
-// L1 subsite retail rate (never wholesale floor), and clamped effective rate using
-// cached pricing snapshots (zero extra PG hits when warm).
+// L1 subsite retail rate (never wholesale floor), clamped effective rate, and
+// image generation overrides using cached pricing snapshots (zero extra PG hits when warm).
 func (s *SubsiteService) ProjectSubsiteGroupForUser(
 	ctx context.Context,
 	userID int64,
@@ -1823,6 +2212,9 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 		var err error
 		sid, err = s.GetUserSubsiteIDCached(ctx, userID)
 		if err != nil {
+			// Fail closed on image generation when user subsite membership cannot be verified.
+			deny := false
+			proj.AllowImageGeneration = &deny
 			return proj
 		}
 	}
@@ -1830,7 +2222,13 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 		return proj
 	}
 	snap, err := s.loadPricingSnapshot(ctx, *sid)
-	if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status == SubsiteStatusClosed {
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		// Fail closed on image generation for known subsite users when snapshot fails.
+		deny := false
+		proj.AllowImageGeneration = &deny
+		return proj
+	}
+	if snap.subsite.Status == SubsiteStatusClosed {
 		return proj
 	}
 	distGroups, _ := s.loadDistributableGroupsMap(ctx)
@@ -1843,6 +2241,29 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 	if effRes.Applied {
 		proj.EffectiveRate = effRes.EffectiveRate
 		proj.Applied = true
+	}
+	isSelfOperated := snap.selfOperatedGroupIDs != nil
+	if isSelfOperated {
+		_, isSelfOperated = snap.selfOperatedGroupIDs[groupID]
+	}
+	if !isSelfOperated {
+		imgRes := evaluateSubsiteImageConfig(snap, distGroups, nil, groupID)
+		if imgRes.Applied {
+			if gCfg, ok := snap.groupConfigs[groupID]; ok && gCfg.AllowImageGeneration != nil && !*gCfg.AllowImageGeneration {
+				deny := false
+				proj.AllowImageGeneration = &deny
+				proj.Applied = true
+			} else if dg, ok := distGroups[groupID]; ok && dg.ImageConfigKnown && !dg.AllowImageGeneration {
+				deny := false
+				proj.AllowImageGeneration = &deny
+				proj.Applied = true
+			}
+			if imgRes.HasCustomImageRate {
+				proj.HasCustomImageRate = true
+				proj.EffectiveImageRate = imgRes.EffectiveImageRate
+				proj.Applied = true
+			}
+		}
 	}
 	if snap.subsite.Status == SubsiteStatusActive && ownerAllowedForExclusiveGroup(snap, distGroups, nil, groupID) {
 		if gCfg, ok := snap.groupConfigs[groupID]; ok && gCfg.Enabled {

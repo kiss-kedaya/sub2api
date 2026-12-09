@@ -1060,15 +1060,23 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 		require.NoError(t, err)
 		require.Empty(t, subRepo.creditCalls, "ImageRateIndependent batch image MUST mint ZERO spread")
 
-		// A3: Transient subsite lookup failure / main-site user / non-active subsite MUST freeze
-		// explicit SubsiteSpreadEligible=false (non-nil!) so settlement never treats it as legacy NULL
-		// and retroactively mints phantom spread once subsite recovers!
+		// A3a: Transient GetUserSubsiteID failure MUST fail closed on image submission so a
+		// subsite user can never bypass subsite allow_image_generation=false during a DB outage.
 		subRepo.creditCalls = nil
 		subRepo.getUserSubsiteErr = context.DeadlineExceeded
 		subSvc.InvalidateCaches(ctx)
 		svcTransient, repoTransient, _, _, _ := newTestBatchImagePublicService(true)
 		svcTransient.SubsiteService = subSvc
 		svcTransient.GroupRepo = svc.GroupRepo
+		_, err = svcTransient.Submit(ctx, BatchImageOwner{UserID: userID, APIKeyID: 22, GroupID: &groupID}, validBatchImageSubmitRequest(), "")
+		require.ErrorIs(t, err, ErrBatchImageGroupDisabled, "transient GetUserSubsiteID error MUST fail closed on batch image submit")
+
+		// A3b: Non-active/closed subsite at submit time MUST freeze explicit SubsiteSpreadEligible=false
+		// (non-nil!) so settlement never treats it as legacy NULL and retroactively mints phantom spread
+		// if the subsite is later active!
+		subRepo.getUserSubsiteErr = nil
+		subRepo.subsites[subID].Status = SubsiteStatusClosed
+		subSvc.InvalidateCaches(ctx)
 		got3, err := svcTransient.Submit(ctx, BatchImageOwner{UserID: userID, APIKeyID: 22, GroupID: &groupID}, validBatchImageSubmitRequest(), "")
 		require.NoError(t, err)
 		job3 := repoTransient.jobs[got3.ID]
@@ -1076,8 +1084,8 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 		require.NotNil(t, job3.SubsiteSpreadEligible, "new job without subsite spread MUST persist explicit non-nil false")
 		require.False(t, *job3.SubsiteSpreadEligible)
 
-		// Now subsite lookup recovers with 3.0x live markup before settlement: MUST still mint ZERO spread!
-		subRepo.getUserSubsiteErr = nil
+		// Now subsite becomes active with 3.0x live markup before settlement: MUST still mint ZERO spread!
+		subRepo.subsites[subID].Status = SubsiteStatusActive
 		subSvc.InvalidateCaches(ctx)
 		job3.Status = BatchImageJobStatusSettling
 		job3.SuccessCount = 2
@@ -1089,7 +1097,7 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 		}
 		_, err = settlementSvc3.Settle(ctx, job3.BatchID)
 		require.NoError(t, err)
-		require.Empty(t, subRepo.creditCalls, "transient-failure batch image job MUST NOT retroactively mint phantom spread")
+		require.Empty(t, subRepo.creditCalls, "closed-subsite batch image job MUST NOT retroactively mint phantom spread")
 	})
 
 	t.Run("B_async_group_nil_uses_distributable_group_rate_as_floor_never_hardcoded_1", func(t *testing.T) {

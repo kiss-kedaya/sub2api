@@ -2,6 +2,8 @@ package schema
 
 import (
 	"encoding/json"
+	"errors"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -37,9 +39,17 @@ func (Group) Fields() []ent.Field {
 	return []ent.Field{
 		// 唯一约束通过部分索引实现（WHERE deleted_at IS NULL），支持软删除后重用
 		// 见迁移文件 016_soft_delete_partial_unique_indexes.sql
+		// PostgreSQL VARCHAR(100) 按字符数（rune）而非 UTF-8 字节数计长；使用 rune 校验
+		// 避免中文分组名超过 33 字（>100 字节）时被 Ent MaxLen(100) 误拒。
 		field.String("name").
-			MaxLen(100).
-			NotEmpty(),
+			SchemaType(map[string]string{dialect.Postgres: "varchar(100)"}).
+			NotEmpty().
+			Validate(func(s string) error {
+				if utf8.RuneCountInString(s) > 100 {
+					return errors.New("value out of range")
+				}
+				return nil
+			}),
 		field.String("description").
 			Optional().
 			Nillable().

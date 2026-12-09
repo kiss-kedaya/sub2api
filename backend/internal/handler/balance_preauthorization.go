@@ -26,6 +26,27 @@ type balancePreauthorizationPricingProvider interface {
 	BalancePreauthorizationCostInput(context.Context, *service.APIKey, string, time.Time, string) service.CostInput
 }
 
+type balancePreauthorizationImagePricingProvider interface {
+	BalancePreauthorizationImageCostInput(context.Context, *service.APIKey, string, time.Time, string) service.CostInput
+}
+
+func balancePreauthorizationPerRequestCostInput(
+	ctx context.Context,
+	pricing balancePreauthorizationPricingProvider,
+	apiKey *service.APIKey,
+	billingModel string,
+	pricingAt time.Time,
+	serviceTier string,
+	estimate service.PerRequestPreauthorizationEstimate,
+) service.CostInput {
+	if estimate.UsageUnits <= 0 {
+		if imgPricing, ok := pricing.(balancePreauthorizationImagePricingProvider); ok {
+			return imgPricing.BalancePreauthorizationImageCostInput(ctx, apiKey, billingModel, pricingAt, serviceTier)
+		}
+	}
+	return pricing.BalancePreauthorizationCostInput(ctx, apiKey, billingModel, pricingAt, serviceTier)
+}
+
 type balancePreauthorizationRequirement interface {
 	RequiresPreauthorization(billingType int8) bool
 }
@@ -206,7 +227,7 @@ func preauthorizePerRequestGatewayRequest(
 		BillingType:              billingType,
 		EstimateKind:             service.PreauthorizationEstimatePerRequest,
 		PerRequestEstimate:       estimate,
-		CostInput:                pricing.BalancePreauthorizationCostInput(ctx, apiKey, billingModel, pricingAt, ""),
+		CostInput:                balancePreauthorizationPerRequestCostInput(ctx, pricing, apiKey, billingModel, pricingAt, "", estimate),
 	})
 }
 
