@@ -170,6 +170,9 @@ func configureProfileFeatureGates(handlers *handler.Handlers, settingService *se
 	if handlers.Bark != nil {
 		handlers.Bark.SetSettingService(settingService)
 	}
+	if handlers.WebhookNotify != nil {
+		handlers.WebhookNotify.SetSettingService(settingService)
+	}
 }
 
 // SetupRouter 配置路由器中间件和路由

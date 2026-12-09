@@ -35,6 +35,9 @@ type DepositCreditor struct {
 	// bark is optional: deployments without user notifications leave it nil
 	// and every send is a no-op (the client is nil-safe).
 	bark *notify.UserBarkService
+	// push routes user deposit alerts through the shared NotificationHub
+	// (Bark + Feishu + WeCom). Falls back to bark when nil.
+	push service.PushNotifier
 }
 
 func (c *DepositCreditor) nextOrderID() (int64, error) {
@@ -52,6 +55,12 @@ func NewDepositCreditor(entClient *dbent.Client, payments *service.PaymentServic
 // credited. Optional; safe to skip in tests and minimal deployments.
 func (c *DepositCreditor) SetBarkNotifier(svc *notify.UserBarkService) {
 	c.bark = svc
+}
+
+// SetPushNotifier wires the multi-channel user push notifier (Bark, Feishu, WeCom)
+// for deposit credit and rollback notifications.
+func (c *DepositCreditor) SetPushNotifier(push service.PushNotifier) {
+	c.push = push
 }
 
 // CreditDeposit creates the order and runs fulfillment.
@@ -279,7 +288,12 @@ func (c *DepositCreditor) resume(ctx context.Context, req ledger.CreditRequest, 
 	}
 	// Notify after the balance landed: a push that arrives before the credit
 	// would send users looking at a balance that has not changed yet.
-	if c.bark != nil {
+	if c.push != nil {
+		if err := c.push.PushToUser(ctx, req.UserID, "充值到账", fmt.Sprintf("余额 +%.3f（%s）", order.Amount, req.TxHash), "deposit"); err != nil {
+			// A failed push must never fail the credit that already landed.
+			slog.Warn("[cryptopay] deposit push failed", "user", req.UserID, "error", err)
+		}
+	} else if c.bark != nil {
 		if err := c.bark.SendToUser(ctx, req.UserID, bark.Notification{
 			Title: "充值到账",
 			Body:  fmt.Sprintf("余额 +%.3f（%s）", order.Amount, req.TxHash),
@@ -319,14 +333,20 @@ func (c *DepositCreditor) RevokeProvisionalDeposit(ctx context.Context, chain, t
 	}
 	// Notify after the balance moved; a push that arrives first would send the
 	// user looking at a balance that has not changed yet.
-	if c.bark != nil && result.UserID > 0 {
+	if result.UserID > 0 {
 		body := fmt.Sprintf("一笔充值未最终确认，已回滚 %.3f（%s）。请重新转账或联系客服", result.Amount, strings.ToLower(txHash))
-		if err := c.bark.SendToUser(ctx, result.UserID, bark.Notification{
-			Title: "充值回滚",
-			Body:  body,
-			Group: "deposit",
-		}); err != nil {
-			slog.Warn("[cryptopay] provisional revoke push failed", "user", result.UserID, "error", err)
+		if c.push != nil {
+			if err := c.push.PushToUser(ctx, result.UserID, "充值回滚", body, "deposit"); err != nil {
+				slog.Warn("[cryptopay] provisional revoke push failed", "user", result.UserID, "error", err)
+			}
+		} else if c.bark != nil {
+			if err := c.bark.SendToUser(ctx, result.UserID, bark.Notification{
+				Title: "充值回滚",
+				Body:  body,
+				Group: "deposit",
+			}); err != nil {
+				slog.Warn("[cryptopay] provisional revoke push failed", "user", result.UserID, "error", err)
+			}
 		}
 	}
 	return true, nil

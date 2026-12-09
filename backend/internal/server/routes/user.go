@@ -121,6 +121,19 @@ func RegisterUserRoutes(
 					bark.PUT("", h.Bark.UpdateBarkSettings)
 				}
 			}
+			if h.WebhookNotify != nil {
+				notifyChannels := user.Group("/notify-channels")
+				{
+					notifyChannels.GET("", h.WebhookNotify.ListChannels)
+					notifyChannels.PUT("/:channel", h.WebhookNotify.UpdateChannel)
+					notifyChannels.DELETE("/:channel", h.WebhookNotify.DeleteChannel)
+					if panelRateLimiter != nil {
+						notifyChannels.POST("/:channel/test", panelRateLimiter.UserWebhookTest(), h.WebhookNotify.TestChannel)
+					} else {
+						notifyChannels.POST("/:channel/test", h.WebhookNotify.TestChannel)
+					}
+				}
+			}
 
 			// TOTP 双因素认证
 			totp := user.Group("/totp")

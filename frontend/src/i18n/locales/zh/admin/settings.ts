@@ -129,13 +129,17 @@ export default {
         },
         userProfile: {
           title: '个人设置与推送开关',
-          description: '控制用户端「个人设置」中个人接口密钥、创建 API Key 身份验证与 Bark 推送通知的启停及展示。默认开启。',
+          description: '控制用户端「个人设置」中个人接口密钥、创建 API Key 身份验证与个人消息通知渠道（Bark、飞书机器人、企业微信机器人）的启停及展示。默认开启。',
           personalApiKey: '启用个人接口密钥',
           personalApiKeyHint: '关闭后，个人设置基础设置中隐藏个人接口密钥卡片，同时后端拒绝 uak_ 个人密钥的创建、管理与接口鉴权。',
           apiKeyCreateVerification: '启用创建 API Key 身份验证',
           apiKeyCreateVerificationHint: '关闭后，个人设置账号安全中隐藏「创建 API Key 时需要验证身份」开关卡片，创建/轮换 API Key 不再强制触发前置身份校验。',
           barkNotify: '启用 Bark 推送通知',
           barkNotifyHint: '关闭后，个人设置消息通知中隐藏 Bark 推送通知卡片，后端拦截普通用户的 Bark 配置接口并停止向用户发送 Bark 推送。',
+          feishuNotify: '启用飞书机器人通知',
+          feishuNotifyHint: '关闭后，个人设置消息通知中隐藏飞书机器人卡片，后端拦截普通用户的飞书 Webhook 配置与测试接口并停止向用户发送飞书通知。',
+          wecomNotify: '启用企业微信机器人通知',
+          wecomNotifyHint: '关闭后，个人设置消息通知中隐藏企业微信机器人卡片，后端拦截普通用户的企业微信 Webhook 配置与测试接口并停止向用户发送企业微信通知。',
         },
         modelPlaza: {
           title: '模型广场',

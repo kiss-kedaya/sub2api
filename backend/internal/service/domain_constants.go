@@ -843,4 +843,8 @@ const (
 	APIKeyCreateVerificationEnabledDefault    = true
 	SettingKeyBarkNotifyEnabled               = "bark_notify_enabled"
 	BarkNotifyEnabledDefault                  = true
+	SettingKeyFeishuNotifyEnabled             = "feishu_notify_enabled"
+	FeishuNotifyEnabledDefault                = true
+	SettingKeyWeComNotifyEnabled              = "wecom_notify_enabled"
+	WeComNotifyEnabledDefault                 = true
 )

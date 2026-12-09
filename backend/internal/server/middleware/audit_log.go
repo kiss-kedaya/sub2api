@@ -520,8 +520,9 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/admin/crypto/security/setup":                   {},
 	"POST /api/v1/admin/crypto/security/enable":                  {},
 	"POST /api/v1/admin/crypto/security/verify":                  {},
-	// Device keys are push credentials; omit the entire update body.
+	// Device keys and personal webhook URLs/secrets are push credentials; omit the entire update body.
 	"PUT /api/v1/user/bark":                                     {},
+	"PUT /api/v1/user/notify-channels/:channel":                 {},
 	"POST /api/v1/user/totp/disable":                            {},
 	"POST /api/v1/tickets":                                      {},
 	"POST /api/v1/tickets/:id/replies":                          {},

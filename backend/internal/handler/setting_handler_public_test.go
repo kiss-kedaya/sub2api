@@ -108,6 +108,8 @@ func TestSettingHandler_GetPublicSettings_ExposesIssue953FeatureToggles(t *testi
 			PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
 			APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
 			BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
+			FeishuNotifyEnabled             bool `json:"feishu_notify_enabled"`
+			WeComNotifyEnabled              bool `json:"wecom_notify_enabled"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(recDefault.Body.Bytes(), &defaultResp))
@@ -116,6 +118,8 @@ func TestSettingHandler_GetPublicSettings_ExposesIssue953FeatureToggles(t *testi
 	require.True(t, defaultResp.Data.PersonalAPIKeyEnabled)
 	require.True(t, defaultResp.Data.APIKeyCreateVerificationEnabled)
 	require.True(t, defaultResp.Data.BarkNotifyEnabled)
+	require.True(t, defaultResp.Data.FeishuNotifyEnabled)
+	require.True(t, defaultResp.Data.WeComNotifyEnabled)
 
 	// 2. Explicitly disabled settings propagate to public settings.
 	disabledRepo := &settingHandlerPublicRepoStub{
@@ -124,6 +128,8 @@ func TestSettingHandler_GetPublicSettings_ExposesIssue953FeatureToggles(t *testi
 			service.SettingKeyPersonalAPIKeyEnabled:           "false",
 			service.SettingKeyAPIKeyCreateVerificationEnabled: "false",
 			service.SettingKeyBarkNotifyEnabled:               "false",
+			service.SettingKeyFeishuNotifyEnabled:             "false",
+			service.SettingKeyWeComNotifyEnabled:              "false",
 		},
 	}
 	disabledHandler := NewSettingHandler(service.NewSettingService(disabledRepo, &config.Config{}), "test-version")
@@ -140,6 +146,8 @@ func TestSettingHandler_GetPublicSettings_ExposesIssue953FeatureToggles(t *testi
 			PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
 			APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
 			BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
+			FeishuNotifyEnabled             bool `json:"feishu_notify_enabled"`
+			WeComNotifyEnabled              bool `json:"wecom_notify_enabled"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(recDisabled.Body.Bytes(), &disabledResp))
@@ -148,6 +156,8 @@ func TestSettingHandler_GetPublicSettings_ExposesIssue953FeatureToggles(t *testi
 	require.False(t, disabledResp.Data.PersonalAPIKeyEnabled)
 	require.False(t, disabledResp.Data.APIKeyCreateVerificationEnabled)
 	require.False(t, disabledResp.Data.BarkNotifyEnabled)
+	require.False(t, disabledResp.Data.FeishuNotifyEnabled)
+	require.False(t, disabledResp.Data.WeComNotifyEnabled)
 }
 
 func TestSettingHandler_GetPublicSettings_ExposesTencentCaptchaConfiguration(t *testing.T) {

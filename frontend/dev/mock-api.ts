@@ -638,6 +638,10 @@ export function createMockApi(now = new Date()) {
   const usedDemoCodes = new Set<string>()
   let createVerificationMode: 'auto' | 'on' | 'off' = 'auto'
   const demoBarkSettings = { configured: false, enabled: false }
+  const demoNotifyChannels: Record<'feishu' | 'wecom', { channel_type: 'feishu' | 'wecom'; configured: boolean; secret_configured: boolean; enabled: boolean }> = {
+    feishu: { channel_type: 'feishu', configured: false, secret_configured: false, enabled: false },
+    wecom: { channel_type: 'wecom', configured: false, secret_configured: false, enabled: false },
+  }
   const demoGroupWatchSubscriptions = new Set<number>(
     data.groups.length > 0 ? [data.groups[0].id] : []
   )
@@ -3389,6 +3393,12 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/user/totp/verification-method') return { method: 'password' }
         if (path === '/api/v1/user/passkeys') return []
         if (path === '/api/v1/user/bark') return { data: { ...demoBarkSettings } }
+        if (path === '/api/v1/user/notify-channels') {
+          const channels = []
+          if (settings.feishu_notify_enabled !== false) channels.push({ ...demoNotifyChannels.feishu })
+          if (settings.wecom_notify_enabled !== false) channels.push({ ...demoNotifyChannels.wecom })
+          return { data: { channels } }
+        }
         if (path === '/api/v1/group-watch/subscriptions') {
           return { group_ids: [...demoGroupWatchSubscriptions].sort((a, b) => a - b) }
         }
@@ -4311,6 +4321,8 @@ export function createMockApi(now = new Date()) {
           'personal_api_key_enabled',
           'api_key_create_verification_enabled',
           'bark_notify_enabled',
+          'feishu_notify_enabled',
+          'wecom_notify_enabled',
         ] as const
         const hasFeatureTogglePatch = featureToggleKeys.some(k => k in body)
         if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
@@ -4383,6 +4395,36 @@ export function createMockApi(now = new Date()) {
           demoBarkSettings.enabled = demoBarkSettings.configured && body.enabled
         }
         return { data: { ...demoBarkSettings } }
+      }
+      const notifyChannelMatch = path.match(/^\/api\/v1\/user\/notify-channels\/(feishu|wecom)(\/test)?$/)
+      if (notifyChannelMatch) {
+        const ch = notifyChannelMatch[1] as 'feishu' | 'wecom'
+        const isTest = Boolean(notifyChannelMatch[2])
+        if (isTest && method === 'POST') {
+          if (!demoNotifyChannels[ch].configured) throw new PreviewError(400, '请先保存 Webhook 地址再发送测试通知')
+          return { data: { sent: true } }
+        }
+        if (!isTest && method === 'PUT') {
+          if (typeof body.enabled !== 'boolean') throw new PreviewError(422, '无效的通知开关')
+          if (typeof body.webhook_url === 'string') {
+            const trimmed = body.webhook_url.trim()
+            if (!trimmed) {
+              demoNotifyChannels[ch] = { channel_type: ch, configured: false, secret_configured: false, enabled: false }
+              return { data: { ...demoNotifyChannels[ch] } }
+            }
+            demoNotifyChannels[ch].configured = true
+          }
+          if (ch === 'feishu') {
+            if (body.clear_secret === true) demoNotifyChannels[ch].secret_configured = false
+            else if (typeof body.secret === 'string' && body.secret.trim()) demoNotifyChannels[ch].secret_configured = true
+          }
+          demoNotifyChannels[ch].enabled = demoNotifyChannels[ch].configured && body.enabled
+          return { data: { ...demoNotifyChannels[ch] } }
+        }
+        if (!isTest && method === 'DELETE') {
+          demoNotifyChannels[ch] = { channel_type: ch, configured: false, secret_configured: false, enabled: false }
+          return { data: { ...demoNotifyChannels[ch] } }
+        }
       }
       const groupWatchSubPath = path.match(/^\/api\/v1\/group-watch\/subscriptions\/(\d+)$/)
       if (groupWatchSubPath) {

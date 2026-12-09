@@ -436,6 +436,7 @@ func matchPersonalAPIKeyForbiddenPath(target string) bool {
 		"/api/v1/user/2fa",
 		"/api/v1/user/notify-email",
 		"/api/v1/user/bark",
+		"/api/v1/user/notify-channels",
 		"/api/v1/user/security",
 		"/api/v1/user/aff/transfer",
 		"/api/v1/auth/revoke-all-sessions",

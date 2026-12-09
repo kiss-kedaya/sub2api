@@ -129,13 +129,17 @@ export default {
         },
         userProfile: {
           title: 'Profile & Push Feature Switches',
-          description: 'Control Personal API Keys, API Key creation identity verification, and user Bark push notifications in Profile Settings. Enabled by default.',
+          description: 'Control Personal API Keys, API Key creation identity verification, and user notification channels (Bark, Feishu, WeCom) in Profile Settings. Enabled by default.',
           personalApiKey: 'Enable Personal API Key',
           personalApiKeyHint: 'When off, hides the Personal API Key card in Profile Settings and blocks uak_ management endpoints and authentication on the backend.',
           apiKeyCreateVerification: 'Enable API Key Creation Verification',
           apiKeyCreateVerificationHint: 'When off, hides the API Key creation verification card in Account Security and disables the create/rotate pre-verification gate.',
           barkNotify: 'Enable Bark Push Notifications',
           barkNotifyHint: 'When off, hides the Bark push notification card in Profile Notifications, blocks end-user Bark config endpoints, and skips user Bark push deliveries.',
+          feishuNotify: 'Enable Feishu Bot Notifications',
+          feishuNotifyHint: 'When off, hides the Feishu robot card in Profile Notifications, blocks end-user Feishu webhook endpoints, and skips Feishu alert deliveries.',
+          wecomNotify: 'Enable WeCom Bot Notifications',
+          wecomNotifyHint: 'When off, hides the WeCom robot card in Profile Notifications, blocks end-user WeCom webhook endpoints, and skips WeCom alert deliveries.',
         },
         modelPlaza: {
           title: 'Model Plaza',

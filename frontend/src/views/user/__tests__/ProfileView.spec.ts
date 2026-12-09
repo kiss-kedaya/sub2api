@@ -129,6 +129,10 @@ describe('ProfileView', () => {
           ProfileKeyVerificationCard: { template: '<div data-testid="profile-key-verification-card" />' },
           ProfilePersonalApiKeyCard: { template: '<div data-testid="profile-personal-api-key-card" />' },
           ProfileBarkCard: { template: '<div data-testid="profile-bark-card" />' },
+          ProfileWebhookChannelsSection: {
+            props: ['feishuEnabled', 'wecomEnabled'],
+            template: '<div data-testid="profile-webhook-channels" :data-feishu="String(feishuEnabled)" :data-wecom="String(wecomEnabled)" />',
+          },
           TwoFactorSuggestionBanner: { template: '<div data-testid="two-factor-banner" />' },
           Icon: true,
         },
@@ -267,6 +271,8 @@ describe('ProfileView', () => {
       balance_low_notify_enabled: false,
       balance_low_notify_threshold: 0,
       bark_notify_enabled: false,
+      feishu_notify_enabled: false,
+      wecom_notify_enabled: false,
       personal_api_key_enabled: false,
       passkey_enabled: false,
       totp_enabled: false,
@@ -300,6 +306,10 @@ describe('ProfileView', () => {
           ProfileKeyVerificationCard: { template: '<div data-testid="profile-key-verification-card" />' },
           ProfilePersonalApiKeyCard: { template: '<div data-testid="profile-personal-api-key-card" />' },
           ProfileBarkCard: { template: '<div data-testid="profile-bark-card" />' },
+          ProfileWebhookChannelsSection: {
+            props: ['feishuEnabled', 'wecomEnabled'],
+            template: '<div data-testid="profile-webhook-channels" :data-feishu="String(feishuEnabled)" :data-wecom="String(wecomEnabled)" />',
+          },
           TwoFactorSuggestionBanner: { template: '<div data-testid="two-factor-banner" />' },
           Icon: true,
         },
@@ -314,6 +324,7 @@ describe('ProfileView', () => {
       expect(wrapper.find('[data-testid="profile-passkey-card"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="profile-key-verification-card"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="profile-bark-card"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="profile-webhook-channels"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="two-factor-banner"]').exists()).toBe(false)
 
       // TOTP card stays mounted with hideWhenDisabled=true so already-enrolled users can still manage/disable it
@@ -334,6 +345,8 @@ describe('ProfileView', () => {
       balance_low_notify_enabled: true,
       balance_low_notify_threshold: 5,
       bark_notify_enabled: false,
+      feishu_notify_enabled: false,
+      wecom_notify_enabled: false,
       personal_api_key_enabled: true,
       passkey_enabled: true,
       totp_enabled: true,
@@ -352,6 +365,10 @@ describe('ProfileView', () => {
           ProfileKeyVerificationCard: { template: '<div data-testid="profile-key-verification-card" />' },
           ProfilePersonalApiKeyCard: { template: '<div data-testid="profile-personal-api-key-card" />' },
           ProfileBarkCard: { template: '<div data-testid="profile-bark-card" />' },
+          ProfileWebhookChannelsSection: {
+            props: ['feishuEnabled', 'wecomEnabled'],
+            template: '<div data-testid="profile-webhook-channels" :data-feishu="String(feishuEnabled)" :data-wecom="String(wecomEnabled)" />',
+          },
           TwoFactorSuggestionBanner: { template: '<div data-testid="two-factor-banner" />' },
           Icon: true,
         },
@@ -362,7 +379,52 @@ describe('ProfileView', () => {
     expect(wrapper.find('#profile-tab-notifications').exists()).toBe(true)
     expect(wrapper.find('[data-testid="profile-balance-notify-card"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="profile-bark-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="profile-webhook-channels"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="profile-passkey-card"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="two-factor-banner"]').exists()).toBe(true)
+  })
+
+  it('keeps notifications tab visible when Feishu or WeCom is enabled while Bark and balance notify are disabled', async () => {
+    fetchPublicSettingsMock.mockResolvedValue({
+      contact_info: '',
+      balance_low_notify_enabled: false,
+      balance_low_notify_threshold: 0,
+      bark_notify_enabled: false,
+      feishu_notify_enabled: true,
+      wecom_notify_enabled: false,
+      personal_api_key_enabled: true,
+      passkey_enabled: true,
+      totp_enabled: true,
+      api_key_create_verification_enabled: true,
+    })
+
+    const wrapper = mount(ProfileView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          ProfileInfoCard: { template: '<div />' },
+          ProfileBalanceNotifyCard: { template: '<div data-testid="profile-balance-notify-card" />' },
+          ProfilePasswordForm: { template: '<div />' },
+          ProfileTotpCard: { template: '<div />' },
+          ProfilePasskeyCard: { template: '<div />' },
+          ProfileKeyVerificationCard: { template: '<div />' },
+          ProfilePersonalApiKeyCard: { template: '<div />' },
+          ProfileBarkCard: { template: '<div data-testid="profile-bark-card" />' },
+          ProfileWebhookChannelsSection: {
+            props: ['feishuEnabled', 'wecomEnabled'],
+            template: '<div data-testid="profile-webhook-channels" :data-feishu="String(feishuEnabled)" :data-wecom="String(wecomEnabled)" />',
+          },
+          TwoFactorSuggestionBanner: { template: '<div />' },
+          Icon: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(wrapper.find('#profile-tab-notifications').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="profile-bark-card"]').exists()).toBe(false)
+    const section = wrapper.get('[data-testid="profile-webhook-channels"]')
+    expect(section.attributes('data-feishu')).toBe('true')
+    expect(section.attributes('data-wecom')).toBe('false')
   })
 })

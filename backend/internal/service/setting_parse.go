@@ -281,6 +281,8 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyPersonalAPIKeyEnabled:           "true",
 		SettingKeyAPIKeyCreateVerificationEnabled: "true",
 		SettingKeyBarkNotifyEnabled:               "true",
+		SettingKeyFeishuNotifyEnabled:             "true",
+		SettingKeyWeComNotifyEnabled:              "true",
 	}
 
 	return s.settingRepo.SetMultiple(ctx, defaults)
@@ -1049,6 +1051,8 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	result.PersonalAPIKeyEnabled = !isFalseSettingValue(settings[SettingKeyPersonalAPIKeyEnabled])                     // default true
 	result.APIKeyCreateVerificationEnabled = !isFalseSettingValue(settings[SettingKeyAPIKeyCreateVerificationEnabled]) // default true
 	result.BarkNotifyEnabled = !isFalseSettingValue(settings[SettingKeyBarkNotifyEnabled])                             // default true
+	result.FeishuNotifyEnabled = !isFalseSettingValue(settings[SettingKeyFeishuNotifyEnabled])                         // default true
+	result.WeComNotifyEnabled = !isFalseSettingValue(settings[SettingKeyWeComNotifyEnabled])                           // default true
 
 	// Publish Grok default model_mapping options for accounts with empty mapping.
 	xai.SetRuntimeModelMappingOptions(xai.ModelMappingOptions{

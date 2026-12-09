@@ -780,7 +780,13 @@ func applyUsageBalanceSettlementTotals(
 			(u.balance_notify_enabled AND u.status = 'active' AND NOT u.balance_disabled),
 			u.balance_notify_threshold,
 			u.balance_notify_threshold_type, u.total_recharged,
-			(u.bark_notify_enabled AND u.bark_device_key_encrypted <> '')
+			((u.bark_notify_enabled AND u.bark_device_key_encrypted <> '')
+				OR EXISTS (
+					SELECT 1 FROM user_notification_channels unc
+					WHERE unc.user_id = u.id
+						AND unc.enabled = TRUE
+						AND unc.webhook_url_encrypted <> ''
+				))
 	`, pq.Array(userIDs), pq.Array(amounts))
 	if err != nil {
 		return nil, err

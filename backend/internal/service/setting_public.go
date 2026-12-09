@@ -400,6 +400,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		SettingKeyPersonalAPIKeyEnabled,
 		SettingKeyAPIKeyCreateVerificationEnabled,
 		SettingKeyBarkNotifyEnabled,
+		SettingKeyFeishuNotifyEnabled,
+		SettingKeyWeComNotifyEnabled,
 		SettingKeyCryptoConfig,
 		SettingKeySubsiteSelfApplyEnabled,
 	}
@@ -564,6 +566,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		PersonalAPIKeyEnabled:           !isFalseSettingValue(settings[SettingKeyPersonalAPIKeyEnabled]),
 		APIKeyCreateVerificationEnabled: !isFalseSettingValue(settings[SettingKeyAPIKeyCreateVerificationEnabled]),
 		BarkNotifyEnabled:               !isFalseSettingValue(settings[SettingKeyBarkNotifyEnabled]),
+		FeishuNotifyEnabled:             !isFalseSettingValue(settings[SettingKeyFeishuNotifyEnabled]),
+		WeComNotifyEnabled:              !isFalseSettingValue(settings[SettingKeyWeComNotifyEnabled]),
 
 		SubsiteEnabled:          !isFalseSettingValue(settings[SettingKeySubsiteEnabled]),
 		SubsiteSelfApplyEnabled: !isFalseSettingValue(settings[SettingKeySubsiteSelfApplyEnabled]),
@@ -1094,6 +1098,8 @@ type PublicSettingsInjectionPayload struct {
 	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
 	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
 	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
+	FeishuNotifyEnabled             bool `json:"feishu_notify_enabled"`
+	WeComNotifyEnabled              bool `json:"wecom_notify_enabled"`
 
 	// Site theme: allowlisted names only; the frontend maps them to built-in palettes.
 	ThemePrimary     string  `json:"theme_primary"`
@@ -1218,6 +1224,8 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		PersonalAPIKeyEnabled:                settings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled:      settings.APIKeyCreateVerificationEnabled,
 		BarkNotifyEnabled:                    settings.BarkNotifyEnabled,
+		FeishuNotifyEnabled:                  settings.FeishuNotifyEnabled,
+		WeComNotifyEnabled:                   settings.WeComNotifyEnabled,
 
 		ThemePrimary:     settings.SiteTheme.Primary,
 		ThemeNeutral:     settings.SiteTheme.Neutral,

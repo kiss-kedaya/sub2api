@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/notify/webhook"
 )
 
 var accountOpsHTTPClient = newSSRFSafeHTTPClient(12 * time.Second)
@@ -103,7 +105,7 @@ func (s *AccountOpsService) sendRobot(ctx context.Context, w AccountOpsWebhook, 
 		if secret != "" {
 			ts := strconv.FormatInt(now.Unix(), 10)
 			payload["timestamp"] = ts
-			payload["sign"] = opsSign(ts+"\n"+secret, "")
+			payload["sign"] = webhook.SignFeishu(ts, secret)
 		}
 	}
 	body, err := json.Marshal(payload)
@@ -148,21 +150,11 @@ func (s *AccountOpsService) sendRobot(ctx context.Context, w AccountOpsWebhook, 
 	if err != nil || len(result) > 16384 {
 		return errors.New("invalid robot response")
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(result, &fields) != nil {
-		return errors.New("invalid robot response")
-	}
-	key := "errcode"
-	if w.Provider == "feishu" {
-		key = "code"
-		if _, ok := fields[key]; !ok {
-			key = "StatusCode"
+	if err := webhook.CheckRobotResponse(w.Provider, resp.StatusCode, result); err != nil {
+		if errors.Is(err, webhook.ErrUpstreamRejected) {
+			return errors.New("robot rejected message")
 		}
-	}
-	var code *int
-	v, ok := fields[key]
-	if !ok || json.Unmarshal(v, &code) != nil || code == nil || *code != 0 {
-		return errors.New("robot rejected message")
+		return errors.New("invalid robot response")
 	}
 	return nil
 }

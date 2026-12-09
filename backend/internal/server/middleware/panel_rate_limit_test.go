@@ -313,3 +313,17 @@ func TestIsPubliclyRoutableClientIP(t *testing.T) {
 	require.False(t, isPubliclyRoutableClientIP(""))
 	require.False(t, isPubliclyRoutableClientIP("not-an-ip"))
 }
+
+func TestPanelRateLimiterUserWebhookTest(t *testing.T) {
+	allower := &fakePanelAllower{}
+	p := &PanelRateLimiter{limiter: allower}
+	router := newPanelTestRouter(p.UserWebhookTest(), &panelTestIdentity{userID: 42, role: service.RoleUser})
+
+	// First test-send passes; immediate second hits the 10-second per-user burst cooldown (429).
+	require.Equal(t, http.StatusOK, performPanelRequest(router, "127.0.0.1:1000").Code)
+	require.Equal(t, http.StatusTooManyRequests, performPanelRequest(router, "127.0.0.1:1000").Code)
+
+	// Another user has an independent cooldown bucket.
+	otherRouter := newPanelTestRouter(p.UserWebhookTest(), &panelTestIdentity{userID: 99, role: service.RoleUser})
+	require.Equal(t, http.StatusOK, performPanelRequest(otherRouter, "127.0.0.1:1000").Code)
+}

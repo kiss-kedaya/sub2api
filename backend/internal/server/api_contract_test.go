@@ -1131,6 +1131,8 @@ func TestAPIContracts(t *testing.T) {
 					"personal_api_key_enabled": true,
 					"api_key_create_verification_enabled": true,
 					"bark_notify_enabled": true,
+					"feishu_notify_enabled": true,
+					"wecom_notify_enabled": true,
 					"allow_user_view_error_requests": false,
 					"usage_user_ranking_enabled": false
 				}
@@ -1511,6 +1513,8 @@ func TestAPIContracts(t *testing.T) {
 					"personal_api_key_enabled": true,
 					"api_key_create_verification_enabled": true,
 					"bark_notify_enabled": true,
+					"feishu_notify_enabled": true,
+					"wecom_notify_enabled": true,
 					"allow_user_view_error_requests": false,
 					"usage_user_ranking_enabled": false
 				}

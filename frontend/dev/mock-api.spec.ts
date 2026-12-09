@@ -602,6 +602,23 @@ describe('local custom usage fixtures', () => {
     expect(api.handle('PUT', '/api/v1/user/bark', query(), { device_key: 'demo-key', enabled: true })).toEqual({ data: { configured: true, enabled: true } })
     expect(api.handle('GET', '/api/v1/user/bark', query())).toEqual({ data: { configured: true, enabled: true } })
     expect(api.handle('PUT', '/api/v1/user/bark', query(), { device_key: '', enabled: false })).toEqual({ data: { configured: false, enabled: false } })
+    expect(api.handle('GET', '/api/v1/user/notify-channels', query())).toEqual({
+      data: {
+        channels: [
+          { channel_type: 'feishu', configured: false, secret_configured: false, enabled: false },
+          { channel_type: 'wecom', configured: false, secret_configured: false, enabled: false },
+        ],
+      },
+    })
+    expect(api.handle('PUT', '/api/v1/user/notify-channels/feishu', query(), {
+      webhook_url: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo-token',
+      secret: 'demo-secret',
+      enabled: true,
+    })).toEqual({ data: { channel_type: 'feishu', configured: true, secret_configured: true, enabled: true } })
+    expect(api.handle('POST', '/api/v1/user/notify-channels/feishu/test', query(), {})).toEqual({ data: { sent: true } })
+    expect(api.handle('DELETE', '/api/v1/user/notify-channels/feishu', query())).toEqual({
+      data: { channel_type: 'feishu', configured: false, secret_configured: false, enabled: false },
+    })
     expect(api.handle('GET', '/api/v1/user/passkeys', query())).toEqual([])
   })
 

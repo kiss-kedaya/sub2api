@@ -264,6 +264,8 @@ func inspectLegacyInstallationSecrets(ctx context.Context, client *ent.Client, k
 	for _, field := range []struct{ source, query string }{
 		{"TOTP authenticators", `SELECT totp_secret_encrypted FROM users WHERE totp_secret_encrypted IS NOT NULL AND totp_secret_encrypted <> ''`},
 		{"Bark device keys", `SELECT bark_device_key_encrypted FROM users WHERE bark_device_key_encrypted <> ''`},
+		{"user notification webhook URLs", `SELECT webhook_url_encrypted FROM user_notification_channels WHERE webhook_url_encrypted <> ''`},
+		{"user notification webhook secrets", `SELECT secret_encrypted FROM user_notification_channels WHERE secret_encrypted <> ''`},
 		{"channel monitor keys", `SELECT api_key_encrypted FROM channel_monitors WHERE api_key_encrypted <> ''`},
 		{"plugin configuration", `SELECT config_encrypted FROM sub2api_plugin_installations WHERE config_encrypted <> ''`},
 	} {

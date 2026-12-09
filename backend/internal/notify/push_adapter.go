@@ -14,7 +14,8 @@ import (
 // send loop of its own: messages are published to the shared notification hub,
 // which holds the single Bark transport (and, later, any other channel).
 type PushAdapter struct {
-	svc *UserBarkService
+	svc      *UserBarkService
+	webhooks *UserWebhookService
 }
 
 func NewPushAdapter(svc *UserBarkService) *PushAdapter {
@@ -22,6 +23,16 @@ func NewPushAdapter(svc *UserBarkService) *PushAdapter {
 	// NewPushAdapter share the same transport.
 	RegisterDefaultChannels(svc)
 	return &PushAdapter{svc: svc}
+}
+
+// SetWebhookService attaches per-user webhook channels (Feishu / WeCom) to the
+// shared notification hub so user-targeted pushes fan out automatically.
+func (a *PushAdapter) SetWebhookService(webhooks *UserWebhookService) {
+	if a == nil {
+		return
+	}
+	a.webhooks = webhooks
+	RegisterDefaultWebhookChannels(webhooks)
 }
 
 func (a *PushAdapter) PushToUser(ctx context.Context, userID int64, title, body, group string) error {
@@ -32,18 +43,24 @@ func (a *PushAdapter) PushToAdmins(ctx context.Context, title, body, group strin
 	return a.publish(ctx, service.NotificationTargetAdmins, title, body, group)
 }
 
-// BarkReadyForUser reports whether the target user has an active, configured Bark device key
-// and user-targeted Bark push notifications are globally enabled.
+// BarkReadyForUser reports whether the target user has at least one globally enabled
+// and configured personal push channel (Bark, Feishu, or WeCom).
 func (a *PushAdapter) BarkReadyForUser(ctx context.Context, userID int64) bool {
-	if a == nil || a.svc == nil || userID <= 0 {
+	if a == nil || userID <= 0 {
 		return false
 	}
-	globalEnabled, err := a.svc.IsUserPushEnabled(ctx)
-	if err != nil || !globalEnabled {
-		return false
+	if a.svc != nil {
+		globalEnabled, err := a.svc.IsUserPushEnabled(ctx)
+		if err == nil && globalEnabled {
+			if configured, enabled, statusErr := a.svc.Status(ctx, userID); statusErr == nil && configured && enabled {
+				return true
+			}
+		}
 	}
-	configured, enabled, err := a.svc.Status(ctx, userID)
-	return err == nil && configured && enabled
+	if a.webhooks != nil && a.webhooks.HasEnabledChannel(ctx, userID) {
+		return true
+	}
+	return false
 }
 
 // BarkReadyForAdmins reports whether the primary administrator has an active, configured Bark device key.
@@ -59,7 +76,7 @@ func (a *PushAdapter) BarkReadyForAdmins(ctx context.Context) bool {
 // delivered exactly like before. Errors from any channel are folded into one
 // error so callers still log a failed delivery.
 func (a *PushAdapter) publish(ctx context.Context, target, title, body, group string) error {
-	if a == nil || a.svc == nil {
+	if a == nil || (a.svc == nil && a.webhooks == nil) {
 		return nil
 	}
 	result := service.DefaultNotificationHub().Publish(ctx, service.NotificationMessage{

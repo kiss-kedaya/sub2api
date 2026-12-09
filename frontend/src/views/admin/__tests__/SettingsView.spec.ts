@@ -597,6 +597,8 @@ const baseSettingsResponse = {
   personal_api_key_enabled: true,
   api_key_create_verification_enabled: true,
   bark_notify_enabled: true,
+  feishu_notify_enabled: true,
+  wecom_notify_enabled: true,
   // 平台限额嵌套字段（新后端契约）
   default_platform_quotas: {
     anthropic:   { daily: null, weekly: null, monthly: null },
@@ -3249,16 +3251,22 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(wrapper.find('[data-testid="personal-api-key-enabled-toggle"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="api-key-create-verification-enabled-toggle"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="bark-notify-enabled-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="feishu-notify-enabled-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="wecom-notify-enabled-toggle"]').exists()).toBe(true);
 
     expect(formOf(wrapper).ai_tools_enabled).toBe(true);
     expect(formOf(wrapper).personal_api_key_enabled).toBe(true);
     expect(formOf(wrapper).api_key_create_verification_enabled).toBe(true);
     expect(formOf(wrapper).bark_notify_enabled).toBe(true);
+    expect(formOf(wrapper).feishu_notify_enabled).toBe(true);
+    expect(formOf(wrapper).wecom_notify_enabled).toBe(true);
 
     formOf(wrapper).ai_tools_enabled = false;
     formOf(wrapper).personal_api_key_enabled = false;
     formOf(wrapper).api_key_create_verification_enabled = false;
     formOf(wrapper).bark_notify_enabled = false;
+    formOf(wrapper).feishu_notify_enabled = false;
+    formOf(wrapper).wecom_notify_enabled = false;
     await flushPromises();
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
@@ -3269,6 +3277,8 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
         personal_api_key_enabled: false,
         api_key_create_verification_enabled: false,
         bark_notify_enabled: false,
+        feishu_notify_enabled: false,
+        wecom_notify_enabled: false,
       }),
     );
     wrapper.unmount();

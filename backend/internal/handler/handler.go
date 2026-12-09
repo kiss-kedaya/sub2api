@@ -88,6 +88,7 @@ type Handlers struct {
 	Crypto            *CryptoHandler
 	CryptoDeposit     *CryptoDepositHandler
 	Bark              *UserBarkHandler
+	WebhookNotify     *UserWebhookNotifyHandler
 	KeyRotation       *KeyRotationHandler
 	IPWhitelistAssist *IPWhitelistAssistHandler
 	Subsite           *SubsiteHandler

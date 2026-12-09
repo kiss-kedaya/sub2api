@@ -413,6 +413,8 @@ type UpdateSettingsRequest struct {
 	PersonalAPIKeyEnabled           *bool `json:"personal_api_key_enabled"`
 	APIKeyCreateVerificationEnabled *bool `json:"api_key_create_verification_enabled"`
 	BarkNotifyEnabled               *bool `json:"bark_notify_enabled"`
+	FeishuNotifyEnabled             *bool `json:"feishu_notify_enabled"`
+	WeComNotifyEnabled              *bool `json:"wecom_notify_enabled"`
 }
 
 // UpdateSettings 更新系统设置
@@ -727,6 +729,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if req.BarkNotifyEnabled == nil {
 		omitted[service.SettingKeyBarkNotifyEnabled] = struct{}{}
+	}
+	if req.FeishuNotifyEnabled == nil {
+		omitted[service.SettingKeyFeishuNotifyEnabled] = struct{}{}
+	}
+	if req.WeComNotifyEnabled == nil {
+		omitted[service.SettingKeyWeComNotifyEnabled] = struct{}{}
 	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
 	if req.PasskeyEnabled != nil {
@@ -2053,6 +2061,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.BarkNotifyEnabled
 		}(),
+		FeishuNotifyEnabled: func() bool {
+			if req.FeishuNotifyEnabled != nil {
+				return *req.FeishuNotifyEnabled
+			}
+			return previousSettings.FeishuNotifyEnabled
+		}(),
+		WeComNotifyEnabled: func() bool {
+			if req.WeComNotifyEnabled != nil {
+				return *req.WeComNotifyEnabled
+			}
+			return previousSettings.WeComNotifyEnabled
+		}(),
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -2920,6 +2940,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PersonalAPIKeyEnabled:           updatedSettings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled: updatedSettings.APIKeyCreateVerificationEnabled,
 		BarkNotifyEnabled:               updatedSettings.BarkNotifyEnabled,
+		FeishuNotifyEnabled:             updatedSettings.FeishuNotifyEnabled,
+		WeComNotifyEnabled:              updatedSettings.WeComNotifyEnabled,
 	}
 	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)

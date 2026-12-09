@@ -771,6 +771,8 @@ export interface SystemSettings {
   personal_api_key_enabled?: boolean;
   api_key_create_verification_enabled?: boolean;
   bark_notify_enabled?: boolean;
+  feishu_notify_enabled?: boolean;
+  wecom_notify_enabled?: boolean;
 
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
@@ -1017,6 +1019,8 @@ export interface UpdateSettingsRequest {
   personal_api_key_enabled?: boolean;
   api_key_create_verification_enabled?: boolean;
   bark_notify_enabled?: boolean;
+  feishu_notify_enabled?: boolean;
+  wecom_notify_enabled?: boolean;
 
   // Cyber session block
   cyber_session_block_enabled?: boolean;

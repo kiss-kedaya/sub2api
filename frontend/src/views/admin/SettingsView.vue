@@ -5990,6 +5990,22 @@
                   <Toggle v-model="form.bark_notify_enabled" data-testid="bark-notify-enabled-toggle" />
                 </template>
               </SettingRow>
+              <SettingRow
+                :label="t('admin.settings.features.userProfile.feishuNotify')"
+                :hint="t('admin.settings.features.userProfile.feishuNotifyHint')"
+                :on="form.feishu_notify_enabled">
+                <template #control>
+                  <Toggle v-model="form.feishu_notify_enabled" data-testid="feishu-notify-enabled-toggle" />
+                </template>
+              </SettingRow>
+              <SettingRow
+                :label="t('admin.settings.features.userProfile.wecomNotify')"
+                :hint="t('admin.settings.features.userProfile.wecomNotifyHint')"
+                :on="form.wecom_notify_enabled">
+                <template #control>
+                  <Toggle v-model="form.wecom_notify_enabled" data-testid="wecom-notify-enabled-toggle" />
+                </template>
+              </SettingRow>
             </SettingGroup>
           </SettingPanel>
         </SettingsSection>
@@ -8287,6 +8303,8 @@ type SettingsForm = Omit<
   personal_api_key_enabled: boolean;
   api_key_create_verification_enabled: boolean;
   bark_notify_enabled: boolean;
+  feishu_notify_enabled: boolean;
+  wecom_notify_enabled: boolean;
   smtp_dispatch_strategy: "failover" | "weighted_round_robin";
   // 系统全局平台限额 map；form 内始终归一化为全 4 平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
@@ -8615,6 +8633,8 @@ const form = reactive<SettingsForm>({
   personal_api_key_enabled: true,
   api_key_create_verification_enabled: true,
   bark_notify_enabled: true,
+  feishu_notify_enabled: true,
+  wecom_notify_enabled: true,
   // Allow user view error requests
   allow_user_view_error_requests: false,
   // Allow user view masked usage ranking
@@ -10342,6 +10362,8 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       personal_api_key_enabled: form.personal_api_key_enabled,
       api_key_create_verification_enabled: form.api_key_create_verification_enabled,
       bark_notify_enabled: form.bark_notify_enabled,
+      feishu_notify_enabled: form.feishu_notify_enabled,
+      wecom_notify_enabled: form.wecom_notify_enabled,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
       usage_user_ranking_enabled: form.usage_user_ranking_enabled,
     };

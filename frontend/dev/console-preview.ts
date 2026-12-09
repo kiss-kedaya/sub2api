@@ -23,6 +23,8 @@ const settings = {
   personal_api_key_enabled: true,
   api_key_create_verification_enabled: true,
   bark_notify_enabled: true,
+  feishu_notify_enabled: true,
+  wecom_notify_enabled: true,
   theme_primary: DEFAULT_SITE_THEME.theme_primary,
   theme_neutral: DEFAULT_SITE_THEME.theme_neutral,
   theme_radius: DEFAULT_SITE_THEME.theme_radius,

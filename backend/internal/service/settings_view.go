@@ -345,6 +345,12 @@ type SystemSettings struct {
 
 	// 用户端 Bark 推送通知开关（默认开启）
 	BarkNotifyEnabled bool
+
+	// 用户端飞书机器人通知开关（默认开启）
+	FeishuNotifyEnabled bool
+
+	// 用户端企业微信机器人通知开关（默认开启）
+	WeComNotifyEnabled bool
 }
 
 type DefaultSubscriptionSetting struct {
@@ -466,6 +472,12 @@ type PublicSettings struct {
 
 	// 用户端 Bark 推送通知开关（默认开启）
 	BarkNotifyEnabled bool `json:"bark_notify_enabled"`
+
+	// 用户端飞书机器人通知开关（默认开启）
+	FeishuNotifyEnabled bool `json:"feishu_notify_enabled"`
+
+	// 用户端企业微信机器人通知开关（默认开启）
+	WeComNotifyEnabled bool `json:"wecom_notify_enabled"`
 
 	// 站点主题（只读公开；写入见 UpdateSiteTheme）
 	SiteTheme SiteThemeSettings

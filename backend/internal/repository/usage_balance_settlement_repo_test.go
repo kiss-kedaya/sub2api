@@ -269,7 +269,7 @@ func TestFlushPendingBalanceSettlementsReturnsAlertPreferences(t *testing.T) {
 			AddRow(1, 42, nil, "0.10000000", false).
 			AddRow(2, 42, nil, "0.20000000", true).
 			AddRow(3, 77, nil, "0.50000000", false))
-	mock.ExpectQuery(`(?s)WITH deltas\(user_id, amount_usd\).*UPDATE users.*RETURNING u\.id, u\.balance,\s+\(u\.balance_notify_enabled AND u\.status = 'active' AND NOT u\.balance_disabled\),\s+u\.balance_notify_threshold,\s+u\.balance_notify_threshold_type, u\.total_recharged,\s+\(u\.bark_notify_enabled AND u\.bark_device_key_encrypted <> ''\)`).
+	mock.ExpectQuery(`(?s)WITH deltas\(user_id, amount_usd\).*UPDATE users.*RETURNING u\.id, u\.balance,\s+\(u\.balance_notify_enabled AND u\.status = 'active' AND NOT u\.balance_disabled\),\s+u\.balance_notify_threshold,\s+u\.balance_notify_threshold_type, u\.total_recharged,\s+\(\(u\.bark_notify_enabled AND u\.bark_device_key_encrypted <> ''\)\s+OR EXISTS \(\s+SELECT 1 FROM user_notification_channels unc\s+WHERE unc\.user_id = u\.id\s+AND unc\.enabled = TRUE\s+AND unc\.webhook_url_encrypted <> ''\s+\)\)`).
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(sqlmock.NewRows(settlementReturningColumns).
 			AddRow(42, 9.9, true, 12.5, "fixed", 100.0, true).

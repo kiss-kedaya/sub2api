@@ -45,6 +45,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 		provideLocalCryptoRuntime,
 		provideLocalPaymentOrderExpiry,
 		provideNotificationRuntime,
+		wire.FieldsOf(new(notificationRuntime), "Bark", "Webhooks", "Push"),
 		wire.FieldsOf(new(localCryptoRuntime), "CryptoService", "CryptoHandler", "CryptoDepositHandler"),
 		provideAccountOpsAdminChannels,
 		securityaudit.ProviderSet,
