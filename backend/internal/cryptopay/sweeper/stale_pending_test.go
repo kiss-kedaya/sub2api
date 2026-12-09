@@ -94,7 +94,7 @@ func TestStaleSweepFreeNonceKeepsChildWhenReplaysAccepted(t *testing.T) {
 func TestStaleSweepFreeNonceReleasesChildWhenAllReplaysRejectedKnown(t *testing.T) {
 	e, mock, chain, entry := setupExecutor(t)
 	chain.childNonce, chain.childPending = "0x2", "0x2"
-	chain.sendError = "insufficient funds for gas * price + value"
+	chain.sendError = "intrinsic gas too low"
 	job := staleJobForTest(entry, 104)
 	e.config.StalePendingAge = 45 * time.Minute
 	e.config.StalePendingRebroadcastDelay = time.Nanosecond
@@ -118,7 +118,7 @@ func TestStaleSweepFreeNonceReleasesChildWhenAllReplaysRejectedKnown(t *testing.
 func TestStaleSweepFreeNonceReleasesGasWhenAllReplaysRejectedKnown(t *testing.T) {
 	e, mock, chain, entry := setupExecutor(t)
 	chain.payerNonce = "0x2"
-	chain.sendError = "insufficient funds for gas * price + value"
+	chain.sendError = "intrinsic gas too low"
 	job := staleJobForTest(entry, 101)
 	job.Status = "gas_pending"
 	job.GasPayer = chain.payer
@@ -182,8 +182,13 @@ func TestStaleSweepFreeNonceKeepsGasWhenAcceptedReplayBumpsPending(t *testing.T)
 	}
 }
 
-func TestStaleSweepFreeNonceKeepsJobOnTemporaryPoolFullRejection(t *testing.T) {
-	for _, msg := range []string{"txpool is full", "mempool is full", "transaction pool is full"} {
+func TestStaleSweepFreeNonceKeepsJobOnRecoverableRejection(t *testing.T) {
+	for _, msg := range []string{
+		"txpool is full",
+		"mempool is full",
+		"transaction pool is full",
+		"insufficient funds for gas * price + value",
+	} {
 		t.Run(msg, func(t *testing.T) {
 			e, mock, chain, entry := setupExecutor(t)
 			chain.childNonce, chain.childPending = "0x2", "0x2"
@@ -195,7 +200,7 @@ func TestStaleSweepFreeNonceKeepsJobOnTemporaryPoolFullRejection(t *testing.T) {
 
 			released, err := e.releaseStaleTransaction(t.Context(), e.pools["bsc"], job, false, true)
 			if err != nil || released || job.Status != "sweep_pending" {
-				t.Fatalf("temporary pool-full rejection %q must keep reservation: released=%v status=%s err=%v", msg, released, job.Status, err)
+				t.Fatalf("recoverable rejection %q must keep reservation: released=%v status=%s err=%v", msg, released, job.Status, err)
 			}
 		})
 	}

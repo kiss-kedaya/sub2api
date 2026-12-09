@@ -193,7 +193,9 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 				"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, false, start, incompleteProtocolGemini,
 			)
 			if res != nil && resp != nil {
-				res.RequestID = resp.Header.Get("x-request-id")
+				// Preserve upstream headers so usage_logs.upstream_request_id is
+				// populated without overwriting res.RequestID (which can carry
+				// billing dedup semantics).
 				res.UpstreamHeaders = resp.Header
 			}
 			return res, clientErr

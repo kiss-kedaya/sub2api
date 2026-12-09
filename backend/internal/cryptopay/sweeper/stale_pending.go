@@ -155,9 +155,10 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 				// Unreadable chain: leave the record untouched.
 				return false, nil
 			}
-			if isTemporaryPoolCapacityRejection(sendErr) {
-				// Pool capacity exhaustion is temporary, not proof that the signed
-				// tx is permanently un-admissible; keep the reservation for retry.
+			if isRecoverableRejection(sendErr) {
+				// Pool capacity exhaustion and balance shortfalls are recoverable
+				// (once mempool clears or gas arrives, the same signed tx can still
+				// mine); never treat them as permanent un-admissibility.
 				allRejectedKnown = false
 			}
 		} else {
@@ -207,14 +208,15 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	return false, nil
 }
 
-func isTemporaryPoolCapacityRejection(err error) bool {
+func isRecoverableRejection(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "txpool is full") ||
 		strings.Contains(msg, "mempool is full") ||
-		strings.Contains(msg, "transaction pool is full")
+		strings.Contains(msg, "transaction pool is full") ||
+		strings.Contains(msg, "insufficient funds")
 }
 
 func (e *Executor) markStaleReleased(ctx context.Context, j *sweepJob, gas bool, reason string) error {

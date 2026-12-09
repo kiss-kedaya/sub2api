@@ -270,6 +270,6 @@ func TestNewClientGoneOpenAIForwardResultWithPartialPreservesUpstreamHeaders(t *
 		hdr,
 	)
 	require.NotNil(t, res)
-	require.Equal(t, "req-upstream-456", res.RequestID)
+	require.Empty(t, res.RequestID, "client-gone must not overwrite RequestID with untrusted upstream header values")
 	require.Equal(t, hdr, res.UpstreamHeaders)
 }

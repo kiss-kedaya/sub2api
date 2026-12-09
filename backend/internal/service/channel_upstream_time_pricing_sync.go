@@ -683,9 +683,6 @@ func decodeAmbiguousModelsFromAny(raw any) []string {
 	seen := make(map[string]struct{}, len(list))
 	out := make([]string, 0, len(list))
 	for _, m := range list {
-		if len(out) >= maxBillingInfoModelTimePricingEntries {
-			break
-		}
 		norm := normalizeChannelPricingModelName(m)
 		if norm == "" || len(norm) > 128 {
 			continue
@@ -739,13 +736,6 @@ func upstreamBillingPeakMultiplierWithOvernightAt(start, end, timezoneName strin
 	return 1, true
 }
 
-// sanitizeUpstreamModelTimePricingRaw decodes each model schedule independently
-// so one malformed optional entry never fails core billing response parsing.
-func sanitizeUpstreamModelTimePricingRaw(raw json.RawMessage) map[string]*ChannelTimePricing {
-	out, _ := sanitizeUpstreamModelTimePricingRawWithConflicts(raw)
-	return out
-}
-
 // sanitizeUpstreamModelTimePricingRawWithConflicts decodes each model schedule
 // independently and returns both non-conflicting schedules and normalized model
 // keys whose equivalent raw entries carried conflicting schedules.
@@ -767,11 +757,6 @@ func sanitizeUpstreamModelTimePricingRawWithConflicts(raw json.RawMessage) (map[
 		parsed[k] = &tp
 	}
 	return sanitizeUpstreamModelTimePricingWithConflicts(parsed)
-}
-
-func sanitizeUpstreamModelTimePricing(raw map[string]*ChannelTimePricing) map[string]*ChannelTimePricing {
-	out, _ := sanitizeUpstreamModelTimePricingWithConflicts(raw)
-	return out
 }
 
 func sanitizeUpstreamModelTimePricingWithConflicts(raw map[string]*ChannelTimePricing) (map[string]*ChannelTimePricing, []string) {
@@ -966,11 +951,6 @@ func decodeModelTimePricingWithConflictsFromMap(raw any) (map[string]*ChannelTim
 		parsed[k] = &tp
 	}
 	return sanitizeUpstreamModelTimePricingWithConflicts(parsed)
-}
-
-func decodeModelTimePricingFromMap(raw any) map[string]*ChannelTimePricing {
-	out, _ := decodeModelTimePricingWithConflictsFromMap(raw)
-	return out
 }
 
 func parseUpstreamModelPlazaGroups(body []byte) ([]upstreamModelPlazaGroup, error) {

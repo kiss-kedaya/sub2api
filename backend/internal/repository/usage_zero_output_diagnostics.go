@@ -240,7 +240,7 @@ func appendZeroOutputDiagArgs(args []any, v service.UsageZeroOutputDiagnostic) [
 		truncateZeroDiagCol(v.Phase, 64),
 		v.RequestWritten,
 		v.UpstreamStatus,
-		truncateZeroDiagCol(v.UpstreamRequestID, 128),
+		truncateZeroDiagCol(zerooutputdiag.ScrubSensitiveTokens(v.UpstreamRequestID), 128),
 		headersArg,
 		bodySnippet,
 		v.BodyBytesTotal,

@@ -130,8 +130,10 @@ func newClientGoneOpenAIForwardResultWithPartialForProtocol(
 		ClientDisconnect: true,
 	}
 	if len(respHeaders) > 0 && respHeaders[0] != nil {
+		// Preserve upstream headers so usage_logs.upstream_request_id is
+		// populated without overwriting res.RequestID with untrusted upstream
+		// header prefixes that could collide with billing dedup IDs.
 		res.UpstreamHeaders = respHeaders[0]
-		res.RequestID = strings.TrimSpace(respHeaders[0].Get("x-request-id"))
 	}
 	return res
 }

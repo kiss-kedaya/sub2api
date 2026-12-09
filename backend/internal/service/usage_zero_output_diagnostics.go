@@ -240,6 +240,7 @@ func recordZeroOutputDiagnosticIfEligible(
 	} else if clientDisconnect {
 		diag.ErrorSummary = "client disconnected before upstream response headers"
 	}
+	diag.UpstreamRequestID = zerooutputdiag.ScrubSensitiveTokens(diag.UpstreamRequestID)
 
 	recorder.RecordZeroOutputDiagnostic(diag)
 }

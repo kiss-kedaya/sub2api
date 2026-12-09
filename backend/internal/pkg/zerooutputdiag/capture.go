@@ -467,7 +467,7 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 	return &Snapshot{
 		RequestWritten:    requestWritten,
 		UpstreamStatus:    upstreamStatus,
-		UpstreamRequestID: truncateUTF8(SanitizePGText(upstreamReqID), 128),
+		UpstreamRequestID: truncateUTF8(ScrubSensitiveTokens(upstreamReqID), 128),
 		UpstreamHeaders:   RedactHeaders(headers),
 		UpstreamBody:      scrubbedBody,
 		BodyBytesTotal:    bodyBytesTotal,
@@ -773,14 +773,26 @@ func isSensitiveHeaderName(lower string) bool {
 		"x-api-key",
 		"api-key",
 		"x-goog-api-key",
+		"x-api-token",
 		"x-auth-token",
-		"x-access-token":
+		"x-access-token",
+		"x-session-token",
+		"x-amz-security-token",
+		"ocp-apim-subscription-key",
+		"x-xai-token-auth",
+		"x-authenticateresponse",
+		"x-subscription-token":
 		return true
 	}
 	if strings.HasPrefix(lower, "cf-access-") {
 		return true
 	}
-	for _, needle := range []string{"secret", "password", "cookie", "credential", "api-key", "apikey", "auth-token", "access-token", "session-token"} {
+	for _, needle := range []string{
+		"secret", "password", "cookie", "credential",
+		"api-key", "apikey", "subscription-key", "subscription-token",
+		"api-token", "auth-token", "access-token", "session-token",
+		"security-token", "token-auth", "authorization",
+	} {
 		if strings.Contains(lower, needle) {
 			return true
 		}

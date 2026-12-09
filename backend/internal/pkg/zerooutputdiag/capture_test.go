@@ -261,3 +261,37 @@ func TestScrubSensitiveTokensHandlesJSONEscapedQuotedSecrets(t *testing.T) {
 	require.Contains(t, got, `\"access_token\":\"[redacted]\"`)
 	require.Contains(t, got, `"ok":true`)
 }
+
+func TestCaptureScrubsUpstreamRequestIDAndSubscriptionKeyHeaders(t *testing.T) {
+	cap := NewCapture()
+	req, err := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/responses", nil)
+	require.NoError(t, err)
+	_, attempt := StartAttempt(req)
+
+	leakedBearer := "Bearer " + strings.Repeat("q", 20)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header: http.Header{
+			"X-Request-Id":                 {"prefix-" + leakedBearer},
+			"Ocp-Apim-Subscription-Key":    {"azure-sub-secret-key"},
+			"X-Amz-Security-Token":         {"aws-sec-tok"},
+			"X-Xai-Token-Auth":             {"xai-auth-tok"},
+			"X-Ratelimit-Remaining-Tokens": {"1000"},
+		},
+		Body: io.NopCloser(strings.NewReader(`{}`)),
+	}
+	attempt.ObserveResponse(resp, nil)
+	_, _ = io.ReadAll(resp.Body)
+
+	snap := cap.Snapshot(0, true)
+	require.NotNil(t, snap)
+	require.NotContains(t, snap.UpstreamRequestID, leakedBearer)
+	require.Contains(t, snap.UpstreamRequestID, "Bearer [redacted]")
+
+	var hdr map[string]string
+	require.NoError(t, json.Unmarshal(snap.UpstreamHeaders, &hdr))
+	require.Equal(t, "[redacted]", hdr["Ocp-Apim-Subscription-Key"])
+	require.Equal(t, "[redacted]", hdr["X-Amz-Security-Token"])
+	require.Equal(t, "[redacted]", hdr["X-Xai-Token-Auth"])
+	require.Equal(t, "1000", hdr["X-Ratelimit-Remaining-Tokens"])
+}
