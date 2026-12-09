@@ -256,7 +256,7 @@
       >
         <div v-if="replyDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
         <UTextarea
-          v-model.trim="ticketReplyText"
+          v-model="ticketReplyText"
           :rows="3"
           class="w-full"
           maxlength="4000"
@@ -358,7 +358,7 @@
       <div v-if="createTicketDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
       <UFormField :label="t('subsiteAdmin.tickets.subjectLabel')" required>
         <UInput
-          v-model.trim="createTicketForm.subject"
+          v-model="createTicketForm.subject"
           class="w-full"
           maxlength="160"
           required
@@ -368,7 +368,7 @@
       </UFormField>
       <UFormField :label="t('subsiteAdmin.tickets.contentLabel')" :required="createTicketImages.length === 0">
         <UTextarea
-          v-model.trim="createTicketForm.content"
+          v-model="createTicketForm.content"
           :rows="4"
           class="w-full"
           maxlength="4000"

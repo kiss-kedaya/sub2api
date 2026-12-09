@@ -139,10 +139,23 @@
   >
     <form id="subsite-announcement-form" class="space-y-4" @submit.prevent="handleSaveAnnouncement">
       <UFormField :label="t('subsiteAdmin.brand.announcementTitleLabel')" required>
-        <UInput v-model.trim="announcementForm.title" class="w-full" maxlength="120" required />
+        <UInput
+          v-model="announcementForm.title"
+          class="w-full"
+          maxlength="120"
+          required
+          data-testid="announcement-title-input"
+        />
       </UFormField>
       <UFormField :label="t('subsiteAdmin.brand.announcementContentLabel')" required>
-        <UTextarea v-model.trim="announcementForm.content" :rows="4" class="w-full" maxlength="2000" required />
+        <UTextarea
+          v-model="announcementForm.content"
+          :rows="4"
+          class="w-full"
+          maxlength="2000"
+          required
+          data-testid="announcement-content-input"
+        />
       </UFormField>
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <UFormField :label="t('subsiteAdmin.brand.announcementStatusLabel')">
@@ -163,6 +176,7 @@
           :loading="savingAnnouncement"
           :disabled="!announcementForm.title.trim() || !announcementForm.content.trim()"
           :label="t('common.save')"
+          data-testid="announcement-save-btn"
         />
       </div>
     </template>
@@ -293,12 +307,20 @@ function openAnnouncementDialog(item: SubsiteAnnouncement | null) {
 }
 
 async function handleSaveAnnouncement() {
+  const title = announcementForm.title.trim()
+  const content = announcementForm.content.trim()
+  if (!title || !content) return
+  const payload = {
+    ...announcementForm,
+    title,
+    content,
+  }
   savingAnnouncement.value = true
   try {
     if (editingAnnouncement.value) {
-      await subsiteAdminAPI.updateAnnouncement(editingAnnouncement.value.id, { ...announcementForm })
+      await subsiteAdminAPI.updateAnnouncement(editingAnnouncement.value.id, payload)
     } else {
-      await subsiteAdminAPI.createAnnouncement({ ...announcementForm })
+      await subsiteAdminAPI.createAnnouncement(payload)
     }
     announcementDialogOpen.value = false
     appStore.showSuccess(t('subsiteAdmin.brand.announcementSaved'))

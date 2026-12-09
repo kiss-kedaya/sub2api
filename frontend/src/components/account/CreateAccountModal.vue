@@ -1467,7 +1467,16 @@
             />
           </HintFormField>
           <HintFormField :label="t('admin.accounts.billingRateMultiplier')" :hint="t('admin.accounts.billingRateMultiplierHint')">
-            <UInput v-model.number="form.rate_multiplier" type="number" min="0" step="0.001" class="w-full" />
+            <UInput
+              v-model="rateMultiplierInput"
+              type="text"
+              inputmode="decimal"
+              data-testid="create-account-rate-multiplier"
+              class="w-full"
+            />
+            <p v-if="createAccountRateMultiplierError" class="mt-1 text-xs text-error" data-testid="create-account-rate-multiplier-error">
+              {{ createAccountRateMultiplierError }}
+            </p>
           </HintFormField>
         </div>
 
@@ -2677,7 +2686,7 @@
           variant="soft"
           icon="i-lucide-play"
           type="button"
-          :disabled="submitting"
+          :disabled="submitting || Boolean(createAccountRateMultiplierError)"
           :loading="submitting && pendingSaveAndTest"
           data-testid="create-account-save-and-test"
           @click="handleSaveAndTestClick"
@@ -2690,7 +2699,7 @@
           variant="solid"
           type="submit"
           form="create-account-form"
-          :disabled="submitting"
+          :disabled="submitting || Boolean(createAccountRateMultiplierError)"
           data-tour="account-form-submit" :loading="submitting && !pendingSaveAndTest"
         >
           {{
@@ -3889,6 +3898,28 @@ const form = reactive({
   expires_at: null as number | null
 })
 
+const rateMultiplierInput = ref('1')
+const parsedCreateAccountRateMultiplier = computed<number | null>(() => {
+  const raw = String(rateMultiplierInput.value ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+const isValidAccountRateMultiplier = (val: number | null): val is number =>
+  val !== null && val >= 0 && (val === 0 || val >= 0.0001) && val <= 999999
+
+const createAccountRateMultiplierError = computed(() => {
+  if (!isValidAccountRateMultiplier(parsedCreateAccountRateMultiplier.value)) {
+    return t('admin.accounts.billingRateMultiplierInvalid')
+  }
+  return ''
+})
+watch(parsedCreateAccountRateMultiplier, (val) => {
+  if (isValidAccountRateMultiplier(val)) {
+    form.rate_multiplier = val
+  }
+})
+
 // Helper to check if current type needs OAuth flow
 const isOAuthFlow = computed(() => {
   if (!formCaps.value.allowInteractiveOAuth) {
@@ -4565,6 +4596,7 @@ const resetForm = () => {
   form.load_factor = null
   form.priority = 1
   form.rate_multiplier = 1
+  rateMultiplierInput.value = '1'
   form.group_ids = []
   form.expires_at = null
   accountCategory.value = defaultAccountCategory()
@@ -4795,13 +4827,22 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
 
 // Helper function to create account with mixed channel warning handling
 const doCreateAccount = async (payload: CreateAccountRequest) => {
+  const parsedRate = parsedCreateAccountRateMultiplier.value
+  if (!isValidAccountRateMultiplier(parsedRate)) {
+    appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+    return
+  }
+  const normalizedPayload: CreateAccountRequest = {
+    ...payload,
+    rate_multiplier: parsedRate,
+  }
   const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
-    await submitCreateAccount(payload)
+    await submitCreateAccount(normalizedPayload)
   })
   if (!canContinue) {
     return
   }
-  await submitCreateAccount(payload)
+  await submitCreateAccount(normalizedPayload)
 }
 
 // Handle mixed channel warning confirmation
@@ -4917,6 +4958,13 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  const parsedRate = parsedCreateAccountRateMultiplier.value
+  if (!isValidAccountRateMultiplier(parsedRate)) {
+    appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+    return
+  }
+  form.rate_multiplier = parsedRate
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {

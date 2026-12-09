@@ -422,14 +422,16 @@
           </UFormField>
           <UFormField :label="t('subsiteAdmin.selfOperated.groups.rateLabel')" required>
             <UInput
-              v-model.number="groupForm.rate_multiplier"
-              type="number"
-              min="0.01"
-              step="any"
+              v-model="groupForm.rate_multiplier_input"
+              type="text"
+              inputmode="decimal"
               class="w-full"
               :placeholder="t('subsiteAdmin.selfOperated.groups.ratePlaceholder')"
               data-testid="self-operated-group-rate-input"
             />
+            <p v-if="groupRateError" class="mt-1.5 text-xs text-error" data-testid="self-operated-group-rate-error">
+              {{ groupRateError }}
+            </p>
           </UFormField>
         </div>
 
@@ -505,6 +507,7 @@
             form="self-operated-group-form"
             color="primary"
             :loading="savingGroup"
+            :disabled="savingGroup || Boolean(groupRateError)"
             :label="t('common.save')"
             data-testid="self-operated-group-save-btn"
           />
@@ -910,13 +913,28 @@ const groupForm = reactive({
   name: '',
   description: '',
   platform: 'anthropic',
-  rate_multiplier: 1,
+  rate_multiplier_input: '1',
   is_exclusive: false,
   self_operated_funding_mode: 'bonus_only' as SubsiteSelfOperatedFundingMode,
   daily_limit_usd: '',
   weekly_limit_usd: '',
   monthly_limit_usd: '',
   media_pricing: createEmptyGroupMediaPricing(),
+})
+
+const parsedGroupRateMultiplier = computed<number | null>(() => {
+  const raw = String(groupForm.rate_multiplier_input ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+
+const groupRateError = computed<string>(() => {
+  const val = parsedGroupRateMultiplier.value
+  if (val === null || val < 0.0001 || val > 999999) {
+    return t('subsiteAdmin.selfOperated.groups.invalidInput')
+  }
+  return ''
 })
 
 watch(
@@ -1216,7 +1234,7 @@ function openCreateGroupDialog() {
   groupForm.name = ''
   groupForm.description = ''
   groupForm.platform = 'anthropic'
-  groupForm.rate_multiplier = 1
+  groupForm.rate_multiplier_input = '1'
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = 'bonus_only'
   groupForm.daily_limit_usd = ''
@@ -1231,7 +1249,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.name = group.name
   groupForm.description = group.description || ''
   groupForm.platform = group.platform
-  groupForm.rate_multiplier = group.rate_multiplier
+  groupForm.rate_multiplier_input = String(group.rate_multiplier)
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = group.self_operated_funding_mode || 'bonus_only'
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
@@ -1243,7 +1261,8 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
 
 async function handleSaveGroup() {
   if (props.readOnly) return
-  if (!groupForm.name.trim() || !groupForm.platform || !Number.isFinite(groupForm.rate_multiplier) || groupForm.rate_multiplier <= 0) {
+  const rateMultiplier = parsedGroupRateMultiplier.value
+  if (!groupForm.name.trim() || !groupForm.platform || rateMultiplier === null || rateMultiplier < 0.0001 || rateMultiplier > 999999) {
     appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
     return
   }
@@ -1293,7 +1312,7 @@ async function handleSaveGroup() {
       await subsiteAdminAPI.updateSelfOperatedGroup(editingGroup.value.id, {
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
-        rate_multiplier: groupForm.rate_multiplier,
+        rate_multiplier: rateMultiplier,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
@@ -1307,7 +1326,7 @@ async function handleSaveGroup() {
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
         platform: groupForm.platform,
-        rate_multiplier: groupForm.rate_multiplier,
+        rate_multiplier: rateMultiplier,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),

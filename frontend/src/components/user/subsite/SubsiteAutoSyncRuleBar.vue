@@ -100,9 +100,8 @@
         <UInput
           v-if="draft.pricingMode === 'percent'"
           v-model="draft.percentInput"
-          type="number"
-          min="0"
-          step="any"
+          type="text"
+          inputmode="decimal"
           size="sm"
           class="w-full sm:w-32"
           :disabled="disabled || saving"
@@ -118,9 +117,8 @@
         <UInput
           v-else-if="draft.pricingMode === 'fixed_delta'"
           v-model="draft.deltaInput"
-          type="number"
-          min="0"
-          step="any"
+          type="text"
+          inputmode="decimal"
           size="sm"
           class="w-full sm:w-32"
           :disabled="disabled || saving"

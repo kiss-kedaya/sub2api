@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"sort"
 	"time"
@@ -39,6 +40,15 @@ type GroupRateHistoryReader interface {
 	// ListGroupRateChangesSince returns the recorded rate changes of the given
 	// groups with changed_at >= since, ordered by group, time and id.
 	ListGroupRateChangesSince(ctx context.Context, groupIDs []int64, since time.Time) ([]GroupRateChange, error)
+}
+
+// SubsiteGroupRateHistoryReader is implemented by the subsite repository. It is
+// an optional capability so existing SubsiteRepository stubs stay unchanged.
+type SubsiteGroupRateHistoryReader interface {
+	// ListSubsiteGroupRateChangesSince returns the recorded retail rate changes
+	// of one subsite's distributed groups with changed_at >= since, ordered by
+	// group, time and id.
+	ListSubsiteGroupRateChangesSince(ctx context.Context, subsiteID int64, groupIDs []int64, since time.Time) ([]GroupRateChange, error)
 }
 
 // GroupRateDirection says which way the base rate moved.
@@ -172,51 +182,68 @@ func (s *APIKeyService) GetGroupSignals(ctx context.Context, userID int64, group
 	if len(groups) == 0 {
 		return nil
 	}
+	since := now.Add(-GroupRateChangeWindow)
+
+	isSubsiteViewer := false
+	var viewerSubsiteID int64
+	var viewerSnap *cachedSubsitePricingSnapshot
+	if s.subsiteService != nil {
+		if userID > 0 {
+			sid, sidErr := s.subsiteService.GetUserSubsiteIDCached(ctx, userID)
+			if sidErr != nil {
+				// Fail closed on subsite lookup failure so platform wholesale rate history is never exposed.
+				isSubsiteViewer = true
+			} else if sid != nil && *sid > 0 {
+				snap, snapErr := s.subsiteService.loadPricingSnapshot(ctx, *sid)
+				isClosedSubsite := snapErr == nil && snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status == SubsiteStatusClosed
+				if !isClosedSubsite {
+					isSubsiteViewer = true
+					if snapErr == nil && snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status == SubsiteStatusActive {
+						viewerSubsiteID = *sid
+						viewerSnap = snap
+					}
+				}
+			}
+		} else if tenant, hasTenant := SubsiteTenantFromContext(ctx); hasTenant && tenant != nil && tenant.IsActive() {
+			isSubsiteViewer = true
+			snap, snapErr := s.subsiteService.loadPricingSnapshot(ctx, tenant.ID)
+			if snapErr == nil && snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status == SubsiteStatusActive {
+				viewerSubsiteID = tenant.ID
+				viewerSnap = snap
+			}
+		}
+	}
+
+	if isSubsiteViewer {
+		return s.getSubsiteGroupSignals(ctx, userID, viewerSubsiteID, viewerSnap, groups, now, since)
+	}
+
 	ids := make([]int64, 0, len(groups))
 	for i := range groups {
 		ids = append(ids, groups[i].ID)
 	}
 
-	isSubsiteViewer := false
-	if s.subsiteService != nil && userID > 0 {
-		sid, sidErr := s.subsiteService.GetUserSubsiteIDCached(ctx, userID)
-		if sidErr != nil {
-			// Fail closed on subsite lookup failure so platform wholesale rate history is never exposed.
-			isSubsiteViewer = true
-		} else if sid != nil && *sid > 0 {
-			snap, snapErr := s.subsiteService.loadPricingSnapshot(ctx, *sid)
-			if snapErr != nil || (snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status != SubsiteStatusClosed) {
-				isSubsiteViewer = true
-			}
-		}
-	}
-
 	var (
 		personal           map[int64]float64
 		personalUnknown    bool
-		historyByGroup     map[int64][]GroupRateChange
+		historyByGroup     = make(map[int64][]GroupRateChange, len(groups))
 		historyUnavailable = true
 	)
-	if isSubsiteViewer {
-		personalUnknown = true
-	} else {
-		var err error
-		personal, err = s.GetUserGroupRates(ctx, userID)
-		personalUnknown = err != nil
-		if personalUnknown {
-			logger.LegacyPrintf("service.api_key", "[GroupSignals] load personal rates failed: user=%d err=%v", userID, err)
-		}
+	var err error
+	personal, err = s.GetUserGroupRates(ctx, userID)
+	personalUnknown = err != nil
+	if personalUnknown {
+		logger.LegacyPrintf("service.api_key", "[GroupSignals] load personal rates failed: user=%d err=%v", userID, err)
+	}
 
-		historyByGroup = make(map[int64][]GroupRateChange, len(groups))
-		if reader, ok := s.groupRepo.(GroupRateHistoryReader); ok {
-			rows, readErr := reader.ListGroupRateChangesSince(ctx, ids, now.Add(-GroupRateChangeWindow))
-			if readErr != nil {
-				logger.LegacyPrintf("service.api_key", "[GroupSignals] load rate history failed: groups=%d err=%v", len(ids), readErr)
-			} else {
-				historyUnavailable = false
-				for _, row := range rows {
-					historyByGroup[row.GroupID] = append(historyByGroup[row.GroupID], row)
-				}
+	if reader, ok := s.groupRepo.(GroupRateHistoryReader); ok {
+		rows, readErr := reader.ListGroupRateChangesSince(ctx, ids, since)
+		if readErr != nil {
+			logger.LegacyPrintf("service.api_key", "[GroupSignals] load rate history failed: groups=%d err=%v", len(ids), readErr)
+		} else {
+			historyUnavailable = false
+			for _, row := range rows {
+				historyByGroup[row.GroupID] = append(historyByGroup[row.GroupID], row)
 			}
 		}
 	}
@@ -229,6 +256,114 @@ func (s *APIKeyService) GetGroupSignals(ctx context.Context, userID int64, group
 			PersonalRate:       personalUnknown || hasPersonal,
 			HistoryUnavailable: historyUnavailable,
 		}, now)
+		if !signals.IsZero() {
+			out[group.ID] = signals
+		}
+	}
+	return out
+}
+
+// getSubsiteGroupSignals computes tenant-isolated rate hints for an active subsite
+// viewer. Distributed platform groups (group.SubsiteID == nil) strictly query
+// subsite_group_rate_history for subsiteID and never touch platform group_rate_history;
+// self-operated groups owned by subsiteID query group_rate_history for those IDs only.
+func (s *APIKeyService) getSubsiteGroupSignals(
+	ctx context.Context,
+	userID int64,
+	subsiteID int64,
+	snap *cachedSubsitePricingSnapshot,
+	groups []Group,
+	now time.Time,
+	since time.Time,
+) map[int64]GroupSignals {
+	var (
+		historyByGroup           = make(map[int64][]GroupRateChange, len(groups))
+		distHistoryUnavailable   = true
+		selfOpHistoryUnavailable = true
+	)
+
+	activeSubsite := subsiteID > 0 && snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status == SubsiteStatusActive
+	if activeSubsite {
+		distIDs := make([]int64, 0, len(groups))
+		distIDSet := make(map[int64]struct{}, len(groups))
+		selfOpIDs := make([]int64, 0, len(groups))
+		selfOpIDSet := make(map[int64]struct{}, len(groups))
+		for i := range groups {
+			group := &groups[i]
+			if group.SubsiteID == nil {
+				if gCfg, ok := snap.groupConfigs[group.ID]; ok && gCfg.Enabled {
+					distIDs = append(distIDs, group.ID)
+					distIDSet[group.ID] = struct{}{}
+				}
+			} else if *group.SubsiteID == subsiteID {
+				selfOpIDs = append(selfOpIDs, group.ID)
+				selfOpIDSet[group.ID] = struct{}{}
+			}
+		}
+
+		// Distributed groups: read strictly from subsite_group_rate_history for this subsite.
+		if len(distIDs) > 0 && s.subsiteService != nil {
+			if reader, ok := s.subsiteService.repo.(SubsiteGroupRateHistoryReader); ok {
+				rows, readErr := reader.ListSubsiteGroupRateChangesSince(ctx, subsiteID, distIDs, since)
+				if readErr != nil {
+					logger.LegacyPrintf("service.api_key", "[GroupSignals] load subsite rate history failed: subsite=%d groups=%d err=%v", subsiteID, len(distIDs), readErr)
+				} else {
+					distHistoryUnavailable = false
+					for _, row := range rows {
+						if _, allowed := distIDSet[row.GroupID]; allowed {
+							historyByGroup[row.GroupID] = append(historyByGroup[row.GroupID], row)
+						}
+					}
+				}
+			}
+		}
+
+		// Self-operated groups owned by this subsite: read group_rate_history for those IDs only.
+		if len(selfOpIDs) > 0 {
+			if reader, ok := s.groupRepo.(GroupRateHistoryReader); ok {
+				rows, readErr := reader.ListGroupRateChangesSince(ctx, selfOpIDs, since)
+				if readErr != nil {
+					logger.LegacyPrintf("service.api_key", "[GroupSignals] load self-operated rate history failed: subsite=%d groups=%d err=%v", subsiteID, len(selfOpIDs), readErr)
+				} else {
+					selfOpHistoryUnavailable = false
+					for _, row := range rows {
+						if _, allowed := selfOpIDSet[row.GroupID]; allowed {
+							historyByGroup[row.GroupID] = append(historyByGroup[row.GroupID], row)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	out := make(map[int64]GroupSignals, len(groups))
+	for i := range groups {
+		group := &groups[i]
+		opts := GroupSignalOptions{
+			PersonalRate:       true,
+			HistoryUnavailable: true,
+		}
+		if activeSubsite {
+			hasPersonal := false
+			if userID > 0 {
+				if userRate, ok := snap.userRates[fmt.Sprintf("%d:%d", userID, group.ID)]; ok &&
+					!math.IsNaN(userRate) && !math.IsInf(userRate, 0) && userRate > 0 {
+					hasPersonal = true
+				}
+			}
+			if group.SubsiteID == nil {
+				if gCfg, ok := snap.groupConfigs[group.ID]; ok && gCfg.Enabled {
+					// Fail closed if caller passed an un-overlaid wholesale group rate below the subsite retail rate.
+					overlaidRetail := group.RateMultiplier >= gCfg.RateMultiplier-groupRateEpsilon
+					opts.PersonalRate = hasPersonal
+					opts.HistoryUnavailable = distHistoryUnavailable || !overlaidRetail
+				}
+			} else if *group.SubsiteID == subsiteID {
+				opts.PersonalRate = hasPersonal
+				opts.HistoryUnavailable = selfOpHistoryUnavailable
+			}
+		}
+		signals := ComputeGroupSignals(group, historyByGroup[group.ID], opts, now)
 		if !signals.IsZero() {
 			out[group.ID] = signals
 		}

@@ -46,10 +46,8 @@
           <div class="flex flex-wrap items-center gap-2">
             <UInput
               v-model="configForm.rateInput"
-              type="number"
-              min="0"
-              max="100"
-              step="0.01"
+              type="text"
+              inputmode="decimal"
               class="min-w-0 flex-1"
               :disabled="readOnly || configLoading"
               :placeholder="t('subsiteAdmin.affiliate.ratePlaceholder', { baseline: baselinePercent })"
@@ -365,10 +363,8 @@
         >
           <UInput
             v-model="editingRateInput"
-            type="number"
-            min="0"
-            max="100"
-            step="0.01"
+            type="text"
+            inputmode="decimal"
             class="w-full"
             placeholder="0 - 100"
             data-testid="affiliate-user-rate-dialog-input"
@@ -436,11 +432,9 @@
         <UFormField :label="t('subsiteAdmin.batch.setRatePercentLabel')">
           <div class="flex items-center gap-2">
             <UInput
-              v-model.trim="batchRateInput"
-              type="number"
-              min="0"
-              max="100"
-              step="0.01"
+              v-model="batchRateInput"
+              type="text"
+              inputmode="decimal"
               class="w-40"
               data-testid="affiliate-batch-rate-input"
             />

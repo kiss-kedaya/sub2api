@@ -1004,14 +1004,16 @@
               </HelpTooltip>
             </label>
             <UInput
-              v-model.number="form.rate_multiplier"
-              type="number"
-              min="0"
-              step="0.001"
+              v-model="rateMultiplierInput"
+              type="text"
+              inputmode="decimal"
               data-testid="account-rate-multiplier"
               :disabled="upstreamBillingRateSyncEnabled"
               class="w-full disabled:cursor-not-allowed disabled:opacity-60"
             />
+            <p v-if="accountRateMultiplierError" class="mt-1 text-xs text-error" data-testid="account-rate-multiplier-error">
+              {{ accountRateMultiplierError }}
+            </p>
             <div
               v-if="account?.type === 'apikey'"
               class="mt-3 flex items-center justify-between gap-3"
@@ -2448,7 +2450,7 @@
           variant="solid"
           type="submit"
           form="edit-account-form"
-          :disabled="submitting"
+          :disabled="submitting || Boolean(accountRateMultiplierError)"
           data-tour="account-form-submit" :loading="submitting"
         >
           {{ submitting ? t('admin.accounts.updating') : t('common.update') }}
@@ -3715,6 +3717,27 @@ const form = reactive({
   expires_at: null as number | null
 })
 
+const rateMultiplierInput = ref('1')
+const parsedAccountRateMultiplier = computed<number | null>(() => {
+  const raw = String(rateMultiplierInput.value ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+const accountRateMultiplierError = computed(() => {
+  if (props.account?.type === 'apikey' && upstreamBillingRateSyncEnabled.value) return ''
+  const val = parsedAccountRateMultiplier.value
+  if (val === null || val < 0 || val > 999999) {
+    return t('admin.accounts.billingRateMultiplierInvalid')
+  }
+  return ''
+})
+watch(parsedAccountRateMultiplier, (val) => {
+  if (val !== null && val >= 0 && val <= 999999) {
+    form.rate_multiplier = val
+  }
+})
+
 const handleUpstreamBillingRateSyncChange = (enabled: boolean) => {
   upstreamBillingRateSyncEnabled.value = enabled
   if (enabled) {
@@ -3822,6 +3845,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   form.load_factor = newAccount.load_factor ?? null
   form.priority = newAccount.priority
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
+  rateMultiplierInput.value = String(newAccount.rate_multiplier ?? 1)
   form.status =
     newAccount.status === 'active' || newAccount.status === 'error'
       ? newAccount.status
@@ -4898,6 +4922,14 @@ const handleSubmit = async () => {
       if (upstreamBillingRateSyncEnabled.value) {
         delete updatePayload.rate_multiplier
       }
+    }
+    if (!(props.account.type === 'apikey' && upstreamBillingRateSyncEnabled.value)) {
+      const parsedRate = parsedAccountRateMultiplier.value
+      if (parsedRate === null || parsedRate < 0 || parsedRate > 999999) {
+        appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+        return
+      }
+      updatePayload.rate_multiplier = parsedRate
     }
 
     // For apikey type, handle credentials update
