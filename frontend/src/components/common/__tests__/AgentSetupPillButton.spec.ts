@@ -128,4 +128,19 @@ describe('AgentSetupPillButton', () => {
     expect(btn.classes()).toContain('agent-onboard-pill--tip-bottom')
     expect(btn.classes()).toContain('agent-onboard-pill--tip-start')
   })
+
+  it('applies compact and end-aligned bottom tooltip classes for header/toolbar placement', () => {
+    const wrapper = mount(AgentSetupPillButton, {
+      props: {
+        variant: 'compact',
+        tooltipPlacement: 'bottom',
+        tooltipAlign: 'end',
+      },
+    })
+
+    const btn = wrapper.get('[data-test="agent-setup-pill"]')
+    expect(btn.classes()).toContain('agent-onboard-pill--compact')
+    expect(btn.classes()).toContain('agent-onboard-pill--tip-bottom')
+    expect(btn.classes()).toContain('agent-onboard-pill--tip-end')
+  })
 })

@@ -202,6 +202,19 @@
             >
               {{ t('keys.agentGuide') }}
             </UButton>
+            <AgentSetupPillButton
+              v-if="personalApiKeyEnabled"
+              variant="compact"
+              :site-name="effectiveSiteName"
+              :origin="agentSetupOrigin"
+              :label="t('profile.personalApiKey.agentPillLabel')"
+              :copied-label="t('profile.personalApiKey.agentPillCopied')"
+              :tooltip="t('profile.personalApiKey.agentPillTooltip')"
+              tooltip-placement="bottom"
+              tooltip-align="end"
+              class="shrink-0"
+              data-test="keys-agent-setup-pill"
+            />
             <UButton v-if="!isTeamScope" icon="i-lucide-plus" data-tour="keys-create-btn" class="min-h-11 lg:min-h-8" @click="openCreateModal">
               {{ t('keys.createKey') }}
             </UButton>
@@ -1928,6 +1941,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import Icon from '@/components/icons/Icon.vue'
 	import CcsImportModal from '@/components/keys/CcsImportModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
+	import AgentSetupPillButton from '@/components/common/AgentSetupPillButton.vue'
 
 const bulkEditKeysModal = defineAsyncModal(
   () => import('@/components/keys/BulkEditKeysModal.vue'),
@@ -1973,6 +1987,7 @@ import { accountLacksLoginPassword } from '@/utils/accountPassword'
 import { rateLimitWindows, RATE_LIMIT_BAR_CLASS, RATE_LIMIT_TEXT_CLASS } from '@/utils/keyRateLimits'
 import { platformBadgeLightClass } from '@/utils/platformColors'
 import { extractApiErrorCode } from '@/utils/apiError'
+import { apiSiteRoot } from '@/utils/apiBaseUrl'
 import { resolveEffectiveApiBaseUrl, resolveSiteDisplayName } from '@/utils/siteBrand'
 
 // Helper to format date for datetime-local input
@@ -2523,6 +2538,26 @@ const effectiveSiteName = computed(() =>
     fallbackOrigin: effectiveApiBaseUrl.value,
   })
 )
+const personalApiKeyEnabled = computed(() => {
+  if (typeof publicSettings.value?.personal_api_key_enabled === 'boolean') {
+    return publicSettings.value.personal_api_key_enabled
+  }
+  return appStore.cachedPublicSettings?.personal_api_key_enabled !== false
+})
+const agentSetupOrigin = computed(() => {
+  const raw = apiSiteRoot(effectiveApiBaseUrl.value)
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw)
+    const pageIsHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:'
+    if ((parsed.protocol === 'https:' || (!pageIsHttps && parsed.protocol === 'http:')) && !parsed.username && !parsed.password) {
+      return parsed.origin
+    }
+  } catch {
+    // Fall back to AgentSetupPillButton's window.location.origin resolution.
+  }
+  return ''
+})
 const visibleCustomEndpoints = computed<CustomEndpoint[]>(() =>
   isSubsiteContext.value ? [] : customEndpoints.value
 )

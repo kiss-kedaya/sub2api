@@ -199,6 +199,9 @@ const messages: Record<string, string> = {
   'keys.noSeal.rotate': 'Rotate a new key',
   'keys.seal.optIn': 'Allow viewing this key later with my login password',
   'keys.seal.passwordLabel': 'Login password',
+  'profile.personalApiKey.agentPillLabel': 'Onboard your Agent',
+  'profile.personalApiKey.agentPillCopied': 'Agent prompt copied',
+  'profile.personalApiKey.agentPillTooltip': 'Copy a one-line setup prompt for your AI coding agent',
 }
 
 vi.mock('@/api', () => ({
@@ -4130,6 +4133,201 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
       expect(wrapper.text()).toContain('keys.fundingModeBonusOnly')
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('renders AgentSetupPillButton in the header actions, copies stripped origin prompt, and respects personal_api_key_enabled gate', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
+    getPublicSettings.mockResolvedValue({
+      site_name: 'Aurora Cloud',
+      api_base_url: 'https://api.aurora.example/v1',
+      personal_api_key_enabled: true,
+    })
+
+    const wrapper = await mountView()
+    try {
+      const pill = wrapper.find('[data-test="keys-agent-setup-pill"]')
+      expect(pill.exists()).toBe(true)
+      expect(pill.classes()).toContain('agent-onboard-pill--compact')
+      expect(pill.classes()).toContain('agent-onboard-pill--tip-bottom')
+      expect(pill.classes()).toContain('agent-onboard-pill--tip-end')
+      expect(pill.findAll('.agent-onboard-pill__icon')).toHaveLength(4)
+      expect(pill.get('[data-test="agent-setup-pill-label"]').text()).toBe('Onboard your Agent')
+
+      await pill.trigger('click')
+      await flushPromises()
+      expect(writeTextMock).toHaveBeenCalledTimes(1)
+      const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+      expect(copiedPrompt).toContain('https://api.aurora.example/agent-setup/prompt.md')
+      expect(copiedPrompt).not.toContain('/v1/agent-setup/prompt.md')
+      expect(copiedPrompt).toContain('Aurora Cloud')
+    } finally {
+      wrapper.unmount()
+    }
+
+    // When personal_api_key_enabled is false, hide the pill to match Profile's feature gate.
+    getPublicSettings.mockResolvedValue({
+      site_name: 'Aurora Cloud',
+      api_base_url: 'https://api.aurora.example/v1',
+      personal_api_key_enabled: false,
+    })
+
+    const disabledWrapper = await mountView()
+    try {
+      expect(disabledWrapper.find('[data-test="keys-agent-setup-pill"]').exists()).toBe(false)
+    } finally {
+      disabledWrapper.unmount()
+    }
+  })
+
+  it('keeps AgentSetupPillButton white-label isolated on subsite context and falls back cleanly on open-source defaults', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
+    // 1) Active subsite domain with main-site api_base_url & default Sub2API brand must isolate cleanly.
+    getPublicSettings.mockResolvedValue({
+      site_name: 'Sub2API',
+      api_base_url: 'https://main.platform.example/v1',
+      subsite_id: 42,
+      subsite_domain: 'partner.example.net',
+      tenant_isolated: true,
+      personal_api_key_enabled: true,
+    })
+
+    const wrapper = await mountView()
+    try {
+      const pill = wrapper.get('[data-test="keys-agent-setup-pill"]')
+      await pill.trigger('click')
+      await flushPromises()
+      expect(writeTextMock).toHaveBeenCalledTimes(1)
+      const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+      expect(copiedPrompt).toContain('https://partner.example.net/agent-setup/prompt.md')
+      expect(copiedPrompt).not.toContain('main.platform.example')
+      expect(copiedPrompt.toLowerCase()).not.toContain('sub2api')
+    } finally {
+      wrapper.unmount()
+    }
+
+    // 2) Active subsite respects personal_api_key_enabled: false toggle.
+    getPublicSettings.mockResolvedValue({
+      site_name: 'Partner Cloud',
+      subsite_id: 42,
+      subsite_domain: 'partner.example.net',
+      tenant_isolated: true,
+      personal_api_key_enabled: false,
+    })
+
+    const disabledSubsiteWrapper = await mountView()
+    try {
+      expect(disabledSubsiteWrapper.find('[data-test="keys-agent-setup-pill"]').exists()).toBe(false)
+    } finally {
+      disabledSubsiteWrapper.unmount()
+    }
+
+    // 3) Open-source default (empty site_name & api_base_url) uses generic site name & window.location.origin.
+    writeTextMock.mockClear()
+    getPublicSettings.mockResolvedValue({
+      site_name: '',
+      api_base_url: '',
+      personal_api_key_enabled: true,
+    })
+
+    const defaultWrapper = await mountView()
+    try {
+      const pill = defaultWrapper.get('[data-test="keys-agent-setup-pill"]')
+      await pill.trigger('click')
+      await flushPromises()
+      expect(writeTextMock).toHaveBeenCalledTimes(1)
+      const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+      expect(copiedPrompt).toContain(`${window.location.origin}/agent-setup/prompt.md`)
+      expect(copiedPrompt).toContain('AI API Gateway')
+      expect(copiedPrompt.toLowerCase()).not.toContain('sub2api')
+    } finally {
+      defaultWrapper.unmount()
+    }
+  })
+
+  it('rejects plaintext http api_base_url override on HTTPS console while allowing http on local HTTP dev', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
+    const originalLocation = window.location
+    try {
+      // 1) HTTPS console must NOT downgrade to plaintext http:// api_base_url; falls back to HTTPS window.location.origin.
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: {
+          ...originalLocation,
+          protocol: 'https:',
+          origin: 'https://console.example.com',
+          host: 'console.example.com',
+          hostname: 'console.example.com',
+          href: 'https://console.example.com/keys',
+        },
+      })
+      getPublicSettings.mockResolvedValue({
+        site_name: 'Aurora Cloud',
+        api_base_url: 'http://insecure.example.com/v1',
+        personal_api_key_enabled: true,
+      })
+
+      const httpsWrapper = await mountView()
+      try {
+        await httpsWrapper.get('[data-test="keys-agent-setup-pill"]').trigger('click')
+        await flushPromises()
+        expect(writeTextMock).toHaveBeenCalledTimes(1)
+        const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+        expect(copiedPrompt).toContain('https://console.example.com/agent-setup/prompt.md')
+        expect(copiedPrompt).not.toContain('http://insecure.example.com')
+      } finally {
+        httpsWrapper.unmount()
+      }
+
+      // 2) HTTP local dev still allows an http:// api_base_url override.
+      writeTextMock.mockClear()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: {
+          ...originalLocation,
+          protocol: 'http:',
+          origin: 'http://localhost:4317',
+          host: 'localhost:4317',
+          hostname: 'localhost',
+          href: 'http://localhost:4317/keys',
+        },
+      })
+      getPublicSettings.mockResolvedValue({
+        site_name: 'Local Dev',
+        api_base_url: 'http://127.0.0.1:8080/v1',
+        personal_api_key_enabled: true,
+      })
+
+      const httpWrapper = await mountView()
+      try {
+        await httpWrapper.get('[data-test="keys-agent-setup-pill"]').trigger('click')
+        await flushPromises()
+        expect(writeTextMock).toHaveBeenCalledTimes(1)
+        const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+        expect(copiedPrompt).toContain('http://127.0.0.1:8080/agent-setup/prompt.md')
+      } finally {
+        httpWrapper.unmount()
+      }
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
     }
   })
 })
