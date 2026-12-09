@@ -133,6 +133,16 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// ── 3. 基础鉴权（始终执行） ─────────────────────────────────
 
+		// 活跃分站域名强租户隔离：拒绝主站用户、平台管理员及其他分站用户的 API Key。
+		// 置于停用/过期/IP 限制/用户状态等检查之前，避免跨站枚举泄露 Key 状态；
+		// 统一返回中性 401 INVALID_API_KEY（/v1/messages* 为 Anthropic authentication_error），
+		// 不触发匿名暴力破解封禁（Key 本身合法，仅为跨域名误用/探测）。
+		if !isSubsiteAPIKeyHostAllowed(c.Request.Context(), apiKey.User) {
+			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
+			abortWithAPIKeyAuthError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
+			return
+		}
+
 		// disabled / 未知状态 → 无条件拦截（expired 紧随其后在基础鉴权拦截；quota_exhausted 留给账号级门禁与计费阶段）
 		if !apiKey.IsActive() &&
 			apiKey.Status != service.StatusAPIKeyExpired &&
@@ -634,6 +644,18 @@ func validateAPIKeyGroupAllowedForSubsite(ctx context.Context, apiKeyService *se
 		return true
 	}
 	return apiKeyService.IsGroupAllowedForSubsiteAPIKey(ctx, apiKey, apiKey.Group)
+}
+
+// isSubsiteAPIKeyHostAllowed enforces active-subsite host tenant isolation on
+// API key gateway auth paths (parity with jwt_auth.go and
+// user_personal_api_key_auth.go). On the main-site host (no active
+// SubsiteTenant in ctx), it returns true to preserve existing compatibility.
+func isSubsiteAPIKeyHostAllowed(ctx context.Context, user *service.User) bool {
+	tenant, ok := service.SubsiteTenantFromContext(ctx)
+	if !ok || tenant == nil || !tenant.IsActive() {
+		return true
+	}
+	return service.EnsureSubsiteAllowsUser(ctx, user) == nil
 }
 
 func teamInt64PtrEqual(a, b *int64) bool {
