@@ -2549,7 +2549,8 @@ const agentSetupOrigin = computed(() => {
   if (!raw) return ''
   try {
     const parsed = new URL(raw)
-    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+    const pageIsHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:'
+    if ((parsed.protocol === 'https:' || (!pageIsHttps && parsed.protocol === 'http:')) && !parsed.username && !parsed.password) {
       return parsed.origin
     }
   } catch {

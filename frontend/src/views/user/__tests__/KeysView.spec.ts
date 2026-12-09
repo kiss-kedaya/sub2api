@@ -4254,4 +4254,80 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
       defaultWrapper.unmount()
     }
   })
+
+  it('rejects plaintext http api_base_url override on HTTPS console while allowing http on local HTTP dev', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
+    const originalLocation = window.location
+    try {
+      // 1) HTTPS console must NOT downgrade to plaintext http:// api_base_url; falls back to HTTPS window.location.origin.
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: {
+          ...originalLocation,
+          protocol: 'https:',
+          origin: 'https://console.example.com',
+          host: 'console.example.com',
+          hostname: 'console.example.com',
+          href: 'https://console.example.com/keys',
+        },
+      })
+      getPublicSettings.mockResolvedValue({
+        site_name: 'Aurora Cloud',
+        api_base_url: 'http://insecure.example.com/v1',
+        personal_api_key_enabled: true,
+      })
+
+      const httpsWrapper = await mountView()
+      try {
+        await httpsWrapper.get('[data-test="keys-agent-setup-pill"]').trigger('click')
+        await flushPromises()
+        expect(writeTextMock).toHaveBeenCalledTimes(1)
+        const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+        expect(copiedPrompt).toContain('https://console.example.com/agent-setup/prompt.md')
+        expect(copiedPrompt).not.toContain('http://insecure.example.com')
+      } finally {
+        httpsWrapper.unmount()
+      }
+
+      // 2) HTTP local dev still allows an http:// api_base_url override.
+      writeTextMock.mockClear()
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: {
+          ...originalLocation,
+          protocol: 'http:',
+          origin: 'http://localhost:4317',
+          host: 'localhost:4317',
+          hostname: 'localhost',
+          href: 'http://localhost:4317/keys',
+        },
+      })
+      getPublicSettings.mockResolvedValue({
+        site_name: 'Local Dev',
+        api_base_url: 'http://127.0.0.1:8080/v1',
+        personal_api_key_enabled: true,
+      })
+
+      const httpWrapper = await mountView()
+      try {
+        await httpWrapper.get('[data-test="keys-agent-setup-pill"]').trigger('click')
+        await flushPromises()
+        expect(writeTextMock).toHaveBeenCalledTimes(1)
+        const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+        expect(copiedPrompt).toContain('http://127.0.0.1:8080/agent-setup/prompt.md')
+      } finally {
+        httpWrapper.unmount()
+      }
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
 })
