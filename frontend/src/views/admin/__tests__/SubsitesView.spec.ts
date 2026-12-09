@@ -1381,6 +1381,69 @@ describe('Admin SubsitesView', () => {
     expect(wrapper.text()).toContain('Partner Alpha')
     const searchInput = wrapper.get('[data-testid="admin-self-operated-search"] input')
     expect((searchInput.element as HTMLInputElement).value).toBe('42001')
+
+    // Navigating back (dropping `search` query param) clears the search box and ignores slower stale responses.
+    let resolveStale!: (value: unknown) => void
+    apiMock.listSelfOperatedAccounts.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveStale = resolve }),
+    )
+    apiMock.listSelfOperatedAccounts.mockResolvedValueOnce({
+      items: [
+        {
+          id: 99999,
+          subsite_id: 102,
+          subsite_name: 'Partner Beta',
+          name: 'Fresh Unfiltered Account',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 5,
+          priority: 2,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    // Fire an older search request that resolves late, then navigate back to unfiltered query.
+    await router.push('/admin/subsites?tab=self-operated&subtab=accounts&search=stale')
+    await router.push('/admin/subsites?tab=self-operated&subtab=accounts')
+    await flushPromises()
+    expect((searchInput.element as HTMLInputElement).value).toBe('')
+    expect(wrapper.text()).toContain('Fresh Unfiltered Account')
+
+    // Resolve the stale earlier request late — it must NOT clobber the newer list.
+    resolveStale({
+      items: [
+        {
+          id: 11111,
+          subsite_id: 103,
+          subsite_name: 'Stale Partner',
+          name: 'Stale Overwrite Account',
+          platform: 'anthropic',
+          type: 'oauth',
+          status: 'active',
+          schedulable: true,
+          concurrency: 1,
+          priority: 1,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('Fresh Unfiltered Account')
+    expect(wrapper.text()).not.toContain('Stale Overwrite Account')
+
     wrapper.unmount()
   })
 })

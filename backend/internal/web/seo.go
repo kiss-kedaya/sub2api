@@ -1022,15 +1022,30 @@ type FrontendURLProvider interface {
 	GetFrontendURL(ctx context.Context) string
 }
 
-func (s *FrontendServer) enrichConfiguredOrigin(ctx context.Context, meta *seoSiteMeta) {
+// FrontendURLWithErrorProvider is an optional extension implemented by SettingService
+// that surfaces transient DB read errors alongside any config fallback value so
+// SEO handlers never emit public cache headers on degraded reads.
+type FrontendURLWithErrorProvider interface {
+	GetFrontendURLWithError(ctx context.Context) (string, error)
+}
+
+func (s *FrontendServer) enrichConfiguredOrigin(ctx context.Context, meta *seoSiteMeta) bool {
 	if s == nil || s.settings == nil || meta == nil || meta.IsSubsite || meta.ConfiguredOrigin != "" {
-		return
+		return true
+	}
+	if p, ok := s.settings.(FrontendURLWithErrorProvider); ok && p != nil {
+		raw, err := p.GetFrontendURLWithError(ctx)
+		if origin := extractOriginURL(raw); origin != "" {
+			meta.ConfiguredOrigin = origin
+		}
+		return err == nil
 	}
 	if p, ok := s.settings.(FrontendURLProvider); ok && p != nil {
 		if origin := extractOriginURL(p.GetFrontendURL(ctx)); origin != "" {
 			meta.ConfiguredOrigin = origin
 		}
 	}
+	return true
 }
 
 func (s *FrontendServer) resolveSEOSiteMetaForRequest(c *gin.Context) (seoSiteMeta, bool) {
@@ -1038,12 +1053,13 @@ func (s *FrontendServer) resolveSEOSiteMetaForRequest(c *gin.Context) (seoSiteMe
 	version := s.settingsInjectionVersion()
 	if cached := s.cache.GetForKeyAndVersion(tenantKey, version); cached != nil && cached.SEOMeta.SiteName != "" {
 		meta := cached.SEOMeta
+		loadedOK := true
 		if !meta.IsSubsite && meta.ConfiguredOrigin == "" {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 			defer cancel()
-			s.enrichConfiguredOrigin(ctx, &meta)
+			loadedOK = s.enrichConfiguredOrigin(ctx, &meta)
 		}
-		return meta, true
+		return meta, loadedOK
 	}
 
 	if tenant, ok := activeSubsiteTenant(c.Request.Context()); ok {
@@ -1081,8 +1097,8 @@ func (s *FrontendServer) resolveSEOSiteMetaForRequest(c *gin.Context) (seoSiteMe
 		return seoSiteMeta{SiteName: seoDefaultSiteName}, false
 	}
 	meta := extractSEOSiteMeta(settingsJSON)
-	s.enrichConfiguredOrigin(ctx, &meta)
-	return meta, true
+	loadedOK := s.enrichConfiguredOrigin(ctx, &meta)
+	return meta, loadedOK
 }
 
 func (s *FrontendServer) serveRobotsTxt(c *gin.Context) {

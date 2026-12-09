@@ -22,9 +22,10 @@ import (
 )
 
 type seoTestSettingsProvider struct {
-	mainSettings map[string]any
-	err          error
-	frontendURL  string
+	mainSettings   map[string]any
+	err            error
+	frontendURL    string
+	frontendURLErr error
 }
 
 func (p *seoTestSettingsProvider) GetPublicSettingsForInjection(ctx context.Context) (any, error) {
@@ -47,6 +48,10 @@ func (p *seoTestSettingsProvider) GetPublicSettingsForInjection(ctx context.Cont
 
 func (p *seoTestSettingsProvider) GetFrontendURL(_ context.Context) string {
 	return p.frontendURL
+}
+
+func (p *seoTestSettingsProvider) GetFrontendURLWithError(_ context.Context) (string, error) {
+	return p.frontendURL, p.frontendURLErr
 }
 
 func newTestSEOServer(t *testing.T, mainSettings map[string]any) *FrontendServer {
@@ -562,6 +567,23 @@ func TestSEO_RobotsTxtAndSitemapXML_OriginPrecedenceAndCacheControl(t *testing.T
 			require.Equal(t, http.StatusOK, resp.Code, target)
 			require.Equal(t, "private, no-store", resp.Header().Get("Cache-Control"), target)
 			assertVary(t, resp.Header())
+		}
+	})
+
+	t.Run("frontend_url_db_error_with_config_fallback_disables_public_caching", func(t *testing.T) {
+		srv := newTestSEOServer(t, map[string]any{
+			"site_name": "Gateway Pro",
+		})
+		provider := srv.settings.(*seoTestSettingsProvider)
+		provider.frontendURL = "https://portal.example.com"
+		provider.frontendURLErr = errors.New("frontend_url db timeout")
+
+		for _, target := range []string{"/robots.txt", "/sitemap.xml"} {
+			resp := runSEORequest(srv, http.MethodGet, target, "fallback.example.test", nil, nil)
+			require.Equal(t, http.StatusOK, resp.Code, target)
+			require.Equal(t, "private, no-store", resp.Header().Get("Cache-Control"), target)
+			assertVary(t, resp.Header())
+			require.Contains(t, resp.Body.String(), "https://portal.example.com/", target)
 		}
 	})
 }

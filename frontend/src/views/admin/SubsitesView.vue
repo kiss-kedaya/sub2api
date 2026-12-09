@@ -3801,18 +3801,18 @@ async function applyRouteQuery() {
   const subtab: 'groups' | 'accounts' | undefined =
     rawSubtab === 'accounts' || rawSubtab === 'groups' ? rawSubtab : undefined
   const rawSearch = firstQueryString(route.query.search)
-  const hasSelfOperatedFilters = targetTab === 'selfOperated' && (Boolean(subtab) || Boolean(rawSearch))
+  const isSelfOperated = targetTab === 'selfOperated'
 
-  if (hasSelfOperatedFilters && activeTab.value !== 'selfOperated') {
+  if (isSelfOperated && activeTab.value !== 'selfOperated') {
     skipNextSelfOperatedEnsure = true
   }
   activeTab.value = targetTab
 
-  if (hasSelfOperatedFilters) {
+  if (isSelfOperated) {
     await nextTick()
     await adminSelfOperatedPanelRef.value?.applyQueryFilters({
       subtab,
-      search: rawSearch || undefined,
+      search: rawSearch,
     })
   }
 }

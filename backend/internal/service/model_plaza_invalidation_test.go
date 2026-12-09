@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -421,4 +422,71 @@ func TestModelPlazaService_InvalidatedAcrossReplicasOnGroupAndChannelMutations(t
 	require.NoError(t, writerChannelSvc.Delete(ctx, 1))
 	require.Greater(t, peerPlazaSvc.CacheVersion(), pVerBeforeChDel)
 	require.Greater(t, pubSub.publishCount(), 0)
+}
+
+type copyAccountsGroupRepoStub struct {
+	*plazaInvalidationGroupRepo
+	srcAccounts map[int64][]int64
+	bindErr     error
+	events      *[]string
+}
+
+func (r *copyAccountsGroupRepoStub) GetAccountIDsByGroupIDs(_ context.Context, groupIDs []int64) ([]int64, error) {
+	var out []int64
+	for _, gid := range groupIDs {
+		out = append(out, r.srcAccounts[gid]...)
+	}
+	return out, nil
+}
+
+func (r *copyAccountsGroupRepoStub) DeleteAccountGroupsByGroupID(_ context.Context, _ int64) (int64, error) {
+	*r.events = append(*r.events, "delete_bindings")
+	return 1, nil
+}
+
+func (r *copyAccountsGroupRepoStub) BindAccountsToGroup(_ context.Context, _ int64, _ []int64) error {
+	*r.events = append(*r.events, "bind_accounts")
+	return r.bindErr
+}
+
+func TestUpdateGroup_CopyAccountsFromGroupIDs_InvalidatesModelPlazaAfterAccountSwap(t *testing.T) {
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name    string
+		bindErr error
+	}{
+		{name: "success_invalidates_after_bind", bindErr: nil},
+		{name: "partial_failure_invalidates_after_delete", bindErr: errors.New("bind failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []string{}
+			base := newPlazaInvalidationGroupRepo()
+			require.NoError(t, base.Create(ctx, &Group{ID: 1, Name: "dst", Platform: PlatformAnthropic, Status: StatusActive}))
+			require.NoError(t, base.Create(ctx, &Group{ID: 2, Name: "src", Platform: PlatformAnthropic, Status: StatusActive}))
+
+			repo := &copyAccountsGroupRepoStub{
+				plazaInvalidationGroupRepo: base,
+				srcAccounts:                map[int64][]int64{2: {101, 102}},
+				bindErr:                    tc.bindErr,
+				events:                     &events,
+			}
+			svc := &adminServiceImpl{groupRepo: repo}
+			svc.SetModelPlazaCacheInvalidator(func() {
+				events = append(events, "invalidate_plaza")
+			})
+
+			_, err := svc.UpdateGroup(ctx, 1, &UpdateGroupInput{
+				CopyAccountsFromGroupIDs: []int64{2},
+			})
+			if tc.bindErr != nil {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NotEmpty(t, events)
+			require.Equal(t, "invalidate_plaza", events[len(events)-1],
+				"ModelPlaza cache must be invalidated again after account bindings are mutated (events=%v)", events)
+		})
+	}
 }

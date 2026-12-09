@@ -1546,7 +1546,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			return nil, fmt.Errorf("failed to get accounts from source groups: %w", err)
 		}
 
-		// 先清空当前分组的所有账号绑定
+		// 先清空当前分组的所有账号绑定；此后无论后续绑定成功或中途报错，
+		// 均在返回前再次失效模型广场缓存，防止并发读缓存到旧账号模型集合。
+		defer s.invalidateModelPlazaCache()
 		if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, id); err != nil {
 			return nil, fmt.Errorf("failed to clear existing account bindings: %w", err)
 		}

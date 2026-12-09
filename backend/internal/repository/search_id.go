@@ -21,7 +21,7 @@ func normalizeSearchIDInput(raw string) string {
 		if r >= '\uFF01' && r <= '\uFF5E' {
 			r -= 0xFEE0
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 	}
 	return strings.TrimSpace(b.String())
 }
