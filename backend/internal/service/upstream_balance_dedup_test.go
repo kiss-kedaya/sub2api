@@ -1586,3 +1586,119 @@ func TestUpstreamBalanceSharedCache_PublishAfterPersistAndInvalidationGuard(t *t
 		wg.Wait()
 	})
 }
+
+func TestBoundedNewAPIBalanceAndStatusCaches_BoundsPacingTTLAndRace(t *testing.T) {
+	t.Run("boundedNewAPIBalanceCache preserves active reads and unexpired pacing deadlines then evicts idle entries", func(t *testing.T) {
+		base := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+		cache := &boundedNewAPIBalanceCache{maxEntries: 2, idleTTL: 10 * time.Minute}
+
+		// 1. Site A has an active in-flight ref; Site B has an unexpired pacing deadline; Site C & D arrive.
+		itemA := cache.checkout("https://site-a.example.invalid", base)
+		itemB := cache.checkout("https://site-b.example.invalid", base)
+		cache.checkin(itemB, base.Add(2*time.Minute), base)
+
+		itemC := cache.checkout("https://site-c.example.invalid", base.Add(10*time.Second))
+		cache.checkin(itemC, base.Add(2*time.Minute), base.Add(10*time.Second))
+
+		// Neither A (refs=1) nor B (pacing until +2m) may be evicted while active/pacing!
+		require.Equal(t, 3, cache.Len())
+		_, okA := cache.Load("https://site-a.example.invalid")
+		_, okB := cache.Load("https://site-b.example.invalid")
+		require.True(t, okA, "in-flight entry must not be evicted")
+		require.True(t, okB, "entry within active pacing deadline must not be evicted")
+
+		// Release A with an already-elapsed deadline, advance past +2m pacing deadline -> new checkout evicts LRU evictable entries down to cap.
+		cache.checkin(itemA, base.Add(30*time.Second), base.Add(3*time.Minute))
+		itemD := cache.checkout("https://site-d.example.invalid", base.Add(3*time.Minute))
+		cache.checkin(itemD, base.Add(4*time.Minute), base.Add(3*time.Minute))
+		require.LessOrEqual(t, cache.Len(), 2, "once pacing deadlines expire, cache must evict down to maxEntries")
+
+		// Advance past idleTTL -> SweepExpired physically removes remaining idle entries.
+		removed := cache.SweepExpired(base.Add(20 * time.Minute))
+		require.Equal(t, 2, removed)
+		require.Zero(t, cache.Len())
+	})
+
+	t.Run("boundedNewAPIStatusCache enforces maxEntries LRU and physically cleans expired entries", func(t *testing.T) {
+		base := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+		cache := &boundedNewAPIStatusCache{maxEntries: 2}
+
+		var k1, k2, k3 [32]byte
+		k1[0], k2[0], k3[0] = 1, 2, 3
+
+		cache.StoreAt(k1, upstreamNewAPIStatusCacheEntry{
+			result:    upstreamBillingProbeHTTPResult{statusCode: 200, body: []byte("ok-1")},
+			expiresAt: base.Add(upstreamNewAPIStatusSuccessTTL),
+		}, base)
+		cache.StoreAt(k2, upstreamNewAPIStatusCacheEntry{
+			result:    upstreamBillingProbeHTTPResult{statusCode: 500},
+			expiresAt: base.Add(upstreamNewAPIStatusFailureTTL),
+		}, base)
+		// Touch k1 so k2 is LRU.
+		got, ok := cache.LoadAt(k1, base.Add(time.Minute))
+		require.True(t, ok)
+		require.Equal(t, 200, got.statusCode)
+
+		// Inserting k3 evicts LRU k2.
+		cache.StoreAt(k3, upstreamNewAPIStatusCacheEntry{
+			result:    upstreamBillingProbeHTTPResult{statusCode: 502},
+			expiresAt: base.Add(upstreamNewAPIStatusFailureTTL),
+		}, base.Add(time.Minute))
+		require.Equal(t, 2, cache.Len())
+		_, ok = cache.LoadAt(k2, base.Add(time.Minute))
+		require.False(t, ok, "LRU k2 must be evicted at capacity")
+
+		// At +6m, k3 (5m failure TTL) expires and is physically removed on LoadAt; k1 (24h success TTL) stays.
+		_, ok = cache.LoadAt(k3, base.Add(6*time.Minute))
+		require.False(t, ok, "expired status entry must miss and be physically deleted")
+		require.Equal(t, 1, cache.Len())
+
+		// At +25h, k1 expires and SweepExpired physically removes it.
+		swept := cache.SweepExpired(base.Add(25 * time.Hour))
+		require.Equal(t, 1, swept)
+		require.Zero(t, cache.Len())
+	})
+
+	t.Run("sweepDedupCaches and InvalidateAccountCache sweep balanceCache and statusCache under -race", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{
+			balanceCache: boundedNewAPIBalanceCache{maxEntries: 16, idleTTL: 5 * time.Minute},
+			statusCache:  boundedNewAPIStatusCache{maxEntries: 16},
+			now:          func() time.Time { return now },
+		}
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 100 {
+					site := fmt.Sprintf("https://rot-newapi-%d-%d.example.invalid", worker, i%25)
+					tNow := now.Add(time.Duration(i) * time.Second)
+					item := svc.balanceCache.checkout(site, tNow)
+					svc.balanceCache.checkin(item, tNow.Add(time.Second), tNow)
+
+					var statusKey [32]byte
+					statusKey[0] = byte(worker)
+					statusKey[1] = byte(i % 25)
+					svc.statusCache.StoreAt(statusKey, upstreamNewAPIStatusCacheEntry{
+						result:    upstreamBillingProbeHTTPResult{statusCode: 200},
+						expiresAt: tNow.Add(time.Minute),
+					}, tNow)
+					_, _ = svc.statusCache.LoadAt(statusKey, tNow)
+					if i%19 == 0 {
+						svc.InvalidateAccountCache(int64(worker + 1))
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		require.LessOrEqual(t, svc.statusCache.Len(), 16)
+		// After advancing past idleTTL and failure/success TTLs, sweep reclaims all entries.
+		svc.sweepDedupCaches(now.Add(2 * time.Hour))
+		require.Zero(t, svc.balanceCache.Len())
+		require.Zero(t, svc.statusCache.Len())
+	})
+}

@@ -678,7 +678,7 @@ func (s *UpstreamBillingProbeService) acquireSiteGate(ctx context.Context, siteK
 }
 
 // sweepDedupCaches reclaims expired entries from the bounded balance dedup
-// caches and idle per-site serialization gates.
+// caches, idle per-site serialization gates, and New API balance/status caches.
 func (s *UpstreamBillingProbeService) sweepDedupCaches(now time.Time) {
 	if s == nil {
 		return
@@ -686,6 +686,8 @@ func (s *UpstreamBillingProbeService) sweepDedupCaches(now time.Time) {
 	s.sameKeyBalanceCache.SweepExpired(now)
 	s.sharedWalletCache.SweepExpired(now)
 	s.siteGates.SweepIdle(now)
+	s.balanceCache.SweepExpired(now)
+	s.statusCache.SweepExpired(now)
 }
 
 // InvalidateAccountCache records a new invalidation generation for accountID,

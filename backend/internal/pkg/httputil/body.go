@@ -629,10 +629,41 @@ func readDecompressedRequestBody(reader io.Reader) ([]byte, error) {
 	return buf.data, err
 }
 
+type requestDecompressedBodyLimitKey struct{}
+
+// WithRequestDecompressedBodyLimit attaches a stricter per-route ceiling on
+// decompressed request body bytes (bounded above by maxDecompressedBodySize).
+// ReadRequestBodyWithPrealloc and ReadLenientJSONRequestBodyWithPrealloc enforce
+// this limit during Content-Encoding decompression so compressed payloads cannot
+// expand past the route limit before reaching the handler.
+func WithRequestDecompressedBodyLimit(ctx context.Context, limit int64) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		return ctx
+	}
+	if existing, ok := ctx.Value(requestDecompressedBodyLimitKey{}).(int64); ok && existing > 0 && existing < limit {
+		limit = existing
+	}
+	return context.WithValue(ctx, requestDecompressedBodyLimitKey{}, limit)
+}
+
+func requestDecompressedBodyLimit(ctx context.Context) int64 {
+	limit := int64(maxDecompressedBodySize)
+	if ctx != nil {
+		if routeLimit, ok := ctx.Value(requestDecompressedBodyLimitKey{}).(int64); ok && routeLimit > 0 && routeLimit < limit {
+			limit = routeLimit
+		}
+	}
+	return limit
+}
+
 func readDecompressedRequestBodyWithBudget(ctx context.Context, reader io.Reader) (requestBodyBuffer, error) {
 	// Probe past the boundary: LimitReader would accept a truncated body and
 	// skip the checksum when the decoded payload exactly fills the limit.
-	bounded := http.MaxBytesReader(nil, io.NopCloser(reader), maxDecompressedBodySize)
+	limit := requestDecompressedBodyLimit(ctx)
+	bounded := http.MaxBytesReader(nil, io.NopCloser(reader), limit)
 	return readRequestBodyPooledChunksWithBudget(ctx, bounded, nil, nil, 0)
 }
 

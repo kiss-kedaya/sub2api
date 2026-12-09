@@ -443,6 +443,20 @@ func (h *ConcurrencyHelper) AcquireUserSlotWithWait(c *gin.Context, userID int64
 }
 
 func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userID int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool) (func(), error) {
+	return h.acquireUserSlotWithWaitTimeoutMode(c, userID, maxConcurrency, timeout, isStream, streamStarted, true)
+}
+
+// acquireUserSlotWithWaitTimeoutHoldUntilReturn acquires the user and API-key
+// concurrency slots without attaching wrapReleaseOnDone(ctx, ...). Use this for
+// synchronous local CPU work (such as local tiktoken estimation) that cannot
+// cancel immediately when the client disconnects, so a disconnect-and-retry
+// loop cannot bypass per-user concurrency limits.
+func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeoutHoldUntilReturn(c *gin.Context, userID int64, maxConcurrency int, timeout time.Duration) (func(), error) {
+	streamStarted := false
+	return h.acquireUserSlotWithWaitTimeoutMode(c, userID, maxConcurrency, timeout, false, &streamStarted, false)
+}
+
+func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeoutMode(c *gin.Context, userID int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, releaseOnContextDone bool) (func(), error) {
 	ctx := c.Request.Context()
 	apiKeyID, keyLimit := int64(0), 0
 	if key, ok := middleware2.GetAPIKeyFromContext(c); ok && key != nil {
@@ -504,9 +518,13 @@ func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userI
 	}()
 	combine := func(userRelease func()) func() {
 		transferred = true
-		return wrapReleaseOnDone(ctx, sync.OnceFunc(func() {
+		releaseAll := sync.OnceFunc(func() {
 			releaseConcurrent(userRelease, keyRelease)
-		}))
+		})
+		if !releaseOnContextDone {
+			return releaseAll
+		}
+		return wrapReleaseOnDone(ctx, releaseAll)
 	}
 
 	if err != nil {

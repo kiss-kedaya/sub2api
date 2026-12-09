@@ -687,6 +687,44 @@ func TestOpenAIGatewayHandler_GrokCountTokens_BillingAndBodySizeGuards(t *testin
 		require.Contains(t, rec.Body.String(), `"input_tokens"`)
 		require.Zero(t, concCache.userActive[user.ID])
 	})
+
+	t.Run("client disconnect does not release user slot before GrokCountTokens returns", func(t *testing.T) {
+		user := &service.User{ID: 9938, Status: service.StatusActive, Balance: 50, Concurrency: 1}
+		key := &service.APIKey{ID: 9938, UserID: user.ID, Status: service.StatusActive}
+		userRepo.users[user.ID] = user
+
+		// Acquire user slot directly through the handler helper on a cancellable
+		// request context (mirroring GrokCountTokens holding the slot across
+		// synchronous local tiktoken CPU work).
+		reqCtx, cancel := context.WithCancel(context.Background())
+		rec1 := httptest.NewRecorder()
+		c1, _ := gin.CreateTestContext(rec1)
+		c1.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(`{"model":"grok-4","messages":[{"role":"user","content":"hi"}]}`)).WithContext(reqCtx)
+		c1.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{ID: key.ID, UserID: user.ID, User: user, GroupID: &groupID, Group: group, Status: service.StatusActive})
+		c1.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: user.ID, Concurrency: 1})
+
+		release1, err := acquireCountTokensUserSlot(c1, h.concurrencyHelper, middleware.AuthSubject{UserID: user.ID, Concurrency: 1})
+		require.NoError(t, err)
+		require.Equal(t, 1, concCache.userActive[user.ID])
+
+		// Simulate client disconnect mid-estimation: slot MUST stay held until defer release1().
+		cancel()
+		time.Sleep(25 * time.Millisecond)
+		require.Equal(t, 1, concCache.userActive[user.ID], "client disconnect must not prematurely release user slot before local estimation returns")
+
+		// A second concurrent GrokCountTokens request from the same concurrency=1 user must be rejected with 429.
+		concCache.rejectWaitQueue = true
+		t.Cleanup(func() { concCache.rejectWaitQueue = false })
+		payload := `{"model":"grok-4","messages":[{"role":"user","content":"retry after disconnect"}]}`
+		c2, rec2 := makeReq(user, &service.APIKey{ID: key.ID, UserID: user.ID, Status: service.StatusActive}, io.NopCloser(strings.NewReader(payload)), int64(len(payload)))
+		h.GrokCountTokens(c2)
+		require.Equal(t, http.StatusTooManyRequests, rec2.Code, "disconnect-and-retry must not bypass user concurrency cap")
+
+		// Releasing after handler return frees the slot cleanly (and calling twice is safe).
+		release1()
+		release1()
+		require.Zero(t, concCache.userActive[user.ID])
+	})
 }
 
 func TestCountTokens_BusyAccountFailoverRetry(t *testing.T) {

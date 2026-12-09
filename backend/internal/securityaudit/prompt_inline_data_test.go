@@ -442,24 +442,124 @@ func TestSanitizePromptAuditTextHardensExifWebPSubtypeAndBudget(t *testing.T) {
 		_, _ = userComment.WriteString("ASCII\x00\x00\x00HACK")
 		forged3 := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), userComment.Bytes()))
 		require.Equal(t, forged3, sanitizePromptAuditText(forged3))
+
+		// 4. Unknown custom Exif tag (0x9999) carrying smuggled payload must be rejected by strict allowlist.
+		var unknownTag bytes.Buffer
+		_, _ = unknownTag.WriteString("Exif\x00\x00II")
+		_, _ = unknownTag.Write([]byte{0x2a, 0x00, 0x08, 0x00, 0x00, 0x00})
+		_, _ = unknownTag.Write([]byte{0x01, 0x00}) // 1 entry
+		// Tag 0x9999 (unknown), Type 2 (ASCII), Count 12, Offset 26
+		_, _ = unknownTag.Write([]byte{0x99, 0x99, 0x02, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00, 0x00})
+		_, _ = unknownTag.Write([]byte{0x00, 0x00, 0x00, 0x00}) // next IFD = 0
+		_, _ = unknownTag.WriteString("SECRET_TEXT\x00")
+		forged4 := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), unknownTag.Bytes()))
+		require.Equal(t, forged4, sanitizePromptAuditText(forged4), "unknown Exif tag must be rejected under strict allowlist")
+
+		// 5. Orientation=1 with non-zero inline SHORT padding bytes must be rejected.
+		var dirtyPad bytes.Buffer
+		_, _ = dirtyPad.WriteString("Exif\x00\x00II")
+		_, _ = dirtyPad.Write([]byte{0x2a, 0x00, 0x08, 0x00, 0x00, 0x00})
+		_, _ = dirtyPad.Write([]byte{0x01, 0x00})
+		_, _ = dirtyPad.Write([]byte{0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 'H', 'I'})
+		_, _ = dirtyPad.Write([]byte{0x00, 0x00, 0x00, 0x00})
+		forged5 := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), dirtyPad.Bytes()))
+		require.Equal(t, forged5, sanitizePromptAuditText(forged5), "non-zero inline padding in allowlisted SHORT tag must be rejected")
+
+		// 6. Valid ExifIFDPointer (0x8769) pointing to allowlisted numeric Exif sub-IFD passes.
+		var validSubIFD bytes.Buffer
+		_, _ = validSubIFD.WriteString("Exif\x00\x00II")
+		_, _ = validSubIFD.Write([]byte{0x2a, 0x00, 0x08, 0x00, 0x00, 0x00})
+		_, _ = validSubIFD.Write([]byte{0x02, 0x00}) // IFD0: 2 entries -> table ends at 8+2+24+4 = 38 (0x26)
+		// Entry 1: Orientation = 1
+		_, _ = validSubIFD.Write([]byte{0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00})
+		// Entry 2: ExifIFDPointer (0x8769) LONG=1 -> offset 38 (0x26)
+		_, _ = validSubIFD.Write([]byte{0x69, 0x87, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x26, 0x00, 0x00, 0x00})
+		_, _ = validSubIFD.Write([]byte{0x00, 0x00, 0x00, 0x00}) // IFD0 next = 0
+		// Sub-IFD at offset 38: 2 entries (ColorSpace=1, PixelXDimension=16)
+		_, _ = validSubIFD.Write([]byte{0x02, 0x00})
+		_, _ = validSubIFD.Write([]byte{0x01, 0xa0, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00})
+		_, _ = validSubIFD.Write([]byte{0x02, 0xa0, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00})
+		_, _ = validSubIFD.Write([]byte{0x00, 0x00, 0x00, 0x00}) // Sub-IFD next = 0
+		validSubURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), validSubIFD.Bytes()))
+		require.Equal(t, "data:image/jpeg;base64,"+promptInlineImagePlaceholder, sanitizePromptAuditText(validSubURI))
 	})
 
-	t.Run("WebP with multiple VP8L chunks is rejected", func(t *testing.T) {
+	t.Run("WebP with multiple VP8L chunks or misplaced ALPH chunk is rejected while valid VP8X+ALPH+VP8 passes", func(t *testing.T) {
 		webpBytes, err := base64.StdEncoding.DecodeString(realLosslessWebP16x16Base64)
 		require.NoError(t, err)
-		extraPayload := []byte("SMUGGLED_SECOND_VP8L_CHUNK_TEXT!")
-		var secondChunk bytes.Buffer
-		_, _ = secondChunk.WriteString("VP8L")
-		var lenLE [4]byte
-		binary.LittleEndian.PutUint32(lenLE[:], uint32(len(extraPayload)))
-		_, _ = secondChunk.Write(lenLE[:])
-		_, _ = secondChunk.Write(extraPayload)
+		makeChunk := func(fourCC string, payload []byte) []byte {
+			var b bytes.Buffer
+			_, _ = b.WriteString(fourCC)
+			var lenLE [4]byte
+			binary.LittleEndian.PutUint32(lenLE[:], uint32(len(payload)))
+			_, _ = b.Write(lenLE[:])
+			_, _ = b.Write(payload)
+			if len(payload)&1 == 1 {
+				_ = b.WriteByte(0)
+			}
+			return b.Bytes()
+		}
+		wrapRIFF := func(chunks ...[]byte) []byte {
+			var body bytes.Buffer
+			_, _ = body.WriteString("WEBP")
+			for _, ch := range chunks {
+				_, _ = body.Write(ch)
+			}
+			var riff bytes.Buffer
+			_, _ = riff.WriteString("RIFF")
+			var sz [4]byte
+			binary.LittleEndian.PutUint32(sz[:], uint32(body.Len()))
+			_, _ = riff.Write(sz[:])
+			_, _ = riff.Write(body.Bytes())
+			return riff.Bytes()
+		}
 
-		multiWebP := append(append([]byte(nil), webpBytes...), secondChunk.Bytes()...)
+		// 1. Duplicate VP8L chunk appended after valid VP8L.
+		multiWebP := append(append([]byte(nil), webpBytes...), makeChunk("VP8L", []byte("SMUGGLED_SECOND_VP8L_CHUNK_TEXT!"))...)
 		binary.LittleEndian.PutUint32(multiWebP[4:8], uint32(len(multiWebP)-8))
-
 		uri := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(multiWebP)
 		require.Equal(t, uri, sanitizePromptAuditText(uri), "WebP with duplicate VP8L chunk must not be omitted")
+
+		// 2. Trailing ALPH chunk appended after VP8L must be rejected.
+		trailingAlph := append(append([]byte(nil), webpBytes...), makeChunk("ALPH", []byte("SMUGGLED_ALPH_AFTER_VP8L_PAYLOAD"))...)
+		binary.LittleEndian.PutUint32(trailingAlph[4:8], uint32(len(trailingAlph)-8))
+		uriTrailingAlph := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(trailingAlph)
+		require.Equal(t, uriTrailingAlph, sanitizePromptAuditText(uriTrailingAlph), "ALPH after VP8L must be rejected")
+
+		// 3. VP8X(alpha=1) + ALPH + VP8L must be rejected (ALPH cannot coexist with VP8L).
+		vp8xAlpha := []byte{0x10, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}
+		vp8lPayload := webpBytes[20:] // raw VP8L chunk payload from real fixture
+		vp8xAlphVP8L := wrapRIFF(
+			makeChunk("VP8X", vp8xAlpha),
+			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+			makeChunk("VP8L", vp8lPayload),
+		)
+		require.False(t, validateInlineWebPContainer(vp8xAlphVP8L), "ALPH must not coexist with VP8L")
+
+		// 4. VP8X(alpha=1) + VP8  + ALPH (ALPH after VP8 ) must be rejected.
+		vp8AfterAlph := wrapRIFF(
+			makeChunk("VP8X", vp8xAlpha),
+			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
+			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+		)
+		require.False(t, validateInlineWebPContainer(vp8AfterAlph), "ALPH after VP8 must be rejected")
+
+		// 5. VP8X(alpha=0) + ALPH + VP8  must be rejected (VP8X alpha bit unset).
+		vp8xNoAlpha := []byte{0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00}
+		noAlphaFlag := wrapRIFF(
+			makeChunk("VP8X", vp8xNoAlpha),
+			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
+		)
+		require.False(t, validateInlineWebPContainer(noAlphaFlag), "ALPH without VP8X alpha flag must be rejected")
+
+		// 6. Valid extended container order: VP8X(alpha=1) + ALPH + VP8  passes container check.
+		validExtended := wrapRIFF(
+			makeChunk("VP8X", vp8xAlpha),
+			makeChunk("ALPH", []byte{0x00, 0xff, 0xff}),
+			makeChunk("VP8 ", []byte{0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a}),
+		)
+		require.True(t, validateInlineWebPContainer(validExtended), "valid VP8X(alpha)+ALPH+VP8 container must be accepted")
 	})
 
 	t.Run("SVG guard inspects only media subtype and allows svg in parameter values", func(t *testing.T) {
@@ -485,6 +585,23 @@ func TestSanitizePromptAuditTextHardensExifWebPSubtypeAndBudget(t *testing.T) {
 		require.Equal(t, promptInlineImageMaxRequestCandidates, strings.Count(snap.ScanText, promptInlineImagePlaceholder))
 		require.Equal(t, 2, strings.Count(snap.ScanText, dataURI), "candidates beyond per-request budget must stay intact in audit")
 		require.Equal(t, 2, strings.Count(snap.FullPrompt, dataURI))
+	})
+
+	t.Run("latestTurnOnly slices retained turns before decoding so historical images do not starve latest turn budget", func(t *testing.T) {
+		dataURI := syntheticInlineImageDataURI(t, 16)
+		msgs := make([]string, 0, promptInlineImageMaxRequestCandidates+4)
+		for i := 0; i < promptInlineImageMaxRequestCandidates+2; i++ {
+			msgs = append(msgs, `{"role":"user","content":`+string(mustJSON(t, "old-history "+dataURI))+`}`)
+			msgs = append(msgs, `{"role":"assistant","content":"ack"}`)
+		}
+		msgs = append(msgs, `{"role":"user","content":`+string(mustJSON(t, "latest-turn "+dataURI))+`}`)
+		body := []byte(`{"messages":[` + strings.Join(msgs, ",") + `]}`)
+
+		snap, err := ExtractBlockingPromptSnapshot(Request{Protocol: "openai_chat_completions", Body: body}, true)
+		require.NoError(t, err)
+		require.Contains(t, snap.ScanText, "latest-turn data:image/png;base64,"+promptInlineImagePlaceholder,
+			"latest user turn image must be omitted using fresh budget rather than starved by discarded history")
+		require.NotContains(t, snap.ScanText, dataURI)
 	})
 
 	t.Run("request-level byte and pixel budgets fail closed", func(t *testing.T) {

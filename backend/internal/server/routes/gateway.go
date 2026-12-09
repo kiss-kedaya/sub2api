@@ -859,6 +859,10 @@ func countTokensRouteBodyLimitMiddleware(cfg *config.Config) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		// Enforce the route limit on decompressed bytes as well so gzip/deflate/zstd
+		// bombs cannot expand past limit inside groupModelAllowlist or
+		// rejectConflictingFields before reaching the handler.
+		c.Request = c.Request.WithContext(pkghttputil.WithRequestDecompressedBodyLimit(c.Request.Context(), limit))
 		if c.Request.ContentLength > limit {
 			abortCountTokensBodyTooLarge(c, limit, anthropic)
 			return

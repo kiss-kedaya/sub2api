@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -45,6 +46,7 @@ func effectiveCountTokensBodyLimit(cfg *config.Config, hardLimit int64) int64 {
 func readCountTokensRequestBody(c *gin.Context, cfg *config.Config, hardLimit int64) ([]byte, error) {
 	limit := effectiveCountTokensBodyLimit(cfg, hardLimit)
 	if limit > 0 && c != nil && c.Request != nil {
+		c.Request = c.Request.WithContext(pkghttputil.WithRequestDecompressedBodyLimit(c.Request.Context(), limit))
 		if c.Request.ContentLength > limit {
 			return nil, &http.MaxBytesError{Limit: limit}
 		}
@@ -68,12 +70,15 @@ func readCountTokensRequestBody(c *gin.Context, cfg *config.Config, hardLimit in
 	return body, nil
 }
 
+// acquireCountTokensUserSlot acquires the user/API-key concurrency slot without
+// early release on client disconnect (wrapReleaseOnDone) so synchronous local
+// CPU work (such as tiktoken codec.Count in GrokCountTokens and OpenAI fallback
+// estimation) cannot be bypassed by disconnect-and-retry loops.
 func acquireCountTokensUserSlot(c *gin.Context, helper *ConcurrencyHelper, subject middleware2.AuthSubject) (func(), error) {
 	if helper == nil || helper.concurrencyService == nil {
 		return func() {}, nil
 	}
-	streamStarted := false
-	release, err := helper.acquireUserSlotWithWaitTimeout(c, subject.UserID, subject.Concurrency, countTokensUserSlotWaitTimeout, false, &streamStarted)
+	release, err := helper.acquireUserSlotWithWaitTimeoutHoldUntilReturn(c, subject.UserID, subject.Concurrency, countTokensUserSlotWaitTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -94,11 +99,10 @@ func acquireCountTokensAccountSlot(c *gin.Context, helper *ConcurrencyHelper, ac
 	if !acquired {
 		return nil, &ConcurrencyError{SlotType: "account"}
 	}
-	wrapped := wrapReleaseOnDone(c.Request.Context(), release)
-	if wrapped == nil {
+	if release == nil {
 		return func() {}, nil
 	}
-	return wrapped, nil
+	return sync.OnceFunc(release), nil
 }
 
 // selectAndAcquireCountTokensAccount selects an eligible account and acquires

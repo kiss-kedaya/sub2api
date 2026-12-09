@@ -357,8 +357,8 @@ type UpstreamBillingProbeService struct {
 	stopped              bool
 	cycleMu              sync.Mutex
 	probeGroup           singleflight.Group
-	balanceCache         sync.Map
-	statusCache          sync.Map
+	balanceCache         boundedNewAPIBalanceCache
+	statusCache          boundedNewAPIStatusCache
 	sharedWalletCache    boundedSharedBalanceCache
 	sameKeyBalanceCache  boundedSharedBalanceCache
 	siteGates            boundedSiteGatePool

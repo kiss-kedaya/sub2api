@@ -56,8 +56,6 @@ const (
 	// Exif TIFF validation bounds.
 	promptInlineImageMaxExifIFDs         = 8
 	promptInlineImageMaxExifEntries      = 256
-	promptInlineImageMaxExifStringBytes  = 64
-	promptInlineImageMaxExifNumericBytes = 512
 	promptInlineImageMaxExifZeroGapBytes = 16
 )
 
@@ -186,16 +184,13 @@ func containsASCIIFold(s, lowerNeedle string) bool {
 	return false
 }
 
-// inlineBase64PayloadIsImage strictly decodes the whole payload under a hard
-// byte bound and verifies that it is a real PNG/JPEG/GIF/WEBP raster image via
-// container framing checks, image.DecodeConfig dimension/pixel/bit-depth
-// guards, and full pixel decoding. Text-based formats such as SVG, 16-bit
-// images, fake magic-framed payloads, trailing polyglot bytes, and text/comment
-// chunks are rejected so unverified content stays in prompt audit and forensics.
-func inlineBase64PayloadIsImage(payload string) bool {
-	return inlineBase64PayloadIsImageWithBudget(payload, nil)
-}
-
+// inlineBase64PayloadIsImageWithBudget strictly decodes the whole payload under
+// a hard byte bound and optional per-request decode budget, verifying that it
+// is a real PNG/JPEG/GIF/WEBP raster image via container framing checks,
+// image.DecodeConfig dimension/pixel/bit-depth guards, and full pixel decoding.
+// Text-based formats such as SVG, 16-bit images, fake magic-framed payloads,
+// trailing polyglot bytes, and text/comment chunks are rejected so unverified
+// content stays in prompt audit and forensics.
 func inlineBase64PayloadIsImageWithBudget(payload string, budget *inlineImageDecodeBudget) bool {
 	if len(payload) < promptInlineImageMinPayloadChars {
 		return false
@@ -596,14 +591,20 @@ func validateTIFFExifBytes(tiff []byte) bool {
 		return false
 	}
 
-	queue := []uint32{ifd0}
+	type exifIFDWork struct {
+		offset uint32
+		isExif bool
+	}
+
+	queue := []exifIFDWork{{offset: ifd0, isExif: false}}
 	visited := make(map[uint32]struct{}, 4)
 	ifdCount := 0
 	totalEntries := 0
 
 	for len(queue) > 0 {
-		off := queue[0]
+		cur := queue[0]
 		queue = queue[1:]
+		off := cur.offset
 		if _, seen := visited[off]; seen {
 			return false
 		}
@@ -635,52 +636,22 @@ func validateTIFFExifBytes(tiff []byte) bool {
 			count := bo.Uint32(tiff[entryPos+4 : entryPos+8])
 			rawVal := tiff[entryPos+8 : entryPos+12]
 
-			// Reject free-text, comment, opaque vendor note, and unvalidated
-			// embedded thumbnail tags that could smuggle hidden payloads.
-			if isDisallowedExifTag(tag) {
-				return false
-			}
-
-			elemSize, ok := tiffTypeElementSize(typ)
+			subIFDOff, ok := validateAllowlistedExifEntry(tiff, bo, cur.isExif, tag, typ, count, rawVal, markRange)
 			if !ok {
 				return false
 			}
-			byteLen := uint64(count) * uint64(elemSize)
-			if typ == 1 || typ == 2 || typ == 7 {
-				if byteLen > promptInlineImageMaxExifStringBytes {
-					return false
-				}
-			} else if byteLen > promptInlineImageMaxExifNumericBytes {
-				return false
-			}
-
-			if byteLen > 4 {
-				valOff := bo.Uint32(rawVal)
-				if valOff < 8 || uint64(valOff)+byteLen > uint64(len(tiff)) {
-					return false
-				}
-				if !markRange(int(valOff), int(byteLen)) {
-					return false
-				}
-			}
-
-			// Follow standard sub-IFD pointers (ExifIFD, GPSInfo, InteropIFD).
-			if tag == 0x8769 || tag == 0x8825 || tag == 0xa005 {
-				if typ != 4 || count != 1 {
-					return false
-				}
-				subOff := bo.Uint32(rawVal)
-				if subOff == 0 {
-					return false
-				}
-				queue = append(queue, subOff)
+			if subIFDOff != 0 {
+				queue = append(queue, exifIFDWork{offset: subIFDOff, isExif: true})
 			}
 		}
 
 		nextOffPos := int(off) + 2 + entryCount*12
 		nextIFD := bo.Uint32(tiff[nextOffPos : nextOffPos+4])
 		if nextIFD != 0 {
-			queue = append(queue, nextIFD)
+			if cur.isExif {
+				return false
+			}
+			queue = append(queue, exifIFDWork{offset: nextIFD, isExif: false})
 		}
 	}
 
@@ -702,32 +673,112 @@ func validateTIFFExifBytes(tiff []byte) bool {
 	return true
 }
 
-func isDisallowedExifTag(tag uint16) bool {
-	switch tag {
-	case 0x010d, // DocumentName
-		0x010e, // ImageDescription
-		0x013b, // Artist
-		0x0201, // JPEGInterchangeFormat (embedded thumbnail offset)
-		0x0202, // JPEGInterchangeFormatLength
-		0x8298, // Copyright
-		0x927c, // MakerNote
-		0x9286: // UserComment
-		return true
+// validateAllowlistedExifEntry enforces a strict numeric-only Exif tag
+// allowlist. Any unknown, free-text, opaque vendor, or thumbnail tag returns
+// false so potentially smuggled content stays intact in prompt audit.
+func validateAllowlistedExifEntry(
+	tiff []byte,
+	bo binary.ByteOrder,
+	isExifSubIFD bool,
+	tag uint16,
+	typ uint16,
+	count uint32,
+	rawVal []byte,
+	markRange func(start, length int) bool,
+) (subIFDOff uint32, ok bool) {
+	readInlineShort := func() (uint16, bool) {
+		if typ != 3 || count != 1 || rawVal[2] != 0 || rawVal[3] != 0 {
+			return 0, false
+		}
+		return bo.Uint16(rawVal[0:2]), true
 	}
-	// Windows XP* UTF-16LE free-text tags (XPTitle..XPSubject).
-	return tag >= 0x9c9b && tag <= 0x9c9f
-}
+	readPositiveRational := func() bool {
+		if typ != 5 || count != 1 {
+			return false
+		}
+		valOff := bo.Uint32(rawVal)
+		if valOff < 8 || uint64(valOff)+8 > uint64(len(tiff)) {
+			return false
+		}
+		if !markRange(int(valOff), 8) {
+			return false
+		}
+		denom := bo.Uint32(tiff[valOff+4 : valOff+8])
+		return denom > 0
+	}
+	readDimension := func() bool {
+		if count != 1 {
+			return false
+		}
+		var dim uint32
+		switch typ {
+		case 3: // SHORT
+			if rawVal[2] != 0 || rawVal[3] != 0 {
+				return false
+			}
+			dim = uint32(bo.Uint16(rawVal[0:2]))
+		case 4: // LONG
+			dim = bo.Uint32(rawVal)
+		default:
+			return false
+		}
+		return dim >= 1 && dim <= promptInlineImageMaxDimension
+	}
 
-func tiffTypeElementSize(typ uint16) (int, bool) {
-	switch typ {
-	case 1, 2, 6, 7: // BYTE, ASCII, SBYTE, UNDEFINED
-		return 1, true
-	case 3, 8: // SHORT, SSHORT
-		return 2, true
-	case 4, 9, 11: // LONG, SLONG, FLOAT
-		return 4, true
-	case 5, 10, 12: // RATIONAL, SRATIONAL, DOUBLE
-		return 8, true
+	if !isExifSubIFD {
+		switch tag {
+		case 0x0112: // Orientation (1..8)
+			v, valid := readInlineShort()
+			return 0, valid && v >= 1 && v <= 8
+		case 0x011a, 0x011b: // XResolution, YResolution (RATIONAL=1)
+			return 0, readPositiveRational()
+		case 0x0128: // ResolutionUnit (1..3)
+			v, valid := readInlineShort()
+			return 0, valid && v >= 1 && v <= 3
+		case 0x0213: // YCbCrPositioning (1..2)
+			v, valid := readInlineShort()
+			return 0, valid && v >= 1 && v <= 2
+		case 0x8769: // ExifIFDPointer (LONG=1 -> allowlisted sub-IFD)
+			if typ != 4 || count != 1 {
+				return 0, false
+			}
+			off := bo.Uint32(rawVal)
+			if off < 8 || uint64(off)+2 > uint64(len(tiff)) {
+				return 0, false
+			}
+			return off, true
+		default:
+			return 0, false
+		}
+	}
+
+	// Strictly allowlisted numeric-only tags inside Exif sub-IFD.
+	switch tag {
+	case 0x9000, 0xa000: // ExifVersion, FlashpixVersion (4 ASCII digits)
+		if typ != 7 || count != 4 {
+			return 0, false
+		}
+		for _, b := range rawVal {
+			if b < '0' || b > '9' {
+				return 0, false
+			}
+		}
+		return 0, true
+	case 0x9101: // ComponentsConfiguration (4 component codes 0..6)
+		if typ != 7 || count != 4 {
+			return 0, false
+		}
+		for _, b := range rawVal {
+			if b > 6 {
+				return 0, false
+			}
+		}
+		return 0, true
+	case 0xa001: // ColorSpace (1=sRGB, 0xffff=Uncalibrated)
+		v, valid := readInlineShort()
+		return 0, valid && (v == 1 || v == 0xffff)
+	case 0xa002, 0xa003: // PixelXDimension, PixelYDimension
+		return 0, readDimension()
 	default:
 		return 0, false
 	}
@@ -861,7 +912,9 @@ func validateInlineWebPContainer(raw []byte) bool {
 	}
 	pos := 12
 	imageChunks := 0
+	imageFourCC := ""
 	vp8xChunks := 0
+	vp8xHasAlpha := false
 	alphChunks := 0
 	metaBytes := 0
 	for pos < len(raw) {
@@ -878,23 +931,39 @@ func validateInlineWebPContainer(raw []byte) bool {
 			return false
 		}
 		switch fourCC {
-		case "VP8 ", "VP8L":
+		case "VP8 ":
 			// Require exactly one encoded image chunk so attackers cannot
 			// append a second un-decoded VP8/VP8L chunk carrying hidden data.
 			imageChunks++
 			if imageChunks > 1 {
 				return false
 			}
+			imageFourCC = fourCC
+		case "VP8L":
+			// Lossless VP8L carries alpha natively and MUST NOT coexist with an
+			// ALPH chunk (RFC 9649).
+			if alphChunks > 0 {
+				return false
+			}
+			imageChunks++
+			if imageChunks > 1 {
+				return false
+			}
+			imageFourCC = fourCC
 		case "VP8X":
+			// Extended format header must appear first and be exactly 10 bytes.
+			if pos != 12 || vp8xChunks > 0 || chunkSize != 10 {
+				return false
+			}
 			vp8xChunks++
-			if vp8xChunks > 1 {
-				return false
-			}
+			vp8xHasAlpha = raw[pos+8]&0x10 != 0
 		case "ALPH":
-			alphChunks++
-			if alphChunks > 1 {
+			// ALPH is only valid in extended format when VP8X declares alpha,
+			// and MUST precede the lossy VP8 bitstream (never after VP8/VP8L).
+			if vp8xChunks == 0 || !vp8xHasAlpha || imageChunks > 0 || alphChunks > 0 {
 				return false
 			}
+			alphChunks++
 		case "EXIF":
 			if !validateTIFFExifBytes(raw[pos+8 : pos+8+int(chunkSize)]) {
 				return false
@@ -913,6 +982,9 @@ func validateInlineWebPContainer(raw []byte) bool {
 			return false
 		}
 		pos += 8 + int(paddedSize)
+	}
+	if alphChunks > 0 && imageFourCC != "VP8 " {
+		return false
 	}
 	return imageChunks == 1 && pos == len(raw)
 }
