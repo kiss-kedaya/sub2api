@@ -363,3 +363,86 @@ func TestAgentSetupPromptHandler_TLSRejectsHTTPConfiguredOrigin(t *testing.T) {
 	require.Equal(t, "private, no-store", wLocal.Header().Get("Cache-Control"))
 	require.Contains(t, wLocal.Body.String(), "http://localhost:8080/profile")
 }
+
+func TestAgentSetupPromptHandler_PersonalAPIKeyGuidanceAndDistinction(t *testing.T) {
+	h := NewAgentSetupPromptHandler(&stubAgentPromptSettings{
+		pub: &service.PublicSettings{
+			SiteName:   "Nebula API",
+			APIBaseURL: "https://nebula.example.com/v1",
+		},
+	})
+
+	w := runAgentSetupPromptRequest(h, http.MethodGet, "nebula.example.com", nil, nil)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "public, max-age=300", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Header().Get("Vary"), "Host")
+
+	body := w.Body.String()
+
+	// Exact dynamic URLs for Personal API Key (/profile) and Gateway/Inference API Key (/keys).
+	require.Contains(t, body, "https://nebula.example.com/profile")
+	require.Contains(t, body, "https://nebula.example.com/keys")
+
+	// Bilingual UI click path matching real console labels (zh + en).
+	require.Contains(t, body, "「个人资料」")
+	require.Contains(t, body, "「个人设置」")
+	require.Contains(t, body, "「基本资料」")
+	require.Contains(t, body, "「个人接口密钥」")
+	require.Contains(t, body, "「创建个人接口密钥」")
+	require.Contains(t, body, "「重置密钥」")
+	require.Contains(t, body, "**Profile Settings**")
+	require.Contains(t, body, "**Personal API Key**")
+	require.Contains(t, body, "**Create personal API key**")
+	require.Contains(t, body, "**Regenerate**")
+
+	// Explicit distinction between Personal API Key (uak_...) vs Gateway/Inference API Key (sk-...).
+	require.Contains(t, body, "`uak_...`")
+	require.Contains(t, body, "`sk-...`")
+	require.Contains(t, body, "Gateway / Inference API Key")
+	require.Contains(t, body, "GET https://nebula.example.com/v1/account/groups")
+
+	// Explicit scope & revoke/rotate/restrict reminders.
+	require.Contains(t, body, "收回为仅只读")
+	require.Contains(t, body, "Revert to read-only")
+	require.Contains(t, body, "删除密钥")
+	require.Contains(t, body, "Delete")
+
+	// Subsite white-label verification: dynamic origin & site name with zero platform leakage.
+	tenant := &service.SubsiteTenant{
+		ID:       99,
+		Domain:   "tenant.example.org",
+		SiteName: "Tenant AI",
+		Status:   service.SubsiteStatusActive,
+	}
+	wSub := runAgentSetupPromptRequest(h, http.MethodGet, "tenant.example.org", tenant, nil)
+	require.Equal(t, http.StatusOK, wSub.Code)
+	require.Contains(t, wSub.Header().Get("Vary"), "Host")
+	require.Equal(t, "public, max-age=300", wSub.Header().Get("Cache-Control"))
+	subBody := wSub.Body.String()
+	require.Contains(t, subBody, "https://tenant.example.org/profile")
+	require.Contains(t, subBody, "https://tenant.example.org/keys")
+	require.Contains(t, subBody, "https://tenant.example.org/v1")
+	require.Contains(t, subBody, "**Tenant AI**")
+	require.NotContains(t, subBody, "Nebula API")
+	require.NotContains(t, subBody, "nebula.example.com")
+	require.NotContains(t, subBody, "Sub2API")
+	require.NotContains(t, subBody, "sub2api")
+
+	// Open-source default verification: empty settings fall back cleanly to dynamic request host & generic brand.
+	hDefault := NewAgentSetupPromptHandler(&stubAgentPromptSettings{
+		pub: &service.PublicSettings{},
+	})
+	wDefault := runAgentSetupPromptRequestWithOpts(hDefault, http.MethodGet, "selfhosted.example.com", nil, nil, &agentPromptReqOpts{
+		remoteAddr: "203.0.113.20:443",
+		withTLS:    true,
+	})
+	require.Equal(t, http.StatusOK, wDefault.Code)
+	require.Contains(t, wDefault.Header().Get("Vary"), "Host")
+	require.Equal(t, "private, no-store", wDefault.Header().Get("Cache-Control"))
+	defaultBody := wDefault.Body.String()
+	require.Contains(t, defaultBody, "# selfhosted.example.com — AI Agent Onboarding Guide")
+	require.Contains(t, defaultBody, "https://selfhosted.example.com/profile")
+	require.Contains(t, defaultBody, "https://selfhosted.example.com/keys")
+	require.NotContains(t, defaultBody, "Sub2API")
+	require.NotContains(t, defaultBody, "sub2api")
+}
