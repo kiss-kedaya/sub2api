@@ -1687,6 +1687,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	})
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。拒答和普通请求一样算。
+	preWaiveTotalCost := 0.0
+	if cost != nil {
+		preWaiveTotalCost = math.Max(cost.TotalCost-cacheStorageCost, 0)
+	}
 	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) && !nonBillableUpstreamError {
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
@@ -1703,7 +1707,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 				// An estimated cache read must be priced like the user's bill.
 				CacheReadEstimated: result.Usage.CacheReadEstimated,
 			},
-			cost.TotalCost-cacheStorageCost, pricingAt,
+			preWaiveTotalCost, pricingAt,
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
@@ -1723,6 +1727,28 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	} else if (isPerImageCharge && apiKey.Group != nil && apiKey.Group.ImageRateIndependent) ||
 		((result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) ||
 		(result.AudioUsage != nil && result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) {
+		subsiteEligible = false
+	}
+
+	zeroOutputBillingWaived := shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
+		UsageLog:                 usageLog,
+		Cost:                     cost,
+		ClientDisconnect:         result.ClientDisconnect,
+		IncompleteStream:         result.IncompleteStream,
+		ClaudeRefusal:            claudeRefusal,
+		PolicyRefusalBilled:      result.PolicyRefusalBilled,
+		NonBillableUpstreamError: nonBillableUpstreamError,
+		ForcedBillingCost:        result.ForcedBillingCost,
+		HasNonTokenOutput:        hasNonTokenOutput,
+		SearchCount:              result.SearchCount,
+		FetchCount:               result.FetchCount,
+		GeminiGroundingCharged:   result.geminiGroundingQueryCount > 0 && configuredGeminiGroundingPrice(apiKey) != nil,
+		AudioUsage:               result.AudioUsage,
+		OCRPages:                 result.OCRPages,
+		CacheStorageTokenHours:   result.CacheStorageTokenHours,
+	})
+	if zeroOutputBillingWaived {
+		waiveZeroOutputUserBilling("service.gateway", account, user, usageLog, cost, preWaiveTotalCost, result.ClientDisconnect)
 		subsiteEligible = false
 	}
 
@@ -1780,7 +1806,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		"service.gateway",
 	)
 	if shouldRecordZeroOutputDiagnosticAfterBilling(billingErr) {
-		recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError)
+		recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived)
 	}
 	return billingErr
 }

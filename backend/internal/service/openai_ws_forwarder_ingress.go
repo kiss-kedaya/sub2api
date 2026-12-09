@@ -1138,6 +1138,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if atEvent != "error" || turnOutput.HasOutput() {
 				result.NonBillableUpstreamError = false
 			}
+			result.IncompleteStream = !result.NonBillableUpstreamError
 			applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput.Tokens(), payload, incompleteOpenAIWSTurn{
 				mode:       "ctx_pool",
 				model:      mappedModel,
@@ -1399,6 +1400,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS ingress", topUpErr)
 						nonBillableUpstreamError = false
 						result := buildTurnResult("")
+						result.IncompleteStream = true
 						applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput.Tokens(), payload, incompleteOpenAIWSTurn{
 							mode:       "ctx_pool",
 							model:      mappedModel,

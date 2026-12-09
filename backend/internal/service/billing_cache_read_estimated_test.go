@@ -78,8 +78,8 @@ func TestOpenAIGatewayServiceRecordUsage_EstimatedCacheReadWithoutCachePriceBill
 		estimated bool
 		wantTotal float64
 	}{
-		{"estimated cache read bills as input", true, 1000 * 2e-6},
-		{"reported cache read without a price stays free", false, 50 * 2e-6},
+		{"estimated cache read bills as input", true, 1000*2e-6 + 10*10e-6},
+		{"reported cache read without a price stays free", false, 50*2e-6 + 10*10e-6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -95,7 +95,7 @@ func TestOpenAIGatewayServiceRecordUsage_EstimatedCacheReadWithoutCachePriceBill
 					Model:     "gpt-5.4",
 					Duration:  time.Second,
 					Usage: OpenAIUsage{
-						InputTokens: 1000, CacheReadInputTokens: 950, CacheReadEstimated: tc.estimated,
+						InputTokens: 1000, OutputTokens: 10, CacheReadInputTokens: 950, CacheReadEstimated: tc.estimated,
 					},
 				},
 				APIKey:  &APIKey{ID: 1000, Group: &Group{RateMultiplier: 1}},

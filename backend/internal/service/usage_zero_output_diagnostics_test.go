@@ -35,6 +35,7 @@ func TestShouldRecordZeroOutputDiagnostic(t *testing.T) {
 		log               *UsageLog
 		hasNonTokenOutput bool
 		nonBillableErr    bool
+		waived            bool
 		want              bool
 	}{
 		{
@@ -47,6 +48,42 @@ func TestShouldRecordZeroOutputDiagnostic(t *testing.T) {
 				InboundEndpoint: &respEndpoint,
 			},
 			want: true,
+		},
+		{
+			name: "eligible LLM zero-output waived row with input tokens",
+			log: &UsageLog{
+				Model:           "gpt-6.2-sol",
+				InputTokens:     1200,
+				OutputTokens:    0,
+				ActualCost:      0,
+				BillingMode:     &tokenMode,
+				InboundEndpoint: &respEndpoint,
+			},
+			waived: true,
+			want:   true,
+		},
+		{
+			name: "eligible LLM zero-output waived row with cache read tokens only",
+			log: &UsageLog{
+				Model:           "claude-sonnet-4",
+				CacheReadTokens: 800,
+				OutputTokens:    0,
+				ActualCost:      0,
+				BillingMode:     &tokenMode,
+			},
+			waived: true,
+			want:   true,
+		},
+		{
+			name: "excludes waived row with zero prompt tokens",
+			log: &UsageLog{
+				Model:        "gpt-6.2-sol",
+				OutputTokens: 0,
+				ActualCost:   0,
+				BillingMode:  &tokenMode,
+			},
+			waived: true,
+			want:   false,
 		},
 		{
 			name: "excludes normal output_tokens > 0",
@@ -137,7 +174,7 @@ func TestShouldRecordZeroOutputDiagnostic(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, shouldRecordZeroOutputDiagnostic(tt.log, tt.hasNonTokenOutput, tt.nonBillableErr))
+			require.Equal(t, tt.want, shouldRecordZeroOutputDiagnostic(tt.log, tt.hasNonTokenOutput, tt.nonBillableErr, tt.waived))
 		})
 	}
 }
@@ -171,7 +208,7 @@ func TestRecordZeroOutputDiagnosticPhases(t *testing.T) {
 			DurationMs:      &dur,
 			CreatedAt:       time.Now().UTC(),
 		}
-		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, true, "", false, false)
+		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, true, "", false, false, false)
 		require.Len(t, repo.recorded, 1)
 		got := repo.recorded[0]
 		require.Equal(t, ZeroOutputPhasePreHeaderClientCancel, got.Phase)
@@ -208,7 +245,7 @@ func TestRecordZeroOutputDiagnosticPhases(t *testing.T) {
 			Stream:            true,
 			DurationMs:        &dur,
 		}
-		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false)
+		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false, false)
 		require.Len(t, repo.recorded, 1)
 		got := repo.recorded[0]
 		require.Equal(t, ZeroOutputPhaseUpstreamZeroOutput, got.Phase)
@@ -310,7 +347,7 @@ func TestRecordZeroOutputDiagnostic_UsesBackfilledBestEffortUsageLogID(t *testin
 	writeUsageLogBestEffort(context.Background(), repo, usageLog, "service.test")
 	require.Equal(t, int64(987654321), usageLog.ID)
 
-	recordZeroOutputDiagnosticIfEligible(context.Background(), repo, usageLog, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false)
+	recordZeroOutputDiagnosticIfEligible(context.Background(), repo, usageLog, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false, false)
 	require.Len(t, repo.recorded, 1)
 	require.Equal(t, int64(987654321), repo.recorded[0].UsageLogID)
 }

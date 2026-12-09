@@ -452,12 +452,12 @@ func TestSmartBillingUsageSubscriptionRefundsRetainedHold(t *testing.T) {
 				svc := newOpenAIRecordUsageServiceForTest(logs, nil, nil, nil)
 				svc.usageBillingRepo = repo
 				require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{APIKey: key, User: key.User, Account: account, Subscription: sub,
-					Result: &OpenAIForwardResult{RequestID: "request-1", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 1000}}}))
+					Result: &OpenAIForwardResult{RequestID: "request-1", Model: "gpt-5.1", Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 10}}}))
 			} else {
 				svc := newGatewayRecordUsageServiceForTest(logs, nil, nil)
 				svc.usageBillingRepo = repo
 				require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{APIKey: key, User: key.User, Account: account, Subscription: sub,
-					Result: &ForwardResult{RequestID: "request-1", Model: "gpt-5.1", Usage: ClaudeUsage{InputTokens: 1000}}}))
+					Result: &ForwardResult{RequestID: "request-1", Model: "gpt-5.1", Usage: ClaudeUsage{InputTokens: 1000, OutputTokens: 10}}}))
 			}
 			require.Equal(t, sub.ID, *repo.lastCmd.SubscriptionID)
 			require.Greater(t, repo.lastCmd.SubscriptionCost, 0.0)

@@ -404,6 +404,8 @@ func openAIForwardResultAsGateway(result *service.OpenAIForwardResult) *service.
 		Duration:                      result.Duration,
 		FirstTokenMs:                  result.FirstTokenMs,
 		ClientDisconnect:              result.ClientDisconnect,
+		IncompleteStream:              result.IncompleteStream,
+		PolicyRefusalBilled:           result.PolicyRefusalBilled,
 		ReasoningEffort:               result.ReasoningEffort,
 		RequestedReasoningEffort:      result.RequestedReasoningEffort,
 		ServiceTier:                   result.ServiceTier,

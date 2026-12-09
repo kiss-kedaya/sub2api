@@ -269,6 +269,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	imageCount := 0
 	var imageOutputSizes []string
 	clientDisconnect := false
+	incompleteStream := false
 	nonBillableUpstreamError := false
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(c, patchedBody, originalModel)
 	buildForwardResult := func() *OpenAIForwardResult {
@@ -289,6 +290,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			Duration:                 time.Since(startTime),
 			FirstTokenMs:             firstTokenMs,
 			ClientDisconnect:         clientDisconnect,
+			IncompleteStream:         incompleteStream,
 			NonBillableUpstreamError: nonBillableUpstreamError,
 		}
 		if searchCount > 0 {
@@ -320,6 +322,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			imageCount = streamResult.imageCount
 			imageOutputSizes = streamResult.imageOutputSizes
 			clientDisconnect = streamResult.clientDisconnect
+			incompleteStream = streamResult.incompleteStream
 			nonBillableUpstreamError = streamResult.nonBillableUpstreamError
 		}
 		if err != nil {
@@ -337,6 +340,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
 		if err != nil {
 			if nonStreamResult != nil && (nonStreamResult.balanceAborted || isBalanceHoldTopUpError(err)) {
+				incompleteStream = true
 				usage = nonStreamResult.usage
 				if usage == nil {
 					usage = &OpenAIUsage{}

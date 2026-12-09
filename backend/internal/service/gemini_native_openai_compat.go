@@ -214,6 +214,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 	if status, explicitError := geminiBridgeFailureStatus(raw, "", gjson.ParseBytes(raw), false); status != 0 {
 		defer GuardUpstreamFinancialError(c, status, raw)()
 		result.NonBillableUpstreamError = explicitError && geminiBridgeNonBillableFailure(raw)
+		result.IncompleteStream = !result.NonBillableUpstreamError
 		return result, s.writeGoogleError(c, status, sanitizeUpstreamErrorMessage(extractGeminiBridgeErrorMessage(raw)))
 	}
 	usageMetadata := geminiBridgeUsageMetadata(usage, geminiBridgeUsageObject(raw))
@@ -1901,6 +1902,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 		streamErr = errors.New("gemini upstream stream omitted usage")
 	}
 	if streamErr != nil {
+		result.IncompleteStream = !result.NonBillableUpstreamError
 		if financialFailure {
 			WriteUpstreamFinancialError(c, http.StatusPaymentRequired, nil)
 			return result, meter.tokens(), hasFinalOutput, streamErr

@@ -33,13 +33,13 @@ func TestGatewayServiceRecordUsage_UpstreamZeroOutputClassificationAndBilling(t 
 	withOutput := ClaudeUsage{InputTokens: 14503, OutputTokens: 12}
 
 	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("accepted_zero_output_is_billed_and_tagged/stream=%t", stream), func(t *testing.T) {
+		t.Run(fmt.Sprintf("accepted_zero_output_is_waived_with_stats_and_tagged/stream=%t", stream), func(t *testing.T) {
 			f := newClaudeRefusalBillingFixture(t, zeroOutput, stream, false, true)
 			withTestUpstreamReqIDHeader(f.input.Account, testUpstreamReqIDHeader)
 			f.input.Result.UpstreamHeaders = http.Header{testUpstreamReqIDHeader: {"oneapi-20261123-001"}}
 			log := f.record(t)
 
-			// 对照组：没有上游 request-id 的同 token 零输出请求，验证金额完全一致（只改类型标记，不改计费）
+			// 对照组：没有上游 request-id 的同 token 零输出完成请求同样免扣用户费，但不打 type=7，且保留上游统计成本
 			ctl := newClaudeRefusalBillingFixture(t, zeroOutput, stream, false, true)
 			ctlLog := ctl.record(t)
 
@@ -47,11 +47,17 @@ func TestGatewayServiceRecordUsage_UpstreamZeroOutputClassificationAndBilling(t 
 			require.Equal(t, stream, log.Stream)
 			require.NotNil(t, log.UpstreamRequestID)
 			require.Equal(t, "oneapi-20261123-001", *log.UpstreamRequestID)
-			require.Positive(t, log.TotalCost, "C 类记录成本已发生，照常计费")
-			require.InDelta(t, ctlLog.TotalCost, log.TotalCost, 1e-12)
-			require.InDelta(t, ctlLog.ActualCost, log.ActualCost, 1e-12)
+			require.Zero(t, log.TotalCost, "零输出完成响应免扣用户费")
+			require.Zero(t, log.ActualCost, "零输出完成响应免扣用户费")
+			require.Zero(t, ctlLog.TotalCost)
+			require.Zero(t, ctlLog.ActualCost)
+			require.NotNil(t, log.AccountStatsCost, "必须保留上游成本基数供对账")
+			require.Positive(t, *log.AccountStatsCost)
+			require.NotNil(t, ctlLog.AccountStatsCost)
+			require.InDelta(t, *ctlLog.AccountStatsCost, *log.AccountStatsCost, 1e-12)
 			require.NotNil(t, f.billingRepo.lastCmd)
-			require.InDelta(t, ctl.billingRepo.lastCmd.BalanceCost, f.billingRepo.lastCmd.BalanceCost, 1e-12)
+			require.Zero(t, f.billingRepo.lastCmd.BalanceCost)
+			require.Zero(t, ctl.billingRepo.lastCmd.BalanceCost)
 			require.NotEqual(t, RequestTypeUpstreamZeroOutput, ctlLog.RequestType, "无 upstream_request_id 不得标为 7")
 
 			log.SyncRequestTypeAndLegacyFields()
@@ -190,8 +196,11 @@ func TestOpenAIGatewayServiceRecordUsage_UpstreamZeroOutputPaths(t *testing.T) {
 				}, tc.endpoint, tc.endpoint, false, true)
 				require.Equal(t, RequestTypeUpstreamZeroOutput, log.RequestType)
 				require.Equal(t, tc.stream, log.Stream)
-				require.Positive(t, log.ActualCost)
-				require.Positive(t, billingRepo.lastCmd.BalanceCost)
+				require.Zero(t, log.TotalCost)
+				require.Zero(t, log.ActualCost)
+				require.Zero(t, billingRepo.lastCmd.BalanceCost)
+				require.NotNil(t, log.AccountStatsCost)
+				require.Positive(t, *log.AccountStatsCost)
 			})
 		}
 	})
@@ -321,7 +330,15 @@ func TestUpstreamZeroOutput_AnthropicForwardEndToEnd(t *testing.T) {
 		require.Equal(t, stream, usageRepo.lastLog.Stream)
 		require.NotNil(t, usageRepo.lastLog.UpstreamRequestID)
 		require.Equal(t, "oneapi-anth-zero-1", *usageRepo.lastLog.UpstreamRequestID)
-		require.Positive(t, usageRepo.lastLog.ActualCost)
+		if wantType == RequestTypeClaudeRefusal {
+			require.Positive(t, usageRepo.lastLog.ActualCost)
+		} else {
+			require.Zero(t, usageRepo.lastLog.ActualCost)
+			require.Zero(t, usageRepo.lastLog.TotalCost)
+			require.Zero(t, billingRepo.lastCmd.BalanceCost)
+			require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+			require.Positive(t, *usageRepo.lastLog.AccountStatsCost)
+		}
 	}
 
 	t.Run("anthropic_passthrough_non_stream_zero_output", func(t *testing.T) {
@@ -461,7 +478,10 @@ func TestUpstreamZeroOutput_OpenAIChatAndResponsesCarryUpstreamHeaders(t *testin
 		require.False(t, log.Stream)
 		require.NotNil(t, log.UpstreamRequestID)
 		require.Equal(t, "oneapi-resp-pt-1", *log.UpstreamRequestID)
-		require.Positive(t, log.ActualCost)
+		require.Zero(t, log.ActualCost)
+		require.Zero(t, log.TotalCost)
+		require.NotNil(t, log.AccountStatsCost)
+		require.Positive(t, *log.AccountStatsCost)
 	})
 }
 
@@ -514,7 +534,7 @@ func TestUpstreamZeroOutput_GeminiSafetyAndCountTokensEndToEnd(t *testing.T) {
 		return usageRepo.lastLog
 	}
 
-	t.Run("gemini_non_stream_safety_zero_output_tags_7_and_bills", func(t *testing.T) {
+	t.Run("gemini_non_stream_safety_zero_output_tags_7_and_waives", func(t *testing.T) {
 		log := runGemini(t, "generateContent", false, "application/json", geminiSafetyJSON)
 		require.Equal(t, RequestTypeUpstreamZeroOutput, log.RequestType)
 		require.False(t, log.Stream)
@@ -522,10 +542,13 @@ func TestUpstreamZeroOutput_GeminiSafetyAndCountTokensEndToEnd(t *testing.T) {
 		require.Zero(t, log.OutputTokens)
 		require.NotNil(t, log.UpstreamRequestID)
 		require.Equal(t, "goog-req-safety-1", *log.UpstreamRequestID)
-		require.Positive(t, log.ActualCost)
+		require.Zero(t, log.ActualCost)
+		require.Zero(t, log.TotalCost)
+		require.NotNil(t, log.AccountStatsCost)
+		require.Positive(t, *log.AccountStatsCost)
 	})
 
-	t.Run("gemini_stream_safety_zero_output_tags_7_and_bills", func(t *testing.T) {
+	t.Run("gemini_stream_safety_zero_output_tags_7_and_waives", func(t *testing.T) {
 		log := runGemini(t, "streamGenerateContent", true, "text/event-stream; charset=utf-8", geminiSafetySSE)
 		require.Equal(t, RequestTypeUpstreamZeroOutput, log.RequestType)
 		require.True(t, log.Stream)
@@ -533,7 +556,10 @@ func TestUpstreamZeroOutput_GeminiSafetyAndCountTokensEndToEnd(t *testing.T) {
 		require.Zero(t, log.OutputTokens)
 		require.NotNil(t, log.UpstreamRequestID)
 		require.Equal(t, "goog-req-safety-1", *log.UpstreamRequestID)
-		require.Positive(t, log.ActualCost)
+		require.Zero(t, log.ActualCost)
+		require.Zero(t, log.TotalCost)
+		require.NotNil(t, log.AccountStatsCost)
+		require.Positive(t, *log.AccountStatsCost)
 	})
 
 	t.Run("gemini_count_tokens_not_misclassified_as_7", func(t *testing.T) {

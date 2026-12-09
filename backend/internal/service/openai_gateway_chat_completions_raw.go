@@ -843,7 +843,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			ClientGone: clientGone, Cause: cause, OutputEstimate: tally.EstimateTokens(),
 			ReplaceOutputUpTo: replaceUpTo,
 		})
-		return resultWithUsage()
+		res := resultWithUsage()
+		res.IncompleteStream = !nonBillableUpstreamError
+		return res
 	}
 
 	processLine := func(lineView string, queueDrained bool) bool {

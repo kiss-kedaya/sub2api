@@ -182,9 +182,17 @@ func requireGeminiGoneBilled(t *testing.T, result *ForwardResult, account *Accou
 		Result: result, APIKey: &APIKey{ID: 7}, User: &User{ID: 42}, Account: account,
 	}))
 	want := float64(wantInput)*1e-6 + float64(wantOutput)*2e-6
-	require.Equal(t, 1, repo.calls, "the balance is charged once")
+	require.Equal(t, 1, repo.calls, "the billing command runs once")
 	require.Equal(t, 1, logs.calls, "one usage log")
 	require.NoError(t, repo.lastCtxErr)
+	if result.ClientDisconnect && wantOutput == 0 {
+		require.Zero(t, repo.lastCmd.BalanceCost, "zero-output client disconnect waives user charge")
+		require.Zero(t, logs.lastLog.TotalCost)
+		require.Zero(t, logs.lastLog.ActualCost)
+		require.NotNil(t, logs.lastLog.AccountStatsCost, "upstream cost traceability must remain recorded")
+		require.InDelta(t, want, *logs.lastLog.AccountStatsCost, 1e-12)
+		return
+	}
 	require.InDelta(t, want, repo.lastCmd.BalanceCost, 1e-12)
 	require.InDelta(t, want, logs.lastLog.ActualCost, 1e-12)
 }

@@ -478,6 +478,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnected,
+			IncompleteStream:              terminalEventCount == 0 && !nonBillableUpstreamError,
 			SearchCount:                   searchCounter,
 		}
 	}

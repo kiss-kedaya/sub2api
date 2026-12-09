@@ -519,6 +519,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 			Duration:                 time.Since(startTime),
 			FirstTokenMs:             firstTokenMs,
 			ClientDisconnect:         clientDisconnected || watch.Gone(),
+			IncompleteStream:         !sawMessageStop && !outcome.failed,
 		}
 	}
 

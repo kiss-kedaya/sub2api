@@ -307,6 +307,7 @@ func buildDeepSeekSafety400BillingResult(
 			OutputTokens:         0,
 			CacheReadEstimated:   inputTokens > 0,
 		},
+		PolicyRefusalBilled:      true,
 		NonBillableUpstreamError: false,
 	}
 }

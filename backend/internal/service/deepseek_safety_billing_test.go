@@ -544,9 +544,10 @@ func TestDeepSeekSafetyContentExistsRisk400_FullBillingLedgerAndFallback(t *test
 		groupID := int64(99)
 
 		result := &OpenAIForwardResult{
-			RequestID:    "req_ds_risk_ledger_offpeak",
-			Model:        "deepseek-v4.1-flash",
-			BillingModel: "deepseek-v4.1-flash",
+			RequestID:           "req_ds_risk_ledger_offpeak",
+			Model:               "deepseek-v4.1-flash",
+			BillingModel:        "deepseek-v4.1-flash",
+			PolicyRefusalBilled: true,
 			Usage: OpenAIUsage{
 				InputTokens:          1000,
 				CacheReadInputTokens: 1000,
@@ -645,9 +646,10 @@ func TestDeepSeekSafetyContentExistsRisk400_FullBillingLedgerAndFallback(t *test
 
 		err = svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
 			Result: &OpenAIForwardResult{
-				RequestID:    "req_ds_risk_preauth",
-				Model:        "deepseek-v4.1-flash",
-				BillingModel: "deepseek-v4.1-flash",
+				RequestID:           "req_ds_risk_preauth",
+				Model:               "deepseek-v4.1-flash",
+				BillingModel:        "deepseek-v4.1-flash",
+				PolicyRefusalBilled: true,
 				Usage: OpenAIUsage{
 					InputTokens:          2000,
 					CacheReadInputTokens: 2000,
@@ -704,6 +706,7 @@ func TestDeepSeekSafety400InputTokenExtraction_AnthropicExclusiveAndEstimatedFal
 	})
 	require.Equal(t, 432, res.Usage.InputTokens)
 	require.Equal(t, 432, res.Usage.CacheReadInputTokens)
+	require.True(t, res.PolicyRefusalBilled)
 	require.False(t, res.Stream)
 }
 
