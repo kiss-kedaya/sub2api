@@ -58,7 +58,24 @@ func legacyNormalizeDeepSeekResponsesRequestBody(account *Account, body []byte) 
 		body = stripUnsupportedDeepSeekResponseFormat(body)
 	}
 	if account != nil && account.Platform == PlatformDeepseek && account.UsesNativeCNResponses() {
-		return body
+		var requestBody map[string]any
+		if err := decodeOpenAIJSONUseNumber(body, &requestBody); err != nil {
+			return body
+		}
+		input, exists := requestBody["input"]
+		if !exists {
+			return body
+		}
+		lifted, did := apicompat.LiftResponsesToolOutputMedia(input)
+		if !did {
+			return body
+		}
+		requestBody["input"] = lifted
+		rebuilt, err := marshalOpenAIUpstreamJSON(requestBody)
+		if err != nil {
+			return body
+		}
+		return rebuilt
 	}
 	native := account != nil && account.UsesNativeCNResponses()
 	dedupe := deepSeekDuplicateCallIDRewrite(account, body)
@@ -119,6 +136,13 @@ func legacyNormalizeDeepSeekResponsesRequestBody(account *Account, body []byte) 
 		}
 	}
 	if input, exists := requestBody["input"]; exists && servedByDeepSeek(account, requestBody) {
+		if !native {
+			if lifted, did := apicompat.LiftResponsesToolOutputMedia(input); did {
+				input = lifted
+				requestBody["input"] = input
+				changed = true
+			}
+		}
 		if fixed, did := apicompat.NormalizeResponsesReasoningForDeepSeek(input); did {
 			input = fixed
 			requestBody["input"] = input
@@ -780,6 +804,174 @@ func TestNormalizeDeepSeekResponsesRequestBodyMatchesLegacy(t *testing.T) {
 	}
 }
 
+func (g *probeGen) toolOutputMediaItem() string {
+	switch g.r.Intn(8) {
+	case 0:
+		return g.object(
+			g.member("type", `"message"`),
+			g.member("role", g.pick(`"user"`, `"developer"`, `"system"`)),
+			g.member("content", g.pick(
+				`"hi"`,
+				`[{"type":"input_text","text":"look"},{"type":"input_image","image_url":"data:image/png;base64,AQID"}]`,
+			)),
+		)
+	case 1:
+		return g.object(
+			g.member("type", `"reasoning"`),
+			g.member("id", g.pick(`"rs_1"`, `""`)),
+			g.member("summary", `[]`),
+		)
+	case 2:
+		return g.object(
+			g.member("type", g.pick(`"function_call"`, `"custom_tool_call"`)),
+			g.member("id", g.pick(`"fc_1"`, `"call_1"`)),
+			g.member("call_id", g.callID()),
+			g.member("name", `"view_image"`),
+			g.member("arguments", `"{}"`),
+		)
+	case 3, 4, 5, 6:
+		outputVal := g.pick(
+			`"ok"`,
+			`""`,
+			`"{}"`,
+			`null`,
+			`123`,
+			`true`,
+			`[{"type":"input_text","text":"x"}]`,
+			`[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]`,
+			`[{"type":"input_image","file_id":"file_1"}]`,
+			`[{"type":"input_image","image_url":"   "}]`,
+			`[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]`,
+			`[{"type":"image_url","image_url":{"url":"   "}}]`,
+			`[{"type":"image_url","image_url":{}}]`,
+			`{"content":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}`,
+			`{"type":"input_image","image_url":null,"content":[{"type":"input_image","image_url":"https://example.com/nested.png"}]}`,
+			`"data:image/png;base64,AQID"`,
+			`"data:image/png"`,
+			`"data:text/plain;base64,AQID"`,
+			`" data:image/png;base64,AQID"`,
+			`"done"`,
+			`"[{\"type\":\"input_image\",\"image_url\":\"https://example.com/a.png\"}]"`,
+			`" {\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.png\"}}"`,
+			`"{\"type\":\"input_text\",\"text\":\"ok\"}"`,
+			`"{\"type\":\"input_image\",\"file_id\":\"file_1\"}"`,
+			`"\n{\"type\":\"input_image\",\"image_url\":\"https://example.com/nl.png\"}"`,
+			`"\nplain text"`,
+		)
+		if g.hostile && g.chance(0.2) {
+			outputVal = g.pick(
+				atU(`[{"type":"input_imag@u0065","image_url":"data:image/png;base64,AQID"}]`),
+				atU(`"@u0064ata:image/png;base64,AQID"`),
+				`"data:image\/png;base64,AQID"`,
+				atU(`"[{\"type\":\"image_url\",\"@u0069mage_url\":{\"url\":\"https://example.com/b.png\"}}]"`),
+				atU(`[{"type":"image_url","image_url":{"ur@u006c":"https://example.com/c.png"}}]`),
+			)
+		}
+		typVal := g.pick(
+			`"function_call_output"`,
+			`" custom_tool_call_output "`,
+			`"tool_search_output"`,
+			`"tool_search_call_output"`,
+			`"mcp_tool_call_output"`,
+			`"local_shell_call_output"`,
+		)
+		if g.hostile && g.chance(0.1) {
+			typVal = atU(`"function_call_outp@u0075t"`)
+		}
+		m := []string{g.member("type", typVal)}
+		if g.chance(0.95) {
+			m = append(m, g.member("output", outputVal))
+		}
+		if g.chance(0.9) {
+			m = append(m, g.member("call_id", g.callID()))
+		}
+		return g.object(m...)
+	default:
+		return g.pick(`null`, `42`, `"text"`, `{}`)
+	}
+}
+
+func (g *probeGen) toolOutputMediaBody() string {
+	var m []string
+	m = append(m, g.member("model", g.pick(`"deepseek-v4.1-flash"`, `"DeepSeek-R1"`, `"alias"`, `"gpt-5"`, `""`)))
+	if g.chance(0.9) {
+		n := g.r.Intn(6)
+		items := make([]string, n)
+		for i := range items {
+			items[i] = g.toolOutputMediaItem()
+		}
+		m = append(m, g.member("input", "["+strings.Join(items, g.sep())+"]"))
+	} else {
+		m = append(m, g.member("input", g.pick(`"hi"`, `null`, `{}`)))
+	}
+	if g.chance(0.5) {
+		m = append(m, g.member("store", g.pick(`true`, `false`)), g.member("previous_response_id", `"resp_302"`))
+	}
+	if g.chance(0.4) {
+		if g.hostile {
+			m = append(m, g.member("reasoning", `{"effort":"medium"}`))
+		} else {
+			m = append(m, g.member("reasoning", g.pick(`{"effort":"high","summary":"auto"}`, `{"effort":"medium"}`)))
+		}
+	}
+	if g.chance(0.4) {
+		m = append(m, g.member("opaque", `9007199254740993`))
+	}
+	return g.finish(g.object(m...))
+}
+
+func TestNormalizeDeepSeekResponsesToolOutputMediaMatchesLegacy(t *testing.T) {
+	accounts := map[string]*Account{
+		"nil":               nil,
+		"openai-apikey":     {Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		"openai-oauth":      {Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		"deepseek-chat":     {Platform: PlatformDeepseek, Type: AccountTypeAPIKey},
+		"deepseek-native":   {Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolResponses}},
+		"deepseek-adaptive": {Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolAdaptive}},
+		"kimi-native":       {Platform: PlatformKimi, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolResponses}},
+		"deepseek-url":      {Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://api.deepseek.com/v1"}},
+		"grok":              {Platform: PlatformGrok, Type: AccountTypeAPIKey},
+	}
+	const runs = 10000
+	for _, hostile := range []bool{false, true} {
+		g := &probeGen{r: rand.New(rand.NewSource(302)), hostile: hostile}
+		nativeRewritten, nativeSkipped := 0, 0
+		relayRewritten, relaySkipped := 0, 0
+		for i := 0; i < runs; i++ {
+			doc := g.toolOutputMediaBody()
+			body := []byte(doc)
+			original := append([]byte(nil), body...)
+			for name, account := range accounts {
+				want := legacyNormalizeDeepSeekResponsesRequestBody(account, body)
+				got := normalizeDeepSeekResponsesRequestBody(account, body)
+				require.Equalf(t, string(want), string(got), "hostile=%v account %s body %s", hostile, name, doc)
+				require.Equalf(t, sameBytes(want, body), sameBytes(got, body), "aliasing, hostile=%v account %s body %s", hostile, name, doc)
+				require.Truef(t, bytes.Equal(original, body), "input mutated: %s", doc)
+				if name == "deepseek-native" {
+					if !bytes.Equal(want, body) {
+						nativeRewritten++
+					} else if !responsesBodyMayHaveToolOutputMedia(body) {
+						nativeSkipped++
+					}
+				}
+				if name == "openai-apikey" {
+					if !bytes.Equal(want, body) {
+						relayRewritten++
+					} else {
+						relaySkipped++
+					}
+				}
+			}
+		}
+		t.Logf("hostile=%v nativeRewritten=%d nativeDecodeSkipped=%d relayRewritten=%d relayUntouched=%d of %d",
+			hostile, nativeRewritten, nativeSkipped, relayRewritten, relaySkipped, runs)
+		require.Greater(t, nativeRewritten, runs/5)
+		require.Greater(t, nativeSkipped, runs/10)
+		require.Greater(t, relayRewritten, runs/10)
+		require.Greater(t, relaySkipped, runs/5)
+	}
+}
+
 func jsonSemanticallyEqualBytes(want, got []byte) (bool, error) {
 	if bytes.Equal(want, got) {
 		return true, nil
@@ -963,6 +1155,31 @@ func TestProbesSkipRealisticBodies(t *testing.T) {
 	// OpenAI's own shape (fc_ item id, call_ call id) is not.
 	openai := []byte(`{"input":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"ok"}]}`)
 	require.False(t, responsesBodyMayRewrite(openai, responsesRewriteScope{dedupe: true}))
+
+	// Tool-output media probe: realistic bodies, user images, and file_id outputs skip with zero allocs.
+	require.False(t, responsesBodyMayHaveToolOutputMedia(body))
+	require.False(t, responsesBodyMayRewrite(body, responsesRewriteScope{dedupe: true, reasoning: true, toolOutputMedia: true}))
+	userImage := []byte(`{"model":"deepseek-v4.1-flash","input":[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`)
+	require.False(t, responsesBodyMayHaveToolOutputMedia(userImage))
+	fileIDOutput := []byte(`{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_image","file_id":"file_123"}]}]}`)
+	require.False(t, responsesBodyMayHaveToolOutputMedia(fileIDOutput))
+	toolImage := []byte(`{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`)
+	require.True(t, responsesBodyMayHaveToolOutputMedia(toolImage))
+	require.True(t, responsesBodyMayRewrite(toolImage, responsesRewriteScope{reasoning: true, toolOutputMedia: true}))
+
+	// Zero-allocation check on the native DeepSeek no-op fast path.
+	nativeDS := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolResponses}}
+	minAllocs := func(fn func()) float64 {
+		best := testing.AllocsPerRun(20, fn)
+		for i := 0; i < 4 && best > 0; i++ {
+			if a := testing.AllocsPerRun(20, fn); a < best {
+				best = a
+			}
+		}
+		return best
+	}
+	require.Zero(t, minAllocs(func() { _ = responsesBodyMayHaveToolOutputMedia(body) }))
+	require.Zero(t, minAllocs(func() { _ = normalizeDeepSeekResponsesRequestBody(nativeDS, body) }))
 }
 
 func TestProbesEmptyAndNilBodies(t *testing.T) {
@@ -1017,6 +1234,24 @@ func TestProbesHandOverUnusualBodies(t *testing.T) {
 	hi := `"input":[{"type":"message","role":"user","content":"hi"}]}`
 	require.True(t, responsesBodyMayRewrite([]byte(atU(`{"model":"deepse@u0065k-flash",`+hi)), responsesRewriteScope{reasoning: true}))
 	require.False(t, responsesBodyMayRewrite([]byte(`{"model":"deepseek-flash",`+hi), responsesRewriteScope{reasoning: true}))
+
+	// Escaped keys/values in tool-output media must never be missed by either probe.
+	nativeDS := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolResponses}}
+	for name, doc := range map[string]string{
+		"escaped tool output type":   atU(`{"model":"deepseek-flash","input":[{"type":"function_call_outp@u0075t","call_id":"call_1","output":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`),
+		"escaped output key":         atU(`{"model":"deepseek-flash","input":[{"type":"function_call_output","call_id":"call_1","outp@u0075t":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`),
+		"escaped input_image type":   atU(`{"model":"deepseek-flash","input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_imag@u0065","image_url":"data:image/png;base64,AQID"}]}]}`),
+		"escaped data uri":           atU(`{"model":"deepseek-flash","input":[{"type":"function_call_output","call_id":"call_1","output":"@u0064ata:image/png;base64,AQID"}]}`),
+		"escaped slash data uri":     `{"model":"deepseek-flash","input":[{"type":"function_call_output","call_id":"call_1","output":"data:image\/png;base64,AQID"}]}`,
+		"escaped nested json string": atU(`{"model":"deepseek-flash","input":[{"type":"function_call_output","call_id":"call_1","output":"[{\"type\":\"input_image\",\"@u0069mage_url\":\"https://example.com/a.png\"}]"}]}`),
+		"duplicate output key":       `{"model":"deepseek-flash","input":[{"type":"function_call_output","call_id":"call_1","output":"ok","output":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`,
+	} {
+		b := []byte(doc)
+		require.Truef(t, responsesBodyMayHaveToolOutputMedia(b), name)
+		require.Truef(t, responsesBodyMayRewrite(b, responsesRewriteScope{reasoning: true, toolOutputMedia: true}), name)
+		require.Equalf(t, string(legacyNormalizeDeepSeekResponsesRequestBody(nativeDS, b)), string(normalizeDeepSeekResponsesRequestBody(nativeDS, b)), name)
+		require.Equalf(t, string(legacyNormalizeDeepSeekResponsesRequestBody(relay, b)), string(normalizeDeepSeekResponsesRequestBody(relay, b)), name)
+	}
 }
 
 func TestNormalizeDeepSeekResponsesRequestBodySkipsMissingReasoningSwitches(t *testing.T) {
@@ -1310,6 +1545,9 @@ var probeFuzzResponsesSeeds = []string{
 	`{"input":[[{"type":"x","call_id":"c"}],[{"type":"x","call_id":"c"}]]}`,
 	`{"input":[{"type":"function_call","type":"message","call_id":"call_1"},{"type":"function_call","call_id":"call_1"}]}`,
 	`{"inp\u0075t":[{"type":"function_call","call_id":"call_1"},{"type":"function_call","call_id":"call_1"}]}`,
+	`{"model":"deepseek-v4.1-flash","store":true,"input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`,
+	`{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_output","call_id":"call_1","output":"data:image/png;base64,AQID"}]}`,
+	`{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_output","call_id":"call_1","output":"[{\"type\":\"input_image\",\"image_url\":\"https://example.com/a.png\"}]"}]}`,
 }
 
 func FuzzRewriteInboundCallIDs(f *testing.F) {
@@ -1327,18 +1565,24 @@ func FuzzRewriteInboundCallIDs(f *testing.F) {
 
 func FuzzNormalizeDeepSeekResponsesBody(f *testing.F) {
 	for _, s := range probeFuzzResponsesSeeds {
-		f.Add([]byte(s), false)
-		f.Add([]byte(s), true)
+		f.Add([]byte(s), uint8(0))
+		f.Add([]byte(s), uint8(1))
+		f.Add([]byte(s), uint8(2))
 	}
-	f.Fuzz(func(t *testing.T, body []byte, deepseek bool) {
-		account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
-		if deepseek {
+	f.Fuzz(func(t *testing.T, body []byte, mode uint8) {
+		var account *Account
+		switch mode % 3 {
+		case 0:
+			account = &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+		case 1:
 			account = &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+		default:
+			account = &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": APIProtocolResponses}}
 		}
 		want := legacyNormalizeDeepSeekResponsesRequestBody(account, body)
 		got := normalizeDeepSeekResponsesRequestBody(account, body)
 		if !bytes.Equal(want, got) || sameBytes(want, body) != sameBytes(got, body) {
-			t.Fatalf("body %q: legacy %q, got %q", body, want, got)
+			t.Fatalf("mode=%d body %q: legacy %q, got %q", mode, body, want, got)
 		}
 	})
 }

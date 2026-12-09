@@ -3,7 +3,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -869,8 +871,9 @@ func TestBuildOpenAIResponsesURLForPlatform(t *testing.T) {
 	require.Equal(t, "https://api.kimi.com/coding/v1/responses", buildOpenAIResponsesURLForPlatform(PlatformKimi, "https://api.kimi.com/coding/v1"))
 }
 
-// Native DeepSeek accepts stateful Responses parameters. Preserve the request
-// exactly and let the native upstream validate unsupported or invalid values.
+// Native DeepSeek accepts stateful Responses parameters. Preserve requests
+// without tool-output images byte-for-byte and let the native upstream validate
+// unsupported or invalid values.
 func TestNormalizeDeepSeekResponsesRequestBodyPreservesNativeDeepSeek(t *testing.T) {
 	t.Parallel()
 	for _, protocol := range []string{APIProtocolResponses, APIProtocolAdaptive} {
@@ -887,17 +890,144 @@ func TestNormalizeDeepSeekResponsesRequestBodyPreservesNativeDeepSeek(t *testing
 				{"stateful-stream", `{"model":"deepseek-v4-pro","stream":true,"store":true,"previous_response_id":"resp_123","reasoning":{"effort":"medium","summary":"auto"},"input":"hi"}`},
 				{"omitted-options", `{"model":"deepseek-v4-pro","input":"hi"}`},
 				{"explicit-store-false", `{"model":"deepseek-v4-pro","store":false,"previous_response_id":"resp_123","input":"hi"}`},
-				{"structured-tool-media", `{"model":"alias-without-prefix","store":true,"input":[{"type":"function_call","id":"fc_image","call_id":"call_image","name":"view_image","arguments":"{}"},{"type":"function_call_output","call_id":"call_image","output":[{"type":"input_text","text":"image result"},{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}],"opaque":9007199254740993}`},
+				{"plain-tool-output", `{"model":"deepseek-v4.1-flash","store":true,"input":[{"type":"function_call","id":"fc_shell","call_id":"call_shell","name":"shell","arguments":"{}"},{"type":"function_call_output","call_id":"call_shell","output":"ok"}],"opaque":9007199254740993}`},
+				{"tool-output-file-id", `{"model":"deepseek-v4.1-flash","store":true,"input":[{"type":"function_call","id":"fc_file","call_id":"call_file","name":"view_image","arguments":"{}"},{"type":"function_call_output","call_id":"call_file","output":[{"type":"input_image","file_id":"file_abc123"}]}],"opaque":9007199254740993}`},
+				{"user-content-image", `{"model":"deepseek-v4.1-flash","store":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					body := []byte(tc.body)
 					normalized := normalizeDeepSeekResponsesRequestBody(account, body)
-					require.Equal(t, tc.body, string(normalized), "native parameters and structured tool outputs must remain byte-for-byte intact")
+					require.Equal(t, tc.body, string(normalized), "native parameters and non-tool-media requests must remain byte-for-byte intact")
 					require.Equal(t, tc.body, string(body), "normalization must not mutate the caller's input buffer")
+					require.True(t, len(normalized) == len(body) && &normalized[0] == &body[0], "no-op native path must return original slice")
 				})
 			}
 		})
 	}
+}
+
+// Regression for #302: native DeepSeek /v1/responses must lift image parts out
+// of tool outputs into a following user message (avoiding NewAPI base64 text
+// inflation and model blindness) while keeping store, previous_response_id,
+// reasoning.summary, opaque/duplicate call_ids, and 64-bit integer precision.
+func TestNormalizeDeepSeekResponsesRequestBodyLiftsNativeDeepSeekToolOutputMedia(t *testing.T) {
+	t.Parallel()
+	const imgDataURL = "data:image/png;base64,AQID"
+	for _, protocol := range []string{APIProtocolResponses, APIProtocolAdaptive} {
+		t.Run(protocol, func(t *testing.T) {
+			account := &Account{
+				Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_protocol": protocol},
+			}
+
+			t.Run("structured-tool-media-preserves-native-fields-and-int64", func(t *testing.T) {
+				raw := `{"model":"alias-without-prefix","store":true,"previous_response_id":"resp_opaque_302","reasoning":{"effort":"high","summary":"auto"},"input":[` +
+					`{"type":"function_call","id":"call_00_opaque","call_id":"call_00_opaque","name":"view_image","arguments":"{}"},` +
+					`{"type":"function_call_output","call_id":"call_00_opaque","output":[{"type":"input_text","text":"image result"},{"type":"input_image","image_url":"` + imgDataURL + `"}]}],` +
+					`"opaque":9007199254740993}`
+				body := []byte(raw)
+				original := append([]byte(nil), body...)
+
+				normalized := normalizeDeepSeekResponsesRequestBody(account, body)
+				require.Equal(t, original, body, "must not mutate caller input buffer")
+
+				require.True(t, gjson.GetBytes(normalized, "store").Bool())
+				require.Equal(t, "resp_opaque_302", gjson.GetBytes(normalized, "previous_response_id").String())
+				require.Equal(t, "auto", gjson.GetBytes(normalized, "reasoning.summary").String())
+				require.Equal(t, "high", gjson.GetBytes(normalized, "reasoning.effort").String())
+				require.Equal(t, "9007199254740993", gjson.GetBytes(normalized, "opaque").Raw)
+
+				items := gjson.GetBytes(normalized, "input").Array()
+				require.Len(t, items, 3)
+				require.Equal(t, "call_00_opaque", items[0].Get("id").String())
+				require.Equal(t, "call_00_opaque", items[0].Get("call_id").String())
+				require.Equal(t, "function_call_output", items[1].Get("type").String())
+				require.Equal(t, "call_00_opaque", items[1].Get("call_id").String())
+				require.Equal(t, gjson.String, items[1].Get("output").Type)
+				require.NotContains(t, items[1].Get("output").String(), imgDataURL)
+				require.Contains(t, items[1].Get("output").String(), "image result")
+
+				require.Equal(t, "message", items[2].Get("type").String())
+				require.Equal(t, "user", items[2].Get("role").String())
+				require.Equal(t, "input_text", items[2].Get("content.0.type").String())
+				require.Contains(t, items[2].Get("content.0.text").String(), "call_00_opaque")
+				require.Equal(t, "input_image", items[2].Get("content.1.type").String())
+				require.Equal(t, imgDataURL, items[2].Get("content.1.image_url").String())
+
+				// Second call must be strictly idempotent and take the zero-copy no-op path.
+				second := normalizeDeepSeekResponsesRequestBody(account, normalized)
+				require.Equal(t, string(normalized), string(second))
+				require.True(t, len(second) == len(normalized) && &second[0] == &normalized[0], "second pass must be a no-op returning the same slice")
+			})
+
+			t.Run("nested-json-string-and-data-uri-and-unicode-escapes", func(t *testing.T) {
+				cases := []struct {
+					name string
+					raw  string
+					want string
+				}{
+					{
+						name: "raw-data-uri-string",
+						raw:  `{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_output","call_id":"call_raw","output":"data:image/png;base64,AQID"}]}`,
+						want: "data:image/png;base64,AQID",
+					},
+					{
+						name: "nested-json-string",
+						raw:  `{"model":"deepseek-v4.1-flash","input":[{"type":"custom_tool_call_output","call_id":"call_nested","output":"[{\"type\":\"input_image\",\"image_url\":\"https://example.com/a.png\"}]"}]}`,
+						want: "https://example.com/a.png",
+					},
+					{
+						name: "unicode-escaped-type-and-image",
+						raw:  strings.ReplaceAll(`{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_outp@u0075t","call_id":"call_esc","output":[{"type":"input_imag@u0065","image_url":"data:image/png;base64,AQID"}]}]}`, "@u", `\u`),
+						want: "data:image/png;base64,AQID",
+					},
+					{
+						name: "unicode-escaped-data-uri-prefix",
+						raw:  strings.ReplaceAll(`{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_output","call_id":"call_d_esc","output":"@u0064ata:image/png;base64,AQID"}]}`, "@u", `\u`),
+						want: "data:image/png;base64,AQID",
+					},
+					{
+						name: "unicode-escaped-nested-json-string",
+						raw:  strings.ReplaceAll(`{"model":"deepseek-v4.1-flash","input":[{"type":"function_call_output","call_id":"call_n_esc","output":"[{\"type\":\"image_url\",\"@u0069mage_url\":{\"url\":\"https://example.com/b.png\"}}]"}]}`, "@u", `\u`),
+						want: "https://example.com/b.png",
+					},
+				}
+				for _, tc := range cases {
+					t.Run(tc.name, func(t *testing.T) {
+						body := []byte(tc.raw)
+						require.True(t, responsesBodyMayHaveToolOutputMedia(body), "fast probe must not miss %s", tc.name)
+						out := normalizeDeepSeekResponsesRequestBody(account, body)
+						require.False(t, bytes.Equal(body, out), "expected tool output media to be lifted")
+						items := gjson.GetBytes(out, "input").Array()
+						require.Len(t, items, 2)
+						require.Equal(t, "message", items[1].Get("type").String())
+						require.Equal(t, "user", items[1].Get("role").String())
+						require.Equal(t, tc.want, items[1].Get("content.1.image_url").String())
+						// Idempotency check.
+						again := normalizeDeepSeekResponsesRequestBody(account, out)
+						require.Equal(t, string(out), string(again))
+					})
+				}
+			})
+		})
+	}
+
+	t.Run("non-native-openai-relay-lifts-deepseek-but-preserves-gpt5", func(t *testing.T) {
+		relay := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		dsBody := []byte(`{"model":"deepseek-v4.1-flash","input":[{"type":"reasoning","id":"rs_1","summary":[]},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"view_image","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`)
+		dsOut := normalizeDeepSeekResponsesRequestBody(relay, dsBody)
+		dsItems := gjson.GetBytes(dsOut, "input").Array()
+		require.Len(t, dsItems, 4)
+		require.Equal(t, "message", dsItems[3].Get("type").String())
+		require.Equal(t, "user", dsItems[3].Get("role").String())
+		require.Equal(t, imgDataURL, dsItems[3].Get("content.1.image_url").String())
+
+		// Non-DeepSeek models on OpenAI accounts must remain byte-for-byte untouched.
+		gptBody := []byte(`{"model":"gpt-5","input":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"view_image","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"data:image/png;base64,AQID"}]}]}`)
+		gptOut := normalizeDeepSeekResponsesRequestBody(relay, gptBody)
+		require.Equal(t, string(gptBody), string(gptOut))
+		require.True(t, len(gptOut) == len(gptBody) && &gptOut[0] == &gptBody[0])
+	})
 }
 
 func TestNormalizeDeepSeekResponsesRequestBodyKeepsOtherProtocolBehavior(t *testing.T) {
