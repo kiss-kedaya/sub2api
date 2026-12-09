@@ -543,6 +543,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	pendingLines := make([]rawCCPendingLine, 0, 8)
 	pendingLinesBytes := 0
 	rawCCOutputReady := false
+	rawCCTerminalReady := false
 	writeBuf := make([]byte, 0, 512)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
@@ -700,7 +701,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if clientDisconnected {
 			return
 		}
-		if !clientOutputStarted && (!rawCCOutputReady || !refusalDetector.ShouldReleaseClientOutput()) {
+		if !clientOutputStarted && (!(rawCCOutputReady || rawCCTerminalReady) || !refusalDetector.ShouldReleaseClientOutput()) {
 			if pendingLinesBytes+len(line)+1 > openAIFirstOutputStageMaxBytes {
 				pendingLines = pendingLines[:0]
 				pendingLinesBytes = 0
@@ -912,6 +913,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			if trimmedPayload == "[DONE]" {
 				completeDataLine = true
 				terminal.ObserveDataLine(trimmedPayload)
+				if !refusalDetector.IsSilentRefusal() {
+					rawCCTerminalReady = true
+				}
 				lineOutcome = rawCCLineOutcome{
 					expectsTerminal: true,
 					sawCompleted:    true,
@@ -919,6 +923,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			} else {
 				root := gjson.Parse(payload)
 				terminal.ObserveRoot(root, trimmedPayload)
+				if terminal.Terminated() && !refusalDetector.IsSilentRefusal() {
+					rawCCTerminalReady = true
+				}
 				rootType := root.Get("type").String()
 				validJSON := false
 				validJSONChecked := false

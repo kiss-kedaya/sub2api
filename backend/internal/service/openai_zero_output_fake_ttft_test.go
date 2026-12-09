@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -426,6 +427,91 @@ func TestStreamRawChatCompletions_KeepaliveAndWhitespaceDoNotLockOutputOrFakeTTF
 		require.NotNil(t, res.FirstTokenMs)
 		require.Contains(t, rec.Body.String(), `"data":"AQ=="`)
 	})
+
+	t.Run("content_filter_terminal_releases_before_eof_without_ttft", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+		pr, pw := io.Pipe()
+		flushedCh := make(chan struct{})
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			defer func() { _ = pw.Close() }()
+			_, _ = io.WriteString(pw, "data: {\"id\":\"chat_cf\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n")
+			_, _ = io.WriteString(pw, "data: {\"id\":\"chat_cf\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n")
+			_, _ = io.WriteString(pw, "data: [DONE]\n\n")
+			// Keep body open until caller observes immediate delivery (or timeout).
+			select {
+			case <-flushedCh:
+			case <-time.After(2 * time.Second):
+			}
+		}()
+
+		rec := &syncTestResponseRecorder{ResponseRecorder: httptest.NewRecorder()}
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}
+		svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		acc := &Account{ID: 101, Name: "raw-cc-test", Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		done := make(chan struct{})
+		var (
+			res *OpenAIForwardResult
+			err error
+		)
+		go func() {
+			defer close(done)
+			res, err = svc.streamRawChatCompletions(c, resp, acc, "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), len(body))
+		}()
+
+		require.Eventually(t, func() bool {
+			return strings.Contains(rec.bodyString(), "data: [DONE]")
+		}, time.Second, 10*time.Millisecond, "content_filter terminal completion and [DONE] must flush before upstream EOF")
+		close(flushedCh)
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("streamRawChatCompletions did not finish")
+		}
+		<-writerDone
+
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Nil(t, res.FirstTokenMs, "empty content_filter terminal completion must not fabricate TTFT")
+		require.Contains(t, rec.bodyString(), `"finish_reason":"content_filter"`)
+	})
+
+	t.Run("silent_refusal_empty_stop_still_stays_buffered_for_failover", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"` + strings.Repeat("a", openAISilentRefusalMinRequestBodyBytes) + `"}],"stream":true}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+
+		upstreamWire := strings.Join([]string{
+			`data: {"id":"chat_sr","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`,
+			"",
+			`data: {"id":"chat_sr","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			"",
+			`data: [DONE]`,
+			"",
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(upstreamWire)),
+		}
+		svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+		acc := &Account{ID: 101, Name: "raw-cc-test", Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		_, err := svc.streamRawChatCompletions(c, resp, acc, "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, nil, time.Now(), len(body))
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr, "empty finish_reason=stop silent refusal must still fail over")
+		require.Empty(t, rec.Body.String())
+	})
 }
 
 func TestClearOpsUpstreamStatusCode(t *testing.T) {
@@ -455,4 +541,39 @@ func TestClearOpsUpstreamStatusCode(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, events, 1)
 	require.Equal(t, http.StatusTooManyRequests, events[0].UpstreamStatusCode)
+}
+
+type syncTestResponseRecorder struct {
+	*httptest.ResponseRecorder
+	mu sync.Mutex
+}
+
+func (r *syncTestResponseRecorder) Write(b []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ResponseRecorder.Write(b)
+}
+
+func (r *syncTestResponseRecorder) WriteString(s string) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ResponseRecorder.WriteString(s)
+}
+
+func (r *syncTestResponseRecorder) WriteHeader(code int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ResponseRecorder.WriteHeader(code)
+}
+
+func (r *syncTestResponseRecorder) Flush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ResponseRecorder.Flush()
+}
+
+func (r *syncTestResponseRecorder) bodyString() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ResponseRecorder.Body.String()
 }

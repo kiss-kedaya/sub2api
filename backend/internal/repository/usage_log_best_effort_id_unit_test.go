@@ -161,3 +161,38 @@ func TestExecUsageLogInsertNoResult_ConflictReturnsZeroNoError(t *testing.T) {
 	require.Zero(t, id)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestUsageLogRepositoryFlushBestEffortBatch_IncompleteReturningScanRecoversNonBlankAndPropagatesNullErr(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	db, mock := newSQLMock(t)
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	repo.clock = func() time.Time { return now }
+
+	logNonBlank := &service.UsageLog{UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: "req-partial-scan", Model: "gpt-5.4", CreatedAt: now}
+	logNullReq := &service.UsageLog{UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: "", Model: "gpt-5.4", CreatedAt: now}
+
+	// Simulate Postgres returning one row before rows.Next encounters a row error.
+	rows := sqlmock.NewRows([]string{"id", "request_id", "api_key_id"}).
+		AddRow(int64(801), "req-partial-scan", int64(2)).
+		AddRow(int64(802), nil, int64(2)).
+		RowError(1, errors.New("connection reset mid-returning"))
+	mock.ExpectQuery(`(?s)INSERT INTO usage_logs`).WillReturnRows(rows)
+
+	// Nonblank request_id must run idempotent single-row fallback (no caching of
+	// unconfirmed batch state); NULL request_id must NOT replay and must return err.
+	mock.ExpectQuery(`(?s)INSERT INTO usage_logs`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"})) // conflict if batch committed
+
+	chNonBlank := make(chan error, 1)
+	chNullReq := make(chan error, 1)
+	repo.flushBestEffortBatch(db, []usageLogBestEffortRequest{
+		{log: logNonBlank, prepared: prepareUsageLogInsert(logNonBlank), apiKeyID: 2, resultCh: chNonBlank},
+		{log: logNullReq, prepared: prepareUsageLogInsert(logNullReq), apiKeyID: 2, resultCh: chNullReq},
+	})
+
+	require.NoError(t, <-chNonBlank)
+	require.Equal(t, int64(801), logNonBlank.ID)
+	require.ErrorContains(t, <-chNullReq, "connection reset mid-returning")
+	require.Zero(t, logNullReq.ID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
