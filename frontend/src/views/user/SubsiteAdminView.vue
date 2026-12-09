@@ -3581,7 +3581,6 @@
                 <UInput
                   v-model="groupForm.image_rate_multiplier_input"
                   type="number"
-                  :min="editingGroupImageFloor"
                   step="any"
                   class="min-w-0 flex-1"
                   :placeholder="t('subsiteAdmin.pricing.imageConfig.ratePlaceholder', { floor: editingGroupImageFloor })"
@@ -5817,7 +5816,7 @@ const groupImageRateError = computed(() => {
   if (raw === '' || raw === initialGroupImageRateInput.value) return ''
   const val = Number(raw)
   const floor = editingGroupImageFloor.value
-  if (!Number.isFinite(val) || val <= 0 || val < floor - 1e-9) {
+  if (!Number.isFinite(val) || val <= 0 || val < floor - 1e-9 || val > 999999) {
     return t('subsiteAdmin.pricing.imageConfig.rateOutOfBounds', {
       floor,
     })
@@ -5845,6 +5844,7 @@ const effectivePreviewImageMultiplier = computed(() => {
 })
 
 const editingGroupImageSpreadDelta = computed(() => {
+  if (editingGroupImageFloor.value <= 0) return 0
   const raw = String(groupForm.image_rate_multiplier_input ?? '').trim()
   if (raw === '') return 0
   const parsed = Number(raw)

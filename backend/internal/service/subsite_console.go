@@ -1114,16 +1114,18 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		return nil, imgErr
 	}
 	cfg := &SubsiteGroupConfig{
-		SubsiteID:            subsite.ID,
-		GroupID:              groupID,
-		Enabled:              input.Enabled,
-		DisplayName:          SanitizeSubsitePlainText(input.DisplayName, 120),
-		Description:          resolvedDesc,
-		HideDescription:      resolvedHide,
-		RateMultiplier:       input.RateMultiplier,
-		AllowImageGeneration: resolvedAllowImage,
-		ImageRateMultiplier:  resolvedImageRate,
-		SortOrder:            input.SortOrder,
+		SubsiteID:               subsite.ID,
+		GroupID:                 groupID,
+		Enabled:                 input.Enabled,
+		DisplayName:             SanitizeSubsitePlainText(input.DisplayName, 120),
+		Description:             resolvedDesc,
+		HideDescription:         resolvedHide,
+		RateMultiplier:          input.RateMultiplier,
+		AllowImageGeneration:    resolvedAllowImage,
+		ImageRateMultiplier:     resolvedImageRate,
+		AllowImageGenerationSet: input.AllowImageGenerationSet,
+		ImageRateMultiplierSet:  input.ImageRateMultiplierSet,
+		SortOrder:               input.SortOrder,
 	}
 
 	if existingByGroup != nil && s.groupPriceChangeNotifier != nil {
@@ -1341,16 +1343,18 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 			return imgErr
 		}
 		cfg := &SubsiteGroupConfig{
-			SubsiteID:            subsite.ID,
-			GroupID:              item.GroupID,
-			Enabled:              item.Enabled,
-			DisplayName:          SanitizeSubsitePlainText(item.DisplayName, 120),
-			Description:          resolvedDesc,
-			HideDescription:      resolvedHide,
-			RateMultiplier:       item.RateMultiplier,
-			AllowImageGeneration: resolvedAllowImage,
-			ImageRateMultiplier:  resolvedImageRate,
-			SortOrder:            item.SortOrder,
+			SubsiteID:               subsite.ID,
+			GroupID:                 item.GroupID,
+			Enabled:                 item.Enabled,
+			DisplayName:             SanitizeSubsitePlainText(item.DisplayName, 120),
+			Description:             resolvedDesc,
+			HideDescription:         resolvedHide,
+			RateMultiplier:          item.RateMultiplier,
+			AllowImageGeneration:    resolvedAllowImage,
+			ImageRateMultiplier:     resolvedImageRate,
+			AllowImageGenerationSet: item.AllowImageGenerationSet,
+			ImageRateMultiplierSet:  item.ImageRateMultiplierSet,
+			SortOrder:               item.SortOrder,
 		}
 		cfgs = append(cfgs, cfg)
 		if hasExistingSnapshot && s.groupPriceChangeNotifier != nil {

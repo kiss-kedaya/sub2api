@@ -1316,6 +1316,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				payload = s.ReplaceModelInBody(payload, model)
 			}
 			if isResponseCreate {
+				if apiKey := getAPIKeyFromContext(c); apiKey != nil && !GroupAllowsImageGenerationLatest(ctx, apiKey.Group) {
+					if IsExplicitImageGenerationIntent(nil, "/v1/responses", model, payload) ||
+						IsExplicitImageGenerationIntent(nil, "/v1/responses", requestModelForThisFrame, payload) {
+						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, ImageGenerationPermissionMessage(), nil)
+					}
+				}
 				payload = s.prepareDeepSeekNativeReasoningReplay(c, account, payload)
 			}
 			out, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, model, payload)

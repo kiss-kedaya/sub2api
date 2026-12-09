@@ -286,7 +286,7 @@ func apiKeyQueueRevokedCapability(latest *service.APIKey, permissions service.AP
 	if permissions.Capabilities&service.APIKeyQueueCapabilityLive != 0 && !group.AllowLive {
 		return infraerrors.Forbidden("LIVE_NOT_ALLOWED", "Live is not enabled for this group")
 	}
-	if permissions.Capabilities&service.APIKeyQueueCapabilityImageGeneration != 0 && !service.GroupAllowsImageGeneration(group) {
+	if permissions.Capabilities&service.APIKeyQueueCapabilityImageGeneration != 0 && len(latest.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(group) {
 		return infraerrors.Forbidden("IMAGE_GENERATION_NOT_ALLOWED", service.ImageGenerationPermissionMessage())
 	}
 	return nil

@@ -422,11 +422,15 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 	return snap, nil
 }
 
+func (s *SubsiteService) distGroupsCacheKeyForGen(gen uint64) string {
+	return fmt.Sprintf("dist_groups:%d", gen)
+}
+
 func (s *SubsiteService) getDistributableGroupsCachedOnly() (map[int64]SubsiteDistributableGroup, bool) {
 	if s == nil || s.distGroupsCache == nil {
 		return nil, false
 	}
-	cached, hit := s.distGroupsCache.Get("dist_groups")
+	cached, hit := s.distGroupsCache.Get(s.distGroupsCacheKeyForGen(s.pricingCacheGen.Load()))
 	if !hit {
 		return nil, false
 	}
@@ -441,11 +445,16 @@ func (s *SubsiteService) loadDistributableGroupsMap(ctx context.Context) (map[in
 	if s == nil || s.repo == nil {
 		return nil, nil
 	}
-	if m, hit := s.getDistributableGroupsCachedOnly(); hit {
-		return m, nil
+	gen := s.pricingCacheGen.Load()
+	cacheKey := s.distGroupsCacheKeyForGen(gen)
+	if s.distGroupsCache != nil {
+		if cached, hit := s.distGroupsCache.Get(cacheKey); hit {
+			if m, ok := cached.(map[int64]SubsiteDistributableGroup); ok {
+				return m, nil
+			}
+		}
 	}
-	val, err, _ := s.sf.Do("dist_groups", func() (any, error) {
-		gen := s.pricingCacheGen.Load()
+	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		list, repoErr := s.repo.ListDistributableGroups(sfCtx)
@@ -457,7 +466,7 @@ func (s *SubsiteService) loadDistributableGroupsMap(ctx context.Context) (map[in
 			m[g.ID] = g
 		}
 		if s.distGroupsCache != nil && s.pricingCacheGen.Load() == gen {
-			s.distGroupsCache.Set("dist_groups", m, subsitePricingCachePositiveTTL)
+			s.distGroupsCache.Set(cacheKey, m, subsitePricingCachePositiveTTL)
 		}
 		return m, nil
 	})

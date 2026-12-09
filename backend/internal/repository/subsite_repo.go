@@ -1265,7 +1265,11 @@ func scanSubsiteGroupConfigRow(scanner interface{ Scan(...any) error }) (service
 }
 
 func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.SubsiteGroupConfig) error {
-	return r.db.QueryRowContext(ctx,
+	var (
+		allowImage sql.NullBool
+		imageRate  sql.NullFloat64
+	)
+	if err := r.db.QueryRowContext(ctx,
 		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, sort_order)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
@@ -1274,13 +1278,29 @@ func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.
 		     description = EXCLUDED.description,
 		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
-		     allow_image_generation = EXCLUDED.allow_image_generation,
-		     image_rate_multiplier = EXCLUDED.image_rate_multiplier,
+		     allow_image_generation = CASE WHEN $11::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
+		     image_rate_multiplier = CASE WHEN $12::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
-		 RETURNING id, created_at, updated_at`,
+		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier`,
 		cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, cfg.SortOrder,
-	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt)
+		cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet,
+	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate); err != nil {
+		return err
+	}
+	if allowImage.Valid {
+		v := allowImage.Bool
+		cfg.AllowImageGeneration = &v
+	} else {
+		cfg.AllowImageGeneration = nil
+	}
+	if imageRate.Valid {
+		v := imageRate.Float64
+		cfg.ImageRateMultiplier = &v
+	} else {
+		cfg.ImageRateMultiplier = nil
+	}
+	return nil
 }
 
 // UpsertGroupDisplay atomically updates only the specified display metadata fields
@@ -1339,11 +1359,11 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 		     description = EXCLUDED.description,
 		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
-		     allow_image_generation = EXCLUDED.allow_image_generation,
-		     image_rate_multiplier = EXCLUDED.image_rate_multiplier,
+		     allow_image_generation = CASE WHEN $11::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
+		     image_rate_multiplier = CASE WHEN $12::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
-		 RETURNING id, created_at, updated_at`,
+		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier`,
 	)
 	if err != nil {
 		return err
@@ -1351,10 +1371,27 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 	defer func() { _ = stmt.Close() }()
 
 	for _, cfg := range cfgs {
+		var (
+			allowImage sql.NullBool
+			imageRate  sql.NullFloat64
+		)
 		if err := stmt.QueryRowContext(ctx,
 			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, cfg.SortOrder,
-		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt); err != nil {
+			cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet,
+		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate); err != nil {
 			return err
+		}
+		if allowImage.Valid {
+			v := allowImage.Bool
+			cfg.AllowImageGeneration = &v
+		} else {
+			cfg.AllowImageGeneration = nil
+		}
+		if imageRate.Valid {
+			v := imageRate.Float64
+			cfg.ImageRateMultiplier = &v
+		} else {
+			cfg.ImageRateMultiplier = nil
 		}
 	}
 	return tx.Commit()
