@@ -305,7 +305,9 @@ func TestGetAvailableGroupsReturnsTenantIsolatedSubsiteRateSignals(t *testing.T)
 
 	byID := make(map[int64]map[string]any, len(body.Data))
 	for _, item := range body.Data {
-		byID[int64(item["id"].(float64))] = item
+		idFloat, ok := item["id"].(float64)
+		require.True(t, ok, "group item id must be a JSON number")
+		byID[int64(idFloat)] = item
 	}
 
 	// Group 1 (distributed): shows subsite retail rate change 1.5 -> 1.8, never wholesale 0.8 -> 1.0.

@@ -237,7 +237,7 @@ const parsedRateMultiplier = computed<number | null>(() => {
 const rateMultiplierError = computed<string>(() => {
   if (!form.applyRateMultiplier) return ''
   const val = parsedRateMultiplier.value
-  if (val === null || val <= 0 || val > 999999) {
+  if (val === null || val < 0.0001 || val > 999999) {
     return t('subsiteAdmin.selfOperated.accounts.batchEditInvalidInput')
   }
   return ''
@@ -251,7 +251,7 @@ async function handleSubmit() {
   const updates: BatchSelfOperatedAccountUpdates = {}
   if (form.applyRateMultiplier) {
     const rate = parsedRateMultiplier.value
-    if (rate === null || rate <= 0 || rate > 999999) {
+    if (rate === null || rate < 0.0001 || rate > 999999) {
       appStore.showError(t('subsiteAdmin.selfOperated.accounts.batchEditInvalidInput'))
       return
     }

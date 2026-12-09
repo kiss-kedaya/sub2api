@@ -931,7 +931,7 @@ const parsedGroupRateMultiplier = computed<number | null>(() => {
 
 const groupRateError = computed<string>(() => {
   const val = parsedGroupRateMultiplier.value
-  if (val === null || val <= 0 || val > 999999) {
+  if (val === null || val < 0.0001 || val > 999999) {
     return t('subsiteAdmin.selfOperated.groups.invalidInput')
   }
   return ''
@@ -1262,7 +1262,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
 async function handleSaveGroup() {
   if (props.readOnly) return
   const rateMultiplier = parsedGroupRateMultiplier.value
-  if (!groupForm.name.trim() || !groupForm.platform || rateMultiplier === null || rateMultiplier <= 0 || rateMultiplier > 999999) {
+  if (!groupForm.name.trim() || !groupForm.platform || rateMultiplier === null || rateMultiplier < 0.0001 || rateMultiplier > 999999) {
     appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
     return
   }

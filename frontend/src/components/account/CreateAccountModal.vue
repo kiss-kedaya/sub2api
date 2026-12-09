@@ -2686,7 +2686,7 @@
           variant="soft"
           icon="i-lucide-play"
           type="button"
-          :disabled="submitting"
+          :disabled="submitting || Boolean(createAccountRateMultiplierError)"
           :loading="submitting && pendingSaveAndTest"
           data-testid="create-account-save-and-test"
           @click="handleSaveAndTestClick"
@@ -2699,7 +2699,7 @@
           variant="solid"
           type="submit"
           form="create-account-form"
-          :disabled="submitting"
+          :disabled="submitting || Boolean(createAccountRateMultiplierError)"
           data-tour="account-form-submit" :loading="submitting && !pendingSaveAndTest"
         >
           {{
@@ -4956,6 +4956,13 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  const parsedRate = parsedCreateAccountRateMultiplier.value
+  if (parsedRate === null || parsedRate < 0 || parsedRate > 999999) {
+    appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
+    return
+  }
+  form.rate_multiplier = parsedRate
+
   // For OAuth-based type, handle OAuth flow (goes to step 2)
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {
