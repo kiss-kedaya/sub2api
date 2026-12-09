@@ -81,6 +81,17 @@ func (f openAISSEDataFrame) deltaNonEmpty() bool {
 	return d.Exists() && d.String() != ""
 }
 
+func (f openAISSEDataFrame) deltaHasNonWhitespace() bool {
+	switch f.deltaState {
+	case sseDeltaPlainString:
+		return strings.TrimSpace(f.deltaStr) != ""
+	case sseDeltaAbsent:
+		return false
+	}
+	d := f.root.Get("delta")
+	return d.Exists() && strings.TrimSpace(d.String()) != ""
+}
+
 func (f openAISSEDataFrame) outputIndexInt() int {
 	if f.hasPlainOutputIndex {
 		return f.outputIndex

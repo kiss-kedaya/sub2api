@@ -1550,11 +1550,113 @@ func openAIStreamClientOutputStarted(c *gin.Context, localStarted bool) bool {
 
 func openAIStreamEventIsPreamble(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
-	case "response.created", "response.queued", "response.in_progress", "response.metadata":
+	case "response.created", "response.queued", "response.in_progress", "response.metadata",
+		"codex.client.keepalive", "keepalive", "ping", "response.audio.done":
 		return true
 	default:
 		return false
 	}
+}
+
+func openAIStreamEventIsTextLikeDelta(eventType string) bool {
+	switch eventType {
+	case "response.output_text.delta",
+		"response.reasoning_summary_text.delta",
+		"response.reasoning_text.delta",
+		"response.refusal.delta",
+		"response.audio_transcript.delta":
+		return true
+	default:
+		return false
+	}
+}
+
+// isOpenAIAudioDeltaSilentOrEmpty reports whether a base64-encoded audio delta
+// is empty/whitespace or decodes exclusively to zero-byte silence (0x00).
+// Decodes in 4-symbol quanta on the stack with zero heap allocations and stops
+// at the first non-zero byte so real audio frames return in O(1).
+func isOpenAIAudioDeltaSilentOrEmpty(delta string) bool {
+	var q [4]byte
+	qLen := 0
+	totalSymbols := 0
+	padCount := 0
+	for i := 0; i < len(delta); i++ {
+		c := delta[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		if c == '=' {
+			padCount++
+			if padCount > 2 {
+				return false
+			}
+			continue
+		}
+		if padCount > 0 {
+			return false
+		}
+		var v byte
+		switch {
+		case c >= 'A' && c <= 'Z':
+			v = c - 'A'
+		case c >= 'a' && c <= 'z':
+			v = c - 'a' + 26
+		case c >= '0' && c <= '9':
+			v = c - '0' + 52
+		case c == '+' || c == '-':
+			v = 62
+		case c == '/' || c == '_':
+			v = 63
+		default:
+			return false
+		}
+		q[qLen] = v
+		qLen++
+		totalSymbols++
+		if qLen == 4 {
+			if (q[0] | q[1] | q[2] | q[3]) != 0 {
+				return false
+			}
+			qLen = 0
+		}
+	}
+	if totalSymbols == 0 {
+		return padCount == 0
+	}
+	switch qLen {
+	case 0:
+		return padCount == 0
+	case 2:
+		if padCount != 0 && padCount != 2 {
+			return false
+		}
+		return ((q[0] << 2) | (q[1] >> 4)) == 0
+	case 3:
+		if padCount != 0 && padCount != 1 {
+			return false
+		}
+		return ((q[0]<<2)|(q[1]>>4)) == 0 && ((q[1]<<4)|(q[2]>>2)) == 0
+	default:
+		return false
+	}
+}
+
+func openAIStreamAudioDeltaHasOutput(frame openAISSEDataFrame) bool {
+	switch frame.deltaState {
+	case sseDeltaPlainString:
+		return !isOpenAIAudioDeltaSilentOrEmpty(frame.deltaStr)
+	case sseDeltaAbsent:
+		return false
+	}
+	d := frame.root.Get("delta")
+	if !d.Exists() {
+		return false
+	}
+	if d.Type == gjson.String {
+		return !isOpenAIAudioDeltaSilentOrEmpty(d.Str)
+	}
+	s := d.String()
+	return strings.TrimSpace(s) != "" && !isOpenAIAudioDeltaSilentOrEmpty(s)
 }
 
 func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) bool {
@@ -1644,7 +1746,9 @@ func openAIStreamAddedFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 
 func openAIStreamDataStartsClientOutput(data, eventType string) bool {
 	frame := parseOpenAISSEDataFrame([]byte(data), "")
-	frame.eventType = strings.TrimSpace(eventType)
+	if eventType = strings.TrimSpace(eventType); eventType != "" {
+		frame.eventType = eventType
+	}
 	return openAIStreamFrameStartsClientOutput(frame)
 }
 
@@ -1665,6 +1769,17 @@ func openAIStreamFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 		return !openAIStreamFailedEventShouldFailover(payload, extractOpenAISSEErrorMessage(payload))
 	case "response.output_item.added", "response.content_part.added", "response.reasoning_summary_part.added":
 		return openAIStreamAddedFrameStartsClientOutput(frame)
+	case "response.audio.delta":
+		if !frame.validJSON {
+			return true
+		}
+		return openAIStreamAudioDeltaHasOutput(frame)
+	}
+	if openAIStreamEventIsTextLikeDelta(frame.eventType) {
+		if !frame.validJSON {
+			return true
+		}
+		return frame.deltaHasNonWhitespace()
 	}
 	return !openAIStreamEventIsPreamble(frame.eventType)
 }
@@ -1698,6 +1813,12 @@ func openAIStreamFrameStartsVisibleOutput(frame openAISSEDataFrame) bool {
 		return false
 	}
 	eventType := frame.eventType
+	if eventType == "response.audio.delta" {
+		return openAIStreamAudioDeltaHasOutput(frame)
+	}
+	if openAIStreamEventIsTextLikeDelta(eventType) {
+		return frame.deltaHasNonWhitespace()
+	}
 	if strings.HasSuffix(eventType, ".delta") {
 		return frame.deltaNonEmpty()
 	}
@@ -1730,25 +1851,16 @@ func openAIStreamFrameStartsVisibleOutput(frame openAISSEDataFrame) bool {
 }
 
 // openAIStreamDataStartsSemanticTTFT 保留 900194fab 之前的 first_token_ms
-// 口径：跳过 Responses preamble 后，首个语义 SSE 事件即视为首 token。
+// 口径：跳过 Responses preamble、保活心跳、静音音频及纯空白文本 delta 后，
+// 首个语义 SSE 事件即视为首 token。
 func openAIStreamDataStartsSemanticTTFT(data, eventType string) bool {
-	trimmed := strings.TrimSpace(data)
-	if trimmed == "" || trimmed == "[DONE]" {
-		return false
+	frame := parseOpenAISSEDataFrame([]byte(data), "")
+	if eventType = strings.TrimSpace(eventType); eventType != "" {
+		frame.eventType = eventType
+	} else if !frame.validJSON {
+		frame.eventType = ""
 	}
-	eventType = strings.TrimSpace(eventType)
-	if eventType == "" && gjson.Valid(trimmed) {
-		eventType = strings.TrimSpace(gjson.Get(trimmed, "type").String())
-	}
-	switch eventType {
-	case "response.failed":
-		return false
-	case "error":
-		payload := []byte(trimmed)
-		return !openAIStreamFailedEventShouldFailover(payload, extractOpenAISSEErrorMessage(payload))
-	default:
-		return !openAIStreamEventIsPreamble(eventType)
-	}
+	return openAIStreamFrameStartsSemanticTTFT(frame)
 }
 
 // Frame callers supply the effective event type, including best-effort types
@@ -1762,9 +1874,19 @@ func openAIStreamFrameStartsSemanticTTFT(frame openAISSEDataFrame) bool {
 		return false
 	case "error":
 		return !openAIStreamFailedEventShouldFailover(frame.trimmed, extractOpenAISSEErrorMessage(frame.trimmed))
-	default:
-		return !openAIStreamEventIsPreamble(frame.eventType)
+	case "response.audio.delta":
+		if !frame.validJSON {
+			return true
+		}
+		return openAIStreamAudioDeltaHasOutput(frame)
 	}
+	if openAIStreamEventIsTextLikeDelta(frame.eventType) {
+		if !frame.validJSON {
+			return true
+		}
+		return frame.deltaHasNonWhitespace()
+	}
+	return !openAIStreamEventIsPreamble(frame.eventType)
 }
 
 func (s *OpenAIGatewayService) openAITTFTMode(ctx context.Context) string {

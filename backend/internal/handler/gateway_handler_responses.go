@@ -418,6 +418,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 		// 5. Forward request
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		service.ClearOpsUpstreamStatusCode(c)
 		forwardBody = preauthorizationBody
 		var result *service.ForwardResult
 		setActualUpstreamEndpoint(c, "")

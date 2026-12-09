@@ -121,10 +121,22 @@ type usageLogCreateResult struct {
 }
 
 type usageLogBestEffortRequest struct {
+	log      *service.UsageLog
 	prepared usageLogInsertPrepared
 	apiKeyID int64
+	shared   *usageLogBestEffortShared
 	resultCh chan error
 }
+
+type usageLogBestEffortShared struct {
+	state atomic.Int32
+}
+
+const (
+	usageLogBestEffortStateWaiting int32 = iota
+	usageLogBestEffortStateCompleting
+	usageLogBestEffortStateCanceled
+)
 
 type usageLogInsertPrepared struct {
 	createdAt      time.Time
@@ -209,12 +221,17 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 	}
 
 	req := usageLogBestEffortRequest{
+		log:      log,
 		prepared: prepareUsageLogInsert(log),
 		apiKeyID: log.APIKeyID,
+		shared:   &usageLogBestEffortShared{},
 		resultCh: make(chan error, 1),
 	}
 	if key, ok := r.bestEffortRecentKey(req.prepared.requestID, req.apiKeyID); ok {
-		if _, exists := r.bestEffortRecent.Get(key); exists {
+		if cached, exists := r.bestEffortRecent.Get(key); exists {
+			if cachedID, ok := cached.(int64); ok && cachedID > 0 {
+				log.ID = cachedID
+			}
 			return nil
 		}
 	}
@@ -232,7 +249,13 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 	case err := <-req.resultCh:
 		return err
 	case <-ctx.Done():
-		return service.MarkUsageLogCreateDropped(ctx.Err())
+		if req.shared.state.CompareAndSwap(usageLogBestEffortStateWaiting, usageLogBestEffortStateCanceled) {
+			return service.MarkUsageLogCreateDropped(ctx.Err())
+		}
+		// Batcher already won CAS and is finalizing req.log.ID before sending on
+		// req.resultCh; wait for the channel edge so caller and batcher never race
+		// on req.log.ID.
+		return <-req.resultCh
 	}
 }
 
@@ -658,7 +681,7 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 
 	if len(preparedList) == 0 {
 		for _, req := range batch {
-			sendUsageLogBestEffortResult(req.resultCh, nil)
+			completeUsageLogBestEffortRequest(req, 0, nil)
 		}
 		return
 	}
@@ -667,20 +690,51 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 	defer cancel()
 
 	query, args := buildUsageLogBestEffortInsertQuery(preparedList)
-	if _, err := db.ExecContext(ctx, query, args...); err != nil {
+	rows, err := db.QueryContext(ctx, query, args...)
+	var returnedIDs map[string]int64
+	var nullRequestIDs map[int64][]int64
+	if err == nil {
+		returnedIDs = make(map[string]int64, len(groupOrder))
+		for rows.Next() {
+			var (
+				id        int64
+				requestID sql.NullString
+				apiKeyID  int64
+			)
+			if scanErr := rows.Scan(&id, &requestID, &apiKeyID); scanErr != nil {
+				err = scanErr
+				break
+			}
+			if requestID.Valid && requestID.String != "" {
+				returnedIDs[usageLogBatchKey(requestID.String, apiKeyID)] = id
+			} else {
+				if nullRequestIDs == nil {
+					nullRequestIDs = make(map[int64][]int64)
+				}
+				nullRequestIDs[apiKeyID] = append(nullRequestIDs[apiKeyID], id)
+			}
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
 		logger.LegacyPrintf("repository.usage_log", "best-effort batch insert failed: %v", err)
 		for _, group := range groupOrder {
-			singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
+			insertedID, singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
 			if singleErr != nil {
 				logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
 			} else {
 				if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
-					r.bestEffortRecent.SetDefault(group.key, struct{}{})
+					r.bestEffortRecent.SetDefault(group.key, insertedID)
 				}
 				r.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{group.prepared.createdAt})
 			}
 			for _, req := range group.reqs {
-				sendUsageLogBestEffortResult(req.resultCh, singleErr)
+				completeUsageLogBestEffortRequest(req, insertedID, singleErr)
 			}
 		}
 		return
@@ -696,13 +750,32 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 		r.invalidateLateUsageRollupsBatch(ctx, db, lateTimes)
 	}
 	for _, group := range groupOrder {
+		var insertedID int64
+		if group.prepared.requestID != "" {
+			insertedID = returnedIDs[group.key]
+		} else if ids := nullRequestIDs[group.apiKeyID]; len(ids) > 0 {
+			insertedID = ids[0]
+			nullRequestIDs[group.apiKeyID] = ids[1:]
+		}
 		if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
-			r.bestEffortRecent.SetDefault(group.key, struct{}{})
+			r.bestEffortRecent.SetDefault(group.key, insertedID)
 		}
 		for _, req := range group.reqs {
-			sendUsageLogBestEffortResult(req.resultCh, nil)
+			completeUsageLogBestEffortRequest(req, insertedID, nil)
 		}
 	}
+}
+
+func completeUsageLogBestEffortRequest(req usageLogBestEffortRequest, id int64, err error) {
+	if req.shared != nil {
+		if !req.shared.state.CompareAndSwap(usageLogBestEffortStateWaiting, usageLogBestEffortStateCompleting) {
+			return
+		}
+	}
+	if err == nil && id > 0 && req.log != nil {
+		req.log.ID = id
+	}
+	sendUsageLogBestEffortResult(req.resultCh, err)
 }
 
 func sendUsageLogBestEffortResult(ch chan error, err error) {
@@ -1288,13 +1361,15 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			created_at
 		FROM input
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
+		RETURNING id, request_id, api_key_id
 	`)
 
 	return query.String(), args
 }
 
-func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared usageLogInsertPrepared) error {
-	_, err := sqlq.ExecContext(ctx, `
+func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared usageLogInsertPrepared) (int64, error) {
+	var id int64
+	err := scanSingleRow(ctx, sqlq, `
 		INSERT INTO usage_logs (
 			user_id,
 			api_key_id,
@@ -1375,8 +1450,15 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
-	`, prepared.args...)
-	return err
+		RETURNING id
+	`, prepared.args, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {

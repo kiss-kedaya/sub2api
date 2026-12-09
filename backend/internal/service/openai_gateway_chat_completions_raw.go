@@ -541,6 +541,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	eventDataLines := 0
 	eventDataOverflowed := false
 	pendingLines := make([]rawCCPendingLine, 0, 8)
+	pendingLinesBytes := 0
+	rawCCOutputReady := false
 	writeBuf := make([]byte, 0, 512)
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
@@ -606,6 +608,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			eventInProgress = pending.line != ""
 		}
 		pendingLines = pendingLines[:0]
+		pendingLinesBytes = 0
 		TriggerRequestBodyRelease(releaseCtx, c, account)
 		clientOutputStarted = true
 		upstreamErrorDelivered = upstreamErrorDelivered || upstreamErrorBuffered
@@ -681,6 +684,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 			} else {
 				pendingLines = pendingLines[:0]
+				pendingLinesBytes = 0
 				discardOrClosePartialEvent()
 				_ = s.writeGrokModerationRefusalProtocolError(resp, c, account, payloadBytes)
 				if directOutcomeEnabled {
@@ -696,11 +700,18 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if clientDisconnected {
 			return
 		}
-		if !clientOutputStarted && !refusalDetector.ShouldReleaseClientOutput() {
+		if !clientOutputStarted && (!rawCCOutputReady || !refusalDetector.ShouldReleaseClientOutput()) {
+			if pendingLinesBytes+len(line)+1 > openAIFirstOutputStageMaxBytes {
+				pendingLines = pendingLines[:0]
+				pendingLinesBytes = 0
+				eventOverflowErr = fmt.Errorf("upstream pre-output SSE buffer exceeded %d bytes", openAIFirstOutputStageMaxBytes)
+				return
+			}
 			pendingLines = append(pendingLines, rawCCPendingLine{
 				line:    strings.Clone(line),
 				outcome: outcome,
 			})
+			pendingLinesBytes += len(line) + 1
 			return
 		}
 		if line == "" {
@@ -967,9 +978,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 						sawFinalOutput = true
 					}
 				}
-				if firstTokenMs == nil && !isOpenAIChatUsageOnlyStreamRoot(root, payload) {
-					elapsed := int(time.Since(startTime).Milliseconds())
-					firstTokenMs = &elapsed
+				if completeDataLine && (!rawCCOutputReady || firstTokenMs == nil) {
+					startsOutput, startsTTFT := classifyRawCCStreamRoot(root, trimmedPayload, pendingSSEEventType)
+					if startsOutput {
+						rawCCOutputReady = true
+					}
+					if firstTokenMs == nil && startsTTFT {
+						elapsed := int(time.Since(startTime).Milliseconds())
+						firstTokenMs = &elapsed
+					}
 				}
 			}
 			bufferLine = !completeDataLine
@@ -978,6 +995,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			}
 		} else {
 			refusalDetector.ObserveSSELine(lineView)
+			if !rawCCOutputReady && lineView != "" && !bufferLine {
+				rawCCOutputReady = true
+			}
 		}
 		outLine := lineView
 		if isOllamaCloud && outLine != "" {
@@ -1208,6 +1228,15 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				}
 				_ = resp.Body.Close()
 				if terminal.Terminated() {
+					if !clientDisconnected && !clientOutputStarted && len(pendingLines) > 0 {
+						if refusalDetector.IsSilentRefusal() {
+							return nil, newOpenAISilentRefusalFailoverError(c, account, requestID)
+						}
+						if flushPendingLinesIfNeeded() {
+							c.Writer.Flush()
+							unflushedOutput = false
+						}
+					}
 					if eventInProgress && !clientDisconnected && clientOutputStarted {
 						if werr := writeSingleLine(""); werr != nil {
 							markGone()
@@ -1507,6 +1536,155 @@ func isOpenAIChatUsageOnlyStreamRoot(root gjson.Result, payload string) bool {
 		return false
 	})
 	return empty
+}
+
+func openAIJSONValueHasNonWhitespace(v gjson.Result) bool {
+	if !v.Exists() || v.Type == gjson.Null {
+		return false
+	}
+	switch v.Type {
+	case gjson.String:
+		return strings.TrimSpace(v.Str) != ""
+	case gjson.JSON:
+		if v.IsArray() {
+			hasContent := false
+			v.ForEach(func(_, elem gjson.Result) bool {
+				if elem.Type == gjson.String {
+					if strings.TrimSpace(elem.Str) != "" {
+						hasContent = true
+						return false
+					}
+					return true
+				}
+				if elem.IsObject() {
+					if t := elem.Get("text"); t.Exists() {
+						if openAIJSONValueHasNonWhitespace(t) {
+							hasContent = true
+							return false
+						}
+						return true
+					}
+					hasContent = true
+					return false
+				}
+				if elem.Type != gjson.Null {
+					hasContent = true
+					return false
+				}
+				return true
+			})
+			return hasContent
+		}
+		if v.IsObject() {
+			hasField := false
+			v.ForEach(func(_, _ gjson.Result) bool {
+				hasField = true
+				return false
+			})
+			return hasField
+		}
+		return strings.TrimSpace(v.Raw) != ""
+	default:
+		return strings.TrimSpace(v.String()) != ""
+	}
+}
+
+func rawCCDeltaHasOutput(delta gjson.Result) bool {
+	if !delta.Exists() || !delta.IsObject() {
+		return false
+	}
+	if openAIJSONValueHasNonWhitespace(delta.Get("content")) ||
+		openAIJSONValueHasNonWhitespace(delta.Get("reasoning_content")) ||
+		openAIJSONValueHasNonWhitespace(delta.Get("reasoning")) ||
+		openAIJSONValueHasNonWhitespace(delta.Get("reasoning_summary")) ||
+		openAIJSONValueHasNonWhitespace(delta.Get("refusal")) {
+		return true
+	}
+	if audio := delta.Get("audio"); audio.Exists() && audio.Type != gjson.Null {
+		if audio.IsObject() {
+			if data := audio.Get("data"); data.Exists() && data.Type == gjson.String && !isOpenAIAudioDeltaSilentOrEmpty(data.Str) {
+				return true
+			}
+			if openAIJSONValueHasNonWhitespace(audio.Get("transcript")) {
+				return true
+			}
+		} else if audio.Type == gjson.String && !isOpenAIAudioDeltaSilentOrEmpty(audio.Str) {
+			return true
+		}
+	}
+	if tc := delta.Get("tool_calls"); tc.Exists() && tc.IsArray() {
+		hasCall := false
+		tc.ForEach(func(_, _ gjson.Result) bool {
+			hasCall = true
+			return false
+		})
+		if hasCall {
+			return true
+		}
+	}
+	if fc := delta.Get("function_call"); fc.Exists() && fc.Type != gjson.Null {
+		if openAIJSONValueHasNonWhitespace(fc) {
+			return true
+		}
+	}
+	if chatMessageHasImageOutput(delta) {
+		return true
+	}
+	return false
+}
+
+// classifyRawCCStreamRoot classifies one SSE data JSON chunk on the raw Chat
+// Completions path so keepalive frames, empty role chunks, whitespace-only
+// deltas, silent audio chunks, and usage-only chunks never prematurely lock
+// clientOutputStarted or record a fake firstTokenMs.
+func classifyRawCCStreamRoot(root gjson.Result, trimmedPayload, eventType string) (startsOutput bool, startsTTFT bool) {
+	if trimmedPayload == "" || trimmedPayload == "[DONE]" {
+		return false, false
+	}
+	rootType := ""
+	if root.IsObject() {
+		rootType = strings.TrimSpace(root.Get("type").String())
+	}
+	effectiveType := rootType
+	if effectiveType == "" {
+		effectiveType = strings.TrimSpace(eventType)
+	}
+	if openAIStreamEventIsPreamble(effectiveType) {
+		return false, false
+	}
+	if effectiveType == "response.failed" {
+		return false, false
+	}
+	if openAIExplicitUpstreamError(root, eventType) {
+		payloadBytes := unsafe.Slice(unsafe.StringData(trimmedPayload), len(trimmedPayload))
+		return !openAIStreamFailedEventShouldFailover(payloadBytes, extractOpenAISSEErrorMessage(payloadBytes)), false
+	}
+	if isOpenAIChatUsageOnlyStreamRoot(root, trimmedPayload) {
+		return false, false
+	}
+	if strings.HasPrefix(effectiveType, "response.") {
+		frame := parseOpenAISSEDataFrame([]byte(trimmedPayload), effectiveType)
+		return openAIStreamFrameStartsClientOutput(frame), openAIStreamFrameStartsVisibleOutput(frame)
+	}
+	if root.IsObject() {
+		if choices := root.Get("choices"); choices.Exists() && choices.IsArray() {
+			hasOutput := false
+			choices.ForEach(func(_, choice gjson.Result) bool {
+				if rawCCDeltaHasOutput(choice.Get("delta")) ||
+					rawCCDeltaHasOutput(choice.Get("message")) ||
+					openAIJSONValueHasNonWhitespace(choice.Get("text")) {
+					hasOutput = true
+					return false
+				}
+				return true
+			})
+			return hasOutput, hasOutput
+		}
+		if root.Get("object").String() == "chat.completion.chunk" || root.Get("usage").Exists() {
+			return false, false
+		}
+	}
+	return true, true
 }
 
 type rawCCLineOutcome struct {

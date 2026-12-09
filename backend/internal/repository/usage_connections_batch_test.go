@@ -228,6 +228,9 @@ func (c *connTraceFakeConn) QueryContext(ctx context.Context, query string, name
 	for i, n := range named {
 		args[i] = n.Value
 	}
+	if strings.Contains(strings.ToUpper(query), "INSERT INTO") {
+		c.fake.record(connTraceStmt{Kind: "query", Query: query, Args: args, Tx: c.tx})
+	}
 	c.fake.mu.Lock()
 	queryHook := c.fake.queryHook
 	c.fake.mu.Unlock()
@@ -847,7 +850,7 @@ func TestConnectionTraceBatch_UsageLogWritesStaySynchronous(t *testing.T) {
 
 	stmts := fake.statements()
 	require.Len(t, stmts, 1, "usage logs are a plain statement, no transaction wrapper")
-	require.Equal(t, "exec", stmts[0].Kind)
+	require.Equal(t, "query", stmts[0].Kind)
 	require.NotContains(t, strings.ToLower(stmts[0].Query), "synchronous_commit")
 }
 
