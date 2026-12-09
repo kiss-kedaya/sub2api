@@ -575,5 +575,5 @@ func (r *syncTestResponseRecorder) Flush() {
 func (r *syncTestResponseRecorder) bodyString() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.ResponseRecorder.Body.String()
+	return r.Body.String()
 }

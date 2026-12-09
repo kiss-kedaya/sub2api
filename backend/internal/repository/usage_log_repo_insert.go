@@ -739,9 +739,6 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 			if singleErr != nil {
 				logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
 			} else {
-				if insertedID == 0 && group.prepared.requestID != "" {
-					insertedID = returnedIDs[group.key]
-				}
 				if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
 					r.bestEffortRecent.SetDefault(group.key, insertedID)
 				}

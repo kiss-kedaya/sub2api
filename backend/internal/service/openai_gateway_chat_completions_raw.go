@@ -701,7 +701,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if clientDisconnected {
 			return
 		}
-		if !clientOutputStarted && (!(rawCCOutputReady || rawCCTerminalReady) || !refusalDetector.ShouldReleaseClientOutput()) {
+		if !clientOutputStarted && ((!rawCCOutputReady && !rawCCTerminalReady) || !refusalDetector.ShouldReleaseClientOutput()) {
 			if pendingLinesBytes+len(line)+1 > openAIFirstOutputStageMaxBytes {
 				pendingLines = pendingLines[:0]
 				pendingLinesBytes = 0
@@ -1659,10 +1659,7 @@ func classifyRawCCStreamRoot(root gjson.Result, trimmedPayload, eventType string
 	if openAIStreamEventIsPreamble(effectiveType) {
 		return false, false
 	}
-	if effectiveType == "response.failed" {
-		return false, false
-	}
-	if openAIExplicitUpstreamError(root, eventType) {
+	if effectiveType == "response.failed" || openAIExplicitUpstreamError(root, eventType) {
 		payloadBytes := unsafe.Slice(unsafe.StringData(trimmedPayload), len(trimmedPayload))
 		return !openAIStreamFailedEventShouldFailover(payloadBytes, extractOpenAISSEErrorMessage(payloadBytes)), false
 	}

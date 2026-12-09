@@ -191,7 +191,7 @@ func TestUsageLogRepositoryFlushBestEffortBatch_IncompleteReturningScanRecoversN
 	})
 
 	require.NoError(t, <-chNonBlank)
-	require.Equal(t, int64(801), logNonBlank.ID)
+	require.Zero(t, logNonBlank.ID, "conflict fallback must not adopt an unconfirmed rolled-back batch ID")
 	require.ErrorContains(t, <-chNullReq, "connection reset mid-returning")
 	require.Zero(t, logNullReq.ID)
 	require.NoError(t, mock.ExpectationsWereMet())
