@@ -116,8 +116,9 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(
 				&responsesReq,
 				&apicompat.ResponsesToChatOptions{
-					ReasoningContentByID: s.reasoningContentByID,
-					PreserveSafetyCheck:  account.Platform == PlatformDeepseek,
+					ReasoningContentByID:       s.reasoningContentByID,
+					PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
+					PreservePromptCacheOptions: account.Platform == PlatformKimi,
 				},
 			)
 			if err != nil {

@@ -85,9 +85,10 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	s.recacheReasoningItemsFromInput(responsesReq.Input)
 
 	chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(&responsesReq, &apicompat.ResponsesToChatOptions{
-		ReasoningContentByID:   s.reasoningContentByID,
-		PreserveThinkingSwitch: account.Platform == PlatformDeepseek,
-		PreserveSafetyCheck:    account.Platform == PlatformDeepseek,
+		ReasoningContentByID:       s.reasoningContentByID,
+		PreserveThinkingSwitch:     account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
+		PreservePromptCacheOptions: account.Platform == PlatformKimi,
 	})
 	if err != nil {
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())

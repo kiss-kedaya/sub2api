@@ -235,6 +235,9 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	// 的 base 取值同源（GetAnthropicProtocolBaseURL，adaptive 时是 Anthropic 协议
 	// 地址而非 CC/Responses 地址），详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, account.GetAnthropicProtocolBaseURL(), body)
+	if account != nil && account.Platform == PlatformKimi {
+		body = normalizeKimiAnthropicCacheControl(body)
+	}
 	body = enforceCacheControlLimit(body)
 	body = normalizeCacheControlTTLOrder(body)
 
@@ -338,6 +341,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	}
 
 	usage := parseClaudeUsageFromResponseBody(body)
+	applyMSHCacheWriteBucketsToClaudeUsage(usage, resp.Header)
+	body = InjectChatCompletionCacheCreation(body, resp.Header)
 	if upstreamFinancialFailureEnvelope(body) {
 		defer GuardUpstreamFinancialError(c, 0, body)()
 	}
@@ -349,6 +354,11 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	}
 
 	writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if account != nil && account.Platform == PlatformKimi {
+		if five, one, ok := parseCacheCreationBucketsFromJSONBytes(body); ok {
+			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)
+		}
+	}
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
 		contentType = "application/json"
@@ -409,6 +419,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	// Delay response header emission and request-body release until the first
 	// downstream SSE write so a pre-frame upstream cancellation can cleanly fail
 	// over and replay the request body on another account.
+	streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK := ParseMSHCacheWriteBuckets(resp.Header)
+	var synthCacheFiveMinute, synthCacheOneHour int
+	sawSynthCacheBuckets := false
 	clientOutputStarted := false
 	commitStreamOutput := func() {
 		if clientOutputStarted {
@@ -416,6 +429,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		}
 		clientOutputStarted = true
 		writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		if account != nil && account.Platform == PlatformKimi && sawSynthCacheBuckets {
+			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, synthCacheFiveMinute, synthCacheOneHour)
+		}
 		contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 		if contentType == "" {
 			contentType = "text/event-stream"
@@ -744,6 +760,22 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					line = prefix + normalizedData
 					root = gjson.Parse(trimmed)
 				}
+				if root.Get("type").String() == "message_start" {
+					if streamCacheBucketsOK {
+						if injectedData, injected := InjectAnthropicMessageStartCacheCreationIntoDataBytes([]byte(trimmed), streamCacheFiveMinute, streamCacheOneHour); injected {
+							prefix := line[:len(line)-len(data)]
+							data = string(injectedData)
+							trimmed = data
+							line = prefix + data
+							root = gjson.Parse(trimmed)
+						}
+					}
+					if !sawSynthCacheBuckets {
+						if five, one, ok := parseCacheCreationBucketsFromUsageGJSON(root.Get("message.usage")); ok {
+							synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
+						}
+					}
+				}
 				observer.ObserveAnthropic([]byte(trimmed))
 				if pendingTerminalHeader {
 					pendingTerminalHasData = true
@@ -953,6 +985,7 @@ func (s *OpenAIGatewayService) nativeAnthropicStreamResult(
 	if usage == nil {
 		usage = &ClaudeUsage{}
 	}
+	applyMSHCacheWriteBucketsToClaudeUsage(usage, resp.Header)
 	return &OpenAIForwardResult{
 		RequestID:        resp.Header.Get("x-request-id"),
 		ResponseMsgID:    observedUpstreamResponseMessageID(c),

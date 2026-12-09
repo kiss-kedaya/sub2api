@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -107,5 +109,95 @@ func TestInjectChatCompletionCacheCreationIntoSSELine(t *testing.T) {
 		} {
 			require.Equal(t, line, InjectChatCompletionCacheCreationIntoSSELine(line, 9, 9))
 		}
+	})
+}
+
+func TestInjectResponsesCacheCreation(t *testing.T) {
+	t.Run("injects into top-level usage", func(t *testing.T) {
+		body := []byte(`{"id":"resp_1","usage":{"input_tokens":5410,"input_tokens_details":{"cache_write_tokens":5376}}}`)
+		got := InjectResponsesCacheCreation(body, mshHeaders("0", "5376"))
+		require.Equal(t, int64(0), gjson.GetBytes(got, "usage.cache_creation.ephemeral_5m_input_tokens").Int())
+		require.Equal(t, int64(5376), gjson.GetBytes(got, "usage.cache_creation.ephemeral_1h_input_tokens").Int())
+	})
+
+	t.Run("injects into response.usage for SSE completed frame", func(t *testing.T) {
+		line := `data: {"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":5410,"input_tokens_details":{"cache_write_tokens":5376}}}}`
+		got := InjectResponsesCacheCreationIntoSSELine(line, 0, 5376)
+		payload := got[len("data: "):]
+		require.Equal(t, int64(0), gjson.Get(payload, "response.usage.cache_creation.ephemeral_5m_input_tokens").Int())
+		require.Equal(t, int64(5376), gjson.Get(payload, "response.usage.cache_creation.ephemeral_1h_input_tokens").Int())
+	})
+
+	t.Run("does not overwrite existing cache_creation", func(t *testing.T) {
+		body := []byte(`{"type":"response.completed","response":{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":10,"ephemeral_1h_input_tokens":20}}}}`)
+		got, changed := InjectResponsesCacheCreationIntoDataBytes(body, 0, 5376)
+		require.False(t, changed)
+		require.Equal(t, body, got)
+	})
+
+	t.Run("injects into Anthropic message_start message.usage", func(t *testing.T) {
+		body := []byte(`{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":34,"cache_creation_input_tokens":5376}}}`)
+		got, changed := InjectAnthropicMessageStartCacheCreationIntoDataBytes(body, 0, 5376)
+		require.True(t, changed)
+		require.Equal(t, int64(0), gjson.GetBytes(got, "message.usage.cache_creation.ephemeral_5m_input_tokens").Int())
+		require.Equal(t, int64(5376), gjson.GetBytes(got, "message.usage.cache_creation.ephemeral_1h_input_tokens").Int())
+	})
+}
+
+func TestWriteSyntheticMSHCacheWriteHeaders(t *testing.T) {
+	t.Run("writes both headers including zero cache hits when upstream omitted them", func(t *testing.T) {
+		dst := http.Header{}
+		writeSyntheticMSHCacheWriteHeaders(dst, http.Header{}, nil, 0, 0)
+		require.Equal(t, "0", dst.Get(mshCacheWrite5mHeader))
+		require.Equal(t, "0", dst.Get(mshCacheWrite1hHeader))
+	})
+
+	t.Run("never overwrites upstream MSH headers", func(t *testing.T) {
+		dst := http.Header{}
+		upstream := mshHeaders("100", "200")
+		writeSyntheticMSHCacheWriteHeaders(dst, upstream, nil, 0, 5376)
+		require.Empty(t, dst.Get(mshCacheWrite5mHeader))
+		require.Empty(t, dst.Get(mshCacheWrite1hHeader))
+	})
+
+	t.Run("respects operator ForceRemove", func(t *testing.T) {
+		dst := http.Header{}
+		filter := responseheaders.CompileHeaderFilter(config.ResponseHeaderConfig{
+			Enabled:     true,
+			ForceRemove: []string{mshCacheWrite1hHeader},
+		})
+		writeSyntheticMSHCacheWriteHeaders(dst, http.Header{}, filter, 0, 5376)
+		require.Equal(t, "0", dst.Get(mshCacheWrite5mHeader))
+		require.Empty(t, dst.Get(mshCacheWrite1hHeader))
+	})
+}
+
+func TestNormalizeKimiAnthropicCacheControl(t *testing.T) {
+	t.Run("fills type=ephemeral on top-level ttl-only cache_control and drops prompt_cache_options", func(t *testing.T) {
+		in := []byte(`{"model":"kimi-k2.5","cache_control":{"ttl":"1h"},"prompt_cache_options":{"mode":"implicit","ttl":"5m"},"messages":[]}`)
+		got := normalizeKimiAnthropicCacheControl(in)
+		require.Equal(t, "ephemeral", gjson.GetBytes(got, "cache_control.type").String())
+		require.Equal(t, "1h", gjson.GetBytes(got, "cache_control.ttl").String())
+		require.False(t, gjson.GetBytes(got, "prompt_cache_options").Exists())
+	})
+
+	t.Run("promotes prompt_cache_options to top-level cache_control", func(t *testing.T) {
+		in := []byte(`{"model":"kimi-k2.5","prompt_cache_options":{"mode":"implicit","ttl":"1h"},"messages":[]}`)
+		got := normalizeKimiAnthropicCacheControl(in)
+		require.Equal(t, "ephemeral", gjson.GetBytes(got, "cache_control.type").String())
+		require.Equal(t, "1h", gjson.GetBytes(got, "cache_control.ttl").String())
+		require.False(t, gjson.GetBytes(got, "prompt_cache_options").Exists())
+	})
+
+	t.Run("promotes block-level 1h cache_control in messages", func(t *testing.T) {
+		in := []byte(`{"model":"kimi-k2.5","messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}`)
+		got := normalizeKimiAnthropicCacheControl(in)
+		require.Equal(t, "ephemeral", gjson.GetBytes(got, "cache_control.type").String())
+		require.Equal(t, "1h", gjson.GetBytes(got, "cache_control.ttl").String())
+	})
+
+	t.Run("leaves plain request untouched", func(t *testing.T) {
+		in := []byte(`{"model":"kimi-k2.5","messages":[{"role":"user","content":"hi"}]}`)
+		require.Equal(t, in, normalizeKimiAnthropicCacheControl(in))
 	})
 }

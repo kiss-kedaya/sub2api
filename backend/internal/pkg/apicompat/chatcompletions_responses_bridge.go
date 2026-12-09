@@ -27,6 +27,9 @@ type ResponsesToChatOptions struct {
 	// PreserveSafetyCheck forwards top-level safety_check (e.g. DeepSeek Safety API).
 	// Leave false for strict OpenAI-compatible accounts that reject unknown keys.
 	PreserveSafetyCheck bool
+	// PreservePromptCacheOptions forwards Kimi-compatible prompt_cache_options
+	// (or derives it from top-level cache_control.ttl) onto Chat Completions.
+	PreservePromptCacheOptions bool
 	// ReasoningContentByID looks up the cached reasoning text for a reasoning
 	// item id. Codex histories may carry reasoning items with no plaintext
 	// summary (empty summary + opaque encrypted_content, e.g. after remote
@@ -112,6 +115,12 @@ func ResponsesToChatCompletionsRequestWithOptions(req *ResponsesRequest, opts *R
 	}
 	if opts != nil && opts.PreserveSafetyCheck {
 		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
+	}
+	if opts != nil && opts.PreservePromptCacheOptions {
+		out.PromptCacheOptions = cloneRawPromptCacheOptions(req.PromptCacheOptions)
+		if len(out.PromptCacheOptions) == 0 && req.CacheControl != nil {
+			out.PromptCacheOptions = implicitPromptCacheOptionsJSON(req.CacheControl.TTL)
+		}
 	}
 
 	return out, nil

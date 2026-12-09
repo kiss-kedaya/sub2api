@@ -77,9 +77,10 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 	// （accounts.extra.anthropic_passthrough，仅 Anthropic API Key）的账号级选择，见
 	// ForwardAsResponses。
 	anthropicReq, passthroughFields, err := apicompat.ResponsesToAnthropicRequestWithPassthrough(&responsesReq, adaptedBody, &apicompat.ResponsesToAnthropicOptions{
-		PreserveReasoningText: account.Platform == PlatformDeepseek,
-		PreserveSafetyCheck:   account.Platform == PlatformDeepseek,
-		TargetModel:           upstreamModel,
+		PreserveReasoningText:      account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
+		PreservePromptCacheOptions: account.Platform == PlatformKimi,
+		TargetModel:                upstreamModel,
 	})
 	if err != nil {
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", "Failed to convert request")
@@ -203,9 +204,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 		})
 		defer releaseNativeResp()
 		TriggerRequestBodyRelease(ctx, c, account)
-		return s.handleResponsesStreamingFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
+		return s.handleResponsesStreamingFromNativeAnthropicForAccount(resp, c, account, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
 	}
-	return s.handleResponsesBufferedFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
+	return s.handleResponsesBufferedFromNativeAnthropicForAccount(resp, c, account, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
 }
 
 // anthropicCompatOutcome retains provider failures until a successful stop,
@@ -242,6 +243,20 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
 ) (*OpenAIForwardResult, error) {
+	return s.handleResponsesBufferedFromNativeAnthropicForAccount(resp, c, nil, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
+}
+
+func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAccount(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	clientToolMapping apicompat.ResponsesClientToolMapping,
+) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
 	// The client leaving closes the upstream body immediately (no drain window);
@@ -264,6 +279,8 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 	var rawJSON strings.Builder
 	var usage ClaudeUsage
 	var outcome anthropicCompatOutcome
+	var synthCacheFiveMinute, synthCacheOneHour int
+	sawSynthCacheBuckets := false
 
 	// 读间隔上限：上游挂住 SSE 时中止组装（缓冲路径尚未提交响应头，可回 502）。
 	streamInterval := s.anthropicNativeStreamInterval()
@@ -349,6 +366,11 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 			continue
 		}
 		observedBytes := tally.AddData(payload)
+		if !sawSynthCacheBuckets && event.Type == "message_start" {
+			if five, one, parsed := parseCacheCreationBucketsFromJSONBytes([]byte(payload)); parsed {
+				synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
+			}
+		}
 		outcome.observe(&event, eventType, []byte(payload))
 		if event.Type == "message_stop" {
 			sawMessageStop = true
@@ -356,6 +378,11 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 		if event.Type == "message_start" && event.Message != nil {
 			finalResp = event.Message
 			mergeAnthropicUsage(&usage, event.Message.Usage)
+			if !sawSynthCacheBuckets {
+				if five, one, parsed := parseCacheCreationBucketsFromJSONBytes([]byte(payload)); parsed {
+					synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
+				}
+			}
 		}
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
@@ -470,6 +497,7 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 		return nil, fmt.Errorf("upstream stream ended without response")
 	}
 
+	applyMSHCacheWriteBucketsToClaudeUsage(&usage, resp.Header)
 	outputTokensDetails := finalResp.Usage.OutputTokensDetails
 	finalResp.Usage = claudeUsageToAnthropicUsage(usage)
 	finalResp.Usage.OutputTokensDetails = outputTokensDetails
@@ -480,6 +508,9 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
+	if account != nil && account.Platform == PlatformKimi && sawSynthCacheBuckets {
+		writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, synthCacheFiveMinute, synthCacheOneHour)
+	}
 	// 非流式响应必须是 application/json（上游被强制流式，透传头会污染）。
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if respBytes, err := json.Marshal(responsesResp); err == nil {
@@ -488,6 +519,10 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 		if err != nil {
 			return nil, fmt.Errorf("restore responses client tools: %w", err)
 		}
+		if sawSynthCacheBuckets {
+			respBytes = injectResponsesCacheCreationWithBuckets(respBytes, synthCacheFiveMinute, synthCacheOneHour)
+		}
+		respBytes = InjectResponsesCacheCreation(respBytes, resp.Header)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
 	} else {
 		c.JSON(http.StatusOK, responsesResp)
@@ -521,16 +556,46 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
 ) (*OpenAIForwardResult, error) {
+	return s.handleResponsesStreamingFromNativeAnthropicForAccount(resp, c, nil, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
+}
+
+func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAccount(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	clientToolMapping apicompat.ResponsesClientToolMapping,
+) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	headerCacheFiveMinute, headerCacheOneHour, headerCacheBucketsOK := ParseMSHCacheWriteBuckets(resp.Header)
+	var synthCacheFiveMinute, synthCacheOneHour int
+	sawSynthCacheBuckets := false
+	headersCommitted := false
+	commitStreamHeaders := func() {
+		if headersCommitted {
+			return
+		}
+		headersCommitted = true
+		if s.responseHeaderFilter != nil {
+			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		}
+		if account != nil && account.Platform == PlatformKimi && sawSynthCacheBuckets {
+			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, synthCacheFiveMinute, synthCacheOneHour)
+		}
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		c.Writer.Header().Set("Connection", "keep-alive")
+		c.Writer.Header().Set("X-Accel-Buffering", "no")
+		c.Writer.WriteHeader(http.StatusOK)
 	}
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.WriteHeader(http.StatusOK)
+	if account == nil || account.Platform != PlatformKimi {
+		commitStreamHeaders()
+	}
 
 	state := apicompat.NewAnthropicEventToResponsesState()
 	state.Model = originalModel
@@ -560,6 +625,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 	attachSSEScannerBuffer(scanner, nil, maxLineSize)
 
 	resultWithUsage := func() *OpenAIForwardResult {
+		applyMSHCacheWriteBucketsToClaudeUsage(&usage, resp.Header)
 		return &OpenAIForwardResult{
 			RequestID:                requestID,
 			UpstreamHeaders:          resp.Header,
@@ -655,6 +721,17 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 				continue
 			}
 			for _, restored := range payloads {
+				if sawSynthCacheBuckets {
+					if injected, ok := InjectResponsesCacheCreationIntoDataBytes(restored, synthCacheFiveMinute, synthCacheOneHour); ok {
+						restored = injected
+					}
+				}
+				if headerCacheBucketsOK {
+					if injected, changed := InjectResponsesCacheCreationIntoDataBytes(restored, headerCacheFiveMinute, headerCacheOneHour); changed {
+						restored = injected
+					}
+				}
+				commitStreamHeaders()
 				eventType := gjson.GetBytes(restored, "type").String()
 				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
 					clientDisconnected = true
@@ -710,6 +787,11 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 		}
 
 		observedBytes := tally.AddData(payload)
+		if !sawSynthCacheBuckets && event.Type == "message_start" {
+			if five, one, parsed := parseCacheCreationBucketsFromJSONBytes([]byte(payload)); parsed {
+				synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
+			}
+		}
 		outcome.observe(&event, eventType, []byte(payload))
 		processAnthropicEvent(&event)
 		if observedBytes > 0 {
@@ -732,6 +814,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 	}
 
 	if outcome.failed {
+		commitStreamHeaders()
 		return resultWithUsage(), writeCompatUpstreamStreamError(c, "responses", originalModel, outcome.source)
 	}
 	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
@@ -773,6 +856,17 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 				continue
 			}
 			for _, restored := range payloads {
+				if sawSynthCacheBuckets {
+					if injected, ok := InjectResponsesCacheCreationIntoDataBytes(restored, synthCacheFiveMinute, synthCacheOneHour); ok {
+						restored = injected
+					}
+				}
+				if headerCacheBucketsOK {
+					if injected, changed := InjectResponsesCacheCreationIntoDataBytes(restored, headerCacheFiveMinute, headerCacheOneHour); changed {
+						restored = injected
+					}
+				}
+				commitStreamHeaders()
 				eventType := gjson.GetBytes(restored, "type").String()
 				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
 					clientDisconnected = true
@@ -789,5 +883,8 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 		}
 	}
 
+	if !clientDisconnected {
+		commitStreamHeaders()
+	}
 	return resultWithUsage(), nil
 }

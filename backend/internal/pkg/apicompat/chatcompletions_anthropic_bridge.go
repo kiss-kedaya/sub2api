@@ -47,8 +47,9 @@ import (
 // Chat providers do not accept that vendor extension, so the historical
 // default keeps thinking blocks scoped to assistant tool-call messages.
 type AnthropicToChatCompletionsOptions struct {
-	PreserveThinking    bool
-	PreserveSafetyCheck bool
+	PreserveThinking           bool
+	PreserveSafetyCheck        bool
+	PreservePromptCacheOptions bool
 }
 
 func AnthropicToChatCompletionsRequest(req *AnthropicRequest) (*ChatCompletionsRequest, error) {
@@ -135,6 +136,9 @@ func AnthropicToChatCompletionsRequestWithOptions(req *AnthropicRequest, opts *A
 
 	if opts != nil && opts.PreserveSafetyCheck {
 		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
+	}
+	if opts != nil && opts.PreservePromptCacheOptions {
+		out.PromptCacheOptions = promptCacheOptionsFromAnthropic(req)
 	}
 
 	return out, nil
