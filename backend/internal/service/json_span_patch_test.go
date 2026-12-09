@@ -253,7 +253,7 @@ func TestEnsureDeepSeekNativeReasoningPlaceholdersMatchesSJSONOracle(t *testing.
 		{Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_protocol": "chat"}},
 		nil,
 	}
-	runSpanOracle(t, func(g *spanGen) (string, bool) { return g.nativeDoc() }, spanBytesIdentical,
+	runSpanOracle(t, func(g *spanGen) (string, bool) { return g.nativeDoc() }, spanBytesIdenticalWhenCompact,
 		func(t *testing.T, seed int64, input []byte) ([]byte, []byte) {
 			account := accounts[seed%int64(len(accounts))]
 			return legacyEnsureDeepSeekNativeReasoningPlaceholders(account, input), ensureDeepSeekNativeReasoningPlaceholders(account, input)

@@ -154,6 +154,9 @@ func newOpenAIWSFirstRefusalHarness(t *testing.T, platform, upstreamURL string, 
 	}
 	handlerDone := make(chan struct{}, 2)
 	router := gin.New()
+	if len(noticeSettings) > 0 {
+		require.NoError(t, router.SetTrustedProxies([]string{"127.0.0.1", "::1"}))
+	}
 	router.Use(func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
@@ -171,9 +174,13 @@ func newOpenAIWSFirstRefusalHarness(t *testing.T, platform, upstreamURL string, 
 	})
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
+	headers := http.Header{"Session_id": {"ws-first-refusal-conversation"}}
+	if len(noticeSettings) > 0 {
+		headers.Set("X-Forwarded-For", "203.0.113.1")
+	}
 	return &openAIWSFirstRefusalHarness{
 		url:         "ws" + strings.TrimPrefix(server.URL, "http") + "/openai/v1/responses",
-		headers:     http.Header{"Session_id": {"ws-first-refusal-conversation"}},
+		headers:     headers,
 		handlerDone: handlerDone, apiKey: apiKey, redisServer: redisServer, redisClient: redisClient,
 		usage: usage, billing: billing,
 	}

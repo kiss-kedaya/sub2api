@@ -400,6 +400,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 			return nil, fmt.Errorf("apply grok Free function-tool cache route: %w", patchErr)
 		}
 	}
+	responsesBody = s.prepareDeepSeekNativeReasoningReplay(c, account, responsesBody)
 
 	// 5. Get access token
 	token, _, err := s.getRequestCredential(ctx, c, account)

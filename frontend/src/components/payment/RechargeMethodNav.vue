@@ -14,7 +14,7 @@
         :aria-current="ch.id === active ? 'page' : undefined"
         :data-testid="`recharge-method-tab-${ch.id}`"
         :class="[
-          'recharge-method-nav__item group flex min-h-[54px] min-w-0 items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+          'recharge-method-nav__item group flex min-h-[54px] min-w-0 items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-[color,background-color,border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
           ch.id === active
             ? 'border-primary/45 bg-default text-highlighted shadow-xs ring-1 ring-primary/15'
             : 'border-transparent bg-transparent text-muted hover:border-default/80 hover:bg-default/80 hover:text-highlighted',

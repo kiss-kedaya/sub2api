@@ -376,7 +376,7 @@
                   </div>
                   <div v-if="(row.quota_limit ?? 0) > 0" class="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
                     <div
-                      class="h-full rounded-full transition-all"
+                      class="h-full rounded-full transition-[width,background-color]"
                       :class="quotaPercent(row.quota_used ?? 0, row.quota_limit ?? 0) >= 90 ? 'bg-warning' : 'bg-primary'"
                       :style="{ width: `${Math.min(100, quotaPercent(row.quota_used ?? 0, row.quota_limit ?? 0))}%` }"
                     ></div>

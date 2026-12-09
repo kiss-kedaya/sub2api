@@ -2,8 +2,10 @@ package middleware
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +17,109 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 )
+
+const (
+	// IPSharingFailOpenMetricName is the Prometheus counter metric name for
+	// gateway IP key-sharing fail-open events (labeled by reason).
+	IPSharingFailOpenMetricName = "sub2api_ip_sharing_failopen_total"
+
+	ipSharingFailOpenReasonRedisCounter         = "redis_counter"
+	ipSharingFailOpenReasonRedisThrottle        = "redis_throttle"
+	ipSharingFailOpenReasonIPQualityUnavailable = "ipquality_unavailable"
+	ipSharingFailOpenReasonIPQualityEmptyCC     = "ipquality_country_empty"
+
+	ipSharingFailOpenWarnInterval = time.Minute
+)
+
+type ipSharingFailOpenTracker struct {
+	mu       sync.Mutex
+	counts   map[string]*atomic.Uint64
+	lastWarn map[string]*atomic.Int64
+}
+
+var ipSharingFailOpenMetrics = &ipSharingFailOpenTracker{
+	counts:   map[string]*atomic.Uint64{},
+	lastWarn: map[string]*atomic.Int64{},
+}
+
+func (t *ipSharingFailOpenTracker) record(reason, ip string, err error, now time.Time) uint64 {
+	t.mu.Lock()
+	counter, ok := t.counts[reason]
+	if !ok {
+		counter = &atomic.Uint64{}
+		t.counts[reason] = counter
+	}
+	lastWarn, ok := t.lastWarn[reason]
+	if !ok {
+		lastWarn = &atomic.Int64{}
+		t.lastWarn[reason] = lastWarn
+	}
+	t.mu.Unlock()
+
+	total := counter.Add(1)
+	nowNs := now.UnixNano()
+	prevNs := lastWarn.Load()
+	if prevNs == 0 || nowNs-prevNs >= int64(ipSharingFailOpenWarnInterval) {
+		if lastWarn.CompareAndSwap(prevNs, nowNs) {
+			attrs := []any{
+				"metric", IPSharingFailOpenMetricName,
+				"reason", reason,
+				"total_count", total,
+				"ip", ip,
+			}
+			if err != nil {
+				attrs = append(attrs, "error", err)
+			}
+			slog.Warn("gateway IP sharing fail-open", attrs...)
+		}
+	}
+	return total
+}
+
+// IPSharingFailOpenCount returns the process-wide counter value for
+// sub2api_ip_sharing_failopen_total{reason="<reason>"}.
+func IPSharingFailOpenCount(reason string) uint64 {
+	ipSharingFailOpenMetrics.mu.Lock()
+	counter := ipSharingFailOpenMetrics.counts[reason]
+	ipSharingFailOpenMetrics.mu.Unlock()
+	if counter == nil {
+		return 0
+	}
+	return counter.Load()
+}
+
+// FormatIPSharingFailOpenPrometheus formats sub2api_ip_sharing_failopen_total
+// in standard Prometheus text exposition format.
+func FormatIPSharingFailOpenPrometheus() string {
+	ipSharingFailOpenMetrics.mu.Lock()
+	snapshot := make(map[string]uint64, len(ipSharingFailOpenMetrics.counts))
+	reasons := make([]string, 0, len(ipSharingFailOpenMetrics.counts))
+	for reason, counter := range ipSharingFailOpenMetrics.counts {
+		reasons = append(reasons, reason)
+		snapshot[reason] = counter.Load()
+	}
+	ipSharingFailOpenMetrics.mu.Unlock()
+	sort.Strings(reasons)
+
+	var b strings.Builder
+	_, _ = b.WriteString("# HELP " + IPSharingFailOpenMetricName + " Total number of gateway IP sharing detection fail-open events.\n")
+	_, _ = b.WriteString("# TYPE " + IPSharingFailOpenMetricName + " counter\n")
+	for _, reason := range reasons {
+		_, _ = fmt.Fprintf(&b, "%s{reason=%q} %d\n", IPSharingFailOpenMetricName, reason, snapshot[reason])
+	}
+	return b.String()
+}
+
+// ipKeySharingBucketKey normalizes IPv4 to exact canonical address and IPv6 to
+// its /64 prefix so residential/ISP IPv6 rotation within a /64 aggregates into
+// one bucket. Raw single IPs are still passed to ipquality lookups.
+func ipKeySharingBucketKey(addr netip.Addr) string {
+	unmapped := addr.Unmap()
+	if unmapped.Is6() {
+		return netip.PrefixFrom(unmapped, 64).Masked().String()
+	}
+	return unmapped.String()
+}
 
 // Redis key layout for distinct-user detection. Everything is per source IP and
 // expires on its own, so a burst of scraping cannot leave permanent state
@@ -427,15 +532,17 @@ func (d *IPKeySharingDetector) shouldSkipObserveFast(ip string, userID int64, ap
 	if parseErr != nil || addr.Zone() != "" {
 		return true
 	}
-	ip = addr.Unmap().String()
+	unmapped := addr.Unmap()
+	rawIP := unmapped.String()
+	bucketKey := ipKeySharingBucketKey(unmapped)
 	policy := d.settings.GatewayIPNoticeSnapshot()
-	if (!policy.AutoAdd() && !policy.KeyDisable()) || policy.HasManualIP(ip) {
+	if (!policy.AutoAdd() && !policy.KeyDisable()) || policy.HasManualIP(rawIP) || policy.HasManualIP(bucketKey) {
 		return true
 	}
-	if _, excluded := ipnotice.ExcludedSourceIP(ip); excluded {
+	if _, excluded := ipnotice.ExcludedSourceIP(rawIP); excluded {
 		return true
 	}
-	if d.trustedProxies != nil && d.trustedProxies.Contains(addr.Unmap()) {
+	if d.trustedProxies != nil && d.trustedProxies.Contains(unmapped) {
 		return true
 	}
 	now := d.now()
@@ -443,7 +550,7 @@ func (d *IPKeySharingDetector) shouldSkipObserveFast(ip string, userID int64, ap
 	if !apiKey.CreatedAt.IsZero() && now.Sub(apiKey.CreatedAt) < minAge {
 		return true
 	}
-	return d.isRecentlyObserved(ip, userID, apiKey, now)
+	return d.isRecentlyObserved(bucketKey, userID, apiKey, now)
 }
 
 // WithTrustedProxies configures proxy CIDRs/IPs that must never be counted as a
@@ -496,13 +603,15 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	if parseErr != nil || addr.Zone() != "" {
 		return IPKeySharingHit{}, false
 	}
-	ip = addr.Unmap().String()
+	unmapped := addr.Unmap()
+	rawIP := unmapped.String()
+	bucketKey := ipKeySharingBucketKey(unmapped)
 	policy := d.settings.GatewayIPNoticeSnapshot()
 	// Detection is needed for two independent actions: listing the address
 	// (AutoAdd) and disabling the shared credential (KeyDisable). Either one
 	// being on is enough to observe; a manual entry always wins over both,
 	// because the operator has taken ownership of that address.
-	if (!policy.AutoAdd() && !policy.KeyDisable()) || policy.HasManualIP(ip) {
+	if (!policy.AutoAdd() && !policy.KeyDisable()) || policy.HasManualIP(rawIP) || policy.HasManualIP(bucketKey) {
 		return IPKeySharingHit{}, false
 	}
 
@@ -511,14 +620,14 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	// says nothing about the real client, and an internal proxy would otherwise
 	// look like one IP serving many accounts. Excluding them here means they
 	// never count, are never added and are never disabled.
-	if reason, excluded := ipnotice.ExcludedSourceIP(ip); excluded {
+	if reason, excluded := ipnotice.ExcludedSourceIP(rawIP); excluded {
 		slog.Debug("gateway IP sharing skipped: source address excluded",
-			"ip", ip, "reason", reason, "user_id", userID)
+			"ip", rawIP, "bucket", bucketKey, "reason", reason, "user_id", userID)
 		return IPKeySharingHit{}, false
 	}
-	if d.trustedProxies != nil && d.trustedProxies.Contains(addr.Unmap()) {
+	if d.trustedProxies != nil && d.trustedProxies.Contains(unmapped) {
 		slog.Debug("gateway IP sharing skipped: source address is a trusted proxy",
-			"ip", ip, "reason", ipnotice.SourceExclusionTrustedProxy, "user_id", userID)
+			"ip", rawIP, "bucket", bucketKey, "reason", ipnotice.SourceExclusionTrustedProxy, "user_id", userID)
 		return IPKeySharingHit{}, false
 	}
 
@@ -534,7 +643,7 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	if !apiKey.CreatedAt.IsZero() {
 		if age := now.Sub(apiKey.CreatedAt); age < minAge {
 			slog.Debug("gateway IP sharing skipped: key is younger than the minimum age",
-				"ip", ip, "user_id", userID, "key_id", apiKey.ID,
+				"ip", rawIP, "bucket", bucketKey, "user_id", userID, "key_id", apiKey.ID,
 				"key_prefix", apiKeyMaskedPrefix(apiKey),
 				"age_days", int(age.Hours()/24), "min_age_days", minAgeDays,
 				"keys_excluded", 1)
@@ -542,7 +651,7 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		}
 	}
 
-	if d.isRecentlyObserved(ip, userID, apiKey, now) {
+	if d.isRecentlyObserved(bucketKey, userID, apiKey, now) {
 		return IPKeySharingHit{}, false
 	}
 
@@ -552,23 +661,29 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	window := policy.SharingWindow()
 	threshold := policy.SharingMinUsers()
 	cutoff := strconv.FormatInt(now.Add(-window).UnixMilli(), 10)
-	userKey := ipKeySharingUsersPrefix + ip
-	evidenceKey := ipKeySharingEvidencePrefix + ip
-	keysKey := ipKeySharingKeysPrefix + ip
+	userKey := ipKeySharingUsersPrefix + bucketKey
+	evidenceKey := ipKeySharingEvidencePrefix + bucketKey
+	keysKey := ipKeySharingKeysPrefix + bucketKey
 	member := strconv.FormatInt(userID, 10)
 
-	// The evidence value carries the key ID in front of the masked prefix:
-	// "<keyID>:<prefix>". Older rolling-deploy entries hold a bare prefix, so
-	// the parser below treats a missing colon as "prefix only".
-	evidence := apiKeyMaskedPrefix(apiKey)
+	// The evidence value carries "<keyID>:<prefix>|<rawIP>" (or "<prefix>|<rawIP>"
+	// when key ID is unavailable). Retaining rawIP lets /64 IPv6 buckets exclude
+	// previously recorded observations from host IPs that the operator later marks
+	// as manual, both before counting toward threshold and before disabling keys.
+	// Older rolling-deploy entries without "|<rawIP>" or "<keyID>:" remain valid.
+	maskedPrefix := apiKeyMaskedPrefix(apiKey)
+	evidence := maskedPrefix
 	if apiKey.ID > 0 {
 		evidence = strconv.FormatInt(apiKey.ID, 10) + ":" + evidence
+	}
+	if rawIP != "" {
+		evidence += "|" + rawIP
 	}
 	keyMember := strconv.FormatInt(apiKey.ID, 10)
 	if apiKey.ID <= 0 {
 		// A key without an ID cannot be counted as distinct; use its masked
 		// prefix so the total still moves and never collides across keys.
-		keyMember = "p:" + evidence
+		keyMember = "p:" + maskedPrefix
 	}
 
 	// Hot path: one round trip, three key operations in one script. The
@@ -588,40 +703,77 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		member, cutoff, now.UnixMilli(), ttlSeconds, evidence, keyMember, totalKeysTTLSeconds,
 	).Int64Slice()
 	if err != nil || len(counters) < 2 {
-		slog.Debug("gateway IP sharing counter unavailable", "ip", ip, "error", err)
+		ipSharingFailOpenMetrics.record(ipSharingFailOpenReasonRedisCounter, bucketKey, err, now)
 		return IPKeySharingHit{}, false
 	}
 	distinct, totalKeys := int(counters[0]), int(counters[1])
 	remaining := observeRemainingTTL(counters, now, window)
 	if distinct < threshold {
-		d.rememberObserved(ip, userID, apiKey, now, window, remaining)
+		d.rememberObserved(bucketKey, userID, apiKey, now, window, remaining)
 		return IPKeySharingHit{}, false
 	}
+
+	// Filter out bucket observations whose recorded source host IP is now manually
+	// owned by the operator (important for IPv6 /64 buckets where one host inside
+	// the prefix may be manually exempted while siblings remain subject to sharing
+	// detection). Excluded observations neither count toward the threshold nor get
+	// passed to DisableKeysForRisk.
+	var eligibleKeyIDs []int64
+	var eligibleKeyPrefixes []string
+	if users, zErr := d.redis.ZRangeArgs(ctx, redis.ZRangeArgs{Key: userKey, Start: cutoff, Stop: "+inf", ByScore: true}).Result(); zErr == nil && len(users) > 0 {
+		if values, hErr := d.redis.HMGet(ctx, evidenceKey, users...).Result(); hErr == nil {
+			activeDistinct := 0
+			for i := range users {
+				var raw string
+				if i < len(values) {
+					raw, _ = values[i].(string)
+				}
+				keyID, prefix, sourceIP := parseIPSharingEvidence(raw)
+				if sourceIP != "" && policy.HasManualIP(sourceIP) {
+					continue
+				}
+				activeDistinct++
+				if keyID > 0 {
+					eligibleKeyIDs = append(eligibleKeyIDs, keyID)
+				}
+				if prefix != "" {
+					eligibleKeyPrefixes = append(eligibleKeyPrefixes, prefix)
+				}
+			}
+			distinct = activeDistinct
+			if distinct < threshold {
+				d.rememberObserved(bucketKey, userID, apiKey, now, window, remaining)
+				return IPKeySharingHit{}, false
+			}
+		}
+	}
+
 	aboveThresholdCooldown := min(remaining, ipKeySharingWriteThrottle)
 	// A home or office NAT can legitimately carry several users, so the count alone
-	// must not stop their keys. Only a hosting/proxy address acts; the classifier is
-	// fail-open, so an unknown or unreachable answer means 'do not act'.
-	if !isDatacenterSourceIP(ctx, ip) {
-		d.rememberObserved(ip, userID, apiKey, now, window, aboveThresholdCooldown)
+	// must not stop their keys. Only a hosting/proxy address acts (and by default
+	// only overseas datacenter ranges, countryCode != "" && != "CN"). Always pass
+	// the raw single IP (not an IPv6 /64 CIDR) to ipquality.
+	if !shouldActOnDatacenterSourceIP(ctx, rawIP, policy.IsDatacenterOverseasOnly(), now) {
+		d.rememberObserved(bucketKey, userID, apiKey, now, window, aboveThresholdCooldown)
 		return IPKeySharingHit{}, false
 	}
 
 	// Write throttle: concurrent replicas and the rest of a burst collapse into
 	// one settings write per period, while a burst that keeps growing still gets
 	// its peak recorded on the next period.
-	claimed, err := d.redis.SetNX(ctx, ipKeySharingThrottlePrefix+ip, "1", ipKeySharingWriteThrottle).Result()
+	claimed, err := d.redis.SetNX(ctx, ipKeySharingThrottlePrefix+bucketKey, "1", ipKeySharingWriteThrottle).Result()
 	if err != nil {
-		slog.Debug("gateway IP sharing write throttle unavailable", "ip", ip, "error", err)
+		ipSharingFailOpenMetrics.record(ipSharingFailOpenReasonRedisThrottle, bucketKey, err, now)
 		return IPKeySharingHit{}, false
 	}
 	if !claimed {
-		d.rememberObserved(ip, userID, apiKey, now, window, aboveThresholdCooldown)
+		d.rememberObserved(bucketKey, userID, apiKey, now, window, aboveThresholdCooldown)
 		return IPKeySharingHit{}, false
 	}
-	d.rememberObserved(ip, userID, apiKey, now, window, aboveThresholdCooldown)
+	d.rememberObserved(bucketKey, userID, apiKey, now, window, aboveThresholdCooldown)
 
 	hit := IPKeySharingHit{
-		IP:            ip,
+		IP:            bucketKey,
 		DistinctUsers: distinct,
 		WindowMinutes: int(window / time.Minute),
 		FirstSeenAt:   now,
@@ -630,34 +782,39 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		LastSeenAt:    now,
 		// The roster is filled from the same sorted set the count came from, so
 		// the number and the names can never disagree.
-		Users: observedAutoEntryUsers(userID, apiKey),
-	}
-	if users, err := d.redis.ZRangeArgs(ctx, redis.ZRangeArgs{Key: userKey, Start: cutoff, Stop: "+inf", ByScore: true}).Result(); err == nil && len(users) > 0 {
-		if values, err := d.redis.HMGet(ctx, evidenceKey, users...).Result(); err == nil {
-			for _, value := range values {
-				raw, ok := value.(string)
-				if !ok || raw == "" {
-					continue
-				}
-				if idPart, prefix, found := strings.Cut(raw, ":"); found {
-					if id, err := strconv.ParseInt(idPart, 10, 64); err == nil && id > 0 {
-						hit.KeyIDs = append(hit.KeyIDs, id)
-					}
-					raw = prefix
-				}
-				if raw != "" {
-					hit.KeyPrefixes = append(hit.KeyPrefixes, raw)
-				}
-			}
-		}
+		Users:       observedAutoEntryUsers(userID, apiKey),
+		KeyIDs:      eligibleKeyIDs,
+		KeyPrefixes: eligibleKeyPrefixes,
 	}
 	if len(hit.KeyIDs) == 0 && apiKey.ID > 0 {
 		hit.KeyIDs = []int64{apiKey.ID}
 	}
-	if len(hit.KeyPrefixes) == 0 && apiKeyMaskedPrefix(apiKey) != "" {
-		hit.KeyPrefixes = []string{apiKeyMaskedPrefix(apiKey)}
+	if len(hit.KeyPrefixes) == 0 && maskedPrefix != "" {
+		hit.KeyPrefixes = []string{maskedPrefix}
 	}
 	return hit, true
+}
+
+// parseIPSharingEvidence parses "<keyID>:<prefix>|<rawIP>" as well as legacy
+// "<keyID>:<prefix>" and bare "<prefix>" entries written before source IP
+// tracking was added.
+func parseIPSharingEvidence(raw string) (keyID int64, prefix string, sourceIP string) {
+	if raw == "" {
+		return 0, "", ""
+	}
+	head, ipPart, hasIP := strings.Cut(raw, "|")
+	if hasIP {
+		sourceIP = strings.TrimSpace(ipPart)
+	}
+	if idPart, rest, hasID := strings.Cut(head, ":"); hasID {
+		if id, err := strconv.ParseInt(idPart, 10, 64); err == nil && id > 0 {
+			keyID = id
+		}
+		prefix = rest
+	} else {
+		prefix = head
+	}
+	return keyID, prefix, sourceIP
 }
 
 // observeRemainingTTL computes how long the current (ip, user, key) observation
@@ -698,18 +855,53 @@ func maskAPIKeyPrefix(key string) string {
 	return key
 }
 
-// isDatacenterSourceIP reports whether the source address classifies as hosting or
-// proxy infrastructure. It is deliberately fail-open: an error, timeout or empty
-// answer returns false so that shared residential egress is never punished.
-func isDatacenterSourceIP(ctx context.Context, ip string) bool {
+// shouldActOnDatacenterSourceIP classifies rawIP (always a single IP, never a
+// CIDR prefix) via ipquality and applies the overseas-only gate. Any lookup
+// failure or empty country code under overseas-only mode fails open with
+// rate-limited warning visibility.
+func shouldActOnDatacenterSourceIP(ctx context.Context, rawIP string, overseasOnly bool, now time.Time) bool {
+	quality := classifySourceIPQuality(ctx, rawIP)
+	if !quality.Resolved {
+		ipSharingFailOpenMetrics.record(ipSharingFailOpenReasonIPQualityUnavailable, rawIP, nil, now)
+		return false
+	}
+	if !quality.Datacenter {
+		return false
+	}
+	if !overseasOnly {
+		return true
+	}
+	cc := strings.ToUpper(strings.TrimSpace(quality.CountryCode))
+	if cc == "" {
+		ipSharingFailOpenMetrics.record(ipSharingFailOpenReasonIPQualityEmptyCC, rawIP, nil, now)
+		return false
+	}
+	return cc != "CN"
+}
+
+func classifySourceIPQuality(ctx context.Context, rawIP string) ipquality.Quality {
+	if ipQualityClassifier != nil {
+		return ipQualityClassifier(ctx, rawIP)
+	}
 	if datacenterClassifier != nil {
-		return datacenterClassifier(ctx, ip)
+		return ipquality.Quality{
+			Datacenter:  datacenterClassifier(ctx, rawIP),
+			CountryCode: "US",
+			Resolved:    true,
+		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return ipquality.ClassifyDatacenterIPs(cctx, []string{ip})[ip]
+	q, ok := ipquality.ClassifyIPQuality(cctx, []string{rawIP})[rawIP]
+	if !ok {
+		return ipquality.Quality{}
+	}
+	return q
 }
 
-// datacenterClassifier is replaced in tests so the gate can be exercised without
-// calling the external classifier.
-var datacenterClassifier func(context.Context, string) bool
+// datacenterClassifier and ipQualityClassifier are replaced in tests so the
+// gate can be exercised without calling the external classifier.
+var (
+	datacenterClassifier func(context.Context, string) bool
+	ipQualityClassifier  func(context.Context, string) ipquality.Quality
+)

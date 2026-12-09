@@ -1197,7 +1197,7 @@ func normalizeProxyProbeURLs(targets []ProbeURLConfig) ([]ProbeURLConfig, error)
 			return nil, fmt.Errorf("entry %d: parser is required", i)
 		}
 		switch parser {
-		case "ip-api", "ipify", "chatgpt-trace":
+		case "ip-api", "ipwhois", "ipify", "chatgpt-trace":
 		default:
 			return nil, fmt.Errorf("entry %d: unsupported parser %q", i, target.Parser)
 		}
@@ -2257,6 +2257,14 @@ type JWTConfig struct {
 	RefreshTokenReuseLeewaySeconds int `mapstructure:"refresh_token_reuse_leeway_seconds"`
 	// RefreshWindowMinutes: 刷新窗口（分钟），在Access Token过期前多久开始允许刷新
 	RefreshWindowMinutes int `mapstructure:"refresh_window_minutes"`
+	// Issuer: JWT iss claim signed into access tokens (default "sub2api").
+	Issuer string `mapstructure:"issuer"`
+	// Audience: JWT aud claim signed into access tokens (default "sub2api-api").
+	Audience string `mapstructure:"audience"`
+	// RequireIssAud: when false (Phase 1 zero-logout default), ValidateToken accepts
+	// legacy tokens with empty iss/aud while still rejecting mismatched non-empty
+	// iss/aud. When true (JWT_REQUIRE_ISS_AUD=true), missing iss/aud is rejected.
+	RequireIssAud bool `mapstructure:"require_iss_aud"`
 }
 
 // TotpConfig TOTP 双因素认证配置
@@ -3035,6 +3043,9 @@ func setDefaults() {
 	// 已轮换 Refresh Token 的重试宽限（秒）；0 = 关闭
 	viper.SetDefault("jwt.refresh_token_reuse_leeway_seconds", DefaultRefreshTokenReuseLeewaySeconds)
 	viper.SetDefault("jwt.refresh_window_minutes", 2) // 过期前2分钟开始允许刷新
+	viper.SetDefault("jwt.issuer", "sub2api")
+	viper.SetDefault("jwt.audience", "sub2api-api")
+	viper.SetDefault("jwt.require_iss_aud", false)
 
 	// TOTP
 	viper.SetDefault("totp.encryption_key", "")

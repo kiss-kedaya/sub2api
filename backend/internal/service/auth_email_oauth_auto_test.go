@@ -4,11 +4,20 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/authidentity"
+	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 func newEmailOAuthAutoAuthService(
@@ -138,4 +147,82 @@ func TestLoginRequiresTOTPSharedAcrossLoginEntrypoints(t *testing.T) {
 		svc := NewSettingService(repo, &config.Config{})
 		require.True(t, svc.LoginRequiresTOTP(ctx, &User{ID: 7, TotpEnabled: true}))
 	})
+}
+
+func newEntTestClientForOAuthStageC(t *testing.T) *dbent.Client {
+	t.Helper()
+	dbName := fmt.Sprintf("file:auth_email_oauth_stagec_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := sql.Open("sqlite", dbName)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.Exec("PRAGMA foreign_keys = ON")
+	require.NoError(t, err)
+	drv := entsql.OpenDB(dialect.SQLite, db)
+	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func TestEmailOAuthAuto_StageCSubjectHashLookupAndNoPlaintextEmailMetadata(t *testing.T) {
+	ctx := context.Background()
+	client := newEntTestClientForOAuthStageC(t)
+	svc := &AuthService{entClient: client}
+
+	// Create backing user row required by auth_identities foreign key.
+	u, err := client.User.Create().
+		SetEmail("stagec@example.com").
+		SetPasswordHash("hashed-password").
+		SetRole(RoleUser).
+		SetStatus(StatusActive).
+		SetConcurrency(1).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 1) ensureEmailOAuthIdentity must not persist plaintext "email" into metadata on create or update.
+	require.NoError(t, svc.ensureEmailOAuthIdentity(ctx, u.ID, EmailOAuthIdentityInput{
+		ProviderType:    "github",
+		ProviderKey:     "github",
+		ProviderSubject: "gh-subject-123",
+		Email:           "stagec@example.com",
+		EmailVerified:   true,
+		Username:        "stagec",
+		DisplayName:     "Stage C",
+	}))
+
+	row, err := client.AuthIdentity.Query().
+		Where(
+			authidentity.ProviderTypeEQ("github"),
+			authidentity.ProviderKeyEQ("github"),
+			AuthIdentitySubjectLookupPredicate("github", "gh-subject-123"),
+		).
+		Only(ctx)
+	require.NoError(t, err)
+	require.NotContains(t, row.Metadata, "email", "plaintext email must not be written to auth_identities.metadata")
+	require.Equal(t, true, row.Metadata["email_verified"])
+	require.Equal(t, "stagec", row.Metadata["username"])
+
+	// Update existing identity and confirm plaintext email is still absent.
+	require.NoError(t, svc.ensureEmailOAuthIdentity(ctx, u.ID, EmailOAuthIdentityInput{
+		ProviderType:    "github",
+		ProviderKey:     "github",
+		ProviderSubject: "gh-subject-123",
+		Email:           "new-email@example.com",
+		EmailVerified:   true,
+		Username:        "stagec-updated",
+	}))
+	row, err = client.AuthIdentity.Get(ctx, row.ID)
+	require.NoError(t, err)
+	require.NotContains(t, row.Metadata, "email")
+	require.Equal(t, "stagec-updated", row.Metadata["username"])
+
+	// 2) lookupOAuthIdentityBoundEmail must resolve rows scrubbed to hash-only (provider_subject = NULL)
+	// via AuthIdentitySubjectLookupPredicate rather than ProviderSubjectEQ.
+	_, err = client.AuthIdentity.UpdateOneID(row.ID).
+		ClearProviderSubject().
+		SetMetadata(map[string]any{"email": "Legacy-Bound@Example.COM"}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	got := svc.lookupOAuthIdentityBoundEmail(ctx, "github", "github", "gh-subject-123")
+	require.Equal(t, "legacy-bound@example.com", got)
 }

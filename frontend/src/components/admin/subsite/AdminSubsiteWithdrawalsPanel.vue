@@ -5,7 +5,7 @@
       <button
         type="button"
         :class="[
-          'surface-card group flex min-w-0 flex-col p-3.5 text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-primary sm:p-5',
+          'surface-card group flex min-w-0 flex-col p-3.5 text-left transition-[color,background-color,border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-primary sm:p-5',
           filters.status === 'pending'
             ? 'ring-2 ring-inset ring-warning/60 bg-warning/5'
             : summary.pending_count > 0
@@ -44,7 +44,7 @@
       <button
         type="button"
         :class="[
-          'surface-card group flex min-w-0 flex-col p-3.5 text-left transition-all duration-150 focus-visible:outline-2 focus-visible:outline-primary sm:p-5',
+          'surface-card group flex min-w-0 flex-col p-3.5 text-left transition-[color,background-color,border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-primary sm:p-5',
           filters.status === 'approved'
             ? 'ring-2 ring-inset ring-info/60 bg-info/5'
             : summary.approved_count > 0
@@ -672,7 +672,7 @@
                   v-if="activeWithdrawal.status === 'approved'"
                   type="button"
                   :class="[
-                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
+                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-[color,background-color,border-color,box-shadow] focus-visible:outline-2 focus-visible:outline-primary',
                     actionMode === 'pay'
                       ? 'border-success bg-success/10 text-highlighted ring-1 ring-inset ring-success/40'
                       : 'border-default bg-elevated/30 text-default hover:bg-elevated/70',
@@ -690,7 +690,7 @@
                   v-if="activeWithdrawal.status === 'pending'"
                   type="button"
                   :class="[
-                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
+                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-[color,background-color,border-color,box-shadow] focus-visible:outline-2 focus-visible:outline-primary',
                     actionMode === 'approve_only'
                       ? 'border-primary bg-primary/10 text-highlighted ring-1 ring-inset ring-primary/40'
                       : 'border-default bg-elevated/30 text-default hover:bg-elevated/70',
@@ -708,7 +708,7 @@
                   v-if="activeWithdrawal.status === 'pending' || activeWithdrawal.status === 'approved'"
                   type="button"
                   :class="[
-                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-primary',
+                    'flex items-center gap-2 rounded-xl border p-2.5 text-left transition-[color,background-color,border-color,box-shadow] focus-visible:outline-2 focus-visible:outline-primary',
                     actionMode === 'reject'
                       ? 'border-error bg-error/10 text-highlighted ring-1 ring-inset ring-error/40'
                       : 'border-default bg-elevated/30 text-default hover:bg-elevated/70',

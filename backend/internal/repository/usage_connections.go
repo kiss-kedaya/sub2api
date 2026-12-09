@@ -640,7 +640,7 @@ const (
 	diagnosticRetentionLockKey     int64 = 0x5355423244524554 // "SUB2DRET"
 	connectionRetentionLockTimeout       = 5 * time.Second
 
-	connectionTraceRetentionDays = 3
+	connectionTraceRetentionDays = service.DefaultConnectionTraceRetentionDays
 	connectionTracePruneBatch    = 10000
 	connectionTracePrunePasses   = 400
 

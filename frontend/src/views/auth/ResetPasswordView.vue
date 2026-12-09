@@ -318,7 +318,7 @@ watch(validationToastMessage, (value, previousValue) => {
 
 // Check if the reset link is valid (has email and token)
 const isInvalidLink = computed(() => !email.value || !token.value)
-const passwordLengthValid = computed(() => formData.password.length >= 6)
+const passwordLengthValid = computed(() => Array.from(formData.password).length >= 8)
 const passwordsMatch = computed(
   () =>
     passwordLengthValid.value &&
@@ -351,7 +351,7 @@ function validateForm(): boolean {
   if (!formData.password) {
     errors.password = t('auth.passwordRequired')
     isValid = false
-  } else if (formData.password.length < 6) {
+  } else if (Array.from(formData.password).length < 8) {
     errors.password = t('auth.passwordMinLength')
     isValid = false
   }

@@ -53,35 +53,83 @@ func legacyEnsureDeepSeekNativeReasoningPlaceholders(account *Account, body []by
 	if !input.IsArray() || len(input.Array()) == 0 {
 		return body
 	}
-	placeholder := []byte(`[{"type":"reasoning_text","text":" "}]`)
-	updated := body
-	changed := false
-	for i, item := range input.Array() {
-		if strings.TrimSpace(item.Get("type").String()) != "reasoning" {
-			continue
-		}
-		if hasDeepSeekNativeReasoningText(item.Get("content")) {
-			continue
-		}
-		content := item.Get("content")
-		// A non-array vendor shape belongs to the client; do not rewrite it.
-		if content.Exists() && content.Type != gjson.Null && !content.IsArray() {
-			continue
-		}
-		if content.IsArray() && len(content.Array()) > 0 && strings.TrimSpace(gjson.Get(item.Raw, "content.0.text").String()) != "" {
-			continue
-		}
-		next, err := sjson.SetRawBytes(updated, "input."+strconv.Itoa(i)+".content", placeholder)
-		if err != nil {
-			return body
-		}
-		updated = next
-		changed = true
-	}
-	if !changed {
+	if !gjson.Valid(input.Raw) {
 		return body
 	}
-	return updated
+	placeholder := []byte(deepSeekNativeReasoningContentJSON)
+	items := input.Array()
+	updated := body
+	needInsert := false
+	turnHasReasoning := false
+	for i, item := range items {
+		if !item.IsObject() {
+			turnHasReasoning = false
+			continue
+		}
+		itemType := strings.TrimSpace(item.Get("type").String())
+		switch itemType {
+		case "reasoning":
+			turnHasReasoning = true
+			content := item.Get("content")
+			if hasDeepSeekNativeReasoningText(content) {
+				continue
+			}
+			if content.Exists() && content.Type != gjson.Null && !content.IsArray() {
+				continue
+			}
+			// Preserve the historical per-item sjson.SetRawBytes baseline so
+			// TestSpanPatchAllocationCeilings compares against the true O(N*body) legacy path.
+			next, err := sjson.SetRawBytes(updated, fmt.Sprintf("input.%d.content", i), placeholder)
+			if err != nil {
+				return body
+			}
+			updated = next
+		case "function_call":
+			if !turnHasReasoning {
+				needInsert = true
+				turnHasReasoning = true
+			}
+		default:
+			if isDeepSeekNativeReasoningBoundaryItem(item, itemType) {
+				turnHasReasoning = false
+			}
+		}
+	}
+	if !needInsert {
+		return updated
+	}
+	// When any assistant function_call lacks a preceding reasoning item, rebuild
+	// input[] from the already-patched items so TestSpanPatchMatchesLegacy stays exact.
+	patchedItems := gjson.GetBytes(updated, "input").Array()
+	rebuilt := make([]string, 0, len(patchedItems)+1)
+	turnHasReasoning = false
+	for _, item := range patchedItems {
+		if !item.IsObject() {
+			turnHasReasoning = false
+			rebuilt = append(rebuilt, item.Raw)
+			continue
+		}
+		itemType := strings.TrimSpace(item.Get("type").String())
+		switch itemType {
+		case "reasoning":
+			turnHasReasoning = true
+		case "function_call":
+			if !turnHasReasoning {
+				rebuilt = append(rebuilt, deepSeekNativeReasoningItemJSON)
+				turnHasReasoning = true
+			}
+		default:
+			if isDeepSeekNativeReasoningBoundaryItem(item, itemType) {
+				turnHasReasoning = false
+			}
+		}
+		rebuilt = append(rebuilt, item.Raw)
+	}
+	out, err := sjson.SetRawBytes(updated, "input", []byte("["+strings.Join(rebuilt, ",")+"]"))
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func legacyEnsureDeepSeekThinkingReplayPlaceholders(body []byte, model string) ([]byte, bool) {

@@ -794,12 +794,10 @@ function validateForm(): boolean {
     isValid = false
   }
 
-  // Password validation
+  // Password validation (do not enforce a minimum length on login so existing
+  // accounts with legacy shorter passwords can still sign in).
   if (!formData.password) {
     errors.password = t('auth.passwordRequired')
-    isValid = false
-  } else if (formData.password.length < 6) {
-    errors.password = t('auth.passwordMinLength')
     isValid = false
   }
 

@@ -117,6 +117,39 @@
             />
           </template>
         </SettingRow>
+        <SettingRow
+          :label="t('admin.settings.gatewayIPNotice.keyMinAgeDays')"
+          :hint="t('admin.settings.gatewayIPNotice.keyMinAgeDaysHint')"
+          :on="true"
+          :in-summary="false"
+        >
+          <template #control>
+            <UInput
+              id="gateway-ip-notice-key-min-age-days"
+              v-model.number="form.key_min_age_days"
+              type="number"
+              min="1"
+              max="365"
+              step="1"
+              :disabled="saving || loadFailed || !form.auto_add_enabled"
+              class="w-28"
+            />
+          </template>
+        </SettingRow>
+        <SettingRow
+          :label="t('admin.settings.gatewayIPNotice.datacenterOverseasOnly')"
+          :hint="t('admin.settings.gatewayIPNotice.datacenterOverseasOnlyHint')"
+          :on="Boolean(form.datacenter_overseas_only)"
+        >
+          <template #control>
+            <Toggle
+              id="gateway-ip-notice-datacenter-overseas-only"
+              v-model="form.datacenter_overseas_only"
+              data-testid="gateway-ip-notice-datacenter-overseas-only"
+              :disabled="saving || loadFailed || !form.auto_add_enabled"
+            />
+          </template>
+        </SettingRow>
         <!-- Default off: the hit only appends the IP. Turning this on is the
              single explicit opt-in that lets a hit touch key statuses. -->
         <SettingRow
@@ -265,7 +298,11 @@ const saving = ref(false)
 const loadFailed = ref(false)
 const error = ref('')
 const ipText = ref('')
-const emptyForm = (): GatewayIPNoticeSettings => ({
+type GatewayIPNoticeFormState = GatewayIPNoticeSettings & {
+  key_min_age_days: number
+  datacenter_overseas_only: boolean
+}
+const emptyForm = (): GatewayIPNoticeFormState => ({
   enabled: false,
   ips: [],
   message: '',
@@ -273,10 +310,12 @@ const emptyForm = (): GatewayIPNoticeSettings => ({
   auto_add_enabled: true,
   sharing_window_minutes: 10,
   sharing_threshold: 3,
+  key_min_age_days: 30,
   key_disable_enabled: false,
+  datacenter_overseas_only: true,
   auto_entries: [],
 })
-const form = reactive<GatewayIPNoticeSettings>(emptyForm())
+const form = reactive<GatewayIPNoticeFormState>(emptyForm())
 
 function applyPolicy(policy: GatewayIPNoticeSettings) {
   Object.assign(form, policy)
@@ -284,8 +323,10 @@ function applyPolicy(policy: GatewayIPNoticeSettings) {
   form.auto_add_enabled = policy.auto_add_enabled ?? true
   form.sharing_window_minutes = policy.sharing_window_minutes || 10
   form.sharing_threshold = policy.sharing_threshold || 3
+  form.key_min_age_days = policy.key_min_age_days || 30
   // Observe-only is the product default: an older policy has no field at all.
   form.key_disable_enabled = policy.key_disable_enabled ?? false
+  form.datacenter_overseas_only = policy.datacenter_overseas_only ?? true
   form.auto_entries = [...(policy.auto_entries ?? [])]
   ipText.value = form.ips.join('\n')
 }
@@ -354,12 +395,15 @@ async function save() {
   const ips = [...new Set(ipText.value.split(/[\s,，;；]+/).filter(Boolean))]
   const validThreshold = Number.isInteger(form.sharing_threshold) && form.sharing_threshold >= 2 && form.sharing_threshold <= 100
   const validWindow = Number.isInteger(form.sharing_window_minutes) && form.sharing_window_minutes >= 1 && form.sharing_window_minutes <= 1440
+  const keyMinAgeDays = Number(form.key_min_age_days)
+  const validKeyMinAge = Number.isInteger(keyMinAgeDays) && keyMinAgeDays >= 1 && keyMinAgeDays <= 365
   if (
     !Number.isInteger(form.rpm) ||
     form.rpm < 1 ||
     form.rpm > 100000 ||
     !validThreshold ||
     !validWindow ||
+    !validKeyMinAge ||
     ips.length + form.auto_entries.length > 256 ||
     (form.enabled && ((!ips.length && !form.auto_entries.length) || !form.message.trim()))
   ) {

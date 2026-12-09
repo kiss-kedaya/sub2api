@@ -44,7 +44,8 @@ type UserHandler struct {
 	// admin2FAReset 是破玻璃重置 2FA 的装配点。用 SetAdmin2FAResetService 注入，
 	// 不塞构造函数参数：这是低频管理功能，不该让所有 NewUserHandler 调用方
 	// （含大量测试）都跟着改签名。
-	admin2FAReset *service.Admin2FAResetService
+	admin2FAReset        *service.Admin2FAResetService
+	loginLockoutUnlocker service.LoginLockoutUnlocker
 }
 
 // NewUserHandler creates a new admin user handler
@@ -76,10 +77,18 @@ func (h *UserHandler) SetAdmin2FAResetService(reset *service.Admin2FAResetServic
 	h.admin2FAReset = reset
 }
 
+// SetLoginLockoutUnlocker wires the per-email login lockout unlocker (called from routes/auth.go).
+func (h *UserHandler) SetLoginLockoutUnlocker(unlocker service.LoginLockoutUnlocker) {
+	if h == nil {
+		return
+	}
+	h.loginLockoutUnlocker = unlocker
+}
+
 // CreateUserRequest represents admin create user request
 type CreateUserRequest struct {
 	Email                string   `json:"email" binding:"required,email"`
-	Password             string   `json:"password" binding:"required,min=6"`
+	Password             string   `json:"password" binding:"required,min=8"`
 	Username             string   `json:"username"`
 	Notes                string   `json:"notes"`
 	Role                 string   `json:"role" binding:"omitempty,oneof=admin user"`
@@ -94,7 +103,7 @@ type CreateUserRequest struct {
 // 使用指针类型来区分"未提供"和"设置为0"
 type UpdateUserRequest struct {
 	Email                string   `json:"email" binding:"omitempty,email"`
-	Password             string   `json:"password" binding:"omitempty,min=6"`
+	Password             string   `json:"password" binding:"omitempty,min=8"`
 	Username             *string  `json:"username"`
 	Notes                *string  `json:"notes"`
 	Role                 string   `json:"role" binding:"omitempty,oneof=admin user"`
@@ -1445,4 +1454,32 @@ func (h *UserHandler) ResetUserPlatformQuotaWindow(c *gin.Context) {
 		out = append(out, quotaview.LazyZeroQuotaForResponse(records[i], now, true))
 	}
 	response.Success(c, map[string]any{"platform_quotas": out})
+}
+
+// UnlockUserLogin clears the per-email failed-login lockout for a user.
+// POST /api/v1/admin/users/:id/unlock-login
+func (h *UserHandler) UnlockUserLogin(c *gin.Context) {
+	userID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || userID <= 0 {
+		response.BadRequest(c, "Invalid user ID")
+		return
+	}
+	user, err := h.adminService.GetUser(c.Request.Context(), userID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if h.loginLockoutUnlocker != nil {
+		if err := h.loginLockoutUnlocker.ClearLoginLockout(c.Request.Context(), user.Email); err != nil {
+			response.ErrorFrom(c, service.ErrServiceUnavailable)
+			return
+		}
+	}
+	slog.Info("admin.user_login_unlocked",
+		"actor_admin_id", getAdminIDFromContext(c),
+		"target_user_id", user.ID)
+	response.Success(c, gin.H{
+		"user_id":  user.ID,
+		"unlocked": true,
+	})
 }

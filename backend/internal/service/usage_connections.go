@@ -9,6 +9,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 )
 
+// DefaultConnectionTraceRetentionDays is the single source of truth for how
+// long request_connection_traces rows are retained and advertised in API responses.
+const DefaultConnectionTraceRetentionDays = 3
+
 // ConnectionTrace is independent of billing: zero-usage HTTP requests must
 // remain diagnosable. It contains no bodies, credentials or raw transport errors.
 type ConnectionTrace struct {
@@ -74,7 +78,7 @@ func (s *UsageService) ListConnectionTraces(ctx context.Context, filter Connecti
 	}); ok {
 		return repo.ListConnectionTraces(ctx, filter)
 	}
-	return &ConnectionTraceList{Items: []ConnectionTrace{}, Page: filter.Page, PageSize: filter.PageSize, RetentionDays: 30}, nil
+	return &ConnectionTraceList{Items: []ConnectionTrace{}, Page: filter.Page, PageSize: filter.PageSize, RetentionDays: DefaultConnectionTraceRetentionDays}, nil
 }
 
 // Keep a useful URL path without query/fragment or known capability tokens.

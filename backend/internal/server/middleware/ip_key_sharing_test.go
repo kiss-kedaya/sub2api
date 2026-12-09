@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ipnotice"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ipquality"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -626,20 +627,31 @@ func TestIPKeySharingNormalizesSourceAddress(t *testing.T) {
 		return detector, settings, client
 	}
 
-	t.Run("compressed and expanded IPv6 are one source", func(t *testing.T) {
+	t.Run("compressed and expanded IPv6 aggregate by /64 while passing raw IP to ipquality", func(t *testing.T) {
 		detector, settings, client := newFixture(t)
+		var classifiedIPs []string
+		prevQuality := ipQualityClassifier
+		ipQualityClassifier = func(_ context.Context, ip string) ipquality.Quality {
+			classifiedIPs = append(classifiedIPs, ip)
+			return ipquality.Quality{Datacenter: true, CountryCode: "US", Resolved: true}
+		}
+		t.Cleanup(func() { ipQualityClassifier = prevQuality })
+
 		_, hit := detector.Observe(ctx, "2001:0DB8:0000:0000:0000:0000:0000:0001", 101, sharingAcceptanceKey(101, 101, 40))
 		require.False(t, hit)
-		result, hit := detector.Observe(ctx, "2001:db8::1", 102, sharingAcceptanceKey(102, 102, 40))
-		require.True(t, hit, "the second spelling must join the first counter")
+		result, hit := detector.Observe(ctx, "2001:db8::2", 102, sharingAcceptanceKey(102, 102, 40))
+		require.True(t, hit, "two hosts in the same IPv6 /64 must share one bucket")
 		require.Equal(t, 2, result.DistinctUsers)
-		require.Equal(t, "2001:db8::1", result.IP, "the hit must carry the canonical spelling")
-		require.EqualValues(t, 2, client.ZCard(ctx, ipKeySharingUsersPrefix+"2001:db8::1").Val(),
-			"both spellings must land in one Redis key")
+		require.Equal(t, "2001:db8::/64", result.IP, "the hit must carry the /64 prefix")
+		require.Equal(t, []string{"2001:db8::2"}, classifiedIPs, "ipquality must receive the raw single IP, never the /64 CIDR")
+		require.EqualValues(t, 2, client.ZCard(ctx, ipKeySharingUsersPrefix+"2001:db8::/64").Val(),
+			"both IPv6 hosts in the /64 must land in one Redis key")
 		added, err := settings.UpsertGatewayIPNoticeAutoEntry(ctx, result.AutoEntry())
 		require.NoError(t, err)
 		require.True(t, added)
 		require.True(t, settings.GatewayIPNoticeSnapshot().HasListedIP("2001:db8::1"))
+		require.True(t, settings.GatewayIPNoticeSnapshot().HasListedIP("2001:db8::9999"))
+		require.True(t, settings.GatewayIPNoticeSnapshot().HasListedIP("2001:db8::/64"))
 	})
 
 	t.Run("IPv4-mapped IPv6 and plain IPv4 are one source", func(t *testing.T) {
@@ -814,4 +826,132 @@ func TestIPKeySharingSetNXErrorDoesNotSuppressObserveCooldown(t *testing.T) {
 	require.True(t, ok, "transient SetNX error must not suppress subsequent observation for 30s")
 	require.Equal(t, ip, hit.IP)
 	require.Equal(t, int32(2), hook.calls.Load())
+}
+
+func TestIPKeySharingOverseasOnlyGateAndFailOpenVisibility(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("overseas-only default blocks CN and empty countryCode while allowing US", func(t *testing.T) {
+		detector, _, _, _ := sharingAcceptanceFixture(t, 2, 5)
+		prevQuality := ipQualityClassifier
+		t.Cleanup(func() { ipQualityClassifier = prevQuality })
+
+		ipQualityClassifier = func(context.Context, string) ipquality.Quality {
+			return ipquality.Quality{Datacenter: true, CountryCode: "CN", Resolved: true}
+		}
+		_, hit := detector.Observe(ctx, "203.0.113.50", 701, sharingAcceptanceKey(701, 701, 40))
+		require.False(t, hit)
+		_, hit = detector.Observe(ctx, "203.0.113.50", 702, sharingAcceptanceKey(702, 702, 40))
+		require.False(t, hit, "CN datacenter must not trigger when datacenter_overseas_only is true")
+
+		emptyBefore := IPSharingFailOpenCount(ipSharingFailOpenReasonIPQualityEmptyCC)
+		ipQualityClassifier = func(context.Context, string) ipquality.Quality {
+			return ipquality.Quality{Datacenter: true, CountryCode: "", Resolved: true}
+		}
+		_, hit = detector.Observe(ctx, "203.0.113.51", 703, sharingAcceptanceKey(703, 703, 40))
+		require.False(t, hit)
+		_, hit = detector.Observe(ctx, "203.0.113.51", 704, sharingAcceptanceKey(704, 704, 40))
+		require.False(t, hit, "empty countryCode must fail open")
+		require.Greater(t, IPSharingFailOpenCount(ipSharingFailOpenReasonIPQualityEmptyCC), emptyBefore)
+
+		unavailBefore := IPSharingFailOpenCount(ipSharingFailOpenReasonIPQualityUnavailable)
+		ipQualityClassifier = func(context.Context, string) ipquality.Quality {
+			return ipquality.Quality{Resolved: false}
+		}
+		_, hit = detector.Observe(ctx, "203.0.113.52", 705, sharingAcceptanceKey(705, 705, 40))
+		require.False(t, hit)
+		_, hit = detector.Observe(ctx, "203.0.113.52", 706, sharingAcceptanceKey(706, 706, 40))
+		require.False(t, hit)
+		require.Greater(t, IPSharingFailOpenCount(ipSharingFailOpenReasonIPQualityUnavailable), unavailBefore)
+		require.Contains(t, FormatIPSharingFailOpenPrometheus(), `sub2api_ip_sharing_failopen_total{reason="ipquality_unavailable"}`)
+
+		ipQualityClassifier = func(context.Context, string) ipquality.Quality {
+			return ipquality.Quality{Datacenter: true, CountryCode: "US", Resolved: true}
+		}
+		_, hit = detector.Observe(ctx, "203.0.113.53", 707, sharingAcceptanceKey(707, 707, 40))
+		require.False(t, hit)
+		res, hit := detector.Observe(ctx, "203.0.113.53", 708, sharingAcceptanceKey(708, 708, 40))
+		require.True(t, hit)
+		require.Equal(t, "203.0.113.53", res.IP)
+	})
+
+	t.Run("overseas-only disabled allows CN datacenter", func(t *testing.T) {
+		detector, settings, _, _ := sharingAcceptanceFixture(t, 2, 5)
+		overseasOnly := false
+		require.NoError(t, settings.SetGatewayIPNotice(ctx, ipnotice.Settings{
+			Enabled:                true,
+			IPs:                    []string{"198.51.100.7"},
+			Message:                "operator notice",
+			RPM:                    100,
+			SharingThreshold:       2,
+			SharingWindowMinutes:   5,
+			DatacenterOverseasOnly: &overseasOnly,
+		}))
+		prevQuality := ipQualityClassifier
+		t.Cleanup(func() { ipQualityClassifier = prevQuality })
+		ipQualityClassifier = func(context.Context, string) ipquality.Quality {
+			return ipquality.Quality{Datacenter: true, CountryCode: "CN", Resolved: true}
+		}
+		_, hit := detector.Observe(ctx, "203.0.113.54", 711, sharingAcceptanceKey(711, 711, 40))
+		require.False(t, hit)
+		_, hit = detector.Observe(ctx, "203.0.113.54", 712, sharingAcceptanceKey(712, 712, 40))
+		require.True(t, hit)
+	})
+
+	t.Run("redis failure increments sub2api_ip_sharing_failopen_total{reason=redis_counter}", func(t *testing.T) {
+		server := miniredis.RunT(t)
+		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+		t.Cleanup(func() { _ = client.Close() })
+		settings := service.NewSettingService(&panelRateLimitStubRepo{}, nil)
+		require.NoError(t, settings.SetGatewayIPNotice(ctx, ipnotice.Settings{
+			Enabled: true, IPs: []string{"198.51.100.7"}, Message: "operator notice", RPM: 100,
+			SharingThreshold: 2,
+		}))
+		detector := NewIPKeySharingDetector(settings, client)
+		server.Close()
+
+		before := IPSharingFailOpenCount(ipSharingFailOpenReasonRedisCounter)
+		_, hit := detector.Observe(ctx, "203.0.113.55", 720, sharingAcceptanceKey(720, 720, 40))
+		require.False(t, hit)
+		require.Greater(t, IPSharingFailOpenCount(ipSharingFailOpenReasonRedisCounter), before)
+	})
+
+	t.Run("ipv6 /64 bucket excludes observations from manually exempted host IPs", func(t *testing.T) {
+		detector, settings, _, _ := sharingAcceptanceFixture(t, 3, 5)
+		prevQuality := ipQualityClassifier
+		t.Cleanup(func() { ipQualityClassifier = prevQuality })
+		ipQualityClassifier = func(context.Context, string) ipquality.Quality {
+			return ipquality.Quality{Datacenter: true, CountryCode: "US", Resolved: true}
+		}
+
+		// User 1 and User 2 are observed from two hosts in the same /64 before any manual exemption.
+		_, hit := detector.Observe(ctx, "2001:db8:cafe:1::1", 801, sharingAcceptanceKey(801, 801, 40))
+		require.False(t, hit)
+		_, hit = detector.Observe(ctx, "2001:db8:cafe:1::2", 802, sharingAcceptanceKey(802, 802, 40))
+		require.False(t, hit)
+
+		// Operator manually adds host ::1 to the manual list (exempting it from auto sharing/disable).
+		require.NoError(t, settings.SetGatewayIPNotice(ctx, ipnotice.Settings{
+			Enabled:              true,
+			IPs:                  []string{"198.51.100.7", "2001:db8:cafe:1::1"},
+			Message:              "operator notice",
+			RPM:                  100,
+			SharingThreshold:     3,
+			SharingWindowMinutes: 5,
+		}))
+
+		// User 3 arrives from ::3 in the same /64: raw Redis ZSET has 3 users,
+		// but excluding manually exempted ::1 leaves only 2 non-manual users (< 3), so no hit fires.
+		_, hit = detector.Observe(ctx, "2001:db8:cafe:1::3", 803, sharingAcceptanceKey(803, 803, 40))
+		require.False(t, hit, "manually exempted host observation in /64 bucket must not count toward threshold")
+
+		// User 4 arrives from ::4: now 3 non-manual users (802, 803, 804) -> hit fires,
+		// and key 801 (from manually exempted ::1) MUST NOT appear in hit.KeyIDs.
+		res, hit := detector.Observe(ctx, "2001:db8:cafe:1::4", 804, sharingAcceptanceKey(804, 804, 40))
+		require.True(t, hit)
+		require.Equal(t, "2001:db8:cafe:1::/64", res.IP)
+		require.Equal(t, 3, res.DistinctUsers)
+		require.NotContains(t, res.KeyIDs, int64(801), "key from manually exempted host must never be disabled")
+		require.ElementsMatch(t, []int64{802, 803, 804}, res.KeyIDs)
+	})
 }

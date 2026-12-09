@@ -101,7 +101,7 @@
                   :key="ch.id"
                   :to="ch.to"
                   :data-testid="ch.testId"
-                  class="group flex min-h-[60px] min-w-0 items-center gap-3 rounded-xl border border-default bg-elevated/35 px-3.5 py-2.5 transition-all duration-150 hover:border-primary/45 hover:bg-elevated/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  class="group flex min-h-[60px] min-w-0 items-center gap-3 rounded-xl border border-default bg-elevated/35 px-3.5 py-2.5 transition-colors duration-150 hover:border-primary/45 hover:bg-elevated/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 >
                   <span
                     :class="['flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors', ch.iconClass]"

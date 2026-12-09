@@ -184,3 +184,54 @@ func TestExcludedSourceIPRejectsLocalHostAndPrefixSetMatches(t *testing.T) {
 	require.True(t, set.Contains(netip.MustParseAddr("2001:db8:1::abcd")))
 	require.False(t, set.Contains(netip.MustParseAddr("203.0.113.88")))
 }
+
+func TestGatewayIPNoticeIPv6Slash64KeyMinAgeAndOverseasDefaults(t *testing.T) {
+	settings, err := (Settings{
+		Enabled: true,
+		IPs:     []string{"2001:db8:abcd:1234::99/64"},
+		Message: testNotice,
+		RPM:     100,
+	}).Normalize()
+	require.NoError(t, err)
+	require.Equal(t, []string{"2001:db8:abcd:1234::/64"}, settings.IPs)
+	require.Equal(t, DefaultKeyMinAgeDays, settings.KeyMinAgeDays)
+	require.NotNil(t, settings.DatacenterOverseasOnly)
+	require.True(t, *settings.DatacenterOverseasOnly)
+
+	// Any IPv6 address inside the listed /64 must match and report manual/listed membership.
+	matched, ok := settings.Match("2001:db8:abcd:1234::1")
+	require.True(t, ok)
+	require.Equal(t, "2001:db8:abcd:1234::/64", matched)
+	require.True(t, settings.HasManualIP("2001:db8:abcd:1234::ffff"))
+	require.True(t, settings.HasListedIP("2001:db8:abcd:1234::/64"))
+	require.False(t, settings.HasManualIP("2001:db8:abcd:1235::1"))
+
+	// Auto entry supports IPv6 /64 prefixes as well.
+	updated, added := settings.UpsertAutoEntry(AutoEntry{
+		IP:            "2001:db8:2222:3333::abcd/64",
+		DistinctUsers: 3,
+		WindowMinutes: 5,
+	})
+	require.True(t, added)
+	normalized, err := updated.Normalize()
+	require.NoError(t, err)
+	require.Equal(t, "2001:db8:2222:3333::/64", normalized.AutoEntries[0].IP)
+	matchedAuto, ok := normalized.Match("2001:db8:2222:3333::77")
+	require.True(t, ok)
+	require.Equal(t, "2001:db8:2222:3333::/64", matchedAuto)
+
+	// Non-/64 CIDRs, IPv4 CIDRs, and private IPv6 /64 CIDRs are rejected.
+	for _, bad := range []string{"2001:db8::/48", "2001:db8::/128", "203.0.113.0/24", "fc00::/64", "fe80::/64"} {
+		_, err := (Settings{IPs: []string{bad}, RPM: 100}).Normalize()
+		require.Error(t, err, "expected error for %s", bad)
+	}
+
+	// KeyMinAgeDays must stay within 1..365 (0 normalizes to default 30).
+	_, err = (Settings{RPM: 100, KeyMinAgeDays: -1}).Normalize()
+	require.Error(t, err)
+	_, err = (Settings{RPM: 100, KeyMinAgeDays: 366}).Normalize()
+	require.Error(t, err)
+	custom, err := (Settings{RPM: 100, KeyMinAgeDays: 7}).Normalize()
+	require.NoError(t, err)
+	require.Equal(t, 7, custom.KeyMinAgeDays)
+}

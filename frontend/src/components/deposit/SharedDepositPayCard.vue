@@ -99,7 +99,7 @@
         :aria-valuemax="order.required_confirmations"
         :aria-valuenow="order.confirmations"
       >
-        <div class="h-full rounded-full bg-primary transition-all duration-300" :style="{ width: `${confirmPercent}%` }" />
+        <div class="h-full rounded-full bg-primary transition-[width] duration-300" :style="{ width: `${confirmPercent}%` }" />
       </div>
     </div>
 

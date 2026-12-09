@@ -30,6 +30,8 @@ const (
 	// been shared yet, and counting it would let one freshly issued credential
 	// drag a whole IP into the list.
 	DefaultKeyMinAgeDays = 30
+	MinKeyMinAgeDays     = 1
+	MaxKeyMinAgeDays     = 365
 	// DefaultRPM is the per-IP request budget applied to listed addresses.
 	DefaultRPM = 100
 	// DefaultTotalKeysTTLHours is how long the per-IP "keys seen" set lives.
@@ -279,6 +281,10 @@ type Settings struct {
 	// gateway only appends the IP and logs the hit. Nil therefore means "off",
 	// not "unset protection": detection itself stays governed by AutoAddEnabled.
 	KeyDisableEnabled *bool `json:"key_disable_enabled,omitempty"`
+	// DatacenterOverseasOnly restricts datacenter/proxy sharing triggers to
+	// non-CN (overseas) datacenter IPs when true. Nil normalizes to true so
+	// domestic cloud/carrier NAT egress is not misclassified as overseas relay abuse.
+	DatacenterOverseasOnly *bool `json:"datacenter_overseas_only,omitempty"`
 	// AutoEntries are appended by the gateway, never by the admin form.
 	AutoEntries []AutoEntry `json:"auto_entries"`
 }
@@ -287,9 +293,17 @@ type Settings struct {
 func DefaultSettings() Settings {
 	enabled := true
 	keyDisable := false
-	return Settings{IPs: []string{}, RPM: DefaultRPM, AutoAddEnabled: &enabled,
-		KeyDisableEnabled:    &keyDisable,
-		SharingWindowMinutes: DefaultSharingWindowMinutes, SharingThreshold: DefaultSharingThreshold}
+	overseasOnly := true
+	return Settings{
+		IPs:                    []string{},
+		RPM:                    DefaultRPM,
+		AutoAddEnabled:         &enabled,
+		KeyDisableEnabled:      &keyDisable,
+		DatacenterOverseasOnly: &overseasOnly,
+		KeyMinAgeDays:          DefaultKeyMinAgeDays,
+		SharingWindowMinutes:   DefaultSharingWindowMinutes,
+		SharingThreshold:       DefaultSharingThreshold,
+	}
 }
 
 // AutoAdd reports whether distinct-user detection is on.
@@ -299,6 +313,12 @@ func (s Settings) AutoAdd() bool { return s.AutoAddEnabled == nil || *s.AutoAddE
 // keys. Nil (never configured, e.g. a policy stored before this switch
 // existed) reports false: the gateway appends the IP and leaves keys alone.
 func (s Settings) KeyDisable() bool { return s.KeyDisableEnabled != nil && *s.KeyDisableEnabled }
+
+// IsDatacenterOverseasOnly reports whether datacenter sharing hits require a
+// resolved non-CN country code. Nil defaults to true.
+func (s Settings) IsDatacenterOverseasOnly() bool {
+	return s.DatacenterOverseasOnly == nil || *s.DatacenterOverseasOnly
+}
 
 // SharingWindow returns the configured window, falling back to the default.
 func (s Settings) SharingWindow() time.Duration {
@@ -349,38 +369,122 @@ func (s Settings) ListedIPs() []string {
 	return out
 }
 
-// HasListedIP reports whether raw is already on the list, independent of the
-// Enabled switch. The detector uses it to stay idempotent.
-func (s Settings) HasListedIP(raw string) bool {
-	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+// normalizePolicyIPOrPrefix validates and canonicalizes either a public single
+// IPv4/IPv6 address or a public IPv6 /64 CIDR prefix (e.g. "2001:db8::/64").
+func normalizePolicyIPOrPrefix(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.Contains(trimmed, "/") {
+		prefix, err := netip.ParsePrefix(trimmed)
+		if err != nil || prefix.Addr().Zone() != "" {
+			return "", false
+		}
+		if !prefix.Addr().Is6() || prefix.Addr().Is4In6() || prefix.Bits() != 64 {
+			return "", false
+		}
+		masked := prefix.Masked()
+		addr := masked.Addr()
+		if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+			return "", false
+		}
+		return masked.String(), true
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil || addr.Zone() != "" || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return "", false
+	}
+	return addr.Unmap().String(), true
+}
+
+type parsedMatchTarget struct {
+	addr      netip.Addr
+	prefix    netip.Prefix
+	isPrefix  bool
+	canonical string
+}
+
+func parseMatchTarget(raw string) (parsedMatchTarget, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return parsedMatchTarget{}, false
+	}
+	if strings.Contains(trimmed, "/") {
+		prefix, err := netip.ParsePrefix(trimmed)
+		if err != nil || prefix.Addr().Zone() != "" {
+			return parsedMatchTarget{}, false
+		}
+		if !prefix.Addr().Is6() || prefix.Addr().Is4In6() || prefix.Bits() != 64 {
+			return parsedMatchTarget{}, false
+		}
+		masked := prefix.Masked()
+		return parsedMatchTarget{prefix: masked, isPrefix: true, canonical: masked.String()}, true
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil || addr.Zone() != "" {
+		return parsedMatchTarget{}, false
+	}
+	unmapped := addr.Unmap()
+	return parsedMatchTarget{addr: unmapped, canonical: unmapped.String()}, true
+}
+
+func entryMatchesTarget(entry string, target parsedMatchTarget) bool {
+	if entry == target.canonical {
+		return true
+	}
+	if strings.Contains(entry, "/") {
+		prefix, err := netip.ParsePrefix(strings.TrimSpace(entry))
+		if err != nil || !prefix.Addr().Is6() || prefix.Addr().Is4In6() || prefix.Bits() != 64 {
+			return false
+		}
+		masked := prefix.Masked()
+		if target.isPrefix {
+			return masked == target.prefix
+		}
+		return target.addr.Is6() && masked.Contains(target.addr)
+	}
+	if target.isPrefix {
+		return false
+	}
+	entryAddr, err := netip.ParseAddr(strings.TrimSpace(entry))
 	if err != nil {
 		return false
 	}
-	canonical := addr.Unmap().String()
+	return entryAddr.Unmap() == target.addr
+}
+
+// HasListedIP reports whether raw (an IP address or IPv6 /64 CIDR) is already
+// covered by the list, independent of the Enabled switch.
+func (s Settings) HasListedIP(raw string) bool {
+	target, ok := parseMatchTarget(raw)
+	if !ok {
+		return false
+	}
 	for _, allowed := range s.IPs {
-		if allowed == canonical {
+		if entryMatchesTarget(allowed, target) {
 			return true
 		}
 	}
 	for _, entry := range s.AutoEntries {
-		if entry.IP == canonical {
+		if entryMatchesTarget(entry.IP, target) {
 			return true
 		}
 	}
 	return false
 }
 
-// HasManualIP reports whether raw is on the hand-written list. The detector uses
-// it to stay silent for operator-curated addresses: a manual entry is never
-// updated, disabled or re-logged by the gateway.
+// HasManualIP reports whether raw (an IP address or IPv6 /64 CIDR) is covered
+// by the hand-written list. The detector uses it to stay silent for
+// operator-curated addresses: a manual entry is never updated, disabled or
+// re-logged by the gateway.
 func (s Settings) HasManualIP(raw string) bool {
-	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
-	if err != nil {
+	target, ok := parseMatchTarget(raw)
+	if !ok {
 		return false
 	}
-	canonical := addr.Unmap().String()
 	for _, allowed := range s.IPs {
-		if allowed == canonical {
+		if entryMatchesTarget(allowed, target) {
 			return true
 		}
 	}
@@ -396,13 +500,12 @@ func (s Settings) HasManualIP(raw string) bool {
 // The receiver is normalized first so a legacy entry is compared on backfilled
 // counters; callers persist the returned value through Normalize.
 func (s Settings) UpsertAutoEntry(entry AutoEntry) (Settings, bool) {
-	addr, err := netip.ParseAddr(strings.TrimSpace(entry.IP))
-	if err != nil || addr.Zone() != "" || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+	canonical, ok := normalizePolicyIPOrPrefix(entry.IP)
+	if !ok {
 		// An address that can never be stored is left out entirely; the caller
 		// treats "not added" as "nothing to write".
 		return s, false
 	}
-	canonical := addr.Unmap().String()
 	entry.IP = canonical
 	entry.Source = AutoEntrySourceAuto
 	entry.backfillLegacyCounters()
@@ -415,8 +518,8 @@ func (s Settings) UpsertAutoEntry(entry AutoEntry) (Settings, bool) {
 	copy(out, s.AutoEntries)
 	for i := range out {
 		stored := out[i]
-		storedAddr, err := netip.ParseAddr(strings.TrimSpace(stored.IP))
-		if err != nil || storedAddr.Unmap().String() != canonical {
+		storedCanon, storedOK := normalizePolicyIPOrPrefix(stored.IP)
+		if !storedOK || storedCanon != canonical {
 			continue
 		}
 		out[i] = mergeAutoEntry(stored, entry)
@@ -459,17 +562,27 @@ func (s Settings) Normalize() (Settings, error) {
 		disabled := false
 		s.KeyDisableEnabled = &disabled
 	}
+	if s.DatacenterOverseasOnly == nil {
+		overseasOnly := true
+		s.DatacenterOverseasOnly = &overseasOnly
+	}
 	if s.SharingWindowMinutes == 0 {
 		s.SharingWindowMinutes = DefaultSharingWindowMinutes
 	}
 	if s.SharingThreshold == 0 {
 		s.SharingThreshold = DefaultSharingThreshold
 	}
+	if s.KeyMinAgeDays == 0 {
+		s.KeyMinAgeDays = DefaultKeyMinAgeDays
+	}
 	if s.SharingWindowMinutes < 1 || s.SharingWindowMinutes > 1440 {
 		return Settings{}, fmt.Errorf("sharing window must be between 1 and 1440 minutes")
 	}
 	if s.SharingThreshold < 2 || s.SharingThreshold > 100 {
 		return Settings{}, fmt.Errorf("sharing threshold must be between 2 and 100 users")
+	}
+	if s.KeyMinAgeDays < MinKeyMinAgeDays || s.KeyMinAgeDays > MaxKeyMinAgeDays {
+		return Settings{}, fmt.Errorf("key min age must be between %d and %d days", MinKeyMinAgeDays, MaxKeyMinAgeDays)
 	}
 	if s.TotalKeysTTLHours == 0 {
 		s.TotalKeysTTLHours = DefaultTotalKeysTTLHours
@@ -481,11 +594,10 @@ func (s Settings) Normalize() (Settings, error) {
 	ips := make([]string, 0, len(s.IPs))
 	seen := make(map[string]bool, len(s.IPs))
 	for _, raw := range s.IPs {
-		addr, err := netip.ParseAddr(strings.TrimSpace(raw))
-		if err != nil || addr.Zone() != "" || !addr.IsGlobalUnicast() || addr.IsPrivate() {
-			return Settings{}, fmt.Errorf("each entry must be a public IPv4 or IPv6 address")
+		value, ok := normalizePolicyIPOrPrefix(raw)
+		if !ok {
+			return Settings{}, fmt.Errorf("each entry must be a public IPv4/IPv6 address or IPv6 /64 CIDR")
 		}
-		value := addr.Unmap().String()
 		if !seen[value] {
 			seen[value] = true
 			ips = append(ips, value)
@@ -496,11 +608,10 @@ func (s Settings) Normalize() (Settings, error) {
 	auto := make([]AutoEntry, 0, len(s.AutoEntries))
 	seenAuto := make(map[string]bool, len(s.AutoEntries))
 	for _, entry := range s.AutoEntries {
-		addr, err := netip.ParseAddr(strings.TrimSpace(entry.IP))
-		if err != nil || addr.Zone() != "" || !addr.IsGlobalUnicast() || addr.IsPrivate() {
-			return Settings{}, fmt.Errorf("each automatic entry must be a public IPv4 or IPv6 address")
+		value, ok := normalizePolicyIPOrPrefix(entry.IP)
+		if !ok {
+			return Settings{}, fmt.Errorf("each automatic entry must be a public IPv4/IPv6 address or IPv6 /64 CIDR")
 		}
-		value := addr.Unmap().String()
 		// A manual entry for the same address wins: one address must never be
 		// stored twice with two different provenances.
 		if seen[value] || seenAuto[value] {
@@ -553,19 +664,26 @@ func normalizeKeyPrefixes(values []string) []string {
 	return out
 }
 
-// Match returns the canonical listed address; forwarded headers are resolved by
-// the gateway's existing trusted client-IP policy before this function is called.
+// Match returns the canonical matched entry (exact IP or IPv6 /64 CIDR);
+// forwarded headers are resolved by the gateway's trusted client-IP policy
+// before this function is called.
 func (s Settings) Match(raw string) (string, bool) {
 	if !s.Enabled {
 		return "", false
 	}
-	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
-	if err != nil {
+	target, ok := parseMatchTarget(raw)
+	if !ok || target.isPrefix {
 		return "", false
 	}
-	canonical := addr.Unmap().String()
-	if s.HasListedIP(canonical) {
-		return canonical, true
+	for _, allowed := range s.IPs {
+		if entryMatchesTarget(allowed, target) {
+			return allowed, true
+		}
+	}
+	for _, entry := range s.AutoEntries {
+		if entryMatchesTarget(entry.IP, target) {
+			return entry.IP, true
+		}
 	}
 	return "", false
 }

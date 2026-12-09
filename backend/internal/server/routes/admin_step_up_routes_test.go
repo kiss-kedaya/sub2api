@@ -203,6 +203,7 @@ func sensitiveStepUpRoutes() []stepUpRouteCase {
 		// 破玻璃重置 2FA：清空目标用户的 TOTP 并撤销其全部因子的 step-up 授权，
 		// 是降低他人账号安全强度的动作，必须真人 step-up、机器凭据一律 403。
 		{http.MethodPost, "/api/v1/admin/users/1/reset-2fa", "admin"},
+		{http.MethodPost, "/api/v1/admin/users/1/unlock-login", "admin"},
 		// 部署 / 回滚 / 重启属主机生命周期动作
 		{http.MethodPost, "/api/v1/admin/system/update", "admin"},
 		{http.MethodPost, "/api/v1/admin/system/rollback", "admin"},

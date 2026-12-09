@@ -6,6 +6,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -31,6 +32,11 @@ func RegisterAuthRoutes(
 			res, err := rateLimiter.Allow(ctx, key, limit, window)
 			return res.Allowed, res.RetryAfter, err
 		})
+		// Per-email failed-login lockout (Redis, fail-open, bounded EX 900 TTL).
+		h.Auth.SetLoginLockoutStore(repository.NewAuthLoginLockoutCache(redisClient))
+		if h.Admin != nil && h.Admin.User != nil {
+			h.Admin.User.SetLoginLockoutUnlocker(h.Auth.LoginLockoutUnlocker())
+		}
 		// 将个人接口密钥吊销器同步给 TotpHandler/TotpService，确保关闭/重置 2FA 时同步吊销 uak_。
 		if h.Totp != nil {
 			h.Totp.SetPersonalAPIKeyRevoker(h.Auth.PersonalAPIKeyRevoker())

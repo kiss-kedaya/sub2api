@@ -754,6 +754,7 @@ func (s *OpenAIGatewayService) newOpenAICompatBufferedReadFailoverError(
 	if !ok {
 		return err
 	}
+	s.observeOpenAIUpstreamStreamReadError(requestContext, account, classifiedErr, false)
 	payload, _ := json.Marshal(gin.H{
 		"error": gin.H{
 			"type":    "upstream_error",
@@ -1318,10 +1319,12 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if !gone {
 				errForEnd = normalizeNonClientCancelError(err)
 			}
+			classifiedErr := newOpenAIUpstreamStreamReadError(errForEnd)
+			s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, classifiedErr, gone)
 			return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 				"OpenAI chat_completions stream disconnected before completion",
 				!gone && !clientOutputStarted,
-				newOpenAIUpstreamStreamReadError(errForEnd),
+				classifiedErr,
 				finishIncomplete,
 			)
 		}
@@ -1414,10 +1417,12 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				if !gone {
 					errForEnd = normalizeNonClientCancelError(ev.err)
 				}
+				classifiedErr := newOpenAIUpstreamStreamReadError(errForEnd)
+				s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, classifiedErr, gone)
 				return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 					"OpenAI chat_completions stream disconnected before completion",
 					!gone && !clientOutputStarted,
-					newOpenAIUpstreamStreamReadError(errForEnd),
+					classifiedErr,
 					finishIncomplete,
 				)
 			}

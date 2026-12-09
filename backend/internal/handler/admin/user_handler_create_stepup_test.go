@@ -91,15 +91,15 @@ func TestCreateUserSensitivePayloadRequiresStepUp(t *testing.T) {
 	}{
 		{
 			name:    "non_zero_balance_without_grant",
-			payload: map[string]any{"email": "paid@example.com", "password": "pass123", "balance": 100},
+			payload: map[string]any{"email": "paid@example.com", "password": "pass1234", "balance": 100},
 		},
 		{
 			name:    "allowed_groups_without_grant",
-			payload: map[string]any{"email": "granted@example.com", "password": "pass123", "allowed_groups": []int64{3}},
+			payload: map[string]any{"email": "granted@example.com", "password": "pass1234", "allowed_groups": []int64{3}},
 		},
 		{
 			name:    "admin_target_without_grant",
-			payload: map[string]any{"email": "new-admin@example.com", "password": "pass123", "role": "admin"},
+			payload: map[string]any{"email": "new-admin@example.com", "password": "pass1234", "role": "admin"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,7 +116,7 @@ func TestCreateUserSensitivePayloadRequiresStepUp(t *testing.T) {
 func TestCreateUserPlainPayloadWithGrantSucceeds(t *testing.T) {
 	router, adminSvc := setupCreateUserStepUpRouter(t, createStepUpHarness{stepUpEnabled: true, grant: true})
 	rec := postCreateUser(t, router, map[string]any{
-		"email": "plain@example.com", "password": "pass123", "username": "plain",
+		"email": "plain@example.com", "password": "pass1234", "username": "plain",
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, 1, adminSvc.createCalls)
@@ -128,7 +128,7 @@ func TestCreateUserPlainPayloadWithGrantSucceeds(t *testing.T) {
 // 用带余额的请求体触发 handler 条件门控（路由级门控在 routes 包已单测）。
 func TestCreateUserRejectsAdminAPIKeyMachineCredential(t *testing.T) {
 	router, adminSvc := setupCreateUserStepUpRouter(t, createStepUpHarness{stepUpEnabled: true, grant: true, adminAPIKey: true})
-	rec := postCreateUser(t, router, map[string]any{"email": "machine@example.com", "password": "pass123", "balance": 10})
+	rec := postCreateUser(t, router, map[string]any{"email": "machine@example.com", "password": "pass1234", "balance": 10})
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "STEP_UP_ADMIN_API_KEY_FORBIDDEN")
 	require.Zero(t, adminSvc.createCalls)
@@ -138,7 +138,7 @@ func TestCreateUserRejectsAdminAPIKeyMachineCredential(t *testing.T) {
 func TestCreateUserStepUpDisabledKeepsLegacyBehavior(t *testing.T) {
 	router, adminSvc := setupCreateUserStepUpRouter(t, createStepUpHarness{})
 	rec := postCreateUser(t, router, map[string]any{
-		"email": "legacy@example.com", "password": "pass123", "balance": 50,
+		"email": "legacy@example.com", "password": "pass1234", "balance": 50,
 	})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, 1, adminSvc.createCalls)

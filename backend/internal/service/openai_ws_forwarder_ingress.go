@@ -494,6 +494,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			)
 		}
 		normalized = policyApplied
+		normalized = s.prepareDeepSeekNativeReasoningReplay(c, account, normalized)
 		ingressSessionOriginalModel = originalModel
 
 		return openAIWSClientPayload{
