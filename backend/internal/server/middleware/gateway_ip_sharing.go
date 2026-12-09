@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ipnotice"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -50,13 +51,13 @@ func GatewayIPSharing(settings *service.SettingService, detector *IPKeySharingDe
 			c.Next()
 			return
 		}
-		ip := SecurityClientIP(c)
+		clientIP := ip.GetTrustedClientIP(c)
 		if detector.asyncEnabled() {
-			if !detector.shouldSkipObserveFast(ip, userID, apiKey) {
+			if !detector.shouldSkipObserveFast(clientIP, userID, apiKey) {
 				apiKeySnap := snapshotAPIKeyForIPSharing(apiKey)
 				detector.dispatchAsync(func() {
 					observeCtx, observeCancel := context.WithTimeout(context.Background(), 3*time.Second)
-					hit, detected := detector.Observe(observeCtx, ip, userID, apiKeySnap)
+					hit, detected := detector.Observe(observeCtx, clientIP, userID, apiKeySnap)
 					observeCancel()
 					if detected {
 						hitCtx, hitCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -69,7 +70,7 @@ func GatewayIPSharing(settings *service.SettingService, detector *IPKeySharingDe
 			return
 		}
 
-		hit, detected := detector.Observe(c.Request.Context(), ip, userID, apiKey)
+		hit, detected := detector.Observe(c.Request.Context(), clientIP, userID, apiKey)
 		if !detected {
 			c.Next()
 			return

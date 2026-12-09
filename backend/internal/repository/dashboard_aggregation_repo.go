@@ -2268,7 +2268,7 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartitions(ctx context.Con
 		return nil
 	}
 	for _, partition := range partitions {
-		if _, err := r.sql.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(partition.name))); err != nil {
+		if _, err := r.sql.ExecContext(ctx, "SELECT public.drop_usage_logs_partition($1)", partition.name); err != nil {
 			return err
 		}
 	}
@@ -2291,13 +2291,14 @@ func dropUsageLogsPartitionWithRollupInvalidation(ctx context.Context, db *sql.D
 	if err := invalidateGroupUsageRollupsAt(ctx, tx, monthStart); err != nil {
 		return rollback(err)
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(name))); err != nil {
+	if _, err := tx.ExecContext(ctx, "SELECT public.drop_usage_logs_partition($1)", name); err != nil {
 		return rollback(err)
 	}
 	return tx.Commit()
 }
 
-// createUsageLogsPartition creates a monthly child partition of usage_logs.
+// createUsageLogsPartition creates a monthly child partition of usage_logs via
+// the SECURITY DEFINER helper so a NOSUPERUSER app role can manage partitions.
 // PostgreSQL automatically clones all partitioned parent indexes (including
 // idx_usage_logs_account_created_at ensured by migrations 010/433) onto the
 // newly created partition as part of CREATE TABLE ... PARTITION OF.
@@ -2305,13 +2306,7 @@ func (r *dashboardAggregationRepository) createUsageLogsPartition(ctx context.Co
 	monthStart := truncateToMonthUTC(month)
 	nextMonth := monthStart.AddDate(0, 1, 0)
 	name := fmt.Sprintf("usage_logs_%s", monthStart.Format("200601"))
-	query := fmt.Sprintf(
-		"CREATE TABLE IF NOT EXISTS %s PARTITION OF usage_logs FOR VALUES FROM (%s) TO (%s)",
-		pq.QuoteIdentifier(name),
-		pq.QuoteLiteral(monthStart.Format("2006-01-02")),
-		pq.QuoteLiteral(nextMonth.Format("2006-01-02")),
-	)
-	_, err := r.sql.ExecContext(ctx, query)
+	_, err := r.sql.ExecContext(ctx, "SELECT public.ensure_usage_logs_partition($1, $2, $3)", name, monthStart, nextMonth)
 	return err
 }
 

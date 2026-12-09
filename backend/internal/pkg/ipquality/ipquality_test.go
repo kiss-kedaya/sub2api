@@ -503,3 +503,35 @@ func TestLookupResponseBodyIsSizeCapped(t *testing.T) {
 		t.Fatalf("expected oversized >1MiB response to fail decode and fail-open, got=%#v", got)
 	}
 }
+
+func TestClassifyIPQualityReturnsCountryCodeAndRespectsEnvOverride(t *testing.T) {
+	resetForTest()
+	t.Cleanup(resetForTest)
+
+	if !strings.Contains(defaultLookupURL, "countryCode") {
+		t.Fatalf("defaultLookupURL must request countryCode field: %s", defaultLookupURL)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]batchResult{
+			{Status: "success", Query: "198.51.100.10", Hosting: true, Country: "United States", CountryCode: "us"},
+			{Status: "success", Query: "198.51.100.11", Hosting: true, Country: "China", CountryCode: "CN"},
+		})
+	}))
+	defer server.Close()
+
+	// Exercise SECURITY_IPQUALITY_URL override while lookupURL stays at defaultLookupURL.
+	t.Setenv("SECURITY_IPQUALITY_URL", server.URL)
+
+	got := ClassifyIPQuality(context.Background(), []string{"198.51.100.10", "198.51.100.11"})
+	if !got["198.51.100.10"].Resolved || !got["198.51.100.10"].Datacenter || got["198.51.100.10"].CountryCode != "US" {
+		t.Fatalf("unexpected US quality: %#v", got["198.51.100.10"])
+	}
+	if !got["198.51.100.11"].Resolved || !got["198.51.100.11"].Datacenter || got["198.51.100.11"].CountryCode != "CN" {
+		t.Fatalf("unexpected CN quality: %#v", got["198.51.100.11"])
+	}
+	geo := LookupGeo(context.Background(), []string{"198.51.100.10"})
+	if geo["198.51.100.10"].CountryCode != "US" {
+		t.Fatalf("expected LookupGeo to expose normalized CountryCode, got %#v", geo["198.51.100.10"])
+	}
+}

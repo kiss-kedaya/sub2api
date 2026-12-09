@@ -304,7 +304,7 @@ func (s *AuthService) lookupOAuthIdentityBoundEmail(ctx context.Context, provide
 		Where(
 			authidentity.ProviderTypeEQ(providerType),
 			authidentity.ProviderKeyEQ(providerKey),
-			authidentity.ProviderSubjectEQ(providerSubject),
+			AuthIdentitySubjectLookupPredicate(providerType, providerSubject),
 		).
 		Only(ctx)
 	if err != nil || identity == nil {
@@ -318,7 +318,6 @@ func (s *AuthService) lookupOAuthIdentityBoundEmail(ctx context.Context, provide
 
 func (s *AuthService) ensureEmailOAuthIdentity(ctx context.Context, userID int64, input EmailOAuthIdentityInput) error {
 	metadata := map[string]any{
-		"email":          strings.TrimSpace(strings.ToLower(input.Email)),
 		"email_verified": input.EmailVerified,
 	}
 	for key, value := range input.UpstreamMetadata {

@@ -53,35 +53,57 @@ func legacyEnsureDeepSeekNativeReasoningPlaceholders(account *Account, body []by
 	if !input.IsArray() || len(input.Array()) == 0 {
 		return body
 	}
-	placeholder := []byte(`[{"type":"reasoning_text","text":" "}]`)
-	updated := body
+	if !gjson.Valid(input.Raw) {
+		return body
+	}
+	placeholder := []byte(deepSeekNativeReasoningContentJSON)
+	items := input.Array()
+	rebuilt := make([]string, 0, len(items))
 	changed := false
-	for i, item := range input.Array() {
-		if strings.TrimSpace(item.Get("type").String()) != "reasoning" {
+	turnHasReasoning := false
+	for _, item := range items {
+		if !item.IsObject() {
+			turnHasReasoning = false
+			rebuilt = append(rebuilt, item.Raw)
 			continue
 		}
-		if hasDeepSeekNativeReasoningText(item.Get("content")) {
-			continue
+		itemType := strings.TrimSpace(item.Get("type").String())
+		switch itemType {
+		case "reasoning":
+			turnHasReasoning = true
+			content := item.Get("content")
+			if !hasDeepSeekNativeReasoningText(content) && (!content.Exists() || content.Type == gjson.Null || content.IsArray()) {
+				next, err := sjson.SetRawBytes([]byte(item.Raw), "content", placeholder)
+				if err != nil {
+					return body
+				}
+				rebuilt = append(rebuilt, string(next))
+				changed = true
+				continue
+			}
+			rebuilt = append(rebuilt, item.Raw)
+		case "function_call":
+			if !turnHasReasoning {
+				rebuilt = append(rebuilt, deepSeekNativeReasoningItemJSON)
+				turnHasReasoning = true
+				changed = true
+			}
+			rebuilt = append(rebuilt, item.Raw)
+		default:
+			if isDeepSeekNativeReasoningBoundaryItem(item, itemType) {
+				turnHasReasoning = false
+			}
+			rebuilt = append(rebuilt, item.Raw)
 		}
-		content := item.Get("content")
-		// A non-array vendor shape belongs to the client; do not rewrite it.
-		if content.Exists() && content.Type != gjson.Null && !content.IsArray() {
-			continue
-		}
-		if content.IsArray() && len(content.Array()) > 0 && strings.TrimSpace(gjson.Get(item.Raw, "content.0.text").String()) != "" {
-			continue
-		}
-		next, err := sjson.SetRawBytes(updated, "input."+strconv.Itoa(i)+".content", placeholder)
-		if err != nil {
-			return body
-		}
-		updated = next
-		changed = true
 	}
 	if !changed {
 		return body
 	}
-	return updated
+	out, err := sjson.SetRawBytes(body, "input", []byte("["+strings.Join(rebuilt, ",")+"]"))
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func legacyEnsureDeepSeekThinkingReplayPlaceholders(body []byte, model string) ([]byte, bool) {

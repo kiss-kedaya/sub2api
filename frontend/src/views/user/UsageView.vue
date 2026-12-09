@@ -224,7 +224,17 @@
               </div>
             </Teleport>
           </div>
-          <UButton v-if="activeTab === 'usage'" icon="i-lucide-download" class="min-h-11 sm:min-h-0" :disabled="exporting" @click="exportToCSV">{{ t(exportWaiting ? 'usage.exportWaiting' : exporting ? 'usage.exporting' : 'usage.exportCsv') }}</UButton>
+          <UDropdownMenu v-if="activeTab === 'usage'" :items="exportMenuItems" :content="{ align: 'end' }">
+            <UButton
+              icon="i-lucide-download"
+              trailing-icon="i-lucide-chevron-down"
+              class="min-h-11 sm:min-h-0"
+              :disabled="exporting"
+              data-testid="usage-export-trigger"
+            >
+              {{ t(exportWaiting ? 'usage.exportWaiting' : exporting ? 'usage.exporting' : 'common.export') }}
+            </UButton>
+          </UDropdownMenu>
         </div>
       </div>
 
@@ -315,6 +325,7 @@
 import '@/styles/console-workspace.css'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { DropdownMenuItem } from '@nuxt/ui'
 import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
 import { useTeamsStore } from '@/stores/teams'
@@ -1164,6 +1175,13 @@ const getDisplayBillingMode = (
   row: Pick<UsageLog, 'billing_mode' | 'image_count'> | null | undefined
 ): string | null | undefined => resolveDisplayBillingMode(row)
 
+const neutralizeSpreadsheetFormula = (value: unknown): string | number => {
+  if (value == null) return ''
+  if (typeof value === 'number') return value
+  const str = String(value)
+  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str
+}
+
 const escapeCSVValue = (value: unknown): string => {
   if (value == null) return ''
   const str = String(value)
@@ -1173,7 +1191,7 @@ const escapeCSVValue = (value: unknown): string => {
   return str
 }
 
-const exportToCSV = async () => {
+const exportUsage = async (format: 'csv' | 'xlsx') => {
   if (exporting.value) return
   if (pagination.total === 0) {
     appStore.showWarning(t('usage.noDataToExport'))
@@ -1236,7 +1254,7 @@ const exportToCSV = async () => {
       'X-Client-Request-Id',
       'Message ID',
     ]
-    const rows = allLogs.map((log) => [
+    const rawRows = allLogs.map((log) => [
       log.created_at,
       log.api_key?.name || '',
       log.model,
@@ -1257,16 +1275,35 @@ const exportToCSV = async () => {
       log.response_request_id || '',
       log.client_request_id || '',
       log.response_msg_id || '',
-    ].map(escapeCSVValue))
-    const csvContent = [
-      headers.map(escapeCSVValue).join(','),
-      ...rows.map((row) => row.join(',')),
-    ].join('\n')
-    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
+    ])
+    const baseFilename = `usage_${exportParams.start_date}_to_${exportParams.end_date}`.replace(/:/g, '-')
+    let blob: Blob
+    let filename: string
+    if (format === 'xlsx') {
+      const XLSX = await import('xlsx')
+      signal.throwIfAborted()
+      const safeRows = rawRows.map((row) => row.map(neutralizeSpreadsheetFormula))
+      const ws = XLSX.utils.aoa_to_sheet([headers, ...safeRows])
+      const wb = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(wb, ws, 'Usage')
+      blob = new Blob(
+        [XLSX.write(wb, { bookType: 'xlsx', type: 'array' })],
+        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+      )
+      filename = `${baseFilename}.xlsx`
+    } else {
+      const csvRows = rawRows.map((row) => row.map(escapeCSVValue))
+      const csvContent = [
+        headers.map(escapeCSVValue).join(','),
+        ...csvRows.map((row) => row.join(',')),
+      ].join('\n')
+      blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
+      filename = `${baseFilename}.csv`
+    }
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `usage_${exportParams.start_date}_to_${exportParams.end_date}.csv`
+    link.download = filename
     link.click()
     window.URL.revokeObjectURL(url)
     appStore.showSuccess(t('usage.exportSuccess'))
@@ -1277,7 +1314,7 @@ const exportToCSV = async () => {
     } else if (error instanceof UsageExportChangedError) {
       appStore.showError(t('usage.exportRecordsChanged'))
     } else {
-      console.error('CSV Export failed:', error)
+      console.error(`${format.toUpperCase()} Export failed:`, error)
       appStore.showError(t('usage.exportFailed'))
     }
   } finally {
@@ -1286,6 +1323,24 @@ const exportToCSV = async () => {
     exporting.value = false
   }
 }
+
+const exportToCSV = () => exportUsage('csv')
+const exportToExcel = () => exportUsage('xlsx')
+
+const exportMenuItems = computed<DropdownMenuItem[][]>(() => [[
+  {
+    label: t('usage.exportCsv'),
+    icon: 'i-lucide-file-down',
+    disabled: exporting.value,
+    onSelect: () => { void exportToCSV() },
+  },
+  {
+    label: t('usage.exportExcel'),
+    icon: 'i-lucide-file-spreadsheet',
+    disabled: exporting.value,
+    onSelect: () => { void exportToExcel() },
+  },
+]])
 
 const ALWAYS_VISIBLE = ['created_at']
 const DEFAULT_HIDDEN_COLUMNS = ['user_agent']

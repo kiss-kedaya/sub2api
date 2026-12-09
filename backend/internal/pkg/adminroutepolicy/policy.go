@@ -354,6 +354,7 @@ var stepUpExact = []exactRule{
 	// 机器凭据默认拒绝（只有 machine_allowlisted 才接受机器凭据）。
 	// 原因必填、审计同步落库、邮件通知目标用户，详见 service.Admin2FAResetService。
 	{method: "POST", path: "/api/v1/admin/users/:id/reset-2fa", res: Resolved{ClassStepUpRequired, ReasonAccountSecurityReset, ResourceAccountSecurity, "exact:users.reset-2fa"}},
+	{method: "POST", path: "/api/v1/admin/users/:id/unlock-login", res: Resolved{ClassStepUpRequired, ReasonAccountSecurityReset, ResourceAccountSecurity, "exact:users.unlock-login"}},
 	// 危险的主机生命周期操作
 	{method: "POST", path: "/api/v1/admin/system/update", res: Resolved{ClassStepUpRequired, ReasonHostLifecycleWrite, ResourceRevenueOperations, "exact:system.update"}},
 	{method: "POST", path: "/api/v1/admin/system/rollback", res: Resolved{ClassStepUpRequired, ReasonHostLifecycleWrite, ResourceRevenueOperations, "exact:system.rollback"}},

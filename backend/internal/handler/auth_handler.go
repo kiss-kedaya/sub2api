@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 // AuthHandler handles authentication-related requests
@@ -87,7 +89,7 @@ func (h *AuthHandler) PersonalAPIKeyRevoker() service.PersonalAPIKeyRevoker {
 // RegisterRequest represents the registration request payload
 type RegisterRequest struct {
 	Email                 string `json:"email" binding:"required,email"`
-	Password              string `json:"password" binding:"required,min=6"`
+	Password              string `json:"password" binding:"required,min=8"`
 	VerifyCode            string `json:"verify_code"`
 	TurnstileToken        string `json:"turnstile_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
@@ -177,6 +179,31 @@ func (h *AuthHandler) SetBindLoginRateLimiter(limiter OAuthBindLoginRateLimitFun
 		return
 	}
 	h.bindLoginLimiter = limiter
+}
+
+// SetLoginLockoutRedis wires the Redis-backed per-email failed-login lockout
+// store onto AuthService (called from routes/auth.go).
+func (h *AuthHandler) SetLoginLockoutRedis(redisClient *redis.Client) {
+	if h == nil || h.authService == nil {
+		return
+	}
+	h.authService.SetLoginLockoutRedis(redisClient)
+}
+
+// LoginLockoutUnlocker exposes the email lockout unlocker for admin user unlock routes.
+func (h *AuthHandler) LoginLockoutUnlocker() service.LoginLockoutUnlocker {
+	if h == nil || h.authService == nil {
+		return nil
+	}
+	return h.authService
+}
+
+func setLoginLockoutRetryAfterHeader(c *gin.Context, retryAfter time.Duration) {
+	secs := int64((retryAfter + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	c.Header("Retry-After", strconv.FormatInt(secs, 10))
 }
 
 // respondWithTokenPair 生成 Token 对并返回认证响应。
@@ -433,12 +460,28 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	if locked, retryAfter := h.authService.CheckLoginLockout(c.Request.Context(), req.Email); locked {
+		markAuthAuditEmail(c, req.Email)
+		markAuthAuditFailureFromError(c, service.ErrLoginLocked)
+		setLoginLockoutRetryAfterHeader(c, retryAfter)
+		response.ErrorFrom(c, service.ErrLoginLocked)
+		return
+	}
+
 	token, user, err := h.authService.Login(c.Request.Context(), req.Email, req.Password)
 	if err != nil {
 		// 审计：失败也登记被尝试账号的邮箱指纹（不含明文），便于反查撞库。
 		markAuthAuditEmail(c, req.Email)
 		if service.IsSubsiteLoginForbiddenError(err) {
 			err = service.ErrInvalidCredentials
+		}
+		if errors.Is(err, service.ErrInvalidCredentials) {
+			if lockedNow, retryAfter := h.authService.RecordFailedLogin(c.Request.Context(), req.Email); lockedNow {
+				markAuthAuditFailureFromError(c, service.ErrLoginLocked)
+				setLoginLockoutRetryAfterHeader(c, retryAfter)
+				response.ErrorFrom(c, service.ErrLoginLocked)
+				return
+			}
 		}
 		markAuthAuditFailureFromError(c, err)
 		// 默认行为（login_shape_disguise_enabled 关闭）：
@@ -461,6 +504,12 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
 		if service.IsSubsiteLoginForbiddenError(err) {
 			markAuthAuditEmail(c, req.Email)
+			if lockedNow, retryAfter := h.authService.RecordFailedLogin(c.Request.Context(), req.Email); lockedNow {
+				markAuthAuditFailureFromError(c, service.ErrLoginLocked)
+				setLoginLockoutRetryAfterHeader(c, retryAfter)
+				response.ErrorFrom(c, service.ErrLoginLocked)
+				return
+			}
 			markAuthAuditFailureFromError(c, service.ErrInvalidCredentials)
 			response.ErrorFrom(c, service.ErrInvalidCredentials)
 			return
@@ -1457,7 +1506,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 type ResetPasswordRequest struct {
 	Email       string `json:"email" binding:"required,email"`
 	Token       string `json:"token" binding:"required"`
-	NewPassword string `json:"new_password" binding:"required,min=6"`
+	NewPassword string `json:"new_password" binding:"required,min=8"`
 }
 
 // ResetPasswordResponse 重置密码响应

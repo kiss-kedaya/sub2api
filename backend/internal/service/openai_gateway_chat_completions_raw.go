@@ -1380,6 +1380,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			zap.Bool("client_output_started", clientOutputStarted),
 		)
 		discardOrClosePartialEvent()
+		s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, cause, clientDisconnected)
 		if !clientOutputStarted {
 			// Replayable, but the upstream accepted the request and may already have
 			// billed it: keep the input estimate so the handler can settle it when no

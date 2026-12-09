@@ -137,7 +137,9 @@ func TestDeepSeekNativeForwardDoesNotFabricateMissingToolOutput(t *testing.T) {
 			require.Equal(t, http.StatusOK, rec.Code)
 
 			forwarded := upstream.lastBody
-			require.Len(t, gjson.GetBytes(forwarded, "input").Array(), 3, "no synthetic output item may be inserted")
+			require.Len(t, gjson.GetBytes(forwarded, "input").Array(), 4, "neutral reasoning placeholder precedes function_call, no synthetic output item may be inserted")
+			require.Equal(t, "reasoning", gjson.GetBytes(forwarded, "input.1.type").String())
+			require.Equal(t, "function_call", gjson.GetBytes(forwarded, "input.2.type").String())
 			require.False(t, gjson.GetBytes(forwarded, `input.#(type=="function_call_output")`).Exists())
 			require.NotContains(t, string(forwarded), "tool_output_missing")
 		})

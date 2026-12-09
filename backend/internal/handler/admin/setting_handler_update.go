@@ -1902,12 +1902,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AliyunCaptchaSceneID:                req.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                 req.AliyunCaptchaPrefix,
 		AliyunCaptchaRegion:                 req.AliyunCaptchaRegion,
-		APIKeyACLTrustForwardedIP: func() bool {
-			if req.APIKeyACLTrustForwardedIP != nil {
-				return *req.APIKeyACLTrustForwardedIP
-			}
-			return previousSettings.APIKeyACLTrustForwardedIP
-		}(),
+		// Hardened: ignore attempts to enable api_key_acl_trust_forwarded_ip;
+		// client IP resolution always uses trusted proxies (ip.GetTrustedClientIP).
+		APIKeyACLTrustForwardedIP:              false,
 		ForwardedClientIPHeaders:               forwardedClientIPHeaders,
 		LinuxDoConnectEnabled:                  req.LinuxDoConnectEnabled,
 		LinuxDoConnectClientID:                 req.LinuxDoConnectClientID,

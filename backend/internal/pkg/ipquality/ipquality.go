@@ -11,12 +11,33 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
-var lookupURL = "http://ip-api.com/batch?fields=status,query,hosting,proxy,country,regionName,city,isp&lang=zh-CN"
+const defaultLookupURL = "http://ip-api.com/batch?fields=status,query,hosting,proxy,country,countryCode,regionName,city,isp&lang=zh-CN"
+
+// lookupURL defaults to the free ip-api.com HTTP batch endpoint (ip-api.com
+// rejects HTTPS with 403 without a paid key). Operators with a paid/self-hosted
+// HTTPS endpoint can override it via SECURITY_IPQUALITY_URL.
+var lookupURL = defaultLookupURL
+
+func effectiveLookupURL() string {
+	if lookupURL != defaultLookupURL {
+		return lookupURL
+	}
+	if envURL := strings.TrimSpace(os.Getenv("SECURITY_IPQUALITY_URL")); envURL != "" {
+		if parsed, err := url.Parse(envURL); err == nil &&
+			(strings.EqualFold(parsed.Scheme, "https") || strings.EqualFold(parsed.Scheme, "http")) &&
+			parsed.Hostname() != "" {
+			return envURL
+		}
+	}
+	return lookupURL
+}
 
 type cacheEntry struct {
 	datacenter bool
@@ -34,13 +55,23 @@ type inflightLookup struct {
 // empty when the provider has no data, so callers can render "unknown" instead
 // of failing the whole request.
 type Geo struct {
-	Country string `json:"country"`
-	Region  string `json:"region"`
-	City    string `json:"city"`
-	ISP     string `json:"isp"`
+	Country     string `json:"country"`
+	CountryCode string `json:"country_code,omitempty"`
+	Region      string `json:"region"`
+	City        string `json:"city"`
+	ISP         string `json:"isp"`
 	// Hosting marks datacenter/cloud ranges. It is also true for proxy
 	// endpoints so a VPN/datacenter egress is never presented as a home line.
 	Hosting bool `json:"hosting"`
+}
+
+// Quality holds datacenter/proxy classification together with the resolved ISO
+// country code so callers can enforce overseas-only datacenter gating and
+// distinguish fail-open provider errors (Resolved=false) from residential IPs.
+type Quality struct {
+	Datacenter  bool
+	CountryCode string
+	Resolved    bool
 }
 
 var (
@@ -51,18 +82,33 @@ var (
 	ttl             = 24 * time.Hour
 	negativeTTL     = 5 * time.Minute
 	maxCacheEntries = 65536
-	httpClient      = &http.Client{Timeout: 8 * time.Second}
+	httpClient      = &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			for _, prev := range via {
+				if prev != nil && prev.URL != nil && strings.EqualFold(prev.URL.Scheme, "https") &&
+					(req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https")) {
+					return errors.New("refusing https to http downgrade redirect")
+				}
+			}
+			return nil
+		},
+	}
 )
 
 type batchResult struct {
-	Status     string `json:"status"`
-	Query      string `json:"query"`
-	Hosting    bool   `json:"hosting"`
-	Proxy      bool   `json:"proxy"`
-	Country    string `json:"country"`
-	RegionName string `json:"regionName"`
-	City       string `json:"city"`
-	ISP        string `json:"isp"`
+	Status      string `json:"status"`
+	Query       string `json:"query"`
+	Hosting     bool   `json:"hosting"`
+	Proxy       bool   `json:"proxy"`
+	Country     string `json:"country"`
+	CountryCode string `json:"countryCode"`
+	RegionName  string `json:"regionName"`
+	City        string `json:"city"`
+	ISP         string `json:"isp"`
 }
 
 // ClassifyDatacenterIPs returns the subset of ips that ip-api flags as
@@ -74,6 +120,20 @@ func ClassifyDatacenterIPs(ctx context.Context, ips []string) map[string]bool {
 	for ip, entry := range resolveIPs(ctx, ips) {
 		if entry.datacenter {
 			out[ip] = true
+		}
+	}
+	return out
+}
+
+// ClassifyIPQuality returns datacenter/proxy status and ISO country code for
+// each resolved IP. Missing keys indicate lookup failure / fail-open.
+func ClassifyIPQuality(ctx context.Context, ips []string) map[string]Quality {
+	out := map[string]Quality{}
+	for ip, entry := range resolveIPs(ctx, ips) {
+		out[ip] = Quality{
+			Datacenter:  entry.datacenter,
+			CountryCode: entry.geo.CountryCode,
+			Resolved:    true,
 		}
 	}
 	return out
@@ -169,7 +229,7 @@ func resolveIPs(ctx context.Context, ips []string) map[string]cacheEntry {
 				inflight[ip] = myCall
 			}
 		}
-		endpoint := lookupURL
+		endpoint := effectiveLookupURL()
 		client := httpClient
 		mu.Unlock()
 
@@ -396,11 +456,12 @@ const geoFieldMaxRunes = 64
 
 func geoOf(result batchResult) Geo {
 	return Geo{
-		Country: clampGeoField(result.Country),
-		Region:  clampGeoField(result.RegionName),
-		City:    clampGeoField(result.City),
-		ISP:     clampGeoField(result.ISP),
-		Hosting: result.Hosting || result.Proxy,
+		Country:     clampGeoField(result.Country),
+		CountryCode: strings.ToUpper(clampGeoField(result.CountryCode)),
+		Region:      clampGeoField(result.RegionName),
+		City:        clampGeoField(result.City),
+		ISP:         clampGeoField(result.ISP),
+		Hosting:     result.Hosting || result.Proxy,
 	}
 }
 

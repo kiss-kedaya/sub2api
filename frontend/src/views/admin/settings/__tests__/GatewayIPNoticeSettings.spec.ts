@@ -21,7 +21,9 @@ const policy = {
   auto_add_enabled: true,
   sharing_window_minutes: 10,
   sharing_threshold: 3,
+  key_min_age_days: 30,
   key_disable_enabled: false,
+  datacenter_overseas_only: true,
   auto_entries: [],
 }
 function render() { return mount(GatewayIPNoticeSettings, { global: { stubs: { TotpStepUpDialog: true } } }) }
@@ -48,7 +50,9 @@ describe('GatewayIPNoticeSettings', () => {
       auto_add_enabled: true,
       sharing_window_minutes: 10,
       sharing_threshold: 3,
+      key_min_age_days: 30,
       key_disable_enabled: false,
+      datacenter_overseas_only: true,
       auto_entries: [],
     })
     expect(showSuccess).toHaveBeenCalledOnce()
@@ -100,7 +104,15 @@ describe('GatewayIPNoticeSettings', () => {
     await wrapper.get('[data-testid="gateway-ip-notice-save"]').trigger('click')
     await flushPromises()
     expect(updatePolicy).toHaveBeenCalledWith(
-      expect.objectContaining({ auto_add_enabled: true, sharing_threshold: 3, sharing_window_minutes: 10, key_disable_enabled: false, auto_entries: [] }),
+      expect.objectContaining({
+        auto_add_enabled: true,
+        sharing_threshold: 3,
+        sharing_window_minutes: 10,
+        key_min_age_days: 30,
+        key_disable_enabled: false,
+        datacenter_overseas_only: true,
+        auto_entries: [],
+      }),
     )
   })
 

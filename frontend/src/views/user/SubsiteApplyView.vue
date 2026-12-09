@@ -327,7 +327,7 @@
                   </div>
                   <div class="h-1.5 w-full overflow-hidden rounded-full bg-default">
                     <div
-                      class="h-full rounded-full transition-all"
+                      class="h-full rounded-full transition-[width,background-color]"
                       :class="status.qualification_mode === 'cumulative_recharge' ? 'bg-success' : 'bg-primary'"
                       :style="{ width: `${rechargeProgressPercent}%` }"
                     />

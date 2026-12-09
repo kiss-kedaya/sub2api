@@ -93,3 +93,43 @@ func classifyOpenAIUpstreamStreamReadError(err error) (code, message string) {
 	}
 	return OpenAIUpstreamStreamReadErrorCode, "Upstream response stream was interrupted"
 }
+
+func isOpenAIUpstreamHTTP2StreamError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if code, _, ok := OpenAIUpstreamStreamReadErrorDetails(err); ok {
+		return code == OpenAIUpstreamHTTP2StreamErrorCode
+	}
+	code, _ := classifyOpenAIUpstreamStreamReadError(err)
+	return code == OpenAIUpstreamHTTP2StreamErrorCode
+}
+
+// observeOpenAIUpstreamStreamReadError feeds non-client-disconnect HTTP/2
+// upstream stream errors into the account circuit breaker using its dedicated
+// ObserveUpstreamStreamError path so the already-counted HTTP 200 header is
+// promoted rather than double-counted.
+func (s *OpenAIGatewayService) observeOpenAIUpstreamStreamReadError(
+	ctx context.Context,
+	account *Account,
+	err error,
+	clientDisconnected bool,
+) {
+	if s == nil || account == nil || account.ID <= 0 || err == nil || clientDisconnected {
+		return
+	}
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	if s.rateLimitService == nil {
+		return
+	}
+	breaker := s.rateLimitService.AccountCircuitBreaker()
+	if breaker == nil {
+		return
+	}
+	if !isOpenAIUpstreamHTTP2StreamError(err) {
+		return
+	}
+	breaker.ObserveUpstreamStreamError(ctx, account.ID, err)
+}

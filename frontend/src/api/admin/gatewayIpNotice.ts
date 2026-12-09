@@ -49,11 +49,18 @@ export interface GatewayIPNoticeSettings {
   auto_add_enabled: boolean
   sharing_window_minutes: number
   sharing_threshold: number
+  /** Minimum API key age in days (1..365, default 30) before it counts toward sharing detection. */
+  key_min_age_days?: number
   /**
    * Opt-in escalation: when true a sharing hit also disables the involved keys.
    * Missing/false means observe-only — the IP is added, key statuses are not.
    */
   key_disable_enabled: boolean
+  /**
+   * When true (default), datacenter/proxy hits only fire for non-CN overseas IPs
+   * (failing open if countryCode is empty).
+   */
+  datacenter_overseas_only?: boolean
   auto_entries: GatewayIPNoticeAutoEntry[]
 }
 

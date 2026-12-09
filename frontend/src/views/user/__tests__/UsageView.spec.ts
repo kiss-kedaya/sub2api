@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick } from 'vue'
+import UDropdownMenu from '@nuxt/ui/components/DropdownMenu.vue'
 
 import UsageView from '../UsageView.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -74,6 +75,7 @@ const messages: Record<string, string> = {
   'usage.compactionOnly': 'Compaction Only',
   'usage.exporting': 'Exporting',
   'usage.exportCsv': 'Export CSV',
+  'usage.exportExcel': 'Export Excel',
   'usage.failedToLoad': 'Failed to load',
   'usage.statsBusy': 'Statistics are busy, retrying shortly',
   'usage.statsBusyGaveUp': 'Statistics are still busy, showing the previous data',
@@ -81,6 +83,7 @@ const messages: Record<string, string> = {
   'usage.preparingExport': 'Preparing export',
   'usage.exportSuccess': 'Export success',
   'usage.exportFailed': 'Export failed',
+  'common.export': 'Export',
   'common.refresh': 'Refresh',
   'common.reset': 'Reset',
 }
@@ -253,7 +256,13 @@ describe('user UsageView', () => {
     await flushPromises()
     expect(query).toHaveBeenCalled()
     expect(wrapper.get('button[aria-label="Reset"]').attributes('title')).toBe('Reset')
-    expect(wrapper.findAll('button').some(button => button.text().includes('Export CSV'))).toBe(true)
+    expect(wrapper.get('[data-testid="usage-export-trigger"]').text()).toContain('Export')
+    const exportMenu = wrapper.findAllComponents(UDropdownMenu).find((menu) =>
+      (menu.props('items') as any[]).flat().some((item: any) => item?.label === 'Export CSV')
+    )
+    expect(exportMenu).toBeDefined()
+    const exportLabels = (exportMenu!.props('items') as any[]).flat().map((item: any) => item?.label)
+    expect(exportLabels).toEqual(['Export CSV', 'Export Excel'])
     wrapper.unmount()
   })
 
@@ -577,6 +586,83 @@ describe('user UsageView', () => {
     clickSpy.mockRestore()
   })
 
+  it('exports xlsx lazily with spreadsheet formula neutralization and without admin-only fields', async () => {
+    query.mockResolvedValue({
+      items: [{
+        ...usageLog,
+        api_key: { name: '=HYPERLINK("https://evil.example","click")' },
+        model: '+gpt-5.4',
+        response_request_id: '@req-formula',
+      }],
+      total: 1,
+      pages: 1,
+    })
+    const wrapper = mountUsageView()
+    await flushPromises()
+
+    let xlsxBytes: ArrayBuffer | Uint8Array | null = null
+    let exportedMime = ''
+    let filename = ''
+    const OriginalBlob = globalThis.Blob
+    vi.stubGlobal('Blob', vi.fn((parts: BlobPart[], options?: BlobPropertyBag) => {
+      exportedMime = options?.type ?? ''
+      const first = parts[0]
+      if (first instanceof Uint8Array || first instanceof ArrayBuffer) {
+        xlsxBytes = first
+      }
+      return new OriginalBlob(parts, options)
+    }))
+    const originalCreateObjectURL = window.URL.createObjectURL
+    const originalRevokeObjectURL = window.URL.revokeObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:usage-xlsx') as typeof window.URL.createObjectURL
+    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download
+    })
+
+    try {
+      const exportMenu = wrapper.findAllComponents(UDropdownMenu).find((menu) =>
+        (menu.props('items') as any[]).flat().some((item: any) => item?.label === 'Export Excel')
+      )
+      expect(exportMenu).toBeDefined()
+      const xlsxItem = (exportMenu!.props('items') as any[]).flat().find((item: any) => item?.label === 'Export Excel')
+      xlsxItem.onSelect()
+      await vi.waitFor(() => {
+        expect(clickSpy).toHaveBeenCalled()
+      })
+
+      expect(exportedMime).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      expect(filename).toMatch(/^usage_\d{4}-\d{2}-\d{2}_to_\d{4}-\d{2}-\d{2}\.xlsx$/)
+      expect(xlsxBytes).not.toBeNull()
+      expect(clickSpy).toHaveBeenCalled()
+      expect(showSuccess).toHaveBeenCalledWith('Export success')
+
+      const XLSX = await import('xlsx')
+      const wb = XLSX.read(xlsxBytes, { type: 'array' })
+      const sheet = wb.Sheets['Usage']
+      expect(sheet).toBeDefined()
+      const aoa = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, { header: 1 })
+      expect(aoa).toHaveLength(2)
+      const [headerRow, dataRow] = aoa
+      expect(headerRow).toContain('Billed Cost')
+      expect(headerRow).toContain('Original Cost')
+      expect(headerRow).not.toContain('Upstream Endpoint')
+      expect(headerRow).not.toContain('account_cost')
+      expect(headerRow).not.toContain('account_rate_multiplier')
+      expect(dataRow[1]).toBe(`'=HYPERLINK("https://evil.example","click")`)
+      expect(dataRow[2]).toBe(`'+gpt-5.4`)
+      expect(dataRow[3]).toBe(`'-`)
+      expect(dataRow[8]).toBe(4057)
+      expect(dataRow[17]).toBe(`'@req-formula`)
+    } finally {
+      window.URL.createObjectURL = originalCreateObjectURL
+      window.URL.revokeObjectURL = originalRevokeObjectURL
+      vi.unstubAllGlobals()
+      clickSpy.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('keeps the initial filters, sort, and filename while exporting multiple pages', async () => {
     const pageResponse = {
       items: Array.from({ length: 50 }, (_, id) => ({ ...usageLog, id: id + 1 })),
@@ -617,7 +703,13 @@ describe('user UsageView', () => {
     })
 
     try {
-      await wrapper.findAll('button').find((button) => button.text() === 'Export CSV')!.trigger('click')
+      const exportMenu = wrapper.findAllComponents(UDropdownMenu).find((menu) =>
+        (menu.props('items') as any[]).flat().some((item: any) => item?.label === 'Export CSV')
+      )
+      expect(exportMenu).toBeDefined()
+      const csvItem = (exportMenu!.props('items') as any[]).flat().find((item: any) => item?.label === 'Export CSV')
+      csvItem.onSelect()
+      await nextTick()
       const initialParams = { ...query.mock.calls[0][0] }
       expect(initialParams).toMatchObject({
         page: 1, page_size: 100, start_date: '2026-03-01', end_date: '2026-03-08',

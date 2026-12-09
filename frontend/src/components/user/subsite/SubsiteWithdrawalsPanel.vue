@@ -773,7 +773,7 @@
               :key="net.value"
               type="button"
               :class="[
-                'flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-all',
+                'flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-[color,background-color,border-color,box-shadow]',
                 usdtForm.network === net.value
                   ? 'border-primary bg-primary/10 text-primary ring-1 ring-primary/35 dark:bg-primary/15'
                   : 'border-default bg-default text-default hover:border-accented hover:bg-elevated/60',
@@ -1530,7 +1530,7 @@
             <!-- USDT Method Card -->
             <div
               :class="[
-                'flex flex-col justify-between gap-2 rounded-xl border p-3 transition-all',
+                'flex flex-col justify-between gap-2 rounded-xl border p-3 transition-[color,background-color,border-color,box-shadow]',
                 payoutAccount?.usdt_configured
                   ? applyForm.payout_method === 'usdt'
                     ? 'cursor-pointer border-primary bg-primary/10 ring-1 ring-primary/35 dark:bg-primary/15'
@@ -1582,7 +1582,7 @@
             <!-- Alipay Method Card -->
             <div
               :class="[
-                'flex flex-col justify-between gap-2 rounded-xl border p-3 transition-all',
+                'flex flex-col justify-between gap-2 rounded-xl border p-3 transition-[color,background-color,border-color,box-shadow]',
                 payoutAccount?.alipay_configured
                   ? applyForm.payout_method === 'alipay'
                     ? 'cursor-pointer border-primary bg-primary/10 ring-1 ring-primary/35 dark:bg-primary/15'

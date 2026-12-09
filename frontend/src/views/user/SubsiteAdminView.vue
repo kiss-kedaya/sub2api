@@ -437,7 +437,7 @@
                     </span>
                     <div class="flex w-full flex-1 items-end justify-center">
                       <div
-                        class="w-full max-w-10 rounded-t-lg bg-primary/80 transition-all dark:bg-primary"
+                        class="w-full max-w-10 rounded-t-lg bg-primary/80 transition-[height,background-color] dark:bg-primary"
                         :style="{ height: `${trendBarHeight(point.spread_amount)}%` }"
                         :title="`${point.date}: ${formatSubsiteUsd(point.spread_amount, 4)} / ${formatSubsiteUsd(point.billed_amount)}`"
                       />

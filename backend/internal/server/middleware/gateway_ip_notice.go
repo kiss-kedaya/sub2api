@@ -11,6 +11,7 @@ import (
 
 	coremiddleware "github.com/Wei-Shaw/sub2api/internal/middleware"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ipnotice"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -56,7 +57,7 @@ func gatewayIPNoticeWithLimiter(settings *service.SettingService, limiter servic
 
 func prepareGatewayIPNoticeBody(c *gin.Context, settings *service.SettingService, limiter service.GatewayIPNoticeAllower) (ipnotice.Protocol, string, bool) {
 	policy := settings.GatewayIPNoticeSnapshot()
-	clientIP, matched := policy.Match(SecurityClientIP(c))
+	clientIP, matched := policy.Match(ip.GetTrustedClientIP(c))
 	if !matched {
 		return "", "", true
 	}

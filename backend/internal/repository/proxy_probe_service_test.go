@@ -23,6 +23,10 @@ func (s *ProxyProbeServiceSuite) SetupTest() {
 	s.ctx = context.Background()
 	s.prober = &proxyProbeService{
 		allowPrivateHosts: true,
+		configuredProbeURLs: []configuredProbeTarget{
+			{url: "http://ip-api.com/json/?lang=zh-CN", parser: "ip-api"},
+			{url: "http://api64.ipify.org?format=json", parser: "ipify"},
+		},
 	}
 }
 
@@ -180,6 +184,48 @@ func (s *ProxyProbeServiceSuite) TestParseChatGPTTrace_NoIP() {
 	_, _, err := s.prober.parseChatGPTTrace(body, 100)
 	require.Error(s.T(), err)
 	require.ErrorContains(s.T(), err, "chatgpt-trace: no ip= found")
+}
+
+func (s *ProxyProbeServiceSuite) TestDefaultProbeURLsUseFreeHTTPS() {
+	require.GreaterOrEqual(s.T(), len(probeURLs), 3)
+	for _, probe := range probeURLs {
+		require.True(s.T(), strings.HasPrefix(probe.url, "https://"), "default probe URL must use HTTPS: %s", probe.url)
+	}
+	require.Equal(s.T(), "https://ipwho.is/", probeURLs[0].url)
+	require.Equal(s.T(), "ipwhois", probeURLs[0].parser)
+	require.Equal(s.T(), "https://cloudflare.com/cdn-cgi/trace", probeURLs[1].url)
+	require.Equal(s.T(), "https://api64.ipify.org?format=json", probeURLs[2].url)
+}
+
+func (s *ProxyProbeServiceSuite) TestParseIPWhoIs_SuccessAndFailure() {
+	body := []byte(`{"success":true,"ip":"198.51.100.77","city":"Tokyo","region":"Tokyo","country":"Japan","country_code":"JP"}`)
+	info, latencyMs, err := s.prober.parseIPWhoIs(body, 42)
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), int64(42), latencyMs)
+	require.Equal(s.T(), "198.51.100.77", info.IP)
+	require.Equal(s.T(), "Tokyo", info.City)
+	require.Equal(s.T(), "Japan", info.Country)
+	require.Equal(s.T(), "JP", info.CountryCode)
+
+	_, _, err = s.prober.parseIPWhoIs([]byte(`{"success":false,"message":"rate limit"}`), 10)
+	require.ErrorContains(s.T(), err, "rate limit")
+}
+
+func (s *ProxyProbeServiceSuite) TestCheckProxyProbeRedirectBlocksDowngradeAndCrossOrigin() {
+	originReq, err := http.NewRequest(http.MethodGet, "https://ipwho.is/", nil)
+	require.NoError(s.T(), err)
+
+	sameOrigin, err := http.NewRequest(http.MethodGet, "https://ipwho.is/json", nil)
+	require.NoError(s.T(), err)
+	require.NoError(s.T(), checkProxyProbeRedirect(sameOrigin, []*http.Request{originReq}))
+
+	downgrade, err := http.NewRequest(http.MethodGet, "http://ipwho.is/", nil)
+	require.NoError(s.T(), err)
+	require.ErrorContains(s.T(), checkProxyProbeRedirect(downgrade, []*http.Request{originReq}), "downgrade")
+
+	crossOrigin, err := http.NewRequest(http.MethodGet, "https://evil.example/", nil)
+	require.NoError(s.T(), err)
+	require.ErrorContains(s.T(), checkProxyProbeRedirect(crossOrigin, []*http.Request{originReq}), "cross-origin")
 }
 
 func TestProxyProbeServiceSuite(t *testing.T) {

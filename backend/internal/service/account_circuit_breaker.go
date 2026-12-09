@@ -311,6 +311,44 @@ func (w *circuitWindow) add(epoch uint64, failed bool) {
 	}
 }
 
+// promoteFailure upgrades an already-counted 200-header observation in epoch
+// into a failure without double-counting total. When the bucket has already
+// rolled over or has no remaining unfailed sample (fail >= total), it records a
+// fresh (total=1, fail=1) failure sample so the error is never lost.
+func (w *circuitWindow) promoteFailure(epoch uint64) (promoted bool) {
+	b := &w.buckets[epoch%circuitBuckets]
+	masked := epoch & circuitEpochMask
+	for {
+		old := b.Load()
+		oe, total, fail := circuitUnpack(old)
+		var next uint64
+		switch {
+		case total == 0:
+			next = circuitPack(masked, 1, 1)
+			promoted = false
+		case oe == masked:
+			if fail < total {
+				next = circuitPack(masked, total, fail+1)
+				promoted = true
+			} else {
+				if total >= circuitCountMask {
+					return false
+				}
+				next = circuitPack(masked, total+1, fail+1)
+				promoted = false
+			}
+		case (masked-oe)&circuitEpochMask < circuitEpochMask/2:
+			next = circuitPack(masked, 1, 1)
+			promoted = false
+		default:
+			return false
+		}
+		if b.CompareAndSwap(old, next) {
+			return promoted
+		}
+	}
+}
+
 // sub 撤销之前记入 epoch 桶的一次失败尝试（同一请求在同一账号上被后一次尝试取代）。
 // 桶已经轮转（epoch 不同）说明那次样本早已滑出窗口，什么也不做。
 func (w *circuitWindow) sub(epoch uint64) {
@@ -512,6 +550,62 @@ func (b *AccountCircuitBreaker) WantsAttemptBody(ctx context.Context, accountID 
 // ObserveUpstreamAttemptBody 与 ObserveUpstreamAttempt 相同，但带响应体前缀用于改判（实现 UpstreamAttemptBodyObserver）。
 func (b *AccountCircuitBreaker) ObserveUpstreamAttemptBody(ctx context.Context, accountID int64, statusCode int, err error, bodyPrefix []byte) {
 	b.observe(ctx, accountID, statusCode, err, bodyPrefix)
+}
+
+// ObserveUpstreamStreamError records a mid-stream upstream transport error
+// (such as an HTTP/2 RST_STREAM after HTTP 200 headers were already observed)
+// against accountID. Unlike ObserveUpstreamAttempt, it promotes an existing
+// in-bucket 200-header observation to failed so total is not double-counted.
+func (b *AccountCircuitBreaker) ObserveUpstreamStreamError(ctx context.Context, accountID int64, err error) {
+	if b == nil || !b.enabled || accountID <= 0 || ctx == nil || err == nil {
+		return
+	}
+	if ctx.Err() != nil {
+		b.stats.ignoredNoise.Add(1)
+		return
+	}
+	if !isGatewayAttempt(ctx, accountID) {
+		return
+	}
+	if !isOpenAIUpstreamHTTP2StreamError(err) {
+		return
+	}
+	b.recordStreamError(accountID, ctx)
+}
+
+func (b *AccountCircuitBreaker) recordStreamError(id int64, ctx context.Context) {
+	nowN := b.now().UnixNano()
+	epoch := uint64(nowN / b.bucketNanos)
+	st := b.stateForAt(id, epoch)
+	b.noteIdentity(st, ctx)
+
+	if open := st.openUntil.Load(); open != 0 {
+		if nowN < open {
+			b.stats.ignoredOpen.Add(1)
+			return
+		}
+		b.recoverState(st, open, nowN)
+	}
+
+	for prev := st.lastEpoch.Load(); epoch > prev; prev = st.lastEpoch.Load() {
+		if st.lastEpoch.CompareAndSwap(prev, epoch) {
+			break
+		}
+	}
+	if reqID, _ := ctx.Value(ctxkey.RequestID).(string); reqID != "" {
+		prevEpoch, had := b.reqSamples.recordFailure(reqID, st.id, epoch, nowN)
+		if had {
+			st.window.sub(prevEpoch)
+			b.stats.superseded.Add(1)
+		}
+	}
+	promoted := st.window.promoteFailure(epoch)
+	if !promoted {
+		b.stats.observed.Add(1)
+	}
+	b.stats.failures.Add(1)
+	b.maybeTrip(st, nowN, epoch)
+	b.maybeSweep(nowN)
 }
 
 func (b *AccountCircuitBreaker) observe(ctx context.Context, accountID int64, statusCode int, err error, body []byte) {
