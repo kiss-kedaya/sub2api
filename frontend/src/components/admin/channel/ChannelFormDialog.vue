@@ -1698,16 +1698,27 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
     const section = form.platforms.find(s => s.platform === targetPlatform)
     if (!section) continue
 
-    const ruleGroupIds =
-      groupPlatformMap.size > 0
-        ? (apiRule.group_ids || []).filter((gid) => groupPlatformMap.has(gid))
-        : [...(apiRule.group_ids || [])]
+    // Preserve all valid positive group_ids (even if options lag or haven't hydrated yet)
+    // and only strip invalid/non-positive or duplicate values; deleted bindings are filtered server-side.
+    const ruleGroupIds = Array.from(
+      new Set(
+        (apiRule.group_ids || [])
+          .map(Number)
+          .filter((gid) => Number.isInteger(gid) && gid > 0),
+      ),
+    )
 
     const formRule: FormPricingRule = {
       _uid: createDraftUid('rule'),
       name: apiRule.name || '',
       group_ids: ruleGroupIds,
-      account_ids: [...(apiRule.account_ids || [])],
+      account_ids: Array.from(
+        new Set(
+          (apiRule.account_ids || [])
+            .map(Number)
+            .filter((aid) => Number.isInteger(aid) && aid > 0),
+        ),
+      ),
       pricing: (apiRule.pricing || []).map(p => ({
         _uid: createDraftUid('pricing'),
         models: [...(p.models || [])],

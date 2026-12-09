@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -35,8 +36,181 @@ func (r *channelRepository) runInTx(ctx context.Context, fn func(tx *sql.Tx) err
 	return tx.Commit()
 }
 
+// collectChannelBindingIDs deduplicates and sorts group and account IDs referenced
+// by a channel write in deterministic ascending order to avoid lock-order deadlocks.
+func collectChannelBindingIDs(groupIDs []int64, rules []service.AccountStatsPricingRule) (sortedGroups []int64, hasInvalidGroup bool, sortedAccounts []int64, hasInvalidAccount bool) {
+	groupSet := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			hasInvalidGroup = true
+			continue
+		}
+		groupSet[gid] = struct{}{}
+	}
+	accountSet := make(map[int64]struct{})
+	for _, rule := range rules {
+		for _, gid := range rule.GroupIDs {
+			if gid <= 0 {
+				hasInvalidGroup = true
+				continue
+			}
+			groupSet[gid] = struct{}{}
+		}
+		for _, aid := range rule.AccountIDs {
+			if aid <= 0 {
+				hasInvalidAccount = true
+				continue
+			}
+			accountSet[aid] = struct{}{}
+		}
+	}
+	if len(groupSet) > 0 {
+		sortedGroups = make([]int64, 0, len(groupSet))
+		for gid := range groupSet {
+			sortedGroups = append(sortedGroups, gid)
+		}
+		sort.Slice(sortedGroups, func(i, j int) bool { return sortedGroups[i] < sortedGroups[j] })
+	}
+	if len(accountSet) > 0 {
+		sortedAccounts = make([]int64, 0, len(accountSet))
+		for aid := range accountSet {
+			sortedAccounts = append(sortedAccounts, aid)
+		}
+		sort.Slice(sortedAccounts, func(i, j int) bool { return sortedAccounts[i] < sortedAccounts[j] })
+	}
+	return sortedGroups, hasInvalidGroup, sortedAccounts, hasInvalidAccount
+}
+
+// lockAndVerifyChannelBindingsTx locks referenced live groups then live accounts
+// in ascending ID order (FOR KEY SHARE) inside the channel write transaction and
+// verifies exact tenant ownership, preventing TOCTOU re-insertion of concurrently
+// soft-deleted or cross-tenant IDs.
+func lockAndVerifyChannelBindingsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	channelSubsiteID *int64,
+	groupIDs []int64,
+	rules []service.AccountStatsPricingRule,
+) error {
+	sortedGroups, hasInvalidGroup, sortedAccounts, hasInvalidAccount := collectChannelBindingIDs(groupIDs, rules)
+	if hasInvalidGroup {
+		if channelSubsiteID != nil {
+			return service.ErrSubsiteSelfOperatedIsolation
+		}
+		return service.ErrGroupNotFound
+	}
+	if hasInvalidAccount {
+		if channelSubsiteID != nil {
+			return service.ErrSubsiteSelfOperatedIsolation
+		}
+		return service.ErrAccountNotFound
+	}
+
+	if len(sortedGroups) > 0 {
+		rows, err := tx.QueryContext(
+			ctx,
+			`SELECT id, subsite_id
+			 FROM groups
+			 WHERE id = ANY($1) AND deleted_at IS NULL
+			 ORDER BY id
+			 FOR KEY SHARE`,
+			pq.Array(sortedGroups),
+		)
+		if err != nil {
+			return fmt.Errorf("lock channel groups: %w", err)
+		}
+		locked := 0
+		for rows.Next() {
+			var (
+				id        int64
+				subsiteID sql.NullInt64
+			)
+			if scanErr := rows.Scan(&id, &subsiteID); scanErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan locked channel group: %w", scanErr)
+			}
+			var rowSubsiteID *int64
+			if subsiteID.Valid {
+				v := subsiteID.Int64
+				rowSubsiteID = &v
+			}
+			if !subsiteIDPtrEqual(channelSubsiteID, rowSubsiteID) {
+				_ = rows.Close()
+				return service.ErrSubsiteSelfOperatedIsolation
+			}
+			locked++
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return fmt.Errorf("close locked channel groups: %w", closeErr)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate locked channel groups: %w", rowsErr)
+		}
+		if locked != len(sortedGroups) {
+			if channelSubsiteID != nil {
+				return service.ErrSubsiteSelfOperatedIsolation
+			}
+			return service.ErrGroupNotFound
+		}
+	}
+
+	if len(sortedAccounts) > 0 {
+		rows, err := tx.QueryContext(
+			ctx,
+			`SELECT id, subsite_id
+			 FROM accounts
+			 WHERE id = ANY($1) AND deleted_at IS NULL
+			 ORDER BY id
+			 FOR KEY SHARE`,
+			pq.Array(sortedAccounts),
+		)
+		if err != nil {
+			return fmt.Errorf("lock channel accounts: %w", err)
+		}
+		locked := 0
+		for rows.Next() {
+			var (
+				id        int64
+				subsiteID sql.NullInt64
+			)
+			if scanErr := rows.Scan(&id, &subsiteID); scanErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan locked channel account: %w", scanErr)
+			}
+			var rowSubsiteID *int64
+			if subsiteID.Valid {
+				v := subsiteID.Int64
+				rowSubsiteID = &v
+			}
+			if !subsiteIDPtrEqual(channelSubsiteID, rowSubsiteID) {
+				_ = rows.Close()
+				return service.ErrSubsiteSelfOperatedIsolation
+			}
+			locked++
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return fmt.Errorf("close locked channel accounts: %w", closeErr)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			return fmt.Errorf("iterate locked channel accounts: %w", rowsErr)
+		}
+		if locked != len(sortedAccounts) {
+			if channelSubsiteID != nil {
+				return service.ErrSubsiteSelfOperatedIsolation
+			}
+			return service.ErrAccountNotFound
+		}
+	}
+
+	return nil
+}
+
 func (r *channelRepository) Create(ctx context.Context, channel *service.Channel) error {
 	return r.runInTx(ctx, func(tx *sql.Tx) error {
+		// Lock and verify referenced live same-tenant groups/accounts before writing channel rows.
+		if err := lockAndVerifyChannelBindingsTx(ctx, tx, channel.SubsiteID, channel.GroupIDs, channel.AccountStatsPricingRules); err != nil {
+			return err
+		}
 		modelMappingJSON, err := marshalModelMapping(channel.ModelMapping)
 		if err != nil {
 			return err
@@ -158,6 +332,12 @@ func (r *channelRepository) getByIDWithScope(ctx context.Context, id int64, scop
 
 func (r *channelRepository) Update(ctx context.Context, channel *service.Channel) error {
 	return r.runInTx(ctx, func(tx *sql.Tx) error {
+		// Lock and verify referenced live same-tenant groups/accounts before updating channel rows.
+		if channel.GroupIDs != nil || channel.AccountStatsPricingRules != nil {
+			if err := lockAndVerifyChannelBindingsTx(ctx, tx, channel.SubsiteID, channel.GroupIDs, channel.AccountStatsPricingRules); err != nil {
+				return err
+			}
+		}
 		modelMappingJSON, err := marshalModelMapping(channel.ModelMapping)
 		if err != nil {
 			return err
@@ -168,8 +348,8 @@ func (r *channelRepository) Update(ctx context.Context, channel *service.Channel
 		}
 		result, err := tx.ExecContext(ctx,
 			`UPDATE channels SET name = $1, description = $2, status = $3, model_mapping = $4, billing_model_source = $5, restrict_models = $6, features = $7, features_config = $8, apply_pricing_to_account_stats = $9, domestic_default_pricing_enabled = $10, domestic_cny_exchange_rate = $11, domestic_official_peak_enabled = $12, updated_at = NOW()
-			 WHERE id = $13`,
-			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats, channel.DomesticDefaultPricingEnabled, channel.DomesticCNYExchangeRate, channel.DomesticOfficialPeakEnabled, channel.ID,
+			 WHERE id = $13 AND subsite_id IS NOT DISTINCT FROM $14`,
+			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats, channel.DomesticDefaultPricingEnabled, channel.DomesticCNYExchangeRate, channel.DomesticOfficialPeakEnabled, channel.ID, channel.SubsiteID,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -498,7 +678,10 @@ func (r *channelRepository) batchLoadGroupIDs(ctx context.Context, channelIDs []
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT cg.channel_id, cg.group_id
 		 FROM channel_groups cg
-		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 JOIN channels c ON c.id = cg.channel_id
+		 JOIN groups g ON g.id = cg.group_id
+		  AND g.deleted_at IS NULL
+		  AND c.subsite_id IS NOT DISTINCT FROM g.subsite_id
 		 WHERE cg.channel_id = ANY($1)
 		 ORDER BY cg.channel_id, cg.group_id`,
 		pq.Array(channelIDs),
@@ -577,7 +760,10 @@ func (r *channelRepository) GetGroupIDs(ctx context.Context, channelID int64) ([
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT cg.group_id
 		 FROM channel_groups cg
-		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 JOIN channels c ON c.id = cg.channel_id
+		 JOIN groups g ON g.id = cg.group_id
+		  AND g.deleted_at IS NULL
+		  AND c.subsite_id IS NOT DISTINCT FROM g.subsite_id
 		 WHERE cg.channel_id = $1
 		 ORDER BY cg.group_id`, channelID,
 	)
@@ -601,7 +787,24 @@ func (r *channelRepository) GetGroupIDs(ctx context.Context, channelID int64) ([
 }
 
 func (r *channelRepository) SetGroupIDs(ctx context.Context, channelID int64, groupIDs []int64) error {
-	return setGroupIDsTx(ctx, r.db, channelID, groupIDs)
+	return r.runInTx(ctx, func(tx *sql.Tx) error {
+		var subsiteID sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT subsite_id FROM channels WHERE id = $1`, channelID).Scan(&subsiteID); err != nil {
+			if err == sql.ErrNoRows {
+				return service.ErrChannelNotFound
+			}
+			return fmt.Errorf("load channel tenant for set group ids: %w", err)
+		}
+		var chSubsiteID *int64
+		if subsiteID.Valid {
+			v := subsiteID.Int64
+			chSubsiteID = &v
+		}
+		if err := lockAndVerifyChannelBindingsTx(ctx, tx, chSubsiteID, groupIDs, nil); err != nil {
+			return err
+		}
+		return setGroupIDsTx(ctx, tx, channelID, groupIDs)
+	})
 }
 
 func (r *channelRepository) GetChannelIDByGroupID(ctx context.Context, groupID int64) (int64, error) {
@@ -609,7 +812,10 @@ func (r *channelRepository) GetChannelIDByGroupID(ctx context.Context, groupID i
 	err := r.db.QueryRowContext(ctx,
 		`SELECT cg.channel_id
 		 FROM channel_groups cg
-		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 JOIN channels c ON c.id = cg.channel_id
+		 JOIN groups g ON g.id = cg.group_id
+		  AND g.deleted_at IS NULL
+		  AND c.subsite_id IS NOT DISTINCT FROM g.subsite_id
 		 WHERE cg.group_id = $1`, groupID,
 	).Scan(&channelID)
 	if err == sql.ErrNoRows {
@@ -625,7 +831,10 @@ func (r *channelRepository) GetGroupsInOtherChannels(ctx context.Context, channe
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT cg.group_id
 		 FROM channel_groups cg
-		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 JOIN channels c ON c.id = cg.channel_id
+		 JOIN groups g ON g.id = cg.group_id
+		  AND g.deleted_at IS NULL
+		  AND c.subsite_id IS NOT DISTINCT FROM g.subsite_id
 		 WHERE cg.group_id = ANY($1) AND cg.channel_id != $2`,
 		pq.Array(groupIDs), channelID,
 	)

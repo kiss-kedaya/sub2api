@@ -1338,52 +1338,80 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	return updated, nil
 }
 
-// pruneDeletedPreservedChannelBindings strips soft-deleted group/account IDs from
-// bindings that were loaded from storage and not explicitly modified by the caller,
-// so deleting a group or account never wedges unrelated channel mutations (such as
-// toggling status or duplicating a channel) with ErrSubsiteSelfOperatedIsolation.
-// Non-positive IDs and any live cross-tenant IDs are left intact so
-// validateChannelTenantBindings still fails closed.
+func channelSubsiteIDEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+// pruneDeletedPreservedChannelBindings strips confirmed same-tenant soft-deleted
+// group/account IDs from bindings loaded from storage when the caller did not
+// explicitly modify those bindings, so deleting a same-tenant group or account
+// never wedges unrelated channel mutations (status toggle, duplicate) with
+// ErrSubsiteSelfOperatedIsolation. Cross-tenant rows (live OR soft-deleted),
+// non-positive IDs, and unknown IDs are NEVER pruned and always fail closed.
 func (s *ChannelService) pruneDeletedPreservedChannelBindings(
 	ctx context.Context,
+	subsiteID *int64,
 	pruneGroupIDs bool,
 	pruneRules bool,
 	groupIDs *[]int64,
 	rules *[]AccountStatsPricingRule,
 ) error {
-	if pruneGroupIDs && groupIDs != nil && len(*groupIDs) > 0 && s.groupRepo != nil {
-		kept := make([]int64, 0, len(*groupIDs))
-		for _, gid := range *groupIDs {
+	groupLookup, hasGroupLookup := s.groupRepo.(GroupTombstoneOwnerLookup)
+	accountLookup, hasAccountLookup := s.accountRepo.(AccountTombstoneOwnerLookup)
+
+	pruneGroupSlice := func(ids []int64) ([]int64, error) {
+		kept := make([]int64, 0, len(ids))
+		for _, gid := range ids {
 			if gid <= 0 {
 				kept = append(kept, gid)
 				continue
 			}
 			if _, err := s.groupRepo.GetByIDLite(ctx, gid); err != nil {
 				if errors.Is(err, ErrGroupNotFound) {
+					if hasGroupLookup && groupLookup != nil {
+						ownerSubsiteID, deleted, exists, lookupErr := groupLookup.GetOwnershipIncludingDeleted(ctx, gid)
+						if lookupErr != nil {
+							return nil, fmt.Errorf("inspect deleted channel group %d: %w", gid, lookupErr)
+						}
+						if exists {
+							if !channelSubsiteIDEqual(subsiteID, ownerSubsiteID) {
+								return nil, ErrSubsiteSelfOperatedIsolation
+							}
+							if deleted {
+								continue
+							}
+						}
+					}
+					// Unknown ID or repo without tombstone lookup: leave intact so validation fails closed.
+					kept = append(kept, gid)
 					continue
 				}
-				return fmt.Errorf("prune deleted channel group %d: %w", gid, err)
+				return nil, fmt.Errorf("prune deleted channel group %d: %w", gid, err)
 			}
 			kept = append(kept, gid)
+		}
+		return kept, nil
+	}
+
+	if pruneGroupIDs && groupIDs != nil && len(*groupIDs) > 0 && s.groupRepo != nil {
+		kept, err := pruneGroupSlice(*groupIDs)
+		if err != nil {
+			return err
 		}
 		*groupIDs = kept
 	}
 	if pruneRules && rules != nil && len(*rules) > 0 {
 		for i := range *rules {
 			if len((*rules)[i].GroupIDs) > 0 && s.groupRepo != nil {
-				keptGroups := make([]int64, 0, len((*rules)[i].GroupIDs))
-				for _, gid := range (*rules)[i].GroupIDs {
-					if gid <= 0 {
-						keptGroups = append(keptGroups, gid)
-						continue
-					}
-					if _, err := s.groupRepo.GetByIDLite(ctx, gid); err != nil {
-						if errors.Is(err, ErrGroupNotFound) {
-							continue
-						}
-						return fmt.Errorf("prune deleted channel rule group %d: %w", gid, err)
-					}
-					keptGroups = append(keptGroups, gid)
+				keptGroups, err := pruneGroupSlice((*rules)[i].GroupIDs)
+				if err != nil {
+					return err
 				}
 				(*rules)[i].GroupIDs = keptGroups
 			}
@@ -1396,6 +1424,21 @@ func (s *ChannelService) pruneDeletedPreservedChannelBindings(
 					}
 					if _, err := s.accountRepo.GetByID(ctx, aid); err != nil {
 						if errors.Is(err, ErrAccountNotFound) {
+							if hasAccountLookup && accountLookup != nil {
+								ownerSubsiteID, deleted, exists, lookupErr := accountLookup.GetOwnershipIncludingDeleted(ctx, aid)
+								if lookupErr != nil {
+									return fmt.Errorf("inspect deleted channel rule account %d: %w", aid, lookupErr)
+								}
+								if exists {
+									if !channelSubsiteIDEqual(subsiteID, ownerSubsiteID) {
+										return ErrSubsiteSelfOperatedIsolation
+									}
+									if deleted {
+										continue
+									}
+								}
+							}
+							keptAccounts = append(keptAccounts, aid)
 							continue
 						}
 						return fmt.Errorf("prune deleted channel rule account %d: %w", aid, err)
@@ -1486,6 +1529,7 @@ func (s *ChannelService) applyUpdateInputForScope(ctx context.Context, channel *
 	if input.GroupIDs == nil || input.AccountStatsPricingRules == nil {
 		if err := s.pruneDeletedPreservedChannelBindings(
 			ctx,
+			subsiteID,
 			input.GroupIDs == nil,
 			input.AccountStatsPricingRules == nil,
 			&channel.GroupIDs,
@@ -1947,7 +1991,7 @@ func (s *ChannelService) DuplicateChannel(ctx context.Context, id int64, subsite
 	}
 	dup.normalizeBillingModelSource()
 
-	if err := s.pruneDeletedPreservedChannelBindings(ctx, false, true, nil, &dup.AccountStatsPricingRules); err != nil {
+	if err := s.pruneDeletedPreservedChannelBindings(ctx, dup.SubsiteID, false, true, nil, &dup.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
 	if err := s.validateChannelTenantBindings(ctx, dup.SubsiteID, dup.GroupIDs, dup.AccountStatsPricingRules); err != nil {

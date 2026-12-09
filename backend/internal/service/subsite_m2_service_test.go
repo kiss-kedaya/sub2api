@@ -1023,22 +1023,85 @@ func TestChannelService_SubsiteIsolationAndPeakValleyPricing(t *testing.T) {
 	require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation)
 }
 
+type m2TombstoneGroupRepo struct {
+	*r1r2GroupRepo
+	tombstones map[int64]*int64
+}
+
+func (r *m2TombstoneGroupRepo) softDelete(id int64) {
+	if g, ok := r.groups[id]; ok {
+		var cp *int64
+		if g.SubsiteID != nil {
+			v := *g.SubsiteID
+			cp = &v
+		}
+		r.tombstones[id] = cp
+		delete(r.groups, id)
+	}
+}
+
+func (r *m2TombstoneGroupRepo) GetOwnershipIncludingDeleted(_ context.Context, id int64) (*int64, bool, bool, error) {
+	if g, ok := r.groups[id]; ok {
+		return g.SubsiteID, false, true, nil
+	}
+	if subID, ok := r.tombstones[id]; ok {
+		return subID, true, true, nil
+	}
+	return nil, false, false, nil
+}
+
+type m2TombstoneAccountRepo struct {
+	*m2ProbeConsoleAccountRepo
+	tombstones map[int64]*int64
+}
+
+func (r *m2TombstoneAccountRepo) softDelete(id int64) {
+	if a, ok := r.accounts[id]; ok {
+		var cp *int64
+		if a.SubsiteID != nil {
+			v := *a.SubsiteID
+			cp = &v
+		}
+		r.tombstones[id] = cp
+		delete(r.accounts, id)
+	}
+}
+
+func (r *m2TombstoneAccountRepo) GetOwnershipIncludingDeleted(_ context.Context, id int64) (*int64, bool, bool, error) {
+	if a, ok := r.accounts[id]; ok {
+		return a.SubsiteID, false, true, nil
+	}
+	if subID, ok := r.tombstones[id]; ok {
+		return subID, true, true, nil
+	}
+	return nil, false, false, nil
+}
+
 func TestChannelService_SubsitePrunesDeletedPreservedBindingsButRejectsExplicitOrCrossTenant(t *testing.T) {
 	ctx := context.Background()
 	subA := int64(77)
 	subB := int64(88)
 
-	grpRepo := newR1R2GroupRepo()
+	grpRepo := &m2TombstoneGroupRepo{
+		r1r2GroupRepo: newR1R2GroupRepo(),
+		tombstones:    make(map[int64]*int64),
+	}
 	grpRepo.groups[1] = &Group{ID: 1, Name: "MainGroup", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: nil}
+	grpRepo.groups[2] = &Group{ID: 2, Name: "MainDeleted", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: nil}
 	grpRepo.groups[101] = &Group{ID: 101, Name: "SubALive", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subA}
 	grpRepo.groups[102] = &Group{ID: 102, Name: "SubADeleted", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subA}
 	grpRepo.groups[201] = &Group{ID: 201, Name: "SubBGroup", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subB}
+	grpRepo.groups[202] = &Group{ID: 202, Name: "SubBDeleted", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subB}
 
-	accRepo := newM2ProbeConsoleAccountRepo()
+	accRepo := &m2TombstoneAccountRepo{
+		m2ProbeConsoleAccountRepo: newM2ProbeConsoleAccountRepo(),
+		tombstones:                make(map[int64]*int64),
+	}
 	accRepo.accounts[10] = &Account{ID: 10, SubsiteID: nil, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	accRepo.accounts[1010] = &Account{ID: 1010, SubsiteID: &subA, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	accRepo.accounts[1011] = &Account{ID: 1011, SubsiteID: &subA, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	accRepo.accounts[2010] = &Account{ID: 2010, SubsiteID: &subB, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	accRepo.accounts[2011] = &Account{ID: 2011, SubsiteID: &subB, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 
 	chRepo := newM2ScopedChannelRepo()
 	svc := NewChannelService(chRepo, grpRepo, nil, nil, nil)
@@ -1063,11 +1126,14 @@ func TestChannelService_SubsitePrunesDeletedPreservedBindingsButRejectsExplicitO
 	})
 	require.NoError(t, err)
 
-	// Soft-delete group 102 and account 1011 while channel still stores stale IDs.
-	delete(grpRepo.groups, 102)
-	delete(accRepo.accounts, 1011)
+	// Soft-delete same-tenant group 102 / account 1011 AND foreign-tenant group 2 / 202 / account 2011.
+	grpRepo.softDelete(102)
+	grpRepo.softDelete(2)
+	grpRepo.softDelete(202)
+	accRepo.softDelete(1011)
+	accRepo.softDelete(2011)
 
-	// 1. Unrelated update (status toggle) prunes deleted preserved IDs instead of wedging with 403.
+	// 1. Unrelated update (status toggle) prunes confirmed same-tenant tombstones instead of wedging with 403.
 	updated, err := svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
 		Status: StatusDisabled,
 	})
@@ -1078,7 +1144,7 @@ func TestChannelService_SubsitePrunesDeletedPreservedBindingsButRejectsExplicitO
 	require.Equal(t, []int64{101}, updated.AccountStatsPricingRules[0].GroupIDs)
 	require.Equal(t, []int64{1010}, updated.AccountStatsPricingRules[0].AccountIDs)
 
-	// 2. DuplicateChannel prunes deleted rule bindings too.
+	// 2. DuplicateChannel prunes confirmed same-tenant deleted rule bindings too.
 	chRepo.channels[ch.ID].AccountStatsPricingRules[0].GroupIDs = []int64{101, 102}
 	chRepo.channels[ch.ID].AccountStatsPricingRules[0].AccountIDs = []int64{1010, 1011}
 	dup, err := svc.DuplicateChannel(ctx, ch.ID, &subA, "SubAChannel Copy")
@@ -1089,13 +1155,13 @@ func TestChannelService_SubsitePrunesDeletedPreservedBindingsButRejectsExplicitO
 	require.Equal(t, []int64{1010}, dup.AccountStatsPricingRules[0].AccountIDs)
 
 	// 3. Explicitly submitting deleted or foreign IDs MUST still fail closed with ErrSubsiteSelfOperatedIsolation.
-	for _, badGroupID := range []int64{102, 1, 201} {
+	for _, badGroupID := range []int64{102, 1, 2, 201, 202} {
 		_, err = svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
 			GroupIDs: &[]int64{badGroupID},
 		})
 		require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation, "explicit group_id=%d must fail closed", badGroupID)
 	}
-	for _, badAccountID := range []int64{1011, 10, 2010} {
+	for _, badAccountID := range []int64{1011, 10, 2010, 2011} {
 		badRules := []AccountStatsPricingRule{{
 			Name:       "BadRule",
 			AccountIDs: []int64{badAccountID},
@@ -1107,9 +1173,33 @@ func TestChannelService_SubsitePrunesDeletedPreservedBindingsButRejectsExplicitO
 		require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation, "explicit account_id=%d must fail closed", badAccountID)
 	}
 
-	// 4. Live cross-tenant preserved bindings are NEVER pruned and still fail closed.
-	chRepo.channels[ch.ID].GroupIDs = []int64{101, 201}
+	// 4. Preserved cross-tenant references (live OR soft-deleted) AND unknown IDs MUST NEVER be pruned.
+	for _, badPreserved := range [][]int64{
+		{101, 201},   // live foreign subsite group
+		{101, 202},   // soft-deleted foreign subsite group
+		{101, 2},     // soft-deleted main-site group
+		{101, 99999}, // non-existent group
+	} {
+		chRepo.channels[ch.ID].GroupIDs = append([]int64(nil), badPreserved...)
+		_, err = svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
+			Status: StatusActive,
+		})
+		require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation, "preserved groups %v must fail closed", badPreserved)
+	}
+	chRepo.channels[ch.ID].GroupIDs = []int64{101}
+	chRepo.channels[ch.ID].AccountStatsPricingRules[0].GroupIDs = []int64{101}
+	chRepo.channels[ch.ID].AccountStatsPricingRules[0].AccountIDs = []int64{1010, 2011} // soft-deleted foreign account
 	_, err = svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
+		Status: StatusActive,
+	})
+	require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation)
+
+	// 5. Repo without tombstone ownership lookup fails closed instead of blindly pruning missing IDs.
+	noLookupSvc := NewChannelService(chRepo, grpRepo.r1r2GroupRepo, nil, nil, nil)
+	noLookupSvc.SetAccountRepository(accRepo.m2ProbeConsoleAccountRepo)
+	chRepo.channels[ch.ID].GroupIDs = []int64{101, 102}
+	chRepo.channels[ch.ID].AccountStatsPricingRules[0].AccountIDs = []int64{1010}
+	_, err = noLookupSvc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
 		Status: StatusActive,
 	})
 	require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation)

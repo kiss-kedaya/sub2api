@@ -669,21 +669,21 @@ describe('ChannelFormDialog regressions', () => {
     wrapper.unmount()
   })
 
-  it('drops deleted/unknown group_ids from account_stats_pricing_rules while preserving live owned groups', async () => {
+  it('sanitizes invalid/duplicate pricing-rule IDs while preserving valid positive group_ids when options lag', async () => {
     const updateChannel = vi.fn().mockResolvedValue(makeChannel())
     const adapter = createAdapter({ updateChannel, allowAccountStatsRules: true })
 
     const { wrapper } = mountDialog({
       channel: makeChannel({
-        group_ids: [11, 99999],
+        group_ids: [11],
         apply_pricing_to_account_stats: true,
         account_stats_pricing_rules: [
           {
             id: 1,
             channel_id: 1,
-            name: 'Subsite rule with deleted group',
-            group_ids: [11, 99999],
-            account_ids: [],
+            name: 'Rule with lagging group option and invalid IDs',
+            group_ids: [11, 0, -3, 11, 77777],
+            account_ids: [0, -1, 501, 501],
             sort_order: 0,
             pricing: [
               {
@@ -715,7 +715,9 @@ describe('ChannelFormDialog regressions', () => {
     const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
     expect(payload.group_ids).toEqual([11])
     expect(payload.account_stats_pricing_rules).toHaveLength(1)
-    expect(payload.account_stats_pricing_rules?.[0].group_ids).toEqual([11])
+    // Invalid/non-positive/duplicate IDs are stripped; valid positive ID 77777 not yet in props.groups is preserved.
+    expect(payload.account_stats_pricing_rules?.[0].group_ids).toEqual([11, 77777])
+    expect(payload.account_stats_pricing_rules?.[0].account_ids).toEqual([501])
     wrapper.unmount()
   })
 })

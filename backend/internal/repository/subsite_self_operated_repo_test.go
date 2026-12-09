@@ -753,4 +753,33 @@ func TestGroupAndAccountRepositories_SoftDeletedGroupDoesNotLeakIntoSubsiteAccou
 	gotAcc1, err := accountRepo.GetByIDForSubsite(ctx, acc1.ID, sub1)
 	require.NoError(t, err)
 	require.Empty(t, gotAcc1.GroupIDs)
+
+	// 7. GetOwnershipIncludingDeleted distinguishes live, soft-deleted, cross-tenant, and missing rows.
+	ownerSub, deleted, exists, err := groupRepo.GetOwnershipIncludingDeleted(ctx, gLegacyOrphan.ID)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.True(t, deleted)
+	require.NotNil(t, ownerSub)
+	require.Equal(t, sub1, *ownerSub)
+
+	ownerSub, deleted, exists, err = groupRepo.GetOwnershipIncludingDeleted(ctx, gForeign.ID)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.False(t, deleted)
+	require.NotNil(t, ownerSub)
+	require.Equal(t, sub2, *ownerSub)
+
+	_, _, exists, err = groupRepo.GetOwnershipIncludingDeleted(ctx, 999999)
+	require.NoError(t, err)
+	require.False(t, exists)
+
+	batchDelRes, err := accountRepo.BatchUpdateForSubsite(ctx, sub1, []int64{acc2.ID}, "delete", nil)
+	require.NoError(t, err)
+	require.Equal(t, []int64{acc2.ID}, batchDelRes.SuccessIDs)
+	accOwnerSub, accDeleted, accExists, err := accountRepo.GetOwnershipIncludingDeleted(ctx, acc2.ID)
+	require.NoError(t, err)
+	require.True(t, accExists)
+	require.True(t, accDeleted)
+	require.NotNil(t, accOwnerSub)
+	require.Equal(t, sub1, *accOwnerSub)
 }

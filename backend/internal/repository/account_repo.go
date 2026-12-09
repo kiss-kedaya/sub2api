@@ -1564,8 +1564,15 @@ func (r *accountRepository) updateCredentialsAtRest(ctx context.Context, id int6
 	invalidateModelAvailabilityCachesAfterCommit(baseCtx)
 	return nil
 }
-func cleanupChannelBindingsForDeletedAccount(ctx context.Context, exec sqlExecutor, isPostgres bool, accountID int64) error {
+func cleanupChannelBindingsForDeletedAccount(ctx context.Context, exec sqlExecutor, isPostgres bool, accountID int64, ownerSubsiteID *int64) error {
 	if exec == nil || !isPostgres || accountID <= 0 {
+		return nil
+	}
+	hasChannels, err := postgresTableExists(ctx, exec, "channels")
+	if err != nil {
+		return err
+	}
+	if !hasChannels {
 		return nil
 	}
 	hasStatsRules, err := postgresTableExists(ctx, exec, "channel_account_stats_pricing_rules")
@@ -1575,14 +1582,132 @@ func cleanupChannelBindingsForDeletedAccount(ctx context.Context, exec sqlExecut
 	if !hasStatsRules {
 		return nil
 	}
+	if ownerSubsiteID != nil {
+		_, err = exec.ExecContext(
+			ctx,
+			`UPDATE channel_account_stats_pricing_rules r
+			 SET account_ids = array_remove(r.account_ids, $1), updated_at = NOW()
+			 FROM channels c
+			 WHERE r.channel_id = c.id
+			   AND c.subsite_id = $2
+			   AND $1 = ANY(r.account_ids)`,
+			accountID, *ownerSubsiteID,
+		)
+		return err
+	}
 	_, err = exec.ExecContext(
 		ctx,
-		`UPDATE channel_account_stats_pricing_rules
-		 SET account_ids = array_remove(account_ids, $1), updated_at = NOW()
-		 WHERE $1 = ANY(account_ids)`,
+		`UPDATE channel_account_stats_pricing_rules r
+		 SET account_ids = array_remove(r.account_ids, $1), updated_at = NOW()
+		 FROM channels c
+		 WHERE r.channel_id = c.id
+		   AND c.subsite_id IS NULL
+		   AND $1 = ANY(r.account_ids)`,
 		accountID,
 	)
 	return err
+}
+
+func lockLiveAccountForUpdate(ctx context.Context, exec sqlExecutor, isPostgres bool, accountID int64) (bool, *int64, error) {
+	if !isPostgres || exec == nil {
+		return true, nil, nil
+	}
+	rows, err := exec.QueryContext(ctx, "SELECT id, subsite_id FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", accountID)
+	if err != nil {
+		return false, nil, err
+	}
+	var (
+		lockedID    int64
+		lockedSubID sql.NullInt64
+		found       bool
+	)
+	if rows.Next() {
+		found = true
+		if scanErr := rows.Scan(&lockedID, &lockedSubID); scanErr != nil {
+			_ = rows.Close()
+			return false, nil, scanErr
+		}
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return false, nil, closeErr
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return false, nil, rowsErr
+	}
+	if !found {
+		return false, nil, nil
+	}
+	var ownerSubsiteID *int64
+	if lockedSubID.Valid {
+		v := lockedSubID.Int64
+		ownerSubsiteID = &v
+	}
+	return true, ownerSubsiteID, nil
+}
+
+func lockLiveOwnedAccountsBatchForUpdate(ctx context.Context, exec sqlExecutor, subsiteID int64, ids []int64) (map[int64]bool, error) {
+	sortedIDs := sortedUniquePositiveIDs(ids)
+	locked := make(map[int64]bool, len(sortedIDs))
+	if len(sortedIDs) == 0 || exec == nil || subsiteID <= 0 {
+		return locked, nil
+	}
+	rows, err := exec.QueryContext(
+		ctx,
+		`SELECT id
+		 FROM accounts
+		 WHERE id = ANY($1) AND subsite_id = $2 AND deleted_at IS NULL
+		 ORDER BY id
+		 FOR UPDATE`,
+		pq.Array(sortedIDs), subsiteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, scanErr
+		}
+		locked[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return locked, nil
+}
+
+func (r *accountRepository) GetOwnershipIncludingDeleted(ctx context.Context, id int64) (*int64, bool, bool, error) {
+	if id <= 0 || r.client == nil {
+		return nil, false, false, nil
+	}
+	rows, err := r.client.QueryContext(ctx, "SELECT subsite_id, deleted_at IS NOT NULL FROM accounts WHERE id = $1", id)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, false, false, err
+		}
+		return nil, false, false, nil
+	}
+	var (
+		subsiteID sql.NullInt64
+		deleted   bool
+	)
+	if err := rows.Scan(&subsiteID, &deleted); err != nil {
+		return nil, false, false, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, false, err
+	}
+	var ownerSubsiteID *int64
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		ownerSubsiteID = &v
+	}
+	return ownerSubsiteID, deleted, true, nil
 }
 
 func (r *accountRepository) Delete(ctx context.Context, id int64) error {
@@ -1608,13 +1733,26 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 		txClient = r.client
 	}
 
+	isPostgres := isEntPostgresClient(r.client)
+	var ownerSubsiteID *int64
+	if isPostgres {
+		locked, lockedSubID, lockErr := lockLiveAccountForUpdate(ctx, txClient, true, id)
+		if lockErr != nil {
+			return lockErr
+		}
+		if !locked {
+			return nil
+		}
+		ownerSubsiteID = lockedSubID
+	}
+
 	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
 	if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil {
 		return err
 	}
-	if err := cleanupChannelBindingsForDeletedAccount(ctx, txClient, isEntPostgresClient(r.client), id); err != nil {
+	if err := cleanupChannelBindingsForDeletedAccount(ctx, txClient, isPostgres, id, ownerSubsiteID); err != nil {
 		return err
 	}
 	if _, err := txClient.Account.Delete().Where(dbaccount.IDEQ(id)).Exec(ctx); err != nil {
@@ -5571,12 +5709,28 @@ func (r *accountRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID
 		txClient = r.client
 	}
 
+	isPostgres := isEntPostgresClient(r.client)
+	var lockedOwned map[int64]bool
+	if isPostgres {
+		var lockErr error
+		lockedOwned, lockErr = lockLiveOwnedAccountsBatchForUpdate(ctx, txClient, subsiteID, ids)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+	}
+
 	for _, id := range ids {
-		owned, qErr := txClient.Account.Query().
-			Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
-			Exist(ctx)
-		if qErr != nil {
-			return nil, qErr
+		var owned bool
+		if isPostgres {
+			owned = lockedOwned[id]
+		} else {
+			var qErr error
+			owned, qErr = txClient.Account.Query().
+				Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
+				Exist(ctx)
+			if qErr != nil {
+				return nil, qErr
+			}
 		}
 		if !owned {
 			res.FailedCount++
@@ -5631,11 +5785,14 @@ func (r *accountRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID
 			if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil && !isMissingRelationError(err) {
 				return nil, err
 			}
-			if err := cleanupChannelBindingsForDeletedAccount(ctx, txClient, isEntPostgresClient(r.client), id); err != nil {
+			if err := cleanupChannelBindingsForDeletedAccount(ctx, txClient, isPostgres, id, &subsiteID); err != nil {
 				return nil, err
 			}
 			if _, err := txClient.Account.Delete().Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {
 				return nil, err
+			}
+			if isPostgres {
+				delete(lockedOwned, id)
 			}
 		default:
 			return nil, fmt.Errorf("unsupported batch account action: %q", action)

@@ -293,6 +293,18 @@ type SubsiteSelfOperatedDeleteGroupRepository interface {
 	DeleteForSubsite(ctx context.Context, id, subsiteID int64) error
 }
 
+// GroupTombstoneOwnerLookup inspects group tenant ownership including soft-deleted rows
+// so callers can prune confirmed same-tenant tombstones without bypassing cross-tenant isolation.
+type GroupTombstoneOwnerLookup interface {
+	GetOwnershipIncludingDeleted(ctx context.Context, id int64) (subsiteID *int64, deleted bool, exists bool, err error)
+}
+
+// AccountTombstoneOwnerLookup inspects account tenant ownership including soft-deleted rows
+// so callers can prune confirmed same-tenant tombstones without bypassing cross-tenant isolation.
+type AccountTombstoneOwnerLookup interface {
+	GetOwnershipIncludingDeleted(ctx context.Context, id int64) (subsiteID *int64, deleted bool, exists bool, err error)
+}
+
 // SubsiteAccountListFilter captures optional read filters for subsite self-operated account queries.
 type SubsiteAccountListFilter struct {
 	Platform     string
