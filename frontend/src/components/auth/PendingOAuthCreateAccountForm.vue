@@ -16,6 +16,16 @@
       :placeholder="t('auth.passwordPlaceholder')"
       :disabled="isSubmitting"
     />
+    <p
+      v-if="passwordError"
+      :data-testid="`${testIdPrefix}-create-account-password-error`"
+      class="text-xs text-error"
+    >
+      {{ passwordError }}
+    </p>
+    <p v-else class="text-xs text-muted">
+      {{ t('auth.passwordHint') }}
+    </p>
     <div v-if="captchaEnabled" class="space-y-2">
       <TurnstileWidget
         ref="turnstileRef"
@@ -94,7 +104,7 @@
       :data-testid="`${testIdPrefix}-create-account-submit`"
       type="button"
       class="btn btn-primary w-full"
-      :disabled="isSubmitting || !email.trim() || password.length < 8 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
+      :disabled="isSubmitting || !email.trim() || passwordLength < 8 || (invitationCodeEnabled && !invitationCode.trim()) || (turnstileEnabled && !turnstileToken)"
       @click="handleSubmit"
     >
       {{ isSubmitting ? t('common.processing') : t('auth.createAccount') }}
@@ -146,6 +156,8 @@ const appStore = useAppStore()
 
 const email = ref('')
 const password = ref('')
+const passwordError = ref('')
+const passwordLength = computed(() => Array.from(password.value).length)
 const verifyCode = ref('')
 const invitationCode = ref('')
 const affCode = ref(loadOAuthAffiliateCode())
@@ -193,6 +205,10 @@ watch(
   },
   { immediate: true }
 )
+
+watch(password, () => {
+  passwordError.value = ''
+})
 
 watch(sendCodeError, value => {
   if (value) {
@@ -319,9 +335,14 @@ async function handleSendCode() {
 
 async function handleSubmit() {
   const trimmedEmail = email.value.trim()
-  if (!trimmedEmail || password.value.length < 8) {
+  if (!trimmedEmail) {
     return
   }
+  if (passwordLength.value < 8) {
+    passwordError.value = t('auth.passwordMinLength')
+    return
+  }
+  passwordError.value = ''
 
   // Turnstile 票据一次性：发送验证码已消耗上一枚，reset 后要等新票据回调。
   // 缺票时不能提交——create-account 端点会校验验证码，空 token 直接被判失败。

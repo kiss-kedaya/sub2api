@@ -915,4 +915,43 @@ func TestIPKeySharingOverseasOnlyGateAndFailOpenVisibility(t *testing.T) {
 		require.False(t, hit)
 		require.Greater(t, IPSharingFailOpenCount(ipSharingFailOpenReasonRedisCounter), before)
 	})
+
+	t.Run("ipv6 /64 bucket excludes observations from manually exempted host IPs", func(t *testing.T) {
+		detector, settings, _, _ := sharingAcceptanceFixture(t, 3, 5)
+		prevQuality := ipQualityClassifier
+		t.Cleanup(func() { ipQualityClassifier = prevQuality })
+		ipQualityClassifier = func(context.Context, string) ipquality.Quality {
+			return ipquality.Quality{Datacenter: true, CountryCode: "US", Resolved: true}
+		}
+
+		// User 1 and User 2 are observed from two hosts in the same /64 before any manual exemption.
+		_, hit := detector.Observe(ctx, "2001:db8:cafe:1::1", 801, sharingAcceptanceKey(801, 801, 40))
+		require.False(t, hit)
+		_, hit = detector.Observe(ctx, "2001:db8:cafe:1::2", 802, sharingAcceptanceKey(802, 802, 40))
+		require.False(t, hit)
+
+		// Operator manually adds host ::1 to the manual list (exempting it from auto sharing/disable).
+		require.NoError(t, settings.SetGatewayIPNotice(ctx, ipnotice.Settings{
+			Enabled:              true,
+			IPs:                  []string{"198.51.100.7", "2001:db8:cafe:1::1"},
+			Message:              "operator notice",
+			RPM:                  100,
+			SharingThreshold:     3,
+			SharingWindowMinutes: 5,
+		}))
+
+		// User 3 arrives from ::3 in the same /64: raw Redis ZSET has 3 users,
+		// but excluding manually exempted ::1 leaves only 2 non-manual users (< 3), so no hit fires.
+		_, hit = detector.Observe(ctx, "2001:db8:cafe:1::3", 803, sharingAcceptanceKey(803, 803, 40))
+		require.False(t, hit, "manually exempted host observation in /64 bucket must not count toward threshold")
+
+		// User 4 arrives from ::4: now 3 non-manual users (802, 803, 804) -> hit fires,
+		// and key 801 (from manually exempted ::1) MUST NOT appear in hit.KeyIDs.
+		res, hit := detector.Observe(ctx, "2001:db8:cafe:1::4", 804, sharingAcceptanceKey(804, 804, 40))
+		require.True(t, hit)
+		require.Equal(t, "2001:db8:cafe:1::/64", res.IP)
+		require.Equal(t, 3, res.DistinctUsers)
+		require.NotContains(t, res.KeyIDs, int64(801), "key from manually exempted host must never be disabled")
+		require.ElementsMatch(t, []int64{802, 803, 804}, res.KeyIDs)
+	})
 }

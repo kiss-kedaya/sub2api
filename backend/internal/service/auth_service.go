@@ -805,11 +805,6 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (string
 		return "", nil, fmt.Errorf("generate token: %w", err)
 	}
 
-	_ = s.ClearLoginLockout(ctx, email)
-	if user.Email != "" && !strings.EqualFold(user.Email, email) {
-		_ = s.ClearLoginLockout(ctx, user.Email)
-	}
-
 	return token, user, nil
 }
 

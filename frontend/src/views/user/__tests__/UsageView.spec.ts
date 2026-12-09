@@ -638,7 +638,7 @@ describe('user UsageView', () => {
       expect(showSuccess).toHaveBeenCalledWith('Export success')
 
       const XLSX = await import('xlsx')
-      const wb = XLSX.read(xlsxBytes, { type: 'array' })
+      const wb = XLSX.read(xlsxBytes, { type: 'array', cellNF: true })
       const sheet = wb.Sheets['Usage']
       expect(sheet).toBeDefined()
       const aoa = XLSX.utils.sheet_to_json<(string | number)[]>(sheet, { header: 1 })
@@ -653,6 +653,10 @@ describe('user UsageView', () => {
       expect(dataRow[2]).toBe(`'+gpt-5.4`)
       expect(dataRow[3]).toBe(`'-`)
       expect(dataRow[8]).toBe(4057)
+      expect(dataRow[13]).toBe(0.092883)
+      expect(dataRow[14]).toBe(0.092883)
+      expect(sheet['N2']).toMatchObject({ t: 'n', v: 0.092883, z: '0.00000000' })
+      expect(sheet['O2']).toMatchObject({ t: 'n', v: 0.092883, z: '0.00000000' })
       expect(dataRow[17]).toBe(`'@req-formula`)
     } finally {
       window.URL.createObjectURL = originalCreateObjectURL

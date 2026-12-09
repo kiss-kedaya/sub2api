@@ -7,13 +7,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -79,11 +79,41 @@ func (r *lockoutTestUserRepo) GetByID(_ context.Context, id int64) (*service.Use
 	return nil, service.ErrUserNotFound
 }
 
+type inMemoryLoginLockoutStore struct {
+	counts map[string]int
+}
+
+func newInMemoryLoginLockoutStore() *inMemoryLoginLockoutStore {
+	return &inMemoryLoginLockoutStore{counts: make(map[string]int)}
+}
+
+func (s *inMemoryLoginLockoutStore) key(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+func (s *inMemoryLoginLockoutStore) IsLocked(_ context.Context, email string) (bool, time.Duration) {
+	if s.counts[s.key(email)] >= service.LoginLockoutMaxFailures {
+		return true, time.Duration(service.LoginLockoutTTLSeconds) * time.Second
+	}
+	return false, 0
+}
+
+func (s *inMemoryLoginLockoutStore) RecordFailure(_ context.Context, email string) (bool, time.Duration) {
+	k := s.key(email)
+	s.counts[k]++
+	if s.counts[k] >= service.LoginLockoutMaxFailures {
+		return true, time.Duration(service.LoginLockoutTTLSeconds) * time.Second
+	}
+	return false, 0
+}
+
+func (s *inMemoryLoginLockoutStore) Clear(_ context.Context, email string) error {
+	delete(s.counts, s.key(email))
+	return nil
+}
+
 func TestAuthHandlerLoginPerEmailLockoutUniform429AndNoEnumerationOracle(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
 
 	cfg := &config.Config{
 		JWT: config.JWTConfig{
@@ -108,7 +138,8 @@ func TestAuthHandlerLoginPerEmailLockoutUniform429AndNoEnumerationOracle(t *test
 	}
 	authSvc = service.NewAuthService(nil, userRepo, nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	h := NewAuthHandler(cfg, authSvc, nil, nil, nil, nil, nil, nil)
-	h.SetLoginLockoutRedis(rdb)
+	store := newInMemoryLoginLockoutStore()
+	h.SetLoginLockoutStore(store)
 
 	postLogin := func(email, password string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -141,4 +172,5 @@ func TestAuthHandlerLoginPerEmailLockoutUniform429AndNoEnumerationOracle(t *test
 	require.NoError(t, h.LoginLockoutUnlocker().ClearLoginLockout(context.Background(), "exists@example.com"))
 	wUnlocked := postLogin("exists@example.com", "correct-pw-123")
 	require.Equal(t, http.StatusOK, wUnlocked.Code)
+	require.Zero(t, store.counts["exists@example.com"], "accepted login must clear lockout counter")
 }

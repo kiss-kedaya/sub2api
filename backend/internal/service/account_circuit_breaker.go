@@ -311,40 +311,23 @@ func (w *circuitWindow) add(epoch uint64, failed bool) {
 	}
 }
 
-// promoteFailure upgrades an already-counted 200-header observation in epoch
-// into a failure without double-counting total. When the bucket has already
-// rolled over or has no remaining unfailed sample (fail >= total), it records a
-// fresh (total=1, fail=1) failure sample so the error is never lost.
-func (w *circuitWindow) promoteFailure(epoch uint64) (promoted bool) {
+// promoteExistingFailure upgrades an already-counted unfailed sample in the
+// exact header-observation epoch bucket (fail < total) into a failure without
+// double-counting total. Returns false if the bucket has rolled over, is empty,
+// or has no remaining unfailed sample so the caller can record a fresh failure
+// at the current error epoch instead of mutating an unrelated bucket.
+func (w *circuitWindow) promoteExistingFailure(epoch uint64) bool {
 	b := &w.buckets[epoch%circuitBuckets]
 	masked := epoch & circuitEpochMask
 	for {
 		old := b.Load()
 		oe, total, fail := circuitUnpack(old)
-		var next uint64
-		switch {
-		case total == 0:
-			next = circuitPack(masked, 1, 1)
-			promoted = false
-		case oe == masked:
-			if fail < total {
-				next = circuitPack(masked, total, fail+1)
-				promoted = true
-			} else {
-				if total >= circuitCountMask {
-					return false
-				}
-				next = circuitPack(masked, total+1, fail+1)
-				promoted = false
-			}
-		case (masked-oe)&circuitEpochMask < circuitEpochMask/2:
-			next = circuitPack(masked, 1, 1)
-			promoted = false
-		default:
+		if total == 0 || oe != masked || fail >= total {
 			return false
 		}
+		next := circuitPack(masked, total, fail+1)
 		if b.CompareAndSwap(old, next) {
-			return promoted
+			return true
 		}
 	}
 }
@@ -401,10 +384,11 @@ type accountCircuitState struct {
 	// openUntil: unix 纳秒；0 = 闭合；非 0 且当前时间更早 = 熔断中（冷却期）。
 	openUntil atomic.Int64
 	// nextEval: 在此之前不评估熔断（安全阀拦下 / 写库失败后的退让）。
-	nextEval  atomic.Int64
-	lastEpoch atomic.Uint64
-	platform  atomic.Pointer[string]
-	name      atomic.Pointer[string]
+	nextEval    atomic.Int64
+	lastEpoch   atomic.Uint64
+	lastOKEpoch atomic.Uint64
+	platform    atomic.Pointer[string]
+	name        atomic.Pointer[string]
 
 	lastTripLog    atomic.Int64
 	lastRecoverLog atomic.Int64
@@ -455,12 +439,13 @@ type AccountCircuitBreaker struct {
 	// recoveryRefresh 通知调度快照重建账号所在的桶（nil = 不通知）。
 	recoveryRefresh func(ctx context.Context, accountID int64) error
 
-	states     sync.Map // int64 -> *accountCircuitState
-	reqSamples circuitRequestSamples
-	valve      circuitValve
-	nextSweep  atomic.Int64
-	inflight   atomic.Int32
-	stats      circuitStats
+	states        sync.Map // int64 -> *accountCircuitState
+	reqSamples    circuitRequestSamples
+	headerSamples circuitRequestSamples
+	valve         circuitValve
+	nextSweep     atomic.Int64
+	inflight      atomic.Int32
+	stats         circuitStats
 }
 
 // NewAccountCircuitBreaker 创建断路器。persist 为 nil 时只做内存记账（纯逻辑测试用）。
@@ -575,8 +560,8 @@ func (b *AccountCircuitBreaker) ObserveUpstreamStreamError(ctx context.Context, 
 
 func (b *AccountCircuitBreaker) recordStreamError(id int64, ctx context.Context) {
 	nowN := b.now().UnixNano()
-	epoch := uint64(nowN / b.bucketNanos)
-	st := b.stateForAt(id, epoch)
+	errEpoch := uint64(nowN / b.bucketNanos)
+	st := b.stateForAt(id, errEpoch)
 	b.noteIdentity(st, ctx)
 
 	if open := st.openUntil.Load(); open != 0 {
@@ -587,24 +572,53 @@ func (b *AccountCircuitBreaker) recordStreamError(id int64, ctx context.Context)
 		b.recoverState(st, open, nowN)
 	}
 
-	for prev := st.lastEpoch.Load(); epoch > prev; prev = st.lastEpoch.Load() {
-		if st.lastEpoch.CompareAndSwap(prev, epoch) {
+	for prev := st.lastEpoch.Load(); errEpoch > prev; prev = st.lastEpoch.Load() {
+		if st.lastEpoch.CompareAndSwap(prev, errEpoch) {
 			break
 		}
 	}
-	if reqID, _ := ctx.Value(ctxkey.RequestID).(string); reqID != "" {
-		prevEpoch, had := b.reqSamples.recordFailure(reqID, st.id, epoch, nowN)
-		if had {
-			st.window.sub(prevEpoch)
-			b.stats.superseded.Add(1)
+
+	reqID, _ := ctx.Value(ctxkey.RequestID).(string)
+	var targetEpoch uint64
+	var hasTarget bool
+	var expiredHeader bool
+	if reqID != "" {
+		if headerEpoch, ok := b.headerSamples.clearOnSuccess(reqID, st.id); ok {
+			if headerEpoch <= errEpoch && errEpoch-headerEpoch < circuitBuckets {
+				targetEpoch = headerEpoch
+				hasTarget = true
+			} else {
+				expiredHeader = true
+			}
 		}
+	} else if lastOK := st.lastOKEpoch.Load(); lastOK > 0 && lastOK <= errEpoch && errEpoch-lastOK < circuitBuckets {
+		targetEpoch = lastOK
+		hasTarget = true
 	}
-	promoted := st.window.promoteFailure(epoch)
-	if !promoted {
+
+	promoted := false
+	if hasTarget {
+		promoted = st.window.promoteExistingFailure(targetEpoch)
+	}
+	if !promoted && !expiredHeader && reqID != "" && st.window.promoteExistingFailure(errEpoch) {
+		promoted = true
+		targetEpoch = errEpoch
+	}
+
+	if promoted {
+		if reqID != "" {
+			prevEpoch, had := b.reqSamples.recordFailure(reqID, st.id, targetEpoch, nowN)
+			if had {
+				st.window.sub(prevEpoch)
+				b.stats.superseded.Add(1)
+			}
+		}
+	} else {
+		b.addSample(st, ctx, errEpoch, nowN, true)
 		b.stats.observed.Add(1)
 	}
 	b.stats.failures.Add(1)
-	b.maybeTrip(st, nowN, epoch)
+	b.maybeTrip(st, nowN, errEpoch)
 	b.maybeSweep(nowN)
 }
 
@@ -667,6 +681,14 @@ func (b *AccountCircuitBreaker) record(id int64, ctx context.Context, failed boo
 		}
 	}
 	b.addSample(st, ctx, epoch, nowN, failed)
+	if !failed {
+		st.lastOKEpoch.Store(epoch)
+		if reqID, _ := ctx.Value(ctxkey.RequestID).(string); reqID != "" {
+			_, _ = b.headerSamples.recordFailure(reqID, st.id, epoch, nowN)
+		}
+	} else if reqID, _ := ctx.Value(ctxkey.RequestID).(string); reqID != "" {
+		_, _ = b.headerSamples.clearOnSuccess(reqID, st.id)
+	}
 	b.stats.observed.Add(1)
 	if !failed {
 		b.maybeSweep(nowN)
@@ -1109,6 +1131,7 @@ func (b *AccountCircuitBreaker) sweep(nowN int64) {
 	})
 	b.valve.prune(nowN)
 	b.reqSamples.purge(nowN)
+	b.headerSamples.purge(nowN)
 }
 
 func formatCircuitWindow(d time.Duration) string {

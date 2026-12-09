@@ -474,4 +474,30 @@ describe('PendingOAuthCreateAccountForm', () => {
       ]
     ])
   })
+
+  it('shows password hint and surfaces min-length error on Enter submit using Unicode code points', async () => {
+    const wrapper = mount(PendingOAuthCreateAccountForm, {
+      props: {
+        testIdPrefix: 'linuxdo',
+        initialEmail: 'short@example.com',
+        isSubmitting: false
+      }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('auth.passwordHint')
+
+    // 7 astral-plane code points have UTF-16 .length === 14, but only 7 Unicode code points (< 8).
+    await wrapper.get('[data-testid="linuxdo-create-account-password"]').setValue('🔑🔑🔑🔑🔑🔑🔑')
+    expect((wrapper.get('[data-testid="linuxdo-create-account-submit"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.get('[data-testid="linuxdo-create-account-password-error"]').text()).toBe('auth.passwordMinLength')
+
+    // 8 Unicode code points enables submission and clears the error.
+    await wrapper.get('[data-testid="linuxdo-create-account-password"]').setValue('🔑🔑🔑🔑🔑🔑🔑🔑')
+    expect((wrapper.get('[data-testid="linuxdo-create-account-submit"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect(wrapper.find('[data-testid="linuxdo-create-account-password-error"]').exists()).toBe(false)
+  })
 })

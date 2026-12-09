@@ -209,7 +209,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AliyunCaptchaSceneID:                                   settings.AliyunCaptchaSceneID,
 		AliyunCaptchaPrefix:                                    settings.AliyunCaptchaPrefix,
 		AliyunCaptchaRegion:                                    settings.AliyunCaptchaRegion,
-		APIKeyACLTrustForwardedIP:                              false,
+		APIKeyACLTrustForwardedIP:                              settings.APIKeyACLTrustForwardedIP,
 		ForwardedClientIPHeaders:                               settings.ForwardedClientIPHeaders,
 		LinuxDoConnectEnabled:                                  settings.LinuxDoConnectEnabled,
 		LinuxDoConnectClientID:                                 settings.LinuxDoConnectClientID,

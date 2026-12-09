@@ -1282,8 +1282,13 @@ const exportUsage = async (format: 'csv' | 'xlsx') => {
     if (format === 'xlsx') {
       const XLSX = await import('xlsx')
       signal.throwIfAborted()
-      const safeRows = rawRows.map((row) => row.map(neutralizeSpreadsheetFormula))
-      const ws = XLSX.utils.aoa_to_sheet([headers, ...safeRows])
+      const xlsxRows = allLogs.map((log, rowIdx) => {
+        const safeRow: Array<string | number | { t: 'n'; v: number; z: string }> = rawRows[rowIdx].map(neutralizeSpreadsheetFormula)
+        safeRow[13] = { t: 'n', v: log.actual_cost, z: '0.00000000' }
+        safeRow[14] = { t: 'n', v: log.total_cost, z: '0.00000000' }
+        return safeRow
+      })
+      const ws = XLSX.utils.aoa_to_sheet([headers, ...xlsxRows])
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
       blob = new Blob(

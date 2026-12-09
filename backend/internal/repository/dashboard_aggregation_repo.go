@@ -2306,7 +2306,13 @@ func (r *dashboardAggregationRepository) createUsageLogsPartition(ctx context.Co
 	monthStart := truncateToMonthUTC(month)
 	nextMonth := monthStart.AddDate(0, 1, 0)
 	name := fmt.Sprintf("usage_logs_%s", monthStart.Format("200601"))
-	_, err := r.sql.ExecContext(ctx, "SELECT public.ensure_usage_logs_partition($1, $2, $3)", name, monthStart, nextMonth)
+	_, err := r.sql.ExecContext(
+		ctx,
+		"SELECT public.ensure_usage_logs_partition($1, $2::date, $3::date)",
+		name,
+		monthStart.Format("2006-01-02"),
+		nextMonth.Format("2006-01-02"),
+	)
 	return err
 }
 

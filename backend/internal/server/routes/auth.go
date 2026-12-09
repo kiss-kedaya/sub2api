@@ -6,6 +6,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -32,7 +33,7 @@ func RegisterAuthRoutes(
 			return res.Allowed, res.RetryAfter, err
 		})
 		// Per-email failed-login lockout (Redis, fail-open, bounded EX 900 TTL).
-		h.Auth.SetLoginLockoutRedis(redisClient)
+		h.Auth.SetLoginLockoutStore(repository.NewAuthLoginLockoutCache(redisClient))
 		if h.Admin != nil && h.Admin.User != nil {
 			h.Admin.User.SetLoginLockoutUnlocker(h.Auth.LoginLockoutUnlocker())
 		}

@@ -208,17 +208,3 @@ func TestUpdateSettingsRejectsInvalidForwardedClientIPHeader(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.JSONEq(t, `["X-Existing-IP"]`, repo.values[service.SettingKeyForwardedClientIPHeaders])
 }
-
-func TestUpdateSettingsIgnoresTrueAPIKeyACLTrustForwardedIPAndReturnsFalse(t *testing.T) {
-	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
-		service.SettingKeyAPIKeyACLTrustForwardedIP: "true",
-	})
-
-	rec := doUpdateSettings(t, h, map[string]any{
-		"api_key_acl_trust_forwarded_ip": true,
-	}, nil)
-
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "false", repo.values[service.SettingKeyAPIKeyACLTrustForwardedIP])
-	require.Contains(t, rec.Body.String(), `"api_key_acl_trust_forwarded_ip":false`)
-}

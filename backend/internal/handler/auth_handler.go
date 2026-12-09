@@ -22,7 +22,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 )
 
 // AuthHandler handles authentication-related requests
@@ -181,13 +180,13 @@ func (h *AuthHandler) SetBindLoginRateLimiter(limiter OAuthBindLoginRateLimitFun
 	h.bindLoginLimiter = limiter
 }
 
-// SetLoginLockoutRedis wires the Redis-backed per-email failed-login lockout
-// store onto AuthService (called from routes/auth.go).
-func (h *AuthHandler) SetLoginLockoutRedis(redisClient *redis.Client) {
+// SetLoginLockoutStore wires the per-email failed-login lockout store
+// (configured from routes/auth.go using the repository Redis cache).
+func (h *AuthHandler) SetLoginLockoutStore(store service.LoginLockoutStore) {
 	if h == nil || h.authService == nil {
 		return
 	}
-	h.authService.SetLoginLockoutRedis(redisClient)
+	h.authService.SetLoginLockoutStore(store)
 }
 
 // LoginLockoutUnlocker exposes the email lockout unlocker for admin user unlock routes.
@@ -516,6 +515,14 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		}
 		response.ErrorFrom(c, err)
 		return
+	}
+
+	// Clear failed-login lockout only after BOTH credential verification and
+	// login policy checks accept the user, so policy-rejected attempts (e.g.
+	// cross-subsite logins) still accumulate lockout counters.
+	_ = h.authService.ClearLoginLockout(c.Request.Context(), req.Email)
+	if user.Email != "" && !strings.EqualFold(user.Email, req.Email) {
+		_ = h.authService.ClearLoginLockout(c.Request.Context(), user.Email)
 	}
 
 	// 双因子因子策略（唯一入口：TotpService.LoginRequiredFactors）：

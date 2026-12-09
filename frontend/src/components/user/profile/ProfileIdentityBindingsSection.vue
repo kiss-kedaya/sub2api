@@ -716,7 +716,7 @@ function validateEmailBindingForm(requireCode: boolean): boolean {
     appStore.showError(t('auth.passwordRequired'))
     return false
   }
-  if (requireCode && !emailBound.value && emailBindingForm.password.length < 8) {
+  if (requireCode && !emailBound.value && Array.from(emailBindingForm.password).length < 8) {
     appStore.showError(t('auth.passwordMinLength'))
     return false
   }

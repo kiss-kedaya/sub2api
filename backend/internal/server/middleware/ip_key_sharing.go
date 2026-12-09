@@ -102,8 +102,8 @@ func FormatIPSharingFailOpenPrometheus() string {
 	sort.Strings(reasons)
 
 	var b strings.Builder
-	b.WriteString("# HELP " + IPSharingFailOpenMetricName + " Total number of gateway IP sharing detection fail-open events.\n")
-	b.WriteString("# TYPE " + IPSharingFailOpenMetricName + " counter\n")
+	_, _ = b.WriteString("# HELP " + IPSharingFailOpenMetricName + " Total number of gateway IP sharing detection fail-open events.\n")
+	_, _ = b.WriteString("# TYPE " + IPSharingFailOpenMetricName + " counter\n")
 	for _, reason := range reasons {
 		_, _ = fmt.Fprintf(&b, "%s{reason=%q} %d\n", IPSharingFailOpenMetricName, reason, snapshot[reason])
 	}
@@ -666,18 +666,24 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	keysKey := ipKeySharingKeysPrefix + bucketKey
 	member := strconv.FormatInt(userID, 10)
 
-	// The evidence value carries the key ID in front of the masked prefix:
-	// "<keyID>:<prefix>". Older rolling-deploy entries hold a bare prefix, so
-	// the parser below treats a missing colon as "prefix only".
-	evidence := apiKeyMaskedPrefix(apiKey)
+	// The evidence value carries "<keyID>:<prefix>|<rawIP>" (or "<prefix>|<rawIP>"
+	// when key ID is unavailable). Retaining rawIP lets /64 IPv6 buckets exclude
+	// previously recorded observations from host IPs that the operator later marks
+	// as manual, both before counting toward threshold and before disabling keys.
+	// Older rolling-deploy entries without "|<rawIP>" or "<keyID>:" remain valid.
+	maskedPrefix := apiKeyMaskedPrefix(apiKey)
+	evidence := maskedPrefix
 	if apiKey.ID > 0 {
 		evidence = strconv.FormatInt(apiKey.ID, 10) + ":" + evidence
+	}
+	if rawIP != "" {
+		evidence += "|" + rawIP
 	}
 	keyMember := strconv.FormatInt(apiKey.ID, 10)
 	if apiKey.ID <= 0 {
 		// A key without an ID cannot be counted as distinct; use its masked
 		// prefix so the total still moves and never collides across keys.
-		keyMember = "p:" + evidence
+		keyMember = "p:" + maskedPrefix
 	}
 
 	// Hot path: one round trip, three key operations in one script. The
@@ -706,6 +712,42 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		d.rememberObserved(bucketKey, userID, apiKey, now, window, remaining)
 		return IPKeySharingHit{}, false
 	}
+
+	// Filter out bucket observations whose recorded source host IP is now manually
+	// owned by the operator (important for IPv6 /64 buckets where one host inside
+	// the prefix may be manually exempted while siblings remain subject to sharing
+	// detection). Excluded observations neither count toward the threshold nor get
+	// passed to DisableKeysForRisk.
+	var eligibleKeyIDs []int64
+	var eligibleKeyPrefixes []string
+	if users, zErr := d.redis.ZRangeArgs(ctx, redis.ZRangeArgs{Key: userKey, Start: cutoff, Stop: "+inf", ByScore: true}).Result(); zErr == nil && len(users) > 0 {
+		if values, hErr := d.redis.HMGet(ctx, evidenceKey, users...).Result(); hErr == nil {
+			activeDistinct := 0
+			for i := range users {
+				var raw string
+				if i < len(values) {
+					raw, _ = values[i].(string)
+				}
+				keyID, prefix, sourceIP := parseIPSharingEvidence(raw)
+				if sourceIP != "" && policy.HasManualIP(sourceIP) {
+					continue
+				}
+				activeDistinct++
+				if keyID > 0 {
+					eligibleKeyIDs = append(eligibleKeyIDs, keyID)
+				}
+				if prefix != "" {
+					eligibleKeyPrefixes = append(eligibleKeyPrefixes, prefix)
+				}
+			}
+			distinct = activeDistinct
+			if distinct < threshold {
+				d.rememberObserved(bucketKey, userID, apiKey, now, window, remaining)
+				return IPKeySharingHit{}, false
+			}
+		}
+	}
+
 	aboveThresholdCooldown := min(remaining, ipKeySharingWriteThrottle)
 	// A home or office NAT can legitimately carry several users, so the count alone
 	// must not stop their keys. Only a hosting/proxy address acts (and by default
@@ -740,34 +782,39 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		LastSeenAt:    now,
 		// The roster is filled from the same sorted set the count came from, so
 		// the number and the names can never disagree.
-		Users: observedAutoEntryUsers(userID, apiKey),
-	}
-	if users, err := d.redis.ZRangeArgs(ctx, redis.ZRangeArgs{Key: userKey, Start: cutoff, Stop: "+inf", ByScore: true}).Result(); err == nil && len(users) > 0 {
-		if values, err := d.redis.HMGet(ctx, evidenceKey, users...).Result(); err == nil {
-			for _, value := range values {
-				raw, ok := value.(string)
-				if !ok || raw == "" {
-					continue
-				}
-				if idPart, prefix, found := strings.Cut(raw, ":"); found {
-					if id, err := strconv.ParseInt(idPart, 10, 64); err == nil && id > 0 {
-						hit.KeyIDs = append(hit.KeyIDs, id)
-					}
-					raw = prefix
-				}
-				if raw != "" {
-					hit.KeyPrefixes = append(hit.KeyPrefixes, raw)
-				}
-			}
-		}
+		Users:       observedAutoEntryUsers(userID, apiKey),
+		KeyIDs:      eligibleKeyIDs,
+		KeyPrefixes: eligibleKeyPrefixes,
 	}
 	if len(hit.KeyIDs) == 0 && apiKey.ID > 0 {
 		hit.KeyIDs = []int64{apiKey.ID}
 	}
-	if len(hit.KeyPrefixes) == 0 && apiKeyMaskedPrefix(apiKey) != "" {
-		hit.KeyPrefixes = []string{apiKeyMaskedPrefix(apiKey)}
+	if len(hit.KeyPrefixes) == 0 && maskedPrefix != "" {
+		hit.KeyPrefixes = []string{maskedPrefix}
 	}
 	return hit, true
+}
+
+// parseIPSharingEvidence parses "<keyID>:<prefix>|<rawIP>" as well as legacy
+// "<keyID>:<prefix>" and bare "<prefix>" entries written before source IP
+// tracking was added.
+func parseIPSharingEvidence(raw string) (keyID int64, prefix string, sourceIP string) {
+	if raw == "" {
+		return 0, "", ""
+	}
+	head, ipPart, hasIP := strings.Cut(raw, "|")
+	if hasIP {
+		sourceIP = strings.TrimSpace(ipPart)
+	}
+	if idPart, rest, hasID := strings.Cut(head, ":"); hasID {
+		if id, err := strconv.ParseInt(idPart, 10, 64); err == nil && id > 0 {
+			keyID = id
+		}
+		prefix = rest
+	} else {
+		prefix = head
+	}
+	return keyID, prefix, sourceIP
 }
 
 // observeRemainingTTL computes how long the current (ip, user, key) observation
