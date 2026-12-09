@@ -4028,7 +4028,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				setOpsRequestContext(c, model, true)
 				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, model)
-				if apiKey != nil && apiKey.Group != nil && strings.TrimSpace(mapping.MappedModel) != "" && apiKey.Group.IsModelDisabledBySubsite(mapping.MappedModel) {
+				turnKey := turnBillingAPIKeys.forTurn(turn, apiKey)
+				if turnKey != nil && turnKey.Group != nil && strings.TrimSpace(mapping.MappedModel) != "" && turnKey.Group.IsModelDisabledBySubsite(mapping.MappedModel) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
 					return "", service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("Model %q is not available for this group", model), nil)

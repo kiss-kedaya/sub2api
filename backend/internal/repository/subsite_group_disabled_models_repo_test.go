@@ -85,7 +85,8 @@ func TestSubsiteRepo_GroupDisabledModels_AtomicUpsertAndScan(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
 		c1 := &service.SubsiteGroupConfig{
 			SubsiteID:         10,
 			GroupID:           20,
@@ -128,7 +129,8 @@ func TestSubsiteRepo_GroupDisabledModels_AtomicUpsertAndScan(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
 		name := "Inline Renamed"
 		cols := []string{
 			"id", "subsite_id", "group_id", "enabled", "display_name", "description", "hide_description",

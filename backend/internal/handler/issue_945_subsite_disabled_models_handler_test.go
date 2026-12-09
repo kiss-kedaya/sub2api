@@ -98,6 +98,13 @@ func TestIssue945_SubsiteAdminHandler_DisabledModelsAndAvailableModels(t *testin
 					Models:  []string{"gpt-4o", "gpt-5.4"},
 				},
 			},
+			11: {
+				ID:          11,
+				Name:        "Exclusive Locked",
+				Platform:    service.PlatformAnthropic,
+				Status:      service.StatusActive,
+				IsExclusive: true,
+			},
 		},
 	}}
 	accRepo := &issue945HandlerAccountRepo{r1r2HandlerAccountRepo: &r1r2HandlerAccountRepo{
@@ -132,11 +139,12 @@ func TestIssue945_SubsiteAdminHandler_DisabledModelsAndAvailableModels(t *testin
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &modelsEnv))
 	require.Equal(t, []string{"gpt-4o", "gpt-5.4"}, modelsEnv.Data.Models)
 
-	// 2. Unauthorized exclusive group returns non-200 error (zero oracle)
+	// 2. Unauthorized exclusive group returns 403 SUBSITE_GROUP_NOT_DISTRIBUTABLE (zero oracle)
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/groups/11/models", nil)
 	r.ServeHTTP(w, req)
-	require.NotEqual(t, http.StatusOK, w.Code)
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.Contains(t, w.Body.String(), "SUBSITE_GROUP_NOT_DISTRIBUTABLE")
 
 	// 3. PUT /groups/10 sets normalized disabled_models
 	w = httptest.NewRecorder()

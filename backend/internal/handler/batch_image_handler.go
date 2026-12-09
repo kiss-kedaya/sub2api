@@ -41,7 +41,7 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
 		return
 	}
-	if owner.APIKey != nil && owner.APIKey.Group != nil && owner.APIKey.HasModelRestrictionsAtIngress() && !owner.APIKey.AllowsModelAtIngress(req.Model) {
+	if owner.APIKey != nil && owner.APIKey.Group != nil && owner.APIKey.Group.HasModelRestrictions() && !owner.APIKey.Group.AllowsModel(req.Model) {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 		middleware.MarkIngressRejected(c, middleware.IngressRejectModelNotAllowed)
 		batchImageError(c, infraerrors.New(http.StatusNotFound, "MODEL_NOT_AVAILABLE", fmt.Sprintf("Model %q is not available for this group", req.Model)))

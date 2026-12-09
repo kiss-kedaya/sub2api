@@ -400,6 +400,8 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 		}
 	}
 	sawCatalog := false
+	allowedGroups := make([]*Group, 0, len(ids))
+	allowedIDs := make([]int64, 0, len(ids))
 	for _, gid := range ids {
 		gid := gid
 		group := s.GroupPolicyForRequest(ctx, gid)
@@ -410,6 +412,8 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 		if !groupAllowsRequestedModel(group, model) {
 			continue
 		}
+		allowedGroups = append(allowedGroups, group)
+		allowedIDs = append(allowedIDs, gid)
 		for _, platform := range prefer {
 			models := s.GetAvailableModels(ctx, &gid, platform)
 			if models == nil {
@@ -424,17 +428,9 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 	// Catalog miss is not a closed world. A grok-* (or gpt-*, claude-*) ID that
 	// no mapping lists yet still belongs on a matching-platform candidate group.
 	if detectedOK {
-		for _, gid := range ids {
+		for idx, gid := range allowedIDs {
 			gid := gid
-			group := s.GroupPolicyForRequest(ctx, gid)
-			if group == nil && apiKey.Group != nil && apiKey.Group.ID == gid {
-				group = apiKey.Group
-			}
-			group = applySubsiteRuntimeGroupConstraintsForGroup(ctx, s.subsiteService, apiKey, group)
-			if !groupAllowsRequestedModel(group, model) {
-				continue
-			}
-			if groupPassthroughsRequestedModel(group, model, s.GetSchedulablePlatforms(ctx, &gid)) {
+			if groupPassthroughsRequestedModel(allowedGroups[idx], model, s.GetSchedulablePlatforms(ctx, &gid)) {
 				return detected, true
 			}
 		}
@@ -442,7 +438,7 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 	if sawCatalog {
 		return "", false
 	}
-	for _, gid := range ids {
+	for _, gid := range allowedIDs {
 		gid := gid
 		for platform := range s.GetSchedulablePlatforms(ctx, &gid) {
 			if isOpenAICompatibleUpstreamPlatform(platform) {
@@ -557,7 +553,12 @@ func (r *apiKeyRouteIterator) allSkippedForModelRestriction() bool {
 	if r.skipReasons[keyRouteSkipModelNotAllowed] <= 0 {
 		return false
 	}
-	return r.skipReasons[keyRouteSkipHydrateFailed] == 0
+	for reason, count := range r.skipReasons {
+		if count > 0 && reason != keyRouteSkipModelNotAllowed {
+			return false
+		}
+	}
+	return true
 }
 
 // skipSummary renders the collected skip counts in a stable order.
