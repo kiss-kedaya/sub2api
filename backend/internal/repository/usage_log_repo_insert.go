@@ -693,6 +693,7 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 	rows, err := db.QueryContext(ctx, query, args...)
 	var returnedIDs map[string]int64
 	var nullRequestIDs map[int64][]int64
+	scannedAny := false
 	if err == nil {
 		returnedIDs = make(map[string]int64, len(groupOrder))
 		for rows.Next() {
@@ -705,6 +706,7 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 				err = scanErr
 				break
 			}
+			scannedAny = true
 			if requestID.Valid && requestID.String != "" {
 				returnedIDs[usageLogBatchKey(requestID.String, apiKeyID)] = id
 			} else {
@@ -722,22 +724,29 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 		}
 	}
 	if err != nil {
-		logger.LegacyPrintf("repository.usage_log", "best-effort batch insert failed: %v", err)
-		for _, group := range groupOrder {
-			insertedID, singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
-			if singleErr != nil {
-				logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
-			} else {
-				if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
-					r.bestEffortRecent.SetDefault(group.key, insertedID)
+		if scannedAny {
+			// Postgres already executed and committed the atomic batch INSERT
+			// (at least one RETURNING row was read). Do not replay single-row
+			// fallback inserts, which would duplicate NULL request_id rows.
+			logger.LegacyPrintf("repository.usage_log", "best-effort batch RETURNING scan incomplete after commit: %v", err)
+		} else {
+			logger.LegacyPrintf("repository.usage_log", "best-effort batch insert failed: %v", err)
+			for _, group := range groupOrder {
+				insertedID, singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
+				if singleErr != nil {
+					logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
+				} else {
+					if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
+						r.bestEffortRecent.SetDefault(group.key, insertedID)
+					}
+					r.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{group.prepared.createdAt})
 				}
-				r.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{group.prepared.createdAt})
+				for _, req := range group.reqs {
+					completeUsageLogBestEffortRequest(req, insertedID, singleErr)
+				}
 			}
-			for _, req := range group.reqs {
-				completeUsageLogBestEffortRequest(req, insertedID, singleErr)
-			}
+			return
 		}
-		return
 	}
 	var lateTimes []time.Time
 	now := r.dashboardNow().UTC()

@@ -451,7 +451,8 @@ func TestClearOpsUpstreamStatusCode(t *testing.T) {
 	require.Equal(t, 0, c.GetInt(OpsUpstreamStatusCodeKey))
 	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
 	require.True(t, ok)
-	events := rawEvents.([]*OpsUpstreamErrorEvent)
+	events, ok := rawEvents.([]*OpsUpstreamErrorEvent)
+	require.True(t, ok)
 	require.Len(t, events, 1)
 	require.Equal(t, http.StatusTooManyRequests, events[0].UpstreamStatusCode)
 }
