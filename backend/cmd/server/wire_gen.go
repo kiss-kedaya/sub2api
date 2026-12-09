@@ -386,11 +386,15 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	batchImageCleanupService := service.ProvideBatchImageCleanupService(batchImageRepository, accountRepository, configConfig)
 	batchImageHandler := handler.ProvideBatchImageHandler(batchImagePublicService, batchImageDownloadService, batchImageCleanupService, openAIGatewayHandler)
 	cnProviderBalanceCheckService := service.ProvideCNProviderBalanceCheckService(accountRepository, cnProviderBalanceService, cnProviderQuotaService, configConfig)
-	userBarkService := provideNotificationRuntime(db, secretEncryptor, redisClient, balanceNotifyService, cnProviderBalanceCheckService, groupWatchService, userService, upstreamBillingProbeService)
-	mainLocalCryptoRuntime := provideLocalCryptoRuntime(configConfig, db, client, settingService, paymentService, userBarkService, totpService, emailService, redisClient)
+	mainNotificationRuntime := provideNotificationRuntime(db, secretEncryptor, redisClient, settingService, subsiteService, balanceNotifyService, cnProviderBalanceCheckService, groupWatchService, userService, upstreamBillingProbeService)
+	userBarkService := mainNotificationRuntime.Bark
+	pushAdapter := mainNotificationRuntime.Push
+	mainLocalCryptoRuntime := provideLocalCryptoRuntime(configConfig, db, client, settingService, paymentService, userBarkService, pushAdapter, totpService, emailService, redisClient)
 	cryptoHandler := mainLocalCryptoRuntime.CryptoHandler
 	cryptoDepositHandler := mainLocalCryptoRuntime.CryptoDepositHandler
 	userBarkHandler := handler.NewUserBarkHandler(userBarkService, totpService, configConfig)
+	userWebhookService := mainNotificationRuntime.Webhooks
+	userWebhookNotifyHandler := handler.NewUserWebhookNotifyHandler(userWebhookService, configConfig)
 	keyRotationRiskAckRepository := repository.NewKeyRotationRiskAckRepository(db)
 	keyRotationRiskAckService := service.NewKeyRotationRiskAckService(keyRotationRiskAckRepository, settingService)
 	keyRotationGateService := service.NewKeyRotationGateService(apiKeyService, configConfig, keyRotationRiskAckService)
@@ -404,7 +408,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	teamAPIKeyHandler := handler.ProvideTeamAPIKeyHandler(apiKeyService, apiKeySecretService, apiKeyVerificationService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
 	openAIQuotaAutoResetService := service.ProvideOpenAIQuotaAutoResetService(accountRepository, openAIQuotaService, rateLimitService, idempotencyCoordinator, auditLogService, settingService, leaderLockCache)
-	handlers := handler.ProvideHandlers(authHandler, userHandler, apiKeyHandler, usageHandler, redeemHandler, subscriptionHandler, announcementHandler, ticketHandler, channelMonitorUserHandler, channelMonitorV2Handler, vendorStatusHandler, groupWatchHandler, adminHandlers, gatewayHandler, openAIGatewayHandler, handlerSettingHandler, totpHandler, passkeyHandler, handlerPaymentHandler, paymentWebhookHandler, availableChannelHandler, modelPlazaHandler, asyncImageHandler, batchImageHandler, cryptoHandler, cryptoDepositHandler, userBarkHandler, keyRotationHandler, ipWhitelistAssistHandler, handlerSubsiteHandler, subsiteAdminHandler, handlerTeamHandler, teamAPIKeyHandler, idempotencyCoordinator, idempotencyCleanupService, openAIQuotaAutoResetService)
+	handlers := handler.ProvideHandlers(authHandler, userHandler, apiKeyHandler, usageHandler, redeemHandler, subscriptionHandler, announcementHandler, ticketHandler, channelMonitorUserHandler, channelMonitorV2Handler, vendorStatusHandler, groupWatchHandler, adminHandlers, gatewayHandler, openAIGatewayHandler, handlerSettingHandler, totpHandler, passkeyHandler, handlerPaymentHandler, paymentWebhookHandler, availableChannelHandler, modelPlazaHandler, asyncImageHandler, batchImageHandler, cryptoHandler, cryptoDepositHandler, userBarkHandler, userWebhookNotifyHandler, keyRotationHandler, ipWhitelistAssistHandler, handlerSubsiteHandler, subsiteAdminHandler, handlerTeamHandler, teamAPIKeyHandler, idempotencyCoordinator, idempotencyCleanupService, openAIQuotaAutoResetService)
 	jwtAuthMiddleware := middleware.ProvideJWTAuthMiddleware(authService, userService, settingService, auditLogService, userPersonalAPIKeyService, redisClient)
 	optionalJWTAuthMiddleware := middleware.ProvideOptionalJWTAuthMiddleware(authService, userService, settingService, auditLogService, userPersonalAPIKeyService, redisClient)
 	adminAuthMiddleware := middleware.NewAdminAuthMiddleware(authService, userService, settingService, auditLogService, configConfig)

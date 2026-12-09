@@ -613,6 +613,8 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
 		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
+		FeishuNotifyEnabled:             settings.FeishuNotifyEnabled,
+		WeComNotifyEnabled:              settings.WeComNotifyEnabled,
 
 		ThemePrimary:     settings.SiteTheme.Primary,
 		ThemeNeutral:     settings.SiteTheme.Neutral,

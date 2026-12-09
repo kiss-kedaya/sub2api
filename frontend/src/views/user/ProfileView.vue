@@ -116,6 +116,11 @@
           :user-email="user.email"
         />
         <ProfileBarkCard v-if="barkNotifyEnabled" />
+        <ProfileWebhookChannelsSection
+          v-if="feishuNotifyEnabled || wecomNotifyEnabled"
+          :feishu-enabled="feishuNotifyEnabled"
+          :wecom-enabled="wecomNotifyEnabled"
+        />
       </div>
     </div>
   </AppLayout>
@@ -136,6 +141,7 @@ import ProfilePasskeyCard from '@/components/user/profile/ProfilePasskeyCard.vue
 import ProfileKeyVerificationCard from '@/components/user/profile/ProfileKeyVerificationCard.vue'
 import ProfilePersonalApiKeyCard from '@/components/user/profile/ProfilePersonalApiKeyCard.vue'
 import ProfileBarkCard from '@/components/user/profile/ProfileBarkCard.vue'
+import ProfileWebhookChannelsSection from '@/components/user/profile/ProfileWebhookChannelsSection.vue'
 import { isWeChatWebOAuthEnabled } from '@/api/auth'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -183,8 +189,12 @@ const passkeyEnabled = ref(false)
 const personalApiKeyEnabled = ref(true)
 const apiKeyCreateVerificationEnabled = ref(true)
 const barkNotifyEnabled = ref(true)
+const feishuNotifyEnabled = ref(true)
+const wecomNotifyEnabled = ref(true)
 
-const hasNotificationsTab = computed(() => balanceLowNotifyEnabled.value || barkNotifyEnabled.value)
+const hasNotificationsTab = computed(() =>
+  balanceLowNotifyEnabled.value || barkNotifyEnabled.value || feishuNotifyEnabled.value || wecomNotifyEnabled.value
+)
 
 function isTabAvailable(tab: ProfileTab): boolean {
   if (tab === 'notifications') return hasNotificationsTab.value
@@ -216,6 +226,8 @@ function applyPublicSettings(settings: typeof appStore.cachedPublicSettings): vo
   personalApiKeyEnabled.value = settings.personal_api_key_enabled !== false
   apiKeyCreateVerificationEnabled.value = settings.api_key_create_verification_enabled !== false
   barkNotifyEnabled.value = settings.bark_notify_enabled !== false
+  feishuNotifyEnabled.value = settings.feishu_notify_enabled !== false
+  wecomNotifyEnabled.value = settings.wecom_notify_enabled !== false
 }
 
 // Hydrate synchronously from cachedPublicSettings so OAuth/passkey/notify cards

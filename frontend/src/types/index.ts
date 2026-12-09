@@ -355,6 +355,8 @@ export interface PublicSettings {
   personal_api_key_enabled?: boolean
   api_key_create_verification_enabled?: boolean
   bark_notify_enabled?: boolean
+  feishu_notify_enabled?: boolean
+  wecom_notify_enabled?: boolean
 }
 
 export interface AuthResponse {

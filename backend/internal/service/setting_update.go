@@ -599,6 +599,8 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyPersonalAPIKeyEnabled] = strconv.FormatBool(settings.PersonalAPIKeyEnabled)
 	updates[SettingKeyAPIKeyCreateVerificationEnabled] = strconv.FormatBool(settings.APIKeyCreateVerificationEnabled)
 	updates[SettingKeyBarkNotifyEnabled] = strconv.FormatBool(settings.BarkNotifyEnabled)
+	updates[SettingKeyFeishuNotifyEnabled] = strconv.FormatBool(settings.FeishuNotifyEnabled)
+	updates[SettingKeyWeComNotifyEnabled] = strconv.FormatBool(settings.WeComNotifyEnabled)
 
 	return updates, nil
 }

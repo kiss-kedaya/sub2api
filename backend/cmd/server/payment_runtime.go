@@ -8,16 +8,32 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/notify"
+	"github.com/Wei-Shaw/sub2api/internal/notify/webhook"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
 )
 
+type notificationRuntime struct {
+	Bark     *notify.UserBarkService
+	Webhooks *notify.UserWebhookService
+	Push     *notify.PushAdapter
+}
+
 // provideNotificationRuntime preserves the gateway notifications in both payment roles.
-func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, rdb *redis.Client, balance *service.BalanceNotifyService, cnBalance *service.CNProviderBalanceCheckService, groupWatch *service.GroupWatchService, userService *service.UserService, upstreamBillingProbe *service.UpstreamBillingProbeService) *notify.UserBarkService {
-	bark := notify.NewUserBarkService(db, notify.AdaptEncryptor(encryptor))
+func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, rdb *redis.Client, settings *service.SettingService, subsiteService *service.SubsiteService, balance *service.BalanceNotifyService, cnBalance *service.CNProviderBalanceCheckService, groupWatch *service.GroupWatchService, userService *service.UserService, upstreamBillingProbe *service.UpstreamBillingProbeService) notificationRuntime {
+	adapted := notify.AdaptEncryptor(encryptor)
+	bark := notify.NewUserBarkService(db, adapted)
+	webhooks := notify.NewUserWebhookService(db, adapted)
+	if settings != nil {
+		bark.SetUserPushEnabledChecker(settings.IsBarkNotifyEnabled)
+		webhooks.SetChannelEnabledChecker(webhook.ProviderFeishu, settings.IsFeishuNotifyEnabled)
+		webhooks.SetChannelEnabledChecker(webhook.ProviderWeCom, settings.IsWeComNotifyEnabled)
+	}
+	webhooks.SetBrandResolver(notify.NewDynamicBrandResolver(settings, subsiteService))
 	push := notify.NewPushAdapter(bark)
+	push.SetWebhookService(webhooks)
 	cooldownCache := repository.NewBalanceNotifyCooldownCache(rdb)
 	balance.SetPushNotifier(push)
 	balance.SetCooldownCache(cooldownCache)
@@ -31,7 +47,11 @@ func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, r
 		upstreamBillingProbe.SetCooldownCache(cooldownCache)
 	}
 	middleware.SetBalanceExhaustedNotifier(balance.NotifyInsufficientBalance)
-	return bark
+	return notificationRuntime{
+		Bark:     bark,
+		Webhooks: webhooks,
+		Push:     push,
+	}
 }
 
 type localCryptoRuntime struct {
@@ -40,7 +60,7 @@ type localCryptoRuntime struct {
 	CryptoDepositHandler *handler.CryptoDepositHandler
 }
 
-func provideLocalCryptoRuntime(cfg *config.Config, db *sql.DB, client *ent.Client, settings *service.SettingService, payments *service.PaymentService, bark *notify.UserBarkService, totp *service.TotpService, email *service.EmailService, rdb *redis.Client) localCryptoRuntime {
+func provideLocalCryptoRuntime(cfg *config.Config, db *sql.DB, client *ent.Client, settings *service.SettingService, payments *service.PaymentService, bark *notify.UserBarkService, push *notify.PushAdapter, totp *service.TotpService, email *service.EmailService, rdb *redis.Client) localCryptoRuntime {
 	// The normal constructor checks shared wallet state synchronously, even
 	// when this process delegates chain scanning. Skip construction entirely.
 	if cfg.Server.DelegatePayments {
@@ -49,6 +69,7 @@ func provideLocalCryptoRuntime(cfg *config.Config, db *sql.DB, client *ent.Clien
 	addresses := cryptopay.NewAddressService(db, settings)
 	creditor := cryptopay.NewDepositCreditor(client, payments, db)
 	creditor.SetBarkNotifier(bark)
+	creditor.SetPushNotifier(push)
 	runtime := cryptopay.NewService(db, settings, creditor, addresses, cfg, rdb)
 	runtime.SetPushNotifier(notify.NewOwnerPushAdapter(bark, 1))
 	// Operator notifications (webhook/email) are best effort and wired from the

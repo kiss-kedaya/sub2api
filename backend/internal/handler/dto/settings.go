@@ -456,6 +456,12 @@ type SystemSettings struct {
 
 	// 用户端 Bark 推送通知开关（默认开启）
 	BarkNotifyEnabled bool `json:"bark_notify_enabled"`
+
+	// 用户端飞书机器人通知开关（默认开启）
+	FeishuNotifyEnabled bool `json:"feishu_notify_enabled"`
+
+	// 用户端企业微信机器人通知开关（默认开启）
+	WeComNotifyEnabled bool `json:"wecom_notify_enabled"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -554,6 +560,8 @@ type PublicSettings struct {
 	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
 	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
 	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
+	FeishuNotifyEnabled             bool `json:"feishu_notify_enabled"`
+	WeComNotifyEnabled              bool `json:"wecom_notify_enabled"`
 
 	// Site theme (read-only here; the primary admin edits it via /admin/settings/theme).
 	ThemePrimary     string  `json:"theme_primary"`

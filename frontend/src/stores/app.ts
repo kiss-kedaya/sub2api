@@ -109,6 +109,8 @@ export const useAppStore = defineStore('app', () => {
   const personalApiKeyEnabled = computed(() => cachedPublicSettings.value?.personal_api_key_enabled !== false)
   const apiKeyCreateVerificationEnabled = computed(() => cachedPublicSettings.value?.api_key_create_verification_enabled !== false)
   const barkNotifyEnabled = computed(() => cachedPublicSettings.value?.bark_notify_enabled !== false)
+  const feishuNotifyEnabled = computed(() => cachedPublicSettings.value?.feishu_notify_enabled !== false)
+  const wecomNotifyEnabled = computed(() => cachedPublicSettings.value?.wecom_notify_enabled !== false)
 
   const loadingCount = ref<number>(0)
 
@@ -504,6 +506,8 @@ export const useAppStore = defineStore('app', () => {
         personal_api_key_enabled: true,
         api_key_create_verification_enabled: true,
         bark_notify_enabled: true,
+        feishu_notify_enabled: true,
+        wecom_notify_enabled: true,
         allow_user_view_error_requests: false,
         usage_user_ranking_enabled: false,
         theme_primary: 'blue',
@@ -720,6 +724,8 @@ export const useAppStore = defineStore('app', () => {
     personalApiKeyEnabled,
     apiKeyCreateVerificationEnabled,
     barkNotifyEnabled,
+    feishuNotifyEnabled,
+    wecomNotifyEnabled,
 
     // Actions
     toggleSidebar,

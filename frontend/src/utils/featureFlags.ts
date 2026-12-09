@@ -169,6 +169,16 @@ export const FeatureFlags = {
     mode: 'opt-out',
     label: 'Bark Push Notifications',
   }),
+  feishuNotify: defineFlag({
+    key: 'feishu_notify_enabled',
+    mode: 'opt-out',
+    label: 'Feishu Bot Notifications',
+  }),
+  wecomNotify: defineFlag({
+    key: 'wecom_notify_enabled',
+    mode: 'opt-out',
+    label: 'WeCom Bot Notifications',
+  }),
   invoice: defineFlag({
     key: 'invoice_enabled',
     mode: 'opt-in',

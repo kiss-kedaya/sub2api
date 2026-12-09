@@ -197,6 +197,16 @@ func (s *SettingService) IsBarkNotifyEnabled(ctx context.Context) (bool, error) 
 	return s.isOptOutFeatureEnabled(ctx, SettingKeyBarkNotifyEnabled, BarkNotifyEnabledDefault)
 }
 
+// IsFeishuNotifyEnabled reports whether user-facing Feishu bot notifications are enabled (defaults to true).
+func (s *SettingService) IsFeishuNotifyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyFeishuNotifyEnabled, FeishuNotifyEnabledDefault)
+}
+
+// IsWeComNotifyEnabled reports whether user-facing WeCom bot notifications are enabled (defaults to true).
+func (s *SettingService) IsWeComNotifyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyWeComNotifyEnabled, WeComNotifyEnabledDefault)
+}
+
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
 // deposits should participate in the affiliate rebate program.
 func (s *SettingService) IsAffiliateAdminRechargeEnabled(ctx context.Context) bool {

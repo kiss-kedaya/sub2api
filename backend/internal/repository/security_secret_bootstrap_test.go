@@ -52,6 +52,8 @@ func newSecuritySecretTestClient(t *testing.T) *dbent.Client {
 	require.NoError(t, err)
 	_, err = db.Exec(`CREATE TABLE sub2api_plugin_installations (id INTEGER PRIMARY KEY, config_encrypted TEXT NOT NULL DEFAULT '')`)
 	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE user_notification_channels (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, channel_type TEXT NOT NULL, webhook_url_encrypted TEXT NOT NULL DEFAULT '', secret_encrypted TEXT NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL DEFAULT FALSE)`)
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
 	return client
 }
@@ -75,6 +77,18 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 			u, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").Save(t.Context())
 			require.NoError(t, err)
 			_, err = client.ExecContext(t.Context(), `UPDATE users SET bark_device_key_encrypted = $1 WHERE id = $2`, encrypted, u.ID)
+			require.NoError(t, err)
+		},
+		"user_notification_channel_url": func(t *testing.T, client *dbent.Client, _, encrypted string) {
+			u, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").Save(t.Context())
+			require.NoError(t, err)
+			_, err = client.ExecContext(t.Context(), `INSERT INTO user_notification_channels (id, user_id, channel_type, webhook_url_encrypted, enabled) VALUES (1, $1, 'feishu', $2, 1)`, u.ID, encrypted)
+			require.NoError(t, err)
+		},
+		"user_notification_channel_secret": func(t *testing.T, client *dbent.Client, _, encrypted string) {
+			u, err := client.User.Create().SetEmail("fixture@example.test").SetPasswordHash("fixture-hash").Save(t.Context())
+			require.NoError(t, err)
+			_, err = client.ExecContext(t.Context(), `INSERT INTO user_notification_channels (id, user_id, channel_type, webhook_url_encrypted, secret_encrypted, enabled) VALUES (1, $1, 'feishu', '', $2, 0)`, u.ID, encrypted)
 			require.NoError(t, err)
 		},
 		"channel_monitor": func(t *testing.T, client *dbent.Client, _, encrypted string) {

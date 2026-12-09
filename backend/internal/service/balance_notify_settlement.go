@@ -205,13 +205,14 @@ func (b *settlementBatchSiteName) get(ctx context.Context, s *BalanceNotifyServi
 }
 
 type settlementObserveTask struct {
-	userID            int64
-	newBalance        float64
-	threshold         float64
-	barkNotifyEnabled bool
-	needEmail         bool
-	needPush          bool
-	claimedAt         time.Time
+	userID               int64
+	newBalance           float64
+	threshold            float64
+	barkNotifyEnabled    bool
+	webhookNotifyEnabled bool
+	needEmail            bool
+	needPush             bool
+	claimedAt            time.Time
 }
 
 func (s *BalanceNotifyService) releaseClaimedSettlementTask(task settlementObserveTask) {
@@ -341,17 +342,17 @@ func (s *BalanceNotifyService) prepareSettledBalanceTask(
 		needEmail = s.claimLocalEmailCooldown(r.UserID, claimedAt)
 	}
 	needPush := false
-	if r.BarkNotifyEnabled || enteredOrCrossed {
+	if r.BarkNotifyEnabled || r.WebhookNotifyEnabled || enteredOrCrossed {
 		needPush = s.claimLocalPushCooldown(r.UserID, claimedAt)
 	}
 	if !needEmail && !needPush {
 		return settlementObserveTask{}, false
 	}
 
-	// 仅在纯 Bark 模式（未配置邮件服务）时保留免查库直推快捷路径；
-	// 只要启用了邮件服务，即使邮件处于 15 分钟冷却期内，Bark 1 分钟重复推送也必须先校验
-	// 实时余额与资格，防止用户刚充值后因延迟结算仍收到陈旧余额推送。
-	if s.emailService == nil && !needEmail && needPush && r.BarkNotifyEnabled {
+	// 仅在纯 Bark 模式（未配置邮件服务且未启用个人 Webhook 渠道）时保留免查库直推快捷路径；
+	// 只要启用了邮件服务或个人 Webhook 渠道（飞书/企微），1 分钟重复推送都必须先校验
+	// 实时用户状态与余额，防止已停用/冻结/刚充值的用户因延迟结算收到陈旧余额推送。
+	if s.emailService == nil && !needEmail && needPush && r.BarkNotifyEnabled && !r.WebhookNotifyEnabled {
 		displayBalance := newBalance
 		if displayBalance < 0 {
 			displayBalance = 0
@@ -361,13 +362,14 @@ func (s *BalanceNotifyService) prepareSettledBalanceTask(
 	}
 
 	return settlementObserveTask{
-		userID:            r.UserID,
-		newBalance:        newBalance,
-		threshold:         threshold,
-		barkNotifyEnabled: r.BarkNotifyEnabled,
-		needEmail:         needEmail,
-		needPush:          needPush,
-		claimedAt:         claimedAt,
+		userID:               r.UserID,
+		newBalance:           newBalance,
+		threshold:            threshold,
+		barkNotifyEnabled:    r.BarkNotifyEnabled,
+		webhookNotifyEnabled: r.WebhookNotifyEnabled,
+		needEmail:            needEmail,
+		needPush:             needPush,
+		claimedAt:            claimedAt,
 	}, true
 }
 
@@ -391,8 +393,9 @@ func (s *BalanceNotifyService) observeSettledBalanceTask(
 			s.emailAlerts.release(task.userID, task.claimedAt)
 		}
 		if task.needPush {
-			if task.barkNotifyEnabled && !errors.Is(err, ErrUserNotFound) {
-				// Bark 不依赖完整用户记录，邮件查库瞬时失败时不阻塞手机推送。
+			if task.barkNotifyEnabled && !task.webhookNotifyEnabled && !errors.Is(err, ErrUserNotFound) {
+				// 纯 Bark 模式不依赖完整用户记录，邮件查库瞬时失败时不阻塞手机推送；
+				// 启用个人 Webhook 渠道时必须通过实时用户校验，失败则释放冷却槽等待下次结算重试。
 				displayBalance := task.newBalance
 				if displayBalance < 0 {
 					displayBalance = 0

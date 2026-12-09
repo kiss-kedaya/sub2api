@@ -113,9 +113,12 @@ func (p *PanelRateLimiter) SecretSealWrite() gin.HandlerFunc {
 // 每个管理员每分钟 3 次、每小时 20 次。这个接口一次降低一个账号的安全强度，没有批量
 // 用法；正常处理工单一次一个。上限是给「会话被劫持后批量清空别人 2FA」设的天花板。
 const (
-	admin2FAResetPerMinute = 3
-	admin2FAResetPerHour   = 20
-	subsiteSMTPTestRPM     = 5
+	admin2FAResetPerMinute     = 3
+	admin2FAResetPerHour       = 20
+	subsiteSMTPTestRPM         = 5
+	userWebhookTestBurstLimit  = 1
+	userWebhookTestBurstWindow = 10 * time.Second
+	userWebhookTestRPM         = 5
 )
 
 // SubsiteSMTPTest enforces a fixed 5 req/min rate limit per user and per owned
@@ -140,6 +143,21 @@ func (p *PanelRateLimiter) SubsiteSMTPTest() gin.HandlerFunc {
 			}
 		}
 		c.Next()
+	}
+}
+
+// UserWebhookTest enforces a per-user cooldown (1 req / 10s) and fixed 5 req/min cap
+// on personal Feishu/WeCom test-send requests to prevent outbound spam and provider throttling.
+func (p *PanelRateLimiter) UserWebhookTest() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if p == nil || p.limiter == nil {
+			c.Next()
+			return
+		}
+		if p.fixedUserAllow(c, "user_webhook_test_burst", userWebhookTestBurstLimit, userWebhookTestBurstWindow, nil) &&
+			p.fixedUserAllow(c, "user_webhook_test", userWebhookTestRPM, panelRateLimitWindow, nil) {
+			c.Next()
+		}
 	}
 }
 

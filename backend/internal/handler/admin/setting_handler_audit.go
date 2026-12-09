@@ -679,6 +679,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.BarkNotifyEnabled != after.BarkNotifyEnabled {
 		changed = append(changed, "bark_notify_enabled")
 	}
+	if before.FeishuNotifyEnabled != after.FeishuNotifyEnabled {
+		changed = append(changed, "feishu_notify_enabled")
+	}
+	if before.WeComNotifyEnabled != after.WeComNotifyEnabled {
+		changed = append(changed, "wecom_notify_enabled")
+	}
 	if before.RiskControlEnabled != after.RiskControlEnabled {
 		changed = append(changed, "risk_control_enabled")
 	}

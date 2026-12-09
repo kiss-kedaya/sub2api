@@ -451,6 +451,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
 		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
+		FeishuNotifyEnabled:             settings.FeishuNotifyEnabled,
+		WeComNotifyEnabled:              settings.WeComNotifyEnabled,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)

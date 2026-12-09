@@ -14,7 +14,8 @@ import (
 // send loop of its own: messages are published to the shared notification hub,
 // which holds the single Bark transport (and, later, any other channel).
 type PushAdapter struct {
-	svc *UserBarkService
+	svc      *UserBarkService
+	webhooks *UserWebhookService
 }
 
 func NewPushAdapter(svc *UserBarkService) *PushAdapter {
@@ -24,8 +25,33 @@ func NewPushAdapter(svc *UserBarkService) *PushAdapter {
 	return &PushAdapter{svc: svc}
 }
 
+// SetWebhookService attaches per-user webhook channels (Feishu / WeCom) to the
+// shared notification hub so user-targeted pushes fan out automatically.
+func (a *PushAdapter) SetWebhookService(webhooks *UserWebhookService) {
+	if a == nil {
+		return
+	}
+	a.webhooks = webhooks
+	RegisterDefaultWebhookChannels(webhooks)
+}
+
 func (a *PushAdapter) PushToUser(ctx context.Context, userID int64, title, body, group string) error {
 	return a.publish(ctx, service.NotificationUserTarget(userID), title, body, group)
+}
+
+// PushBarkToUser delivers a Bark-only push to one user without fanning out to
+// personal Feishu/WeCom webhooks. Used for operational upstream-account alerts
+// (e.g. subsite upstream balance alerts) that carry account-level telemetry.
+func (a *PushAdapter) PushBarkToUser(ctx context.Context, userID int64, title, body, group string) error {
+	if a == nil || a.svc == nil || userID <= 0 {
+		return nil
+	}
+	return a.svc.SendToUser(ctx, userID, bark.Notification{
+		Title: title,
+		Body:  body,
+		Group: group,
+		Level: "timeSensitive",
+	})
 }
 
 func (a *PushAdapter) PushToAdmins(ctx context.Context, title, body, group string) error {
@@ -34,6 +60,7 @@ func (a *PushAdapter) PushToAdmins(ctx context.Context, title, body, group strin
 
 // BarkReadyForUser reports whether the target user has an active, configured Bark device key
 // and user-targeted Bark push notifications are globally enabled.
+// Intentionally excludes personal Feishu/WeCom webhooks so operational upstream alerts stay Bark-only.
 func (a *PushAdapter) BarkReadyForUser(ctx context.Context, userID int64) bool {
 	if a == nil || a.svc == nil || userID <= 0 {
 		return false
@@ -59,7 +86,7 @@ func (a *PushAdapter) BarkReadyForAdmins(ctx context.Context) bool {
 // delivered exactly like before. Errors from any channel are folded into one
 // error so callers still log a failed delivery.
 func (a *PushAdapter) publish(ctx context.Context, target, title, body, group string) error {
-	if a == nil || a.svc == nil {
+	if a == nil || (a.svc == nil && a.webhooks == nil) {
 		return nil
 	}
 	result := service.DefaultNotificationHub().Publish(ctx, service.NotificationMessage{

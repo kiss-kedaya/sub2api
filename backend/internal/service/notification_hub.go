@@ -26,8 +26,10 @@ const (
 
 	NotificationTargetAdmins = "admins"
 
-	defaultNotificationCooldown = 6 * time.Hour
-	maxNotificationSeenEntries  = 8192
+	defaultNotificationCooldown       = 6 * time.Hour
+	defaultNotificationChannelTimeout = 10 * time.Second
+	maxNotificationFanoutConcurrency  = 8
+	maxNotificationSeenEntries        = 8192
 )
 
 // ErrNotificationChannelDisabled is returned by adapters that are configured
@@ -115,22 +117,24 @@ func (r NotificationPublishResult) HasFailure() bool { return len(r.Failed) > 0 
 
 // NotificationHub is safe for concurrent use.
 type NotificationHub struct {
-	mu       sync.Mutex
-	channels map[string]NotificationChannel
-	order    []string
-	seen     map[string]time.Time
-	cooldown time.Duration
-	recorder NotificationDeliveryRecorder
-	now      func() time.Time
+	mu             sync.Mutex
+	channels       map[string]NotificationChannel
+	order          []string
+	seen           map[string]time.Time
+	cooldown       time.Duration
+	channelTimeout time.Duration
+	recorder       NotificationDeliveryRecorder
+	now            func() time.Time
 }
 
-// NewNotificationHub creates an empty hub with the default cooldown.
+// NewNotificationHub creates an empty hub with the default cooldown and per-channel timeout.
 func NewNotificationHub() *NotificationHub {
 	return &NotificationHub{
-		channels: map[string]NotificationChannel{},
-		seen:     map[string]time.Time{},
-		cooldown: defaultNotificationCooldown,
-		now:      func() time.Time { return time.Now().UTC() },
+		channels:       map[string]NotificationChannel{},
+		seen:           map[string]time.Time{},
+		cooldown:       defaultNotificationCooldown,
+		channelTimeout: defaultNotificationChannelTimeout,
+		now:            func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -142,6 +146,17 @@ func (h *NotificationHub) SetCooldown(d time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.cooldown = d
+}
+
+// SetChannelTimeout overrides the independent per-channel send deadline during fan-out.
+// Non-positive values disable the hub-added timeout (caller ctx deadline still applies).
+func (h *NotificationHub) SetChannelTimeout(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.channelTimeout = d
 }
 
 // SetDeliveryRecorder wires optional persistence.
@@ -218,38 +233,85 @@ func (h *NotificationHub) Publish(ctx context.Context, msg NotificationMessage) 
 		channels = append(channels, h.channels[name])
 	}
 	recorder := h.recorder
+	channelTimeout := h.channelTimeout
 	h.mu.Unlock()
 
 	if len(channels) == 0 {
 		return result
 	}
-	for _, ch := range channels {
-		err := ch.SendNotification(ctx, msg)
-		if errors.Is(err, ErrNotificationChannelDisabled) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	type channelOutcome struct {
+		name string
+		err  error
+	}
+	outcomes := make([]channelOutcome, len(channels))
+
+	// Fan out concurrently with bounded concurrency and independent per-channel
+	// timeout contexts so a slow or hanging endpoint never starves healthy siblings.
+	concurrency := len(channels)
+	if concurrency > maxNotificationFanoutConcurrency {
+		concurrency = maxNotificationFanoutConcurrency
+	}
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	for i, ch := range channels {
+		idx := i
+		channel := ch
+		name := channel.Name()
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("notification_channel_panic", "channel", name, "event", msg.EventKind, "recover", r)
+					outcomes[idx] = channelOutcome{name: name, err: errors.New("notification channel panic")}
+				}
+			}()
+			chCtx := ctx
+			var cancel context.CancelFunc
+			if channelTimeout > 0 {
+				chCtx, cancel = context.WithTimeout(ctx, channelTimeout)
+				defer cancel()
+			}
+			outcomes[idx] = channelOutcome{
+				name: name,
+				err:  channel.SendNotification(chCtx, msg),
+			}
+		}()
+	}
+	wg.Wait()
+
+	for _, outcome := range outcomes {
+		if errors.Is(outcome.err, ErrNotificationChannelDisabled) {
 			continue
 		}
 		delivery := NotificationDelivery{
-			Channel:   ch.Name(),
+			Channel:   outcome.name,
 			EventKind: msg.EventKind,
 			DedupeKey: msg.DedupeKey,
 			Target:    msg.Target,
 			Status:    "sent",
 			CreatedAt: now,
 		}
-		if err != nil {
+		if outcome.err != nil {
 			delivery.Status = "failed"
-			delivery.Error = truncateNotificationError(err)
+			delivery.Error = truncateNotificationError(outcome.err)
 			if result.Failed == nil {
 				result.Failed = map[string]string{}
 			}
-			result.Failed[ch.Name()] = delivery.Error
-			slog.Warn("notification_delivery_failed", "channel", ch.Name(), "event", msg.EventKind, "error", err)
+			result.Failed[outcome.name] = delivery.Error
+			slog.Warn("notification_delivery_failed", "channel", outcome.name, "event", msg.EventKind, "error", outcome.err)
 		} else {
-			result.Delivered = append(result.Delivered, ch.Name())
+			result.Delivered = append(result.Delivered, outcome.name)
 		}
 		if recorder != nil {
 			if recordErr := recorder.RecordNotificationDelivery(ctx, delivery); recordErr != nil {
-				slog.Warn("notification_delivery_record_failed", "channel", ch.Name(), "error", recordErr)
+				slog.Warn("notification_delivery_record_failed", "channel", outcome.name, "error", recordErr)
 			}
 		}
 	}
