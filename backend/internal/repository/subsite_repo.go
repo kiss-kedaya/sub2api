@@ -4475,7 +4475,7 @@ func (r *subsiteRepository) GetUserGroupRateMultipliers(ctx context.Context, use
 		return out, nil
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT group_id, rate_multiplier FROM user_group_rate_multipliers WHERE user_id = $1 AND rate_multiplier > 0`,
+		`SELECT group_id, rate_multiplier::double precision FROM user_group_rate_multipliers WHERE user_id = $1 AND rate_multiplier > 0`,
 		userID,
 	)
 	if err != nil {
@@ -4518,7 +4518,7 @@ func (r *subsiteRepository) ListUsersGroupRateMultipliers(ctx context.Context, u
 	}
 
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT user_id, group_id, rate_multiplier FROM user_group_rate_multipliers WHERE user_id = ANY($1::bigint[]) AND rate_multiplier > 0`,
+		`SELECT user_id, group_id, rate_multiplier::double precision FROM user_group_rate_multipliers WHERE user_id = ANY($1::bigint[]) AND rate_multiplier > 0`,
 		pq.Array(cleaned),
 	)
 	if err != nil {

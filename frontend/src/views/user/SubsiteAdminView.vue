@@ -5968,6 +5968,8 @@ const effectiveAssignableGroups = computed<SubsiteAssignableGroup[]>(() => {
     display_name: g.display_name,
     platform: g.platform,
     floor_rate_multiplier: g.floor_rate_multiplier,
+    base_floor_rate_multiplier: g.base_floor_rate_multiplier,
+    owner_discount_rate_multiplier: g.owner_discount_rate_multiplier,
     rate_multiplier: g.rate_multiplier,
     enabled: g.enabled,
     is_self_operated: false,

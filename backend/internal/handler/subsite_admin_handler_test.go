@@ -1232,6 +1232,8 @@ func TestSubsiteAdminHandler_OwnerWholesaleDiscountDTOAndValidation(t *testing.T
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/groups", nil))
 	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Equal(t, "Authorization, Cookie", w.Header().Get("Vary"))
 
 	var listResp struct {
 		Data struct {

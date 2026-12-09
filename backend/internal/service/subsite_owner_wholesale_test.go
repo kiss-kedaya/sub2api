@@ -570,13 +570,59 @@ func TestSubsiteOwnerWholesalePricingImageAndSpreadSettlement(t *testing.T) {
 	require.Len(t, repo.creditCalls, prevCredits, "owner personal request MUST NOT credit self-spread")
 	require.Len(t, repo.hourlyCalls, prevHourly, "owner personal request MUST NOT record subsite usage rollup")
 
-	// 8. Fail-closed on DB error loading owner personal rates in loadPricingSnapshot
+	// 8. Owner-rate read error preserves healthy subsite retail pricing, disabled-group
+	// authorization, and frozen-rate settlement while suppressing unverified spread and
+	// skipping positive cache.
 	subsiteSvc.InvalidateLocalCaches()
+	repo.groupConfigs[subID][0].RateMultiplier = 1.20 // configured retail above 0.80 platform floor
 	repo.ownerPersonalRatesErr = errors.New("db timeout")
-	_, snapErr := subsiteSvc.loadPricingSnapshot(ctx, subID)
-	require.Error(t, snapErr)
+	degradedSnap, snapErr := subsiteSvc.loadPricingSnapshot(ctx, subID)
+	require.NoError(t, snapErr)
+	require.NotNil(t, degradedSnap)
+	require.True(t, degradedSnap.ownerPersonalRatesUnavailable)
 	_, cached := subsiteSvc.getPricingSnapshotCachedOnly(subID)
-	require.False(t, cached, "failed snapshot load must not be cached")
+	require.False(t, cached, "degraded snapshot load must not be cached")
+
+	// 8a. Configured retail (1.20) is preserved instead of falling back to platform rate (0.80),
+	// and spread is suppressed because wholesale floor is unverified.
+	degradedRate := subsiteSvc.ResolveSubsiteRate(ctx, downstreamUser, sharedGroup, downstreamUserID, groupSharedID, 0.80)
+	require.True(t, degradedRate.Applied)
+	require.InDelta(t, 1.20, degradedRate.EffectiveRate, 1e-9)
+	require.False(t, degradedRate.EligibleForSpread, "must not compute spread from unverified floor")
+
+	// 8b. Disabled public group stays denied (never fails open) during owner-rate read error.
+	disabledPublicGroup := &Group{ID: groupDisabledID, Name: "DisabledGroup", Status: StatusActive, RateMultiplier: 0.80, SubsiteDistributable: true}
+	require.False(t, subsiteSvc.IsGroupAllowedForSubsiteUser(ctx, downstreamUser, disabledPublicGroup))
+
+	// 8c. Already-frozen consumption spread still settles and records usage rollup without re-reading owner discount.
+	prevCreditsDegraded := len(repo.creditCalls)
+	prevHourlyDegraded := len(repo.hourlyCalls)
+	require.NoError(t, subsiteSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		User:                 downstreamUser,
+		UserID:               downstreamUserID,
+		Group:                sharedGroup,
+		GroupID:              &groupSharedID,
+		SourceType:           SubsiteLedgerSourceUsage,
+		SourceRefID:          "req-frozen-owner-rate-err",
+		BaseCostUSD:          1.00,
+		BilledAmountUSD:      1.20,
+		HasFrozenRates:       true,
+		AppliedEffectiveRate: 1.20,
+		AppliedFloorRate:     0.75,
+		SpreadEligible:       true,
+		OccurredAt:           time.Now().UTC(),
+	}))
+	require.Len(t, repo.creditCalls, prevCreditsDegraded+1, "frozen settlement must still credit spread on owner-rate read failure")
+	require.Len(t, repo.hourlyCalls, prevHourlyDegraded+1, "frozen settlement must still record hourly rollup on owner-rate read failure")
+	require.InDelta(t, 0.45, repo.creditCalls[len(repo.creditCalls)-1].SpreadAmount.InexactFloat64(), 1e-8)
+
+	// 8d. Disabled group image config must not expose owner wholesale discount floor.
+	repo.ownerPersonalRatesErr = nil
+	subsiteSvc.InvalidateLocalCaches()
+	disabledImgRes := subsiteSvc.ResolveSubsiteImageConfig(ctx, downstreamUser, disabledPublicGroup, downstreamUserID, groupDisabledID)
+	require.True(t, disabledImgRes.Applied)
+	require.False(t, disabledImgRes.HasCustomImageRate)
+	require.InDelta(t, 0.80, disabledImgRes.ImageFloorRate, 1e-9)
 }
 
 func TestSubsiteOwnerWholesaleConsoleL2AndAutoSync(t *testing.T) {

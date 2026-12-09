@@ -1311,89 +1311,76 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplay(ctx context.Context, sub
 }
 
 func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subsite *Subsite, items []SubsiteOwnerGroupBatchUpdateItem) error {
+	_, err := s.BatchUpdateOwnerGroupsWithViews(ctx, subsite, items)
+	return err
+}
+
+// BatchUpdateOwnerGroupsWithViews persists the batch group update and builds
+// the refreshed group views from the already-validated distributable groups,
+// owner personal rates, and committed configs so a committed batch is never
+// reported as a failed save by a redundant post-commit read.
+func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Context, subsite *Subsite, items []SubsiteOwnerGroupBatchUpdateItem) ([]SubsiteOwnerGroupView, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
-		return ErrServiceUnavailable
+		return nil, ErrServiceUnavailable
 	}
 	if len(items) == 0 {
-		return infraerrors.BadRequest("EMPTY_BATCH", "items must not be empty")
+		return nil, infraerrors.BadRequest("EMPTY_BATCH", "items must not be empty")
 	}
 	if len(items) > subsiteMaxGroupBatchSize {
-		return infraerrors.BadRequest("BATCH_TOO_LARGE", fmt.Sprintf("items count exceeds maximum %d", subsiteMaxGroupBatchSize))
+		return nil, infraerrors.BadRequest("BATCH_TOO_LARGE", fmt.Sprintf("items count exceeds maximum %d", subsiteMaxGroupBatchSize))
 	}
 
 	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ownerRates, err := s.loadOwnerPersonalGroupRates(ctx, subsite)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	distByID := make(map[int64]SubsiteDistributableGroup, len(distGroups))
 	for _, g := range distGroups {
 		distByID[g.ID] = g
 	}
 
-	needsPreserve := false
-	for _, item := range items {
-		if (item.DescriptionPatch == nil && item.Description == "") ||
-			item.HideDescription == nil ||
-			!item.AllowImageGenerationSet ||
-			!item.ImageRateMultiplierSet {
-			needsPreserve = true
-			break
-		}
+	existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID)
+	if cfgErr != nil {
+		return nil, cfgErr
 	}
-	var (
-		existingByGroup     map[int64]SubsiteGroupConfig
-		hasExistingSnapshot bool
-	)
-	if needsPreserve || s.groupPriceChangeNotifier != nil {
-		if existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID); cfgErr != nil {
-			if needsPreserve {
-				return cfgErr
-			}
-			slog.Warn("subsite batch group update: failed to snapshot prior configs for group watch",
-				"subsite_id", subsite.ID, "error", cfgErr)
-		} else {
-			existingByGroup = make(map[int64]SubsiteGroupConfig, len(existingCfgs))
-			for _, ec := range existingCfgs {
-				existingByGroup[ec.GroupID] = ec
-			}
-			hasExistingSnapshot = true
-		}
+	existingByGroup := make(map[int64]SubsiteGroupConfig, len(existingCfgs))
+	for _, ec := range existingCfgs {
+		existingByGroup[ec.GroupID] = ec
 	}
+	hasExistingSnapshot := true
 
 	seen := make(map[int64]struct{}, len(items))
 	cfgs := make([]*SubsiteGroupConfig, 0, len(items))
 	pendingPriceChanges := make([]SubsiteGroupPriceChangeInput, 0)
 	for _, item := range items {
 		if item.GroupID <= 0 {
-			return ErrSubsiteGroupNotDistributable
+			return nil, ErrSubsiteGroupNotDistributable
 		}
 		if _, dup := seen[item.GroupID]; dup {
-			return infraerrors.BadRequest("DUPLICATE_GROUP_ID", fmt.Sprintf("duplicate group_id %d in batch", item.GroupID))
+			return nil, infraerrors.BadRequest("DUPLICATE_GROUP_ID", fmt.Sprintf("duplicate group_id %d in batch", item.GroupID))
 		}
 		seen[item.GroupID] = struct{}{}
 
 		target, ok := distByID[item.GroupID]
 		if !ok {
-			return ErrSubsiteGroupNotDistributable
+			return nil, ErrSubsiteGroupNotDistributable
 		}
 		ownerRate := ownerPersonalRatePtr(ownerRates, target.ID)
 		floor := ComputeSubsiteFloorRateWithOwnerDiscount(target.RateMultiplier, target.SubsiteMinRateMultiplier, ownerRate)
 		if math.IsNaN(item.RateMultiplier) || math.IsInf(item.RateMultiplier, 0) ||
 			item.RateMultiplier < floor-1e-9 || item.RateMultiplier <= 0 ||
 			item.RateMultiplier > subsiteMaxDBRateMultiplier {
-			return ErrSubsiteRateOutOfBounds
+			return nil, ErrSubsiteRateOutOfBounds
 		}
 		var existingPtr *SubsiteGroupConfig
-		if existingByGroup != nil {
-			if ec, exists := existingByGroup[item.GroupID]; exists {
-				copied := ec
-				existingPtr = &copied
-			}
+		if ec, exists := existingByGroup[item.GroupID]; exists {
+			copied := ec
+			existingPtr = &copied
 		}
 		resolvedDesc, resolvedHide := resolveOwnerGroupDescriptionFields(item.DescriptionPatch, item.Description, item.HideDescription, existingPtr)
 		resolvedAllowImage, resolvedImageRate, imgErr := resolveOwnerGroupImageFields(
@@ -1406,7 +1393,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 			existingPtr,
 		)
 		if imgErr != nil {
-			return imgErr
+			return nil, imgErr
 		}
 		cfg := &SubsiteGroupConfig{
 			SubsiteID:               subsite.ID,
@@ -1432,18 +1419,18 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 
 	if batchRepo, ok := repo.(subsiteBatchGroupRepository); ok {
 		if err := batchRepo.BatchUpsertGroupConfigs(ctx, cfgs); err != nil {
-			return err
+			return nil, err
 		}
 	} else {
 		for _, cfg := range cfgs {
 			if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	s.subsiteService.InvalidateCaches(ctx)
+	committedAt := time.Now().UTC()
 	if len(pendingPriceChanges) > 0 {
-		committedAt := time.Now().UTC()
 		cfgUpdatedAt := make(map[int64]time.Time, len(cfgs))
 		for _, cfg := range cfgs {
 			if !cfg.UpdatedAt.IsZero() {
@@ -1459,7 +1446,28 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 		}
 		s.dispatchSubsiteGroupPriceChanges(ctx, pendingPriceChanges)
 	}
-	return nil
+
+	mergedByGroup := make(map[int64]SubsiteGroupConfig, len(existingByGroup)+len(cfgs))
+	for gid, ec := range existingByGroup {
+		mergedByGroup[gid] = ec
+	}
+	for _, cfg := range cfgs {
+		copied := *cfg
+		if copied.UpdatedAt.IsZero() {
+			copied.UpdatedAt = committedAt
+		}
+		mergedByGroup[cfg.GroupID] = copied
+	}
+	out := make([]SubsiteOwnerGroupView, 0, len(distGroups))
+	for _, dg := range distGroups {
+		var cfgPtr *SubsiteGroupConfig
+		if cfg, ok := mergedByGroup[dg.ID]; ok {
+			copied := cfg
+			cfgPtr = &copied
+		}
+		out = append(out, buildSubsiteOwnerGroupView(dg, cfgPtr, ownerPersonalRatePtr(ownerRates, dg.ID)))
+	}
+	return out, nil
 }
 
 // --- Owner Announcements (strictly scoped to subsite_id) ---
