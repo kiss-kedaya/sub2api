@@ -1410,6 +1410,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if responsesStreamEventMayContributeToOutput(eventType) {
 				observeResponsesStreamOutputFrame(streamOutputAccumulator, frame)
 			}
+			upstreamCompletedEmpty := (eventType == "response.completed" || eventType == "response.done") &&
+				openAIResponsesCompletedFrameIsEmpty(frame, usage)
 			if normalizedData, normalized := normalizeResponsesStreamingTerminalFrameOutput(frame, streamOutputAccumulator, streamDoneItems, streamImageOutputs); normalized {
 				dataBytes = normalizedData
 				line = prependSSEDataPrefix(normalizedData)
@@ -1544,7 +1546,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformGrok) &&
 				(eventType == "response.completed" || eventType == "response.done") &&
 				!clientDisconnected && !sawFailedEvent && !responsesSemanticOutputSeen && !clientOutputStarted &&
-				openAIResponsesCompletedFrameIsEmpty(frame, usage) {
+				(upstreamCompletedEmpty || openAIResponsesCompletedFrameIsEmpty(frame, usage)) {
 				sawTerminalEvent = true
 				streamEarlyErr = newOpenAIResponsesEmptyCompletedFailoverError(c, account, upstreamRequestID)
 				return

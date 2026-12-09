@@ -1061,6 +1061,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
 		}
+		service.ClearOpsUpstreamStatusCode(c)
 		result, err := func(fwdBody []byte) (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1874,6 +1875,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
 		}
+		service.ClearOpsUpstreamStatusCode(c)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -3847,6 +3849,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		}
 
+		service.ClearOpsUpstreamStatusCode(c)
 		token, _, err := h.gatewayService.GetRequestCredential(ctx, c, account)
 		if err != nil {
 			reqLog.Warn("openai.websocket_get_access_token_failed", zap.Int64("account_id", account.ID), zap.Error(err))

@@ -101,6 +101,19 @@ func ClearOpsUpstreamModel(c *gin.Context) {
 	c.Set(OpsUpstreamModelKey, "")
 }
 
+// ClearOpsUpstreamStatusCode resets attempt-scoped upstream HTTP status
+// attribution immediately before dispatching a subsequent failover attempt.
+// Prior attempt failures remain preserved in OpsUpstreamErrorsKey.
+func ClearOpsUpstreamStatusCode(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	if _, exists := c.Get(OpsUpstreamStatusCodeKey); !exists {
+		return
+	}
+	c.Set(OpsUpstreamStatusCodeKey, 0)
+}
+
 func MarkOpsClientBusinessLimited(c *gin.Context, reason string) {
 	if c == nil {
 		return

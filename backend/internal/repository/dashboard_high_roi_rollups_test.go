@@ -1099,8 +1099,10 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		wantBucket := time.Date(2026, 12, 5, 8, 5, 0, 0, time.UTC)
 		fresh := now.Add(-15 * time.Second)
 
-		mock.ExpectExec(`(?s)INSERT INTO usage_logs`).
-			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectQuery(`(?s)INSERT INTO usage_logs`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "request_id", "api_key_id"}).
+				AddRow(int64(101), "live-late", int64(2)).
+				AddRow(int64(102), "live-fresh", int64(2)))
 		mock.ExpectBegin()
 		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
 			WithArgs(opsTraffic1mAdvisoryLockKey).
@@ -1183,8 +1185,10 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		closedHourRecent := time.Date(2026, 12, 5, 9, 59, 55, 0, time.UTC)
 		openHourRecent := time.Date(2026, 12, 5, 10, 0, 15, 0, time.UTC)
 
-		mock.ExpectExec(`(?s)INSERT INTO usage_logs`).
-			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectQuery(`(?s)INSERT INTO usage_logs`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "request_id", "api_key_id"}).
+				AddRow(int64(201), "rollover-closed", int64(2)).
+				AddRow(int64(202), "rollover-open", int64(2)))
 		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
 			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))

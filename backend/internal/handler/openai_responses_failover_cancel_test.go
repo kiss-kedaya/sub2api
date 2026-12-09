@@ -200,3 +200,106 @@ func TestOpenAIGatewayHandlerResponses_FailoverContinuesForConnectedClient(t *te
 		require.Equal(t, 520, event.UpstreamStatusCode)
 	}
 }
+
+type openAIResponsesFailoverStatusUpstream struct {
+	service.HTTPUpstream
+	mu              sync.Mutex
+	accountIDs      []int64
+	secondStatus    int
+	secondBody      string
+	onBeforeAccount func(accountID int64)
+}
+
+func (u *openAIResponsesFailoverStatusUpstream) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
+	u.mu.Lock()
+	u.accountIDs = append(u.accountIDs, accountID)
+	call := len(u.accountIDs)
+	cb := u.onBeforeAccount
+	secondStatus := u.secondStatus
+	secondBody := u.secondBody
+	u.mu.Unlock()
+
+	if cb != nil {
+		cb(accountID)
+	}
+	if call == 1 {
+		return &http.Response{
+			StatusCode: 520,
+			Header:     http.Header{"Content-Type": []string{"text/html"}},
+			Body:       io.NopCloser(bytes.NewBufferString("<html>520: first hop failed</html>")),
+		}, nil
+	}
+	if secondStatus == http.StatusOK {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewBufferString(secondBody)),
+		}, nil
+	}
+	return &http.Response{
+		StatusCode: secondStatus,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewBufferString(secondBody)),
+	}, nil
+}
+
+func TestOpenAIGatewayHandlerResponses_ClearsStaleOpsUpstreamStatusBeforeNextHop(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("failover_then_success_clears_stale_status_and_preserves_history", func(t *testing.T) {
+		var (
+			c              *gin.Context
+			statusAtSecond int
+			observedSecond bool
+		)
+		upstream := &openAIResponsesFailoverStatusUpstream{
+			secondStatus: http.StatusOK,
+			secondBody:   `{"id":"resp_ok","model":"gpt-5.1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":3,"output_tokens":1}}`,
+			onBeforeAccount: func(accountID int64) {
+				if accountID == 2 {
+					observedSecond = true
+					statusAtSecond = c.GetInt(service.OpsUpstreamStatusCodeKey)
+				}
+			},
+		}
+		handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+		var rec *httptest.ResponseRecorder
+		c, rec = newOpenAIResponsesFailoverTestContext(t, nil)
+
+		handler.Responses(c)
+
+		require.True(t, observedSecond)
+		require.Equal(t, 0, statusAtSecond, "stale 520 from hop 1 must be cleared before dispatching hop 2")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 0, c.GetInt(service.OpsUpstreamStatusCodeKey))
+
+		rawEvents, ok := c.Get(service.OpsUpstreamErrorsKey)
+		require.True(t, ok)
+		events, ok := rawEvents.([]*service.OpsUpstreamErrorEvent)
+		require.True(t, ok)
+		require.Len(t, events, 1)
+		require.Equal(t, 520, events[0].UpstreamStatusCode)
+	})
+
+	t.Run("failover_exhaustion_preserves_last_hop_status_and_full_history", func(t *testing.T) {
+		upstream := &openAIResponsesFailoverStatusUpstream{
+			secondStatus: http.StatusServiceUnavailable,
+			secondBody:   `{"error":{"type":"server_error","message":"second hop unavailable"}}`,
+		}
+		handler := newOpenAIResponsesFailoverTestHandler(t, upstream)
+		c, rec := newOpenAIResponsesFailoverTestContext(t, nil)
+
+		handler.Responses(c)
+
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		require.Equal(t, http.StatusServiceUnavailable, c.GetInt(service.OpsUpstreamStatusCodeKey))
+
+		rawEvents, ok := c.Get(service.OpsUpstreamErrorsKey)
+		require.True(t, ok)
+		events, ok := rawEvents.([]*service.OpsUpstreamErrorEvent)
+		require.True(t, ok)
+		require.Len(t, events, 2)
+		require.Equal(t, 520, events[0].UpstreamStatusCode)
+		require.Equal(t, http.StatusServiceUnavailable, events[1].UpstreamStatusCode)
+	})
+}

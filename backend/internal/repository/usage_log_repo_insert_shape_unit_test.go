@@ -104,11 +104,13 @@ func TestUsageLogStaticInsertShape_PlaceholdersMatchArgTypes(t *testing.T) {
 		var captured []string
 		db, mock := newSQLCapturingMock(t, &captured)
 
-		mock.ExpectExec("INSERT INTO usage_logs").
+		mock.ExpectQuery("INSERT INTO usage_logs").
 			WithArgs(args...).
-			WillReturnResult(sqlmock.NewResult(0, 1))
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(42)))
 
-		require.NoError(t, execUsageLogInsertNoResult(context.Background(), db, prepared))
+		id, err := execUsageLogInsertNoResult(context.Background(), db, prepared)
+		require.NoError(t, err)
+		require.Equal(t, int64(42), id)
 		require.NoError(t, mock.ExpectationsWereMet())
 		require.Len(t, captured, 1)
 		requireStaticInsertMatchesArgTypes(t, captured[0])

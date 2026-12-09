@@ -108,10 +108,10 @@ func (d *openAIChatSilentRefusalDetector) ObserveChatChunk(chunk apicompat.ChatC
 			d.observeFinishReason(*choice.FinishReason)
 		}
 		delta := choice.Delta
-		if delta.Content != nil && *delta.Content != "" {
+		if delta.Content != nil && strings.TrimSpace(*delta.Content) != "" {
 			d.sawContent = true
 		}
-		if delta.ReasoningContent != nil {
+		if delta.ReasoningContent != nil && strings.TrimSpace(*delta.ReasoningContent) != "" {
 			d.sawReasoning = true
 		}
 		if len(delta.ToolCalls) > 0 {
@@ -179,7 +179,7 @@ func (d *openAIChatSilentRefusalDetector) observeChatChoicesPayload(payload []by
 		if !delta.Exists() {
 			continue
 		}
-		if content := delta.Get("content"); content.Exists() && content.String() != "" {
+		if content := delta.Get("content"); content.Exists() && openAIJSONValueHasNonWhitespace(content) {
 			d.sawContent = true
 		}
 		if delta.Get("tool_calls").Exists() {
@@ -188,9 +188,9 @@ func (d *openAIChatSilentRefusalDetector) observeChatChoicesPayload(payload []by
 		if delta.Get("function_call").Exists() {
 			d.sawFunctionCall = true
 		}
-		if delta.Get("reasoning").Exists() ||
-			delta.Get("reasoning_content").Exists() ||
-			delta.Get("reasoning_summary").Exists() {
+		if openAIJSONValueHasNonWhitespace(delta.Get("reasoning")) ||
+			openAIJSONValueHasNonWhitespace(delta.Get("reasoning_content")) ||
+			openAIJSONValueHasNonWhitespace(delta.Get("reasoning_summary")) {
 			d.sawReasoning = true
 		}
 	}
@@ -199,7 +199,7 @@ func (d *openAIChatSilentRefusalDetector) observeChatChoicesPayload(payload []by
 func (d *openAIChatSilentRefusalDetector) observeResponsesPayload(payload []byte, eventType string) {
 	switch eventType {
 	case "response.output_text.delta":
-		if gjson.GetBytes(payload, "delta").String() != "" {
+		if strings.TrimSpace(gjson.GetBytes(payload, "delta").String()) != "" {
 			d.sawContent = true
 		}
 	case "response.output_item.added":

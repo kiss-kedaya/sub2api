@@ -280,3 +280,37 @@ func TestShouldRecordZeroOutputDiagnosticAfterBilling(t *testing.T) {
 	require.True(t, shouldRecordZeroOutputDiagnosticAfterBilling(errUsageBillingAmbiguousCommitDuplicate))
 	require.False(t, shouldRecordZeroOutputDiagnosticAfterBilling(errors.New("billing commit failed")))
 }
+
+type stubBestEffortBackfillZeroOutputRepo struct {
+	stubZeroOutputDiagRepo
+	assignedID int64
+}
+
+func (r *stubBestEffortBackfillZeroOutputRepo) CreateBestEffort(_ context.Context, log *UsageLog) error {
+	if log != nil {
+		log.ID = r.assignedID
+	}
+	return nil
+}
+
+func TestRecordZeroOutputDiagnostic_UsesBackfilledBestEffortUsageLogID(t *testing.T) {
+	repo := &stubBestEffortBackfillZeroOutputRepo{assignedID: 987654321}
+	usageLog := &UsageLog{
+		UserID:       1,
+		APIKeyID:     2,
+		AccountID:    3,
+		RequestID:    "req-zero-out-diag-id",
+		Model:        "gpt-5.4",
+		OutputTokens: 0,
+		ActualCost:   0.01,
+		Stream:       true,
+		CreatedAt:    time.Now().UTC(),
+	}
+
+	writeUsageLogBestEffort(context.Background(), repo, usageLog, "service.test")
+	require.Equal(t, int64(987654321), usageLog.ID)
+
+	recordZeroOutputDiagnosticIfEligible(context.Background(), repo, usageLog, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false)
+	require.Len(t, repo.recorded, 1)
+	require.Equal(t, int64(987654321), repo.recorded[0].UsageLogID)
+}
