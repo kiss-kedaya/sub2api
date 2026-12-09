@@ -3905,15 +3905,17 @@ const parsedCreateAccountRateMultiplier = computed<number | null>(() => {
   const val = Number(raw)
   return Number.isFinite(val) ? val : null
 })
+const isValidAccountRateMultiplier = (val: number | null): val is number =>
+  val !== null && val >= 0 && (val === 0 || val >= 0.0001) && val <= 999999
+
 const createAccountRateMultiplierError = computed(() => {
-  const val = parsedCreateAccountRateMultiplier.value
-  if (val === null || val < 0 || val > 999999) {
+  if (!isValidAccountRateMultiplier(parsedCreateAccountRateMultiplier.value)) {
     return t('admin.accounts.billingRateMultiplierInvalid')
   }
   return ''
 })
 watch(parsedCreateAccountRateMultiplier, (val) => {
-  if (val !== null && val >= 0 && val <= 999999) {
+  if (isValidAccountRateMultiplier(val)) {
     form.rate_multiplier = val
   }
 })
@@ -4826,7 +4828,7 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
 // Helper function to create account with mixed channel warning handling
 const doCreateAccount = async (payload: CreateAccountRequest) => {
   const parsedRate = parsedCreateAccountRateMultiplier.value
-  if (parsedRate === null || parsedRate < 0 || parsedRate > 999999) {
+  if (!isValidAccountRateMultiplier(parsedRate)) {
     appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
     return
   }
@@ -4957,7 +4959,7 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 
 const handleSubmit = async () => {
   const parsedRate = parsedCreateAccountRateMultiplier.value
-  if (parsedRate === null || parsedRate < 0 || parsedRate > 999999) {
+  if (!isValidAccountRateMultiplier(parsedRate)) {
     appStore.showError(t('admin.accounts.billingRateMultiplierInvalid'))
     return
   }

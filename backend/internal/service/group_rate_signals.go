@@ -336,11 +336,6 @@ func (s *APIKeyService) getSubsiteGroupSignals(
 		}
 	}
 
-	var distGroups map[int64]SubsiteDistributableGroup
-	if activeSubsite && s.subsiteService != nil {
-		distGroups, _ = s.subsiteService.loadDistributableGroupsMap(ctx)
-	}
-
 	out := make(map[int64]GroupSignals, len(groups))
 	for i := range groups {
 		group := &groups[i]
@@ -348,7 +343,6 @@ func (s *APIKeyService) getSubsiteGroupSignals(
 			PersonalRate:       true,
 			HistoryUnavailable: true,
 		}
-		events := historyByGroup[group.ID]
 		if activeSubsite {
 			hasPersonal := false
 			if userID > 0 {
@@ -363,34 +357,13 @@ func (s *APIKeyService) getSubsiteGroupSignals(
 					overlaidRetail := group.RateMultiplier >= gCfg.RateMultiplier-groupRateEpsilon
 					opts.PersonalRate = hasPersonal
 					opts.HistoryUnavailable = distHistoryUnavailable || !overlaidRetail
-					// Clamp stored config history against current wholesale floor so a floor-rise
-					// catch-up save (e.g. config 1.2 -> 1.5 when floor already clamped viewers to 1.5)
-					// does not emit a false retail-rate increase hint.
-					if len(events) > 0 && distGroups != nil {
-						if dg, hasDG := distGroups[group.ID]; hasDG {
-							floor := ComputeSubsiteFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier)
-							if floor > 0 {
-								clamped := make([]GroupRateChange, len(events))
-								for idx, ev := range events {
-									if ev.OldRate < floor {
-										ev.OldRate = floor
-									}
-									if ev.NewRate < floor {
-										ev.NewRate = floor
-									}
-									clamped[idx] = ev
-								}
-								events = clamped
-							}
-						}
-					}
 				}
 			} else if *group.SubsiteID == subsiteID {
 				opts.PersonalRate = hasPersonal
 				opts.HistoryUnavailable = selfOpHistoryUnavailable
 			}
 		}
-		signals := ComputeGroupSignals(group, events, opts, now)
+		signals := ComputeGroupSignals(group, historyByGroup[group.ID], opts, now)
 		if !signals.IsZero() {
 			out[group.ID] = signals
 		}

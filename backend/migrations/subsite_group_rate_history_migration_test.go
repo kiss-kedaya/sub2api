@@ -27,13 +27,14 @@ func TestSubsiteGroupRateHistoryMigration(t *testing.T) {
 
 	// Row trigger records published retail rate edits in the same transaction without leaking hidden draft floors.
 	require.Contains(t, sql, "CREATE OR REPLACE FUNCTION record_subsite_group_rate_history()")
-	require.Contains(t, sql, "SET search_path = pg_catalog, public")
+	require.Contains(t, sql, "SET search_path = pg_catalog")
 	require.Contains(t, sql, "IF OLD.enabled IS TRUE AND NEW.enabled IS TRUE AND NEW.rate_multiplier IS DISTINCT FROM OLD.rate_multiplier THEN")
-	require.Contains(t, sql, "INSERT INTO public.subsite_group_rate_history (subsite_id, group_id, old_rate, new_rate) VALUES (NEW.subsite_id, NEW.group_id, OLD.rate_multiplier, NEW.rate_multiplier)")
+	require.Contains(t, sql, "INSERT INTO %I.subsite_group_rate_history (subsite_id, group_id, old_rate, new_rate) VALUES ($1, $2, $3, $4)")
+	require.Contains(t, sql, "TG_TABLE_SCHEMA")
 	require.Contains(t, sql, "DROP TRIGGER IF EXISTS trg_subsite_group_configs_rate_history ON subsite_group_configs")
 	require.Contains(t, sql, "CREATE TRIGGER trg_subsite_group_configs_rate_history AFTER UPDATE OF rate_multiplier ON subsite_group_configs FOR EACH ROW WHEN (OLD.rate_multiplier IS DISTINCT FROM NEW.rate_multiplier) EXECUTE FUNCTION record_subsite_group_rate_history()")
-	require.Contains(t, sql, "GRANT SELECT, INSERT ON TABLE public.subsite_group_rate_history TO sub2api_app;")
-	require.Contains(t, sql, "GRANT USAGE, SELECT ON SEQUENCE public.subsite_group_rate_history_id_seq TO sub2api_app;")
+	require.Contains(t, sql, "GRANT SELECT, INSERT ON TABLE %I.subsite_group_rate_history TO sub2api_app")
+	require.Contains(t, sql, "GRANT USAGE, SELECT ON SEQUENCE %I.subsite_group_rate_history_id_seq TO sub2api_app")
 }
 
 func TestSubsiteGroupRateHistoryMigrationStaysAdditiveAndTransactional(t *testing.T) {

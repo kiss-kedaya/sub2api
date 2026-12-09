@@ -26,12 +26,14 @@ CREATE INDEX IF NOT EXISTS idx_subsite_group_rate_history_subsite_group_changed
 CREATE OR REPLACE FUNCTION record_subsite_group_rate_history()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SET search_path = pg_catalog, public
+SET search_path = pg_catalog
 AS $$
 BEGIN
     IF OLD.enabled IS TRUE AND NEW.enabled IS TRUE AND NEW.rate_multiplier IS DISTINCT FROM OLD.rate_multiplier THEN
-        INSERT INTO public.subsite_group_rate_history (subsite_id, group_id, old_rate, new_rate)
-        VALUES (NEW.subsite_id, NEW.group_id, OLD.rate_multiplier, NEW.rate_multiplier);
+        EXECUTE format(
+            'INSERT INTO %I.subsite_group_rate_history (subsite_id, group_id, old_rate, new_rate) VALUES ($1, $2, $3, $4)',
+            TG_TABLE_SCHEMA
+        ) USING NEW.subsite_id, NEW.group_id, OLD.rate_multiplier, NEW.rate_multiplier;
     END IF;
     RETURN NEW;
 END;
@@ -45,12 +47,12 @@ WHEN (OLD.rate_multiplier IS DISTINCT FROM NEW.rate_multiplier)
 EXECUTE FUNCTION record_subsite_group_rate_history();
 
 -- Explicit grants for the non-superuser runtime role (matches 444_usage_logs_partition_helpers.sql)
--- so AFTER UPDATE trigger writes on subsite_group_configs never fail with permission denied.
+-- using the active migration schema so AFTER UPDATE trigger writes never fail with permission denied.
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sub2api_app') THEN
-        GRANT SELECT, INSERT ON TABLE public.subsite_group_rate_history TO sub2api_app;
-        GRANT USAGE, SELECT ON SEQUENCE public.subsite_group_rate_history_id_seq TO sub2api_app;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sub2api_app') THEN
+        EXECUTE format('GRANT SELECT, INSERT ON TABLE %I.subsite_group_rate_history TO sub2api_app', current_schema());
+        EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %I.subsite_group_rate_history_id_seq TO sub2api_app', current_schema());
     END IF;
 END
 $$;
