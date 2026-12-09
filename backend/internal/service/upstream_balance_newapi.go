@@ -1,6 +1,7 @@
 package service
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -14,6 +15,11 @@ const (
 	upstreamNewAPIMinInterval        = time.Minute + time.Second
 	upstreamNewAPILocalDeferralDelay = 65 * time.Second
 	upstreamNewAPIStatusFailureTTL   = 5 * time.Minute
+	upstreamNewAPIStatusSuccessTTL   = 24 * time.Hour
+
+	defaultNewAPIBalanceCacheMaxEntries = 4096
+	defaultNewAPIBalanceCacheIdleTTL    = 30 * time.Minute
+	defaultNewAPIStatusCacheMaxEntries  = 4096
 )
 
 // upstreamNewAPIIsLocalDeferral reports whether result came from this process's
@@ -49,6 +55,305 @@ type upstreamNewAPICachedRead struct {
 	result   upstreamBillingProbeHTTPResult
 	failures int
 	done     chan struct{}
+}
+
+type newAPIBalanceCacheItem struct {
+	site         string
+	read         *upstreamNewAPICachedRead
+	refs         int
+	lastUsed     time.Time
+	nextDeadline time.Time
+	elem         *list.Element
+}
+
+// boundedNewAPIBalanceCache bounds per-site New API balance read state with
+// LRU + idle TTL eviction while never evicting entries that have an active
+// in-flight read (refs > 0) or an unexpired per-site pacing deadline.
+type boundedNewAPIBalanceCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	idleTTL    time.Duration
+	order      *list.List
+	items      map[string]*newAPIBalanceCacheItem
+}
+
+func (c *boundedNewAPIBalanceCache) initLocked() {
+	if c.maxEntries <= 0 {
+		c.maxEntries = defaultNewAPIBalanceCacheMaxEntries
+	}
+	if c.idleTTL <= 0 {
+		c.idleTTL = defaultNewAPIBalanceCacheIdleTTL
+	}
+	if c.order == nil {
+		c.order = list.New()
+	}
+	if c.items == nil {
+		c.items = make(map[string]*newAPIBalanceCacheItem)
+	}
+}
+
+func (c *boundedNewAPIBalanceCache) isEvictableLocked(item *newAPIBalanceCacheItem, now time.Time) bool {
+	if item == nil || item.refs > 0 {
+		return false
+	}
+	return item.nextDeadline.IsZero() || !now.Before(item.nextDeadline)
+}
+
+func (c *boundedNewAPIBalanceCache) removeLocked(item *newAPIBalanceCacheItem) {
+	if item == nil {
+		return
+	}
+	if item.elem != nil {
+		c.order.Remove(item.elem)
+		item.elem = nil
+	}
+	if cur, ok := c.items[item.site]; ok && cur == item {
+		delete(c.items, item.site)
+	}
+}
+
+func (c *boundedNewAPIBalanceCache) sweepExpiredLocked(now time.Time) int {
+	if c.order == nil || now.IsZero() {
+		return 0
+	}
+	removed := 0
+	for elem := c.order.Back(); elem != nil; {
+		prev := elem.Prev()
+		item, ok := elem.Value.(*newAPIBalanceCacheItem)
+		if !ok || item == nil {
+			c.order.Remove(elem)
+			elem = prev
+			continue
+		}
+		if c.isEvictableLocked(item, now) && now.Sub(item.lastUsed) >= c.idleTTL {
+			c.removeLocked(item)
+			removed++
+		}
+		elem = prev
+	}
+	return removed
+}
+
+func (c *boundedNewAPIBalanceCache) evictOverflowLocked(now time.Time, targetLen int) int {
+	if c.order == nil || len(c.items) <= targetLen {
+		return 0
+	}
+	removed := 0
+	for elem := c.order.Back(); elem != nil && len(c.items) > targetLen; {
+		prev := elem.Prev()
+		item, ok := elem.Value.(*newAPIBalanceCacheItem)
+		if !ok || item == nil {
+			c.order.Remove(elem)
+			elem = prev
+			continue
+		}
+		if c.isEvictableLocked(item, now) {
+			c.removeLocked(item)
+			removed++
+		}
+		elem = prev
+	}
+	return removed
+}
+
+func (c *boundedNewAPIBalanceCache) checkout(site string, now time.Time) *newAPIBalanceCacheItem {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.initLocked()
+
+	if item, ok := c.items[site]; ok && item != nil {
+		item.refs++
+		item.lastUsed = now
+		if item.elem != nil {
+			c.order.MoveToFront(item.elem)
+		}
+		return item
+	}
+
+	c.sweepExpiredLocked(now)
+	c.evictOverflowLocked(now, c.maxEntries-1)
+
+	item := &newAPIBalanceCacheItem{
+		site:     site,
+		read:     &upstreamNewAPICachedRead{},
+		refs:     1,
+		lastUsed: now,
+	}
+	item.elem = c.order.PushFront(item)
+	c.items[site] = item
+	return item
+}
+
+func (c *boundedNewAPIBalanceCache) checkin(item *newAPIBalanceCacheItem, nextDeadline time.Time, now time.Time) {
+	if item == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.initLocked()
+
+	if item.refs > 0 {
+		item.refs--
+	}
+	item.lastUsed = now
+	if nextDeadline.After(item.nextDeadline) {
+		item.nextDeadline = nextDeadline
+	}
+	if cur, ok := c.items[item.site]; ok && cur == item && item.elem != nil {
+		c.order.MoveToFront(item.elem)
+	}
+	c.evictOverflowLocked(now, c.maxEntries)
+}
+
+func (c *boundedNewAPIBalanceCache) SweepExpired(now time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.order == nil {
+		return 0
+	}
+	c.initLocked()
+	removed := c.sweepExpiredLocked(now)
+	removed += c.evictOverflowLocked(now, c.maxEntries)
+	return removed
+}
+
+func (c *boundedNewAPIBalanceCache) Load(site string) (*upstreamNewAPICachedRead, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if item, ok := c.items[site]; ok && item != nil {
+		return item.read, true
+	}
+	return nil, false
+}
+
+func (c *boundedNewAPIBalanceCache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.items)
+}
+
+type newAPIStatusCacheItem struct {
+	key   [32]byte
+	entry upstreamNewAPIStatusCacheEntry
+}
+
+// boundedNewAPIStatusCache stores public /api/status responses in a bounded
+// TTL + LRU cache and physically removes expired entries on read, write, and
+// periodic sweep.
+type boundedNewAPIStatusCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	order      *list.List
+	items      map[[32]byte]*list.Element
+}
+
+func (c *boundedNewAPIStatusCache) initLocked() {
+	if c.maxEntries <= 0 {
+		c.maxEntries = defaultNewAPIStatusCacheMaxEntries
+	}
+	if c.order == nil {
+		c.order = list.New()
+	}
+	if c.items == nil {
+		c.items = make(map[[32]byte]*list.Element)
+	}
+}
+
+func (c *boundedNewAPIStatusCache) removeElemLocked(elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	c.order.Remove(elem)
+	if item, ok := elem.Value.(*newAPIStatusCacheItem); ok && item != nil {
+		delete(c.items, item.key)
+	}
+}
+
+func (c *boundedNewAPIStatusCache) isExpired(entry upstreamNewAPIStatusCacheEntry, now time.Time) bool {
+	return !now.IsZero() && !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt)
+}
+
+func (c *boundedNewAPIStatusCache) sweepExpiredLocked(now time.Time) int {
+	if c.order == nil || now.IsZero() {
+		return 0
+	}
+	removed := 0
+	for elem := c.order.Back(); elem != nil; {
+		prev := elem.Prev()
+		item, ok := elem.Value.(*newAPIStatusCacheItem)
+		if !ok || item == nil {
+			c.order.Remove(elem)
+			elem = prev
+			continue
+		}
+		if c.isExpired(item.entry, now) {
+			c.removeElemLocked(elem)
+			removed++
+		}
+		elem = prev
+	}
+	return removed
+}
+
+func (c *boundedNewAPIStatusCache) LoadAt(key [32]byte, now time.Time) (upstreamBillingProbeHTTPResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		return upstreamBillingProbeHTTPResult{}, false
+	}
+	elem, ok := c.items[key]
+	if !ok {
+		return upstreamBillingProbeHTTPResult{}, false
+	}
+	item, ok := elem.Value.(*newAPIStatusCacheItem)
+	if !ok || item == nil {
+		c.removeElemLocked(elem)
+		return upstreamBillingProbeHTTPResult{}, false
+	}
+	if c.isExpired(item.entry, now) {
+		c.removeElemLocked(elem)
+		return upstreamBillingProbeHTTPResult{}, false
+	}
+	c.order.MoveToFront(elem)
+	return item.entry.result, true
+}
+
+func (c *boundedNewAPIStatusCache) StoreAt(key [32]byte, entry upstreamNewAPIStatusCacheEntry, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.initLocked()
+	if entry.expiresAt.IsZero() && !now.IsZero() {
+		entry.expiresAt = now.Add(upstreamNewAPIStatusSuccessTTL)
+	}
+	if elem, ok := c.items[key]; ok {
+		if item, ok := elem.Value.(*newAPIStatusCacheItem); ok && item != nil {
+			item.entry = entry
+			c.order.MoveToFront(elem)
+			return
+		}
+		c.removeElemLocked(elem)
+	}
+	c.sweepExpiredLocked(now)
+	for len(c.items) >= c.maxEntries && c.order.Len() > 0 {
+		c.removeElemLocked(c.order.Back())
+	}
+	elem := c.order.PushFront(&newAPIStatusCacheItem{key: key, entry: entry})
+	c.items[key] = elem
+}
+
+func (c *boundedNewAPIStatusCache) SweepExpired(now time.Time) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.order == nil {
+		return 0
+	}
+	return c.sweepExpiredLocked(now)
+}
+
+func (c *boundedNewAPIStatusCache) Len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.items)
 }
 
 // upstreamNewAPIResponseIdentity includes the effective route, not just the
@@ -103,11 +408,14 @@ func upstreamNewAPIPublicWalletRoute(a *Account, target upstreamBillingProbeTarg
 // HTTP status, so unknown sites can still try their working billing protocol.
 func (s *UpstreamBillingProbeService) fetchNewAPIBalance(ctx context.Context, a *Account, target upstreamBillingProbeTarget, base string) upstreamBillingProbeHTTPResult {
 	site := upstreamSiteRootURL(base, "/")
-	entry, _ := s.balanceCache.LoadOrStore(site, &upstreamNewAPICachedRead{})
-	cached, ok := entry.(*upstreamNewAPICachedRead)
-	if !ok {
-		return upstreamBillingProbeHTTPResult{failure: "request_failed"}
-	}
+	cacheItem := s.balanceCache.checkout(site, s.currentTime())
+	cached := cacheItem.read
+	defer func() {
+		cached.mu.Lock()
+		nextDeadline := cached.next
+		cached.mu.Unlock()
+		s.balanceCache.checkin(cacheItem, nextDeadline, s.currentTime())
+	}()
 	key := upstreamNewAPIResponseIdentity(a, target, base, false)
 	for {
 		if ctx.Err() != nil {
@@ -193,18 +501,7 @@ func upstreamNewAPIStatusHasEvidence(result upstreamBillingProbeHTTPResult) bool
 func (s *UpstreamBillingProbeService) newAPIStatus(ctx context.Context, a *Account, target upstreamBillingProbeTarget, base string) upstreamBillingProbeHTTPResult {
 	id := upstreamNewAPIResponseIdentity(a, target, base, true)
 	loadCached := func() (upstreamBillingProbeHTTPResult, bool) {
-		raw, ok := s.statusCache.Load(id)
-		if !ok {
-			return upstreamBillingProbeHTTPResult{}, false
-		}
-		entry, ok := raw.(upstreamNewAPIStatusCacheEntry)
-		if !ok {
-			return upstreamBillingProbeHTTPResult{}, false
-		}
-		if !entry.expiresAt.IsZero() && !s.currentTime().Before(entry.expiresAt) {
-			return upstreamBillingProbeHTTPResult{}, false
-		}
-		return entry.result, true
+		return s.statusCache.LoadAt(id, s.currentTime())
 	}
 	if cached, ok := loadCached(); ok {
 		return cached
@@ -221,11 +518,15 @@ func (s *UpstreamBillingProbeService) newAPIStatus(ctx context.Context, a *Accou
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBillingProbeRequestTimeout)
 		defer cancel()
 		result := s.fetchUpstreamProbeBody(fetchCtx, a, public, upstreamSiteRootURL(base, upstreamNewAPIStatusPath), upstreamKindProbeMaxBodyBytes)
-		entry := upstreamNewAPIStatusCacheEntry{result: result}
-		if !upstreamNewAPIStatusHasEvidence(result) {
-			entry.expiresAt = s.currentTime().Add(upstreamNewAPIStatusFailureTTL)
+		now := s.currentTime()
+		entry := upstreamNewAPIStatusCacheEntry{
+			result:    result,
+			expiresAt: now.Add(upstreamNewAPIStatusSuccessTTL),
 		}
-		s.statusCache.Store(id, entry)
+		if !upstreamNewAPIStatusHasEvidence(result) {
+			entry.expiresAt = now.Add(upstreamNewAPIStatusFailureTTL)
+		}
+		s.statusCache.StoreAt(id, entry, now)
 		return result, nil
 	})
 	select {

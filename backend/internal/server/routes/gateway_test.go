@@ -1,10 +1,14 @@
 package routes
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -462,9 +466,37 @@ func TestGatewayRoutesGrokAllowsCLICompatibilityEntrypoints(t *testing.T) {
 		require.NotContains(t, w.Body.String(), "not supported for Grok groups")
 	}
 
-	countTokensRouter := newGatewayRoutesTestRouterWithConfig(&config.Config{
+	grokCountTokensCfg := &config.Config{
+		RunMode: config.RunModeSimple,
 		Gateway: config.GatewayConfig{MaxBodySize: 1024 * 1024},
-	}, service.PlatformGrok)
+	}
+	grokBillingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, grokCountTokensCfg, nil)
+	t.Cleanup(grokBillingCache.Stop)
+	countTokensRouter := gin.New()
+	RegisterGatewayRoutes(
+		countTokensRouter,
+		&handler.Handlers{
+			Gateway:       &handler.GatewayHandler{},
+			OpenAIGateway: handler.NewOpenAIGatewayHandler(nil, service.NewConcurrencyService(nil), grokBillingCache, nil, nil, nil, nil, nil, grokCountTokensCfg),
+			AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
+		},
+		servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			groupID := int64(1)
+			user := &service.User{ID: 1, Status: service.StatusActive, Balance: 100, Concurrency: 2}
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+				ID:      1,
+				UserID:  user.ID,
+				User:    user,
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: service.PlatformGrok, Status: service.StatusActive, Hydrated: true},
+				Status:  service.StatusActive,
+			})
+			c.Set(string(servermiddleware.ContextKeyUser), servermiddleware.AuthSubject{UserID: user.ID, Concurrency: user.Concurrency})
+			c.Next()
+		}),
+		nil, nil, nil, nil, nil,
+		grokCountTokensCfg,
+	)
 	for _, path := range []string{"/v1/messages/count_tokens", "/messages/count_tokens"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"grok","messages":[{"role":"user","content":"hi"}]}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -609,5 +641,231 @@ func TestGatewayRoutesAnthropicPrefixAliases(t *testing.T) {
 			require.Contains(t, w.Body.String(), "not_found_error", "path=%s", path)
 			require.Contains(t, w.Body.String(), "forbidden-model", "path=%s", path)
 		}
+	})
+}
+
+type routesBodyReadCounter struct {
+	reader    io.Reader
+	bytesRead atomic.Int64
+}
+
+func (r *routesBodyReadCounter) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	r.bytesRead.Add(int64(n))
+	return n, err
+}
+
+func (r *routesBodyReadCounter) Close() error { return nil }
+
+func TestGatewayRoutesCountTokensEarlyBodyLimit(t *testing.T) {
+	largeCfg := &config.Config{
+		Gateway: config.GatewayConfig{
+			MaxBodySize:     64 << 20,
+			TextMaxBodySize: 64 << 20,
+		},
+	}
+
+	newAllowlistRouter := func(platform string, allowModel string) *gin.Engine {
+		gin.SetMode(gin.TestMode)
+		router := gin.New()
+		group := allowlistGroup(platform, true, allowModel)
+		RegisterGatewayRoutes(
+			router,
+			&handler.Handlers{
+				Gateway:       &handler.GatewayHandler{},
+				OpenAIGateway: &handler.OpenAIGatewayHandler{},
+				AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
+			},
+			servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+				groupID := group.ID
+				c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+					ID:      1,
+					UserID:  1,
+					GroupID: &groupID,
+					Group:   group,
+					Status:  service.StatusActive,
+				})
+				c.Next()
+			}),
+			nil, nil, nil, nil, nil,
+			largeCfg,
+		)
+		return router
+	}
+
+	t.Run("Grok count_tokens rejects >2MiB declared and chunked bodies before reading full payload", func(t *testing.T) {
+		router := newAllowlistRouter(service.PlatformGrok, "grok-4")
+		oversized := `{"model":"grok-4","messages":[{"role":"user","content":"` + strings.Repeat("G", (2<<20)+512) + `"}]}`
+
+		for _, path := range []string{"/v1/messages/count_tokens", "/messages/count_tokens", "/anthropic/v1/messages/count_tokens"} {
+			counter := &routesBodyReadCounter{reader: strings.NewReader(oversized)}
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.Body = counter
+			req.ContentLength = int64(len(oversized))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusRequestEntityTooLarge, w.Code, "path=%s declared oversized Grok body must be rejected 413 early", path)
+			require.Contains(t, w.Body.String(), `"type":"error"`, "path=%s", path)
+			require.Zero(t, counter.bytesRead.Load(), "path=%s declared oversized Grok body must not be read by pre-read middleware", path)
+		}
+
+		// Chunked body (>3 MiB, ContentLength=-1): MaxBytesReader stops groupModelAllowlist/rejectConflictingFields at 2 MiB.
+		chunkedPayload := `{"model":"grok-4","messages":[{"role":"user","content":"` + strings.Repeat("C", (3<<20)+1024) + `"}]}`
+		chunkedCounter := &routesBodyReadCounter{reader: strings.NewReader(chunkedPayload)}
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", nil)
+		req.Body = chunkedCounter
+		req.ContentLength = -1
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+		require.LessOrEqual(t, chunkedCounter.bytesRead.Load(), routeGrokCountTokensMaxBodySize+(64<<10),
+			"chunked Grok body must stop reading right around the 2MiB cap, not buffer all 3MiB+")
+	})
+
+	t.Run("Anthropic and OpenAI count_tokens allow >2MiB up to 16MiB and reject >16MiB early", func(t *testing.T) {
+		anthropicRouter := newAllowlistRouter(service.PlatformAnthropic, "claude-sonnet-4-5")
+		// 3 MiB Anthropic count_tokens body passes the 16 MiB cap and reaches allowlist (rejected 404 for forbidden model, proving it was NOT blocked with 413).
+		threeMiB := `{"model":"forbidden-model","messages":[{"role":"user","content":"` + strings.Repeat("A", 3<<20) + `"}]}`
+		reqOK := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(threeMiB))
+		reqOK.Header.Set("Content-Type", "application/json")
+		wOK := httptest.NewRecorder()
+		anthropicRouter.ServeHTTP(wOK, reqOK)
+		require.Equal(t, http.StatusNotFound, wOK.Code, "3MiB Anthropic count_tokens must pass the 16MiB early limit")
+
+		// >16 MiB declared Anthropic count_tokens rejected 413 with 0 bytes read.
+		counterAnthropic := &routesBodyReadCounter{reader: strings.NewReader(`{}`)}
+		reqBigAnthropic := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", nil)
+		reqBigAnthropic.Body = counterAnthropic
+		reqBigAnthropic.ContentLength = routeCountTokensMaxBodySize + 1
+		reqBigAnthropic.Header.Set("Content-Type", "application/json")
+		wBigAnthropic := httptest.NewRecorder()
+		anthropicRouter.ServeHTTP(wBigAnthropic, reqBigAnthropic)
+		require.Equal(t, http.StatusRequestEntityTooLarge, wBigAnthropic.Code)
+		require.Contains(t, wBigAnthropic.Body.String(), `"type":"error"`)
+		require.Zero(t, counterAnthropic.bytesRead.Load())
+
+		// >16 MiB declared OpenAI /v1/responses/input_tokens rejected 413 with OpenAI envelope and 0 bytes read.
+		openaiRouter := newAllowlistRouter(service.PlatformOpenAI, "gpt-5.4")
+		counterOpenAI := &routesBodyReadCounter{reader: strings.NewReader(`{}`)}
+		reqBigOpenAI := httptest.NewRequest(http.MethodPost, "/v1/responses/input_tokens", nil)
+		reqBigOpenAI.Body = counterOpenAI
+		reqBigOpenAI.ContentLength = routeCountTokensMaxBodySize + 1
+		reqBigOpenAI.Header.Set("Content-Type", "application/json")
+		wBigOpenAI := httptest.NewRecorder()
+		openaiRouter.ServeHTTP(wBigOpenAI, reqBigOpenAI)
+		require.Equal(t, http.StatusRequestEntityTooLarge, wBigOpenAI.Code)
+		require.NotContains(t, wBigOpenAI.Body.String(), `"type":"error"`)
+		require.Contains(t, wBigOpenAI.Body.String(), `"invalid_request_error"`)
+		require.Zero(t, counterOpenAI.bytesRead.Load())
+	})
+
+	t.Run("gzip-compressed payloads honor per-route decompressed limits (1MiB Grok allowed, 3MiB/32MiB Grok & 20MiB Anthropic/OpenAI rejected 413)", func(t *testing.T) {
+		gzipBytes := func(t *testing.T, raw string) []byte {
+			t.Helper()
+			var buf bytes.Buffer
+			gw := gzip.NewWriter(&buf)
+			_, err := gw.Write([]byte(raw))
+			require.NoError(t, err)
+			require.NoError(t, gw.Close())
+			return buf.Bytes()
+		}
+
+		// Build a full Grok count_tokens router with real GrokCountTokens handler + billing cache.
+		grokCfg := &config.Config{
+			RunMode: config.RunModeSimple,
+			Gateway: config.GatewayConfig{MaxBodySize: 64 << 20, TextMaxBodySize: 64 << 20},
+		}
+		grokBilling := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, grokCfg, nil)
+		t.Cleanup(grokBilling.Stop)
+		grokRouter := gin.New()
+		RegisterGatewayRoutes(
+			grokRouter,
+			&handler.Handlers{
+				Gateway:       &handler.GatewayHandler{},
+				OpenAIGateway: handler.NewOpenAIGatewayHandler(nil, service.NewConcurrencyService(nil), grokBilling, nil, nil, nil, nil, nil, grokCfg),
+				AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
+			},
+			servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+				groupID := int64(1)
+				user := &service.User{ID: 1, Status: service.StatusActive, Balance: 100, Concurrency: 2}
+				c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+					ID:      1,
+					UserID:  user.ID,
+					User:    user,
+					GroupID: &groupID,
+					Group:   &service.Group{ID: groupID, Platform: service.PlatformGrok, Status: service.StatusActive, Hydrated: true},
+					Status:  service.StatusActive,
+				})
+				c.Set(string(servermiddleware.ContextKeyUser), servermiddleware.AuthSubject{UserID: user.ID, Concurrency: user.Concurrency})
+				c.Next()
+			}),
+			nil, nil, nil, nil, nil,
+			grokCfg,
+		)
+
+		// 1. Legitimate 1 MiB gzip-compressed Grok count_tokens payload succeeds (200).
+		oneMiBJSON := `{"model":"grok-4","messages":[{"role":"user","content":"` + strings.Repeat("a", 1<<20) + `"}]}`
+		oneMiBGz := gzipBytes(t, oneMiBJSON)
+		require.Less(t, len(oneMiBGz), 64<<10, "sanity check: 1MiB compresses tiny")
+		req1 := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(oneMiBGz))
+		req1.Header.Set("Content-Type", "application/json")
+		req1.Header.Set("Content-Encoding", "gzip")
+		w1 := httptest.NewRecorder()
+		grokRouter.ServeHTTP(w1, req1)
+		require.Equal(t, http.StatusOK, w1.Code, "1MiB gzip Grok count_tokens must be allowed")
+		require.Contains(t, w1.Body.String(), `"input_tokens"`)
+
+		// 2. 3 MiB and 32 MiB gzip bombs (small wire size, > 2 MiB decompressed) rejected 413 on Grok both without and with allowlist.
+		for _, size := range []int{3 << 20, 32 << 20} {
+			bombJSON := `{"model":"grok-4","messages":[{"role":"user","content":"` + strings.Repeat("Z", size) + `"}]}`
+			bombGz := gzipBytes(t, bombJSON)
+			require.Less(t, len(bombGz), 256<<10, "gzip bomb must fit well under compressed 2MiB cap")
+
+			reqNoAllow := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(bombGz))
+			reqNoAllow.Header.Set("Content-Type", "application/json")
+			reqNoAllow.Header.Set("Content-Encoding", "gzip")
+			wNoAllow := httptest.NewRecorder()
+			grokRouter.ServeHTTP(wNoAllow, reqNoAllow)
+			require.Equal(t, http.StatusRequestEntityTooLarge, wNoAllow.Code, "size=%d gzip bomb must be rejected 413 before handler", size)
+			require.Contains(t, wNoAllow.Body.String(), `"type":"error"`)
+
+			allowRouter := newAllowlistRouter(service.PlatformGrok, "grok-4")
+			reqAllow := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(bombGz))
+			reqAllow.Header.Set("Content-Type", "application/json")
+			reqAllow.Header.Set("Content-Encoding", "gzip")
+			wAllow := httptest.NewRecorder()
+			allowRouter.ServeHTTP(wAllow, reqAllow)
+			require.Equal(t, http.StatusRequestEntityTooLarge, wAllow.Code, "size=%d gzip bomb must be rejected 413 in groupModelAllowlist", size)
+		}
+
+		// 3. 3 MiB gzip on Anthropic passes 16 MiB limit (reaches allowlist 404), while 20 MiB gzip bomb is rejected 413 on Anthropic & OpenAI.
+		anthropicRouter := newAllowlistRouter(service.PlatformAnthropic, "claude-sonnet-4-5")
+		threeMiBGz := gzipBytes(t, `{"model":"forbidden-model","messages":[{"role":"user","content":"`+strings.Repeat("A", 3<<20)+`"}]}`)
+		req3 := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(threeMiBGz))
+		req3.Header.Set("Content-Type", "application/json")
+		req3.Header.Set("Content-Encoding", "gzip")
+		w3 := httptest.NewRecorder()
+		anthropicRouter.ServeHTTP(w3, req3)
+		require.Equal(t, http.StatusNotFound, w3.Code, "3MiB gzip Anthropic count_tokens must pass 16MiB decompressed limit")
+
+		twentyMiBGz := gzipBytes(t, `{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"`+strings.Repeat("B", 20<<20)+`"}]}`)
+		req20A := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(twentyMiBGz))
+		req20A.Header.Set("Content-Type", "application/json")
+		req20A.Header.Set("Content-Encoding", "gzip")
+		w20A := httptest.NewRecorder()
+		anthropicRouter.ServeHTTP(w20A, req20A)
+		require.Equal(t, http.StatusRequestEntityTooLarge, w20A.Code, "20MiB gzip Anthropic count_tokens must be rejected 413")
+
+		openaiRouter := newAllowlistRouter(service.PlatformOpenAI, "gpt-5.4")
+		req20O := httptest.NewRequest(http.MethodPost, "/v1/responses/input_tokens", bytes.NewReader(twentyMiBGz))
+		req20O.Header.Set("Content-Type", "application/json")
+		req20O.Header.Set("Content-Encoding", "gzip")
+		w20O := httptest.NewRecorder()
+		openaiRouter.ServeHTTP(w20O, req20O)
+		require.Equal(t, http.StatusRequestEntityTooLarge, w20O.Code, "20MiB gzip OpenAI input_tokens must be rejected 413")
 	})
 }

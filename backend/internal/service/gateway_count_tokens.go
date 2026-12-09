@@ -246,10 +246,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			return nil
 		}
 
-		// 标记账号状态（429/529等）
-		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
-		}
+		// Do NOT call rateLimitService.HandleUpstreamError here: unbilled
+		// count_tokens probes must never cool down or disable shared pool
+		// accounts and disrupt paid generation traffic.
 		upstreamDetail := ""
 		if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 			maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -366,9 +365,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 			return nil
 		}
 
-		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
-		}
+		// Do NOT call rateLimitService.HandleUpstreamError here: unbilled
+		// count_tokens probes must never poison shared account cooldown or
+		// error state for paid requests.
 
 		upstreamDetail := ""
 		if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {

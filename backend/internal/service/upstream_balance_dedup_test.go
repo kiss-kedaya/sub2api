@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1243,4 +1244,461 @@ func TestUpstreamBillingProbeSiteGateDoesNotStarveOtherHosts(t *testing.T) {
 	for range 4 {
 		<-doneA
 	}
+}
+
+func TestBoundedSharedBalanceCache_CapacityLRUExpiryAndRace(t *testing.T) {
+	t.Run("enforces maxEntries with LRU eviction", func(t *testing.T) {
+		cache := &boundedSharedBalanceCache{maxEntries: 3, maxTTL: time.Hour}
+		base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+		cache.StoreAt("k1", upstreamBalanceSharedEntry{donorAccountID: 1, observedAt: base}, base)
+		cache.StoreAt("k2", upstreamBalanceSharedEntry{donorAccountID: 2, observedAt: base}, base)
+		cache.StoreAt("k3", upstreamBalanceSharedEntry{donorAccountID: 3, observedAt: base}, base)
+		require.Equal(t, 3, cache.Len())
+
+		// Touch k1 so k2 becomes the least-recently-used entry.
+		got, ok := cache.LoadAt("k1", base.Add(time.Minute))
+		require.True(t, ok)
+		require.EqualValues(t, 1, got.donorAccountID)
+
+		// Inserting k4 must evict k2 and keep k1, k3, k4.
+		cache.StoreAt("k4", upstreamBalanceSharedEntry{donorAccountID: 4, observedAt: base}, base.Add(2*time.Minute))
+		require.Equal(t, 3, cache.Len())
+		_, ok = cache.LoadAt("k2", base.Add(2*time.Minute))
+		require.False(t, ok, "LRU key k2 must be evicted at capacity")
+		_, ok = cache.LoadAt("k1", base.Add(2*time.Minute))
+		require.True(t, ok, "recently touched k1 must survive eviction")
+		_, ok = cache.LoadAt("k3", base.Add(2*time.Minute))
+		require.True(t, ok)
+		_, ok = cache.LoadAt("k4", base.Add(2*time.Minute))
+		require.True(t, ok)
+	})
+
+	t.Run("expires entries by TTL and supports donor account invalidation", func(t *testing.T) {
+		cache := &boundedSharedBalanceCache{maxEntries: 8, maxTTL: 10 * time.Minute}
+		base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+		cache.StoreAt("old-a", upstreamBalanceSharedEntry{donorAccountID: 10, observedAt: base}, base)
+		cache.StoreAt("old-b", upstreamBalanceSharedEntry{donorAccountID: 11, observedAt: base}, base)
+		cache.StoreAt("fresh-c", upstreamBalanceSharedEntry{donorAccountID: 10, observedAt: base.Add(6 * time.Minute)}, base.Add(6*time.Minute))
+
+		// At +11m, old-a and old-b are expired while fresh-c is still valid.
+		_, ok := cache.LoadAt("old-a", base.Add(11*time.Minute))
+		require.False(t, ok, "expired entry must be lazily evicted on LoadAt")
+		swept := cache.SweepExpired(base.Add(11 * time.Minute))
+		require.Equal(t, 1, swept, "SweepExpired must reclaim remaining expired entry old-b")
+		require.Equal(t, 1, cache.Len())
+
+		// Donor invalidation clears entries donated by account 10.
+		removed := cache.DeleteByDonorAccountID(10)
+		require.Equal(t, 1, removed)
+		require.Zero(t, cache.Len())
+	})
+
+	t.Run("UpstreamBillingProbeService.InvalidateAccountCache clears both dedup caches", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{now: func() time.Time { return now }}
+		svc.sameKeyBalanceCache.StoreAt("exact-1", upstreamBalanceSharedEntry{donorAccountID: 77, observedAt: now}, now)
+		svc.sameKeyBalanceCache.StoreAt("exact-2", upstreamBalanceSharedEntry{donorAccountID: 88, observedAt: now}, now)
+		svc.sharedWalletCache.StoreAt("wallet-1", upstreamBalanceSharedEntry{donorAccountID: 77, observedAt: now}, now)
+		svc.sharedWalletCache.StoreAt("wallet-2", upstreamBalanceSharedEntry{donorAccountID: 88, observedAt: now}, now)
+
+		svc.InvalidateAccountCache(77)
+
+		require.Equal(t, 1, svc.sameKeyBalanceCache.Len())
+		require.Equal(t, 1, svc.sharedWalletCache.Len())
+		_, ok := svc.sameKeyBalanceCache.LoadAt("exact-1", now)
+		require.False(t, ok)
+		_, ok = svc.sharedWalletCache.LoadAt("wallet-1", now)
+		require.False(t, ok)
+		_, ok = svc.sameKeyBalanceCache.LoadAt("exact-2", now)
+		require.True(t, ok)
+		_, ok = svc.sharedWalletCache.LoadAt("wallet-2", now)
+		require.True(t, ok)
+	})
+
+	t.Run("concurrent stress stays bounded and race-free", func(t *testing.T) {
+		cache := &boundedSharedBalanceCache{maxEntries: 64, maxTTL: 5 * time.Minute}
+		base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 200 {
+					now := base.Add(time.Duration(i) * time.Second)
+					key := fmt.Sprintf("subsite:%d:key:%d", worker, i)
+					cache.StoreAt(key, upstreamBalanceSharedEntry{
+						donorAccountID: int64(worker*1000 + i),
+						observedAt:     now,
+					}, now)
+					_, _ = cache.LoadAt(key, now)
+					if i%17 == 0 {
+						cache.DeleteByDonorAccountID(int64(worker*1000 + i))
+					}
+					if i%29 == 0 {
+						cache.SweepExpired(now.Add(10 * time.Minute))
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		require.LessOrEqual(t, cache.Len(), 64)
+	})
+}
+
+func TestBoundedSiteGatePool_RefCountEvictionTTLAndRace(t *testing.T) {
+	t.Run("caps idle gates at maxEntries and reclaims expired idle entries", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{
+			siteGates: boundedSiteGatePool{maxEntries: 4, idleTTL: 10 * time.Minute},
+			now:       func() time.Time { return now },
+		}
+
+		for i := range 20 {
+			rel, _, ok := svc.acquireSiteGate(context.Background(), fmt.Sprintf("https://rot-%d.example.invalid", i))
+			require.True(t, ok)
+			rel()
+		}
+		require.LessOrEqual(t, svc.siteGates.Len(), 4, "rotating URLs must never grow siteGates past maxEntries")
+
+		now = now.Add(15 * time.Minute)
+		swept := svc.siteGates.SweepIdle(now)
+		require.Equal(t, 4, swept)
+		require.Zero(t, svc.siteGates.Len(), "idle gates past idleTTL must be reclaimed")
+	})
+
+	t.Run("active burst never evicts held gate and reclaims immediately on release", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{
+			siteGates: boundedSiteGatePool{maxEntries: 2, idleTTL: 10 * time.Minute},
+			now:       func() time.Time { return now },
+		}
+
+		// Hold 4 distinct active sites simultaneously (> maxEntries=2).
+		releases := make([]func(), 0, 4)
+		for i := range 4 {
+			rel, _, ok := svc.acquireSiteGate(context.Background(), fmt.Sprintf("https://active-%d.example.invalid", i))
+			require.True(t, ok)
+			releases = append(releases, rel)
+		}
+		require.Equal(t, 4, svc.siteGates.Len(), "active gates must not be evicted while held")
+
+		// Contending on active-0 must still serialize against the held gate!
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		defer cancel()
+		_, waited, ok := svc.acquireSiteGate(cancelCtx, "https://active-0.example.invalid")
+		require.False(t, ok, "contending on an active gate must block until released or canceled")
+		require.True(t, waited)
+
+		// Releasing all 4 active gates brings total retained entries back down to <= maxEntries (2).
+		for _, rel := range releases {
+			rel()
+		}
+		require.LessOrEqual(t, svc.siteGates.Len(), 2, "excess active gates must be reclaimed once idle")
+	})
+
+	t.Run("concurrent rotation and same-host contention stay serialized and race-free", func(t *testing.T) {
+		svc := &UpstreamBillingProbeService{
+			siteGates: boundedSiteGatePool{maxEntries: 16, idleTTL: 5 * time.Minute},
+		}
+		var hotActive atomic.Int32
+		var hotMax atomic.Int32
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 60 {
+					var site string
+					if i%3 == 0 {
+						site = "https://hot-relay.example.invalid"
+					} else {
+						site = fmt.Sprintf("https://churn-%d-%d.example.invalid", worker, i)
+					}
+					rel, _, ok := svc.acquireSiteGate(context.Background(), site)
+					require.True(t, ok)
+					if site == "https://hot-relay.example.invalid" {
+						cur := hotActive.Add(1)
+						for {
+							prev := hotMax.Load()
+							if cur <= prev || hotMax.CompareAndSwap(prev, cur) {
+								break
+							}
+						}
+						time.Sleep(100 * time.Microsecond)
+						hotActive.Add(-1)
+					}
+					rel()
+					// Verify double-release is safe no-op.
+					rel()
+				}
+			}()
+		}
+		wg.Wait()
+		require.EqualValues(t, 1, hotMax.Load(), "hot site must never allow concurrent execution even under heavy site gate churn")
+		require.LessOrEqual(t, svc.siteGates.Len(), 16)
+	})
+}
+
+type hookUpstreamBillingProbeAccountRepo struct {
+	*upstreamBillingProbeAccountRepo
+	updateErr       error
+	onUpdateAttempt func(account *Account)
+}
+
+func (r *hookUpstreamBillingProbeAccountRepo) UpdateUpstreamBillingProbeSnapshot(
+	ctx context.Context,
+	account *Account,
+	snapshot *UpstreamBillingProbeSnapshot,
+	rateMultiplier *float64,
+) error {
+	if r.onUpdateAttempt != nil {
+		r.onUpdateAttempt(account)
+	}
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	return r.upstreamBillingProbeAccountRepo.UpdateUpstreamBillingProbeSnapshot(ctx, account, snapshot, rateMultiplier)
+}
+
+func TestUpstreamBalanceSharedCache_PublishAfterPersistAndInvalidationGuard(t *testing.T) {
+	prevStagger := upstreamSameHostProbeStaggerDelay
+	upstreamSameHostProbeStaggerDelay = 0
+	t.Cleanup(func() { upstreamSameHostProbeStaggerDelay = prevStagger })
+
+	billingBody := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1.0,"resolved_rate_multiplier":1.0,"peak_rate_enabled":false,"effective_rate_multiplier":1.0,"observed_at":"2026-12-09T00:00:00Z"}`
+	usageBody := `{"isValid":true,"mode":"unrestricted","remaining":55.0,"balance":55.0,"unit":"USD"}`
+
+	t.Run("updateSnapshot failure does not publish donor balance into shared caches", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC)
+		donor := &Account{
+			ID: 50901, Name: "donor-fail-persist", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-fail-persist-key", "base_url": "https://persist-guard.example.invalid/v1"},
+			Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+		}
+		baseRepo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{donor.ID: donor}}
+		repo := &hookUpstreamBillingProbeAccountRepo{
+			upstreamBillingProbeAccountRepo: baseRepo,
+			updateErr:                       errors.New("simulated snapshot persist error"),
+		}
+		settingsRepo := &upstreamBillingProbeSettingRepo{values: map[string]string{
+			SettingKeyUpstreamBillingProbeSettings: `{"enabled":true,"interval_minutes":30,"balance_interval_minutes":30}`,
+		}}
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			switch req.URL.Path {
+			case "/v1/sub2api/billing":
+				return 200, nil, billingBody
+			case upstreamBalanceProbePath:
+				return 200, nil, usageBody
+			default:
+				return 404, nil, `{}`
+			}
+		}}
+		svc := newUpstreamBillingProbeTestService(repo, transport, settingsRepo)
+		svc.now = func() time.Time { return now }
+
+		_, err := svc.ProbeAccount(context.Background(), donor.ID)
+		require.ErrorContains(t, err, "simulated snapshot persist error")
+		require.Zero(t, svc.sameKeyBalanceCache.Len(), "failed snapshot persist must not publish into sameKeyBalanceCache")
+		require.Zero(t, svc.sharedWalletCache.Len(), "failed snapshot persist must not publish into sharedWalletCache")
+	})
+
+	t.Run("InvalidateAccountCache during in-flight probe blocks stale cache repopulation", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 13, 30, 0, 0, time.UTC)
+		donor := &Account{
+			ID: 50902, Name: "donor-inflight-inv", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-inflight-inv-key", "base_url": "https://inflight-guard.example.invalid/v1"},
+			Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+		}
+		baseRepo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{donor.ID: donor}}
+		var svc *UpstreamBillingProbeService
+		repo := &hookUpstreamBillingProbeAccountRepo{
+			upstreamBillingProbeAccountRepo: baseRepo,
+			onUpdateAttempt: func(account *Account) {
+				// Simulate an account credential edit/delete invalidation landing while the probe is in flight.
+				svc.InvalidateAccountCache(account.ID)
+			},
+		}
+		settingsRepo := &upstreamBillingProbeSettingRepo{values: map[string]string{
+			SettingKeyUpstreamBillingProbeSettings: `{"enabled":true,"interval_minutes":30,"balance_interval_minutes":30}`,
+		}}
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			switch req.URL.Path {
+			case "/v1/sub2api/billing":
+				return 200, nil, billingBody
+			case upstreamBalanceProbePath:
+				return 200, nil, usageBody
+			default:
+				return 404, nil, `{}`
+			}
+		}}
+		svc = newUpstreamBillingProbeTestService(repo, transport, settingsRepo)
+		svc.now = func() time.Time { return now }
+
+		snap, err := svc.ProbeAccount(context.Background(), donor.ID)
+		require.NoError(t, err)
+		require.NotNil(t, snap)
+		require.Zero(t, svc.sameKeyBalanceCache.Len(), "in-flight invalidation must stop probe from repopulating sameKeyBalanceCache")
+		require.Zero(t, svc.sharedWalletCache.Len(), "in-flight invalidation must stop probe from repopulating sharedWalletCache")
+
+		// A fresh subsequent probe without invalidation publishes normally.
+		repo.onUpdateAttempt = nil
+		now = now.Add(35 * time.Minute)
+		_, err = svc.ProbeAccount(context.Background(), donor.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, svc.sameKeyBalanceCache.Len(), "subsequent probe after invalidation must publish normally")
+	})
+
+	t.Run("boundedAccountInvalidationTracker enforces capacity with conservative watermark and stays race-free", func(t *testing.T) {
+		tracker := &boundedAccountInvalidationTracker{maxEntries: 2}
+		start0 := tracker.SnapshotSeq()
+		tracker.Record(101)
+		tracker.Record(102)
+		startBeforeEvict := tracker.SnapshotSeq()
+		// Account 103 evicts 101 -> evictedWatermark advances to 101's seq (> start0, < startBeforeEvict).
+		tracker.Record(103)
+
+		require.True(t, tracker.InvalidatedSince(101, start0), "evicted account invalidated after start0 must stay conservative")
+		require.False(t, tracker.InvalidatedSince(999, startBeforeEvict), "unrelated account started after evictedWatermark must not false-positive")
+		require.True(t, tracker.InvalidatedSince(103, startBeforeEvict))
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 200 {
+					seq := tracker.SnapshotSeq()
+					id := int64(worker*100 + i%15 + 1)
+					tracker.Record(id)
+					_ = tracker.InvalidatedSince(id, seq)
+				}
+			}()
+		}
+		wg.Wait()
+	})
+}
+
+func TestBoundedNewAPIBalanceAndStatusCaches_BoundsPacingTTLAndRace(t *testing.T) {
+	t.Run("boundedNewAPIBalanceCache preserves active reads and unexpired pacing deadlines then evicts idle entries", func(t *testing.T) {
+		base := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+		cache := &boundedNewAPIBalanceCache{maxEntries: 2, idleTTL: 10 * time.Minute}
+
+		// 1. Site A has an active in-flight ref; Site B has an unexpired pacing deadline; Site C & D arrive.
+		itemA := cache.checkout("https://site-a.example.invalid", base)
+		itemB := cache.checkout("https://site-b.example.invalid", base)
+		cache.checkin(itemB, base.Add(2*time.Minute), base)
+
+		itemC := cache.checkout("https://site-c.example.invalid", base.Add(10*time.Second))
+		cache.checkin(itemC, base.Add(2*time.Minute), base.Add(10*time.Second))
+
+		// Neither A (refs=1) nor B (pacing until +2m) may be evicted while active/pacing!
+		require.Equal(t, 3, cache.Len())
+		_, okA := cache.Load("https://site-a.example.invalid")
+		_, okB := cache.Load("https://site-b.example.invalid")
+		require.True(t, okA, "in-flight entry must not be evicted")
+		require.True(t, okB, "entry within active pacing deadline must not be evicted")
+
+		// Release A with an already-elapsed deadline, advance past +2m pacing deadline -> new checkout evicts LRU evictable entries down to cap.
+		cache.checkin(itemA, base.Add(30*time.Second), base.Add(3*time.Minute))
+		itemD := cache.checkout("https://site-d.example.invalid", base.Add(3*time.Minute))
+		cache.checkin(itemD, base.Add(4*time.Minute), base.Add(3*time.Minute))
+		require.LessOrEqual(t, cache.Len(), 2, "once pacing deadlines expire, cache must evict down to maxEntries")
+
+		// Advance past idleTTL -> SweepExpired physically removes remaining idle entries.
+		removed := cache.SweepExpired(base.Add(20 * time.Minute))
+		require.Equal(t, 2, removed)
+		require.Zero(t, cache.Len())
+	})
+
+	t.Run("boundedNewAPIStatusCache enforces maxEntries LRU and physically cleans expired entries", func(t *testing.T) {
+		base := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+		cache := &boundedNewAPIStatusCache{maxEntries: 2}
+
+		var k1, k2, k3 [32]byte
+		k1[0], k2[0], k3[0] = 1, 2, 3
+
+		cache.StoreAt(k1, upstreamNewAPIStatusCacheEntry{
+			result:    upstreamBillingProbeHTTPResult{statusCode: 200, body: []byte("ok-1")},
+			expiresAt: base.Add(upstreamNewAPIStatusSuccessTTL),
+		}, base)
+		cache.StoreAt(k2, upstreamNewAPIStatusCacheEntry{
+			result:    upstreamBillingProbeHTTPResult{statusCode: 500},
+			expiresAt: base.Add(upstreamNewAPIStatusFailureTTL),
+		}, base)
+		// Touch k1 so k2 is LRU.
+		got, ok := cache.LoadAt(k1, base.Add(time.Minute))
+		require.True(t, ok)
+		require.Equal(t, 200, got.statusCode)
+
+		// Inserting k3 evicts LRU k2.
+		cache.StoreAt(k3, upstreamNewAPIStatusCacheEntry{
+			result:    upstreamBillingProbeHTTPResult{statusCode: 502},
+			expiresAt: base.Add(upstreamNewAPIStatusFailureTTL),
+		}, base.Add(time.Minute))
+		require.Equal(t, 2, cache.Len())
+		_, ok = cache.LoadAt(k2, base.Add(time.Minute))
+		require.False(t, ok, "LRU k2 must be evicted at capacity")
+
+		// At +6m, k3 (5m failure TTL) expires and is physically removed on LoadAt; k1 (24h success TTL) stays.
+		_, ok = cache.LoadAt(k3, base.Add(6*time.Minute))
+		require.False(t, ok, "expired status entry must miss and be physically deleted")
+		require.Equal(t, 1, cache.Len())
+
+		// At +25h, k1 expires and SweepExpired physically removes it.
+		swept := cache.SweepExpired(base.Add(25 * time.Hour))
+		require.Equal(t, 1, swept)
+		require.Zero(t, cache.Len())
+	})
+
+	t.Run("sweepDedupCaches and InvalidateAccountCache sweep balanceCache and statusCache under -race", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+		svc := &UpstreamBillingProbeService{
+			balanceCache: boundedNewAPIBalanceCache{maxEntries: 16, idleTTL: 5 * time.Minute},
+			statusCache:  boundedNewAPIStatusCache{maxEntries: 16},
+			now:          func() time.Time { return now },
+		}
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 100 {
+					site := fmt.Sprintf("https://rot-newapi-%d-%d.example.invalid", worker, i%25)
+					tNow := now.Add(time.Duration(i) * time.Second)
+					item := svc.balanceCache.checkout(site, tNow)
+					svc.balanceCache.checkin(item, tNow.Add(time.Second), tNow)
+
+					var statusKey [32]byte
+					statusKey[0] = byte(worker)
+					statusKey[1] = byte(i % 25)
+					svc.statusCache.StoreAt(statusKey, upstreamNewAPIStatusCacheEntry{
+						result:    upstreamBillingProbeHTTPResult{statusCode: 200},
+						expiresAt: tNow.Add(time.Minute),
+					}, tNow)
+					_, _ = svc.statusCache.LoadAt(statusKey, tNow)
+					if i%19 == 0 {
+						svc.InvalidateAccountCache(int64(worker + 1))
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		require.LessOrEqual(t, svc.statusCache.Len(), 16)
+		// After advancing past idleTTL and failure/success TTLs, sweep reclaims all entries.
+		svc.sweepDedupCaches(now.Add(2 * time.Hour))
+		require.Zero(t, svc.balanceCache.Len())
+		require.Zero(t, svc.statusCache.Len())
+	})
 }

@@ -2897,7 +2897,7 @@ func (h *GatewayHandler) errorResponseWithCode(c *gin.Context, status int, errTy
 
 // CountTokens handles token counting endpoint
 // POST /v1/messages/count_tokens
-// 特点：校验订阅/余额，但不计算并发、不记录使用量
+// 特点：校验订阅/余额与用户/账号并发槽、限制请求体上限、不记录使用量
 func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	// 从context获取apiKey和user（ApiKeyAuth中间件已设置）
 	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
@@ -2905,30 +2905,30 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-
-	keyRelease, keyErr := h.concurrencyHelper.AcquireAPIKeySlot(c.Request.Context(), apiKey.ID, apiKey.ConcurrencyLimit)
-	if keyErr != nil {
-		h.handleConcurrencyError(c, keyErr, "API key", false)
-		return
-	}
-	if keyRelease != nil {
-		defer keyRelease()
-	}
-	_, ok = middleware2.GetAuthSubjectFromContext(c)
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "User context not found")
 		return
 	}
+
+	userRelease, slotErr := acquireCountTokensUserSlot(c, h.concurrencyHelper, subject)
+	if slotErr != nil {
+		h.handleConcurrencyError(c, slotErr, "user", false)
+		return
+	}
+	defer userRelease()
+
 	reqLog := requestLogger(
 		c,
 		"handler.gateway.count_tokens",
+		zap.Int64("user_id", subject.UserID),
 		zap.Int64("api_key_id", apiKey.ID),
 		zap.Any("group_id", apiKey.GroupID),
 	)
 	defer h.maybeLogCompatibilityFallbackMetrics(reqLog)
 
-	// 读取请求体
-	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
+	// 读取请求体（受 count_tokens 请求体大小上限保护）
+	body, err := readCountTokensRequestBody(c, h.cfg, countTokensMaxBodySize)
 	if err != nil {
 		if handleRequestBodyReadError(c, reqLog, err) {
 			return
@@ -2980,7 +2980,6 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 
 	// 校验 billing eligibility（订阅/余额）
-	// 【注意】不计算并发，但需要校验订阅/余额
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
@@ -3006,8 +3005,20 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 
 	// 选择支持该模型的账号；透传原始模型供 billing_model_source=requested 的渠道限制校验使用。
+	// 若首选账号并发槽已满，排除后有界重试候选池中其余空闲账号，避免因单账号忙误拒 count_tokens。
 	selectCtx := service.WithChannelPricingRequestedModel(c.Request.Context(), parsedReq.Model)
-	account, err := h.gatewayService.SelectAccountForModel(selectCtx, apiKey.GroupID, sessionHash, routingModel)
+	account, accountRelease, err, accErr := selectAndAcquireCountTokensAccount(
+		c,
+		h.concurrencyHelper,
+		countTokensMaxBusyAccountAttempts,
+		func(excludedIDs map[int64]struct{}) (*service.Account, error) {
+			return h.gatewayService.SelectAccountForModelWithExclusions(selectCtx, apiKey.GroupID, sessionHash, routingModel, excludedIDs)
+		},
+	)
+	if accErr != nil {
+		h.handleConcurrencyError(c, accErr, "account", false)
+		return
+	}
 	if err != nil {
 		reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
 		cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, parsedReq.Model, service.PlatformAnthropic)
@@ -3025,6 +3036,8 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 		h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
 		return
 	}
+	defer accountRelease()
+
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 
 	if channelMapping.Mapped && routingModel != parsedReq.Model {

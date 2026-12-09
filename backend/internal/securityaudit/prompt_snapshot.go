@@ -51,9 +51,11 @@ func extractPromptSnapshot(req Request, latestTurnOnly bool) (PromptSnapshot, er
 		return PromptSnapshot{}, errors.New("prompt audit request JSON is invalid")
 	}
 	extracted := extractProtocolSegments(req.Protocol, document)
-	segments := normalizeSegmentsLatestUserFirst(extracted)
+	var segments []string
 	if latestTurnOnly {
 		segments = blockingSegmentsLatestUserAndPreviousOutput(extracted)
+	} else {
+		segments = normalizeSegmentsLatestUserFirst(extracted)
 	}
 	if len(segments) == 0 {
 		return PromptSnapshot{}, ErrNoPromptText
@@ -550,23 +552,71 @@ func contentTexts(value any) []string {
 	return nil
 }
 
+func trimNonEmptyPromptSegments(values []promptSegment) []promptSegment {
+	candidates := make([]promptSegment, 0, len(values))
+	for _, value := range values {
+		value.text = strings.TrimSpace(value.text)
+		if value.text != "" {
+			candidates = append(candidates, value)
+		}
+	}
+	return candidates
+}
+
+// normalizeSegmentsLatestUserFirst normalizes all segments under one shared
+// per-request inline image decode budget while spending budget on the priority
+// (latest user) segment(s) first, so historical turns carrying many images
+// cannot starve verification of the latest user turn's screenshots.
 func normalizeSegmentsLatestUserFirst(values []promptSegment) []string {
-	normalized := normalizedPromptSegments(values)
-	if len(normalized) == 0 {
+	candidates := trimNonEmptyPromptSegments(values)
+	if len(candidates) == 0 {
 		return nil
 	}
-	priorityIndex := len(normalized) - 1
-	for index := len(normalized) - 1; index >= 0; index-- {
-		if isUserSegment(normalized[index]) {
+	priorityIndex := len(candidates) - 1
+	for index := len(candidates) - 1; index >= 0; index-- {
+		if isUserSegment(candidates[index]) {
 			priorityIndex = index
 			break
 		}
 	}
-	result := make([]string, 0, len(normalized))
-	result = append(result, normalized[priorityIndex].text)
-	for index, segment := range normalized {
-		if index != priorityIndex {
-			result = append(result, segment.text)
+	latestUserStart := latestUserSegmentStart(candidates)
+	latestUserEnd := latestUserStart
+	if latestUserStart >= 0 {
+		for latestUserEnd < len(candidates) && isUserSegment(candidates[latestUserEnd]) {
+			latestUserEnd++
+		}
+	}
+
+	budget := newInlineImageDecodeBudget()
+	sanitized := make([]string, len(candidates))
+	done := make([]bool, len(candidates))
+	normalizeIdx := func(index int) {
+		if done[index] {
+			return
+		}
+		done[index] = true
+		sanitized[index] = sanitizePromptAuditTextWithBudget(candidates[index].text, budget)
+	}
+
+	// Spend shared image decode budget on the priority segment (and any sibling
+	// segments of the latest user turn) first.
+	normalizeIdx(priorityIndex)
+	if latestUserStart >= 0 {
+		for index := latestUserStart; index < latestUserEnd; index++ {
+			normalizeIdx(index)
+		}
+	}
+	for index := range candidates {
+		normalizeIdx(index)
+	}
+
+	result := make([]string, 0, len(candidates))
+	if sanitized[priorityIndex] != "" {
+		result = append(result, sanitized[priorityIndex])
+	}
+	for index, text := range sanitized {
+		if index != priorityIndex && text != "" {
+			result = append(result, text)
 		}
 	}
 	return result
@@ -577,61 +627,68 @@ func normalizeSegmentsLatestUserFirst(values []promptSegment) []string {
 // deliberately opt-in because full transcript scanning remains stronger at
 // finding client-controlled content placed in older or non-user messages.
 func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []string {
-	normalized := normalizedPromptSegments(values)
-	latestUserStart := latestUserSegmentStart(normalized)
+	// Trim and drop whitespace-only segments before locating latestUserStart so
+	// we can slice down to only the retained turns BEFORE decoding inline base64
+	// images. Otherwise historical turns could exhaust the shared per-request
+	// image decode budget before the latest user turn is normalized.
+	candidates := trimNonEmptyPromptSegments(values)
+	latestUserStart := latestUserSegmentStart(candidates)
 	if latestUserStart < 0 {
 		// A request without user content cannot be narrowed safely. Preserve the
-		// established full-snapshot behavior for unusual protocol payloads.
-		return normalizeSegmentsLatestUserFirst(values)
+		// established full-snapshot behavior under a single decode budget.
+		return normalizeSegmentsLatestUserFirst(candidates)
 	}
 	latestUserEnd := latestUserStart
-	for latestUserEnd < len(normalized) && isUserSegment(normalized[latestUserEnd]) {
+	for latestUserEnd < len(candidates) && isUserSegment(candidates[latestUserEnd]) {
 		latestUserEnd++
 	}
+
+	budget := newInlineImageDecodeBudget()
 	currentUserText := make([]string, 0, latestUserEnd-latestUserStart)
-	for _, segment := range normalized[latestUserStart:latestUserEnd] {
-		currentUserText = append(currentUserText, segment.text)
+	for _, segment := range candidates[latestUserStart:latestUserEnd] {
+		text := sanitizePromptAuditTextWithBudget(segment.text, budget)
+		if text != "" {
+			currentUserText = append(currentUserText, text)
+		}
 	}
 	// A single client turn may have several text content parts. Keep it in one
 	// priority segment so every part of the latest input is scanned before the
 	// prior output begins.
-	selected := []promptSegment{{text: strings.Join(currentUserText, "\n\n"), user: true, role: "user"}}
+	selected := make([]promptSegment, 0, 1+len(candidates)-latestUserEnd+1)
+	if len(currentUserText) > 0 {
+		selected = append(selected, promptSegment{text: strings.Join(currentUserText, "\n\n"), user: true, role: "user"})
+	}
 	// Tool calls/results emitted after the latest user turn are part of the
 	// same agent exchange and must not be dropped from the blocking audit. Since
 	// the legacy segment type predates message indexes, the latest user is by
 	// definition the final human turn; retaining subsequent tool segments is a
 	// safe, additive scope expansion.
-	for _, segment := range normalized[latestUserEnd:] {
-		if segment.tool {
+	for _, segment := range candidates[latestUserEnd:] {
+		if !segment.tool {
+			continue
+		}
+		segment.text = sanitizePromptAuditTextWithBudget(segment.text, budget)
+		if segment.text != "" {
 			selected = append(selected, segment)
 		}
 	}
 	for index := latestUserStart - 1; index >= 0; index-- {
-		if !isAssistantOutputSegment(normalized[index]) {
+		if !isAssistantOutputSegment(candidates[index]) {
 			continue
 		}
 		start := index
-		for start > 0 && isAssistantOutputSegment(normalized[start-1]) {
+		for start > 0 && isAssistantOutputSegment(candidates[start-1]) {
 			start--
 		}
-		selected = append(selected, normalized[start:index+1]...)
+		for _, segment := range candidates[start : index+1] {
+			segment.text = sanitizePromptAuditTextWithBudget(segment.text, budget)
+			if segment.text != "" {
+				selected = append(selected, segment)
+			}
+		}
 		break
 	}
 	return promptSegmentTexts(selected)
-}
-
-func normalizedPromptSegments(values []promptSegment) []promptSegment {
-	normalized := make([]promptSegment, 0, len(values))
-	for _, value := range values {
-		// Inline base64 raster images serialized into ordinary text are replaced by
-		// a placeholder before scanning so embedded images do not turn into
-		// hundreds of scanner chunks. Non-image text is never truncated.
-		value.text = sanitizePromptAuditText(strings.TrimSpace(value.text))
-		if value.text != "" {
-			normalized = append(normalized, value)
-		}
-	}
-	return normalized
 }
 
 func latestUserSegmentStart(values []promptSegment) int {

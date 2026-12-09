@@ -160,7 +160,7 @@ func RegisterAdminRoutes(
 		registerGroupRoutes(admin, h, stepUpAuth)
 
 		// 账号管理
-		registerAccountRoutes(admin, h, stepUpAuth)
+		registerAccountRoutes(admin, h, stepUpAuth, panelRateLimiter)
 
 		// 公告管理
 		registerAnnouncementRoutes(admin, h)
@@ -522,7 +522,7 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth
 	}
 }
 
-func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware, panelRateLimiter *middleware.PanelRateLimiter) {
 	accounts := admin.Group("/accounts")
 	accounts.POST("/schedulable-timers/batch-summary", h.Admin.Account.BatchSchedulableTimerSummaries)
 	accounts.GET("/:id/schedulable-timers", h.Admin.Account.ListSchedulableTimers)
@@ -603,11 +603,11 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)
 		accounts.DELETE("/:id/temp-unschedulable", h.Admin.Account.ClearTempUnschedulable)
 		accounts.POST("/:id/schedulable", h.Admin.Account.SetSchedulable)
-		accounts.POST("/models/sync-upstream-preview", h.Admin.Account.SyncUpstreamModelsPreview)
+		accounts.POST("/models/sync-upstream-preview", panelRateLimiter.Heavy(), h.Admin.Account.SyncUpstreamModelsPreview)
 		accounts.GET("/:id/models", h.Admin.Account.GetAvailableModels)
-		accounts.POST("/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels)
-		accounts.POST("/upstream-request-id-header/detect-preview", h.Admin.Account.DetectUpstreamRequestIDHeaderPreview)
-		accounts.POST("/:id/upstream-request-id-header/detect", h.Admin.Account.DetectUpstreamRequestIDHeader)
+		accounts.POST("/:id/models/sync-upstream", panelRateLimiter.Heavy(), h.Admin.Account.SyncUpstreamModels)
+		accounts.POST("/upstream-request-id-header/detect-preview", panelRateLimiter.Heavy(), h.Admin.Account.DetectUpstreamRequestIDHeaderPreview)
+		accounts.POST("/:id/upstream-request-id-header/detect", panelRateLimiter.Heavy(), h.Admin.Account.DetectUpstreamRequestIDHeader)
 		accounts.POST("/batch", h.Admin.Account.BatchCreate)
 		// 账号导出泄露上游凭证原文——要求 step-up 2FA
 		accounts.GET("/data", gin.HandlerFunc(stepUpAuth), h.Admin.Account.ExportData)

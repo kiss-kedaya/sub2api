@@ -25,8 +25,20 @@ import (
 
 type countTokensRuntimeStateRepo struct {
 	AccountRepository
+	rateLimitedCalls int
+	overloadedCalls  int
 	tempUnschedCalls int
 	setErrorCalls    int
+}
+
+func (r *countTokensRuntimeStateRepo) SetRateLimited(_ context.Context, _ int64, _ time.Time) error {
+	r.rateLimitedCalls++
+	return nil
+}
+
+func (r *countTokensRuntimeStateRepo) SetOverloaded(_ context.Context, _ int64, _ time.Time) error {
+	r.overloadedCalls++
+	return nil
 }
 
 func (r *countTokensRuntimeStateRepo) SetTempUnschedulable(_ context.Context, _ int64, _ time.Time, _ string) error {
@@ -427,4 +439,178 @@ func maxLocalInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestCountTokensUpstreamErrorsDoNotPoisonAccountCooldown(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	errCases := []struct {
+		name       string
+		statusCode int
+		body       string
+	}{
+		{
+			name:       "429_rate_limit",
+			statusCode: http.StatusTooManyRequests,
+			body:       `{"error":{"type":"rate_limit_error","message":"Rate limit reached"}}`,
+		},
+		{
+			name:       "529_overloaded",
+			statusCode: 529,
+			body:       `{"error":{"type":"overloaded_error","message":"Overloaded"}}`,
+		},
+		{
+			name:       "500_internal_error",
+			statusCode: http.StatusInternalServerError,
+			body:       `{"error":{"type":"api_error","message":"Internal server error"}}`,
+		},
+	}
+
+	t.Run("GatewayService.ForwardCountTokens standard and passthrough", func(t *testing.T) {
+		for _, passthrough := range []bool{false, true} {
+			for _, tc := range errCases {
+				mode := "standard"
+				if passthrough {
+					mode = "passthrough"
+				}
+				t.Run(mode+"_"+tc.name, func(t *testing.T) {
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					reqBody := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(reqBody))
+					c.Request.Header.Set("Content-Type", "application/json")
+
+					upstream := &httpUpstreamRecorder{resp: &http.Response{
+						StatusCode: tc.statusCode,
+						Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"60"}},
+						Body:       io.NopCloser(strings.NewReader(tc.body)),
+					}}
+					repo := &countTokensRuntimeStateRepo{}
+					cfg := &config.Config{
+						Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+						Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{
+							Enabled:           false,
+							AllowInsecureHTTP: true,
+						}},
+					}
+					svc := &GatewayService{
+						cfg:              cfg,
+						httpUpstream:     upstream,
+						rateLimitService: &RateLimitService{accountRepo: repo, cfg: cfg},
+					}
+					account := &Account{
+						ID:       8101,
+						Name:     "anthropic-pool-acc",
+						Platform: PlatformAnthropic,
+						Type:     AccountTypeAPIKey,
+						Status:   StatusActive,
+						Credentials: map[string]any{
+							"api_key":  "test-anth-key",
+							"base_url": "http://upstream.example",
+						},
+					}
+					if passthrough {
+						account.Extra = map[string]any{"anthropic_apikey_passthrough": true}
+					}
+					parsed := &ParsedRequest{
+						Body:  NewRequestBodyRef(reqBody),
+						Model: "claude-sonnet-4-5",
+					}
+
+					err := svc.ForwardCountTokens(context.Background(), c, account, parsed)
+					require.Error(t, err)
+					require.Zero(t, repo.rateLimitedCalls, "unbilled count_tokens must never rate-limit shared accounts")
+					require.Zero(t, repo.overloadedCalls, "unbilled count_tokens must never mark shared accounts overloaded")
+					require.Zero(t, repo.tempUnschedCalls, "unbilled count_tokens must never temp-unschedule shared accounts")
+					require.Zero(t, repo.setErrorCalls, "unbilled count_tokens must never disable shared accounts")
+				})
+			}
+		}
+	})
+
+	t.Run("OpenAIGatewayService.ForwardResponsesInputTokens", func(t *testing.T) {
+		for _, tc := range errCases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				reqBody := []byte(`{"model":"gpt-5.4","input":"hi"}`)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/input_tokens", bytes.NewReader(reqBody))
+				c.Request.Header.Set("Content-Type", "application/json")
+
+				upstream := &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: tc.statusCode,
+					Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"60"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}}
+				repo := &countTokensRuntimeStateRepo{}
+				cfg := &config.Config{}
+				svc := &OpenAIGatewayService{
+					cfg:              cfg,
+					httpUpstream:     upstream,
+					rateLimitService: &RateLimitService{accountRepo: repo, cfg: cfg},
+				}
+				account := &Account{
+					ID:          8102,
+					Name:        "openai-pool-acc",
+					Platform:    PlatformOpenAI,
+					Type:        AccountTypeAPIKey,
+					Status:      StatusActive,
+					Credentials: map[string]any{"api_key": "test-oa-key", "base_url": "https://api.openai.com"},
+				}
+
+				err := svc.ForwardResponsesInputTokens(context.Background(), c, account, reqBody)
+				require.Error(t, err)
+				require.Equal(t, tc.statusCode, rec.Code)
+				require.Zero(t, repo.rateLimitedCalls)
+				require.Zero(t, repo.overloadedCalls)
+				require.Zero(t, repo.tempUnschedCalls)
+				require.Zero(t, repo.setErrorCalls)
+			})
+		}
+	})
+
+	t.Run("OpenAIGatewayService.ForwardCountTokensAsAnthropic", func(t *testing.T) {
+		for _, tc := range errCases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				reqBody := []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", bytes.NewReader(reqBody))
+				c.Request.Header.Set("Content-Type", "application/json")
+
+				upstream := &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: tc.statusCode,
+					Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"60"}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}}
+				repo := &countTokensRuntimeStateRepo{}
+				cfg := &config.Config{
+					Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{
+						Enabled:           false,
+						AllowInsecureHTTP: true,
+					}},
+				}
+				svc := &OpenAIGatewayService{
+					cfg:              cfg,
+					httpUpstream:     upstream,
+					rateLimitService: &RateLimitService{accountRepo: repo, cfg: cfg},
+				}
+				account := &Account{
+					ID:          8103,
+					Name:        "openai-bridge-acc",
+					Platform:    PlatformOpenAI,
+					Type:        AccountTypeAPIKey,
+					Status:      StatusActive,
+					Credentials: map[string]any{"api_key": "test-oa-key", "base_url": "http://upstream.example"},
+				}
+
+				err := svc.ForwardCountTokensAsAnthropic(context.Background(), c, account, reqBody, "gpt-5.4")
+				require.Error(t, err)
+				require.Zero(t, repo.rateLimitedCalls)
+				require.Zero(t, repo.overloadedCalls)
+				require.Zero(t, repo.tempUnschedCalls)
+				require.Zero(t, repo.setErrorCalls)
+			})
+		}
+	})
 }
