@@ -1243,10 +1243,12 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	delete(extra, service.UpstreamBalanceAlertStateExtraKey)
-	if identityUnchanged && ollamaProxyIdentityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
-		if cfg, ok := service.UpstreamBalanceAlertConfigFromExtra(extra); ok && cfg.Enabled {
-			if existingState, exists := currentExtra[service.UpstreamBalanceAlertStateExtraKey]; exists && existingState != nil {
+	if cfg, ok := service.UpstreamBalanceAlertConfigFromExtra(extra); ok && cfg.Enabled && !probeExplicitlyDisabled {
+		if existingState, exists := currentExtra[service.UpstreamBalanceAlertStateExtraKey]; exists && existingState != nil {
+			if identityUnchanged && ollamaProxyIdentityUnchanged && extraOriginsUnchanged {
 				extra[service.UpstreamBalanceAlertStateExtraKey] = existingState
+			} else if preserved := service.PreserveUpstreamBalanceAlertCooldownOnlyState(currentExtra); preserved != nil {
+				extra[service.UpstreamBalanceAlertStateExtraKey] = preserved
 			}
 		}
 	}

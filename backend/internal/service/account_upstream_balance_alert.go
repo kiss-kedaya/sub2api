@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,22 +27,23 @@ const (
 	// in accounts.extra and is never writable directly by clients.
 	UpstreamBalanceAlertStateExtraKey = "upstream_balance_alert_state"
 
-	upstreamBalanceAlertDefaultCooldownMinutes = 60
-	upstreamBalanceAlertMinCooldownMinutes     = 5
-	upstreamBalanceAlertMaxCooldownMinutes     = 10080
-	upstreamBalanceAlertMaxThreshold           = 10000000.0
-	upstreamBalanceAlertPrecision              = 10000.0
-	upstreamBalanceAlertMaxCustomEmails        = 5
-	upstreamBalanceAlertMaxEmailLen            = 254
-	upstreamBalanceAlertMaxLastErrorRunes      = 200
-	upstreamBalanceAlertCooldownKeyPrefix      = "upstream_bal_alert:cd:"
-	upstreamBalanceAlertLeaseKeyPrefix         = "upstream_bal_alert:lease:"
-	upstreamBalanceAlertRecoveryKeyPrefix      = "upstream_bal_alert:rec:"
-	upstreamBalanceAlertDeliveryLeaseTTL       = 30 * time.Second
-	upstreamBalanceAlertRecoveryDedupeTTL      = 5 * time.Minute
-	upstreamBalanceAlertCooldownTimeout        = 2 * time.Second
-	upstreamBalanceAlertDeliveryTimeout        = 15 * time.Second
-	upstreamBalanceAlertPushGroup              = "upstream-balance"
+	upstreamBalanceAlertDefaultCooldownMinutes            = 60
+	upstreamBalanceAlertMinCooldownMinutes                = 5
+	upstreamBalanceAlertMaxCooldownMinutes                = 10080
+	upstreamBalanceAlertMaxThreshold                      = 10000000.0
+	upstreamBalanceAlertPrecision                         = 10000.0
+	upstreamBalanceAlertMaxCustomEmails                   = 5
+	upstreamBalanceAlertMaxEmailLen                       = 254
+	upstreamBalanceAlertMaxLastErrorRunes                 = 200
+	upstreamBalanceAlertCooldownKeyPrefix                 = "upstream_bal_alert:cd:"
+	upstreamBalanceAlertLeaseKeyPrefix                    = "upstream_bal_alert:lease:"
+	upstreamBalanceAlertRecoveryKeyPrefix                 = "upstream_bal_alert:rec:"
+	upstreamBalanceAlertSubsiteRecipientCooldownKeyPrefix = "upstream_bal_alert:subsite_rcpt:"
+	upstreamBalanceAlertDeliveryLeaseTTL                  = 30 * time.Second
+	upstreamBalanceAlertRecoveryDedupeTTL                 = 5 * time.Minute
+	upstreamBalanceAlertCooldownTimeout                   = 2 * time.Second
+	upstreamBalanceAlertDeliveryTimeout                   = 15 * time.Second
+	upstreamBalanceAlertPushGroup                         = "upstream-balance"
 )
 
 var (
@@ -67,6 +66,10 @@ var (
 	errUpstreamBalanceAlertInvalidEmail = infraerrors.BadRequest(
 		"UPSTREAM_BALANCE_ALERT_INVALID_EMAIL",
 		"custom_emails contains an invalid email address",
+	)
+	ErrUpstreamBalanceAlertCustomEmailsRequireCustomSMTP = infraerrors.BadRequest(
+		"UPSTREAM_BALANCE_ALERT_CUSTOM_EMAILS_REQUIRE_CUSTOM_SMTP",
+		"custom_emails requires custom subsite SMTP to be configured and enabled",
 	)
 )
 
@@ -109,6 +112,60 @@ type upstreamBalanceAlertStateWriter interface {
 // upstreamBalanceAlertEmailSender narrows EmailService for outbound alert delivery.
 type upstreamBalanceAlertEmailSender interface {
 	SendEmail(ctx context.Context, to, subject, body string) error
+}
+
+// upstreamBalanceAlertSecurityReaderProvider optionally exposes SubsiteSecurityReader
+// from a custom email sender implementation (e.g. unit-test spies).
+type upstreamBalanceAlertSecurityReaderProvider interface {
+	SubsiteSecurityReader() SubsiteSecurityReader
+}
+
+// upstreamBalanceAlertRateGuardProvider optionally exposes an emailRateGuard + EmailCache
+// from a custom email sender implementation (e.g. unit-test spies).
+type upstreamBalanceAlertRateGuardProvider interface {
+	AlertEmailRateGuard() (*emailRateGuard, EmailCache)
+}
+
+// PreserveUpstreamBalanceAlertCooldownOnlyState returns a sanitized alert state map
+// retaining only last_notified_at (with alerting=false) so rotating api_key or origin
+// clears stale balance/alerting snapshots without wiping or bypassing cooldown.
+// Returns nil when extra has no valid last_notified_at timestamp.
+func PreserveUpstreamBalanceAlertCooldownOnlyState(extra map[string]any) map[string]any {
+	state := UpstreamBalanceAlertStateFromExtra(extra)
+	if state == nil || strings.TrimSpace(state.LastNotifiedAt) == "" {
+		return nil
+	}
+	if _, err := parseUpstreamBalanceAlertTime(state.LastNotifiedAt); err != nil {
+		return nil
+	}
+	return (&UpstreamBalanceAlertState{
+		Alerting:       false,
+		LastNotifiedAt: strings.TrimSpace(state.LastNotifiedAt),
+	}).toExtraMap()
+}
+
+func resetUpstreamBalanceAlertStatePreservingCooldown(extra map[string]any) {
+	if extra == nil {
+		return
+	}
+	if preserved := PreserveUpstreamBalanceAlertCooldownOnlyState(extra); preserved != nil {
+		extra[UpstreamBalanceAlertStateExtraKey] = preserved
+		return
+	}
+	delete(extra, UpstreamBalanceAlertStateExtraKey)
+}
+
+// subsiteHasActiveCustomSMTP reports whether subsiteID has custom SMTP explicitly
+// enabled, configured, and not admin-disabled. Any missing reader or error fails closed.
+func subsiteHasActiveCustomSMTP(ctx context.Context, reader SubsiteSecurityReader, subsiteID int64) bool {
+	if reader == nil || subsiteID <= 0 {
+		return false
+	}
+	mode, subCfg, adminDisabled, err := reader.GetSMTPConfig(ctx, subsiteID)
+	if err != nil || adminDisabled {
+		return false
+	}
+	return mode == SubsiteSMTPModeCustom && subCfg != nil && subCfg.IsConfigured()
 }
 
 func roundUpstreamBalanceAlertValue(v float64) float64 {
@@ -554,12 +611,46 @@ func shouldRecoverUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, state *Up
 }
 
 type upstreamBalanceAlertAudience struct {
-	isSubsite       bool
-	subsiteID       int64
-	subsiteTenant   *SubsiteTenant
-	barkOwnerUserID int64
-	brandName       string
-	emailRecipients []string
+	isSubsite         bool
+	subsiteID         int64
+	subsiteTenant     *SubsiteTenant
+	barkOwnerUserID   int64
+	brandName         string
+	emailRecipients   []string
+	usingCustomEmails bool
+}
+
+func (s *UpstreamBillingProbeService) resolveSubsiteSecurityReader() SubsiteSecurityReader {
+	if s == nil {
+		return nil
+	}
+	sender := s.getEmailSender()
+	if emailSvc, ok := sender.(*EmailService); ok && emailSvc != nil && emailSvc.subsiteSecurityReader != nil {
+		return emailSvc.subsiteSecurityReader
+	}
+	if provider, ok := sender.(upstreamBalanceAlertSecurityReaderProvider); ok && provider != nil {
+		if reader := provider.SubsiteSecurityReader(); reader != nil {
+			return reader
+		}
+	}
+	if s.settingService != nil && s.settingService.subsiteSecurityReader != nil {
+		return s.settingService.subsiteSecurityReader
+	}
+	return nil
+}
+
+func (s *UpstreamBillingProbeService) resolveAlertEmailRateGuard() (*emailRateGuard, EmailCache) {
+	if s == nil {
+		return nil, nil
+	}
+	sender := s.getEmailSender()
+	if emailSvc, ok := sender.(*EmailService); ok && emailSvc != nil {
+		return emailSvc.ensureRateGuard(), emailSvc.cache
+	}
+	if provider, ok := sender.(upstreamBalanceAlertRateGuardProvider); ok && provider != nil {
+		return provider.AlertEmailRateGuard()
+	}
+	return nil, nil
 }
 
 func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertSubsiteRepo() SubsiteRepository {
@@ -628,29 +719,41 @@ func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertAudience(
 			brandName = defaultSiteName
 		}
 
-		var recipients []string
+		canUseCustomSMTP := subsiteHasActiveCustomSMTP(ctx, s.resolveSubsiteSecurityReader(), sub.ID)
+		var (
+			recipients        []string
+			usingCustomEmails bool
+		)
 		if cfg.NotifyEmail {
-			if len(cfg.CustomEmails) > 0 {
+			if len(cfg.CustomEmails) > 0 && canUseCustomSMTP {
 				recipients = append([]string(nil), cfg.CustomEmails...)
-			} else if s.userRepo != nil {
-				owner, uErr := s.userRepo.GetByID(ctx, sub.OwnerUserID)
-				if uErr == nil && owner != nil && owner.IsActive() && owner.DeletedAt == nil {
-					if parsed, pErr := parseUpstreamBalanceAlertEmail(owner.Email); pErr == nil {
-						recipients = []string{parsed}
-					}
+				usingCustomEmails = true
+			} else {
+				if len(cfg.CustomEmails) > 0 && !canUseCustomSMTP {
+					slog.Warn("upstream_balance_alert_subsite_custom_emails_dropped",
+						"account_id", account.ID, "subsite_id", sub.ID)
 				}
-			} else if parsed, pErr := parseUpstreamBalanceAlertEmail(sub.OwnerEmail); pErr == nil {
-				recipients = []string{parsed}
+				if s.userRepo != nil {
+					owner, uErr := s.userRepo.GetByID(ctx, sub.OwnerUserID)
+					if uErr == nil && owner != nil && owner.IsActive() && owner.DeletedAt == nil {
+						if parsed, pErr := parseUpstreamBalanceAlertEmail(owner.Email); pErr == nil {
+							recipients = []string{parsed}
+						}
+					}
+				} else if parsed, pErr := parseUpstreamBalanceAlertEmail(sub.OwnerEmail); pErr == nil {
+					recipients = []string{parsed}
+				}
 			}
 		}
 
 		return &upstreamBalanceAlertAudience{
-			isSubsite:       true,
-			subsiteID:       sub.ID,
-			subsiteTenant:   tenant,
-			barkOwnerUserID: sub.OwnerUserID,
-			brandName:       brandName,
-			emailRecipients: recipients,
+			isSubsite:         true,
+			subsiteID:         sub.ID,
+			subsiteTenant:     tenant,
+			barkOwnerUserID:   sub.OwnerUserID,
+			brandName:         brandName,
+			emailRecipients:   recipients,
+			usingCustomEmails: usingCustomEmails,
 		}, true
 	}
 
@@ -700,34 +803,21 @@ func upstreamBalanceAlertObservedAt(snapshot *UpstreamBillingProbeSnapshot, now 
 	return now.UTC()
 }
 
-func upstreamBalanceAlertIdentityFingerprint(account *Account) string {
-	identity := upstreamBillingProbeIdentity(account)
-	if identity == nil {
-		identity = map[string]any{}
-	}
-	if account != nil {
-		if extraOrigins := extractExtraURLOrigins(account.Extra); len(extraOrigins) > 0 {
-			identity["extra_origins"] = extraOrigins
-		}
-		if rawCustom, ok := account.Credentials["custom_base_url"].(string); ok {
-			if orig := normalizedCredOrigin(rawCustom); orig != "" {
-				identity["cred_custom_base_url"] = orig
-			}
-		}
-		if rawURLs, ok := account.Credentials["api_base_urls"]; ok && rawURLs != nil {
-			identity["api_base_urls"] = rawURLs
-		}
-	}
-	raw, err := json.Marshal(identity)
-	if err != nil {
-		return "unknown"
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:8])
+// upstreamBalanceAlertAccountRedisKey scopes alert cooldown/lease/recovery keys strictly
+// to account_id — never api_key or credential fingerprints — so rotating api_key cannot bypass cooldown.
+func upstreamBalanceAlertAccountRedisKey(prefix string, accountID int64) string {
+	return prefix + strconv.FormatInt(accountID, 10)
 }
 
-func upstreamBalanceAlertRedisKey(prefix string, accountID int64, identityFP string) string {
-	return prefix + strconv.FormatInt(accountID, 10) + ":" + identityFP
+// upstreamBalanceAlertSubsiteRecipientCooldownKey scopes subsite recipient cooldown to
+// (subsite_id, normalized_recipient_email) so rotating api_key or creating new accounts
+// under the same subsite cannot spam the same recipient.
+func upstreamBalanceAlertSubsiteRecipientCooldownKey(subsiteID int64, normalizedEmail string) string {
+	rcptHash := notificationEmailHash(normalizedEmail)
+	if subsiteID <= 0 || rcptHash == "" {
+		return ""
+	}
+	return upstreamBalanceAlertSubsiteRecipientCooldownKeyPrefix + strconv.FormatInt(subsiteID, 10) + ":" + rcptHash
 }
 
 func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
@@ -816,10 +906,8 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		cooldown = time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
 	}
 
-	identityFP := upstreamBalanceAlertIdentityFingerprint(currentAccount)
-
 	if trigger {
-		cdKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertCooldownKeyPrefix, currentAccount.ID, identityFP)
+		cdKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertCooldownKeyPrefix, currentAccount.ID)
 		suppressed := isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) ||
 			s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID)
 		if suppressed {
@@ -844,7 +932,7 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			return
 		}
 
-		leaseKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID, identityFP)
+		leaseKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID)
 		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, leaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
 			return
 		}
@@ -852,9 +940,9 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			return
 		}
 
-		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, false)
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, cooldown, false)
 		if deliveredAny {
-			s.acquireUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID, cooldown)
+			s.commitUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID, cooldown)
 		}
 
 		nextState := *state
@@ -886,7 +974,7 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			return
 		}
 
-		recKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertRecoveryKeyPrefix, currentAccount.ID, identityFP)
+		recKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertRecoveryKeyPrefix, currentAccount.ID)
 		if episode := strings.TrimSpace(state.LastNotifiedAt); episode != "" {
 			recKey += ":" + episode
 		}
@@ -910,7 +998,7 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			return
 		}
 
-		recLeaseKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID, identityFP) + ":rec"
+		recLeaseKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID) + ":rec"
 		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, recLeaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
 			return
 		}
@@ -918,9 +1006,9 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			return
 		}
 
-		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, true)
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, cooldown, true)
 		if deliveredAny {
-			s.acquireUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID, upstreamBalanceAlertRecoveryDedupeTTL)
+			s.commitUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID, upstreamBalanceAlertRecoveryDedupeTTL)
 		}
 
 		nextState := *state
@@ -960,23 +1048,26 @@ func parseUpstreamBalanceAlertTime(raw string) (time.Time, error) {
 }
 
 func (s *UpstreamBillingProbeService) hasUpstreamBalanceAlertCooldown(ctx context.Context, key string, accountID int64) bool {
+	if key == "" {
+		return false
+	}
 	cache := s.getCooldownCache()
-	if cache == nil {
-		return false
+	if cache != nil {
+		if checker, ok := cache.(balanceNotifyCooldownChecker); ok {
+			cdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertCooldownTimeout)
+			defer cancel()
+			active, err := checker.HasCooldown(cdCtx, key)
+			if err == nil {
+				return active
+			}
+			slog.Warn("upstream_balance_alert_cooldown_check_failed",
+				"account_id", accountID, "error", err)
+		}
 	}
-	checker, ok := cache.(balanceNotifyCooldownChecker)
-	if !ok {
-		return false
+	if guard, _ := s.resolveAlertEmailRateGuard(); guard != nil {
+		return guard.hasLocalCooldown(key)
 	}
-	cdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertCooldownTimeout)
-	defer cancel()
-	active, err := checker.HasCooldown(cdCtx, key)
-	if err != nil {
-		slog.Warn("upstream_balance_alert_cooldown_check_failed",
-			"account_id", accountID, "error", err)
-		return false
-	}
-	return active
+	return false
 }
 
 func (s *UpstreamBillingProbeService) acquireUpstreamBalanceAlertCooldown(ctx context.Context, key string, accountID int64, cooldown time.Duration) bool {
@@ -993,6 +1084,16 @@ func (s *UpstreamBillingProbeService) acquireUpstreamBalanceAlertCooldown(ctx co
 		return true
 	}
 	return acquired
+}
+
+func (s *UpstreamBillingProbeService) commitUpstreamBalanceAlertCooldown(ctx context.Context, key string, accountID int64, cooldown time.Duration) {
+	if key == "" || cooldown <= 0 {
+		return
+	}
+	s.acquireUpstreamBalanceAlertCooldown(ctx, key, accountID, cooldown)
+	if guard, _ := s.resolveAlertEmailRateGuard(); guard != nil {
+		guard.setLocalCooldown(key, cooldown)
+	}
 }
 
 func (s *UpstreamBillingProbeService) persistUpstreamBalanceAlertState(
@@ -1042,6 +1143,7 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 	audience *upstreamBalanceAlertAudience,
 	balance float64,
 	unit string,
+	cooldown time.Duration,
 	recovered bool,
 ) (bool, error) {
 	thresholdVal := 0.0
@@ -1102,13 +1204,92 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 			if audience.isSubsite && audience.subsiteTenant != nil {
 				sendCtx = WithSubsiteTenant(ctx, audience.subsiteTenant)
 			}
-			for _, to := range audience.emailRecipients {
-				if err := sender.SendEmail(sendCtx, to, subject, htmlBody); err != nil {
-					errs = append(errs, "email: "+err.Error())
+			guard, guardCache := s.resolveAlertEmailRateGuard()
+			emailSvc, isEmailService := sender.(*EmailService)
+			for _, rawTo := range audience.emailRecipients {
+				normalizedTo, parseErr := parseUpstreamBalanceAlertEmail(rawTo)
+				if parseErr != nil {
+					continue
+				}
+				if isUnroutableSyntheticEmailDomain(normalizedTo) {
+					slog.Info("upstream_balance_alert_email_synthetic_domain_dropped",
+						"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(normalizedTo))
+					continue
+				}
+				var subRcptKey string
+				if audience.isSubsite && audience.subsiteID > 0 && !recovered {
+					subRcptKey = upstreamBalanceAlertSubsiteRecipientCooldownKey(audience.subsiteID, normalizedTo)
+					if s.hasUpstreamBalanceAlertCooldown(ctx, subRcptKey, account.ID) {
+						slog.Info("upstream_balance_alert_subsite_recipient_cooldown",
+							"account_id", account.ID, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(normalizedTo))
+						continue
+					}
+				}
+				if guard != nil {
+					guardInput := NotificationEmailSendInput{
+						Event:          NotificationEmailEventUpstreamBalanceAlert,
+						RecipientEmail: normalizedTo,
+						SourceID:       strconv.FormatInt(account.ID, 10),
+					}
+					if allowed, reason := guard.allow(ctx, guardCache, guardInput); !allowed {
+						slog.Info("upstream_balance_alert_email_rate_limited",
+							"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(normalizedTo), "reason", reason)
+						continue
+					}
+					if audience.isSubsite && audience.subsiteID > 0 {
+						if allowed, reason := guard.allowSubsiteQuota(
+							ctx,
+							guardCache,
+							NotificationEmailEventUpstreamBalanceAlert,
+							audience.subsiteID,
+							emailGuardSubsiteAlertHourlyCap,
+							emailGuardSubsiteAlertDailyCap,
+						); !allowed {
+							slog.Info("upstream_balance_alert_subsite_quota_limited",
+								"account_id", account.ID, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(normalizedTo), "reason", reason)
+							continue
+						}
+					}
+				}
+
+				var sendErr error
+				if audience.isSubsite && audience.usingCustomEmails {
+					// Defense-in-depth against TOCTOU: custom_emails must NEVER fall back to platform SMTP.
+					reader := s.resolveSubsiteSecurityReader()
+					if isEmailService && emailSvc != nil {
+						if reader == nil {
+							slog.Warn("upstream_balance_alert_subsite_custom_smtp_unavailable",
+								"account_id", account.ID, "subsite_id", audience.subsiteID)
+							continue
+						}
+						mode, subCfg, adminDisabled, cfgErr := reader.GetSMTPConfig(sendCtx, audience.subsiteID)
+						if cfgErr != nil || adminDisabled || mode != SubsiteSMTPModeCustom || !subCfg.IsConfigured() {
+							slog.Warn("upstream_balance_alert_subsite_custom_smtp_revoked",
+								"account_id", account.ID, "subsite_id", audience.subsiteID, "error", cfgErr)
+							continue
+						}
+						sendErr = emailSvc.SendEmailWithConfigContext(sendCtx, applySubsiteSMTPFromName(sendCtx, subCfg, false), normalizedTo, subject, htmlBody)
+					} else {
+						if !subsiteHasActiveCustomSMTP(sendCtx, reader, audience.subsiteID) {
+							slog.Warn("upstream_balance_alert_subsite_custom_smtp_revoked",
+								"account_id", account.ID, "subsite_id", audience.subsiteID)
+							continue
+						}
+						sendErr = sender.SendEmail(sendCtx, normalizedTo, subject, htmlBody)
+					}
+				} else {
+					sendErr = sender.SendEmail(sendCtx, normalizedTo, subject, htmlBody)
+				}
+
+				if sendErr != nil {
+					errs = append(errs, "email: "+sendErr.Error())
 					slog.Warn("upstream_balance_alert_email_failed",
-						"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(to), "recovered", recovered, "error", err)
+						"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(normalizedTo), "recovered", recovered, "error", sendErr)
 				} else {
 					deliveredAny = true
+					if subRcptKey != "" {
+						s.commitUpstreamBalanceAlertCooldown(ctx, subRcptKey, account.ID, cooldown)
+					}
 				}
 			}
 		} else if len(audience.emailRecipients) == 0 {

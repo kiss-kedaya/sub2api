@@ -191,6 +191,37 @@ func TestValidateSubsiteAlipayQRImage(t *testing.T) {
 	// Truncated PNG rejected by full decode
 	_, err = ValidateSubsiteAlipayQRImage(pngBytes[:len(pngBytes)/2])
 	require.ErrorIs(t, err, ErrSubsiteAlipayQRInvalid)
+
+	// Tightened dimension/pixel limits: 2000x2000 (4_000_000 px) allowed, 2049x1 and 2048x2048 (4_194_304 px) rejected.
+	require.Equal(t, 2048, SubsiteAlipayQRMaxDimension)
+	require.Equal(t, 4_000_000, SubsiteAlipayQRMaxPixels)
+	res2000, err := ValidateSubsiteAlipayQRImage(makeTestPNG(t, 2000, 2000))
+	require.NoError(t, err)
+	require.Equal(t, 2000, res2000.Width)
+	require.Equal(t, 2000, res2000.Height)
+
+	_, err = ValidateSubsiteAlipayQRImage(makeTestPNG(t, 2049, 1))
+	require.ErrorIs(t, err, ErrSubsiteAlipayQRInvalid)
+
+	_, err = ValidateSubsiteAlipayQRImage(makeTestPNG(t, 2048, 2048))
+	require.ErrorIs(t, err, ErrSubsiteAlipayQRInvalid)
+
+	// 16-bit PNG color models (NRGBA64, RGBA64, Gray16) rejected at DecodeConfig stage.
+	for _, tc := range []struct {
+		name string
+		img  image.Image
+	}{
+		{"nrgba64", image.NewNRGBA64(image.Rect(0, 0, 8, 8))},
+		{"rgba64", image.NewRGBA64(image.Rect(0, 0, 8, 8))},
+		{"gray16", image.NewGray16(image.Rect(0, 0, 8, 8))},
+	} {
+		var buf bytes.Buffer
+		require.NoError(t, png.Encode(&buf, tc.img), tc.name)
+		_, cfgErr := validateSubsiteAlipayQRConfig(buf.Bytes())
+		require.ErrorIs(t, cfgErr, ErrSubsiteAlipayQRInvalid, "DecodeConfig must reject 16-bit %s", tc.name)
+		_, fullErr := ValidateSubsiteAlipayQRImage(buf.Bytes())
+		require.ErrorIs(t, fullErr, ErrSubsiteAlipayQRInvalid, "ValidateSubsiteAlipayQRImage must reject 16-bit %s", tc.name)
+	}
 }
 
 func TestSanitizeSubsiteWithdrawalText(t *testing.T) {
@@ -805,4 +836,86 @@ func TestSubsiteConsole_MinWithdrawalAmountConfigAndThresholdEnforcement(t *test
 	require.NotNil(t, wRepo.lastCreateInput)
 	require.True(t, wRepo.lastCreateInput.Amount.Equal(decimal.NewFromInt(50)))
 	require.True(t, wRepo.lastCreateInput.MinAmount.Equal(decimal.NewFromInt(50)))
+}
+
+func TestSubsiteConsole_UploadAlipayQR_VerificationGateRunsBeforeFullImageDecode(t *testing.T) {
+	ctx := context.Background()
+	emailCache := newTestPayoutEmailCache()
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySMTPHost: "smtp.example.test",
+	}}
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	emailSvc := NewEmailService(settingRepo, emailCache)
+
+	_, totpSvc, totpUserRepo, _ := newCryptoSecurityTestServices(t, true)
+	totpSvc.cache = &subsiteWithdrawalTestTotpCache{TotpCache: totpSvc.cache}
+	totpSvc.settingService = settingSvc
+	totpUserRepo.user.ID = 7
+	totpUserRepo.user.Email = "owner@example.test"
+	totpUserRepo.user.TotpEnabled = false
+	totpSvc.SetPasskeyRepository(&factorPolicyPasskeyRepo{})
+
+	wRepo := &fakeSubsiteWithdrawalRepo{}
+	subSvc := NewSubsiteService(wRepo, &config.Config{}, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, totpUserRepo, nil, nil, nil, emailSvc, totpSvc, nil, nil, settingSvc)
+
+	activeSubsite := &Subsite{ID: 1, OwnerUserID: 7, Status: SubsiteStatusActive}
+	suspendedSubsite := &Subsite{ID: 1, OwnerUserID: 7, Status: SubsiteStatusSuspended}
+
+	// Build a truncated PNG whose IHDR header passes image.DecodeConfig,
+	// so image.Decode would return ErrSubsiteAlipayQRInvalid if reached prematurely.
+	fullPNG := makeTestPNG(t, 16, 16)
+	truncatedPNG := fullPNG[:len(fullPNG)/2]
+	_, headerErr := validateSubsiteAlipayQRConfig(truncatedPNG)
+	require.NoError(t, headerErr, "test fixture must pass DecodeConfig")
+	_, fullDecodeErr := ValidateSubsiteAlipayQRImage(truncatedPNG)
+	require.ErrorIs(t, fullDecodeErr, ErrSubsiteAlipayQRInvalid, "test fixture must fail full image.Decode")
+
+	// 1. Non-active subsite fails before any image inspection.
+	_, err := consoleSvc.UploadOwnerPayoutAlipayQR(ctx, suspendedSubsite, "sess-1", SubsitePayoutAlipayQRUploadInput{
+		ImageData:    truncatedPNG,
+		VerifyMethod: SubsitePayoutVerifyMethodEmailCode,
+		VerifyCode:   "123456",
+	}, "main.example.test", "https://main.example.test")
+	require.ErrorIs(t, err, ErrSubsiteInactive)
+
+	// 2. Missing verify_method fails before any image inspection.
+	_, err = consoleSvc.UploadOwnerPayoutAlipayQR(ctx, activeSubsite, "sess-1", SubsitePayoutAlipayQRUploadInput{
+		ImageData: []byte("<svg></svg>"),
+	}, "main.example.test", "https://main.example.test")
+	require.ErrorIs(t, err, ErrSubsitePayoutVerificationRequired)
+
+	// 3. Seed single-use email verify code; 16-bit PNG rejected at DecodeConfig BEFORE burning code.
+	codeKey := subsitePayoutVerifyCodeCacheKey(7, "owner@example.test")
+	require.NoError(t, emailCache.SetVerificationCode(ctx, codeKey, &VerificationCodeData{
+		Code:      "334455",
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	}, 10*time.Minute))
+	var png16Buf bytes.Buffer
+	require.NoError(t, png.Encode(&png16Buf, image.NewNRGBA64(image.Rect(0, 0, 8, 8))))
+	_, err = consoleSvc.UploadOwnerPayoutAlipayQR(ctx, activeSubsite, "sess-1", SubsitePayoutAlipayQRUploadInput{
+		ImageData:    png16Buf.Bytes(),
+		VerifyMethod: SubsitePayoutVerifyMethodEmailCode,
+		VerifyCode:   "334455",
+	}, "main.example.test", "https://main.example.test")
+	require.ErrorIs(t, err, ErrSubsiteAlipayQRInvalid)
+
+	// 4. Wrong verify_code with truncated PNG MUST fail with ErrInvalidVerifyCode (NOT ErrSubsiteAlipayQRInvalid),
+	// proving full image.Decode never runs before the verification gate passes.
+	_, err = consoleSvc.UploadOwnerPayoutAlipayQR(ctx, activeSubsite, "sess-1", SubsitePayoutAlipayQRUploadInput{
+		ImageData:    truncatedPNG,
+		VerifyMethod: SubsitePayoutVerifyMethodEmailCode,
+		VerifyCode:   "000000",
+	}, "main.example.test", "https://main.example.test")
+	require.ErrorIs(t, err, ErrInvalidVerifyCode)
+
+	// 5. Valid code still works (was not burned by step 3's 16-bit rejection).
+	view, err := consoleSvc.UploadOwnerPayoutAlipayQR(ctx, activeSubsite, "sess-1", SubsitePayoutAlipayQRUploadInput{
+		ImageData:    fullPNG,
+		VerifyMethod: SubsitePayoutVerifyMethodEmailCode,
+		VerifyCode:   "334455",
+	}, "main.example.test", "https://main.example.test")
+	require.NoError(t, err)
+	require.True(t, view.AlipayConfigured)
 }

@@ -162,6 +162,109 @@ func TestSubsiteRepoClawback_BonusAtomic(t *testing.T) {
 		require.Equal(t, "CLAWBACK_IDEMPOTENCY_CONFLICT", infraerrors.Reason(err))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("deducts inflight Redis bonus holds from reclaimable cap on exact and zero-out clawbacks", func(t *testing.T) {
+		// Balance=25, inflight held=10 => reclaimable=15.
+		// 1) Requesting 16 (>15) fails with INSUFFICIENT_BONUS_BALANCE.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id, subsite_id, role\s+FROM users\s+WHERE id = \$1 AND deleted_at IS NULL\s+FOR UPDATE`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id", "role"}).AddRow(int64(101), int64(7), "user"))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
+			WithArgs(int64(7), "k-bonus-held-over").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM subsite_bonus_wallets`)).
+			WithArgs(int64(7), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("25.00000000"))
+		mock.ExpectRollback()
+
+		var sawDeadline bool
+		_, err := repo.ClawbackUserBonusAtomic(ctx, service.SubsiteBonusClawbackAtomicInput{
+			SubsiteID:      7,
+			OwnerUserID:    10,
+			ActorUserID:    10,
+			TargetUserID:   101,
+			Amount:         decimal.NewFromInt(16),
+			ZeroOut:        false,
+			Reason:         "over held cap",
+			IdempotencyKey: "k-bonus-held-over",
+			BonusHeldLookup: func(lookupCtx context.Context) (decimal.Decimal, error) {
+				_, sawDeadline = lookupCtx.Deadline()
+				return decimal.NewFromInt(10), nil
+			},
+		})
+		require.True(t, sawDeadline, "BonusHeldLookup must receive bounded timeout context")
+		require.Equal(t, "INSUFFICIENT_BONUS_BALANCE", infraerrors.Reason(err))
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// 2) ZeroOut=true with balance=25, held=10 only deducts 15 (leaves 10 reserved for inflight hold).
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id, subsite_id, role\s+FROM users\s+WHERE id = \$1 AND deleted_at IS NULL\s+FOR UPDATE`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id", "role"}).AddRow(int64(101), int64(7), "user"))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
+			WithArgs(int64(7), "k-bonus-held-zero").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM subsite_bonus_wallets`)).
+			WithArgs(int64(7), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("25.00000000"))
+		mock.ExpectExec(`UPDATE subsite_bonus_wallets\s+SET balance = balance - \$3,\s+updated_at = NOW\(\)\s+WHERE subsite_id = \$1 AND user_id = \$2`).
+			WithArgs(int64(7), int64(101), "15.00000000").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_bonus_ledger`)).
+			WithArgs(int64(7), int64(101), service.SubsiteBonusActionAdjust, "-15.00000000", "25.00000000", "10.00000000", "clawback:k-bonus-held-zero", "zero out available").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_offline_clawbacks`)).
+			WithArgs(int64(7), int64(101), int64(10), int64(10), "k-bonus-held-zero", true, "0.00000000", "15.00000000", "zero out available").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		res, err := repo.ClawbackUserBonusAtomic(ctx, service.SubsiteBonusClawbackAtomicInput{
+			SubsiteID:      7,
+			OwnerUserID:    10,
+			ActorUserID:    10,
+			TargetUserID:   101,
+			ZeroOut:        true,
+			Reason:         "zero out available",
+			IdempotencyKey: "k-bonus-held-zero",
+			BonusHeldLookup: func(context.Context) (decimal.Decimal, error) {
+				return decimal.NewFromInt(10), nil
+			},
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 15.0, res.DeductedAmount, 1e-9)
+		require.InDelta(t, 25.0, res.BeforeBalance, 1e-9)
+		require.InDelta(t, 10.0, res.AfterBalance, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// 3) Lookup failure fails closed and rolls back transaction.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id, subsite_id, role\s+FROM users\s+WHERE id = \$1 AND deleted_at IS NULL\s+FOR UPDATE`).
+			WithArgs(int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id", "role"}).AddRow(int64(101), int64(7), "user"))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
+			WithArgs(int64(7), "k-bonus-held-err").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM subsite_bonus_wallets`)).
+			WithArgs(int64(7), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("25.00000000"))
+		mock.ExpectRollback()
+
+		_, err = repo.ClawbackUserBonusAtomic(ctx, service.SubsiteBonusClawbackAtomicInput{
+			SubsiteID:      7,
+			OwnerUserID:    10,
+			ActorUserID:    10,
+			TargetUserID:   101,
+			Amount:         decimal.NewFromInt(5),
+			Reason:         "redis down",
+			IdempotencyKey: "k-bonus-held-err",
+			BonusHeldLookup: func(context.Context) (decimal.Decimal, error) {
+				return decimal.Zero, service.ErrServiceUnavailable
+			},
+		})
+		require.ErrorIs(t, err, service.ErrServiceUnavailable)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {

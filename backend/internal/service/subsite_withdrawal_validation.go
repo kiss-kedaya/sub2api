@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -21,8 +22,8 @@ import (
 
 const (
 	SubsiteAlipayQRMaxBytes     = 2 << 20 // 2 MiB
-	SubsiteAlipayQRMaxDimension = 4096
-	SubsiteAlipayQRMaxPixels    = 16_000_000
+	SubsiteAlipayQRMaxDimension = 2048
+	SubsiteAlipayQRMaxPixels    = 4_000_000
 
 	SubsitePayoutLabelMaxRunes          = 80
 	SubsiteAlipayAccountNameMaxRunes    = 80
@@ -223,9 +224,26 @@ func SubsiteAlipayQRExtForMIME(mime string) string {
 	}
 }
 
-// ValidateSubsiteAlipayQRImage enforces size, pixel/dimension bounds, and full raster image
-// decoding (PNG/JPEG/WebP/GIF only; strictly rejects SVG, HTML, polyglots, and truncated payloads).
-func ValidateSubsiteAlipayQRImage(raw []byte) (*SubsiteValidatedAlipayQR, error) {
+type subsiteAlipayQRConfig struct {
+	format string
+	mime   string
+	width  int
+	height int
+}
+
+func isDisallowedSubsiteAlipayQRColorModel(model color.Model) bool {
+	switch model {
+	case color.NRGBA64Model, color.RGBA64Model, color.Gray16Model:
+		return true
+	default:
+		return false
+	}
+}
+
+// validateSubsiteAlipayQRConfig inspects only the image header (via image.DecodeConfig)
+// to enforce byte size, format, dimension, pixel count, and 8-bit color-depth caps
+// without allocating a full decoded pixel buffer.
+func validateSubsiteAlipayQRConfig(raw []byte) (*subsiteAlipayQRConfig, error) {
 	if len(raw) == 0 {
 		return nil, ErrSubsiteAlipayQRInvalid
 	}
@@ -255,10 +273,29 @@ func ValidateSubsiteAlipayQRImage(raw []byte) (*SubsiteValidatedAlipayQR, error)
 		int64(cfg.Width)*int64(cfg.Height) > SubsiteAlipayQRMaxPixels {
 		return nil, ErrSubsiteAlipayQRInvalid
 	}
+	if isDisallowedSubsiteAlipayQRColorModel(cfg.ColorModel) {
+		return nil, ErrSubsiteAlipayQRInvalid
+	}
+	return &subsiteAlipayQRConfig{
+		format: format,
+		mime:   mime,
+		width:  cfg.Width,
+		height: cfg.Height,
+	}, nil
+}
 
-	// Full decode after dimension/pixel guards rejects truncated images and header-only polyglots.
+// decodeValidatedSubsiteAlipayQR runs full raster decoding after header guards and
+// verification gates have succeeded, rejecting truncated images and header-only polyglots.
+func decodeValidatedSubsiteAlipayQR(raw []byte, header *subsiteAlipayQRConfig) (*SubsiteValidatedAlipayQR, error) {
+	if header == nil {
+		var err error
+		header, err = validateSubsiteAlipayQRConfig(raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	img, decodedFormat, err := image.Decode(bytes.NewReader(raw))
-	if err != nil || img == nil || decodedFormat != format || img.Bounds().Empty() {
+	if err != nil || img == nil || decodedFormat != header.format || img.Bounds().Empty() {
 		return nil, ErrSubsiteAlipayQRInvalid
 	}
 
@@ -267,12 +304,22 @@ func ValidateSubsiteAlipayQRImage(raw []byte) (*SubsiteValidatedAlipayQR, error)
 	copy(copied, raw)
 	return &SubsiteValidatedAlipayQR{
 		Data:      copied,
-		MIME:      mime,
+		MIME:      header.mime,
 		SHA256:    hex.EncodeToString(sum[:]),
 		SizeBytes: len(copied),
-		Width:     cfg.Width,
-		Height:    cfg.Height,
+		Width:     header.width,
+		Height:    header.height,
 	}, nil
+}
+
+// ValidateSubsiteAlipayQRImage enforces size, pixel/dimension/bit-depth bounds, and full raster image
+// decoding (PNG/JPEG/WebP/GIF only; strictly rejects SVG, HTML, 16-bit depth, polyglots, and truncated payloads).
+func ValidateSubsiteAlipayQRImage(raw []byte) (*SubsiteValidatedAlipayQR, error) {
+	header, err := validateSubsiteAlipayQRConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	return decodeValidatedSubsiteAlipayQR(raw, header)
 }
 
 func containsDisallowedControlChars(raw string, allowMultiline bool) bool {
