@@ -336,12 +336,27 @@ func (s *OpenAIGatewayService) SelectAccountForTokenCount(
 	requiredCapability OpenAIEndpointCapability,
 	platform string,
 ) (*Account, error) {
+	return s.SelectAccountForTokenCountWithExclusions(ctx, groupID, sessionHash, requestedModel, requiredCapability, platform, nil)
+}
+
+// SelectAccountForTokenCountWithExclusions selects an account for a
+// non-billable token-count request while skipping accounts in excludedIDs
+// (for example, candidates whose concurrency slots are currently full).
+func (s *OpenAIGatewayService) SelectAccountForTokenCountWithExclusions(
+	ctx context.Context,
+	groupID *int64,
+	sessionHash string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+	platform string,
+	excludedIDs map[int64]struct{},
+) (*Account, error) {
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
 	ctx = WithOpenAIProfitControlSuppressed(ctx)
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	return withModelTransientFallback(ctx, func(ctx context.Context) (*Account, error) {
 		account, err := s.selectAccountForModelWithExclusions(
-			ctx, groupID, platform, sessionHash, requestedModel, nil, false, 0, requiredCapability, false,
+			ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, false, 0, requiredCapability, false,
 		)
 		if err == nil {
 			s.logOpenAIModelTransientFallback(ctx, account, groupID, requestedModel)

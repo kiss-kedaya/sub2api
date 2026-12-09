@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1441,5 +1442,147 @@ func TestBoundedSiteGatePool_RefCountEvictionTTLAndRace(t *testing.T) {
 		wg.Wait()
 		require.EqualValues(t, 1, hotMax.Load(), "hot site must never allow concurrent execution even under heavy site gate churn")
 		require.LessOrEqual(t, svc.siteGates.Len(), 16)
+	})
+}
+
+type hookUpstreamBillingProbeAccountRepo struct {
+	*upstreamBillingProbeAccountRepo
+	updateErr       error
+	onUpdateAttempt func(account *Account)
+}
+
+func (r *hookUpstreamBillingProbeAccountRepo) UpdateUpstreamBillingProbeSnapshot(
+	ctx context.Context,
+	account *Account,
+	snapshot *UpstreamBillingProbeSnapshot,
+	rateMultiplier *float64,
+) error {
+	if r.onUpdateAttempt != nil {
+		r.onUpdateAttempt(account)
+	}
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	return r.upstreamBillingProbeAccountRepo.UpdateUpstreamBillingProbeSnapshot(ctx, account, snapshot, rateMultiplier)
+}
+
+func TestUpstreamBalanceSharedCache_PublishAfterPersistAndInvalidationGuard(t *testing.T) {
+	prevStagger := upstreamSameHostProbeStaggerDelay
+	upstreamSameHostProbeStaggerDelay = 0
+	t.Cleanup(func() { upstreamSameHostProbeStaggerDelay = prevStagger })
+
+	billingBody := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1.0,"resolved_rate_multiplier":1.0,"peak_rate_enabled":false,"effective_rate_multiplier":1.0,"observed_at":"2026-12-09T00:00:00Z"}`
+	usageBody := `{"isValid":true,"mode":"unrestricted","remaining":55.0,"balance":55.0,"unit":"USD"}`
+
+	t.Run("updateSnapshot failure does not publish donor balance into shared caches", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 13, 0, 0, 0, time.UTC)
+		donor := &Account{
+			ID: 50901, Name: "donor-fail-persist", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-fail-persist-key", "base_url": "https://persist-guard.example.invalid/v1"},
+			Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+		}
+		baseRepo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{donor.ID: donor}}
+		repo := &hookUpstreamBillingProbeAccountRepo{
+			upstreamBillingProbeAccountRepo: baseRepo,
+			updateErr:                       errors.New("simulated snapshot persist error"),
+		}
+		settingsRepo := &upstreamBillingProbeSettingRepo{values: map[string]string{
+			SettingKeyUpstreamBillingProbeSettings: `{"enabled":true,"interval_minutes":30,"balance_interval_minutes":30}`,
+		}}
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			switch req.URL.Path {
+			case "/v1/sub2api/billing":
+				return 200, nil, billingBody
+			case upstreamBalanceProbePath:
+				return 200, nil, usageBody
+			default:
+				return 404, nil, `{}`
+			}
+		}}
+		svc := newUpstreamBillingProbeTestService(repo, transport, settingsRepo)
+		svc.now = func() time.Time { return now }
+
+		_, err := svc.ProbeAccount(context.Background(), donor.ID)
+		require.ErrorContains(t, err, "simulated snapshot persist error")
+		require.Zero(t, svc.sameKeyBalanceCache.Len(), "failed snapshot persist must not publish into sameKeyBalanceCache")
+		require.Zero(t, svc.sharedWalletCache.Len(), "failed snapshot persist must not publish into sharedWalletCache")
+	})
+
+	t.Run("InvalidateAccountCache during in-flight probe blocks stale cache repopulation", func(t *testing.T) {
+		now := time.Date(2026, 12, 9, 13, 30, 0, 0, time.UTC)
+		donor := &Account{
+			ID: 50902, Name: "donor-inflight-inv", Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-inflight-inv-key", "base_url": "https://inflight-guard.example.invalid/v1"},
+			Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+		}
+		baseRepo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{donor.ID: donor}}
+		var svc *UpstreamBillingProbeService
+		repo := &hookUpstreamBillingProbeAccountRepo{
+			upstreamBillingProbeAccountRepo: baseRepo,
+			onUpdateAttempt: func(account *Account) {
+				// Simulate an account credential edit/delete invalidation landing while the probe is in flight.
+				svc.InvalidateAccountCache(account.ID)
+			},
+		}
+		settingsRepo := &upstreamBillingProbeSettingRepo{values: map[string]string{
+			SettingKeyUpstreamBillingProbeSettings: `{"enabled":true,"interval_minutes":30,"balance_interval_minutes":30}`,
+		}}
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			switch req.URL.Path {
+			case "/v1/sub2api/billing":
+				return 200, nil, billingBody
+			case upstreamBalanceProbePath:
+				return 200, nil, usageBody
+			default:
+				return 404, nil, `{}`
+			}
+		}}
+		svc = newUpstreamBillingProbeTestService(repo, transport, settingsRepo)
+		svc.now = func() time.Time { return now }
+
+		snap, err := svc.ProbeAccount(context.Background(), donor.ID)
+		require.NoError(t, err)
+		require.NotNil(t, snap)
+		require.Zero(t, svc.sameKeyBalanceCache.Len(), "in-flight invalidation must stop probe from repopulating sameKeyBalanceCache")
+		require.Zero(t, svc.sharedWalletCache.Len(), "in-flight invalidation must stop probe from repopulating sharedWalletCache")
+
+		// A fresh subsequent probe without invalidation publishes normally.
+		repo.onUpdateAttempt = nil
+		now = now.Add(35 * time.Minute)
+		_, err = svc.ProbeAccount(context.Background(), donor.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, svc.sameKeyBalanceCache.Len(), "subsequent probe after invalidation must publish normally")
+	})
+
+	t.Run("boundedAccountInvalidationTracker enforces capacity with conservative watermark and stays race-free", func(t *testing.T) {
+		tracker := &boundedAccountInvalidationTracker{maxEntries: 2}
+		start0 := tracker.SnapshotSeq()
+		tracker.Record(101)
+		tracker.Record(102)
+		startBeforeEvict := tracker.SnapshotSeq()
+		// Account 103 evicts 101 -> evictedWatermark advances to 101's seq (> start0, < startBeforeEvict).
+		tracker.Record(103)
+
+		require.True(t, tracker.InvalidatedSince(101, start0), "evicted account invalidated after start0 must stay conservative")
+		require.False(t, tracker.InvalidatedSince(999, startBeforeEvict), "unrelated account started after evictedWatermark must not false-positive")
+		require.True(t, tracker.InvalidatedSince(103, startBeforeEvict))
+
+		var wg sync.WaitGroup
+		for worker := range 8 {
+			worker := worker
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 200 {
+					seq := tracker.SnapshotSeq()
+					id := int64(worker*100 + i%15 + 1)
+					tracker.Record(id)
+					_ = tracker.InvalidatedSince(id, seq)
+				}
+			}()
+		}
+		wg.Wait()
 	})
 }

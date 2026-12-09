@@ -3005,8 +3005,20 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 
 	// 选择支持该模型的账号；透传原始模型供 billing_model_source=requested 的渠道限制校验使用。
+	// 若首选账号并发槽已满，排除后有界重试候选池中其余空闲账号，避免因单账号忙误拒 count_tokens。
 	selectCtx := service.WithChannelPricingRequestedModel(c.Request.Context(), parsedReq.Model)
-	account, err := h.gatewayService.SelectAccountForModel(selectCtx, apiKey.GroupID, sessionHash, routingModel)
+	account, accountRelease, err, accErr := selectAndAcquireCountTokensAccount(
+		c,
+		h.concurrencyHelper,
+		countTokensMaxBusyAccountAttempts,
+		func(excludedIDs map[int64]struct{}) (*service.Account, error) {
+			return h.gatewayService.SelectAccountForModelWithExclusions(selectCtx, apiKey.GroupID, sessionHash, routingModel, excludedIDs)
+		},
+	)
+	if accErr != nil {
+		h.handleConcurrencyError(c, accErr, "account", false)
+		return
+	}
 	if err != nil {
 		reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
 		cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, parsedReq.Model, service.PlatformAnthropic)
@@ -3022,12 +3034,6 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 			markOpsRoutingCapacityLimited(c)
 		}
 		h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
-		return
-	}
-
-	accountRelease, accErr := acquireCountTokensAccountSlot(c, h.concurrencyHelper, account)
-	if accErr != nil {
-		h.handleConcurrencyError(c, accErr, "account", false)
 		return
 	}
 	defer accountRelease()

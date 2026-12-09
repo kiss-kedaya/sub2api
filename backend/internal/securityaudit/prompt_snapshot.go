@@ -51,9 +51,11 @@ func extractPromptSnapshot(req Request, latestTurnOnly bool) (PromptSnapshot, er
 		return PromptSnapshot{}, errors.New("prompt audit request JSON is invalid")
 	}
 	extracted := extractProtocolSegments(req.Protocol, document)
-	segments := normalizeSegmentsLatestUserFirst(extracted)
+	var segments []string
 	if latestTurnOnly {
 		segments = blockingSegmentsLatestUserAndPreviousOutput(extracted)
+	} else {
+		segments = normalizeSegmentsLatestUserFirst(extracted)
 	}
 	if len(segments) == 0 {
 		return PromptSnapshot{}, ErrNoPromptText
@@ -551,7 +553,10 @@ func contentTexts(value any) []string {
 }
 
 func normalizeSegmentsLatestUserFirst(values []promptSegment) []string {
-	normalized := normalizedPromptSegments(values)
+	return prioritizeNormalizedSegmentsLatestUserFirst(normalizedPromptSegments(values))
+}
+
+func prioritizeNormalizedSegmentsLatestUserFirst(normalized []promptSegment) []string {
 	if len(normalized) == 0 {
 		return nil
 	}
@@ -581,8 +586,8 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 	latestUserStart := latestUserSegmentStart(normalized)
 	if latestUserStart < 0 {
 		// A request without user content cannot be narrowed safely. Preserve the
-		// established full-snapshot behavior for unusual protocol payloads.
-		return normalizeSegmentsLatestUserFirst(values)
+		// established full-snapshot behavior without re-running normalization.
+		return prioritizeNormalizedSegmentsLatestUserFirst(normalized)
 	}
 	latestUserEnd := latestUserStart
 	for latestUserEnd < len(normalized) && isUserSegment(normalized[latestUserEnd]) {
@@ -622,11 +627,13 @@ func blockingSegmentsLatestUserAndPreviousOutput(values []promptSegment) []strin
 
 func normalizedPromptSegments(values []promptSegment) []promptSegment {
 	normalized := make([]promptSegment, 0, len(values))
+	budget := newInlineImageDecodeBudget()
 	for _, value := range values {
 		// Inline base64 raster images serialized into ordinary text are replaced by
 		// a placeholder before scanning so embedded images do not turn into
-		// hundreds of scanner chunks. Non-image text is never truncated.
-		value.text = sanitizePromptAuditText(strings.TrimSpace(value.text))
+		// hundreds of scanner chunks. Non-image text is never truncated, and a
+		// shared per-request decode budget bounds total image verification work.
+		value.text = sanitizePromptAuditTextWithBudget(strings.TrimSpace(value.text), budget)
 		if value.text != "" {
 			normalized = append(normalized, value)
 		}

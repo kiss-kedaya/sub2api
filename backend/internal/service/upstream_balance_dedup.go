@@ -65,8 +65,9 @@ func (c *boundedSharedBalanceCache) removeElementLocked(elem *list.Element) {
 	if elem == nil {
 		return
 	}
-	item := elem.Value.(*boundedSharedBalanceItem)
-	delete(c.items, item.key)
+	if item, ok := elem.Value.(*boundedSharedBalanceItem); ok && item != nil {
+		delete(c.items, item.key)
+	}
 	c.order.Remove(elem)
 }
 
@@ -77,7 +78,12 @@ func (c *boundedSharedBalanceCache) sweepExpiredLocked(now time.Time) int {
 	removed := 0
 	for elem := c.order.Back(); elem != nil; {
 		prev := elem.Prev()
-		item := elem.Value.(*boundedSharedBalanceItem)
+		item, ok := elem.Value.(*boundedSharedBalanceItem)
+		if !ok || item == nil {
+			c.order.Remove(elem)
+			elem = prev
+			continue
+		}
 		if !item.expiresAt.IsZero() && !now.Before(item.expiresAt) {
 			c.removeElementLocked(elem)
 			removed++
@@ -100,11 +106,13 @@ func (c *boundedSharedBalanceCache) StoreAt(key string, entry upstreamBalanceSha
 
 	expiresAt := now.Add(c.maxTTL)
 	if elem, ok := c.items[key]; ok {
-		item := elem.Value.(*boundedSharedBalanceItem)
-		item.entry = entry
-		item.expiresAt = expiresAt
-		c.order.MoveToFront(elem)
-		return
+		if item, ok := elem.Value.(*boundedSharedBalanceItem); ok && item != nil {
+			item.entry = entry
+			item.expiresAt = expiresAt
+			c.order.MoveToFront(elem)
+			return
+		}
+		c.removeElementLocked(elem)
 	}
 
 	if len(c.items) >= c.maxEntries {
@@ -139,7 +147,11 @@ func (c *boundedSharedBalanceCache) LoadAt(key string, now time.Time) (upstreamB
 	if !ok {
 		return upstreamBalanceSharedEntry{}, false
 	}
-	item := elem.Value.(*boundedSharedBalanceItem)
+	item, ok := elem.Value.(*boundedSharedBalanceItem)
+	if !ok || item == nil {
+		c.removeElementLocked(elem)
+		return upstreamBalanceSharedEntry{}, false
+	}
 	if !now.IsZero() && !item.expiresAt.IsZero() && !now.Before(item.expiresAt) {
 		c.removeElementLocked(elem)
 		return upstreamBalanceSharedEntry{}, false
@@ -180,7 +192,12 @@ func (c *boundedSharedBalanceCache) DeleteByDonorAccountID(accountID int64) int 
 	removed := 0
 	for elem := c.order.Front(); elem != nil; {
 		next := elem.Next()
-		item := elem.Value.(*boundedSharedBalanceItem)
+		item, ok := elem.Value.(*boundedSharedBalanceItem)
+		if !ok || item == nil {
+			c.order.Remove(elem)
+			elem = next
+			continue
+		}
 		if item.entry.donorAccountID == accountID {
 			c.removeElementLocked(elem)
 			removed++
@@ -240,8 +257,11 @@ func (p *boundedSiteGatePool) evictIdleElemLocked(elem *list.Element) {
 	if elem == nil {
 		return
 	}
-	entry := elem.Value.(*siteGateEntry)
 	p.idleLRU.Remove(elem)
+	entry, ok := elem.Value.(*siteGateEntry)
+	if !ok || entry == nil {
+		return
+	}
 	entry.lruElem = nil
 	if entry.refs == 0 {
 		delete(p.gates, entry.key)
@@ -255,7 +275,12 @@ func (p *boundedSiteGatePool) sweepExpiredIdleLocked(now time.Time) int {
 	removed := 0
 	for elem := p.idleLRU.Back(); elem != nil; {
 		prev := elem.Prev()
-		entry := elem.Value.(*siteGateEntry)
+		entry, ok := elem.Value.(*siteGateEntry)
+		if !ok || entry == nil {
+			p.idleLRU.Remove(elem)
+			elem = prev
+			continue
+		}
 		if !entry.lastUsed.IsZero() && !now.Before(entry.lastUsed.Add(p.idleTTL)) {
 			p.evictIdleElemLocked(elem)
 			removed++
@@ -332,31 +357,99 @@ func (p *boundedSiteGatePool) SweepIdle(now time.Time) int {
 	return p.sweepExpiredIdleLocked(now)
 }
 
-func (p *boundedSiteGatePool) DeleteIdle(siteKey string) bool {
-	if siteKey == "" {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.gates == nil {
-		return false
-	}
-	entry, ok := p.gates[siteKey]
-	if !ok || entry.refs > 0 {
-		return false
-	}
-	if entry.lruElem != nil {
-		p.idleLRU.Remove(entry.lruElem)
-		entry.lruElem = nil
-	}
-	delete(p.gates, siteKey)
-	return true
-}
-
 func (p *boundedSiteGatePool) Len() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.gates)
+}
+
+type accountInvalidationEntry struct {
+	accountID int64
+	seq       uint64
+}
+
+// boundedAccountInvalidationTracker records per-account cache invalidation
+// generations under a hard entry bound so in-flight probes that started before
+// an account update or deletion cannot repopulate shared balance caches.
+type boundedAccountInvalidationTracker struct {
+	mu               sync.Mutex
+	maxEntries       int
+	nextSeq          uint64
+	evictedWatermark uint64
+	order            *list.List // front = MRU, back = LRU
+	items            map[int64]*list.Element
+}
+
+func (t *boundedAccountInvalidationTracker) initLocked() {
+	if t.maxEntries <= 0 {
+		t.maxEntries = defaultUpstreamBalanceSharedCacheMaxEntries
+	}
+	if t.order == nil {
+		t.order = list.New()
+	}
+	if t.items == nil {
+		t.items = make(map[int64]*list.Element)
+	}
+}
+
+func (t *boundedAccountInvalidationTracker) SnapshotSeq() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.nextSeq
+}
+
+func (t *boundedAccountInvalidationTracker) Record(accountID int64) uint64 {
+	if accountID <= 0 {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.initLocked()
+	t.nextSeq++
+	seq := t.nextSeq
+	if elem, ok := t.items[accountID]; ok {
+		if entry, ok := elem.Value.(*accountInvalidationEntry); ok && entry != nil {
+			entry.seq = seq
+			t.order.MoveToFront(elem)
+			return seq
+		}
+		t.order.Remove(elem)
+		delete(t.items, accountID)
+	}
+	for len(t.items) >= t.maxEntries {
+		back := t.order.Back()
+		if back == nil {
+			break
+		}
+		t.order.Remove(back)
+		if evicted, ok := back.Value.(*accountInvalidationEntry); ok && evicted != nil {
+			delete(t.items, evicted.accountID)
+			if evicted.seq > t.evictedWatermark {
+				t.evictedWatermark = evicted.seq
+			}
+		}
+	}
+	t.items[accountID] = t.order.PushFront(&accountInvalidationEntry{
+		accountID: accountID,
+		seq:       seq,
+	})
+	return seq
+}
+
+func (t *boundedAccountInvalidationTracker) InvalidatedSince(accountID int64, startSeq uint64) bool {
+	if accountID <= 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.items != nil {
+		if elem, ok := t.items[accountID]; ok {
+			if entry, ok := elem.Value.(*accountInvalidationEntry); ok && entry != nil {
+				return entry.seq > startSeq
+			}
+		}
+	}
+	return t.evictedWatermark > startSeq
 }
 
 // upstreamSameHostProbeStaggerDelay inserts a brief cancellable pause between
@@ -595,17 +688,44 @@ func (s *UpstreamBillingProbeService) sweepDedupCaches(now time.Time) {
 	s.siteGates.SweepIdle(now)
 }
 
-// InvalidateAccountCache evicts any cached balance dedup observations donated
-// by accountID and sweeps expired entries across dedup caches and site gates.
+// InvalidateAccountCache records a new invalidation generation for accountID,
+// evicts any cached balance dedup observations donated by accountID, and
+// sweeps expired entries across dedup caches and site gates.
 // Callers invoke this on account updates or deletions so rotated URLs/keys do
-// not linger in memory.
+// not linger in memory and in-flight probes cannot repopulate stale entries.
 func (s *UpstreamBillingProbeService) InvalidateAccountCache(accountID int64) {
 	if s == nil {
 		return
 	}
+	s.accountInvalidations.Record(accountID)
 	s.sameKeyBalanceCache.DeleteByDonorAccountID(accountID)
 	s.sharedWalletCache.DeleteByDonorAccountID(accountID)
 	s.sweepDedupCaches(s.currentTime())
+}
+
+// publishSharedBalanceIfCurrent publishes a live balance observation only when
+// the donor account has not been invalidated since probeStartSeq. Re-checking
+// after storing closes the race where InvalidateAccountCache executes
+// concurrently with publication.
+func (s *UpstreamBillingProbeService) publishSharedBalanceIfCurrent(
+	ctx context.Context,
+	account *Account,
+	target upstreamBillingProbeTarget,
+	baseURL string,
+	snapshot *UpstreamBillingProbeSnapshot,
+	probeStartSeq uint64,
+) {
+	if s == nil || account == nil {
+		return
+	}
+	if s.accountInvalidations.InvalidatedSince(account.ID, probeStartSeq) {
+		return
+	}
+	s.recordSharedBalanceObservation(ctx, account, target, baseURL, snapshot)
+	if s.accountInvalidations.InvalidatedSince(account.ID, probeStartSeq) {
+		s.sameKeyBalanceCache.DeleteByDonorAccountID(account.ID)
+		s.sharedWalletCache.DeleteByDonorAccountID(account.ID)
+	}
 }
 
 func cloneBalanceValue(v any) any {

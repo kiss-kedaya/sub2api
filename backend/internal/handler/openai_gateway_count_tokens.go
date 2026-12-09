@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,6 +28,10 @@ var (
 	// countTokensUserSlotWaitTimeout bounds how long unbilled count_tokens /
 	// input_tokens requests may wait for a user concurrency slot.
 	countTokensUserSlotWaitTimeout = 5 * time.Second
+	// countTokensMaxBusyAccountAttempts caps bounded retries when the
+	// preferred account's concurrency slot is saturated and sibling accounts
+	// may still have free capacity.
+	countTokensMaxBusyAccountAttempts = 4
 )
 
 func effectiveCountTokensBodyLimit(cfg *config.Config, hardLimit int64) int64 {
@@ -94,6 +99,49 @@ func acquireCountTokensAccountSlot(c *gin.Context, helper *ConcurrencyHelper, ac
 		return func() {}, nil
 	}
 	return wrapped, nil
+}
+
+// selectAndAcquireCountTokensAccount selects an eligible account and acquires
+// a non-blocking concurrency slot. When a selected account's concurrency slot
+// is saturated, it excludes that busy account and retries up to maxAttempts
+// times before failing with an account ConcurrencyError (429).
+func selectAndAcquireCountTokensAccount(
+	c *gin.Context,
+	helper *ConcurrencyHelper,
+	maxAttempts int,
+	selectFn func(excludedIDs map[int64]struct{}) (*service.Account, error),
+) (*service.Account, func(), error, error) {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	var excludedIDs map[int64]struct{}
+	var lastSlotErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		account, err := selectFn(excludedIDs)
+		if err != nil || account == nil {
+			if lastSlotErr != nil {
+				return nil, nil, nil, lastSlotErr
+			}
+			return nil, nil, err, nil
+		}
+		release, accErr := acquireCountTokensAccountSlot(c, helper, account)
+		if accErr == nil {
+			return account, release, nil, nil
+		}
+		var concErr *ConcurrencyError
+		if !errors.As(accErr, &concErr) {
+			return nil, nil, nil, accErr
+		}
+		lastSlotErr = accErr
+		if excludedIDs == nil {
+			excludedIDs = make(map[int64]struct{}, maxAttempts)
+		}
+		excludedIDs[account.ID] = struct{}{}
+	}
+	if lastSlotErr != nil {
+		return nil, nil, nil, lastSlotErr
+	}
+	return nil, nil, nil, &ConcurrencyError{SlotType: "account"}
 }
 
 func (h *OpenAIGatewayHandler) handleAnthropicConcurrencyError(c *gin.Context, err error, slotType string) {
@@ -201,15 +249,28 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
 	requestStart := time.Now()
-	account, err := h.gatewayService.SelectAccountForTokenCount(
-		service.WithChannelPricingRequestedModel(c.Request.Context(), reqModel),
-		apiKey.GroupID,
-		sessionHash,
-		routingModel,
-		service.OpenAIEndpointCapabilityChatCompletions,
-		requestPlatform,
+	selectCtx := service.WithChannelPricingRequestedModel(c.Request.Context(), reqModel)
+	account, accountRelease, err, accErr := selectAndAcquireCountTokensAccount(
+		c,
+		h.concurrencyHelper,
+		countTokensMaxBusyAccountAttempts,
+		func(excludedIDs map[int64]struct{}) (*service.Account, error) {
+			return h.gatewayService.SelectAccountForTokenCountWithExclusions(
+				selectCtx,
+				apiKey.GroupID,
+				sessionHash,
+				routingModel,
+				service.OpenAIEndpointCapabilityChatCompletions,
+				requestPlatform,
+				excludedIDs,
+			)
+		},
 	)
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
+	if accErr != nil {
+		h.handleConcurrencyError(c, accErr, "account", false)
+		return
+	}
 	if err != nil {
 		reqLog.Warn("openai_input_tokens.account_select_failed", zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)))
 		cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, reqModel)
@@ -225,12 +286,6 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 			markOpsRoutingCapacityLimited(c)
 		}
 		h.errorResponse(c, cls.Status, cls.ErrType, cls.Message)
-		return
-	}
-
-	accountRelease, accErr := acquireCountTokensAccountSlot(c, h.concurrencyHelper, account)
-	if accErr != nil {
-		h.handleConcurrencyError(c, accErr, "account", false)
 		return
 	}
 	defer accountRelease()
@@ -450,17 +505,30 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	if preferredMappedModel != "" {
 		currentRoutingModel = preferredMappedModel
 	}
-	account, err := h.gatewayService.SelectAccountForTokenCount(
-		service.WithChannelPricingRequestedModel(c.Request.Context(), reqModel),
-		apiKey.GroupID,
-		sessionHash,
-		currentRoutingModel,
-		service.OpenAIEndpointCapabilityChatCompletions,
-		openAICompatibleRequestPlatform(c.Request.Context(), apiKey),
+	selectCtx := service.WithChannelPricingRequestedModel(c.Request.Context(), reqModel)
+	requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
+	account, accountRelease, err, accErr := selectAndAcquireCountTokensAccount(
+		c,
+		h.concurrencyHelper,
+		countTokensMaxBusyAccountAttempts,
+		func(excludedIDs map[int64]struct{}) (*service.Account, error) {
+			return h.gatewayService.SelectAccountForTokenCountWithExclusions(
+				selectCtx,
+				apiKey.GroupID,
+				sessionHash,
+				currentRoutingModel,
+				service.OpenAIEndpointCapabilityChatCompletions,
+				requestPlatform,
+				excludedIDs,
+			)
+		},
 	)
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
+	if accErr != nil {
+		h.handleAnthropicConcurrencyError(c, accErr, "account")
+		return
+	}
 	if err != nil {
-		requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 		reqLog.Warn("openai_count_tokens.account_select_failed", zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)))
 		cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
 		if !cls.ModelNotFound {
@@ -475,12 +543,6 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 			markOpsRoutingCapacityLimited(c)
 		}
 		h.anthropicErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
-		return
-	}
-
-	accountRelease, accErr := acquireCountTokensAccountSlot(c, h.concurrencyHelper, account)
-	if accErr != nil {
-		h.handleAnthropicConcurrencyError(c, accErr, "account")
 		return
 	}
 	defer accountRelease()

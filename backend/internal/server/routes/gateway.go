@@ -107,6 +107,11 @@ func RegisterGatewayRoutes(
 	// 重写路径取最后一个转发，两者分叉就能低价计费、高价调用。紧跟白名单之后、
 	// 合成路由改写与调度之前拒绝，所有分组生效。
 	rejectConflictingFields := middleware.RejectConflictingRequestFields()
+	// count_tokens / input_tokens 提前收紧请求体上限：放在 apiKeyAuth 之后、
+	// groupModelAllowlist / rejectConflictingFields 预读请求体之前，避免 Grok 组
+	// （2 MiB 本地估算上限）与普通 count_tokens（16 MiB 上限）被上游全局 64 MiB
+	// bodyLimit 预读进内存造成 DoS。Anthropic/OpenAI 合法 16 MiB 请求不受影响。
+	countTokensBodyLimit := countTokensRouteBodyLimitMiddleware(cfg)
 
 	isOpenAIResponsesCompatibleGatewayPlatform := func(c *gin.Context) bool {
 		// 国产 OpenAI 兼容供应商与 openai/grok 一样经 OpenAI 网关转发。
@@ -282,6 +287,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(ipNotice)
 	gateway.GET("/account/billing", h.Gateway.KeyBillingInfo)
 	registerKeySelfServiceRoutes(gateway, h, redisClient)
+	gateway.Use(countTokensBodyLimit)
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
@@ -427,7 +433,7 @@ func RegisterGatewayRoutes(
 	// 根路径别名共用中间件链：白名单准入在 apiKeyAuth 之后、compositeTarget
 	// 之前，避免逐条路由手工维护链导致漏挂。
 	rootRoute := func(method, path string, limit gin.HandlerFunc, handler gin.HandlerFunc) {
-		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
+		r.Handle(method, path, limit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, countTokensBodyLimit, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic, handler)
 	}
 	rootRoute(http.MethodPost, "/responses", bodyLimit, responsesHandler)
 	rootRoute(http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler))
@@ -443,7 +449,7 @@ func RegisterGatewayRoutes(
 	// 发出的 POST /anthropic/v1/messages 及 /anthropic/messages、count_tokens 别名），
 	// 完全复用 /v1/messages 的中间件链与按分组平台分发逻辑。
 	anthropicV1 := r.Group("/anthropic/v1")
-	anthropicV1.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
+	anthropicV1.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, countTokensBodyLimit, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
 	{
 		anthropicV1.POST("/messages", messagesHandler)
 		anthropicV1.POST("/messages/count_tokens", countTokensHandler)
@@ -451,7 +457,7 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/anthropic/messages", bodyLimit, messagesHandler)
 	rootRoute(http.MethodPost, "/anthropic/messages/count_tokens", bodyLimit, countTokensHandler)
 	codexDirect := r.Group("/backend-api/codex")
-	codexDirect.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
+	codexDirect.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, countTokensBodyLimit, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
 	{
 		codexDirect.POST("/realtime/calls", h.OpenAIGateway.Live)
 		codexDirect.GET("/:call_id", h.OpenAIGateway.LiveSideband)
@@ -515,6 +521,7 @@ func RegisterGatewayRoutes(
 	antigravityV1.Use(gin.HandlerFunc(apiKeyAuth), capture)
 	antigravityV1.Use(ipSharing)
 	antigravityV1.Use(ipNotice)
+	antigravityV1.Use(countTokensBodyLimit)
 	antigravityV1.Use(groupModelAllowlist)
 	antigravityV1.Use(rejectConflictingFields)
 	antigravityV1.Use(requireGroupAnthropic)
@@ -795,4 +802,114 @@ func compositeRouteEndpointForPath(path string) string {
 	default:
 		return service.CompositeRouteEndpointAny
 	}
+}
+
+const (
+	routeCountTokensMaxBodySize     int64 = 16 << 20 // 16 MiB (preserves Anthropic/OpenAI count_tokens)
+	routeGrokCountTokensMaxBodySize int64 = 2 << 20  // 2 MiB strict early cap for local-tiktoken Grok routes
+)
+
+// countTokensRouteBodyLimitMiddleware tightens request body limits for
+// count_tokens / responses input_tokens routes after apiKeyAuth (when the
+// group's platform is known) and BEFORE groupModelAllowlist /
+// rejectConflictingFields / compositeTarget pre-read the request body.
+func countTokensRouteBodyLimitMiddleware(cfg *config.Config) gin.HandlerFunc {
+	cfgLimit := int64(0)
+	if cfg != nil && cfg.Gateway.MaxBodySize > 0 {
+		cfgLimit = cfg.Gateway.MaxBodySize
+	}
+	effectiveLimit := func(hard int64) int64 {
+		if cfgLimit > 0 && cfgLimit < hard {
+			return cfgLimit
+		}
+		return hard
+	}
+	return func(c *gin.Context) {
+		if c == nil || c.Request == nil || c.Request.Method != http.MethodPost {
+			c.Next()
+			return
+		}
+		path := ""
+		if c.Request.URL != nil {
+			path = strings.TrimRight(c.Request.URL.Path, "/")
+		}
+		var (
+			limit     int64
+			anthropic bool
+		)
+		switch {
+		case path == "/v1/messages/count_tokens" ||
+			path == "/messages/count_tokens" ||
+			path == "/anthropic/v1/messages/count_tokens" ||
+			path == "/anthropic/messages/count_tokens" ||
+			path == "/antigravity/v1/messages/count_tokens":
+			anthropic = true
+			if getGroupPlatform(c) == service.PlatformGrok {
+				limit = effectiveLimit(routeGrokCountTokensMaxBodySize)
+			} else {
+				limit = effectiveLimit(routeCountTokensMaxBodySize)
+			}
+		case service.IsOpenAIResponsesInputTokensRequestPath(c):
+			limit = effectiveLimit(routeCountTokensMaxBodySize)
+		default:
+			c.Next()
+			return
+		}
+		if limit <= 0 {
+			c.Next()
+			return
+		}
+		if c.Request.ContentLength > limit {
+			abortCountTokensBodyTooLarge(c, limit, anthropic)
+			return
+		}
+		if c.Request.Body != nil {
+			if preread, ok := c.Request.Body.(*pkghttputil.PrereadBody); ok {
+				if int64(len(preread.Bytes())) > limit {
+					abortCountTokensBodyTooLarge(c, limit, anthropic)
+					return
+				}
+			} else {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+			}
+		}
+		c.Next()
+	}
+}
+
+func abortCountTokensBodyTooLarge(c *gin.Context, limit int64, anthropic bool) {
+	msg := "Request body too large"
+	if limit >= 1<<20 {
+		msg = "Request body too large, limit is " + stringInt64(limit/(1<<20)) + "MB"
+	}
+	if anthropic {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{
+			"type": "error",
+			"error": gin.H{
+				"type":    "invalid_request_error",
+				"message": msg,
+			},
+		})
+		return
+	}
+	c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{
+		"error": gin.H{
+			"type":    "invalid_request_error",
+			"message": msg,
+		},
+	})
+}
+
+func stringInt64(n int64) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits [20]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(digits[i:])
 }

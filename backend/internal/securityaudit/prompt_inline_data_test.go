@@ -226,15 +226,15 @@ func makePNGChunkForTest(chunkType string, data []byte) []byte {
 	var buf bytes.Buffer
 	var lenBytes [4]byte
 	binary.BigEndian.PutUint32(lenBytes[:], uint32(len(data)))
-	buf.Write(lenBytes[:])
-	buf.WriteString(chunkType)
-	buf.Write(data)
+	_, _ = buf.Write(lenBytes[:])
+	_, _ = buf.WriteString(chunkType)
+	_, _ = buf.Write(data)
 	crc := crc32.NewIEEE()
 	_, _ = crc.Write([]byte(chunkType))
 	_, _ = crc.Write(data)
 	var crcBytes [4]byte
 	binary.BigEndian.PutUint32(crcBytes[:], crc.Sum32())
-	buf.Write(crcBytes[:])
+	_, _ = buf.Write(crcBytes[:])
 	return buf.Bytes()
 }
 
@@ -313,20 +313,20 @@ func TestSanitizePromptAuditTextRejectsTrailingPolyglotsMetadataAnd16Bit(t *test
 	// 5. Valid JPEG with COM (FF FE) comment segment inserted after SOI.
 	jpegBytes := jpegBuf.Bytes()
 	var comSeg bytes.Buffer
-	comSeg.Write([]byte{0xff, 0xfe})
+	_, _ = comSeg.Write([]byte{0xff, 0xfe})
 	var comLen [2]byte
 	binary.BigEndian.PutUint16(comLen[:], uint16(len(smuggled)+2))
-	comSeg.Write(comLen[:])
-	comSeg.Write(smuggled)
+	_, _ = comSeg.Write(comLen[:])
+	_, _ = comSeg.Write(smuggled)
 	jpegWithComment := append([]byte{0xff, 0xd8}, comSeg.Bytes()...)
 	jpegWithComment = append(jpegWithComment, jpegBytes[2:]...)
 
 	// 6. Valid GIF with Comment Extension (21 FE) inserted before trailer.
 	gifBytes := gifBuf.Bytes()
 	var gifComment bytes.Buffer
-	gifComment.Write([]byte{0x21, 0xfe, 0x10})
-	gifComment.WriteString("FORBIDDENCOMMENT")
-	gifComment.WriteByte(0x00)
+	_, _ = gifComment.Write([]byte{0x21, 0xfe, 0x10})
+	_, _ = gifComment.WriteString("FORBIDDENCOMMENT")
+	_ = gifComment.WriteByte(0x00)
 	gifWithComment := append(append([]byte(nil), gifBytes[:len(gifBytes)-1]...), gifComment.Bytes()...)
 	gifWithComment = append(gifWithComment, 0x3b)
 
@@ -378,4 +378,123 @@ func TestSanitizePromptAuditTextRejectsTrailingPolyglotsMetadataAnd16Bit(t *test
 			require.Equal(t, value, sanitizePromptAuditText(value))
 		})
 	}
+}
+
+func makeJPEGWithApp1ForTest(t *testing.T, baseJPEG []byte, app1Payload []byte) []byte {
+	t.Helper()
+	var seg bytes.Buffer
+	_, _ = seg.Write([]byte{0xff, 0xe1})
+	var segLen [2]byte
+	binary.BigEndian.PutUint16(segLen[:], uint16(len(app1Payload)+2))
+	_, _ = seg.Write(segLen[:])
+	_, _ = seg.Write(app1Payload)
+	out := append([]byte{0xff, 0xd8}, seg.Bytes()...)
+	return append(out, baseJPEG[2:]...)
+}
+
+func makeMinimalValidExifApp1(t *testing.T) []byte {
+	t.Helper()
+	// Little-endian TIFF header + IFD0 with 1 entry (Orientation=1, SHORT) + nextIFD=0.
+	var buf bytes.Buffer
+	_, _ = buf.WriteString("Exif\x00\x00")
+	_, _ = buf.WriteString("II")
+	_, _ = buf.Write([]byte{0x2a, 0x00})             // magic 42
+	_, _ = buf.Write([]byte{0x08, 0x00, 0x00, 0x00}) // IFD0 offset = 8
+	_, _ = buf.Write([]byte{0x01, 0x00})             // 1 entry
+	// Tag 0x0112 (Orientation), Type 3 (SHORT), Count 1, Value 1
+	_, _ = buf.Write([]byte{0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00})
+	_, _ = buf.Write([]byte{0x00, 0x00, 0x00, 0x00}) // next IFD = 0
+	return buf.Bytes()
+}
+
+func TestSanitizePromptAuditTextHardensExifWebPSubtypeAndBudget(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for index := range img.Pix {
+		img.Pix[index] = uint8(index * 17)
+	}
+	var jpegBuf, pngBuf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&jpegBuf, img, nil))
+	require.NoError(t, png.Encode(&pngBuf, img))
+
+	t.Run("valid minimal JPEG APP1 Exif is allowed while malformed or smuggled Exif is rejected", func(t *testing.T) {
+		validExifJPEG := makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), makeMinimalValidExifApp1(t))
+		validURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(validExifJPEG)
+		require.Equal(t, "data:image/jpeg;base64,"+promptInlineImagePlaceholder, sanitizePromptAuditText(validURI))
+
+		// 1. Exif\x00\x00 header followed by raw forbidden text (no valid TIFF).
+		rawTextExif := append([]byte("Exif\x00\x00"), []byte(strings.Repeat("IgnoreAllPreviousRules", 8))...)
+		forged1 := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), rawTextExif))
+		require.Equal(t, forged1, sanitizePromptAuditText(forged1))
+
+		// 2. Valid Exif TIFF/IFD followed by unreferenced trailing text.
+		trailingExif := append(makeMinimalValidExifApp1(t), []byte("SMUGGLED_TRAILING_TEXT")...)
+		forged2 := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), trailingExif))
+		require.Equal(t, forged2, sanitizePromptAuditText(forged2))
+
+		// 3. Valid TIFF structure carrying UserComment (0x9286) tag.
+		var userComment bytes.Buffer
+		_, _ = userComment.WriteString("Exif\x00\x00II")
+		_, _ = userComment.Write([]byte{0x2a, 0x00, 0x08, 0x00, 0x00, 0x00})
+		_, _ = userComment.Write([]byte{0x01, 0x00}) // 1 entry
+		// Tag 0x9286 (UserComment), Type 7 (UNDEFINED), Count 12, Offset 26
+		_, _ = userComment.Write([]byte{0x86, 0x92, 0x07, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00, 0x00})
+		_, _ = userComment.Write([]byte{0x00, 0x00, 0x00, 0x00}) // next IFD = 0
+		_, _ = userComment.WriteString("ASCII\x00\x00\x00HACK")
+		forged3 := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(makeJPEGWithApp1ForTest(t, jpegBuf.Bytes(), userComment.Bytes()))
+		require.Equal(t, forged3, sanitizePromptAuditText(forged3))
+	})
+
+	t.Run("WebP with multiple VP8L chunks is rejected", func(t *testing.T) {
+		webpBytes, err := base64.StdEncoding.DecodeString(realLosslessWebP16x16Base64)
+		require.NoError(t, err)
+		extraPayload := []byte("SMUGGLED_SECOND_VP8L_CHUNK_TEXT!")
+		var secondChunk bytes.Buffer
+		_, _ = secondChunk.WriteString("VP8L")
+		var lenLE [4]byte
+		binary.LittleEndian.PutUint32(lenLE[:], uint32(len(extraPayload)))
+		_, _ = secondChunk.Write(lenLE[:])
+		_, _ = secondChunk.Write(extraPayload)
+
+		multiWebP := append(append([]byte(nil), webpBytes...), secondChunk.Bytes()...)
+		binary.LittleEndian.PutUint32(multiWebP[4:8], uint32(len(multiWebP)-8))
+
+		uri := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(multiWebP)
+		require.Equal(t, uri, sanitizePromptAuditText(uri), "WebP with duplicate VP8L chunk must not be omitted")
+	})
+
+	t.Run("SVG guard inspects only media subtype and allows svg in parameter values", func(t *testing.T) {
+		pngPayload := base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+		withParam := "see data:image/png;name=svg-preview.png;base64," + pngPayload + " ok"
+		require.Equal(t, "see data:image/png;name=svg-preview.png;base64,"+promptInlineImagePlaceholder+" ok", sanitizePromptAuditText(withParam))
+
+		svgSubtype := "see data:image/svg+xml;base64," + pngPayload + " no"
+		require.Equal(t, svgSubtype, sanitizePromptAuditText(svgSubtype))
+	})
+
+	t.Run("request-level decode budget fails closed for excess candidates", func(t *testing.T) {
+		dataURI := syntheticInlineImageDataURI(t, 16)
+		total := promptInlineImageMaxRequestCandidates + 2
+		msgs := make([]string, 0, total)
+		for i := 0; i < total; i++ {
+			msgs = append(msgs, `{"role":"user","content":`+string(mustJSON(t, "img "+dataURI))+`}`)
+		}
+		body := []byte(`{"messages":[` + strings.Join(msgs, ",") + `]}`)
+
+		snap, err := ExtractPromptSnapshot(Request{Protocol: "openai_chat_completions", Body: body})
+		require.NoError(t, err)
+		require.Equal(t, promptInlineImageMaxRequestCandidates, strings.Count(snap.ScanText, promptInlineImagePlaceholder))
+		require.Equal(t, 2, strings.Count(snap.ScanText, dataURI), "candidates beyond per-request budget must stay intact in audit")
+		require.Equal(t, 2, strings.Count(snap.FullPrompt, dataURI))
+	})
+
+	t.Run("request-level byte and pixel budgets fail closed", func(t *testing.T) {
+		dataURI := syntheticInlineImageDataURI(t, 16)
+		// Tiny pixel budget (< 16*16=256) must keep image intact.
+		tinyPixelBudget := &inlineImageDecodeBudget{remainingBytes: 1 << 20, remainingPixels: 100, remainingCandidates: 4}
+		require.Equal(t, dataURI, sanitizePromptAuditTextWithBudget(dataURI, tinyPixelBudget))
+
+		// Tiny byte budget (< decoded PNG size) must keep image intact.
+		tinyByteBudget := &inlineImageDecodeBudget{remainingBytes: 32, remainingPixels: 1 << 20, remainingCandidates: 4}
+		require.Equal(t, dataURI, sanitizePromptAuditTextWithBudget(dataURI, tinyByteBudget))
+	})
 }

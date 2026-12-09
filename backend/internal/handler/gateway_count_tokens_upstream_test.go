@@ -30,6 +30,7 @@ func init() {
 
 type countTokensTestUpstream struct {
 	calls           atomic.Int64
+	lastAccountID   atomic.Int64
 	lastMethod      string
 	lastURL         string
 	lastHasDeadline bool
@@ -37,8 +38,9 @@ type countTokensTestUpstream struct {
 	respBody        string
 }
 
-func (u *countTokensTestUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+func (u *countTokensTestUpstream) Do(req *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
 	u.calls.Add(1)
+	u.lastAccountID.Store(accountID)
 	u.lastMethod = req.Method
 	u.lastURL = req.URL.String()
 	_, u.lastHasDeadline = req.Context().Deadline()
@@ -684,5 +686,173 @@ func TestOpenAIGatewayHandler_GrokCountTokens_BillingAndBodySizeGuards(t *testin
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Contains(t, rec.Body.String(), `"input_tokens"`)
 		require.Zero(t, concCache.userActive[user.ID])
+	})
+}
+
+func TestCountTokens_BusyAccountFailoverRetry(t *testing.T) {
+	origWait := countTokensUserSlotWaitTimeout
+	countTokensUserSlotWaitTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { countTokensUserSlotWaitTimeout = origWait })
+
+	t.Run("Anthropic CountTokens retries excluding busy account and returns 429 only when all busy", func(t *testing.T) {
+		group := &service.Group{ID: 9950, Hydrated: true, Platform: service.PlatformAnthropic, Status: service.StatusActive, RateMultiplier: 1}
+		accBusy := &service.Account{
+			ID: 9951, Name: "anthropic-busy", Platform: service.PlatformAnthropic,
+			Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+			Priority: 1, Concurrency: 1, GroupIDs: []int64{group.ID},
+			AccountGroups: []service.AccountGroup{{AccountID: 9951, GroupID: group.ID}},
+			Credentials:   map[string]any{"api_key": "synthetic-key-1", "base_url": "https://api.anthropic.com"},
+		}
+		accIdle := &service.Account{
+			ID: 9952, Name: "anthropic-idle", Platform: service.PlatformAnthropic,
+			Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+			Priority: 2, Concurrency: 1, GroupIDs: []int64{group.ID},
+			AccountGroups: []service.AccountGroup{{AccountID: 9952, GroupID: group.ID}},
+			Credentials:   map[string]any{"api_key": "synthetic-key-2", "base_url": "https://api.anthropic.com"},
+		}
+		upstream := &countTokensTestUpstream{status: http.StatusOK, respBody: `{"input_tokens":88}`}
+		cfg := &config.Config{RunMode: config.RunModeStandard}
+		cfg.Default.RateMultiplier = 1
+		cfg.Gateway.MaxLineSize = 1024 * 1024
+		cfg.Gateway.MaxBodySize = 16 << 20
+		billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeSimple}, nil)
+		t.Cleanup(billingCache.Stop)
+		snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{accBusy, accIdle}}, nil, nil, nil, nil)
+		gateway := service.NewGatewayService(
+			nil, &fakeGroupRepo{group: group}, nil, nil, nil, nil, nil, nil, cfg,
+			snapshot, nil, service.NewBillingService(cfg, nil), nil, billingCache, nil,
+			upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		)
+		concCache := newCountTokensTrackingConcurrencyCache()
+		h := &GatewayHandler{
+			gatewayService:      gateway,
+			billingCacheService: billingCache,
+			cfg:                 cfg,
+			concurrencyHelper:   NewConcurrencyHelper(service.NewConcurrencyService(concCache), SSEPingFormatClaude, 0),
+			maxAccountSwitches:  2,
+		}
+
+		makeCtx := func() (*gin.Context, *httptest.ResponseRecorder) {
+			key := &service.APIKey{
+				ID: 9953, UserID: 9954, GroupID: &group.ID, Group: group, Status: service.StatusActive,
+				User: &service.User{ID: 9954, Status: service.StatusActive, Balance: 100, Concurrency: 2},
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			ctx := context.WithValue(context.Background(), ctxkey.Group, group)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", strings.NewReader(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`)).WithContext(ctx)
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware.ContextKeyAPIKey), key)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: key.UserID, Concurrency: 2})
+			return c, rec
+		}
+
+		// Account 9951 is busy -> must retry with exclusion and succeed on 9952.
+		concCache.accountActive[accBusy.ID] = 1
+		c1, rec1 := makeCtx()
+		h.CountTokens(c1)
+		require.Equal(t, http.StatusOK, rec1.Code)
+		require.EqualValues(t, 1, upstream.calls.Load())
+		require.EqualValues(t, accIdle.ID, upstream.lastAccountID.Load())
+		require.Zero(t, concCache.userActive[9954])
+		require.Zero(t, concCache.accountActive[accIdle.ID])
+
+		// Both accounts busy -> must return 429 and release user slot without hitting upstream.
+		concCache.accountActive[accIdle.ID] = 1
+		c2, rec2 := makeCtx()
+		h.CountTokens(c2)
+		require.Equal(t, http.StatusTooManyRequests, rec2.Code)
+		require.Contains(t, rec2.Body.String(), "rate_limit_error")
+		require.EqualValues(t, 1, upstream.calls.Load())
+		require.Zero(t, concCache.userActive[9954])
+	})
+
+	t.Run("OpenAI CountTokens and ResponsesInputTokens retry excluding busy account", func(t *testing.T) {
+		groupID := int64(9960)
+		accBusy := service.Account{
+			ID: 9961, Name: "openai-busy", Platform: service.PlatformOpenAI,
+			Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+			Priority: 1, Concurrency: 1, GroupIDs: []int64{groupID},
+			Credentials: map[string]any{"api_key": "synthetic-openai-1", "base_url": "https://api.openai.com"},
+		}
+		accIdle := service.Account{
+			ID: 9962, Name: "openai-idle", Platform: service.PlatformOpenAI,
+			Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
+			Priority: 2, Concurrency: 1, GroupIDs: []int64{groupID},
+			Credentials: map[string]any{"api_key": "synthetic-openai-2", "base_url": "https://api.openai.com"},
+		}
+		upstream := &countTokensTestUpstream{status: http.StatusOK, respBody: `{"object":"response.input_tokens","input_tokens":99}`}
+		cfg := &config.Config{RunMode: config.RunModeStandard}
+		cfg.Default.RateMultiplier = 1
+		cfg.Gateway.MaxLineSize = 1024 * 1024
+		cfg.Gateway.MaxBodySize = 16 << 20
+		admission := *cfg
+		admission.RunMode = config.RunModeSimple
+		billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, &admission, nil)
+		t.Cleanup(billingCache.Stop)
+		concCache := newCountTokensTrackingConcurrencyCache()
+		gateway := service.NewOpenAIGatewayService(
+			&openAIWSFailoverHandlerAccountRepoStub{accounts: []service.Account{accBusy, accIdle}},
+			nil, nil, nil, nil, nil, nil, cfg, nil, nil,
+			service.NewBillingService(cfg, nil), nil, billingCache, upstream,
+			&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
+		)
+		t.Cleanup(gateway.StopOpenAICodexTicketHarvester)
+		h := NewOpenAIGatewayHandler(
+			gateway, service.NewConcurrencyService(concCache), billingCache,
+			service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
+			nil, nil, nil, nil, cfg,
+		)
+		group := &service.Group{
+			ID: groupID, Platform: service.PlatformOpenAI, Status: service.StatusActive,
+			Hydrated: true, RateMultiplier: 1, AllowMessagesDispatch: true,
+		}
+		makeCtx := func(path, body string) (*gin.Context, *httptest.ResponseRecorder) {
+			key := &service.APIKey{
+				ID: 9963, UserID: 9964, GroupID: &groupID, Group: group, Status: service.StatusActive,
+				User: &service.User{ID: 9964, Status: service.StatusActive, Balance: 100, Concurrency: 2},
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware.ContextKeyAPIKey), key)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: key.UserID, Concurrency: 2})
+			return c, rec
+		}
+
+		// Pre-saturate primary account 9961; both CountTokens and ResponsesInputTokens must fail over to 9962.
+		concCache.accountActive[accBusy.ID] = 1
+		c1, rec1 := makeCtx("/v1/messages/count_tokens", `{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`)
+		h.CountTokens(c1)
+		require.Equal(t, http.StatusOK, rec1.Code)
+		require.EqualValues(t, accIdle.ID, upstream.lastAccountID.Load())
+		require.Zero(t, concCache.userActive[9964])
+		require.Zero(t, concCache.accountActive[accIdle.ID])
+
+		c2, rec2 := makeCtx("/v1/responses/input_tokens", `{"model":"gpt-5.4","input":"hi"}`)
+		h.ResponsesInputTokens(c2)
+		require.Equal(t, http.StatusOK, rec2.Code)
+		require.EqualValues(t, accIdle.ID, upstream.lastAccountID.Load())
+		require.Zero(t, concCache.userActive[9964])
+		require.Zero(t, concCache.accountActive[accIdle.ID])
+
+		// Saturate both accounts -> both endpoints return 429 with their respective envelopes and release user slot.
+		concCache.accountActive[accIdle.ID] = 1
+		callsBefore := upstream.calls.Load()
+
+		c3, rec3 := makeCtx("/v1/messages/count_tokens", `{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`)
+		h.CountTokens(c3)
+		require.Equal(t, http.StatusTooManyRequests, rec3.Code)
+		require.Contains(t, rec3.Body.String(), `"type":"error"`)
+		require.Zero(t, concCache.userActive[9964])
+
+		c4, rec4 := makeCtx("/v1/responses/input_tokens", `{"model":"gpt-5.4","input":"hi"}`)
+		h.ResponsesInputTokens(c4)
+		require.Equal(t, http.StatusTooManyRequests, rec4.Code)
+		require.NotContains(t, rec4.Body.String(), `"type":"error"`)
+		require.Contains(t, rec4.Body.String(), `"rate_limit_error"`)
+		require.EqualValues(t, callsBefore, upstream.calls.Load())
+		require.Zero(t, concCache.userActive[9964])
 	})
 }
