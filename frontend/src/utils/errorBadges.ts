@@ -15,10 +15,11 @@ export function statusCodeBadgeClass(code: number): string {
   return 'bg-gray-100 text-gray-800 dark:bg-dark-700 dark:text-gray-200'
 }
 
-/** 请求类型徽章配色(cyber 红、claude 拒答橙、live 绿、ws 紫、stream 蓝、sync 灰、未知琥珀) */
+/** 请求类型徽章配色(cyber 红、claude 拒答橙、上游零输出琥珀描边、live 绿、ws 紫、stream 蓝、sync 灰、未知琥珀) */
 export function requestTypeBadgeClass(kind: UsageRequestKind): string {
   if (kind === 'cyber') return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
   if (kind === 'claude_refusal') return 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200'
+  if (kind === 'upstream_zero_output') return 'bg-amber-100 text-amber-900 ring-1 ring-inset ring-amber-400/50 dark:bg-amber-900/80 dark:text-amber-200 dark:ring-amber-500/40'
   if (kind === 'live') return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200'
   if (kind === 'ws_v2') return 'bg-violet-100 text-violet-800 dark:bg-violet-900 dark:text-violet-200'
   if (kind === 'stream') return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200'
@@ -30,6 +31,7 @@ export function requestTypeBadgeClass(kind: UsageRequestKind): string {
 export function requestTypeLabelKey(kind: UsageRequestKind): string {
   if (kind === 'cyber') return 'usage.cyber'
   if (kind === 'claude_refusal') return 'usage.claudeRefusal'
+  if (kind === 'upstream_zero_output') return 'usage.upstreamZeroOutput'
   if (kind === 'live') return 'usage.live'
   if (kind === 'ws_v2') return 'usage.ws'
   if (kind === 'stream') return 'usage.stream'
@@ -38,7 +40,7 @@ export function requestTypeLabelKey(kind: UsageRequestKind): string {
 }
 
 /**
- * 数字 request_type(1 同步/2 流式/3 WS)→ kind;
+ * 数字 request_type(1 同步/2 流式/3 WS/4 cyber/5 live/6 claude 拒答/7 上游零输出)→ kind;
  * 缺失时按 stream 布尔回退,两者都缺返回 null(展示为 -)。
  */
 export function numericRequestTypeKind(
@@ -46,8 +48,11 @@ export function numericRequestTypeKind(
   stream?: boolean | null
 ): UsageRequestKind | null {
   const rt = requestType ?? (stream == null ? 0 : stream ? 2 : 1)
-  if (rt === 3) return 'ws_v2'
+  if (rt === 7) return 'upstream_zero_output'
+  if (rt === 6) return 'claude_refusal'
   if (rt === 5) return 'live'
+  if (rt === 4) return 'cyber'
+  if (rt === 3) return 'ws_v2'
   if (rt === 2) return 'stream'
   if (rt === 1) return 'sync'
   return null

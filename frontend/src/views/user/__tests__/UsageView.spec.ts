@@ -68,6 +68,7 @@ const messages: Record<string, string> = {
   'usage.sync': 'Sync',
   'usage.cyber': 'Cyber',
   'usage.claudeRefusal': 'Claude policy refusal',
+  'usage.upstreamZeroOutput': 'Upstream zero output',
   'usage.compactionFilter': 'Request Kind',
   'usage.allCompactionTypes': 'All Requests',
   'usage.compactionOnly': 'Compaction Only',
@@ -1243,9 +1244,10 @@ describe('user UsageView refresh window', () => {
       { value: 'sync', label: 'Sync', icon: 'i-lucide-arrow-left-right' },
       { value: 'cyber', label: 'Cyber', icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
       { value: 'claude_refusal', label: 'Claude policy refusal', icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
+      { value: 'upstream_zero_output', label: 'Upstream zero output', icon: 'i-lucide-alert-triangle', iconClass: 'text-orange-500' },
     ])
 
-    for (const requestType of ['claude_refusal', 'cyber'] as const) {
+    for (const requestType of ['claude_refusal', 'upstream_zero_output', 'cyber'] as const) {
       query.mockClear()
       getStats.mockClear()
       getDashboardModels.mockClear()

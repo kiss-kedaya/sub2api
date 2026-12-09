@@ -19,7 +19,7 @@ const channelMonitorV2ModelSQL = `COALESCE(NULLIF(TRIM(ul.requested_model), ''),
 // cache characteristics and otherwise make channel comparisons misleading.
 const channelMonitorV2UsageSampleFilterUL = `(` + usageLogSuccessFilterUL + `
   AND ul.stream IS TRUE
-  AND COALESCE(ul.request_type, 0) NOT IN (4, 6)
+  AND COALESCE(ul.request_type, 0) NOT IN (4, 6, 7)
   AND COALESCE(ul.billing_mode, 'token') <> 'image'
   AND COALESCE(ul.image_count, 0) = 0
   AND COALESCE(ul.image_input_tokens, 0) = 0
@@ -34,7 +34,7 @@ const channelMonitorV2UsageSampleFilterUL = `(` + usageLogSuccessFilterUL + `
 // prove. This avoids hiding real provider failures from the success rate.
 const channelMonitorV2ErrorSampleFilter = `(
   current_error.stream IS TRUE
-  AND COALESCE(current_error.request_type, 0) NOT IN (4, 6)
+  AND COALESCE(current_error.request_type, 0) NOT IN (4, 6, 7)
   AND COALESCE(current_error.inbound_endpoint, current_error.request_path, '') NOT LIKE '/v1/images%'
 )`
 

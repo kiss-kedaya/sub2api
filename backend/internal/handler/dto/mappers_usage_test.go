@@ -111,6 +111,39 @@ func TestUsageLogFromService_ClaudeRefusalKeepsStreamAndZeroCost(t *testing.T) {
 	}
 }
 
+func TestUsageLogFromService_UpstreamZeroOutputKeepsStreamAndCost(t *testing.T) {
+	t.Parallel()
+
+	upstreamID := "oneapi-zero-1"
+	for _, stream := range []bool{true, false} {
+		log := &service.UsageLog{
+			RequestID:         "req_upstream_zero_output",
+			UpstreamRequestID: &upstreamID,
+			Model:             "claude-sonnet-4",
+			RequestType:       service.RequestTypeUpstreamZeroOutput,
+			Stream:            stream,
+			InputTokens:       14503,
+			OutputTokens:      0,
+			TotalCost:         0.061152,
+			ActualCost:        0.061152,
+		}
+
+		userDTO := UsageLogFromService(log)
+		adminDTO := UsageLogFromServiceAdmin(log)
+
+		require.Equal(t, "upstream_zero_output", userDTO.RequestType)
+		require.Equal(t, stream, userDTO.Stream)
+		require.False(t, userDTO.OpenAIWSMode)
+		require.Equal(t, 14503, userDTO.InputTokens)
+		require.Zero(t, userDTO.OutputTokens)
+		require.InDelta(t, 0.061152, userDTO.ActualCost, 1e-12)
+		require.Equal(t, "upstream_zero_output", adminDTO.RequestType)
+		require.Equal(t, stream, adminDTO.Stream)
+		require.NotNil(t, adminDTO.UpstreamRequestID)
+		require.Equal(t, upstreamID, *adminDTO.UpstreamRequestID)
+	}
+}
+
 func TestUsageCleanupTaskFromService_RequestTypeMapping(t *testing.T) {
 	t.Parallel()
 

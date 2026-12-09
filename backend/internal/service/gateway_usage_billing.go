@@ -1657,10 +1657,30 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			usageLog.SubsiteBonusDeducted = 0
 		}
 	}
-	if claudeRefusal {
-		// 用量页「类型」列显示「Claude违规拒答」；Stream 标志保持真实值（入库时 legacy 字段沿用）。
-		usageLog.RequestType = RequestTypeClaudeRefusal
-	}
+	hasPromptTokens := result.Usage.InputTokens > 0 ||
+		result.Usage.CacheCreationInputTokens > 0 ||
+		result.Usage.CacheReadInputTokens > 0
+	hasNonTokenOutput := result.noOutputExpected ||
+		result.ImageCount > 0 ||
+		result.Usage.ImageOutputTokens > 0 ||
+		result.AudioUsage != nil ||
+		result.OCRPages > 0 ||
+		result.CacheStorageTokenHours > 0 ||
+		((result.SearchCount > 0 || result.FetchCount > 0) && !hasPromptTokens) ||
+		isZeroOutputByDesignEndpoint(input.InboundEndpoint, input.UpstreamEndpoint)
+	// 落库前统一判定请求类型：Claude 违规拒答（type=6）优先级高于上游零输出（type=7）；
+	// 两者都保持真实 Stream 标志（入库时 legacy 字段沿用），计费逻辑完全不变。
+	usageLog.RequestType = resolveUsageLogRequestType(usageLogRequestTypeInput{
+		CurrentType:              usageLog.RequestType,
+		Stream:                   usageLog.Stream,
+		OpenAIWSMode:             usageLog.OpenAIWSMode,
+		ClaudeRefusal:            claudeRefusal,
+		ClientDisconnect:         result.ClientDisconnect,
+		NonBillableUpstreamError: nonBillableUpstreamError,
+		OutputTokens:             usageLog.OutputTokens,
+		UpstreamRequestID:        usageLogUpstreamRequestIDValue(usageLog.UpstreamRequestID),
+		HasNonTokenOutput:        hasNonTokenOutput,
+	})
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。拒答和普通请求一样算。
 	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) && !nonBillableUpstreamError {

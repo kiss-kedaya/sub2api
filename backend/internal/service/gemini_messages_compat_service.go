@@ -1743,14 +1743,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			estimated := estimateGeminiCountTokens(body)
 			c.JSON(http.StatusOK, map[string]any{"totalTokens": estimated})
 			return &ForwardResult{
-				RequestID:       requestID,
-				UpstreamHeaders: resp.Header,
-				Usage:           ClaudeUsage{},
-				Model:           originalModel,
-				UpstreamModel:   mappedModel,
-				Stream:          false,
-				Duration:        time.Since(startTime),
-				FirstTokenMs:    nil,
+				RequestID:        requestID,
+				UpstreamHeaders:  resp.Header,
+				Usage:            ClaudeUsage{},
+				Model:            originalModel,
+				UpstreamModel:    mappedModel,
+				Stream:           false,
+				Duration:         time.Since(startTime),
+				FirstTokenMs:     nil,
+				noOutputExpected: isGeminiNonGenerationAction(action),
 			}, nil
 		}
 
@@ -2042,7 +2043,17 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
 		geminiGroundingQueryCount:     queryCount,
+		noOutputExpected:              isGeminiNonGenerationAction(action),
 	}, responseErr
+}
+
+func isGeminiNonGenerationAction(action string) bool {
+	switch strings.TrimSpace(action) {
+	case "countTokens", "embedContent", "batchEmbedContents":
+		return true
+	default:
+		return false
+	}
 }
 
 // checkErrorPolicyInLoop 在重试循环内预检查错误策略。

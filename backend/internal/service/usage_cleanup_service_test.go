@@ -334,6 +334,28 @@ func TestDescribeUsageCleanupFiltersIncludesRequestType(t *testing.T) {
 	require.Contains(t, desc, "request_type=ws_v2")
 }
 
+func TestUsageCleanupServiceExecuteTask_FailsClosedOnUnrecognizedRequestType(t *testing.T) {
+	unknownFutureType := int16(99)
+	repo := &cleanupRepoStub{}
+	cfg := &config.Config{UsageCleanup: config.UsageCleanupConfig{Enabled: true}}
+	svc := NewUsageCleanupService(repo, nil, nil, cfg)
+
+	task := &UsageCleanupTask{
+		ID: 42,
+		Filters: UsageCleanupFilters{
+			StartTime:   time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
+			EndTime:     time.Date(2026, 5, 2, 0, 0, 0, 0, time.UTC),
+			RequestType: &unknownFutureType,
+		},
+	}
+
+	interrupted := svc.executeTask(context.Background(), task)
+	require.False(t, interrupted)
+	require.Empty(t, repo.deleteCalls, "未识别的 request_type 必须 fail-closed，绝不触发任何删除")
+	require.Len(t, repo.markFailed, 1)
+	require.Contains(t, repo.markFailed[0].errMsg, "unsupported cleanup filter request_type: 99")
+}
+
 func TestUsageCleanupServiceCreateTaskInvalidCreator(t *testing.T) {
 	repo := &cleanupRepoStub{}
 	cfg := &config.Config{UsageCleanup: config.UsageCleanupConfig{Enabled: true}}

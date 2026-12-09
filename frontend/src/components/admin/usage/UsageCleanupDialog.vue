@@ -513,7 +513,8 @@ const requestTypeLabel = (value?: string | null): string => {
     stream: t('usage.stream'),
     sync: t('usage.sync'),
     cyber: t('usage.cyber'),
-    claude_refusal: t('usage.claudeRefusal')
+    claude_refusal: t('usage.claudeRefusal'),
+    upstream_zero_output: t('usage.upstreamZeroOutput')
   }
   return (value && map[value]) || value || ''
 }

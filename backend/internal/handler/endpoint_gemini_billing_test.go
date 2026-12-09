@@ -171,3 +171,44 @@ func TestGeminiBridgeGatewayNonBillableFlagPreservesUsage(t *testing.T) {
 	require.Equal(t, 1000, converted.Usage.InputTokens)
 	require.Equal(t, 1000, upstream.Usage.InputTokens)
 }
+
+func TestGeminiBridgeGatewayConversionPreservesRefusalOverUpstreamZeroOutput(t *testing.T) {
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	cfg.Default.RateMultiplier = 1
+	logs, repo := &geminiBridgeUsageRepo{}, &geminiBridgeBillingRepo{}
+	gateway := service.NewGatewayService(nil, nil, logs, repo, nil, nil, nil, nil, cfg,
+		nil, nil, service.NewBillingService(cfg, nil), nil, &service.BillingCacheService{}, nil, nil, &service.DeferredService{},
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	headers := http.Header{"X-Oneapi-Request-Id": {"oneapi-refusal-bridge-1"}}
+	upstream := &service.OpenAIForwardResult{
+		RequestID:       "gemini-anthropic-refusal",
+		UpstreamHeaders: headers,
+		Model:           "claude-sonnet-4",
+		Usage: service.OpenAIUsage{
+			InputTokens:  500,
+			OutputTokens: 0,
+			Refusal:      true,
+		},
+	}
+	converted := openAIForwardResultAsGateway(upstream)
+	require.True(t, converted.Usage.Refusal, "Refusal 必须在桥接转换后保留，防止 type=6 被 type=7 覆盖")
+	require.Equal(t, headers, converted.UpstreamHeaders)
+
+	account := &service.Account{
+		ID:       9,
+		Platform: service.PlatformGemini,
+		Type:     service.AccountTypeAPIKey,
+		Extra:    map[string]any{service.AccountExtraUpstreamRequestIDHeader: "X-Oneapi-Request-Id"},
+	}
+	require.NoError(t, gateway.RecordUsage(context.Background(), &service.RecordUsageInput{
+		Result:  converted,
+		APIKey:  &service.APIKey{ID: 7},
+		User:    &service.User{ID: 42},
+		Account: account,
+	}))
+	require.NotNil(t, logs.last)
+	require.Equal(t, service.RequestTypeClaudeRefusal, logs.last.RequestType, "拒答优先级必须高于上游零输出")
+	require.NotNil(t, logs.last.UpstreamRequestID)
+	require.Equal(t, "oneapi-refusal-bridge-1", *logs.last.UpstreamRequestID)
+}

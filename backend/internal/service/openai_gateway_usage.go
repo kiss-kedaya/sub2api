@@ -674,6 +674,28 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.RequestType = RequestTypeCyberBlocked
 	}
 	usageLog.OpenAIWSMode = result.OpenAIWSMode
+	hasPromptTokens := actualInputTokens > 0 ||
+		result.Usage.CacheCreationInputTokens > 0 ||
+		result.Usage.CacheReadInputTokens > 0
+	hasNonTokenOutput := result.ImageCount > 0 ||
+		result.Usage.ImageOutputTokens > 0 ||
+		result.VideoCount > 0 ||
+		result.AudioUsage != nil ||
+		result.OCRPages > 0 ||
+		result.WebSearchCalls > 0 ||
+		((result.SearchCount > 0 || result.FetchCount > 0) && !hasPromptTokens) ||
+		isZeroOutputByDesignEndpoint(input.InboundEndpoint, input.UpstreamEndpoint)
+	usageLog.RequestType = resolveUsageLogRequestType(usageLogRequestTypeInput{
+		CurrentType:              usageLog.RequestType,
+		Stream:                   usageLog.Stream,
+		OpenAIWSMode:             usageLog.OpenAIWSMode,
+		ClaudeRefusal:            result.Usage.Refusal,
+		ClientDisconnect:         result.ClientDisconnect,
+		NonBillableUpstreamError: nonBillableUpstreamError,
+		OutputTokens:             usageLog.OutputTokens,
+		UpstreamRequestID:        usageLogUpstreamRequestIDValue(usageLog.UpstreamRequestID),
+		HasNonTokenOutput:        hasNonTokenOutput,
+	})
 	usageLog.DurationMs = &durationMs
 	usageLog.FirstTokenMs = result.FirstTokenMs
 	usageLog.CreatedAt = time.Now()

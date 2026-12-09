@@ -793,6 +793,42 @@ func TestBuildUsageCleanupWhereRequestTypeLegacyFallback(t *testing.T) {
 	require.Equal(t, []any{start, end, requestType}, args)
 }
 
+func TestUsageCleanupRepository_RejectsUnrecognizedRequestTypeFailClosed(t *testing.T) {
+	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	unknownFutureType := int16(99)
+	filters := service.UsageCleanupFilters{
+		StartTime:   start,
+		EndTime:     end,
+		RequestType: &unknownFutureType,
+	}
+
+	repo := &usageCleanupRepository{}
+	matched, truncated, err := repo.CountUsageLogs(context.Background(), filters, 100)
+	require.ErrorContains(t, err, "unsupported cleanup filter request_type: 99")
+	require.Zero(t, matched)
+	require.False(t, truncated)
+
+	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 100)
+	require.ErrorContains(t, err, "unsupported cleanup filter request_type: 99")
+	require.Zero(t, deleted)
+}
+
+func TestBuildUsageCleanupWhereUpstreamZeroOutputExactMatch(t *testing.T) {
+	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	requestType := int16(service.RequestTypeUpstreamZeroOutput)
+
+	where, args := buildUsageCleanupWhere(service.UsageCleanupFilters{
+		StartTime:   start,
+		EndTime:     end,
+		RequestType: &requestType,
+	})
+
+	require.Equal(t, "created_at >= $1 AND created_at <= $2 AND request_type = $3", where)
+	require.Equal(t, []any{start, end, requestType}, args)
+}
+
 func TestBuildUsageCleanupWhereModelEmpty(t *testing.T) {
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := start.Add(24 * time.Hour)
