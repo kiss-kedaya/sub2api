@@ -14,10 +14,35 @@ import (
 
 // batchLoadAccountStatsPricingRules 批量加载多个渠道的账号统计定价规则（含模型定价）
 func (r *channelRepository) batchLoadAccountStatsPricingRules(ctx context.Context, channelIDs []int64) (map[int64][]service.AccountStatsPricingRule, error) {
-	// 1. 查询规则
+	// 1. 查询规则（按租户对齐并过滤已软删除的分组与账号，避免残留历史 ID 阻塞渠道更新或跨租户泄漏）
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, channel_id, name, group_ids, account_ids, sort_order, created_at, updated_at
-		 FROM channel_account_stats_pricing_rules WHERE channel_id = ANY($1) ORDER BY channel_id, sort_order, id`,
+		`SELECT
+		     r.id,
+		     r.channel_id,
+		     r.name,
+		     COALESCE(
+		         (SELECT array_agg(t.gid ORDER BY t.ord)
+		          FROM unnest(r.group_ids) WITH ORDINALITY AS t(gid, ord)
+		          JOIN groups g ON g.id = t.gid
+		           AND g.deleted_at IS NULL
+		           AND c.subsite_id IS NOT DISTINCT FROM g.subsite_id),
+		         '{}'::bigint[]
+		     ) AS group_ids,
+		     COALESCE(
+		         (SELECT array_agg(t.aid ORDER BY t.ord)
+		          FROM unnest(r.account_ids) WITH ORDINALITY AS t(aid, ord)
+		          JOIN accounts a ON a.id = t.aid
+		           AND a.deleted_at IS NULL
+		           AND c.subsite_id IS NOT DISTINCT FROM a.subsite_id),
+		         '{}'::bigint[]
+		     ) AS account_ids,
+		     r.sort_order,
+		     r.created_at,
+		     r.updated_at
+		 FROM channel_account_stats_pricing_rules r
+		 JOIN channels c ON c.id = r.channel_id
+		 WHERE r.channel_id = ANY($1)
+		 ORDER BY r.channel_id, r.sort_order, r.id`,
 		pq.Array(channelIDs),
 	)
 	if err != nil {

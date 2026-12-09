@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -166,13 +169,13 @@ func TestChannelRepository_SubsiteScopeSQL(t *testing.T) {
 			"apply_pricing_to_account_stats", "domestic_default_pricing_enabled",
 			"domestic_cny_exchange_rate", "domestic_official_peak_enabled", "created_at", "updated_at",
 		}).AddRow(12, subID, "SubCh", "", "active", []byte("{}"), "channel_mapped", false, "", []byte("{}"), false, false, nil, false, now, now))
-	mock.ExpectQuery(`SELECT group_id FROM channel_groups WHERE channel_id = \$1`).
+	mock.ExpectQuery(`(?s)SELECT cg\.group_id\s+FROM channel_groups cg\s+JOIN channels c ON c\.id = cg\.channel_id\s+JOIN groups g ON g\.id = cg\.group_id\s+AND g\.deleted_at IS NULL\s+AND c\.subsite_id IS NOT DISTINCT FROM g\.subsite_id\s+WHERE cg\.channel_id = \$1`).
 		WithArgs(int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"group_id"}))
 	mock.ExpectQuery(`SELECT .* FROM channel_model_pricing WHERE channel_id = \$1`).
 		WithArgs(int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "channel_id", "platform", "models", "billing_mode", "input_price", "output_price", "cache_write_price", "cache_read_price", "image_output_price", "per_request_price", "time_pricing", "created_at", "updated_at"}))
-	mock.ExpectQuery(`SELECT .* FROM channel_account_stats_pricing_rules WHERE channel_id = ANY\(\$1\)`).
+	mock.ExpectQuery(`(?s)SELECT .*JOIN groups g ON g\.id = t\.gid\s+AND g\.deleted_at IS NULL\s+AND c\.subsite_id IS NOT DISTINCT FROM g\.subsite_id.*JOIN accounts a ON a\.id = t\.aid\s+AND a\.deleted_at IS NULL\s+AND c\.subsite_id IS NOT DISTINCT FROM a\.subsite_id.*FROM channel_account_stats_pricing_rules r\s+JOIN channels c ON c\.id = r\.channel_id\s+WHERE r\.channel_id = ANY\(\$1\)`).
 		WithArgs(pq.Array([]int64{12})).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "channel_id", "name", "group_ids", "account_ids", "sort_order", "created_at", "updated_at"}))
 
@@ -212,5 +215,195 @@ func TestChannelRepository_SubsiteScopeSQL(t *testing.T) {
 	err = repo.DeleteForScope(context.Background(), 12, &subID)
 	require.ErrorIs(t, err, service.ErrChannelNotFound)
 
+	// 6. Group-channel lookups filter out soft-deleted AND cross-tenant groups.
+	mock.ExpectQuery(`(?s)SELECT cg\.channel_id\s+FROM channel_groups cg\s+JOIN channels c ON c\.id = cg\.channel_id\s+JOIN groups g ON g\.id = cg\.group_id\s+AND g\.deleted_at IS NULL\s+AND c\.subsite_id IS NOT DISTINCT FROM g\.subsite_id\s+WHERE cg\.group_id = \$1`).
+		WithArgs(int64(55)).
+		WillReturnRows(sqlmock.NewRows([]string{"channel_id"}).AddRow(int64(12)))
+	chID, err := repo.GetChannelIDByGroupID(context.Background(), 55)
+	require.NoError(t, err)
+	require.Equal(t, int64(12), chID)
+
+	mock.ExpectQuery(`(?s)SELECT cg\.group_id\s+FROM channel_groups cg\s+JOIN channels c ON c\.id = cg\.channel_id\s+JOIN groups g ON g\.id = cg\.group_id\s+AND g\.deleted_at IS NULL\s+AND c\.subsite_id IS NOT DISTINCT FROM g\.subsite_id\s+WHERE cg\.group_id = ANY\(\$1\) AND cg\.channel_id != \$2`).
+		WithArgs(pq.Array([]int64{55, 56}), int64(12)).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id"}).AddRow(int64(56)))
+	conflicts, err := repo.GetGroupsInOtherChannels(context.Background(), 12, []int64{55, 56})
+	require.NoError(t, err)
+	require.Equal(t, []int64{56}, conflicts)
+
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestChannelRepository_TransactionalBindingLockAndTenantVerification(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := &channelRepository{db: db}
+	ctx := context.Background()
+	subA := int64(77)
+	subB := int64(88)
+	now := time.Now().UTC()
+
+	// 1. Create locks groups then accounts in ascending ID order FOR KEY SHARE before INSERT;
+	// concurrently soft-deleted group fails closed with ErrSubsiteSelfOperatedIsolation and rolls back.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)SELECT id, subsite_id\s+FROM groups\s+WHERE id = ANY\(\$1\) AND deleted_at IS NULL\s+ORDER BY id\s+FOR KEY SHARE`).
+		WithArgs(pq.Array([]int64{101, 205})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(101), subA))
+	mock.ExpectRollback()
+
+	err = repo.Create(ctx, &service.Channel{
+		Name:      "SubACh",
+		Status:    service.StatusActive,
+		SubsiteID: &subA,
+		GroupIDs:  []int64{205, 101},
+	})
+	require.ErrorIs(t, err, service.ErrSubsiteSelfOperatedIsolation)
+
+	// 2. Cross-tenant account row locked inside tx fails closed before channel write.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)SELECT id, subsite_id\s+FROM groups\s+WHERE id = ANY\(\$1\) AND deleted_at IS NULL\s+ORDER BY id\s+FOR KEY SHARE`).
+		WithArgs(pq.Array([]int64{101})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(101), subA))
+	mock.ExpectQuery(`(?s)SELECT id, subsite_id\s+FROM accounts\s+WHERE id = ANY\(\$1\) AND deleted_at IS NULL\s+ORDER BY id\s+FOR KEY SHARE`).
+		WithArgs(pq.Array([]int64{301, 401})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).
+			AddRow(int64(301), subA).
+			AddRow(int64(401), subB))
+	mock.ExpectRollback()
+
+	err = repo.Create(ctx, &service.Channel{
+		Name:      "SubAChCrossAcc",
+		Status:    service.StatusActive,
+		SubsiteID: &subA,
+		GroupIDs:  []int64{101},
+		AccountStatsPricingRules: []service.AccountStatsPricingRule{{
+			Name:       "Rule",
+			AccountIDs: []int64{401, 301},
+		}},
+	})
+	require.ErrorIs(t, err, service.ErrSubsiteSelfOperatedIsolation)
+
+	// 3. Update locks groups in ascending order, scopes UPDATE by subsite_id IS NOT DISTINCT FROM, and commits cleanly.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)SELECT id, subsite_id\s+FROM groups\s+WHERE id = ANY\(\$1\) AND deleted_at IS NULL\s+ORDER BY id\s+FOR KEY SHARE`).
+		WithArgs(pq.Array([]int64{101, 102})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).
+			AddRow(int64(101), subA).
+			AddRow(int64(102), subA))
+	mock.ExpectExec(`(?s)UPDATE channels SET .* WHERE id = \$13 AND subsite_id IS NOT DISTINCT FROM \$14`).
+		WithArgs("SubACh", "", service.StatusActive, []byte("{}"), "", false, "", []byte("{}"), false, false, nil, false, int64(9), &subA).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DELETE FROM channel_groups WHERE channel_id = \$1`).
+		WithArgs(int64(9)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO channel_groups \(channel_id, group_id\)`).
+		WithArgs(int64(9), pq.Array([]int64{102, 101})).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectCommit()
+
+	err = repo.Update(ctx, &service.Channel{
+		ID:        9,
+		Name:      "SubACh",
+		Status:    service.StatusActive,
+		SubsiteID: &subA,
+		GroupIDs:  []int64{102, 101},
+		CreatedAt: now,
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGroupAndAccountRepositories_BatchLockOrderAndTenantScopedChannelCleanup(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(77)
+
+	t.Run("group batch delete prelocks ascending, scopes channel cleanup to subsite, and preserves response order", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		repo := newGroupRepositoryWithSQL(client, nil)
+
+		mock.ExpectBegin()
+		// Must pre-lock in deterministic ascending order [10, 20, 30] even though caller passed [30, 10, 20].
+		mock.ExpectQuery(`(?s)SELECT id\s+FROM groups\s+WHERE id = ANY\(\$1\) AND subsite_id = \$2 AND deleted_at IS NULL\s+ORDER BY id\s+FOR UPDATE`).
+			WithArgs(pq.Array([]int64{10, 20, 30}), subA).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(30)))
+
+		for _, gid := range []int64{30, 10} {
+			// UserSubscription Exist check
+			mock.ExpectQuery(`SELECT "user_subscriptions"\."id" FROM "user_subscriptions"`).
+				WithArgs(gid).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			// api_key_group_routes & user_allowed_groups
+			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("api_key_group_routes").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("user_allowed_groups").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			// account_groups delete
+			mock.ExpectExec(`DELETE FROM "account_groups"`).WithArgs(gid).WillReturnResult(sqlmock.NewResult(0, 0))
+			// tenant-scoped channel cleanup
+			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channels").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channel_groups").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			mock.ExpectExec(`(?s)DELETE FROM channel_groups cg\s+USING channels c\s+WHERE cg\.channel_id = c\.id\s+AND cg\.group_id = \$1\s+AND c\.subsite_id = \$2`).
+				WithArgs(gid, subA).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channel_account_stats_pricing_rules").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			mock.ExpectExec(`(?s)UPDATE channel_account_stats_pricing_rules r\s+SET group_ids = array_remove\(r\.group_ids, \$1\), updated_at = NOW\(\)\s+FROM channels c\s+WHERE r\.channel_id = c\.id\s+AND c\.subsite_id = \$2\s+AND \$1 = ANY\(r\.group_ids\)`).
+				WithArgs(gid, subA).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			// soft-delete group
+			mock.ExpectExec(`UPDATE "groups" SET "updated_at" = \$1, "deleted_at" = \$2`).
+				WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), gid, subA).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectCommit()
+
+		res, err := repo.BatchUpdateForSubsite(ctx, subA, []int64{30, 10, 20}, "delete", "")
+		require.NoError(t, err)
+		require.Equal(t, []int64{30, 10}, res.SuccessIDs)
+		require.Equal(t, []int64{20}, res.FailedIDs)
+		require.Len(t, res.Results, 3)
+		require.Equal(t, int64(30), res.Results[0].ID)
+		require.True(t, res.Results[0].Success)
+		require.Equal(t, int64(10), res.Results[1].ID)
+		require.True(t, res.Results[1].Success)
+		require.Equal(t, int64(20), res.Results[2].ID)
+		require.False(t, res.Results[2].Success)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("account batch delete prelocks ascending, scopes channel cleanup to subsite, and preserves response order", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		repo := newAccountRepositoryWithSQL(client, nil, nil)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT id\s+FROM accounts\s+WHERE id = ANY\(\$1\) AND subsite_id = \$2 AND deleted_at IS NULL\s+ORDER BY id\s+FOR UPDATE`).
+			WithArgs(pq.Array([]int64{50, 90}), subA).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(50)).AddRow(int64(90)))
+
+		for _, aid := range []int64{90, 50} {
+			mock.ExpectExec(`DELETE FROM "account_groups"`).WithArgs(aid).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec(`DELETE FROM scheduled_test_plans WHERE account_id = \$1`).WithArgs(aid).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channels").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			mock.ExpectQuery(`SELECT to_regclass\(\$1::text\) IS NOT NULL`).WithArgs("channel_account_stats_pricing_rules").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			mock.ExpectExec(`(?s)UPDATE channel_account_stats_pricing_rules r\s+SET account_ids = array_remove\(r\.account_ids, \$1\), updated_at = NOW\(\)\s+FROM channels c\s+WHERE r\.channel_id = c\.id\s+AND c\.subsite_id = \$2\s+AND \$1 = ANY\(r\.account_ids\)`).
+				WithArgs(aid, subA).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(`UPDATE "accounts" SET "updated_at" = \$1, "deleted_at" = \$2`).
+				WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), aid, subA).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectCommit()
+
+		res, err := repo.BatchUpdateForSubsite(ctx, subA, []int64{90, 50}, "delete", nil)
+		require.NoError(t, err)
+		require.Equal(t, []int64{90, 50}, res.SuccessIDs)
+		require.Empty(t, res.FailedIDs)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

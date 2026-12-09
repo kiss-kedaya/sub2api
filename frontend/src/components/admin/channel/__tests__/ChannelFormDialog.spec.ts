@@ -668,4 +668,56 @@ describe('ChannelFormDialog regressions', () => {
     })
     wrapper.unmount()
   })
+
+  it('sanitizes invalid/duplicate pricing-rule IDs while preserving valid positive group_ids when options lag', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const adapter = createAdapter({ updateChannel, allowAccountStatsRules: true })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        apply_pricing_to_account_stats: true,
+        account_stats_pricing_rules: [
+          {
+            id: 1,
+            channel_id: 1,
+            name: 'Rule with lagging group option and invalid IDs',
+            group_ids: [11, 0, -3, 11, 77777],
+            account_ids: [0, -1, 501, 501],
+            sort_order: 0,
+            pricing: [
+              {
+                platform: 'anthropic',
+                models: ['claude-sonnet-4'],
+                billing_mode: 'token',
+                input_price: 3e-6,
+                output_price: 15e-6,
+                cache_write_price: null,
+                cache_read_price: null,
+                image_input_price: null,
+                image_output_price: null,
+                per_request_price: null,
+                intervals: [],
+                time_pricing: null,
+              },
+            ],
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.group_ids).toEqual([11])
+    expect(payload.account_stats_pricing_rules).toHaveLength(1)
+    // Invalid/non-positive/duplicate IDs are stripped; valid positive ID 77777 not yet in props.groups is preserved.
+    expect(payload.account_stats_pricing_rules?.[0].group_ids).toEqual([11, 77777])
+    expect(payload.account_stats_pricing_rules?.[0].account_ids).toEqual([501])
+    wrapper.unmount()
+  })
 })

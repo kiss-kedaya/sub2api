@@ -4050,6 +4050,14 @@ watch(
     allowedModels.value = []
     upstreamModelsPreviewed.value = false
     modelMappings.value = []
+    if (formCaps.value.strictGroupPlatformMatch && form.group_ids.length > 0) {
+      const validIds = new Set(
+        props.groups
+          .filter((g) => g.platform !== 'composite' && g.platform === newPlatform)
+          .map((g) => g.id),
+      )
+      form.group_ids = form.group_ids.filter((id) => validIds.has(id))
+    }
     if (newPlatform === 'typesafe') {
       accountCategory.value = 'apikey'
       allowedModels.value = ['jev-latest']

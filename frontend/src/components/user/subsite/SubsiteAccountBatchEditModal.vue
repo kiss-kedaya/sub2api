@@ -259,7 +259,9 @@ async function handleSubmit() {
     updates.schedulable = Boolean(form.schedulable)
   }
   if (form.applyGroupIds) {
-    updates.group_ids = form.group_ids.map(Number)
+    updates.group_ids = Array.from(
+      new Set(form.group_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0)),
+    )
   }
 
   const CHUNK_SIZE = 100
