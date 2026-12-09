@@ -1292,7 +1292,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				capturedSessionModelState.Store(updated)
 			}
 			if eventType == "session.update" {
-				if apiKey := getAPIKeyFromContext(c); apiKey != nil && len(apiKey.CandidateGroupIDs()) <= 1 && !GroupAllowsImageGenerationLatest(ctx, apiKey.Group) {
+				if apiKey := getAPIKeyFromContext(c); apiKey != nil && !GroupAllowsImageGenerationLatest(ctx, apiKey.Group) {
 					if sessionObj := gjson.GetBytes(payload, "session"); sessionObj.IsObject() &&
 						IsExplicitImageGenerationIntent(nil, "/v1/responses", strings.TrimSpace(sessionObj.Get("model").String()), []byte(sessionObj.Raw)) {
 						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, ImageGenerationPermissionMessage(), nil)

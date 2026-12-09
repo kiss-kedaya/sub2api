@@ -698,7 +698,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			cost = tokenCost()
 		}
 	case InflightEstimateVideo:
-		videoRate := math.Max(textRate, imageRate)
+		videoRate := math.Max(textRate, resolveVideoRateMultiplier(apiKey, d.baseRate(ctx, apiKey)))
 		seedanceTokenCost := func() float64 {
 			var pricing *ModelPricing
 			if resolved != nil && (resolved.Mode == BillingModeToken || resolved.Mode == "") && d.resolver != nil {
@@ -833,7 +833,9 @@ func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req 
 		apiKey.Group != nil &&
 		apiKey.Group.Platform == PlatformDeepseek &&
 		resolveToolRateMultiplier(apiKey, d.baseRate(ctx, apiKey)) > 0
-	if textRate <= 0 && imageRate <= 0 && !hasPositiveDeepSeekHostedToolRate {
+	hasPositiveVideoRate := req.Kind == InflightEstimateVideo &&
+		resolveVideoRateMultiplier(apiKey, d.baseRate(ctx, apiKey)) > 0
+	if textRate <= 0 && imageRate <= 0 && !hasPositiveDeepSeekHostedToolRate && !hasPositiveVideoRate {
 		// 免费分组：不计费，也无需预留。
 		return 0, true
 	}

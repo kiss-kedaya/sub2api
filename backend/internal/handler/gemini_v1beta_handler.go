@@ -447,14 +447,20 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	if channelMapping.Mapped {
 		modelName = channelMapping.MappedModel
 	}
-	if service.IsGeminiImageGenerationRequest(reqModel, modelName, body) {
-		if !service.GroupAllowsImageGeneration(apiKey.Group) {
+	isGeminiImageAction := strings.EqualFold(strings.TrimSpace(action), "predict")
+	bodyHasGeminiImageIntent := service.IsGeminiImageGenerationRequest("", "", body)
+	isGeminiImageReq := func(reqM, mappedM string) bool {
+		return isGeminiImageAction || bodyHasGeminiImageIntent || service.IsGeminiImageGenerationRequest(reqM, mappedM, nil)
+	}
+	if isGeminiImageReq(reqModel, modelName) {
+		if len(apiKey.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(apiKey.Group) {
 			googleError(c, http.StatusForbidden, service.ImageGenerationPermissionMessage())
 			return
 		}
-		permissions := service.APIKeyQueueRequestPermissionsFromContext(c.Request.Context())
+		imgCtx := service.WithOpenAIImageGenerationIntent(c.Request.Context())
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(imgCtx)
 		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
-		c.Request = c.Request.WithContext(service.WithAPIKeyQueueRequestPermissions(c.Request.Context(), permissions))
+		c.Request = c.Request.WithContext(service.WithAPIKeyQueueRequestPermissions(imgCtx, permissions))
 	}
 
 	boundCache, rewrittenCacheBody, cacheOK := h.resolveGeminiCachedContentBinding(c, reqLog, apiKey, modelName, body)
@@ -709,6 +715,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 			apiKey = routedKey
 			modelName = openAIChannelForwardModel(channelMapping, reqModel)
+		}
+		if err == nil && isGeminiImageReq(reqModel, modelName) && !service.GroupAllowsImageGeneration(apiKey.Group) {
+			releaseRejectedKeyRouteSelection(selection)
+			googleError(c, http.StatusForbidden, service.ImageGenerationPermissionMessage())
+			return
 		}
 		if boundCache == nil && err == nil && (selection == nil || selection.Account == nil) {
 			err = service.ErrNoAvailableAccounts

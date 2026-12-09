@@ -5518,6 +5518,8 @@ const groupForm = reactive({
   image_rate_multiplier_input: '',
   sort_order: 0,
 })
+const initialGroupAllowImageGeneration = ref(true)
+const initialGroupImageRateInput = ref('')
 
 function isGroupConfigured(group: SubsiteGroupConfig): boolean {
   if (typeof group.configured === 'boolean') return group.configured
@@ -5812,7 +5814,7 @@ const groupImageRateError = computed(() => {
   const g = editingGroup.value
   if (!g || !g.group_allow_image_generation) return ''
   const raw = String(groupForm.image_rate_multiplier_input ?? '').trim()
-  if (raw === '') return ''
+  if (raw === '' || raw === initialGroupImageRateInput.value) return ''
   const val = Number(raw)
   const floor = editingGroupImageFloor.value
   if (!Number.isFinite(val) || val <= 0 || val < floor - 1e-9) {
@@ -6092,14 +6094,18 @@ function openGroupEditModal(group: SubsiteGroupConfig, options?: { presetEnabled
   groupForm.description = group.description || ''
   groupForm.hide_description = Boolean(group.hide_description)
   groupForm.rate_multiplier = group.rate_multiplier
-  groupForm.allow_image_generation =
+  const initAllowImage =
     Boolean(group.group_allow_image_generation) &&
     group.allow_image_generation !== false &&
     group.effective_allow_image_generation !== false
-  groupForm.image_rate_multiplier_input =
+  const initImageRateInput =
     group.image_rate_multiplier != null && Number.isFinite(group.image_rate_multiplier)
       ? String(group.image_rate_multiplier)
       : ''
+  groupForm.allow_image_generation = initAllowImage
+  groupForm.image_rate_multiplier_input = initImageRateInput
+  initialGroupAllowImageGeneration.value = initAllowImage
+  initialGroupImageRateInput.value = initImageRateInput
   groupForm.sort_order = group.sort_order ?? 0
 }
 
@@ -6326,9 +6332,13 @@ async function handleSaveGroup() {
     sort_order: groupForm.sort_order,
   }
   if (g.group_allow_image_generation) {
-    payload.allow_image_generation = groupForm.allow_image_generation
+    if (groupForm.allow_image_generation !== initialGroupAllowImageGeneration.value) {
+      payload.allow_image_generation = groupForm.allow_image_generation
+    }
     const rawImageRate = String(groupForm.image_rate_multiplier_input ?? '').trim()
-    payload.image_rate_multiplier = rawImageRate === '' ? null : Number(rawImageRate)
+    if (rawImageRate !== initialGroupImageRateInput.value) {
+      payload.image_rate_multiplier = rawImageRate === '' ? null : Number(rawImageRate)
+    }
   }
   savingGroup.value = true
   try {

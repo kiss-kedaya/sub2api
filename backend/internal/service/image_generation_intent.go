@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -60,11 +61,43 @@ func GroupAllowsImageGeneration(group *Group) bool {
 	return group == nil || group.AllowImageGeneration
 }
 
+func isGeminiImageModelOrAction(model string) bool {
+	modelLower := strings.ToLower(strings.TrimSpace(model))
+	if modelLower == "" {
+		return false
+	}
+	modelLower = strings.TrimPrefix(modelLower, "models/")
+	if strings.HasSuffix(modelLower, ":predict") {
+		return true
+	}
+	baseModel := modelLower
+	if idx := strings.IndexByte(baseModel, ':'); idx > 0 {
+		baseModel = baseModel[:idx]
+	}
+	if isImageGenerationModel(baseModel) {
+		return true
+	}
+	return baseModel == "imagen" || strings.HasPrefix(baseModel, "imagen-") || strings.HasPrefix(baseModel, "imagen_")
+}
+
+func isChatCompletionsImageModel(model string) bool {
+	if isGeminiImageModelOrAction(model) || isOpenAIImageGenerationModel(model) {
+		return true
+	}
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	normalized = strings.TrimPrefix(normalized, "xai/")
+	normalized = strings.TrimPrefix(normalized, "x-ai/")
+	if isOpenAIImageGenerationModel(normalized) {
+		return true
+	}
+	return strings.HasPrefix(normalized, "grok-imagine") && !xai.IsGrokImagineVideoModel(normalized)
+}
+
 // IsGeminiImageGenerationRequest returns true when a Gemini/Antigravity native
-// generateContent request targets an image generation model or requests IMAGE
-// output modalities / imageConfig in generationConfig.
+// generateContent or predict request targets an image generation / Imagen model
+// or requests IMAGE output modalities / imageConfig in generationConfig.
 func IsGeminiImageGenerationRequest(requestedModel, mappedModel string, body []byte) bool {
-	if isImageGenerationModel(requestedModel) || isImageGenerationModel(mappedModel) {
+	if isGeminiImageModelOrAction(requestedModel) || isGeminiImageModelOrAction(mappedModel) {
 		return true
 	}
 	if len(body) == 0 || !gjson.ValidBytes(body) {
@@ -97,8 +130,7 @@ func IsGeminiImageGenerationRequest(requestedModel, mappedModel string, body []b
 // IsChatCompletionsImageGenerationRequest returns true when a /v1/chat/completions
 // request targets an image generation model or requests "image" output modality.
 func IsChatCompletionsImageGenerationRequest(requestedModel, mappedModel string, body []byte) bool {
-	if isImageGenerationModel(requestedModel) || isImageGenerationModel(mappedModel) ||
-		isOpenAIImageGenerationModel(requestedModel) || isOpenAIImageGenerationModel(mappedModel) {
+	if isChatCompletionsImageModel(requestedModel) || isChatCompletionsImageModel(mappedModel) {
 		return true
 	}
 	if len(body) == 0 || !gjson.ValidBytes(body) {

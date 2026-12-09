@@ -506,10 +506,18 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 	*input = UpdateGroupInput{Name: input.Name, Description: input.Description}
 }
 
+// maxRawGroupNameBytes bounds untrusted raw input before PlainText sanitization
+// so pathological whitespace-run payloads cannot trigger excessive scanning
+// before the 100-rune limit is enforced (100 4-byte UTF-8 runes = 400 bytes).
+const maxRawGroupNameBytes = 4096
+
 // normalizeGroupName sanitizes a group name into plain text (preserving CJK,
 // punctuation, emojis, and spaces while stripping HTML/XSS/control/bidi chars)
 // and enforces 1..maxGroupNameRunes rune length (matching PostgreSQL VARCHAR(100)).
 func normalizeGroupName(raw string) (string, error) {
+	if len(raw) > maxRawGroupNameBytes {
+		return "", infraerrors.BadRequest("INVALID_GROUP_NAME", "group name must be 1..100 characters")
+	}
 	name := textsanitize.PlainText(raw)
 	if name == "" || utf8.RuneCountInString(name) > maxGroupNameRunes {
 		return "", infraerrors.BadRequest("INVALID_GROUP_NAME", "group name must be 1..100 characters")
@@ -1080,6 +1088,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	// 渠道缓存里存了 groupID → platform 的映射，改了平台要让它失效（见函数末尾）
 	previousPlatform := group.Platform
 	previousIsExclusive := group.IsExclusive
+	previousSubsiteDistributable := group.SubsiteDistributable
 	previousStatus := group.Status
 	previousSubscriptionType := group.SubscriptionType
 	// 在就地修改字段前保留改价对比快照，供落库成功后通知分组订阅用户。
@@ -1494,12 +1503,13 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			revokedUsers, revokeErr := s.subsiteService.RevokeUnauthorizedExclusiveGroup(ctx, id)
 			if revokeErr != nil {
 				logger.LegacyPrintf("service.admin", "failed to revoke unauthorized subsite exclusive group: group_id=%d err=%v", id, revokeErr)
+				s.subsiteService.InvalidateCaches(ctx)
 			} else if s.authCacheInvalidator != nil {
 				for _, uid := range revokedUsers {
 					s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
 				}
 			}
-		} else if group.IsExclusive != previousIsExclusive || (group.SubsiteDistributable && (group.SubsiteID == nil || *group.SubsiteID == 0)) {
+		} else if group.IsExclusive != previousIsExclusive || ((group.SubsiteDistributable || previousSubsiteDistributable) && (group.SubsiteID == nil || *group.SubsiteID == 0)) {
 			s.subsiteService.InvalidateCaches(ctx)
 		}
 	}

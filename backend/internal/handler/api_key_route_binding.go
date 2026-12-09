@@ -210,12 +210,16 @@ func bindSelectedKeyRoute(c *gin.Context, gateway keyRouteBillingProvider, billi
 				*binding.Guard = guard
 			} else {
 				estimate := service.EstimateBalancePreauthorizationTokensForContext(ctx, body)
+				costInput := gateway.BalancePreauthorizationCostInput(ctx, selected, model, binding.PricingAt, tier)
+				if binding.PerRequest != nil {
+					costInput = balancePreauthorizationPerRequestCostInput(ctx, gateway, selected, model, binding.PricingAt, tier, *binding.PerRequest)
+				}
 				request := service.BalancePreauthorizationRequest{
 					APIKeyID: selected.ID, UserID: selected.UserID, TeamID: selected.TeamID,
 					BillingType:        service.BalancePreauthorizationBillingType(selected, subscription),
 					BillableInputBytes: len(body), EstimatedInputTokens: estimate.InputTokens,
 					InitialOutputWindowTokens: estimate.OutputTokens,
-					CostInput:                 gateway.BalancePreauthorizationCostInput(ctx, selected, model, binding.PricingAt, tier),
+					CostInput:                 costInput,
 				}
 				if request.UserID <= 0 && selected.User != nil {
 					request.UserID = selected.User.ID

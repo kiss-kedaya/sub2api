@@ -1048,3 +1048,136 @@ func TestGoogleAPIKeyAuthAllowsZeroBalanceModelDiscovery(t *testing.T) {
 	r.ServeHTTP(recPost, reqPost)
 	require.Equal(t, http.StatusTooManyRequests, recPost.Code)
 }
+
+type googleAuthSubsiteRepoStub struct {
+	service.SubsiteRepository
+	subsites     map[int64]*service.Subsite
+	distGroups   []service.SubsiteDistributableGroup
+	groupConfigs map[int64][]service.SubsiteGroupConfig
+}
+
+func (r *googleAuthSubsiteRepoStub) GetSubsiteByID(_ context.Context, id int64) (*service.Subsite, error) {
+	if s, ok := r.subsites[id]; ok {
+		cp := *s
+		return &cp, nil
+	}
+	return nil, service.ErrSubsiteNotFound
+}
+
+func (r *googleAuthSubsiteRepoStub) ListDistributableGroups(_ context.Context) ([]service.SubsiteDistributableGroup, error) {
+	return append([]service.SubsiteDistributableGroup(nil), r.distGroups...), nil
+}
+
+func (r *googleAuthSubsiteRepoStub) ListGroupConfigsBySubsiteID(_ context.Context, subsiteID int64) ([]service.SubsiteGroupConfig, error) {
+	return append([]service.SubsiteGroupConfig(nil), r.groupConfigs[subsiteID]...), nil
+}
+
+func (r *googleAuthSubsiteRepoStub) ListUserGroupRatesBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteUserGroupRate, error) {
+	return nil, nil
+}
+
+func TestAPIKeyAuthGoogle_AppliesSubsiteRuntimeImageConstraint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	subID := int64(77)
+	groupID := int64(42)
+	disallow := false
+	subRepo := &googleAuthSubsiteRepoStub{
+		subsites: map[int64]*service.Subsite{
+			subID: {ID: subID, OwnerUserID: 700, Status: service.SubsiteStatusActive, MaxMarkupRatio: 3.0},
+		},
+		distGroups: []service.SubsiteDistributableGroup{
+			{
+				ID:                        groupID,
+				Name:                      "Gemini Image Group",
+				Platform:                  service.PlatformGemini,
+				RateMultiplier:            1.0,
+				SubsiteDistributable:      true,
+				AllowImageGeneration:      true,
+				AllowBatchImageGeneration: true,
+				ImageConfigKnown:          true,
+			},
+		},
+		groupConfigs: map[int64][]service.SubsiteGroupConfig{
+			subID: {{
+				SubsiteID:            subID,
+				GroupID:              groupID,
+				Enabled:              true,
+				RateMultiplier:       1.2,
+				AllowImageGeneration: &disallow,
+			}},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+
+	sharedGroup := &service.Group{
+		ID:                        groupID,
+		Name:                      "Gemini Image Group",
+		Platform:                  service.PlatformGemini,
+		Status:                    service.StatusActive,
+		SubscriptionType:          service.SubscriptionTypeStandard,
+		RateMultiplier:            1.0,
+		SubsiteDistributable:      true,
+		AllowImageGeneration:      true,
+		AllowBatchImageGeneration: true,
+		Hydrated:                  true,
+	}
+	user := &service.User{
+		ID:          9901,
+		Email:       "subsite-user@example.test",
+		Role:        service.RoleUser,
+		Status:      service.StatusActive,
+		Balance:     10.0,
+		Concurrency: 5,
+		SubsiteID:   &subID,
+	}
+	apiKeySvc := newTestAPIKeyService(fakeAPIKeyRepo{
+		getByKey: func(context.Context, string) (*service.APIKey, error) {
+			gid := groupID
+			u := *user
+			return &service.APIKey{
+				ID:      9902,
+				UserID:  user.ID,
+				Key:     "google-subsite-no-image",
+				Status:  service.StatusActive,
+				GroupID: &gid,
+				Group:   sharedGroup,
+				User:    &u,
+			}, nil
+		},
+	})
+	apiKeySvc.SetSubsiteService(subSvc)
+
+	for _, runMode := range []string{config.RunModeStandard, config.RunModeSimple} {
+		for _, reqPath := range []string{
+			"/v1beta/models/gemini-3-pro-image-preview:generateContent",
+			"/antigravity/v1beta/models/gemini-3-pro-image-preview:generateContent",
+		} {
+			t.Run(runMode+reqPath, func(t *testing.T) {
+				var gotKey *service.APIKey
+				r := gin.New()
+				r.Use(APIKeyAuthGoogle(apiKeySvc, &config.Config{RunMode: runMode}))
+				r.POST("/v1beta/models/*modelAction", func(c *gin.Context) {
+					gotKey, _ = GetAPIKeyFromContext(c)
+					c.Status(http.StatusOK)
+				})
+				r.POST("/antigravity/v1beta/models/*modelAction", func(c *gin.Context) {
+					gotKey, _ = GetAPIKeyFromContext(c)
+					c.Status(http.StatusOK)
+				})
+
+				req := httptest.NewRequest(http.MethodPost, reqPath, nil)
+				req.Header.Set("x-goog-api-key", "google-subsite-no-image")
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
+
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.NotNil(t, gotKey)
+				require.NotNil(t, gotKey.Group)
+				require.False(t, gotKey.Group.AllowImageGeneration, "subsite allow_image_generation=false must be enforced on /v1beta and /antigravity/v1beta")
+				require.False(t, gotKey.Group.AllowBatchImageGeneration)
+				require.True(t, sharedGroup.AllowImageGeneration, "shared Group pointer must not be mutated in place")
+			})
+		}
+	}
+}

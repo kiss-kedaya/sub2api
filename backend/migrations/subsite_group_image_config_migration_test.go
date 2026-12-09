@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-func TestMigration442SubsiteGroupImageConfig(t *testing.T) {
-	const name = "442_subsite_group_image_config.sql"
+func TestMigration445SubsiteGroupImageConfig(t *testing.T) {
+	const name = "445_subsite_group_image_config.sql"
 
 	raw, err := fs.ReadFile(FS, name)
 	if err != nil {
@@ -24,11 +24,20 @@ func TestMigration442SubsiteGroupImageConfig(t *testing.T) {
 	if !strings.Contains(content, "ADD COLUMN IF NOT EXISTS allow_image_generation BOOLEAN") {
 		t.Fatalf("migration %s must add nullable allow_image_generation BOOLEAN column", name)
 	}
-	if !strings.Contains(content, "ADD COLUMN IF NOT EXISTS image_rate_multiplier NUMERIC(12,6)") {
-		t.Fatalf("migration %s must add nullable image_rate_multiplier NUMERIC(12,6) column", name)
+	if !strings.Contains(content, "ADD COLUMN IF NOT EXISTS image_rate_multiplier NUMERIC(12,6);") {
+		t.Fatalf("migration %s must add nullable image_rate_multiplier NUMERIC(12,6) column without inline CHECK", name)
 	}
-	if !strings.Contains(content, "CHECK (image_rate_multiplier IS NULL OR image_rate_multiplier > 0)") {
-		t.Fatalf("migration %s must constrain image_rate_multiplier > 0 when non-null", name)
+	if !strings.Contains(content, "conname = 'chk_subsite_group_configs_image_rate_positive'") {
+		t.Fatalf("migration %s must guard chk_subsite_group_configs_image_rate_positive creation with pg_constraint check", name)
+	}
+	if !strings.Contains(content, "ADD CONSTRAINT chk_subsite_group_configs_image_rate_positive") {
+		t.Fatalf("migration %s must add named constraint chk_subsite_group_configs_image_rate_positive", name)
+	}
+	if !strings.Contains(content, "CHECK (image_rate_multiplier IS NULL OR image_rate_multiplier > 0) NOT VALID;") {
+		t.Fatalf("migration %s must add CHECK constraint with NOT VALID to avoid table-scan lock during ADD CONSTRAINT", name)
+	}
+	if !strings.Contains(content, "VALIDATE CONSTRAINT chk_subsite_group_configs_image_rate_positive;") {
+		t.Fatalf("migration %s must validate chk_subsite_group_configs_image_rate_positive in a separate VALIDATE CONSTRAINT step", name)
 	}
 	if violations := validateNewMigrations(FS, migrationGuardBaseline); len(violations) > 0 {
 		t.Fatalf("migration guard violations:\n- %s", strings.Join(violations, "\n- "))

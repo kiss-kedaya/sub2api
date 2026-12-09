@@ -338,6 +338,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.anthropicSecurityAuditError(c, decision)
 		return
 	}
+	if service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) {
+		if len(apiKey.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(apiKey.Group) {
+			h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
+			return
+		}
+		imgCtx := service.WithOpenAIImageGenerationIntent(c.Request.Context())
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(imgCtx)
+		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+		c.Request = c.Request.WithContext(service.WithAPIKeyQueueRequestPermissions(imgCtx, permissions))
+	}
 
 	// Track if we've started streaming (for error handling)
 	streamStarted := false
@@ -535,6 +545,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				apiKey = routedKey
+			}
+			if err == nil && service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) &&
+				!service.GroupAllowsImageGeneration(apiKey.Group) {
+				releaseRejectedKeyRouteSelection(selection)
+				h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage(), streamStarted)
+				return
 			}
 			if err == nil && (selection == nil || selection.Account == nil) {
 				err = service.ErrNoAvailableAccounts
@@ -941,6 +957,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				currentAPIKey = routedKey
+			}
+			if err == nil && service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) &&
+				!service.GroupAllowsImageGeneration(currentAPIKey.Group) {
+				releaseRejectedKeyRouteSelection(selection)
+				h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage(), streamStarted)
+				return
 			}
 			if err == nil && (selection == nil || selection.Account == nil) {
 				err = service.ErrNoAvailableAccounts

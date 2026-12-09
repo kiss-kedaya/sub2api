@@ -3615,6 +3615,19 @@ describe('SubsiteAdminView', () => {
       }),
     )
 
+    // Saving an unrelated description change on an image-enabled group omits untouched image fields
+    apiMock.updateGroup.mockClear()
+    await wrapper.get('[data-testid="edit-group-21"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="edit-group-display-name-input"]').setValue('「分站」仅改名称')
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledTimes(1)
+    const untouchedPayload = apiMock.updateGroup.mock.calls[0][1]
+    expect(untouchedPayload.display_name).toBe('「分站」仅改名称')
+    expect('allow_image_generation' in untouchedPayload).toBe(false)
+    expect('image_rate_multiplier' in untouchedPayload).toBe(false)
+
     // Opening upstream-disabled group shows read-only notice and omits image fields on save
     await wrapper.get('[data-testid="edit-group-22"]').trigger('click')
     await flushPromises()

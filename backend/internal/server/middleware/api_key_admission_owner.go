@@ -161,7 +161,9 @@ func newAPIKeyAuthRevalidatorWithOptions(lookup func(context.Context, string) (*
 		}
 		// Publish the freshest image permission for forwarding gates; a
 		// revalidation may have relaxed or revoked it since handshake.
-		if permission := service.APIKeyQueueImagePermissionFromContext(ctx); permission != nil {
+		// Only publish for single-group keys so a multi-group key's primary
+		// group never overwrites the bound route group's permission on WS.
+		if permission := service.APIKeyQueueImagePermissionFromContext(ctx); permission != nil && len(latest.CandidateGroupIDs()) <= 1 {
 			permission.Set(service.GroupAllowsImageGeneration(latest.Group))
 		}
 		permissions := service.APIKeyQueueRequestPermissionsFromContext(ctx)

@@ -130,7 +130,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		h.openAISecurityAuditError(c, decision)
 		return
 	}
-	if service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, body) {
+	bodyHasChatImageIntent := service.IsChatCompletionsImageGenerationRequest("", "", body)
+	isChatImageReq := func(reqM, mappedM string) bool {
+		return bodyHasChatImageIntent || service.IsChatCompletionsImageGenerationRequest(reqM, mappedM, nil)
+	}
+	if isChatImageReq(reqModel, channelMapping.MappedModel) {
 		if len(apiKey.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(apiKey.Group) {
 			h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 			return
@@ -289,6 +293,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			if changed {
 				preauthorizationBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 			}
+		}
+		if err == nil && isChatImageReq(reqModel, channelMapping.MappedModel) && !service.GroupAllowsImageGeneration(apiKey.Group) {
+			releaseRejectedKeyRouteSelection(selection)
+			h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
+			return
 		}
 		if err == nil && (selection == nil || selection.Account == nil) {
 			err = service.ErrNoAvailableAccounts

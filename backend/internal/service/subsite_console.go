@@ -527,8 +527,8 @@ func buildSubsiteOwnerGroupView(dg SubsiteDistributableGroup, cfg *SubsiteGroupC
 			item.EffectiveAllowImageGeneration = false
 		}
 		if cfg.ImageRateMultiplier != nil && !math.IsNaN(*cfg.ImageRateMultiplier) && !math.IsInf(*cfg.ImageRateMultiplier, 0) && *cfg.ImageRateMultiplier > 0 {
-			clamped := ComputeSubsiteEffectiveRate(imageFloor, *cfg.ImageRateMultiplier, 0)
-			item.ImageRateMultiplier = &clamped
+			raw := *cfg.ImageRateMultiplier
+			item.ImageRateMultiplier = &raw
 		}
 		updatedAt := cfg.UpdatedAt
 		if updatedAt.IsZero() {
@@ -537,7 +537,7 @@ func buildSubsiteOwnerGroupView(dg SubsiteDistributableGroup, cfg *SubsiteGroupC
 		item.UpdatedAt = &updatedAt
 	}
 	if item.ImageRateMultiplier != nil {
-		item.EffectiveImageRateMultiplier = *item.ImageRateMultiplier
+		item.EffectiveImageRateMultiplier = ComputeSubsiteEffectiveRate(imageFloor, *item.ImageRateMultiplier, 0)
 	} else if dg.ImageRateIndependent {
 		item.EffectiveImageRateMultiplier = dg.ImageRateMultiplier
 	} else {

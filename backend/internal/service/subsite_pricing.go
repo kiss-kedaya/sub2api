@@ -445,6 +445,7 @@ func (s *SubsiteService) loadDistributableGroupsMap(ctx context.Context) (map[in
 		return m, nil
 	}
 	val, err, _ := s.sf.Do("dist_groups", func() (any, error) {
+		gen := s.pricingCacheGen.Load()
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		list, repoErr := s.repo.ListDistributableGroups(sfCtx)
@@ -455,7 +456,7 @@ func (s *SubsiteService) loadDistributableGroupsMap(ctx context.Context) (map[in
 		for _, g := range list {
 			m[g.ID] = g
 		}
-		if s.distGroupsCache != nil {
+		if s.distGroupsCache != nil && s.pricingCacheGen.Load() == gen {
 			s.distGroupsCache.Set("dist_groups", m, subsitePricingCachePositiveTTL)
 		}
 		return m, nil
@@ -813,7 +814,14 @@ func (s *SubsiteService) ResolveSubsiteImageConfig(
 	} else {
 		var err error
 		subsiteID, err = s.GetUserSubsiteIDCached(ctx, userID)
-		if err != nil || subsiteID == nil || *subsiteID <= 0 {
+		if err != nil {
+			// Fail closed when user subsite membership cannot be verified.
+			return SubsiteImageResolution{
+				Applied:              true,
+				AllowImageGeneration: false,
+			}
+		}
+		if subsiteID == nil || *subsiteID <= 0 {
 			return fallback
 		}
 	}
@@ -897,8 +905,11 @@ func resolveAPIKeyImageConfigWithSubsite(
 		return SubsiteImageResolution{AllowImageGeneration: mainAllow}
 	}
 	if apiKey != nil {
-		if teamSubsiteID := teamSubsiteIDFromAPIKey(apiKey); teamSubsiteID != nil && *teamSubsiteID > 0 {
-			return subsiteSvc.ResolveSubsiteImageConfigForTeam(ctx, *teamSubsiteID, group, group.ID)
+		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+			if teamSubsiteID := teamSubsiteIDFromAPIKey(apiKey); teamSubsiteID != nil && *teamSubsiteID > 0 {
+				return subsiteSvc.ResolveSubsiteImageConfigForTeam(ctx, *teamSubsiteID, group, group.ID)
+			}
+			return SubsiteImageResolution{AllowImageGeneration: mainAllow}
 		}
 		if user == nil {
 			user = apiKey.User
@@ -2192,6 +2203,9 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 		var err error
 		sid, err = s.GetUserSubsiteIDCached(ctx, userID)
 		if err != nil {
+			// Fail closed on image generation when user subsite membership cannot be verified.
+			deny := false
+			proj.AllowImageGeneration = &deny
 			return proj
 		}
 	}

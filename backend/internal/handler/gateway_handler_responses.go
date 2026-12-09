@@ -120,13 +120,27 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// 里的任何工具声明（含 Codex 被动 image_gen namespace）而关闭。生图意图
 	// 仅用于能力路由与图片计费；独立图片/视频端点才在利润门范围之外。
 	requestCtx, pricingAt := service.WithGatewayTokenRequestPricing(requestCtx)
-	if service.IsImageGenerationIntentForPlatform("/v1/responses", reqModel, body, openAICompatibleRequestPlatform(c.Request.Context(), apiKey)) {
+	// 使用 IsExplicitImageGenerationIntent 排除 Codex 被动 image_gen namespace 声明，
+	// 防止禁了生图的分组中普通 Codex 请求误被过滤导致 503（与 OpenAIGatewayHandler.Responses 对齐）。
+	imageIntent := service.IsExplicitImageGenerationIntent(c, "/v1/responses", reqModel, body)
+	if imageIntent {
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(requestCtx)
+		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+		requestCtx = service.WithAPIKeyQueueRequestPermissions(requestCtx, permissions)
 	}
 	c.Request = c.Request.WithContext(requestCtx)
 
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(requestCtx, apiKey.GroupID, reqModel)
+	if !imageIntent && channelMapping.Mapped && service.IsExplicitImageGenerationIntent(nil, "/v1/responses", channelMapping.MappedModel, nil) {
+		imageIntent = true
+		requestCtx = service.WithOpenAIImageGenerationIntent(c.Request.Context())
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(requestCtx)
+		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+		requestCtx = service.WithAPIKeyQueueRequestPermissions(requestCtx, permissions)
+		c.Request = c.Request.WithContext(requestCtx)
+	}
 
 	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && len(apiKey.CandidateGroupIDs()) <= 1 {
 		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error",
@@ -136,6 +150,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.responsesSecurityAuditError(c, decision)
+		return
+	}
+	if imageIntent && len(apiKey.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(apiKey.Group) {
+		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
 
@@ -283,6 +301,12 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			if changed {
 				preauthorizationBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 			}
+		}
+		if err == nil && (imageIntent || (channelMapping.Mapped && service.IsExplicitImageGenerationIntent(nil, "/v1/responses", channelMapping.MappedModel, nil))) &&
+			!service.GroupAllowsImageGeneration(apiKey.Group) {
+			releaseRejectedKeyRouteSelection(selection)
+			h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
+			return
 		}
 		if err == nil && (selection == nil || selection.Account == nil) {
 			err = service.ErrNoAvailableAccounts

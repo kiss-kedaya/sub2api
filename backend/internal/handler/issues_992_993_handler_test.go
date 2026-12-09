@@ -4,12 +4,14 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -239,6 +241,16 @@ func TestIssue993_GeminiV1BetaBlocksImageGenerationWhenGroupDisallows(t *testing
 			modelAction: "/gemini-2.5-flash:generateContent",
 			body:        `{"contents":[{"role":"user","parts":[{"text":"draw a duck"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}`,
 		},
+		{
+			name:        "imagen predict model blocked",
+			modelAction: "/imagen-3.0-generate-002:predict",
+			body:        `{"instances":[{"prompt":"draw a duck"}],"parameters":{"sampleCount":1}}`,
+		},
+		{
+			name:        "custom alias predict action blocked",
+			modelAction: "/custom-alias:predict",
+			body:        `{"instances":[{"prompt":"draw a duck"}]}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -254,6 +266,37 @@ func TestIssue993_GeminiV1BetaBlocksImageGenerationWhenGroupDisallows(t *testing
 			require.Contains(t, w.Body.String(), service.ImageGenerationPermissionMessage())
 		})
 	}
+
+	// Multi-group key [disabled, enabled]: pre-routing must NOT early-403 and
+	// must inject OpenAIImageGenerationIntent onto request context so routing
+	// skips image-disabled groups.
+	t.Run("multi-group key injects image intent instead of early 403", func(t *testing.T) {
+		multiKey := &service.APIKey{
+			ID:            71,
+			UserID:        99,
+			GroupID:       &groupID,
+			RouteGroupIDs: []int64{groupID, 43},
+			Group:         apiKey.Group,
+			User:          apiKey.User,
+		}
+		hMulti := &GatewayHandler{
+			gatewayService: &service.GatewayService{},
+			concurrencyHelper: &ConcurrencyHelper{
+				concurrencyService: service.NewConcurrencyService(&issue993StopAtUserSlotCache{}),
+			},
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/imagen-3.0-generate-002:predict", bytes.NewBufferString(`{"instances":[{"prompt":"draw a duck"}]}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "modelAction", Value: "/imagen-3.0-generate-002:predict"}}
+		c.Set(string(middleware2.ContextKeyAPIKey), multiKey)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 99, Concurrency: 1})
+
+		hMulti.GeminiV1BetaModels(c)
+		require.NotEqual(t, http.StatusForbidden, w.Code, "multi-group key must not early-403 before route selection")
+		require.True(t, service.OpenAIImageGenerationIntentFromContext(c.Request.Context()), "image intent must be injected onto request context for multi-group routing")
+	})
 }
 
 func TestIssue993_ChatCompletionsBlocksImageGenerationWhenGroupDisallows(t *testing.T) {
@@ -285,4 +328,386 @@ func TestIssue993_ChatCompletionsBlocksImageGenerationWhenGroupDisallows(t *test
 	h.ChatCompletions(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Contains(t, w.Body.String(), service.ImageGenerationPermissionMessage())
+}
+
+func TestIssue993_OpenAIChatCompletionsBlocksImageGenerationWhenGroupDisallows(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &OpenAIGatewayHandler{
+		gatewayService:      &service.OpenAIGatewayService{},
+		billingCacheService: service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeSimple}, nil),
+		apiKeyService:       &service.APIKeyService{},
+		concurrencyHelper: &ConcurrencyHelper{
+			concurrencyService: service.NewConcurrencyService(&issue993StopAtUserSlotCache{}),
+		},
+		cfg: &config.Config{},
+	}
+	groupID := int64(44)
+	baseKey := func(platform string) *service.APIKey {
+		gid := groupID
+		return &service.APIKey{
+			ID:      80,
+			UserID:  99,
+			GroupID: &gid,
+			Group: &service.Group{
+				ID:                   gid,
+				Platform:             platform,
+				Status:               service.StatusActive,
+				AllowImageGeneration: false,
+			},
+			User: &service.User{ID: 99, Status: service.StatusActive},
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		platform string
+		body     string
+	}{
+		{
+			name:     "grok-imagine-image blocked on OpenAI chat completions handler",
+			platform: service.PlatformGrok,
+			body:     `{"model":"grok-imagine-image-2.0","messages":[{"role":"user","content":"draw a duck"}]}`,
+		},
+		{
+			name:     "xai prefixed grok-imagine-image blocked",
+			platform: service.PlatformGrok,
+			body:     `{"model":"xai/grok-imagine-image","messages":[{"role":"user","content":"draw a duck"}]}`,
+		},
+		{
+			name:     "modalities image blocked on OpenAI chat completions handler",
+			platform: service.PlatformOpenAI,
+			body:     `{"model":"gpt-4o","modalities":["text","image"],"messages":[{"role":"user","content":"draw a duck"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware2.ContextKeyAPIKey), baseKey(tc.platform))
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 99, Concurrency: 5})
+
+			h.ChatCompletions(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), service.ImageGenerationPermissionMessage())
+		})
+	}
+
+	// Multi-group key must inject OpenAIImageGenerationIntent and not early-403.
+	t.Run("multi-group key injects image intent", func(t *testing.T) {
+		key := baseKey(service.PlatformGrok)
+		key.RouteGroupIDs = []int64{groupID, groupID + 1}
+		hMulti := &OpenAIGatewayHandler{
+			gatewayService:      &service.OpenAIGatewayService{},
+			billingCacheService: service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeSimple}, nil),
+			apiKeyService:       &service.APIKeyService{},
+			concurrencyHelper: &ConcurrencyHelper{
+				concurrencyService: service.NewConcurrencyService(&issue993StopAtUserSlotCache{}),
+			},
+			cfg: &config.Config{},
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(`{"model":"grok-imagine-image-2.0","messages":[{"role":"user","content":"draw a duck"}]}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(string(middleware2.ContextKeyAPIKey), key)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 99, Concurrency: 1})
+
+		hMulti.ChatCompletions(c)
+		require.NotEqual(t, http.StatusForbidden, w.Code)
+		require.True(t, service.OpenAIImageGenerationIntentFromContext(c.Request.Context()))
+	})
+}
+
+func TestIssue993_MessagesEndpointBlocksImageGenerationModelWhenGroupDisallows(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &GatewayHandler{
+		gatewayService: &service.GatewayService{},
+		cfg:            &config.Config{},
+	}
+	groupID := int64(45)
+	apiKey := &service.APIKey{
+		ID:      81,
+		UserID:  99,
+		GroupID: &groupID,
+		Group: &service.Group{
+			ID:                   groupID,
+			Platform:             service.PlatformGemini,
+			Status:               service.StatusActive,
+			AllowImageGeneration: false,
+		},
+		User: &service.User{ID: 99, Status: service.StatusActive},
+	}
+
+	for _, model := range []string{"gemini-3-pro-image-preview", "imagen-3.0-generate-002"} {
+		t.Run(model, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			body := `{"model":"` + model + `","max_tokens":256,"messages":[{"role":"user","content":"draw a duck"}]}`
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewBufferString(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 99, Concurrency: 5})
+
+			h.Messages(c)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), service.ImageGenerationPermissionMessage())
+		})
+	}
+}
+
+func TestIssue993_GatewayResponsesExplicitVsPassiveImageIntent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupID := int64(46)
+	makeKey := func() *service.APIKey {
+		gid := groupID
+		return &service.APIKey{
+			ID:      82,
+			UserID:  99,
+			GroupID: &gid,
+			Group: &service.Group{
+				ID:                             gid,
+				Platform:                       service.PlatformAnthropic,
+				Status:                         service.StatusActive,
+				AllowImageGeneration:           false,
+				CrossProtocolConversionEnabled: true,
+			},
+			User: &service.User{ID: 99, Status: service.StatusActive},
+		}
+	}
+	h := &GatewayHandler{
+		gatewayService: &service.GatewayService{},
+		concurrencyHelper: &ConcurrencyHelper{
+			concurrencyService: service.NewConcurrencyService(&issue993StopAtUserSlotCache{}),
+		},
+		cfg: &config.Config{},
+	}
+
+	// Explicit native image_generation tool must return 403 on single-group disabled key.
+	t.Run("explicit native image_generation returns 403", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		body := `{"model":"claude-sonnet-4-6","tools":[{"type":"image_generation"}],"input":"draw a duck"}`
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(string(middleware2.ContextKeyAPIKey), makeKey())
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 99, Concurrency: 1})
+
+		h.Responses(c)
+		require.Equal(t, http.StatusForbidden, w.Code)
+		require.Contains(t, w.Body.String(), service.ImageGenerationPermissionMessage())
+	})
+
+	// Codex passive image_gen namespace declaration must NOT set image intent or 403.
+	t.Run("passive image_gen namespace does not set image intent or 403", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		body := `{"model":"claude-sonnet-4-6","tools":[{"type":"namespace","name":"image_gen","tools":[{"type":"function","name":"imagegen"}]}],"tool_choice":"auto","input":"write code"}`
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(string(middleware2.ContextKeyAPIKey), makeKey())
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 99, Concurrency: 1})
+
+		h.Responses(c)
+		require.NotEqual(t, http.StatusForbidden, w.Code)
+		require.False(t, service.OpenAIImageGenerationIntentFromContext(c.Request.Context()))
+	})
+}
+
+type issue993StopAtUserSlotCache struct {
+	helperConcurrencyCacheStub
+}
+
+func (s *issue993StopAtUserSlotCache) AcquireUserSlot(_ context.Context, _ int64, _ int, _ string) (bool, error) {
+	return false, context.Canceled
+}
+
+type issue993WSLookupWithSubsite struct {
+	key        *service.APIKey
+	groups     map[int64]*service.Group
+	apiKeySvc  *service.APIKeyService
+	subsiteSvc *service.SubsiteService
+}
+
+func (s *issue993WSLookupWithSubsite) GetByKey(_ context.Context, _ string) (*service.APIKey, error) {
+	cp := *s.key
+	return &cp, nil
+}
+
+func (s *issue993WSLookupWithSubsite) GetGroupByIDLite(_ context.Context, id int64) (*service.Group, error) {
+	if g, ok := s.groups[id]; ok {
+		return g, nil
+	}
+	return nil, service.ErrGroupNotFound
+}
+
+func (s *issue993WSLookupWithSubsite) IsGroupAllowedForSubsiteAPIKey(ctx context.Context, key *service.APIKey, group *service.Group) bool {
+	if s.subsiteSvc == nil || key == nil || key.User == nil || group == nil {
+		return true
+	}
+	return s.subsiteSvc.IsGroupAllowedForSubsiteUser(ctx, key.User, group)
+}
+
+func (s *issue993WSLookupWithSubsite) ApplySubsiteRuntimeGroupConstraints(ctx context.Context, apiKey *service.APIKey) {
+	if s.apiKeySvc != nil {
+		s.apiKeySvc.ApplySubsiteRuntimeGroupConstraints(ctx, apiKey)
+	}
+}
+
+func TestIssue993_OpenAIWSTurnRefreshAppliesSubsiteImageConstraint(t *testing.T) {
+	subID := int64(77)
+	primaryGID := int64(201)
+	boundGID := int64(202)
+	disallow := false
+	subRepo := &h4SubsiteRepoStub{
+		subsites: map[int64]*service.Subsite{
+			subID: {ID: subID, OwnerUserID: 1, Status: service.SubsiteStatusActive, MaxMarkupRatio: 3.0},
+		},
+		distGroups: []service.SubsiteDistributableGroup{
+			{ID: primaryGID, Name: "Primary", Platform: service.PlatformOpenAI, RateMultiplier: 1.0, SubsiteDistributable: true, AllowImageGeneration: true, ImageConfigKnown: true},
+			{ID: boundGID, Name: "BoundRoute", Platform: service.PlatformOpenAI, RateMultiplier: 1.0, SubsiteDistributable: true, AllowImageGeneration: true, ImageConfigKnown: true},
+		},
+		groupConfigs: map[int64][]service.SubsiteGroupConfig{
+			subID: {
+				{SubsiteID: subID, GroupID: primaryGID, Enabled: true, RateMultiplier: 1.2},
+				{SubsiteID: subID, GroupID: boundGID, Enabled: true, RateMultiplier: 1.2, AllowImageGeneration: &disallow},
+			},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	apiKeySvc := service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, &config.Config{})
+	apiKeySvc.SetSubsiteService(subSvc)
+
+	livePrimary := &service.Group{
+		ID: primaryGID, Name: "Primary", Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, SubsiteDistributable: true, AllowImageGeneration: true,
+	}
+	liveBound := &service.Group{
+		ID: boundGID, Name: "BoundRoute", Platform: service.PlatformOpenAI, Status: service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard, SubsiteDistributable: true, AllowImageGeneration: true, AllowBatchImageGeneration: true,
+	}
+	user := &service.User{ID: 505, Email: "ws-sub@example.test", Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &subID}
+
+	// Latest DB key points to primaryGID, authorizing both [primaryGID, boundGID];
+	// the live WS connection was bound to boundGID.
+	latestKey := &service.APIKey{
+		ID: 901, UserID: user.ID, Key: "ws-subsite-key", Status: service.StatusActive,
+		GroupID: &primaryGID, RouteGroupIDs: []int64{primaryGID, boundGID}, Group: livePrimary, User: user,
+	}
+	connKey := &service.APIKey{
+		ID: 901, UserID: user.ID, Key: "ws-subsite-key", Status: service.StatusActive,
+		GroupID: &boundGID, RouteGroupIDs: []int64{primaryGID, boundGID}, Group: liveBound, User: user,
+	}
+
+	lookup := &issue993WSLookupWithSubsite{
+		key:        latestKey,
+		groups:     map[int64]*service.Group{primaryGID: livePrimary, boundGID: liveBound},
+		apiKeySvc:  apiKeySvc,
+		subsiteSvc: subSvc,
+	}
+
+	refreshed, err := refreshOpenAIWSTurnBillingAPIKey(context.Background(), lookup, connKey)
+	require.NoError(t, err)
+	require.NotNil(t, refreshed)
+	require.NotNil(t, refreshed.Group)
+	require.Equal(t, boundGID, refreshed.Group.ID)
+	require.False(t, refreshed.Group.AllowImageGeneration, "WS turn refresh MUST apply subsite allow_image_generation=false onto live bound group")
+	require.False(t, refreshed.Group.AllowBatchImageGeneration)
+	require.True(t, liveBound.AllowImageGeneration, "shared liveGroup pointer MUST NOT be mutated")
+}
+
+func TestIssue993_PerRequestImagePreauthorizationUsesImageAndSubsiteMultipliers(t *testing.T) {
+	subID := int64(88)
+	groupID := int64(501)
+	customImgRate := 2.5
+	subRepo := &h4SubsiteRepoStub{
+		subsites: map[int64]*service.Subsite{
+			subID: {ID: subID, OwnerUserID: 1, Status: service.SubsiteStatusActive, MaxMarkupRatio: 3.0},
+		},
+		distGroups: []service.SubsiteDistributableGroup{
+			{
+				ID:                   groupID,
+				Name:                 "ImageDistGroup",
+				Platform:             service.PlatformOpenAI,
+				RateMultiplier:       1.0,
+				SubsiteDistributable: true,
+				AllowImageGeneration: true,
+				ImageRateIndependent: true,
+				ImageRateMultiplier:  1.5,
+				ImageConfigKnown:     true,
+			},
+		},
+		groupConfigs: map[int64][]service.SubsiteGroupConfig{
+			subID: {{
+				SubsiteID:           subID,
+				GroupID:             groupID,
+				Enabled:             true,
+				RateMultiplier:      1.2,
+				ImageRateMultiplier: &customImgRate,
+			}},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+
+	oaiSvc := &service.OpenAIGatewayService{}
+	oaiSvc.SetSubsiteService(subSvc)
+	gwSvc := &service.GatewayService{}
+	gwSvc.SetSubsiteService(subSvc)
+
+	group := &service.Group{
+		ID:                   groupID,
+		Platform:             service.PlatformOpenAI,
+		Status:               service.StatusActive,
+		RateMultiplier:       1.0,
+		PeakRateEnabled:      true,
+		PeakStart:            "00:00",
+		PeakEnd:              "23:59",
+		PeakRateMultiplier:   2.0,
+		SubsiteDistributable: true,
+		AllowImageGeneration: true,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  1.5,
+	}
+	subKey := &service.APIKey{
+		ID: 510, UserID: 511, GroupID: &groupID, Group: group,
+		User: &service.User{ID: 511, Email: "sub@example.test", Role: service.RoleUser, SubsiteID: &subID},
+	}
+	mainKey := &service.APIKey{
+		ID: 512, UserID: 513, GroupID: &groupID, Group: group,
+		User: &service.User{ID: 513, Email: "main@example.test", Role: service.RoleUser},
+	}
+	now := time.Now()
+
+	// 1. OpenAIGatewayService: subsite user per-request image preauth gets 2.5x (not text*peak 2.4x).
+	preauthSub := &preauthorizerStub{requires: true}
+	_, err := preauthorizePerRequestGatewayRequest(
+		context.Background(), preauthSub, oaiSvc, subKey, nil,
+		[]byte(`{"model":"gpt-image-2","prompt":"duck"}`), "gpt-image-2", now,
+		service.PerRequestPreauthorizationEstimate{RequestCount: 2, SizeTier: "2K"},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, preauthSub.captured)
+	require.InDelta(t, 2.5, preauthSub.captured.CostInput.RateMultiplier, 1e-9)
+
+	// 2. OpenAIGatewayService: main-site user per-request image preauth gets group independent image rate 1.5x (not peak 2.0x).
+	preauthMain := &preauthorizerStub{requires: true}
+	_, err = preauthorizePerRequestGatewayRequest(
+		context.Background(), preauthMain, oaiSvc, mainKey, nil,
+		[]byte(`{"model":"gpt-image-2","prompt":"duck"}`), "gpt-image-2", now,
+		service.PerRequestPreauthorizationEstimate{RequestCount: 1, SizeTier: "1K"},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, preauthMain.captured)
+	require.InDelta(t, 1.5, preauthMain.captured.CostInput.RateMultiplier, 1e-9)
+
+	// 3. GatewayService matches the exact same image multiplier semantics.
+	preauthGW := &preauthorizerStub{requires: true}
+	_, err = preauthorizePerRequestGatewayRequest(
+		context.Background(), preauthGW, gwSvc, subKey, nil,
+		[]byte(`{"model":"gemini-3-pro-image-preview"}`), "gemini-3-pro-image-preview", now,
+		service.PerRequestPreauthorizationEstimate{RequestCount: 1, SizeTier: "1K"},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, preauthGW.captured)
+	require.InDelta(t, 2.5, preauthGW.captured.CostInput.RateMultiplier, 1e-9)
 }

@@ -2731,6 +2731,11 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 			}
 			turnKey.Group = liveGroup
 		}
+		if subsiteConstraint, ok := lookup.(interface {
+			ApplySubsiteRuntimeGroupConstraints(context.Context, *service.APIKey)
+		}); ok && turnKey.Group != nil {
+			subsiteConstraint.ApplySubsiteRuntimeGroupConstraints(ctx, &turnKey)
+		}
 		checkGroup := liveGroup
 		if checkGroup == nil {
 			checkGroup = conn.Group
@@ -3956,7 +3961,6 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return nil, service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
 				if service.IsExplicitImageGenerationIntent(nil, "/v1/responses", model, payload) &&
-					len(apiKey.CandidateGroupIDs()) <= 1 &&
 					!service.GroupAllowsImageGenerationLatest(ctx, apiKey.Group) {
 					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
 				}
@@ -4071,6 +4075,20 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						turnBody = wsAttemptMessage
 					}
 					turnModel := openAIWSTurnEstimateModel(turnBody, readTurnEstimateModel(turn, reqModel))
+					if turn > 1 {
+						if permission := service.APIKeyQueueImagePermissionFromContext(ctx); permission != nil && turnKey != nil && turnKey.Group != nil {
+							permission.Set(service.GroupAllowsImageGeneration(turnKey.Group))
+						}
+					}
+					turnImageIntent := service.IsExplicitImageGenerationIntent(nil, "/v1/responses", turnModel, turnBody)
+					if !turnImageIntent {
+						if snap := turnChannelMapping.Load(); snap != nil && snap.turn == turn && snap.mapping.Mapped {
+							turnImageIntent = service.IsExplicitImageGenerationIntent(nil, "/v1/responses", snap.mapping.MappedModel, nil)
+						}
+					}
+					if turnImageIntent && !service.GroupAllowsImageGeneration(turnKey.Group) {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
+					}
 					reservedInflightThisCall := false
 					if turn > 1 || !turnInflight.has(turn) {
 						inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(

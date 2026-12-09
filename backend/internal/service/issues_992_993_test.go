@@ -498,12 +498,431 @@ func (r *issue993ErrorSubsiteRepo) GetSubsiteByID(_ context.Context, _ int64) (*
 func TestIssue993_GeminiAndChatImageGenerationIntentDetection(t *testing.T) {
 	require.True(t, IsGeminiImageGenerationRequest("gemini-3-pro-image-preview", "", nil))
 	require.True(t, IsGeminiImageGenerationRequest("custom-alias", "gemini-2.5-flash-image", nil))
+	require.True(t, IsGeminiImageGenerationRequest("imagen-3.0-generate-002", "", nil))
+	require.True(t, IsGeminiImageGenerationRequest("models/imagen-4.0-fast-generate-001", "", nil))
+	require.True(t, IsGeminiImageGenerationRequest("custom-alias:predict", "", nil))
 	require.True(t, IsGeminiImageGenerationRequest("gemini-2.5-flash", "", []byte(`{"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}`)))
 	require.True(t, IsGeminiImageGenerationRequest("gemini-2.5-flash", "", []byte(`{"generation_config":{"image_config":{"imageSize":"2K"}}}`)))
 	require.False(t, IsGeminiImageGenerationRequest("gemini-2.5-pro", "", []byte(`{"generationConfig":{"responseModalities":["TEXT"]}}`)))
 
 	require.True(t, IsChatCompletionsImageGenerationRequest("gemini-3-pro-image", "", nil))
+	require.True(t, IsChatCompletionsImageGenerationRequest("imagen-3.0-generate-002", "", nil))
 	require.True(t, IsChatCompletionsImageGenerationRequest("gpt-image-1", "", nil))
+	require.True(t, IsChatCompletionsImageGenerationRequest("grok-imagine", "", nil))
+	require.True(t, IsChatCompletionsImageGenerationRequest("grok-imagine-image-2.0", "", nil))
+	require.True(t, IsChatCompletionsImageGenerationRequest("xai/grok-imagine-image", "", nil))
+	require.False(t, IsChatCompletionsImageGenerationRequest("grok-imagine-video-1.5", "", nil))
 	require.True(t, IsChatCompletionsImageGenerationRequest("gpt-4o", "", []byte(`{"model":"gpt-4o","modalities":["text","image"]}`)))
 	require.False(t, IsChatCompletionsImageGenerationRequest("gpt-4o", "", []byte(`{"model":"gpt-4o","modalities":["text"]}`)))
+}
+
+func TestIssue993_MainSiteTeamKeyNeverLeaksPersonalSubsiteImageConfig(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(92)
+	userID := int64(9201)
+	teamID := int64(9202)
+	groupID := int64(33)
+	disallow := false
+	customRate := 2.5
+
+	subRepo := &advSubsiteRepo{
+		subsites: map[int64]*Subsite{
+			subID: {ID: subID, OwnerUserID: 920, Status: SubsiteStatusActive, MaxMarkupRatio: 3.0},
+		},
+		distGroups: []SubsiteDistributableGroup{{
+			ID:                   groupID,
+			Name:                 "MainImageGroup",
+			Platform:             PlatformOpenAI,
+			RateMultiplier:       1.0,
+			SubsiteDistributable: true,
+			AllowImageGeneration: true,
+			ImageRateIndependent: true,
+			ImageRateMultiplier:  1.5,
+			ImageConfigKnown:     true,
+		}},
+		groupConfigs: map[int64][]SubsiteGroupConfig{
+			subID: {{
+				SubsiteID:            subID,
+				GroupID:              groupID,
+				Enabled:              true,
+				RateMultiplier:       1.2,
+				AllowImageGeneration: &disallow,
+				ImageRateMultiplier:  &customRate,
+			}},
+		},
+		userSubsite: map[int64]*int64{userID: &subID},
+	}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	subUser := &User{ID: userID, Email: "sub-member@example.test", Role: RoleUser, SubsiteID: &subID}
+	mainGroup := &Group{
+		ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.0,
+		SubsiteDistributable: true, AllowImageGeneration: true,
+		ImageRateIndependent: true, ImageRateMultiplier: 1.5,
+	}
+
+	// Main-site team key (Team.SubsiteID == nil) held by a subsite user MUST NOT inherit personal subsite image config.
+	mainTeamKey := &APIKey{
+		ID: 700, UserID: userID, User: subUser,
+		TeamID:  &teamID,
+		Team:    &APIKeyTeamContext{ID: teamID, Status: TeamStatusActive, SubsiteID: nil},
+		GroupID: &groupID, Group: mainGroup,
+	}
+	resMainTeam := resolveAPIKeyImageConfigWithSubsite(ctx, subSvc, mainTeamKey, subUser, mainGroup)
+	require.False(t, resMainTeam.Applied)
+	require.True(t, resMainTeam.AllowImageGeneration)
+	require.False(t, resMainTeam.HasCustomImageRate)
+
+	// Main-site team key with nil Team struct still must not fall through to personal subsite.
+	mainTeamKeyNilCtx := &APIKey{
+		ID: 701, UserID: userID, User: subUser,
+		TeamID:  &teamID,
+		GroupID: &groupID, Group: mainGroup,
+	}
+	resMainTeamNil := resolveAPIKeyImageConfigWithSubsite(ctx, subSvc, mainTeamKeyNilCtx, subUser, mainGroup)
+	require.False(t, resMainTeamNil.Applied)
+	require.True(t, resMainTeamNil.AllowImageGeneration)
+	require.False(t, resMainTeamNil.HasCustomImageRate)
+
+	// Subsite-bound team key DOES apply subsite config.
+	subTeamID := int64(9203)
+	subTeamKey := &APIKey{
+		ID: 702, UserID: userID, User: subUser,
+		TeamID:  &subTeamID,
+		Team:    &APIKeyTeamContext{ID: subTeamID, Status: TeamStatusActive, SubsiteID: &subID},
+		GroupID: &groupID, Group: mainGroup,
+	}
+	resSubTeam := resolveAPIKeyImageConfigWithSubsite(ctx, subSvc, subTeamKey, subUser, mainGroup)
+	require.True(t, resSubTeam.Applied)
+	require.False(t, resSubTeam.AllowImageGeneration)
+}
+
+func TestIssue993_GetUserSubsiteIDErrorFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	groupID := int64(34)
+	userID := int64(9301)
+	mainGroup := &Group{
+		ID: groupID, Platform: PlatformGemini, RateMultiplier: 1.0,
+		SubsiteDistributable: true, AllowImageGeneration: true,
+	}
+
+	// Partial user (empty Email/Role) forces GetUserSubsiteIDCached lookup.
+	partialUser := &User{ID: userID}
+
+	errRepo := &advSubsiteRepo{
+		getUserSubsiteErr: errors.New("pg connection timeout"),
+	}
+	errSvc := NewSubsiteService(errRepo, nil, nil, nil, nil, nil)
+
+	imgRes := errSvc.ResolveSubsiteImageConfig(ctx, partialUser, mainGroup, userID, groupID)
+	require.True(t, imgRes.Applied, "DB error on GetUserSubsiteIDCached MUST fail closed with Applied=true")
+	require.False(t, imgRes.AllowImageGeneration, "DB error on GetUserSubsiteIDCached MUST deny image generation")
+
+	proj := errSvc.ProjectSubsiteGroupForUser(ctx, userID, nil, groupID, "MainGroup", "desc", 1.0)
+	require.NotNil(t, proj.AllowImageGeneration, "ProjectSubsiteGroupForUser MUST fail closed on GetUserSubsiteIDCached error")
+	require.False(t, *proj.AllowImageGeneration)
+
+	// Confirmed non-subsite (err == nil, subsiteID == nil) keeps main-site behavior.
+	okRepo := &advSubsiteRepo{userSubsite: map[int64]*int64{}}
+	okSvc := NewSubsiteService(okRepo, nil, nil, nil, nil, nil)
+	okRes := okSvc.ResolveSubsiteImageConfig(ctx, partialUser, mainGroup, userID, groupID)
+	require.False(t, okRes.Applied)
+	require.True(t, okRes.AllowImageGeneration)
+
+	okProj := okSvc.ProjectSubsiteGroupForUser(ctx, userID, nil, groupID, "MainGroup", "desc", 1.0)
+	require.Nil(t, okProj.AllowImageGeneration)
+}
+
+func TestIssue993_VideoInflightReservationIgnoresSubsiteImageRate(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(93)
+	userID := int64(9305)
+	groupID := int64(35)
+	imgPrice := 0.10
+	vidPrice := 0.10
+	subImgRate := 5.0
+
+	subRepo := &advSubsiteRepo{
+		subsites: map[int64]*Subsite{
+			subID: {ID: subID, OwnerUserID: 930, Status: SubsiteStatusActive, MaxMarkupRatio: 6.0},
+		},
+		distGroups: []SubsiteDistributableGroup{{
+			ID:                   groupID,
+			Name:                 "GrokMediaGroup",
+			Platform:             PlatformGrok,
+			RateMultiplier:       1.0,
+			SubsiteDistributable: true,
+			AllowImageGeneration: true,
+			ImageRateIndependent: true,
+			ImageRateMultiplier:  1.5,
+			ImageConfigKnown:     true,
+		}},
+		groupConfigs: map[int64][]SubsiteGroupConfig{
+			subID: {{
+				SubsiteID:           subID,
+				GroupID:             groupID,
+				Enabled:             true,
+				RateMultiplier:      1.0,
+				ImageRateMultiplier: &subImgRate,
+			}},
+		},
+		userSubsite: map[int64]*int64{userID: &subID},
+	}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	subUser := &User{ID: userID, Email: "vid-sub@example.test", Role: RoleUser, SubsiteID: &subID}
+
+	// Case 1: VideoRateIndependent=true (1.5x) while subsite image_rate_multiplier=5.0x.
+	grpIndep := &Group{
+		ID:                   groupID,
+		Platform:             PlatformGrok,
+		RateMultiplier:       1.0,
+		SubsiteDistributable: true,
+		AllowImageGeneration: true,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  1.5,
+		ImagePrice1K:         &imgPrice,
+		ImagePrice2K:         &imgPrice,
+		ImagePrice4K:         &imgPrice,
+		VideoRateIndependent: true,
+		VideoRateMultiplier:  1.5,
+		VideoPrice480P:       &vidPrice,
+	}
+	gwSvc := &OpenAIGatewayService{cfg: &config.Config{}, billingService: &BillingService{}, subsiteService: subSvc}
+	keyIndep := &APIKey{ID: 710, UserID: userID, User: subUser, GroupID: &groupID, Group: grpIndep}
+
+	imgEst, imgOK := gwSvc.EstimateInflightReservation(ctx, keyIndep, InflightEstimateRequest{
+		Model: "grok-imagine-image", Kind: InflightEstimateImage, Units: 1,
+	})
+	require.True(t, imgOK)
+	require.InDelta(t, 0.50, imgEst, 1e-9, "image inflight should use subsite image rate 5.0x")
+
+	vidEst, vidOK := gwSvc.EstimateInflightReservation(ctx, keyIndep, InflightEstimateRequest{
+		Model: "grok-imagine-video", Kind: InflightEstimateVideo, Units: 1, VideoResolution: "480p", VideoDurationSeconds: 1,
+	})
+	require.True(t, vidOK)
+	require.InDelta(t, 0.15, vidEst, 1e-9, "video inflight must use video rate 1.5x, NOT subsite image rate 5.0x")
+
+	// Case 2: VideoRateIndependent=false -> uses text/base rate 1.0x, still NOT subsite image rate 5.0x.
+	grpShared := *grpIndep
+	grpShared.VideoRateIndependent = false
+	keyShared := &APIKey{ID: 711, UserID: userID, User: subUser, GroupID: &groupID, Group: &grpShared}
+	vidSharedEst, vidSharedOK := gwSvc.EstimateInflightReservation(ctx, keyShared, InflightEstimateRequest{
+		Model: "grok-imagine-video", Kind: InflightEstimateVideo, Units: 1, VideoResolution: "480p", VideoDurationSeconds: 1,
+	})
+	require.True(t, vidSharedOK)
+	require.InDelta(t, 0.10, vidSharedEst, 1e-9, "video inflight must not be magnified by subsite image_rate_multiplier")
+}
+
+func TestIssue993_OpenAIUsageMixedImageSearchSpreadAndBranchClassification(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(94)
+	userID := int64(9401)
+	groupID := int64(36)
+	imgPrice := 0.10
+	searchPrice1k := 10.0 // $0.01 per search
+	subImgRate := 2.5
+
+	makeSubsiteFixture := func() (*advSubsiteRepo, *SubsiteService) {
+		repo := &advSubsiteRepo{
+			subsites: map[int64]*Subsite{
+				subID: {ID: subID, OwnerUserID: 940, Status: SubsiteStatusActive, MaxMarkupRatio: 3.0, CommissionFreezeDays: 7},
+			},
+			distGroups: []SubsiteDistributableGroup{{
+				ID:                   groupID,
+				Name:                 "OpenAIImageGroup",
+				Platform:             PlatformOpenAI,
+				RateMultiplier:       1.0,
+				SubsiteDistributable: true,
+				AllowImageGeneration: true,
+				ImageRateIndependent: true,
+				ImageRateMultiplier:  1.5,
+				ImagePrice1K:         &imgPrice,
+				ImageConfigKnown:     true,
+			}},
+			groupConfigs: map[int64][]SubsiteGroupConfig{
+				subID: {{
+					SubsiteID:           subID,
+					GroupID:             groupID,
+					Enabled:             true,
+					RateMultiplier:      1.2,
+					ImageRateMultiplier: &subImgRate,
+				}},
+			},
+			userSubsite: map[int64]*int64{userID: &subID},
+		}
+		return repo, NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	}
+
+	group := &Group{
+		ID:                   groupID,
+		Platform:             PlatformOpenAI,
+		RateMultiplier:       1.0,
+		SubsiteDistributable: true,
+		AllowImageGeneration: true,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  1.5,
+		ImagePrice1K:         &imgPrice,
+		SearchPricePer1k:     &searchPrice1k,
+		ToolRateIndependent:  false,
+	}
+	subUser := &User{ID: userID, Email: "oai-sub@example.test", Role: RoleUser, SubsiteID: &subID}
+	apiKey := &APIKey{ID: 720, UserID: userID, User: subUser, GroupID: &groupID, Group: group}
+	account := &Account{ID: 721, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	// Case A: Pure per-image request accrues spread at subsite image rate (2.5 vs floor 1.5).
+	t.Run("pure per-image uses subsite image rate and spread", func(t *testing.T) {
+		subRepo, subSvc := makeSubsiteFixture()
+		logs := &openAIRecordUsageLogRepoStub{inserted: true}
+		settlement := &openAIRecordUsageBillingRepoStub{}
+		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, settlement, nil, nil, nil)
+		svc.SetSubsiteService(subSvc)
+
+		err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:  "req-pure-image",
+				Model:      "gpt-image-2",
+				ImageCount: 1,
+				ImageSize:  "1K",
+			},
+			APIKey: apiKey, User: subUser, Account: account,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, logs.lastLog)
+		require.InDelta(t, 2.5, logs.lastLog.RateMultiplier, 1e-9)
+		require.Len(t, subRepo.creditCalls, 1)
+		// billed = 0.10 * 2.5 = 0.25; platformCost = 0.25 * (1.5 / 2.5) = 0.15; spread = 0.10
+		require.Equal(t, "0.15000000", subRepo.creditCalls[0].PlatformCost.StringFixed(8))
+		require.Equal(t, "0.10000000", subRepo.creditCalls[0].SpreadAmount.StringFixed(8))
+	})
+
+	// Case B: Mixed per-image + built-in search surcharge with diverging image/text rates disables spread (no inflation).
+	t.Run("mixed image and search disables spread when rates diverge", func(t *testing.T) {
+		subRepo, subSvc := makeSubsiteFixture()
+		logs := &openAIRecordUsageLogRepoStub{inserted: true}
+		settlement := &openAIRecordUsageBillingRepoStub{}
+		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, settlement, nil, nil, nil)
+		svc.SetSubsiteService(subSvc)
+
+		err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:   "req-mixed-image-search",
+				Model:       "gpt-image-2",
+				ImageCount:  1,
+				ImageSize:   "1K",
+				SearchCount: 1,
+			},
+			APIKey: apiKey, User: subUser, Account: account,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, logs.lastLog)
+		require.Empty(t, subRepo.creditCalls, "mixed image+search with diverging image/text subsite rates must not inflate spread")
+	})
+
+	// Case C: WebSearchCalls early-return branch with ImageCount>0 MUST NOT classify as isPerImageCharge.
+	t.Run("web search early-return branch not misclassified as per-image", func(t *testing.T) {
+		subRepo, subSvc := makeSubsiteFixture()
+		logs := &openAIRecordUsageLogRepoStub{inserted: true}
+		settlement := &openAIRecordUsageBillingRepoStub{}
+		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(logs, settlement, nil, nil, nil)
+		svc.SetSubsiteService(subSvc)
+
+		err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:      "req-websearch-with-imgcount",
+				Model:          "gpt-5.4",
+				WebSearchCalls: 2,
+				ImageCount:     1,
+				ImageSize:      "1K",
+			},
+			APIKey: apiKey, User: subUser, Account: account,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, logs.lastLog)
+		require.InDelta(t, 1.2, logs.lastLog.RateMultiplier, 1e-9, "WebSearch early-return must not record imageMultiplier")
+		require.Len(t, subRepo.creditCalls, 1)
+		// Search billed = 2 * 0.01 * 1.2 = 0.024; floor 1.0 => platformCost = 0.02, spread = 0.004 (NOT image floor/rate!)
+		require.Equal(t, "0.02000000", subRepo.creditCalls[0].PlatformCost.StringFixed(8))
+		require.Equal(t, "0.00400000", subRepo.creditCalls[0].SpreadAmount.StringFixed(8))
+	})
+}
+
+type issue993DistGroupsRaceRepo struct {
+	*advSubsiteRepo
+	onList func()
+}
+
+func (r *issue993DistGroupsRaceRepo) ListDistributableGroups(ctx context.Context) ([]SubsiteDistributableGroup, error) {
+	if r.onList != nil {
+		r.onList()
+	}
+	return r.advSubsiteRepo.ListDistributableGroups(ctx)
+}
+
+type issue993ExclusiveRevokeFailRepo struct {
+	*advSubsiteRepo
+	revokeErr error
+}
+
+func (r *issue993ExclusiveRevokeFailRepo) RevokeUnauthorizedExclusiveGroupOnSubsites(_ context.Context, _ int64) ([]int64, error) {
+	return nil, r.revokeErr
+}
+
+func TestIssue993_CacheInvalidationHardening(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. loadDistributableGroupsMap must NOT write stale result to distGroupsCache if pricingCacheGen advanced mid-flight.
+	var subSvc *SubsiteService
+	raceRepo := &issue993DistGroupsRaceRepo{
+		advSubsiteRepo: &advSubsiteRepo{
+			distGroups: []SubsiteDistributableGroup{{ID: 1, Name: "Stale", SubsiteDistributable: true}},
+		},
+	}
+	subSvc = NewSubsiteService(raceRepo, nil, nil, nil, nil, nil)
+	invalidatedOnce := false
+	raceRepo.onList = func() {
+		if !invalidatedOnce {
+			invalidatedOnce = true
+			subSvc.InvalidateLocalCaches()
+		}
+	}
+	_, err := subSvc.loadDistributableGroupsMap(ctx)
+	require.NoError(t, err)
+	_, hit := subSvc.getDistributableGroupsCachedOnly()
+	require.False(t, hit, "stale in-flight ListDistributableGroups result MUST NOT populate distGroupsCache after invalidation")
+
+	// 2. AdminService.UpdateGroup MUST still invalidate subsite caches when RevokeUnauthorizedExclusiveGroup returns an error.
+	groupID := int64(50)
+	failSubRepo := &issue993ExclusiveRevokeFailRepo{
+		advSubsiteRepo: &advSubsiteRepo{
+			distGroups: []SubsiteDistributableGroup{{ID: groupID, Name: "DistGroup", SubsiteDistributable: true}},
+		},
+		revokeErr: errors.New("revoke failed"),
+	}
+	failSubSvc := NewSubsiteService(failSubRepo, nil, nil, nil, nil, nil)
+	// Warm distGroupsCache before UpdateGroup.
+	_, err = failSubSvc.loadDistributableGroupsMap(ctx)
+	require.NoError(t, err)
+	_, hit = failSubSvc.getDistributableGroupsCachedOnly()
+	require.True(t, hit)
+
+	grpRepo := newR1R2GroupRepo()
+	grpRepo.groups[groupID] = &Group{
+		ID:                   groupID,
+		Name:                 "DistGroup",
+		Platform:             PlatformOpenAI,
+		Status:               StatusActive,
+		RateMultiplier:       1.0,
+		SubsiteDistributable: true,
+		IsExclusive:          false,
+	}
+	adminSvc := &adminServiceImpl{
+		groupRepo:      grpRepo,
+		subsiteService: failSubSvc,
+	}
+	exclusiveTrue := true
+	_, err = adminSvc.UpdateGroup(ctx, groupID, &UpdateGroupInput{
+		IsExclusive: &exclusiveTrue,
+	})
+	require.NoError(t, err)
+	_, hitAfter := failSubSvc.getDistributableGroupsCachedOnly()
+	require.False(t, hitAfter, "AdminService.UpdateGroup MUST invalidate subsite caches even when RevokeUnauthorizedExclusiveGroup errors")
 }
