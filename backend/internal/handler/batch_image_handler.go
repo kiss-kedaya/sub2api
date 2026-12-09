@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -38,6 +39,12 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 	owner, ok := batchImageOwnerFromContext(c)
 	if !ok {
 		batchImageError(c, infraerrors.New(http.StatusUnauthorized, "API_KEY_REQUIRED", "API key is required"))
+		return
+	}
+	if owner.APIKey != nil && owner.APIKey.Group != nil && owner.APIKey.HasModelRestrictionsAtIngress() && !owner.APIKey.AllowsModelAtIngress(req.Model) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+		middleware.MarkIngressRejected(c, middleware.IngressRejectModelNotAllowed)
+		batchImageError(c, infraerrors.New(http.StatusNotFound, "MODEL_NOT_AVAILABLE", fmt.Sprintf("Model %q is not available for this group", req.Model)))
 		return
 	}
 	if !h.checkSecurityAuditBeforeSubmit(c, &req) {
@@ -242,11 +249,26 @@ func (h *BatchImageHandler) Models(c *gin.Context) {
 		batchImageError(c, err)
 		return
 	}
-	// 分组级模型白名单：ListModels 已按分组账号枚举，这里再按白名单过滤一次。
+	// 分组级模型白名单/分站黑名单：ListModels 已按分组账号枚举，这里再按分组策略过滤一次。
 	if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok && apiKey != nil && apiKey.Group != nil {
-		got.Data = filterBatchImageModelsByAllowlist(got.Data, apiKey.Group.ModelAllowlist)
+		got.Data = filterBatchImageModelsByGroup(got.Data, apiKey.Group)
 	}
 	c.JSON(http.StatusOK, got)
+}
+
+// filterBatchImageModelsByGroup filters batch image models by both the group's
+// main-site allowlist and any runtime subsite model blacklist.
+func filterBatchImageModelsByGroup(models []service.BatchImagePublicModel, group *service.Group) []service.BatchImagePublicModel {
+	if group == nil || !group.HasModelRestrictions() {
+		return models
+	}
+	filtered := make([]service.BatchImagePublicModel, 0, len(models))
+	for _, model := range models {
+		if group.AllowsModel(model.ID) {
+			filtered = append(filtered, model)
+		}
+	}
+	return filtered
 }
 
 // filterBatchImageModelsByAllowlist 按分组模型白名单过滤批量生图模型列表。

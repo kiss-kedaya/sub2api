@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -477,6 +478,7 @@ type SubsiteOwnerGroupView struct {
 	EffectiveAllowImageGeneration  bool
 	ImageRateMultiplier            *float64
 	EffectiveImageRateMultiplier   float64
+	DisabledModels                 []string
 	UpdatedAt                      *time.Time
 }
 
@@ -536,6 +538,7 @@ func buildSubsiteOwnerGroupView(dg SubsiteDistributableGroup, cfg *SubsiteGroupC
 			raw := *cfg.ImageRateMultiplier
 			item.ImageRateMultiplier = &raw
 		}
+		item.DisabledModels = cloneStringSlice(cfg.DisabledModels)
 		updatedAt := cfg.UpdatedAt
 		if updatedAt.IsZero() {
 			updatedAt = time.Now().UTC()
@@ -918,6 +921,8 @@ type SubsiteOwnerGroupUpdateInput struct {
 	AllowImageGeneration    *bool
 	ImageRateMultiplierSet  bool
 	ImageRateMultiplier     *float64
+	DisabledModelsSet       bool
+	DisabledModels          []string
 	SortOrder               int
 }
 
@@ -939,6 +944,8 @@ type SubsiteOwnerGroupBatchUpdateItem struct {
 	AllowImageGeneration    *bool
 	ImageRateMultiplierSet  bool
 	ImageRateMultiplier     *float64
+	DisabledModelsSet       bool
+	DisabledModels          []string
 	SortOrder               int
 }
 
@@ -1018,6 +1025,142 @@ func resolveOwnerGroupImageFields(
 		}
 	}
 	return resolvedAllow, resolvedRate, nil
+}
+
+func resolveOwnerGroupDisabledModels(
+	disabledSet bool,
+	raw []string,
+	existing *SubsiteGroupConfig,
+) ([]string, error) {
+	if disabledSet {
+		return NormalizeSubsiteDisabledModels(raw)
+	}
+	if existing != nil {
+		return cloneStringSlice(existing.DisabledModels), nil
+	}
+	return nil, nil
+}
+
+// GetOwnerGroupAvailableModels returns the sorted, deduplicated list of concrete
+// model IDs available on a distributable group authorized for this subsite owner.
+// Respects main-site Group.ModelAllowlist and never exposes unauthorized exclusive groups.
+func (s *SubsiteConsoleService) GetOwnerGroupAvailableModels(ctx context.Context, subsite *Subsite, groupID int64) ([]string, error) {
+	return s.GetOwnerGroupAvailableModelsWithChannel(ctx, subsite, groupID, nil)
+}
+
+// GetOwnerGroupAvailableModelsWithChannel enriches group model candidates with
+// active main-site channel supported models when channelSvc is available.
+func (s *SubsiteConsoleService) GetOwnerGroupAvailableModelsWithChannel(ctx context.Context, subsite *Subsite, groupID int64, channelSvc *ChannelService) ([]string, error) {
+	if s.repo() == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	var target *SubsiteDistributableGroup
+	for i := range distGroups {
+		if distGroups[i].ID == groupID {
+			target = &distGroups[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, ErrSubsiteGroupNotDistributable
+	}
+
+	platform := strings.TrimSpace(target.Platform)
+	var group *Group
+	if s.schedulerSnapshot != nil {
+		if g, gErr := s.schedulerSnapshot.GetGroupByIDLite(ctx, groupID); gErr == nil && g != nil {
+			group = g
+		}
+	}
+	if group == nil && s.groupRepo != nil {
+		if g, gErr := s.groupRepo.GetByIDLite(ctx, groupID); gErr == nil && g != nil {
+			group = g
+		}
+	}
+
+	seen := make(map[string]struct{})
+	candidates := make([]string, 0)
+	add := func(model string) {
+		model = strings.TrimSpace(model)
+		if model == "" || strings.Contains(model, "*") {
+			return
+		}
+		if platform == PlatformDeepseek && IsDeepSeekToolAlias(model) {
+			return
+		}
+		key := strings.ToLower(model)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, model)
+	}
+
+	if channelSvc != nil {
+		if ch, chErr := channelSvc.GetChannelForGroup(ctx, groupID); chErr == nil && ch != nil && ch.Status == StatusActive && ch.SubsiteID == nil {
+			for _, m := range ch.SupportedModels() {
+				if platform == PlatformComposite {
+					if !isConcreteRequestPlatform(m.Platform) {
+						continue
+					}
+				} else if m.Platform != platform {
+					continue
+				}
+				add(m.Name)
+			}
+		}
+	}
+
+	if s.accountRepo != nil {
+		if accounts, accErr := s.accountRepo.ListSchedulableByGroupID(ctx, groupID); accErr == nil {
+			for _, acc := range accounts {
+				if platform == PlatformComposite {
+					if !isConcreteRequestPlatform(acc.Platform) {
+						continue
+					}
+				} else if platform == PlatformGemini {
+					if acc.Platform != PlatformGemini && acc.Platform != PlatformAntigravity && !isOpenAICompatibleUpstreamPlatform(acc.Platform) {
+						continue
+					}
+				} else if platform == PlatformAnthropic {
+					if acc.Platform != PlatformAnthropic && acc.Platform != PlatformAntigravity && !isOpenAICompatibleUpstreamPlatform(acc.Platform) {
+						continue
+					}
+				} else if acc.Platform != platform {
+					continue
+				}
+				for model := range acc.GetModelMapping() {
+					add(model)
+				}
+			}
+		}
+	}
+
+	switch platform {
+	case PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformTypeSafe, PlatformComposite:
+		for _, model := range defaultModelsListCandidateIDs(platform) {
+			add(model)
+		}
+	}
+
+	if group != nil && group.ModelAllowlistEnabled() {
+		candidates = group.ModelAllowlist.FilterForListing(candidates)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		li, lj := strings.ToLower(candidates[i]), strings.ToLower(candidates[j])
+		if li != lj {
+			return li < lj
+		}
+		return candidates[i] < candidates[j]
+	})
+	if candidates == nil {
+		return []string{}, nil
+	}
+	return candidates, nil
 }
 
 type subsiteDistributionRevokeRepository interface {
@@ -1129,7 +1272,8 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	needsPreserve := (input.DescriptionPatch == nil && input.Description == "") ||
 		input.HideDescription == nil ||
 		!input.AllowImageGenerationSet ||
-		!input.ImageRateMultiplierSet
+		!input.ImageRateMultiplierSet ||
+		!input.DisabledModelsSet
 	var (
 		existingByGroup map[int64]SubsiteGroupConfig
 		existingCfg     *SubsiteGroupConfig
@@ -1168,6 +1312,14 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	if imgErr != nil {
 		return nil, imgErr
 	}
+	resolvedDisabledModels, disabledErr := resolveOwnerGroupDisabledModels(
+		input.DisabledModelsSet,
+		input.DisabledModels,
+		existingCfg,
+	)
+	if disabledErr != nil {
+		return nil, disabledErr
+	}
 	cfg := &SubsiteGroupConfig{
 		SubsiteID:               subsite.ID,
 		GroupID:                 groupID,
@@ -1178,8 +1330,10 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		RateMultiplier:          input.RateMultiplier,
 		AllowImageGeneration:    resolvedAllowImage,
 		ImageRateMultiplier:     resolvedImageRate,
+		DisabledModels:          resolvedDisabledModels,
 		AllowImageGenerationSet: input.AllowImageGenerationSet,
 		ImageRateMultiplierSet:  input.ImageRateMultiplierSet,
+		DisabledModelsSet:       input.DisabledModelsSet,
 		SortOrder:               input.SortOrder,
 	}
 
@@ -1395,6 +1549,14 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Cont
 		if imgErr != nil {
 			return nil, imgErr
 		}
+		resolvedDisabledModels, disabledErr := resolveOwnerGroupDisabledModels(
+			item.DisabledModelsSet,
+			item.DisabledModels,
+			existingPtr,
+		)
+		if disabledErr != nil {
+			return nil, disabledErr
+		}
 		cfg := &SubsiteGroupConfig{
 			SubsiteID:               subsite.ID,
 			GroupID:                 item.GroupID,
@@ -1405,8 +1567,10 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Cont
 			RateMultiplier:          item.RateMultiplier,
 			AllowImageGeneration:    resolvedAllowImage,
 			ImageRateMultiplier:     resolvedImageRate,
+			DisabledModels:          resolvedDisabledModels,
 			AllowImageGenerationSet: item.AllowImageGenerationSet,
 			ImageRateMultiplierSet:  item.ImageRateMultiplierSet,
+			DisabledModelsSet:       item.DisabledModelsSet,
 			SortOrder:               item.SortOrder,
 		}
 		cfgs = append(cfgs, cfg)

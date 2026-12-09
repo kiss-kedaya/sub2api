@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -687,6 +688,13 @@ func prepareCompositeTargetPlatform(c *gin.Context, resolver *service.CompositeR
 				return false
 			}
 			if decision.Matched {
+				if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && apiKey.IsModelDisabledBySubsiteAtIngress(upstreamModel) {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+					middleware.MarkIngressRejected(c, middleware.IngressRejectModelNotAllowed)
+					middleware.GroupModelAllowlistErrorWriter(c)(c, http.StatusNotFound, fmt.Sprintf("Model %q is not available for this group", model))
+					c.Abort()
+					return false
+				}
 				c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 				if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
 					if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
@@ -735,6 +743,13 @@ func compositeGeminiTargetPlatformMiddleware(resolver *service.CompositeRouteRes
 						return
 					}
 					if decision.Matched {
+						if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && apiKey.IsModelDisabledBySubsiteAtIngress(upstreamModel) {
+							service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+							middleware.MarkIngressRejected(c, middleware.IngressRejectModelNotAllowed)
+							middleware.GoogleErrorWriter(c, http.StatusNotFound, fmt.Sprintf("Model %q is not available for this group", model))
+							c.Abort()
+							return
+						}
 						c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 					}
 				}

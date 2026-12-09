@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -39,6 +41,11 @@ const (
 	// SubsiteMaxModelPlazaDescriptionRunes bounds per-subsite Model Plaza Markdown notes
 	// (matching subsite announcement content limit).
 	SubsiteMaxModelPlazaDescriptionRunes = 10000
+
+	// SubsiteMaxDisabledModels bounds the number of disabled model IDs per subsite group.
+	SubsiteMaxDisabledModels = 500
+	// SubsiteMaxDisabledModelRunes bounds the rune length of each disabled model ID.
+	SubsiteMaxDisabledModelRunes = 200
 )
 
 // --- Domain Models (M1–M4) ---
@@ -132,11 +139,62 @@ type SubsiteGroupConfig struct {
 	RateMultiplier          float64   `json:"rate_multiplier"`
 	AllowImageGeneration    *bool     `json:"allow_image_generation,omitempty"`
 	ImageRateMultiplier     *float64  `json:"image_rate_multiplier,omitempty"`
+	DisabledModels          []string  `json:"disabled_models,omitempty"`
 	AllowImageGenerationSet bool      `json:"-"`
 	ImageRateMultiplierSet  bool      `json:"-"`
+	DisabledModelsSet       bool      `json:"-"`
 	SortOrder               int       `json:"sort_order"`
 	CreatedAt               time.Time `json:"created_at"`
 	UpdatedAt               time.Time `json:"updated_at"`
+}
+
+// NormalizeSubsiteDisabledModels validates and normalizes a subsite group's
+// model blacklist: trims surrounding ASCII spaces, rejects control characters
+// and oversized payloads/entries, strips blanks, and deduplicates case-insensitively
+// while preserving first-seen casing and order.
+func NormalizeSubsiteDisabledModels(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > SubsiteMaxDisabledModels {
+		return nil, infraerrors.BadRequest(
+			"INVALID_DISABLED_MODELS",
+			fmt.Sprintf("disabled_models exceeds maximum %d entries", SubsiteMaxDisabledModels),
+		)
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.Trim(item, " ")
+		for _, r := range trimmed {
+			if unicode.IsControl(r) {
+				return nil, infraerrors.BadRequest(
+					"INVALID_DISABLED_MODELS",
+					"disabled_models entries must not contain control characters",
+				)
+			}
+		}
+		trimmed = strings.TrimSpace(trimmed)
+		if trimmed == "" {
+			continue
+		}
+		if utf8.RuneCountInString(trimmed) > SubsiteMaxDisabledModelRunes {
+			return nil, infraerrors.BadRequest(
+				"INVALID_DISABLED_MODELS",
+				fmt.Sprintf("disabled_models entry exceeds maximum %d characters", SubsiteMaxDisabledModelRunes),
+			)
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // SubsiteGroupDisplayPatch selectively updates display metadata on a

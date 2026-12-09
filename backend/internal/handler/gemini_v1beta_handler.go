@@ -108,30 +108,46 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		return
 	}
 
-	// 分组级模型白名单启用时过滤 models[].name（含前缀 models/xxx）。
+	// 分组级模型白名单/分站黑名单启用时过滤 models[].name（含前缀 models/xxx）。
+	geminiGroupAllowsModel := func(group *service.Group, modelName string) bool {
+		if group == nil || !group.HasModelRestrictions() {
+			return true
+		}
+		return group.AllowsModel(modelName)
+	}
 	filterGeminiModels := func(models []gemini.Model) []gemini.Model {
-		if apiKey.Group == nil || !apiKey.Group.ModelAllowlistEnabled() {
+		if apiKey.Group == nil || !apiKey.HasModelRestrictionsAtIngress() {
 			return models
 		}
 		filtered := make([]gemini.Model, 0, len(models))
 		for _, model := range models {
-			if apiKey.Group.ModelAllowlist.Allows(model.Name) {
+			if apiKey.AllowsModelAtIngress(model.Name) {
 				filtered = append(filtered, model)
 			}
 		}
 		return filtered
 	}
 
+	studioGroupIDs := geminiStudioGroupIDs(apiKey)
+	perGroupPolicies := make(map[int64]*service.Group, len(studioGroupIDs))
+	for _, groupID := range studioGroupIDs {
+		perGroupPolicies[groupID] = h.groupForModelsList(c.Request.Context(), apiKey, groupID)
+	}
+
 	agModels := make([]gemini.Model, 0)
 	seenAGModels := make(map[string]bool)
 	if h.geminiCompatService != nil {
-		for _, groupID := range geminiStudioGroupIDs(apiKey) {
+		for _, groupID := range studioGroupIDs {
 			ids, err := h.geminiCompatService.AntigravityGeminiModelIDs(c.Request.Context(), &groupID, forcePlatform != service.PlatformAntigravity)
 			if err != nil {
 				requestLogger(c, "handler.gemini_v1beta.models").Warn("unable to list Antigravity mappings", zap.Int64("group_id", groupID), zap.Error(err))
 				continue
 			}
+			grp := perGroupPolicies[groupID]
 			for _, id := range ids {
+				if !geminiGroupAllowsModel(grp, id) {
+					continue
+				}
 				if !seenAGModels[id] {
 					agModels = append(agModels, gemini.FallbackModel(id))
 					seenAGModels[id] = true
@@ -144,12 +160,13 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 	// 就是该分组真正能跑的模型集。此前只统计 Antigravity / 原生 Gemini 账号，
 	// 于是「Gemini 分组只放 OpenAI 类型账号」会返回空目录，客户端 sync 到 0 个模型。
 	if h.gatewayService != nil && forcePlatform != service.PlatformAntigravity {
-		for _, groupID := range geminiStudioGroupIDs(apiKey) {
+		for _, groupID := range studioGroupIDs {
 			gid := groupID
+			grp := perGroupPolicies[groupID]
 			for _, platform := range []string{service.PlatformOpenAI, service.PlatformKimi, service.PlatformZhipu, service.PlatformDeepseek, service.PlatformMiniMax} {
 				for _, id := range h.gatewayService.GetAvailableModels(c.Request.Context(), &gid, platform) {
 					id = strings.TrimSpace(id)
-					if id == "" || seenAGModels[id] {
+					if id == "" || seenAGModels[id] || !geminiGroupAllowsModel(grp, id) {
 						continue
 					}
 					agModels = append(agModels, gemini.FallbackModel(id))
@@ -197,8 +214,8 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		}
 	}
 
-	if apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
-		if filtered, dropped, ok := filterUpstreamGeminiModelsBody(res.Body, apiKey.Group.ModelAllowlist); ok && dropped {
+	if apiKey.Group != nil && apiKey.HasModelRestrictionsAtIngress() {
+		if filtered, dropped, ok := filterUpstreamGeminiModelsBodyWithPredicate(res.Body, apiKey.AllowsModelAtIngress); ok && dropped {
 			res.Body = filtered
 		}
 	}
@@ -253,6 +270,10 @@ func appendUpstreamGeminiModels(body []byte, extra []gemini.Model) ([]byte, bool
 // 为 false，调用方应保持原始响应以完整透传上游头）；ok=false 表示解析失败，
 // 调用方同样应透传原始响应。
 func filterUpstreamGeminiModelsBody(body []byte, allowlist service.GroupModelAllowlist) (filtered []byte, dropped bool, ok bool) {
+	return filterUpstreamGeminiModelsBodyWithPredicate(body, allowlist.Allows)
+}
+
+func filterUpstreamGeminiModelsBodyWithPredicate(body []byte, allows func(string) bool) (filtered []byte, dropped bool, ok bool) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, false, false
@@ -274,7 +295,7 @@ func filterUpstreamGeminiModelsBody(body []byte, allowlist service.GroupModelAll
 		if err := json.Unmarshal(raw, &model); err != nil {
 			return nil, false, false
 		}
-		if allowlist.Allows(model.Name) {
+		if allows(model.Name) {
 			kept = append(kept, raw)
 		}
 	}
@@ -328,7 +349,9 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 		googleError(c, http.StatusBadRequest, "Invalid model in URL")
 		return
 	}
-	if apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() && !apiKey.Group.ModelAllowlist.Allows(modelName) {
+	if apiKey.Group != nil && apiKey.HasModelRestrictionsAtIngress() && !apiKey.AllowsModelAtIngress(modelName) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+		middleware.MarkIngressRejected(c, middleware.IngressRejectModelNotAllowed)
 		googleError(c, http.StatusNotFound, "Model is not available for this group")
 		return
 	}
@@ -402,7 +425,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleError(c, http.StatusBadRequest, "Invalid model in URL")
 		return
 	}
-	if apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() && !apiKey.Group.ModelAllowlist.Allows(modelName) {
+	if apiKey.Group != nil && apiKey.HasModelRestrictionsAtIngress() && !apiKey.AllowsModelAtIngress(modelName) {
+		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+		middleware.MarkIngressRejected(c, middleware.IngressRejectModelNotAllowed)
 		googleError(c, http.StatusNotFound, "Model is not available for this group")
 		return
 	}

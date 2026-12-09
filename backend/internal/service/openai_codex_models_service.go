@@ -85,8 +85,8 @@ func FilterCodexModelIDsForGroup(modelIDs []string, group *Group) []string {
 		}
 		filtered = append(filtered, modelID)
 	}
-	if group != nil && group.ModelAllowlistEnabled() {
-		filtered = group.ModelAllowlist.FilterForListing(filtered)
+	if group != nil && group.HasModelRestrictions() {
+		filtered = group.FilterModelsForListing(filtered)
 	}
 	return filtered
 }
@@ -160,6 +160,12 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
 	}
+	if group.HasSubsiteModelRestrictions() {
+		body, _, err = filterCodexManifestBodyBySubsiteDisabledModels(body, group)
+		if err != nil {
+			return nil, false, fmt.Errorf("filter group configured Codex models: %w", err)
+		}
+	}
 	manifest := &OpenAIModelsResponse{
 		Body: body,
 		ETag: codexModelsManifestBodyETag(body),
@@ -212,6 +218,16 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		}
 		changed = true
 	}
+	if group.HasSubsiteModelRestrictions() {
+		filteredBody, subsiteChanged, filterErr := filterCodexManifestBodyBySubsiteDisabledModels(body, group)
+		if filterErr != nil {
+			return fmt.Errorf("filter Codex models by subsite blacklist: %w", filterErr)
+		}
+		if subsiteChanged {
+			body = filteredBody
+			changed = true
+		}
+	}
 	if changed {
 		manifest.Body = body
 		manifest.ETag = codexModelsManifestBodyETag(body)
@@ -221,6 +237,62 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		manifest.NotModified = true
 	}
 	return nil
+}
+
+func filterCodexManifestBodyBySubsiteDisabledModels(body []byte, group *Group) ([]byte, bool, error) {
+	if group == nil || !group.HasSubsiteModelRestrictions() || len(body) == 0 {
+		return body, false, nil
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, false, err
+	}
+	rawModels, hasModels := envelope["models"]
+	if !hasModels {
+		return body, false, nil
+	}
+	var models []json.RawMessage
+	if err := json.Unmarshal(rawModels, &models); err != nil {
+		return nil, false, err
+	}
+	kept := make([]json.RawMessage, 0, len(models))
+	for _, rawModel := range models {
+		var descriptor struct {
+			Slug string `json:"slug"`
+		}
+		if err := json.Unmarshal(rawModel, &descriptor); err != nil {
+			if group.SubsiteModelsFailClosed {
+				continue
+			}
+			kept = append(kept, rawModel)
+			continue
+		}
+		slug := strings.TrimSpace(descriptor.Slug)
+		if slug == "" {
+			if group.SubsiteModelsFailClosed {
+				continue
+			}
+			kept = append(kept, rawModel)
+			continue
+		}
+		if group.IsModelDisabledBySubsite(slug) {
+			continue
+		}
+		kept = append(kept, rawModel)
+	}
+	if len(kept) == len(models) {
+		return body, false, nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return nil, false, err
+	}
+	envelope["models"] = encoded
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 func (s *OpenAIGatewayService) groupConfiguredCodexModelIDs(ctx context.Context, group *Group) ([]string, error) {

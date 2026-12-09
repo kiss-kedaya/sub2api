@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -127,7 +128,7 @@ func groupVisibleModels(apiKey *service.APIKey, models []string) []string {
 		apiKey.Group == nil || apiKey.Group.ID != *apiKey.GroupID {
 		return nil
 	}
-	return apiKey.Group.ModelAllowlist.FilterForListing(models)
+	return apiKey.Group.FilterModelsForListing(models)
 }
 
 // classifySelectionFailureError uses the scheduler's structured counters
@@ -138,6 +139,15 @@ func groupVisibleModels(apiKey *service.APIKey, models []string) []string {
 func classifySelectionFailureError(err error, fallback noAccountErrorClassification) noAccountErrorClassification {
 	if err == nil {
 		return fallback
+	}
+	if errors.Is(err, service.ErrGroupModelNotAllowed) {
+		return noAccountErrorClassification{
+			Status:        http.StatusNotFound,
+			ErrType:       "model_not_found",
+			Code:          modelNotAvailableCode,
+			Message:       "Model is not available for this group",
+			ModelNotFound: true,
+		}
 	}
 	// A 404 model_not_found fallback is authoritative and must not be downgraded
 	// to a rate-limit verdict. classifyNoAccountError only reaches it through
@@ -205,6 +215,9 @@ func classifySelectionFailureErrorFromGin(c *gin.Context, err error, fallback no
 			Message: "This conversation is restricted to the configured group; review your security records"}
 	}
 	classification := classifySelectionFailureError(err, fallback)
+	if errors.Is(err, service.ErrGroupModelNotAllowed) {
+		middleware2.MarkIngressRejected(c, middleware2.IngressRejectModelNotAllowed)
+	}
 	if classification.ModelNotFound && !fallback.ModelNotFound {
 		service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 	}

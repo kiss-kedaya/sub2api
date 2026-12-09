@@ -210,6 +210,7 @@ export interface SubsiteGroupConfig {
   effective_allow_image_generation?: boolean
   image_rate_multiplier?: number | null
   effective_image_rate_multiplier?: number
+  disabled_models?: string[]
   updated_at?: string
 }
 
@@ -253,6 +254,7 @@ export interface UpdateSubsiteGroupRequest {
   rate_multiplier: number
   allow_image_generation?: boolean | null
   image_rate_multiplier?: number | null
+  disabled_models?: string[]
   sort_order?: number
 }
 
@@ -733,6 +735,18 @@ export async function listAssignableGroups(): Promise<{ items: SubsiteAssignable
   }
   return {
     items: Array.isArray(data?.items) ? data.items : [],
+  }
+}
+
+export async function listGroupModels(groupId: number): Promise<{ models: string[] }> {
+  const { data } = await apiClient.get<{ models?: string[] } | string[]>(
+    `/subsite-admin/groups/${groupId}/models`,
+  )
+  if (Array.isArray(data)) {
+    return { models: data }
+  }
+  return {
+    models: Array.isArray(data?.models) ? data.models : [],
   }
 }
 
@@ -2614,6 +2628,7 @@ export const subsiteAdminAPI = {
   getGroupAutoSyncRule,
   updateGroupAutoSyncRule,
   listAssignableGroups,
+  listGroupModels,
   updateGroup,
   batchUpdateGroups,
   listAnnouncements,

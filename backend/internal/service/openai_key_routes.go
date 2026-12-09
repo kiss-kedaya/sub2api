@@ -234,6 +234,12 @@ func (s *OpenAIGatewayService) selectAlongKeyRoutes(
 	if lastErr == nil {
 		lastErr = routes.err
 	}
+	if lastErr == nil && routes.allSkippedForModelRestriction() {
+		if summary := routes.skipSummary(); summary != "" {
+			return nil, lastDecision, apiKey, fmt.Errorf("%w: %w (%s)", ErrNoAvailableAccounts, ErrGroupModelNotAllowed, summary)
+		}
+		return nil, lastDecision, apiKey, fmt.Errorf("%w: %w", ErrNoAvailableAccounts, ErrGroupModelNotAllowed)
+	}
 	if lastErr == nil {
 		lastErr = ErrNoAvailableAccounts
 	}

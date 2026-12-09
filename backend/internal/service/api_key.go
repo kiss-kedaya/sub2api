@@ -72,6 +72,12 @@ type APIKey struct {
 	CurrentConcurrency  int
 	ConcurrencyLimit    int
 
+	// Non-persisted runtime subsite model-blacklist projections populated by
+	// ApplySubsiteRuntimeGroupConstraints for smart-routing keys.
+	SubsiteAllGroupsDisabledModels   []string `json:"-"`
+	SubsiteAllGroupsModelsFailClosed bool     `json:"-"`
+	SubsiteHasAnyModelRestrictions   bool     `json:"-"`
+
 	// Quota fields
 	Quota     float64    // Quota limit in USD (0 = unlimited)
 	QuotaUsed float64    // Used quota amount
