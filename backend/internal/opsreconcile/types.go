@@ -2,7 +2,9 @@ package opsreconcile
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -13,6 +15,9 @@ import (
 )
 
 const (
+	// DefaultSchema pins all table references when no custom schema is configured.
+	DefaultSchema = "public"
+
 	// DefaultLockTimeout guards production queries against waiting behind
 	// long-running traffic and building a lock queue on hot tables.
 	DefaultLockTimeout = 5 * time.Second
@@ -27,7 +32,7 @@ const (
 	CostPrecision int32 = 10
 
 	// BalancePrecision is the decimal scale of users.balance, redeem_codes.value,
-	// and api_keys.quota_used (DECIMAL(20,8)).
+	// and api_keys.quota_used (DECIMAL(20,8)), matching service.UsageBillingMonetaryScale.
 	BalancePrecision int32 = 8
 
 	// RatePrecision is the decimal scale of rate_multiplier (DECIMAL(10,4)).
@@ -38,31 +43,44 @@ var (
 	// runIDPattern strictly validates run IDs embedded into audit/backup table names.
 	runIDPattern = regexp.MustCompile(`^[a-z0-9_]{1,40}$`)
 
+	// schemaNamePattern strictly validates PostgreSQL schema identifiers.
+	schemaNamePattern = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
+	// sha256HexPattern validates 64-char lowercase SHA-256 hex digests.
+	sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 	// ErrInvalidRunID indicates a run_id failing ^[a-z0-9_]{1,40}$ validation.
 	ErrInvalidRunID = errors.New("invalid run_id: must match ^[a-z0-9_]{1,40}$")
+
+	// ErrInvalidSchema indicates an invalid PostgreSQL schema name.
+	ErrInvalidSchema = errors.New("invalid schema: must match ^[a-z_][a-z0-9_]{0,62}$")
 
 	// ErrReconciliationFailed indicates one or more post-mutation assertions failed
 	// and the transaction was aborted and rolled back.
 	ErrReconciliationFailed = errors.New("reconciliation assertion failed")
+
+	// ErrRollbackDrift indicates post-run edits modified rows managed by this run,
+	// so rollback aborted rather than overwriting newer changes.
+	ErrRollbackDrift = errors.New("post-run drift detected; rollback aborted")
 )
 
-// ExecutionMode controls whether a workflow executes inside a rolled-back
-// dry-run transaction, commits changes, or rolls back a previously applied run.
+// ExecutionMode controls how a workflow executes.
 type ExecutionMode string
 
 const (
-	ModeDryRun   ExecutionMode = "dry-run"
-	ModeApply    ExecutionMode = "apply"
-	ModeRollback ExecutionMode = "rollback"
+	ModeDryRun        ExecutionMode = "dry-run"
+	ModeApply         ExecutionMode = "apply"
+	ModeRollback      ExecutionMode = "rollback"
+	ModeSyncRedisOnly ExecutionMode = "sync-redis-only"
 )
 
 // Validate returns an error if the mode is unrecognized.
 func (m ExecutionMode) Validate() error {
 	switch m {
-	case ModeDryRun, ModeApply, ModeRollback:
+	case ModeDryRun, ModeApply, ModeRollback, ModeSyncRedisOnly:
 		return nil
 	default:
-		return fmt.Errorf("invalid execution mode %q (expected dry-run, apply, or rollback)", m)
+		return fmt.Errorf("invalid execution mode %q (expected dry-run, apply, rollback, or sync-redis-only)", m)
 	}
 }
 
@@ -74,10 +92,39 @@ func ValidateRunID(runID string) error {
 	return nil
 }
 
-// buildSafeTableName constructs a validated, injection-safe PostgreSQL table
-// identifier from a fixed prefix, validated runID, and fixed suffix.
-func buildSafeTableName(prefix, runID, suffix string) (string, error) {
+// ResolveSchema validates schema (defaulting empty to "public") and returns the
+// normalized lowercase schema name.
+func ResolveSchema(schema string) (string, error) {
+	trimmed := strings.TrimSpace(schema)
+	if trimmed == "" {
+		return DefaultSchema, nil
+	}
+	if !schemaNamePattern.MatchString(trimmed) {
+		return "", fmt.Errorf("%w: got %q", ErrInvalidSchema, schema)
+	}
+	return trimmed, nil
+}
+
+// quotePGIdent quotes an already-validated safe PostgreSQL identifier.
+func quotePGIdent(ident string) string {
+	return `"` + ident + `"`
+}
+
+// mustQualifyAppTable returns `"schema"."table"` for a static application table
+// name using an already-validated schema.
+func mustQualifyAppTable(schema, table string) string {
+	return quotePGIdent(schema) + "." + quotePGIdent(table)
+}
+
+// buildSafeTableName constructs a validated, injection-safe qualified PostgreSQL
+// table identifier (`"schema"."<prefix><runID>_<suffix>"`) while enforcing
+// PostgreSQL's 63-byte NAMEDATALEN - 1 identifier limit.
+func buildSafeTableName(schema, prefix, runID, suffix string) (string, error) {
 	if err := ValidateRunID(runID); err != nil {
+		return "", err
+	}
+	resolvedSchema, err := ResolveSchema(schema)
+	if err != nil {
 		return "", err
 	}
 	name := prefix + runID + "_" + suffix
@@ -87,7 +134,7 @@ func buildSafeTableName(prefix, runID, suffix string) (string, error) {
 	if len(name) > MaxPGIdentifierLen {
 		return "", fmt.Errorf("table identifier %q length %d exceeds PostgreSQL %d-byte limit; shorten --run-id", name, len(name), MaxPGIdentifierLen)
 	}
-	return name, nil
+	return quotePGIdent(resolvedSchema) + "." + quotePGIdent(name), nil
 }
 
 func isSafePGIdent(ident string) bool {
@@ -105,6 +152,29 @@ func isSafePGIdent(ident string) bool {
 		return false
 	}
 	return true
+}
+
+// ValidateRateScale ensures a rate_multiplier fits DECIMAL(10,4) without truncation.
+func ValidateRateScale(name string, rate decimal.Decimal) error {
+	if !rate.Equal(rate.Round(RatePrecision)) {
+		return fmt.Errorf("%s (%s) exceeds %d decimal places", name, rate.String(), RatePrecision)
+	}
+	return nil
+}
+
+// ResolveValidKeyHash returns a validated 64-char lowercase SHA-256 hex digest
+// from storedHash (if valid), falling back to SHA-256(plaintextKey) if storedHash
+// is empty or malformed. Returns ok=false if neither yields a valid hash.
+func ResolveValidKeyHash(storedHash, plaintextKey string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(storedHash))
+	if sha256HexPattern.MatchString(normalized) {
+		return normalized, true
+	}
+	if plaintextKey != "" {
+		sum := sha256.Sum256([]byte(plaintextKey))
+		return hex.EncodeToString(sum[:]), true
+	}
+	return "", false
 }
 
 // applyTxTimeouts configures transaction-local lock and statement timeouts.
@@ -147,9 +217,23 @@ func ComputeRepricedCost(totalCost, toRate decimal.Decimal) decimal.Decimal {
 	return totalCost.Mul(toRate).Round(CostPrecision)
 }
 
-// ComputeRowRefund returns actual_cost - new_actual_cost at 10-decimal precision.
+// ComputeRowRefund returns the raw 10-decimal usage_logs cost difference
+// (actual_cost - new_actual_cost).
 func ComputeRowRefund(actualCost, newActualCost decimal.Decimal) decimal.Decimal {
 	return actualCost.Sub(newActualCost).Round(CostPrecision)
+}
+
+// ComputeRowBillingRefund computes the exact 8-decimal balance/quota refund for
+// one usage row by subtracting the 8-decimal quantized corrected debit from the
+// 8-decimal quantized original debit (matching service.UsageBillingMonetaryScale),
+// clamped at 0. Summing per-row quantized deltas prevents multi-row sub-8-decimal
+// rounding drift.
+func ComputeRowBillingRefund(oldActualCost, newActualCost decimal.Decimal) decimal.Decimal {
+	diff := oldActualCost.Round(BalancePrecision).Sub(newActualCost.Round(BalancePrecision))
+	if diff.IsNegative() {
+		return decimal.Zero
+	}
+	return diff.Round(BalancePrecision)
 }
 
 // RoundBalanceAmount rounds an accumulated USD refund to 8 decimal places
@@ -158,11 +242,12 @@ func RoundBalanceAmount(amount decimal.Decimal) decimal.Decimal {
 	return amount.Round(BalancePrecision)
 }
 
-// CheckTableExists verifies whether a backup table exists in the current search_path.
-func checkTableExists(ctx context.Context, tx *sql.Tx, tableName string) (bool, error) {
+// checkTableExists verifies whether a schema-qualified table (`"schema"."table"`)
+// exists via to_regclass without relying on search_path.
+func checkTableExists(ctx context.Context, tx *sql.Tx, qualifiedTable string) (bool, error) {
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, tableName).Scan(&exists); err != nil {
-		return false, fmt.Errorf("check table %s existence: %w", tableName, err)
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, qualifiedTable).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check table %s existence: %w", qualifiedTable, err)
 	}
 	return exists, nil
 }

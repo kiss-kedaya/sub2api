@@ -18,20 +18,38 @@ const (
 	redisAPIKeyAuthLegacyPrefix  = "apikey:auth:"
 	redisAPIKeyAuthUserGenPrefix = "apikey:auth:user_gen:"
 	redisAuthInvalidateChannel   = "auth:cache:invalidate"
+	redisIdempotencyKeyPrefix    = "ops:reconcile:bal:"
+
+	// 24h far exceeds billing:balance:{uid}'s ~5m TTL so mid-way retries via
+	// --sync-redis-only are strictly idempotent without leaving permanent keys.
+	redisIdempotencyMarkerTTLSeconds = 86400
 )
 
-// rollbackBalanceRelativeDeductScript deducts a positive rolled-back refund
-// amount relatively from billing:balance:{uid} while preserving the key's
-// remaining TTL (KEEPTTL). If the key does not exist, it is a safe no-op.
+// idempotentBalanceRelativeAdjustScript atomically applies a signed relative
+// delta (+refund on apply, -refund on rollback) to billing:balance:{uid} while
+// preserving the remaining TTL (KEEPTTL), guarded by an idempotency marker key.
 //
-// Why relative deduction instead of DEL:
-// Under merge settlement, users.balance in PostgreSQL lags behind unsettled
-// rows in billing_balance_settlements. Deleting billing:balance:{uid} after a
-// negative balance adjustment would force the next gateway request to reload
-// raw users.balance and resurrect unsettled charges.
-var rollbackBalanceRelativeDeductScript = redis.NewScript(`
+// Return codes:
+//
+//	2 -> marker already exists (retry no-op; prevents double-credit / double-debit)
+//	1 -> balance key existed and was updated with KEEPTTL; marker recorded
+//	0 -> balance key was absent (no-op; marker recorded so retry cannot double-adjust a reseeded key)
+//
+// Why atomic relative adjustment with KEEPTTL instead of DEL:
+// Under merge settlement, users.balance in PostgreSQL lags behind unsettled rows
+// in billing_balance_settlements. Deleting billing:balance:{uid} (on either a
+// positive refund or a negative rollback) can race with unsettled rows and
+// resurrect un-flushed charges on the next request. Meanwhile, the PostgreSQL
+// trigger trg_users_live_balance_adjustment durably delivers the delta to the
+// persistent Redis live wallet via live_balance_adjustment_outbox.
+var idempotentBalanceRelativeAdjustScript = redis.NewScript(`
+if redis.call('EXISTS', KEYS[2]) == 1 then
+	return 2
+end
+local ttl = tonumber(ARGV[2])
 local cur = redis.call('GET', KEYS[1])
 if cur == false then
+	redis.call('SET', KEYS[2], 'missing', 'EX', ttl)
 	return 0
 end
 local current = tonumber(cur)
@@ -39,29 +57,21 @@ local delta = tonumber(ARGV[1])
 if not current or not delta then
 	return 0
 end
-local nextVal = current - delta
+local nextVal = current + delta
 redis.call('SET', KEYS[1], string.format('%.8f', nextVal), 'KEEPTTL')
-return 1
-`)
-
-// rollbackQuotaRelativeIncrementScript restores a rolled-back quota decrement
-// relatively on apikey:quota:{id} only when the cache hash exists, preserving
-// any concurrent in-flight charges and leaving TTL untouched.
-var rollbackQuotaRelativeIncrementScript = redis.NewScript(`
-if redis.call('EXISTS', KEYS[1]) == 0 then
-	return 0
-end
-local delta = tonumber(ARGV[1])
-if not delta or delta <= 0 then
-	return 0
-end
-redis.call('HINCRBYFLOAT', KEYS[1], 'quota_used', delta)
+redis.call('SET', KEYS[2], ARGV[1], 'EX', ttl)
 return 1
 `)
 
 // RedisBalanceKey returns billing:balance:<userID>.
 func RedisBalanceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", redisBillingBalanceKeyPrefix, userID)
+}
+
+// RedisBalanceEventMarkerKey returns the idempotency marker key for one
+// (scope, userID) balance cache adjustment.
+func RedisBalanceEventMarkerKey(eventScope string, userID int64) string {
+	return fmt.Sprintf("%s%s:u%d", redisIdempotencyKeyPrefix, eventScope, userID)
 }
 
 // RedisAPIKeyQuotaKey returns apikey:quota:{<keyID>}, matching repository.apiKeyQuotaKeys.
@@ -88,11 +98,10 @@ func FormatUserAuthInvalidationPayload(userID, epoch int64) string {
 // RedisSyncSummary reports exact Redis cache refresh counts without using SCAN.
 type RedisSyncSummary struct {
 	Enabled                 bool `json:"enabled"`
-	BalanceKeysDeleted      int  `json:"balance_keys_deleted"`
 	BalanceKeysAdjusted     int  `json:"balance_keys_adjusted"`
+	BalanceKeysAlreadyDone  int  `json:"balance_keys_already_done"`
 	BalanceKeysMissing      int  `json:"balance_keys_missing"`
 	QuotaKeysDeleted        int  `json:"quota_keys_deleted"`
-	QuotaKeysAdjusted       int  `json:"quota_keys_adjusted"`
 	AuthInvalidationsSent   int  `json:"auth_invalidations_sent"`
 	AuthCacheEntriesDeleted int  `json:"auth_cache_entries_deleted"`
 }
@@ -124,41 +133,97 @@ func NewRedisCacheSyncer(rdb redis.UniversalClient) *RedisCacheSyncer {
 	return &RedisCacheSyncer{rdb: rdb}
 }
 
+// BuildRefundRedisEventScope constructs a deterministic idempotency scope for a
+// refund apply or rollback sync across one or more run numbers.
+func BuildRefundRedisEventScope(runID, action string, runNos []int64) string {
+	sorted := append([]int64(nil), runNos...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	parts := make([]string, len(sorted))
+	for i, n := range sorted {
+		parts[i] = strconv.FormatInt(n, 10)
+	}
+	return fmt.Sprintf("%s:%s:r%s", runID, action, strings.Join(parts, "_"))
+}
+
 // SyncRefundApply refreshes Redis after a committed positive refund:
-//   - DEL billing:balance:<uid>
-//   - DEL apikey:quota:{<keyID>}
+//   - Merge-settlement-safe, idempotent Lua +delta with KEEPTTL on billing:balance:<uid>
+//   - DEL apikey:quota:{<keyID>} (forces reseed from authoritative PG while preserving inflight keys)
 //   - INCR apikey:auth:user_gen:<uid> + PUBLISH auth:cache:invalidate user:<uid>:<epoch>
-//   - DEL apikey:auth:v<ver>:<hash> + PUBLISH auth:cache:invalidate <hash> (when key hashes are known)
+//   - DEL apikey:auth:v<ver>:<hash> + PUBLISH auth:cache:invalidate <hash>
 func (s *RedisCacheSyncer) SyncRefundApply(
 	ctx context.Context,
+	eventScope string,
 	users []UserBalanceDelta,
 	keys []KeyQuotaDelta,
+) (RedisSyncSummary, error) {
+	return s.syncRefundSigned(ctx, eventScope, users, keys, false)
+}
+
+// SyncRefundRollback refreshes Redis after a committed refund rollback:
+//   - Merge-settlement-safe, idempotent Lua -delta with KEEPTTL on billing:balance:<uid>
+//   - DEL apikey:quota:{<keyID>} (avoids double-adding via HINCRBYFLOAT on an already reseeded hash)
+//   - INCR apikey:auth:user_gen:<uid> + PUBLISH auth:cache:invalidate user:<uid>:<epoch>
+//   - DEL apikey:auth:v<ver>:<hash> + PUBLISH auth:cache:invalidate <hash>
+func (s *RedisCacheSyncer) SyncRefundRollback(
+	ctx context.Context,
+	eventScope string,
+	users []UserBalanceDelta,
+	keys []KeyQuotaDelta,
+) (RedisSyncSummary, error) {
+	return s.syncRefundSigned(ctx, eventScope, users, keys, true)
+}
+
+func (s *RedisCacheSyncer) syncRefundSigned(
+	ctx context.Context,
+	eventScope string,
+	users []UserBalanceDelta,
+	keys []KeyQuotaDelta,
+	negate bool,
 ) (RedisSyncSummary, error) {
 	if s == nil || s.rdb == nil {
 		return RedisSyncSummary{Enabled: false}, nil
 	}
+	if strings.TrimSpace(eventScope) == "" {
+		return RedisSyncSummary{Enabled: true}, fmt.Errorf("redis sync eventScope is required for idempotency")
+	}
 	summary := RedisSyncSummary{Enabled: true}
 
+	userDeltas := make(map[int64]decimal.Decimal, len(users))
 	userIDs := make([]int64, 0, len(users))
-	seenUsers := make(map[int64]struct{}, len(users))
 	for _, u := range users {
 		if u.UserID <= 0 || !u.Delta.IsPositive() {
 			continue
 		}
-		if _, dup := seenUsers[u.UserID]; dup {
-			continue
+		if _, ok := userDeltas[u.UserID]; !ok {
+			userIDs = append(userIDs, u.UserID)
 		}
-		seenUsers[u.UserID] = struct{}{}
-		userIDs = append(userIDs, u.UserID)
+		userDeltas[u.UserID] = userDeltas[u.UserID].Add(u.Delta)
 	}
 	sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
 
 	for _, uid := range userIDs {
-		deleted, err := s.rdb.Del(ctx, RedisBalanceKey(uid)).Result()
-		if err != nil {
-			return summary, fmt.Errorf("redis DEL %s: %w", RedisBalanceKey(uid), err)
+		delta := RoundBalanceAmount(userDeltas[uid])
+		if negate {
+			delta = delta.Neg()
 		}
-		summary.BalanceKeysDeleted += int(deleted)
+		res, err := idempotentBalanceRelativeAdjustScript.Run(
+			ctx,
+			s.rdb,
+			[]string{RedisBalanceKey(uid), RedisBalanceEventMarkerKey(eventScope, uid)},
+			delta.StringFixed(BalancePrecision),
+			redisIdempotencyMarkerTTLSeconds,
+		).Int()
+		if err != nil {
+			return summary, fmt.Errorf("redis Lua balance adjust %s: %w", RedisBalanceKey(uid), err)
+		}
+		switch res {
+		case 1:
+			summary.BalanceKeysAdjusted++
+		case 2:
+			summary.BalanceKeysAlreadyDone++
+		default:
+			summary.BalanceKeysMissing++
+		}
 
 		epoch, err := s.rdb.Incr(ctx, RedisUserAuthEpochKey(uid)).Result()
 		if err != nil {
@@ -183,13 +248,17 @@ func (s *RedisCacheSyncer) SyncRefundApply(
 		}
 		seenKeys[k.APIKeyID] = struct{}{}
 
+		// DEL apikey:quota:{id} invalidates ONLY the quota_used mirror hash, leaving
+		// apikey:quota_inflight:{id} and apikey:quota_inflight_amt:{id} intact.
+		// On both apply and rollback this is strictly idempotent and avoids
+		// double-adding via HINCRBYFLOAT onto an already-reseeded hash.
 		deleted, err := s.rdb.Del(ctx, RedisAPIKeyQuotaKey(k.APIKeyID)).Result()
 		if err != nil {
 			return summary, fmt.Errorf("redis DEL %s: %w", RedisAPIKeyQuotaKey(k.APIKeyID), err)
 		}
 		summary.QuotaKeysDeleted += int(deleted)
 
-		if hash := strings.ToLower(strings.TrimSpace(k.KeyHash)); len(hash) == 64 {
+		if hash, ok := ResolveValidKeyHash(k.KeyHash, ""); ok {
 			n, err := s.rdb.Del(ctx, RedisAuthCacheKey(hash), redisAPIKeyAuthLegacyPrefix+hash).Result()
 			if err != nil {
 				return summary, fmt.Errorf("redis DEL auth cache for key %d: %w", k.APIKeyID, err)
@@ -197,115 +266,6 @@ func (s *RedisCacheSyncer) SyncRefundApply(
 			summary.AuthCacheEntriesDeleted += int(n)
 			if err := s.rdb.Publish(ctx, redisAuthInvalidateChannel, hash).Err(); err != nil {
 				return summary, fmt.Errorf("redis PUBLISH auth invalidation for key %d: %w", k.APIKeyID, err)
-			}
-			summary.AuthInvalidationsSent++
-		}
-	}
-
-	return summary, nil
-}
-
-// SyncRefundRollback refreshes Redis after a committed refund rollback:
-//   - Relative Lua deduction with KEEPTTL on billing:balance:<uid> (NEVER DEL, NEVER SCAN)
-//   - Relative Lua HINCRBYFLOAT on apikey:quota:{<keyID>} if present
-//   - INCR apikey:auth:user_gen:<uid> + PUBLISH auth:cache:invalidate user:<uid>:<epoch>
-//   - DEL apikey:auth:v<ver>:<hash> + PUBLISH auth:cache:invalidate <hash>
-func (s *RedisCacheSyncer) SyncRefundRollback(
-	ctx context.Context,
-	users []UserBalanceDelta,
-	keys []KeyQuotaDelta,
-) (RedisSyncSummary, error) {
-	if s == nil || s.rdb == nil {
-		return RedisSyncSummary{Enabled: false}, nil
-	}
-	summary := RedisSyncSummary{Enabled: true}
-
-	userDeltas := make(map[int64]decimal.Decimal, len(users))
-	userIDs := make([]int64, 0, len(users))
-	for _, u := range users {
-		if u.UserID <= 0 || !u.Delta.IsPositive() {
-			continue
-		}
-		if _, ok := userDeltas[u.UserID]; !ok {
-			userIDs = append(userIDs, u.UserID)
-		}
-		userDeltas[u.UserID] = userDeltas[u.UserID].Add(u.Delta)
-	}
-	sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
-
-	for _, uid := range userIDs {
-		delta := RoundBalanceAmount(userDeltas[uid])
-		res, err := rollbackBalanceRelativeDeductScript.Run(
-			ctx,
-			s.rdb,
-			[]string{RedisBalanceKey(uid)},
-			delta.StringFixed(BalancePrecision),
-		).Int()
-		if err != nil {
-			return summary, fmt.Errorf("redis Lua relative deduct %s: %w", RedisBalanceKey(uid), err)
-		}
-		if res == 1 {
-			summary.BalanceKeysAdjusted++
-		} else {
-			summary.BalanceKeysMissing++
-		}
-
-		epoch, err := s.rdb.Incr(ctx, RedisUserAuthEpochKey(uid)).Result()
-		if err != nil {
-			return summary, fmt.Errorf("redis INCR %s: %w", RedisUserAuthEpochKey(uid), err)
-		}
-		payload := FormatUserAuthInvalidationPayload(uid, epoch)
-		if err := s.rdb.Publish(ctx, redisAuthInvalidateChannel, payload).Err(); err != nil {
-			return summary, fmt.Errorf("redis PUBLISH %s (%s): %w", redisAuthInvalidateChannel, payload, err)
-		}
-		summary.AuthInvalidationsSent++
-	}
-
-	keyDeltas := make(map[int64]KeyQuotaDelta, len(keys))
-	keyIDs := make([]int64, 0, len(keys))
-	for _, k := range keys {
-		if k.APIKeyID <= 0 {
-			continue
-		}
-		cur, ok := keyDeltas[k.APIKeyID]
-		if !ok {
-			keyIDs = append(keyIDs, k.APIKeyID)
-		}
-		cur.APIKeyID = k.APIKeyID
-		if cur.KeyHash == "" {
-			cur.KeyHash = k.KeyHash
-		}
-		if k.Delta.IsPositive() {
-			cur.Delta = cur.Delta.Add(k.Delta)
-		}
-		keyDeltas[k.APIKeyID] = cur
-	}
-	sort.Slice(keyIDs, func(i, j int) bool { return keyIDs[i] < keyIDs[j] })
-
-	for _, kid := range keyIDs {
-		item := keyDeltas[kid]
-		if item.Delta.IsPositive() {
-			res, err := rollbackQuotaRelativeIncrementScript.Run(
-				ctx,
-				s.rdb,
-				[]string{RedisAPIKeyQuotaKey(kid)},
-				RoundBalanceAmount(item.Delta).StringFixed(BalancePrecision),
-			).Int()
-			if err != nil {
-				return summary, fmt.Errorf("redis Lua quota restore %s: %w", RedisAPIKeyQuotaKey(kid), err)
-			}
-			if res == 1 {
-				summary.QuotaKeysAdjusted++
-			}
-		}
-		if hash := strings.ToLower(strings.TrimSpace(item.KeyHash)); len(hash) == 64 {
-			n, err := s.rdb.Del(ctx, RedisAuthCacheKey(hash), redisAPIKeyAuthLegacyPrefix+hash).Result()
-			if err != nil {
-				return summary, fmt.Errorf("redis DEL auth cache for key %d: %w", kid, err)
-			}
-			summary.AuthCacheEntriesDeleted += int(n)
-			if err := s.rdb.Publish(ctx, redisAuthInvalidateChannel, hash).Err(); err != nil {
-				return summary, fmt.Errorf("redis PUBLISH auth invalidation for key %d: %w", kid, err)
 			}
 			summary.AuthInvalidationsSent++
 		}
@@ -324,8 +284,8 @@ func (s *RedisCacheSyncer) SyncAuthKeyHashes(ctx context.Context, keyHashes []st
 	seen := make(map[string]struct{}, len(keyHashes))
 	ordered := make([]string, 0, len(keyHashes))
 	for _, raw := range keyHashes {
-		h := strings.ToLower(strings.TrimSpace(raw))
-		if len(h) != 64 {
+		h, ok := ResolveValidKeyHash(raw, "")
+		if !ok {
 			continue
 		}
 		if _, dup := seen[h]; dup {

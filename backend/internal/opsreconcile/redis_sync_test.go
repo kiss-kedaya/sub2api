@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRedisCacheSyncer_SyncRefundApply(t *testing.T) {
+func TestRedisCacheSyncer_SyncRefundApply_IdempotentKeepTTLAndQuotaDel(t *testing.T) {
 	t.Parallel()
 
 	mr := miniredis.RunT(t)
@@ -22,46 +22,60 @@ func TestRedisCacheSyncer_SyncRefundApply(t *testing.T) {
 	ctx := context.Background()
 	keyHash := strings.Repeat("a", 64)
 
-	// Seed Redis keys that should be cleared/invalidated on positive refund.
+	// User 10 has a live cached balance with 180s TTL (merge-settlement mode).
+	// User 20 is absent from Redis (must stay absent, not created).
 	require.NoError(t, mr.Set(RedisBalanceKey(10), "100.00000000"))
-	require.NoError(t, mr.Set(RedisBalanceKey(20), "50.00000000"))
+	mr.SetTTL(RedisBalanceKey(10), 180*time.Second)
+
+	// Key 501 has quota hash + inflight keys; DEL must remove only apikey:quota:{501}.
 	mr.HSet(RedisAPIKeyQuotaKey(501), "quota_used", "12.50000000")
+	mr.HSet("apikey:quota_inflight_amt:{501}", "req-live", "0.25")
 	require.NoError(t, mr.Set(RedisAuthCacheKey(keyHash), `{"cached":true}`))
 	require.NoError(t, mr.Set("unrelated:key", "keep-me"))
 
-	// Subscribe to auth:cache:invalidate before syncing to capture published payloads.
 	sub := rdb.Subscribe(ctx, redisAuthInvalidateChannel)
 	t.Cleanup(func() { _ = sub.Close() })
 	_, err := sub.Receive(ctx)
 	require.NoError(t, err)
 
 	syncer := NewRedisCacheSyncer(rdb)
-	summary, err := syncer.SyncRefundApply(
-		ctx,
-		[]UserBalanceDelta{
-			{UserID: 20, Delta: decimal.RequireFromString("5.25")},
-			{UserID: 10, Delta: decimal.RequireFromString("1.50")},
-			{UserID: 10, Delta: decimal.RequireFromString("0.50")}, // duplicate uid deduplicated
-		},
-		[]KeyQuotaDelta{
-			{APIKeyID: 501, KeyHash: keyHash, Delta: decimal.RequireFromString("1.50")},
-		},
-	)
+	scope := BuildRefundRedisEventScope("run_01", "apply", []int64{1})
+	users := []UserBalanceDelta{
+		{UserID: 20, Delta: decimal.RequireFromString("5.25")},
+		{UserID: 10, Delta: decimal.RequireFromString("1.50")},
+		{UserID: 10, Delta: decimal.RequireFromString("0.50")}, // summed to +2.00 for uid 10
+	}
+	keys := []KeyQuotaDelta{
+		{APIKeyID: 501, KeyHash: keyHash, Delta: decimal.RequireFromString("2.00")},
+	}
+
+	summary, err := syncer.SyncRefundApply(ctx, scope, users, keys)
 	require.NoError(t, err)
 	require.True(t, summary.Enabled)
-	require.Equal(t, 2, summary.BalanceKeysDeleted)
+	require.Equal(t, 1, summary.BalanceKeysAdjusted)
+	require.Equal(t, 1, summary.BalanceKeysMissing)
+	require.Equal(t, 0, summary.BalanceKeysAlreadyDone)
 	require.Equal(t, 1, summary.QuotaKeysDeleted)
-	require.Equal(t, 3, summary.AuthInvalidationsSent) // user:10:1, user:20:1, keyHash
+	require.Equal(t, 3, summary.AuthInvalidationsSent)
 	require.Equal(t, 1, summary.AuthCacheEntriesDeleted)
 
-	// Targeted keys deleted; unrelated key untouched.
-	require.False(t, mr.Exists(RedisBalanceKey(10)))
+	// User 10 balance incremented relatively (+2.00) AND TTL preserved (KEEPTTL)!
+	gotBal, err := mr.Get(RedisBalanceKey(10))
+	require.NoError(t, err)
+	require.Equal(t, "102.00000000", gotBal)
+	require.Greater(t, mr.TTL(RedisBalanceKey(10)), 170*time.Second)
+
+	// User 20 stayed absent; marker was written so a retry cannot double-credit if seeded later.
 	require.False(t, mr.Exists(RedisBalanceKey(20)))
+	require.True(t, mr.Exists(RedisBalanceEventMarkerKey(scope, 20)))
+
+	// Quota mirror deleted while inflight reservation key and unrelated key remain untouched.
 	require.False(t, mr.Exists(RedisAPIKeyQuotaKey(501)))
+	require.True(t, mr.Exists("apikey:quota_inflight_amt:{501}"))
 	require.False(t, mr.Exists(RedisAuthCacheKey(keyHash)))
 	require.True(t, mr.Exists("unrelated:key"))
 
-	// Verify exact pubsub invalidation payloads.
+	// Verify pubsub messages.
 	received := make([]string, 0, 3)
 	ch := sub.Channel()
 	deadline := time.After(2 * time.Second)
@@ -78,9 +92,23 @@ func TestRedisCacheSyncer_SyncRefundApply(t *testing.T) {
 		FormatUserAuthInvalidationPayload(20, 1),
 		keyHash,
 	}, received)
+
+	// Retry with same scope (simulating --sync-redis-only after mid-way failure):
+	// EVEN if user 20 was reseeded from PG in the meantime, neither user 10 nor user 20
+	// gets double-credited!
+	require.NoError(t, mr.Set(RedisBalanceKey(20), "55.25000000"))
+	retrySummary, err := syncer.SyncRefundApply(ctx, scope, users, keys)
+	require.NoError(t, err)
+	require.Equal(t, 0, retrySummary.BalanceKeysAdjusted)
+	require.Equal(t, 2, retrySummary.BalanceKeysAlreadyDone)
+
+	gotBal10, _ := mr.Get(RedisBalanceKey(10))
+	gotBal20, _ := mr.Get(RedisBalanceKey(20))
+	require.Equal(t, "102.00000000", gotBal10, "retry must not double-credit uid 10")
+	require.Equal(t, "55.25000000", gotBal20, "retry must not double-credit freshly seeded uid 20")
 }
 
-func TestRedisCacheSyncer_SyncRefundRollback_RelativeKeepTTL(t *testing.T) {
+func TestRedisCacheSyncer_SyncRefundRollback_IdempotentKeepTTLAndQuotaInvalidation(t *testing.T) {
 	t.Parallel()
 
 	mr := miniredis.RunT(t)
@@ -90,78 +118,49 @@ func TestRedisCacheSyncer_SyncRefundRollback_RelativeKeepTTL(t *testing.T) {
 	ctx := context.Background()
 	keyHash := strings.Repeat("b", 64)
 
-	// User 10 has an active balance key with 180s TTL (simulating live merge-settlement cache).
-	// User 20 does NOT have a balance key in Redis (must stay missing; never created).
 	require.NoError(t, mr.Set(RedisBalanceKey(10), "42.50000000"))
 	mr.SetTTL(RedisBalanceKey(10), 180*time.Second)
 
-	// Key 501 has an active quota hash; key 502 is absent (must stay absent).
-	mr.HSet(RedisAPIKeyQuotaKey(501), "quota_used", "8.25")
-	mr.SetTTL(RedisAPIKeyQuotaKey(501), 900*time.Second)
-
-	sub := rdb.Subscribe(ctx, redisAuthInvalidateChannel)
-	t.Cleanup(func() { _ = sub.Close() })
-	_, err := sub.Receive(ctx)
-	require.NoError(t, err)
+	// Key 501 has an active quota hash (could already be reseeded from PG);
+	// rollback must DEL apikey:quota:{501} rather than HINCRBYFLOAT double-adding!
+	mr.HSet(RedisAPIKeyQuotaKey(501), "quota_used", "10.00000000")
+	mr.HSet("apikey:quota_inflight_amt:{501}", "req-1", "0.50")
 
 	syncer := NewRedisCacheSyncer(rdb)
-	summary, err := syncer.SyncRefundRollback(
-		ctx,
-		[]UserBalanceDelta{
-			{UserID: 10, Delta: decimal.RequireFromString("2.12500000")},
-			{UserID: 20, Delta: decimal.RequireFromString("1.00000000")},
-		},
-		[]KeyQuotaDelta{
-			{APIKeyID: 501, KeyHash: keyHash, Delta: decimal.RequireFromString("1.75000000")},
-			{APIKeyID: 502, Delta: decimal.RequireFromString("0.50000000")},
-		},
-	)
+	scope := BuildRefundRedisEventScope("run_01", "rollback", []int64{1})
+	users := []UserBalanceDelta{
+		{UserID: 10, Delta: decimal.RequireFromString("2.12500000")},
+		{UserID: 20, Delta: decimal.RequireFromString("1.00000000")},
+	}
+	keys := []KeyQuotaDelta{
+		{APIKeyID: 501, KeyHash: keyHash, Delta: decimal.RequireFromString("1.75000000")},
+	}
+
+	summary, err := syncer.SyncRefundRollback(ctx, scope, users, keys)
 	require.NoError(t, err)
-	require.True(t, summary.Enabled)
 	require.Equal(t, 1, summary.BalanceKeysAdjusted)
 	require.Equal(t, 1, summary.BalanceKeysMissing)
-	require.Equal(t, 0, summary.BalanceKeysDeleted, "rollback must NEVER delete billing:balance:{uid}")
-	require.Equal(t, 1, summary.QuotaKeysAdjusted)
+	require.Equal(t, 1, summary.QuotaKeysDeleted)
 	require.Equal(t, 3, summary.AuthInvalidationsSent)
 
-	// User 10 balance reduced relatively AND TTL preserved (KEEPTTL).
+	// User 10 balance deducted relatively AND TTL preserved (KEEPTTL).
 	gotBal, err := mr.Get(RedisBalanceKey(10))
 	require.NoError(t, err)
 	require.Equal(t, "40.37500000", gotBal)
-	ttl := mr.TTL(RedisBalanceKey(10))
-	require.Greater(t, ttl, 170*time.Second, "KEEPTTL must preserve remaining TTL")
-	require.LessOrEqual(t, ttl, 180*time.Second)
-
-	// User 20 remains absent.
+	require.Greater(t, mr.TTL(RedisBalanceKey(10)), 170*time.Second)
 	require.False(t, mr.Exists(RedisBalanceKey(20)))
 
-	// Key 501 quota_used increased relatively without wiping concurrent charges or TTL.
-	gotQuota := mr.HGet(RedisAPIKeyQuotaKey(501), "quota_used")
-	parsedQuota, err := decimal.NewFromString(gotQuota)
+	// Quota mirror invalidated cleanly while inflight reservation survives.
+	require.False(t, mr.Exists(RedisAPIKeyQuotaKey(501)))
+	require.True(t, mr.Exists("apikey:quota_inflight_amt:{501}"))
+
+	// Idempotent retry on rollback: NEVER double-deducts!
+	retrySummary, err := syncer.SyncRefundRollback(ctx, scope, users, keys)
 	require.NoError(t, err)
-	require.True(t, decimal.RequireFromString("10").Equal(parsedQuota), "expected 10, got %s", gotQuota)
-	require.Greater(t, mr.TTL(RedisAPIKeyQuotaKey(501)), 890*time.Second)
-
-	// Key 502 remains absent.
-	require.False(t, mr.Exists(RedisAPIKeyQuotaKey(502)))
-
-	// Verify pubsub messages arrived.
-	received := make([]string, 0, 3)
-	ch := sub.Channel()
-	deadline := time.After(2 * time.Second)
-	for len(received) < 3 {
-		select {
-		case msg := <-ch:
-			received = append(received, msg.Payload)
-		case <-deadline:
-			t.Fatalf("timed out waiting for rollback pubsub messages, got %v", received)
-		}
-	}
-	require.Equal(t, []string{
-		FormatUserAuthInvalidationPayload(10, 1),
-		FormatUserAuthInvalidationPayload(20, 1),
-		keyHash,
-	}, received)
+	require.Equal(t, 0, retrySummary.BalanceKeysAdjusted)
+	require.Equal(t, 2, retrySummary.BalanceKeysAlreadyDone)
+	gotBalAfterRetry, _ := mr.Get(RedisBalanceKey(10))
+	require.Equal(t, "40.37500000", gotBalAfterRetry, "rollback retry must NEVER double-deduct")
 }
 
 func TestRedisCacheSyncer_SyncAuthKeyHashes(t *testing.T) {

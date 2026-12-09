@@ -18,10 +18,23 @@ const (
 	routeActionDeleteSourceOverlap = "delete_source_overlap"
 	routeActionDeleteTargetLater   = "delete_target_later"
 	routeActionDeleteStaleDeleted  = "delete_stale_deleted_key"
+
+	// validKeyHashExprSQL resolves a validated 64-char lowercase SHA-256 hex digest
+	// from api_keys.key_hash, falling back to sha256(api_keys.key) when stored hash
+	// is empty or malformed. Evaluates to NULL when neither yields a valid hash.
+	validKeyHashExprSQL = `CASE
+		WHEN lower(trim(COALESCE(k.key_hash, ''))) ~ '^[0-9a-f]{64}$'
+			THEN lower(trim(k.key_hash))
+		WHEN NULLIF(k.key, '') IS NOT NULL
+			THEN encode(sha256(convert_to(k.key, 'UTF8')), 'hex')
+		ELSE NULL
+	END`
 )
 
-// MergeTableNames holds validated PostgreSQL backup table names for a merge-group run.
+// MergeTableNames holds schema-qualified, validated PostgreSQL backup table
+// names (`"schema"."ops_merge_<run_id>_*"`) for a merge-group run.
 type MergeTableNames struct {
+	Schema        string `json:"schema"`
 	Meta          string `json:"meta"`
 	APIKeys       string `json:"api_keys"`
 	Routes        string `json:"routes"`
@@ -30,26 +43,34 @@ type MergeTableNames struct {
 	Group         string `json:"group"`
 }
 
-// NewMergeTableNames validates runID and returns the six audit/backup table names.
-func NewMergeTableNames(runID string) (MergeTableNames, error) {
-	var t MergeTableNames
-	var err error
-	if t.Meta, err = buildSafeTableName("ops_merge_", runID, "meta"); err != nil {
+// NewMergeTableNames validates runID and schema (defaulting to "public") and
+// returns the six schema-qualified audit/backup table names.
+func NewMergeTableNames(runID string, schema ...string) (MergeTableNames, error) {
+	rawSchema := DefaultSchema
+	if len(schema) > 0 && strings.TrimSpace(schema[0]) != "" {
+		rawSchema = schema[0]
+	}
+	resolvedSchema, err := ResolveSchema(rawSchema)
+	if err != nil {
+		return MergeTableNames{}, err
+	}
+	t := MergeTableNames{Schema: resolvedSchema}
+	if t.Meta, err = buildSafeTableName(resolvedSchema, "ops_merge_", runID, "meta"); err != nil {
 		return t, err
 	}
-	if t.APIKeys, err = buildSafeTableName("ops_merge_", runID, "api_keys"); err != nil {
+	if t.APIKeys, err = buildSafeTableName(resolvedSchema, "ops_merge_", runID, "api_keys"); err != nil {
 		return t, err
 	}
-	if t.Routes, err = buildSafeTableName("ops_merge_", runID, "routes"); err != nil {
+	if t.Routes, err = buildSafeTableName(resolvedSchema, "ops_merge_", runID, "routes"); err != nil {
 		return t, err
 	}
-	if t.Allowed, err = buildSafeTableName("ops_merge_", runID, "allowed"); err != nil {
+	if t.Allowed, err = buildSafeTableName(resolvedSchema, "ops_merge_", runID, "allowed"); err != nil {
 		return t, err
 	}
-	if t.AccountGroups, err = buildSafeTableName("ops_merge_", runID, "account_groups"); err != nil {
+	if t.AccountGroups, err = buildSafeTableName(resolvedSchema, "ops_merge_", runID, "account_groups"); err != nil {
 		return t, err
 	}
-	if t.Group, err = buildSafeTableName("ops_merge_", runID, "group"); err != nil {
+	if t.Group, err = buildSafeTableName(resolvedSchema, "ops_merge_", runID, "group"); err != nil {
 		return t, err
 	}
 	return t, nil
@@ -58,6 +79,7 @@ func NewMergeTableNames(runID string) (MergeTableNames, error) {
 // MergeGroupOptions configures the merge-group workflow.
 type MergeGroupOptions struct {
 	RunID              string
+	Schema             string
 	SourceGroupID      int64
 	TargetGroupID      int64
 	Mode               ExecutionMode
@@ -72,10 +94,10 @@ func (o MergeGroupOptions) Validate() error {
 	if err := o.Mode.Validate(); err != nil {
 		return err
 	}
-	if _, err := NewMergeTableNames(o.RunID); err != nil {
+	if _, err := NewMergeTableNames(o.RunID, o.Schema); err != nil {
 		return err
 	}
-	if o.Mode == ModeRollback {
+	if o.Mode == ModeRollback || o.Mode == ModeSyncRedisOnly {
 		if o.SourceGroupID < 0 || o.TargetGroupID < 0 {
 			return errors.New("source_group_id and target_group_id must not be negative")
 		}
@@ -298,6 +320,8 @@ type MergeGroupReport struct {
 	Tables                 MergeTableNames      `json:"tables"`
 	Committed              bool                 `json:"committed"`
 	AlreadyApplied         bool                 `json:"already_applied,omitempty"`
+	NoOp                   bool                 `json:"no_op,omitempty"`
+	RedisSyncPending       bool                 `json:"redis_sync_pending,omitempty"`
 	APIKeysMigrated        int64                `json:"api_keys_migrated"`
 	RouteStats             MergeRouteStats      `json:"route_stats"`
 	RoutesRestored         int64                `json:"routes_restored,omitempty"`
@@ -310,6 +334,32 @@ type MergeGroupReport struct {
 	SourceGroupRestored    bool                 `json:"source_group_restored,omitempty"`
 	Reconciliation         *MergeReconciliation `json:"reconciliation,omitempty"`
 	Redis                  RedisSyncSummary     `json:"redis"`
+}
+
+type mergeAppTables struct {
+	groups          string
+	apiKeys         string
+	routes          string
+	allowed         string
+	accountGroups   string
+	accounts        string
+	compositeRoutes string
+	authOutbox      string
+	schedulerOutbox string
+}
+
+func newMergeAppTables(schema string) mergeAppTables {
+	return mergeAppTables{
+		groups:          mustQualifyAppTable(schema, "groups"),
+		apiKeys:         mustQualifyAppTable(schema, "api_keys"),
+		routes:          mustQualifyAppTable(schema, "api_key_group_routes"),
+		allowed:         mustQualifyAppTable(schema, "user_allowed_groups"),
+		accountGroups:   mustQualifyAppTable(schema, "account_groups"),
+		accounts:        mustQualifyAppTable(schema, "accounts"),
+		compositeRoutes: mustQualifyAppTable(schema, "composite_model_routes"),
+		authOutbox:      mustQualifyAppTable(schema, "auth_cache_invalidation_outbox"),
+		schedulerOutbox: mustQualifyAppTable(schema, "scheduler_outbox"),
+	}
 }
 
 type lockedGroupInfo struct {
@@ -338,7 +388,7 @@ func absInt64(v int64) int64 {
 }
 
 // RunMergeGroup executes the group merge workflow in dry-run (ROLLBACK),
-// apply (COMMIT after all invariants pass), or rollback mode.
+// apply (COMMIT after all invariants pass), rollback, or sync-redis-only mode.
 func RunMergeGroup(
 	ctx context.Context,
 	db *sql.DB,
@@ -351,14 +401,20 @@ func RunMergeGroup(
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
-	tables, err := NewMergeTableNames(opts.RunID)
+	tables, err := NewMergeTableNames(opts.RunID, opts.Schema)
 	if err != nil {
 		return nil, err
 	}
-	if opts.Mode == ModeRollback {
-		return runMergeGroupRollback(ctx, db, redisSync, opts, tables)
+	app := newMergeAppTables(tables.Schema)
+
+	switch opts.Mode {
+	case ModeRollback:
+		return runMergeGroupRollback(ctx, db, redisSync, opts, tables, app)
+	case ModeSyncRedisOnly:
+		return runMergeGroupSyncRedisOnly(ctx, db, redisSync, opts, tables, app)
+	default:
+		return runMergeGroupApply(ctx, db, redisSync, opts, tables, app)
 	}
-	return runMergeGroupApply(ctx, db, redisSync, opts, tables)
 }
 
 func runMergeGroupApply(
@@ -367,6 +423,7 @@ func runMergeGroupApply(
 	redisSync *RedisCacheSyncer,
 	opts MergeGroupOptions,
 	tables MergeTableNames,
+	app mergeAppTables,
 ) (*MergeGroupReport, error) {
 	report := &MergeGroupReport{
 		Mode:          opts.Mode,
@@ -387,19 +444,24 @@ func runMergeGroupApply(
 		return nil, err
 	}
 
-	// 1. Create idempotent backup tables first so we can check prior run status safely.
+	// 1. Create idempotent backup tables in the pinned schema.
 	if err := createMergeBackupTables(ctx, tx, tables); err != nil {
 		return nil, err
 	}
 
-	// 2. Check existing run metadata for idempotency / collision guard.
+	// 2. Check existing run metadata for idempotency / collision / pending Redis sync.
 	var prevSrc, prevTgt int64
 	var prevStatus string
+	var redisApplySyncedAt sql.NullTime
 	metaErr := tx.QueryRowContext(
 		ctx,
-		fmt.Sprintf(`SELECT source_group_id, target_group_id, status FROM %s WHERE run_id = $1 FOR UPDATE`, tables.Meta),
+		fmt.Sprintf(`
+			SELECT source_group_id, target_group_id, status, redis_apply_synced_at
+			FROM %s
+			WHERE run_id = $1
+			FOR UPDATE`, tables.Meta),
 		opts.RunID,
-	).Scan(&prevSrc, &prevTgt, &prevStatus)
+	).Scan(&prevSrc, &prevTgt, &prevStatus, &redisApplySyncedAt)
 	if metaErr == nil {
 		if prevSrc != opts.SourceGroupID || prevTgt != opts.TargetGroupID {
 			return nil, fmt.Errorf("run_id %q already recorded for merge %d -> %d (requested %d -> %d)",
@@ -413,6 +475,10 @@ func runMergeGroupApply(
 			if err := tx.Rollback(); err != nil {
 				return nil, fmt.Errorf("rollback idempotent merge transaction: %w", err)
 			}
+			if redisSync != nil && !redisApplySyncedAt.Valid {
+				report.RedisSyncPending = true
+				return report, fmt.Errorf("merge run_id %q is already applied in PG but Redis sync is pending; run with --sync-redis-only", opts.RunID)
+			}
 			return report, nil
 		}
 	} else if !errors.Is(metaErr, sql.ErrNoRows) {
@@ -420,7 +486,7 @@ func runMergeGroupApply(
 	}
 
 	// 3. Lock groups WHERE id IN (source, target) ORDER BY id FOR UPDATE.
-	srcGroup, tgtGroup, err := lockAndValidateMergeGroups(ctx, tx, opts.SourceGroupID, opts.TargetGroupID, opts.AllowCrossPlatform)
+	srcGroup, tgtGroup, err := lockAndValidateMergeGroups(ctx, tx, app.groups, opts.SourceGroupID, opts.TargetGroupID, opts.AllowCrossPlatform)
 	if err != nil {
 		return nil, err
 	}
@@ -450,12 +516,13 @@ func runMergeGroupApply(
 	if err := lockRowsByOrderedQuery(
 		ctx,
 		tx,
-		`SELECT id
-		 FROM api_keys
-		 WHERE (group_id = $1 AND deleted_at IS NULL)
-		    OR id IN (SELECT DISTINCT api_key_id FROM api_key_group_routes WHERE group_id = $1)
-		 ORDER BY id
-		 FOR UPDATE`,
+		fmt.Sprintf(`
+			SELECT id
+			FROM %s
+			WHERE (group_id = $1 AND deleted_at IS NULL)
+			   OR id IN (SELECT DISTINCT api_key_id FROM %s WHERE group_id = $1)
+			ORDER BY id
+			FOR UPDATE`, app.apiKeys, app.routes),
 		opts.SourceGroupID,
 	); err != nil {
 		return nil, fmt.Errorf("lock affected api_keys: %w", err)
@@ -465,7 +532,7 @@ func runMergeGroupApply(
 	rec := MergeReconciliation{}
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*)::bigint FROM accounts WHERE deleted_at IS NULL`,
+		fmt.Sprintf(`SELECT COUNT(*)::bigint FROM %s WHERE deleted_at IS NULL`, app.accounts),
 	).Scan(&rec.ActiveAccountsBefore); err != nil {
 		return nil, fmt.Errorf("snapshot active accounts count: %w", err)
 	}
@@ -473,14 +540,15 @@ func runMergeGroupApply(
 	var otherBefore otherRoutesSignature
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*)::bigint,
-		        COALESCE(SUM(r.position::bigint), 0)::bigint,
-		        COALESCE(SUM(r.group_id), 0)::bigint
-		 FROM api_key_group_routes r
-		 WHERE r.api_key_id IN (
-		     SELECT DISTINCT api_key_id FROM api_key_group_routes WHERE group_id = $1
-		 )
-		   AND r.group_id NOT IN ($1, $2)`,
+		fmt.Sprintf(`
+			SELECT COUNT(*)::bigint,
+			       COALESCE(SUM(r.position::bigint), 0)::bigint,
+			       COALESCE(SUM(r.group_id), 0)::bigint
+			FROM %s r
+			WHERE r.api_key_id IN (
+			    SELECT DISTINCT api_key_id FROM %s WHERE group_id = $1
+			)
+			  AND r.group_id NOT IN ($1, $2)`, app.routes, app.routes),
 		opts.SourceGroupID,
 		opts.TargetGroupID,
 	).Scan(&otherBefore.Count, &otherBefore.PosSum, &otherBefore.GrpSum); err != nil {
@@ -488,7 +556,6 @@ func runMergeGroupApply(
 	}
 
 	// 7. Backup & migrate active api_keys.group_id = source -> target.
-	// Note: trg_api_keys_auth_cache_invalidation automatically enqueues these keys.
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
@@ -496,12 +563,12 @@ func runMergeGroupApply(
 			SELECT k.id,
 			       k.group_id,
 			       $2,
-			       COALESCE(NULLIF(k.key_hash, ''), '')
-			FROM api_keys k
+			       COALESCE(%s, '')
+			FROM %s k
 			WHERE k.group_id = $1
 			  AND k.deleted_at IS NULL
 			ORDER BY k.id
-			ON CONFLICT (api_key_id) DO NOTHING`, tables.APIKeys),
+			ON CONFLICT (api_key_id) DO NOTHING`, tables.APIKeys, validKeyHashExprSQL, app.apiKeys),
 		opts.SourceGroupID,
 		opts.TargetGroupID,
 	); err != nil {
@@ -511,13 +578,13 @@ func runMergeGroupApply(
 	res, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			UPDATE api_keys k
+			UPDATE %s k
 			SET group_id = $2,
 			    updated_at = NOW()
 			FROM %s b
 			WHERE k.id = b.api_key_id
 			  AND k.group_id = $1
-			  AND k.deleted_at IS NULL`, tables.APIKeys),
+			  AND k.deleted_at IS NULL`, app.apiKeys, tables.APIKeys),
 		opts.SourceGroupID,
 		opts.TargetGroupID,
 	)
@@ -527,7 +594,13 @@ func runMergeGroupApply(
 	report.APIKeysMigrated, _ = res.RowsAffected()
 
 	// 8. Backup & execute exact 3-case deduplication + stale soft-deleted route cleanup.
-	if err := backupMergeRoutes(ctx, tx, tables.Routes, opts.SourceGroupID, opts.TargetGroupID); err != nil {
+	if err := backupMergeRoutes(ctx, tx, app, tables.Routes, opts.SourceGroupID, opts.TargetGroupID); err != nil {
+		return nil, err
+	}
+
+	// Preflight validate route-only migrated active keys have a valid 64-hex key_hash
+	// or non-empty plaintext key fallback BEFORE mutating/enqueueing outbox.
+	if err := verifyRouteOnlyKeysHaveValidHash(ctx, tx, app, tables); err != nil {
 		return nil, err
 	}
 
@@ -535,11 +608,11 @@ func runMergeGroupApply(
 	res, err = tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			DELETE FROM api_key_group_routes r
+			DELETE FROM %s r
 			USING %s b
 			WHERE r.api_key_id = b.api_key_id
 			  AND r.group_id = b.group_id
-			  AND b.action = $1`, tables.Routes),
+			  AND b.action = $1`, app.routes, tables.Routes),
 		routeActionDeleteStaleDeleted,
 	)
 	if err != nil {
@@ -551,11 +624,11 @@ func runMergeGroupApply(
 	res, err = tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			DELETE FROM api_key_group_routes r
+			DELETE FROM %s r
 			USING %s b
 			WHERE r.api_key_id = b.api_key_id
 			  AND r.group_id = b.group_id
-			  AND b.action = $1`, tables.Routes),
+			  AND b.action = $1`, app.routes, tables.Routes),
 		routeActionDeleteSourceOverlap,
 	)
 	if err != nil {
@@ -567,11 +640,11 @@ func runMergeGroupApply(
 	res, err = tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			DELETE FROM api_key_group_routes r
+			DELETE FROM %s r
 			USING %s b
 			WHERE r.api_key_id = b.api_key_id
 			  AND r.group_id = b.group_id
-			  AND b.action = $1`, tables.Routes),
+			  AND b.action = $1`, app.routes, tables.Routes),
 		routeActionDeleteTargetLater,
 	)
 	if err != nil {
@@ -584,12 +657,12 @@ func runMergeGroupApply(
 	res, err = tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			UPDATE api_key_group_routes r
+			UPDATE %s r
 			SET group_id = $1
 			FROM %s b
 			WHERE r.api_key_id = b.api_key_id
 			  AND r.group_id = b.group_id
-			  AND b.action = $2`, tables.Routes),
+			  AND b.action = $2`, app.routes, tables.Routes),
 		opts.TargetGroupID,
 		routeActionUpdateToTarget,
 	)
@@ -607,13 +680,13 @@ func runMergeGroupApply(
 			       uag.group_id,
 			       uag.created_at,
 			       EXISTS (
-			           SELECT 1 FROM user_allowed_groups t
+			           SELECT 1 FROM %s t
 			           WHERE t.user_id = uag.user_id AND t.group_id = $2
 			       )
-			FROM user_allowed_groups uag
+			FROM %s uag
 			WHERE uag.group_id = $1
 			ORDER BY uag.user_id
-			ON CONFLICT (user_id, group_id) DO NOTHING`, tables.Allowed),
+			ON CONFLICT (user_id, group_id) DO NOTHING`, tables.Allowed, app.allowed, app.allowed),
 		opts.SourceGroupID,
 		opts.TargetGroupID,
 	); err != nil {
@@ -623,10 +696,10 @@ func runMergeGroupApply(
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			INSERT INTO user_allowed_groups (user_id, group_id)
+			INSERT INTO %s (user_id, group_id)
 			SELECT user_id, $1
 			FROM %s
-			ON CONFLICT (user_id, group_id) DO NOTHING`, tables.Allowed),
+			ON CONFLICT (user_id, group_id) DO NOTHING`, app.allowed, tables.Allowed),
 		opts.TargetGroupID,
 	); err != nil {
 		return nil, fmt.Errorf("insert target user_allowed_groups: %w", err)
@@ -634,7 +707,7 @@ func runMergeGroupApply(
 
 	res, err = tx.ExecContext(
 		ctx,
-		`DELETE FROM user_allowed_groups WHERE group_id = $1`,
+		fmt.Sprintf(`DELETE FROM %s WHERE group_id = $1`, app.allowed),
 		opts.SourceGroupID,
 	)
 	if err != nil {
@@ -642,30 +715,15 @@ func runMergeGroupApply(
 	}
 	report.AllowedMigrated, _ = res.RowsAffected()
 
-	// 10. Enqueue route-only migrated active keys' key_hash into auth_cache_invalidation_outbox.
-	res, err = tx.ExecContext(
-		ctx,
-		fmt.Sprintf(`
-			INSERT INTO auth_cache_invalidation_outbox (cache_key)
-			SELECT DISTINCT lower(COALESCE(NULLIF(k.key_hash, ''), encode(sha256(convert_to(k.key, 'UTF8')), 'hex')))
-			FROM %s r
-			JOIN api_keys k ON k.id = r.api_key_id
-			WHERE r.key_deleted = FALSE
-			  AND k.deleted_at IS NULL
-			  AND NOT EXISTS (
-			      SELECT 1 FROM %s mk
-			      WHERE mk.api_key_id = r.api_key_id
-			  )
-			  AND (NULLIF(k.key_hash, '') IS NOT NULL OR NULLIF(k.key, '') IS NOT NULL)`,
-			tables.Routes, tables.APIKeys),
-	)
+	// 10. Enqueue route-only migrated active keys' validated 64-hex hash into auth_cache_invalidation_outbox.
+	res, err = enqueueRouteOnlyOutbox(ctx, tx, app, tables)
 	if err != nil {
 		return nil, fmt.Errorf("enqueue route-only auth_cache_invalidation_outbox: %w", err)
 	}
 	report.OutboxEnqueued, _ = res.RowsAffected()
 
 	// 11. Assert all pre-commit / pre-delete invariants BEFORE touching source group.
-	if err := verifyMergePreDeleteInvariants(ctx, tx, tables, opts.SourceGroupID, opts.TargetGroupID, otherBefore, &rec); err != nil {
+	if err := verifyMergePreDeleteInvariants(ctx, tx, app, tables, opts.SourceGroupID, opts.TargetGroupID, otherBefore, &rec); err != nil {
 		return nil, err
 	}
 	report.Reconciliation = &rec
@@ -676,7 +734,7 @@ func runMergeGroupApply(
 	// 12. Optional --delete-source: detach account_groups, soft-delete composite_model_routes
 	// and source group, and NEVER modify accounts rows.
 	if opts.DeleteSource {
-		if err := deleteMergeSourceGroup(ctx, tx, tables, srcGroup, report); err != nil {
+		if err := deleteMergeSourceGroup(ctx, tx, app, tables, srcGroup, report); err != nil {
 			return nil, err
 		}
 	}
@@ -684,7 +742,7 @@ func runMergeGroupApply(
 	// Verify active accounts count is unchanged regardless of --delete-source.
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*)::bigint FROM accounts WHERE deleted_at IS NULL`,
+		fmt.Sprintf(`SELECT COUNT(*)::bigint FROM %s WHERE deleted_at IS NULL`, app.accounts),
 	).Scan(&rec.ActiveAccountsAfter); err != nil {
 		return nil, fmt.Errorf("verify active accounts count after merge: %w", err)
 	}
@@ -696,7 +754,7 @@ func runMergeGroupApply(
 
 	var migratedHashes []string
 	if redisSync != nil && opts.Mode == ModeApply {
-		migratedHashes, err = loadMergeMigratedKeyHashes(ctx, tx, tables)
+		migratedHashes, err = loadMergeMigratedKeyHashes(ctx, tx, app, tables)
 		if err != nil {
 			return nil, err
 		}
@@ -716,10 +774,14 @@ func runMergeGroupApply(
 	report.Committed = true
 
 	if redisSync != nil {
-		redisSummary, err := redisSync.SyncAuthKeyHashes(ctx, migratedHashes)
+		redisSummary, syncErr := redisSync.SyncAuthKeyHashes(ctx, migratedHashes)
 		report.Redis = redisSummary
-		if err != nil {
-			return report, fmt.Errorf("committed PG merge but Redis sync failed: %w", err)
+		if syncErr != nil {
+			report.RedisSyncPending = true
+			return report, fmt.Errorf("committed PG merge but Redis sync failed (resume with --sync-redis-only): %w", syncErr)
+		}
+		if err := markMergeRedisSynced(ctx, db, tables.Meta, "redis_apply_synced_at", opts.RunID); err != nil {
+			return report, fmt.Errorf("committed PG merge and synced Redis, but failed to record redis_apply_synced_at: %w", err)
 		}
 	}
 	return report, nil
@@ -731,6 +793,7 @@ func runMergeGroupRollback(
 	redisSync *RedisCacheSyncer,
 	opts MergeGroupOptions,
 	tables MergeTableNames,
+	app mergeAppTables,
 ) (*MergeGroupReport, error) {
 	report := &MergeGroupReport{
 		Mode:   ModeRollback,
@@ -789,14 +852,91 @@ func runMergeGroupRollback(
 	report.TargetPlatform = tgtPlatform
 	report.DeleteSource = deleteSource
 
-	// Lock both groups in deterministic ORDER BY id FOR UPDATE (including soft-deleted source).
+	// Lock both groups and all affected api_keys in deterministic ORDER BY id FOR UPDATE.
 	if err := lockRowsByOrderedQuery(
 		ctx,
 		tx,
-		`SELECT id FROM groups WHERE id IN ($1, $2) ORDER BY id FOR UPDATE`,
+		fmt.Sprintf(`SELECT id FROM %s WHERE id IN ($1, $2) ORDER BY id FOR UPDATE`, app.groups),
 		srcID, tgtID,
 	); err != nil {
 		return nil, fmt.Errorf("lock groups for rollback: %w", err)
+	}
+	if err := lockRowsByOrderedQuery(
+		ctx,
+		tx,
+		fmt.Sprintf(`
+			SELECT id
+			FROM %s
+			WHERE id IN (
+				SELECT api_key_id FROM %s
+				UNION
+				SELECT api_key_id FROM %s
+			)
+			ORDER BY id
+			FOR UPDATE`, app.apiKeys, tables.APIKeys, tables.Routes),
+	); err != nil {
+		return nil, fmt.Errorf("lock affected api_keys for rollback: %w", err)
+	}
+
+	// Post-merge drift guard: verify api_keys.group_id and api_key_group_routes
+	// still match expected post-merge state before mutating anything.
+	var keyGroupDrift int64
+	if err := tx.QueryRowContext(
+		ctx,
+		fmt.Sprintf(`
+			SELECT COUNT(*)::bigint
+			FROM %s b
+			LEFT JOIN %s k ON k.id = b.api_key_id
+			WHERE k.id IS NULL OR k.group_id IS DISTINCT FROM b.new_group_id`,
+			tables.APIKeys, app.apiKeys),
+	).Scan(&keyGroupDrift); err != nil {
+		return nil, fmt.Errorf("verify api_keys rollback drift: %w", err)
+	}
+	if keyGroupDrift > 0 {
+		return nil, fmt.Errorf("%w: %d api_keys.group_id rows changed after merge %q", ErrRollbackDrift, keyGroupDrift, opts.RunID)
+	}
+
+	var routeDrift int64
+	if err := tx.QueryRowContext(
+		ctx,
+		fmt.Sprintf(`
+			SELECT COUNT(*)::bigint
+			FROM %s b
+			WHERE (
+				b.action = $2
+				AND (
+					NOT EXISTS (
+						SELECT 1 FROM %s r
+						WHERE r.api_key_id = b.api_key_id
+						  AND r.group_id = $1
+						  AND r.position = b.position
+					)
+					OR EXISTS (
+						SELECT 1 FROM %s r
+						WHERE r.api_key_id = b.api_key_id
+						  AND r.group_id = b.group_id
+					)
+				)
+			) OR (
+				b.action <> $2
+				AND EXISTS (
+					SELECT 1 FROM %s r
+					WHERE r.api_key_id = b.api_key_id
+					  AND (r.position = b.position OR (b.group_id <> $1 AND r.group_id = b.group_id))
+				)
+			)`, tables.Routes, app.routes, app.routes, app.routes),
+		tgtID,
+		routeActionUpdateToTarget,
+	).Scan(&routeDrift); err != nil {
+		return nil, fmt.Errorf("verify api_key_group_routes rollback drift: %w", err)
+	}
+	if routeDrift > 0 {
+		return nil, fmt.Errorf("%w: %d api_key_group_routes rows drifted after merge %q", ErrRollbackDrift, routeDrift, opts.RunID)
+	}
+
+	// Validate route-only active keys still have resolvable 64-hex hashes for outbox invalidation.
+	if err := verifyRouteOnlyKeysHaveValidHash(ctx, tx, app, tables); err != nil {
+		return nil, err
 	}
 
 	// 1. If --delete-source was executed, restore source group, composite_model_routes, and account_groups first.
@@ -813,7 +953,7 @@ func runMergeGroupRollback(
 
 		res, err := tx.ExecContext(
 			ctx,
-			`UPDATE groups SET deleted_at = $2, updated_at = NOW() WHERE id = $1`,
+			fmt.Sprintf(`UPDATE %s SET deleted_at = $2, updated_at = NOW() WHERE id = $1`, app.groups),
 			srcID,
 			oldDeletedAt,
 		)
@@ -827,7 +967,7 @@ func runMergeGroupRollback(
 		if len(compIDs) > 0 {
 			res, err = tx.ExecContext(
 				ctx,
-				`UPDATE composite_model_routes SET deleted_at = NULL, updated_at = NOW() WHERE id = ANY($1)`,
+				fmt.Sprintf(`UPDATE %s SET deleted_at = NULL, updated_at = NOW() WHERE id = ANY($1)`, app.compositeRoutes),
 				compIDs,
 			)
 			if err != nil {
@@ -839,10 +979,10 @@ func runMergeGroupRollback(
 		res, err = tx.ExecContext(
 			ctx,
 			fmt.Sprintf(`
-				INSERT INTO account_groups (account_id, group_id, priority, created_at)
+				INSERT INTO %s (account_id, group_id, priority, created_at)
 				SELECT account_id, group_id, priority, created_at
 				FROM %s
-				ON CONFLICT (account_id, group_id) DO NOTHING`, tables.AccountGroups),
+				ON CONFLICT (account_id, group_id) DO NOTHING`, app.accountGroups, tables.AccountGroups),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("restore account_groups: %w", err)
@@ -851,7 +991,7 @@ func runMergeGroupRollback(
 
 		if _, err := tx.ExecContext(
 			ctx,
-			`INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload) VALUES ($1, NULL, $2, NULL)`,
+			fmt.Sprintf(`INSERT INTO %s (event_type, account_id, group_id, payload) VALUES ($1, NULL, $2, NULL)`, app.schedulerOutbox),
 			service.SchedulerOutboxEventGroupChanged,
 			srcID,
 		); err != nil {
@@ -863,11 +1003,11 @@ func runMergeGroupRollback(
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			DELETE FROM user_allowed_groups uag
+			DELETE FROM %s uag
 			USING %s b
 			WHERE uag.user_id = b.user_id
 			  AND uag.group_id = $1
-			  AND b.target_existed = FALSE`, tables.Allowed),
+			  AND b.target_existed = FALSE`, app.allowed, tables.Allowed),
 		tgtID,
 	); err != nil {
 		return nil, fmt.Errorf("remove newly migrated target user_allowed_groups: %w", err)
@@ -875,26 +1015,27 @@ func runMergeGroupRollback(
 	res, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			INSERT INTO user_allowed_groups (user_id, group_id, created_at)
+			INSERT INTO %s (user_id, group_id, created_at)
 			SELECT user_id, group_id, created_at
 			FROM %s
-			ON CONFLICT (user_id, group_id) DO NOTHING`, tables.Allowed),
+			ON CONFLICT (user_id, group_id) DO NOTHING`, app.allowed, tables.Allowed),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("restore source user_allowed_groups: %w", err)
 	}
 	report.AllowedMigrated, _ = res.RowsAffected()
 
-	// 3. Restore api_key_group_routes cleanly without unique constraint collisions:
-	// First delete target rows that were migrated via update_to_target, then re-insert all backed-up rows.
+	// 3. Restore api_key_group_routes strictly (no ON CONFLICT DO NOTHING so any
+	// unexpected constraint collision aborts instead of silently dropping routes).
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			DELETE FROM api_key_group_routes r
+			DELETE FROM %s r
 			USING %s b
 			WHERE r.api_key_id = b.api_key_id
 			  AND r.group_id = $1
-			  AND b.action = $2`, tables.Routes),
+			  AND r.position = b.position
+			  AND b.action = $2`, app.routes, tables.Routes),
 		tgtID,
 		routeActionUpdateToTarget,
 	); err != nil {
@@ -903,10 +1044,9 @@ func runMergeGroupRollback(
 	res, err = tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			INSERT INTO api_key_group_routes (api_key_id, group_id, position, created_at)
+			INSERT INTO %s (api_key_id, group_id, position, created_at)
 			SELECT api_key_id, group_id, position, created_at
-			FROM %s
-			ON CONFLICT (api_key_id, group_id) DO NOTHING`, tables.Routes),
+			FROM %s`, app.routes, tables.Routes),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("restore backed-up api_key_group_routes: %w", err)
@@ -917,12 +1057,12 @@ func runMergeGroupRollback(
 	res, err = tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
-			UPDATE api_keys k
+			UPDATE %s k
 			SET group_id = b.old_group_id,
 			    updated_at = NOW()
 			FROM %s b
 			WHERE k.id = b.api_key_id
-			  AND k.group_id = b.new_group_id`, tables.APIKeys),
+			  AND k.group_id = b.new_group_id`, app.apiKeys, tables.APIKeys),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("restore api_keys.group_id: %w", err)
@@ -930,22 +1070,7 @@ func runMergeGroupRollback(
 	report.APIKeysMigrated, _ = res.RowsAffected()
 
 	// 5. Enqueue route-only active keys into auth_cache_invalidation_outbox.
-	res, err = tx.ExecContext(
-		ctx,
-		fmt.Sprintf(`
-			INSERT INTO auth_cache_invalidation_outbox (cache_key)
-			SELECT DISTINCT lower(COALESCE(NULLIF(k.key_hash, ''), encode(sha256(convert_to(k.key, 'UTF8')), 'hex')))
-			FROM %s r
-			JOIN api_keys k ON k.id = r.api_key_id
-			WHERE r.key_deleted = FALSE
-			  AND k.deleted_at IS NULL
-			  AND NOT EXISTS (
-			      SELECT 1 FROM %s mk
-			      WHERE mk.api_key_id = r.api_key_id
-			  )
-			  AND (NULLIF(k.key_hash, '') IS NOT NULL OR NULLIF(k.key, '') IS NOT NULL)`,
-			tables.Routes, tables.APIKeys),
-	)
+	res, err = enqueueRouteOnlyOutbox(ctx, tx, app, tables)
 	if err != nil {
 		return nil, fmt.Errorf("enqueue route-only auth_cache_invalidation_outbox on rollback: %w", err)
 	}
@@ -962,7 +1087,7 @@ func runMergeGroupRollback(
 
 	var migratedHashes []string
 	if redisSync != nil {
-		migratedHashes, err = loadMergeMigratedKeyHashes(ctx, tx, tables)
+		migratedHashes, err = loadMergeMigratedKeyHashes(ctx, tx, app, tables)
 		if err != nil {
 			return nil, err
 		}
@@ -974,13 +1099,167 @@ func runMergeGroupRollback(
 	report.Committed = true
 
 	if redisSync != nil {
-		redisSummary, err := redisSync.SyncAuthKeyHashes(ctx, migratedHashes)
+		redisSummary, syncErr := redisSync.SyncAuthKeyHashes(ctx, migratedHashes)
 		report.Redis = redisSummary
-		if err != nil {
-			return report, fmt.Errorf("committed PG merge rollback but Redis sync failed: %w", err)
+		if syncErr != nil {
+			report.RedisSyncPending = true
+			return report, fmt.Errorf("committed PG merge rollback but Redis sync failed (resume with --sync-redis-only): %w", syncErr)
+		}
+		if err := markMergeRedisSynced(ctx, db, tables.Meta, "redis_rollback_synced_at", opts.RunID); err != nil {
+			return report, fmt.Errorf("committed PG merge rollback and synced Redis, but failed to record redis_rollback_synced_at: %w", err)
 		}
 	}
 	return report, nil
+}
+
+// runMergeGroupSyncRedisOnly resumes pending post-commit Redis auth-cache
+// invalidations for a committed merge apply or rollback without re-running SQL.
+func runMergeGroupSyncRedisOnly(
+	ctx context.Context,
+	db *sql.DB,
+	redisSync *RedisCacheSyncer,
+	opts MergeGroupOptions,
+	tables MergeTableNames,
+	app mergeAppTables,
+) (*MergeGroupReport, error) {
+	if redisSync == nil {
+		return nil, errors.New("--sync-redis-only requires --redis-addr (or REDIS_ADDR)")
+	}
+	report := &MergeGroupReport{
+		Mode:   ModeSyncRedisOnly,
+		RunID:  opts.RunID,
+		Tables: tables,
+	}
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin read-only transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := applyTxTimeouts(ctx, tx, opts.LockTimeout, opts.StatementTimeout); err != nil {
+		return nil, err
+	}
+
+	exists, err := checkTableExists(ctx, tx, tables.Meta)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, fmt.Errorf("backup metadata table %s does not exist", tables.Meta)
+	}
+
+	var srcID, tgtID int64
+	var status string
+	var applySyncedAt, rollbackSyncedAt sql.NullTime
+	if err := tx.QueryRowContext(
+		ctx,
+		fmt.Sprintf(`
+			SELECT source_group_id, target_group_id, status, redis_apply_synced_at, redis_rollback_synced_at
+			FROM %s
+			WHERE run_id = $1`, tables.Meta),
+		opts.RunID,
+	).Scan(&srcID, &tgtID, &status, &applySyncedAt, &rollbackSyncedAt); err != nil {
+		return nil, fmt.Errorf("load merge metadata for Redis sync: %w", err)
+	}
+	report.SourceGroupID = srcID
+	report.TargetGroupID = tgtID
+
+	var col string
+	switch status {
+	case "applied":
+		if applySyncedAt.Valid {
+			report.NoOp = true
+			report.Redis = RedisSyncSummary{Enabled: true}
+			return report, nil
+		}
+		col = "redis_apply_synced_at"
+	case "rolled_back":
+		if rollbackSyncedAt.Valid {
+			report.NoOp = true
+			report.Redis = RedisSyncSummary{Enabled: true}
+			return report, nil
+		}
+		col = "redis_rollback_synced_at"
+	default:
+		return nil, fmt.Errorf("unexpected merge metadata status %q", status)
+	}
+
+	hashes, err := loadMergeMigratedKeyHashes(ctx, tx, app, tables)
+	if err != nil {
+		return nil, err
+	}
+	_ = tx.Rollback()
+
+	redisSummary, syncErr := redisSync.SyncAuthKeyHashes(ctx, hashes)
+	report.Redis = redisSummary
+	if syncErr != nil {
+		report.RedisSyncPending = true
+		return report, fmt.Errorf("resume merge Redis sync failed: %w", syncErr)
+	}
+	if err := markMergeRedisSynced(ctx, db, tables.Meta, col, opts.RunID); err != nil {
+		return report, err
+	}
+	report.Committed = true
+	return report, nil
+}
+
+func markMergeRedisSynced(ctx context.Context, db *sql.DB, metaTable, column, runID string) error {
+	if column != "redis_apply_synced_at" && column != "redis_rollback_synced_at" {
+		return fmt.Errorf("invalid redis sync column %q", column)
+	}
+	_, err := db.ExecContext(
+		ctx,
+		fmt.Sprintf(`UPDATE %s SET %s = NOW() WHERE run_id = $1`, metaTable, column),
+		runID,
+	)
+	return err
+}
+
+func verifyRouteOnlyKeysHaveValidHash(ctx context.Context, tx *sql.Tx, app mergeAppTables, tables MergeTableNames) error {
+	var badKeyID int64
+	err := tx.QueryRowContext(
+		ctx,
+		fmt.Sprintf(`
+			SELECT k.id
+			FROM %s r
+			JOIN %s k ON k.id = r.api_key_id
+			WHERE r.key_deleted = FALSE
+			  AND k.deleted_at IS NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM %s mk
+			      WHERE mk.api_key_id = r.api_key_id
+			  )
+			  AND (%s) IS NULL
+			ORDER BY k.id
+			LIMIT 1`, tables.Routes, app.apiKeys, tables.APIKeys, validKeyHashExprSQL),
+	).Scan(&badKeyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("preflight validate route-only api_key hashes: %w", err)
+	}
+	return fmt.Errorf("route-only active api_key %d has neither valid 64-hex key_hash nor plaintext key fallback; cannot enqueue auth_cache_invalidation_outbox", badKeyID)
+}
+
+func enqueueRouteOnlyOutbox(ctx context.Context, tx *sql.Tx, app mergeAppTables, tables MergeTableNames) (sql.Result, error) {
+	return tx.ExecContext(
+		ctx,
+		fmt.Sprintf(`
+			INSERT INTO %s (cache_key)
+			SELECT DISTINCT %s
+			FROM %s r
+			JOIN %s k ON k.id = r.api_key_id
+			WHERE r.key_deleted = FALSE
+			  AND k.deleted_at IS NULL
+			  AND NOT EXISTS (
+			      SELECT 1 FROM %s mk
+			      WHERE mk.api_key_id = r.api_key_id
+			  )
+			  AND (%s) IS NOT NULL`,
+			app.authOutbox, validKeyHashExprSQL, tables.Routes, app.apiKeys, tables.APIKeys, validKeyHashExprSQL),
+	)
 }
 
 func createMergeBackupTables(ctx context.Context, tx *sql.Tx, tables MergeTableNames) error {
@@ -996,7 +1275,9 @@ func createMergeBackupTables(ctx context.Context, tx *sql.Tx, tables MergeTableN
 				delete_source BOOLEAN NOT NULL DEFAULT FALSE,
 				status TEXT NOT NULL,
 				created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-				rolled_back_at TIMESTAMPTZ NULL
+				rolled_back_at TIMESTAMPTZ NULL,
+				redis_apply_synced_at TIMESTAMPTZ NULL,
+				redis_rollback_synced_at TIMESTAMPTZ NULL
 			)`, tables.Meta),
 		fmt.Sprintf(`
 			CREATE TABLE IF NOT EXISTS %s (
@@ -1052,17 +1333,19 @@ func createMergeBackupTables(ctx context.Context, tx *sql.Tx, tables MergeTableN
 func lockAndValidateMergeGroups(
 	ctx context.Context,
 	tx *sql.Tx,
+	groupsTable string,
 	sourceGroupID, targetGroupID int64,
 	allowCrossPlatform bool,
 ) (lockedGroupInfo, lockedGroupInfo, error) {
 	var src, tgt lockedGroupInfo
 	rows, err := tx.QueryContext(
 		ctx,
-		`SELECT id, name, platform, status, deleted_at
-		 FROM groups
-		 WHERE id IN ($1, $2)
-		 ORDER BY id
-		 FOR UPDATE`,
+		fmt.Sprintf(`
+			SELECT id, name, platform, status, deleted_at
+			FROM %s
+			WHERE id IN ($1, $2)
+			ORDER BY id
+			FOR UPDATE`, groupsTable),
 		sourceGroupID,
 		targetGroupID,
 	)
@@ -1108,9 +1391,7 @@ func lockAndValidateMergeGroups(
 	return src, tgt, nil
 }
 
-func backupMergeRoutes(ctx context.Context, tx *sql.Tx, routesTable string, sourceGroupID, targetGroupID int64) error {
-	// Back up all source rows (categorized into stale deleted, non-overlap, overlap-src-later, overlap-src-earlier)
-	// plus any target rows that will be deleted because pos(source) < pos(target).
+func backupMergeRoutes(ctx context.Context, tx *sql.Tx, app mergeAppTables, routesTable string, sourceGroupID, targetGroupID int64) error {
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
@@ -1127,13 +1408,13 @@ func backupMergeRoutes(ctx context.Context, tx *sql.Tx, routesTable string, sour
 					WHEN t.position < s.position THEN $5
 					ELSE $4
 				END AS action
-			FROM api_key_group_routes s
-			JOIN api_keys k ON k.id = s.api_key_id
-			LEFT JOIN api_key_group_routes t
+			FROM %s s
+			JOIN %s k ON k.id = s.api_key_id
+			LEFT JOIN %s t
 			       ON t.api_key_id = s.api_key_id AND t.group_id = $2
 			WHERE s.group_id = $1
 			ORDER BY s.api_key_id
-			ON CONFLICT (api_key_id, group_id) DO NOTHING`, routesTable),
+			ON CONFLICT (api_key_id, group_id) DO NOTHING`, routesTable, app.routes, app.apiKeys, app.routes),
 		sourceGroupID,
 		targetGroupID,
 		routeActionDeleteStaleDeleted,
@@ -1154,15 +1435,15 @@ func backupMergeRoutes(ctx context.Context, tx *sql.Tx, routesTable string, sour
 				t.created_at,
 				FALSE,
 				$3
-			FROM api_key_group_routes s
-			JOIN api_keys k ON k.id = s.api_key_id
-			JOIN api_key_group_routes t
+			FROM %s s
+			JOIN %s k ON k.id = s.api_key_id
+			JOIN %s t
 			  ON t.api_key_id = s.api_key_id AND t.group_id = $2
 			WHERE s.group_id = $1
 			  AND k.deleted_at IS NULL
 			  AND s.position < t.position
 			ORDER BY t.api_key_id
-			ON CONFLICT (api_key_id, group_id) DO NOTHING`, routesTable),
+			ON CONFLICT (api_key_id, group_id) DO NOTHING`, routesTable, app.routes, app.apiKeys, app.routes),
 		sourceGroupID,
 		targetGroupID,
 		routeActionDeleteTargetLater,
@@ -1175,6 +1456,7 @@ func backupMergeRoutes(ctx context.Context, tx *sql.Tx, routesTable string, sour
 func verifyMergePreDeleteInvariants(
 	ctx context.Context,
 	tx *sql.Tx,
+	app mergeAppTables,
 	tables MergeTableNames,
 	sourceGroupID, targetGroupID int64,
 	otherBefore otherRoutesSignature,
@@ -1182,7 +1464,7 @@ func verifyMergePreDeleteInvariants(
 ) error {
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*)::bigint FROM api_keys WHERE group_id = $1 AND deleted_at IS NULL`,
+		fmt.Sprintf(`SELECT COUNT(*)::bigint FROM %s WHERE group_id = $1 AND deleted_at IS NULL`, app.apiKeys),
 		sourceGroupID,
 	).Scan(&rec.RemActiveKeysSrc); err != nil {
 		return fmt.Errorf("verify rem_active_keys_src: %w", err)
@@ -1190,7 +1472,7 @@ func verifyMergePreDeleteInvariants(
 
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*)::bigint FROM api_key_group_routes WHERE group_id = $1`,
+		fmt.Sprintf(`SELECT COUNT(*)::bigint FROM %s WHERE group_id = $1`, app.routes),
 		sourceGroupID,
 	).Scan(&rec.RemRoutesSrc); err != nil {
 		return fmt.Errorf("verify rem_routes_src: %w", err)
@@ -1198,13 +1480,13 @@ func verifyMergePreDeleteInvariants(
 
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*)::bigint FROM (
+		fmt.Sprintf(`SELECT COUNT(*)::bigint FROM (
 			SELECT api_key_id
-			FROM api_key_group_routes
+			FROM %s
 			WHERE group_id = $1
 			GROUP BY api_key_id
 			HAVING COUNT(*) > 1
-		) dup`,
+		) dup`, app.routes),
 		targetGroupID,
 	).Scan(&rec.DuplicateTgtRoutes); err != nil {
 		return fmt.Errorf("verify duplicate_tgt_routes: %w", err)
@@ -1217,10 +1499,10 @@ func verifyMergePreDeleteInvariants(
 			FROM %s b
 			WHERE b.key_deleted = FALSE
 			  AND NOT EXISTS (
-			      SELECT 1 FROM api_key_group_routes r
+			      SELECT 1 FROM %s r
 			      WHERE r.api_key_id = b.api_key_id
 			        AND r.group_id = $1
-			  )`, tables.Routes),
+			  )`, tables.Routes, app.routes),
 		targetGroupID,
 	).Scan(&rec.RouteKeysMissingTgt); err != nil {
 		return fmt.Errorf("verify route_keys_missing_tgt: %w", err)
@@ -1233,9 +1515,9 @@ func verifyMergePreDeleteInvariants(
 			SELECT COUNT(*)::bigint,
 			       COALESCE(SUM(r.position::bigint), 0)::bigint,
 			       COALESCE(SUM(r.group_id), 0)::bigint
-			FROM api_key_group_routes r
+			FROM %s r
 			WHERE r.api_key_id IN (SELECT DISTINCT api_key_id FROM %s)
-			  AND r.group_id NOT IN ($1, $2)`, tables.Routes),
+			  AND r.group_id NOT IN ($1, $2)`, app.routes, tables.Routes),
 		sourceGroupID,
 		targetGroupID,
 	).Scan(&otherAfter.Count, &otherAfter.PosSum, &otherAfter.GrpSum); err != nil {
@@ -1245,7 +1527,7 @@ func verifyMergePreDeleteInvariants(
 
 	if err := tx.QueryRowContext(
 		ctx,
-		`SELECT COUNT(*)::bigint FROM user_allowed_groups WHERE group_id = $1`,
+		fmt.Sprintf(`SELECT COUNT(*)::bigint FROM %s WHERE group_id = $1`, app.allowed),
 		sourceGroupID,
 	).Scan(&rec.RemAllowedSrc); err != nil {
 		return fmt.Errorf("verify rem_allowed_src: %w", err)
@@ -1256,29 +1538,28 @@ func verifyMergePreDeleteInvariants(
 func deleteMergeSourceGroup(
 	ctx context.Context,
 	tx *sql.Tx,
+	app mergeAppTables,
 	tables MergeTableNames,
 	srcGroup lockedGroupInfo,
 	report *MergeGroupReport,
 ) error {
-	// 1. Back up account_groups join rows (accounts table itself is NEVER touched).
 	if _, err := tx.ExecContext(
 		ctx,
 		fmt.Sprintf(`
 			INSERT INTO %s (account_id, group_id, priority, created_at)
 			SELECT account_id, group_id, priority, created_at
-			FROM account_groups
+			FROM %s
 			WHERE group_id = $1
 			ORDER BY account_id
-			ON CONFLICT (account_id, group_id) DO NOTHING`, tables.AccountGroups),
+			ON CONFLICT (account_id, group_id) DO NOTHING`, tables.AccountGroups, app.accountGroups),
 		srcGroup.ID,
 	); err != nil {
 		return fmt.Errorf("backup account_groups: %w", err)
 	}
 
-	// 2. Capture active composite_model_routes IDs and back up source group row.
 	rows, err := tx.QueryContext(
 		ctx,
-		`SELECT id FROM composite_model_routes WHERE group_id = $1 AND deleted_at IS NULL ORDER BY id`,
+		fmt.Sprintf(`SELECT id FROM %s WHERE group_id = $1 AND deleted_at IS NULL ORDER BY id`, app.compositeRoutes),
 		srcGroup.ID,
 	)
 	if err != nil {
@@ -1315,17 +1596,15 @@ func deleteMergeSourceGroup(
 		return fmt.Errorf("backup source group metadata: %w", err)
 	}
 
-	// 3. Detach account_groups (NEVER modify accounts).
-	res, err := tx.ExecContext(ctx, `DELETE FROM account_groups WHERE group_id = $1`, srcGroup.ID)
+	res, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s WHERE group_id = $1`, app.accountGroups), srcGroup.ID)
 	if err != nil {
 		return fmt.Errorf("detach account_groups: %w", err)
 	}
 	report.AccountGroupsDetached, _ = res.RowsAffected()
 
-	// 4. Soft-delete composite_model_routes.
 	res, err = tx.ExecContext(
 		ctx,
-		`UPDATE composite_model_routes SET deleted_at = NOW(), updated_at = NOW() WHERE group_id = $1 AND deleted_at IS NULL`,
+		fmt.Sprintf(`UPDATE %s SET deleted_at = NOW(), updated_at = NOW() WHERE group_id = $1 AND deleted_at IS NULL`, app.compositeRoutes),
 		srcGroup.ID,
 	)
 	if err != nil {
@@ -1333,10 +1612,9 @@ func deleteMergeSourceGroup(
 	}
 	report.CompositeRoutesTouched, _ = res.RowsAffected()
 
-	// 5. Soft-delete source group.
 	res, err = tx.ExecContext(
 		ctx,
-		`UPDATE groups SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`,
+		fmt.Sprintf(`UPDATE %s SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND deleted_at IS NULL`, app.groups),
 		srcGroup.ID,
 	)
 	if err != nil {
@@ -1346,10 +1624,9 @@ func deleteMergeSourceGroup(
 		report.SourceGroupSoftDeleted = true
 	}
 
-	// 6. Notify scheduler snapshot workers of group change.
 	if _, err := tx.ExecContext(
 		ctx,
-		`INSERT INTO scheduler_outbox (event_type, account_id, group_id, payload) VALUES ($1, NULL, $2, NULL)`,
+		fmt.Sprintf(`INSERT INTO %s (event_type, account_id, group_id, payload) VALUES ($1, NULL, $2, NULL)`, app.schedulerOutbox),
 		service.SchedulerOutboxEventGroupChanged,
 		srcGroup.ID,
 	); err != nil {
@@ -1358,25 +1635,27 @@ func deleteMergeSourceGroup(
 	return nil
 }
 
-func loadMergeMigratedKeyHashes(ctx context.Context, tx *sql.Tx, tables MergeTableNames) ([]string, error) {
+func loadMergeMigratedKeyHashes(ctx context.Context, tx *sql.Tx, app mergeAppTables, tables MergeTableNames) ([]string, error) {
 	rows, err := tx.QueryContext(
 		ctx,
 		fmt.Sprintf(`
 			SELECT DISTINCT h FROM (
-				SELECT lower(COALESCE(NULLIF(k.key_hash, ''), encode(sha256(convert_to(k.key, 'UTF8')), 'hex'))) AS h
+				SELECT %s AS h
 				FROM %s mk
-				JOIN api_keys k ON k.id = mk.api_key_id
+				JOIN %s k ON k.id = mk.api_key_id
 				WHERE k.deleted_at IS NULL
-				  AND (NULLIF(k.key_hash, '') IS NOT NULL OR NULLIF(k.key, '') IS NOT NULL)
+				  AND (%s) IS NOT NULL
 				UNION
-				SELECT lower(COALESCE(NULLIF(k.key_hash, ''), encode(sha256(convert_to(k.key, 'UTF8')), 'hex'))) AS h
+				SELECT %s AS h
 				FROM %s r
-				JOIN api_keys k ON k.id = r.api_key_id
+				JOIN %s k ON k.id = r.api_key_id
 				WHERE r.key_deleted = FALSE
 				  AND k.deleted_at IS NULL
-				  AND (NULLIF(k.key_hash, '') IS NOT NULL OR NULLIF(k.key, '') IS NOT NULL)
+				  AND (%s) IS NOT NULL
 			) hashes
-			ORDER BY h`, tables.APIKeys, tables.Routes),
+			ORDER BY h`,
+			validKeyHashExprSQL, tables.APIKeys, app.apiKeys, validKeyHashExprSQL,
+			validKeyHashExprSQL, tables.Routes, app.apiKeys, validKeyHashExprSQL),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load migrated api_key hashes: %w", err)

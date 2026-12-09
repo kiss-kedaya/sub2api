@@ -2,10 +2,10 @@
 
 `cmd/ops-reconcile` packages two idempotent, auditable PostgreSQL (with optional targeted Redis cache sync) maintenance workflows for `sub2api`:
 
-1. **`reprice-refund`** — Historical billing repricing, user balance refund, API key quota restoration, and optional `group_rate_history` cleanup.
-2. **`merge-group`** — Active API key migration, 3-case multi-group smart-routing deduplication, `user_allowed_groups` migration, auth cache outbox enqueueing, and optional safe source-group soft-delete.
+1. **`reprice-refund`** — Historical billing repricing, user balance refund, API key quota restoration (including `quota_exhausted` recovery), and optional `group_rate_history` cleanup.
+2. **`merge-group`** — Active API key migration, 3-case multi-group smart-routing deduplication, `user_allowed_groups` migration, validated auth cache outbox enqueueing, and optional safe source-group soft-delete.
 
-Both workflows default to **`--dry-run`** (`BEGIN; ... ROLLBACK;` with full reconciliation output), commit under **`--apply`** only when every reconciliation invariant equals zero, and support **`--rollback`** from persisted backup tables.
+Both workflows default to **`--dry-run`** (`BEGIN; ... ROLLBACK;` with full reconciliation output), commit under **`--apply`** only when every reconciliation invariant equals zero, enforce post-run drift guards under **`--rollback`**, and support **`--sync-redis-only`** to resume failed post-commit Redis refreshes idempotently without re-running business SQL.
 
 ---
 
@@ -21,16 +21,19 @@ Pass credentials via environment variables so secrets do not appear in process `
 
 ```bash
 export DATABASE_DSN="postgres://<db_user>:<db_password>@127.0.0.1:5432/sub2api?sslmode=disable"
+# Optional: pin explicit PostgreSQL schema (default: public; never relies on search_path)
+export OPS_RECONCILE_SCHEMA="public"
 # Optional: targeted Redis cache synchronization (never runs SCAN)
 export REDIS_ADDR="127.0.0.1:6379"
 export REDIS_PASSWORD="<redis_password>"
 export REDIS_DB="0"
 ```
 
-### Run Identifier Rules (`--run-id`)
+### Identifier Rules (`--run-id` & `--schema`)
 
-- Strictly validated against `^[a-z0-9_]{1,40}$`.
+- `--run-id` is strictly validated against `^[a-z0-9_]{1,40}$`.
 - PostgreSQL enforces a 63-byte identifier limit (`NAMEDATALEN - 1`), so keep `--run-id` at `<= 39` chars for `reprice-refund` (`ops_refund_<run_id>_rate_history`) and `<= 38` chars for `merge-group` (`ops_merge_<run_id>_account_groups`).
+- `--schema` defaults to `public` and is strictly validated against `^[a-z_][a-z0-9_]{0,62}$`. Every backup table, application table, and `to_regclass(...)` call is qualified as `"<schema>"."<table>"`.
 - Always use a fresh, descriptive `--run-id` per incident (e.g., `20260601_grp101_ratefix`).
 
 ---
@@ -39,24 +42,26 @@ export REDIS_DB="0"
 
 ### Scope & Safety Guards
 
-- Targets `usage_logs` for `--group-id` where `rate_multiplier = --from-rate` inside the closed window `[--since, --until]`.
+- Targets `usage_logs` for `--group-id` where `rate_multiplier = --from-rate` inside the **half-open** window `[--since, --until)` (`created_at >= since AND created_at < until`). Both `--from-rate` and `--to-rate` must have at most 4 decimal places (`DECIMAL(10,4)`).
 - Recomputes:
-  - `new_actual_cost = ROUND((total_cost * to_rate)::numeric, 10)`
-  - `row_refund = actual_cost - new_actual_cost`
+  - `usage_logs.actual_cost` at 10-decimal precision: `new_actual_cost = ROUND((total_cost * to_rate)::numeric, 10)`.
+  - Per-row balance & quota refund at 8-decimal billing quantization parity (`service.UsageBillingMonetaryScale`): `row_refund = GREATEST(ROUND(old_actual_cost::numeric, 8) - ROUND(new_actual_cost::numeric, 8), 0)`.
 - **Never modifies** `total_cost`, `account_rate_multiplier`, or `account_stats_cost`.
-- Filters strictly to pure balance-billed rows (`billing_type = 0 AND subscription_id IS NULL AND team_id IS NULL AND actual_cost > new_actual_cost`) and excludes rows linked to `subsite_commission_ledger`. Preflight reports exact counts of all excluded categories (subscription, team, subsite commission hits, non-positive refund rows).
-- Creates idempotent backup tables:
-  - `ops_refund_<run_id>_meta`
+- Filters strictly to pure balance-billed rows (`billing_type = 0 AND subscription_id IS NULL AND team_id IS NULL AND COALESCE(subsite_funding_mode, '') <> 'bonus_only' AND COALESCE(subsite_bonus_deducted, 0) = 0 AND actual_cost > new_actual_cost`) and excludes rows linked to `subsite_commission_ledger`. Preflight reports exact counts of all excluded categories (subscription, team, subsite bonus-funded, subsite commission hits, non-positive rows).
+- **Concurrent-run safety**: locks and mutates `usage_logs` in a single atomic `UPDATE ... RETURNING` CTE that feeds `ops_refund_<run_id>_usage`; losing concurrent transactions mutate 0 rows and roll back as clean no-ops.
+- Creates idempotent backup tables in the pinned schema:
+  - `ops_refund_<run_id>_meta` (including `redis_apply_synced_at` / `redis_rollback_synced_at`)
   - `ops_refund_<run_id>_usage`
   - `ops_refund_<run_id>_users`
-  - `ops_refund_<run_id>_keys`
-  - `ops_refund_<run_id>_rate_history`
-- Locks affected `users` in deterministic `ORDER BY u.id FOR UPDATE` and affected `quota > 0` `api_keys` in deterministic `ORDER BY k.id FOR UPDATE`.
-- Prevents double-refunds via `redeem_codes.source_ref = 'refund:' || run_id || ':run' || run_no || ':user' || user_id` (`NOT EXISTS` guard on both balance credit and ledger insert).
-- Credits `users.balance` (`ROUND(SUM(row_refund)::numeric, 8)`), inserts hash-only user-visible `redeem_codes` (`type='admin_balance'`, `status='used'`, `code=NULL`) + `redeem_code_hashes`, and decrements `api_keys.quota_used = GREATEST(quota_used - refund, 0)`.
-- With `--clean-rate-history`: backs up erroneous `group_rate_history` hops matching `prev -> from_rate -> to_rate` overlapping `[--since, --until]`:
+  - `ops_refund_<run_id>_keys` (including `old_status` / `new_status`)
+  - `ops_refund_<run_id>_rate_history` (including `expected_new_old_rate`)
+- Locks affected `users` (`ORDER BY u.id FOR UPDATE`) and `quota > 0` `api_keys` (`ORDER BY k.id FOR UPDATE`).
+- Atomically inserts hash-only user-visible `redeem_codes` (`type='admin_balance'`, `status='used'`, `code=NULL`, `source_ref='refund:<run_id>:run<run_no>:user<uid>'`) guarded by `NOT EXISTS` + `redeem_code_hashes`, and credits `users.balance` strictly `FROM inserted_redeems`.
+- Decrements `api_keys.quota_used = GREATEST(quota_used - refund, 0)` and recovers `status = 'active'` **only** when current `status = 'quota_exhausted'` and `new_quota_used < quota` (never touching `'disabled'`).
+- With `--clean-rate-history`: backs up erroneous `group_rate_history` hops matching `prev -> from_rate -> to_rate` overlapping half-open `[--since, --until)`:
   - `prev != to_rate`: deletes `prev -> from_rate` and rewrites `from_rate -> to_rate` to `prev -> to_rate`.
   - `prev == to_rate`: deletes both rows so no zero-delta noise remains.
+- **Rollback drift guard**: `--rollback` locks affected `usage_logs` and `group_rate_history` and aborts (`ErrRollbackDrift`) if a newer overlapping correction changed either table since this run. On API keys, rollback restores `'quota_exhausted'` only when pre-run status was `'quota_exhausted'`, current status is `'active'`, and restored `quota_used >= quota`.
 
 ### Mandatory Reconciliation Assertions (Gate `COMMIT`)
 
@@ -66,7 +71,7 @@ export REDIS_DB="0"
 | --- | --- |
 | `max_balance_drift` | `0` (`MAX(ABS(u.balance - (old_balance + refund_amount)))`) |
 | `users_missing_redeem` | `0` (every refunded user has a matching `admin_balance` `redeem_codes` row) |
-| `remaining_from_rate_rows` | `0` (no eligible balance-billed `from_rate` rows remain in `[since, until]`) |
+| `remaining_from_rate_rows` | `0` (no eligible balance-billed `from_rate` rows remain in `[since, until)`) |
 | `quota_drift` | `0` (`MAX(ABS(k.quota_used - new_quota_used))` on affected `quota > 0` keys) |
 
 ### Commands
@@ -94,7 +99,12 @@ export REDIS_DB="0"
   --clean-rate-history \
   --apply
 
-# 3. Rollback if needed (restores usage_logs, balances, redeem_codes, quota_used, rate_history)
+# 3. If PG committed but Redis sync failed mid-way, resume Redis sync idempotently
+./ops-reconcile reprice-refund \
+  --run-id 20260601_grp101_fix \
+  --sync-redis-only
+
+# 4. Rollback if needed (drift-checked restoration)
 ./ops-reconcile reprice-refund \
   --run-id 20260601_grp101_fix \
   --group-id 101 \
@@ -105,14 +115,14 @@ export REDIS_DB="0"
 
 When `REDIS_ADDR` / `--redis-addr` is configured (skipped during `--dry-run`; never uses `SCAN`):
 
-- **`--apply` (positive refund)**:
-  - `DEL billing:balance:<uid>`
-  - `DEL apikey:quota:{<key_id>}`
-  - `INCR apikey:auth:user_gen:<uid>` + `PUBLISH auth:cache:invalidate user:<uid>:<epoch>` (plus key-hash invalidations for quota-updated keys)
-- **`--rollback` (merge-settlement safe)**:
-  - Runs an atomic Lua relative deduction on `billing:balance:<uid>` with `KEEPTTL` (`current - delta`), preserving TTL and avoiding resurrection of unsettled charges in `billing_balance_settlements`. Missing keys stay missing.
-  - Runs an atomic Lua relative `HINCRBYFLOAT` on `apikey:quota:{<key_id>}` only if the hash exists.
-  - Publishes `auth:cache:invalidate` invalidations.
+- **`billing:balance:<uid>` (both `--apply` and `--rollback`)**:
+  - Uses an atomic, event-scoped idempotent Lua script (`ops:reconcile:bal:<run_id>:<action>:r<runs>:u<uid>` marker with 24h TTL) to apply `+delta` (apply) or `-delta` (rollback) with `KEEPTTL` only when the key exists.
+  - Never deletes `billing:balance:<uid>`, preventing races with unsettled rows in `billing_balance_settlements` under merge settlement; meanwhile PostgreSQL's `trg_users_live_balance_adjustment` trigger durably syncs the persistent live wallet via `live_balance_adjustment_outbox`.
+  - Safe to retry via `--sync-redis-only` without double-crediting or double-deducting.
+- **`apikey:quota:{<key_id>}` (both `--apply` and `--rollback`)**:
+  - `DEL apikey:quota:{<key_id>}` invalidates only the quota mirror hash (preserving `apikey:quota_inflight:{<id>}` and `apikey:quota_inflight_amt:{<id>}`), avoiding double-adds onto already-reseeded hashes.
+- **Auth cache invalidation**:
+  - `INCR apikey:auth:user_gen:<uid>` + `PUBLISH auth:cache:invalidate user:<uid>:<epoch>` and per-key `DEL apikey:auth:v<ver>:<hash>` + `PUBLISH auth:cache:invalidate <hash>`.
 
 ---
 
@@ -121,8 +131,8 @@ When `REDIS_ADDR` / `--redis-addr` is configured (skipped during `--dry-run`; ne
 ### Scope & Safety Guards
 
 - Locks `groups WHERE id IN (source, target) ORDER BY id FOR UPDATE`; verifies both exist, neither is soft-deleted, `source != target`, and both share the same `platform` (unless `--allow-cross-platform` is set).
-- Creates idempotent backup tables:
-  - `ops_merge_<run_id>_meta`
+- Creates idempotent backup tables in the pinned schema:
+  - `ops_merge_<run_id>_meta` (including `redis_apply_synced_at` / `redis_rollback_synced_at`)
   - `ops_merge_<run_id>_api_keys`
   - `ops_merge_<run_id>_routes`
   - `ops_merge_<run_id>_allowed`
@@ -134,13 +144,14 @@ When `REDIS_ADDR` / `--redis-addr` is configured (skipped during `--dry-run`; ne
   2. **Overlapping with `pos(target) < pos(source)`**: `DELETE` source row (keeps earlier `target` position).
   3. **Overlapping with `pos(source) < pos(target)`**: `DELETE` later target row first, then `UPDATE` source row `group_id = target` (keeps earlier `source` position).
 - Cleans stale `source` routes on soft-deleted keys.
+- Validates every route-only migrated active key resolves a valid `^[0-9a-f]{64}$` hash (falling back to `sha256(key)` if stored `key_hash` is empty/malformed, or aborting preflight with the offending `api_key_id` if neither is valid), then enqueues into `auth_cache_invalidation_outbox`.
 - Migrates `user_allowed_groups` (`INSERT ... ON CONFLICT DO NOTHING`, then `DELETE` source rows; records `target_existed` in backup for exact rollback).
-- Enqueues route-only migrated active keys' `key_hash` into `auth_cache_invalidation_outbox`.
 - With `--delete-source` (executed only after all pre-delete invariants pass):
   - Backs up and detaches `account_groups WHERE group_id = source`.
   - Soft-deletes `composite_model_routes` and the source row in `groups` (`deleted_at = NOW()`).
   - Enqueues `group_changed` in `scheduler_outbox`.
   - **Never modifies `accounts`** and asserts active `accounts` count is unchanged.
+- **Rollback drift guard**: `--rollback` locks affected `api_keys` and verifies current `api_keys.group_id` and `api_key_group_routes` still match expected post-merge state before reverting; aborts (`ErrRollbackDrift`) on post-merge user edits rather than silently overwriting or dropping rows.
 
 ### Mandatory Invariant Assertions
 
@@ -173,7 +184,12 @@ When `REDIS_ADDR` / `--redis-addr` is configured (skipped during `--dry-run`; ne
   --delete-source \
   --apply
 
-# 3. Rollback if needed (restores source group, composite routes, account_groups, allowed groups, routes, and api_keys)
+# 3. Resume pending Redis auth-cache invalidations if Redis failed after PG commit
+./ops-reconcile merge-group \
+  --run-id 20260601_merge_101_102 \
+  --sync-redis-only
+
+# 4. Rollback if needed (drift-checked restoration)
 ./ops-reconcile merge-group \
   --run-id 20260601_merge_101_102 \
   --rollback

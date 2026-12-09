@@ -2,20 +2,24 @@
 // operations workflows against PostgreSQL (with optional targeted Redis cache
 // synchronization):
 //
-//  1. reprice-refund — Recompute historical balance-billed usage_logs from an
-//     erroneous rate_multiplier to the target rate, refund affected users with
-//     idempotent redeem_codes ledger rows, decrement quota_used on quota>0 API
-//     keys, and optionally collapse erroneous group_rate_history hops.
+//  1. reprice-refund — Recompute historical pure balance-billed usage_logs in
+//     half-open [since, until) from an erroneous rate_multiplier to the target
+//     rate, refund affected users with idempotent redeem_codes ledger rows
+//     using 8-decimal per-row quantized debits, decrement quota_used (and
+//     recover quota_exhausted keys), and optionally collapse erroneous
+//     group_rate_history hops.
 //  2. merge-group — Migrate active API keys, smart-routing api_key_group_routes
 //     (3-case deduplication), and user_allowed_groups from source to target
-//     group, enqueue auth cache invalidations, and optionally detach
+//     group, validate/enqueue auth cache invalidations, and optionally detach
 //     account_groups and soft-delete the source group without touching accounts.
 //
 // Safety defaults:
 //   - Defaults to --dry-run (executes the full workflow and reconciliation
 //     inside BEGIN; ... ROLLBACK;).
 //   - --apply commits ONLY if every reconciliation invariant equals zero.
-//   - --rollback restores pre-run state from the run's backup tables.
+//   - --rollback verifies post-run drift guards before restoring pre-run state.
+//   - --sync-redis-only resumes pending post-commit Redis syncs idempotently
+//     without re-running business SQL.
 //   - Prefer passing DSN and Redis password via environment variables
 //     (DATABASE_DSN / OPS_RECONCILE_DSN, REDIS_PASSWORD / OPS_RECONCILE_REDIS_PASSWORD)
 //     rather than CLI argv.
@@ -104,6 +108,7 @@ func printUsage(w io.Writer) {
 
 type commonFlags struct {
 	dsn              string
+	schema           string
 	redisAddr        string
 	redisPassword    string
 	redisDB          int
@@ -111,6 +116,7 @@ type commonFlags struct {
 	dryRun           bool
 	apply            bool
 	rollback         bool
+	syncRedisOnly    bool
 	lockTimeout      time.Duration
 	statementTimeout time.Duration
 	jsonOutput       bool
@@ -118,13 +124,15 @@ type commonFlags struct {
 
 func bindCommonFlags(fs *flag.FlagSet, cf *commonFlags) {
 	fs.StringVar(&cf.dsn, "dsn", "", "PostgreSQL DSN (env: OPS_RECONCILE_DSN, DATABASE_DSN)")
+	fs.StringVar(&cf.schema, "schema", opsreconcile.DefaultSchema, "PostgreSQL schema to pin all tables to (env: OPS_RECONCILE_SCHEMA)")
 	fs.StringVar(&cf.redisAddr, "redis-addr", "", "optional Redis host:port for targeted cache refresh (env: OPS_RECONCILE_REDIS_ADDR, REDIS_ADDR)")
 	fs.StringVar(&cf.redisPassword, "redis-password", "", "optional Redis password (env: OPS_RECONCILE_REDIS_PASSWORD, REDIS_PASSWORD)")
 	fs.IntVar(&cf.redisDB, "redis-db", 0, "optional Redis DB index (env: OPS_RECONCILE_REDIS_DB, REDIS_DB)")
 	fs.StringVar(&cf.runID, "run-id", "", "required unique run identifier matching ^[a-z0-9_]{1,40}$")
 	fs.BoolVar(&cf.dryRun, "dry-run", true, "execute inside BEGIN; ... ROLLBACK; with full reconciliation output (default)")
 	fs.BoolVar(&cf.apply, "apply", false, "commit changes only if every reconciliation assertion passes")
-	fs.BoolVar(&cf.rollback, "rollback", false, "restore pre-run state from backup tables for --run-id")
+	fs.BoolVar(&cf.rollback, "rollback", false, "restore pre-run state from backup tables for --run-id (with drift guards)")
+	fs.BoolVar(&cf.syncRedisOnly, "sync-redis-only", false, "resume pending post-commit Redis sync for --run-id without re-running SQL")
 	fs.DurationVar(&cf.lockTimeout, "lock-timeout", opsreconcile.DefaultLockTimeout, "PostgreSQL transaction-local lock_timeout")
 	fs.DurationVar(&cf.statementTimeout, "statement-timeout", opsreconcile.DefaultStatementTimeout, "PostgreSQL transaction-local statement_timeout")
 	fs.BoolVar(&cf.jsonOutput, "json", false, "emit report as formatted JSON")
@@ -136,9 +144,15 @@ func resolveCommonFlags(fs *flag.FlagSet, cf *commonFlags, getenv func(string) s
 		setFlags[f.Name] = true
 	})
 
-	mode, err := resolveExecutionMode(setFlags["dry-run"], cf.dryRun, cf.apply, cf.rollback)
+	mode, err := resolveExecutionMode(setFlags["dry-run"], cf.dryRun, cf.apply, cf.rollback, cf.syncRedisOnly)
 	if err != nil {
 		return "", err
+	}
+
+	if !setFlags["schema"] {
+		if envSchema := firstNonEmptyEnv(getenv, "OPS_RECONCILE_SCHEMA"); envSchema != "" {
+			cf.schema = envSchema
+		}
 	}
 
 	if strings.TrimSpace(cf.dsn) == "" {
@@ -166,24 +180,39 @@ func resolveCommonFlags(fs *flag.FlagSet, cf *commonFlags, getenv func(string) s
 	if cf.redisDB < 0 {
 		return "", errors.New("--redis-db must not be negative")
 	}
+	if mode == opsreconcile.ModeSyncRedisOnly && strings.TrimSpace(cf.redisAddr) == "" {
+		return "", errors.New("--sync-redis-only requires --redis-addr (or OPS_RECONCILE_REDIS_ADDR / REDIS_ADDR)")
+	}
 	return mode, nil
 }
 
-func resolveExecutionMode(dryRunSet, dryRun, apply, rollback bool) (opsreconcile.ExecutionMode, error) {
-	if apply && rollback {
-		return "", errors.New("--apply and --rollback are mutually exclusive")
+func resolveExecutionMode(dryRunSet, dryRun, apply, rollback, syncRedisOnly bool) (opsreconcile.ExecutionMode, error) {
+	activeModes := 0
+	if apply {
+		activeModes++
 	}
-	if dryRunSet && dryRun && (apply || rollback) {
-		return "", errors.New("--dry-run cannot be combined with --apply or --rollback")
+	if rollback {
+		activeModes++
 	}
-	if dryRunSet && !dryRun && !apply && !rollback {
-		return "", errors.New("specify --apply or --rollback when --dry-run=false")
+	if syncRedisOnly {
+		activeModes++
+	}
+	if activeModes > 1 {
+		return "", errors.New("--apply, --rollback, and --sync-redis-only are mutually exclusive")
+	}
+	if dryRunSet && dryRun && activeModes > 0 {
+		return "", errors.New("--dry-run cannot be combined with --apply, --rollback, or --sync-redis-only")
+	}
+	if dryRunSet && !dryRun && activeModes == 0 {
+		return "", errors.New("specify --apply, --rollback, or --sync-redis-only when --dry-run=false")
 	}
 	switch {
 	case apply:
 		return opsreconcile.ModeApply, nil
 	case rollback:
 		return opsreconcile.ModeRollback, nil
+	case syncRedisOnly:
+		return opsreconcile.ModeSyncRedisOnly, nil
 	default:
 		return opsreconcile.ModeDryRun, nil
 	}
@@ -205,10 +234,10 @@ func runRepriceRefundCmd(ctx context.Context, args []string, deps cliDeps, stdou
 	)
 	bindCommonFlags(fs, &cf)
 	fs.Int64Var(&groupID, "group-id", 0, "target group ID")
-	fs.StringVar(&fromRateRaw, "from-rate", "", "erroneous historical rate_multiplier to reprice from (e.g. 2.0)")
-	fs.StringVar(&toRateRaw, "to-rate", "", "target corrected rate_multiplier to reprice to (e.g. 1.0)")
-	fs.StringVar(&sinceRaw, "since", "", "inclusive start timestamp in RFC3339 (e.g. 2026-01-01T00:00:00Z)")
-	fs.StringVar(&untilRaw, "until", "", "inclusive end timestamp in RFC3339 (e.g. 2026-01-01T02:00:00Z)")
+	fs.StringVar(&fromRateRaw, "from-rate", "", "erroneous historical rate_multiplier (<=4 decimals, e.g. 2.0)")
+	fs.StringVar(&toRateRaw, "to-rate", "", "target corrected rate_multiplier (<=4 decimals, e.g. 1.0)")
+	fs.StringVar(&sinceRaw, "since", "", "inclusive start timestamp in RFC3339 for half-open [since, until)")
+	fs.StringVar(&untilRaw, "until", "", "exclusive end timestamp in RFC3339 for half-open [since, until)")
 	fs.BoolVar(&cleanRateHistory, "clean-rate-history", false, "collapse erroneous prev -> from_rate -> to_rate hops in group_rate_history")
 	fs.StringVar(&note, "note", "", "optional user-visible note stored on redeem_codes rows")
 
@@ -229,6 +258,7 @@ func runRepriceRefundCmd(ctx context.Context, args []string, deps cliDeps, stdou
 
 	opts := opsreconcile.RepriceRefundOptions{
 		RunID:            strings.TrimSpace(cf.runID),
+		Schema:           strings.TrimSpace(cf.schema),
 		GroupID:          groupID,
 		Mode:             mode,
 		CleanRateHistory: cleanRateHistory,
@@ -237,7 +267,7 @@ func runRepriceRefundCmd(ctx context.Context, args []string, deps cliDeps, stdou
 		StatementTimeout: cf.statementTimeout,
 	}
 
-	if mode != opsreconcile.ModeRollback {
+	if mode != opsreconcile.ModeRollback && mode != opsreconcile.ModeSyncRedisOnly {
 		if strings.TrimSpace(fromRateRaw) == "" || strings.TrimSpace(toRateRaw) == "" {
 			return errors.New("--from-rate and --to-rate are required")
 		}
@@ -321,6 +351,7 @@ func runMergeGroupCmd(ctx context.Context, args []string, deps cliDeps, stdout, 
 
 	opts := opsreconcile.MergeGroupOptions{
 		RunID:              strings.TrimSpace(cf.runID),
+		Schema:             strings.TrimSpace(cf.schema),
 		SourceGroupID:      sourceGroupID,
 		TargetGroupID:      targetGroupID,
 		Mode:               mode,
@@ -369,25 +400,28 @@ func writeReport[T any](w io.Writer, report T, asJSON bool, plain func(io.Writer
 }
 
 func printRepriceRefundReport(w io.Writer, r *opsreconcile.RepriceRefundReport) {
-	fmt.Fprintf(w, "workflow=reprice-refund mode=%s run_id=%s run_no=%d group_id=%d committed=%t no_op=%t\n",
-		r.Mode, r.RunID, r.RunNo, r.GroupID, r.Committed, r.NoOp)
-	if r.Mode != opsreconcile.ModeRollback {
-		fmt.Fprintf(w, "preflight total=%d eligible=%d excluded_subscription=%d excluded_team=%d excluded_subsite_commission=%d excluded_non_positive=%d\n",
+	fmt.Fprintf(w, "workflow=reprice-refund mode=%s schema=%s run_id=%s run_no=%d group_id=%d committed=%t no_op=%t redis_sync_pending=%t\n",
+		r.Mode, r.Tables.Schema, r.RunID, r.RunNo, r.GroupID, r.Committed, r.NoOp, r.RedisSyncPending)
+	if r.Mode == opsreconcile.ModeDryRun || r.Mode == opsreconcile.ModeApply {
+		fmt.Fprintf(w, "preflight total=%d eligible=%d excluded_subscription=%d excluded_team=%d excluded_subsite_bonus=%d excluded_subsite_commission=%d excluded_non_positive=%d\n",
 			r.Preflight.TotalMatchedRows,
 			r.Preflight.EligibleRows,
 			r.Preflight.ExcludedSubscriptionRows,
 			r.Preflight.ExcludedTeamRows,
+			r.Preflight.ExcludedSubsiteBonusRows,
 			r.Preflight.ExcludedSubsiteCommissionHit,
 			r.Preflight.ExcludedNonPositiveRefund,
 		)
 	}
-	fmt.Fprintf(w, "changes usage_rows=%d users=%d total_refund_usd=%s redeem_issued=%d redeem_deleted=%d api_keys_quota=%d\n",
+	fmt.Fprintf(w, "changes usage_rows=%d users=%d total_refund_usd=%s redeem_issued=%d redeem_deleted=%d api_keys_quota=%d reactivated=%d reexhausted=%d\n",
 		r.UsageRowsUpdated,
 		r.UsersRefunded,
 		r.TotalRefundUSD.StringFixed(opsreconcile.BalancePrecision),
 		r.RedeemCodesIssued,
 		r.RedeemCodesDeleted,
 		r.APIKeysUpdated,
+		r.APIKeysReactivated,
+		r.APIKeysReexhausted,
 	)
 	if r.RateHistory.MatchedHops > 0 || r.RateHistoryRestored > 0 {
 		fmt.Fprintf(w, "rate_history matched_hops=%d collapsed=%d deleted_pairs=%d restored=%d\n",
@@ -403,12 +437,11 @@ func printRepriceRefundReport(w io.Writer, r *opsreconcile.RepriceRefundReport) 
 		)
 	}
 	if r.Redis.Enabled {
-		fmt.Fprintf(w, "redis balance_del=%d balance_adj=%d balance_miss=%d quota_del=%d quota_adj=%d auth_pub=%d auth_del=%d\n",
-			r.Redis.BalanceKeysDeleted,
+		fmt.Fprintf(w, "redis balance_adj=%d balance_done=%d balance_miss=%d quota_del=%d auth_pub=%d auth_del=%d\n",
 			r.Redis.BalanceKeysAdjusted,
+			r.Redis.BalanceKeysAlreadyDone,
 			r.Redis.BalanceKeysMissing,
 			r.Redis.QuotaKeysDeleted,
-			r.Redis.QuotaKeysAdjusted,
 			r.Redis.AuthInvalidationsSent,
 			r.Redis.AuthCacheEntriesDeleted,
 		)
@@ -416,9 +449,9 @@ func printRepriceRefundReport(w io.Writer, r *opsreconcile.RepriceRefundReport) 
 }
 
 func printMergeGroupReport(w io.Writer, r *opsreconcile.MergeGroupReport) {
-	fmt.Fprintf(w, "workflow=merge-group mode=%s run_id=%s source=%d(%s) target=%d(%s) delete_source=%t committed=%t already_applied=%t\n",
-		r.Mode, r.RunID, r.SourceGroupID, r.SourcePlatform, r.TargetGroupID, r.TargetPlatform,
-		r.DeleteSource, r.Committed, r.AlreadyApplied)
+	fmt.Fprintf(w, "workflow=merge-group mode=%s schema=%s run_id=%s source=%d(%s) target=%d(%s) delete_source=%t committed=%t already_applied=%t no_op=%t redis_sync_pending=%t\n",
+		r.Mode, r.Tables.Schema, r.RunID, r.SourceGroupID, r.SourcePlatform, r.TargetGroupID, r.TargetPlatform,
+		r.DeleteSource, r.Committed, r.AlreadyApplied, r.NoOp, r.RedisSyncPending)
 	fmt.Fprintf(w, "changes api_keys=%d routes_updated=%d routes_overlap_src_del=%d routes_overlap_tgt_del=%d routes_stale_del=%d routes_restored=%d allowed=%d outbox=%d\n",
 		r.APIKeysMigrated,
 		r.RouteStats.SourceUpdatedToTarget,

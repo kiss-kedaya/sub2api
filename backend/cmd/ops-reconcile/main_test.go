@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/opsreconcile"
@@ -17,31 +18,39 @@ import (
 func TestResolveExecutionMode(t *testing.T) {
 	t.Parallel()
 
-	mode, err := resolveExecutionMode(false, true, false, false)
+	mode, err := resolveExecutionMode(false, true, false, false, false)
 	require.NoError(t, err)
 	require.Equal(t, opsreconcile.ModeDryRun, mode)
 
-	mode, err = resolveExecutionMode(true, true, false, false)
+	mode, err = resolveExecutionMode(true, true, false, false, false)
 	require.NoError(t, err)
 	require.Equal(t, opsreconcile.ModeDryRun, mode)
 
-	mode, err = resolveExecutionMode(false, true, true, false)
+	mode, err = resolveExecutionMode(false, true, true, false, false)
 	require.NoError(t, err)
 	require.Equal(t, opsreconcile.ModeApply, mode)
 
-	mode, err = resolveExecutionMode(false, true, false, true)
+	mode, err = resolveExecutionMode(false, true, false, true, false)
 	require.NoError(t, err)
 	require.Equal(t, opsreconcile.ModeRollback, mode)
 
-	_, err = resolveExecutionMode(false, true, true, true)
+	mode, err = resolveExecutionMode(false, true, false, false, true)
+	require.NoError(t, err)
+	require.Equal(t, opsreconcile.ModeSyncRedisOnly, mode)
+
+	_, err = resolveExecutionMode(false, true, true, true, false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "mutually exclusive")
 
-	_, err = resolveExecutionMode(true, true, true, false)
+	_, err = resolveExecutionMode(false, true, true, false, true)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "mutually exclusive")
+
+	_, err = resolveExecutionMode(true, true, false, false, true)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "cannot be combined")
 
-	_, err = resolveExecutionMode(true, false, false, false)
+	_, err = resolveExecutionMode(true, false, false, false, false)
 	require.Error(t, err)
 }
 
@@ -76,6 +85,30 @@ func TestCLI_UsageAndValidationErrors(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "--dsn")
 
+	// Reject >4 decimal rate precision early
+	err = runCLI(context.Background(), []string{
+		"reprice-refund",
+		"--dsn", "postgres://example",
+		"--run-id", "test_01",
+		"--group-id", "101",
+		"--from-rate", "2.00001",
+		"--to-rate", "1.0",
+		"--since", "2026-06-01T00:00:00Z",
+		"--until", "2026-06-01T01:00:00Z",
+	}, deps, &stdout, &stderr)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "4 decimal")
+
+	// --sync-redis-only requires --redis-addr
+	err = runCLI(context.Background(), []string{
+		"reprice-refund",
+		"--dsn", "postgres://example",
+		"--run-id", "test_01",
+		"--sync-redis-only",
+	}, deps, &stdout, &stderr)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "--redis-addr")
+
 	// Invalid run-id
 	err = runCLI(context.Background(), []string{
 		"merge-group",
@@ -85,9 +118,20 @@ func TestCLI_UsageAndValidationErrors(t *testing.T) {
 		"--target-group-id", "102",
 	}, deps, &stdout, &stderr)
 	require.ErrorIs(t, err, opsreconcile.ErrInvalidRunID)
+
+	// Invalid schema
+	err = runCLI(context.Background(), []string{
+		"merge-group",
+		"--dsn", "postgres://example",
+		"--schema", "bad-schema!",
+		"--run-id", "ok_01",
+		"--source-group-id", "101",
+		"--target-group-id", "102",
+	}, deps, &stdout, &stderr)
+	require.ErrorIs(t, err, opsreconcile.ErrInvalidSchema)
 }
 
-func TestCLI_RepriceRefundEnvFallbackAndJSONOutput(t *testing.T) {
+func TestCLI_RepriceRefundEnvFallbackSchemaAndJSONOutput(t *testing.T) {
 	t.Parallel()
 
 	db, mock, err := sqlmock.New()
@@ -98,9 +142,12 @@ func TestCLI_RepriceRefundEnvFallbackAndJSONOutput(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("5000ms"))
 	mock.ExpectQuery(`SELECT set_config\('statement_timeout'`).
 		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("60000ms"))
-	mock.ExpectQuery(`FROM usage_logs ul`).
-		WillReturnRows(sqlmock.NewRows([]string{"total", "eligible", "sub", "team", "subsite", "nonpos"}).
-			AddRow(int64(0), int64(0), int64(0), int64(0), int64(0), int64(0)))
+	mock.ExpectQuery(`FROM "custom_app"\."usage_logs" ul`).
+		WillReturnRows(sqlmock.NewRows([]string{"total", "eligible", "sub", "team", "bonus", "subsite", "nonpos"}).
+			AddRow(int64(0), int64(0), int64(0), int64(0), int64(0), int64(0), int64(0)))
+	mock.ExpectQuery(`SELECT to_regclass\(\$1\) IS NOT NULL`).
+		WithArgs(`"custom_app"."ops_refund_cli_json_01_meta"`).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectRollback()
 
 	var gotDSN string
@@ -117,6 +164,8 @@ func TestCLI_RepriceRefundEnvFallbackAndJSONOutput(t *testing.T) {
 			switch k {
 			case "DATABASE_DSN":
 				return "postgres://user:pass@127.0.0.1:5432/sub2api?sslmode=disable"
+			case "OPS_RECONCILE_SCHEMA":
+				return "custom_app"
 			case "REDIS_ADDR":
 				return "127.0.0.1:6379"
 			default:
@@ -142,6 +191,7 @@ func TestCLI_RepriceRefundEnvFallbackAndJSONOutput(t *testing.T) {
 	var decoded opsreconcile.RepriceRefundReport
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &decoded))
 	require.Equal(t, opsreconcile.ModeDryRun, decoded.Mode)
+	require.Equal(t, "custom_app", decoded.Tables.Schema)
 	require.True(t, decoded.NoOp)
 	require.False(t, decoded.Committed)
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -161,12 +211,13 @@ func TestCLI_MergeGroupApplyWithRedisSync(t *testing.T) {
 	mock.ExpectQuery(`SELECT set_config\('statement_timeout'`).
 		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("60000ms"))
 	for _, suffix := range []string{"meta", "api_keys", "routes", "allowed", "account_groups", "group"} {
-		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS ops_merge_` + runID + `_` + suffix).
+		mock.ExpectExec(`CREATE TABLE IF NOT EXISTS "public"\."ops_merge_` + runID + `_` + suffix + `"`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 	}
-	mock.ExpectQuery(`FROM ops_merge_` + runID + `_meta`).
+	mock.ExpectQuery(`FROM "public"\."ops_merge_` + runID + `_meta"`).
 		WithArgs(runID).
-		WillReturnRows(sqlmock.NewRows([]string{"src", "tgt", "status"}).AddRow(int64(101), int64(102), "applied"))
+		WillReturnRows(sqlmock.NewRows([]string{"src", "tgt", "status", "synced"}).
+			AddRow(int64(101), int64(102), "applied", time.Now().UTC()))
 	mock.ExpectRollback()
 
 	deps := cliDeps{
