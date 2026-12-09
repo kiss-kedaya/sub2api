@@ -16,7 +16,7 @@
   </div>
   <UCard v-else :ui="{ header: 'px-4 py-3 sm:px-5', body: 'p-4 sm:p-5' }">
     <template #header>
-      <h3 class="text-xs font-medium uppercase text-muted">
+      <h3 :class="['text-xs font-medium text-muted', { uppercase: isEnglishLocale }]">
         {{ t('admin.dashboard.tokenUsageTrend') }}
       </h3>
     </template>
@@ -52,6 +52,7 @@ import {
 } from 'chart.js'
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import { calculateCacheHitRate } from '@/utils/formatters'
 import { chartTooltipStyle, useChartTheme } from './chartTheme'
 import type { TrendDataPoint } from '@/types'
 
@@ -66,7 +67,8 @@ ChartJS.register(
   Filler
 )
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isEnglishLocale = computed(() => (locale?.value ?? '').toLowerCase().startsWith('en'))
 
 const props = defineProps<{
   trendData: TrendDataPoint[]
@@ -115,6 +117,7 @@ function makeAreaGradient(color: string) {
 }
 
 const chartData = computed(() => {
+  void locale?.value
   if (!props.trendData?.length) return null
 
   return {
@@ -133,7 +136,7 @@ const chartData = computed(() => {
       tension: 0.25,
     }] : [
       {
-        label: 'Input',
+        label: t('usage.legendInput'),
         data: props.trendData.map((d) => d.input_tokens),
         borderColor: chartColors.value.input,
         backgroundColor: `${chartColors.value.input}20`,
@@ -141,7 +144,7 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Output',
+        label: t('usage.legendOutput'),
         data: props.trendData.map((d) => d.output_tokens),
         borderColor: chartColors.value.output,
         backgroundColor: `${chartColors.value.output}20`,
@@ -149,7 +152,7 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Cache Creation',
+        label: t('usage.legendCacheCreation'),
         data: props.trendData.map((d) => d.cache_creation_tokens),
         borderColor: chartColors.value.cacheCreation,
         backgroundColor: `${chartColors.value.cacheCreation}20`,
@@ -157,7 +160,7 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Cache Read',
+        label: t('usage.legendCacheRead'),
         data: props.trendData.map((d) => d.cache_read_tokens),
         borderColor: chartColors.value.cacheRead,
         backgroundColor: `${chartColors.value.cacheRead}20`,
@@ -165,11 +168,8 @@ const chartData = computed(() => {
         tension: 0.3
       },
       {
-        label: 'Cache Hit Rate',
-        data: props.trendData.map((d) => {
-          const totalPromptTokens = d.input_tokens + d.cache_read_tokens + d.cache_creation_tokens
-          return totalPromptTokens > 0 ? (d.cache_read_tokens / totalPromptTokens) * 100 : 0
-        }),
+        label: t('usage.legendCacheHitRate'),
+        data: props.trendData.map((d) => calculateCacheHitRate(d) ?? 0),
         borderColor: chartColors.value.cacheHitRate,
         backgroundColor: `${chartColors.value.cacheHitRate}20`,
         borderDash: [5, 5],
@@ -181,95 +181,100 @@ const chartData = computed(() => {
   }
 })
 
-const lineOptions = computed(() => ({
-  animation: props.animationDuration === undefined ? (false as const) : { duration: props.animationDuration },
-  responsive: true,
-  maintainAspectRatio: false,
-  interaction: {
-    intersect: false,
-    mode: 'index' as const
-  },
-  plugins: {
-    legend: {
-      display: props.mode !== 'total',
-      position: 'top' as const,
-      labels: {
-        color: chartColors.value.text,
-        usePointStyle: true,
-        pointStyle: 'circle',
-        boxWidth: 8,
-        boxHeight: 8,
-        padding: 15,
-        font: {
-          size: 11
-        }
-      }
+const lineOptions = computed(() => {
+  void locale?.value
+  const actualCostLabel = t('usage.actualCost')
+  const standardCostLabel = t('usage.standardCost')
+  return {
+    animation: props.animationDuration === undefined ? (false as const) : { duration: props.animationDuration },
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: {
+      intersect: false,
+      mode: 'index' as const
     },
-    tooltip: {
-      ...chartTooltipStyle(theme.value),
-      callbacks: {
-        label: (context: any) => {
-          if (context.dataset.yAxisID === 'yPercent') {
-            return `${context.dataset.label}: ${context.raw.toFixed(1)}%`
-          }
-          return `${context.dataset.label}: ${formatTokens(context.raw)}`
-        },
-        footer: (tooltipItems: any) => {
-          const dataIndex = tooltipItems[0]?.dataIndex
-          if (dataIndex !== undefined && props.trendData[dataIndex]) {
-            const data = props.trendData[dataIndex]
-            return `Actual: $${formatCost(data.actual_cost)} | Standard: $${formatCost(data.cost)}`
-          }
-          return ''
-        }
-      }
-    }
-  },
-  scales: {
-    x: {
-      border: { display: false },
-      grid: {
+    plugins: {
+      legend: {
         display: props.mode !== 'total',
-        color: chartColors.value.grid
+        position: 'top' as const,
+        labels: {
+          color: chartColors.value.text,
+          usePointStyle: true,
+          pointStyle: 'circle',
+          boxWidth: 8,
+          boxHeight: 8,
+          padding: 15,
+          font: {
+            size: 11
+          }
+        }
       },
-      ticks: {
-        color: chartColors.value.text,
-        font: {
-          size: 10
+      tooltip: {
+        ...chartTooltipStyle(theme.value),
+        callbacks: {
+          label: (context: any) => {
+            if (context.dataset.yAxisID === 'yPercent') {
+              return `${context.dataset.label}: ${context.raw.toFixed(1)}%`
+            }
+            return `${context.dataset.label}: ${formatTokens(context.raw)}`
+          },
+          footer: (tooltipItems: any) => {
+            const dataIndex = tooltipItems[0]?.dataIndex
+            if (dataIndex !== undefined && props.trendData[dataIndex]) {
+              const data = props.trendData[dataIndex]
+              return `${actualCostLabel}: $${formatCost(data.actual_cost)} | ${standardCostLabel}: $${formatCost(data.cost)}`
+            }
+            return ''
+          }
         }
       }
     },
-    y: {
-      border: { display: false },
-      grid: {
-        color: chartColors.value.grid
-      },
-      ticks: {
-        color: chartColors.value.text,
-        font: {
-          size: 10
+    scales: {
+      x: {
+        border: { display: false },
+        grid: {
+          display: props.mode !== 'total',
+          color: chartColors.value.grid
         },
-        callback: (value: string | number) => formatTokens(Number(value))
-      }
-    },
-    yPercent: {
-      display: props.mode !== 'total',
-      position: 'right' as const,
-      min: 0,
-      max: 100,
-      grid: {
-        drawOnChartArea: false
+        ticks: {
+          color: chartColors.value.text,
+          font: {
+            size: 10
+          }
+        }
       },
-      ticks: {
-        color: chartColors.value.cacheHitRate,
-        font: {
-          size: 10
+      y: {
+        border: { display: false },
+        grid: {
+          color: chartColors.value.grid
         },
-        callback: (value: string | number) => `${value}%`
+        ticks: {
+          color: chartColors.value.text,
+          font: {
+            size: 10
+          },
+          callback: (value: string | number) => formatTokens(Number(value))
+        }
+      },
+      yPercent: {
+        display: props.mode !== 'total',
+        position: 'right' as const,
+        min: 0,
+        max: 100,
+        grid: {
+          drawOnChartArea: false
+        },
+        ticks: {
+          color: chartColors.value.cacheHitRate,
+          font: {
+            size: 10
+          },
+          callback: (value: string | number) => `${value}%`
+        }
       }
     }
   }
-}))
+})
 
 const formatTokens = (value: number): string => {
   if (value >= 1_000_000_000) {

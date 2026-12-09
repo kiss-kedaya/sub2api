@@ -82,6 +82,8 @@ const messages: Record<string, string> = {
   'usage.latencyDuration': 'Total',
   'usage.outputRate': 'Output rate',
   'usage.outputRateHint': 'Average output tokens per second',
+  'usage.cacheHitRate': 'Cache hit rate',
+  'usage.cacheHitRateBadge': 'Cache {rate}%',
 }
 
 vi.mock('vue-i18n', async () => {
@@ -89,7 +91,11 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => messages[key] ?? key,
+      t: (key: string, params?: Record<string, unknown>) => {
+        const template = messages[key] ?? key
+        if (!params) return template
+        return template.replace(/\{(\w+)\}/g, (_, name) => String(params[name] ?? `{${name}}`))
+      },
     }),
   }
 })
@@ -1526,5 +1532,91 @@ describe('admin UsageTable request ID column', () => {
     const text = wrapper.text()
     expect(text).toContain('gpt-5.5')
     expect(text.includes('↳gpt-5.5-2026-01-01') || text.includes('↳ gpt-5.5-2026-01-01')).toBe(visible)
+  })
+})
+
+describe('UsageTable cache hit rate badge', () => {
+  const mountRows = (rows: Record<string, unknown>[]) =>
+    mount(UsageTable, {
+      props: {
+        data: rows as never,
+        loading: false,
+        columns: [{ key: 'tokens', label: 'Tokens' }],
+      },
+      global: {
+        stubs: {
+          DataTable: DataTableStub,
+          EmptyState: true,
+          Icon: true,
+          Teleport: true,
+        },
+      },
+    })
+
+  it('shows the cache hit rate badge beside cache_read_tokens and in the token tooltip', async () => {
+    const wrapper = mountRows([
+      {
+        ...baseImageRow,
+        billing_mode: 'token',
+        request_id: 'req-cache-openai',
+        input_tokens: 6140,
+        output_tokens: 106,
+        cache_creation_tokens: 0,
+        cache_read_tokens: 133000,
+      },
+      {
+        ...baseImageRow,
+        billing_mode: 'token',
+        request_id: 'req-cache-anthropic',
+        input_tokens: 200,
+        output_tokens: 50,
+        cache_creation_tokens: 300,
+        cache_read_tokens: 500,
+      },
+    ])
+
+    const badges = wrapper.findAll('[data-testid="usage-cache-hit-rate-badge"]')
+    expect(badges).toHaveLength(2)
+    expect(badges[0].text()).toBe('Cache 95.59%')
+    expect(badges[0].attributes('title')).toBe('Cache hit rate')
+    expect(badges[1].text()).toBe('Cache 50.00%')
+
+    const tokenTriggers = wrapper.findAll('.group.relative')
+    await tokenTriggers[0].trigger('click')
+    await nextTick()
+    const tooltipHitRate = wrapper.find('[data-testid="usage-tooltip-cache-hit-rate"]')
+    expect(tooltipHitRate.exists()).toBe(true)
+    expect(tooltipHitRate.text()).toContain('Cache hit rate')
+    expect(tooltipHitRate.text()).toContain('95.59%')
+  })
+
+  it('hides the cache hit rate badge when cache_read_tokens is 0 even if cache_creation_tokens > 0', async () => {
+    const wrapper = mountRows([
+      {
+        ...baseImageRow,
+        billing_mode: 'token',
+        request_id: 'req-cache-write-only',
+        input_tokens: 1000,
+        output_tokens: 100,
+        cache_creation_tokens: 2500,
+        cache_read_tokens: 0,
+      },
+      {
+        ...baseImageRow,
+        billing_mode: 'token',
+        request_id: 'req-no-cache',
+        input_tokens: 1000,
+        output_tokens: 100,
+        cache_creation_tokens: 0,
+        cache_read_tokens: 0,
+      },
+    ])
+
+    expect(wrapper.findAll('[data-testid="usage-cache-hit-rate-badge"]')).toHaveLength(0)
+
+    const tokenTriggers = wrapper.findAll('.group.relative')
+    await tokenTriggers[0].trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="usage-tooltip-cache-hit-rate"]').exists()).toBe(false)
   })
 })
