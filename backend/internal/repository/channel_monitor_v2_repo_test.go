@@ -440,7 +440,7 @@ func TestChannelMonitorV2UsageSamplesUseSubstantialStreamingTextRequests(t *test
 		for _, condition := range []string{
 			"ul.actual_cost > 0",
 			"ul.stream IS TRUE",
-			"COALESCE(ul.request_type, 0) NOT IN (4, 6)",
+			"COALESCE(ul.request_type, 0) NOT IN (4, 6, 7)",
 			"COALESCE(ul.billing_mode, 'token') <> 'image'",
 			"COALESCE(ul.image_count, 0) = 0",
 			"COALESCE(ul.image_input_tokens, 0) = 0",
@@ -460,7 +460,7 @@ func TestChannelMonitorV2UsageSamplesUseSubstantialStreamingTextRequests(t *test
 func TestChannelMonitorV2ErrorSamplesExcludeNonStreamingAndImageRequests(t *testing.T) {
 	for _, condition := range []string{
 		"current_error.stream IS TRUE",
-		"COALESCE(current_error.request_type, 0) NOT IN (4, 6)",
+		"COALESCE(current_error.request_type, 0) NOT IN (4, 6, 7)",
 		"NOT LIKE '/v1/images%'",
 	} {
 		require.Contains(t, channelMonitorV2FactSyncSQL, condition)

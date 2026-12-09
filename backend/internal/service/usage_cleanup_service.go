@@ -273,6 +273,12 @@ func (s *UsageCleanupService) executeTask(ctx context.Context, task *UsageCleanu
 	deletedTotal := task.DeletedRows
 	start := time.Now()
 	logger.LegacyPrintf("service.usage_cleanup", "[UsageCleanup] task started: task=%d batch_size=%d deleted_rows=%d %s", task.ID, batchSize, deletedTotal, describeUsageCleanupFilters(task.Filters))
+	if task.Filters.RequestType != nil && !RequestType(*task.Filters.RequestType).IsValid() {
+		// Fail closed on unrecognized persisted request_type (e.g. mixed-version rollback):
+		// never normalize unknown values to RequestTypeUnknown(0) and delete type=0 rows.
+		s.markTaskFailed(task.ID, deletedTotal, fmt.Errorf("unsupported cleanup filter request_type: %d", *task.Filters.RequestType))
+		return false
+	}
 	var batchNum int
 
 	for {

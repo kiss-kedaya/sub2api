@@ -392,6 +392,7 @@ func openAIForwardResultAsGateway(result *service.OpenAIForwardResult) *service.
 			CacheReadInputTokens:     result.Usage.CacheReadInputTokens,
 			ImageOutputTokens:        result.Usage.ImageOutputTokens,
 			CacheReadEstimated:       result.Usage.CacheReadEstimated,
+			Refusal:                  result.Usage.Refusal,
 		},
 		Model:                         result.Model,
 		UpstreamModel:                 result.UpstreamModel,

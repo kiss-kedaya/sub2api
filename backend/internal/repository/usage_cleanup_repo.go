@@ -287,9 +287,19 @@ func (r *usageCleanupRepository) MarkTaskFailed(ctx context.Context, taskID int6
 	return err
 }
 
+func validateUsageCleanupRequestTypeFilter(requestType *int16) error {
+	if requestType != nil && !service.RequestType(*requestType).IsValid() {
+		return fmt.Errorf("unsupported cleanup filter request_type: %d", *requestType)
+	}
+	return nil
+}
+
 func (r *usageCleanupRepository) CountUsageLogs(ctx context.Context, filters service.UsageCleanupFilters, limit int) (int64, bool, error) {
 	if filters.StartTime.IsZero() || filters.EndTime.IsZero() {
 		return 0, false, fmt.Errorf("cleanup filters missing time range")
+	}
+	if err := validateUsageCleanupRequestTypeFilter(filters.RequestType); err != nil {
+		return 0, false, err
 	}
 	whereClause, args := buildUsageCleanupWhere(filters)
 	if whereClause == "" {
@@ -322,6 +332,9 @@ func (r *usageCleanupRepository) CountUsageLogs(ctx context.Context, filters ser
 func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filters service.UsageCleanupFilters, limit int) (int64, error) {
 	if filters.StartTime.IsZero() || filters.EndTime.IsZero() {
 		return 0, fmt.Errorf("cleanup filters missing time range")
+	}
+	if err := validateUsageCleanupRequestTypeFilter(filters.RequestType); err != nil {
+		return 0, err
 	}
 	whereClause, args := buildUsageCleanupWhere(filters)
 	if whereClause == "" {
