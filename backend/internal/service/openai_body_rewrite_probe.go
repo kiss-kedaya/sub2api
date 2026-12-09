@@ -25,12 +25,17 @@ type responsesRewriteScope struct {
 	// reasoning: DeepSeek reasoning repair on input, effective when the account
 	// is a DeepSeek account or the body's model is a deepseek model.
 	reasoning bool
+	// toolOutputMedia: apicompat.LiftResponsesToolOutputMedia on top-level input
+	// items, effective when deepSeekAccount is true or the body's model is a
+	// deepseek model.
+	toolOutputMedia bool
 	// deepSeekAccount: the account platform is already known to be DeepSeek.
 	deepSeekAccount bool
 }
 
 // responsesBodyMayRewrite mirrors, on the raw text, the conditions under which
 // apicompat.DedupeResponsesCallIDs, apicompat.DedupeChatToolCallIDs,
+// apicompat.LiftResponsesToolOutputMedia,
 // apicompat.NormalizeResponsesReasoningForDeepSeek and
 // apicompat.InjectResponsesReasoningPlaceholders report a change. The
 // probe_test oracle compares it with the real passes.
@@ -52,22 +57,27 @@ func responsesBodyMayRewrite(body []byte, scope responsesRewriteScope) bool {
 	}
 
 	deepSeek := scope.deepSeekAccount
-	if scope.reasoning && !deepSeek && hasModel {
+	if (scope.reasoning || scope.toolOutputMedia) && !deepSeek && hasModel {
 		name, plain := jsonPlainString(model)
 		if !plain {
 			return true
 		}
 		deepSeek = strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "deepseek")
 	}
-	deepSeek = deepSeek && scope.reasoning
+	needReasoning := deepSeek && scope.reasoning
+	needToolMedia := deepSeek && scope.toolOutputMedia
 
-	if hasInput && input[0] == '[' && (scope.dedupe || deepSeek) {
-		st := responsesProbe{dedupe: scope.dedupe, deepSeek: deepSeek}
+	if hasInput && input[0] == '[' && (scope.dedupe || needReasoning || needToolMedia) {
+		st := responsesProbe{
+			dedupe:          scope.dedupe,
+			deepSeek:        needReasoning,
+			toolOutputMedia: needToolMedia,
+		}
 		if st.items(input, true, 0) {
 			return true
 		}
 		// Inject: tool calls with no reasoning item anywhere in the input.
-		if deepSeek && st.hasCall && !st.hasReasoning {
+		if needReasoning && st.hasCall && !st.hasReasoning {
 			return true
 		}
 	}
@@ -77,8 +87,222 @@ func responsesBodyMayRewrite(body []byte, scope responsesRewriteScope) bool {
 	return false
 }
 
+// responsesBodyMayHaveToolOutputMedia reports whether
+// apicompat.LiftResponsesToolOutputMedia could rewrite body. A false answer
+// proves the full decode+lift pass would leave body byte-for-byte unchanged,
+// with zero allocations.
+func responsesBodyMayHaveToolOutputMedia(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var input string
+	var hasInput, dup bool
+	if !jsonForEachMember(jsonView(body), func(key, val string) bool {
+		if key == "input" {
+			dup, hasInput, input = dup || hasInput, true, val
+		}
+		return !dup
+	}) || dup {
+		return true
+	}
+	if !hasInput || input[0] != '[' {
+		return false
+	}
+	mayChange := false
+	ok := jsonForEachObject(input, func(elem string) bool {
+		if responsesItemMayHaveToolOutputMedia(elem) {
+			mayChange = true
+			return false
+		}
+		return true
+	})
+	return mayChange || !ok
+}
+
+func responsesItemMayHaveToolOutputMedia(obj string) bool {
+	var rawType, output string
+	var seenType, seenOutput, dup bool
+	if !jsonForEachMember(obj, func(key, val string) bool {
+		switch key {
+		case "type":
+			dup, seenType, rawType = dup || seenType, true, val
+		case "output":
+			dup, seenOutput, output = dup || seenOutput, true, val
+		}
+		return !dup
+	}) || dup {
+		return true
+	}
+	if !seenType || !seenOutput {
+		return false
+	}
+	typ, plain := jsonPlainString(rawType)
+	if !plain {
+		return true
+	}
+	if !isResponsesToolOutputType(strings.TrimSpace(typ)) {
+		return false
+	}
+	return responsesToolOutputMayHaveMedia(output)
+}
+
+func isResponsesToolOutputType(typ string) bool {
+	switch typ {
+	case "function_call_output", "custom_tool_call_output",
+		"tool_search_output", "tool_search_call_output", "mcp_tool_call_output":
+		return true
+	default:
+		return false
+	}
+}
+
+// responsesToolOutputMayHaveMedia mirrors apicompat.extractToolOutputMedia on
+// raw JSON text for a tool output item's "output" field.
+func responsesToolOutputMayHaveMedia(raw string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	switch raw[0] {
+	case '"':
+		return responsesToolOutputStringMayHaveMedia(raw)
+	case '[', '{':
+		return responsesToolOutputNodeMayHaveMedia(raw, 0)
+	case 'n', 't', 'f', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return false
+	default:
+		return true
+	}
+}
+
+// responsesToolOutputStringMayHaveMedia mirrors the string branch of
+// apicompat.extractToolOutputMedia: either a raw "data:image/<type>;base64,..."
+// data URL, or a JSON-encoded array/object containing a recognized image node.
+func responsesToolOutputStringMayHaveMedia(raw string) bool {
+	if len(raw) < 2 || raw[len(raw)-1] != '"' {
+		return true
+	}
+	content := raw[1 : len(raw)-1]
+	if len(content) == 0 {
+		return false
+	}
+	// Raw data URLs are matched with strict HasPrefix("data:image/") and no leading space.
+	if content[0] == 'd' {
+		const prefix = "data:image/"
+		for i := 0; i < len(prefix) && i < len(content); i++ {
+			if content[i] == '\\' {
+				return true
+			}
+			if content[i] != prefix[i] {
+				return false
+			}
+		}
+		return len(content) > len(prefix)
+	}
+	i := 0
+	for i < len(content) && content[i] == ' ' {
+		i++
+	}
+	if i >= len(content) {
+		return false
+	}
+	switch content[i] {
+	case '[', '{', '\\':
+		// Any recognized image node in nested JSON must carry the "image_url"
+		// key; \u escapes could spell "image_url" or a leading "data:image/".
+		return strings.Contains(content[i:], "image_url") || strings.Contains(content[i:], `\u`)
+	default:
+		return false
+	}
+}
+
+// responsesToolOutputNodeMayHaveMedia mirrors apicompat.rewriteToolOutputMediaValue
+// on a raw JSON array or object node.
+func responsesToolOutputNodeMayHaveMedia(raw string, depth int) bool {
+	if depth > jsonProbeMaxDepth || len(raw) == 0 {
+		return true
+	}
+	switch raw[0] {
+	case '[':
+		mayChange := false
+		ok := jsonForEachElement(raw, func(elem string) bool {
+			if elem[0] == '[' || elem[0] == '{' {
+				if responsesToolOutputNodeMayHaveMedia(elem, depth+1) {
+					mayChange = true
+					return false
+				}
+			}
+			return true
+		})
+		return mayChange || !ok
+	case '{':
+		var rawType, rawImageURL, rawContent string
+		var seenType, seenImageURL, seenContent, dup bool
+		if !jsonForEachMember(raw, func(key, val string) bool {
+			switch key {
+			case "type":
+				dup, seenType, rawType = dup || seenType, true, val
+			case "image_url":
+				dup, seenImageURL, rawImageURL = dup || seenImageURL, true, val
+			case "content":
+				dup, seenContent, rawContent = dup || seenContent, true, val
+			}
+			return !dup
+		}) || dup {
+			return true
+		}
+		if seenType && seenImageURL {
+			typ, plain := jsonPlainString(rawType)
+			if !plain {
+				return true
+			}
+			if typ == "input_image" || typ == "image_url" {
+				if responsesImageURLValueMayBeNonEmpty(rawImageURL) {
+					return true
+				}
+			}
+		}
+		if seenContent && (rawContent[0] == '[' || rawContent[0] == '{') {
+			return responsesToolOutputNodeMayHaveMedia(rawContent, depth+1)
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// responsesImageURLValueMayBeNonEmpty mirrors the image_url switch in
+// apicompat.recognizedToolOutputImageURL.
+func responsesImageURLValueMayBeNonEmpty(raw string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	switch raw[0] {
+	case '"':
+		url, plain := jsonPlainString(raw)
+		return !plain || strings.TrimSpace(url) != ""
+	case '{':
+		var rawURL string
+		var seenURL, dup bool
+		if !jsonForEachMember(raw, func(key, val string) bool {
+			if key == "url" {
+				dup, seenURL, rawURL = dup || seenURL, true, val
+			}
+			return !dup
+		}) || dup {
+			return true
+		}
+		if !seenURL {
+			return false
+		}
+		url, plain := jsonPlainString(rawURL)
+		return !plain || strings.TrimSpace(url) != ""
+	default:
+		return false
+	}
+}
+
 type responsesProbe struct {
-	dedupe, deepSeek bool
+	dedupe, deepSeek, toolOutputMedia bool
 	// seen maps a call id to the slots ("call" = 1, "output" = 2) already used.
 	seen                  map[string]uint8
 	hasCall, hasReasoning bool
@@ -108,8 +332,8 @@ func (st *responsesProbe) items(arr string, top bool, depth int) (mayChange bool
 }
 
 func (st *responsesProbe) item(obj string, top bool, depth int) bool {
-	var typ, callID, id, content string
-	var seenType, seenCall, seenID, seenContent, seenEncrypted, bad bool
+	var typ, callID, id, content, output string
+	var seenType, seenCall, seenID, seenContent, seenEncrypted, seenOutput, bad bool
 	ok := jsonForEachMember(obj, func(key, val string) bool {
 		var plain bool
 		switch key {
@@ -134,6 +358,12 @@ func (st *responsesProbe) item(obj string, top bool, depth int) bool {
 			content = val
 		case "encrypted_content":
 			seenEncrypted = true
+		case "output":
+			if st.toolOutputMedia && top {
+				bad = bad || seenOutput
+				seenOutput = true
+				output = val
+			}
 		}
 		return !bad
 	})
@@ -182,6 +412,11 @@ func (st *responsesProbe) item(obj string, top bool, depth int) bool {
 			if seenEncrypted || strings.TrimSpace(id) == "" {
 				return true
 			}
+		}
+	}
+	if st.toolOutputMedia && top && seenOutput && isResponsesToolOutputType(strings.TrimSpace(typ)) {
+		if responsesToolOutputMayHaveMedia(output) {
+			return true
 		}
 	}
 	if st.dedupe && seenContent && content[0] == '[' {

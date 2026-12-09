@@ -385,15 +385,42 @@ func legacyStripDeepSeekReasoningSummarySwitches(body []byte) []byte {
 	return body
 }
 
+func liftDeepSeekResponsesToolOutputMedia(body []byte) []byte {
+	if len(body) == 0 || !responsesBodyMayHaveToolOutputMedia(body) {
+		return body
+	}
+	var requestBody map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &requestBody); err != nil {
+		return body
+	}
+	input, exists := requestBody["input"]
+	if !exists {
+		return body
+	}
+	lifted, changed := apicompat.LiftResponsesToolOutputMedia(input)
+	if !changed {
+		return body
+	}
+	requestBody["input"] = lifted
+	rebuilt, err := marshalOpenAIUpstreamJSON(requestBody)
+	if err != nil {
+		return body
+	}
+	return rebuilt
+}
+
 func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte {
 	if account != nil && account.Platform == PlatformDeepseek {
 		body = stripUnsupportedDeepSeekResponseFormat(body)
 	}
-	// Native DeepSeek accepts these fields itself (including reasoning.summary).
-	// Do not apply assumptions learned from older third-party Chat relays to a
-	// native Responses request: retain state intent, opaque ids and tool media.
+	// Native DeepSeek accepts stateful fields, reasoning.summary, and opaque
+	// call IDs itself, so preserve those intact. Only lift image parts out of
+	// tool outputs (zero-alloc no-op when absent): NewAPI-based DeepSeek
+	// /v1/responses relays serialize function_call_output.output arrays as plain
+	// text, inflating base64 data URIs into hundreds of thousands of tokens
+	// while leaving the model blind to the image.
 	if account != nil && account.Platform == PlatformDeepseek && account.UsesNativeCNResponses() {
-		return body
+		return liftDeepSeekResponsesToolOutputMedia(body)
 	}
 	native := account != nil && account.UsesNativeCNResponses()
 	dedupe := deepSeekDuplicateCallIDRewrite(account, body)
@@ -433,6 +460,7 @@ func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte
 	if !native && !responsesBodyMayRewrite(normalized, responsesRewriteScope{
 		dedupe:          dedupe,
 		reasoning:       true,
+		toolOutputMedia: true,
 		deepSeekAccount: account != nil && account.Platform == PlatformDeepseek,
 	}) {
 		return normalized
@@ -471,6 +499,13 @@ func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte
 	// account's platform: DeepSeek is very often reached through an openai-type
 	// relay, and gating on PlatformDeepseek left exactly those accounts failing.
 	if input, exists := requestBody["input"]; exists && servedByDeepSeek(account, requestBody) {
+		if !native {
+			if lifted, did := apicompat.LiftResponsesToolOutputMedia(input); did {
+				input = lifted
+				requestBody["input"] = input
+				changed = true
+			}
+		}
 		if fixed, did := apicompat.NormalizeResponsesReasoningForDeepSeek(input); did {
 			input = fixed
 			requestBody["input"] = input
