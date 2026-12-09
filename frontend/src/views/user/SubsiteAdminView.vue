@@ -2219,9 +2219,8 @@
                   <UInput
                     v-if="ownerQuickSetup.pricingMode === 'percent'"
                     v-model="ownerQuickSetup.percentInput"
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputmode="decimal"
                     size="sm"
                     class="w-full sm:w-28"
                     :placeholder="t('subsiteAdmin.pricing.quickSetup.percentPlaceholder')"
@@ -2235,9 +2234,8 @@
                   <UInput
                     v-else-if="ownerQuickSetup.pricingMode === 'fixed_delta'"
                     v-model="ownerQuickSetup.deltaInput"
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputmode="decimal"
                     size="sm"
                     class="w-full sm:w-28"
                     :placeholder="t('subsiteAdmin.pricing.quickSetup.deltaPlaceholder')"
@@ -3408,7 +3406,7 @@
     >
       <form v-if="editingGroup" id="subsite-group-form" class="space-y-4" @submit.prevent="handleSaveGroup">
         <UAlert
-          v-if="groupForm.enabled && (!isGroupConfigured(editingGroup) || Number(groupForm.rate_multiplier) <= editingGroup.floor_rate_multiplier + 1e-9)"
+          v-if="groupForm.enabled && (!isGroupConfigured(editingGroup) || (parsedGroupRateMultiplier !== null && parsedGroupRateMultiplier <= editingGroup.floor_rate_multiplier + 1e-9))"
           color="warning"
           variant="subtle"
           icon="i-lucide-alert-triangle"
@@ -3531,25 +3529,24 @@
             </p>
           </div>
           <UInput
-            v-model.number="groupForm.rate_multiplier"
-            type="number"
-            :min="editingGroup.floor_rate_multiplier"
-            step="any"
+            v-model="groupForm.rate_multiplier_input"
+            type="text"
+            inputmode="decimal"
             class="w-full"
             data-testid="edit-group-rate-input"
           />
           <p v-if="groupRateError" class="mt-1.5 text-xs text-error" data-testid="edit-group-rate-error">
             {{ groupRateError }}
           </p>
-          <p v-else-if="groupForm.rate_multiplier < editingGroup.floor_rate_multiplier - 1e-9" class="mt-1.5 text-xs text-warning">
-            {{ t('subsiteAdmin.pricing.belowFloorWarning', { delta: (editingGroup.floor_rate_multiplier - groupForm.rate_multiplier).toFixed(4) }) }}
+          <p v-else-if="parsedGroupRateMultiplier !== null && parsedGroupRateMultiplier < editingGroup.floor_rate_multiplier - 1e-9" class="mt-1.5 text-xs text-warning">
+            {{ t('subsiteAdmin.pricing.belowFloorWarning', { delta: (editingGroup.floor_rate_multiplier - parsedGroupRateMultiplier).toFixed(4) }) }}
           </p>
-          <p v-else class="amount amount-positive mt-1.5 text-xs">
+          <p v-else-if="parsedGroupRateMultiplier !== null" class="amount amount-positive mt-1.5 text-xs">
             {{
               t('subsiteAdmin.pricing.spreadPreview', {
-                delta: (groupForm.rate_multiplier - editingGroup.floor_rate_multiplier).toFixed(4),
+                delta: (parsedGroupRateMultiplier - editingGroup.floor_rate_multiplier).toFixed(4),
                 pct: editingGroup.floor_rate_multiplier > 0
-                  ? (((groupForm.rate_multiplier - editingGroup.floor_rate_multiplier) / editingGroup.floor_rate_multiplier) * 100).toFixed(1)
+                  ? (((parsedGroupRateMultiplier - editingGroup.floor_rate_multiplier) / editingGroup.floor_rate_multiplier) * 100).toFixed(1)
                   : '0.0'
               })
             }}
@@ -3619,7 +3616,7 @@
                       floor: editingGroupImageFloor,
                     })
                   : t('subsiteAdmin.pricing.imageConfig.rateHintFollowGeneral', {
-                      rate: Number(groupForm.rate_multiplier) || editingGroup.rate_multiplier,
+                      rate: parsedGroupRateMultiplier ?? editingGroup.rate_multiplier,
                       floor: editingGroupImageFloor,
                     })
               "
@@ -3627,8 +3624,8 @@
               <div class="flex items-center gap-2">
                 <UInput
                   v-model="groupForm.image_rate_multiplier_input"
-                  type="number"
-                  step="any"
+                  type="text"
+                  inputmode="decimal"
                   class="min-w-0 flex-1"
                   :placeholder="t('subsiteAdmin.pricing.imageConfig.ratePlaceholder', { floor: editingGroupImageFloor })"
                   data-testid="edit-group-image-rate-input"
@@ -3783,11 +3780,9 @@
               />
             </div>
             <UInput
-              v-model.number="newUserRateValue"
-              type="number"
-              :min="selectedUserRateGroup?.is_self_operated ? 0.0001 : selectedUserRateGroup?.floor_rate_multiplier"
-              :max="selectedUserRateGroup?.is_self_operated ? 999999 : undefined"
-              step="any"
+              v-model="newUserRateValue"
+              type="text"
+              inputmode="decimal"
               class="w-full sm:w-32"
               :placeholder="t('subsiteAdmin.users.exclusiveRatePlaceholder')"
               data-testid="user-exclusive-rate-input"
@@ -3798,12 +3793,15 @@
               color="primary"
               class="shrink-0"
               :loading="savingUserRate"
-              :disabled="!newUserRateGroupId"
+              :disabled="!newUserRateGroupId || Boolean(newUserRateError)"
               :label="t('subsiteAdmin.users.setExclusiveRate')"
               data-testid="user-exclusive-rate-submit"
               @click="handleSetUserGroupRate"
             />
           </div>
+          <p v-if="newUserRateError" class="text-xs text-error" data-testid="user-exclusive-rate-error">
+            {{ newUserRateError }}
+          </p>
           <p v-if="selectedUserRateGroup" class="text-xs tabular-nums text-muted" data-testid="user-exclusive-rate-hint">
             {{
               selectedUserRateGroup.is_self_operated
@@ -3858,10 +3856,8 @@
           <div class="flex flex-wrap items-center gap-2">
             <UInput
               v-model="managingUserAffiliateRateInput"
-              type="number"
-              min="0"
-              max="100"
-              step="0.01"
+              type="text"
+              inputmode="decimal"
               class="min-w-0 flex-1"
               :disabled="isSubsiteReadOnly || savingUserAffiliateRate"
               :placeholder="t('subsiteAdmin.users.inviteRebateRatePlaceholder')"
@@ -5564,7 +5560,7 @@ const groupForm = reactive({
   display_name: '',
   description: '',
   hide_description: false,
-  rate_multiplier: 1,
+  rate_multiplier_input: '1',
   allow_image_generation: true,
   image_rate_multiplier_input: '',
   sort_order: 0,
@@ -5848,11 +5844,18 @@ async function handleSaveInlineGroupName(group: SubsiteGroupConfig) {
   }
 }
 
+const parsedGroupRateMultiplier = computed<number | null>(() => {
+  const raw = String(groupForm.rate_multiplier_input ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+
 const groupRateError = computed(() => {
   const g = editingGroup.value
   if (!g) return ''
-  const val = Number(groupForm.rate_multiplier)
-  if (!Number.isFinite(val) || val <= 0 || val < g.floor_rate_multiplier) {
+  const val = parsedGroupRateMultiplier.value
+  if (val === null || val <= 0 || val < g.floor_rate_multiplier || val > 999999) {
     return t('subsiteAdmin.pricing.rateOutOfBounds', {
       floor: g.floor_rate_multiplier,
     })
@@ -5910,8 +5913,8 @@ const effectivePreviewImageMultiplier = computed(() => {
       ? g.group_image_rate_multiplier
       : 1
   }
-  const formRate = Number(groupForm.rate_multiplier)
-  return Number.isFinite(formRate) && formRate > 0 ? formRate : g.rate_multiplier
+  const formRate = parsedGroupRateMultiplier.value
+  return formRate !== null && formRate > 0 ? formRate : g.rate_multiplier
 })
 
 const editingGroupImageSpreadDelta = computed(() => {
@@ -6166,7 +6169,7 @@ function openGroupEditModal(group: SubsiteGroupConfig, options?: { presetEnabled
   groupForm.display_name = group.display_name || group.group_name
   groupForm.description = group.description || ''
   groupForm.hide_description = Boolean(group.hide_description)
-  groupForm.rate_multiplier = group.rate_multiplier
+  groupForm.rate_multiplier_input = String(group.rate_multiplier)
   const initAllowImage =
     Boolean(group.group_allow_image_generation) &&
     group.allow_image_generation !== false &&
@@ -6396,12 +6399,14 @@ async function handleSaveGroup() {
     appStore.showError(t('subsiteAdmin.pricing.displayNameRequired'))
     return
   }
+  const parsedRate = parsedGroupRateMultiplier.value
+  if (parsedRate === null) return
   const payload: UpdateSubsiteGroupRequest = {
     enabled: groupForm.enabled,
     display_name: displayName,
     description: groupForm.description.trim(),
     hide_description: groupForm.hide_description,
-    rate_multiplier: Number(groupForm.rate_multiplier),
+    rate_multiplier: parsedRate,
     sort_order: groupForm.sort_order,
   }
   if (g.group_allow_image_generation) {
@@ -6458,7 +6463,7 @@ const updatingUserStatus = ref(false)
 const confirmDisableUserOpen = ref(false)
 const savingAllowedGroups = ref(false)
 const newUserRateGroupId = ref<number | null>(null)
-const newUserRateValue = ref<number>(1)
+const newUserRateValue = ref<string>('1')
 let newUserRateManuallyEdited = false
 let newUserRateGroupSwitched = false
 const savingUserRate = ref(false)
@@ -6495,6 +6500,31 @@ const selectedUserRateGroup = computed(() =>
     : null,
 )
 
+const parsedNewUserRate = computed<number | null>(() => {
+  const raw = String(newUserRateValue.value ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+
+const newUserRateError = computed<string>(() => {
+  const group = selectedUserRateGroup.value
+  if (!group) return ''
+  const val = parsedNewUserRate.value
+  if (group.is_self_operated) {
+    if (val === null || val <= 0 || val > 999999) {
+      return t('subsiteAdmin.users.exclusiveRateSelfOperatedInvalid')
+    }
+    return ''
+  }
+  if (val === null || val <= 0 || val < group.floor_rate_multiplier || val > 999999) {
+    return t('subsiteAdmin.pricing.rateOutOfBounds', {
+      floor: group.floor_rate_multiplier,
+    })
+  }
+  return ''
+})
+
 function defaultUserRateForGroup(
   groupId: number,
   userRates?: Record<number, number> | null,
@@ -6509,7 +6539,7 @@ function defaultUserRateForGroup(
 
 watch(newUserRateGroupId, (gid) => {
   if (gid == null) return
-  newUserRateValue.value = defaultUserRateForGroup(gid, managingUser.value?.group_rates)
+  newUserRateValue.value = String(defaultUserRateForGroup(gid, managingUser.value?.group_rates))
 })
 
 async function loadUsers() {
@@ -6609,8 +6639,8 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
   newUserRateGroupId.value = initialRateGroupId
   newUserRateValue.value =
     initialRateGroupId != null
-      ? defaultUserRateForGroup(initialRateGroupId, user.group_rates)
-      : 1
+      ? String(defaultUserRateForGroup(initialRateGroupId, user.group_rates))
+      : '1'
 
   try {
     const [detail, keys, affiliateRatesResult] = await Promise.all([
@@ -6644,21 +6674,21 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
         if (effectiveAssignableGroups.value.length > 0) {
           const firstGroup = effectiveAssignableGroups.value[0]
           newUserRateGroupId.value = firstGroup.group_id
-          newUserRateValue.value = defaultUserRateForGroup(firstGroup.group_id, detail.group_rates)
+          newUserRateValue.value = String(defaultUserRateForGroup(firstGroup.group_id, detail.group_rates))
         }
       } else {
         const refreshedGroup = effectiveAssignableGroups.value.find(
           (g) => g.group_id === newUserRateGroupId.value,
         )
         if (refreshedGroup) {
-          newUserRateValue.value = defaultUserRateForGroup(refreshedGroup.group_id, detail.group_rates)
+          newUserRateValue.value = String(defaultUserRateForGroup(refreshedGroup.group_id, detail.group_rates))
         } else if (effectiveAssignableGroups.value.length > 0) {
           const firstGroup = effectiveAssignableGroups.value[0]
           newUserRateGroupId.value = firstGroup.group_id
-          newUserRateValue.value = defaultUserRateForGroup(firstGroup.group_id, detail.group_rates)
+          newUserRateValue.value = String(defaultUserRateForGroup(firstGroup.group_id, detail.group_rates))
         } else {
           newUserRateGroupId.value = null
-          newUserRateValue.value = 1
+          newUserRateValue.value = '1'
         }
       }
     }
@@ -6924,18 +6954,19 @@ async function handleSetUserGroupRate() {
   if (!managingUser.value || !newUserRateGroupId.value) return
   const targetUserId = managingUser.value.id
   const targetGroupId = newUserRateGroupId.value
-  const targetRateValue = Number(newUserRateValue.value)
+  const parsedRate = parsedNewUserRate.value
   const group = effectiveAssignableGroups.value.find((g) => g.group_id === targetGroupId)
   if (group) {
     if (group.is_self_operated) {
-      if (!Number.isFinite(targetRateValue) || targetRateValue <= 0 || targetRateValue > 999999) {
+      if (parsedRate === null || parsedRate <= 0 || parsedRate > 999999) {
         appStore.showError(t('subsiteAdmin.users.exclusiveRateSelfOperatedInvalid'))
         return
       }
     } else if (
-      !Number.isFinite(targetRateValue) ||
-      targetRateValue <= 0 ||
-      targetRateValue < group.floor_rate_multiplier
+      parsedRate === null ||
+      parsedRate <= 0 ||
+      parsedRate < group.floor_rate_multiplier ||
+      parsedRate > 999999
     ) {
       appStore.showError(
         t('subsiteAdmin.pricing.rateOutOfBounds', {
@@ -6944,7 +6975,10 @@ async function handleSetUserGroupRate() {
       )
       return
     }
+  } else if (parsedRate === null || parsedRate <= 0 || parsedRate > 999999) {
+    return
   }
+  const targetRateValue = parsedRate
   savingUserRate.value = true
   try {
     await subsiteAdminAPI.setUserGroupRate(

@@ -3741,4 +3741,133 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('does not coerce decimal rate inputs to 0 on Backspace across group edit, quick setup, auto-sync, and L2 exclusive rate', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 31,
+          group_name: 'LowRateGroup',
+          platform: 'anthropic',
+          floor_rate_multiplier: 0.05,
+          rate_multiplier: 0.08,
+          enabled: true,
+          configured: true,
+          display_name: 'LowRateGroup',
+          description: '',
+          hide_description: false,
+          sort_order: 1,
+          group_allow_image_generation: true,
+          group_image_rate_independent: true,
+          group_image_rate_multiplier: 0.05,
+          image_floor_rate_multiplier: 0.05,
+          image_rate_multiplier: 0.08,
+          effective_allow_image_generation: true,
+          effective_image_rate_multiplier: 0.08,
+        },
+      ],
+    })
+    apiMock.listAssignableGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 31,
+          group_name: 'LowRateGroup',
+          display_name: 'LowRateGroup',
+          platform: 'anthropic',
+          floor_rate_multiplier: 0.05,
+          rate_multiplier: 0.08,
+          enabled: true,
+          is_self_operated: false,
+        },
+      ],
+    })
+    apiMock.updateGroup.mockResolvedValue({ group_id: 31, rate_multiplier: 0.09 })
+    apiMock.setUserGroupRate.mockResolvedValue({ message: 'ok' })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // 1. Group edit modal rate input & image rate input
+    await wrapper.get('[data-testid="edit-group-31"]').trigger('click')
+    await flushPromises()
+
+    const rateInput = wrapper.get('[data-testid="edit-group-rate-input"]')
+    const rateEl = rateInput.element as HTMLInputElement
+    expect(rateEl.type).toBe('text')
+    expect(rateEl.getAttribute('inputmode')).toBe('decimal')
+
+    // Simulate Backspace on "0.08" -> "0.0" -> "0." -> "" (real @nuxt/ui UInput must NEVER snap to "0")
+    await rateInput.setValue('0.0')
+    await flushPromises()
+    expect(rateEl.value).toBe('0.0')
+
+    await rateInput.setValue('0.')
+    await flushPromises()
+    expect(rateEl.value).toBe('0.')
+
+    await rateInput.setValue('')
+    await flushPromises()
+    expect(rateEl.value).toBe('')
+    expect(wrapper.find('[data-testid="edit-group-rate-error"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="edit-group-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Image rate input also preserves "0.0" without snapping to "0"
+    const imageRateInput = wrapper.get('[data-testid="edit-group-image-rate-input"]')
+    const imageRateEl = imageRateInput.element as HTMLInputElement
+    expect(imageRateEl.type).toBe('text')
+    await imageRateInput.setValue('0.0')
+    await flushPromises()
+    expect(imageRateEl.value).toBe('0.0')
+    await imageRateInput.setValue('0.09')
+    await flushPromises()
+
+    await rateInput.setValue('0.09')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="edit-group-rate-error"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="edit-group-save-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(31, expect.objectContaining({ rate_multiplier: 0.09 }))
+
+    // 2. Quick-setup pricing input preserves "0.0" without snapping to "0"
+    const quickInput = wrapper.get('[data-testid="owner-quick-pricing-value"]')
+    const quickEl = quickInput.element as HTMLInputElement
+    expect(quickEl.type).toBe('text')
+    await quickInput.setValue('0.0')
+    await flushPromises()
+    expect(quickEl.value).toBe('0.0')
+
+    // 3. L2 exclusive user rate input preserves "0.0" and "" without snapping to "0"
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+    await wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await flushPromises()
+
+    const userRateInput = wrapper.get('[data-testid="user-exclusive-rate-input"]')
+    const userRateEl = userRateInput.element as HTMLInputElement
+    expect(userRateEl.type).toBe('text')
+    expect(userRateEl.getAttribute('inputmode')).toBe('decimal')
+
+    await userRateInput.setValue('0.0')
+    await flushPromises()
+    expect(userRateEl.value).toBe('0.0')
+
+    await userRateInput.setValue('')
+    await flushPromises()
+    expect(userRateEl.value).toBe('')
+    expect(wrapper.find('[data-testid="user-exclusive-rate-error"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="user-exclusive-rate-submit"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await userRateInput.setValue('0.09')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="user-exclusive-rate-error"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="user-exclusive-rate-submit"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    await wrapper.get('[data-testid="user-exclusive-rate-submit"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.setUserGroupRate).toHaveBeenCalledWith(910001, 31, 0.09)
+
+    wrapper.unmount()
+  })
 })

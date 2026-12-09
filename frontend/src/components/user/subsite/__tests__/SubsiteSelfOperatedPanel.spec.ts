@@ -838,4 +838,64 @@ describe('SubsiteSelfOperatedPanel', () => {
 
     wrapper.unmount()
   })
+
+  it('keeps self-operated group rate as a string draft so Backspace does not snap to 0', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 902,
+      subsite_id: 101,
+      name: 'DecimalRateGroup',
+      description: '',
+      platform: 'anthropic',
+      rate_multiplier: 0.09,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('DecimalRateGroup')
+    const rateInput = wrapper.get('[data-testid="self-operated-group-rate-input"]')
+    const rateEl = rateInput.element as HTMLInputElement
+    expect(rateEl.getAttribute('type')).toBe('text')
+    expect(rateEl.getAttribute('inputmode')).toBe('decimal')
+
+    // Clearing via Backspace leaves empty draft (never snaps to "0"), shows error and disables save
+    await rateInput.setValue('0.0')
+    await flushPromises()
+    expect(rateEl.value).toBe('0.0')
+    expect(wrapper.find('[data-testid="self-operated-group-rate-error"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="self-operated-group-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await rateInput.setValue('')
+    await flushPromises()
+    expect(rateEl.value).toBe('')
+    expect(wrapper.find('[data-testid="self-operated-group-rate-error"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="self-operated-group-save-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await rateInput.setValue('0.09')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="self-operated-group-rate-error"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="self-operated-group-save-btn"]').element as HTMLButtonElement).disabled).toBe(false)
+
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'DecimalRateGroup',
+        rate_multiplier: 0.09,
+      }),
+    )
+
+    wrapper.unmount()
+  })
 })

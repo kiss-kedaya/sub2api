@@ -101,9 +101,8 @@
               >
                 <UInput
                   :model-value="modelValue.image_rate_multiplier ?? '1'"
-                  type="number"
-                  min="0"
-                  step="any"
+                  type="text"
+                  inputmode="decimal"
                   size="sm"
                   class="w-full"
                   placeholder="1"

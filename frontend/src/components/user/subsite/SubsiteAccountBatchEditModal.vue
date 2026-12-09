@@ -19,15 +19,17 @@
               data-testid="batch-edit-toggle-rate"
             />
             <UInput
-              v-model.number="form.rate_multiplier"
-              type="number"
-              min="0.01"
-              step="any"
+              v-model="form.rate_multiplier"
+              type="text"
+              inputmode="decimal"
               class="w-36"
               :disabled="!form.applyRateMultiplier || submitting"
               data-testid="batch-edit-rate-input"
             />
           </div>
+          <p v-if="rateMultiplierError" class="mt-1.5 text-xs text-error" data-testid="batch-edit-rate-error">
+            {{ rateMultiplierError }}
+          </p>
         </div>
 
         <div class="rounded-xl border border-default p-3">
@@ -115,7 +117,7 @@
           form="self-operated-accounts-batch-edit-form"
           color="primary"
           :loading="submitting"
-          :disabled="readOnly || !hasAnyFieldSelected || accountIds.length === 0"
+          :disabled="readOnly || !hasAnyFieldSelected || Boolean(rateMultiplierError) || accountIds.length === 0"
           :label="t('common.save')"
           data-testid="batch-edit-submit-btn"
         />
@@ -166,7 +168,7 @@ const submitting = ref(false)
 
 const form = reactive({
   applyRateMultiplier: false,
-  rate_multiplier: 1,
+  rate_multiplier: '1',
   applyConcurrency: false,
   concurrency: 10,
   applyPriority: false,
@@ -179,7 +181,7 @@ const form = reactive({
 
 function resetForm() {
   form.applyRateMultiplier = false
-  form.rate_multiplier = 1
+  form.rate_multiplier = '1'
   form.applyConcurrency = false
   form.concurrency = 10
   form.applyPriority = false
@@ -225,6 +227,22 @@ const hasAnyFieldSelected = computed(
     form.applyGroupIds,
 )
 
+const parsedRateMultiplier = computed<number | null>(() => {
+  const raw = String(form.rate_multiplier ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+
+const rateMultiplierError = computed<string>(() => {
+  if (!form.applyRateMultiplier) return ''
+  const val = parsedRateMultiplier.value
+  if (val === null || val <= 0 || val > 999999) {
+    return t('subsiteAdmin.selfOperated.accounts.batchEditInvalidInput')
+  }
+  return ''
+})
+
 async function handleSubmit() {
   if (props.readOnly || submitting.value || props.accountIds.length === 0 || !hasAnyFieldSelected.value) {
     return
@@ -232,8 +250,8 @@ async function handleSubmit() {
 
   const updates: BatchSelfOperatedAccountUpdates = {}
   if (form.applyRateMultiplier) {
-    const rate = Number(form.rate_multiplier)
-    if (!Number.isFinite(rate) || rate <= 0) {
+    const rate = parsedRateMultiplier.value
+    if (rate === null || rate <= 0 || rate > 999999) {
       appStore.showError(t('subsiteAdmin.selfOperated.accounts.batchEditInvalidInput'))
       return
     }
