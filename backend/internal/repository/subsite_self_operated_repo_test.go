@@ -628,3 +628,129 @@ func TestUsageLogInsert_PreservesSubsiteSelfOperatedFields(t *testing.T) {
 	require.Contains(t, bestEffortQuery, "subsite_funding_mode")
 	require.Len(t, bestEffortArgs, len(usageLogInsertArgTypes))
 }
+
+func TestGroupAndAccountRepositories_SoftDeletedGroupDoesNotLeakIntoSubsiteAccountBindings_SQLite(t *testing.T) {
+	client := newSelfOperatedSQLiteClient(t, "file:self_operated_soft_del_group?mode=memory&cache=shared")
+	ctx := context.Background()
+
+	groupRepo := newGroupRepositoryWithSQL(client, nil)
+	accountRepo := newAccountRepositoryWithSQL(client, nil, nil)
+
+	sub1 := int64(301)
+	sub2 := int64(302)
+	modeBal := service.SubsiteFundingModeBalanceOnly
+
+	gDeleteForSubsite := &service.Group{
+		Name:                    "sub301-to-delete",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub1,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	gLive := &service.Group{
+		Name:                    "sub301-live",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub1,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	gLegacyOrphan := &service.Group{
+		Name:                    "sub301-legacy-orphan",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub1,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	gForeign := &service.Group{
+		Name:                    "sub302-foreign",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.0,
+		SubsiteID:               &sub2,
+		SelfOperatedFundingMode: &modeBal,
+	}
+	for _, g := range []*service.Group{gDeleteForSubsite, gLive, gLegacyOrphan, gForeign} {
+		require.NoError(t, groupRepo.Create(ctx, g))
+	}
+
+	acc1 := &service.Account{
+		Name:        "sub301-acc-1",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    10,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-1"},
+	}
+	acc2 := &service.Account{
+		Name:        "sub301-acc-orphan-only",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 5,
+		Priority:    10,
+		SubsiteID:   &sub1,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-2"},
+	}
+	require.NoError(t, accountRepo.Create(ctx, acc1))
+	require.NoError(t, accountRepo.Create(ctx, acc2))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gDeleteForSubsite.ID).SetPriority(1).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gLive.ID).SetPriority(2).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gLegacyOrphan.ID).SetPriority(3).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc1.ID).SetGroupID(gForeign.ID).SetPriority(4).Exec(ctx))
+	require.NoError(t, client.AccountGroup.Create().SetAccountID(acc2.ID).SetGroupID(gLegacyOrphan.ID).SetPriority(1).Exec(ctx))
+
+	// 1. DeleteForSubsite rejects wrong subsite and cleans account_groups atomically for the owner.
+	require.ErrorIs(t, groupRepo.DeleteForSubsite(ctx, gDeleteForSubsite.ID, sub2), service.ErrGroupNotFound)
+	require.NoError(t, groupRepo.DeleteForSubsite(ctx, gDeleteForSubsite.ID, sub1))
+
+	// 2. Simulate pre-existing production orphan data: soft-delete gLegacyOrphan via raw SQL
+	// without deleting its account_groups rows.
+	_, err := client.ExecContext(ctx, "UPDATE groups SET deleted_at = CURRENT_TIMESTAMP WHERE id = $1", gLegacyOrphan.ID)
+	require.NoError(t, err)
+
+	// 3. ListBySubsiteIDWithFilters must omit deleted AND foreign group IDs and return only live owned group IDs.
+	listed, pageRes, err := accountRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, service.SubsiteAccountListFilter{})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), pageRes.Total)
+	byID := make(map[int64]service.Account, len(listed))
+	for _, item := range listed {
+		byID[item.ID] = item
+	}
+	require.Equal(t, []int64{gLive.ID}, byID[acc1.ID].GroupIDs)
+	require.Len(t, byID[acc1.ID].AccountGroups, 1)
+	require.Empty(t, byID[acc2.ID].GroupIDs, "account whose only binding is a soft-deleted group must report empty group_ids")
+	require.Empty(t, byID[acc2.ID].AccountGroups)
+
+	// 4. Ungrouped filter must include acc2 even when an orphaned account_groups row points to a soft-deleted group.
+	ungrouped, ungroupedPage, err := accountRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, service.SubsiteAccountListFilter{
+		GroupID: service.AccountListGroupUngrouped,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), ungroupedPage.Total)
+	require.Len(t, ungrouped, 1)
+	require.Equal(t, acc2.ID, ungrouped[0].ID)
+
+	// 5. GroupRepo.Delete also cleans account_groups so acc1 becomes ungrouped for sub1 cleanly.
+	require.NoError(t, groupRepo.Delete(ctx, gLive.ID))
+	ungroupedAfter, _, err := accountRepo.ListBySubsiteIDWithFilters(ctx, sub1, pagination.PaginationParams{Page: 1, PageSize: 20}, service.SubsiteAccountListFilter{
+		GroupID: service.AccountListGroupUngrouped,
+	})
+	require.NoError(t, err)
+	require.Len(t, ungroupedAfter, 2)
+
+	// 6. GetByIDForSubsite also omits deleted and cross-subsite groups.
+	gotAcc1, err := accountRepo.GetByIDForSubsite(ctx, acc1.ID, sub1)
+	require.NoError(t, err)
+	require.Empty(t, gotAcc1.GroupIDs)
+}

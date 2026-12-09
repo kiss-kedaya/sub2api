@@ -926,4 +926,70 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
     expect(wrapper.find('[data-testid="batch-edit-modal-stub"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('sanitizes non-positive and duplicate group_ids in subsite account adapter payloads', async () => {
+    const { createSubsiteAccountsAdapter, normalizeSubsiteAccountToAccount } = await import('../subsiteAccountsAdapter')
+    const normalized = normalizeSubsiteAccountToAccount({
+      id: 9201,
+      name: 'Sanitized',
+      platform: 'openai',
+      type: 'apikey',
+      status: 'active',
+      schedulable: true,
+      priority: 10,
+      concurrency: 5,
+      group_ids: [0, -5, 8101, 8101, Number.NaN] as number[],
+      created_at: '2026-12-09T00:00:00Z',
+      updated_at: '2026-12-09T00:00:00Z',
+    })
+    expect(normalized.group_ids).toEqual([8101])
+
+    apiMock.createSelfOperatedAccount.mockResolvedValue({
+      id: 9202,
+      name: 'Created',
+      platform: 'openai',
+      type: 'apikey',
+      status: 'active',
+      schedulable: true,
+      priority: 10,
+      concurrency: 5,
+      group_ids: [8101],
+      created_at: '2026-12-09T00:00:00Z',
+      updated_at: '2026-12-09T00:00:00Z',
+    })
+    apiMock.updateSelfOperatedAccount.mockResolvedValue({
+      id: 9202,
+      name: 'Updated',
+      platform: 'openai',
+      type: 'apikey',
+      status: 'active',
+      schedulable: true,
+      priority: 10,
+      concurrency: 5,
+      group_ids: [8101],
+      created_at: '2026-12-09T00:00:00Z',
+      updated_at: '2026-12-09T00:00:00Z',
+    })
+
+    const adapter = createSubsiteAccountsAdapter((k) => k)
+    await adapter.createAccount({
+      name: 'Created',
+      platform: 'openai',
+      type: 'apikey',
+      credentials: { api_key: 'test-key-placeholder' },
+      group_ids: [0, -1, 8101, 8101] as number[],
+    } as never)
+    expect(apiMock.createSelfOperatedAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ group_ids: [8101] }),
+    )
+
+    await adapter.updateAccount(9202, {
+      name: 'Updated',
+      group_ids: [0, -2, 8101, 8101, 'bad'],
+    })
+    expect(apiMock.updateSelfOperatedAccount).toHaveBeenCalledWith(
+      9202,
+      expect.objectContaining({ group_ids: [8101] }),
+    )
+  })
 })

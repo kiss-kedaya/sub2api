@@ -668,4 +668,54 @@ describe('ChannelFormDialog regressions', () => {
     })
     wrapper.unmount()
   })
+
+  it('drops deleted/unknown group_ids from account_stats_pricing_rules while preserving live owned groups', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const adapter = createAdapter({ updateChannel, allowAccountStatsRules: true })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11, 99999],
+        apply_pricing_to_account_stats: true,
+        account_stats_pricing_rules: [
+          {
+            id: 1,
+            channel_id: 1,
+            name: 'Subsite rule with deleted group',
+            group_ids: [11, 99999],
+            account_ids: [],
+            sort_order: 0,
+            pricing: [
+              {
+                platform: 'anthropic',
+                models: ['claude-sonnet-4'],
+                billing_mode: 'token',
+                input_price: 3e-6,
+                output_price: 15e-6,
+                cache_write_price: null,
+                cache_read_price: null,
+                image_input_price: null,
+                image_output_price: null,
+                per_request_price: null,
+                intervals: [],
+                time_pricing: null,
+              },
+            ],
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.group_ids).toEqual([11])
+    expect(payload.account_stats_pricing_rules).toHaveLength(1)
+    expect(payload.account_stats_pricing_rules?.[0].group_ids).toEqual([11])
+    wrapper.unmount()
+  })
 })

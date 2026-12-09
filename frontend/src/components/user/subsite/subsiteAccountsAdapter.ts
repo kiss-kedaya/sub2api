@@ -57,6 +57,18 @@ export function sanitizeSubsiteAccountExtra(
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+function sanitizePositiveGroupIDs(raw: unknown[]): number[] {
+  const out: number[] = []
+  const seen = new Set<number>()
+  for (const item of raw) {
+    const id = Number(item)
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
 function toAccountPlatform(platform: string | null | undefined): Account['platform'] {
   const gp = toGroupPlatform(platform)
   return gp === 'composite' ? 'anthropic' : gp
@@ -178,7 +190,7 @@ export function normalizeSubsiteAccountToAccount(raw: SubsiteSelfOperatedAccount
     session_window_start: (rawRecord.session_window_start as string | null | undefined) ?? null,
     session_window_end: (rawRecord.session_window_end as string | null | undefined) ?? null,
     session_window_status: (rawRecord.session_window_status as Account['session_window_status']) ?? null,
-    group_ids: Array.isArray(raw.group_ids) ? raw.group_ids : [],
+    group_ids: Array.isArray(raw.group_ids) ? sanitizePositiveGroupIDs(raw.group_ids) : [],
     groups: Array.isArray(rawRecord.groups) ? (rawRecord.groups as Group[]) : undefined,
     created_at: raw.created_at,
     updated_at: raw.updated_at,
@@ -217,7 +229,7 @@ function normalizeCreatePayload(payload: CreateAccountRequest): CreateSubsiteSel
   if (payload.priority !== undefined) out.priority = payload.priority
   if (payload.rate_multiplier !== undefined) out.rate_multiplier = payload.rate_multiplier
   if (payload.load_factor !== undefined) out.load_factor = payload.load_factor
-  if (Array.isArray(payload.group_ids)) out.group_ids = payload.group_ids
+  if (Array.isArray(payload.group_ids)) out.group_ids = sanitizePositiveGroupIDs(payload.group_ids)
   if (payload.expires_at !== undefined) out.expires_at = payload.expires_at
   if (payload.auto_pause_on_expired !== undefined) {
     out.auto_pause_on_expired = payload.auto_pause_on_expired
@@ -272,7 +284,7 @@ function normalizeUpdatePayload(payload: Record<string, unknown>): UpdateSubsite
   }
   if (typeof payload.schedulable === 'boolean') out.schedulable = payload.schedulable
   if (Array.isArray(payload.group_ids)) {
-    out.group_ids = payload.group_ids.map(Number)
+    out.group_ids = sanitizePositiveGroupIDs(payload.group_ids)
   }
   if (payload.expires_at !== undefined) {
     out.expires_at = payload.expires_at as number | null

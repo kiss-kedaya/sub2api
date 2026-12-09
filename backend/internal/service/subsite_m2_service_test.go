@@ -1023,6 +1023,98 @@ func TestChannelService_SubsiteIsolationAndPeakValleyPricing(t *testing.T) {
 	require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation)
 }
 
+func TestChannelService_SubsitePrunesDeletedPreservedBindingsButRejectsExplicitOrCrossTenant(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(77)
+	subB := int64(88)
+
+	grpRepo := newR1R2GroupRepo()
+	grpRepo.groups[1] = &Group{ID: 1, Name: "MainGroup", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: nil}
+	grpRepo.groups[101] = &Group{ID: 101, Name: "SubALive", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subA}
+	grpRepo.groups[102] = &Group{ID: 102, Name: "SubADeleted", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subA}
+	grpRepo.groups[201] = &Group{ID: 201, Name: "SubBGroup", Platform: PlatformOpenAI, Status: StatusActive, SubsiteID: &subB}
+
+	accRepo := newM2ProbeConsoleAccountRepo()
+	accRepo.accounts[10] = &Account{ID: 10, SubsiteID: nil, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	accRepo.accounts[1010] = &Account{ID: 1010, SubsiteID: &subA, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	accRepo.accounts[1011] = &Account{ID: 1011, SubsiteID: &subA, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	accRepo.accounts[2010] = &Account{ID: 2010, SubsiteID: &subB, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	chRepo := newM2ScopedChannelRepo()
+	svc := NewChannelService(chRepo, grpRepo, nil, nil, nil)
+	svc.SetAccountRepository(accRepo)
+
+	inPrice := 0.000002
+	ch, err := svc.CreateForSubsite(ctx, subA, &CreateChannelInput{
+		Name:                       "SubAChannel",
+		GroupIDs:                   []int64{101, 102},
+		ApplyPricingToAccountStats: true,
+		AccountStatsPricingRules: []AccountStatsPricingRule{{
+			Name:       "Rule1",
+			GroupIDs:   []int64{101, 102},
+			AccountIDs: []int64{1010, 1011},
+			Pricing: []ChannelModelPricing{{
+				Platform:    PlatformOpenAI,
+				Models:      []string{"gpt-5"},
+				BillingMode: BillingModeToken,
+				InputPrice:  &inPrice,
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	// Soft-delete group 102 and account 1011 while channel still stores stale IDs.
+	delete(grpRepo.groups, 102)
+	delete(accRepo.accounts, 1011)
+
+	// 1. Unrelated update (status toggle) prunes deleted preserved IDs instead of wedging with 403.
+	updated, err := svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
+		Status: StatusDisabled,
+	})
+	require.NoError(t, err)
+	require.Equal(t, StatusDisabled, updated.Status)
+	require.Equal(t, []int64{101}, updated.GroupIDs)
+	require.Len(t, updated.AccountStatsPricingRules, 1)
+	require.Equal(t, []int64{101}, updated.AccountStatsPricingRules[0].GroupIDs)
+	require.Equal(t, []int64{1010}, updated.AccountStatsPricingRules[0].AccountIDs)
+
+	// 2. DuplicateChannel prunes deleted rule bindings too.
+	chRepo.channels[ch.ID].AccountStatsPricingRules[0].GroupIDs = []int64{101, 102}
+	chRepo.channels[ch.ID].AccountStatsPricingRules[0].AccountIDs = []int64{1010, 1011}
+	dup, err := svc.DuplicateChannel(ctx, ch.ID, &subA, "SubAChannel Copy")
+	require.NoError(t, err)
+	require.Empty(t, dup.GroupIDs)
+	require.Len(t, dup.AccountStatsPricingRules, 1)
+	require.Equal(t, []int64{101}, dup.AccountStatsPricingRules[0].GroupIDs)
+	require.Equal(t, []int64{1010}, dup.AccountStatsPricingRules[0].AccountIDs)
+
+	// 3. Explicitly submitting deleted or foreign IDs MUST still fail closed with ErrSubsiteSelfOperatedIsolation.
+	for _, badGroupID := range []int64{102, 1, 201} {
+		_, err = svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
+			GroupIDs: &[]int64{badGroupID},
+		})
+		require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation, "explicit group_id=%d must fail closed", badGroupID)
+	}
+	for _, badAccountID := range []int64{1011, 10, 2010} {
+		badRules := []AccountStatsPricingRule{{
+			Name:       "BadRule",
+			AccountIDs: []int64{badAccountID},
+			Pricing:    []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"gpt-5"}, BillingMode: BillingModeToken, InputPrice: &inPrice}},
+		}}
+		_, err = svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
+			AccountStatsPricingRules: &badRules,
+		})
+		require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation, "explicit account_id=%d must fail closed", badAccountID)
+	}
+
+	// 4. Live cross-tenant preserved bindings are NEVER pruned and still fail closed.
+	chRepo.channels[ch.ID].GroupIDs = []int64{101, 201}
+	_, err = svc.UpdateForSubsite(ctx, subA, ch.ID, &UpdateChannelInput{
+		Status: StatusActive,
+	})
+	require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation)
+}
+
 func TestSubsiteAccountTest_CNAdaptiveAndTypeSafeEnforcePublicOnlySSRF(t *testing.T) {
 	restrictAccountTestTargets(t)
 	stubOutboundResolver(t, "93.184.216.34")

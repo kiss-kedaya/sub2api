@@ -166,13 +166,13 @@ func TestChannelRepository_SubsiteScopeSQL(t *testing.T) {
 			"apply_pricing_to_account_stats", "domestic_default_pricing_enabled",
 			"domestic_cny_exchange_rate", "domestic_official_peak_enabled", "created_at", "updated_at",
 		}).AddRow(12, subID, "SubCh", "", "active", []byte("{}"), "channel_mapped", false, "", []byte("{}"), false, false, nil, false, now, now))
-	mock.ExpectQuery(`SELECT group_id FROM channel_groups WHERE channel_id = \$1`).
+	mock.ExpectQuery(`(?s)SELECT cg\.group_id\s+FROM channel_groups cg\s+JOIN groups g ON g\.id = cg\.group_id AND g\.deleted_at IS NULL\s+WHERE cg\.channel_id = \$1`).
 		WithArgs(int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"group_id"}))
 	mock.ExpectQuery(`SELECT .* FROM channel_model_pricing WHERE channel_id = \$1`).
 		WithArgs(int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "channel_id", "platform", "models", "billing_mode", "input_price", "output_price", "cache_write_price", "cache_read_price", "image_output_price", "per_request_price", "time_pricing", "created_at", "updated_at"}))
-	mock.ExpectQuery(`SELECT .* FROM channel_account_stats_pricing_rules WHERE channel_id = ANY\(\$1\)`).
+	mock.ExpectQuery(`(?s)SELECT .*JOIN groups g ON g\.id = t\.gid AND g\.deleted_at IS NULL.*JOIN accounts a ON a\.id = t\.aid AND a\.deleted_at IS NULL.*FROM channel_account_stats_pricing_rules r\s+WHERE r\.channel_id = ANY\(\$1\)`).
 		WithArgs(pq.Array([]int64{12})).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "channel_id", "name", "group_ids", "account_ids", "sort_order", "created_at", "updated_at"}))
 
@@ -211,6 +211,21 @@ func TestChannelRepository_SubsiteScopeSQL(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	err = repo.DeleteForScope(context.Background(), 12, &subID)
 	require.ErrorIs(t, err, service.ErrChannelNotFound)
+
+	// 6. Group-channel lookups filter out soft-deleted groups (deleted_at IS NULL).
+	mock.ExpectQuery(`(?s)SELECT cg\.channel_id\s+FROM channel_groups cg\s+JOIN groups g ON g\.id = cg\.group_id AND g\.deleted_at IS NULL\s+WHERE cg\.group_id = \$1`).
+		WithArgs(int64(55)).
+		WillReturnRows(sqlmock.NewRows([]string{"channel_id"}).AddRow(int64(12)))
+	chID, err := repo.GetChannelIDByGroupID(context.Background(), 55)
+	require.NoError(t, err)
+	require.Equal(t, int64(12), chID)
+
+	mock.ExpectQuery(`(?s)SELECT cg\.group_id\s+FROM channel_groups cg\s+JOIN groups g ON g\.id = cg\.group_id AND g\.deleted_at IS NULL\s+WHERE cg\.group_id = ANY\(\$1\) AND cg\.channel_id != \$2`).
+		WithArgs(pq.Array([]int64{55, 56}), int64(12)).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id"}).AddRow(int64(56)))
+	conflicts, err := repo.GetGroupsInOtherChannels(context.Background(), 12, []int64{55, 56})
+	require.NoError(t, err)
+	require.Equal(t, []int64{56}, conflicts)
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }

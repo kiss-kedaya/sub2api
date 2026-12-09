@@ -1698,10 +1698,15 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
     const section = form.platforms.find(s => s.platform === targetPlatform)
     if (!section) continue
 
+    const ruleGroupIds =
+      groupPlatformMap.size > 0
+        ? (apiRule.group_ids || []).filter((gid) => groupPlatformMap.has(gid))
+        : [...(apiRule.group_ids || [])]
+
     const formRule: FormPricingRule = {
       _uid: createDraftUid('rule'),
       name: apiRule.name || '',
-      group_ids: [...(apiRule.group_ids || [])],
+      group_ids: ruleGroupIds,
       account_ids: [...(apiRule.account_ids || [])],
       pricing: (apiRule.pricing || []).map(p => ({
         _uid: createDraftUid('pricing'),

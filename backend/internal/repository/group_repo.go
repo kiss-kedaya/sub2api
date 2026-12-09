@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 )
 
@@ -522,14 +523,194 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 	return nil
 }
 
-func (r *groupRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.Group.Delete().Where(group.IDEQ(id)).Exec(ctx)
+func isEntPostgresClient(client *dbent.Client) bool {
+	return client != nil && client.Driver() != nil && client.Driver().Dialect() == dialect.Postgres
+}
+
+func postgresTableExists(ctx context.Context, exec sqlExecutor, tableName string) (bool, error) {
+	if exec == nil || tableName == "" {
+		return false, nil
+	}
+	var exists bool
+	if err := scanSingleRow(ctx, exec, "SELECT to_regclass($1::text) IS NOT NULL", []any{tableName}, &exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+func cleanupChannelBindingsForDeletedGroup(ctx context.Context, exec sqlExecutor, isPostgres bool, groupID int64) error {
+	if exec == nil || groupID <= 0 {
+		return nil
+	}
+	if isPostgres {
+		hasChannelGroups, err := postgresTableExists(ctx, exec, "channel_groups")
+		if err != nil {
+			return err
+		}
+		if hasChannelGroups {
+			if _, err := exec.ExecContext(ctx, "DELETE FROM channel_groups WHERE group_id = $1", groupID); err != nil {
+				return err
+			}
+		}
+		hasStatsRules, err := postgresTableExists(ctx, exec, "channel_account_stats_pricing_rules")
+		if err != nil {
+			return err
+		}
+		if hasStatsRules {
+			if _, err := exec.ExecContext(
+				ctx,
+				`UPDATE channel_account_stats_pricing_rules
+				 SET group_ids = array_remove(group_ids, $1), updated_at = NOW()
+				 WHERE $1 = ANY(group_ids)`,
+				groupID,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if _, err := exec.ExecContext(ctx, "DELETE FROM channel_groups WHERE group_id = $1", groupID); err != nil && !isMissingRelationError(err) {
+		return err
+	}
+	return nil
+}
+
+func cleanupBindingsForDeletedGroup(ctx context.Context, txClient *dbent.Client, isPostgres bool, groupID int64) error {
+	if txClient == nil || groupID <= 0 {
+		return nil
+	}
+	for _, table := range []string{"api_key_group_routes", "user_allowed_groups"} {
+		if isPostgres {
+			exists, err := postgresTableExists(ctx, txClient, table)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				continue
+			}
+			if _, err := txClient.ExecContext(ctx, "DELETE FROM "+table+" WHERE group_id = $1", groupID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := txClient.ExecContext(ctx, "DELETE FROM "+table+" WHERE group_id = $1", groupID); err != nil && !isMissingRelationError(err) {
+				return err
+			}
+		}
+	}
+	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.GroupIDEQ(groupID)).Exec(ctx); err != nil {
+		return err
+	}
+	return cleanupChannelBindingsForDeletedGroup(ctx, txClient, isPostgres, groupID)
+}
+
+func lockLiveGroupForUpdate(ctx context.Context, exec sqlExecutor, isPostgres bool, groupID int64, subsiteID *int64) (bool, error) {
+	if !isPostgres || exec == nil {
+		return true, nil
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if subsiteID != nil {
+		rows, err = exec.QueryContext(ctx, "SELECT id FROM groups WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL FOR UPDATE", groupID, *subsiteID)
+	} else {
+		rows, err = exec.QueryContext(ctx, "SELECT id FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", groupID)
+	}
 	if err != nil {
+		return false, err
+	}
+	found := rows.Next()
+	if closeErr := rows.Close(); closeErr != nil {
+		return false, closeErr
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return false, rowsErr
+	}
+	return found, nil
+}
+
+func (r *groupRepository) Delete(ctx context.Context, id int64) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	txClient := r.client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	}
+	isPostgres := isEntPostgresClient(r.client)
+	if _, err := lockLiveGroupForUpdate(ctx, txClient, isPostgres, id, nil); err != nil {
+		return err
+	}
+	if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id); err != nil {
+		return err
+	}
+	if _, err := txClient.Group.Delete().Where(group.IDEQ(id)).Exec(ctx); err != nil {
 		return translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	invalidateModelAvailabilityCachesAfterCommit(ctx)
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group delete failed: group=%d err=%v", id, err)
 	}
+	return nil
+}
+
+func (r *groupRepository) DeleteForSubsite(ctx context.Context, id, subsiteID int64) error {
+	if id <= 0 || subsiteID <= 0 {
+		return service.ErrGroupNotFound
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	txClient := r.client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	}
+	isPostgres := isEntPostgresClient(r.client)
+	if isPostgres {
+		locked, lockErr := lockLiveGroupForUpdate(ctx, txClient, true, id, &subsiteID)
+		if lockErr != nil {
+			return lockErr
+		}
+		if !locked {
+			return service.ErrGroupNotFound
+		}
+	} else {
+		owned, qErr := txClient.Group.Query().
+			Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+			Exist(ctx)
+		if qErr != nil {
+			return qErr
+		}
+		if !owned {
+			return service.ErrGroupNotFound
+		}
+	}
+	if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id); err != nil {
+		return err
+	}
+	if _, err := txClient.Group.Delete().Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {
+		return translatePersistenceError(err, service.ErrGroupNotFound, nil)
+	}
+	if r.sql != nil {
+		if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+			return err
+		}
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	invalidateModelAvailabilityCachesAfterCommit(ctx)
 	return nil
 }
 
@@ -1073,8 +1254,11 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 		return nil, err
 	}
 
-	// 3. Delete account_groups join rows.
+	// 3. Delete account_groups join rows and channel bindings.
 	if _, err := exec.ExecContext(ctx, "DELETE FROM account_groups WHERE group_id = $1", id); err != nil {
+		return nil, err
+	}
+	if err := cleanupChannelBindingsForDeletedGroup(ctx, exec, isEntPostgresClient(r.client), id); err != nil {
 		return nil, err
 	}
 
@@ -1648,6 +1832,19 @@ func (r *groupRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID i
 				return nil, err
 			}
 		case "delete":
+			isPostgres := isEntPostgresClient(r.client)
+			if isPostgres {
+				locked, lockErr := lockLiveGroupForUpdate(ctx, txClient, true, id, &subsiteID)
+				if lockErr != nil {
+					return nil, lockErr
+				}
+				if !locked {
+					res.FailedCount++
+					res.FailedIDs = append(res.FailedIDs, id)
+					res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "group not found"})
+					continue
+				}
+			}
 			hasSub, err := txClient.UserSubscription.Query().
 				Where(dbusersub.GroupIDEQ(id)).
 				Exist(ctx)
@@ -1660,13 +1857,7 @@ func (r *groupRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID i
 				res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "group has active subscriptions"})
 				continue
 			}
-			if _, err := txClient.ExecContext(ctx, "DELETE FROM api_key_group_routes WHERE group_id = $1", id); err != nil && !isMissingRelationError(err) {
-				return nil, err
-			}
-			if _, err := txClient.ExecContext(ctx, "DELETE FROM user_allowed_groups WHERE group_id = $1", id); err != nil && !isMissingRelationError(err) {
-				return nil, err
-			}
-			if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.GroupIDEQ(id)).Exec(ctx); err != nil {
+			if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id); err != nil {
 				return nil, err
 			}
 			if _, err := txClient.Group.Delete().Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {

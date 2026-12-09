@@ -640,4 +640,62 @@ describe('accountAdapter capabilities, cache & subsite zero-adminAPI invariants'
 
     expectZeroAdminAPICalls()
   })
+
+  it('prunes cross-platform group_ids when switching platform in CreateAccountModal subsite mode', async () => {
+    armForbiddenAdminMocks()
+    const subsiteGroups: Group[] = [
+      { id: 8101, name: 'Subsite Anthropic', platform: 'anthropic' } as Group,
+      { id: 8102, name: 'Subsite OpenAI', platform: 'openai' } as Group,
+    ]
+    const subsiteAdapter: AccountFormAdapter = {
+      mode: 'subsite',
+      capabilities: { ...DEFAULT_SUBSITE_FORM_CAPABILITIES },
+      createAccount: vi.fn().mockResolvedValue(makeSubsiteAccount()),
+      updateAccount: vi.fn().mockResolvedValue(makeSubsiteAccount()),
+    }
+
+    const wrapper = mount(CreateAccountModal, {
+      props: {
+        show: true,
+        groups: subsiteGroups,
+        proxies: [],
+        adapter: subsiteAdapter,
+      },
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          GroupSelector: {
+            name: 'GroupSelector',
+            props: ['modelValue', 'strictPlatformMatch', 'groups', 'platform'],
+            emits: ['update:modelValue'],
+            template:
+              '<div data-testid="group-selector-stub" :data-value="(modelValue || []).join(\',\')" />',
+          },
+          ModelWhitelistSelector: ModelWhitelistCaptureStub,
+          Select: {
+            name: 'Select',
+            props: ['modelValue', 'options'],
+            emits: ['update:modelValue'],
+            template: '<div data-testid="select-stub" />',
+          },
+          HintFormField: { template: '<div><slot /></div>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    // Select an anthropic self-operated group while on default platform 'anthropic'
+    const vm = wrapper.vm as unknown as { form: { platform: string; group_ids: number[] } }
+    vm.form.group_ids = [8101]
+    await flushPromises()
+    expect(vm.form.group_ids).toEqual([8101])
+
+    // Switch platform to 'openai' -> hidden anthropic group 8101 must be dropped automatically
+    vm.form.platform = 'openai'
+    await flushPromises()
+    expect(vm.form.group_ids).toEqual([])
+
+    wrapper.unmount()
+    expectZeroAdminAPICalls()
+  })
 })

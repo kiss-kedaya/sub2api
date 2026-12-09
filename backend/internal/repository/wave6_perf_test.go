@@ -274,7 +274,7 @@ func TestWave6ChannelRepo_ParallelGetByIDAndList(t *testing.T) {
 			"domestic_default_pricing_enabled", "domestic_cny_exchange_rate", "domestic_official_peak_enabled",
 			"created_at", "updated_at",
 		}).AddRow(int64(11), nil, "ch-1", "desc", "active", []byte("{}"), "requested", false, "", []byte("{}"), false, false, nil, false, now, now))
-	mock.ExpectQuery(`SELECT channel_id, group_id FROM channel_groups`).
+	mock.ExpectQuery(`(?s)SELECT cg\.channel_id, cg\.group_id\s+FROM channel_groups cg\s+JOIN groups g ON g\.id = cg\.group_id AND g\.deleted_at IS NULL`).
 		WithArgs(pq.Array([]int64{11})).
 		WillReturnRows(sqlmock.NewRows([]string{"channel_id", "group_id"}).AddRow(int64(11), int64(99)))
 	mock.ExpectQuery(`FROM channel_model_pricing`).

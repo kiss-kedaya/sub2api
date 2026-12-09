@@ -1338,6 +1338,77 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	return updated, nil
 }
 
+// pruneDeletedPreservedChannelBindings strips soft-deleted group/account IDs from
+// bindings that were loaded from storage and not explicitly modified by the caller,
+// so deleting a group or account never wedges unrelated channel mutations (such as
+// toggling status or duplicating a channel) with ErrSubsiteSelfOperatedIsolation.
+// Non-positive IDs and any live cross-tenant IDs are left intact so
+// validateChannelTenantBindings still fails closed.
+func (s *ChannelService) pruneDeletedPreservedChannelBindings(
+	ctx context.Context,
+	pruneGroupIDs bool,
+	pruneRules bool,
+	groupIDs *[]int64,
+	rules *[]AccountStatsPricingRule,
+) error {
+	if pruneGroupIDs && groupIDs != nil && len(*groupIDs) > 0 && s.groupRepo != nil {
+		kept := make([]int64, 0, len(*groupIDs))
+		for _, gid := range *groupIDs {
+			if gid <= 0 {
+				kept = append(kept, gid)
+				continue
+			}
+			if _, err := s.groupRepo.GetByIDLite(ctx, gid); err != nil {
+				if errors.Is(err, ErrGroupNotFound) {
+					continue
+				}
+				return fmt.Errorf("prune deleted channel group %d: %w", gid, err)
+			}
+			kept = append(kept, gid)
+		}
+		*groupIDs = kept
+	}
+	if pruneRules && rules != nil && len(*rules) > 0 {
+		for i := range *rules {
+			if len((*rules)[i].GroupIDs) > 0 && s.groupRepo != nil {
+				keptGroups := make([]int64, 0, len((*rules)[i].GroupIDs))
+				for _, gid := range (*rules)[i].GroupIDs {
+					if gid <= 0 {
+						keptGroups = append(keptGroups, gid)
+						continue
+					}
+					if _, err := s.groupRepo.GetByIDLite(ctx, gid); err != nil {
+						if errors.Is(err, ErrGroupNotFound) {
+							continue
+						}
+						return fmt.Errorf("prune deleted channel rule group %d: %w", gid, err)
+					}
+					keptGroups = append(keptGroups, gid)
+				}
+				(*rules)[i].GroupIDs = keptGroups
+			}
+			if len((*rules)[i].AccountIDs) > 0 && s.accountRepo != nil {
+				keptAccounts := make([]int64, 0, len((*rules)[i].AccountIDs))
+				for _, aid := range (*rules)[i].AccountIDs {
+					if aid <= 0 {
+						keptAccounts = append(keptAccounts, aid)
+						continue
+					}
+					if _, err := s.accountRepo.GetByID(ctx, aid); err != nil {
+						if errors.Is(err, ErrAccountNotFound) {
+							continue
+						}
+						return fmt.Errorf("prune deleted channel rule account %d: %w", aid, err)
+					}
+					keptAccounts = append(keptAccounts, aid)
+				}
+				(*rules)[i].AccountIDs = keptAccounts
+			}
+		}
+	}
+	return nil
+}
+
 // applyUpdateInputForScope 将更新请求的字段应用到渠道实体上，并按租户作用域校验名称唯一性。
 func (s *ChannelService) applyUpdateInputForScope(ctx context.Context, channel *Channel, input *UpdateChannelInput, subsiteID *int64) error {
 	if input.Name != "" && input.Name != channel.Name {
@@ -1411,6 +1482,17 @@ func (s *ChannelService) applyUpdateInputForScope(ctx context.Context, channel *
 			return err
 		}
 		channel.DomesticCNYExchangeRate = clonePricingFloat64(input.DomesticCNYExchangeRate)
+	}
+	if input.GroupIDs == nil || input.AccountStatsPricingRules == nil {
+		if err := s.pruneDeletedPreservedChannelBindings(
+			ctx,
+			input.GroupIDs == nil,
+			input.AccountStatsPricingRules == nil,
+			&channel.GroupIDs,
+			&channel.AccountStatsPricingRules,
+		); err != nil {
+			return err
+		}
 	}
 	// Validate tenant ownership BEFORE checking group conflicts in other channels so
 	// cross-tenant group IDs always fail with ErrSubsiteSelfOperatedIsolation (403)
@@ -1865,6 +1947,9 @@ func (s *ChannelService) DuplicateChannel(ctx context.Context, id int64, subsite
 	}
 	dup.normalizeBillingModelSource()
 
+	if err := s.pruneDeletedPreservedChannelBindings(ctx, false, true, nil, &dup.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
 	if err := s.validateChannelTenantBindings(ctx, dup.SubsiteID, dup.GroupIDs, dup.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}

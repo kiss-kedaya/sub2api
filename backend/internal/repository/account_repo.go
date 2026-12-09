@@ -1564,6 +1564,27 @@ func (r *accountRepository) updateCredentialsAtRest(ctx context.Context, id int6
 	invalidateModelAvailabilityCachesAfterCommit(baseCtx)
 	return nil
 }
+func cleanupChannelBindingsForDeletedAccount(ctx context.Context, exec sqlExecutor, isPostgres bool, accountID int64) error {
+	if exec == nil || !isPostgres || accountID <= 0 {
+		return nil
+	}
+	hasStatsRules, err := postgresTableExists(ctx, exec, "channel_account_stats_pricing_rules")
+	if err != nil {
+		return err
+	}
+	if !hasStatsRules {
+		return nil
+	}
+	_, err = exec.ExecContext(
+		ctx,
+		`UPDATE channel_account_stats_pricing_rules
+		 SET account_ids = array_remove(account_ids, $1), updated_at = NOW()
+		 WHERE $1 = ANY(account_ids)`,
+		accountID,
+	)
+	return err
+}
+
 func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.Delete(ctx, id)
@@ -1591,6 +1612,9 @@ func (r *accountRepository) Delete(ctx context.Context, id int64) error {
 		return err
 	}
 	if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil {
+		return err
+	}
+	if err := cleanupChannelBindingsForDeletedAccount(ctx, txClient, isEntPostgresClient(r.client), id); err != nil {
 		return err
 	}
 	if _, err := txClient.Account.Delete().Where(dbaccount.IDEQ(id)).Exec(ctx); err != nil {
@@ -4771,6 +4795,11 @@ func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []
 
 	for _, ag := range entriesByAccount {
 		groupSvc := groupMap[ag.GroupID]
+		// Skip dangling account_groups rows whose target group has been soft-deleted
+		// so read APIs never leak deleted group_ids back into edit forms.
+		if groupSvc == nil {
+			continue
+		}
 		agSvc := service.AccountGroup{
 			AccountID: ag.AccountID,
 			GroupID:   ag.GroupID,
@@ -4780,9 +4809,7 @@ func (r *accountRepository) loadAccountGroups(ctx context.Context, accountIDs []
 		}
 		accountGroupsByAccount[ag.AccountID] = append(accountGroupsByAccount[ag.AccountID], agSvc)
 		groupIDsByAccount[ag.AccountID] = append(groupIDsByAccount[ag.AccountID], ag.GroupID)
-		if groupSvc != nil {
-			groupsByAccount[ag.AccountID] = append(groupsByAccount[ag.AccountID], groupSvc)
-		}
+		groupsByAccount[ag.AccountID] = append(groupsByAccount[ag.AccountID], groupSvc)
 	}
 
 	return groupsByAccount, groupIDsByAccount, accountGroupsByAccount, nil
@@ -5420,6 +5447,35 @@ func (r *accountRepository) ListBySubsiteID(ctx context.Context, subsiteID int64
 	})
 }
 
+func filterAccountGroupsForSubsite(acc *service.Account, subsiteID int64) {
+	if acc == nil || subsiteID <= 0 {
+		return
+	}
+	if len(acc.Groups) > 0 {
+		ownedGroups := make([]*service.Group, 0, len(acc.Groups))
+		for _, g := range acc.Groups {
+			if g != nil && g.SubsiteID != nil && *g.SubsiteID == subsiteID {
+				ownedGroups = append(ownedGroups, g)
+			}
+		}
+		acc.Groups = ownedGroups
+	}
+	if len(acc.AccountGroups) > 0 {
+		ownedAGs := make([]service.AccountGroup, 0, len(acc.AccountGroups))
+		ownedGIDs := make([]int64, 0, len(acc.AccountGroups))
+		for _, ag := range acc.AccountGroups {
+			if ag.Group != nil && ag.Group.SubsiteID != nil && *ag.Group.SubsiteID == subsiteID {
+				ownedAGs = append(ownedAGs, ag)
+				ownedGIDs = append(ownedGIDs, ag.GroupID)
+			}
+		}
+		acc.AccountGroups = ownedAGs
+		acc.GroupIDs = ownedGIDs
+	} else {
+		acc.GroupIDs = nil
+	}
+}
+
 func (r *accountRepository) ListBySubsiteIDWithFilters(ctx context.Context, subsiteID int64, params pagination.PaginationParams, filter service.SubsiteAccountListFilter) ([]service.Account, *pagination.PaginationResult, error) {
 	if subsiteID <= 0 {
 		return []service.Account{}, paginationResultFromTotal(0, params), nil
@@ -5430,15 +5486,24 @@ func (r *accountRepository) ListBySubsiteIDWithFilters(ctx context.Context, subs
 	q := r.accountListFilteredBaseQuery(filter.Platform, filter.AccountType, filter.Status, filter.Search, 0, "").
 		Where(dbaccount.SubsiteIDEQ(subsiteID))
 	if filter.GroupID == service.AccountListGroupUngrouped {
-		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))
+		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroupsWith(
+			dbaccountgroup.HasGroupWith(dbgroup.SubsiteIDEQ(subsiteID), dbgroup.DeletedAtIsNil()),
+		)))
 	} else if filter.GroupID > 0 {
 		q = q.Where(dbaccount.HasAccountGroupsWith(
 			dbaccountgroup.GroupIDEQ(filter.GroupID),
-			dbaccountgroup.HasGroupWith(dbgroup.SubsiteIDEQ(subsiteID)),
+			dbaccountgroup.HasGroupWith(dbgroup.SubsiteIDEQ(subsiteID), dbgroup.DeletedAtIsNil()),
 		))
 	}
 	q = r.applyAccountUpstreamHostFilter(ctx, q)
-	return r.listSubsiteScopedAccounts(ctx, q, params, filter.Search)
+	outAccounts, pageRes, err := r.listSubsiteScopedAccounts(ctx, q, params, filter.Search)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range outAccounts {
+		filterAccountGroupsForSubsite(&outAccounts[i], subsiteID)
+	}
+	return outAccounts, pageRes, nil
 }
 
 func (r *accountRepository) ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {
@@ -5471,26 +5536,12 @@ func (r *accountRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID
 		return nil, err
 	}
 	if groups, ok := groupsByAccount[out.ID]; ok {
-		ownedGroups := make([]*service.Group, 0, len(groups))
-		for _, g := range groups {
-			if g != nil && g.SubsiteID != nil && *g.SubsiteID == subsiteID {
-				ownedGroups = append(ownedGroups, g)
-			}
-		}
-		out.Groups = ownedGroups
+		out.Groups = groups
 	}
 	if ags, ok := accountGroupsByAccount[out.ID]; ok {
-		ownedAGs := make([]service.AccountGroup, 0, len(ags))
-		ownedGIDs := make([]int64, 0, len(ags))
-		for _, ag := range ags {
-			if ag.Group != nil && ag.Group.SubsiteID != nil && *ag.Group.SubsiteID == subsiteID {
-				ownedAGs = append(ownedAGs, ag)
-				ownedGIDs = append(ownedGIDs, ag.GroupID)
-			}
-		}
-		out.AccountGroups = ownedAGs
-		out.GroupIDs = ownedGIDs
+		out.AccountGroups = ags
 	}
+	filterAccountGroupsForSubsite(out, subsiteID)
 	return out, nil
 }
 
@@ -5578,6 +5629,9 @@ func (r *accountRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID
 				return nil, err
 			}
 			if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil && !isMissingRelationError(err) {
+				return nil, err
+			}
+			if err := cleanupChannelBindingsForDeletedAccount(ctx, txClient, isEntPostgresClient(r.client), id); err != nil {
 				return nil, err
 			}
 			if _, err := txClient.Account.Delete().Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {

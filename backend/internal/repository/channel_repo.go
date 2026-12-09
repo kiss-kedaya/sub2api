@@ -496,8 +496,11 @@ func (r *channelRepository) listAllWithMode(ctx context.Context, parallel bool) 
 // batchLoadGroupIDs 批量加载多个渠道的分组 ID
 func (r *channelRepository) batchLoadGroupIDs(ctx context.Context, channelIDs []int64) (map[int64][]int64, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT channel_id, group_id FROM channel_groups
-		 WHERE channel_id = ANY($1) ORDER BY channel_id, group_id`,
+		`SELECT cg.channel_id, cg.group_id
+		 FROM channel_groups cg
+		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 WHERE cg.channel_id = ANY($1)
+		 ORDER BY cg.channel_id, cg.group_id`,
 		pq.Array(channelIDs),
 	)
 	if err != nil {
@@ -572,7 +575,11 @@ func (r *channelRepository) ExistsByNameInScope(ctx context.Context, subsiteID *
 
 func (r *channelRepository) GetGroupIDs(ctx context.Context, channelID int64) ([]int64, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT group_id FROM channel_groups WHERE channel_id = $1 ORDER BY group_id`, channelID,
+		`SELECT cg.group_id
+		 FROM channel_groups cg
+		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 WHERE cg.channel_id = $1
+		 ORDER BY cg.group_id`, channelID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("get group ids: %w", err)
@@ -600,7 +607,10 @@ func (r *channelRepository) SetGroupIDs(ctx context.Context, channelID int64, gr
 func (r *channelRepository) GetChannelIDByGroupID(ctx context.Context, groupID int64) (int64, error) {
 	var channelID int64
 	err := r.db.QueryRowContext(ctx,
-		`SELECT channel_id FROM channel_groups WHERE group_id = $1`, groupID,
+		`SELECT cg.channel_id
+		 FROM channel_groups cg
+		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 WHERE cg.group_id = $1`, groupID,
 	).Scan(&channelID)
 	if err == sql.ErrNoRows {
 		return 0, nil
@@ -613,7 +623,10 @@ func (r *channelRepository) GetGroupsInOtherChannels(ctx context.Context, channe
 		return nil, nil
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT group_id FROM channel_groups WHERE group_id = ANY($1) AND channel_id != $2`,
+		`SELECT cg.group_id
+		 FROM channel_groups cg
+		 JOIN groups g ON g.id = cg.group_id AND g.deleted_at IS NULL
+		 WHERE cg.group_id = ANY($1) AND cg.channel_id != $2`,
 		pq.Array(groupIDs), channelID,
 	)
 	if err != nil {

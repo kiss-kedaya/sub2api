@@ -288,6 +288,11 @@ type SubsiteSelfOperatedBatchGroupRepository interface {
 	BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action, fundingMode string) (*SubsiteBatchUpdateResult, error)
 }
 
+// SubsiteSelfOperatedDeleteGroupRepository atomically cascades join-table cleanup and soft-deletes an owned self-operated group.
+type SubsiteSelfOperatedDeleteGroupRepository interface {
+	DeleteForSubsite(ctx context.Context, id, subsiteID int64) error
+}
+
 // SubsiteAccountListFilter captures optional read filters for subsite self-operated account queries.
 type SubsiteAccountListFilter struct {
 	Platform     string

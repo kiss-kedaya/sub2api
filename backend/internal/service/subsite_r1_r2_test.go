@@ -1595,3 +1595,90 @@ func (r *r1r2UserSubRepo) ListActiveByUserID(_ context.Context, _ int64) ([]User
 }
 
 func r1r2PtrStr(s string) *string { return &s }
+
+type r1r2DeleteForSubsiteGroupRepo struct {
+	*r1r2GroupRepo
+	deletedForSubsite []struct {
+		groupID   int64
+		subsiteID int64
+	}
+}
+
+func (r *r1r2DeleteForSubsiteGroupRepo) DeleteForSubsite(_ context.Context, id, subsiteID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.groups[id]
+	if !ok || g.SubsiteID == nil || *g.SubsiteID != subsiteID {
+		return ErrGroupNotFound
+	}
+	delete(r.groups, id)
+	delete(r.groupAccts, id)
+	r.deletedForSubsite = append(r.deletedForSubsite, struct {
+		groupID   int64
+		subsiteID int64
+	}{groupID: id, subsiteID: subsiteID})
+	return nil
+}
+
+func TestSubsiteSelfOperatedDeleteGroup_CleansAccountBindingsAndPreservesIsolation(t *testing.T) {
+	ctx := context.Background()
+	sub10 := &Subsite{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive}
+	sub20 := &Subsite{ID: 20, OwnerUserID: 2, Status: SubsiteStatusActive}
+
+	baseGrpRepo := newR1R2GroupRepo()
+	grpRepo := &r1r2DeleteForSubsiteGroupRepo{r1r2GroupRepo: baseGrpRepo}
+	accRepo := newR1R2AccountRepo()
+	subRepo := newR1R2SubsiteRepo()
+	subRepo.subsites[10] = sub10
+	subRepo.subsites[20] = sub20
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(accRepo, grpRepo, nil)
+
+	mainGrp := &Group{Name: "main-openai", Platform: PlatformOpenAI, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1}
+	require.NoError(t, grpRepo.Create(ctx, mainGrp))
+	grp10Old, err := consoleSvc.CreateOwnerSelfOperatedGroup(ctx, sub10, SubsiteSelfOperatedGroupCreateInput{
+		Name: "sub10-old", Platform: PlatformOpenAI, RateMultiplier: 1, SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
+	})
+	require.NoError(t, err)
+	grp10Live, err := consoleSvc.CreateOwnerSelfOperatedGroup(ctx, sub10, SubsiteSelfOperatedGroupCreateInput{
+		Name: "sub10-live", Platform: PlatformOpenAI, RateMultiplier: 1, SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
+	})
+	require.NoError(t, err)
+	grp20, err := consoleSvc.CreateOwnerSelfOperatedGroup(ctx, sub20, SubsiteSelfOperatedGroupCreateInput{
+		Name: "sub20-other", Platform: PlatformOpenAI, RateMultiplier: 1, SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
+	})
+	require.NoError(t, err)
+
+	acc, err := consoleSvc.CreateOwnerSelfOperatedAccount(ctx, sub10, 1, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "sub10-acc",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak-del"},
+		GroupIDs:    []int64{grp10Old.ID, grp10Live.ID},
+	})
+	require.NoError(t, err)
+	require.NoError(t, grpRepo.BindAccountsToGroup(ctx, grp10Old.ID, []int64{acc.ID}))
+
+	// Deleting grp10Old must invoke scoped cascade delete (DeleteForSubsite), not bare Delete.
+	require.NoError(t, consoleSvc.DeleteOwnerSelfOperatedGroup(ctx, sub10, grp10Old.ID))
+	require.Len(t, grpRepo.deletedForSubsite, 1)
+	require.Equal(t, grp10Old.ID, grpRepo.deletedForSubsite[0].groupID)
+	require.Equal(t, sub10.ID, grpRepo.deletedForSubsite[0].subsiteID)
+	require.Empty(t, grpRepo.groupAccts[grp10Old.ID])
+
+	// Updating the account with its remaining owned live group succeeds cleanly.
+	updated, err := consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, acc.ID, SubsiteSelfOperatedAccountUpdateInput{
+		GroupIDs: &[]int64{grp10Live.ID},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int64{grp10Live.ID}, updated.GroupIDs)
+
+	// Explicitly submitting deleted, main-site, or foreign-subsite group IDs still fails closed.
+	for _, badID := range []int64{grp10Old.ID, mainGrp.ID, grp20.ID} {
+		_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, sub10, acc.ID, SubsiteSelfOperatedAccountUpdateInput{
+			GroupIDs: &[]int64{badID},
+		})
+		require.ErrorIs(t, err, ErrSubsiteSelfOperatedIsolation, "bad group_id=%d must be rejected", badID)
+	}
+}

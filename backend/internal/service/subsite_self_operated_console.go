@@ -2102,6 +2102,16 @@ func (s *SubsiteConsoleService) BindOwnerSelfOperatedGroupAccounts(
 	return unique, nil
 }
 
+func (s *SubsiteConsoleService) deleteOwnedSelfOperatedGroup(ctx context.Context, subsiteID, groupID int64) error {
+	if delRepo, ok := s.groupRepo.(SubsiteSelfOperatedDeleteGroupRepository); ok && delRepo != nil {
+		return delRepo.DeleteForSubsite(ctx, groupID, subsiteID)
+	}
+	if _, err := s.groupRepo.DeleteAccountGroupsByGroupID(ctx, groupID); err != nil {
+		return fmt.Errorf("clear self-operated group accounts: %w", err)
+	}
+	return s.groupRepo.Delete(ctx, groupID)
+}
+
 func (s *SubsiteConsoleService) DeleteOwnerSelfOperatedGroup(ctx context.Context, subsite *Subsite, groupID int64) error {
 	if s == nil || s.groupRepo == nil || subsite == nil {
 		return ErrServiceUnavailable
@@ -2109,7 +2119,7 @@ func (s *SubsiteConsoleService) DeleteOwnerSelfOperatedGroup(ctx context.Context
 	if _, err := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, groupID); err != nil {
 		return err
 	}
-	if err := s.groupRepo.Delete(ctx, groupID); err != nil {
+	if err := s.deleteOwnedSelfOperatedGroup(ctx, subsite.ID, groupID); err != nil {
 		return err
 	}
 	s.notifySelfOperatedGroupChanged(ctx, groupID)
@@ -2304,7 +2314,7 @@ func (s *SubsiteConsoleService) BatchOwnerSelfOperatedGroups(
 			grp.SelfOperatedFundingMode = &m
 			opErr = s.groupRepo.Update(ctx, grp)
 		case "delete":
-			opErr = s.groupRepo.Delete(ctx, gid)
+			opErr = s.deleteOwnedSelfOperatedGroup(ctx, subsite.ID, gid)
 		}
 		if opErr != nil {
 			res.FailedCount++
