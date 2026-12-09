@@ -459,6 +459,8 @@ export default {
     rateRangeHint: 'Minimum {floor}x (no upper cap)',
     rateOutOfBounds: 'Must be at least {floor}x',
     spreadPreview: 'Spread: +{delta}x (+{pct}%)',
+    ownerDiscountBadge: 'Wholesale',
+    ownerDiscountModalHint: 'Your wholesale floor is {discountFloor}x (standard floor {baseFloor}x). Markup above {discountFloor}x accrues as spread.',
     imageConfig: {
       title: 'Image Generation Configuration',
       mainEnabledBadge: 'Enabled Upstream',
@@ -681,6 +683,7 @@ export default {
     exclusiveRatesSection: 'Per-User Group Rate',
     exclusiveRatesHint: 'Overrides default group rate (distributable groups require at least platform floor; self-operated groups accept any positive multiplier).',
     exclusiveRateRangeHint: 'Minimum {floor}x (no upper cap)',
+    exclusiveRateWholesaleRangeHint: 'Minimum {floor}x (wholesale discount from standard {baseFloor}x, no upper cap)',
     exclusiveRateSelfOperatedHint: 'Self-operated groups have no platform floor; valid range 0.0001x – 999999x',
     exclusiveRateSelfOperatedInvalid: 'Self-operated group multiplier must be greater than 0 and at most 999999',
     selfOperatedGroupBadge: 'Self-Operated',

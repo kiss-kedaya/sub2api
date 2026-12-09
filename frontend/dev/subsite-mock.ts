@@ -484,12 +484,15 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     .filter((g) => g.subsite_distributable)
     .map((g, idx) => {
       const isImagePlatform = ['openai', 'gemini', 'antigravity', 'grok', 'composite'].includes(g.platform)
+      const baseFloor = g.effective_floor_rate
+      const ownerDiscount = idx === 0 ? Number((baseFloor * 0.9).toFixed(4)) : null
+      const effectiveFloor = ownerDiscount ?? baseFloor
       const baseImageFields = {
         group_allow_image_generation: isImagePlatform,
         group_allow_batch_image_generation: g.platform === 'gemini',
         group_image_rate_independent: false,
         group_image_rate_multiplier: 1,
-        image_floor_rate_multiplier: g.effective_floor_rate,
+        image_floor_rate_multiplier: effectiveFloor,
         group_image_price_1k: isImagePlatform ? 0.134 : null,
         group_image_price_2k: isImagePlatform ? 0.201 : null,
         group_image_price_4k: isImagePlatform ? 0.268 : null,
@@ -506,10 +509,12 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           group_name: g.group_name,
           group_description: platformDesc,
           platform: g.platform,
-          floor_rate_multiplier: g.effective_floor_rate,
+          floor_rate_multiplier: effectiveFloor,
+          base_floor_rate_multiplier: baseFloor,
+          owner_discount_rate_multiplier: ownerDiscount,
           max_rate_multiplier: 0,
-          rate_multiplier: g.effective_floor_rate,
-          effective_image_rate_multiplier: g.effective_floor_rate,
+          rate_multiplier: effectiveFloor,
+          effective_image_rate_multiplier: effectiveFloor,
           enabled: false,
           configured: false,
           display_name: g.group_name,
@@ -520,14 +525,16 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       if (idx === 2) {
         // Configured earlier with markup, manually hidden by owner.
-        const rate = Number((g.effective_floor_rate * 1.2).toFixed(4))
+        const rate = Number((effectiveFloor * 1.2).toFixed(4))
         return {
           ...baseImageFields,
           group_id: g.group_id,
           group_name: g.group_name,
           group_description: platformDesc,
           platform: g.platform,
-          floor_rate_multiplier: g.effective_floor_rate,
+          floor_rate_multiplier: effectiveFloor,
+          base_floor_rate_multiplier: baseFloor,
+          owner_discount_rate_multiplier: ownerDiscount,
           max_rate_multiplier: 0,
           rate_multiplier: rate,
           effective_image_rate_multiplier: rate,
@@ -540,21 +547,23 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           updated_at: at(-2 * DAY),
         }
       }
-      const rate = Number((g.effective_floor_rate * 1.25).toFixed(4))
+      const rate = idx === 0 ? baseFloor : Number((effectiveFloor * 1.25).toFixed(4))
       return {
         ...baseImageFields,
         group_id: g.group_id,
         group_name: g.group_name,
         group_description: platformDesc,
         platform: g.platform,
-        floor_rate_multiplier: g.effective_floor_rate,
+        floor_rate_multiplier: effectiveFloor,
+        base_floor_rate_multiplier: baseFloor,
+        owner_discount_rate_multiplier: ownerDiscount,
         max_rate_multiplier: 0,
         rate_multiplier: rate,
         effective_image_rate_multiplier: rate,
         enabled: true,
         configured: true,
         display_name: g.group_name.replace('演示', '分站通道'),
-        description: idx === 0 ? '本地演示分站分组定价' : '',
+        description: idx === 0 ? '本地演示分站分组定价（站长专属进货价）' : '',
         hide_description: false,
         sort_order: idx + 1,
         updated_at: at(-DAY),

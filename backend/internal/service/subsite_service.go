@@ -678,6 +678,20 @@ type subsiteOwnerAllowedGroupsReader interface {
 	GetUserAllowedGroupIDs(ctx context.Context, userID int64) ([]int64, error)
 }
 
+// subsiteOwnerGroupRatesReader is an optional SubsiteRepository extension
+// that reads a subsite owner's personal group rate multipliers from
+// user_group_rate_multipliers so personal discounts below the platform floor
+// act as the subsite's wholesale cost floor.
+type subsiteOwnerGroupRatesReader interface {
+	GetUserGroupRateMultipliers(ctx context.Context, userID int64) (map[int64]float64, error)
+}
+
+// subsiteUsersGroupRatesBatchReader is an optional SubsiteRepository extension
+// for batch-loading personal user_group_rate_multipliers for multiple subsite owners.
+type subsiteUsersGroupRatesBatchReader interface {
+	ListUsersGroupRateMultipliers(ctx context.Context, userIDs []int64) (map[int64]map[int64]float64, error)
+}
+
 // subsiteExclusiveRevokeRepository is an optional SubsiteRepository extension
 // used when a platform admin revokes an owner's exclusive-group access or flips
 // a distributable group to exclusive so stale subsite configs and owner-managed

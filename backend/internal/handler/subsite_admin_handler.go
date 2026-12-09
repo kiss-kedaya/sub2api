@@ -197,6 +197,8 @@ type subsiteGroupConfigDTO struct {
 	GroupDescription               string     `json:"group_description"`
 	Platform                       string     `json:"platform"`
 	FloorRateMultiplier            float64    `json:"floor_rate_multiplier"`
+	BaseFloorRateMultiplier        float64    `json:"base_floor_rate_multiplier"`
+	OwnerDiscountRateMultiplier    *float64   `json:"owner_discount_rate_multiplier,omitempty"`
 	MaxRateMultiplier              float64    `json:"max_rate_multiplier"`
 	RateMultiplier                 float64    `json:"rate_multiplier"`
 	Enabled                        bool       `json:"enabled"`
@@ -457,6 +459,8 @@ func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfig
 		GroupDescription:               v.GroupDescription,
 		Platform:                       v.Platform,
 		FloorRateMultiplier:            v.FloorRateMultiplier,
+		BaseFloorRateMultiplier:        v.BaseFloorRateMultiplier,
+		OwnerDiscountRateMultiplier:    v.OwnerDiscountRateMultiplier,
 		MaxRateMultiplier:              v.MaxRateMultiplier,
 		RateMultiplier:                 v.RateMultiplier,
 		Enabled:                        v.Enabled,
@@ -942,6 +946,8 @@ func (h *SubsiteAdminHandler) ListGroups(c *gin.Context) {
 	if ruleErr != nil {
 		autoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(subsite.GroupAutoSyncRule)
 	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Vary", "Authorization, Cookie")
 	response.Success(c, gin.H{
 		"items":            items,
 		"max_markup_ratio": subsite.MaxMarkupRatio,
@@ -1007,6 +1013,8 @@ func (h *SubsiteAdminHandler) ListAssignableGroups(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Vary", "Authorization, Cookie")
 	response.Success(c, gin.H{
 		"items": views,
 	})
@@ -1151,25 +1159,22 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 		})
 		groupIDs = append(groupIDs, it.GroupID)
 	}
-	if err := h.consoleSvc.BatchUpdateOwnerGroups(c.Request.Context(), subsite, inputs); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	// Record batch audit right after persistence commits, before any response refresh read
-	// so a transient read failure on ListOwnerGroups never drops the audit trail.
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.batch_update", "group", "batch", map[string]any{
-		"updated_count": len(inputs),
-		"group_ids":     groupIDs,
-	}, ip.GetClientIP(c))
-	views, err := h.consoleSvc.ListOwnerGroups(c.Request.Context(), subsite)
+	views, err := h.consoleSvc.BatchUpdateOwnerGroupsWithViews(c.Request.Context(), subsite, inputs)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// Record batch audit right after persistence commits.
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.batch_update", "group", "batch", map[string]any{
+		"updated_count": len(inputs),
+		"group_ids":     groupIDs,
+	}, ip.GetClientIP(c))
 	items := make([]subsiteGroupConfigDTO, 0, len(views))
 	for _, v := range views {
 		items = append(items, toSubsiteGroupConfigDTO(v))
 	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Vary", "Authorization, Cookie")
 	response.Success(c, gin.H{
 		"items":            items,
 		"updated_count":    len(inputs),

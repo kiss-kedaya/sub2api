@@ -306,6 +306,58 @@ func (s *SubsiteService) loadOwnerAllowedGroupsForAutoSync(ctx context.Context, 
 	return nil, nil
 }
 
+func (s *SubsiteService) loadOwnerPersonalGroupRatesForAutoSync(ctx context.Context, ownerUserIDs []int64) (map[int64]map[int64]float64, bool, error) {
+	uniqueOwners := cleanPositiveUniqueIDs(ownerUserIDs)
+	if s == nil || s.repo == nil || len(uniqueOwners) == 0 {
+		return nil, false, nil
+	}
+
+	if batchReader, ok := s.repo.(subsiteUsersGroupRatesBatchReader); ok {
+		rawByOwner, err := batchReader.ListUsersGroupRateMultipliers(ctx, uniqueOwners)
+		if err != nil {
+			slog.Warn("subsite auto-sync: failed to batch-load owner personal group rates; failing closed for retry",
+				"owner_count", len(uniqueOwners), "error", err)
+			return nil, true, err
+		}
+		res := make(map[int64]map[int64]float64, len(uniqueOwners))
+		for _, uid := range uniqueOwners {
+			rawRates := rawByOwner[uid]
+			cleaned := make(map[int64]float64, len(rawRates))
+			for gid, rate := range rawRates {
+				if gid > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0) && rate > 0 {
+					cleaned[gid] = rate
+				}
+			}
+			res[uid] = cleaned
+		}
+		return res, true, nil
+	}
+
+	if reader, ok := s.repo.(subsiteOwnerGroupRatesReader); ok {
+		res := make(map[int64]map[int64]float64, len(uniqueOwners))
+		var lookupErr error
+		for _, uid := range uniqueOwners {
+			rawRates, err := reader.GetUserGroupRateMultipliers(ctx, uid)
+			if err != nil {
+				slog.Warn("subsite auto-sync: failed to load owner personal group rates; skipping owner fail-closed for retry",
+					"owner_user_id", uid, "error", err)
+				lookupErr = errors.Join(lookupErr, err)
+				continue
+			}
+			cleaned := make(map[int64]float64, len(rawRates))
+			for gid, rate := range rawRates {
+				if gid > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0) && rate > 0 {
+					cleaned[gid] = rate
+				}
+			}
+			res[uid] = cleaned
+		}
+		return res, true, lookupErr
+	}
+
+	return nil, false, nil
+}
+
 func (s *SubsiteService) stopAutoSyncRetries() {
 	if s == nil {
 		return
@@ -512,20 +564,34 @@ func (s *SubsiteService) autoSyncDistributableGroupsForSubsiteScope(
 		return 0, eligibleSubsiteIDs, nil
 	}
 
+	ownerIDs := make([]int64, 0, len(eligibleSubsites))
+	for _, sub := range eligibleSubsites {
+		ownerIDs = append(ownerIDs, sub.OwnerUserID)
+	}
+
 	var (
 		ownerAllowedByUser map[int64]map[int64]struct{}
 		allowedLookupErr   error
 	)
 	if hasExclusive {
-		ownerIDs := make([]int64, 0, len(eligibleSubsites))
-		for _, sub := range eligibleSubsites {
-			ownerIDs = append(ownerIDs, sub.OwnerUserID)
-		}
 		ownerAllowedByUser, allowedLookupErr = s.loadOwnerAllowedGroupsForAutoSync(ctx, ownerIDs)
+	}
+
+	ownerRatesByUser, hasOwnerRatesReader, rateLookupErr := s.loadOwnerPersonalGroupRatesForAutoSync(ctx, ownerIDs)
+	if hasOwnerRatesReader && ownerRatesByUser == nil && rateLookupErr != nil {
+		return 0, eligibleSubsiteIDs, errors.Join(rateLookupErr, allowedLookupErr)
 	}
 
 	cfgs := make([]*SubsiteGroupConfig, 0, len(eligibleSubsites)*len(targetGroups))
 	for _, sub := range eligibleSubsites {
+		var ownerRates map[int64]float64
+		if hasOwnerRatesReader {
+			var verified bool
+			ownerRates, verified = ownerRatesByUser[sub.OwnerUserID]
+			if !verified {
+				continue
+			}
+		}
 		rule := sub.GroupAutoSyncRule
 		enabled := rule.Visibility == SubsiteAutoSyncVisibilityShow
 		for _, g := range targetGroups {
@@ -538,7 +604,7 @@ func (s *SubsiteService) autoSyncDistributableGroupsForSubsiteScope(
 					continue
 				}
 			}
-			floor := ComputeSubsiteFloorRate(g.RateMultiplier, g.SubsiteMinRateMultiplier)
+			floor := ComputeSubsiteFloorRateWithOwnerDiscount(g.RateMultiplier, g.SubsiteMinRateMultiplier, ownerPersonalRatePtr(ownerRates, g.ID))
 			cfgs = append(cfgs, &SubsiteGroupConfig{
 				SubsiteID:      sub.ID,
 				GroupID:        g.ID,
@@ -550,18 +616,19 @@ func (s *SubsiteService) autoSyncDistributableGroupsForSubsiteScope(
 			})
 		}
 	}
+	combinedLookupErr := errors.Join(allowedLookupErr, rateLookupErr)
 	if len(cfgs) == 0 {
-		return 0, eligibleSubsiteIDs, allowedLookupErr
+		return 0, eligibleSubsiteIDs, combinedLookupErr
 	}
 
 	inserted, err := autoSyncRepo.InsertGroupConfigsIfAbsent(ctx, cfgs)
 	if err != nil {
-		return 0, eligibleSubsiteIDs, errors.Join(err, allowedLookupErr)
+		return 0, eligibleSubsiteIDs, errors.Join(err, combinedLookupErr)
 	}
 	if inserted > 0 {
 		s.InvalidateCaches(ctx)
 	}
-	return inserted, eligibleSubsiteIDs, allowedLookupErr
+	return inserted, eligibleSubsiteIDs, combinedLookupErr
 }
 
 // AutoSyncSubsiteForOwnerExclusiveGrant syncs newly granted distributable
@@ -623,13 +690,19 @@ func (s *SubsiteService) AutoSyncSubsiteForOwnerExclusiveGrant(ctx context.Conte
 		return 0, allowedLookupErr
 	}
 
+	ownerRatesByUser, hasOwnerRatesReader, rateLookupErr := s.loadOwnerPersonalGroupRatesForAutoSync(ctx, []int64{ownerUserID})
+	if rateLookupErr != nil || (hasOwnerRatesReader && ownerRatesByUser[ownerUserID] == nil) {
+		return 0, rateLookupErr
+	}
+	ownerRates := ownerRatesByUser[ownerUserID]
+
 	enabled := rule.Visibility == SubsiteAutoSyncVisibilityShow
 	cfgs := make([]*SubsiteGroupConfig, 0, len(targetGroups))
 	for _, g := range targetGroups {
 		if _, allowed := ownerAllowedSet[g.ID]; !allowed {
 			continue
 		}
-		floor := ComputeSubsiteFloorRate(g.RateMultiplier, g.SubsiteMinRateMultiplier)
+		floor := ComputeSubsiteFloorRateWithOwnerDiscount(g.RateMultiplier, g.SubsiteMinRateMultiplier, ownerPersonalRatePtr(ownerRates, g.ID))
 		cfgs = append(cfgs, &SubsiteGroupConfig{
 			SubsiteID:      sub.ID,
 			GroupID:        g.ID,
@@ -755,6 +828,11 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 			applyErr = distErr
 			return nil, distErr
 		}
+		ownerRates, rateErr := s.loadOwnerPersonalGroupRates(ctx, subsite)
+		if rateErr != nil {
+			applyErr = rateErr
+			return nil, rateErr
+		}
 		enabled := rule.Visibility == SubsiteAutoSyncVisibilityShow
 		cfgs := make([]*SubsiteGroupConfig, 0, len(distGroups))
 		for _, dg := range distGroups {
@@ -764,7 +842,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 			if strings.EqualFold(strings.TrimSpace(dg.SubscriptionType), SubscriptionTypeSubscription) {
 				continue
 			}
-			floor := ComputeSubsiteFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier)
+			floor := ComputeSubsiteFloorRateWithOwnerDiscount(dg.RateMultiplier, dg.SubsiteMinRateMultiplier, ownerPersonalRatePtr(ownerRates, dg.ID))
 			cfgs = append(cfgs, &SubsiteGroupConfig{
 				SubsiteID:      subsite.ID,
 				GroupID:        dg.ID,

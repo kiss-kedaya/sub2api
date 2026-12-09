@@ -26,13 +26,15 @@ type subsiteSelfOperatedGroupIDsReader interface {
 // cachedSubsitePricingSnapshot holds the immutable in-memory pricing state for
 // one subsite so hot-path rate resolution requires zero PostgreSQL round trips.
 type cachedSubsitePricingSnapshot struct {
-	found                bool
-	subsite              *Subsite
-	groupConfigs         map[int64]SubsiteGroupConfig
-	userRates            map[string]float64 // "userID:groupID" -> multiplier
-	ownerAllowedSet      map[int64]struct{} // owner's user_allowed_groups for exclusive-group distribution gate
-	ownerAllowedKnown    bool
-	selfOperatedGroupIDs map[int64]struct{} // active self-operated groups owned by this subsite
+	found                         bool
+	subsite                       *Subsite
+	groupConfigs                  map[int64]SubsiteGroupConfig
+	userRates                     map[string]float64 // "userID:groupID" -> multiplier
+	ownerAllowedSet               map[int64]struct{} // owner's user_allowed_groups for exclusive-group distribution gate
+	ownerAllowedKnown             bool
+	ownerPersonalRates            map[int64]float64  // owner's user_group_rate_multipliers for discount-only wholesale floor
+	ownerPersonalRatesUnavailable bool               // true when GetUserGroupRateMultipliers failed; snapshot stays uncached and spread is suppressed
+	selfOperatedGroupIDs          map[int64]struct{} // active self-operated groups owned by this subsite
 }
 
 type cachedUserSubsiteEntry struct {
@@ -116,6 +118,41 @@ func ComputeSubsiteFloorRate(groupDefault float64, subsiteMinRate *float64) floa
 	return floor
 }
 
+// ComputeSubsiteFloorRateWithOwnerDiscount returns the subsite's effective wholesale
+// cost floor after applying a subsite owner's personal group rate discount.
+// Discount-only invariant: an ownerPersonalRate strictly in (0, baseFloor) lowers
+// the wholesale floor; values <= 0, NaN/Inf, or >= baseFloor NEVER raise the floor.
+func ComputeSubsiteFloorRateWithOwnerDiscount(groupDefault float64, subsiteMinRate *float64, ownerPersonalRate *float64) float64 {
+	baseFloor := ComputeSubsiteFloorRate(groupDefault, subsiteMinRate)
+	if ownerPersonalRate != nil && !math.IsNaN(*ownerPersonalRate) && !math.IsInf(*ownerPersonalRate, 0) &&
+		*ownerPersonalRate > 0 && *ownerPersonalRate < baseFloor {
+		return *ownerPersonalRate
+	}
+	return baseFloor
+}
+
+func ownerPersonalRatePtr(rates map[int64]float64, groupID int64) *float64 {
+	if len(rates) == 0 || groupID <= 0 {
+		return nil
+	}
+	v, ok := rates[groupID]
+	if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return nil
+	}
+	return &v
+}
+
+func activeOwnerDiscountRate(baseFloor float64, ownerPersonalRate *float64) *float64 {
+	if ownerPersonalRate == nil || math.IsNaN(*ownerPersonalRate) || math.IsInf(*ownerPersonalRate, 0) {
+		return nil
+	}
+	if *ownerPersonalRate > 0 && *ownerPersonalRate < baseFloor {
+		v := *ownerPersonalRate
+		return &v
+	}
+	return nil
+}
+
 // ComputeSubsiteImageFloorRate returns the platform wholesale floor multiplier
 // for image generation on a distributable main-site group.
 // When imageRateIndependent is true, the group's independent image_rate_multiplier
@@ -126,6 +163,26 @@ func ComputeSubsiteImageFloorRate(
 	imageRateIndependent bool,
 	groupImageRateMultiplier float64,
 ) float64 {
+	return ComputeSubsiteImageFloorRateWithOwnerDiscount(
+		groupRateMultiplier,
+		subsiteMinRate,
+		nil,
+		imageRateIndependent,
+		groupImageRateMultiplier,
+	)
+}
+
+// ComputeSubsiteImageFloorRateWithOwnerDiscount returns the wholesale image floor
+// multiplier for a distributable main-site group. When imageRateIndependent is
+// false, it inherits the owner's discounted wholesale floor; when
+// imageRateIndependent is true, groupImageRateMultiplier remains authoritative.
+func ComputeSubsiteImageFloorRateWithOwnerDiscount(
+	groupRateMultiplier float64,
+	subsiteMinRate *float64,
+	ownerPersonalRate *float64,
+	imageRateIndependent bool,
+	groupImageRateMultiplier float64,
+) float64 {
 	if imageRateIndependent {
 		floor := groupImageRateMultiplier
 		if math.IsNaN(floor) || math.IsInf(floor, 0) || floor < 0 {
@@ -133,7 +190,7 @@ func ComputeSubsiteImageFloorRate(
 		}
 		return floor
 	}
-	return ComputeSubsiteFloorRate(groupRateMultiplier, subsiteMinRate)
+	return ComputeSubsiteFloorRateWithOwnerDiscount(groupRateMultiplier, subsiteMinRate, ownerPersonalRate)
 }
 
 // ComputeSubsiteEffectiveRate ensures configuredRate never drops below floorRate.
@@ -305,11 +362,15 @@ func (s *SubsiteService) GetOwnedSubsiteIDCached(ctx context.Context, ownerUserI
 	return cloneInt64Pointer(entry.subsiteID), nil
 }
 
+func (s *SubsiteService) pricingSnapshotCacheKeyForGen(gen uint64, subsiteID int64) string {
+	return fmt.Sprintf("pricing:%d:%d", gen, subsiteID)
+}
+
 func (s *SubsiteService) getPricingSnapshotCachedOnly(subsiteID int64) (*cachedSubsitePricingSnapshot, bool) {
 	if s == nil || s.pricingCache == nil || subsiteID <= 0 {
 		return nil, false
 	}
-	cached, hit := s.pricingCache.Get(fmt.Sprintf("pricing:%d", subsiteID))
+	cached, hit := s.pricingCache.Get(s.pricingSnapshotCacheKeyForGen(s.pricingCacheGen.Load(), subsiteID))
 	if !hit {
 		return nil, false
 	}
@@ -327,9 +388,9 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 	if snap, hit := s.getPricingSnapshotCachedOnly(subsiteID); hit {
 		return snap, nil
 	}
-	cacheKey := fmt.Sprintf("pricing:%d", subsiteID)
+	gen := s.pricingCacheGen.Load()
+	cacheKey := s.pricingSnapshotCacheKeyForGen(gen, subsiteID)
 	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
-		gen := s.pricingCacheGen.Load()
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		sub, subErr := s.repo.GetSubsiteByID(sfCtx, subsiteID)
@@ -374,6 +435,28 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 			ownerAllowedKnown = true
 		}
 
+		var ownerPersonalRates map[int64]float64
+		ownerPersonalRatesUnavailable := false
+		if rateReader, ok := s.repo.(subsiteOwnerGroupRatesReader); ok {
+			rawRates, ownerRateErr := rateReader.GetUserGroupRateMultipliers(sfCtx, sub.OwnerUserID)
+			if ownerRateErr != nil {
+				// Keep healthy subsite/group/user/allowlist config so retail pricing,
+				// disabled-group authorization, and frozen-rate settlement never regress;
+				// mark wholesale discount unavailable so spread is never computed from an
+				// unverified floor and skip caching this degraded snapshot.
+				ownerPersonalRatesUnavailable = true
+				slog.Warn("subsite pricing snapshot failed to load owner personal group rates; preserving configured retail without unverified spread",
+					"subsite_id", subsiteID, "owner_user_id", sub.OwnerUserID, "error", ownerRateErr)
+			} else if len(rawRates) > 0 {
+				ownerPersonalRates = make(map[int64]float64, len(rawRates))
+				for gid, rate := range rawRates {
+					if gid > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0) && rate > 0 {
+						ownerPersonalRates[gid] = rate
+					}
+				}
+			}
+		}
+
 		var selfOperatedGroupIDs map[int64]struct{}
 		selfOperatedKnown := true
 		if selfReader, ok := s.repo.(subsiteSelfOperatedGroupIDsReader); ok {
@@ -402,15 +485,17 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 		}
 		subCopy := *sub
 		snap := &cachedSubsitePricingSnapshot{
-			found:                true,
-			subsite:              &subCopy,
-			groupConfigs:         cfgMap,
-			userRates:            uMap,
-			ownerAllowedSet:      ownerAllowedSet,
-			ownerAllowedKnown:    ownerAllowedKnown,
-			selfOperatedGroupIDs: selfOperatedGroupIDs,
+			found:                         true,
+			subsite:                       &subCopy,
+			groupConfigs:                  cfgMap,
+			userRates:                     uMap,
+			ownerAllowedSet:               ownerAllowedSet,
+			ownerAllowedKnown:             ownerAllowedKnown,
+			ownerPersonalRates:            ownerPersonalRates,
+			ownerPersonalRatesUnavailable: ownerPersonalRatesUnavailable,
+			selfOperatedGroupIDs:          selfOperatedGroupIDs,
 		}
-		if s.pricingCache != nil && s.pricingCacheGen.Load() == gen && selfOperatedKnown {
+		if s.pricingCache != nil && s.pricingCacheGen.Load() == gen && selfOperatedKnown && !ownerPersonalRatesUnavailable {
 			s.pricingCache.Set(cacheKey, snap, subsitePricingCachePositiveTTL)
 		}
 		return snap, nil
@@ -588,13 +673,18 @@ func evaluateSubsiteRate(
 		distributable = false
 		minRate = nil
 	}
-	floorRate := ComputeSubsiteFloorRate(effectiveGroupDefault, minRate)
+	baseFloorRate := ComputeSubsiteFloorRate(effectiveGroupDefault, minRate)
+	var ownerPersonalRate *float64
+	if distributable {
+		ownerPersonalRate = ownerPersonalRatePtr(snap.ownerPersonalRates, groupID)
+	}
+	floorRate := ComputeSubsiteFloorRateWithOwnerDiscount(effectiveGroupDefault, minRate, ownerPersonalRate)
 	fallbackStandardRate := effectiveGroupDefault
 	if math.IsNaN(fallbackStandardRate) || math.IsInf(fallbackStandardRate, 0) || fallbackStandardRate < 0 {
 		fallbackStandardRate = 0
 	}
-	if floorRate > fallbackStandardRate {
-		fallbackStandardRate = floorRate
+	if baseFloorRate > fallbackStandardRate {
+		fallbackStandardRate = baseFloorRate
 	}
 
 	// Suspended / pending subsites or non-distributable groups never receive discounted
@@ -647,7 +737,7 @@ func evaluateSubsiteRate(
 		FloorRate:         floorRate,
 		SubsiteID:         &sid,
 		SubsiteStatus:     sub.Status,
-		EligibleForSpread: effectiveRate > floorRate,
+		EligibleForSpread: !snap.ownerPersonalRatesUnavailable && effectiveRate > floorRate,
 		FreezeDays:        sub.CommissionFreezeDays,
 	}
 }
@@ -749,7 +839,11 @@ func evaluateSubsiteImageConfig(
 		allowImage = false
 	}
 
-	imageFloor := ComputeSubsiteImageFloorRate(groupRate, minRate, imgIndependent, groupImgRate)
+	var ownerPersonalRate *float64
+	if distributable && sub.Status == SubsiteStatusActive && hasCfg && gCfg.Enabled && !snap.ownerPersonalRatesUnavailable {
+		ownerPersonalRate = ownerPersonalRatePtr(snap.ownerPersonalRates, groupID)
+	}
+	imageFloor := ComputeSubsiteImageFloorRateWithOwnerDiscount(groupRate, minRate, ownerPersonalRate, imgIndependent, groupImgRate)
 	res := SubsiteImageResolution{
 		Applied:              true,
 		AllowImageGeneration: allowImage,
@@ -769,7 +863,7 @@ func evaluateSubsiteImageConfig(
 		effRate := ComputeSubsiteEffectiveRate(imageFloor, *gCfg.ImageRateMultiplier, 0)
 		res.HasCustomImageRate = true
 		res.EffectiveImageRate = effRate
-		res.EligibleForSpread = effRate > imageFloor && imageFloor > 0
+		res.EligibleForSpread = (imgIndependent || !snap.ownerPersonalRatesUnavailable) && effRate > imageFloor && imageFloor > 0
 	}
 	return res
 }
