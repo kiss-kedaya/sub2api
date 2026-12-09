@@ -1230,8 +1230,6 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			if cc5m.Exists() || cc1h.Exists() {
 				usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
 				usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
-				usage.cacheCreation5mTokensZero = cc5m.Exists() && cc5m.Type != gjson.Null && usage.CacheCreation5mTokens == 0
-				usage.cacheCreation1hTokensZero = cc1h.Exists() && cc1h.Type != gjson.Null && usage.CacheCreation1hTokens == 0
 			}
 			mergeAnthropicWebSearchRequests(usage, msgUsage)
 		}
@@ -1262,8 +1260,6 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 				if val == 0 && !topUsage.Get("cache_creation").IsObject() {
 					usage.CacheCreation5mTokens = 0
 					usage.CacheCreation1hTokens = 0
-					usage.cacheCreation5mTokensZero = false
-					usage.cacheCreation1hTokensZero = false
 				}
 			}
 			if v := topUsage.Get("cache_read_input_tokens"); v.Exists() && v.Type != gjson.Null {
@@ -1272,13 +1268,11 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 
 			cc5m := topUsage.Get("cache_creation.ephemeral_5m_input_tokens")
 			cc1h := topUsage.Get("cache_creation.ephemeral_1h_input_tokens")
-			if cc5m.Exists() && cc5m.Type != gjson.Null {
+			if cc5m.Exists() {
 				usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
-				usage.cacheCreation5mTokensZero = usage.CacheCreation5mTokens == 0
 			}
-			if cc1h.Exists() && cc1h.Type != gjson.Null {
+			if cc1h.Exists() {
 				usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
-				usage.cacheCreation1hTokensZero = usage.CacheCreation1hTokens == 0
 			}
 			mergeAnthropicWebSearchRequests(usage, topUsage)
 		}
@@ -1491,17 +1485,11 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 	usage.CacheCreationInputTokens = clampNonNegativeInt(int(usageNode.Get("cache_creation_input_tokens").Int()))
 	usage.CacheReadInputTokens = clampNonNegativeInt(int(usageNode.Get("cache_read_input_tokens").Int()))
 
-	cc5mNode := usageNode.Get("cache_creation.ephemeral_5m_input_tokens")
-	cc1hNode := usageNode.Get("cache_creation.ephemeral_1h_input_tokens")
-	cc5m := clampNonNegativeInt(int(cc5mNode.Int()))
-	cc1h := clampNonNegativeInt(int(cc1hNode.Int()))
-	if cc5mNode.Exists() && cc5mNode.Type != gjson.Null {
+	cc5m := clampNonNegativeInt(int(usageNode.Get("cache_creation.ephemeral_5m_input_tokens").Int()))
+	cc1h := clampNonNegativeInt(int(usageNode.Get("cache_creation.ephemeral_1h_input_tokens").Int()))
+	if cc5m > 0 || cc1h > 0 {
 		usage.CacheCreation5mTokens = cc5m
-		usage.cacheCreation5mTokensZero = cc5m == 0
-	}
-	if cc1hNode.Exists() && cc1hNode.Type != gjson.Null {
 		usage.CacheCreation1hTokens = cc1h
-		usage.cacheCreation1hTokensZero = cc1h == 0
 	}
 	if usage.CacheCreationInputTokens == 0 && (cc5m > 0 || cc1h > 0) {
 		usage.CacheCreationInputTokens = cc5m + cc1h

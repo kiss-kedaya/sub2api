@@ -439,8 +439,104 @@ func TestKimiResponsesViaNativeAnthropicMapsTTLAndMirrorsMSHHeaders(t *testing.T
 			require.Equal(t, 0, res.Usage.CacheCreation5mTokens)
 			require.Equal(t, 0, res.Usage.CacheCreation1hTokens)
 			require.NotContains(t, rec.Body.String(), `"ephemeral_1h_input_tokens":600`)
+			if !clientStream {
+				require.Equal(t, "0", rec.Header().Get(mshCacheWrite5mHeader))
+				require.Equal(t, "0", rec.Header().Get(mshCacheWrite1hHeader))
+			}
 		}
 	})
+}
+
+func TestKimiResponsesStreamingBodySplitBeatsMSHHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	sseBody := strings.Join([]string{
+		`event: response.in_progress`,
+		`data: {"type":"response.in_progress","response":{"id":"resp_split_1","status":"in_progress","usage":{"input_tokens":1000,"input_tokens_details":{"cache_write_tokens":100},"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":0}}}}`,
+		``,
+		`event: response.output_text.delta`,
+		`data: {"type":"response.output_text.delta","delta":"ok"}`,
+		``,
+		`event: response.completed`,
+		`data: {"type":"response.completed","response":{"id":"resp_split_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1000,"input_tokens_details":{"cache_write_tokens":100},"output_tokens":5,"total_tokens":1005}}}`,
+		``,
+	}, "\n") + "\n"
+
+	for _, passthrough := range []bool{false, true} {
+		name := "standard"
+		if passthrough {
+			name = "passthrough"
+		}
+		t.Run(name, func(t *testing.T) {
+			respHeaders := mshHeaders("0", "100")
+			respHeaders.Set("Content-Type", "text/event-stream")
+			upstream := &httpUpstreamRecorder{
+				resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     respHeaders,
+					Body:       io.NopCloser(strings.NewReader(sseBody)),
+				},
+			}
+			svc := newKimiGatewayTestService(upstream, config.ResponseHeaderConfig{})
+			account := newKimiTestAccount(APIProtocolAdaptive)
+			if passthrough {
+				account.Extra["openai_passthrough"] = true
+			}
+			reqBody := []byte(`{"model":"kimi-k2.5","stream":true,"input":"hello"}`)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
+			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+
+			res, err := svc.Forward(context.Background(), c, account, reqBody)
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.Equal(t, 100, res.Usage.CacheCreationInputTokens)
+			require.Equal(t, 100, res.Usage.CacheCreation5mTokens)
+			require.Equal(t, 0, res.Usage.CacheCreation1hTokens)
+			require.NotContains(t, rec.Body.String(), `"ephemeral_1h_input_tokens":100`)
+		})
+	}
+}
+
+func TestKimiNativeAnthropicStreamingZeroAggregateNotInflatedByMSHHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	sseBody := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_zero_agg","type":"message","role":"assistant","model":"kimi-k2.5","content":[],"usage":{"input_tokens":50,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n") + "\n"
+
+	respHeaders := mshHeaders("0", "5376")
+	respHeaders.Set("Content-Type", "text/event-stream")
+	upstream := &httpUpstreamRecorder{
+		resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     respHeaders,
+			Body:       io.NopCloser(strings.NewReader(sseBody)),
+		},
+	}
+	svc := newKimiGatewayTestService(upstream, config.ResponseHeaderConfig{})
+	account := newKimiTestAccount(APIProtocolAdaptive)
+	reqBody := []byte(`{"model":"kimi-k2.5","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
+
+	res, err := svc.forwardAnthropicViaNativeAnthropicEndpoint(context.Background(), c, account, reqBody, "")
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, 0, res.Usage.CacheCreationInputTokens)
+	require.Equal(t, 0, res.Usage.CacheCreation5mTokens)
+	require.Equal(t, 0, res.Usage.CacheCreation1hTokens)
+	require.NotContains(t, rec.Body.String(), `"ephemeral_1h_input_tokens":5376`)
 }
 
 func TestKimiResponsesStreamingCyberPolicyKeepsMSHBucketsBeforeSanitization(t *testing.T) {

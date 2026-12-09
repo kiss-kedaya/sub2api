@@ -3054,7 +3054,13 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 					frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				}
 			}
-			if streamCacheBucketsOK && frame.mayContainUsage() {
+			if frame.mayContainUsage() {
+				// Merge upstream frame usage before header injection so explicit
+				// body splits from earlier frames are never replaced by headers.
+				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			}
+			if streamCacheBucketsOK && frame.mayContainUsage() && !openAIUsageHasExplicitCacheCreationBuckets(usage) &&
+				(!usage.cacheCreationInputTokensZero || (streamCacheFiveMinute == 0 && streamCacheOneHour == 0)) {
 				if injectedData, injected := InjectResponsesCacheCreationIntoDataBytes(dataBytes, streamCacheFiveMinute, streamCacheOneHour); injected {
 					dataBytes = injectedData
 					trimmedData = strings.TrimSpace(string(injectedData))
@@ -3082,7 +3088,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
 			}
-			s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
 			streamOutputEstimator.observeFrame(frame, eventType)
 			if streamBalanceGuard != nil {
 				lineObservedOutputBytes = responsesSSEDataOutputBytes(eventType, dataBytes)

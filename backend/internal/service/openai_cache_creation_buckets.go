@@ -150,13 +150,20 @@ func writeSyntheticMSHCacheWriteHeaders(
 	}
 }
 
+// openAIUsageHasExplicitCacheCreationBuckets reports whether the upstream body
+// already specified an explicit 5m/1h cache-creation split (including explicit
+// zeros).
+func openAIUsageHasExplicitCacheCreationBuckets(usage *OpenAIUsage) bool {
+	return usage != nil && (usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 ||
+		usage.cacheCreation5mTokensZero || usage.cacheCreation1hTokensZero)
+}
+
 // applyMSHCacheWriteBucketsToOpenAIUsage fills missing 5m/1h cache-creation
 // buckets from upstream MSH response headers without overriding an explicit
 // split or an authoritative zero total already reported in the body.
 func applyMSHCacheWriteBucketsToOpenAIUsage(usage *OpenAIUsage, h http.Header) {
 	if usage == nil || usage.CacheCreationInputTokens <= 0 || usage.cacheCreationInputTokensZero ||
-		usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 ||
-		usage.cacheCreation5mTokensZero || usage.cacheCreation1hTokensZero {
+		openAIUsageHasExplicitCacheCreationBuckets(usage) {
 		return
 	}
 	fiveMinute, oneHour, ok := ParseMSHCacheWriteBuckets(h)
@@ -169,10 +176,12 @@ func applyMSHCacheWriteBucketsToOpenAIUsage(usage *OpenAIUsage, h http.Header) {
 
 // applyMSHCacheWriteBucketsToClaudeUsage is the Anthropic counterpart for
 // upstreams that emit MSH headers without usage.cache_creation in the body.
-func applyMSHCacheWriteBucketsToClaudeUsage(usage *ClaudeUsage, h http.Header) {
-	if usage == nil || usage.CacheCreationInputTokens <= 0 ||
-		usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 ||
-		usage.cacheCreation5mTokensZero || usage.cacheCreation1hTokensZero {
+// explicitBucketsPresent must be true whenever the upstream body already
+// provided a cache_creation split (including explicit zeros) so headers never
+// replace body-reported buckets.
+func applyMSHCacheWriteBucketsToClaudeUsage(usage *ClaudeUsage, h http.Header, explicitBucketsPresent bool) {
+	if usage == nil || usage.CacheCreationInputTokens <= 0 || explicitBucketsPresent ||
+		usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 {
 		return
 	}
 	fiveMinute, oneHour, ok := ParseMSHCacheWriteBuckets(h)

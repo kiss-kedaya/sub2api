@@ -228,7 +228,7 @@ func TestApplyMSHCacheWriteBucketsPreservesExplicitZeroBuckets(t *testing.T) {
 	t.Run("Claude buffered explicit 0/0 split is not replaced by MSH headers", func(t *testing.T) {
 		body := []byte(`{"id":"msg_z","type":"message","role":"assistant","content":[],"usage":{"input_tokens":10,"output_tokens":2,"cache_creation_input_tokens":100,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0}}}`)
 		usage := parseClaudeUsageFromResponseBody(body)
-		applyMSHCacheWriteBucketsToClaudeUsage(usage, mshHeaders("0", "100"))
+		applyMSHCacheWriteBucketsToClaudeUsage(usage, mshHeaders("0", "100"), gjson.GetBytes(body, "usage.cache_creation").IsObject())
 		require.Equal(t, 100, usage.CacheCreationInputTokens)
 		require.Equal(t, 0, usage.CacheCreation5mTokens)
 		require.Equal(t, 0, usage.CacheCreation1hTokens)

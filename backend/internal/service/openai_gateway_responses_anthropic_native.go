@@ -279,8 +279,8 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAcco
 	var rawJSON strings.Builder
 	var usage ClaudeUsage
 	var outcome anthropicCompatOutcome
-	var synthCacheFiveMinute, synthCacheOneHour int
 	sawSynthCacheBuckets := false
+	sawExplicitCacheCreationBuckets := false
 
 	// 读间隔上限：上游挂住 SSE 时中止组装（缓冲路径尚未提交响应头，可回 502）。
 	streamInterval := s.anthropicNativeStreamInterval()
@@ -366,11 +366,6 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAcco
 			continue
 		}
 		observedBytes := tally.AddData(payload)
-		if !sawSynthCacheBuckets && event.Type == "message_start" {
-			if five, one, parsed := parseCacheCreationBucketsFromJSONBytes([]byte(payload)); parsed {
-				synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
-			}
-		}
 		outcome.observe(&event, eventType, []byte(payload))
 		if event.Type == "message_stop" {
 			sawMessageStop = true
@@ -378,15 +373,23 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAcco
 		if event.Type == "message_start" && event.Message != nil {
 			finalResp = event.Message
 			mergeAnthropicUsage(&usage, event.Message.Usage)
+			if event.Message.Usage.CacheCreation != nil {
+				sawExplicitCacheCreationBuckets = true
+			}
 			if !sawSynthCacheBuckets {
-				if five, one, parsed := parseCacheCreationBucketsFromJSONBytes([]byte(payload)); parsed {
-					synthCacheFiveMinute, synthCacheOneHour, sawSynthCacheBuckets = five, one, true
+				if _, _, parsed := parseCacheCreationBucketsFromJSONBytes([]byte(payload)); parsed {
+					sawSynthCacheBuckets = true
 				}
 			}
 		}
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
 				mergeAnthropicUsage(&usage, *event.Usage)
+				if event.Usage.CacheCreation != nil {
+					sawExplicitCacheCreationBuckets = true
+				} else if event.Usage.HasCacheCreationInputTokens() && event.Usage.CacheCreationInputTokens == 0 {
+					sawExplicitCacheCreationBuckets = false
+				}
 				if finalResp != nil {
 					finalResp.Usage.Merge(*event.Usage)
 				}
@@ -497,7 +500,7 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAcco
 		return nil, fmt.Errorf("upstream stream ended without response")
 	}
 
-	applyMSHCacheWriteBucketsToClaudeUsage(&usage, resp.Header)
+	applyMSHCacheWriteBucketsToClaudeUsage(&usage, resp.Header, sawExplicitCacheCreationBuckets)
 	outputTokensDetails := finalResp.Usage.OutputTokensDetails
 	finalResp.Usage = claudeUsageToAnthropicUsage(usage)
 	finalResp.Usage.OutputTokensDetails = outputTokensDetails
@@ -509,7 +512,13 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicForAcco
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
 	if account != nil && account.Platform == PlatformKimi && sawSynthCacheBuckets {
-		writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, synthCacheFiveMinute, synthCacheOneHour)
+		// Use final reconciled usage so an authoritative message_delta zero
+		// cannot publish stale provisional message_start counts in buffered headers.
+		finalFive, finalOne := usage.CacheCreation5mTokens, usage.CacheCreation1hTokens
+		if usage.CacheCreationInputTokens == 0 {
+			finalFive, finalOne = 0, 0
+		}
+		writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, finalFive, finalOne)
 	}
 	// 非流式响应必须是 application/json（上游被强制流式，透传头会污染）。
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -574,6 +583,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 	headerCacheFiveMinute, headerCacheOneHour, headerCacheBucketsOK := ParseMSHCacheWriteBuckets(resp.Header)
 	var synthCacheFiveMinute, synthCacheOneHour int
 	sawSynthCacheBuckets := false
+	sawExplicitCacheCreationBuckets := false
 	headersCommitted := false
 	commitStreamHeaders := func() {
 		if headersCommitted {
@@ -624,7 +634,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 	attachSSEScannerBuffer(scanner, nil, maxLineSize)
 
 	resultWithUsage := func() *OpenAIForwardResult {
-		applyMSHCacheWriteBucketsToClaudeUsage(&usage, resp.Header)
+		applyMSHCacheWriteBucketsToClaudeUsage(&usage, resp.Header, sawExplicitCacheCreationBuckets)
 		return &OpenAIForwardResult{
 			RequestID:                requestID,
 			UpstreamHeaders:          resp.Header,
@@ -696,6 +706,11 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
 				mergeAnthropicUsage(&usage, *event.Usage)
+				if event.Usage.CacheCreation != nil {
+					sawExplicitCacheCreationBuckets = true
+				} else if event.Usage.HasCacheCreationInputTokens() && event.Usage.CacheCreationInputTokens == 0 {
+					sawExplicitCacheCreationBuckets = false
+				}
 			}
 			if event.Delta != nil {
 				usage.noteStopReason(event.Delta.StopReason)
@@ -703,6 +718,9 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 		}
 		if event.Type == "message_start" && event.Message != nil {
 			mergeAnthropicUsage(&usage, event.Message.Usage)
+			if event.Message.Usage.CacheCreation != nil {
+				sawExplicitCacheCreationBuckets = true
+			}
 		}
 
 		events := apicompat.AnthropicEventToResponsesEvents(event, state)
@@ -722,7 +740,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 			for _, restored := range payloads {
 				if usage.CacheCreationInputTokens > 0 {
 					five, one := usage.CacheCreation5mTokens, usage.CacheCreation1hTokens
-					if five == 0 && one == 0 && headerCacheBucketsOK && !usage.cacheCreation5mTokensZero && !usage.cacheCreation1hTokensZero {
+					if five == 0 && one == 0 && headerCacheBucketsOK && !sawExplicitCacheCreationBuckets {
 						five, one = headerCacheFiveMinute, headerCacheOneHour
 					}
 					if five > 0 || one > 0 {
@@ -858,7 +876,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 			for _, restored := range payloads {
 				if usage.CacheCreationInputTokens > 0 {
 					five, one := usage.CacheCreation5mTokens, usage.CacheCreation1hTokens
-					if five == 0 && one == 0 && headerCacheBucketsOK && !usage.cacheCreation5mTokensZero && !usage.cacheCreation1hTokensZero {
+					if five == 0 && one == 0 && headerCacheBucketsOK && !sawExplicitCacheCreationBuckets {
 						five, one = headerCacheFiveMinute, headerCacheOneHour
 					}
 					if five > 0 || one > 0 {

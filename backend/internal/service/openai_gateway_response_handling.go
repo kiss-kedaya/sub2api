@@ -1495,7 +1495,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 				}
 			}
-			if streamCacheBucketsOK && frame.mayContainUsage() {
+			if frame.mayContainUsage() {
+				// Merge the upstream frame's own usage before applying any MSH
+				// header fallback so an explicit body split from an earlier or
+				// current frame can never be overwritten by response headers.
+				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+			}
+			if streamCacheBucketsOK && frame.mayContainUsage() && !openAIUsageHasExplicitCacheCreationBuckets(usage) &&
+				(!usage.cacheCreationInputTokensZero || (streamCacheFiveMinute == 0 && streamCacheOneHour == 0)) {
 				if injectedData, injected := InjectResponsesCacheCreationIntoDataBytes(dataBytes, streamCacheFiveMinute, streamCacheOneHour); injected {
 					dataBytes = injectedData
 					line = prependSSEDataPrefix(injectedData)
@@ -1655,9 +1662,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
 				stopFirstOutputTimer()
-			}
-			if frame.mayContainUsage() {
-				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
 			}
 			return
 		}
