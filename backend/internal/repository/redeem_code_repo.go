@@ -166,8 +166,35 @@ func (r *redeemCodeRepository) GetByCode(ctx context.Context, code string) (*ser
 }
 
 func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.RedeemCode.Delete().Where(redeemcode.IDEQ(id)).Exec(ctx)
-	return err
+	client := clientFromContext(ctx, r.client)
+	// Atomically refuse deleting used redeem codes so redemption history used by
+	// owner_net_funded, funding_breakdown, and audit trails can never be erased
+	// through any delete path (including concurrent redemption races).
+	affected, err := client.RedeemCode.Delete().
+		Where(
+			redeemcode.IDEQ(id),
+			redeemcode.StatusNEQ(service.StatusUsed),
+		).
+		Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if affected > 0 {
+		return nil
+	}
+	existsUsed, err := client.RedeemCode.Query().
+		Where(
+			redeemcode.IDEQ(id),
+			redeemcode.StatusEQ(service.StatusUsed),
+		).
+		Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if existsUsed {
+		return service.ErrRedeemCodeDeleteUsed
+	}
+	return nil
 }
 
 func (r *redeemCodeRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.RedeemCode, *pagination.PaginationResult, error) {

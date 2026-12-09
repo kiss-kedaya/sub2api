@@ -4123,6 +4123,43 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		  GROUP BY used_by`,
 		subsiteID, pq.Array(ids),
 	)
+	// Historical debt repaid by owner-issued balance redeem codes (redeem_service ->
+	// payDownUserDebt -> user_debt_clawbacks). Those absorbed amounts never entered
+	// users.total_recharged, so we exclude them when subtracting owner_redeem_in from
+	// users.total_recharged to recover self-recharged funding without under-reporting.
+	redeemDebtMap := r.queryDecimalMapByUserID(ctx,
+		`SELECT c.user_id, COALESCE(SUM(c.amount), 0)::text
+		   FROM user_debt_clawbacks AS c
+		   JOIN LATERAL (
+		       SELECT rc.subsite_id, rc.type
+		         FROM redeem_codes AS rc
+		        WHERE rc.used_by = c.user_id
+		          AND rc.used_at >= c.created_at - INTERVAL '60 seconds'
+		          AND rc.used_at <= c.created_at + INTERVAL '60 seconds'
+		          AND rc.status = 'used'
+		          AND rc.type IN ('balance', 'payment_balance')
+		          AND rc.value = c.credit_amount
+		          AND (
+		              CASE
+		                  WHEN COALESCE(rc.code_prefix, '') <> '' THEN
+		                      CASE
+		                          WHEN LENGTH(BTRIM(rc.code_prefix)) >= 4 THEN LEFT(BTRIM(rc.code_prefix), 4) || '****'
+		                          ELSE '****'
+		                      END
+		                  WHEN LENGTH(BTRIM(COALESCE(rc.code, ''))) >= 8 THEN LEFT(BTRIM(rc.code), 4) || '****'
+		                  ELSE '****'
+		              END
+		          ) = c.source_id
+		        ORDER BY ABS(EXTRACT(EPOCH FROM (c.created_at - rc.used_at))) ASC, rc.id ASC
+		        LIMIT 1
+		   ) AS matched ON TRUE
+		  WHERE c.user_id = ANY($2)
+		    AND c.source = 'redeem_code'
+		    AND matched.subsite_id = $1
+		    AND matched.type = 'balance'
+		  GROUP BY c.user_id`,
+		subsiteID, pq.Array(ids),
+	)
 	clawbackMap := r.queryDecimalMapByUserID(ctx,
 		`SELECT user_id, COALESCE(SUM(debt_offset + owner_refunded), 0)::text
 		   FROM subsite_offline_clawbacks
@@ -4180,6 +4217,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 			users[i].TotalRecharged,
 			transferMap[uid],
 			redeemMap[uid],
+			redeemDebtMap[uid],
 			clawbackMap[uid],
 		)
 		users[i].OwnerNetFunded = breakdown.OwnerNetFunded
@@ -4200,7 +4238,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 
 func computeSubsiteUserFundingBreakdown(
 	totalRecharged float64,
-	transferIn, redeemIn, clawbackOut decimal.Decimal,
+	transferIn, redeemIn, redeemDebtRepaid, clawbackOut decimal.Decimal,
 ) (service.SubsiteUserFundingBreakdown, decimal.Decimal) {
 	transferDec := subsiteTrunc8(transferIn)
 	if transferDec.IsNegative() {
@@ -4209,6 +4247,13 @@ func computeSubsiteUserFundingBreakdown(
 	redeemDec := subsiteTrunc8(redeemIn)
 	if redeemDec.IsNegative() {
 		redeemDec = decimal.Zero
+	}
+	redeemDebtDec := subsiteTrunc8(redeemDebtRepaid)
+	if redeemDebtDec.IsNegative() {
+		redeemDebtDec = decimal.Zero
+	}
+	if redeemDebtDec.GreaterThan(redeemDec) {
+		redeemDebtDec = redeemDec
 	}
 	clawbackDec := subsiteTrunc8(clawbackOut)
 	if clawbackDec.IsNegative() {
@@ -4224,9 +4269,12 @@ func computeSubsiteUserFundingBreakdown(
 	if !math.IsNaN(totalRecharged) && !math.IsInf(totalRecharged, 0) && totalRecharged > 0 {
 		totalRechargedDec = subsiteTrunc8(decimal.NewFromFloat(totalRecharged))
 	}
-	// users.total_recharged already includes redeemed subsite balance codes via redeem_service -> UpdateBalance.
-	// Subtract owner_redeem_in (clamped at 0) so owner redeem codes are never double-counted as self-recharge.
-	userRechargedDec := subsiteTrunc8(totalRechargedDec.Sub(redeemDec))
+	// users.total_recharged receives only the balance-credited remainder (value - debt_repaid)
+	// of redeemed subsite balance codes via redeem_service -> payDownUserDebt -> UpdateBalance.
+	// Subtract only ownerRedeemCredited so owner redeem codes are never double-counted while
+	// debt-repaid portions never under-report user_recharged or total_funded on mixed users.
+	ownerRedeemCreditedDec := subsiteTrunc8(redeemDec.Sub(redeemDebtDec))
+	userRechargedDec := subsiteTrunc8(totalRechargedDec.Sub(ownerRedeemCreditedDec))
 	if userRechargedDec.IsNegative() {
 		userRechargedDec = decimal.Zero
 	}

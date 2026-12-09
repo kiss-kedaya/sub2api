@@ -5,84 +5,82 @@
     :ui="{ content: 'z-50 max-w-[calc(100vw-1rem)]' }"
     @update:open="onOpenChange"
   >
-    <template #anchor>
-      <button
-        v-if="variant === 'table'"
-        type="button"
-        class="group -mx-1.5 -my-1 inline-flex max-w-full flex-col items-end rounded-lg px-1.5 py-1 text-right transition-colors hover:bg-elevated/80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-        :aria-label="t('subsiteAdmin.users.funding.summaryTriggerAria', { email: user.email })"
-        :aria-expanded="open"
-        :data-testid="`user-funding-trigger-${user.id}`"
-        @click.stop="onTriggerClick"
-        @pointerenter="onTriggerPointerEnter"
-        @pointerleave="onTriggerPointerLeave"
-      >
-        <span class="inline-flex items-center gap-1">
-          <span
-            :class="[
-              'amount font-mono tabular-nums',
-              breakdown.total_funded > 0 ? 'text-highlighted' : 'text-dimmed',
-            ]"
-            :data-testid="`user-total-funded-${user.id}`"
-          >
-            {{ formatSubsiteUsd(breakdown.total_funded) }}
-          </span>
-          <UIcon
-            name="i-lucide-info"
-            class="size-3.5 shrink-0 text-dimmed transition-colors group-hover:text-primary"
-          />
-        </span>
-        <span
-          v-if="visibleHints.length > 0"
-          class="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px] leading-tight tabular-nums"
-          :data-testid="`user-funding-hints-${user.id}`"
-        >
-          <span
-            v-for="hint in visibleHints"
-            :key="hint.key"
-            :class="['whitespace-nowrap', hint.toneClass]"
-          >
-            {{ hint.label }} {{ hint.amount }}
-          </span>
-          <span
-            v-if="extraHintCount > 0"
-            class="rounded bg-elevated px-1 py-px text-[10px] font-medium text-muted"
-          >
-            +{{ extraHintCount }}
-          </span>
-        </span>
-      </button>
-
-      <button
-        v-else
-        type="button"
-        class="group flex w-full min-w-0 flex-col items-start rounded-lg text-left transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-        :aria-label="t('subsiteAdmin.users.funding.summaryTriggerAria', { email: user.email })"
-        :aria-expanded="open"
-        :data-testid="`mobile-user-funding-trigger-${user.id}`"
-        @click.stop="onTriggerClick"
-      >
-        <span class="inline-flex max-w-full items-center gap-1 text-[11px] text-muted">
-          <span class="truncate">{{ t('subsiteAdmin.users.columns.funded') }}</span>
-          <UIcon name="i-lucide-info" class="size-3 shrink-0 text-dimmed group-hover:text-primary" />
-        </span>
+    <button
+      v-if="variant === 'table'"
+      ref="triggerBtn"
+      type="button"
+      class="group -mx-1.5 -my-1 inline-flex max-w-full flex-col items-end rounded-lg px-1.5 py-1 text-right transition-colors hover:bg-elevated/80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+      :aria-label="t('subsiteAdmin.users.funding.summaryTriggerAria', { email: user.email })"
+      :data-testid="`user-funding-trigger-${user.id}`"
+      @pointerdown="onTriggerPointerDown"
+      @pointercancel="pinPending = false"
+      @pointerenter="onTriggerPointerEnter"
+      @pointerleave="onTriggerPointerLeave"
+    >
+      <span class="inline-flex items-center gap-1">
         <span
           :class="[
-            'mt-0.5 max-w-full truncate font-mono text-sm font-semibold tabular-nums',
+            'amount font-mono tabular-nums',
             breakdown.total_funded > 0 ? 'text-highlighted' : 'text-dimmed',
           ]"
-          :data-testid="`mobile-user-total-funded-${user.id}`"
+          :data-testid="`user-total-funded-${user.id}`"
         >
-          {{ formatSubsiteUsd(breakdown.total_funded, 2) }}
+          {{ formatSubsiteUsd(breakdown.total_funded) }}
+        </span>
+        <UIcon
+          name="i-lucide-info"
+          class="size-3.5 shrink-0 text-dimmed transition-colors group-hover:text-primary"
+        />
+      </span>
+      <span
+        v-if="visibleHints.length > 0"
+        class="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px] leading-tight tabular-nums"
+        :data-testid="`user-funding-hints-${user.id}`"
+      >
+        <span
+          v-for="hint in visibleHints"
+          :key="hint.key"
+          :class="['whitespace-nowrap', hint.toneClass]"
+        >
+          {{ hint.label }} {{ hint.amount }}
         </span>
         <span
-          v-if="visibleHints.length > 0"
-          class="mt-0.5 max-w-full truncate text-[10px] tabular-nums text-muted"
+          v-if="extraHintCount > 0"
+          class="rounded bg-elevated px-1 py-px text-[10px] font-medium text-muted"
         >
-          {{ visibleHints.map((h) => `${h.label} ${h.amount}`).join(' · ') }}
+          +{{ extraHintCount }}
         </span>
-      </button>
-    </template>
+      </span>
+    </button>
+
+    <button
+      v-else
+      ref="triggerBtn"
+      type="button"
+      class="group flex w-full min-w-0 flex-col items-start rounded-lg text-left transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+      :aria-label="t('subsiteAdmin.users.funding.summaryTriggerAria', { email: user.email })"
+      :data-testid="`mobile-user-funding-trigger-${user.id}`"
+    >
+      <span class="inline-flex max-w-full items-center gap-1 text-[11px] text-muted">
+        <span class="truncate">{{ t('subsiteAdmin.users.columns.funded') }}</span>
+        <UIcon name="i-lucide-info" class="size-3 shrink-0 text-dimmed group-hover:text-primary" />
+      </span>
+      <span
+        :class="[
+          'mt-0.5 max-w-full truncate font-mono text-sm font-semibold tabular-nums',
+          breakdown.total_funded > 0 ? 'text-highlighted' : 'text-dimmed',
+        ]"
+        :data-testid="`mobile-user-total-funded-${user.id}`"
+      >
+        {{ formatSubsiteUsd(breakdown.total_funded, 2) }}
+      </span>
+      <span
+        v-if="visibleHints.length > 0"
+        class="mt-0.5 max-w-full truncate text-[10px] tabular-nums text-muted"
+      >
+        {{ visibleHints.map((h) => `${h.label} ${h.amount}`).join(' · ') }}
+      </span>
+    </button>
 
     <template #content>
       <div
@@ -260,6 +258,8 @@ const { t } = useI18n()
 
 const open = ref(false)
 const pinned = ref(false)
+const pinPending = ref(false)
+const triggerBtn = ref<HTMLButtonElement | null>(null)
 let openTimer: ReturnType<typeof setTimeout> | null = null
 let closeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -364,29 +364,34 @@ const allHints = computed<InlineHint[]>(() => {
 const visibleHints = computed(() => allHints.value.slice(0, 2))
 const extraHintCount = computed(() => Math.max(0, allHints.value.length - 2))
 
-function onTriggerClick() {
-  clearTimers()
-  if (open.value && pinned.value) {
-    open.value = false
-    pinned.value = false
-    return
+function onTriggerPointerDown(event: PointerEvent) {
+  // When opened via hover (not yet pinned), clicking the PopoverTrigger emits
+  // update:open(false); mark pinPending so onOpenChange pins it open instead of closing.
+  if (event.pointerType === 'mouse' && open.value && !pinned.value) {
+    clearTimers()
+    pinPending.value = true
   }
-  pinned.value = true
-  open.value = true
 }
 
 function closePopover() {
   clearTimers()
+  pinPending.value = false
   open.value = false
   pinned.value = false
+  triggerBtn.value?.focus()
 }
 
 function onOpenChange(next: boolean) {
   clearTimers()
-  open.value = next
-  if (!next) {
-    pinned.value = false
+  if (!next && pinPending.value) {
+    pinPending.value = false
+    pinned.value = true
+    open.value = true
+    return
   }
+  pinPending.value = false
+  open.value = next
+  pinned.value = next
 }
 
 function onTriggerPointerEnter(event: PointerEvent) {
@@ -398,6 +403,7 @@ function onTriggerPointerEnter(event: PointerEvent) {
 }
 
 function onTriggerPointerLeave(event: PointerEvent) {
+  pinPending.value = false
   if (event.pointerType !== 'mouse' || pinned.value) return
   clearTimers()
   closeTimer = setTimeout(() => {

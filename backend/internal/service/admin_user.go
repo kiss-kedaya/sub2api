@@ -1517,13 +1517,15 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 }
 
 func (s *adminServiceImpl) DeleteRedeemCode(ctx context.Context, id int64) error {
+	// redeemCodeRepo.Delete atomically guards against deleting status='used' rows
+	// (returning ErrRedeemCodeDeleteUsed) to preserve funding/redemption history.
 	return s.redeemCodeRepo.Delete(ctx, id)
 }
 
 func (s *adminServiceImpl) BatchDeleteRedeemCodes(ctx context.Context, ids []int64) (int64, error) {
 	var deleted int64
 	for _, id := range ids {
-		if err := s.redeemCodeRepo.Delete(ctx, id); err == nil {
+		if err := s.DeleteRedeemCode(ctx, id); err == nil {
 			deleted++
 		}
 	}

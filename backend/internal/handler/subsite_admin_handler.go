@@ -502,12 +502,12 @@ func toSubsiteUserDTO(u service.SubsiteUserSummary) subsiteUserDTO {
 			UserRecharged:    u.FundingBreakdown.UserRecharged,
 			TotalFunded:      u.FundingBreakdown.TotalFunded,
 		},
-		TotalRequests:         u.TotalRequests,
-		AllowedGroups:         allowed,
-		GroupRates:            u.GroupRates,
-		APIKeysCount:          u.APIKeysCount,
-		LastActiveAt:          u.LastActiveAt,
-		CreatedAt:             u.CreatedAt,
+		TotalRequests: u.TotalRequests,
+		AllowedGroups: allowed,
+		GroupRates:    u.GroupRates,
+		APIKeysCount:  u.APIKeysCount,
+		LastActiveAt:  u.LastActiveAt,
+		CreatedAt:     u.CreatedAt,
 	}
 }
 

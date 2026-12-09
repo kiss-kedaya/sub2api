@@ -88,10 +88,60 @@ describe('SubsiteUserFundingBreakdownCell', () => {
     expect(bodyGet('[data-testid="user-funding-net-hint-101"]').text()).toContain('$55.00')
     expect(bodyFind('[data-testid="user-funding-bonus-row-101"]')).toBeNull()
 
-    // Clicking close button closes popover
+    // Clicking close button closes popover and restores focus to trigger button
+    const triggerEl = wrapper.get('[data-testid="user-funding-trigger-101"]').element as HTMLButtonElement
+    expect(triggerEl.getAttribute('aria-haspopup')).toBe('dialog')
+    expect(triggerEl.getAttribute('aria-expanded')).toBe('true')
     await bodyGet('[data-testid="user-funding-close-101"]').trigger('click')
     await flushPromises()
     expect(bodyFind('[data-testid="user-funding-popover-101"]')).toBeNull()
+    expect(triggerEl.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(triggerEl)
+  })
+
+  it('registers the funding button as trigger and restores focus on Escape', async () => {
+    const wrapper = mountCell(makeUser({ id: 105 }))
+    const trigger = wrapper.get('[data-testid="user-funding-trigger-105"]')
+    const triggerEl = trigger.element as HTMLButtonElement
+    triggerEl.focus()
+
+    // Click opens popover once (no double toggle)
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(bodyFind('[data-testid="user-funding-popover-105"]')).not.toBeNull()
+    expect(triggerEl.getAttribute('aria-expanded')).toBe('true')
+
+    // Pressing Escape dismisses popover and returns focus to the trigger button
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(bodyFind('[data-testid="user-funding-popover-105"]')).toBeNull()
+    expect(triggerEl.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(triggerEl)
+
+    // Hover opens, mouse click pins open instead of closing, and a second click closes
+    vi.useFakeTimers()
+    try {
+      await trigger.trigger('pointerenter', { pointerType: 'mouse' })
+      vi.advanceTimersByTime(150)
+      await flushPromises()
+      expect(bodyFind('[data-testid="user-funding-popover-105"]')).not.toBeNull()
+
+      await trigger.trigger('pointerdown', { pointerType: 'mouse' })
+      await trigger.trigger('click')
+      await flushPromises()
+      expect(bodyFind('[data-testid="user-funding-popover-105"]')).not.toBeNull()
+
+      await trigger.trigger('pointerleave', { pointerType: 'mouse' })
+      vi.advanceTimersByTime(200)
+      await flushPromises()
+      expect(bodyFind('[data-testid="user-funding-popover-105"]')).not.toBeNull()
+
+      await trigger.trigger('click')
+      await flushPromises()
+      expect(bodyFind('[data-testid="user-funding-popover-105"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('hides clawback row when owner_clawback_out is zero and displays bonus row when bonus_balance > 0', async () => {
