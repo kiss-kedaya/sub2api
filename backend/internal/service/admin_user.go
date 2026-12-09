@@ -1537,6 +1537,9 @@ func (s *adminServiceImpl) ExpireRedeemCode(ctx context.Context, id int64) (*Red
 	if err != nil {
 		return nil, err
 	}
+	if code.IsUsed() || code.UsedBy != nil || code.UsedAt != nil {
+		return nil, ErrRedeemCodeUsed
+	}
 	code.Status = StatusExpired
 	if err := s.redeemCodeRepo.Update(ctx, code); err != nil {
 		return nil, err

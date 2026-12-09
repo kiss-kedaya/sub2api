@@ -1,7 +1,7 @@
 <template>
   <UPopover
     :open="open"
-    :content="{ side: 'bottom', align: variant === 'table' ? 'end' : 'start', collisionPadding: 8 }"
+    :content="popoverContent"
     :ui="{ content: 'z-50 max-w-[calc(100vw-1rem)]' }"
     @update:open="onOpenChange"
   >
@@ -259,9 +259,29 @@ const { t } = useI18n()
 const open = ref(false)
 const pinned = ref(false)
 const pinPending = ref(false)
+const suppressCloseAutoFocus = ref(false)
 const triggerBtn = ref<HTMLButtonElement | null>(null)
 let openTimer: ReturnType<typeof setTimeout> | null = null
 let closeTimer: ReturnType<typeof setTimeout> | null = null
+
+const popoverContent = computed(() => ({
+  side: 'bottom' as const,
+  align: (props.variant === 'table' ? 'end' : 'start') as 'end' | 'start',
+  collisionPadding: 8,
+  // Hover-only previews must not steal keyboard focus from search/filter inputs;
+  // explicit click/keyboard activation (pinned) retains normal focus management.
+  onOpenAutoFocus: (event: Event) => {
+    if (!pinned.value) {
+      event.preventDefault()
+    }
+  },
+  onCloseAutoFocus: (event: Event) => {
+    if (suppressCloseAutoFocus.value) {
+      event.preventDefault()
+    }
+    suppressCloseAutoFocus.value = false
+  },
+}))
 
 function clearTimers() {
   if (openTimer) {
@@ -376,6 +396,7 @@ function onTriggerPointerDown(event: PointerEvent) {
 function closePopover() {
   clearTimers()
   pinPending.value = false
+  suppressCloseAutoFocus.value = false
   open.value = false
   pinned.value = false
   triggerBtn.value?.focus()
@@ -385,11 +406,14 @@ function onOpenChange(next: boolean) {
   clearTimers()
   if (!next && pinPending.value) {
     pinPending.value = false
+    suppressCloseAutoFocus.value = false
     pinned.value = true
     open.value = true
     return
   }
+  const wasPinned = pinned.value
   pinPending.value = false
+  suppressCloseAutoFocus.value = !next && !wasPinned
   open.value = next
   pinned.value = next
 }
@@ -398,6 +422,7 @@ function onTriggerPointerEnter(event: PointerEvent) {
   if (event.pointerType !== 'mouse' || pinned.value) return
   clearTimers()
   openTimer = setTimeout(() => {
+    suppressCloseAutoFocus.value = true
     open.value = true
   }, 120)
 }
@@ -408,6 +433,7 @@ function onTriggerPointerLeave(event: PointerEvent) {
   clearTimers()
   closeTimer = setTimeout(() => {
     if (!pinned.value) {
+      suppressCloseAutoFocus.value = true
       open.value = false
     }
   }, 160)
@@ -426,6 +452,7 @@ function onContentPointerLeave(event: PointerEvent) {
   clearTimers()
   closeTimer = setTimeout(() => {
     if (!pinned.value) {
+      suppressCloseAutoFocus.value = true
       open.value = false
     }
   }, 160)

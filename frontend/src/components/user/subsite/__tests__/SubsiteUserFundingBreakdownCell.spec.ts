@@ -144,6 +144,35 @@ describe('SubsiteUserFundingBreakdownCell', () => {
     }
   })
 
+  it('does not steal or shift keyboard focus away from an active search input during hover-only previews', async () => {
+    const searchInput = document.createElement('input')
+    searchInput.type = 'text'
+    document.body.appendChild(searchInput)
+    searchInput.focus()
+    expect(document.activeElement).toBe(searchInput)
+
+    const wrapper = mountCell(makeUser({ id: 106 }))
+    const trigger = wrapper.get('[data-testid="user-funding-trigger-106"]')
+
+    vi.useFakeTimers()
+    try {
+      await trigger.trigger('pointerenter', { pointerType: 'mouse' })
+      vi.advanceTimersByTime(150)
+      await flushPromises()
+      expect(bodyFind('[data-testid="user-funding-popover-106"]')).not.toBeNull()
+      expect(document.activeElement).toBe(searchInput)
+
+      await trigger.trigger('pointerleave', { pointerType: 'mouse' })
+      vi.advanceTimersByTime(200)
+      await flushPromises()
+      expect(bodyFind('[data-testid="user-funding-popover-106"]')).toBeNull()
+      expect(document.activeElement).toBe(searchInput)
+    } finally {
+      vi.useRealTimers()
+      searchInput.remove()
+    }
+  })
+
   it('hides clawback row when owner_clawback_out is zero and displays bonus row when bonus_balance > 0', async () => {
     const wrapper = mountCell(
       makeUser({

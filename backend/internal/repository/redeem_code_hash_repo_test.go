@@ -254,7 +254,25 @@ func TestRedeemCodeRepositoryDeleteProtectsUsedCodes(t *testing.T) {
 	require.Equal(t, service.StatusUsed, stored.Status)
 	require.Equal(t, 1, redeemCodeHashLedgerCount(t, client, usedCode.CodeHash))
 
-	// Unused codes remain deletable, and deleting a nonexistent ID remains idempotent.
+	// Transitioning a redeemed code to expired via Update must be atomically rejected with ErrRedeemCodeUsed.
+	attemptExpire := *stored
+	attemptExpire.Status = service.StatusExpired
+	require.ErrorIs(t, repo.Update(ctx, &attemptExpire), service.ErrRedeemCodeUsed)
+	rechecked, err := repo.GetByID(ctx, usedCode.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.StatusUsed, rechecked.Status)
+
+	// Even if a redeemed row's status was altered out-of-band to expired while keeping used_by/used_at,
+	// Delete must still refuse to erase redemption metadata.
+	_, err = client.RedeemCode.UpdateOneID(usedCode.ID).SetStatus(service.StatusExpired).Save(ctx)
+	require.NoError(t, err)
+	require.ErrorIs(t, repo.Delete(ctx, usedCode.ID), service.ErrRedeemCodeDeleteUsed)
+	stillThere, err := repo.GetByID(ctx, usedCode.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stillThere.UsedBy)
+	require.NotNil(t, stillThere.UsedAt)
+
+	// Never-redeemed codes can be expired and deleted, and deleting a nonexistent ID remains idempotent.
 	unusedCode := &service.RedeemCode{
 		Code:   "BBBB1111222233334444555566667777",
 		Type:   service.RedeemTypeBalance,
@@ -262,6 +280,8 @@ func TestRedeemCodeRepositoryDeleteProtectsUsedCodes(t *testing.T) {
 		Status: service.StatusUnused,
 	}
 	require.NoError(t, repo.Create(ctx, unusedCode))
+	unusedCode.Status = service.StatusExpired
+	require.NoError(t, repo.Update(ctx, unusedCode))
 	require.NoError(t, repo.Delete(ctx, unusedCode.ID))
 	_, err = repo.GetByID(ctx, unusedCode.ID)
 	require.ErrorIs(t, err, service.ErrRedeemCodeNotFound)
