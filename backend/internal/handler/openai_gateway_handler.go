@@ -2611,6 +2611,11 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 		return nil, service.ErrAPIKeyNotFound
 	}
 	if !openAIWSLookupCanQuery(lookup) {
+		if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+			if err := service.EnsureSubsiteAllowsUser(ctx, conn.User); err != nil {
+				return nil, service.ErrAPIKeyNotFound
+			}
+		}
 		if err := validateOpenAIWSTurnAPIKey(conn, false); err != nil {
 			return nil, err
 		}
@@ -2625,6 +2630,11 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 	}
 	if latest == nil || latest.ID != conn.ID || !openAIWSInt64PtrEqual(conn.TeamID, latest.TeamID) {
 		return nil, service.ErrAPIKeyNotFound
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if err := service.EnsureSubsiteAllowsUser(ctx, latest.User); err != nil {
+			return nil, service.ErrAPIKeyNotFound
+		}
 	}
 	if err := validateOpenAIWSTurnAPIKey(latest, true); err != nil {
 		return nil, err

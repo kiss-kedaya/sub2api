@@ -755,3 +755,75 @@ func TestSubsite_ModelPlazaDescriptionResolutionAndTenantIsolation(t *testing.T)
 	require.False(t, ok)
 	require.Empty(t, desc)
 }
+
+func TestSubsiteSecurity_OpenAIWSTurnRefreshEnforcesActiveSubsiteHostIsolation(t *testing.T) {
+	subA := int64(77)
+	subB := int64(88)
+	gid := int64(20)
+	tenantA := &service.SubsiteTenant{
+		ID:           subA,
+		OwnerUserID:  1,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "a.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+	}
+	subACtx := service.WithSubsiteTenant(context.Background(), tenantA)
+
+	subRepo := &h4SubsiteRepoStub{
+		subsites: map[int64]*service.Subsite{
+			subA: {ID: subA, OwnerUserID: 1, Status: service.SubsiteStatusActive, MaxMarkupRatio: 3.0},
+			subB: {ID: subB, OwnerUserID: 2, Status: service.SubsiteStatusActive, MaxMarkupRatio: 3.0},
+		},
+		distGroups: []service.SubsiteDistributableGroup{
+			{ID: gid, Name: "G20", RateMultiplier: 1.0, SubsiteDistributable: true},
+		},
+		groupConfigs: map[int64][]service.SubsiteGroupConfig{
+			subA: {{SubsiteID: subA, GroupID: gid, Enabled: true, RateMultiplier: 1.5}},
+			subB: {{SubsiteID: subB, GroupID: gid, Enabled: true, RateMultiplier: 1.6}},
+		},
+	}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+
+	makeConnKey := func(role string, userSubID *int64) *service.APIKey {
+		return &service.APIKey{
+			ID:      101,
+			UserID:  500,
+			Key:     "test-key-ws-subsite-host-iso",
+			Status:  service.StatusAPIKeyActive,
+			GroupID: &gid,
+			User:    &service.User{ID: 500, Role: role, Status: service.StatusActive, SubsiteID: userSubID},
+			Group:   &service.Group{ID: gid, Name: "G20", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, SubsiteDistributable: true},
+		}
+	}
+
+	// Foreign users (main-site, admin, Subsite B) rejected on active Subsite A ctx with neutral ErrAPIKeyNotFound.
+	for name, key := range map[string]*service.APIKey{
+		"main_site_user": makeConnKey(service.RoleUser, nil),
+		"admin_user":     makeConnKey(service.RoleAdmin, nil),
+		"subsite_B_user": makeConnKey(service.RoleUser, &subB),
+	} {
+		lookup := &h6WSLookupStub{key: key, subsiteSvc: subSvc}
+		_, err := refreshOpenAIWSTurnBillingAPIKey(subACtx, lookup, key)
+		require.ErrorIs(t, err, service.ErrAPIKeyNotFound, name)
+		_, reason := openAIWSAPIKeyCloseStatusAndReason(err)
+		require.Equal(t, "api key is no longer valid", reason, name)
+
+		// Unqueryable / nil lookup path also enforces active subsite host isolation.
+		_, nilLookupErr := refreshOpenAIWSTurnBillingAPIKey(subACtx, nil, key)
+		require.ErrorIs(t, nilLookupErr, service.ErrAPIKeyNotFound, name)
+	}
+
+	// Subsite A user passes on active Subsite A ctx.
+	subAKey := makeConnKey(service.RoleUser, &subA)
+	lookupA := &h6WSLookupStub{key: subAKey, subsiteSvc: subSvc}
+	refreshed, err := refreshOpenAIWSTurnBillingAPIKey(subACtx, lookupA, subAKey)
+	require.NoError(t, err)
+	require.NotNil(t, refreshed)
+
+	// Main-site host (nil tenant) preserves compatibility for Subsite A user and main-site user.
+	_, err = refreshOpenAIWSTurnBillingAPIKey(context.Background(), lookupA, subAKey)
+	require.NoError(t, err)
+	mainKey := makeConnKey(service.RoleUser, nil)
+	_, err = refreshOpenAIWSTurnBillingAPIKey(context.Background(), &h6WSLookupStub{key: mainKey, subsiteSvc: subSvc}, mainKey)
+	require.NoError(t, err)
+}

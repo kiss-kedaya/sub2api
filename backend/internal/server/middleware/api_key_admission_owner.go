@@ -85,6 +85,9 @@ func newAPIKeyAuthRevalidatorWithOptions(lookup func(context.Context, string) (*
 		if latest == nil || latest.ID != identity.keyID {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("INVALID_API_KEY", "Invalid API key"))
 		}
+		if !isSubsiteAPIKeyHostAllowed(ctx, latest.User) {
+			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("INVALID_API_KEY", "Invalid API key"))
+		}
 		// disabled / deleted / unknown status are unconditional rejections; an
 		// expired or exhausted key is rejected in the queue as well because the
 		// wait must not revive a dead authorization.
