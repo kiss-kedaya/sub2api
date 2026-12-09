@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,10 +22,16 @@ import (
 )
 
 type seoTestSettingsProvider struct {
-	mainSettings map[string]any
+	mainSettings   map[string]any
+	err            error
+	frontendURL    string
+	frontendURLErr error
 }
 
 func (p *seoTestSettingsProvider) GetPublicSettingsForInjection(ctx context.Context) (any, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		return map[string]any{
 			"site_name":       tenant.SiteName,
@@ -37,6 +44,14 @@ func (p *seoTestSettingsProvider) GetPublicSettingsForInjection(ctx context.Cont
 		}, nil
 	}
 	return p.mainSettings, nil
+}
+
+func (p *seoTestSettingsProvider) GetFrontendURL(_ context.Context) string {
+	return p.frontendURL
+}
+
+func (p *seoTestSettingsProvider) GetFrontendURLWithError(_ context.Context) (string, error) {
+	return p.frontendURL, p.frontendURLErr
 }
 
 func newTestSEOServer(t *testing.T, mainSettings map[string]any) *FrontendServer {
@@ -478,6 +493,99 @@ func TestFrontendServer_SubsiteStripsMainSiteLogoURLInFallbackAndSEO(t *testing.
 	}
 	fallbackExt := string(srv.fallbackIndexHTML(service.WithSubsiteTenant(context.Background(), subWithExternalLogo)))
 	require.Contains(t, fallbackExt, "https://partner-cdn.example.org/logo.png")
+}
+
+func TestSEO_RobotsTxtAndSitemapXML_OriginPrecedenceAndCacheControl(t *testing.T) {
+	assertVary := func(t *testing.T, h http.Header) {
+		t.Helper()
+		vary := strings.ToLower(strings.Join(h.Values("Vary"), ", "))
+		require.Contains(t, vary, "host")
+		require.Contains(t, vary, "x-forwarded-proto")
+	}
+
+	t.Run("prefers_api_base_url_over_frontend_url_and_doc_url_with_public_cache", func(t *testing.T) {
+		srv := newTestSEOServer(t, map[string]any{
+			"site_name":    "Gateway Pro",
+			"api_base_url": "https://api.example.com/v1",
+			"doc_url":      "https://docs.other.example.com",
+		})
+		srv.settings.(*seoTestSettingsProvider).frontendURL = "https://app.example.com"
+
+		for _, target := range []string{"/robots.txt", "/sitemap.xml"} {
+			resp := runSEORequest(srv, http.MethodGet, target, "untrusted.host.test", nil, nil)
+			require.Equal(t, http.StatusOK, resp.Code, target)
+			require.Equal(t, "public, max-age=3600", resp.Header().Get("Cache-Control"), target)
+			assertVary(t, resp.Header())
+			require.Contains(t, resp.Body.String(), "https://api.example.com/", target)
+			require.NotContains(t, resp.Body.String(), "docs.other.example.com", target)
+			require.NotContains(t, resp.Body.String(), "untrusted.host.test", target)
+		}
+	})
+
+	t.Run("falls_back_to_frontend_url_when_api_base_url_empty_with_public_cache", func(t *testing.T) {
+		srv := newTestSEOServer(t, map[string]any{
+			"site_name": "Gateway Pro",
+			"doc_url":   "https://docs.other.example.com",
+		})
+		srv.settings.(*seoTestSettingsProvider).frontendURL = "https://portal.example.com/console"
+
+		for _, target := range []string{"/robots.txt", "/sitemap.xml"} {
+			resp := runSEORequest(srv, http.MethodGet, target, "untrusted.host.test", nil, nil)
+			require.Equal(t, http.StatusOK, resp.Code, target)
+			require.Equal(t, "public, max-age=3600", resp.Header().Get("Cache-Control"), target)
+			assertVary(t, resp.Header())
+			require.Contains(t, resp.Body.String(), "https://portal.example.com/", target)
+			require.NotContains(t, resp.Body.String(), "docs.other.example.com", target)
+		}
+	})
+
+	t.Run("host_fallback_disables_public_caching_and_ignores_doc_url", func(t *testing.T) {
+		srv := newTestSEOServer(t, map[string]any{
+			"site_name": "Gateway Pro",
+			"doc_url":   "https://docs.other.example.com",
+		})
+
+		for _, target := range []string{"/robots.txt", "/sitemap.xml"} {
+			resp := runSEORequest(srv, http.MethodGet, target, "fallback.example.test", nil, nil)
+			require.Equal(t, http.StatusOK, resp.Code, target)
+			require.Equal(t, "private, no-store", resp.Header().Get("Cache-Control"), target)
+			assertVary(t, resp.Header())
+			require.Contains(t, resp.Body.String(), "http://fallback.example.test/", target)
+			require.NotContains(t, resp.Body.String(), "docs.other.example.com", target)
+		}
+	})
+
+	t.Run("settings_error_disables_public_caching", func(t *testing.T) {
+		srv := newTestSEOServer(t, map[string]any{
+			"site_name":    "Gateway Pro",
+			"api_base_url": "https://api.example.com/v1",
+		})
+		srv.settings.(*seoTestSettingsProvider).err = errors.New("db unavailable")
+
+		for _, target := range []string{"/robots.txt", "/sitemap.xml"} {
+			resp := runSEORequest(srv, http.MethodGet, target, "fallback.example.test", nil, nil)
+			require.Equal(t, http.StatusOK, resp.Code, target)
+			require.Equal(t, "private, no-store", resp.Header().Get("Cache-Control"), target)
+			assertVary(t, resp.Header())
+		}
+	})
+
+	t.Run("frontend_url_db_error_with_config_fallback_disables_public_caching", func(t *testing.T) {
+		srv := newTestSEOServer(t, map[string]any{
+			"site_name": "Gateway Pro",
+		})
+		provider := srv.settings.(*seoTestSettingsProvider)
+		provider.frontendURL = "https://portal.example.com"
+		provider.frontendURLErr = errors.New("frontend_url db timeout")
+
+		for _, target := range []string{"/robots.txt", "/sitemap.xml"} {
+			resp := runSEORequest(srv, http.MethodGet, target, "fallback.example.test", nil, nil)
+			require.Equal(t, http.StatusOK, resp.Code, target)
+			require.Equal(t, "private, no-store", resp.Header().Get("Cache-Control"), target)
+			assertVary(t, resp.Header())
+			require.Contains(t, resp.Body.String(), "https://portal.example.com/", target)
+		}
+	})
 }
 
 func extractBetween(s, start, end string) string {

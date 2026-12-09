@@ -266,6 +266,7 @@ type publicSettingsCacheKey struct {
 	tenantInviteRebate bool
 	tenantUsageRanking bool
 	repoVersion        uint64
+	injectionVersion   uint64
 	subsiteSecToken    string
 	handlerVersion     string
 	tzName             string
@@ -325,18 +326,20 @@ func (h *SettingHandler) effectivePublicCacheTTL() time.Duration {
 func buildPublicSettingsCacheKey(
 	ctx context.Context,
 	repoVersion uint64,
+	injectionVersion uint64,
 	subsiteSecToken string,
 	handlerVersion string,
 	now time.Time,
 ) publicSettingsCacheKey {
 	_, tzOffsetSec := now.In(timezone.Location()).Zone()
 	key := publicSettingsCacheKey{
-		tenantKey:       "main",
-		repoVersion:     repoVersion,
-		subsiteSecToken: subsiteSecToken,
-		handlerVersion:  handlerVersion,
-		tzName:          timezone.Name(),
-		tzOffsetSec:     tzOffsetSec,
+		tenantKey:        "main",
+		repoVersion:      repoVersion,
+		injectionVersion: injectionVersion,
+		subsiteSecToken:  subsiteSecToken,
+		handlerVersion:   handlerVersion,
+		tzName:           timezone.Name(),
+		tzOffsetSec:      tzOffsetSec,
 	}
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		key.tenantKey = "subsite:" + strconv.FormatInt(tenant.ID, 10)
@@ -371,6 +374,7 @@ func (k publicSettingsCacheKey) flightKey() string {
 		k.tenantKey,
 		k.tenantDomain,
 		strconv.FormatUint(k.repoVersion, 10),
+		strconv.FormatUint(k.injectionVersion, 10),
 		k.subsiteSecToken,
 		k.handlerVersion,
 		k.tzName,
@@ -405,7 +409,7 @@ func (h *SettingHandler) setCachedPublicSnapshot(key publicSettingsCacheKey, sna
 		h.publicCache = make(map[publicSettingsCacheKey]*cachedPublicSettingsSnapshot, 8)
 	} else if len(h.publicCache) >= defaultPublicSnapshotCacheMaxEntries {
 		for existingKey, existing := range h.publicCache {
-			if existing == nil || !now.Before(existing.expiresAt) || existingKey.repoVersion != key.repoVersion {
+			if existing == nil || !now.Before(existing.expiresAt) || existingKey.repoVersion != key.repoVersion || existingKey.injectionVersion != key.injectionVersion {
 				delete(h.publicCache, existingKey)
 			}
 		}
@@ -443,9 +447,10 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 	ctx := c.Request.Context()
 	ttl := h.effectivePublicCacheTTL()
 	repoVersion, subsiteSecToken, cacheable := h.settingService.PublicSettingsCacheToken(ctx)
+	injectionVersion := h.settingService.SettingsInjectionVersion()
 	if cacheable && ttl > 0 {
 		now := h.clock()
-		key := buildPublicSettingsCacheKey(ctx, repoVersion, subsiteSecToken, h.version, now)
+		key := buildPublicSettingsCacheKey(ctx, repoVersion, injectionVersion, subsiteSecToken, h.version, now)
 		if snap, ok := h.getCachedPublicSnapshot(key, now); ok {
 			c.Header("Cache-Control", "public, max-age=30")
 			writePrecompressedJSONSnapshot(c, snap)
@@ -464,7 +469,8 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 			// Guard against concurrent setting writes, subsite security edits, or fail-closed degradation.
 			if !degraded {
 				afterVer, afterSec, afterCacheable := h.settingService.PublicSettingsCacheToken(loadCtx)
-				if afterCacheable && afterVer == repoVersion && afterSec == subsiteSecToken {
+				afterInjVer := h.settingService.SettingsInjectionVersion()
+				if afterCacheable && afterVer == repoVersion && afterInjVer == injectionVersion && afterSec == subsiteSecToken {
 					h.setCachedPublicSnapshot(key, snap, h.clock(), ttl)
 				}
 			}

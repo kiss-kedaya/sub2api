@@ -188,14 +188,25 @@ func (s *SettingService) StartSettingsCacheInvalidationSubscriber(ctx context.Co
 	})
 }
 
+// settingCacheInvalidator is an optional extension of SettingRepository that
+// clears all process-local cached setting entries and bumps CacheVersion()
+// when a peer replica broadcasts a settings mutation.
+type settingCacheInvalidator interface {
+	InvalidateAll()
+}
+
 // handleRemoteSettingsChanged applies a notification produced by another
 // replica. This process never wrote the value, so the only correct reaction is
-// to drop what it cached: the version bump makes the embedded frontend server
-// re-render index.html from the database on the next request, and onUpdate
-// clears the rendered HTML/logo caches immediately.
+// to drop what it cached: first clear the repository's local keyCache/allCache
+// and bump CacheVersion(), then bump SettingsInjectionVersion and run onUpdate/
+// listeners so rendered index.html, /api/v1/settings/public snapshots, and
+// runtime listeners all read fresh values from the database.
 func (s *SettingService) handleRemoteSettingsChanged() {
 	if s == nil {
 		return
+	}
+	if inv, ok := s.settingRepo.(settingCacheInvalidator); ok && inv != nil {
+		inv.InvalidateAll()
 	}
 	s.notifySettingsChanged()
 	s.notifyChannelMonitorRuntimeListeners()

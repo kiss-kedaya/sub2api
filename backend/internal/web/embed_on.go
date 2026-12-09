@@ -288,12 +288,18 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 		// Apply per-route SEO metadata, canonical/robots tags, and per-request CSP nonce.
 		// Settings-injected HTML carries per-request CSP nonces and tenant
 		// branding, so never emit ETag or return 304 Not Modified.
-		spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), cached.SEOMeta)
+		siteMeta := cached.SEOMeta
+		if !siteMeta.IsSubsite && siteMeta.ConfiguredOrigin == "" {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			s.enrichConfiguredOrigin(ctx, &siteMeta)
+		}
+		spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), siteMeta)
 		if !spec.Indexable {
 			c.Header("X-Robots-Tag", "noindex, nofollow")
 		}
-		origin := resolveCanonicalOrigin(c, cached.SEOMeta)
-		content := applyRouteSEO(cached.Content, spec, cached.SEOMeta, origin, nonce)
+		origin := resolveCanonicalOrigin(c, siteMeta)
+		content := applyRouteSEO(cached.Content, spec, siteMeta, origin, nonce)
 
 		applyHTMLNoCacheHeaders(c.Writer.Header())
 		c.Data(http.StatusOK, "text/html; charset=utf-8", content)
@@ -322,6 +328,7 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	rendered := s.injectSettings(settingsJSON)
 	_ = s.cache.SetForKeyAndVersion(tenantKey, rendered, settingsJSON, version)
 	siteMeta := extractSEOSiteMeta(settingsJSON)
+	s.enrichConfiguredOrigin(ctx, &siteMeta)
 	if siteMeta.IsSubsite && siteMeta.SiteLogo != "" {
 		siteMeta.SiteLogo = service.SanitizeSubsiteLogoURL(siteMeta.SiteLogo, s.mainSiteURLs(ctx)...)
 	}

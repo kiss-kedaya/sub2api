@@ -37,7 +37,8 @@ func (s *ModelPlazaService) SetModelMetadataCatalog(catalog *ModelMetadataCatalo
 	s.metadata = catalog
 }
 
-// ProvideModelPlazaService 创建模型广场，并接上 /v1/models 同一份账号模型列表。
+// ProvideModelPlazaService 创建模型广场，并接上 /v1/models 同一份账号模型列表，
+// 同时接入渠道/分组/分站缓存失效钩子以实现本机与多实例即时失效。
 // 渠道里已经有的模型不在这里覆盖；没渠道价的稍后用官方目录价展示。
 func ProvideModelPlazaService(
 	channelRepo ChannelRepository,
@@ -46,13 +47,33 @@ func ProvideModelPlazaService(
 	billingService *BillingService,
 	resolver *ModelPricingResolver,
 	gateway *GatewayService,
+	channelService *ChannelService,
+	adminService AdminService,
+	subsiteService *SubsiteService,
 ) *ModelPlazaService {
 	svc := NewModelPlazaService(channelRepo, groupRepo, pricingService, billingService, resolver)
-	svc.SetListedModelCatalog(gateway)
 	if gateway != nil {
+		svc.SetListedModelCatalog(gateway)
 		// Same catalogue as /v1/models: lazily created and fed by the shared
 		// models.dev snapshot, so the plaza never starts a second registry fetch.
 		svc.SetModelMetadataCatalog(gateway.ModelMetadataCatalog())
+	}
+	if channelService != nil {
+		channelService.OnCacheInvalidate(svc.InvalidateCache)
+	}
+	if subsiteService != nil {
+		subsiteService.OnInvalidate(svc.InvalidateCache)
+	}
+	if setter, ok := adminService.(interface {
+		SetModelPlazaCacheInvalidator(func())
+	}); ok {
+		setter.SetModelPlazaCacheInvalidator(func() {
+			if channelService != nil {
+				channelService.NotifyCacheInvalidated()
+				return
+			}
+			svc.InvalidateCache()
+		})
 	}
 	return svc
 }

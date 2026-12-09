@@ -2069,6 +2069,11 @@ export default {
         thresholdHint: '余额低于此值\uff08美元\uff09时触发通知',
         rechargeUrl: '充值链接',
       },
+      subsiteSelfOperatedHint: {
+        title: '该账号 #{id}（{name}）属于分站自营账号',
+        description: '该账号归属分站「{subsite}」（#{subsiteId}），不在主站账号池中展示。',
+        action: '前往分站自营监管查看',
+      },
     },
 
     // Scheduled Tests

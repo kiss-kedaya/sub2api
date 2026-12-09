@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sanitizeMarkdownHtml } from '../sanitize'
+import { sanitizeMarkdownHtml, sanitizeSvg } from '../sanitize'
 
 describe('sanitizeMarkdownHtml', () => {
   it('strips interactive phishing, script, style, svg, media, and embed tags', () => {
@@ -108,5 +108,50 @@ describe('sanitizeMarkdownHtml', () => {
     const mainDoc = new DOMParser().parseFromString(mainSite, 'text/html')
     const mainImgs = [...mainDoc.querySelectorAll('img')].map((img) => img.getAttribute('src'))
     expect(mainImgs).toEqual(['https://tracker.evil.example/pixel.png', '/assets/banner.png'])
+  })
+})
+
+describe('sanitizeSvg', () => {
+  it('preserves benign vector icon primitives while stripping dangerous tags and attributes', () => {
+    const dirty = [
+      '<svg viewBox="0 0 24 24" data-secret="1" style="background:url(https://evil.example/css)" onload="alert(1)">',
+      '<style>body { display: none; }</style>',
+      '<script>alert(1)</script>',
+      '<a href="javascript:alert(1)" xlink:href="https://evil.example/phish"><path d="M1 1 L10 10" /></a>',
+      '<image href="https://evil.example/track.png" xlink:href="https://evil.example/track2.png" width="10" height="10" />',
+      '<filter id="f"><feImage href="https://evil.example/fe.svg" /></filter>',
+      '<foreignObject><div>phish</div></foreignObject>',
+      '<path d="M2 2 L20 20" fill="currentColor" style="fill:url(https://evil.example/x)" data-track="yes" />',
+      '<circle cx="12" cy="12" r="5" />',
+      '</svg>',
+    ].join('')
+
+    const clean = sanitizeSvg(dirty)
+    const doc = new DOMParser().parseFromString(clean, 'image/svg+xml')
+
+    for (const forbidden of ['style', 'script', 'a', 'image', 'feImage', 'foreignObject']) {
+      expect(doc.querySelector(forbidden), `<${forbidden}> must be stripped`).toBeNull()
+    }
+
+    const svg = doc.querySelector('svg')
+    expect(svg).not.toBeNull()
+    expect(svg?.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(svg?.getAttribute('style')).toBeNull()
+    expect(svg?.getAttribute('onload')).toBeNull()
+    expect(svg?.getAttribute('data-secret')).toBeNull()
+
+    const paths = [...doc.querySelectorAll('path')]
+    const styledPath = paths.find((el) => el.getAttribute('d') === 'M2 2 L20 20')
+    expect(styledPath).toBeDefined()
+    expect(styledPath?.getAttribute('fill')).toBe('currentColor')
+    expect(styledPath?.getAttribute('style')).toBeNull()
+    expect(styledPath?.getAttribute('data-track')).toBeNull()
+
+    const circle = doc.querySelector('circle')
+    expect(circle?.getAttribute('cx')).toBe('12')
+    expect(circle?.getAttribute('r')).toBe('5')
+
+    expect(clean).not.toMatch(/\b(?:xlink:)?href\s*=/i)
+    expect(clean).not.toMatch(/\bstyle\s*=/i)
   })
 })

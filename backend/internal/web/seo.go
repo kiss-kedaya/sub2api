@@ -293,6 +293,7 @@ func extractSEOSiteMeta(settingsJSON []byte) seoSiteMeta {
 		SiteSubtitle      string `json:"site_subtitle"`
 		SiteLogo          string `json:"site_logo"`
 		APIBaseURL        string `json:"api_base_url"`
+		FrontendURL       string `json:"frontend_url"`
 		DocURL            string `json:"doc_url"`
 		OAuthBrokerOrigin string `json:"oauth_broker_origin"`
 		TenantIsolated    bool   `json:"tenant_isolated"`
@@ -336,9 +337,9 @@ func extractSEOSiteMeta(settingsJSON []byte) seoSiteMeta {
 			meta.ConfiguredOrigin = origin
 		}
 	} else {
-		if origin := extractOriginURL(cfg.DocURL); origin != "" {
+		if origin := extractOriginURL(cfg.APIBaseURL); origin != "" {
 			meta.ConfiguredOrigin = origin
-		} else if origin := extractOriginURL(cfg.APIBaseURL); origin != "" {
+		} else if origin := extractOriginURL(cfg.FrontendURL); origin != "" {
 			meta.ConfiguredOrigin = origin
 		}
 	}
@@ -406,27 +407,34 @@ func sanitizeHostForCanonical(rawHost string) string {
 	return hostname
 }
 
-func resolveCanonicalOrigin(c *gin.Context, site seoSiteMeta) string {
-	if tenant, ok := activeSubsiteTenant(c.Request.Context()); ok {
-		if domain := sanitizeHostForCanonical(tenant.Domain); domain != "" {
-			return "https://" + domain
+func resolveCanonicalOriginWithSource(c *gin.Context, site seoSiteMeta) (origin string, configured bool) {
+	if c != nil && c.Request != nil {
+		if tenant, ok := activeSubsiteTenant(c.Request.Context()); ok {
+			if domain := sanitizeHostForCanonical(tenant.Domain); domain != "" {
+				return "https://" + domain, true
+			}
 		}
 	}
 	if site.ConfiguredOrigin != "" {
-		return site.ConfiguredOrigin
+		return site.ConfiguredOrigin, true
 	}
 	if c == nil || c.Request == nil {
-		return ""
+		return "", false
 	}
 	host := sanitizeHostForCanonical(c.Request.Host)
 	if host == "" {
-		return ""
+		return "", false
 	}
 	scheme := "http"
 	if ip.IsContextHTTPS(c) {
 		scheme = "https"
 	}
-	return scheme + "://" + host
+	return scheme + "://" + host, false
+}
+
+func resolveCanonicalOrigin(c *gin.Context, site seoSiteMeta) string {
+	origin, _ := resolveCanonicalOriginWithSource(c, site)
+	return origin
 }
 
 func resolveRouteSEO(path string, query url.Values, site seoSiteMeta) routeSEO {
@@ -1008,11 +1016,50 @@ func isValidIndexNowKey(key string) bool {
 	return true
 }
 
-func (s *FrontendServer) resolveSEOSiteMetaForRequest(c *gin.Context) seoSiteMeta {
+// FrontendURLProvider is an optional extension implemented by SettingService
+// so SEO origin resolution can fall back to frontend_url when api_base_url is unset.
+type FrontendURLProvider interface {
+	GetFrontendURL(ctx context.Context) string
+}
+
+// FrontendURLWithErrorProvider is an optional extension implemented by SettingService
+// that surfaces transient DB read errors alongside any config fallback value so
+// SEO handlers never emit public cache headers on degraded reads.
+type FrontendURLWithErrorProvider interface {
+	GetFrontendURLWithError(ctx context.Context) (string, error)
+}
+
+func (s *FrontendServer) enrichConfiguredOrigin(ctx context.Context, meta *seoSiteMeta) bool {
+	if s == nil || s.settings == nil || meta == nil || meta.IsSubsite || meta.ConfiguredOrigin != "" {
+		return true
+	}
+	if p, ok := s.settings.(FrontendURLWithErrorProvider); ok && p != nil {
+		raw, err := p.GetFrontendURLWithError(ctx)
+		if origin := extractOriginURL(raw); origin != "" {
+			meta.ConfiguredOrigin = origin
+		}
+		return err == nil
+	}
+	if p, ok := s.settings.(FrontendURLProvider); ok && p != nil {
+		if origin := extractOriginURL(p.GetFrontendURL(ctx)); origin != "" {
+			meta.ConfiguredOrigin = origin
+		}
+	}
+	return true
+}
+
+func (s *FrontendServer) resolveSEOSiteMetaForRequest(c *gin.Context) (seoSiteMeta, bool) {
 	tenantKey := htmlCacheTenantKey(c.Request.Context())
 	version := s.settingsInjectionVersion()
 	if cached := s.cache.GetForKeyAndVersion(tenantKey, version); cached != nil && cached.SEOMeta.SiteName != "" {
-		return cached.SEOMeta
+		meta := cached.SEOMeta
+		loadedOK := true
+		if !meta.IsSubsite && meta.ConfiguredOrigin == "" {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			loadedOK = s.enrichConfiguredOrigin(ctx, &meta)
+		}
+		return meta, loadedOK
 	}
 
 	if tenant, ok := activeSubsiteTenant(c.Request.Context()); ok {
@@ -1031,11 +1078,11 @@ func (s *FrontendServer) resolveSEOSiteMetaForRequest(c *gin.Context) seoSiteMet
 			SiteName:         siteName,
 			ConfiguredOrigin: origin,
 			IsSubsite:        true,
-		}
+		}, true
 	}
 
 	if s.settings == nil {
-		return seoSiteMeta{SiteName: seoDefaultSiteName}
+		return seoSiteMeta{SiteName: seoDefaultSiteName}, false
 	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
@@ -1043,29 +1090,41 @@ func (s *FrontendServer) resolveSEOSiteMetaForRequest(c *gin.Context) seoSiteMet
 
 	settings, err := s.settings.GetPublicSettingsForInjection(ctx)
 	if err != nil {
-		return seoSiteMeta{SiteName: seoDefaultSiteName}
+		return seoSiteMeta{SiteName: seoDefaultSiteName}, false
 	}
 	settingsJSON, err := json.Marshal(settings)
 	if err != nil {
-		return seoSiteMeta{SiteName: seoDefaultSiteName}
+		return seoSiteMeta{SiteName: seoDefaultSiteName}, false
 	}
-	return extractSEOSiteMeta(settingsJSON)
+	meta := extractSEOSiteMeta(settingsJSON)
+	loadedOK := s.enrichConfiguredOrigin(ctx, &meta)
+	return meta, loadedOK
 }
 
 func (s *FrontendServer) serveRobotsTxt(c *gin.Context) {
 	middleware.AppendVaryHeader(c, "Host")
-	site := s.resolveSEOSiteMetaForRequest(c)
-	origin := resolveCanonicalOrigin(c, site)
-	c.Header("Cache-Control", "public, max-age=3600")
+	middleware.AppendVaryHeader(c, "X-Forwarded-Proto")
+	site, loadedOK := s.resolveSEOSiteMetaForRequest(c)
+	origin, configuredOrigin := resolveCanonicalOriginWithSource(c, site)
+	if loadedOK && configuredOrigin {
+		c.Header("Cache-Control", "public, max-age=3600")
+	} else {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", buildRobotsTxt(origin, site.IsSubsite))
 	c.Abort()
 }
 
 func (s *FrontendServer) serveSitemapXML(c *gin.Context) {
 	middleware.AppendVaryHeader(c, "Host")
-	site := s.resolveSEOSiteMetaForRequest(c)
-	origin := resolveCanonicalOrigin(c, site)
-	c.Header("Cache-Control", "public, max-age=3600")
+	middleware.AppendVaryHeader(c, "X-Forwarded-Proto")
+	site, loadedOK := s.resolveSEOSiteMetaForRequest(c)
+	origin, configuredOrigin := resolveCanonicalOriginWithSource(c, site)
+	if loadedOK && configuredOrigin {
+		c.Header("Cache-Control", "public, max-age=3600")
+	} else {
+		c.Header("Cache-Control", "private, no-store")
+	}
 	c.Data(http.StatusOK, "application/xml; charset=utf-8", buildSitemapXML(origin))
 	c.Abort()
 }

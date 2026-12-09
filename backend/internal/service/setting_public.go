@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -63,7 +64,7 @@ func (s *SettingService) PublicSettingsCacheToken(ctx context.Context) (repoVers
 	if !ok || vp == nil {
 		return 0, "", false
 	}
-	repoVersion = vp.CacheVersion()
+	repoVersion = vp.CacheVersion() + s.SettingsInjectionVersion()
 
 	if tenant, hasTenant := SubsiteTenantFromContext(ctx); hasTenant && tenant != nil && tenant.IsActive() {
 		if secSvc, ok := s.subsiteSecurityReader.(*SubsiteSecurityService); ok && secSvc != nil {
@@ -280,19 +281,33 @@ func cryptoConfigEnabled(raw string) bool {
 
 // GetFrontendURL 获取前端基础URL（数据库优先，fallback 到配置文件）
 func (s *SettingService) GetFrontendURL(ctx context.Context) string {
+	val, _ := s.GetFrontendURLWithError(ctx)
+	return val
+}
+
+// GetFrontendURLWithError resolves frontend_url (DB preferred, config fallback)
+// and returns any transient DB error (non-ErrSettingNotFound) alongside the
+// config fallback so callers such as SEO response caching can avoid serving
+// public max-age headers for degraded reads.
+func (s *SettingService) GetFrontendURLWithError(ctx context.Context) (string, error) {
 	if s == nil {
-		return ""
+		return "", nil
 	}
+	var readErr error
 	if s.settingRepo != nil {
 		val, err := s.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
-		if err == nil && strings.TrimSpace(val) != "" {
-			return strings.TrimSpace(val)
+		if err == nil {
+			if trimmed := strings.TrimSpace(val); trimmed != "" {
+				return trimmed, nil
+			}
+		} else if !errors.Is(err, ErrSettingNotFound) {
+			readErr = err
 		}
 	}
 	if s.cfg != nil {
-		return s.cfg.Server.FrontendURL
+		return s.cfg.Server.FrontendURL, readErr
 	}
-	return ""
+	return "", readErr
 }
 
 // GetPublicSettings 获取公开设置（无需登录）

@@ -46,6 +46,7 @@
             :placeholder="t('admin.subsites.selfOperated.filters.searchPlaceholder')"
             data-testid="admin-self-operated-search"
             @update:model-value="handleFilterDebounce"
+            @submit="handleImmediateFilter"
           />
           <div class="w-full sm:w-40">
             <Select
@@ -392,7 +393,11 @@ function parsedSubsiteId(): number | undefined {
   return Number.isInteger(num) && num > 0 ? num : undefined
 }
 
+let groupsLoadSeq = 0
+let accountsLoadSeq = 0
+
 async function loadGroups() {
+  const seq = ++groupsLoadSeq
   groupsLoading.value = true
   try {
     const res = await subsitesAPI.listSelfOperatedGroups({
@@ -403,17 +408,22 @@ async function loadGroups() {
       status: filters.status || undefined,
       search: filters.search.trim() || undefined,
     })
+    if (seq !== groupsLoadSeq) return
     groups.value = res.items ?? []
     groupsTotal.value = res.total ?? 0
     groupsLoaded.value = true
   } catch (error) {
+    if (seq !== groupsLoadSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    groupsLoading.value = false
+    if (seq === groupsLoadSeq) {
+      groupsLoading.value = false
+    }
   }
 }
 
 async function loadAccounts() {
+  const seq = ++accountsLoadSeq
   accountsLoading.value = true
   try {
     const res = await subsitesAPI.listSelfOperatedAccounts({
@@ -425,13 +435,17 @@ async function loadAccounts() {
       status: filters.status || undefined,
       search: filters.search.trim() || undefined,
     })
+    if (seq !== accountsLoadSeq) return
     accounts.value = res.items ?? []
     accountsTotal.value = res.total ?? 0
     accountsLoaded.value = true
   } catch (error) {
+    if (seq !== accountsLoadSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    accountsLoading.value = false
+    if (seq === accountsLoadSeq) {
+      accountsLoading.value = false
+    }
   }
 }
 
@@ -442,9 +456,28 @@ async function switchSubtab(next: 'groups' | 'accounts') {
   else await loadAccounts()
 }
 
+async function applyQueryFilters(query: { subtab?: 'groups' | 'accounts'; search?: string }) {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+  if (query.subtab === 'groups' || query.subtab === 'accounts') {
+    activeSubtab.value = query.subtab
+  }
+  if (typeof query.search === 'string') {
+    filters.search = query.search.trim()
+  }
+  pagination.page = 1
+  if (activeSubtab.value === 'accounts') {
+    await loadAccounts()
+  } else {
+    await loadGroups()
+  }
+}
+
 async function ensureLoaded() {
-  if (activeSubtab.value === 'groups' && !groupsLoaded.value) await loadGroups()
-  else if (activeSubtab.value === 'accounts' && !accountsLoaded.value) await loadAccounts()
+  if (activeSubtab.value === 'groups' && !groupsLoaded.value && !groupsLoading.value) await loadGroups()
+  else if (activeSubtab.value === 'accounts' && !accountsLoaded.value && !accountsLoading.value) await loadAccounts()
 }
 
 async function refresh() {
@@ -453,6 +486,10 @@ async function refresh() {
 }
 
 function handleImmediateFilter() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
   pagination.page = 1
   void refresh()
 }
@@ -524,6 +561,8 @@ async function submitStatusChange() {
 }
 
 onUnmounted(() => {
+  groupsLoadSeq += 1
+  accountsLoadSeq += 1
   if (debounceTimer) {
     clearTimeout(debounceTimer)
     debounceTimer = null
@@ -533,5 +572,6 @@ onUnmounted(() => {
 defineExpose({
   ensureLoaded,
   refresh,
+  applyQueryFilters,
 })
 </script>

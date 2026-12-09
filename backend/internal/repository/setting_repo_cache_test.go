@@ -269,3 +269,47 @@ func TestSettingRepositoryGetMultipleBatchesRLockAndBumpsCacheVersion(t *testing
 	require.Equal(t, "Fast API", gotAfter["site_subtitle"])
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestSettingRepositoryInvalidateAllClearsKeyAndAllCacheAndBumpsVersion(t *testing.T) {
+	repo, mock := newSettingRepositorySQLMock(t)
+	ctx := context.Background()
+
+	// Warm both keyCache and allCache.
+	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+		WithArgs("site_name").
+		WillReturnRows(settingRows(1, "site_name", "Old Name"))
+	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
+			AddRow(1, "site_name", "Old Name", time.Unix(10, 0)))
+
+	val, err := repo.GetValue(ctx, "site_name")
+	require.NoError(t, err)
+	require.Equal(t, "Old Name", val)
+
+	all, err := repo.GetAll(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Old Name", all["site_name"])
+
+	vBefore := repo.CacheVersion()
+
+	// InvalidateAll must clear both caches and bump CacheVersion atomically.
+	repo.InvalidateAll()
+	require.Greater(t, repo.CacheVersion(), vBefore)
+
+	// Subsequent reads must hit the database rather than returning stale cached values.
+	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+		WithArgs("site_name").
+		WillReturnRows(settingRows(1, "site_name", "Remote Updated Name"))
+	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
+			AddRow(1, "site_name", "Remote Updated Name", time.Unix(20, 0)))
+
+	valAfter, err := repo.GetValue(ctx, "site_name")
+	require.NoError(t, err)
+	require.Equal(t, "Remote Updated Name", valAfter)
+
+	allAfter, err := repo.GetAll(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Remote Updated Name", allAfter["site_name"])
+	require.NoError(t, mock.ExpectationsWereMet())
+}

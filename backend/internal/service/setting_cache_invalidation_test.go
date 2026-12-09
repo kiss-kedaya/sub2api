@@ -267,3 +267,165 @@ func TestSettingsInjectionCacheTTL_Normalization(t *testing.T) {
 	var nilSvc *SettingService
 	require.Equal(t, defaultSettingsInjectionCacheTTL, nilSvc.SettingsInjectionCacheTTL())
 }
+
+// cachingPeerSettingRepo wraps a shared backing store with a per-replica local
+// key cache and version counter, faithfully modelling settingRepository.
+type cachingPeerSettingRepo struct {
+	backing *inMemorySettingRepo
+	mu      sync.RWMutex
+	cache   map[string]string
+	version uint64
+}
+
+func newCachingPeerSettingRepo(backing *inMemorySettingRepo) *cachingPeerSettingRepo {
+	return &cachingPeerSettingRepo{
+		backing: backing,
+		cache:   make(map[string]string),
+	}
+}
+
+func (r *cachingPeerSettingRepo) CacheVersion() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.version
+}
+
+func (r *cachingPeerSettingRepo) InvalidateAll() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.cache)
+	r.version++
+}
+
+func (r *cachingPeerSettingRepo) Get(ctx context.Context, key string) (*Setting, error) {
+	v, err := r.GetValue(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &Setting{Key: key, Value: v}, nil
+}
+
+func (r *cachingPeerSettingRepo) GetValue(ctx context.Context, key string) (string, error) {
+	r.mu.RLock()
+	if v, ok := r.cache[key]; ok {
+		r.mu.RUnlock()
+		return v, nil
+	}
+	r.mu.RUnlock()
+	v, err := r.backing.GetValue(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	r.cache[key] = v
+	r.mu.Unlock()
+	return v, nil
+}
+
+func (r *cachingPeerSettingRepo) Set(ctx context.Context, key, value string) error {
+	if err := r.backing.Set(ctx, key, value); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	delete(r.cache, key)
+	r.version++
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *cachingPeerSettingRepo) GetMultiple(ctx context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	var missing []string
+	r.mu.RLock()
+	for _, k := range keys {
+		if v, ok := r.cache[k]; ok {
+			out[k] = v
+		} else {
+			missing = append(missing, k)
+		}
+	}
+	r.mu.RUnlock()
+	if len(missing) > 0 {
+		loaded, err := r.backing.GetMultiple(ctx, missing)
+		if err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		for k, v := range loaded {
+			r.cache[k] = v
+			out[k] = v
+		}
+		r.mu.Unlock()
+	}
+	return out, nil
+}
+
+func (r *cachingPeerSettingRepo) SetMultiple(ctx context.Context, settings map[string]string) error {
+	if err := r.backing.SetMultiple(ctx, settings); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	for k := range settings {
+		delete(r.cache, k)
+	}
+	r.version++
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *cachingPeerSettingRepo) GetAll(ctx context.Context) (map[string]string, error) {
+	return r.backing.GetAll(ctx)
+}
+
+func (r *cachingPeerSettingRepo) Delete(ctx context.Context, key string) error {
+	if err := r.backing.Delete(ctx, key); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	delete(r.cache, key)
+	r.version++
+	r.mu.Unlock()
+	return nil
+}
+
+func TestSettingsCacheInvalidation_RemoteBroadcastClearsPeerRepoCacheAndRotatesPublicToken(t *testing.T) {
+	sharedDB := newInMemorySettingRepo()
+	require.NoError(t, sharedDB.Set(context.Background(), SettingKeySiteName, "Initial Site"))
+
+	writerRepo := newCachingPeerSettingRepo(sharedDB)
+	peerRepo := newCachingPeerSettingRepo(sharedDB)
+	hub := &settingInvalidationHub{}
+
+	writer := startPeerSettingService(t, writerRepo, hub)
+	peer := startPeerSettingService(t, peerRepo, hub)
+	require.Eventually(t, func() bool { return hub.subscriberCount() == 2 },
+		time.Second, 5*time.Millisecond)
+
+	// Warm peer's local keyCache and capture cache token + repo CacheVersion.
+	require.Equal(t, "Initial Site", injectedSiteName(t, peer))
+	peerRepoVerBefore := peerRepo.CacheVersion()
+	peerTokenBefore, _, cacheableBefore := peer.PublicSettingsCacheToken(context.Background())
+	require.True(t, cacheableBefore)
+
+	// Register a listener that reads site_name immediately upon remote invalidation;
+	// InvalidateAll() MUST execute before listeners so listeners never observe stale cache.
+	var listenerObservedSiteName string
+	peer.SubscribeSettingsChange(func() {
+		v, _ := peerRepo.GetValue(context.Background(), SettingKeySiteName)
+		listenerObservedSiteName = v
+	})
+
+	// Writer persists a new site name and broadcasts invalidation.
+	require.NoError(t, writer.UpdateSettings(context.Background(), &SystemSettings{SiteName: "Replica Synced Site"}))
+
+	require.Greater(t, peerRepo.CacheVersion(), peerRepoVerBefore,
+		"remote settings invalidation must call InvalidateAll and bump peer repo CacheVersion")
+	peerTokenAfter, _, cacheableAfter := peer.PublicSettingsCacheToken(context.Background())
+	require.True(t, cacheableAfter)
+	require.Greater(t, peerTokenAfter, peerTokenBefore,
+		"PublicSettingsCacheToken must rotate immediately after remote settings broadcast")
+	require.Equal(t, "Replica Synced Site", listenerObservedSiteName,
+		"peer keyCache must be cleared BEFORE settings-change listeners run")
+	require.Equal(t, "Replica Synced Site", injectedSiteName(t, peer),
+		"peer must serve updated setting immediately without waiting for 30s keyCache TTL")
+}

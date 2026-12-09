@@ -189,6 +189,9 @@ type ChannelService struct {
 	refreshStateMu  sync.Mutex
 	refreshFailures int
 	refreshRetryAt  time.Time
+
+	onInvalidateMu sync.RWMutex
+	onInvalidate   []func()
 }
 
 // SetAccountRepository attaches AccountRepository for validating account_stats_pricing_rules
@@ -516,12 +519,57 @@ func (s *ChannelService) invalidateCache() {
 	s.notifyCacheUpdate()
 }
 
+// OnCacheInvalidate registers a listener invoked whenever the channel cache
+// is cleared locally or via cross-instance Redis Pub/Sub invalidation.
+func (s *ChannelService) OnCacheInvalidate(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.onInvalidateMu.Lock()
+	s.onInvalidate = append(s.onInvalidate, fn)
+	s.onInvalidateMu.Unlock()
+}
+
+func (s *ChannelService) notifyInvalidateListeners() {
+	if s == nil {
+		return
+	}
+	s.onInvalidateMu.RLock()
+	listeners := append([]func(){}, s.onInvalidate...)
+	s.onInvalidateMu.RUnlock()
+	for _, fn := range listeners {
+		if fn == nil {
+			continue
+		}
+		func(listener func()) {
+			defer func() {
+				_ = recover()
+			}()
+			listener()
+		}(fn)
+	}
+}
+
+// NotifyCacheInvalidated invokes local cache-invalidation listeners and
+// broadcasts a cross-instance invalidation signal without forcing a
+// synchronous channel cache rebuild on the caller. Used when related catalog
+// metadata (such as groups) mutates and downstream caches like ModelPlazaService
+// must invalidate immediately across all replicas.
+func (s *ChannelService) NotifyCacheInvalidated() {
+	if s == nil {
+		return
+	}
+	s.notifyInvalidateListeners()
+	s.notifyCacheUpdate()
+}
+
 // clearCache clears only the in-process snapshot. Keeping this separate from
 // invalidateCache prevents notifications received from Redis from being
 // published again in a loop.
 func (s *ChannelService) clearCache() {
 	s.cache.Store((*channelCache)(nil))
 	s.cacheSF.Forget("channel_cache")
+	s.notifyInvalidateListeners()
 }
 
 func (s *ChannelService) notifyCacheUpdate() {
