@@ -62,3 +62,12 @@ func (c *redisBalanceNotifyCooldownCache) HasCooldown(ctx context.Context, key s
 	}
 	return n > 0, nil
 }
+
+// ReleaseCooldown deletes a short-lived reservation/lease key in Redis so failed
+// or skipped deliveries do not hold the reservation until TTL expiry.
+func (c *redisBalanceNotifyCooldownCache) ReleaseCooldown(ctx context.Context, key string) error {
+	if c == nil || c.rdb == nil || key == "" {
+		return nil
+	}
+	return c.rdb.Del(ctx, key).Err()
+}

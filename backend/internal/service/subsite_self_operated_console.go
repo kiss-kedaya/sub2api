@@ -739,7 +739,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
 			return nil, err
 		}
-		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, extra); err != nil {
+		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, nil, extra); err != nil {
 			return nil, err
 		}
 	}
@@ -982,7 +982,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {
 			return nil, err
 		}
-		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, clonedExtra); err != nil {
+		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, account.Extra, clonedExtra); err != nil {
 			return nil, err
 		}
 		preserveManagedAccountExtra(account, clonedExtra)
@@ -2519,16 +2519,30 @@ func (s *SubsiteConsoleService) subsiteSecurityReader() SubsiteSecurityReader {
 	return nil
 }
 
-func (s *SubsiteConsoleService) validateSubsiteUpstreamBalanceAlertCustomEmails(ctx context.Context, subsiteID int64, extra map[string]any) error {
-	if extra == nil {
+func (s *SubsiteConsoleService) validateSubsiteUpstreamBalanceAlertCustomEmails(
+	ctx context.Context,
+	subsiteID int64,
+	existingExtra map[string]any,
+	nextExtra map[string]any,
+) error {
+	if nextExtra == nil {
 		return nil
 	}
-	if _, exists := extra[UpstreamBalanceAlertExtraKey]; !exists {
+	if _, exists := nextExtra[UpstreamBalanceAlertExtraKey]; !exists {
 		return nil
 	}
-	cfg, ok := UpstreamBalanceAlertConfigFromExtra(extra)
+	cfg, ok := UpstreamBalanceAlertConfigFromExtra(nextExtra)
 	if !ok || len(cfg.CustomEmails) == 0 {
 		return nil
+	}
+	// After a subsite revokes custom SMTP, allow saving unrelated account edits when
+	// custom_emails is completely unchanged; adding or modifying any custom email still
+	// fails closed with 400, and delivery-time still enforces fail-closed dropping.
+	if existingExtra != nil {
+		if prevCfg, prevOK := UpstreamBalanceAlertConfigFromExtra(existingExtra); prevOK &&
+			reflect.DeepEqual(prevCfg.CustomEmails, cfg.CustomEmails) {
+			return nil
+		}
 	}
 	if !subsiteHasActiveCustomSMTP(ctx, s.subsiteSecurityReader(), subsiteID) {
 		return ErrUpstreamBalanceAlertCustomEmailsRequireCustomSMTP

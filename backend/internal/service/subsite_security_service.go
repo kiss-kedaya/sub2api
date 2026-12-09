@@ -1008,14 +1008,11 @@ func (s *SubsiteSecurityService) GetOAuthProviderConfig(ctx context.Context, sub
 	}, nil
 }
 
-func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID int64) (string, *SMTPConfig, bool, error) {
-	cfg, err := s.loadConfig(ctx, subsiteID)
-	if err != nil {
-		if smtpReader, ok := s.repo.(subsiteSecuritySMTPReader); ok {
-			return smtpReader.GetSMTPSettingsBySubsiteID(ctx, subsiteID)
-		}
-		return "", nil, false, err
+func resolveSMTPConfigFromSecurityConfig(cfg *SubsiteSecurityConfig) (string, *SMTPConfig, bool, error) {
+	if cfg == nil {
+		return SubsiteSMTPModeInheritPlatform, nil, false, nil
 	}
+	normalizeLoadedSubsiteSecurityConfig(cfg)
 	if cfg.AdminDisabledSMTP {
 		return SubsiteSMTPModeInheritPlatform, nil, true, nil
 	}
@@ -1049,6 +1046,38 @@ func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID in
 		FromName: cfg.SMTPFromName,
 		UseTLS:   cfg.SMTPUseTLS,
 	}, false, nil
+}
+
+func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID int64) (string, *SMTPConfig, bool, error) {
+	cfg, err := s.loadConfig(ctx, subsiteID)
+	if err != nil {
+		if smtpReader, ok := s.repo.(subsiteSecuritySMTPReader); ok {
+			return smtpReader.GetSMTPSettingsBySubsiteID(ctx, subsiteID)
+		}
+		return "", nil, false, err
+	}
+	return resolveSMTPConfigFromSecurityConfig(cfg)
+}
+
+// GetFreshSMTPConfig bypasses local in-memory caching and loads the authoritative
+// SMTP configuration directly from the backing repository. Used by high-risk custom
+// recipient alert delivery so an unreadable Redis version store can never serve a
+// stale custom SMTP config after revocation. Fails closed on missing repo or errors.
+func (s *SubsiteSecurityService) GetFreshSMTPConfig(ctx context.Context, subsiteID int64) (string, *SMTPConfig, bool, error) {
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return "", nil, false, ErrServiceUnavailable
+	}
+	cfg, err := s.repo.GetBySubsiteID(ctx, subsiteID)
+	if err != nil {
+		if errors.Is(err, ErrSubsiteSecurityNotFound) {
+			return SubsiteSMTPModeInheritPlatform, nil, false, nil
+		}
+		if smtpReader, ok := s.repo.(subsiteSecuritySMTPReader); ok {
+			return smtpReader.GetSMTPSettingsBySubsiteID(ctx, subsiteID)
+		}
+		return "", nil, false, err
+	}
+	return resolveSMTPConfigFromSecurityConfig(CloneSubsiteSecurityConfig(cfg))
 }
 
 // --- Owner Updates & Admin Governance ---

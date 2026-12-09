@@ -54,4 +54,14 @@ func TestRedisBalanceNotifyCooldownCache_AcquireAndPTTL(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, acquired)
 	require.Equal(t, time.Minute, retryAfter)
+
+	// ReleaseCooldown immediately deletes the key so failed/skipped sends can retry.
+	releaser, ok := cache.(interface {
+		ReleaseCooldown(ctx context.Context, key string) error
+	})
+	require.True(t, ok)
+	require.NoError(t, releaser.ReleaseCooldown(ctx, "balance_notify:low_push_cd:10814"))
+	active, err = checker.HasCooldown(ctx, "balance_notify:low_push_cd:10814")
+	require.NoError(t, err)
+	require.False(t, active)
 }

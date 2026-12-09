@@ -386,6 +386,38 @@ func (g *emailRateGuard) setLocalCooldown(key string, ttl time.Duration) {
 	g.cooldowns[key] = now.Add(ttl)
 }
 
+func (g *emailRateGuard) acquireLocalCooldown(key string, ttl time.Duration) bool {
+	if g == nil || key == "" || ttl <= 0 {
+		return true
+	}
+	now := g.currentTime()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cooldowns == nil {
+		g.cooldowns = make(map[string]time.Time)
+	}
+	if exp, ok := g.cooldowns[key]; ok {
+		if now.Before(exp) {
+			return false
+		}
+		delete(g.cooldowns, key)
+	}
+	if len(g.cooldowns)+len(g.counters) >= emailGuardInProcessMaxEntries {
+		g.pruneLocked(now)
+	}
+	g.cooldowns[key] = now.Add(ttl)
+	return true
+}
+
+func (g *emailRateGuard) releaseLocalCooldown(key string) {
+	if g == nil || key == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.cooldowns, key)
+}
+
 func (g *emailRateGuard) allowLocal(
 	cooldownKey string, cooldownTTL time.Duration,
 	eventCapKey string, eventCapWindow time.Duration, eventCap int,
@@ -512,13 +544,6 @@ func (s *EmailService) checkEmailRateGuard(ctx context.Context, input Notificati
 		return true, "ok"
 	}
 	return s.ensureRateGuard().allow(ctx, s.cache, input)
-}
-
-func (s *EmailService) checkSubsiteEmailQuota(ctx context.Context, event string, subsiteID int64, hourlyCap, dailyCap int) (bool, string) {
-	if s == nil {
-		return true, "ok"
-	}
-	return s.ensureRateGuard().allowSubsiteQuota(ctx, s.cache, event, subsiteID, hourlyCap, dailyCap)
 }
 
 type templatedEmailFallback struct {
