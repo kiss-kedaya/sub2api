@@ -78,14 +78,19 @@ type SubsiteBonusClawbackInput struct {
 
 // SubsiteBonusClawbackAtomicInput is the normalized repository input for Channel A.
 type SubsiteBonusClawbackAtomicInput struct {
-	SubsiteID      int64
-	OwnerUserID    int64
-	ActorUserID    int64
-	TargetUserID   int64
-	Amount         decimal.Decimal
-	ZeroOut        bool
-	Reason         string
-	IdempotencyKey string
+	SubsiteID       int64
+	OwnerUserID     int64
+	ActorUserID     int64
+	TargetUserID    int64
+	Amount          decimal.Decimal
+	ZeroOut         bool
+	Reason          string
+	IdempotencyKey  string
+	BonusHeldAmount decimal.Decimal
+	// BonusHeldLookup, when non-nil, is invoked inside the DB transaction AFTER
+	// locking the target's subsite_bonus_wallets row FOR UPDATE so the active
+	// inflight bonus hold is read against the same locked wallet state.
+	BonusHeldLookup func(ctx context.Context) (decimal.Decimal, error)
 }
 
 // SubsiteBonusClawbackResult is returned by POST /api/v1/subsite-admin/users/:id/bonus-clawback.
@@ -228,6 +233,24 @@ func (s *SubsiteConsoleService) GetOwnerUserClawbackPreview(
 	return repo.GetSubsiteUserClawbackPreview(ctx, subsite.ID, subsite.OwnerUserID, targetUserID)
 }
 
+func (s *SubsiteConsoleService) newSubsiteBonusHeldLookup(subsiteID, targetUserID int64) func(context.Context) (decimal.Decimal, error) {
+	if s == nil || s.billingCache == nil {
+		return nil
+	}
+	return func(lookupCtx context.Context) (decimal.Decimal, error) {
+		redisCtx, cancel := context.WithTimeout(lookupCtx, subsiteBonusHeldLookupTimeout)
+		defer cancel()
+		held, hErr := s.billingCache.SubsiteBonusHeldTotal(redisCtx, subsiteID, targetUserID)
+		if hErr != nil {
+			return decimal.Zero, ErrServiceUnavailable.WithCause(hErr)
+		}
+		if held <= 0 {
+			return decimal.Zero, nil
+		}
+		return decimal.NewFromFloat(held).Truncate(8), nil
+	}
+}
+
 // ClawbackUserBonus executes Channel A atomic deduction from a customer's
 // subsite_bonus_wallets without altering total_consumed.
 func (s *SubsiteConsoleService) ClawbackUserBonus(
@@ -278,14 +301,15 @@ func (s *SubsiteConsoleService) ClawbackUserBonus(
 	}
 
 	res, err := repo.ClawbackUserBonusAtomic(ctx, SubsiteBonusClawbackAtomicInput{
-		SubsiteID:      subsite.ID,
-		OwnerUserID:    subsite.OwnerUserID,
-		ActorUserID:    actorUserID,
-		TargetUserID:   targetUserID,
-		Amount:         amtDec,
-		ZeroOut:        input.ZeroOut,
-		Reason:         reason,
-		IdempotencyKey: idempKey,
+		SubsiteID:       subsite.ID,
+		OwnerUserID:     subsite.OwnerUserID,
+		ActorUserID:     actorUserID,
+		TargetUserID:    targetUserID,
+		Amount:          amtDec,
+		ZeroOut:         input.ZeroOut,
+		Reason:          reason,
+		IdempotencyKey:  idempKey,
+		BonusHeldLookup: s.newSubsiteBonusHeldLookup(subsite.ID, targetUserID),
 	})
 	if err != nil {
 		return nil, err
@@ -492,20 +516,8 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	}
 
 	var bonusHeldLookup func(context.Context) (decimal.Decimal, error)
-	if mode == SubsiteDisableReclaimModeAllAvailable && s.billingCache != nil {
-		subsiteID := subsite.ID
-		bonusHeldLookup = func(lookupCtx context.Context) (decimal.Decimal, error) {
-			redisCtx, cancel := context.WithTimeout(lookupCtx, subsiteBonusHeldLookupTimeout)
-			defer cancel()
-			held, hErr := s.billingCache.SubsiteBonusHeldTotal(redisCtx, subsiteID, targetUserID)
-			if hErr != nil {
-				return decimal.Zero, ErrServiceUnavailable.WithCause(hErr)
-			}
-			if held <= 0 {
-				return decimal.Zero, nil
-			}
-			return decimal.NewFromFloat(held).Truncate(8), nil
-		}
+	if mode == SubsiteDisableReclaimModeAllAvailable {
+		bonusHeldLookup = s.newSubsiteBonusHeldLookup(subsite.ID, targetUserID)
 	}
 
 	res, err := bcRepo.DisableSubsiteUserAndReclaimAtomic(ctx, SubsiteDisableAndReclaimAtomicInput{

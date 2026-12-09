@@ -849,14 +849,19 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if !reflect.DeepEqual(previousProbeIdentity, upstreamBillingProbeIdentity(account)) && account.Extra != nil {
 		delete(account.Extra, UpstreamBillingProbeExtraKey)
-		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
+		resetUpstreamBalanceAlertStatePreservingCooldown(account.Extra)
 		if !isUpstreamBillingProbeAccount(account) {
 			delete(account.Extra, UpstreamBillingProbeEnabledExtraKey)
 			delete(account.Extra, UpstreamBillingRateSyncEnabledExtraKey)
+			delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 		}
 	}
-	if account.Extra != nil && (originsMapsDiffer(previousExtraOrigins, extractExtraURLOrigins(account.Extra)) || (requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account)) {
-		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
+	if account.Extra != nil {
+		if (requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account) {
+			delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
+		} else if originsMapsDiffer(previousExtraOrigins, extractExtraURLOrigins(account.Extra)) {
+			resetUpstreamBalanceAlertStatePreservingCooldown(account.Extra)
+		}
 	}
 	if account.Extra != nil {
 		if !IsOllamaCloudUsageAccount(account) {
@@ -1350,6 +1355,9 @@ func updatesUpstreamBillingProbeIdentity(credentials map[string]any) bool {
 	return false
 }
 
+// upstreamBillingProbeIdentity captures the credential/endpoint tuple that determines
+// whether a cached billing balance snapshot is still valid for the account.
+// Alert cooldown keys MUST NOT depend on this identity (api_key rotation must not reset cooldown).
 func upstreamBillingProbeIdentity(account *Account) map[string]any {
 	if account == nil {
 		return nil

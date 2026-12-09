@@ -325,14 +325,31 @@ func (r *subsiteRepository) ClawbackUserBonusAtomic(ctx context.Context, input s
 	}
 
 	balBefore := subsiteTrunc8(subsiteParseDecimal(balBeforeStr))
-	if balBefore.LessThanOrEqual(decimal.Zero) {
+	bonusHeld := subsiteTrunc8(input.BonusHeldAmount)
+	if input.BonusHeldLookup != nil {
+		lookupCtx, cancel := context.WithTimeout(ctx, subsiteBonusHeldLookupTimeout)
+		lookedUp, lErr := input.BonusHeldLookup(lookupCtx)
+		cancel()
+		if lErr != nil {
+			return nil, lErr
+		}
+		bonusHeld = subsiteTrunc8(lookedUp)
+	}
+	if bonusHeld.IsNegative() {
+		bonusHeld = decimal.Zero
+	}
+	reclaimableBonus := subsiteTrunc8(balBefore.Sub(bonusHeld))
+	if reclaimableBonus.IsNegative() {
+		reclaimableBonus = decimal.Zero
+	}
+	if reclaimableBonus.LessThanOrEqual(decimal.Zero) {
 		return nil, infraerrors.BadRequest("INSUFFICIENT_BONUS_BALANCE", "customer bonus balance is insufficient")
 	}
 
 	deduct := normalizedReqAmt
 	if input.ZeroOut {
-		deduct = balBefore
-	} else if balBefore.LessThan(deduct) {
+		deduct = reclaimableBonus
+	} else if reclaimableBonus.LessThan(deduct) {
 		return nil, infraerrors.BadRequest("INSUFFICIENT_BONUS_BALANCE", "customer bonus balance is insufficient")
 	}
 	balAfter := subsiteTrunc8(balBefore.Sub(deduct))

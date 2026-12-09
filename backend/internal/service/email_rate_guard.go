@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/mail"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,10 @@ const (
 
 	emailGuardOpsAlertCooldown  = 10 * time.Minute
 	emailGuardOpsAlertHourlyCap = 12
+
+	emailGuardUpstreamBalanceAlertHourlyCap = 6
+	emailGuardSubsiteAlertHourlyCap         = 20
+	emailGuardSubsiteAlertDailyCap          = 60
 
 	emailGuardGlobalNonTransactionalDailyCap = 10
 	emailGuardDayWindow                      = 24 * time.Hour
@@ -155,6 +160,12 @@ func emailRatePolicyForEvent(event string) emailRatePolicy {
 			EventCap:       emailGuardOpsAlertHourlyCap,
 			EventCapWindow: time.Hour,
 			ApplyGlobalCap: false,
+		}
+	case NotificationEmailEventUpstreamBalanceAlert:
+		return emailRatePolicy{
+			EventCap:       emailGuardUpstreamBalanceAlertHourlyCap,
+			EventCapWindow: time.Hour,
+			ApplyGlobalCap: true,
 		}
 	default:
 		return emailRatePolicy{
@@ -295,6 +306,116 @@ func (g *emailRateGuard) allow(ctx context.Context, cache EmailCache, input Noti
 	}
 
 	return g.allowLocal(cooldownKey, cooldown, eventCapKey, policy.EventCapWindow, policy.EventCap, globalCapKey, globalWindow, globalCap)
+}
+
+func (g *emailRateGuard) allowSubsiteQuota(
+	ctx context.Context,
+	cache EmailCache,
+	event string,
+	subsiteID int64,
+	hourlyCap int,
+	dailyCap int,
+) (bool, string) {
+	if subsiteID <= 0 || (hourlyCap <= 0 && dailyCap <= 0) {
+		return true, "ok"
+	}
+	normalizedEvent := strings.ToLower(strings.TrimSpace(event))
+	if normalizedEvent == "" {
+		normalizedEvent = "default"
+	}
+	subKey := strconv.FormatInt(subsiteID, 10)
+	var hourlyKey string
+	var hourlyWindow time.Duration
+	if hourlyCap > 0 {
+		hourlyKey = "email_guard:subsite_hcap:" + normalizedEvent + ":" + subKey
+		hourlyWindow = time.Hour
+	}
+	var dailyKey string
+	var dailyWindow time.Duration
+	if dailyCap > 0 {
+		dailyKey = "email_guard:subsite_dcap:" + normalizedEvent + ":" + subKey
+		dailyWindow = emailGuardDayWindow
+	}
+	if distCache, ok := cache.(emailCooldownCache); ok && distCache != nil {
+		allowed, reason, err := distCache.CheckAndAcquireEmailGuard(
+			ctx,
+			"", 0,
+			hourlyKey, hourlyWindow, hourlyCap,
+			dailyKey, dailyWindow, dailyCap,
+		)
+		if err == nil {
+			return allowed, reason
+		}
+		slog.Warn("distributed subsite email quota guard unavailable, falling back to in-process guard",
+			"event", normalizedEvent, "subsite_id", subsiteID, "error", err)
+	}
+	return g.allowLocal("", 0, hourlyKey, hourlyWindow, hourlyCap, dailyKey, dailyWindow, dailyCap)
+}
+
+func (g *emailRateGuard) hasLocalCooldown(key string) bool {
+	if g == nil || key == "" {
+		return false
+	}
+	now := g.currentTime()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	exp, ok := g.cooldowns[key]
+	if !ok {
+		return false
+	}
+	if !now.Before(exp) {
+		delete(g.cooldowns, key)
+		return false
+	}
+	return true
+}
+
+func (g *emailRateGuard) setLocalCooldown(key string, ttl time.Duration) {
+	if g == nil || key == "" || ttl <= 0 {
+		return
+	}
+	now := g.currentTime()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cooldowns == nil {
+		g.cooldowns = make(map[string]time.Time)
+	}
+	if len(g.cooldowns)+len(g.counters) >= emailGuardInProcessMaxEntries {
+		g.pruneLocked(now)
+	}
+	g.cooldowns[key] = now.Add(ttl)
+}
+
+func (g *emailRateGuard) acquireLocalCooldown(key string, ttl time.Duration) bool {
+	if g == nil || key == "" || ttl <= 0 {
+		return true
+	}
+	now := g.currentTime()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cooldowns == nil {
+		g.cooldowns = make(map[string]time.Time)
+	}
+	if exp, ok := g.cooldowns[key]; ok {
+		if now.Before(exp) {
+			return false
+		}
+		delete(g.cooldowns, key)
+	}
+	if len(g.cooldowns)+len(g.counters) >= emailGuardInProcessMaxEntries {
+		g.pruneLocked(now)
+	}
+	g.cooldowns[key] = now.Add(ttl)
+	return true
+}
+
+func (g *emailRateGuard) releaseLocalCooldown(key string) {
+	if g == nil || key == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.cooldowns, key)
 }
 
 func (g *emailRateGuard) allowLocal(

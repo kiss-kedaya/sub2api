@@ -233,7 +233,8 @@ func (h *SubsiteAdminHandler) UploadPayoutAlipayQR(c *gin.Context) {
 }
 
 // ownerSubsiteWithdrawalDTO is the owner-safe projection of SubsiteWithdrawalRequest.
-// It deliberately omits internal admin_note (CWE-200).
+// It deliberately omits internal admin_note and platform operator identities
+// (reviewed_by, reviewed_by_email, paid_by, paid_by_email) for CWE-200 / white-label isolation.
 type ownerSubsiteWithdrawalDTO struct {
 	ID                        int64   `json:"id"`
 	RequestNo                 string  `json:"request_no"`
@@ -253,11 +254,7 @@ type ownerSubsiteWithdrawalDTO struct {
 	SnapshotAlipayQRSHA256    string  `json:"snapshot_alipay_qr_sha256"`
 	OwnerNote                 string  `json:"owner_note"`
 	Status                    string  `json:"status"`
-	ReviewedBy                *int64  `json:"reviewed_by"`
-	ReviewedByEmail           string  `json:"reviewed_by_email"`
 	ReviewedAt                any     `json:"reviewed_at"`
-	PaidBy                    *int64  `json:"paid_by"`
-	PaidByEmail               string  `json:"paid_by_email"`
 	PaidAt                    any     `json:"paid_at"`
 	PayoutReference           string  `json:"payout_reference"`
 	RejectReason              string  `json:"reject_reason"`
@@ -288,11 +285,7 @@ func toOwnerWithdrawalDTO(w *service.SubsiteWithdrawalRequest) *ownerSubsiteWith
 		SnapshotAlipayQRSHA256:    w.SnapshotAlipayQRSHA256,
 		OwnerNote:                 w.OwnerNote,
 		Status:                    w.Status,
-		ReviewedBy:                w.ReviewedBy,
-		ReviewedByEmail:           w.ReviewedByEmail,
 		ReviewedAt:                w.ReviewedAt,
-		PaidBy:                    w.PaidBy,
-		PaidByEmail:               w.PaidByEmail,
 		PaidAt:                    w.PaidAt,
 		PayoutReference:           w.PayoutReference,
 		RejectReason:              w.RejectReason,

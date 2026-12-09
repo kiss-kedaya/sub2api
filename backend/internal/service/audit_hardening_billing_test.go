@@ -345,7 +345,12 @@ func (r *auditSubsiteClawbackRepo) GetSubsiteUserClawbackPreview(context.Context
 	return &SubsiteUserClawbackPreview{}, nil
 }
 
-func (r *auditSubsiteClawbackRepo) ClawbackUserBonusAtomic(_ context.Context, input SubsiteBonusClawbackAtomicInput) (*SubsiteBonusClawbackResult, error) {
+func (r *auditSubsiteClawbackRepo) ClawbackUserBonusAtomic(ctx context.Context, input SubsiteBonusClawbackAtomicInput) (*SubsiteBonusClawbackResult, error) {
+	if input.BonusHeldLookup != nil {
+		if _, err := input.BonusHeldLookup(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return &SubsiteBonusClawbackResult{UserID: input.TargetUserID}, nil
 }
 
@@ -509,6 +514,24 @@ func TestSubsiteConsoleService_AuditHardening_902(t *testing.T) {
 			ReclaimMode:    SubsiteDisableReclaimModeAllAvailable,
 			Reason:         "reclaim all",
 			IdempotencyKey: "k-bonus-timeout",
+		}, "127.0.0.1")
+		require.NoError(t, err)
+		require.True(t, cache.bonusHeldSawDeadline)
+		require.LessOrEqual(t, cache.bonusHeldRemaining, subsiteBonusHeldLookupTimeout+100*time.Millisecond)
+		require.Greater(t, cache.bonusHeldRemaining, time.Duration(0))
+	})
+
+	t.Run("L3: ClawbackUserBonus wires 2s-bounded SubsiteBonusHeldTotal lookup into ClawbackUserBonusAtomic", func(t *testing.T) {
+		repo := &auditSubsiteClawbackRepo{}
+		cache := &auditBalanceControlBillingCache{}
+		bcs := &BillingCacheService{cfg: &config.Config{RunMode: config.RunModeStandard}, cache: cache}
+		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, bcs, nil, nil)
+
+		_, err := consoleSvc.ClawbackUserBonus(context.Background(), activeSub, 10, 101, SubsiteBonusClawbackInput{
+			Amount:         5,
+			Reason:         "reclaim bonus with hold check",
+			IdempotencyKey: "k-standalone-bonus-timeout",
 		}, "127.0.0.1")
 		require.NoError(t, err)
 		require.True(t, cache.bonusHeldSawDeadline)

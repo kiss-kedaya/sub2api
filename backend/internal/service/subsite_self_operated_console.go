@@ -739,6 +739,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
 			return nil, err
 		}
+		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, nil, extra); err != nil {
+			return nil, err
+		}
 	}
 
 	probeEnabled := input.ProbeEnabled
@@ -979,6 +982,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {
 			return nil, err
 		}
+		if err := s.validateSubsiteUpstreamBalanceAlertCustomEmails(ctx, subsite.ID, account.Extra, clonedExtra); err != nil {
+			return nil, err
+		}
 		preserveManagedAccountExtra(account, clonedExtra)
 		account.Extra = clonedExtra
 	}
@@ -1013,17 +1019,22 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	}
 	if !reflect.DeepEqual(previousProbeIdentity, upstreamBillingProbeIdentity(account)) && account.Extra != nil {
 		delete(account.Extra, UpstreamBillingProbeExtraKey)
-		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
+		resetUpstreamBalanceAlertStatePreservingCooldown(account.Extra)
 		if !isUpstreamBillingProbeAccount(account) {
 			delete(account.Extra, UpstreamBillingProbeEnabledExtraKey)
 			delete(account.Extra, UpstreamBillingRateSyncEnabledExtraKey)
+			delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 			disabled := false
 			requestedProbeEnabledUpdate = &disabled
 			requestedRateSyncEnabledUpdate = &disabled
 		}
 	}
-	if account.Extra != nil && (originsChanged || (requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account)) {
-		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
+	if account.Extra != nil {
+		if (requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account) {
+			delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
+		} else if originsChanged {
+			resetUpstreamBalanceAlertStatePreservingCooldown(account.Extra)
+		}
 	}
 	if input.Concurrency != nil {
 		account.Concurrency = *input.Concurrency
@@ -1297,6 +1308,11 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 		return nil, fmt.Errorf("clone account extra configuration: %w", err)
 	}
 	stripSelfOperatedAdminOnlyExtraKeys(extra)
+	if extra != nil && !subsiteHasActiveCustomSMTP(ctx, s.subsiteSecurityReader(), subsite.ID) {
+		if alertMap, ok := extra[UpstreamBalanceAlertExtraKey].(map[string]any); ok {
+			delete(alertMap, "custom_emails")
+		}
+	}
 	if operationID != "" {
 		if extra == nil {
 			extra = make(map[string]any, 1)
@@ -2485,6 +2501,53 @@ func stripSelfOperatedManagedExtraKeys(extra map[string]any) {
 	delete(extra, ModelWhitelistAutoSyncStateExtraKey)
 	delete(extra, UpstreamBalanceAlertStateExtraKey)
 	stripSelfOperatedAdminOnlyExtraKeys(extra)
+}
+
+func (s *SubsiteConsoleService) subsiteSecurityReader() SubsiteSecurityReader {
+	if s == nil {
+		return nil
+	}
+	if s.securityService != nil {
+		return s.securityService
+	}
+	if s.emailService != nil && s.emailService.subsiteSecurityReader != nil {
+		return s.emailService.subsiteSecurityReader
+	}
+	if s.settingService != nil && s.settingService.subsiteSecurityReader != nil {
+		return s.settingService.subsiteSecurityReader
+	}
+	return nil
+}
+
+func (s *SubsiteConsoleService) validateSubsiteUpstreamBalanceAlertCustomEmails(
+	ctx context.Context,
+	subsiteID int64,
+	existingExtra map[string]any,
+	nextExtra map[string]any,
+) error {
+	if nextExtra == nil {
+		return nil
+	}
+	if _, exists := nextExtra[UpstreamBalanceAlertExtraKey]; !exists {
+		return nil
+	}
+	cfg, ok := UpstreamBalanceAlertConfigFromExtra(nextExtra)
+	if !ok || len(cfg.CustomEmails) == 0 {
+		return nil
+	}
+	// After a subsite revokes custom SMTP, allow saving unrelated account edits when
+	// custom_emails is completely unchanged; adding or modifying any custom email still
+	// fails closed with 400, and delivery-time still enforces fail-closed dropping.
+	if existingExtra != nil {
+		if prevCfg, prevOK := UpstreamBalanceAlertConfigFromExtra(existingExtra); prevOK &&
+			reflect.DeepEqual(prevCfg.CustomEmails, cfg.CustomEmails) {
+			return nil
+		}
+	}
+	if !subsiteHasActiveCustomSMTP(ctx, s.subsiteSecurityReader(), subsiteID) {
+		return ErrUpstreamBalanceAlertCustomEmailsRequireCustomSMTP
+	}
+	return nil
 }
 
 // --- R4: Self-Operated Account Test, Model Sync & Safe Billing Probe ---
