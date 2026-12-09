@@ -796,6 +796,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 
+	accountQuotaTotalCost := 0.0
+	if !nonBillableUpstreamError && cost != nil {
+		accountQuotaTotalCost = cost.TotalCost
+	}
 	zeroOutputBillingWaived := shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
 		UsageLog:                 usageLog,
 		Cost:                     cost,
@@ -849,6 +853,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		IsSubscriptionBill:       isSubscriptionBilling,
 		NonBillableUpstreamError: nonBillableUpstreamError,
 		AccountRateMultiplier:    accountRateMultiplier,
+		AccountQuotaTotalCost:    accountQuotaTotalCost,
 		APIKeyService:            input.APIKeyService,
 		Platform:                 quotaPlatform,
 		SubsiteHasFrozenRates:    subsiteFrozen,

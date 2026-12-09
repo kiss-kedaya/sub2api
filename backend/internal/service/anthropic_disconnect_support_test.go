@@ -343,6 +343,12 @@ func awaitAnthropicDisconnect(t *testing.T, done <-chan anthropicDisconnectOutco
 // real RecordUsage and returns what reached billing.
 func billAnthropicDisconnectResult(t *testing.T, result *ForwardResult) *openAIRecordUsageBillingRepoStub {
 	t.Helper()
+	_, billingRepo := billAnthropicDisconnectResultWithLog(t, result)
+	return billingRepo
+}
+
+func billAnthropicDisconnectResultWithLog(t *testing.T, result *ForwardResult) (*openAIRecordUsageLogRepoStub, *openAIRecordUsageBillingRepoStub) {
+	t.Helper()
 	require.NotNil(t, result)
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
@@ -356,7 +362,7 @@ func billAnthropicDisconnectResult(t *testing.T, result *ForwardResult) *openAIR
 	require.Equal(t, 1, usageRepo.calls)
 	require.Equal(t, 1, billingRepo.calls)
 	require.NotNil(t, billingRepo.lastCmd)
-	return billingRepo
+	return usageRepo, billingRepo
 }
 
 func requireAnthropicClientGone(t *testing.T, err error) {

@@ -190,13 +190,17 @@ type postUsageBillingParams struct {
 	IsSubscriptionBill       bool
 	NonBillableUpstreamError bool
 	AccountRateMultiplier    float64
-	APIKeyService            APIKeyQuotaUpdater
-	Platform                 string // 来自 APIKey 关联 Group 的平台标识
-	SubsiteHasFrozenRates    bool
-	SubsiteEffectiveRate     float64
-	SubsiteFloorRate         float64
-	SubsiteSpreadEligible    bool
-	SubsiteSnapshot          *SubsiteSelfOperatedSnapshot
+	// AccountQuotaTotalCost preserves the pre-waive upstream TotalCost for
+	// upstream account quota tracking when user-facing charges are waived on
+	// zero-output responses; when <= 0, falls back to Cost.TotalCost.
+	AccountQuotaTotalCost float64
+	APIKeyService         APIKeyQuotaUpdater
+	Platform              string // 来自 APIKey 关联 Group 的平台标识
+	SubsiteHasFrozenRates bool
+	SubsiteEffectiveRate  float64
+	SubsiteFloorRate      float64
+	SubsiteSpreadEligible bool
+	SubsiteSnapshot       *SubsiteSelfOperatedSnapshot
 	// DeductionKey identifies the committed billing request for balance-low
 	// notification dedup. It is set from the billing command so replays of the
 	// same deduction keep one notification key, while a later deduction that
@@ -245,8 +249,21 @@ func (p *postUsageBillingParams) shouldUpdateRateLimits() bool {
 	return p.Cost.ActualCost > 0 && p.APIKey.HasRateLimits() && p.APIKeyService != nil
 }
 
+func (p *postUsageBillingParams) accountQuotaBaseCost() float64 {
+	if p == nil || p.NonBillableUpstreamError {
+		return 0
+	}
+	if p.AccountQuotaTotalCost > 0 {
+		return p.AccountQuotaTotalCost
+	}
+	if p.Cost != nil && p.Cost.TotalCost > 0 {
+		return p.Cost.TotalCost
+	}
+	return 0
+}
+
 func (p *postUsageBillingParams) shouldUpdateAccountQuota() bool {
-	return p.Cost.TotalCost > 0 && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
+	return p.accountQuotaBaseCost() > 0 && p.Account != nil && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
 }
 
 // postUsageBilling is the legacy fallback billing path used when the unified
@@ -308,7 +325,7 @@ func postUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *bill
 	}
 
 	if p.shouldUpdateAccountQuota() {
-		accountCost := cost.TotalCost * p.AccountRateMultiplier
+		accountCost := p.accountQuotaBaseCost() * p.AccountRateMultiplier
 		if err := deps.accountRepo.IncrementQuotaUsed(billingCtx, p.Account.ID, accountCost); err != nil {
 			slog.Error("increment account quota used failed", "account_id", p.Account.ID, "cost", accountCost, "error", err)
 		}
@@ -567,7 +584,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		cmd.APIKeyRateLimitCost = p.Cost.ActualCost
 	}
 	if p.shouldUpdateAccountQuota() {
-		cmd.AccountQuotaCost = p.Cost.TotalCost * p.AccountRateMultiplier
+		cmd.AccountQuotaCost = p.accountQuotaBaseCost() * p.AccountRateMultiplier
 	}
 	if !p.NonBillableUpstreamError && cmd.TeamID != nil && *cmd.TeamID > 0 && usageLog != nil {
 		cmd.TeamUsageBucketDate = teamUsageBucketDate(usageLog.CreatedAt)
@@ -1135,10 +1152,10 @@ func shouldNotifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result
 }
 
 func shouldNotifyAccountQuota(p *postUsageBillingParams, deps *billingDeps) bool {
-	if p == nil || deps == nil || deps.balanceNotifyService == nil || p.Account == nil || p.Cost == nil {
+	if p == nil || deps == nil || deps.balanceNotifyService == nil || p.Account == nil {
 		return false
 	}
-	return p.Cost.TotalCost > 0 && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
+	return p.accountQuotaBaseCost() > 0 && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
 }
 
 func notifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
@@ -1208,9 +1225,10 @@ func notifyAccountQuota(p *postUsageBillingParams, deps *billingDeps, result *Us
 			slog.Error("panic in notifyAccountQuota", "recover", r)
 		}
 	}()
-	if p.Cost.TotalCost <= 0 || p.Account == nil || !p.Account.SupportsAccountQuota() || !p.Account.HasAnyQuotaLimit() || deps.balanceNotifyService == nil {
+	baseCost := p.accountQuotaBaseCost()
+	if baseCost <= 0 || p.Account == nil || !p.Account.SupportsAccountQuota() || !p.Account.HasAnyQuotaLimit() || deps.balanceNotifyService == nil {
 		slog.Debug("notifyAccountQuota: skipped",
-			"total_cost", p.Cost.TotalCost,
+			"total_cost", baseCost,
 			"account_nil", p.Account == nil,
 			"supports_account_quota", p.Account != nil && p.Account.SupportsAccountQuota(),
 			"has_quota_limit", p.Account != nil && p.Account.HasAnyQuotaLimit(),
@@ -1218,7 +1236,7 @@ func notifyAccountQuota(p *postUsageBillingParams, deps *billingDeps, result *Us
 		)
 		return
 	}
-	accountCost := p.Cost.TotalCost * p.AccountRateMultiplier
+	accountCost := baseCost * p.AccountRateMultiplier
 	var quotaState *AccountQuotaState
 	if result != nil {
 		quotaState = result.QuotaState
@@ -1670,6 +1688,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		result.AudioUsage != nil ||
 		result.OCRPages > 0 ||
 		result.CacheStorageTokenHours > 0 ||
+		strings.HasPrefix(strings.TrimSpace(usageLog.RequestID), GeminiCachedContentUsageRequestIDPrefix) ||
 		((result.SearchCount > 0 || result.FetchCount > 0) && !hasPromptTokens) ||
 		isZeroOutputByDesignEndpoint(input.InboundEndpoint, input.UpstreamEndpoint)
 	// 落库前统一判定请求类型：Claude 违规拒答（type=6）优先级高于上游零输出（type=7）；
@@ -1730,6 +1749,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		subsiteEligible = false
 	}
 
+	accountQuotaTotalCost := 0.0
+	if !nonBillableUpstreamError && cost != nil {
+		accountQuotaTotalCost = cost.TotalCost
+	}
 	zeroOutputBillingWaived := shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
 		UsageLog:                 usageLog,
 		Cost:                     cost,
@@ -1787,6 +1810,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		IsSubscriptionBill:       isSubscriptionBilling,
 		NonBillableUpstreamError: nonBillableUpstreamError,
 		AccountRateMultiplier:    accountRateMultiplier,
+		AccountQuotaTotalCost:    accountQuotaTotalCost,
 		APIKeyService:            input.APIKeyService,
 		Platform:                 quotaPlatform,
 		SubsiteHasFrozenRates:    subsiteFrozen,

@@ -156,6 +156,9 @@ func shouldWaiveZeroOutputUserCharge(in zeroOutputBillingWaiveInput) bool {
 	if isZeroOutputByDesignEndpoint(optionalStringValue(usageLog.InboundEndpoint), optionalStringValue(usageLog.UpstreamEndpoint)) {
 		return false
 	}
+	if strings.HasPrefix(strings.TrimSpace(usageLog.RequestID), GeminiCachedContentUsageRequestIDPrefix) {
+		return false
+	}
 	if isExcludedZeroOutputDiagnosticModel(usageLog.Model) || isExcludedZeroOutputDiagnosticModel(usageLog.RequestedModel) {
 		return false
 	}
@@ -261,6 +264,9 @@ func shouldRecordZeroOutputDiagnostic(
 		}
 	}
 	if isZeroOutputByDesignEndpoint(optionalStringValue(usageLog.InboundEndpoint), optionalStringValue(usageLog.UpstreamEndpoint)) {
+		return false
+	}
+	if strings.HasPrefix(strings.TrimSpace(usageLog.RequestID), GeminiCachedContentUsageRequestIDPrefix) {
 		return false
 	}
 	if isExcludedZeroOutputDiagnosticModel(usageLog.Model) || isExcludedZeroOutputDiagnosticModel(usageLog.RequestedModel) {

@@ -148,13 +148,12 @@ func (s *OpenAIGatewayService) forwardSelectedExcelBPS(ctx context.Context, c *g
 			result.NonBillableUpstreamError = v.nonBillableUpstreamError
 			result.ImageCount = v.imageCount
 			result.ImageOutputSizes = append([]string{}, v.imageOutputSizes...)
-		}
-		if v == nil {
+		} else {
 			result.Usage = tap.usage
 			result.NonBillableUpstreamError = tap.nonBillableUpstreamError
-			if relayErr != nil && !tap.sawTerminal && !tap.nonBillableUpstreamError {
-				result.IncompleteStream = true
-			}
+		}
+		if relayErr != nil && !tap.sawTerminal && !tap.nonBillableUpstreamError && !result.NonBillableUpstreamError {
+			result.IncompleteStream = true
 		}
 		err = relayErr
 	}
@@ -203,6 +202,23 @@ type excelBPSUsageBody struct {
 	parse                    func([]byte, string, *OpenAIUsage)
 }
 
+func (b *excelBPSUsageBody) consumeLine(line []byte) {
+	line = bytes.TrimSuffix(line, []byte{'\r'})
+	if bytes.HasPrefix(line, []byte("data:")) {
+		data := bytes.TrimSpace(line[5:])
+		root := gjson.ParseBytes(data)
+		eventType := root.Get("type").String()
+		b.parse(data, eventType, &b.usage)
+		if openAIExplicitUpstreamError(root, eventType) {
+			b.nonBillableUpstreamError = true
+			b.sawTerminal = true
+		} else if eventType == "response.completed" || eventType == "response.done" {
+			b.nonBillableUpstreamError = false
+			b.sawTerminal = true
+		}
+	}
+}
+
 func (b *excelBPSUsageBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if n > 0 {
@@ -212,25 +228,16 @@ func (b *excelBPSUsageBody) Read(p []byte) (int, error) {
 			if at < 0 {
 				break
 			}
-			line := bytes.TrimSuffix(b.pending[:at], []byte{'\r'})
-			if bytes.HasPrefix(line, []byte("data:")) {
-				data := bytes.TrimSpace(line[5:])
-				root := gjson.ParseBytes(data)
-				eventType := root.Get("type").String()
-				b.parse(data, eventType, &b.usage)
-				if openAIExplicitUpstreamError(root, eventType) {
-					b.nonBillableUpstreamError = true
-					b.sawTerminal = true
-				} else if eventType == "response.completed" || eventType == "response.done" {
-					b.nonBillableUpstreamError = false
-					b.sawTerminal = true
-				}
-			}
+			b.consumeLine(b.pending[:at])
 			b.pending = b.pending[at+1:]
 		}
 		if len(b.pending) > 16<<20 {
 			b.pending = nil
 		}
+	}
+	if errors.Is(err, io.EOF) && len(b.pending) > 0 {
+		b.consumeLine(b.pending)
+		b.pending = nil
 	}
 	return n, err
 }

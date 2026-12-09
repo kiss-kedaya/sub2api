@@ -26,6 +26,9 @@ func recordCacheCreationSplitForTest(t *testing.T, usage OpenAIUsage) *UsageLog 
 	svc.billingService = newTestBillingServiceWithPrices(map[string]*ModelPricing{
 		"claude-sonnet-4": {CacheCreationPricePerToken: 2.5e-6, CacheCreation5mPrice: 2.5e-6, CacheCreation1hPrice: 4e-6, SupportsCacheBreakdown: true},
 	})
+	if usage.OutputTokens == 0 {
+		usage.OutputTokens = 1
+	}
 	require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
 		Result: &OpenAIForwardResult{Model: "claude-sonnet-4", Usage: usage},
 		APIKey: &APIKey{ID: 2}, User: &User{ID: 1}, Account: &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
@@ -180,7 +183,7 @@ func TestOpenAICacheCreationSplitTTLOverrides(t *testing.T) {
 			gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{})
 			account := &Account{ID: 3, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Extra: tc.extra}
 			key := &APIKey{ID: 2, AnthropicCacheTTLMode: tc.keyMode}
-			usage := OpenAIUsage{CacheCreationInputTokens: 200, CacheCreation1hTokens: tc.upstream1h}
+			usage := OpenAIUsage{CacheCreationInputTokens: 200, CacheCreation1hTokens: tc.upstream1h, OutputTokens: 1}
 			require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{Result: &OpenAIForwardResult{Model: "claude-sonnet-4", Usage: usage}, APIKey: key, User: &User{ID: 1}, Account: account}))
 			want := float64(200-tc.want1h)*2.5e-6 + float64(tc.want1h)*4e-6
 			t.Logf("cache cost=%.8f expected=%.8f", repo.lastLog.CacheCreationCost, want)
@@ -484,7 +487,7 @@ func TestOpenAICacheCreationSplitNoTierPricing(t *testing.T) {
 		svc.billingService = newTestBillingServiceWithPrices(map[string]*ModelPricing{
 			"claude-sonnet-4": {CacheCreationPricePerToken: 2.5e-6, SupportsCacheBreakdown: false, CacheCreation5mPrice: 2.5e-6, CacheCreation1hPrice: 4e-6},
 		})
-		usage := OpenAIUsage{InputTokens: 200, CacheCreationInputTokens: 200}
+		usage := OpenAIUsage{InputTokens: 200, OutputTokens: 1, CacheCreationInputTokens: 200}
 		if split {
 			usage.CacheCreation1hTokens = 200
 		}

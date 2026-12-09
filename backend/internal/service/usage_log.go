@@ -335,7 +335,8 @@ func isZeroOutputByDesignEndpoint(inboundEndpoint, upstreamEndpoint string) bool
 		if strings.Contains(lower, "/embeddings") ||
 			strings.Contains(lower, ":counttokens") ||
 			strings.Contains(lower, ":embedcontent") ||
-			strings.Contains(lower, ":batchembedcontents") {
+			strings.Contains(lower, ":batchembedcontents") ||
+			strings.Contains(lower, "/cachedcontents") {
 			return true
 		}
 	}

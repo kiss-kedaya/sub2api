@@ -3,6 +3,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -54,6 +55,18 @@ func newZeroOutputWaiveBillingService() *BillingService {
 			"text-embedding-3-small": {
 				InputCostPerToken:  0.02e-6,
 				OutputCostPerToken: 0,
+			},
+			"gemini-3.7-flash": {
+				InputCostPerToken:  1e-6,
+				OutputCostPerToken: 2e-6,
+			},
+			"gemini-2.5-flash": {
+				InputCostPerToken:  1e-6,
+				OutputCostPerToken: 2e-6,
+			},
+			"gpt-fixture": {
+				InputCostPerToken:  2e-6,
+				OutputCostPerToken: 10e-6,
 			},
 		},
 	})
@@ -206,7 +219,8 @@ func TestZeroOutputWaive_ClientDisconnectPoint1_OpenAIAndAnthropic(t *testing.T)
 			require.Zero(t, cmd.SubscriptionCost)
 			require.Zero(t, cmd.APIKeyQuotaCost)
 			require.Zero(t, cmd.APIKeyRateLimitCost)
-			require.Zero(t, cmd.AccountQuotaCost)
+			require.InDelta(t, wantPreWaiveTotal*account.BillingRateMultiplier(), cmd.AccountQuotaCost, 1e-8,
+				"upstream account quota must still track pre-waive cost when user charge is waived")
 			require.Zero(t, cmd.SubsiteBonusCost)
 			require.Zero(t, cmd.TeamUsageTotalCost)
 			require.Zero(t, cmd.TeamUsageActualCost)
@@ -331,7 +345,8 @@ func TestZeroOutputWaive_ClientDisconnectPoint1_OpenAIAndAnthropic(t *testing.T)
 			require.Zero(t, cmd.SubscriptionCost)
 			require.Zero(t, cmd.APIKeyQuotaCost)
 			require.Zero(t, cmd.APIKeyRateLimitCost)
-			require.Zero(t, cmd.AccountQuotaCost)
+			require.InDelta(t, wantPreWaiveTotal*account.BillingRateMultiplier(), cmd.AccountQuotaCost, 1e-8,
+				"upstream account quota must still track pre-waive cost when user charge is waived")
 			require.Zero(t, cmd.TeamUsageTotalCost)
 			require.Zero(t, cmd.TeamUsageActualCost)
 
@@ -817,5 +832,278 @@ func TestZeroOutputWaive_StrictExclusionsPoint4(t *testing.T) {
 		}))
 		require.Zero(t, usageRepo.calls, "#802 non-billable error must still skip usage_logs")
 		require.Empty(t, usageRepo.diags, "#802 non-billable error must still skip diagnostics")
+	})
+}
+
+func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
+	t.Run("native_gemini_truncated_sse_without_finishReason_stays_billed_456", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		truncatedSSE := "data: {\"candidates\":[{\"content\":{\"parts\":[]}}],\"usageMetadata\":{\"promptTokenCount\":500,\"totalTokenCount\":500}}\n\n"
+		svc := newGeminiSignalService("text/event-stream; charset=utf-8", truncatedSSE)
+		c, _ := newGeminiNativeTestContext(t)
+		account := geminiSignalTestAccount()
+
+		res, err := svc.ForwardNative(context.Background(), c, account, "gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect)
+		require.True(t, res.IncompleteStream, "Gemini SSE EOF without finishReason must mark IncompleteStream")
+		require.Equal(t, 500, res.Usage.InputTokens)
+		require.Zero(t, res.Usage.OutputTokens)
+
+		usageRepo := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		gw := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+		gw.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(501)
+		require.NoError(t, gw.RecordUsage(context.Background(), &RecordUsageInput{
+			Result:  res,
+			APIKey:  &APIKey{ID: 501, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformGemini, RateMultiplier: 1}},
+			User:    &User{ID: 501},
+			Account: account,
+		}))
+		require.Equal(t, 1, usageRepo.calls)
+		require.Positive(t, usageRepo.lastLog.ActualCost, "truncated Gemini SSE must remain billed per #456")
+		require.Positive(t, billingRepo.lastCmd.BalanceCost)
+	})
+
+	t.Run("native_gemini_oauth_buffered_truncated_sse_without_finishReason_stays_billed_456", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		truncatedSSE := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[]}}],\"usageMetadata\":{\"promptTokenCount\":400,\"totalTokenCount\":400}}}\n\n"
+		svc := newGeminiSignalService("text/event-stream; charset=utf-8", truncatedSSE)
+		svc.tokenProvider = &GeminiTokenProvider{}
+		account := &Account{
+			ID:       704,
+			Platform: PlatformGemini,
+			Type:     AccountTypeOAuth,
+			Credentials: map[string]any{
+				"access_token": "synthetic-access-token",
+				"project_id":   "synthetic-project",
+			},
+		}
+		c, _ := newGeminiNativeTestContext(t)
+		res, err := svc.ForwardNative(context.Background(), c, account, "gemini-3.7-flash", "generateContent", false, geminiSignalTestRequest())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect)
+		require.True(t, res.IncompleteStream, "OAuth buffered Gemini SSE EOF without finishReason must mark IncompleteStream")
+		require.Equal(t, 400, res.Usage.InputTokens)
+		require.Zero(t, res.Usage.OutputTokens)
+	})
+
+	t.Run("gemini_chat_completions_compat_truncated_sse_not_masked_by_synthetic_done", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		truncatedSSE := "data: {\"candidates\":[{\"content\":{\"parts\":[]}}],\"usageMetadata\":{\"promptTokenCount\":350,\"totalTokenCount\":350}}\n\n"
+		svc := newGeminiSignalService("text/event-stream; charset=utf-8", truncatedSSE)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		reqBody := []byte(`{"model":"gemini-3.7-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody))
+
+		res, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiSignalTestAccount(), reqBody)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Contains(t, rec.Body.String(), "data: [DONE]", "downstream receives synthetic DONE")
+		require.True(t, res.IncompleteStream, "synthetic downstream DONE must not mask missing upstream finishReason")
+		require.Equal(t, 350, res.Usage.InputTokens)
+		require.Zero(t, res.Usage.OutputTokens)
+	})
+
+	t.Run("gemini_bridge_cyber_policy_prelude_then_client_disconnect_stays_billed", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		preludeWritten := make(chan struct{})
+		reader, writer := io.Pipe()
+		go func() {
+			defer func() { _ = writer.Close() }()
+			_, _ = io.WriteString(writer, "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"cyber_policy\",\"message\":\"blocked by policy\"},\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}\n\n")
+			close(preludeWritten)
+			<-ctx.Done()
+		}()
+
+		svc := &GeminiMessagesCompatService{
+			httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       reader,
+				}, nil
+			}},
+		}
+		account := geminiBridgeAccount(APIProtocolResponses)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-flash:streamGenerateContent", nil).WithContext(ctx)
+
+		type out struct {
+			res *ForwardResult
+			err error
+		}
+		done := make(chan out, 1)
+		go func() {
+			res, err := svc.ForwardNative(ctx, c, account, "gemini-2.5-flash", "streamGenerateContent", true, []byte(geminiBridgeRequest))
+			done <- out{res: res, err: err}
+		}()
+
+		<-preludeWritten
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+
+		got := <-done
+		require.Error(t, got.err)
+		require.NotNil(t, got.res)
+		require.True(t, got.res.ClientDisconnect)
+		require.True(t, got.res.PolicyRefusalBilled, "pending cyber_policy refusal must survive client disconnect")
+		require.False(t, got.res.NonBillableUpstreamError)
+
+		usageRepo := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		gw := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+		gw.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(502)
+		require.NoError(t, gw.RecordUsage(context.Background(), &RecordUsageInput{
+			Result:  got.res,
+			APIKey:  &APIKey{ID: 502, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformGemini, RateMultiplier: 1}},
+			User:    &User{ID: 502},
+			Account: account,
+		}))
+		require.Positive(t, usageRepo.lastLog.ActualCost, "cyber_policy refusal must remain billed even if client disconnects")
+		require.Positive(t, billingRepo.lastCmd.BalanceCost)
+	})
+
+	t.Run("gemini_bridge_cyber_policy_prelude_superseded_by_completed_clears_policy_refusal", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		body := "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"cyber_policy\",\"message\":\"transient prelude\"}}\n\n" +
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}}\n\n"
+		svc := &GeminiMessagesCompatService{
+			httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
+				return geminiBridgeResponse(body), nil
+			}},
+		}
+		account := geminiBridgeAccount(APIProtocolResponses)
+		c, _ := geminiBridgeContext()
+		res, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-flash", "streamGenerateContent", true, []byte(geminiBridgeRequest))
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.PolicyRefusalBilled, "successful terminal must supersede preceding cyber_policy prelude")
+		require.False(t, res.IncompleteStream)
+	})
+
+	t.Run("excel_bps_buffered_truncated_sse_with_non_nil_v_marks_IncompleteStream_456", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		wire := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_excel_trunc\",\"status\":\"in_progress\",\"usage\":{\"input_tokens\":250,\"output_tokens\":0}}}\n\n"
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(wire)),
+		}}
+		svc, account := excelBPSGatewayFixture(t, upstream)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		body := []byte(`{"model":"gpt-fixture","stream":false,"prompt_cache_key":"conversation-trunc","input":"hello"}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		c.Set("api_key", &APIKey{ID: 8})
+
+		res, handled, err := svc.forwardSelectedExcelBPS(c.Request.Context(), c, account, body, time.Now(), "gpt-fixture")
+		require.True(t, handled)
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect)
+		require.False(t, res.NonBillableUpstreamError)
+		require.True(t, res.IncompleteStream, "buffered Excel BPS EOF without terminal must mark IncompleteStream even when passthrough returns non-nil result")
+		require.Equal(t, 250, res.Usage.InputTokens)
+		require.Zero(t, res.Usage.OutputTokens)
+
+		usageRepo := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		billSvc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		billSvc.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(503)
+		require.NoError(t, billSvc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result:  res,
+			APIKey:  &APIKey{ID: 503, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1}},
+			User:    &User{ID: 503},
+			Account: account,
+		}))
+		require.Positive(t, usageRepo.lastLog.ActualCost, "truncated Excel BPS turn must remain billed per #456")
+		require.Positive(t, billingRepo.lastCmd.BalanceCost)
+	})
+
+	t.Run("waived_zero_output_preserves_account_quota_with_account_rate_multiplier", func(t *testing.T) {
+		rateMult := 1.25
+		account := &Account{
+			ID:             504,
+			Platform:       PlatformOpenAI,
+			Type:           AccountTypeAPIKey,
+			RateMultiplier: &rateMult,
+			Extra:          map[string]any{"quota_limit": 100.0},
+		}
+		usageRepo := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		svc.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(504)
+		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:        "req-quota-waive-1",
+				Model:            "gpt-5.1",
+				ClientDisconnect: true,
+				Usage:            OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+			},
+			APIKey:  &APIKey{ID: 504, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 2.0}},
+			User:    &User{ID: 504},
+			Account: account,
+		}))
+		wantPreWaive := 2000 * 2e-6
+		require.Zero(t, usageRepo.lastLog.ActualCost)
+		require.Zero(t, usageRepo.lastLog.TotalCost)
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		require.InDelta(t, wantPreWaive, *usageRepo.lastLog.AccountStatsCost, 1e-12)
+		require.Zero(t, billingRepo.lastCmd.BalanceCost)
+		require.Zero(t, billingRepo.lastCmd.SubscriptionCost)
+		require.Zero(t, billingRepo.lastCmd.APIKeyQuotaCost)
+		require.Zero(t, billingRepo.lastCmd.APIKeyRateLimitCost)
+		require.Zero(t, billingRepo.lastCmd.SubsiteBonusCost)
+		require.Zero(t, billingRepo.lastCmd.TeamUsageTotalCost)
+		require.Zero(t, billingRepo.lastCmd.TeamUsageActualCost)
+		require.InDelta(t, wantPreWaive*rateMult, billingRepo.lastCmd.AccountQuotaCost, 1e-8)
+
+		// Contrast: NonBillableUpstreamError (#802) must keep AccountQuotaCost == 0.
+		billingRepo2 := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		usageRepo2 := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+		svc2 := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo2, billingRepo2, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		svc2.billingService = newZeroOutputWaiveBillingService()
+		require.NoError(t, svc2.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:                "req-quota-802-1",
+				Model:                    "gpt-5.1",
+				NonBillableUpstreamError: true,
+				Usage:                    OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+			},
+			APIKey:  &APIKey{ID: 504, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 2.0}},
+			User:    &User{ID: 504},
+			Account: account,
+		}))
+		require.Zero(t, billingRepo2.lastCmd.AccountQuotaCost)
+	})
+
+	t.Run("gemini_cached_contents_input_only_never_waived_or_diagnosed", func(t *testing.T) {
+		endpoint := "/v1beta/cachedContents"
+		tokenMode := string(BillingModeToken)
+		log := &UsageLog{
+			RequestID:       GeminiCachedContentUsageRequestIDPrefix + "create:orphan",
+			Model:           "gemini-2.5-pro",
+			InputTokens:     100000,
+			OutputTokens:    0,
+			ActualCost:      0.125,
+			BillingMode:     &tokenMode,
+			InboundEndpoint: &endpoint,
+		}
+		require.False(t, shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
+			UsageLog: log,
+			Cost:     &CostBreakdown{InputCost: 0.125, TotalCost: 0.125, ActualCost: 0.125, BillingMode: tokenMode},
+		}))
+		require.False(t, shouldRecordZeroOutputDiagnostic(log, false, false, false))
 	})
 }

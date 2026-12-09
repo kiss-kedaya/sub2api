@@ -187,7 +187,13 @@ func TestAnthropicDisconnect_ClientLeavesBeforeAnyFrameBillsEstimatedInput(t *te
 			require.Equal(t, split.CacheRead, out.result.Usage.CacheReadInputTokens)
 			require.True(t, out.result.Usage.CacheReadEstimated)
 			require.Zero(t, out.result.Usage.OutputTokens)
-			require.Greater(t, billAnthropicDisconnectResult(t, out.result).lastCmd.BalanceCost, 0.0)
+			usageRepo, billingRepo := billAnthropicDisconnectResultWithLog(t, out.result)
+			require.NotNil(t, usageRepo.lastLog)
+			require.Zero(t, usageRepo.lastLog.TotalCost)
+			require.Zero(t, usageRepo.lastLog.ActualCost)
+			require.Zero(t, billingRepo.lastCmd.BalanceCost)
+			require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+			require.Greater(t, *usageRepo.lastLog.AccountStatsCost, 0.0)
 		})
 	}
 }
