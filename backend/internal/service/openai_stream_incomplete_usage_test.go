@@ -306,7 +306,7 @@ func TestOpenAIForward_UpstreamCutBeforeAnyOutputRetainsInputEstimate(t *testing
 	require.True(t, failoverErr.StreamEndedWithoutTerminal, "the attempt must stay replayable but retain its usage")
 	require.NotNil(t, out.result, "an accepted request that may already be billed upstream must reach the handler")
 	require.Zero(t, out.result.Usage.OutputTokens)
-	require.Equal(t, estimateRequestInputTokens(h.upstream.lastBody), out.result.Usage.InputTokens,
+	require.Equal(t, estimateRequestInputTokensForProtocol(h.upstream.lastBody, incompleteProtocolOpenAIResponses), out.result.Usage.InputTokens,
 		"input is estimated from the request body that went upstream")
 	require.Zero(t, out.result.Usage.CacheReadInputTokens, "no cache discount is invented")
 	require.True(t, out.result.Usage.CacheReadEstimated)

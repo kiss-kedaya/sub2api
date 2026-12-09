@@ -368,7 +368,7 @@ func TestMidStreamRelease_DisconnectAfterReleaseBillsPrecomputedInputTokens(t *t
 		c.Request.Header.Set("Content-Type", "application/json")
 
 		origCopy := []byte(`{"model":"gpt-5","stream":true,"input":"` + strings.Repeat("token-word ", 20000) + `"}`)
-		expectedInputToks := estimateRequestInputTokens(origCopy)
+		expectedInputToks := estimateRequestInputTokensForProtocol(origCopy, incompleteProtocolOpenAIResponses)
 		require.Greater(t, expectedInputToks, 1000)
 
 		var weakBody weak.Pointer[byte]
@@ -437,7 +437,7 @@ func TestMidStreamRelease_DisconnectAfterReleaseBillsPrecomputedInputTokens(t *t
 		c.Request.Header.Set("Content-Type", "application/json")
 
 		origCopy := []byte(`{"model":"claude-sonnet-4","stream":true,"max_tokens":128,"messages":[{"role":"user","content":"` + strings.Repeat("token-word ", 20000) + `"}]}`)
-		expectedInputToks := estimateRequestInputTokens(origCopy)
+		expectedInputToks := estimateRequestInputTokensForProtocol(origCopy, incompleteProtocolAnthropic)
 		require.Greater(t, expectedInputToks, 1000)
 
 		var weakBody weak.Pointer[byte]

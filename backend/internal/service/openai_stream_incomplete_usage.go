@@ -92,7 +92,7 @@ func fillIncompleteStreamUsageWithCapForProtocol(usage *OpenAIUsage, outputEstim
 		if !hasPrecomputed {
 			if protocol == incompleteProtocolOpenAIResponses {
 				var err error
-				inputTokens, err = estimateIncompleteResponsesInput(requestBody)
+				inputTokens, err = estimateIncompleteResponsesInput(requestBody, models...)
 				if err != nil {
 					inputTokens = 0
 				}

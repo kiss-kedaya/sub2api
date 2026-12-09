@@ -114,7 +114,7 @@ func TestExtractRequestedMaxOutputTokens(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, extractRequestedMaxOutputTokens([]byte(tc.body)))
+			require.Equal(t, tc.want, extractRequestedMaxOutputTokensForProtocol([]byte(tc.body), incompleteProtocolAuto))
 		})
 	}
 }
@@ -291,17 +291,17 @@ func TestIncompleteOutputCap_AcrossProtocolFamilies(t *testing.T) {
 				},
 			},
 		}
-		applyIncompleteGeminiUsageWithCap(
+		applyIncompleteGeminiUsageWithCapForProtocol(
 			"gemini_usage.client_gone_estimated", acct, "gemini-2.5-pro",
-			usage, 500_000, nil, 300, true, 1, false,
+			usage, 500_000, nil, 300, true, 1, false, incompleteProtocolGemini,
 		)
 		require.Equal(t, 8_192, usage.OutputTokens, "must cap at model physical max_output_tokens and ignore client requested=1")
 
 		// Authoritative final output is preserved verbatim.
 		finalUsage := &ClaudeUsage{InputTokens: 300, OutputTokens: 20_000}
-		applyIncompleteGeminiUsageWithCap(
+		applyIncompleteGeminiUsageWithCapForProtocol(
 			"gemini_usage.client_gone_estimated", acct, "gemini-2.5-pro",
-			finalUsage, 500_000, nil, 300, true, 1, true,
+			finalUsage, 500_000, nil, 300, true, 1, true, incompleteProtocolGemini,
 		)
 		require.Equal(t, 20_000, finalUsage.OutputTokens)
 	})
@@ -585,7 +585,7 @@ func TestCodeRabbitRegressions_EarlyMessageDeltaNonNumericAndProvisionalCap(t *t
 
 	t.Run("gemini clamps runaway provisional output to cap without lowering valid hidden-thinking count", func(t *testing.T) {
 		runaway := &ClaudeUsage{InputTokens: 100, OutputTokens: 500_000}
-		filled, raw, capUsed, _ := fillIncompleteGeminiUsageWithCap(runaway, 50, nil, 100, true, 8_192, false)
+		filled, raw, capUsed, _ := fillIncompleteGeminiUsageWithCapForProtocol(runaway, 50, nil, 100, true, 8_192, false, incompleteProtocolGemini)
 		require.Equal(t, 8_192, filled)
 		require.Equal(t, 500_000, raw)
 		require.Equal(t, 8_192, capUsed)
@@ -593,7 +593,7 @@ func TestCodeRabbitRegressions_EarlyMessageDeltaNonNumericAndProvisionalCap(t *t
 
 		// Legitimate provisional count (500 including hidden thinking) <= cap (8192) must NOT be lowered to visible-only 50.
 		thinking := &ClaudeUsage{InputTokens: 100, OutputTokens: 500}
-		filled, _, _, _ = fillIncompleteGeminiUsageWithCap(thinking, 50, nil, 100, true, 8_192, false)
+		filled, _, _, _ = fillIncompleteGeminiUsageWithCapForProtocol(thinking, 50, nil, 100, true, 8_192, false, incompleteProtocolGemini)
 		require.Zero(t, filled)
 		require.Equal(t, 500, thinking.OutputTokens)
 	})

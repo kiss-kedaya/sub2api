@@ -702,6 +702,21 @@ func (s *OpenAIGatewayService) AsyncVideoTokenBilled(ctx context.Context, provid
 	return resolved.Mode == "" || resolved.Mode == BillingModeToken
 }
 
+// hasExplicitFreeMiniMaxH3Price reports whether the group's MiniMax-H3 tariff
+// explicitly quotes $0 for seconds via QuoteMiniMaxH3Video (e.g.
+// minimax-h3: {"per_request": 0}). Missing/invalid pricing returns false.
+func hasExplicitFreeMiniMaxH3Price(apiKey *APIKey, seconds int) bool {
+	if apiKey == nil || apiKey.Group == nil || len(apiKey.Group.VideoModelPrices) == 0 {
+		return false
+	}
+	quote, err := QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, seconds)
+	if err != nil {
+		normalized := NormalizeVideoModelPrices(apiKey.Group.VideoModelPrices)
+		quote, err = QuoteMiniMaxH3Video(normalized, seconds)
+	}
+	return err == nil && quote == 0
+}
+
 func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, input *OpenAIRecordUsageInput, pending GrokVideoPendingBilling) (*MediaBillingJob, error) {
 	if !s.HasDurableMediaBilling() {
 		return nil, nil
@@ -746,7 +761,11 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		if unit.Usage.BillingMode == nil || (!tokenBilled && *unit.Usage.BillingMode == string(BillingModeToken)) || (tokenBilled && *unit.Usage.BillingMode != string(BillingModeToken)) {
 			return nil, errors.New("asynchronous video requires duration or request pricing")
 		}
-		if unit.Usage.TotalCost <= 0 {
+		explicitFreeMiniMax := pending.Provider == VideoProviderMiniMaxH3 &&
+			unit.Usage.TotalCost == 0 &&
+			pending.MiniMaxH3BaseCost != nil && *pending.MiniMaxH3BaseCost == 0 &&
+			hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds)
+		if unit.Usage.TotalCost <= 0 && !explicitFreeMiniMax {
 			return nil, errors.New("asynchronous video price must be greater than zero")
 		}
 		factor := 1.0

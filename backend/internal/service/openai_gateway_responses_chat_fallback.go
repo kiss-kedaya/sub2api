@@ -186,8 +186,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	}
 
 	// Keep the client's Responses body: a request that ends without a usage report is
-	// billed for the input it really sent (see applyCompatIncompleteUsage).
-	stashCompatUpstreamRequestBodyForProtocol(c, account, body, incompleteProtocolOpenAIResponses)
+	// billed for the input it really sent (see applyCompatIncompleteUsage). Pass
+	// upstreamModel/billingModel ahead of the client alias for 2M cap-hit lookups.
+	stashCompatUpstreamRequestBodyForProtocol(c, account, body, incompleteProtocolOpenAIResponses, upstreamModel, billingModel)
 	if clientStream {
 		ctx, releaseFallback := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			body = nil

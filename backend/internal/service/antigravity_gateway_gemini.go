@@ -538,7 +538,7 @@ handleSuccess:
 		// Attached client hit an upstream read error/deadline after output was
 		// observed: preserve observed usage and metered output without charging
 		// client-disconnect input estimates.
-		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput, account, forwardedModel, originalModel)
 	}
 
 	// 判断是否为图片生成模型

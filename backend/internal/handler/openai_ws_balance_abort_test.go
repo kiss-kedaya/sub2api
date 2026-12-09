@@ -265,7 +265,10 @@ func TestOpenAIWSResponsesWebSocket_BalanceTopUpAbortSettlesPartialAndSkipsAffin
 
 	logs := usageLogs.snapshot()
 	require.Len(t, logs, 1)
-	require.Equal(t, 100, logs[0].OutputTokens, "partial output delivered before abort must be billed and bounded by max_output_tokens")
+	// Audit H1: already-delivered streamed output (bigDelta = 1300 bytes -> 325 metered
+	// tokens) is bounded by the model's physical output ceiling, never compressed down
+	// to client-requested max_output_tokens=100 that the upstream did not enforce.
+	require.Equal(t, 325, logs[0].OutputTokens, "partial output actually delivered before abort must be billed without client max_output_tokens compression")
 	require.Greater(t, logs[0].ActualCost, 0.0)
 	require.Empty(t, ledger.refundedSnapshot(), "delivered output must be finalized, never 100%% refunded")
 	require.Zero(t, ledger.activeHoldCount())

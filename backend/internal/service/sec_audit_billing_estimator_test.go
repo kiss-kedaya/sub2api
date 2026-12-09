@@ -27,7 +27,7 @@ func TestSecAuditC1_UnicodeEscapedKeysAcrossAllProtocols(t *testing.T) {
 		want := estimateRequestInputTokensForProtocol(plain, incompleteProtocolAnthropic)
 		require.Greater(t, want, 200)
 		require.Equal(t, want, estimateRequestInputTokensForProtocol(escaped, incompleteProtocolAnthropic))
-		require.Equal(t, want, estimateRequestInputTokens(escaped))
+		require.Equal(t, want, estimateRequestInputTokensForProtocol(escaped, incompleteProtocolAuto))
 		require.Equal(t, 8192, extractRequestedMaxOutputTokensForProtocol(escaped, incompleteProtocolAnthropic))
 
 		var claudeUsage ClaudeUsage
@@ -148,8 +148,8 @@ func TestSecAuditC1_UnicodeEscapedKeysAcrossAllProtocols(t *testing.T) {
 		})
 
 		// Malformed JSON and whitespace-only escaped model must fail cleanly without partial leakage.
-		require.Zero(t, estimateRequestInputTokens([]byte(`{"\u006dodel":"gpt-5.4","\u0069nput":"`+prompt+`", invalid}`)))
-		require.Zero(t, estimateRequestInputTokens([]byte(`{"\u006dodel":"\u0020\u0020","\u0069nput":"`+prompt+`"}`)))
+		require.Zero(t, estimateRequestInputTokensForProtocol([]byte(`{"\u006dodel":"gpt-5.4","\u0069nput":"`+prompt+`", invalid}`), incompleteProtocolAuto))
+		require.Zero(t, estimateRequestInputTokensForProtocol([]byte(`{"\u006dodel":"\u0020\u0020","\u0069nput":"`+prompt+`"}`), incompleteProtocolAuto))
 	})
 }
 
@@ -617,4 +617,202 @@ func TestSecAudit_ResolveStrictDurationTierFallbackUnit(t *testing.T) {
 
 	// Sanity check error type guard isn't broken.
 	require.NotEqual(t, errors.New("other"), ErrBillingServiceUnavailable)
+}
+
+func TestSecAudit_DeepNestedEscapedKeysLinearTime(t *testing.T) {
+	// CodeRabbit Major #4 regression guard: a trailing escaped key at every level
+	// of a 40-deep nested object would trigger 2^40 (~10^12) recursive visits if
+	// the walker aborted and replayed children on escape. The unified single-pass
+	// walker must complete in linear time and match the unescaped estimate exactly.
+	const depth = 40
+	buildNested := func(escaped bool) string {
+		suffix := `,"b":1}`
+		if escaped {
+			suffix = `,"\u0062":1}`
+		}
+		var sb strings.Builder
+		for i := 0; i < depth; i++ {
+			sb.WriteString(`{"a":`)
+		}
+		sb.WriteString(`"leaf billing payload verification text"`)
+		for i := 0; i < depth; i++ {
+			sb.WriteString(suffix)
+		}
+		return sb.String()
+	}
+
+	plainNested := buildNested(false)
+	escapedNested := buildNested(true)
+
+	cases := []struct {
+		name     string
+		protocol incompleteRequestProtocol
+		plain    []byte
+		escaped  []byte
+	}{
+		{
+			name:     "anthropic_tool_schema",
+			protocol: incompleteProtocolAnthropic,
+			plain:    []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"deep_tool","input_schema":` + plainNested + `}]}`),
+			escaped:  []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hi"}],"tools":[{"name":"deep_tool","input_schema":` + escapedNested + `}]}`),
+		},
+		{
+			name:     "anthropic_messages_nested",
+			protocol: incompleteProtocolAnthropic,
+			plain:    []byte(`{"model":"claude-sonnet-4","messages":[` + plainNested + `]}`),
+			escaped:  []byte(`{"model":"claude-sonnet-4","messages":[` + escapedNested + `]}`),
+		},
+		{
+			name:     "openai_responses_input_nested",
+			protocol: incompleteProtocolOpenAIResponses,
+			plain:    []byte(`{"model":"gpt-5.4","input":[` + plainNested + `]}`),
+			escaped:  []byte(`{"model":"gpt-5.4","input":[` + escapedNested + `]}`),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := estimateRequestInputTokensForProtocol(tc.plain, tc.protocol)
+			require.Greater(t, want, 0)
+
+			start := time.Now()
+			got := estimateRequestInputTokensForProtocol(tc.escaped, tc.protocol)
+			elapsed := time.Since(start)
+
+			require.Equal(t, want, got, "single-pass escape decoding must match literal-key estimate")
+			require.Less(t, elapsed, 250*time.Millisecond, "40-deep nested escaped JSON must complete linearly (elapsed=%v)", elapsed)
+		})
+	}
+}
+
+func TestSecAudit_MiniMaxH3ExplicitFreeTariffPreserved(t *testing.T) {
+	ctx := context.Background()
+
+	// Explicit free MiniMax-H3 group tariffs (per_request: 0, per_second: 0,
+	// request_5s: 0) must remain accepted and settle cleanly at $0.
+	freeCases := []struct {
+		name     string
+		tariff   map[string]float64
+		duration int
+	}{
+		{name: "per_request_zero", tariff: map[string]float64{MiniMaxH3PerRequest: 0}, duration: 0},
+		{name: "per_second_zero", tariff: map[string]float64{MiniMaxH3PerSecond: 0}, duration: 5},
+		{name: "request_5s_zero", tariff: map[string]float64{"request_5s": 0}, duration: 5},
+	}
+	for _, tc := range freeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo, input, pending := newMediaBillingServiceTest(t)
+			input.Account.Platform, input.APIKey.Group.Platform = PlatformMiniMax, PlatformMiniMax
+			input.APIKey.Group.VideoModelPrices = map[string]map[string]float64{
+				MiniMaxH3PriceFamily: tc.tariff,
+			}
+			quote, err := QuoteMiniMaxH3Video(input.APIKey.Group.VideoModelPrices, tc.duration)
+			require.NoError(t, err)
+			require.Zero(t, quote)
+
+			input.Result.Model, input.Result.BillingModel = "MiniMax-H3", "MiniMax-H3"
+			pending.Provider, pending.Model, pending.BillingModel = VideoProviderMiniMaxH3, "MiniMax-H3", "MiniMax-H3"
+			pending.MiniMaxH3BaseCost, pending.VideoDurationSeconds = &quote, tc.duration
+
+			job, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+			require.NoError(t, err, "explicitly free MiniMax-H3 group tariff must be accepted")
+			require.NotNil(t, job)
+			require.Zero(t, job.ReservedAmount)
+			require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, "task_mm_free_"+tc.name, pending))
+			stored, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_mm_free_"+tc.name)
+			require.NoError(t, err)
+			require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 5}))
+			doneJob, err := repo.GetMediaBillingJobByID(ctx, job.ID)
+			require.NoError(t, err)
+			require.Equal(t, MediaBillingDone, doneJob.Status)
+			require.InDelta(t, 100.0, repo.balance, 1e-9)
+		})
+	}
+
+	// Missing MiniMax-H3 group tariff (nil quote or zero quote without an explicit
+	// free tariff on the group) and negative quotes must remain rejected.
+	t.Run("missing_or_negative_minimax_tariff_still_rejected", func(t *testing.T) {
+		svc, _, input, pending := newMediaBillingServiceTest(t)
+		input.Account.Platform, input.APIKey.Group.Platform = PlatformMiniMax, PlatformMiniMax
+		input.APIKey.Group.VideoModelPrices = nil
+		input.Result.Model, input.Result.BillingModel = "MiniMax-H3", "MiniMax-H3"
+		pending.Provider, pending.Model, pending.BillingModel = VideoProviderMiniMaxH3, "MiniMax-H3", "MiniMax-H3"
+		pending.MiniMaxH3BaseCost, pending.VideoDurationSeconds = nil, 5
+		_, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.ErrorContains(t, err, "MiniMax-H3 video price is not configured")
+
+		neg := -0.5
+		pending.MiniMaxH3BaseCost = &neg
+		_, err = svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.ErrorContains(t, err, "asynchronous video price must be greater than zero")
+	})
+}
+
+func TestSecAudit_PreserveAntigravityMeteredOutputUsesMappedModelAfterBodyRelease(t *testing.T) {
+	ps := &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"small-cap-model": {MaxOutputTokens: 8_192},
+			"large-cap-model": {MaxOutputTokens: 64_000},
+		},
+	}
+	prev := defaultOutputCapPricingService.Swap(ps)
+	t.Cleanup(func() { defaultOutputCapPricingService.Store(prev) })
+
+	// 1. After streaming caller clears requestBody=nil, model cap still resolves from passed model.
+	usageReleased := &ClaudeUsage{}
+	preserveAntigravityMeteredOutput(usageReleased, 10_000, nil, 0, false, nil, "small-cap-model", "small-cap-model")
+	require.Equal(t, 8_192, usageReleased.OutputTokens, "released body must still enforce physical 8192 cap rather than 128k default")
+
+	// 2. Mapped billing model (64000) takes precedence over smaller originalBody model (8192).
+	origBody := []byte(`{"model":"small-cap-model","messages":[{"role":"user","content":"hi"}]}`)
+	usageMapped := &ClaudeUsage{}
+	preserveAntigravityMeteredOutput(usageMapped, 10_000, origBody, 0, false, nil, "large-cap-model", "small-cap-model")
+	require.Equal(t, 10_000, usageMapped.OutputTokens, "mapped 64000-cap model must retain 10000 metered tokens")
+
+	// 3. Account-level upstream metadata for mapped model is respected even without global catalog entry.
+	acct := &Account{
+		ID: 88,
+		Extra: map[string]any{
+			UpstreamModelMetadataExtraKey: map[string]any{
+				"models": map[string]any{
+					"custom-mapped-model": map[string]any{"max_output_tokens": 4_096},
+				},
+			},
+		},
+	}
+	usageAcct := &ClaudeUsage{}
+	preserveAntigravityMeteredOutput(usageAcct, 10_000, nil, 0, false, acct, "custom-mapped-model", "large-cap-model")
+	require.Equal(t, 4_096, usageAcct.OutputTokens, "account-level metadata on mapped model must cap metered output")
+
+	// 4. When mapped model has no metadata, fall back to original model cap.
+	usageFallback := &ClaudeUsage{}
+	preserveAntigravityMeteredOutput(usageFallback, 10_000, origBody, 0, false, nil, "unknown-mapped-model", "small-cap-model")
+	require.Equal(t, 8_192, usageFallback.OutputTokens, "unknown mapped model must fall back to original model cap")
+}
+
+func TestSecAudit_ResponsesCapHitPrioritizesMappedUpstreamModel(t *testing.T) {
+	ps := &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"alias-small-input":    {MaxInputTokens: 128_000},
+			"upstream-large-input": {MaxInputTokens: 1_000_000},
+		},
+	}
+	prev := defaultOutputCapPricingService.Swap(ps)
+	t.Cleanup(func() { defaultOutputCapPricingService.Store(prev) })
+
+	oversized := []byte(`{"model":"alias-small-input","input":"` + strings.Repeat("token ", 2_800_000) + `"}`)
+
+	// Direct estimateIncompleteResponsesInput prioritizes mapped upstreamModel ahead of body alias.
+	got, err := estimateIncompleteResponsesInput(oversized, "upstream-large-input", "alias-small-input")
+	require.NoError(t, err)
+	require.Equal(t, 1_000_000, got)
+
+	// Stash path (Responses-to-Chat fallback) propagates upstreamModel to both cap-hit lookup and stash metadata.
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	acct := &Account{ID: 77}
+	stashCompatUpstreamRequestBodyForProtocol(c, acct, oversized, incompleteProtocolOpenAIResponses, "upstream-large-input", "alias-small-input")
+	stash := compatUpstreamStashFor(c, acct)
+	require.Equal(t, 1_000_000, stash.estimatedInputTokens)
+	require.Equal(t, "upstream-large-input", stash.upstreamModel)
 }

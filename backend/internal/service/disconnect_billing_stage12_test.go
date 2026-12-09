@@ -964,7 +964,7 @@ func TestReviewFindings_DisconnectBillingEdgeCases(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		body := []byte(`{"model":"gpt-5.1","stream":true}`)
-		require.Zero(t, estimateRequestInputTokens(body), "precondition: body must produce 0 estimated input")
+		require.Zero(t, estimateRequestInputTokensForProtocol(body, incompleteProtocolOpenAIChat), "precondition: body must produce 0 estimated input")
 		c, _ := gin.CreateTestContext(newOpenAIResponseFlushRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body)).WithContext(ctx)
 		c.Request.Header.Set("Content-Type", "application/json")

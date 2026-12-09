@@ -1062,20 +1062,30 @@ func stashCompatUpstreamRequestBody(c *gin.Context, account *Account, body []byt
 	stashCompatUpstreamRequestBodyForProtocol(c, account, body, incompleteProtocolAuto)
 }
 
-func stashCompatUpstreamRequestBodyForProtocol(c *gin.Context, account *Account, body []byte, protocol incompleteRequestProtocol) {
+func stashCompatUpstreamRequestBodyForProtocol(c *gin.Context, account *Account, body []byte, protocol incompleteRequestProtocol, models ...string) {
 	if c == nil {
 		return
 	}
 	var estimatedInput int
 	if protocol == incompleteProtocolOpenAIResponses {
-		estimatedInput, _ = estimateIncompleteResponsesInput(body)
+		estimatedInput, _ = estimateIncompleteResponsesInput(body, models...)
 	} else {
-		estimatedInput = estimateRequestInputTokensForProtocol(body, protocol)
+		estimatedInput = estimateRequestInputTokensForProtocol(body, protocol, models...)
+	}
+	upstreamModel := ""
+	for _, m := range models {
+		if trimmed := strings.TrimSpace(m); trimmed != "" {
+			upstreamModel = strings.Clone(trimmed)
+			break
+		}
+	}
+	if upstreamModel == "" {
+		upstreamModel = strings.Clone(extractJSONModelFromBody(body))
 	}
 	stash := compatRequestStash{
 		estimatedInputTokens:     estimatedInput,
 		requestedMaxOutputTokens: extractRequestedMaxOutputTokensForProtocol(body, protocol),
-		upstreamModel:            strings.Clone(extractJSONModelFromBody(body)),
+		upstreamModel:            upstreamModel,
 	}
 	if account != nil {
 		stash.accountID = account.ID

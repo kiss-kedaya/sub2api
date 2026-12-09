@@ -101,7 +101,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	requestedMaxOutputTokens := 0
 	ctx, releaseGrokSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 		if inGrokStream && !hasEstimatedInputTokens && len(patchedBody) > 0 {
-			estimatedInputTokens, _ = estimateIncompleteResponsesInput(patchedBody)
+			estimatedInputTokens, _ = estimateIncompleteResponsesInput(patchedBody, upstreamModel, originalModel)
 			requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses)
 			hasEstimatedInputTokens = true
 		}

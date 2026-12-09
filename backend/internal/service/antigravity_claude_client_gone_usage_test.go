@@ -77,7 +77,7 @@ func TestAntigravityForward_ClaudeStreamClientGoneEstimatesMissingUsage(t *testi
 	require.NoErrorf(t, out.err, "result=%v", out.result)
 	require.NotNil(t, out.result)
 	require.True(t, out.result.ClientDisconnect)
-	total := estimateRequestInputTokens(geminiGoneClaudeBody(true))
+	total := estimateRequestInputTokensForProtocol(geminiGoneClaudeBody(true), incompleteProtocolAnthropic)
 	require.Positive(t, total)
 	split := splitGeminiIncompleteInput(total)
 	require.Equal(t, split.Fresh, out.result.Usage.InputTokens)

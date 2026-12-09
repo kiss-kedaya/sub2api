@@ -171,20 +171,16 @@ func geminiUsageReported(usage *ClaudeUsage) bool {
 		usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0 || usage.ImageOutputTokens > 0)
 }
 
-// fillIncompleteGeminiUsageWithCap applies the estimates field by field and returns what it
-// filled in (0 when untouched). When hasFinalOutput is true, a positive upstream
-// OutputTokens is authoritative and preserved verbatim (even if the client leaves
-// afterward); when hasFinalOutput is false (no output reported yet, or only
-// provisional counts like message_start output_tokens=1 or interim
+// fillIncompleteGeminiUsageWithCapForProtocol applies the estimates field by field
+// and returns what it filled in (0 when untouched). When hasFinalOutput is true, a
+// positive upstream OutputTokens is authoritative and preserved verbatim (even if
+// the client leaves afterward); when hasFinalOutput is false (no output reported
+// yet, or only provisional counts like message_start output_tokens=1 or interim
 // candidatesTokenCount before finishReason), OutputTokens is raised to outputTokens
-// (bounded by outputCap or request/default limits) whenever larger. Input is filled
+// (bounded by outputCap or model/default limits) whenever larger. Input is filled
 // from the request only when the upstream reported no input side at all: InputTokens
 // takes the normal share and CacheReadInputTokens the cache share, flagged as an
 // estimate so a model without a cache price bills it at the input price.
-func fillIncompleteGeminiOutputWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap int) {
-	return fillIncompleteGeminiOutputWithCapForProtocol(usage, outputTokens, requestBody, outputCap, hasFinalOutput, incompleteProtocolAuto)
-}
-
 func fillIncompleteGeminiOutputWithCapForProtocol(usage *ClaudeUsage, outputTokens int, requestBody []byte, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap int) {
 	if usage == nil {
 		return 0, 0, 0
@@ -217,10 +213,6 @@ func fillIncompleteGeminiOutputWithCapForProtocol(usage *ClaudeUsage, outputToke
 	return filledOutput, rawOutput, effectiveCap
 }
 
-func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap, filledInput int) {
-	return fillIncompleteGeminiUsageWithCapForProtocol(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, incompleteProtocolAuto)
-}
-
 func fillIncompleteGeminiUsageWithCapForProtocol(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
 		return 0, 0, 0, 0
@@ -242,14 +234,10 @@ func fillIncompleteGeminiUsageWithCapForProtocol(usage *ClaudeUsage, outputToken
 	return filledOutput, rawOutput, effectiveCap, filledInput
 }
 
-// applyIncompleteGeminiOutputOnlyWithCap bills already-delivered metered output
-// when a non-client upstream cancellation interrupts a stream mid-response, using
-// the same output cap as the disconnect path while omitting any input estimate.
-// Zero-output interruptions remain unbilled.
-func applyIncompleteGeminiOutputOnlyWithCap(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool, fallbackModels ...string) {
-	applyIncompleteGeminiOutputOnlyWithCapForProtocol(event, account, model, usage, outputTokens, requestBody, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAuto, fallbackModels...)
-}
-
+// applyIncompleteGeminiOutputOnlyWithCapForProtocol bills already-delivered
+// metered output when a non-client upstream cancellation interrupts a stream
+// mid-response, using the same output cap as the disconnect path while omitting
+// any input estimate. Zero-output interruptions remain unbilled.
 func applyIncompleteGeminiOutputOnlyWithCapForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
 	if usage == nil || outputTokens <= 0 {
 		return
@@ -263,13 +251,9 @@ func applyIncompleteGeminiOutputOnlyWithCapForProtocol(event string, account *Ac
 	logIncompleteGeminiUsageWithDisconnect(event, account, model, false, filledOutput, rawOutput, effectiveCap, 0)
 }
 
-// applyIncompleteGeminiUsage fills the missing usage of a request whose client left
-// or whose balance hold aborted after the upstream accepted it, and logs the estimate.
-// event names the log line.
-func applyIncompleteGeminiUsage(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool, fallbackModels ...string) {
-	applyIncompleteGeminiUsageForProtocol(event, account, model, usage, outputTokens, requestBody, hasFinalOutput, incompleteProtocolAuto, fallbackModels...)
-}
-
+// applyIncompleteGeminiUsageForProtocol fills the missing usage of a request
+// whose client left or whose balance hold aborted after the upstream accepted
+// it, and logs the estimate. event names the log line.
 func applyIncompleteGeminiUsageForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
 	models := append([]string{model}, fallbackModels...)
 	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, protocol), resolveModelMaxOutputTokens(nil, account, models...))
@@ -277,14 +261,10 @@ func applyIncompleteGeminiUsageForProtocol(event string, account *Account, model
 	logIncompleteGeminiUsage(event, account, model, filledOutput, rawOutput, effectiveCap, filledInput)
 }
 
-// applyIncompleteGeminiUsageWithCap fills the missing usage of a request whose
-// client left or whose balance hold aborted after the upstream accepted it (using a
-// precomputed input token estimate and requested output limit when requestBody was
-// released mid-stream), and logs the estimate. event names the log line.
-func applyIncompleteGeminiUsageWithCap(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, requestedMaxOutputTokens int, hasFinalOutput bool, fallbackModels ...string) {
-	applyIncompleteGeminiUsageWithCapForProtocol(event, account, model, usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAuto, fallbackModels...)
-}
-
+// applyIncompleteGeminiUsageWithCapForProtocol fills the missing usage of a
+// request whose client left or whose balance hold aborted after the upstream
+// accepted it (using a precomputed input token estimate and requested output
+// limit when requestBody was released mid-stream), and logs the estimate.
 func applyIncompleteGeminiUsageWithCapForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, requestedMaxOutputTokens int, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
 	if requestedMaxOutputTokens <= 0 && len(requestBody) > 0 {
 		requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(requestBody, protocol)
@@ -395,20 +375,10 @@ func geminiClientErr(ctx context.Context, c *gin.Context, fallback error) error 
 	return context.Canceled
 }
 
-// geminiClientGoneForwardResult builds a billable ForwardResult for a Gemini/Antigravity
-// request whose client disconnected after the request was dispatched to the upstream.
-// Returns nil when the request body cannot be estimated so nothing is invented.
-func geminiClientGoneForwardResult(
-	event string,
-	account *Account,
-	requestBody []byte,
-	originalModel, upstreamModel string,
-	stream bool,
-	startTime time.Time,
-) *ForwardResult {
-	return geminiClientGoneForwardResultForProtocol(event, account, requestBody, originalModel, upstreamModel, stream, startTime, incompleteProtocolAuto)
-}
-
+// geminiClientGoneForwardResultForProtocol builds a billable ForwardResult for a
+// Gemini/Antigravity request whose client disconnected after the request was
+// dispatched to the upstream. Returns nil when the request body cannot be
+// estimated so nothing is invented.
 func geminiClientGoneForwardResultForProtocol(
 	event string,
 	account *Account,

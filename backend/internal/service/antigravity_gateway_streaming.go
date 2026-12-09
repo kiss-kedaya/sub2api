@@ -159,20 +159,18 @@ func antigravityStreamHasSettledWork(res *antigravityStreamResult, err error, ob
 
 // preserveAntigravityMeteredOutput records already-delivered metered output
 // tokens on an attached client's mid-stream upstream error without inventing
-// client-disconnect input estimates.
-func preserveAntigravityMeteredOutput(usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool) {
+// client-disconnect input estimates. Callers pass account and resolved model
+// identities (mapped/billing model first, original model fallback) so the
+// physical model output cap remains available after requestBody is released.
+func preserveAntigravityMeteredOutput(usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool, account *Account, models ...string) {
 	if usage == nil || usage.ImageOutputTokens > 0 || outputTokens <= 0 {
 		return
 	}
-	reqMax := requestedMaxOutputTokens
-	if reqMax <= 0 {
-		reqMax = extractRequestedMaxOutputTokens(requestBody)
+	modelMax := resolveModelMaxOutputTokens(nil, account, models...)
+	if modelMax <= 0 && len(requestBody) > 0 {
+		modelMax = resolveModelMaxOutputTokens(nil, account, extractJSONModelFromBody(requestBody))
 	}
-	modelMax := 0
-	if len(requestBody) > 0 {
-		modelMax = resolveModelMaxOutputTokens(nil, nil, extractJSONModelFromBody(requestBody))
-	}
-	effectiveCap := resolveIncompleteOutputTokenCap(reqMax, modelMax)
+	effectiveCap := resolveIncompleteOutputTokenCap(requestedMaxOutputTokens, modelMax)
 	clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
 	if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
 		usage.OutputTokens = clamped

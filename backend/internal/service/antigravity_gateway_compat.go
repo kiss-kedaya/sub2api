@@ -505,6 +505,9 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 			call.request.originalBody,
 			0,
 			streamResult.hasFinalOutput,
+			account,
+			call.billingModel,
+			call.request.originalModel,
 		)
 	}
 

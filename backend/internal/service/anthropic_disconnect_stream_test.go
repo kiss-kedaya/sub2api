@@ -180,7 +180,7 @@ func TestAnthropicDisconnect_ClientLeavesBeforeAnyFrameBillsEstimatedInput(t *te
 			h.requireUpstreamClosed("no drain window after the client left")
 			require.NotNil(t, out.result, "the input of a dispatched request must reach billing")
 			require.True(t, out.result.ClientDisconnect)
-			total := estimateRequestInputTokens(h.upstream.lastBody())
+			total := estimateRequestInputTokensForProtocol(h.upstream.lastBody(), incompleteProtocolAnthropic)
 			require.Greater(t, total, 0)
 			split := splitAnthropicIncompleteInput(total)
 			require.Equal(t, split.Fresh, out.result.Usage.InputTokens, "Anthropic InputTokens is the fresh input only")

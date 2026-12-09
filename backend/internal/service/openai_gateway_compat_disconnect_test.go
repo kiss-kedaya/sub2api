@@ -331,7 +331,7 @@ func requireCompatBilled(t *testing.T, h *incompleteStreamHarness, p compatDisco
 			estimateBody = []byte(want.clientBody)
 		}
 		require.Greater(t, usage.InputTokens, 0, "input is estimated from the request when none was reported")
-		require.Equal(t, estimateRequestInputTokens(estimateBody), usage.InputTokens)
+		require.Equal(t, estimateRequestInputTokensForProtocol(estimateBody, incompleteProtocolAuto), usage.InputTokens)
 		require.Equal(t, openAIIncompleteCacheReadTokens(usage.InputTokens), usage.CacheReadInputTokens,
 			"the configured OpenAI cache-read share is applied to the estimate (0 by default: no invented discount)")
 		require.True(t, usage.CacheReadEstimated)

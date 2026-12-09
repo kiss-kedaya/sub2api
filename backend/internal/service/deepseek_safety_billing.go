@@ -222,10 +222,6 @@ func extractDeepSeekSafety400UsageInputTokens(respBody []byte) (int, bool) {
 	return 0, false
 }
 
-func extractDeepSeekSafety400InputTokens(respBody, requestBody []byte, c *gin.Context, account *Account, fallbackEstimatedTokens int) (tokens int, upstreamReported bool) {
-	return extractDeepSeekSafety400InputTokensForProtocol(respBody, requestBody, c, account, fallbackEstimatedTokens, incompleteProtocolAuto)
-}
-
 func extractDeepSeekSafety400InputTokensForProtocol(respBody, requestBody []byte, c *gin.Context, account *Account, fallbackEstimatedTokens int, protocol incompleteRequestProtocol, models ...string) (tokens int, upstreamReported bool) {
 	if n, ok := extractDeepSeekSafety400UsageInputTokens(respBody); ok && n > 0 {
 		return n, true

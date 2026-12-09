@@ -288,10 +288,6 @@ func resolveIncompleteInputCapFallback(models ...string) int {
 	return defaultIncompleteInputCapFallback
 }
 
-func clampIncompleteInputTokens(tokens int) int {
-	return clampIncompleteInputTokensForModels(tokens)
-}
-
 func clampIncompleteInputTokensForModels(tokens int, models ...string) int {
 	if tokens <= 0 {
 		return 0
@@ -382,7 +378,7 @@ func extractNestedPositiveIntField(body []byte, objStart, objEnd int, keys ...st
 		return 0, true
 	}
 	best := 0
-	visit := func(key string, valStart, valEnd int) bool {
+	walkOK := jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
 		for _, want := range keys {
 			if key == want {
 				if v := parsePositiveJSONIntSpan(body, valStart, valEnd); v > best {
@@ -392,29 +388,16 @@ func extractNestedPositiveIntField(body []byte, objStart, objEnd int, keys ...st
 			}
 		}
 		return true
-	}
-	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
-		return visit(key, valStart, valEnd)
 	})
-	if !walkOK {
-		best = 0
-		walkOK = jsonForEachMemberSpanFallback(body, objStart, objEnd, func() { best = 0 }, func(key string, valStart, valEnd, _, _ int) bool {
-			return visit(key, valStart, valEnd)
-		})
-	}
 	return best, walkOK
-}
-
-func extractRequestedMaxOutputTokens(body []byte) int {
-	return extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolAuto)
 }
 
 // extractRequestedMaxOutputTokensForProtocol reads the caller's requested output
 // token limit strictly from the fields active for protocol (Anthropic: max_tokens
 // + thinking.budget_tokens; OpenAI Chat: max_completion_tokens / max_tokens;
 // OpenAI Responses: max_output_tokens; Gemini: generationConfig.maxOutputTokens /
-// thinkingConfig.thinkingBudget), falling back to escape-decoding / depth-bounded
-// gjson when keys contain RFC-8259 escapes. Returns 0 when absent or invalid.
+// thinkingConfig.thinkingBudget), decoding RFC-8259 escaped keys in a single pass.
+// Returns 0 when absent or invalid.
 func extractRequestedMaxOutputTokensForProtocol(body []byte, protocol incompleteRequestProtocol) int {
 	if len(body) == 0 {
 		return 0
@@ -432,7 +415,7 @@ func extractRequestedMaxOutputTokensForProtocol(body []byte, protocol incomplete
 	explicitCap := 0
 	thinkingBudget := 0
 	nestedWalkOK := true
-	visitTop := func(key string, valStart, valEnd int) bool {
+	walkOK := jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
 		switch key {
 		case "max_tokens":
 			if allowMaxTokens {
@@ -468,7 +451,7 @@ func extractRequestedMaxOutputTokensForProtocol(body []byte, protocol incomplete
 				genCap := 0
 				genThinking := 0
 				genNestedOK := true
-				visitGen := func(subKey string, subStart, subEnd int) bool {
+				subOK := jsonForEachMemberSpanAllowEscapes(body, valStart, valEnd, func(subKey string, subStart, subEnd, _, _ int) bool {
 					switch subKey {
 					case "maxOutputTokens", "max_output_tokens":
 						if v := parsePositiveJSONIntSpan(body, subStart, subEnd); v > genCap {
@@ -485,18 +468,7 @@ func extractRequestedMaxOutputTokensForProtocol(body []byte, protocol incomplete
 						}
 					}
 					return true
-				}
-				subOK := jsonForEachMemberSpan(body, valStart, valEnd, func(subKey string, subStart, subEnd, _, _ int) bool {
-					return visitGen(subKey, subStart, subEnd)
 				})
-				if !subOK || !genNestedOK {
-					genCap, genThinking, genNestedOK = 0, 0, true
-					subOK = jsonForEachMemberSpanFallback(body, valStart, valEnd, func() {
-						genCap, genThinking, genNestedOK = 0, 0, true
-					}, func(subKey string, subStart, subEnd, _, _ int) bool {
-						return visitGen(subKey, subStart, subEnd)
-					})
-				}
 				if !subOK || !genNestedOK {
 					nestedWalkOK = false
 					return false
@@ -510,20 +482,9 @@ func extractRequestedMaxOutputTokensForProtocol(body []byte, protocol incomplete
 			}
 		}
 		return true
-	}
-	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
-		return visitTop(key, valStart, valEnd)
 	})
 	if !walkOK || !nestedWalkOK {
-		explicitCap, thinkingBudget, nestedWalkOK = 0, 0, true
-		walkOK = jsonForEachMemberSpanFallback(body, objStart, objEnd, func() {
-			explicitCap, thinkingBudget, nestedWalkOK = 0, 0, true
-		}, func(key string, valStart, valEnd, _, _ int) bool {
-			return visitTop(key, valStart, valEnd)
-		})
-		if !walkOK || !nestedWalkOK {
-			return 0
-		}
+		return 0
 	}
 	if explicitCap <= 0 {
 		return 0
@@ -639,18 +600,15 @@ func resolveRunawayStreamOutputLimit(modelMaxOutputTokens int) int {
 	return base * runawayStreamOutputMultiplier
 }
 
-// estimateRequestInputTokens is the input estimate for billing a request that ended
-// without a usage report. Because mid-stream body release precomputes this fallback
-// on every streaming request (99.5%+ of which finish normally with upstream usage
-// and discard the estimate), it uses a single-pass, zero-allocation JSON structural
-// estimator with inline base64 blob folding instead of tiktoken-go regex BPE or
-// full json.Unmarshal. Explicit /count_tokens and /input_tokens endpoints keep exact
-// tiktoken BPE in EstimateAnthropicCountTokens / EstimateOpenAIResponsesInputTokens.
+// estimateRequestInputTokensFromSpansForProtocol is the input estimate for billing
+// a request that ended without a usage report. Because mid-stream body release
+// precomputes this fallback on every streaming request (99.5%+ of which finish
+// normally with upstream usage and discard the estimate), it uses a single-pass,
+// zero-allocation JSON structural estimator with inline base64 blob folding
+// instead of tiktoken-go regex BPE or full json.Unmarshal. Explicit /count_tokens
+// and /input_tokens endpoints keep exact tiktoken BPE in
+// EstimateAnthropicCountTokens / EstimateOpenAIResponsesInputTokens.
 // 0 means "unknown", nothing is invented.
-func estimateRequestInputTokensFromSpans(body []byte, spans incompleteRequestSpans) int {
-	return estimateRequestInputTokensFromSpansForProtocol(body, spans, incompleteProtocolAuto)
-}
-
 func estimateRequestInputTokensFromSpansForProtocol(body []byte, spans incompleteRequestSpans, protocol incompleteRequestProtocol) int {
 	switch protocol {
 	case incompleteProtocolAnthropic:
@@ -731,10 +689,6 @@ func clampEstimatedInputWithSpans(raw int, body []byte, spans incompleteRequestS
 	return clampIncompleteInputTokensForModels(raw, models...)
 }
 
-func estimateRequestInputTokens(body []byte) int {
-	return estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto)
-}
-
 func estimateRequestInputTokensForProtocol(body []byte, protocol incompleteRequestProtocol, models ...string) int {
 	spans, ok := scanIncompleteRequestSpans(body)
 	if !ok {
@@ -749,7 +703,9 @@ func estimateRequestInputTokensForProtocol(body []byte, protocol incompleteReque
 // (input, instructions, tools, tool_choice) so smuggled cross-protocol fields
 // such as "contents" or "messages" can never poison or zero out billing, while
 // still supporting instructions-only bodies (e.g. with previous_response_id).
-func estimateIncompleteResponsesInput(body []byte) (int, error) {
+// Optional models are prioritized ahead of the body's "model" field when
+// resolving the physical input-token ceiling on a 2M cap hit.
+func estimateIncompleteResponsesInput(body []byte, models ...string) (int, error) {
 	spans, ok := scanIncompleteRequestSpans(body)
 	if !ok {
 		return 0, fmt.Errorf("parse responses input_tokens request: invalid JSON")
@@ -758,7 +714,7 @@ func estimateIncompleteResponsesInput(body []byte) (int, error) {
 		return 0, fmt.Errorf("parse responses input_tokens request: model is required")
 	}
 	raw := estimateResponsesInputTokensFast(body, spans)
-	return clampEstimatedInputWithSpans(raw, body, spans), nil
+	return clampEstimatedInputWithSpans(raw, body, spans, models...), nil
 }
 
 // estimateRequestInputTokensRaw returns the estimated input tokens of a request body
@@ -819,7 +775,7 @@ func detectRequestInputShape(body []byte) (hasGemini, hasInput, hasMessages bool
 		return false, false, false
 	}
 	if start, end, ok := trimJSONObjectBounds(body); ok {
-		visit := func(key string) bool {
+		walkOK := jsonForEachMemberSpanAllowEscapes(body, start, end, func(key string, _, _, _, _ int) bool {
 			switch key {
 			case "contents", "systemInstruction", "system_instruction":
 				hasGemini = true
@@ -829,21 +785,11 @@ func detectRequestInputShape(body []byte) (hasGemini, hasInput, hasMessages bool
 				hasMessages = true
 			}
 			return !hasGemini || !hasInput || !hasMessages
-		}
-		walkOK := jsonForEachMemberSpan(body, start, end, func(key string, _, _, _, _ int) bool {
-			return visit(key)
 		})
 		if walkOK {
 			return hasGemini, hasInput, hasMessages
 		}
 		hasGemini, hasInput, hasMessages = false, false, false
-		if jsonForEachMemberSpanFallback(body, start, end, func() {
-			hasGemini, hasInput, hasMessages = false, false, false
-		}, func(key string, _, _, _, _ int) bool {
-			return visit(key)
-		}) {
-			return hasGemini, hasInput, hasMessages
-		}
 	}
 	trimmed := bytes.TrimPrefix(body, utf8BOM)
 	if !jsonDepthWithin(trimmed, maxJSONFallbackDepth) {
@@ -946,19 +892,11 @@ func scanIncompleteRequestSpans(body []byte) (incompleteRequestSpans, bool) {
 		}
 		return true
 	}
-	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+	walkOK := jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
 		return visit(key, valStart, valEnd)
 	})
 	if !walkOK {
-		spans = incompleteRequestSpans{}
-		walkOK = jsonForEachMemberSpanFallback(body, objStart, objEnd, func() {
-			spans = incompleteRequestSpans{}
-		}, func(key string, valStart, valEnd, _, _ int) bool {
-			return visit(key, valStart, valEnd)
-		})
-		if !walkOK {
-			return incompleteRequestSpans{}, false
-		}
+		return incompleteRequestSpans{}, false
 	}
 	return spans, true
 }
@@ -1113,11 +1051,12 @@ var fastTransitionWeight = func() (t [9][8]uint16) {
 		// Whitespace (' ' / '\t')
 		t[prev][fastStateSpace] = uint16(fastWeightSpaceSingle)
 		// Newline ('\n' / '\r')
-		if prev == fastStateNewline {
+		switch prev {
+		case fastStateNewline:
 			t[prev][fastStateNewline] = uint16(fastWeightNewlineRepeat)
-		} else if prev == fastStatePunct || prev == fastStateJoin {
+		case fastStatePunct, fastStateJoin:
 			t[prev][fastStateNewline] = uint16(fastWeightNewlineAfterPunct)
-		} else {
+		default:
 			t[prev][fastStateNewline] = uint16(fastWeightNewlineAfterWord)
 		}
 		// Punctuation
@@ -2017,27 +1956,22 @@ func (c *fastTokenCounter) observeJSONValue(b []byte, start, end, depth int, mod
 	case '"':
 		c.observeJSONString(b, start, end)
 	case '[':
-		savedWeight, savedOverhead := c.weight, c.overheadTokens
-		elemOK := jsonForEachElementSpan(b, start, end, func(es, ee int) bool {
+		jsonForEachElementSpan(b, start, end, func(es, ee int) bool {
 			c.observeJSONValue(b, es, ee, depth+1, mode)
 			return !c.saturated()
 		})
-		if !elemOK {
-			c.weight, c.overheadTokens = savedWeight, savedOverhead
-			jsonForEachElementSpanFallback(b, start, end, func(es, ee int) bool {
-				c.observeJSONValue(b, es, ee, depth+1, mode)
-				return !c.saturated()
-			})
-		}
 	case '{':
 		// Skip inline base64 image/audio/file/redacted_thinking binary data objects
 		// (e.g. Anthropic image source, redacted_thinking, OpenAI input_audio/input_file)
 		// without counting binary payloads as text. For Anthropic tool_use blocks, walk
 		// "input" in schema mode so argument keys and numeric/boolean values are counted.
+		// Both passes use jsonForEachMemberSpanAllowEscapes directly (zero-alloc for
+		// literal keys, on-demand decode for escaped keys) so nested children are never
+		// re-visited on later escaped keys (prevents exponential CPU blowup).
 		skipDataField := false
 		isToolUse := false
 		if mode != fastWalkSchema {
-			classify := func(key string, vs, ve int) bool {
+			jsonForEachMemberSpanAllowEscapes(b, start, end, func(key string, vs, ve, _, _ int) bool {
 				switch key {
 				case "media_type", "mime_type", "mimeType":
 					skipDataField = true
@@ -2060,21 +1994,9 @@ func (c *fastTokenCounter) observeJSONValue(b []byte, start, end, depth int, mod
 					}
 				}
 				return true
-			}
-			pass1OK := jsonForEachMemberSpan(b, start, end, func(key string, vs, ve, _, _ int) bool {
-				return classify(key, vs, ve)
 			})
-			if !pass1OK {
-				skipDataField, isToolUse = false, false
-				jsonForEachMemberSpanFallback(b, start, end, func() {
-					skipDataField, isToolUse = false, false
-				}, func(key string, vs, ve, _, _ int) bool {
-					return classify(key, vs, ve)
-				})
-			}
 		}
-		savedWeight, savedOverhead := c.weight, c.overheadTokens
-		observeMember := func(key string, vs, ve, keyStart, keyEnd int) bool {
+		jsonForEachMemberSpanAllowEscapes(b, start, end, func(key string, vs, ve, keyStart, keyEnd int) bool {
 			if skipDataField && key == "data" && ve > vs && b[vs] == '"' {
 				return true
 			}
@@ -2096,16 +2018,7 @@ func (c *fastTokenCounter) observeJSONValue(b []byte, start, end, depth int, mod
 			}
 			c.observeJSONValue(b, vs, ve, depth+1, childMode)
 			return !c.saturated()
-		}
-		pass2OK := jsonForEachMemberSpan(b, start, end, func(key string, vs, ve, memberStart, _ int) bool {
-			return observeMember(key, vs, ve, memberStart, memberStart+len(key)+2)
 		})
-		if !pass2OK {
-			c.weight, c.overheadTokens = savedWeight, savedOverhead
-			jsonForEachMemberSpanFallback(b, start, end, func() {
-				c.weight, c.overheadTokens = savedWeight, savedOverhead
-			}, observeMember)
-		}
 	default:
 		if mode == fastWalkSchema {
 			c.observePlainBytes(b[start:end])
@@ -2119,18 +2032,10 @@ func estimateGeminiInputTokensFast(body []byte, spans incompleteRequestSpans) in
 		total += estimateGeminiPartsObjectFast(body, spans.systemInstruction.start, spans.systemInstruction.end)
 	}
 	if total < maxIncompleteInputTokens && spans.contents.valid() && !spans.contents.isNull(body) && body[spans.contents.start] == '[' {
-		savedTotal := total
-		elemOK := jsonForEachElementSpan(body, spans.contents.start, spans.contents.end, func(es, ee int) bool {
+		jsonForEachElementSpan(body, spans.contents.start, spans.contents.end, func(es, ee int) bool {
 			total += estimateGeminiPartsObjectFast(body, es, ee)
 			return total < maxIncompleteInputTokens
 		})
-		if !elemOK {
-			total = savedTotal
-			jsonForEachElementSpanFallback(body, spans.contents.start, spans.contents.end, func(es, ee int) bool {
-				total += estimateGeminiPartsObjectFast(body, es, ee)
-				return total < maxIncompleteInputTokens
-			})
-		}
 	}
 	if total < maxIncompleteInputTokens && spans.tools.valid() && !spans.tools.isNull(body) {
 		var tc fastTokenCounter
@@ -2152,45 +2057,21 @@ func estimateGeminiPartsObjectFast(body []byte, objStart, objEnd int) int {
 		if pe <= ps || body[ps] != '{' {
 			return true
 		}
-		savedPart := total
-		partOK := jsonForEachMemberSpan(body, ps, pe, func(pk string, tvs, tve, _, _ int) bool {
+		jsonForEachMemberSpanAllowEscapes(body, ps, pe, func(pk string, tvs, tve, _, _ int) bool {
 			if pk == "text" {
 				total += countGeminiTextJSONStringFast(body, tvs, tve)
 			}
 			return total < maxIncompleteInputTokens
 		})
-		if !partOK {
-			total = savedPart
-			jsonForEachMemberSpanFallback(body, ps, pe, func() { total = savedPart }, func(pk string, tvs, tve, _, _ int) bool {
-				if pk == "text" {
-					total += countGeminiTextJSONStringFast(body, tvs, tve)
-				}
-				return total < maxIncompleteInputTokens
-			})
-		}
 		return total < maxIncompleteInputTokens
 	}
-	observePartsMember := func(key string, vs, ve int) bool {
+	jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(key string, vs, ve, _, _ int) bool {
 		if key != "parts" || ve <= vs || body[vs] != '[' {
 			return true
 		}
-		savedArr := total
-		arrOK := jsonForEachElementSpan(body, vs, ve, observePart)
-		if !arrOK {
-			total = savedArr
-			jsonForEachElementSpanFallback(body, vs, ve, observePart)
-		}
+		jsonForEachElementSpan(body, vs, ve, observePart)
 		return total < maxIncompleteInputTokens
-	}
-	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, vs, ve, _, _ int) bool {
-		return observePartsMember(key, vs, ve)
 	})
-	if !walkOK {
-		total = 0
-		jsonForEachMemberSpanFallback(body, objStart, objEnd, func() { total = 0 }, func(key string, vs, ve, _, _ int) bool {
-			return observePartsMember(key, vs, ve)
-		})
-	}
 	return total
 }
 
@@ -2389,19 +2270,14 @@ func estimateResponsesInputTokensFast(body []byte, spans incompleteRequestSpans)
 	}
 	if spans.input.valid() && !spans.input.isNull(body) {
 		if body[spans.input.start] == '[' {
-			savedWeight, savedOverhead := c.weight, c.overheadTokens
-			visitItem := func(es, ee int) bool {
+			jsonForEachElementSpan(body, spans.input.start, spans.input.end, func(es, ee int) bool {
 				before := c.weight
 				c.observeJSONValue(body, es, ee, 0, fastWalkResponses)
 				if c.weight > before {
 					c.overheadTokens += 3
 				}
 				return !c.saturated()
-			}
-			if !jsonForEachElementSpan(body, spans.input.start, spans.input.end, visitItem) {
-				c.weight, c.overheadTokens = savedWeight, savedOverhead
-				jsonForEachElementSpanFallback(body, spans.input.start, spans.input.end, visitItem)
-			}
+			})
 		} else {
 			c.observeJSONValue(body, spans.input.start, spans.input.end, 0, fastWalkResponses)
 		}
@@ -2422,19 +2298,14 @@ func estimateAnthropicInputTokensFast(body []byte, spans incompleteRequestSpans)
 	}
 	if spans.messages.valid() && !spans.messages.isNull(body) {
 		if body[spans.messages.start] == '[' {
-			savedWeight, savedOverhead := c.weight, c.overheadTokens
-			visitMsg := func(es, ee int) bool {
+			jsonForEachElementSpan(body, spans.messages.start, spans.messages.end, func(es, ee int) bool {
 				before := c.weight
 				c.observeJSONValue(body, es, ee, 0, fastWalkAnthropic)
 				if c.weight > before {
 					c.overheadTokens += 3
 				}
 				return !c.saturated()
-			}
-			if !jsonForEachElementSpan(body, spans.messages.start, spans.messages.end, visitMsg) {
-				c.weight, c.overheadTokens = savedWeight, savedOverhead
-				jsonForEachElementSpanFallback(body, spans.messages.start, spans.messages.end, visitMsg)
-			}
+			})
 		} else {
 			c.observeJSONValue(body, spans.messages.start, spans.messages.end, 0, fastWalkAnthropic)
 		}
@@ -2455,19 +2326,14 @@ func estimateOpenAIChatInputTokensFast(body []byte, spans incompleteRequestSpans
 	var c fastTokenCounter
 	if spans.messages.valid() && !spans.messages.isNull(body) {
 		if body[spans.messages.start] == '[' {
-			savedWeight, savedOverhead := c.weight, c.overheadTokens
-			visitMsg := func(es, ee int) bool {
+			jsonForEachElementSpan(body, spans.messages.start, spans.messages.end, func(es, ee int) bool {
 				before := c.weight
 				c.observeJSONValue(body, es, ee, 0, fastWalkAnthropic)
 				if c.weight > before {
 					c.overheadTokens += 3
 				}
 				return !c.saturated()
-			}
-			if !jsonForEachElementSpan(body, spans.messages.start, spans.messages.end, visitMsg) {
-				c.weight, c.overheadTokens = savedWeight, savedOverhead
-				jsonForEachElementSpanFallback(body, spans.messages.start, spans.messages.end, visitMsg)
-			}
+			})
 		} else {
 			c.observeJSONValue(body, spans.messages.start, spans.messages.end, 0, fastWalkAnthropic)
 		}

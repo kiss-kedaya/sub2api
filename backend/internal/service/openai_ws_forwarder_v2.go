@@ -393,7 +393,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			if !hasEstimatedInputTokens &&
 				usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
 				usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
-				estimatedInputTokens, _ = estimateIncompleteResponsesInput(payload)
+				estimatedInputTokens, _ = estimateIncompleteResponsesInput(payload, mappedModel, originalModel)
 				hasEstimatedInputTokens = true
 			}
 		}

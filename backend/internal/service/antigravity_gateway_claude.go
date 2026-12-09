@@ -384,8 +384,8 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 									clientErr = c.Request.Context().Err()
 								}
 								if retryResult != nil && retryResult.dispatched {
-									return geminiClientGoneForwardResult(
-										"antigravity_usage.client_gone_estimated", account, body, originalModel, mappedModel, claudeReq.Stream, startTime,
+									return geminiClientGoneForwardResultForProtocol(
+										"antigravity_usage.client_gone_estimated", account, body, originalModel, mappedModel, claudeReq.Stream, startTime, incompleteProtocolAnthropic,
 									), clientErr
 								}
 								return nil, clientErr
@@ -567,7 +567,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		// Attached client hit an upstream read error/deadline after output was
 		// observed: preserve observed usage and metered output without charging
 		// client-disconnect input estimates.
-		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput, account, billingModel, originalModel)
 	}
 
 	return &ForwardResult{
