@@ -63,6 +63,10 @@ func fillIncompleteStreamUsageWithFinal(usage *OpenAIUsage, outputEstimate int, 
 }
 
 func fillIncompleteStreamUsageWithCap(usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap, filledInput int) {
+	return fillIncompleteStreamUsageWithCapForProtocol(usage, outputEstimate, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, incompleteProtocolOpenAIResponses)
+}
+
+func fillIncompleteStreamUsageWithCapForProtocol(usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
 		return 0, 0, 0, 0
 	}
@@ -70,7 +74,11 @@ func fillIncompleteStreamUsageWithCap(usage *OpenAIUsage, outputEstimate int, re
 		rawOutput = outputEstimate
 		effectiveCap = outputCap
 		if effectiveCap <= 0 {
-			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), 0)
+			modelMax := resolveModelMaxOutputTokens(nil, nil, models...)
+			if modelMax <= 0 && len(requestBody) > 0 {
+				modelMax = resolveModelMaxOutputTokens(nil, nil, extractJSONModelFromBody(requestBody))
+			}
+			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, protocol), modelMax)
 		}
 		clamped, _ := clampIncompleteOutputTokens(outputEstimate, effectiveCap)
 		if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
@@ -82,10 +90,14 @@ func fillIncompleteStreamUsageWithCap(usage *OpenAIUsage, outputEstimate int, re
 		usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
 		inputTokens := precomputedInputTokens
 		if !hasPrecomputed {
-			var err error
-			inputTokens, err = estimateIncompleteResponsesInput(requestBody)
-			if err != nil {
-				inputTokens = 0
+			if protocol == incompleteProtocolOpenAIResponses {
+				var err error
+				inputTokens, err = estimateIncompleteResponsesInput(requestBody, models...)
+				if err != nil {
+					inputTokens = 0
+				}
+			} else {
+				inputTokens = estimateRequestInputTokensForProtocol(requestBody, protocol, models...)
 			}
 		}
 		if inputTokens > 0 {
@@ -137,7 +149,7 @@ func applyIncompleteOpenAIStreamUsageWithCap(account *Account, result *openaiStr
 	// (new-api bills the merged prompt at the plain input price), so treating it as
 	// free would leave the operator absorbing the cost (issue #456). Output is billed
 	// only for what was really produced, bounded by request/model output ceilings.
-	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCap(result.usage, result.incompleteOutputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, result.hasFinalOutput)
+	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCapForProtocol(result.usage, result.incompleteOutputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, result.hasFinalOutput, incompleteProtocolOpenAIResponses, model)
 	if outputTokens == 0 && inputTokens == 0 {
 		return
 	}

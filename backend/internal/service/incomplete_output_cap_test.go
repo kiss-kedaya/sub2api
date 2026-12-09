@@ -114,7 +114,7 @@ func TestExtractRequestedMaxOutputTokens(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, extractRequestedMaxOutputTokens([]byte(tc.body)))
+			require.Equal(t, tc.want, extractRequestedMaxOutputTokensForProtocol([]byte(tc.body), incompleteProtocolAuto))
 		})
 	}
 }
@@ -162,11 +162,18 @@ func TestResolveModelMaxOutputTokens(t *testing.T) {
 }
 
 func TestResolveIncompleteOutputTokenCapAndClamp(t *testing.T) {
-	require.Equal(t, 4_096, resolveIncompleteOutputTokenCap(4_096, 64_000))
+	// Audit H1: for 499 / incomplete-stream already-delivered output, the cap
+	// is bounded strictly by the model's physical max_output_tokens (or the
+	// 128k default when unknown), NEVER compressed downward by client-supplied
+	// requestedMaxTokens (such as max_output_tokens: 1 ignored by a lenient upstream).
+	require.Equal(t, 64_000, resolveIncompleteOutputTokenCap(4_096, 64_000))
+	require.Equal(t, 64_000, resolveIncompleteOutputTokenCap(1, 64_000))
 	require.Equal(t, 64_000, resolveIncompleteOutputTokenCap(999_999, 64_000))
 	require.Equal(t, 393_216, resolveIncompleteOutputTokenCap(0, 393_216))
-	require.Equal(t, 16_384, resolveIncompleteOutputTokenCap(16_384, 0))
-	require.Equal(t, maxIncompleteOutputTokensHardCap, resolveIncompleteOutputTokenCap(5_000_000, 0))
+	require.Equal(t, defaultIncompleteOutputTokensCap, resolveIncompleteOutputTokenCap(16_384, 0))
+	require.Equal(t, defaultIncompleteOutputTokensCap, resolveIncompleteOutputTokenCap(1, 0))
+	require.Equal(t, defaultIncompleteOutputTokensCap, resolveIncompleteOutputTokenCap(5_000_000, 0))
+	require.Equal(t, maxIncompleteOutputTokensHardCap, resolveIncompleteOutputTokenCap(0, 5_000_000))
 	require.Equal(t, defaultIncompleteOutputTokensCap, resolveIncompleteOutputTokenCap(0, 0))
 
 	clamped, capped := clampIncompleteOutputTokens(0, 64_000)
@@ -264,31 +271,42 @@ func TestIncompleteOutputCap_AcrossProtocolFamilies(t *testing.T) {
 		applyIncompletePassthroughStreamUsageWithCap(&Account{ID: 1}, pt, nil, 500, true, 32_768, "gpt-5.4", errors.New("unexpected EOF"))
 		require.Equal(t, 32_768, pt.usage.OutputTokens)
 
-		// Without explicit cap, falls back to request max_output_tokens or 128k default.
+		// Without explicit cap or model metadata, falls back to 128k default (never
+		// compressed by client-supplied max_output_tokens per audit H1).
 		u := &OpenAIUsage{}
 		out, _ := fillIncompleteStreamUsage(u, 500_000, []byte(`{"model":"gpt-5.4","max_output_tokens":4096,"input":"hi"}`))
-		require.Equal(t, 4_096, out)
-		require.Equal(t, 4_096, u.OutputTokens)
+		require.Equal(t, defaultIncompleteOutputTokensCap, out)
+		require.Equal(t, defaultIncompleteOutputTokensCap, u.OutputTokens)
 	})
 
-	t.Run("gemini clamps runaway incomplete output using captured requested maxOutputTokens after body release", func(t *testing.T) {
+	t.Run("gemini clamps runaway incomplete output using model physical max_output_tokens after body release", func(t *testing.T) {
 		usage := &ClaudeUsage{InputTokens: 300}
-		applyIncompleteGeminiUsageWithCap(
-			"gemini_usage.client_gone_estimated", &Account{ID: 2}, "gemini-2.5-pro",
-			usage, 500_000, nil, 300, true, 8_192, false,
+		acct := &Account{
+			ID: 2,
+			Extra: map[string]any{
+				UpstreamModelMetadataExtraKey: map[string]any{
+					"models": map[string]any{
+						"gemini-2.5-pro": map[string]any{"max_output_tokens": 8_192},
+					},
+				},
+			},
+		}
+		applyIncompleteGeminiUsageWithCapForProtocol(
+			"gemini_usage.client_gone_estimated", acct, "gemini-2.5-pro",
+			usage, 500_000, nil, 300, true, 1, false, incompleteProtocolGemini,
 		)
-		require.Equal(t, 8_192, usage.OutputTokens)
+		require.Equal(t, 8_192, usage.OutputTokens, "must cap at model physical max_output_tokens and ignore client requested=1")
 
 		// Authoritative final output is preserved verbatim.
 		finalUsage := &ClaudeUsage{InputTokens: 300, OutputTokens: 20_000}
-		applyIncompleteGeminiUsageWithCap(
-			"gemini_usage.client_gone_estimated", &Account{ID: 2}, "gemini-2.5-pro",
-			finalUsage, 500_000, nil, 300, true, 8_192, true,
+		applyIncompleteGeminiUsageWithCapForProtocol(
+			"gemini_usage.client_gone_estimated", acct, "gemini-2.5-pro",
+			finalUsage, 500_000, nil, 300, true, 1, true, incompleteProtocolGemini,
 		)
 		require.Equal(t, 20_000, finalUsage.OutputTokens)
 	})
 
-	t.Run("openai compat clamps runaway incomplete output using stashed max_tokens", func(t *testing.T) {
+	t.Run("openai compat clamps runaway incomplete output to model cap without letting client max_tokens compress delivered output", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		acct := &Account{ID: 55}
@@ -303,7 +321,7 @@ func TestIncompleteOutputCap_AcrossProtocolFamilies(t *testing.T) {
 			OutputEstimate:    500_000,
 			ReplaceOutputUpTo: 1,
 		})
-		require.Equal(t, 4_096, usage.OutputTokens)
+		require.Equal(t, defaultIncompleteOutputTokensCap, usage.OutputTokens)
 	})
 
 	t.Run("openai ws clamps runaway incomplete output after payload release", func(t *testing.T) {
@@ -567,7 +585,7 @@ func TestCodeRabbitRegressions_EarlyMessageDeltaNonNumericAndProvisionalCap(t *t
 
 	t.Run("gemini clamps runaway provisional output to cap without lowering valid hidden-thinking count", func(t *testing.T) {
 		runaway := &ClaudeUsage{InputTokens: 100, OutputTokens: 500_000}
-		filled, raw, capUsed, _ := fillIncompleteGeminiUsageWithCap(runaway, 50, nil, 100, true, 8_192, false)
+		filled, raw, capUsed, _ := fillIncompleteGeminiUsageWithCapForProtocol(runaway, 50, nil, 100, true, 8_192, false, incompleteProtocolGemini)
 		require.Equal(t, 8_192, filled)
 		require.Equal(t, 500_000, raw)
 		require.Equal(t, 8_192, capUsed)
@@ -575,7 +593,7 @@ func TestCodeRabbitRegressions_EarlyMessageDeltaNonNumericAndProvisionalCap(t *t
 
 		// Legitimate provisional count (500 including hidden thinking) <= cap (8192) must NOT be lowered to visible-only 50.
 		thinking := &ClaudeUsage{InputTokens: 100, OutputTokens: 500}
-		filled, _, _, _ = fillIncompleteGeminiUsageWithCap(thinking, 50, nil, 100, true, 8_192, false)
+		filled, _, _, _ = fillIncompleteGeminiUsageWithCapForProtocol(thinking, 50, nil, 100, true, 8_192, false, incompleteProtocolGemini)
 		require.Zero(t, filled)
 		require.Equal(t, 500, thinking.OutputTokens)
 	})

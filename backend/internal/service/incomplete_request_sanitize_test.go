@@ -59,7 +59,7 @@ func TestInlineOpaqueBlobFolding_Boundaries(t *testing.T) {
 
 	// Odd / truncated / non-JSON inputs never panic.
 	for _, in := range []string{`"` + long, `{"x":"` + long, `{"x":"` + long + `\`, strings.Repeat(`"`, 5000), strings.Repeat(`\`, 5000), long} {
-		require.NotPanics(t, func() { _ = estimateRequestInputTokens([]byte(in)) }, in[:min(len(in), 20)])
+		require.NotPanics(t, func() { _ = estimateRequestInputTokensForProtocol([]byte(in), incompleteProtocolAuto) }, in[:min(len(in), 20)])
 	}
 }
 
@@ -82,7 +82,7 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			raw := estimateRequestInputTokensRaw(body)
 			require.Greater(t, raw, 100_000, "the unfolded estimate is the bug: base64 counted as text")
-			got := estimateRequestInputTokens(body)
+			got := estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto)
 			require.Less(t, got, 200, "a folded screenshot costs a few tokens, not hundreds of thousands")
 			n, err := estimateIncompleteResponsesInput(body)
 			require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 		// ResponsesContentPart natively unmarshals {"url": ...}, so neither the exact
 		// raw estimator nor the folded fast estimator counts base64 payload as text.
 		require.Less(t, estimateRequestInputTokensRaw(body), 200)
-		got := estimateRequestInputTokens(body)
+		got := estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto)
 		require.Greater(t, got, 0)
 		require.Less(t, got, 200, "a folded screenshot costs a few tokens, not hundreds of thousands")
 		n, err := estimateIncompleteResponsesInput(body)
@@ -103,7 +103,7 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 	})
 	t.Run("a body without blobs stays calibrated to exact tiktoken", func(t *testing.T) {
 		raw := estimateRequestInputTokensRaw(control)
-		got := estimateRequestInputTokens(control)
+		got := estimateRequestInputTokensForProtocol(control, incompleteProtocolAuto)
 		require.Greater(t, raw, 500)
 		require.InDelta(t, float64(raw), float64(got), float64(raw)*0.20, "fast=%d raw=%d", got, raw)
 	})
@@ -112,7 +112,7 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 			map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_text", "text": text}}},
 			map[string]any{"type": "function_call_output", "call_id": "c1", "output": image},
 		})
-		require.GreaterOrEqual(t, estimateRequestInputTokens(both), estimateRequestInputTokens(control))
+		require.GreaterOrEqual(t, estimateRequestInputTokensForProtocol(both, incompleteProtocolAuto), estimateRequestInputTokensForProtocol(control, incompleteProtocolAuto))
 	})
 	t.Run("anthropic image block", func(t *testing.T) {
 		b, _ := json.Marshal(map[string]any{"model": "claude-sonnet-4", "max_tokens": 64, "messages": []any{map[string]any{
@@ -122,18 +122,20 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 			}}}})
 		// Image base64 data must never inflate the fast fallback estimate.
 		require.Less(t, estimateRequestInputTokensRaw(b), 200)
-		require.Greater(t, estimateRequestInputTokens(b), 0)
-		require.Less(t, estimateRequestInputTokens(b), 200)
+		require.Greater(t, estimateRequestInputTokensForProtocol(b, incompleteProtocolAnthropic), 0)
+		require.Less(t, estimateRequestInputTokensForProtocol(b, incompleteProtocolAnthropic), 200)
 	})
 }
 
 func TestClampIncompleteInputTokens(t *testing.T) {
+	// Audit C2: hitting the 2M cap must bill the safe bounded fallback instead of
+	// returning 0 (which previously let oversized/crafted inputs free-ride 499 billing).
 	before := GatewayInputEstimateHitCapTotal()
-	require.Equal(t, 0, clampIncompleteInputTokens(0))
-	require.Equal(t, 1_700_000, clampIncompleteInputTokens(1_700_000))
+	require.Equal(t, 0, clampIncompleteInputTokensForModels(0))
+	require.Equal(t, 1_700_000, clampIncompleteInputTokensForModels(1_700_000))
 	require.Equal(t, before, GatewayInputEstimateHitCapTotal())
-	require.Equal(t, 0, clampIncompleteInputTokens(maxIncompleteInputTokens))
-	require.Equal(t, 0, clampIncompleteInputTokens(12_319_222))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokensForModels(maxIncompleteInputTokens))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokensForModels(12_319_222))
 	require.Equal(t, before+2, GatewayInputEstimateHitCapTotal())
 }
 
@@ -158,7 +160,7 @@ func TestFillIncompleteStreamUsage_FoldsBlobsAndPreauthKeepsTheRawBound(t *testi
 // is not placed by the shape dispatcher; the Responses estimator still counts its text.
 func TestEstimateIncompleteResponsesInput(t *testing.T) {
 	onlyInstructions := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_1","instructions":"` + strings.Repeat("Answer briefly. ", 40) + `"}`)
-	require.Zero(t, estimateRequestInputTokens(onlyInstructions))
+	require.Zero(t, estimateRequestInputTokensForProtocol(onlyInstructions, incompleteProtocolAuto))
 	got, err := estimateIncompleteResponsesInput(onlyInstructions)
 	require.NoError(t, err)
 	require.Greater(t, got, 50)
@@ -166,7 +168,7 @@ func TestEstimateIncompleteResponsesInput(t *testing.T) {
 	withInput := []byte(`{"model":"gpt-5.4","input":"` + strings.Repeat("hello there ", 50) + `"}`)
 	got, err = estimateIncompleteResponsesInput(withInput)
 	require.NoError(t, err)
-	require.Equal(t, estimateRequestInputTokens(withInput), got)
+	require.Equal(t, estimateRequestInputTokensForProtocol(withInput, incompleteProtocolAuto), got)
 
 	_, err = estimateIncompleteResponsesInput([]byte("not json"))
 	require.Error(t, err)

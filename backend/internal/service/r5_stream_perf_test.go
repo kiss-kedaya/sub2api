@@ -677,7 +677,7 @@ func TestForwardOpenAIWSV2_MidStreamBodyReleaseAndDisconnectBilling(t *testing.T
 	c.Request.Header.Set("User-Agent", "unit-test-agent/1.0")
 
 	origCopy := []byte(`{"model":"gpt-5.5","stream":true,"service_tier":"priority","reasoning":{"effort":"high"},"input":"` + strings.Repeat("token-word ", 20000) + `"}`)
-	expectedInputToks := estimateRequestInputTokens(origCopy)
+	expectedInputToks := estimateRequestInputTokensForProtocol(origCopy, incompleteProtocolOpenAIResponses)
 	require.Greater(t, expectedInputToks, 1000)
 
 	var weakBody weak.Pointer[byte]
@@ -1294,7 +1294,7 @@ func TestForwardOpenAIWSV2_BalanceAbortAfterReleaseAndPreReleaseDisconnect(t *te
 		c.Request = c.Request.WithContext(baseCtx)
 
 		body := []byte(`{"model":"gpt-5.5","stream":true,"input":"` + strings.Repeat("ws-word ", 4000) + `"}`)
-		expectedInputToks := estimateRequestInputTokens(body)
+		expectedInputToks := estimateRequestInputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
 		require.Greater(t, expectedInputToks, 200)
 
 		// Enqueue enough deltas so first delta triggers body release and later delta crosses the preauth window and aborts.
@@ -1321,7 +1321,7 @@ func TestForwardOpenAIWSV2_BalanceAbortAfterReleaseAndPreReleaseDisconnect(t *te
 		c.Request.Header.Set("User-Agent", "unit-test-agent/1.0")
 
 		body := []byte(`{"model":"gpt-5.5","stream":true,"input":"` + strings.Repeat("early-cancel ", 3000) + `"}`)
-		expectedInputToks := estimateRequestInputTokens(body)
+		expectedInputToks := estimateRequestInputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
 		require.Greater(t, expectedInputToks, 200)
 
 		done := make(chan struct{})

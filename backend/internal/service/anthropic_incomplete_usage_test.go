@@ -117,13 +117,13 @@ func estimateIncompleteAnthropicUsage(usage *ClaudeUsage, progress *anthropicStr
 }
 
 func applyIncompleteAnthropicStreamUsage(account *Account, result *streamingResult, requestBody []byte, model, requestID string, streamErr error) (outputTokens, inputTokens int) {
-	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), resolveModelMaxOutputTokens(nil, account, model))
+	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, incompleteProtocolAnthropic), resolveModelMaxOutputTokens(nil, account, model))
 	return applyIncompleteAnthropicStreamUsageWithCap(account, result, requestBody, 0, false, outputCap, model, requestID, streamErr)
 }
 
 func TestFillIncompleteAnthropicUsage(t *testing.T) {
 	body := []byte(anthropicIncompleteRequestBody)
-	wantSplit := splitAnthropicIncompleteInput(estimateRequestInputTokens(body))
+	wantSplit := splitAnthropicIncompleteInput(estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic))
 	require.Greater(t, wantSplit.Total, 0)
 	produced := "a streamed answer of some length"
 
@@ -473,7 +473,7 @@ func TestAnthropicUpstreamCall_DepartedClient(t *testing.T) {
 
 func TestAnthropicClientGoneResult(t *testing.T) {
 	body := []byte(anthropicIncompleteRequestBody)
-	split := splitAnthropicIncompleteInput(estimateRequestInputTokens(body))
+	split := splitAnthropicIncompleteInput(estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic))
 	require.Greater(t, split.Total, 0)
 
 	t.Run("a request without a response", func(t *testing.T) {

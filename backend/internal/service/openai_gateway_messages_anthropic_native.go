@@ -139,8 +139,8 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 			if errors.Is(err, errOpenAIRequestNotSent) {
 				return nil, clientErr
 			}
-			return newClientGoneOpenAIForwardResult(
-				c, account, body, originalModel, billingModel, upstreamModel, reasoningEffort, clientStream, startTime,
+			return newClientGoneOpenAIForwardResultForProtocol(
+				c, account, body, originalModel, billingModel, upstreamModel, reasoningEffort, clientStream, startTime, incompleteProtocolAnthropic,
 			), clientErr
 		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -178,7 +178,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 
 	// Keep the estimated input tokens of the body that went upstream: a request that
 	// ends without a usage report is billed for the input it really sent (see applyCompatIncompleteUsage).
-	stashCompatUpstreamRequestBody(c, account, rewrittenBody)
+	stashCompatUpstreamRequestBodyForProtocol(c, account, rewrittenBody, incompleteProtocolAnthropic)
 	if clientStream {
 		ctx, releaseNativeMsg := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			body = nil

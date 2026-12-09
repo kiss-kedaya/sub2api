@@ -124,7 +124,7 @@ func TestFillIncompleteStreamUsage(t *testing.T) {
 }
 
 func applyIncompleteOpenAIStreamUsage(account *Account, result *openaiStreamingResult, requestBody []byte, model string, streamErr error) {
-	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), resolveModelMaxOutputTokens(nil, account, model))
+	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(nil, account, model))
 	applyIncompleteOpenAIStreamUsageWithCap(account, result, requestBody, 0, false, outputCap, model, streamErr)
 }
 

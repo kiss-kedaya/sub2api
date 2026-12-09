@@ -30,7 +30,7 @@ func compatTestContext(t *testing.T) *gin.Context {
 
 func TestApplyCompatIncompleteUsage(t *testing.T) {
 	account := &Account{ID: 7}
-	wantTotal := estimateRequestInputTokens([]byte(compatTestRequestBody))
+	wantTotal := estimateRequestInputTokensForProtocol([]byte(compatTestRequestBody), incompleteProtocolOpenAIResponses)
 	require.Greater(t, wantTotal, 0)
 	wantSplit := splitOpenAIIncompleteInput(wantTotal)
 

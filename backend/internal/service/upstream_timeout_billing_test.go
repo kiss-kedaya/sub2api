@@ -456,7 +456,7 @@ func TestAntigravityStreaming_UpstreamDeadlinePreservesObservedUsageWithoutClien
 	})
 	t.Run("metered output preserved on upstream deadline without estimating unreported input", func(t *testing.T) {
 		usage := &ClaudeUsage{}
-		preserveAntigravityMeteredOutput(usage, 42, []byte(`{"contents":[{"parts":[{"text":"long prompt"}]}]}`), 0, false)
+		preserveAntigravityMeteredOutput(usage, 42, []byte(`{"contents":[{"parts":[{"text":"long prompt"}]}]}`), 0, false, nil)
 		require.Equal(t, 42, usage.OutputTokens)
 		require.Zero(t, usage.InputTokens, "attached client upstream error must not fabricate client-disconnect input estimate")
 		require.Zero(t, usage.CacheReadInputTokens)
@@ -859,7 +859,10 @@ func TestAntigravityForwardUpstream_NonClientCancelBillsMeteredOutputWithoutInpu
 		require.NoError(t, err)
 		require.NotNil(t, res)
 		require.False(t, res.ClientDisconnect)
-		require.Equal(t, 16, res.Usage.OutputTokens, "metered output should be billed under the same output cap as disconnect")
+		// Audit H1: already-delivered streamed output (200 * "hello world " = 2400 bytes ->
+		// 600 metered tokens) is bounded only by the model's physical output ceiling, never
+		// compressed down to client-requested max_tokens=16 that the upstream did not enforce.
+		require.Equal(t, 600, res.Usage.OutputTokens, "metered output already delivered must be billed under the model physical cap, not client max_tokens")
 		require.Zero(t, res.Usage.InputTokens, "non-client cancel must not apply input estimate")
 		require.Zero(t, res.Usage.CacheReadInputTokens)
 		require.False(t, res.Usage.CacheReadEstimated)

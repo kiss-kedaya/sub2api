@@ -899,8 +899,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 					clientErr = c.Request.Context().Err()
 				}
 				if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
-					return geminiClientGoneForwardResult(
-						"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, req.Stream, startTime,
+					return geminiClientGoneForwardResultForProtocol(
+						"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, req.Stream, startTime, incompleteProtocolAnthropic,
 					), clientErr
 				}
 				return nil, clientErr
@@ -1227,8 +1227,8 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic, mappedModel, originalModel)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolAnthropic)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -1335,7 +1335,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		if balanceAborted {
 			event = "gemini_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithCap(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+		applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAnthropic, originalModel)
 	}
 
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
@@ -1590,8 +1590,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 					clientErr = c.Request.Context().Err()
 				}
 				if action != "countTokens" && geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
-					return geminiClientGoneForwardResult(
-						"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, startTime,
+					return geminiClientGoneForwardResultForProtocol(
+						"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, startTime, incompleteProtocolGemini,
 					), clientErr
 				}
 				return nil, clientErr
@@ -1894,8 +1894,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolGemini, mappedModel, originalModel)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolGemini)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -2009,7 +2009,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		if balanceAborted {
 			event = "gemini_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithCap(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+		applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolGemini, originalModel)
 	}
 
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)

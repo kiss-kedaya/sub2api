@@ -117,8 +117,8 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 				clientErr = c.Request.Context().Err()
 			}
 			if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
-				return geminiClientGoneForwardResult(
-					"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, start,
+				return geminiClientGoneForwardResultForProtocol(
+					"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, start, incompleteProtocolGemini,
 				), clientErr
 			}
 			return nil, clientErr
@@ -151,14 +151,12 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		var requestedMaxOutputTokens int
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
-			if len(chatBody) > 0 {
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(chatBody)
-			} else if len(body) > 0 {
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
-			}
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolGemini)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolGemini, mappedModel, originalModel)
 				hasEstimatedInputTokens = true
+			} else if len(chatBody) > 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(chatBody, incompleteProtocolForEndpoint(endpoint))
 			}
 			body = nil
 			chatBody = nil
@@ -178,7 +176,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if !result.ClientDisconnect {
 				event = "gemini_usage.balance_abort_estimated"
 			}
-			applyIncompleteGeminiUsageWithCap(event, account, mappedModel, &result.Usage, outputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+			applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, &result.Usage, outputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolGemini, originalModel)
 		}
 		return result, err
 	}
@@ -191,8 +189,8 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if clientErr == nil && c != nil && c.Request != nil {
 				clientErr = c.Request.Context().Err()
 			}
-			return geminiClientGoneForwardResult(
-				"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, false, start,
+			return geminiClientGoneForwardResultForProtocol(
+				"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, false, start, incompleteProtocolGemini,
 			), clientErr
 		}
 		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Invalid Gemini upstream response")

@@ -168,6 +168,109 @@ func jsonForEachMemberSpan(b []byte, objStart, objEnd int, fn func(key string, v
 	}
 }
 
+// maxJSONFallbackDepth bounds container nesting before invoking recursive
+// gjson.ValidBytes so adversarial deeply nested JSON cannot overflow the stack.
+const maxJSONFallbackDepth = 1024
+
+// jsonDepthWithin iteratively verifies that JSON container nesting ('{' / '[')
+// in b stays balanced and never exceeds maxDepth.
+func jsonDepthWithin(b []byte, maxDepth int) bool {
+	if maxDepth <= 0 {
+		return false
+	}
+	s := jsonView(b)
+	depth := 0
+	for i := 0; i < len(b); {
+		switch b[i] {
+		case '"':
+			var ok bool
+			i, ok = jsonSkipStringNoEsc(s, i)
+			if !ok {
+				return false
+			}
+			continue
+		case '{', '[':
+			depth++
+			if depth > maxDepth {
+				return false
+			}
+		case '}', ']':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+		i++
+	}
+	return depth == 0
+}
+
+func decodeEscapedJSONKey(rawKey string) (string, bool) {
+	if !gjson.Valid(rawKey) {
+		return "", false
+	}
+	return gjson.Parse(rawKey).String(), true
+}
+
+// jsonForEachMemberSpanAllowEscapes walks a JSON object at b[objStart:objEnd]
+// in a single iterative pass: literal keys stay zero-allocation (same hot path
+// as jsonForEachMemberSpan), while RFC-8259 escaped keys (e.g. \uXXXX) are
+// decoded on demand in place without restarting or re-visiting prior siblings.
+func jsonForEachMemberSpanAllowEscapes(b []byte, objStart, objEnd int, fn func(key string, valStart, valEnd, keyStart, keyEnd int) bool) bool {
+	if objStart < 0 || objEnd > len(b) || objEnd-objStart < 2 || b[objStart] != '{' || b[objEnd-1] != '}' {
+		return false
+	}
+	i := skipJSONWhitespace(b[:objEnd], objStart+1)
+	if i == objEnd-1 {
+		return true
+	}
+	s := jsonView(b)
+	for {
+		if i >= objEnd-1 || b[i] != '"' {
+			return false
+		}
+		keyStart := i
+		keyEnd, esc, ok := jsonSkipString(s, i)
+		if !ok || keyEnd >= objEnd {
+			return false
+		}
+		var key string
+		if esc {
+			var decOK bool
+			key, decOK = decodeEscapedJSONKey(s[keyStart:keyEnd])
+			if !decOK {
+				return false
+			}
+		} else {
+			key = s[keyStart+1 : keyEnd-1]
+		}
+		i = skipJSONWhitespace(b[:objEnd], keyEnd)
+		if i >= objEnd-1 || b[i] != ':' {
+			return false
+		}
+		i = skipJSONWhitespace(b[:objEnd], i+1)
+		if i >= objEnd-1 {
+			return false
+		}
+		valStart := i
+		valEnd, ok := jsonSkipValueStrict(b, valStart)
+		if !ok || valEnd >= objEnd {
+			return false
+		}
+		if !fn(key, valStart, valEnd, keyStart, keyEnd) {
+			return true
+		}
+		i = skipJSONWhitespace(b[:objEnd], valEnd)
+		if i == objEnd-1 {
+			return true
+		}
+		if i >= objEnd-1 || b[i] != ',' {
+			return false
+		}
+		i = skipJSONWhitespace(b[:objEnd], i+1)
+	}
+}
+
 // locateJSONInputArraySpan finds the top-level "input" array byte span [start, end)
 // in body, reusing RequestBodyTop when available and falling back to gjson when
 // keys are escaped or top-level framing is non-standard.

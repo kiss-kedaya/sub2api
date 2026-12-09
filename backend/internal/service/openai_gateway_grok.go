@@ -101,8 +101,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	requestedMaxOutputTokens := 0
 	ctx, releaseGrokSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 		if inGrokStream && !hasEstimatedInputTokens && len(patchedBody) > 0 {
-			estimatedInputTokens, _ = estimateIncompleteResponsesInput(patchedBody)
-			requestedMaxOutputTokens = extractRequestedMaxOutputTokens(patchedBody)
+			estimatedInputTokens, _ = estimateIncompleteResponsesInput(patchedBody, upstreamModel, originalModel)
+			requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses)
 			hasEstimatedInputTokens = true
 		}
 		body = nil
@@ -325,7 +325,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		if err != nil {
 			reqMaxOut := requestedMaxOutputTokens
 			if reqMaxOut <= 0 && len(patchedBody) > 0 {
-				reqMaxOut = extractRequestedMaxOutputTokens(patchedBody)
+				reqMaxOut = extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses)
 			}
 			outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
 			applyIncompleteOpenAIStreamUsageWithCap(account, streamResult, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
@@ -341,8 +341,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 				if usage == nil {
 					usage = &OpenAIUsage{}
 				}
-				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(patchedBody), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
-				fillIncompleteStreamUsageWithCap(usage, nonStreamResult.incompleteOutputTokens, patchedBody, 0, false, outputCap, false)
+				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
+				fillIncompleteStreamUsageWithCapForProtocol(usage, nonStreamResult.incompleteOutputTokens, patchedBody, 0, false, outputCap, false, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 				return buildForwardResult(), err
 			}
 			if clientErr := clientCtx.Err(); clientErr != nil {

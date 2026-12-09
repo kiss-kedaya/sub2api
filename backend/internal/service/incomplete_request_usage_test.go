@@ -48,9 +48,9 @@ func TestEstimateRequestInputTokens_PicksTheEstimatorByRequestShape(t *testing.T
 	anthropic := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"` + text + `"}],"max_tokens":64}`)
 	gemini := []byte(`{"contents":[{"role":"user","parts":[{"text":"` + text + `"}]}]}`)
 
-	require.Greater(t, estimateRequestInputTokens(responses), 0)
-	require.Greater(t, estimateRequestInputTokens(anthropic), 0)
-	geminiGot := estimateRequestInputTokens(gemini)
+	require.Greater(t, estimateRequestInputTokensForProtocol(responses, incompleteProtocolAuto), 0)
+	require.Greater(t, estimateRequestInputTokensForProtocol(anthropic, incompleteProtocolAuto), 0)
+	geminiGot := estimateRequestInputTokensForProtocol(gemini, incompleteProtocolAuto)
 	geminiExact := estimateTokensForText(text)
 	require.InDelta(t, float64(geminiExact), float64(geminiGot), float64(geminiExact)*0.25, "gemini fast=%d exact=%d", geminiGot, geminiExact)
 
@@ -60,17 +60,17 @@ func TestEstimateRequestInputTokens_PicksTheEstimatorByRequestShape(t *testing.T
 		"unknown shape": []byte(`{"model":"x","prompt":"` + text + `"}`),
 		"empty input":   []byte(`{"model":"x","input":""}`),
 	} {
-		require.Zero(t, estimateRequestInputTokens(body), name)
+		require.Zero(t, estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto), name)
 	}
 }
 
 func TestSplitIncompleteInput_OfARequestEstimate(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.4","input":"Summarise this paragraph about gateways and billing in two sentences."}`)
-	got := splitIncompleteInput(estimateRequestInputTokens(body))
+	got := splitIncompleteInput(estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto))
 	require.Greater(t, got.Total, 0)
 	require.Equal(t, got.Total*95/100, got.CacheRead)
 	require.Equal(t, got.Total, got.CacheRead+got.Fresh)
-	require.Equal(t, incompleteInputEstimate{}, splitIncompleteInput(estimateRequestInputTokens([]byte(`{"x":1}`))))
+	require.Equal(t, incompleteInputEstimate{}, splitIncompleteInput(estimateRequestInputTokensForProtocol([]byte(`{"x":1}`), incompleteProtocolAuto)))
 }
 
 // The preauthorization reserve keeps its byte-length floor for shapes the shared
@@ -209,10 +209,10 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 		require.NoError(t, err)
 		got, err := estimateIncompleteResponsesInput(body)
 		require.NoError(t, err)
-		require.Equal(t, got, estimateRequestInputTokens(body))
+		require.Equal(t, got, estimateRequestInputTokensForProtocol(body, incompleteProtocolOpenAIResponses))
 		require.InDelta(t, float64(exact), float64(got), float64(exact)*0.20, "fast=%d exact=%d", got, exact)
 		require.Zero(t, testing.AllocsPerRun(20, func() {
-			if estimateRequestInputTokens(body) != got {
+			if estimateRequestInputTokensForProtocol(body, incompleteProtocolOpenAIResponses) != got {
 				t.Fatal("non-deterministic estimate")
 			}
 		}), "hot-path fast estimator must allocate zero bytes")
@@ -231,10 +231,10 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 
 		exact, err := EstimateAnthropicCountTokens(body)
 		require.NoError(t, err)
-		got := estimateRequestInputTokens(body)
+		got := estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic)
 		require.InDelta(t, float64(exact), float64(got), float64(exact)*0.25, "fast=%d exact=%d", got, exact)
 		require.Zero(t, testing.AllocsPerRun(20, func() {
-			if estimateRequestInputTokens(body) != got {
+			if estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic) != got {
 				t.Fatal("non-deterministic estimate")
 			}
 		}))
@@ -242,16 +242,20 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 
 	t.Run("smuggled_empty_foreign_shape_never_zeros_real_shape", func(t *testing.T) {
 		body := []byte(`{"model":"claude-sonnet-4","contents":[],"messages":[{"role":"user","content":"` + strings.Repeat("hello world ", 100) + `"}]}`)
-		require.Greater(t, estimateRequestInputTokens(body), 150)
+		require.Greater(t, estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto), 150)
 	})
 
 	t.Run("anthropic_tool_use_counts_input_keys_and_scalars", func(t *testing.T) {
 		emptyInput := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"query_orders","input":{}}]}]}`)
 		richInput := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"query_orders","input":{"limit":123456789,"status":"processing","include_archived":true}}]}]}`)
-		require.Greater(t, estimateRequestInputTokens(richInput), estimateRequestInputTokens(emptyInput)+8)
+		require.Greater(t, estimateRequestInputTokensForProtocol(richInput, incompleteProtocolAnthropic), estimateRequestInputTokensForProtocol(emptyInput, incompleteProtocolAnthropic)+8)
 	})
 
-	t.Run("large_16MiB_cap_hit_skips_charge_and_counts", func(t *testing.T) {
+	t.Run("large_16MiB_cap_hit_bills_bounded_fallback_and_counts", func(t *testing.T) {
+		// Audit C2 (reversing PR #980 zero-on-cap-hit regression): accepted/forwarded
+		// requests whose fast input estimate hits the 2M cap must still log Warn and
+		// increment gateway.input_estimate_hit_cap, but bill a safe bounded fallback
+		// (model max input limit or 200k default) instead of returning 0 (free-ride).
 		for _, tc := range []struct {
 			name string
 			body []byte
@@ -272,7 +276,8 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				require.Greater(t, len(tc.body), 15<<20)
 				before := GatewayInputEstimateHitCapTotal()
-				require.Zero(t, estimateRequestInputTokens(tc.body), "hitting hard cap must skip billing instead of charging 2,000,000")
+				got := estimateRequestInputTokensForProtocol(tc.body, incompleteProtocolAuto)
+				require.Equal(t, defaultIncompleteInputCapFallback, got, "hitting hard cap must bill bounded fallback instead of returning 0")
 				require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
 			})
 		}
@@ -348,10 +353,10 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				exact, err := EstimateOpenAIResponsesInputTokens(tc.body)
 				require.NoError(t, err)
-				got := estimateRequestInputTokens(tc.body)
+				got := estimateRequestInputTokensForProtocol(tc.body, incompleteProtocolOpenAIResponses)
 				require.InDelta(t, float64(exact), float64(got), float64(exact)*tc.maxRel, "fast=%d exact=%d", got, exact)
 				require.Zero(t, testing.AllocsPerRun(20, func() {
-					if estimateRequestInputTokens(tc.body) != got {
+					if estimateRequestInputTokensForProtocol(tc.body, incompleteProtocolOpenAIResponses) != got {
 						t.Fatal("non-deterministic estimate")
 					}
 				}))
@@ -371,7 +376,7 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 		// Leading UTF-8 BOM + trailing whitespace must still parse cleanly.
 		withBOM := append(append([]byte(nil), utf8BOM...), bytes.Repeat([]byte(" "), 16)...)
 		withBOM = append(withBOM, []byte(`{"model":"gpt-5.4","input":"hello world"}   `)...)
-		require.Greater(t, estimateRequestInputTokens(withBOM), 0)
+		require.Greater(t, estimateRequestInputTokensForProtocol(withBOM, incompleteProtocolOpenAIResponses), 0)
 	})
 }
 
@@ -394,7 +399,7 @@ func BenchmarkEstimateRequestInputTokens_256KiB(b *testing.B) {
 	b.SetBytes(int64(len(body)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if estimateRequestInputTokens(body) <= 0 {
+		if estimateRequestInputTokensForProtocol(body, incompleteProtocolOpenAIResponses) <= 0 {
 			b.Fatal("expected positive estimate")
 		}
 	}
@@ -895,39 +900,43 @@ func makeWrappedBase64(seed int64, rawBytes, lineWidth int, sep string) string {
 	return sb.String()
 }
 
-func TestEstimateRequestInputTokens_CapHitSkipsChargeLogsAndCounts(t *testing.T) {
+func TestEstimateRequestInputTokens_CapHitBillsBoundedFallbackLogsAndCounts(t *testing.T) {
 	sink, cleanup := captureStructuredLog(t)
 	defer cleanup()
 
 	startTotal := GatewayInputEstimateHitCapTotal()
 
-	// Direct clampIncompleteInputTokens boundaries.
-	require.Zero(t, clampIncompleteInputTokens(-10))
-	require.Zero(t, clampIncompleteInputTokens(0))
-	require.Equal(t, maxIncompleteInputTokens-1, clampIncompleteInputTokens(maxIncompleteInputTokens-1))
+	// Direct clampIncompleteInputTokensForModels boundaries.
+	// Audit C2: hitting >= maxIncompleteInputTokens must NEVER return 0 (which
+	// allowed oversized or crafted requests to free-ride 499 / safety-block billing);
+	// instead it emits Warn + increments hit-cap metric and returns the safe bounded
+	// fallback (model physical max input limit when known, else defaultIncompleteInputCapFallback).
+	require.Zero(t, clampIncompleteInputTokensForModels(-10))
+	require.Zero(t, clampIncompleteInputTokensForModels(0))
+	require.Equal(t, maxIncompleteInputTokens-1, clampIncompleteInputTokensForModels(maxIncompleteInputTokens-1))
 	require.Equal(t, startTotal, GatewayInputEstimateHitCapTotal())
 
-	require.Zero(t, clampIncompleteInputTokens(maxIncompleteInputTokens))
-	require.Zero(t, clampIncompleteInputTokens(12_319_222))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokensForModels(maxIncompleteInputTokens))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokensForModels(12_319_222))
 	require.Equal(t, startTotal+2, GatewayInputEstimateHitCapTotal())
 	require.Equal(t, startTotal+2, SnapshotIncompleteInputEstimateMetrics().GatewayInputEstimateHitCapTotal)
 	require.True(t, sink.ContainsMessageAtLevel("gateway.input_estimate_hit_cap", "warn"))
 	require.True(t, sink.ContainsFieldValue("metric", "gateway.input_estimate_hit_cap"))
 
 	// OpenAI Responses cap-hitting body via estimateIncompleteResponsesInput must
-	// skip charging AND increment the counter exactly once (no double scan/count).
+	// return bounded fallback AND increment the counter exactly once (no double scan/count).
 	oversizedResponses := []byte(`{"model":"gpt-5.4","stream":true,"input":"` + strings.Repeat("token ", 2_800_000) + `"}`)
 	before := GatewayInputEstimateHitCapTotal()
 	gotResp, err := estimateIncompleteResponsesInput(oversizedResponses)
 	require.NoError(t, err)
-	require.Zero(t, gotResp)
+	require.Equal(t, defaultIncompleteInputCapFallback, gotResp)
 	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal(), "estimateIncompleteResponsesInput must not double-count cap hits")
 
 	var openAIUsage OpenAIUsage
 	_, _, _, filledOpenAI := fillIncompleteStreamUsageWithCap(&openAIUsage, 0, oversizedResponses, 0, false, 0, false)
-	require.Zero(t, filledOpenAI)
-	require.Zero(t, openAIUsage.InputTokens)
-	require.Zero(t, openAIUsage.CacheReadInputTokens)
+	require.Equal(t, defaultIncompleteInputCapFallback, filledOpenAI)
+	require.Equal(t, defaultIncompleteInputCapFallback, openAIUsage.InputTokens)
+	require.True(t, openAIUsage.CacheReadEstimated)
 
 	// Anthropic / Chat Completions cap-hitting body (also with a smuggled tiny
 	// Gemini "contents" field that must NOT mask the cap hit).
@@ -935,19 +944,17 @@ func TestEstimateRequestInputTokens_CapHitSkipsChargeLogsAndCounts(t *testing.T)
 	before = GatewayInputEstimateHitCapTotal()
 	var claudeUsage ClaudeUsage
 	_, _, _, filledClaude := fillIncompleteAnthropicUsageWithCap(&claudeUsage, nil, oversizedAnthropic, 0, false, 0)
-	require.Zero(t, filledClaude)
-	require.Zero(t, claudeUsage.InputTokens)
-	require.Zero(t, claudeUsage.CacheReadInputTokens)
+	require.Equal(t, defaultIncompleteInputCapFallback, filledClaude)
+	require.Equal(t, defaultIncompleteInputCapFallback, claudeUsage.InputTokens+claudeUsage.CacheReadInputTokens)
 	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
 
 	// Gemini cap-hitting body.
 	oversizedGemini := []byte(`{"contents":[{"role":"user","parts":[{"text":"` + strings.Repeat("gemini context text ", 450_000) + `"}]}]}`)
 	before = GatewayInputEstimateHitCapTotal()
 	var geminiUsage ClaudeUsage
-	_, _, _, filledGemini := fillIncompleteGeminiUsageWithCap(&geminiUsage, 0, oversizedGemini, 0, false, 0, false)
-	require.Zero(t, filledGemini)
-	require.Zero(t, geminiUsage.InputTokens)
-	require.Zero(t, geminiUsage.CacheReadInputTokens)
+	_, _, _, filledGemini := fillIncompleteGeminiUsageWithCapForProtocol(&geminiUsage, 0, oversizedGemini, 0, false, 0, false, incompleteProtocolGemini)
+	require.Equal(t, defaultIncompleteInputCapFallback, filledGemini)
+	require.Equal(t, defaultIncompleteInputCapFallback, geminiUsage.InputTokens+geminiUsage.CacheReadInputTokens)
 	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
 }
 
@@ -979,10 +986,10 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 
 		exact, err := EstimateAnthropicCountTokens(body)
 		require.NoError(t, err)
-		got := estimateRequestInputTokens(body)
+		got := estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic)
 		require.InDelta(t, float64(exact), float64(got), float64(exact)*0.25, "tool_use.input must not be 2x double-counted: fast=%d exact=%d", got, exact)
 		require.Zero(t, testing.AllocsPerRun(10, func() {
-			if estimateRequestInputTokens(body) != got {
+			if estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic) != got {
 				t.Fatal("non-deterministic")
 			}
 		}))
@@ -1074,7 +1081,7 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 		beforeHits := GatewayInputEstimateHitCapTotal()
 		for name, body := range cases {
 			t.Run(name, func(t *testing.T) {
-				got := estimateRequestInputTokens(body)
+				got := estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto)
 				require.Greater(t, got, 0, "%s should still count non-blob text/metadata", name)
 				require.Less(t, got, 200, "%s must fold opaque binary payload instead of inflating to 2M", name)
 			})
@@ -1089,7 +1096,7 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 			"input": "data:text/plain;base64," + prose,
 		})
 		require.NoError(t, err)
-		got := estimateRequestInputTokens(body)
+		got := estimateRequestInputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
 		require.Greater(t, got, 5000, "natural prose after data:;base64, must not bypass billing")
 	})
 
@@ -1101,7 +1108,7 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 			"input": "data:image/png;base64," + validPctB64,
 		})
 		require.NoError(t, err)
-		require.Less(t, estimateRequestInputTokens(validBody), 50)
+		require.Less(t, estimateRequestInputTokensForProtocol(validBody, incompleteProtocolOpenAIResponses), 50)
 
 		// %20-encoded prose under data:;base64, must NEVER be treated as base64.
 		pctProse := strings.Repeat("hello%20world%20billing%20must%20count%20every%20token%20", 300)
@@ -1110,7 +1117,7 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 			"input": "data:text/plain;base64," + pctProse,
 		})
 		require.NoError(t, err)
-		require.Greater(t, estimateRequestInputTokens(pctProseBody), 3000, "%%20 must not extend base64 runs")
+		require.Greater(t, estimateRequestInputTokensForProtocol(pctProseBody, incompleteProtocolOpenAIResponses), 3000, "%%20 must not extend base64 runs")
 
 		// Valid data URI followed by %20-encoded trailing prose folds only the blob and bills the prose.
 		mixedBody, err := json.Marshal(map[string]any{
@@ -1118,8 +1125,8 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 			"input": "data:image/png;base64," + validPctB64 + "%20" + pctProse,
 		})
 		require.NoError(t, err)
-		mixedGot := estimateRequestInputTokens(mixedBody)
-		proseOnlyGot := estimateRequestInputTokens(pctProseBody)
+		mixedGot := estimateRequestInputTokensForProtocol(mixedBody, incompleteProtocolOpenAIResponses)
+		proseOnlyGot := estimateRequestInputTokensForProtocol(pctProseBody, incompleteProtocolOpenAIResponses)
 		require.InDelta(t, float64(proseOnlyGot), float64(mixedGot), 200, "trailing %%20 prose after valid data URI must still be billed: mixed=%d prose=%d", mixedGot, proseOnlyGot)
 	})
 
@@ -1135,8 +1142,8 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 			require.NoError(t, err)
 			return b
 		}
-		proseBaseline := estimateRequestInputTokens(marshalInput(prose))
-		newlineBaseline := estimateRequestInputTokens(marshalInput(newlineWords))
+		proseBaseline := estimateRequestInputTokensForProtocol(marshalInput(prose), incompleteProtocolOpenAIResponses)
+		newlineBaseline := estimateRequestInputTokensForProtocol(marshalInput(newlineWords), incompleteProtocolOpenAIResponses)
 		require.Greater(t, proseBaseline, 3000)
 		require.Greater(t, newlineBaseline, 1500)
 
@@ -1153,16 +1160,16 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 			{"single_line_blob_plus_newline_short_words", "data:image/png;base64," + blobSingle + "\n" + newlineWords, newlineBaseline},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				got := estimateRequestInputTokens(marshalInput(tc.input))
+				got := estimateRequestInputTokensForProtocol(marshalInput(tc.input), incompleteProtocolOpenAIResponses)
 				require.InDelta(t, float64(tc.baseline), float64(got), 200, "blob must fold while trailing prose stays billed: got=%d baseline=%d", got, tc.baseline)
 			})
 		}
 
 		// Pure wrapped base64 data URIs (both padded and unpadded) still fold cleanly.
-		mimeGot := estimateRequestInputTokens(marshalInput("data:application/pdf;base64," + blobMIME76))
+		mimeGot := estimateRequestInputTokensForProtocol(marshalInput("data:application/pdf;base64,"+blobMIME76), incompleteProtocolOpenAIResponses)
 		require.Greater(t, mimeGot, 0)
 		require.Less(t, mimeGot, 50)
-		pemGot := estimateRequestInputTokens(marshalInput("data:image/png;base64," + blobPEM64))
+		pemGot := estimateRequestInputTokensForProtocol(marshalInput("data:image/png;base64,"+blobPEM64), incompleteProtocolOpenAIResponses)
 		require.Greater(t, pemGot, 0)
 		require.Less(t, pemGot, 50)
 
@@ -1173,7 +1180,7 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 		require.True(t, strings.HasSuffix(exactLinePadded, "=="))
 		exactLinePctPadded := strings.TrimSuffix(exactLinePadded, "==") + "%3D%3D"
 		wrappedFollowingLines := strings.Repeat("billing_must_count_every_identifier_after_padding_line\n", 400)
-		wrappedFollowingBaseline := estimateRequestInputTokens(marshalInput(wrappedFollowingLines))
+		wrappedFollowingBaseline := estimateRequestInputTokensForProtocol(marshalInput(wrappedFollowingLines), incompleteProtocolOpenAIResponses)
 		require.Greater(t, wrappedFollowingBaseline, 3000)
 
 		for _, tc := range []struct {
@@ -1184,7 +1191,7 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 			{"percent_padding_followed_by_wrapped_lines", "data:image/png;base64," + exactLinePctPadded + "\n" + wrappedFollowingLines},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				got := estimateRequestInputTokens(marshalInput(tc.input))
+				got := estimateRequestInputTokensForProtocol(marshalInput(tc.input), incompleteProtocolOpenAIResponses)
 				require.InDelta(t, float64(wrappedFollowingBaseline), float64(got), 200, "lines after terminal base64 padding must stay billed: got=%d baseline=%d", got, wrappedFollowingBaseline)
 			})
 		}
@@ -1193,10 +1200,10 @@ func TestEstimateRequestInputTokens_FixesSchemaDoubleCountAndOpaquePayloads(t *t
 		rawCRLF := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\r\n`) + `"}`)
 		rawUnicodeLower := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\u000d\u000a`) + `"}`)
 		rawUnicodeUpper := []byte(`{"model":"gpt-5.4","input":"data:application/pdf;base64,` + strings.ReplaceAll(blobMIME76, "\r\n", `\u000D\u000A`) + `"}`)
-		crlfGot := estimateRequestInputTokens(rawCRLF)
+		crlfGot := estimateRequestInputTokensForProtocol(rawCRLF, incompleteProtocolOpenAIResponses)
 		require.Greater(t, crlfGot, 0)
 		require.Less(t, crlfGot, 50)
-		require.Equal(t, crlfGot, estimateRequestInputTokens(rawUnicodeLower))
-		require.Equal(t, crlfGot, estimateRequestInputTokens(rawUnicodeUpper))
+		require.Equal(t, crlfGot, estimateRequestInputTokensForProtocol(rawUnicodeLower, incompleteProtocolOpenAIResponses))
+		require.Equal(t, crlfGot, estimateRequestInputTokensForProtocol(rawUnicodeUpper, incompleteProtocolOpenAIResponses))
 	})
 }

@@ -140,8 +140,8 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 				clientErr = c.Request.Context().Err()
 			}
 			if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
-				return geminiClientGoneForwardResult(
-					"antigravity_usage.client_gone_estimated", account, body, originalModel, originalModel, claudeReq.Stream, startTime,
+				return geminiClientGoneForwardResultForProtocol(
+					"antigravity_usage.client_gone_estimated", account, body, originalModel, originalModel, claudeReq.Stream, startTime, incompleteProtocolAnthropic,
 				), clientErr
 			}
 			return nil, clientErr
@@ -195,8 +195,8 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic, originalModel)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolAnthropic)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -246,12 +246,12 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithCap(event, account, originalModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput)
+		applyIncompleteGeminiUsageWithCapForProtocol(event, account, originalModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAnthropic)
 	} else if nonClientInterrupted && goneOutputTokens > 0 {
 		// Upstream context.Canceled interrupted text output while the client stayed
 		// connected: bill only the delivered metered output under the same cap without
 		// applying any input estimate. Zero-output interruptions stay unbilled.
-		applyIncompleteGeminiOutputOnlyWithCap("antigravity_usage.upstream_canceled_output_estimated", account, originalModel, usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
+		applyIncompleteGeminiOutputOnlyWithCapForProtocol("antigravity_usage.upstream_canceled_output_estimated", account, originalModel, usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAnthropic)
 	}
 
 	// 构建计费结果

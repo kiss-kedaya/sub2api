@@ -141,8 +141,8 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 					clientErr = c.Request.Context().Err()
 				}
 				if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
-					return geminiClientGoneForwardResult(
-						"gemini_usage.client_gone_estimated", account, originalChatBody, originalModel, mappedModel, clientStream, startTime,
+					return geminiClientGoneForwardResultForProtocol(
+						"gemini_usage.client_gone_estimated", account, originalChatBody, originalModel, mappedModel, clientStream, startTime, incompleteProtocolOpenAIChat,
 					), clientErr
 				}
 				return nil, clientErr
@@ -296,8 +296,8 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(originalChatBody) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(originalChatBody)
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(originalChatBody)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(originalChatBody, incompleteProtocolOpenAIChat, mappedModel, originalModel)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(originalChatBody, incompleteProtocolOpenAIChat)
 				hasEstimatedInputTokens = true
 			}
 			originalChatBody = nil
@@ -369,7 +369,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		if balanceAborted {
 			event = "gemini_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithCap(event, account, mappedModel, usage, goneOutputTokens, originalChatBody, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+		applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, usage, goneOutputTokens, originalChatBody, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolOpenAIChat, originalModel)
 	}
 
 	imageCount := 0

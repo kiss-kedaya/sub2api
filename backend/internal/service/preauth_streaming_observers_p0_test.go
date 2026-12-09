@@ -1292,13 +1292,13 @@ func TestIncompleteUsage_PreservesFinalOutputWhileRaisingProvisional(t *testing.
 
 	t.Run("gemini_preserves_authoritative_final_usage_and_raises_provisional", func(t *testing.T) {
 		finalUsage := &ClaudeUsage{InputTokens: 40, OutputTokens: 12}
-		filledOut, _, _, filledIn := fillIncompleteGeminiUsageWithCap(finalUsage, 180, reqBody, 0, false, 0, true)
+		filledOut, _, _, filledIn := fillIncompleteGeminiUsageWithCapForProtocol(finalUsage, 180, reqBody, 0, false, 0, true, incompleteProtocolGemini)
 		require.Zero(t, filledOut, "authoritative final output must never be overwritten by meter estimate")
 		require.Zero(t, filledIn)
 		require.Equal(t, 12, finalUsage.OutputTokens)
 
 		provisionalUsage := &ClaudeUsage{InputTokens: 40, OutputTokens: 1}
-		filledOut, _, _, _ = fillIncompleteGeminiUsageWithCap(provisionalUsage, 180, reqBody, 0, false, 0, false)
+		filledOut, _, _, _ = fillIncompleteGeminiUsageWithCapForProtocol(provisionalUsage, 180, reqBody, 0, false, 0, false, incompleteProtocolGemini)
 		require.Equal(t, 180, filledOut, "provisional output_tokens=1 must be raised to delivered meter estimate")
 		require.Equal(t, 180, provisionalUsage.OutputTokens)
 	})

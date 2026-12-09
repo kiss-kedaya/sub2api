@@ -222,12 +222,12 @@ func extractDeepSeekSafety400UsageInputTokens(respBody []byte) (int, bool) {
 	return 0, false
 }
 
-func extractDeepSeekSafety400InputTokens(respBody, requestBody []byte, c *gin.Context, account *Account, fallbackEstimatedTokens int) (tokens int, upstreamReported bool) {
+func extractDeepSeekSafety400InputTokensForProtocol(respBody, requestBody []byte, c *gin.Context, account *Account, fallbackEstimatedTokens int, protocol incompleteRequestProtocol, models ...string) (tokens int, upstreamReported bool) {
 	if n, ok := extractDeepSeekSafety400UsageInputTokens(respBody); ok && n > 0 {
 		return n, true
 	}
 	if len(requestBody) > 0 {
-		if est := estimateRequestInputTokens(requestBody); est > 0 {
+		if est := estimateRequestInputTokensForProtocol(requestBody, protocol, models...); est > 0 {
 			return est, false
 		}
 	}
@@ -252,12 +252,7 @@ func buildDeepSeekSafety400BillingResult(
 	if len(reqBody) == 0 {
 		reqBody = requestBody
 	}
-	inputTokens, _ := extractDeepSeekSafety400InputTokens(respBody, reqBody, c, account, meta.EstimatedInputTokens)
-
-	bodyModel := ""
-	if len(reqBody) > 0 && gjson.ValidBytes(reqBody) {
-		bodyModel = strings.TrimSpace(gjson.GetBytes(reqBody, "model").String())
-	}
+	bodyModel := extractJSONModelFromBody(reqBody)
 	originalModel := firstNonEmpty(strings.TrimSpace(meta.OriginalModel), bodyModel, strings.TrimSpace(meta.BillingModel), strings.TrimSpace(meta.UpstreamModel))
 	billingModel := firstNonEmpty(strings.TrimSpace(meta.BillingModel), originalModel, strings.TrimSpace(meta.UpstreamModel))
 	upstreamModel := firstNonEmpty(strings.TrimSpace(meta.UpstreamModel), billingModel, originalModel)
@@ -266,6 +261,11 @@ func buildDeepSeekSafety400BillingResult(
 	if upstreamEndpoint == "" {
 		upstreamEndpoint = GetActualOpenAIUpstreamEndpoint(c)
 	}
+	protocol := incompleteProtocolForEndpoint(upstreamEndpoint)
+	if protocol == incompleteProtocolAuto && c != nil && c.Request != nil && c.Request.URL != nil {
+		protocol = incompleteProtocolForEndpoint(c.Request.URL.Path)
+	}
+	inputTokens, _ := extractDeepSeekSafety400InputTokensForProtocol(respBody, reqBody, c, account, meta.EstimatedInputTokens, protocol, billingModel, upstreamModel, originalModel)
 	stream := meta.Stream
 	if !meta.HasStream && len(reqBody) > 0 && gjson.ValidBytes(reqBody) {
 		stream = gjson.GetBytes(reqBody, "stream").Bool()

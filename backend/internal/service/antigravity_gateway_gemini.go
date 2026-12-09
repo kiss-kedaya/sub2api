@@ -178,8 +178,8 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 				clientErr = c.Request.Context().Err()
 			}
 			if result != nil && result.dispatched {
-				return geminiClientGoneForwardResult(
-					"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime,
+				return geminiClientGoneForwardResultForProtocol(
+					"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime, incompleteProtocolGemini,
 				), clientErr
 			}
 			return nil, s.writeGoogleError(c, http.StatusBadGateway, "Client disconnected before upstream response")
@@ -228,8 +228,8 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 								clientErr = c.Request.Context().Err()
 							}
 							if geminiClientCancelDispatched(ctx, c, err, fallbackTrace) {
-								return geminiClientGoneForwardResult(
-									"antigravity_usage.client_gone_estimated", account, body, originalModel, fallbackModel, stream, startTime,
+								return geminiClientGoneForwardResultForProtocol(
+									"antigravity_usage.client_gone_estimated", account, body, originalModel, fallbackModel, stream, startTime, incompleteProtocolGemini,
 								), clientErr
 							}
 							return nil, clientErr
@@ -340,8 +340,8 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 							clientErr = c.Request.Context().Err()
 						}
 						if retryResult != nil && retryResult.dispatched {
-							return geminiClientGoneForwardResult(
-								"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime,
+							return geminiClientGoneForwardResultForProtocol(
+								"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime, incompleteProtocolGemini,
 							), clientErr
 						}
 						return nil, clientErr
@@ -465,8 +465,8 @@ handleSuccess:
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolGemini, forwardedModel, originalModel)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolGemini)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -533,12 +533,12 @@ handleSuccess:
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithCap(event, account, forwardedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+		applyIncompleteGeminiUsageWithCapForProtocol(event, account, forwardedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolGemini, originalModel)
 	} else if responseErr != nil && !nonBillableUpstreamError {
 		// Attached client hit an upstream read error/deadline after output was
 		// observed: preserve observed usage and metered output without charging
 		// client-disconnect input estimates.
-		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput, account, forwardedModel, originalModel)
 	}
 
 	// 判断是否为图片生成模型

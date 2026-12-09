@@ -341,13 +341,13 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		// 保证上游 4xx/5xx 能按真实状态码返回）。
 		ArmOpenAIStreamSSEKeepalive(c)
 		modelMaxOutputTokens := resolveModelMaxOutputTokens(s.billingService, account, input.RequestModel, input.OriginalModel)
-		incompleteOutputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(sentBody), modelMaxOutputTokens)
+		incompleteOutputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(sentBody, incompleteProtocolAnthropic), modelMaxOutputTokens)
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if !IsStreamInputUsageObserved(ctx, c) && len(sentBody) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(sentBody)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(sentBody, incompleteProtocolAnthropic, input.RequestModel, input.OriginalModel)
 				hasEstimatedInputTokens = true
 			}
 			sentBody = nil

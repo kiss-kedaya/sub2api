@@ -293,8 +293,8 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletions(
 			}
 			re := extractCCReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
 			re = ApplyThinkingEnabledFallback(re, body, billingModel)
-			res := newClientGoneOpenAIForwardResult(
-				c, account, upstreamBody, originalModel, billingModel, upstreamModel, re, clientStream, startTime,
+			res := newClientGoneOpenAIForwardResultForProtocol(
+				c, account, upstreamBody, originalModel, billingModel, upstreamModel, re, clientStream, startTime, incompleteProtocolOpenAIChat,
 			)
 			if res != nil {
 				addOpenAIUsage(&res.Usage, bridgeUsage)
@@ -379,7 +379,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletions(
 	// 8. Forward response
 	// Keep the body that went upstream: a request that ends without a usage report is
 	// billed for the input it really sent (see applyCompatIncompleteUsage).
-	stashCompatUpstreamRequestBody(c, account, upstreamBody)
+	stashCompatUpstreamRequestBodyForProtocol(c, account, upstreamBody, incompleteProtocolOpenAIChat)
 	var result *OpenAIForwardResult
 	var forwardErr error
 	if clientStream {

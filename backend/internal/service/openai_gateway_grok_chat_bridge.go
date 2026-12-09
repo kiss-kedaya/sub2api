@@ -614,10 +614,10 @@ func (s *OpenAIGatewayService) forwardGrokChatCompletionsViaResponses(
 			if errors.Is(err, errOpenAIRequestNotSent) {
 				return nil, clientErr
 			}
-			return newClientGoneOpenAIForwardResult(
+			return newClientGoneOpenAIForwardResultForProtocol(
 				c, account, responsesBody, originalModel, billingModel, upstreamModel,
 				extractOpenAIReasoningEffortFromBody(c, body, upstreamModel, billingModel, originalModel),
-				clientStream, startTime,
+				clientStream, startTime, incompleteProtocolOpenAIResponses,
 			), clientErr
 		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
@@ -676,7 +676,7 @@ func (s *OpenAIGatewayService) forwardGrokChatCompletionsViaResponses(
 	}
 
 	s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, upstreamModel), account, resp.Header, resp.StatusCode)
-	stashCompatUpstreamRequestBody(c, account, responsesBody)
+	stashCompatUpstreamRequestBodyForProtocol(c, account, responsesBody, incompleteProtocolOpenAIResponses)
 
 	var result *OpenAIForwardResult
 	if clientStream {
