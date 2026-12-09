@@ -228,6 +228,66 @@ func TestRedeemCodeRepositoryDeleteRemovesHashLedgerRow(t *testing.T) {
 	require.Equal(t, 0, redeemCodeHashLedgerCount(t, client, code.CodeHash), "ledger row must cascade-delete with the code")
 }
 
+func TestRedeemCodeRepositoryDeleteProtectsUsedCodes(t *testing.T) {
+	repo, client := newRedeemCodeHashRepo(t)
+	ctx := context.Background()
+
+	u, err := client.User.Create().SetEmail("used-code-member@example.com").SetPasswordHash("test-hash").Save(ctx)
+	require.NoError(t, err)
+
+	subsiteID := int64(7)
+	usedCode := &service.RedeemCode{
+		Code:      "AAAA1111222233334444555566667777",
+		Type:      service.RedeemTypeBalance,
+		Value:     30,
+		Status:    service.StatusUnused,
+		SubsiteID: &subsiteID,
+	}
+	require.NoError(t, repo.Create(ctx, usedCode))
+	require.NoError(t, repo.Use(ctx, usedCode.ID, u.ID))
+
+	// Deleting a used code must fail with ErrRedeemCodeDeleteUsed and preserve both the row and its hash ledger.
+	err = repo.Delete(ctx, usedCode.ID)
+	require.ErrorIs(t, err, service.ErrRedeemCodeDeleteUsed)
+	stored, err := repo.GetByID(ctx, usedCode.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.StatusUsed, stored.Status)
+	require.Equal(t, 1, redeemCodeHashLedgerCount(t, client, usedCode.CodeHash))
+
+	// Transitioning a redeemed code to expired via Update must be atomically rejected with ErrRedeemCodeUsed.
+	attemptExpire := *stored
+	attemptExpire.Status = service.StatusExpired
+	require.ErrorIs(t, repo.Update(ctx, &attemptExpire), service.ErrRedeemCodeUsed)
+	rechecked, err := repo.GetByID(ctx, usedCode.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.StatusUsed, rechecked.Status)
+
+	// Even if a redeemed row's status was altered out-of-band to expired while keeping used_by/used_at,
+	// Delete must still refuse to erase redemption metadata.
+	_, err = client.RedeemCode.UpdateOneID(usedCode.ID).SetStatus(service.StatusExpired).Save(ctx)
+	require.NoError(t, err)
+	require.ErrorIs(t, repo.Delete(ctx, usedCode.ID), service.ErrRedeemCodeDeleteUsed)
+	stillThere, err := repo.GetByID(ctx, usedCode.ID)
+	require.NoError(t, err)
+	require.NotNil(t, stillThere.UsedBy)
+	require.NotNil(t, stillThere.UsedAt)
+
+	// Never-redeemed codes can be expired and deleted, and deleting a nonexistent ID remains idempotent.
+	unusedCode := &service.RedeemCode{
+		Code:   "BBBB1111222233334444555566667777",
+		Type:   service.RedeemTypeBalance,
+		Value:  15,
+		Status: service.StatusUnused,
+	}
+	require.NoError(t, repo.Create(ctx, unusedCode))
+	unusedCode.Status = service.StatusExpired
+	require.NoError(t, repo.Update(ctx, unusedCode))
+	require.NoError(t, repo.Delete(ctx, unusedCode.ID))
+	_, err = repo.GetByID(ctx, unusedCode.ID)
+	require.ErrorIs(t, err, service.ErrRedeemCodeNotFound)
+	require.NoError(t, repo.Delete(ctx, 999999))
+}
+
 func TestRedeemCodeRepositoryCreateRejectsRowsWithoutHash(t *testing.T) {
 	repo, _ := newRedeemCodeHashRepo(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

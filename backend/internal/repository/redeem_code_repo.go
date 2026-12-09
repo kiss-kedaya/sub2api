@@ -166,8 +166,41 @@ func (r *redeemCodeRepository) GetByCode(ctx context.Context, code string) (*ser
 }
 
 func (r *redeemCodeRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.RedeemCode.Delete().Where(redeemcode.IDEQ(id)).Exec(ctx)
-	return err
+	client := clientFromContext(ctx, r.client)
+	// Atomically refuse deleting redeemed codes (by status or redemption metadata)
+	// so redemption history used by owner_net_funded, funding_breakdown, and audit
+	// trails can never be erased even if status was mutated or under concurrent use.
+	affected, err := client.RedeemCode.Delete().
+		Where(
+			redeemcode.IDEQ(id),
+			redeemcode.StatusNEQ(service.StatusUsed),
+			redeemcode.UsedByIsNil(),
+			redeemcode.UsedAtIsNil(),
+		).
+		Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if affected > 0 {
+		return nil
+	}
+	existsRedeemed, err := client.RedeemCode.Query().
+		Where(
+			redeemcode.IDEQ(id),
+			redeemcode.Or(
+				redeemcode.StatusEQ(service.StatusUsed),
+				redeemcode.UsedByNotNil(),
+				redeemcode.UsedAtNotNil(),
+			),
+		).
+		Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if existsRedeemed {
+		return service.ErrRedeemCodeDeleteUsed
+	}
+	return nil
 }
 
 func (r *redeemCodeRepository) List(ctx context.Context, params pagination.PaginationParams) ([]service.RedeemCode, *pagination.PaginationResult, error) {
@@ -380,7 +413,75 @@ func redeemCodeListOrder(params pagination.PaginationParams) []func(*entsql.Sele
 // 业务需要改卡密字符串，这里也绝不回写明文——一旦回写，迁移期回填过的行会重新
 // 出现明文，整个「只落哈希」的边界就破了。
 func (r *redeemCodeRepository) Update(ctx context.Context, code *service.RedeemCode) error {
-	up := r.client.RedeemCode.UpdateOneID(code.ID).
+	client := clientFromContext(ctx, r.client)
+	if code.Status != service.StatusUsed {
+		// Atomically refuse transitioning an already-redeemed record (by status or
+		// redemption metadata) out of used state so ExpireRedeemCode cannot strip
+		// status='used' and expose redemption history to deletion.
+		up := client.RedeemCode.Update().
+			Where(
+				redeemcode.IDEQ(code.ID),
+				redeemcode.StatusNEQ(service.StatusUsed),
+				redeemcode.UsedByIsNil(),
+				redeemcode.UsedAtIsNil(),
+			).
+			SetType(code.Type).
+			SetValue(code.Value).
+			SetStatus(code.Status).
+			SetNotes(code.Notes).
+			SetValidityDays(code.ValidityDays)
+
+		if code.UsedBy != nil {
+			up.SetUsedBy(*code.UsedBy)
+		} else {
+			up.ClearUsedBy()
+		}
+		if code.UsedAt != nil {
+			up.SetUsedAt(*code.UsedAt)
+		} else {
+			up.ClearUsedAt()
+		}
+		if code.GroupID != nil {
+			up.SetGroupID(*code.GroupID)
+		} else {
+			up.ClearGroupID()
+		}
+		if code.ExpiresAt != nil {
+			up.SetExpiresAt(*code.ExpiresAt)
+		} else {
+			up.ClearExpiresAt()
+		}
+
+		affected, err := up.Save(ctx)
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			existsRedeemed, existErr := client.RedeemCode.Query().
+				Where(
+					redeemcode.IDEQ(code.ID),
+					redeemcode.Or(
+						redeemcode.StatusEQ(service.StatusUsed),
+						redeemcode.UsedByNotNil(),
+						redeemcode.UsedAtNotNil(),
+					),
+				).
+				Exist(ctx)
+			if existErr != nil {
+				return existErr
+			}
+			if existsRedeemed {
+				return service.ErrRedeemCodeUsed
+			}
+			return service.ErrRedeemCodeNotFound
+		}
+		if refreshed, getErr := client.RedeemCode.Get(ctx, code.ID); getErr == nil && refreshed != nil {
+			code.CreatedAt = refreshed.CreatedAt
+		}
+		return nil
+	}
+
+	up := client.RedeemCode.UpdateOneID(code.ID).
 		SetType(code.Type).
 		SetValue(code.Value).
 		SetStatus(code.Status).

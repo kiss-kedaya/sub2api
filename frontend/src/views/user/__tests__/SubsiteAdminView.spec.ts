@@ -3453,4 +3453,51 @@ describe('SubsiteAdminView', () => {
     ).toBe('35')
     wrapper.unmount()
   })
+
+  it('renders funding breakdown alongside total_spent in the Users tab for desktop and mobile cards', async () => {
+    apiMock.listUsers.mockResolvedValueOnce({
+      items: [
+        {
+          id: 910099,
+          email: 'transfer-user@example.test',
+          username: 'TransferUser',
+          status: 'active',
+          balance: 35,
+          bonus_balance: 0,
+          owner_net_funded: 50,
+          max_refundable_clawback: 35,
+          max_balance_clawback: 35,
+          total_spent: 15,
+          total_recharged: 0,
+          funding_breakdown: {
+            owner_transfer_in: 50,
+            owner_redeem_in: 0,
+            owner_clawback_out: 0,
+            owner_net_funded: 50,
+            user_recharged: 0,
+            total_funded: 50,
+          },
+          allowed_groups: null,
+          group_rates: {},
+          created_at: '2026-12-09T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    expect(wrapper.get('[data-testid="mobile-user-total-funded-910099"]').text()).toBe('$50.00')
+    expect(wrapper.get('[data-testid="user-total-funded-910099"]').text()).toBe('$50.00')
+    expect(wrapper.get('[data-testid="user-funding-hints-910099"]').text()).toContain(
+      'subsiteAdmin.users.funding.shortTransfer $50.00',
+    )
+    expect(wrapper.text()).toContain('$15.00')
+    wrapper.unmount()
+  })
 })

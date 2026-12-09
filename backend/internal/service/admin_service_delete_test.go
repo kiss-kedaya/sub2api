@@ -411,6 +411,8 @@ func (s *proxyRepoStub) CountExpiringSoon(_ context.Context, _ time.Time) (int64
 }
 
 type redeemRepoStub struct {
+	codesByID     map[int64]*RedeemCode
+	updatedCodes  []*RedeemCode
 	deleteErrByID map[int64]error
 	deletedIDs    []int64
 
@@ -430,6 +432,13 @@ func (s *redeemRepoStub) CreateBatch(ctx context.Context, codes []RedeemCode) er
 }
 
 func (s *redeemRepoStub) GetByID(ctx context.Context, id int64) (*RedeemCode, error) {
+	if s.codesByID != nil {
+		if code, ok := s.codesByID[id]; ok {
+			copyCode := *code
+			return &copyCode, nil
+		}
+		return nil, ErrRedeemCodeNotFound
+	}
 	panic("unexpected GetByID call")
 }
 
@@ -438,6 +447,11 @@ func (s *redeemRepoStub) GetByCode(ctx context.Context, code string) (*RedeemCod
 }
 
 func (s *redeemRepoStub) Update(ctx context.Context, code *RedeemCode) error {
+	if s.codesByID != nil {
+		copyCode := *code
+		s.updatedCodes = append(s.updatedCodes, &copyCode)
+		return nil
+	}
 	panic("unexpected Update call")
 }
 
@@ -812,4 +826,46 @@ func TestAdminService_BatchDeleteRedeemCodes_PartialFailures(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), deleted)
 	require.Equal(t, []int64{1, 2, 3}, repo.deletedIDs)
+}
+
+func TestAdminService_DeleteRedeemCode_UsedConflictAndBatchSkip(t *testing.T) {
+	repo := &redeemRepoStub{
+		deleteErrByID: map[int64]error{
+			2: ErrRedeemCodeDeleteUsed,
+		},
+	}
+	svc := &adminServiceImpl{redeemCodeRepo: repo}
+
+	err := svc.DeleteRedeemCode(context.Background(), 2)
+	require.ErrorIs(t, err, ErrRedeemCodeDeleteUsed)
+
+	deleted, err := svc.BatchDeleteRedeemCodes(context.Background(), []int64{1, 2, 3})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), deleted)
+}
+
+func TestAdminService_ExpireRedeemCode_RejectsRedeemedRecords(t *testing.T) {
+	usedBy := int64(42)
+	usedAt := time.Now()
+	repo := &redeemRepoStub{
+		codesByID: map[int64]*RedeemCode{
+			1: {ID: 1, Status: StatusUsed},
+			2: {ID: 2, Status: StatusExpired, UsedBy: &usedBy},
+			3: {ID: 3, Status: StatusUnused, UsedAt: &usedAt},
+			4: {ID: 4, Status: StatusUnused},
+		},
+	}
+	svc := &adminServiceImpl{redeemCodeRepo: repo}
+
+	for _, id := range []int64{1, 2, 3} {
+		got, err := svc.ExpireRedeemCode(context.Background(), id)
+		require.Nil(t, got)
+		require.ErrorIs(t, err, ErrRedeemCodeUsed)
+	}
+	require.Empty(t, repo.updatedCodes)
+
+	got, err := svc.ExpireRedeemCode(context.Background(), 4)
+	require.NoError(t, err)
+	require.Equal(t, StatusExpired, got.Status)
+	require.Len(t, repo.updatedCodes, 1)
 }
