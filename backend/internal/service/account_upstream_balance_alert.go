@@ -1018,6 +1018,10 @@ type upstreamBalanceAlertBarkStatusChecker interface {
 	BarkReadyForAdmins(ctx context.Context) bool
 }
 
+type upstreamBalanceAlertBarkPusher interface {
+	PushBarkToUser(ctx context.Context, userID int64, title, body, group string) error
+}
+
 func formatUpstreamBalanceAlertAmount(amount float64, unit string) string {
 	formatted := strconv.FormatFloat(roundUpstreamBalanceAlertValue(amount), 'f', -1, 64)
 	trimmedUnit := strings.TrimSpace(unit)
@@ -1071,7 +1075,11 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 				title, body := buildUpstreamBalanceAlertPushMessage(account, accountName, balanceText, thresholdText, recovered)
 				var pushErr error
 				if audience.isSubsite {
-					pushErr = push.PushToUser(ctx, audience.barkOwnerUserID, title, body, upstreamBalanceAlertPushGroup)
+					if barkOnly, ok := push.(upstreamBalanceAlertBarkPusher); ok {
+						pushErr = barkOnly.PushBarkToUser(ctx, audience.barkOwnerUserID, title, body, upstreamBalanceAlertPushGroup)
+					} else {
+						pushErr = push.PushToUser(ctx, audience.barkOwnerUserID, title, body, upstreamBalanceAlertPushGroup)
+					}
 				} else {
 					pushErr = push.PushToAdmins(ctx, title, body, upstreamBalanceAlertPushGroup)
 				}

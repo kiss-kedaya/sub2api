@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -159,14 +160,19 @@ func TestWebhookNotificationChannel_HubDeliveryAndAdminIsolation(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
+	mock.MatchExpectationsInOrder(false)
+
 	feishuURL := "https://open.feishu.cn/open-apis/bot/v2/hook/synthetic-hook-id"
 	wecomURL := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=synthetic-wecom-id"
 
+	var receivedMu sync.Mutex
 	var receivedHosts []string
 	svc := NewUserWebhookService(db, prefixEncryptor{})
 	svc.sender = webhook.NewSender(&http.Client{
 		Transport: webhookRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			receivedMu.Lock()
 			receivedHosts = append(receivedHosts, req.URL.Host)
+			receivedMu.Unlock()
 			var payload map[string]any
 			require.NoError(t, json.NewDecoder(req.Body).Decode(&payload))
 			return &http.Response{
@@ -195,9 +201,21 @@ func TestWebhookNotificationChannel_HubDeliveryAndAdminIsolation(t *testing.T) {
 	require.Empty(t, adminRes.Failed)
 	require.Empty(t, receivedHosts)
 
+	// 1b. Subsite operational upstream-account alerts must also NEVER reach personal webhooks.
+	opsRes := hub.Publish(testPublicResolverCtx(), service.NotificationMessage{
+		EventKind: "ops.push",
+		Target:    service.NotificationUserTarget(42),
+		Group:     "upstream-balance",
+		Title:     "上游账户余额不足",
+		Body:      "Account #7 balance low",
+	})
+	require.Empty(t, opsRes.Delivered)
+	require.Empty(t, opsRes.Failed)
+	require.Empty(t, receivedHosts)
+
 	// 2. User-targeted message fans out to enabled channels and skips globally disabled ones.
 	svc.SetChannelEnabledChecker(webhook.ProviderWeCom, func(context.Context) (bool, error) { return false, nil })
-	mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted, enabled`).
+	mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted, c\.enabled`).
 		WithArgs(int64(42), "feishu").
 		WillReturnRows(sqlmock.NewRows([]string{"u", "s", "e"}).AddRow("enc:"+feishuURL, "enc:sec1", true))
 
@@ -214,10 +232,10 @@ func TestWebhookNotificationChannel_HubDeliveryAndAdminIsolation(t *testing.T) {
 
 	// 3. Re-enable WeCom and confirm both channels deliver.
 	svc.SetChannelEnabledChecker(webhook.ProviderWeCom, func(context.Context) (bool, error) { return true, nil })
-	mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted, enabled`).
+	mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted, c\.enabled`).
 		WithArgs(int64(42), "feishu").
 		WillReturnRows(sqlmock.NewRows([]string{"u", "s", "e"}).AddRow("enc:"+feishuURL, "", true))
-	mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted, enabled`).
+	mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted, c\.enabled`).
 		WithArgs(int64(42), "wecom").
 		WillReturnRows(sqlmock.NewRows([]string{"u", "s", "e"}).AddRow("enc:"+wecomURL, "", true))
 
@@ -239,7 +257,7 @@ func TestUserWebhookService_TestSendDoesNotLeakUpstreamErrors(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	wecomURL := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=synthetic-secret-token"
-	mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted`).
+	mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted`).
 		WithArgs(int64(7), "wecom").
 		WillReturnRows(sqlmock.NewRows([]string{"u", "s"}).AddRow("enc:"+wecomURL, ""))
 
@@ -287,12 +305,12 @@ func TestUserWebhookService_DynamicBrandingAndSubsiteIsolation(t *testing.T) {
 			}),
 		})
 
-		mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted`).
+		mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted`).
 			WithArgs(int64(7), "feishu").
 			WillReturnRows(sqlmock.NewRows([]string{"u", "s"}).AddRow("enc:"+feishuURL, ""))
 		require.NoError(t, svc.TestSend(testPublicResolverCtx(), 7, webhook.ProviderFeishu))
 
-		mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted, enabled`).
+		mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted, c\.enabled`).
 			WithArgs(int64(7), "wecom").
 			WillReturnRows(sqlmock.NewRows([]string{"u", "s", "e"}).AddRow("enc:"+wecomURL, "", true))
 		require.NoError(t, svc.SendToUser(testPublicResolverCtx(), 7, webhook.ProviderWeCom, webhook.Message{
@@ -335,12 +353,12 @@ func TestUserWebhookService_DynamicBrandingAndSubsiteIsolation(t *testing.T) {
 			Domain:   "aurora.example.test",
 		})
 
-		mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted`).
+		mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted`).
 			WithArgs(int64(88), "feishu").
 			WillReturnRows(sqlmock.NewRows([]string{"u", "s"}).AddRow("enc:"+feishuURL, ""))
 		require.NoError(t, svc.TestSend(subsiteCtx, 88, webhook.ProviderFeishu))
 
-		mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted, enabled`).
+		mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted, c\.enabled`).
 			WithArgs(int64(88), "wecom").
 			WillReturnRows(sqlmock.NewRows([]string{"u", "s", "e"}).AddRow("enc:"+wecomURL, "", true))
 		require.NoError(t, svc.SendToUser(subsiteCtx, 88, webhook.ProviderWeCom, webhook.Message{
@@ -355,4 +373,28 @@ func TestUserWebhookService_DynamicBrandingAndSubsiteIsolation(t *testing.T) {
 		}
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestPushAdapter_OperationalBarkOnlyNeverQueriesPersonalWebhooks(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	barkSvc := NewUserBarkService(db, prefixEncryptor{})
+	webhookSvc := NewUserWebhookService(db, prefixEncryptor{})
+	adapter := &PushAdapter{svc: barkSvc, webhooks: webhookSvc}
+
+	// BarkReadyForUser must only check Bark (users table) and return false when Bark is not configured,
+	// even when webhooks is attached (never querying user_notification_channels).
+	mock.ExpectQuery(`SELECT bark_device_key_encrypted, bark_notify_enabled FROM users WHERE id = \$1`).
+		WithArgs(int64(77)).
+		WillReturnRows(sqlmock.NewRows([]string{"k", "e"}).AddRow("", false))
+	require.False(t, adapter.BarkReadyForUser(context.Background(), 77))
+
+	// PushBarkToUser queries only Bark and never touches user_notification_channels.
+	mock.ExpectQuery(`SELECT bark_device_key_encrypted, bark_notify_enabled FROM users WHERE id = \$1`).
+		WithArgs(int64(77)).
+		WillReturnRows(sqlmock.NewRows([]string{"k", "e"}).AddRow("", false))
+	require.NoError(t, adapter.PushBarkToUser(context.Background(), 77, "上游账户余额不足", "account #5", "upstream-balance"))
+	require.NoError(t, mock.ExpectationsWereMet())
 }

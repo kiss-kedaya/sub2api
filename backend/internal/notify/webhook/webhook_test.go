@@ -131,16 +131,23 @@ func TestSendFeishuWithSigningAndPlaintextSanitization(t *testing.T) {
 	require.Equal(t, "1700000000", gotPayload["timestamp"])
 	require.Equal(t, SignFeishu("1700000000", "synthetic-signing-secret"), gotPayload["sign"])
 
-	card := gotPayload["card"].(map[string]any)
-	header := card["header"].(map[string]any)
+	card, ok := gotPayload["card"].(map[string]any)
+	require.True(t, ok)
+	header, ok := card["header"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "orange", header["template"])
-	headerTitle := header["title"].(map[string]any)
+	headerTitle, ok := header["title"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "plain_text", headerTitle["tag"])
 	require.Equal(t, "余额不足 Alert", headerTitle["content"])
 
-	elements := card["elements"].([]any)
-	elem := elements[0].(map[string]any)
-	text := elem["text"].(map[string]any)
+	elements, ok := card["elements"].([]any)
+	require.True(t, ok)
+	require.Len(t, elements, 1)
+	elem, ok := elements[0].(map[string]any)
+	require.True(t, ok)
+	text, ok := elem["text"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "plain_text", text["tag"])
 	require.Equal(t, "当前余额 1.23\n请及时充值", text["content"])
 }
@@ -169,8 +176,26 @@ func TestSendWeComPlaintextAndStatusCodeCheck(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, "text", gotPayload["msgtype"])
-	textObj := gotPayload["text"].(map[string]any)
+	textObj, ok := gotPayload["text"].(map[string]any)
+	require.True(t, ok)
 	require.Equal(t, "充值到账\n余额 +10.000", textObj["content"])
+
+	// Long multi-byte CJK payloads must stay strictly within WeCom's 2048-byte UTF-8 ceiling.
+	longBody := strings.Repeat("余额提醒测试", 400) // 2400 runes = 7200 UTF-8 bytes
+	err = sender.Send(
+		publicResolverCtx(t),
+		ProviderWeCom,
+		"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=synthetic-wecom-key",
+		"",
+		Message{Title: "超长通知测试", Body: longBody, Level: "warning"},
+	)
+	require.NoError(t, err)
+	longTextObj, ok := gotPayload["text"].(map[string]any)
+	require.True(t, ok)
+	longContent, ok := longTextObj["content"].(string)
+	require.True(t, ok)
+	require.LessOrEqual(t, len(longContent), maxWeComContentBytes)
+	require.True(t, strings.HasPrefix(longContent, "超长通知测试\n"))
 }
 
 func TestSendBlocksPrivateDNSRebindingAndRedirectsAndDoesNotLeakUpstreamBody(t *testing.T) {

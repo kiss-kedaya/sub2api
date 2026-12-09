@@ -708,14 +708,15 @@ func applyPendingBalanceSettlementBatchInTx(
 		}
 		amount, _ := totals[userID].Float64()
 		result := service.UsageBalanceSettlementResult{
-			UserID:              userID,
-			EventCount:          counts[userID],
-			Amount:              amount,
-			NewBalance:          settled.balance,
-			NotifyEnabled:       settled.notifyEnabled,
-			NotifyThresholdType: settled.notifyThresholdType,
-			TotalRecharged:      settled.totalRecharged,
-			BarkNotifyEnabled:   settled.barkNotifyEnabled,
+			UserID:               userID,
+			EventCount:           counts[userID],
+			Amount:               amount,
+			NewBalance:           settled.balance,
+			NotifyEnabled:        settled.notifyEnabled,
+			NotifyThresholdType:  settled.notifyThresholdType,
+			TotalRecharged:       settled.totalRecharged,
+			BarkNotifyEnabled:    settled.barkNotifyEnabled,
+			WebhookNotifyEnabled: settled.webhookNotifyEnabled,
 		}
 		if settled.notifyThreshold.Valid {
 			threshold := settled.notifyThreshold.Float64
@@ -744,12 +745,13 @@ func applyPendingBalanceSettlementBatchInTx(
 // user: the balance after the update plus the low-balance alert preferences of the
 // same row, so the observer needs no additional query.
 type settledUserBalance struct {
-	balance             float64
-	notifyEnabled       bool
-	notifyThreshold     sql.NullFloat64
-	notifyThresholdType string
-	totalRecharged      float64
-	barkNotifyEnabled   bool
+	balance              float64
+	notifyEnabled        bool
+	notifyThreshold      sql.NullFloat64
+	notifyThresholdType  string
+	totalRecharged       float64
+	barkNotifyEnabled    bool
+	webhookNotifyEnabled bool
 }
 
 func applyUsageBalanceSettlementTotals(
@@ -780,13 +782,13 @@ func applyUsageBalanceSettlementTotals(
 			(u.balance_notify_enabled AND u.status = 'active' AND NOT u.balance_disabled),
 			u.balance_notify_threshold,
 			u.balance_notify_threshold_type, u.total_recharged,
-			((u.bark_notify_enabled AND u.bark_device_key_encrypted <> '')
-				OR EXISTS (
-					SELECT 1 FROM user_notification_channels unc
-					WHERE unc.user_id = u.id
-						AND unc.enabled = TRUE
-						AND unc.webhook_url_encrypted <> ''
-				))
+			(u.bark_notify_enabled AND u.bark_device_key_encrypted <> ''),
+			EXISTS (
+				SELECT 1 FROM user_notification_channels unc
+				WHERE unc.user_id = u.id
+					AND unc.enabled = TRUE
+					AND unc.webhook_url_encrypted <> ''
+			)
 	`, pq.Array(userIDs), pq.Array(amounts))
 	if err != nil {
 		return nil, err
@@ -803,6 +805,7 @@ func applyUsageBalanceSettlementTotals(
 			&settled.notifyThresholdType,
 			&settled.totalRecharged,
 			&settled.barkNotifyEnabled,
+			&settled.webhookNotifyEnabled,
 		); err != nil {
 			return nil, err
 		}

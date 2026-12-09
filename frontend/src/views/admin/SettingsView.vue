@@ -5995,7 +5995,11 @@
                 :hint="t('admin.settings.features.userProfile.feishuNotifyHint')"
                 :on="form.feishu_notify_enabled">
                 <template #control>
-                  <Toggle v-model="form.feishu_notify_enabled" data-testid="feishu-notify-enabled-toggle" />
+                  <Toggle
+                    v-model="form.feishu_notify_enabled"
+                    :aria-label="t('admin.settings.features.userProfile.feishuNotify')"
+                    data-testid="feishu-notify-enabled-toggle"
+                  />
                 </template>
               </SettingRow>
               <SettingRow
@@ -6003,7 +6007,11 @@
                 :hint="t('admin.settings.features.userProfile.wecomNotifyHint')"
                 :on="form.wecom_notify_enabled">
                 <template #control>
-                  <Toggle v-model="form.wecom_notify_enabled" data-testid="wecom-notify-enabled-toggle" />
+                  <Toggle
+                    v-model="form.wecom_notify_enabled"
+                    :aria-label="t('admin.settings.features.userProfile.wecomNotify')"
+                    data-testid="wecom-notify-enabled-toggle"
+                  />
                 </template>
               </SettingRow>
             </SettingGroup>

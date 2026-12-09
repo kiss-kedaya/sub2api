@@ -73,7 +73,7 @@
               type="password"
               autocomplete="new-password"
               spellcheck="false"
-              :disabled="isChannelBusy('feishu') || !!loadError || drafts.feishu.clearSecret"
+              :disabled="isChannelBusy('feishu') || !!loadError || (drafts.feishu.clearSecret && !drafts.feishu.url.trim())"
               class="w-full"
               :placeholder="channels.feishu.secret_configured && !drafts.feishu.url.trim()
                 ? t('profile.webhookChannels.keepSecretPlaceholder')
@@ -209,6 +209,7 @@ const testing = reactive<Record<UserNotifyChannelType, boolean>>({
 const loading = ref(false)
 const loadError = ref('')
 let disposed = false
+let refreshSeq = 0
 
 function channelTitle(channel: UserNotifyChannelType): string {
   return channel === 'feishu'
@@ -261,6 +262,7 @@ function clearDraftSecrets(channel: UserNotifyChannelType): void {
 }
 
 async function refresh(): Promise<void> {
+  const seq = ++refreshSeq
   if (visibleChannels.value.length === 0) {
     loadError.value = ''
     loading.value = false
@@ -270,7 +272,7 @@ async function refresh(): Promise<void> {
   loadError.value = ''
   try {
     const list = await userAPI.getNotifyChannels()
-    if (disposed) return
+    if (disposed || seq !== refreshSeq) return
     const byType = new Map<UserNotifyChannelType, UserNotifyChannelStatus>(
       list.map((item) => [item.channel_type, item]),
     )
@@ -283,15 +285,24 @@ async function refresh(): Promise<void> {
       })
     }
   } catch {
-    if (!disposed) {
+    if (!disposed && seq === refreshSeq) {
       loadError.value = t('profile.webhookChannels.loadFailed')
     }
   } finally {
-    if (!disposed) {
+    if (!disposed && seq === refreshSeq) {
       loading.value = false
     }
   }
 }
+
+watch(
+  () => drafts.feishu.url,
+  (nextUrl) => {
+    if (nextUrl.trim() && drafts.feishu.clearSecret) {
+      drafts.feishu.clearSecret = false
+    }
+  },
+)
 
 watch(
   () => visibleChannels.value.join(','),
@@ -338,6 +349,7 @@ async function save(channel: UserNotifyChannelType): Promise<void> {
   try {
     const updated = await userAPI.updateNotifyChannel(channel, payload)
     if (disposed) return
+    refreshSeq++
     clearDraftSecrets(channel)
     applyStatus(updated)
     appStore.showSuccess(t('profile.webhookChannels.saved'))
@@ -360,6 +372,7 @@ async function clear(channel: UserNotifyChannelType): Promise<void> {
   try {
     const updated = await userAPI.deleteNotifyChannel(channel)
     if (disposed) return
+    refreshSeq++
     clearDraftSecrets(channel)
     applyStatus(updated)
     appStore.showSuccess(t('profile.webhookChannels.cleared'))

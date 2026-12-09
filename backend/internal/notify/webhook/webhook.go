@@ -39,8 +39,9 @@ const (
 	// DefaultTimeout bounds outbound webhook HTTP delivery.
 	DefaultTimeout = 10 * time.Second
 
-	maxTitleRunes = 200
-	maxBodyRunes  = 2000
+	maxTitleRunes        = 200
+	maxBodyRunes         = 2000
+	maxWeComContentBytes = 2048
 )
 
 var (
@@ -324,6 +325,7 @@ func buildPayload(provider, secret string, msg Message, now time.Time) (map[stri
 		if body != "" {
 			content = title + "\n" + body
 		}
+		content = truncateUTF8Bytes(content, maxWeComContentBytes)
 		return map[string]any{
 			"msgtype": "text",
 			"text": map[string]any{
@@ -368,8 +370,23 @@ func sanitizePlaintext(raw string, maxRunes int, singleLine bool) string {
 		if maxRunes > 0 && runes >= maxRunes {
 			break
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 		runes++
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// truncateUTF8Bytes trims s to at most maxBytes without splitting multi-byte UTF-8 runes.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return strings.TrimSpace(s[:cut])
 }

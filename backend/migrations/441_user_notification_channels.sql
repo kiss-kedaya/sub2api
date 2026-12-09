@@ -1,11 +1,12 @@
 -- User personal webhook notification channels (Feishu robot, WeCom robot).
 -- Webhook URLs and optional signing secrets are encrypted at rest by the
 -- application layer (SecretEncryptor); plaintext never reaches storage.
+-- No inline FK against the hot users table so deployment acquires zero locks on users.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE IF NOT EXISTS user_notification_channels (
     id BIGSERIAL PRIMARY KEY,
-    user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id BIGINT NOT NULL,
     channel_type VARCHAR(32) NOT NULL,
     webhook_url_encrypted TEXT NOT NULL DEFAULT '',
     secret_encrypted TEXT NOT NULL DEFAULT '',

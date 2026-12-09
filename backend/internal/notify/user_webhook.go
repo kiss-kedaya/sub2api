@@ -256,12 +256,16 @@ func (s *UserWebhookService) HasEnabledChannel(ctx context.Context, userID int64
 	if err != nil {
 		return false
 	}
-	defer func() { _ = rows.Close() }()
+	var channelTypes []string
 	for rows.Next() {
 		var channelType string
 		if err := rows.Scan(&channelType); err != nil {
 			continue
 		}
+		channelTypes = append(channelTypes, channelType)
+	}
+	_ = rows.Close()
+	for _, channelType := range channelTypes {
 		if globalEnabled, err := s.IsChannelGloballyEnabled(ctx, channelType); err == nil && globalEnabled {
 			return true
 		}
@@ -455,9 +459,11 @@ func (s *UserWebhookService) TestSend(ctx context.Context, userID int64, channel
 
 	var urlCipher, secretCipher string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT webhook_url_encrypted, secret_encrypted
-		FROM user_notification_channels
-		WHERE user_id = $1 AND channel_type = $2`, userID, channelType).Scan(&urlCipher, &secretCipher)
+		SELECT c.webhook_url_encrypted, c.secret_encrypted
+		FROM user_notification_channels c
+		INNER JOIN users u ON u.id = c.user_id
+		WHERE c.user_id = $1 AND c.channel_type = $2
+		  AND u.status = 'active' AND u.deleted_at IS NULL`, userID, channelType).Scan(&urlCipher, &secretCipher)
 	if errors.Is(err, sql.ErrNoRows) || strings.TrimSpace(urlCipher) == "" {
 		return ErrWebhookNotConfigured
 	}
@@ -523,9 +529,11 @@ func (s *UserWebhookService) SendToUser(ctx context.Context, userID int64, chann
 	var urlCipher, secretCipher string
 	var enabled bool
 	err = s.db.QueryRowContext(ctx, `
-		SELECT webhook_url_encrypted, secret_encrypted, enabled
-		FROM user_notification_channels
-		WHERE user_id = $1 AND channel_type = $2`, userID, channelType).Scan(&urlCipher, &secretCipher, &enabled)
+		SELECT c.webhook_url_encrypted, c.secret_encrypted, c.enabled
+		FROM user_notification_channels c
+		INNER JOIN users u ON u.id = c.user_id
+		WHERE c.user_id = $1 AND c.channel_type = $2
+		  AND u.status = 'active' AND u.deleted_at IS NULL`, userID, channelType).Scan(&urlCipher, &secretCipher, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.ErrNotificationChannelDisabled
 	}

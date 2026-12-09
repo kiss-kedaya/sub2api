@@ -39,28 +39,38 @@ func (a *PushAdapter) PushToUser(ctx context.Context, userID int64, title, body,
 	return a.publish(ctx, service.NotificationUserTarget(userID), title, body, group)
 }
 
+// PushBarkToUser delivers a Bark-only push to one user without fanning out to
+// personal Feishu/WeCom webhooks. Used for operational upstream-account alerts
+// (e.g. subsite upstream balance alerts) that carry account-level telemetry.
+func (a *PushAdapter) PushBarkToUser(ctx context.Context, userID int64, title, body, group string) error {
+	if a == nil || a.svc == nil || userID <= 0 {
+		return nil
+	}
+	return a.svc.SendToUser(ctx, userID, bark.Notification{
+		Title: title,
+		Body:  body,
+		Group: group,
+		Level: "timeSensitive",
+	})
+}
+
 func (a *PushAdapter) PushToAdmins(ctx context.Context, title, body, group string) error {
 	return a.publish(ctx, service.NotificationTargetAdmins, title, body, group)
 }
 
-// BarkReadyForUser reports whether the target user has at least one globally enabled
-// and configured personal push channel (Bark, Feishu, or WeCom).
+// BarkReadyForUser reports whether the target user has an active, configured Bark device key
+// and user-targeted Bark push notifications are globally enabled.
+// Intentionally excludes personal Feishu/WeCom webhooks so operational upstream alerts stay Bark-only.
 func (a *PushAdapter) BarkReadyForUser(ctx context.Context, userID int64) bool {
-	if a == nil || userID <= 0 {
+	if a == nil || a.svc == nil || userID <= 0 {
 		return false
 	}
-	if a.svc != nil {
-		globalEnabled, err := a.svc.IsUserPushEnabled(ctx)
-		if err == nil && globalEnabled {
-			if configured, enabled, statusErr := a.svc.Status(ctx, userID); statusErr == nil && configured && enabled {
-				return true
-			}
-		}
+	globalEnabled, err := a.svc.IsUserPushEnabled(ctx)
+	if err != nil || !globalEnabled {
+		return false
 	}
-	if a.webhooks != nil && a.webhooks.HasEnabledChannel(ctx, userID) {
-		return true
-	}
-	return false
+	configured, enabled, err := a.svc.Status(ctx, userID)
+	return err == nil && configured && enabled
 }
 
 // BarkReadyForAdmins reports whether the primary administrator has an active, configured Bark device key.

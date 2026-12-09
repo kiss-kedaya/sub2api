@@ -42,6 +42,12 @@ func (c *WebhookNotificationChannel) SendNotification(ctx context.Context, msg s
 	if target == "" || target == service.NotificationTargetAdmins {
 		return service.ErrNotificationChannelDisabled
 	}
+	// Operational upstream-account alerts carry account telemetry and must never
+	// fan out to personal Feishu/WeCom bots.
+	if strings.EqualFold(strings.TrimSpace(msg.Group), "upstream-balance") ||
+		strings.EqualFold(strings.TrimSpace(msg.Metadata["scope"]), "operational") {
+		return service.ErrNotificationChannelDisabled
+	}
 	userID, ok := service.NotificationUserID(target)
 	if !ok {
 		return service.ErrNotificationChannelDisabled

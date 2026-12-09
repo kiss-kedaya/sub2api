@@ -371,6 +371,11 @@ type UsageBalanceSettlementResult struct {
 	// enabled with a non-empty encrypted device key, read from the same
 	// UPDATE ... RETURNING row so repeat low-balance pushes need no extra DB read.
 	BarkNotifyEnabled bool
+	// WebhookNotifyEnabled reports whether the user has at least one enabled
+	// personal webhook channel (Feishu/WeCom) with a non-empty encrypted URL.
+	// Kept separate from BarkNotifyEnabled so webhook delivery always validates
+	// fresh user eligibility and live balance instead of firing stale fallbacks.
+	WebhookNotifyEnabled bool
 }
 
 // UsageBalanceSettlementRepository is the durable consumer side of balance

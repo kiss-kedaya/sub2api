@@ -8,6 +8,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/notify"
+	"github.com/Wei-Shaw/sub2api/internal/notify/webhook"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -25,6 +26,11 @@ func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, r
 	adapted := notify.AdaptEncryptor(encryptor)
 	bark := notify.NewUserBarkService(db, adapted)
 	webhooks := notify.NewUserWebhookService(db, adapted)
+	if settings != nil {
+		bark.SetUserPushEnabledChecker(settings.IsBarkNotifyEnabled)
+		webhooks.SetChannelEnabledChecker(webhook.ProviderFeishu, settings.IsFeishuNotifyEnabled)
+		webhooks.SetChannelEnabledChecker(webhook.ProviderWeCom, settings.IsWeComNotifyEnabled)
+	}
 	webhooks.SetBrandResolver(notify.NewDynamicBrandResolver(settings, subsiteService))
 	push := notify.NewPushAdapter(bark)
 	push.SetWebhookService(webhooks)

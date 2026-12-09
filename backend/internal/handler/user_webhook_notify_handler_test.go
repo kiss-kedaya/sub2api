@@ -144,7 +144,7 @@ func TestUserWebhookNotifyHandler_FeatureTogglesAndCRUD(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		mock.ExpectQuery(`SELECT webhook_url_encrypted, secret_encrypted`).
+		mock.ExpectQuery(`SELECT c\.webhook_url_encrypted, c\.secret_encrypted`).
 			WithArgs(int64(7), "wecom").
 			WillReturnError(sql.ErrNoRows)
 

@@ -103,3 +103,57 @@ type recorderFunc func(context.Context, NotificationDelivery) error
 func (f recorderFunc) RecordNotificationDelivery(ctx context.Context, d NotificationDelivery) error {
 	return f(ctx, d)
 }
+
+func TestNotificationHubConcurrentFanOutIndependentTimeout(t *testing.T) {
+	hub := NewNotificationHub()
+	hub.SetCooldown(0)
+	hub.SetChannelTimeout(120 * time.Millisecond)
+
+	healthyStarted := make(chan struct{})
+	var healthyFinishedAt time.Time
+
+	// "a-slow" sorts before "z-healthy": if dispatch were serial, "a-slow" would exhaust
+	// a shared caller timeout before "z-healthy" could ever run.
+	hub.Register(
+		NotificationChannelFunc{
+			ChannelName: "a-slow",
+			Send: func(ctx context.Context, _ NotificationMessage) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		},
+		NotificationChannelFunc{
+			ChannelName: "z-healthy",
+			Send: func(ctx context.Context, _ NotificationMessage) error {
+				close(healthyStarted)
+				select {
+				case <-time.After(15 * time.Millisecond):
+					healthyFinishedAt = time.Now()
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		},
+	)
+
+	start := time.Now()
+	// Give caller ctx a tight deadline (140ms): under serial execution, 120ms + 15ms would
+	// barely finish or starve; under concurrent execution, z-healthy finishes in ~15ms while
+	// a-slow times out independently at 120ms.
+	parentCtx, cancel := context.WithTimeout(context.Background(), 180*time.Millisecond)
+	defer cancel()
+
+	result := hub.Publish(parentCtx, NotificationMessage{
+		EventKind: "ops.push",
+		Title:     "余额不足",
+		Target:    NotificationUserTarget(42),
+	})
+	elapsed := time.Since(start)
+
+	<-healthyStarted
+	require.Equal(t, []string{"z-healthy"}, result.Delivered)
+	require.Contains(t, result.Failed, "a-slow")
+	require.Less(t, healthyFinishedAt.Sub(start), 90*time.Millisecond, "healthy sibling must complete concurrently without waiting on slow channel")
+	require.Less(t, elapsed, 300*time.Millisecond)
+}

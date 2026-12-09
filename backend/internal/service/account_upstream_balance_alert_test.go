@@ -1587,3 +1587,52 @@ func TestUpstreamBalanceAlertUnconfiguredBarkDoesNotLockCooldownOnEmailFailure(t
 	require.NoError(t, err)
 	require.True(t, hasCD)
 }
+
+type barkOnlySubsitePushSpy struct {
+	spyUpstreamBalancePushNotifier
+	barkOnlyCalls []spyPushCall
+}
+
+func (s *barkOnlySubsitePushSpy) PushBarkToUser(_ context.Context, userID int64, title, body, group string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.barkOnlyCalls = append(s.barkOnlyCalls, spyPushCall{userID: userID, title: title, body: body, group: group})
+	return s.userErr
+}
+
+func TestUpstreamBalanceAlertSubsiteUsesBarkOnlyPusher(t *testing.T) {
+	subsiteID := int64(99)
+	acc := &Account{
+		ID:        509,
+		Name:      "Subsite Ops Account",
+		Platform:  PlatformOpenAI,
+		Type:      AccountTypeAPIKey,
+		Status:    StatusActive,
+		SubsiteID: &subsiteID,
+	}
+	threshold := 10.0
+	cfg := UpstreamBalanceAlertConfig{
+		Enabled:    true,
+		Threshold:  &threshold,
+		NotifyBark: true,
+	}
+	audience := &upstreamBalanceAlertAudience{
+		isSubsite:       true,
+		subsiteID:       subsiteID,
+		barkOwnerUserID: 777,
+		brandName:       "Aurora Relay",
+	}
+
+	svc := &UpstreamBillingProbeService{}
+	pushSpy := &barkOnlySubsitePushSpy{}
+	svc.SetPushNotifier(pushSpy)
+
+	delivered, err := svc.deliverUpstreamBalanceAlert(context.Background(), acc, cfg, audience, 3.5, "USD", false)
+	require.NoError(t, err)
+	require.True(t, delivered)
+	require.Len(t, pushSpy.barkOnlyCalls, 1, "subsite operational alert must use Bark-only path")
+	require.Equal(t, int64(777), pushSpy.barkOnlyCalls[0].userID)
+	require.Equal(t, upstreamBalanceAlertPushGroup, pushSpy.barkOnlyCalls[0].group)
+	require.Empty(t, pushSpy.userCalls, "subsite operational alert must never fan out through generic PushToUser")
+	require.Empty(t, pushSpy.adminCalls)
+}
