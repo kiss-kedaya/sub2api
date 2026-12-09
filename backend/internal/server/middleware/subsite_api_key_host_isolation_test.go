@@ -144,11 +144,12 @@ func TestSubsiteAPIKeyHostIsolation_StandardAndSimpleMode(t *testing.T) {
 			tenantA, _, _, _, _, apiKeySvc, cfg := newSubsiteHostIsolationTestFixture(t)
 			cfg.RunMode = runMode
 
-			buildRouter := func(tenant *service.SubsiteTenant, lastReason *IngressRejectReason, lastRejected *bool) *gin.Engine {
+			buildRouter := func(tenant *service.SubsiteTenant, lastReason *IngressRejectReason, lastRejected *bool, lastFallback **service.APIKey, lastFallbackOK *bool) *gin.Engine {
 				r := gin.New()
 				r.Use(func(c *gin.Context) {
 					c.Next()
 					*lastReason, *lastRejected = GetIngressRejectReason(c)
+					*lastFallback, *lastFallbackOK = GetOpsFallbackAPIKey(c)
 				})
 				r.Use(withSubsiteHostMiddleware(tenant))
 				r.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(apiKeySvc, nil, cfg)))
@@ -179,15 +180,20 @@ func TestSubsiteAPIKeyHostIsolation_StandardAndSimpleMode(t *testing.T) {
 				{http.MethodGet, "/v1/sub2api/key", false},
 			}
 
-			// 1. Active Subsite A host rejects main-site, admin, and Subsite B keys with neutral 401.
+			// 1. Active Subsite A host rejects main-site, admin, and Subsite B keys with neutral 401
+			// and does NOT attach cross-tenant ops fallback API key identity.
 			var reason IngressRejectReason
 			var rejected bool
-			rSubA := buildRouter(tenantA, &reason, &rejected)
+			var fallbackKey *service.APIKey
+			var fallbackOK bool
+			rSubA := buildRouter(tenantA, &reason, &rejected, &fallbackKey, &fallbackOK)
 
 			for _, foreignKey := range []string{"test-iso-main-key", "test-iso-admin-key", "test-iso-subB-key"} {
 				for _, ep := range endpoints {
 					reason = ""
 					rejected = false
+					fallbackKey = nil
+					fallbackOK = false
 					req := httptest.NewRequest(ep.method, ep.path, nil)
 					req.Header.Set("Authorization", "Bearer "+foreignKey)
 					w := httptest.NewRecorder()
@@ -196,6 +202,8 @@ func TestSubsiteAPIKeyHostIsolation_StandardAndSimpleMode(t *testing.T) {
 					require.Equal(t, http.StatusUnauthorized, w.Code, "key=%s path=%s", foreignKey, ep.path)
 					require.True(t, rejected, "key=%s path=%s must mark ingress rejected", foreignKey, ep.path)
 					require.Equal(t, IngressRejectInvalidAPIKey, reason, "key=%s path=%s", foreignKey, ep.path)
+					require.False(t, fallbackOK, "key=%s path=%s must not attach cross-tenant ops fallback key", foreignKey, ep.path)
+					require.Nil(t, fallbackKey, "key=%s path=%s", foreignKey, ep.path)
 					body := w.Body.String()
 					assertZeroSubsiteAuthLeak(t, body)
 
@@ -227,16 +235,20 @@ func TestSubsiteAPIKeyHostIsolation_StandardAndSimpleMode(t *testing.T) {
 			for _, ep := range endpoints {
 				reason = ""
 				rejected = false
+				fallbackKey = nil
+				fallbackOK = false
 				req := httptest.NewRequest(ep.method, ep.path, nil)
 				req.Header.Set("Authorization", "Bearer test-iso-subA-key")
 				w := httptest.NewRecorder()
 				rSubA.ServeHTTP(w, req)
 				require.Equal(t, http.StatusOK, w.Code, "subA key must succeed on %s", ep.path)
 				require.False(t, rejected)
+				require.True(t, fallbackOK)
+				require.NotNil(t, fallbackKey)
 			}
 
 			// 3. Main-site host (tenant == nil) preserves existing compatibility for main, admin, and Subsite A keys.
-			rMain := buildRouter(nil, &reason, &rejected)
+			rMain := buildRouter(nil, &reason, &rejected, &fallbackKey, &fallbackOK)
 			for _, key := range []string{"test-iso-main-key", "test-iso-admin-key", "test-iso-subA-key"} {
 				for _, ep := range endpoints {
 					reason = ""
@@ -444,11 +456,14 @@ func TestSubsiteAPIKeyHostIsolation_GoogleEndpoints(t *testing.T) {
 
 			var reason IngressRejectReason
 			var rejected bool
+			var fallbackKey *service.APIKey
+			var fallbackOK bool
 			buildRouter := func(tenant *service.SubsiteTenant) *gin.Engine {
 				r := gin.New()
 				r.Use(func(c *gin.Context) {
 					c.Next()
 					reason, rejected = GetIngressRejectReason(c)
+					fallbackKey, fallbackOK = GetOpsFallbackAPIKey(c)
 				})
 				r.Use(withSubsiteHostMiddleware(tenant))
 				r.Use(APIKeyAuthWithSubscriptionGoogle(apiKeySvc, nil, cfg))
@@ -470,6 +485,8 @@ func TestSubsiteAPIKeyHostIsolation_GoogleEndpoints(t *testing.T) {
 				for _, ep := range googleEndpoints {
 					reason = ""
 					rejected = false
+					fallbackKey = nil
+					fallbackOK = false
 					req := httptest.NewRequest(ep.method, ep.path, nil)
 					req.Header.Set("x-goog-api-key", foreignKey)
 					w := httptest.NewRecorder()
@@ -478,6 +495,8 @@ func TestSubsiteAPIKeyHostIsolation_GoogleEndpoints(t *testing.T) {
 					require.Equal(t, http.StatusUnauthorized, w.Code, "key=%s path=%s", foreignKey, ep.path)
 					require.True(t, rejected)
 					require.Equal(t, IngressRejectInvalidAPIKey, reason)
+					require.False(t, fallbackOK, "key=%s path=%s must not attach cross-tenant ops fallback key", foreignKey, ep.path)
+					require.Nil(t, fallbackKey, "key=%s path=%s", foreignKey, ep.path)
 					assertZeroSubsiteAuthLeak(t, w.Body.String())
 
 					var env struct {
@@ -498,12 +517,16 @@ func TestSubsiteAPIKeyHostIsolation_GoogleEndpoints(t *testing.T) {
 			for _, ep := range googleEndpoints {
 				reason = ""
 				rejected = false
+				fallbackKey = nil
+				fallbackOK = false
 				req := httptest.NewRequest(ep.method, ep.path, nil)
 				req.Header.Set("x-goog-api-key", "test-iso-subA-key")
 				w := httptest.NewRecorder()
 				rSubA.ServeHTTP(w, req)
 				require.Equal(t, http.StatusOK, w.Code)
 				require.False(t, rejected)
+				require.True(t, fallbackOK)
+				require.NotNil(t, fallbackKey)
 			}
 
 			// Main-site host preserves compatibility for main, admin, and Subsite A keys.

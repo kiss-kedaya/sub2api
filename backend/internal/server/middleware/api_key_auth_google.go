@@ -88,18 +88,18 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
-		// 同 api_key_auth.go：早退中断前也写入 Ops 回退 key，便于错误日志展示
-		// user/group/platform。
-		SetOpsFallbackAPIKey(c, apiKey)
-
 		// 与主网关 api_key_auth.go 保持一致：活跃分站域名仅允许本分站普通用户的 API Key，
-		// 拒绝主站用户、管理员及其他分站 Key，置于停用/过期/IP 等检查前防止跨站枚举，
-		// 统一返回中性 Google 401 UNAUTHENTICATED 且不触发匿名暴力破解封禁。
+		// 拒绝主站用户、管理员及其他分站 Key，置于 Ops 回退归因与停用/过期/IP 等检查前，
+		// 防止跨站枚举与跨租户诊断归因，统一返回中性 Google 401 UNAUTHENTICATED 且不触发匿名暴力破解封禁。
 		if !isSubsiteAPIKeyHostAllowed(c.Request.Context(), apiKey.User) {
 			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
 			abortWithGoogleError(c, http.StatusUnauthorized, "Invalid API key")
 			return
 		}
+
+		// 同 api_key_auth.go：早退中断前也写入 Ops 回退 key，便于错误日志展示
+		// user/group/platform。
+		SetOpsFallbackAPIKey(c, apiKey)
 
 		// disabled / 未知状态 → 无条件拦截（expired 紧随其后在基础鉴权拦截；quota_exhausted 留给计费阶段，
 		// 与主中间件 api_key_auth.go 保持一致）。

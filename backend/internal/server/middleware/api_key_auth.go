@@ -127,14 +127,11 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 
-		// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
-		// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
-		SetOpsFallbackAPIKey(c, apiKey)
-
 		// ── 3. 基础鉴权（始终执行） ─────────────────────────────────
 
 		// 活跃分站域名强租户隔离：拒绝主站用户、平台管理员及其他分站用户的 API Key。
-		// 置于停用/过期/IP 限制/用户状态等检查之前，避免跨站枚举泄露 Key 状态；
+		// 置于 Ops 回退归因与停用/过期/IP 限制/用户状态等检查之前，既避免跨站枚举泄露
+		// Key 状态，也不向 ingress_reject / request_timing 附加跨租户 UserID/APIKeyID；
 		// 统一返回中性 401 INVALID_API_KEY（/v1/messages* 为 Anthropic authentication_error），
 		// 不触发匿名暴力破解封禁（Key 本身合法，仅为跨域名误用/探测）。
 		if !isSubsiteAPIKeyHostAllowed(c.Request.Context(), apiKey.User) {
@@ -142,6 +139,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			abortWithAPIKeyAuthError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
 			return
 		}
+
+		// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
+		// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
+		SetOpsFallbackAPIKey(c, apiKey)
 
 		// disabled / 未知状态 → 无条件拦截（expired 紧随其后在基础鉴权拦截；quota_exhausted 留给账号级门禁与计费阶段）
 		if !apiKey.IsActive() &&
