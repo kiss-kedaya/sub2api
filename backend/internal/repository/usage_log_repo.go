@@ -167,6 +167,15 @@ type usageLogRepository struct {
 	connectionQueueDrops connectionDropCounter // trace queue full
 	connectionWriteDrops connectionDropCounter // trace oversize, bad value or database failure
 
+	zeroOutputDiagOnce       sync.Once
+	zeroOutputDiagStarted    atomic.Bool
+	zeroOutputDiagQueue      chan service.UsageZeroOutputDiagnostic
+	zeroOutputDiagDone       chan struct{}
+	zeroOutputDiagStop       sync.Once
+	zeroOutputDiagExited     chan struct{}
+	zeroOutputDiagQueueDrops connectionDropCounter
+	zeroOutputDiagWriteDrops connectionDropCounter
+
 	createBatchOnce      sync.Once
 	createBatchCh        chan usageLogCreateRequest
 	bestEffortBatchOnce  sync.Once
@@ -190,6 +199,11 @@ type usageLogRepository struct {
 func NewUsageLogRepository(client *dbent.Client, sqlDB *sql.DB, rdb *redis.Client, cfg *config.Config) service.UsageLogRepository {
 	repo := newUsageLogRepositoryWithSQL(client, sqlDB)
 	repo.statsCache = newUsageStatsCache(rdb, cfg)
+	if client != nil && sqlDB != nil {
+		// Start diagnostic retention loop on production startup so 3-day pruning
+		// runs reliably even in low-write or read-heavy instances.
+		repo.startConnectionWriter()
+	}
 	return repo
 }
 

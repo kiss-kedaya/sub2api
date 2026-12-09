@@ -20,12 +20,15 @@ import (
 )
 
 const (
-	sweepAlertPrefix   = "crypto.sweep.alert.v1."
-	sweepAlertCooldown = 30 * time.Minute
-	sweepAlertRetry    = time.Minute
-	sweepAlertBatch    = 10
-	sweepAlertBudget   = 10 * time.Second
-	sweepAlertAckTime  = 3 * time.Second
+	sweepAlertPrefix        = "crypto.sweep.alert.v1."
+	sweepAlertCooldown      = 30 * time.Minute
+	sweepAlertRetry         = time.Minute
+	sweepAlertBatch         = 10
+	sweepAlertBudget        = 10 * time.Second
+	sweepAlertAckTime       = 3 * time.Second
+	sweepAlertRetention     = 30 * 24 * time.Hour
+	sweepAlertPruneInterval = time.Hour
+	sweepAlertPruneBatch    = 200
 )
 
 // One row per task keeps independent failures from replacing each other.
@@ -284,4 +287,35 @@ func (s *Service) saveSweepAlert(ctx context.Context, key, token string, state s
 	_, err = s.db.ExecContext(ctx, `UPDATE settings SET value=$2,updated_at=NOW()
 		WHERE key=$1 AND value::jsonb->>'delivery_token'=$3`, key, string(encoded), token)
 	return err
+}
+
+// pruneResolvedSweepFailureAlerts removes settled (pending=false) sweep failure
+// notification rows older than sweepAlertRetention in bounded batches so the
+// settings table does not accumulate historical alert entries indefinitely.
+func (s *Service) pruneResolvedSweepFailureAlerts(ctx context.Context, now time.Time) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	if err := mode.CheckWritable(); err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, sweepAlertBudget)
+	defer cancel()
+	cutoff := now.UTC().Add(-sweepAlertRetention)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM settings
+		WHERE ctid IN (
+			SELECT ctid FROM settings
+			WHERE key >= $1 AND key < $2
+			  AND updated_at < $3
+			  AND CASE WHEN key >= $1 AND key < $2 THEN
+				COALESCE((value::jsonb->>'pending')::boolean, false) = false
+			  ELSE false END
+			ORDER BY updated_at ASC
+			LIMIT $4
+		)`, sweepAlertPrefix, "crypto.sweep.alert.v1/", cutoff, sweepAlertPruneBatch)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	return affected, nil
 }

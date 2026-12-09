@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -32,7 +33,9 @@ func RequestTiming(recorders ...ConnectionTraceRecorder) gin.HandlerFunc {
 			return
 		}
 		collector := requesttiming.New(time.Now(), c.Request.ContentLength)
-		c.Request = c.Request.WithContext(requesttiming.With(c.Request.Context(), collector))
+		reqCtx := requesttiming.With(c.Request.Context(), collector)
+		reqCtx = zerooutputdiag.WithCapture(reqCtx, zerooutputdiag.NewCapture())
+		c.Request = c.Request.WithContext(reqCtx)
 		c.Request.Body = collector.WrapBody(c.Request.Body)
 		writer := &timingWriter{
 			ResponseWriter: c.Writer,

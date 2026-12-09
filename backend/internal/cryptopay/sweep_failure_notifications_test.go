@@ -268,3 +268,35 @@ func TestRealSweepFailureQueuesAndNotifiesWithoutReplacingItsOutcome(t *testing.
 	require.Contains(t, push.title, "归集失败")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestPruneResolvedSweepFailureAlertsDeletesOnlyOldSettledRows(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	svc := &Service{db: db}
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	expectedCutoff := now.Add(-sweepAlertRetention)
+
+	mock.ExpectExec(`(?s)DELETE FROM settings.*WHERE key >= \$1 AND key < \$2.*AND updated_at < \$3.*pending.*LIMIT \$4`).
+		WithArgs(sweepAlertPrefix, "crypto.sweep.alert.v1/", expectedCutoff, sweepAlertPruneBatch).
+		WillReturnResult(sqlmock.NewResult(0, 17))
+
+	pruned, err := svc.pruneResolvedSweepFailureAlerts(t.Context(), now)
+	require.NoError(t, err)
+	require.Equal(t, int64(17), pruned)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPruneResolvedSweepFailureAlertsRespectsReadOnlyMode(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "true")
+	svc := &Service{db: db}
+	pruned, err := svc.pruneResolvedSweepFailureAlerts(t.Context(), time.Now())
+	require.Error(t, err)
+	require.Zero(t, pruned)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

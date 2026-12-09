@@ -112,6 +112,45 @@ export interface AdminUsageQueryParams extends UsageQueryParams {
   status_code?: number | null
 }
 
+export type ZeroOutputDiagnosticPhase =
+  | 'pre_header_client_cancel'
+  | 'post_header_client_cancel'
+  | 'upstream_zero_output'
+  | 'stream_truncated'
+  | 'policy_refusal'
+  | string
+
+export interface UsageZeroOutputDiagnostic {
+  id: number
+  usage_log_id: number
+  request_id: string
+  client_request_id: string
+  account_id: number
+  group_id: number
+  model: string
+  platform: string
+  phase: ZeroOutputDiagnosticPhase
+  request_written: boolean
+  upstream_status: number
+  upstream_request_id: string
+  upstream_headers?: Record<string, string> | null
+  upstream_body_snippet: string
+  body_bytes_total: number
+  body_truncated: boolean
+  sse_event_count: number
+  last_sse_event_type: string
+  response_bytes: number
+  downstream_bytes: number
+  duration_ms: number
+  error_summary: string
+  created_at: string
+}
+
+export interface UsageZeroOutputDiagnosticResponse {
+  found: boolean
+  diagnostic: UsageZeroOutputDiagnostic | null
+}
+
 // ==================== API Functions ====================
 
 /**
@@ -249,6 +288,19 @@ export async function cancelCleanupTask(taskId: number): Promise<{ id: number; s
   return data
 }
 
+/**
+ * Fetch bounded, redacted raw upstream response diagnostic for a billed
+ * zero-output LLM usage log row (super-admin step-up only).
+ */
+export async function getZeroOutputDiagnostic(
+  usageLogId: number
+): Promise<UsageZeroOutputDiagnosticResponse> {
+  const { data } = await apiClient.get<UsageZeroOutputDiagnosticResponse>(
+    `/admin/usage/${usageLogId}/zero-output-diagnostic`
+  )
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -257,7 +309,8 @@ export const adminUsageAPI = {
   listCleanupTasks,
   previewCleanupTask,
   createCleanupTask,
-  cancelCleanupTask
+  cancelCleanupTask,
+  getZeroOutputDiagnostic
 }
 
 export default adminUsageAPI

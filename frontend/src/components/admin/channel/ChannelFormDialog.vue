@@ -817,8 +817,14 @@ function addPricingEntry(sectionIdx: number) {
 const syncingSectionUids = reactive(new Set<string>())
 const syncingTimePricingSectionUids = reactive(new Set<string>())
 
+const UNICODE_DASH_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g
+
+function normalizeModelNameDashes(model: string): string {
+  return model.trim().replace(UNICODE_DASH_RE, '-')
+}
+
 function normalizeTimePricingModelKey(model: string): string {
-  const lower = model.trim().toLowerCase()
+  const lower = normalizeModelNameDashes(model).toLowerCase()
   return lower.startsWith('claude-') ? lower.replace(/\./g, '-') : lower
 }
 
@@ -976,8 +982,8 @@ async function syncUpstreamTimePricing(sectionUid: string) {
   const existingModels: string[] = []
   for (const entry of targetSection.model_pricing) {
     for (const m of entry.models) {
-      const trimmed = m.trim()
-      if (trimmed) existingModels.push(trimmed)
+      const normalized = normalizeModelNameDashes(m)
+      if (normalized) existingModels.push(normalized)
     }
   }
 
@@ -1024,18 +1030,29 @@ async function syncUpstreamTimePricing(sectionUid: string) {
     }
 
     const normalizedLookup = new Map<string, ChannelTimePricing>()
-    for (const [model, tp] of matchedEntries) {
-      const key = normalizeTimePricingModelKey(model)
-      if (key && !normalizedLookup.has(key)) {
-        normalizedLookup.set(key, tp)
-      }
-    }
+    const lookupSigs = new Map<string, string>()
     const unscheduledSet = new Set<string>(
       (result.unscheduled_models || []).map(m => normalizeTimePricingModelKey(m)).filter(Boolean),
     )
     const ambiguousSet = new Set<string>(
       (result.ambiguous_models || []).map(m => normalizeTimePricingModelKey(m)).filter(Boolean),
     )
+    for (const [model, tp] of matchedEntries) {
+      const key = normalizeTimePricingModelKey(model)
+      if (!key || ambiguousSet.has(key)) continue
+      const sig = canonicalTimePricingSignature(tp)
+      const prevSig = lookupSigs.get(key)
+      if (prevSig !== undefined) {
+        if (prevSig !== sig) {
+          ambiguousSet.add(key)
+          normalizedLookup.delete(key)
+          lookupSigs.delete(key)
+        }
+        continue
+      }
+      lookupSigs.set(key, sig)
+      normalizedLookup.set(key, tp)
+    }
 
     let updatedRuleCount = 0
     const nextEntries: PricingFormEntry[] = []

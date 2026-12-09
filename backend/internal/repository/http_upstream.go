@@ -29,6 +29,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -2472,6 +2473,8 @@ func executeUpstreamRequestWithIdleConnRetry(client *http.Client, req *http.Requ
 func observedUpstreamRequest(client *http.Client, req *http.Request) (result *http.Response, resultErr error) {
 	req, trace := requesttiming.StartAttempt(req, requestcapture.AccountFromContext(req.Context()), 0)
 	defer func() { trace.Response(result, resultErr) }()
+	req, zoAttempt := zerooutputdiag.StartAttempt(req)
+	defer func() { zoAttempt.ObserveResponse(result, resultErr) }()
 	_, observe := requestcapture.FromContext(req.Context()).ObserveHTTPRequest(req, requestcapture.AccountFromContext(req.Context()))
 	defer func() { observe(result, resultErr) }()
 	result, resultErr = servertiming.Do(client, req)

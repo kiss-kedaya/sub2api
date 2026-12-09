@@ -25,7 +25,11 @@ func TestResolveBillingServiceTier(t *testing.T) {
 		{name: "no declaration keeps request", requested: "priority", observed: "", billing: "priority"},
 		{name: "no request no declaration", requested: "", observed: "", billing: ""},
 		{name: "response never raises the tier", requested: "", observed: "priority", billing: ""},
-		{name: "flex never raised to default", requested: "flex", observed: "default", billing: "flex"},
+		{name: "flex confirmed by upstream stays flex", requested: "flex", observed: "flex", billing: "flex"},
+		{name: "flex answered with default normalizes to default", requested: "flex", observed: "default", billing: "default"},
+		{name: "flex without upstream confirmation normalizes to default", requested: "flex", observed: "", billing: "default"},
+		{name: "flex answered with priority caps at default", requested: "flex", observed: "priority", billing: "default"},
+		{name: "flex answered with unknown tier normalizes to default", requested: "flex", observed: "turbo", billing: "default"},
 		{name: "default echoed for untiered request", requested: "", observed: "default", billing: ""},
 		{name: "unknown response tier ignored", requested: "priority", observed: "turbo", billing: "priority"},
 		{name: "case and whitespace normalised", requested: " Priority ", observed: "DEFAULT", billing: "default", downgraded: true},
@@ -95,6 +99,21 @@ func TestApplyServiceTierBillingResolutionOnlyRewritesDowngrades(t *testing.T) {
 			require.Equal(t, "flex", *result.ServiceTier)
 		})
 
+		t.Run("codex "+accountType+" normalizes unconfirmed flex to default despite default echo", func(t *testing.T) {
+			requested := "flex"
+			result := &OpenAIForwardResult{ServiceTier: &requested, UpstreamResponseServiceTier: "default"}
+			resolution := ApplyOpenAIServiceTierBillingResolution(
+				&Account{Platform: PlatformOpenAI, Type: accountType},
+				result,
+			)
+			require.False(t, resolution.Downgraded)
+			require.Equal(t, "flex", resolution.Requested)
+			require.Equal(t, "default", resolution.Observed)
+			require.Equal(t, "default", resolution.Billing)
+			require.NotNil(t, result.ServiceTier)
+			require.Equal(t, "default", *result.ServiceTier)
+		})
+
 		t.Run("codex "+accountType+" response never promotes an untiered request", func(t *testing.T) {
 			result := &OpenAIForwardResult{UpstreamResponseServiceTier: "priority"}
 			resolution := ApplyOpenAIServiceTierBillingResolution(
@@ -116,6 +135,37 @@ func TestApplyServiceTierBillingResolutionOnlyRewritesDowngrades(t *testing.T) {
 		)
 		require.True(t, resolution.Downgraded)
 		require.Equal(t, "default", resolution.Billing)
+		require.Equal(t, "default", *result.ServiceTier)
+	})
+
+	t.Run("openai unconfirmed flex rewrites tier to default", func(t *testing.T) {
+		for _, observed := range []string{"", "default", "priority"} {
+			requested := "flex"
+			result := &OpenAIForwardResult{ServiceTier: &requested, UpstreamResponseServiceTier: observed}
+			resolution := ApplyOpenAIServiceTierBillingResolution(&Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, result)
+			require.False(t, resolution.Downgraded)
+			require.Equal(t, "default", resolution.Billing)
+			require.NotNil(t, result.ServiceTier)
+			require.Equal(t, "default", *result.ServiceTier)
+		}
+	})
+
+	t.Run("openai confirmed flex keeps flex tier", func(t *testing.T) {
+		requested := "flex"
+		result := &OpenAIForwardResult{ServiceTier: &requested, UpstreamResponseServiceTier: "flex"}
+		resolution := ApplyOpenAIServiceTierBillingResolution(&Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, result)
+		require.False(t, resolution.Downgraded)
+		require.Equal(t, "flex", resolution.Billing)
+		require.Same(t, &requested, result.ServiceTier)
+	})
+
+	t.Run("forward unconfirmed flex rewrites tier to default", func(t *testing.T) {
+		requested := "flex"
+		result := &ForwardResult{ServiceTier: &requested, UpstreamResponseServiceTier: "default"}
+		resolution := ApplyForwardServiceTierBillingResolution(result)
+		require.False(t, resolution.Downgraded)
+		require.Equal(t, "default", resolution.Billing)
+		require.NotNil(t, result.ServiceTier)
 		require.Equal(t, "default", *result.ServiceTier)
 	})
 

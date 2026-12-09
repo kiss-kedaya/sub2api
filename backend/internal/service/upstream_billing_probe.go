@@ -2345,8 +2345,12 @@ func parseUpstreamBillingProbeResponse(body []byte) (map[string]any, error) {
 	if !equalBillingMultiplier(*response.EffectiveRateMultiplier, *response.ResolvedRateMultiplier*appliedPeak) {
 		return nil, fmt.Errorf("inconsistent effective billing multiplier")
 	}
-	if sanitizedTP := sanitizeUpstreamModelTimePricingRaw(response.ModelTimePricing); len(sanitizedTP) > 0 {
+	sanitizedTP, ambiguousTP := sanitizeUpstreamModelTimePricingRawWithConflicts(response.ModelTimePricing)
+	if len(sanitizedTP) > 0 {
 		data["model_time_pricing"] = sanitizedTP
+	}
+	if len(ambiguousTP) > 0 {
+		data["ambiguous_time_pricing_models"] = ambiguousTP
 	}
 	if unscheduled := sanitizeUpstreamUnscheduledModelsRaw(response.UnscheduledModels); len(unscheduled) > 0 {
 		data["unscheduled_time_pricing_models"] = unscheduled

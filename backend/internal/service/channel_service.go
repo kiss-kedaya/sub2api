@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,10 +74,97 @@ type channelModelKey struct {
 	model    string // lowercase
 }
 
-// normalizeChannelPricingModelName makes Anthropic's dot and hyphen spelling
-// differences equivalent in channel pricing cache keys.
+// NormalizeModelNameDashes trims surrounding whitespace and replaces Unicode
+// dash/hyphen variants (U+2010..U+2015, U+2212, U+FE58, U+FE63, U+FF0D) with
+// ASCII '-'. Pure ASCII strings return without allocating.
+func NormalizeModelNameDashes(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	hasNonASCII := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			hasNonASCII = true
+			break
+		}
+	}
+	if !hasNonASCII {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015',
+			'\u2212', '\ufe58', '\ufe63', '\uff0d':
+			_ = b.WriteByte('-')
+		default:
+			_, _ = b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func normalizeModelNameSlice(models []string) []string {
+	if len(models) == 0 {
+		return models
+	}
+	changed := false
+	for _, m := range models {
+		if NormalizeModelNameDashes(m) != m {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return models
+	}
+	out := make([]string, len(models))
+	for i, m := range models {
+		out[i] = NormalizeModelNameDashes(m)
+	}
+	return out
+}
+
+func normalizeChannelModelMappingKeys(mapping map[string]map[string]string) map[string]map[string]string {
+	if len(mapping) == 0 {
+		return mapping
+	}
+	changed := false
+	for _, platformMap := range mapping {
+		for src := range platformMap {
+			if NormalizeModelNameDashes(src) != src {
+				changed = true
+				break
+			}
+		}
+		if changed {
+			break
+		}
+	}
+	if !changed {
+		return mapping
+	}
+	out := make(map[string]map[string]string, len(mapping))
+	for platform, platformMap := range mapping {
+		if platformMap == nil {
+			out[platform] = nil
+			continue
+		}
+		normPlatform := make(map[string]string, len(platformMap))
+		for src, dst := range platformMap {
+			normPlatform[NormalizeModelNameDashes(src)] = dst
+		}
+		out[platform] = normPlatform
+	}
+	return out
+}
+
+// normalizeChannelPricingModelName makes Unicode dash variants and Anthropic's
+// dot and hyphen spelling differences equivalent in channel pricing cache keys.
 func normalizeChannelPricingModelName(model string) string {
-	model = strings.ToLower(strings.TrimSpace(model))
+	model = strings.ToLower(NormalizeModelNameDashes(model))
 	if strings.HasPrefix(model, "claude-") {
 		model = strings.ReplaceAll(model, ".", "-")
 	}
@@ -353,6 +441,28 @@ func expandPricingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 	}
 }
 
+// preferMappingSourceKey deterministically chooses which raw source key wins
+// when two distinct persisted keys normalize to the same lowercase cache key
+// (e.g. "qwen-foo" vs "qwen\u2011foo"):
+//  1. Prefer an already-normalized ASCII key over a Unicode-dash/padded variant.
+//  2. Prefer exact lowercase ASCII over mixed-case.
+//  3. Break remaining ties lexicographically.
+func preferMappingSourceKey(candidateRaw, existingRaw string) bool {
+	candNorm := NormalizeModelNameDashes(candidateRaw)
+	existNorm := NormalizeModelNameDashes(existingRaw)
+	candASCII := candidateRaw == candNorm
+	existASCII := existingRaw == existNorm
+	if candASCII != existASCII {
+		return candASCII
+	}
+	candLower := candidateRaw == strings.ToLower(candNorm)
+	existLower := existingRaw == strings.ToLower(existNorm)
+	if candLower != existLower {
+		return candLower
+	}
+	return candidateRaw < existingRaw
+}
+
 // expandMappingToCache 将渠道的模型映射展开到缓存（按分组+平台维度）。
 // 各平台严格独立：antigravity 分组只匹配 antigravity 映射。
 func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform string) {
@@ -363,15 +473,57 @@ func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 		}
 		// 使用映射条目的原始平台作为缓存 key，防止跨平台同名映射冲突
 		gpKey := channelGroupPlatformKey{groupID: gid, platform: mappingPlatform}
-		for src, dst := range platformMapping {
-			if strings.HasSuffix(src, "*") {
-				prefix := strings.ToLower(strings.TrimSuffix(src, "*"))
+		rawKeys := make([]string, 0, len(platformMapping))
+		for src := range platformMapping {
+			rawKeys = append(rawKeys, src)
+		}
+		sort.Strings(rawKeys)
+
+		chosenExact := make(map[string]string, len(rawKeys))
+		chosenWildcardIdx := make(map[string]int)
+		chosenWildcardRaw := make(map[string]string)
+
+		for _, src := range rawKeys {
+			dst := platformMapping[src]
+			normSrc := NormalizeModelNameDashes(src)
+			if strings.HasSuffix(normSrc, "*") {
+				prefix := strings.ToLower(strings.TrimSuffix(normSrc, "*"))
+				if prevRaw, exists := chosenWildcardRaw[prefix]; exists {
+					keepCandidate := preferMappingSourceKey(src, prevRaw)
+					kept, ignored := prevRaw, src
+					if keepCandidate {
+						kept, ignored = src, prevRaw
+						chosenWildcardRaw[prefix] = src
+						cache.wildcardMappingByGP[gpKey][chosenWildcardIdx[prefix]].target = dst
+					}
+					slog.Warn("channel model mapping wildcard key collision after unicode dash normalization",
+						"channel_id", ch.ID, "group_id", gid, "platform", mappingPlatform,
+						"normalized_prefix", prefix, "kept_key", kept, "ignored_key", ignored)
+					continue
+				}
+				chosenWildcardRaw[prefix] = src
+				chosenWildcardIdx[prefix] = len(cache.wildcardMappingByGP[gpKey])
 				cache.wildcardMappingByGP[gpKey] = append(cache.wildcardMappingByGP[gpKey], &wildcardMappingEntry{
 					prefix: prefix,
 					target: dst,
 				})
 			} else {
-				key := channelModelKey{groupID: gid, platform: mappingPlatform, model: strings.ToLower(src)}
+				normLower := strings.ToLower(normSrc)
+				key := channelModelKey{groupID: gid, platform: mappingPlatform, model: normLower}
+				if prevRaw, exists := chosenExact[normLower]; exists {
+					keepCandidate := preferMappingSourceKey(src, prevRaw)
+					kept, ignored := prevRaw, src
+					if keepCandidate {
+						kept, ignored = src, prevRaw
+						chosenExact[normLower] = src
+						cache.mappingByGroupModel[key] = dst
+					}
+					slog.Warn("channel model mapping key collision after unicode dash normalization",
+						"channel_id", ch.ID, "group_id", gid, "platform", mappingPlatform,
+						"normalized_key", normLower, "kept_key", kept, "ignored_key", ignored)
+					continue
+				}
+				chosenExact[normLower] = src
 				cache.mappingByGroupModel[key] = dst
 			}
 		}
@@ -637,6 +789,7 @@ func lookupPricingAcrossPlatforms(cache *channelCache, groupID int64, groupPlatf
 // lookupMappingAcrossPlatforms 在分组平台内查找模型映射。
 // 逻辑与 lookupPricingAcrossPlatforms 相同：先精确查找，再通配符。
 func lookupMappingAcrossPlatforms(cache *channelCache, groupID int64, groupPlatform, modelLower string) string {
+	modelLower = strings.ToLower(NormalizeModelNameDashes(modelLower))
 	for _, p := range matchingPlatforms(groupPlatform) {
 		key := channelModelKey{groupID: groupID, platform: p, model: modelLower}
 		if mapped, ok := cache.mappingByGroupModel[key]; ok {
@@ -949,6 +1102,9 @@ func validateChannelConfig(pricing []ChannelModelPricing, mapping map[string]map
 // validatePricingEntries 校验定价条目（冲突检测 + 区间校验 + 计费模式校验 + 币种/视频定价校验），
 // 同时用于主渠道定价和 account_stats_pricing_rules 的内部定价。
 func validatePricingEntries(pricing []ChannelModelPricing) error {
+	for i := range pricing {
+		pricing[i].Models = normalizeModelNameSlice(pricing[i].Models)
+	}
 	if err := validateNoConflictingModels(pricing); err != nil {
 		return err
 	}
@@ -1311,6 +1467,7 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
@@ -1366,6 +1523,7 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
@@ -1836,6 +1994,7 @@ func (s *ChannelService) CreateForSubsite(ctx context.Context, subsiteID int64, 
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
@@ -1875,6 +2034,7 @@ func (s *ChannelService) UpdateForSubsite(ctx context.Context, subsiteID, id int
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
@@ -2149,9 +2309,9 @@ func conflictsBetween(a, b modelEntry) bool {
 }
 
 // toModelEntry 将模型名转换为 modelEntry（用于模型映射的冲突检测）。
-// 归一化必须与 expandMappingToCache 写缓存键的方式一致：映射缓存只做 strings.ToLower。
+// 归一化必须与 expandMappingToCache 写缓存键的方式一致：映射缓存做 Unicode 连字符归一化 + strings.ToLower。
 func toModelEntry(pattern string) modelEntry {
-	prefix, isWild := splitWildcardSuffix(strings.ToLower(pattern))
+	prefix, isWild := splitWildcardSuffix(strings.ToLower(NormalizeModelNameDashes(pattern)))
 	return modelEntry{pattern: pattern, prefix: prefix, wildcard: isWild}
 }
 

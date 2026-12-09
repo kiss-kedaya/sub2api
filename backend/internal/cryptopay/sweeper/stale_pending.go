@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
@@ -20,8 +21,12 @@ const (
 	// taken in a node's pool before the original bytes are replayed and the
 	// record is concluded to be dead. Config may override it in tests.
 	defaultStalePendingAge = 45 * time.Minute
+	// defaultStaleFreeNonceAge is the minimum age before a free-nonce record
+	// (TransactionByHash==false, latest==nonce, pending<=nonce) may replay and
+	// release.
+	defaultStaleFreeNonceAge = 90 * time.Minute
 	// staleRebroadcasts is how many times the exact persisted bytes are sent
-	// again before a job is released on the pool-consumed path.
+	// again before a job is released on the pool-consumed or free-nonce path.
 	staleRebroadcasts = 3
 	// defaultStaleRebroadcastDelay spaces those replays; zero disables the wait.
 	defaultStaleRebroadcastDelay = 2 * time.Second
@@ -36,6 +41,10 @@ func (e *Executor) stalePendingAge() time.Duration {
 		return e.config.StalePendingAge
 	}
 	return defaultStalePendingAge
+}
+
+func (e *Executor) staleFreeNonceAge() time.Duration {
+	return max(2*e.stalePendingAge(), defaultStaleFreeNonceAge)
 }
 
 func (e *Executor) staleRebroadcastDelay() time.Duration {
@@ -69,8 +78,11 @@ func (e *Executor) jobAgeMinutes(ctx context.Context, id int64) (int64, error) {
 //   - a nonce that is only taken in the pending pool is released only after the
 //     record is older than the threshold AND the exact bytes were replayed
 //     staleRebroadcasts times and still cannot be found;
-//   - a nonce that is still free in the pool never releases: the transaction
-//     may simply be waiting in a mempool.
+//   - a nonce that is still free in the pool (latest == nonce, pending <= nonce)
+//     is released only when older than max(2*stalePendingAge, 90m) AND all
+//     staleRebroadcasts exact replays are either rejected-known (any job) or
+//     accepted yet still absent/free for child sweeps (gas == false). Never
+//     act on a nonce gap (latest < nonce) and never blind-release gas == true.
 func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas, allowRebroadcast bool) (bool, error) {
 	hash, raw, nonceStr, address := j.SweepHash, j.SweepRaw, j.SweepNonce, j.Address
 	if gas {
@@ -101,9 +113,9 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	if err != nil {
 		return false, nil
 	}
-	if pending <= nonce {
-		// The slot is still free: the original transaction may be waiting in a
-		// mempool we cannot query. Releasing here would allow a second sweep.
+	freeNoncePath := pending <= nonce
+	if freeNoncePath && latest < nonce {
+		// Nonce gap: an earlier nonce is still unmined; keep the reservation.
 		return false, nil
 	}
 	if !allowRebroadcast {
@@ -115,10 +127,15 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	if err != nil {
 		return false, nil
 	}
-	if time.Duration(age)*time.Minute < e.stalePendingAge() {
+	requiredAge := e.stalePendingAge()
+	if freeNoncePath {
+		requiredAge = e.staleFreeNonceAge()
+	}
+	if time.Duration(age)*time.Minute < requiredAge {
 		return false, nil
 	}
 	delay := e.staleRebroadcastDelay()
+	allRejectedKnown := true
 	for i := 0; i < staleRebroadcasts; i++ {
 		if delay > 0 {
 			timer := time.NewTimer(delay)
@@ -138,6 +155,14 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 				// Unreadable chain: leave the record untouched.
 				return false, nil
 			}
+			if !isPermanentRejection(sendErr) {
+				// Only provably permanent tx-level rejections may release a free
+				// nonce. Fee/base-fee, balance, and mempool-capacity rejections
+				// are recoverable and must stay reserved for retry.
+				allRejectedKnown = false
+			}
+		} else {
+			allRejectedKnown = false
 		}
 		if present, err := pool.TransactionByHash(ctx, hash); err != nil || present {
 			return false, nil
@@ -147,16 +172,68 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	if err != nil {
 		return false, nil
 	}
+	if latest > nonce {
+		reason := fmt.Sprintf("%stx absent on chain; nonce %d already consumed (latest nonce %d); released",
+			staleReleasePrefix, nonce, latest)
+		return true, e.markStaleReleased(ctx, j, gas, reason)
+	}
 	pending, err = pool.Nonce(ctx, address)
 	if err != nil {
 		return false, nil
 	}
-	if latest <= nonce && pending <= nonce {
+	// Restrict pending-only release strictly to jobs that entered on the
+	// pool-consumed path (!freeNoncePath). When an initially-free job's
+	// accepted replay bumps pending across a rotating RPC pool, keep the
+	// reservation until confirmed consumption (latest > nonce) proves the
+	// signed tx cannot mine.
+	if !freeNoncePath {
+		if pending > nonce {
+			reason := fmt.Sprintf("%stx absent after %d replays; nonce %d is taken in the pending pool; released",
+				staleReleasePrefix, staleRebroadcasts, nonce)
+			return true, e.markStaleReleased(ctx, j, gas, reason)
+		}
 		return false, nil // the slot came back: never release a live nonce
 	}
-	reason := fmt.Sprintf("%stx absent after %d replays; nonce %d is taken in the pending pool; released",
-		staleReleasePrefix, staleRebroadcasts, nonce)
-	return true, e.markStaleReleased(ctx, j, gas, reason)
+	if latest != nonce || pending > nonce {
+		return false, nil
+	}
+	// On a rotating RPC pool, an accepted replay on one node can still read
+	// absent/free on another node. Release a free-nonce reservation only when
+	// every replay was explicitly rejected as un-admissible by RPC nodes.
+	if allRejectedKnown {
+		reason := fmt.Sprintf("%stx absent and rejected across %d replays; nonce %d is still free; released",
+			staleReleasePrefix, staleRebroadcasts, nonce)
+		return true, e.markStaleReleased(ctx, j, gas, reason)
+	}
+	return false, nil
+}
+
+// isPermanentRejection allowlists only provably permanent, un-admissible
+// transaction rejections for exact signed bytes. Fee/gas-price ("fee cap",
+// "base fee", "underpriced"), balance ("insufficient funds"), and mempool
+// capacity ("txpool"/"mempool"/"pool is full") errors are intentionally
+// excluded so recoverable transactions stay reserved for retry.
+func isPermanentRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"intrinsic gas",
+		"nonce too low",
+		"invalid sender",
+		"invalid signature",
+		"chain id",
+		"rlp",
+		"oversized data",
+		"exceeds block gas limit",
+		"gas limit",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Executor) markStaleReleased(ctx context.Context, j *sweepJob, gas bool, reason string) error {

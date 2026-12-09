@@ -356,7 +356,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 					partialHasFinalOutput = nonStreamResult.hasFinalOutput
 				}
 				return newClientGoneOpenAIForwardResultWithPartial(
-					c, account, patchedBody, originalModel, "", upstreamModel, reasoningEffortAtDispatch, reqStream, startTime, partialUsage, partialOutputTokens, partialHasFinalOutput,
+					c, account, patchedBody, originalModel, "", upstreamModel, reasoningEffortAtDispatch, reqStream, startTime, partialUsage, partialOutputTokens, partialHasFinalOutput, resp.Header,
 				), clientErr
 			}
 			return nil, err

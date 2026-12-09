@@ -74,6 +74,7 @@ type localChain struct {
 	chainID      string
 	gasPrice     string
 	payerNonce   string // hex; overrides the gas payer's transaction count when set
+	payerPending string // hex; overrides the gas payer's pending nonce when set
 	payerNative  int64  // native balance of the gas payer; independent of child gas
 	childNonce   string // hex; overrides the child address's latest (mined) nonce
 	childPending string // hex; overrides the child address's pending nonce
@@ -189,7 +190,9 @@ func (c *localChain) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.EqualFold(address, c.payer) {
 			result = "0x7"
-			if c.payerNonce != "" {
+			if tag == "pending" && c.payerPending != "" {
+				result = c.payerPending
+			} else if c.payerNonce != "" {
 				result = c.payerNonce
 			}
 		}
@@ -212,8 +215,7 @@ func (c *localChain) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		c.txs[hash] = true
 		var tx types.Transaction
-		_ = tx.UnmarshalBinary(common.FromHex(raw))
-		if tx.Value().Sign() > 0 && c.mined {
+		if err := tx.UnmarshalBinary(common.FromHex(raw)); err == nil && tx.Value().Sign() > 0 && c.mined {
 			c.native = 1_000_000_000_000_000
 		}
 		if c.sendUnknown {

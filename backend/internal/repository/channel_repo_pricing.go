@@ -46,7 +46,19 @@ func (r *channelRepository) CreateModelPricing(ctx context.Context, pricing *ser
 	return createModelPricingExec(ctx, r.db, pricing)
 }
 
+func normalizeRepoPricingModels(models []string) []string {
+	if len(models) == 0 {
+		return models
+	}
+	out := make([]string, len(models))
+	for i, m := range models {
+		out[i] = service.NormalizeModelNameDashes(m)
+	}
+	return out
+}
+
 func (r *channelRepository) UpdateModelPricing(ctx context.Context, pricing *service.ChannelModelPricing) error {
+	pricing.Models = normalizeRepoPricingModels(pricing.Models)
 	modelsJSON, err := json.Marshal(pricing.Models)
 	if err != nil {
 		return fmt.Errorf("marshal models: %w", err)
@@ -252,6 +264,7 @@ func setGroupIDsTx(ctx context.Context, exec dbExec, channelID int64, groupIDs [
 }
 
 func createModelPricingExec(ctx context.Context, exec dbExec, pricing *service.ChannelModelPricing) error {
+	pricing.Models = normalizeRepoPricingModels(pricing.Models)
 	modelsJSON, err := json.Marshal(pricing.Models)
 	if err != nil {
 		return fmt.Errorf("marshal models: %w", err)

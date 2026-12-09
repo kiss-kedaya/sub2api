@@ -140,5 +140,45 @@ export default {
       failed: 'Failed',
       canceled: 'Canceled'
     }
+  },
+  zeroOutputDiag: {
+    inspectTooltip: 'Inspect zero-output raw upstream diagnostic',
+    title: 'Zero-Output Raw Upstream Diagnostic',
+    loading: 'Loading diagnostic snapshot...',
+    loadFailed: 'Failed to load diagnostic snapshot',
+    retry: 'Retry',
+    actualCost: 'Actual Cost',
+    notFoundTitle: 'No diagnostic snapshot found',
+    notFoundDesc: 'This record may predate diagnostic capture, exceed the 3-day retention window, or not have triggered zero-output capture.',
+    upstreamStatus: 'Upstream Status',
+    noUpstreamResponse: '0 (no headers received)',
+    requestWritten: 'Request Written Upstream',
+    duration: 'Duration',
+    bytesTransfer: 'Upstream / Downstream Bytes',
+    bytesSummary: 'Up {up} B / Down {down} B',
+    sseEvents: 'SSE Events',
+    errorSummary: 'Error Summary',
+    upstreamHeaders: 'Upstream Response Headers (Redacted)',
+    noHeaders: 'No upstream response headers received',
+    upstreamBody: 'Raw Upstream Response Body Snippet (Redacted)',
+    noBody: 'No upstream response body bytes captured',
+    bodyTruncatedBadge: 'Truncated ({bytes} B total)',
+    copied: 'Copied',
+    phases: {
+      preHeaderClientCancelTitle: 'Client disconnected before upstream response headers',
+      preHeaderClientCancelDesc: 'The gateway wrote the request upstream, but the client disconnected or timed out before upstream returned HTTP headers. No upstream request ID or body existed; billing reflects estimated sent input tokens only.',
+      postHeaderClientCancelTitle: 'Upstream returned headers, client disconnected mid-stream',
+      postHeaderClientCancelDesc: 'Upstream accepted the request and returned response headers, but the client disconnected before any output tokens were generated. Inspect the captured headers and response snippet below.',
+      upstreamZeroOutputTitle: 'Upstream returned response with 0 output tokens',
+      upstreamZeroOutputDesc: 'Upstream completed the response without generating any output tokens. Review the redacted upstream headers and raw body snippet below.',
+      streamTruncatedTitle: 'Upstream stream truncated with 0 output tokens',
+      streamTruncatedDesc: 'Upstream returned response headers, but the stream ended abnormally before generating output tokens. Inspect the partial upstream payload below.',
+      policyRefusalTitle: 'Upstream policy refusal (0 output tokens)',
+      policyRefusalDesc: 'Upstream returned a policy refusal without output tokens. Review the redacted raw upstream response below.',
+      captureUnavailableTitle: 'HTTP upstream capture unavailable',
+      captureUnavailableDesc: 'This request did not traverse HTTP response-body capture (for example, a WebSocket session). No raw HTTP headers or body were captured, and this does not indicate a client disconnect.',
+      unknownTitle: 'Zero-output diagnostic snapshot',
+      unknownDesc: 'Captured upstream diagnostic details for this billed zero-output request.'
+    }
   }
 }

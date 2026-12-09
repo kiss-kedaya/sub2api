@@ -28,6 +28,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -761,6 +762,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, partial.UpstreamModel).Detached()
 				// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 				partial.DetachRequestStrings()
+				if partial.Usage.OutputTokens > 0 {
+					zerooutputdiag.Discard(c.Request.Context())
+				}
 				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 					if recordErr := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 						Result:             partial,
@@ -1266,6 +1270,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel).Detached()
 				// result 里的模型名等字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 				result.DetachRequestStrings()
+				if result.Usage.OutputTokens > 0 {
+					zerooutputdiag.Discard(c.Request.Context())
+				}
 				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 					if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 						Result:             result,

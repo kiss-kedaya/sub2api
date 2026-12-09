@@ -1969,23 +1969,18 @@ func (s *BillingService) computeTokenBreakdownWithCacheTTL(
 	}
 
 	bd := &CostBreakdown{}
-	// 分离图片输入 token 与文本输入 token（多模态 embedding、图片编辑等图文不同价场景）。
-	// InputCost 仅计文本输入，图片输入费用单独记入 ImageInputCost，便于对账；总额不变。
-	// ImageInputTokens 为 0 时（绝大多数 chat/vision 流量）走原始单价路径，行为不变。
-	if tokens.ImageInputTokens > 0 {
+	// 分离图片输入 token 与文本输入 token（仅当模型配置了独立图片输入单价时才拆分，
+	// 如多模态 embedding、gpt-image-2 图片编辑等图文不同价场景；未配置图片输入价的
+	// 常规多模态对话模型全部计入 InputCost，避免产生虚假的 ImageInputCost 拆分与钳制噪音）。
+	if tokens.ImageInputTokens > 0 && pricing.ImageInputPricePerToken > 0 {
 		imageInputTokens := tokens.ImageInputTokens
 		textInputTokens := tokens.InputTokens - imageInputTokens
 		if textInputTokens < 0 {
 			textInputTokens = 0
 			imageInputTokens = tokens.InputTokens
 		}
-		imageInputPrice := pricing.ImageInputPricePerToken
-		if imageInputPrice == 0 {
-			// 未配置图片输入档时回退到文本 input 价（已含 priority / 长上下文调整）
-			imageInputPrice = inputPrice
-		}
 		bd.InputCost = float64(textInputTokens) * inputPrice
-		bd.ImageInputCost = float64(imageInputTokens) * imageInputPrice
+		bd.ImageInputCost = float64(imageInputTokens) * pricing.ImageInputPricePerToken
 	} else {
 		bd.InputCost = float64(tokens.InputTokens) * inputPrice
 	}

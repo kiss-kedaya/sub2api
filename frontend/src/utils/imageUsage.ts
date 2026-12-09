@@ -24,19 +24,29 @@ export const hasImageOutputCost = (row: ImageOutputCostRow | null | undefined): 
 
 // --- Image input token / cost helpers ---
 
-type ImageInputTokenRow = Pick<UsageLog, 'input_tokens' | 'image_input_tokens'>
-type ImageInputCostRow = Pick<UsageLog, 'image_input_cost'>
+type ImageInputTokenRow = Pick<UsageLog, 'input_tokens' | 'image_input_tokens'> & {
+  image_input_cost?: number | null
+}
+type ImageInputCostRow = {
+  image_input_cost?: number | null
+}
 
 /** Whether the row contains any image-input tokens (e.g. gpt-image-2 image edits). */
 export const hasImageInputTokens = (row: ImageInputTokenRow | null | undefined): boolean =>
   (row?.image_input_tokens ?? 0) > 0
 
 /**
- * Text-only input tokens (total input minus image-input).
- * Returns 0 when no text tokens exist.
+ * Text-only input tokens (total input minus image-input when image input was
+ * billed separately). Returns full input_tokens when image_input_cost == 0 so
+ * historical rows without independent image pricing do not distort text rates.
  */
-export const textInputTokens = (row: ImageInputTokenRow | null | undefined): number =>
-  Math.max(0, (row?.input_tokens ?? 0) - (row?.image_input_tokens ?? 0))
+export const textInputTokens = (row: ImageInputTokenRow | null | undefined): number => {
+  const input = row?.input_tokens ?? 0
+  if (!hasImageInputCost(row)) {
+    return Math.max(0, input)
+  }
+  return Math.max(0, input - (row?.image_input_tokens ?? 0))
+}
 
 /** Whether the row has a non-zero image-input cost. */
 export const hasImageInputCost = (row: ImageInputCostRow | null | undefined): boolean =>

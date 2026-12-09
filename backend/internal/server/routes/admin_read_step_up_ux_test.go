@@ -150,6 +150,8 @@ func TestAdminGetStepUpRoutesStaySecretOnly(t *testing.T) {
 		"GET /api/v1/admin/promo-codes/:id": {},
 		// 卡密读模型已改为掩码：列表/详情/统计放开；批量 CSV 导出仍 step-up。
 		"GET /api/v1/admin/redeem-codes/export": {},
+		// 0 输出上游原始响应诊断可能包含上游回显片段与脱敏响应头，仅主管理员通过 step-up 可查看。
+		"GET /api/v1/admin/usage/:id/zero-output-diagnostic": {},
 	}
 
 	router := buildFullAdminRouteTree(t, stepUpProbe())

@@ -720,4 +720,77 @@ describe('ChannelFormDialog regressions', () => {
     expect(payload.account_stats_pricing_rules?.[0].account_ids).toEqual([501])
     wrapper.unmount()
   })
+
+  it('normalizes Unicode dashes in time-pricing sync lookup and marks conflicting normalized schedules ambiguous', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const syncUpstreamTimePricing = vi.fn().mockResolvedValue({
+      matched_models: {
+        'qwen3.8-2.4t-a95b': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '00:00:00', end_time: '08:00:00', multiplier: 0.5 }],
+        },
+        'qwen-conflict-1': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '00:00:00', end_time: '08:00:00', multiplier: 0.5 }],
+        },
+        'qwen\u2011conflict\u20111': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '00:00:00', end_time: '08:00:00', multiplier: 0.8 }],
+        },
+      },
+      ambiguous_models: [],
+      default_time_pricing: null,
+      source: 'model_plaza',
+      upstream_host: 'relay.example.com',
+      scanned_accounts: 1,
+    })
+    const adapter = createAdapter({ updateChannel, syncUpstreamTimePricing })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['qwen3.8\u20112.4t\u2011a95b', 'qwen-conflict-1'],
+            billing_mode: 'token',
+            input_price: 3e-6,
+            output_price: 15e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="sync-upstream-time-pricing-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    const byModel = new Map<string, unknown>()
+    for (const row of payload.model_pricing || []) {
+      for (const m of row.models) {
+        byModel.set(m, row.time_pricing)
+      }
+    }
+    expect(byModel.get('qwen3.8\u20112.4t\u2011a95b')).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [{ start_time: '00:00:00', end_time: '08:00:00', multiplier: 0.5 }],
+    })
+    expect(byModel.get('qwen-conflict-1')).toBeNull()
+    wrapper.unmount()
+  })
 })

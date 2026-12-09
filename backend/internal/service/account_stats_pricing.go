@@ -111,7 +111,7 @@ func tryCustomRules(
 	if len(reasoningEfforts) > 0 {
 		reasoningEffort = reasoningEfforts[0]
 	}
-	modelLower := strings.ToLower(model)
+	modelLower := strings.ToLower(NormalizeModelNameDashes(model))
 	for _, rule := range channel.AccountStatsPricingRules {
 		if !matchAccountStatsRule(&rule, accountID, groupID) {
 			continue
@@ -152,6 +152,7 @@ func matchAccountStatsRule(rule *AccountStatsPricingRule, accountID, groupID int
 // findPricingForModel 在定价列表中查找匹配的模型定价。
 // 先精确匹配，再通配符匹配（按配置顺序，先匹配先使用）。
 func findPricingForModel(pricingList []ChannelModelPricing, platform, modelLower string) *ChannelModelPricing {
+	modelLower = strings.ToLower(NormalizeModelNameDashes(modelLower))
 	// 精确匹配优先
 	for i := range pricingList {
 		p := &pricingList[i]
@@ -159,7 +160,7 @@ func findPricingForModel(pricingList []ChannelModelPricing, platform, modelLower
 			continue
 		}
 		for _, m := range p.Models {
-			if strings.ToLower(m) == modelLower {
+			if strings.ToLower(NormalizeModelNameDashes(m)) == modelLower {
 				return p
 			}
 		}
@@ -171,7 +172,7 @@ func findPricingForModel(pricingList []ChannelModelPricing, platform, modelLower
 			continue
 		}
 		for _, m := range p.Models {
-			ml := strings.ToLower(m)
+			ml := strings.ToLower(NormalizeModelNameDashes(m))
 			if !strings.HasSuffix(ml, "*") {
 				continue
 			}

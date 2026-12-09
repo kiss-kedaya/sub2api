@@ -189,9 +189,16 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if clientErr == nil && c != nil && c.Request != nil {
 				clientErr = c.Request.Context().Err()
 			}
-			return geminiClientGoneForwardResultForProtocol(
+			res := geminiClientGoneForwardResultForProtocol(
 				"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, false, start, incompleteProtocolGemini,
-			), clientErr
+			)
+			if res != nil && resp != nil {
+				// Preserve upstream headers so usage_logs.upstream_request_id is
+				// populated without overwriting res.RequestID (which can carry
+				// billing dedup semantics).
+				res.UpstreamHeaders = resp.Header
+			}
+			return res, clientErr
 		}
 		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Invalid Gemini upstream response")
 	}

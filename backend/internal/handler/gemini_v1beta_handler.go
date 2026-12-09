@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -894,6 +895,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if result != nil {
 			// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 			result.DetachRequestStrings()
+			if result.Usage.OutputTokens > 0 {
+				zerooutputdiag.Discard(c.Request.Context())
+			}
 			payloadHash := precomputedRequestPayloadHash
 			if payloadHash == "" && len(body) > 0 {
 				payloadHash = service.HashUsageRequestPayload(body)

@@ -1499,32 +1499,75 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesFastPricing(t *t
 }
 
 func TestOpenAIGatewayServiceRecordUsage_ServiceTierFlexHalvesCost(t *testing.T) {
-	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
-	userRepo := &openAIRecordUsageUserRepoStub{}
-	subRepo := &openAIRecordUsageSubRepoStub{}
-	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
-	serviceTier := "flex"
-	usage := OpenAIUsage{InputTokens: 100, OutputTokens: 50, CacheReadInputTokens: 20}
+	baseCostSvc := newOpenAIRecordUsageServiceForTest(&openAIRecordUsageLogRepoStub{inserted: true}, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+	baseCost, calcErr := baseCostSvc.billingService.CalculateCost("gpt-5.4", UsageTokens{InputTokens: 80, OutputTokens: 50, CacheReadTokens: 20}, 1.0)
+	require.NoError(t, calcErr)
 
-	err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-		Result: &OpenAIForwardResult{
-			RequestID:   "resp_service_tier_flex",
-			ServiceTier: &serviceTier,
-			Usage:       usage,
-			Model:       "gpt-5.4",
-			Duration:    time.Second,
-		},
-		APIKey:  &APIKey{ID: 1016},
-		User:    &User{ID: 2016},
-		Account: &Account{ID: 3016},
+	t.Run("upstream confirmed flex halves cost", func(t *testing.T) {
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		userRepo := &openAIRecordUsageUserRepoStub{}
+		subRepo := &openAIRecordUsageSubRepoStub{}
+		svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+		serviceTier := "flex"
+		usage := OpenAIUsage{InputTokens: 100, OutputTokens: 50, CacheReadInputTokens: 20}
+
+		err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:                   "resp_service_tier_flex_confirmed",
+				ServiceTier:                 &serviceTier,
+				UpstreamResponseServiceTier: "flex",
+				Usage:                       usage,
+				Model:                       "gpt-5.4",
+				Duration:                    time.Second,
+			},
+			APIKey:  &APIKey{ID: 1016},
+			User:    &User{ID: 2016},
+			Account: &Account{ID: 3016},
+		})
+
+		require.NoError(t, err)
+		require.NotNil(t, usageRepo.lastLog)
+		require.NotNil(t, usageRepo.lastLog.ServiceTier)
+		require.Equal(t, "flex", *usageRepo.lastLog.ServiceTier)
+		require.InDelta(t, baseCost.TotalCost*0.5, usageRepo.lastLog.TotalCost, 1e-10)
 	})
 
-	require.NoError(t, err)
-	require.NotNil(t, usageRepo.lastLog)
+	for _, tc := range []struct {
+		name     string
+		observed string
+	}{
+		{name: "unconfirmed empty observed bills default 1x", observed: ""},
+		{name: "observed default bills default 1x", observed: "default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			subRepo := &openAIRecordUsageSubRepoStub{}
+			svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+			serviceTier := "flex"
+			usage := OpenAIUsage{InputTokens: 100, OutputTokens: 50, CacheReadInputTokens: 20}
 
-	baseCost, calcErr := svc.billingService.CalculateCost("gpt-5.4", UsageTokens{InputTokens: 80, OutputTokens: 50, CacheReadTokens: 20}, 1.0)
-	require.NoError(t, calcErr)
-	require.InDelta(t, baseCost.TotalCost*0.5, usageRepo.lastLog.TotalCost, 1e-10)
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{
+					RequestID:                   "resp_service_tier_flex_unconfirmed_" + tc.observed,
+					ServiceTier:                 &serviceTier,
+					UpstreamResponseServiceTier: tc.observed,
+					Usage:                       usage,
+					Model:                       "gpt-5.4",
+					Duration:                    time.Second,
+				},
+				APIKey:  &APIKey{ID: 1016},
+				User:    &User{ID: 2016},
+				Account: &Account{ID: 3016},
+			})
+
+			require.NoError(t, err)
+			require.NotNil(t, usageRepo.lastLog)
+			require.NotNil(t, usageRepo.lastLog.ServiceTier)
+			require.Equal(t, "default", *usageRepo.lastLog.ServiceTier)
+			require.InDelta(t, baseCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-10)
+		})
+	}
 }
 
 func TestNormalizeOpenAIServiceTier(t *testing.T) {

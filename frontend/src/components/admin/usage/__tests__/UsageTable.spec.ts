@@ -1620,3 +1620,84 @@ describe('UsageTable cache hit rate badge', () => {
     expect(wrapper.find('[data-testid="usage-tooltip-cache-hit-rate"]').exists()).toBe(false)
   })
 })
+
+describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', () => {
+  it('hides ghost image_input_token_price and keeps full input_tokens when image_input_cost is 0', async () => {
+    const row = {
+      ...baseImageRow,
+      id: 901,
+      model: 'grok-4.7',
+      billing_mode: 'token',
+      image_count: 0,
+      input_tokens: 1000,
+      image_input_tokens: 2500,
+      image_input_cost: 0,
+      input_cost: 0.002,
+      output_tokens: 500,
+      output_cost: 0.005,
+      total_cost: 0.007,
+      actual_cost: 0.007,
+    }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    const triggers = wrapper.findAll('.group.relative')
+    await triggers[triggers.length - 1].trigger('mouseenter')
+    await nextTick()
+    const costText = wrapper.get('.fixed').text()
+    expect(costText).toContain('$2.0000 / 1M tokens')
+    expect(costText).not.toContain('usage.imageInputTokenPrice')
+    expect(costText).not.toContain('usage.imageInputCost')
+    wrapper.unmount()
+  })
+
+  it('shows zero-output inspect button ONLY for super-admin billed LLM zero-output rows and emits row on click', async () => {
+    const eligible = {
+      ...baseImageRow,
+      id: 613074372,
+      model: 'gpt-6.2-sol',
+      billing_mode: 'token',
+      image_count: 0,
+      input_tokens: 1000,
+      output_tokens: 0,
+      actual_cost: 0.015,
+      total_cost: 0.015,
+    }
+    const normalRow = { ...eligible, id: 613074373, output_tokens: 10 }
+    const toolRow = { ...eligible, id: 613074374, model: 'deepseek-tools-search' }
+    const embedRow = { ...eligible, id: 613074375, model: 'text-embedding-3-large' }
+
+    // Default (user/subsite views): strictly hidden
+    const defaultTable = mount(UsageTable, {
+      props: { data: [eligible], loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    expect(defaultTable.findAll('[data-testid="usage-zero-output-inspect"]')).toHaveLength(0)
+    defaultTable.unmount()
+
+    // Observer: strictly hidden even when allowZeroOutputDiagnostic is true
+    const observerTable = mount(UsageTable, {
+      props: { data: [eligible], loading: false, columns: [], observer: true, allowZeroOutputDiagnostic: true },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    expect(observerTable.findAll('[data-testid="usage-zero-output-inspect"]')).toHaveLength(0)
+    observerTable.unmount()
+
+    // Super-admin: shown ONLY on eligible LLM zero-output row
+    const adminTable = mount(UsageTable, {
+      props: {
+        data: [eligible, normalRow, toolRow, embedRow],
+        loading: false,
+        columns: [],
+        allowZeroOutputDiagnostic: true,
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+    const buttons = adminTable.findAll('[data-testid="usage-zero-output-inspect"]')
+    expect(buttons).toHaveLength(1)
+    await buttons[0].trigger('click')
+    expect(adminTable.emitted('inspectZeroOutput')).toEqual([[eligible]])
+    adminTable.unmount()
+  })
+})

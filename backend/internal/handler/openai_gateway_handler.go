@@ -18,6 +18,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -286,6 +288,15 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	base = service.WithSchedulerSnapshotContext(parent, base)
 	base = service.WithUserPlatformQuotaContext(parent, base)
 	base = requestcapture.WithSmallHandle(base, requestcapture.SmallFromContext(parent))
+	if snap := zerooutputdiag.SnapshotFrom(parent); snap != nil {
+		base = zerooutputdiag.WithSnapshot(base, snap)
+	} else if cap := zerooutputdiag.CaptureFrom(parent); cap != nil && !cap.IsDiscarded() {
+		downstreamBytes, requestWritten := requesttiming.From(parent).CurrentProgress()
+		if snap := cap.Snapshot(downstreamBytes, requestWritten); snap != nil {
+			base = zerooutputdiag.WithSnapshot(base, snap)
+		}
+		cap.Discard()
+	}
 	if snap, ok := service.SubsiteSelfOperatedSnapshotFromContext(parent); ok && snap != nil {
 		base = service.WithSubsiteSelfOperatedSnapshot(base, snap)
 	}
@@ -4703,6 +4714,11 @@ func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, tas
 }
 
 func (h *OpenAIGatewayHandler) submitOpenAIUsageRecordTask(parent context.Context, result *service.OpenAIForwardResult, task service.UsageRecordTask) {
+	// Release zero-output diagnostic capture immediately on normal output_tokens > 0
+	// requests so async usage queues retain zero bytes of upstream response buffers.
+	if result != nil && result.Usage.OutputTokens > 0 {
+		zerooutputdiag.Discard(parent)
+	}
 	// 结果里的模型名等字符串可能是请求体的零拷贝子串：任务在队列里排队期间会通过它们钉住整份请求体。
 	result.DetachRequestStrings()
 	// Money-critical bills never drop on pool overflow: media, search surcharge, voice.
