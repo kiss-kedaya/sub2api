@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
@@ -694,5 +695,195 @@ func TestSanitizePromptAuditTextHardensExifWebPSubtypeAndBudget(t *testing.T) {
 		// Tiny byte budget (< decoded PNG size) must keep image intact.
 		tinyByteBudget := &inlineImageDecodeBudget{remainingBytes: 32, remainingPixels: 1 << 20, remainingCandidates: 4}
 		require.Equal(t, dataURI, sanitizePromptAuditTextWithBudget(dataURI, tinyByteBudget))
+	})
+
+	t.Run("PNG IDAT zlib complete consumption and strict metadata chunk validation", func(t *testing.T) {
+		// Extract the IHDR and IDAT payload from pngBuf to build split/smuggled variants.
+		rawPNG := pngBuf.Bytes()
+		pos := 8
+		var ihdrChunk []byte
+		var idatData []byte
+		for pos < len(rawPNG) {
+			cLen := int(binary.BigEndian.Uint32(rawPNG[pos : pos+4]))
+			cType := string(rawPNG[pos+4 : pos+8])
+			chunkBytes := rawPNG[pos : pos+12+cLen]
+			switch cType {
+			case "IHDR":
+				ihdrChunk = append([]byte(nil), chunkBytes...)
+			case "IDAT":
+				idatData = append(idatData, rawPNG[pos+8:pos+8+cLen]...)
+			}
+			pos += 12 + cLen
+		}
+		require.NotEmpty(t, ihdrChunk)
+		require.Greater(t, len(idatData), 4)
+
+		buildPNG := func(chunks ...[]byte) []byte {
+			var out bytes.Buffer
+			_, _ = out.Write([]byte("\x89PNG\r\n\x1a\n"))
+			for _, ch := range chunks {
+				_, _ = out.Write(ch)
+			}
+			_, _ = out.Write(makePNGChunkForTest("IEND", nil))
+			return out.Bytes()
+		}
+
+		// 1. Legitimate multi-IDAT PNG (contiguous split of valid zlib stream) must be omitted.
+		mid := len(idatData) / 2
+		splitPNG := buildPNG(
+			ihdrChunk,
+			makePNGChunkForTest("IDAT", idatData[:mid]),
+			makePNGChunkForTest("IDAT", idatData[mid:]),
+		)
+		splitURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(splitPNG)
+		require.Equal(t, "data:image/png;base64,"+promptInlineImagePlaceholder, sanitizePromptAuditText(splitURI),
+			"legitimate multi-IDAT PNG must still be omitted")
+
+		// 2. Extra trailing IDAT chunk carrying smuggled text after valid zlib stream must be rejected.
+		trailingIDATPNG := buildPNG(
+			ihdrChunk,
+			makePNGChunkForTest("IDAT", idatData),
+			makePNGChunkForTest("IDAT", []byte("SMUGGLED_TRAILING_IDAT_PAYLOAD_TEXT")),
+		)
+		trailingIDATURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(trailingIDATPNG)
+		require.Equal(t, trailingIDATURI, sanitizePromptAuditText(trailingIDATURI),
+			"extra IDAT chunk after zlib EOF must not be omitted")
+
+		// 3. Trailing garbage bytes appended inside the single IDAT chunk after zlib EOF must be rejected.
+		dirtyIDAT := append(append([]byte(nil), idatData...), []byte("DIRTY_ZLIB_TAIL")...)
+		dirtyIDATPNG := buildPNG(ihdrChunk, makePNGChunkForTest("IDAT", dirtyIDAT))
+		dirtyIDATURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(dirtyIDATPNG)
+		require.Equal(t, dirtyIDATURI, sanitizePromptAuditText(dirtyIDATURI),
+			"trailing bytes inside IDAT after zlib EOF must not be omitted")
+
+		// 4. Non-contiguous IDAT chunks separated by ancillary chunk must be rejected.
+		nonContigPNG := buildPNG(
+			ihdrChunk,
+			makePNGChunkForTest("IDAT", idatData[:mid]),
+			makePNGChunkForTest("sRGB", []byte{0}),
+			makePNGChunkForTest("IDAT", idatData[mid:]),
+		)
+		nonContigURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(nonContigPNG)
+		require.Equal(t, nonContigURI, sanitizePromptAuditText(nonContigURI),
+			"non-contiguous IDAT chunks must be rejected")
+
+		// 5. PNG iCCP chunk smuggling must be rejected (iCCP no longer allowlisted).
+		iccpPNG := buildPNG(
+			ihdrChunk,
+			makePNGChunkForTest("iCCP", append([]byte("profile\x00\x00"), []byte("SMUGGLED_ICCP_TEXT")...)),
+			makePNGChunkForTest("IDAT", idatData),
+		)
+		iccpURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(iccpPNG)
+		require.Equal(t, iccpURI, sanitizePromptAuditText(iccpURI),
+			"PNG iCCP chunk must fail closed and stay in audit")
+
+		// 6. PNG fixed-length ancillary chunk with invalid length (e.g. sRGB > 1 byte) must be rejected.
+		badSRGBPNG := buildPNG(
+			ihdrChunk,
+			makePNGChunkForTest("sRGB", []byte{0, 'S', 'E', 'C', 'R', 'E', 'T'}),
+			makePNGChunkForTest("IDAT", idatData),
+		)
+		badSRGBURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(badSRGBPNG)
+		require.Equal(t, badSRGBURI, sanitizePromptAuditText(badSRGBURI),
+			"PNG sRGB with trailing bytes must be rejected")
+	})
+
+	t.Run("JPEG APP2 ICC_PROFILE, APP0 trailing bytes, and WebP ICCP are rejected while strict JFIF/Adobe pass", func(t *testing.T) {
+		insertJPEGSegment := func(base []byte, marker byte, payload []byte) []byte {
+			var seg bytes.Buffer
+			_, _ = seg.Write([]byte{0xff, marker})
+			var segLen [2]byte
+			binary.BigEndian.PutUint16(segLen[:], uint16(len(payload)+2))
+			_, _ = seg.Write(segLen[:])
+			_, _ = seg.Write(payload)
+			out := make([]byte, 0, len(base)+seg.Len())
+			out = append(out, base[:2]...)
+			out = append(out, seg.Bytes()...)
+			out = append(out, base[2:]...)
+			return out
+		}
+
+		// 1. Valid 14-byte JFIF APP0 (zero thumbnail) + valid 12-byte Adobe APP14 pass.
+		validJFIF := []byte{'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00}
+		validJFIFJPEG := insertJPEGSegment(jpegBuf.Bytes(), 0xe0, validJFIF)
+		validJFIFURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(validJFIFJPEG)
+		require.Equal(t, "data:image/jpeg;base64,"+promptInlineImagePlaceholder, sanitizePromptAuditText(validJFIFURI))
+
+		validAdobe := []byte{'A', 'd', 'o', 'b', 'e', 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x01}
+		require.True(t, isAllowedJPEGAppSegment(0xee, validAdobe))
+		require.False(t, isAllowedJPEGAppSegment(0xee, append(validAdobe, 'X')))
+
+		// 2. JPEG APP0 JFIF with trailing smuggled bytes must be rejected.
+		smuggledJFIF := append(append([]byte(nil), validJFIF...), []byte("SMUGGLED_APP0_TAIL")...)
+		smuggledJFIFJPEG := insertJPEGSegment(jpegBuf.Bytes(), 0xe0, smuggledJFIF)
+		smuggledJFIFURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(smuggledJFIFJPEG)
+		require.Equal(t, smuggledJFIFURI, sanitizePromptAuditText(smuggledJFIFURI),
+			"JPEG APP0 with trailing bytes beyond 14-byte JFIF header must be rejected")
+
+		// 3. JPEG APP2 ICC_PROFILE must be rejected fail-closed.
+		iccPayload := append([]byte("ICC_PROFILE\x00\x01\x01"), []byte("SMUGGLED_ICC_TEXT_PAYLOAD")...)
+		iccJPEG := insertJPEGSegment(jpegBuf.Bytes(), 0xe2, iccPayload)
+		iccURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(iccJPEG)
+		require.Equal(t, iccURI, sanitizePromptAuditText(iccURI),
+			"JPEG APP2 ICC_PROFILE must fail closed and stay in audit")
+
+		// 4. WebP ICCP chunk must be rejected fail-closed.
+		webpBytes, err := base64.StdEncoding.DecodeString(realLosslessWebP16x16Base64)
+		require.NoError(t, err)
+		var iccpChunk bytes.Buffer
+		_, _ = iccpChunk.WriteString("ICCP")
+		iccpData := []byte("SMUGGLED_WEBP_ICCP")
+		var iccpLen [4]byte
+		binary.LittleEndian.PutUint32(iccpLen[:], uint32(len(iccpData)))
+		_, _ = iccpChunk.Write(iccpLen[:])
+		_, _ = iccpChunk.Write(iccpData)
+		webpWithICCP := append(append([]byte(nil), webpBytes...), iccpChunk.Bytes()...)
+		binary.LittleEndian.PutUint32(webpWithICCP[4:8], uint32(len(webpWithICCP)-8))
+		webpICCPURI := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(webpWithICCP)
+		require.Equal(t, webpICCPURI, sanitizePromptAuditText(webpICCPURI),
+			"WebP ICCP chunk must be rejected")
+	})
+
+	t.Run("GIF NETSCAPE2.0 allows exact 5-byte loop sub-block and rejects appended second sub-block", func(t *testing.T) {
+		pal := color.Palette{color.Black, color.White, color.RGBA{R: 200, G: 50, B: 50, A: 255}, color.RGBA{R: 50, G: 180, B: 90, A: 255}}
+		makeFrame := func(seed int) *image.Paletted {
+			f := image.NewPaletted(image.Rect(0, 0, 64, 64), pal)
+			for y := 0; y < 64; y++ {
+				for x := 0; x < 64; x++ {
+					f.SetColorIndex(x, y, uint8(((x*31)+(y*17)+(x^y)+seed)%len(pal)))
+				}
+			}
+			return f
+		}
+		var animBuf bytes.Buffer
+		require.NoError(t, gif.EncodeAll(&animBuf, &gif.GIF{
+			Image:     []*image.Paletted{makeFrame(0), makeFrame(7)},
+			Delay:     []int{10, 10},
+			LoopCount: 0, // emits standard NETSCAPE2.0 + 03 01 00 00 00
+		}))
+
+		// 1. Standard animated GIF with NETSCAPE2.0 single 3-byte loop sub-block must be omitted.
+		validB64 := base64.StdEncoding.EncodeToString(animBuf.Bytes())
+		require.GreaterOrEqual(t, len(validB64), promptInlineImageMinPayloadChars)
+		validAnimURI := "data:image/gif;base64," + validB64
+		require.Equal(t, "data:image/gif;base64,"+promptInlineImagePlaceholder, sanitizePromptAuditText(validAnimURI),
+			"valid animated GIF with standard NETSCAPE2.0 loop block must be omitted")
+
+		// 2. Appending a second sub-block inside NETSCAPE2.0 before 0x00 terminator must be rejected.
+		marker := []byte("\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00")
+		rawAnim := animBuf.Bytes()
+		idx := bytes.Index(rawAnim, marker)
+		require.Greater(t, idx, 0, "expected stdlib gif.EncodeAll to emit NETSCAPE2.0 loop extension")
+
+		termPos := idx + len(marker) - 1 // points at the 0x00 terminator
+		smuggledSubBlock := append([]byte{0x10}, []byte("SMUGGLED_GIF_EXT")...)
+		forgedAnim := make([]byte, 0, len(rawAnim)+len(smuggledSubBlock))
+		forgedAnim = append(forgedAnim, rawAnim[:termPos]...)
+		forgedAnim = append(forgedAnim, smuggledSubBlock...)
+		forgedAnim = append(forgedAnim, rawAnim[termPos:]...)
+
+		forgedAnimURI := "data:image/gif;base64," + base64.StdEncoding.EncodeToString(forgedAnim)
+		require.Equal(t, forgedAnimURI, sanitizePromptAuditText(forgedAnimURI),
+			"GIF NETSCAPE2.0 with extra sub-block must be rejected")
 	})
 }

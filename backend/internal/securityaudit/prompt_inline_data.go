@@ -2,6 +2,7 @@ package securityaudit
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
 	"image"
@@ -9,6 +10,7 @@ import (
 	"image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"regexp"
 	"strings"
 
@@ -404,7 +406,15 @@ func validateInlinePNGContainer(raw []byte) bool {
 	pos := 8
 	chunkIdx := 0
 	sawIDAT := false
+	inIDAT := false
+	finishedIDAT := false
 	metaBytes := 0
+	var (
+		ihdrW         int
+		ihdrH         int
+		ihdrColorType byte
+		idatBuf       []byte
+	)
 	for pos < len(raw) {
 		if len(raw)-pos < 12 {
 			return false
@@ -421,24 +431,50 @@ func validateInlinePNGContainer(raw []byte) bool {
 			if chunkType != "IHDR" || chunkLen != 13 {
 				return false
 			}
+			ihdrW = int(binary.BigEndian.Uint32(raw[dataStart : dataStart+4]))
+			ihdrH = int(binary.BigEndian.Uint32(raw[dataStart+4 : dataStart+8]))
+			if ihdrW <= 0 || ihdrH <= 0 ||
+				ihdrW > promptInlineImageMaxDimension || ihdrH > promptInlineImageMaxDimension ||
+				int64(ihdrW)*int64(ihdrH) > promptInlineImageMaxPixels {
+				return false
+			}
 			// Reject 16-bit PNGs before decode.
 			if raw[dataStart+8] == 16 {
 				return false
 			}
+			ihdrColorType = raw[dataStart+9]
 		} else if chunkType == "IHDR" {
 			return false
+		}
+
+		if chunkType != "IDAT" && inIDAT {
+			finishedIDAT = true
+			inIDAT = false
 		}
 
 		switch chunkType {
 		case "IHDR":
 		case "IDAT":
+			// PNG spec requires IDAT chunks to be contiguous; reject empty,
+			// non-contiguous, or oversized IDAT streams.
+			if finishedIDAT || chunkLen == 0 {
+				return false
+			}
+			if uint64(len(idatBuf))+chunkLen > promptInlineImageMaxDecodedBytes {
+				return false
+			}
+			inIDAT = true
 			sawIDAT = true
+			idatBuf = append(idatBuf, raw[dataStart:dataStart+int(chunkLen)]...)
 		case "PLTE":
 			if chunkLen == 0 || chunkLen > 768 || chunkLen%3 != 0 {
 				return false
 			}
 		case "IEND":
-			return sawIDAT && chunkLen == 0 && nextPos == len(raw)
+			if !sawIDAT || len(idatBuf) == 0 || chunkLen != 0 || nextPos != len(raw) {
+				return false
+			}
+			return verifyPNGIDATZlibConsumed(idatBuf, ihdrW, ihdrH)
 		case "eXIf":
 			if !validateTIFFExifBytes(raw[dataStart : dataStart+int(chunkLen)]) {
 				return false
@@ -447,14 +483,76 @@ func validateInlinePNGContainer(raw []byte) bool {
 			if metaBytes > promptInlineImageMaxMetadataBytes {
 				return false
 			}
-		case "tRNS", "cHRM", "gAMA", "iCCP", "sBIT", "sRGB", "bKGD", "hIST", "pHYs", "sPLT", "tIME", "cICP", "mDCv", "cLLI":
-			metaBytes += int(chunkLen)
-			if metaBytes > promptInlineImageMaxMetadataBytes {
+		case "sRGB":
+			if chunkLen != 1 || raw[dataStart] > 3 {
 				return false
 			}
+			metaBytes += int(chunkLen)
+		case "gAMA":
+			if chunkLen != 4 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "cHRM":
+			if chunkLen != 32 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "pHYs":
+			if chunkLen != 9 || raw[dataStart+8] > 1 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "sBIT":
+			if chunkLen < 1 || chunkLen > 4 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "bKGD":
+			if chunkLen != 1 && chunkLen != 2 && chunkLen != 6 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "tIME":
+			if chunkLen != 7 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "tRNS":
+			validTRNS := false
+			switch ihdrColorType {
+			case 0: // grayscale
+				validTRNS = chunkLen == 2
+			case 2: // truecolor
+				validTRNS = chunkLen == 6
+			case 3: // indexed palette
+				validTRNS = chunkLen >= 1 && chunkLen <= 256
+			}
+			if !validTRNS {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "cICP":
+			if chunkLen != 4 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "mDCv":
+			if chunkLen != 24 {
+				return false
+			}
+			metaBytes += int(chunkLen)
+		case "cLLI":
+			if chunkLen != 8 {
+				return false
+			}
+			metaBytes += int(chunkLen)
 		default:
-			// Reject tEXt/zTXt/iTXt and unknown/private chunks so readable or
-			// smuggled text payloads stay in prompt audit.
+			// Reject iCCP, tEXt/zTXt/iTXt, hIST, sPLT, and unknown/private
+			// chunks so unchecked or text-smuggling payloads stay in audit.
+			return false
+		}
+		if metaBytes > promptInlineImageMaxMetadataBytes {
 			return false
 		}
 
@@ -462,6 +560,29 @@ func validateInlinePNGContainer(raw []byte) bool {
 		chunkIdx++
 	}
 	return false
+}
+
+// verifyPNGIDATZlibConsumed ensures the concatenated IDAT stream contains one
+// valid, bounded zlib stream with zero trailing bytes left unread after EOF.
+func verifyPNGIDATZlibConsumed(idat []byte, width, height int) bool {
+	// Upper bound for 8-bit RGBA scanlines (plus Adam7 interlace filter-byte headroom).
+	maxInflated := int64(height)*(int64(width)*4+1) + int64(height)*4 + 64
+	if capBytes := int64(promptInlineImageMaxPixels)*4 + 65536; maxInflated > capBytes {
+		maxInflated = capBytes
+	}
+	// bytes.Reader implements io.ByteReader so compress/flate does not wrap it
+	// in an internal buffered reader that could over-read trailing garbage.
+	br := bytes.NewReader(idat)
+	zr, err := zlib.NewReader(br)
+	if err != nil {
+		return false
+	}
+	n, copyErr := io.Copy(io.Discard, io.LimitReader(zr, maxInflated+1))
+	closeErr := zr.Close()
+	if copyErr != nil || closeErr != nil || n > maxInflated {
+		return false
+	}
+	return br.Len() == 0
 }
 
 func validateInlineJPEGContainer(raw []byte) bool {
@@ -545,18 +666,23 @@ func validateInlineJPEGContainer(raw []byte) bool {
 
 func isAllowedJPEGAppSegment(marker byte, payload []byte) bool {
 	switch marker {
-	case 0xe0: // APP0 (JFIF/JFXX)
-		return bytes.HasPrefix(payload, []byte("JFIF\x00")) || bytes.HasPrefix(payload, []byte("JFXX\x00"))
+	case 0xe0: // APP0 (strict 14-byte JFIF header without embedded thumbnail)
+		return len(payload) == 14 &&
+			bytes.Equal(payload[:5], []byte("JFIF\x00")) &&
+			payload[7] <= 2 &&
+			payload[12] == 0 &&
+			payload[13] == 0
 	case 0xe1: // APP1 (strict binary Exif TIFF/IFD only; reject XMP XML and smuggled text)
 		if !bytes.HasPrefix(payload, []byte("Exif\x00\x00")) {
 			return false
 		}
 		return validateTIFFExifBytes(payload[6:])
-	case 0xe2: // APP2 (ICC color profile)
-		return bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00"))
-	case 0xee: // APP14 (Adobe color transform)
-		return bytes.HasPrefix(payload, []byte("Adobe"))
+	case 0xee: // APP14 (strict 12-byte Adobe color transform)
+		return len(payload) == 12 &&
+			bytes.Equal(payload[:5], []byte("Adobe")) &&
+			payload[11] <= 2
 	default:
+		// Reject APP2 (ICC_PROFILE) and all other APPn segments fail-closed.
 		return false
 	}
 }
@@ -814,7 +940,6 @@ func validateInlineGIFContainer(raw []byte) (int64, bool) {
 
 	frames := 0
 	var totalFramePixels int64
-	metaBytes := 0
 	for pos < len(raw) {
 		b := raw[pos]
 		pos++
@@ -866,23 +991,20 @@ func validateInlineGIFContainer(raw []byte) (int64, bool) {
 					return 0, false
 				}
 				pos = nextPos
-			case 0xff: // Application Extension (allow only standard animation loop tags)
-				if len(raw)-pos < 12 || raw[pos] != 11 {
+			case 0xff: // Application Extension (allow only exact 5-byte NETSCAPE2.0/ANIMEXTS1.0 loop control)
+				if len(raw)-pos < 17 || raw[pos] != 11 {
 					return 0, false
 				}
 				appID := raw[pos+1 : pos+12]
 				if !bytes.Equal(appID, []byte("NETSCAPE2.0")) && !bytes.Equal(appID, []byte("ANIMEXTS1.0")) {
 					return 0, false
 				}
-				nextPos, nBytes, ok := skipGIFSubBlocks(raw, pos)
-				if !ok {
+				// Require exact single 3-byte loop sub-block + immediate 0x00 terminator:
+				// [0x03, 0x01, loopLo, loopHi, 0x00]. Any extra sub-block is rejected.
+				if raw[pos+12] != 0x03 || raw[pos+13] != 0x01 || raw[pos+16] != 0x00 {
 					return 0, false
 				}
-				metaBytes += nBytes
-				if metaBytes > promptInlineImageMaxMetadataBytes {
-					return 0, false
-				}
-				pos = nextPos
+				pos += 17
 			default:
 				// Reject Comment (0xfe), Plain Text (0x01), and unknown extensions.
 				return 0, false
@@ -1015,13 +1137,8 @@ func validateInlineWebPContainer(raw []byte) (int, int, bool) {
 			if metaBytes > promptInlineImageMaxMetadataBytes {
 				return 0, 0, false
 			}
-		case "ICCP":
-			metaBytes += int(chunkSize)
-			if metaBytes > promptInlineImageMaxMetadataBytes {
-				return 0, 0, false
-			}
 		default:
-			// Reject XMP and unknown chunks.
+			// Reject ICCP, XMP, and unknown chunks.
 			return 0, 0, false
 		}
 		pos += 8 + int(paddedSize)
