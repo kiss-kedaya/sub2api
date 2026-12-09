@@ -56,12 +56,12 @@ func applyIncompleteOpenAIWSTurnUsageWithEstimate(
 	outputCap := turn.outputCap
 	if outputCap <= 0 {
 		outputCap = resolveIncompleteOutputTokenCap(
-			extractRequestedMaxOutputTokens(requestBody),
+			extractRequestedMaxOutputTokensForProtocol(requestBody, incompleteProtocolOpenAIResponses),
 			resolveModelMaxOutputTokens(nil, account, turn.model, turn.originalModel),
 		)
 	}
-	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCap(
-		usage, outputTokensEstimate, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, false,
+	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCapForProtocol(
+		usage, outputTokensEstimate, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, false, incompleteProtocolOpenAIResponses, turn.model, turn.originalModel,
 	)
 	if outputTokens == 0 && inputTokens == 0 {
 		return

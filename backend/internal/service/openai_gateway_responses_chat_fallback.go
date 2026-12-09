@@ -149,8 +149,8 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 			if errors.Is(err, errOpenAIRequestNotSent) {
 				return nil, clientErr
 			}
-			return newClientGoneOpenAIForwardResult(
-				c, account, body, originalModel, billingModel, upstreamModel, reasoningEffort, clientStream, startTime,
+			return newClientGoneOpenAIForwardResultForProtocol(
+				c, account, body, originalModel, billingModel, upstreamModel, reasoningEffort, clientStream, startTime, incompleteProtocolOpenAIResponses,
 			), clientErr
 		}
 		return nil, err
@@ -187,7 +187,7 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 
 	// Keep the client's Responses body: a request that ends without a usage report is
 	// billed for the input it really sent (see applyCompatIncompleteUsage).
-	stashCompatUpstreamRequestBody(c, account, body)
+	stashCompatUpstreamRequestBodyForProtocol(c, account, body, incompleteProtocolOpenAIResponses)
 	if clientStream {
 		ctx, releaseFallback := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			body = nil

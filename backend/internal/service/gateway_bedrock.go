@@ -159,13 +159,13 @@ func (s *GatewayService) forwardBedrock(
 	var nonBillableUpstreamError bool
 	if reqStream {
 		modelMaxOutputTokens := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, reqModel)
-		incompleteOutputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(body), modelMaxOutputTokens)
+		incompleteOutputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolAnthropic), modelMaxOutputTokens)
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if !IsStreamInputUsageObserved(ctx, c) && len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic, mappedModel, reqModel)
 				hasEstimatedInputTokens = true
 			}
 			body = nil

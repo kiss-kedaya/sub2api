@@ -168,6 +168,176 @@ func jsonForEachMemberSpan(b []byte, objStart, objEnd int, fn func(key string, v
 	}
 }
 
+// maxJSONFallbackDepth bounds container nesting before invoking recursive
+// gjson.ValidBytes so adversarial deeply nested JSON cannot overflow the stack.
+const maxJSONFallbackDepth = 1024
+
+// jsonDepthWithin iteratively verifies that JSON container nesting ('{' / '[')
+// in b stays balanced and never exceeds maxDepth.
+func jsonDepthWithin(b []byte, maxDepth int) bool {
+	if maxDepth <= 0 {
+		return false
+	}
+	s := jsonView(b)
+	depth := 0
+	for i := 0; i < len(b); {
+		switch b[i] {
+		case '"':
+			var ok bool
+			i, ok = jsonSkipStringNoEsc(s, i)
+			if !ok {
+				return false
+			}
+			continue
+		case '{', '[':
+			depth++
+			if depth > maxDepth {
+				return false
+			}
+		case '}', ']':
+			depth--
+			if depth < 0 {
+				return false
+			}
+		}
+		i++
+	}
+	return depth == 0
+}
+
+// jsonForEachMemberSpanAllowEscapes walks a JSON object at b[objStart:objEnd]
+// iteratively like jsonForEachMemberSpan, decoding RFC-8259 escaped keys
+// (e.g. \uXXXX) via gjson without recursive whole-document validation so deep
+// sibling containers cannot trigger stack overflow or zero out estimation.
+func jsonForEachMemberSpanAllowEscapes(b []byte, objStart, objEnd int, fn func(key string, valStart, valEnd, keyStart, keyEnd int) bool) bool {
+	if objStart < 0 || objEnd > len(b) || objEnd-objStart < 2 || b[objStart] != '{' || b[objEnd-1] != '}' {
+		return false
+	}
+	i := skipJSONWhitespace(b[:objEnd], objStart+1)
+	if i == objEnd-1 {
+		return true
+	}
+	s := jsonView(b)
+	for {
+		if i >= objEnd-1 || b[i] != '"' {
+			return false
+		}
+		keyStart := i
+		keyEnd, esc, ok := jsonSkipString(s, i)
+		if !ok || keyEnd >= objEnd {
+			return false
+		}
+		var key string
+		if esc {
+			rawKey := s[keyStart:keyEnd]
+			if !gjson.Valid(rawKey) {
+				return false
+			}
+			key = gjson.Parse(rawKey).String()
+		} else {
+			key = s[keyStart+1 : keyEnd-1]
+		}
+		i = skipJSONWhitespace(b[:objEnd], keyEnd)
+		if i >= objEnd-1 || b[i] != ':' {
+			return false
+		}
+		i = skipJSONWhitespace(b[:objEnd], i+1)
+		if i >= objEnd-1 {
+			return false
+		}
+		valStart := i
+		valEnd, ok := jsonSkipValueStrict(b, valStart)
+		if !ok || valEnd >= objEnd {
+			return false
+		}
+		if !fn(key, valStart, valEnd, keyStart, keyEnd) {
+			return true
+		}
+		i = skipJSONWhitespace(b[:objEnd], valEnd)
+		if i == objEnd-1 {
+			return true
+		}
+		if i >= objEnd-1 || b[i] != ',' {
+			return false
+		}
+		i = skipJSONWhitespace(b[:objEnd], i+1)
+	}
+}
+
+// jsonForEachMemberSpanFallback is the fallback counterpart to jsonForEachMemberSpan
+// when the fast zero-alloc walker returned false (e.g. RFC-8259 \uXXXX escaped keys).
+// It first tries the iterative escape-decoding walker (O(1) stack even with deeply
+// nested sibling values), and if that still fails falls back to depth-bounded gjson.
+// onReset (if non-nil) is invoked before the gjson retry so partial state from an
+// aborted iterative pass is discarded cleanly.
+func jsonForEachMemberSpanFallback(
+	b []byte,
+	objStart, objEnd int,
+	onReset func(),
+	fn func(key string, valStart, valEnd, keyStart, keyEnd int) bool,
+) bool {
+	if jsonForEachMemberSpanAllowEscapes(b, objStart, objEnd, fn) {
+		return true
+	}
+	if onReset != nil {
+		onReset()
+	}
+	if objStart < 0 || objEnd > len(b) || objEnd-objStart < 2 || b[objStart] != '{' || b[objEnd-1] != '}' {
+		return false
+	}
+	sub := b[objStart:objEnd]
+	if !jsonDepthWithin(sub, maxJSONFallbackDepth) || !gjson.ValidBytes(sub) {
+		return false
+	}
+	root := parseRawJSONView(sub)
+	if !root.IsObject() {
+		return false
+	}
+	root.ForEach(func(k, v gjson.Result) bool {
+		vs := objStart + v.Index
+		ve := vs + len(v.Raw)
+		ks := objStart + k.Index
+		ke := ks + len(k.Raw)
+		if vs < objStart || ve > objEnd || ve <= vs {
+			return true
+		}
+		if ks < objStart || ke > objEnd || ke <= ks {
+			ks, ke = objStart, objStart
+		}
+		return fn(k.Str, vs, ve, ks, ke)
+	})
+	return true
+}
+
+// jsonForEachElementSpanFallback is the depth-bounded gjson fallback counterpart
+// to jsonForEachElementSpan when the fast walker returns false.
+func jsonForEachElementSpanFallback(
+	b []byte,
+	arrStart, arrEnd int,
+	fn func(elemStart, elemEnd int) bool,
+) bool {
+	if arrStart < 0 || arrEnd > len(b) || arrEnd-arrStart < 2 || b[arrStart] != '[' || b[arrEnd-1] != ']' {
+		return false
+	}
+	sub := b[arrStart:arrEnd]
+	if !jsonDepthWithin(sub, maxJSONFallbackDepth) || !gjson.ValidBytes(sub) {
+		return false
+	}
+	root := parseRawJSONView(sub)
+	if !root.IsArray() {
+		return false
+	}
+	root.ForEach(func(_, v gjson.Result) bool {
+		es := arrStart + v.Index
+		ee := es + len(v.Raw)
+		if es < arrStart || ee > arrEnd || ee <= es {
+			return true
+		}
+		return fn(es, ee)
+	})
+	return true
+}
+
 // locateJSONInputArraySpan finds the top-level "input" array byte span [start, end)
 // in body, reusing RequestBodyTop when available and falling back to gjson when
 // keys are escaped or top-level framing is non-standard.

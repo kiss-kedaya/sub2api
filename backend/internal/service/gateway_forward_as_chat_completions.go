@@ -250,7 +250,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	estimate := anthropicEstimateSource{
 		account:   account,
 		body:      wireBody,
-		outputCap: resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(wireBody), resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)),
+		outputCap: resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(wireBody, incompleteProtocolAnthropic), resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)),
 		model:     originalModel,
 	}
 	var result *ForwardResult
@@ -259,7 +259,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(estimate.body) > 0 {
-				estimate.precomputedInputToks = estimateRequestInputTokens(estimate.body)
+				estimate.precomputedInputToks = estimateRequestInputTokensForProtocol(estimate.body, incompleteProtocolAnthropic, mappedModel, originalModel)
 				estimate.hasPrecomputed = true
 			}
 			estimate.body = nil

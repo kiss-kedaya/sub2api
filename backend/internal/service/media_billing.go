@@ -583,6 +583,48 @@ func (s *OpenAIGatewayService) hasEffectiveGroupVideoPriceFallback(ctx context.C
 	return resolved == nil || resolved.Source != PricingSourceGroup
 }
 
+// hasExplicitFreeGroupVideoPrice reports whether an effective (unshadowed) group
+// video price field was explicitly configured to 0 by the operator.
+func (s *OpenAIGatewayService) hasExplicitFreeGroupVideoPrice(ctx context.Context, billingModel string, apiKey *APIKey, resolution string) bool {
+	if !s.hasEffectiveGroupVideoPriceFallback(ctx, billingModel, apiKey, resolution) {
+		return false
+	}
+	price := apiKey.Group.GetVideoPriceForModel(billingModel, resolution)
+	return price != nil && *price == 0
+}
+
+// resolveStrictDurationTierFallback selects a deterministic non-refund billing
+// intent when an async video completed successfully with a duration that does not
+// exactly match any frozen tier on a StrictDurationTiers schedule. It prefers the
+// nearest valid positive-cost tier in snapshot.DurationUnits (breaking ties toward
+// the longer duration so midpoint completions cannot underbill) and falls back to
+// the frozen submission-time reserved unit when no positive tier is present.
+func resolveStrictDurationTierFallback(snapshot *grokVideoBillingSnapshot, actualSeconds int) (MediaBillingIntent, int, string) {
+	bestDur := 0
+	bestDist := 0
+	var bestIntent MediaBillingIntent
+	found := false
+	for dur, tierIntent := range snapshot.DurationUnits {
+		if tierIntent.Usage.TotalCost <= 0 && tierIntent.Usage.ActualCost <= 0 {
+			continue
+		}
+		dist := dur - actualSeconds
+		if dist < 0 {
+			dist = -dist
+		}
+		if !found || dist < bestDist || (dist == bestDist && dur > bestDur) {
+			found = true
+			bestDur = dur
+			bestDist = dist
+			bestIntent = tierIntent
+		}
+	}
+	if found {
+		return bestIntent, bestDur, "nearest_tier"
+	}
+	return snapshot.Unit, snapshot.Pending.VideoDurationSeconds, "frozen_reserved_unit"
+}
+
 func (s *OpenAIGatewayService) collectAsyncVideoTierDurations(ctx context.Context, billingModel string, apiKey *APIKey) []int {
 	seen := make(map[int]struct{})
 	if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
@@ -704,6 +746,9 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		if unit.Usage.BillingMode == nil || (!tokenBilled && *unit.Usage.BillingMode == string(BillingModeToken)) || (tokenBilled && *unit.Usage.BillingMode != string(BillingModeToken)) {
 			return nil, errors.New("asynchronous video requires duration or request pricing")
 		}
+		if unit.Usage.TotalCost <= 0 {
+			return nil, errors.New("asynchronous video price must be greater than zero")
+		}
 		factor := 1.0
 		// Ark's final completion tokens are unknown at submission, but freezing zero
 		// lets a $0.01 balance submit unlimited expensive jobs. Reserve a conservative
@@ -735,11 +780,13 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		if exact.Usage.BillingMode == nil || *exact.Usage.BillingMode == string(BillingModeToken) {
 			return nil, errors.New("asynchronous video requires duration or request pricing")
 		}
-		// A non-token Seedance card must actually carry a price for the requested
-		// video unless a BillingModeVideo card explicitly matched a configured free
-		// tier (0-priced duration_tier or 0-priced resolution tier with positive default).
-		explicitFreeExact := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, seconds, result.VideoWithAudio)
-		if pending.Provider == VideoProviderSeedance && exact.Usage.TotalCost <= 0 && !explicitFreeExact {
+		// Every non-token async video provider must carry a positive price for the
+		// requested video unless an operator explicitly configured a free tier
+		// (0-priced duration_tier, 0-priced resolution tier alongside a positive
+		// default, or an unshadowed group video price override set to 0).
+		explicitFreeExact := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, seconds, result.VideoWithAudio) ||
+			s.hasExplicitFreeGroupVideoPrice(ctx, billingModel, input.APIKey, result.VideoResolution)
+		if exact.Usage.TotalCost <= 0 && !explicitFreeExact {
 			return nil, errors.New("asynchronous video price must be greater than zero")
 		}
 
@@ -800,7 +847,11 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 				if err != nil {
 					return nil, err
 				}
-				durationUnits[d] = *tierIntent
+				if tierIntent.Usage.TotalCost > 0 || tierIntent.Usage.ActualCost > 0 ||
+					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, d, result.VideoWithAudio) ||
+					s.hasEffectiveGroupVideoPriceFallback(ctx, billingModel, input.APIKey, result.VideoResolution) {
+					durationUnits[d] = *tierIntent
+				}
 			}
 			if len(nonTierProbes) == 1 {
 				onlyNonTier := nonTierProbes[0]
@@ -1034,13 +1085,26 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 		} else if tierIntent, ok := snapshot.DurationUnits[seconds]; ok {
 			intent = scaleVideoMediaIntent(tierIntent, 1.0, seconds)
 		} else if snapshot.StrictDurationTiers {
-			// Release the hold deterministically so an unmatched completed duration
-			// on a narrow tier-only schedule neither mischarges the submitted tier
-			// nor leaves the reservation stuck across repeated polls/reconciliation.
-			if failErr := s.FailGrokVideoBillingJob(ctx, job); failErr != nil {
-				return failErr
-			}
-			return fmt.Errorf("no video duration tier configured for %ds (reservation released)", seconds)
+			// The video was already generated successfully upstream; never refund a
+			// completed video via FailGrokVideoBillingJob on a duration-tier mismatch.
+			// Settle deterministically at the nearest valid configured tier (falling
+			// back to the frozen submission-time reserved unit) and emit a structured
+			// audit warning for operator follow-up.
+			fallbackIntent, matchedTierSeconds, fallbackSource := resolveStrictDurationTierFallback(&snapshot, seconds)
+			logger.L().Warn("media_billing.strict_duration_tier_unmatched_fallback",
+				zap.String("component", "service.media_billing"),
+				zap.String("job_id", job.ID),
+				zap.String("upstream_task_id", job.UpstreamTaskID),
+				zap.String("provider", snapshot.Pending.Provider),
+				zap.String("model", snapshot.Pending.BillingModel),
+				zap.Int("submitted_duration_seconds", snapshot.Pending.VideoDurationSeconds),
+				zap.Int("actual_duration_seconds", seconds),
+				zap.Int("fallback_tier_seconds", matchedTierSeconds),
+				zap.String("fallback_source", fallbackSource),
+				zap.Float64("reserved_amount", job.ReservedAmount),
+				zap.Float64("settled_actual_cost", fallbackIntent.Usage.ActualCost),
+			)
+			intent = scaleVideoMediaIntent(fallbackIntent, 1.0, seconds)
 		} else {
 			factor := 1.0
 			if snapshot.PerSecond {

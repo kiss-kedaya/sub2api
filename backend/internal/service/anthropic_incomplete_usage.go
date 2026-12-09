@@ -188,7 +188,8 @@ func fillIncompleteAnthropicUsageWithCap(usage *ClaudeUsage, progress *anthropic
 		if rawOutput > 0 {
 			effectiveCap = outputCap
 			if effectiveCap <= 0 {
-				effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), 0)
+				modelMax := resolveModelMaxOutputTokens(nil, nil, extractJSONModelFromBody(requestBody))
+				effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, incompleteProtocolAnthropic), modelMax)
 			}
 			clamped, _ := clampIncompleteOutputTokens(rawOutput, effectiveCap)
 			if clamped > usage.OutputTokens {
@@ -200,7 +201,7 @@ func fillIncompleteAnthropicUsageWithCap(usage *ClaudeUsage, progress *anthropic
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 {
 		total := precomputedInputTokens
 		if !hasPrecomputed {
-			total = estimateRequestInputTokens(requestBody)
+			total = estimateRequestInputTokensForProtocol(requestBody, incompleteProtocolAnthropic)
 		}
 		if total > 0 {
 			split := splitAnthropicIncompleteInput(total)
@@ -301,7 +302,7 @@ type anthropicEstimateSource struct {
 func (e anthropicEstimateSource) fill(usage *ClaudeUsage, progress *anthropicStreamProgress, requestID string, clientDisconnect bool, cause error) {
 	outputCap := e.outputCap
 	if outputCap <= 0 {
-		outputCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(e.body), resolveModelMaxOutputTokens(nil, e.account, e.model))
+		outputCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(e.body, incompleteProtocolAnthropic), resolveModelMaxOutputTokens(nil, e.account, e.model))
 	}
 	outputTokens, rawOutput, effectiveCap, inputTokens := estimateIncompleteAnthropicUsageWithCap(usage, progress, e.body, e.precomputedInputToks, e.hasPrecomputed, outputCap, clientDisconnect)
 	accountID := int64(0)
@@ -549,7 +550,7 @@ func (u *anthropicUpstreamCall) close() {
 // billed when the body cannot be estimated. resp is the upstream response when
 // its headers already arrived.
 func anthropicClientGoneResult(account *Account, requestBody []byte, model, upstreamModel string, stream bool, startTime time.Time, resp *http.Response) *ForwardResult {
-	total := estimateRequestInputTokens(requestBody)
+	total := estimateRequestInputTokensForProtocol(requestBody, incompleteProtocolAnthropic, upstreamModel, model)
 	if total <= 0 {
 		return nil
 	}

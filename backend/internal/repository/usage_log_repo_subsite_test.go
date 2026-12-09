@@ -166,6 +166,21 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.NoError(t, err)
 		require.False(t, modelsCovered, "tenant-scoped UserSubsiteID model-stats request must bypass rollups")
 		require.Nil(t, models)
+
+		groups, groupsCovered, err := repo.GetGroupStatsWithRollups(context.Background(), rollupStart, rollupEnd, subsiteFilters)
+		require.NoError(t, err)
+		require.False(t, groupsCovered, "tenant-scoped UserSubsiteID group-stats request must bypass rollups")
+		require.Nil(t, groups)
+
+		subsiteOnlyGroups, subsiteOnlyCovered, err := repo.GetGroupStatsWithRollups(context.Background(), rollupStart, rollupEnd, usagestats.UsageLogFilters{UserSubsiteID: 77})
+		require.NoError(t, err)
+		require.False(t, subsiteOnlyCovered, "subsite-only group-stats request must bypass rollups")
+		require.Nil(t, subsiteOnlyGroups)
+
+		subsiteGroupOnly, subsiteGroupCovered, err := repo.GetGroupStatsWithRollups(context.Background(), rollupStart, rollupEnd, usagestats.UsageLogFilters{UserSubsiteID: 77, GroupID: 118})
+		require.NoError(t, err)
+		require.False(t, subsiteGroupCovered, "subsite+group group-stats request must bypass rollups")
+		require.Nil(t, subsiteGroupOnly)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -221,6 +236,43 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.Equal(t, "claude-sonnet-4-6", modelStats[0].Model)
 		require.Zero(t, modelStats[0].AccountCost)
 		require.Contains(t, captured.last(), "user_id = ANY($3)")
+		require.Contains(t, captured.last(), "0::double precision as account_cost")
+
+		// L4a: GetGroupStatsWithUsageFilters must bypass rollups, enforce UserSubsiteID
+		// (ANY($3) for subsite-wide scope, empty-subsite short-circuit, and EXISTS for
+		// user+subsite scope), and always omit platform account_cost for subsite callers.
+		repo.rollupReadEnabled.Store(true)
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
+			"group_id", "group_name", "requests", "total_tokens", "cost", "actual_cost", "account_cost",
+		}).AddRow(int64(5), "subsite-group", int64(3), int64(420), 0.12, 0.18, 0.0))
+
+		groupStats, err := repo.GetGroupStatsWithUsageFilters(context.Background(), start, end, subFilters)
+		require.NoError(t, err)
+		require.Len(t, groupStats, 1)
+		require.Equal(t, int64(5), groupStats[0].GroupID)
+		require.Equal(t, "subsite-group", groupStats[0].GroupName)
+		require.Zero(t, groupStats[0].AccountCost)
+		require.Contains(t, captured.last(), "ul.user_id = ANY($3)")
+		require.Contains(t, captured.last(), "0::double precision as account_cost")
+
+		// Empty subsite user list short-circuits without querying usage_logs.
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		emptySubFilters := usagestats.UsageLogFilters{UserSubsiteID: 99, StartTime: &start, EndTime: &end}
+		emptyGroups, err := repo.GetGroupStatsWithUsageFilters(context.Background(), start, end, emptySubFilters)
+		require.NoError(t, err)
+		require.Empty(t, emptyGroups)
+
+		// Specific UserID + UserSubsiteID uses EXISTS join and still omits account_cost even when OmitAccountCost=false.
+		userSubFilters := usagestats.UsageLogFilters{UserSubsiteID: 77, UserID: 10, StartTime: &start, EndTime: &end}
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
+			"group_id", "group_name", "requests", "total_tokens", "cost", "actual_cost", "account_cost",
+		}).AddRow(int64(5), "subsite-group", int64(1), int64(100), 0.04, 0.06, 0.0))
+		userGroups, err := repo.GetGroupStatsWithUsageFilters(context.Background(), start, end, userSubFilters)
+		require.NoError(t, err)
+		require.Len(t, userGroups, 1)
+		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = ul.user_id AND u.subsite_id = $3)")
+		require.Contains(t, captured.last(), "ul.user_id = $4")
 		require.Contains(t, captured.last(), "0::double precision as account_cost")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

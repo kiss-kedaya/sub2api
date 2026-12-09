@@ -182,13 +182,21 @@ func geminiUsageReported(usage *ClaudeUsage) bool {
 // takes the normal share and CacheReadInputTokens the cache share, flagged as an
 // estimate so a model without a cache price bills it at the input price.
 func fillIncompleteGeminiOutputWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap int) {
+	return fillIncompleteGeminiOutputWithCapForProtocol(usage, outputTokens, requestBody, outputCap, hasFinalOutput, incompleteProtocolAuto)
+}
+
+func fillIncompleteGeminiOutputWithCapForProtocol(usage *ClaudeUsage, outputTokens int, requestBody []byte, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap int) {
 	if usage == nil {
 		return 0, 0, 0
 	}
 	if usage.ImageOutputTokens == 0 && (outputTokens > 0 || (!hasFinalOutput && usage.OutputTokens > 0)) {
 		effectiveCap = outputCap
 		if effectiveCap <= 0 {
-			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), 0)
+			modelMax := resolveModelMaxOutputTokens(nil, nil, models...)
+			if modelMax <= 0 && len(requestBody) > 0 {
+				modelMax = resolveModelMaxOutputTokens(nil, nil, extractJSONModelFromBody(requestBody))
+			}
+			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, protocol), modelMax)
 		}
 		if !hasFinalOutput && usage.OutputTokens > effectiveCap {
 			rawOutput = usage.OutputTokens
@@ -210,14 +218,18 @@ func fillIncompleteGeminiOutputWithCap(usage *ClaudeUsage, outputTokens int, req
 }
 
 func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap, filledInput int) {
+	return fillIncompleteGeminiUsageWithCapForProtocol(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, incompleteProtocolAuto)
+}
+
+func fillIncompleteGeminiUsageWithCapForProtocol(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
 		return 0, 0, 0, 0
 	}
-	filledOutput, rawOutput, effectiveCap = fillIncompleteGeminiOutputWithCap(usage, outputTokens, requestBody, outputCap, hasFinalOutput)
+	filledOutput, rawOutput, effectiveCap = fillIncompleteGeminiOutputWithCapForProtocol(usage, outputTokens, requestBody, outputCap, hasFinalOutput, protocol, models...)
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 {
 		total := precomputedInputTokens
 		if !hasPrecomputed {
-			total = estimateRequestInputTokens(requestBody)
+			total = estimateRequestInputTokensForProtocol(requestBody, protocol, models...)
 		}
 		if total > 0 {
 			split := splitGeminiIncompleteInput(total)
@@ -235,15 +247,19 @@ func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requ
 // the same output cap as the disconnect path while omitting any input estimate.
 // Zero-output interruptions remain unbilled.
 func applyIncompleteGeminiOutputOnlyWithCap(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool, fallbackModels ...string) {
+	applyIncompleteGeminiOutputOnlyWithCapForProtocol(event, account, model, usage, outputTokens, requestBody, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAuto, fallbackModels...)
+}
+
+func applyIncompleteGeminiOutputOnlyWithCapForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
 	if usage == nil || outputTokens <= 0 {
 		return
 	}
 	if requestedMaxOutputTokens <= 0 && len(requestBody) > 0 {
-		requestedMaxOutputTokens = extractRequestedMaxOutputTokens(requestBody)
+		requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(requestBody, protocol)
 	}
 	models := append([]string{model}, fallbackModels...)
 	outputCap := resolveIncompleteOutputTokenCap(requestedMaxOutputTokens, resolveModelMaxOutputTokens(nil, account, models...))
-	filledOutput, rawOutput, effectiveCap := fillIncompleteGeminiOutputWithCap(usage, outputTokens, requestBody, outputCap, hasFinalOutput)
+	filledOutput, rawOutput, effectiveCap := fillIncompleteGeminiOutputWithCapForProtocol(usage, outputTokens, requestBody, outputCap, hasFinalOutput, protocol, models...)
 	logIncompleteGeminiUsageWithDisconnect(event, account, model, false, filledOutput, rawOutput, effectiveCap, 0)
 }
 
@@ -251,9 +267,13 @@ func applyIncompleteGeminiOutputOnlyWithCap(event string, account *Account, mode
 // or whose balance hold aborted after the upstream accepted it, and logs the estimate.
 // event names the log line.
 func applyIncompleteGeminiUsage(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool, fallbackModels ...string) {
+	applyIncompleteGeminiUsageForProtocol(event, account, model, usage, outputTokens, requestBody, hasFinalOutput, incompleteProtocolAuto, fallbackModels...)
+}
+
+func applyIncompleteGeminiUsageForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
 	models := append([]string{model}, fallbackModels...)
-	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), resolveModelMaxOutputTokens(nil, account, models...))
-	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCap(usage, outputTokens, requestBody, 0, false, outputCap, hasFinalOutput)
+	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, protocol), resolveModelMaxOutputTokens(nil, account, models...))
+	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCapForProtocol(usage, outputTokens, requestBody, 0, false, outputCap, hasFinalOutput, protocol, models...)
 	logIncompleteGeminiUsage(event, account, model, filledOutput, rawOutput, effectiveCap, filledInput)
 }
 
@@ -262,12 +282,16 @@ func applyIncompleteGeminiUsage(event string, account *Account, model string, us
 // precomputed input token estimate and requested output limit when requestBody was
 // released mid-stream), and logs the estimate. event names the log line.
 func applyIncompleteGeminiUsageWithCap(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, requestedMaxOutputTokens int, hasFinalOutput bool, fallbackModels ...string) {
+	applyIncompleteGeminiUsageWithCapForProtocol(event, account, model, usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAuto, fallbackModels...)
+}
+
+func applyIncompleteGeminiUsageWithCapForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, requestedMaxOutputTokens int, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
 	if requestedMaxOutputTokens <= 0 && len(requestBody) > 0 {
-		requestedMaxOutputTokens = extractRequestedMaxOutputTokens(requestBody)
+		requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(requestBody, protocol)
 	}
 	models := append([]string{model}, fallbackModels...)
 	outputCap := resolveIncompleteOutputTokenCap(requestedMaxOutputTokens, resolveModelMaxOutputTokens(nil, account, models...))
-	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCap(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput)
+	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCapForProtocol(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, protocol, models...)
 	logIncompleteGeminiUsage(event, account, model, filledOutput, rawOutput, effectiveCap, filledInput)
 }
 
@@ -382,8 +406,20 @@ func geminiClientGoneForwardResult(
 	stream bool,
 	startTime time.Time,
 ) *ForwardResult {
+	return geminiClientGoneForwardResultForProtocol(event, account, requestBody, originalModel, upstreamModel, stream, startTime, incompleteProtocolAuto)
+}
+
+func geminiClientGoneForwardResultForProtocol(
+	event string,
+	account *Account,
+	requestBody []byte,
+	originalModel, upstreamModel string,
+	stream bool,
+	startTime time.Time,
+	protocol incompleteRequestProtocol,
+) *ForwardResult {
 	var usage ClaudeUsage
-	applyIncompleteGeminiUsage(event, account, upstreamModel, &usage, 0, requestBody, false, originalModel)
+	applyIncompleteGeminiUsageForProtocol(event, account, upstreamModel, &usage, 0, requestBody, false, protocol, originalModel)
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 {
 		return nil
 	}

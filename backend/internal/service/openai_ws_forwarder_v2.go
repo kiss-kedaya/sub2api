@@ -388,7 +388,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	wsReleaseCtx, releaseWSBody := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 		if len(payload) > 0 {
 			if requestedMaxOutputTokens == 0 {
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(payload)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(payload, incompleteProtocolOpenAIResponses)
 			}
 			if !hasEstimatedInputTokens &&
 				usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
@@ -868,7 +868,7 @@ readLoop:
 					}
 					reqMaxOut := requestedMaxOutputTokens
 					if reqMaxOut <= 0 && len(payload) > 0 {
-						reqMaxOut = extractRequestedMaxOutputTokens(payload)
+						reqMaxOut = extractRequestedMaxOutputTokensForProtocol(payload, incompleteProtocolOpenAIResponses)
 					}
 					wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
 					applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput.Tokens(), payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
@@ -903,7 +903,7 @@ readLoop:
 		result.NonBillableUpstreamError = false
 		reqMaxOut := requestedMaxOutputTokens
 		if reqMaxOut <= 0 && len(payload) > 0 {
-			reqMaxOut = extractRequestedMaxOutputTokens(payload)
+			reqMaxOut = extractRequestedMaxOutputTokensForProtocol(payload, incompleteProtocolOpenAIResponses)
 		}
 		wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
 		applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput.Tokens(), payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{

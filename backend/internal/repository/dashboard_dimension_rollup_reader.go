@@ -964,7 +964,7 @@ func (r *usageLogRepository) GetGroupStatsWithRollups(ctx context.Context, start
 	if isGroupOnlyUsageRollupEligible(filters) {
 		return r.getSingleGroupStatsWithRollups(ctx, startTime, endTime, filters)
 	}
-	if filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil {
+	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil {
 		return nil, false, nil
 	}
 	userID := filters.UserID

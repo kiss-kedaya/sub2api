@@ -477,18 +477,25 @@ func TestGrokVideoDurableBilling_DurationTiersAndSeedanceSettlement(t *testing.T
 		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 10}))
 		require.InDelta(t, 100-0.40, repo.balance, 1e-8, "settlement at 10s must bill frozen 10s tier ($0.40), not 5s ($0.20)")
 
-		// Unmatched 8s completion on a strict tier-only card must release the hold and
-		// transition the job to MediaBillingFailed rather than mischarging 5s or sticking.
+		// Audit M3: unmatched 8s completion on a strict tier-only card when video
+		// succeeded MUST NEVER refund via FailGrokVideoBillingJob; settle using the
+		// nearest valid configured tier (10s = $0.40) and emit a structured Warn log.
+		sink, cleanupLog := captureStructuredLog(t)
+		defer cleanupLog()
 		jobUnmatched, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
 		require.NoError(t, err)
 		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, jobUnmatched, "task_seedance_8s_unmatched", pending))
 		storedUnmatched, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_seedance_8s_unmatched")
 		require.NoError(t, err)
-		require.ErrorContains(t, svc.SettleGrokVideoBillingJob(ctx, storedUnmatched, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}), "no video duration tier configured")
-		failedJob, err := repo.GetMediaBillingJobByID(ctx, jobUnmatched.ID)
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, storedUnmatched, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}))
+		settledJob, err := repo.GetMediaBillingJobByID(ctx, jobUnmatched.ID)
 		require.NoError(t, err)
-		require.Equal(t, MediaBillingFailed, failedJob.Status, "unmatched strict tier must transition to MediaBillingFailed")
-		require.InDelta(t, 100-0.40, repo.balance, 1e-8, "unmatched strict tier must refund its reservation hold")
+		require.Equal(t, MediaBillingDone, settledJob.Status, "completed video with unmatched strict tier must settle as MediaBillingDone, never refund")
+		require.InDelta(t, 100-0.40-0.40, repo.balance, 1e-8, "unmatched 8s must settle at nearest valid tier (10s=$0.40)")
+		require.True(t, sink.ContainsMessageAtLevel("media_billing.strict_duration_tier_unmatched_fallback", "warn"))
+		// Idempotent repeat settlement must not double-charge.
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, settledJob, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}))
+		require.InDelta(t, 100-0.40-0.40, repo.balance, 1e-8)
 	})
 
 	t.Run("explicitly free Seedance resolution tier passes admission and bills zero", func(t *testing.T) {
@@ -683,12 +690,18 @@ func TestGrokVideoDurableBilling_DurationTiersAndSeedanceSettlement(t *testing.T
 		require.NoError(t, err)
 		require.InDelta(t, 2.0, job.ReservedAmount, 1e-8)
 		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, "task_shadowed_group_8s", pending))
+		// Audit M3: shadowed group VideoPrice720P stays ignored, and unmatched 8s on
+		// a strict 6s-only card settles at the frozen/nearest 6s tier ($2.00) with a
+		// Warn log instead of refunding a completed video to $0.
+		sink, cleanupLog := captureStructuredLog(t)
+		defer cleanupLog()
 		stored, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_shadowed_group_8s")
 		require.NoError(t, err)
-		require.ErrorContains(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}), "no video duration tier configured")
-		failedJob, err := repo.GetMediaBillingJobByID(ctx, job.ID)
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}))
+		settledJob, err := repo.GetMediaBillingJobByID(ctx, job.ID)
 		require.NoError(t, err)
-		require.Equal(t, MediaBillingFailed, failedJob.Status)
-		require.InDelta(t, 100.0, repo.balance, 1e-8)
+		require.Equal(t, MediaBillingDone, settledJob.Status)
+		require.InDelta(t, 100.0-2.0, repo.balance, 1e-8)
+		require.True(t, sink.ContainsMessageAtLevel("media_billing.strict_duration_tier_unmatched_fallback", "warn"))
 	})
 }

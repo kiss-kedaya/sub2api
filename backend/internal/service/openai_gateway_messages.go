@@ -490,8 +490,8 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 					v := responsesReq.Reasoning.Effort
 					re = &v
 				}
-				return newClientGoneOpenAIForwardResult(
-					c, account, responsesBody, originalModel, billingModel, upstreamModel, re, clientStream, startTime,
+				return newClientGoneOpenAIForwardResultForProtocol(
+					c, account, responsesBody, originalModel, billingModel, upstreamModel, re, clientStream, startTime, incompleteProtocolOpenAIResponses,
 				), clientErr
 			}
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
@@ -586,14 +586,15 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 			reqReasoningEffort = &re
 		}
 		stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
-			RequestBody:     responsesBody,
-			OriginalModel:   originalModel,
-			BillingModel:    billingModel,
-			UpstreamModel:   upstreamModel,
-			Stream:          clientStream,
-			StartTime:       startTime,
-			ReasoningEffort: reqReasoningEffort,
-			ServiceTier:     resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, responsesBody)),
+			RequestBody:      responsesBody,
+			OriginalModel:    originalModel,
+			BillingModel:     billingModel,
+			UpstreamModel:    upstreamModel,
+			UpstreamEndpoint: openAIActualResponsesUpstreamEndpoint(c),
+			Stream:           clientStream,
+			StartTime:        startTime,
+			ReasoningEffort:  reqReasoningEffort,
+			ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, responsesBody)),
 		})
 		// Non-failover error: return Anthropic-formatted error to client
 		return s.handleAnthropicErrorResponse(resp, c, account, billingModel)
@@ -612,7 +613,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// Upstream is always streaming; choose response format based on client preference.
 	// Keep the body that went upstream: a request that ends without a usage report is
 	// billed for the input it really sent (see applyCompatIncompleteUsage).
-	stashCompatUpstreamRequestBody(c, account, responsesBody)
+	stashCompatUpstreamRequestBodyForProtocol(c, account, responsesBody, incompleteProtocolOpenAIResponses)
 	serviceTier := extractOpenAIServiceTierFromBody(c, responsesBody)
 	var result *OpenAIForwardResult
 	var handleErr error
@@ -1058,13 +1059,23 @@ type compatRequestStash struct {
 const compatUpstreamRequestBodyKey = "openai_compat_upstream_request_body"
 
 func stashCompatUpstreamRequestBody(c *gin.Context, account *Account, body []byte) {
+	stashCompatUpstreamRequestBodyForProtocol(c, account, body, incompleteProtocolAuto)
+}
+
+func stashCompatUpstreamRequestBodyForProtocol(c *gin.Context, account *Account, body []byte, protocol incompleteRequestProtocol) {
 	if c == nil {
 		return
 	}
+	var estimatedInput int
+	if protocol == incompleteProtocolOpenAIResponses {
+		estimatedInput, _ = estimateIncompleteResponsesInput(body)
+	} else {
+		estimatedInput = estimateRequestInputTokensForProtocol(body, protocol)
+	}
 	stash := compatRequestStash{
-		estimatedInputTokens:     estimateRequestInputTokens(body),
-		requestedMaxOutputTokens: extractRequestedMaxOutputTokens(body),
-		upstreamModel:            strings.Clone(strings.TrimSpace(gjson.GetBytes(body, "model").String())),
+		estimatedInputTokens:     estimatedInput,
+		requestedMaxOutputTokens: extractRequestedMaxOutputTokensForProtocol(body, protocol),
+		upstreamModel:            strings.Clone(extractJSONModelFromBody(body)),
 	}
 	if account != nil {
 		stash.accountID = account.ID

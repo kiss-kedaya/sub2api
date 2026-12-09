@@ -382,8 +382,8 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 				v := requestedReasoningEffort
 				re = &v
 			}
-			return newClientGoneOpenAIForwardResult(
-				c, account, responsesBody, originalModel, billingModel, upstreamModel, re, clientStream, startTime,
+			return newClientGoneOpenAIForwardResultForProtocol(
+				c, account, responsesBody, originalModel, billingModel, upstreamModel, re, clientStream, startTime, incompleteProtocolOpenAIResponses,
 			), clientErr
 		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
@@ -434,14 +434,15 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			reqReasoningEffort = &re
 		}
 		stashDeepSeekSafetyRequestMeta(c, deepSeekSafetyRequestMeta{
-			RequestBody:     responsesBody,
-			OriginalModel:   originalModel,
-			BillingModel:    billingModel,
-			UpstreamModel:   upstreamModel,
-			Stream:          clientStream,
-			StartTime:       startTime,
-			ReasoningEffort: reqReasoningEffort,
-			ServiceTier:     resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, responsesBody)),
+			RequestBody:      responsesBody,
+			OriginalModel:    originalModel,
+			BillingModel:     billingModel,
+			UpstreamModel:    upstreamModel,
+			UpstreamEndpoint: openAIActualResponsesUpstreamEndpoint(c),
+			Stream:           clientStream,
+			StartTime:        startTime,
+			ReasoningEffort:  reqReasoningEffort,
+			ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, responsesBody)),
 		})
 		return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
 	}
@@ -449,7 +450,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	// 9. Handle normal response
 	// Keep the body that went upstream: a request that ends without a usage report is
 	// billed for the input it really sent (see applyCompatIncompleteUsage).
-	stashCompatUpstreamRequestBody(c, account, responsesBody)
+	stashCompatUpstreamRequestBodyForProtocol(c, account, responsesBody, incompleteProtocolOpenAIResponses)
 	serviceTier := extractOpenAIServiceTierFromBody(c, responsesBody)
 	// responsesBody is no longer referenced below (and not captured by releaseCC),
 	// so Go's liveness analysis releases it before streaming/buffered handling.

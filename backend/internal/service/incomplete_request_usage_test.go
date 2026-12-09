@@ -251,7 +251,11 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 		require.Greater(t, estimateRequestInputTokens(richInput), estimateRequestInputTokens(emptyInput)+8)
 	})
 
-	t.Run("large_16MiB_cap_hit_skips_charge_and_counts", func(t *testing.T) {
+	t.Run("large_16MiB_cap_hit_bills_bounded_fallback_and_counts", func(t *testing.T) {
+		// Audit C2 (reversing PR #980 zero-on-cap-hit regression): accepted/forwarded
+		// requests whose fast input estimate hits the 2M cap must still log Warn and
+		// increment gateway.input_estimate_hit_cap, but bill a safe bounded fallback
+		// (model max input limit or 200k default) instead of returning 0 (free-ride).
 		for _, tc := range []struct {
 			name string
 			body []byte
@@ -272,7 +276,8 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				require.Greater(t, len(tc.body), 15<<20)
 				before := GatewayInputEstimateHitCapTotal()
-				require.Zero(t, estimateRequestInputTokens(tc.body), "hitting hard cap must skip billing instead of charging 2,000,000")
+				got := estimateRequestInputTokens(tc.body)
+				require.Equal(t, defaultIncompleteInputCapFallback, got, "hitting hard cap must bill bounded fallback instead of returning 0")
 				require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
 			})
 		}
@@ -895,39 +900,43 @@ func makeWrappedBase64(seed int64, rawBytes, lineWidth int, sep string) string {
 	return sb.String()
 }
 
-func TestEstimateRequestInputTokens_CapHitSkipsChargeLogsAndCounts(t *testing.T) {
+func TestEstimateRequestInputTokens_CapHitBillsBoundedFallbackLogsAndCounts(t *testing.T) {
 	sink, cleanup := captureStructuredLog(t)
 	defer cleanup()
 
 	startTotal := GatewayInputEstimateHitCapTotal()
 
 	// Direct clampIncompleteInputTokens boundaries.
+	// Audit C2: hitting >= maxIncompleteInputTokens must NEVER return 0 (which
+	// allowed oversized or crafted requests to free-ride 499 / safety-block billing);
+	// instead it emits Warn + increments hit-cap metric and returns the safe bounded
+	// fallback (model physical max input limit when known, else defaultIncompleteInputCapFallback).
 	require.Zero(t, clampIncompleteInputTokens(-10))
 	require.Zero(t, clampIncompleteInputTokens(0))
 	require.Equal(t, maxIncompleteInputTokens-1, clampIncompleteInputTokens(maxIncompleteInputTokens-1))
 	require.Equal(t, startTotal, GatewayInputEstimateHitCapTotal())
 
-	require.Zero(t, clampIncompleteInputTokens(maxIncompleteInputTokens))
-	require.Zero(t, clampIncompleteInputTokens(12_319_222))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokens(maxIncompleteInputTokens))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokens(12_319_222))
 	require.Equal(t, startTotal+2, GatewayInputEstimateHitCapTotal())
 	require.Equal(t, startTotal+2, SnapshotIncompleteInputEstimateMetrics().GatewayInputEstimateHitCapTotal)
 	require.True(t, sink.ContainsMessageAtLevel("gateway.input_estimate_hit_cap", "warn"))
 	require.True(t, sink.ContainsFieldValue("metric", "gateway.input_estimate_hit_cap"))
 
 	// OpenAI Responses cap-hitting body via estimateIncompleteResponsesInput must
-	// skip charging AND increment the counter exactly once (no double scan/count).
+	// return bounded fallback AND increment the counter exactly once (no double scan/count).
 	oversizedResponses := []byte(`{"model":"gpt-5.4","stream":true,"input":"` + strings.Repeat("token ", 2_800_000) + `"}`)
 	before := GatewayInputEstimateHitCapTotal()
 	gotResp, err := estimateIncompleteResponsesInput(oversizedResponses)
 	require.NoError(t, err)
-	require.Zero(t, gotResp)
+	require.Equal(t, defaultIncompleteInputCapFallback, gotResp)
 	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal(), "estimateIncompleteResponsesInput must not double-count cap hits")
 
 	var openAIUsage OpenAIUsage
 	_, _, _, filledOpenAI := fillIncompleteStreamUsageWithCap(&openAIUsage, 0, oversizedResponses, 0, false, 0, false)
-	require.Zero(t, filledOpenAI)
-	require.Zero(t, openAIUsage.InputTokens)
-	require.Zero(t, openAIUsage.CacheReadInputTokens)
+	require.Equal(t, defaultIncompleteInputCapFallback, filledOpenAI)
+	require.Equal(t, defaultIncompleteInputCapFallback, openAIUsage.InputTokens)
+	require.True(t, openAIUsage.CacheReadEstimated)
 
 	// Anthropic / Chat Completions cap-hitting body (also with a smuggled tiny
 	// Gemini "contents" field that must NOT mask the cap hit).
@@ -935,9 +944,8 @@ func TestEstimateRequestInputTokens_CapHitSkipsChargeLogsAndCounts(t *testing.T)
 	before = GatewayInputEstimateHitCapTotal()
 	var claudeUsage ClaudeUsage
 	_, _, _, filledClaude := fillIncompleteAnthropicUsageWithCap(&claudeUsage, nil, oversizedAnthropic, 0, false, 0)
-	require.Zero(t, filledClaude)
-	require.Zero(t, claudeUsage.InputTokens)
-	require.Zero(t, claudeUsage.CacheReadInputTokens)
+	require.Equal(t, defaultIncompleteInputCapFallback, filledClaude)
+	require.Equal(t, defaultIncompleteInputCapFallback, claudeUsage.InputTokens+claudeUsage.CacheReadInputTokens)
 	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
 
 	// Gemini cap-hitting body.
@@ -945,9 +953,8 @@ func TestEstimateRequestInputTokens_CapHitSkipsChargeLogsAndCounts(t *testing.T)
 	before = GatewayInputEstimateHitCapTotal()
 	var geminiUsage ClaudeUsage
 	_, _, _, filledGemini := fillIncompleteGeminiUsageWithCap(&geminiUsage, 0, oversizedGemini, 0, false, 0, false)
-	require.Zero(t, filledGemini)
-	require.Zero(t, geminiUsage.InputTokens)
-	require.Zero(t, geminiUsage.CacheReadInputTokens)
+	require.Equal(t, defaultIncompleteInputCapFallback, filledGemini)
+	require.Equal(t, defaultIncompleteInputCapFallback, geminiUsage.InputTokens+geminiUsage.CacheReadInputTokens)
 	require.Equal(t, before+1, GatewayInputEstimateHitCapTotal())
 }
 

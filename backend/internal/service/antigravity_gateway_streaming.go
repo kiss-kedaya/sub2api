@@ -168,7 +168,11 @@ func preserveAntigravityMeteredOutput(usage *ClaudeUsage, outputTokens int, requ
 	if reqMax <= 0 {
 		reqMax = extractRequestedMaxOutputTokens(requestBody)
 	}
-	effectiveCap := resolveIncompleteOutputTokenCap(reqMax, 0)
+	modelMax := 0
+	if len(requestBody) > 0 {
+		modelMax = resolveModelMaxOutputTokens(nil, nil, extractJSONModelFromBody(requestBody))
+	}
+	effectiveCap := resolveIncompleteOutputTokenCap(reqMax, modelMax)
 	clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
 	if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
 		usage.OutputTokens = clamped

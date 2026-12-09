@@ -128,12 +128,14 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 }
 
 func TestClampIncompleteInputTokens(t *testing.T) {
+	// Audit C2: hitting the 2M cap must bill the safe bounded fallback instead of
+	// returning 0 (which previously let oversized/crafted inputs free-ride 499 billing).
 	before := GatewayInputEstimateHitCapTotal()
 	require.Equal(t, 0, clampIncompleteInputTokens(0))
 	require.Equal(t, 1_700_000, clampIncompleteInputTokens(1_700_000))
 	require.Equal(t, before, GatewayInputEstimateHitCapTotal())
-	require.Equal(t, 0, clampIncompleteInputTokens(maxIncompleteInputTokens))
-	require.Equal(t, 0, clampIncompleteInputTokens(12_319_222))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokens(maxIncompleteInputTokens))
+	require.Equal(t, defaultIncompleteInputCapFallback, clampIncompleteInputTokens(12_319_222))
 	require.Equal(t, before+2, GatewayInputEstimateHitCapTotal())
 }
 
