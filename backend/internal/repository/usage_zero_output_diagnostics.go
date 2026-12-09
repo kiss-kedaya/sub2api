@@ -306,8 +306,8 @@ func (r *usageLogRepository) GetZeroOutputDiagnosticByUsageLogID(ctx context.Con
 	}
 
 	diag, err := r.queryZeroOutputDiag(ctx,
-		`SELECT `+zeroOutputDiagSelectColumns+` FROM usage_zero_output_diagnostics WHERE usage_log_id = $1 ORDER BY id DESC LIMIT 1`,
-		usageLogID,
+		`SELECT `+zeroOutputDiagSelectColumns+` FROM usage_zero_output_diagnostics WHERE usage_log_id = $1 AND created_at >= NOW() - ($2 * INTERVAL '1 day') ORDER BY id DESC LIMIT 1`,
+		usageLogID, zeroOutputDiagRetentionDays,
 	)
 	if err == nil {
 		return diag, nil
@@ -355,8 +355,8 @@ func (r *usageLogRepository) GetZeroOutputDiagnosticByUsageLogID(ctx context.Con
 
 	if requestID != "" {
 		diag, err = r.queryZeroOutputDiag(ctx,
-			`SELECT `+zeroOutputDiagSelectColumns+` FROM usage_zero_output_diagnostics WHERE request_id = $1 AND created_at >= $2 AND created_at <= $3 ORDER BY id DESC LIMIT 1`,
-			requestID, winStart, winEnd,
+			`SELECT `+zeroOutputDiagSelectColumns+` FROM usage_zero_output_diagnostics WHERE request_id = $1 AND created_at >= $2 AND created_at <= $3 AND created_at >= NOW() - ($4 * INTERVAL '1 day') ORDER BY id DESC LIMIT 1`,
+			requestID, winStart, winEnd, zeroOutputDiagRetentionDays,
 		)
 		if err == nil {
 			return diag, nil
@@ -368,8 +368,8 @@ func (r *usageLogRepository) GetZeroOutputDiagnosticByUsageLogID(ctx context.Con
 
 	if clientRequestID != "" && !isWebSocketTurn {
 		diag, err = r.queryZeroOutputDiag(ctx,
-			`SELECT `+zeroOutputDiagSelectColumns+` FROM usage_zero_output_diagnostics WHERE client_request_id = $1 AND created_at >= $2 AND created_at <= $3 ORDER BY id DESC LIMIT 1`,
-			clientRequestID, winStart, winEnd,
+			`SELECT `+zeroOutputDiagSelectColumns+` FROM usage_zero_output_diagnostics WHERE client_request_id = $1 AND created_at >= $2 AND created_at <= $3 AND created_at >= NOW() - ($4 * INTERVAL '1 day') ORDER BY id DESC LIMIT 1`,
+			clientRequestID, winStart, winEnd, zeroOutputDiagRetentionDays,
 		)
 		if err == nil {
 			return diag, nil

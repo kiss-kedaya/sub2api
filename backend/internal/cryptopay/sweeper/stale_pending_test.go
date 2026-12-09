@@ -188,6 +188,8 @@ func TestStaleSweepFreeNonceKeepsJobOnRecoverableRejection(t *testing.T) {
 		"mempool is full",
 		"transaction pool is full",
 		"insufficient funds for gas * price + value",
+		"max fee per gas less than block base fee",
+		"transaction underpriced",
 	} {
 		t.Run(msg, func(t *testing.T) {
 			e, mock, chain, entry := setupExecutor(t)

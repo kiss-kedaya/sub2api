@@ -155,10 +155,10 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 				// Unreadable chain: leave the record untouched.
 				return false, nil
 			}
-			if isRecoverableRejection(sendErr) {
-				// Pool capacity exhaustion and balance shortfalls are recoverable
-				// (once mempool clears or gas arrives, the same signed tx can still
-				// mine); never treat them as permanent un-admissibility.
+			if !isPermanentRejection(sendErr) {
+				// Only provably permanent tx-level rejections may release a free
+				// nonce. Fee/base-fee, balance, and mempool-capacity rejections
+				// are recoverable and must stay reserved for retry.
 				allRejectedKnown = false
 			}
 		} else {
@@ -208,15 +208,32 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	return false, nil
 }
 
-func isRecoverableRejection(err error) bool {
+// isPermanentRejection allowlists only provably permanent, un-admissible
+// transaction rejections for exact signed bytes. Fee/gas-price ("fee cap",
+// "base fee", "underpriced"), balance ("insufficient funds"), and mempool
+// capacity ("txpool"/"mempool"/"pool is full") errors are intentionally
+// excluded so recoverable transactions stay reserved for retry.
+func isPermanentRejection(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "txpool is full") ||
-		strings.Contains(msg, "mempool is full") ||
-		strings.Contains(msg, "transaction pool is full") ||
-		strings.Contains(msg, "insufficient funds")
+	for _, needle := range []string{
+		"intrinsic gas",
+		"nonce too low",
+		"invalid sender",
+		"invalid signature",
+		"chain id",
+		"rlp",
+		"oversized data",
+		"exceeds block gas limit",
+		"gas limit",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Executor) markStaleReleased(ctx context.Context, j *sweepJob, gas bool, reason string) error {

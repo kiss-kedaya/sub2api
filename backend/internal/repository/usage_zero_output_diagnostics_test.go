@@ -30,8 +30,8 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1`).
-			WithArgs(int64(613074372)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1 AND created_at >= NOW\(\) - \(\$2 \* INTERVAL '1 day'\)`).
+			WithArgs(int64(613074372), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns).AddRow(
 				int64(1), int64(613074372), "req-1", "cli-1", int64(34787), int64(119),
 				"gpt-6.2-sol", "openai", "pre_header_client_cancel", true, 0, "",
@@ -53,15 +53,15 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1`).
-			WithArgs(int64(613074197)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1 AND created_at >= NOW\(\) - \(\$2 \* INTERVAL '1 day'\)`).
+			WithArgs(int64(613074197), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
 		mock.ExpectQuery(`FROM usage_logs WHERE id = \$1`).
 			WithArgs(int64(613074197)).
 			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at", "request_type", "openai_ws_mode"}).
 				AddRow("client:abc-123", "abc-123", now, int16(service.RequestTypeStream), false))
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1 AND created_at >= \$2 AND created_at <= \$3`).
-			WithArgs("client:abc-123", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1 AND created_at >= \$2 AND created_at <= \$3 AND created_at >= NOW\(\) - \(\$4 \* INTERVAL '1 day'\)`).
+			WithArgs("client:abc-123", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns).AddRow(
 				int64(2), int64(0), "client:abc-123", "abc-123", int64(34787), int64(119),
 				"gpt-6.2-sol", "openai", "upstream_zero_output", true, 200, "up-id-7",
@@ -83,18 +83,18 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1`).
-			WithArgs(int64(700)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1 AND created_at >= NOW\(\) - \(\$2 \* INTERVAL '1 day'\)`).
+			WithArgs(int64(700), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
 		mock.ExpectQuery(`FROM usage_logs WHERE id = \$1`).
 			WithArgs(int64(700)).
 			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at", "request_type", "openai_ws_mode"}).
 				AddRow("req-700", "cli-700", now, int16(service.RequestTypeStream), false))
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1`).
-			WithArgs("req-700", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1 AND created_at >= \$2 AND created_at <= \$3 AND created_at >= NOW\(\) - \(\$4 \* INTERVAL '1 day'\)`).
+			WithArgs("req-700", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE client_request_id = \$1`).
-			WithArgs("cli-700", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE client_request_id = \$1 AND created_at >= \$2 AND created_at <= \$3 AND created_at >= NOW\(\) - \(\$4 \* INTERVAL '1 day'\)`).
+			WithArgs("cli-700", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns).AddRow(
 				int64(3), int64(0), "other-req", "cli-700", int64(1), int64(2),
 				"gpt-6.2-sol", "openai", "post_header_client_cancel", true, 200, "up-700",
@@ -114,15 +114,15 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1`).
-			WithArgs(int64(801)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE usage_log_id = \$1 AND created_at >= NOW\(\) - \(\$2 \* INTERVAL '1 day'\)`).
+			WithArgs(int64(801), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
 		mock.ExpectQuery(`FROM usage_logs WHERE id = \$1`).
 			WithArgs(int64(801)).
 			WillReturnRows(sqlmock.NewRows([]string{"request_id", "client_request_id", "created_at", "request_type", "openai_ws_mode"}).
 				AddRow("ws-turn-2", "shared-ws-client-id", now, int16(service.RequestTypeWSV2), true))
-		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1`).
-			WithArgs("ws-turn-2", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow)).
+		mock.ExpectQuery(`FROM usage_zero_output_diagnostics WHERE request_id = \$1 AND created_at >= \$2 AND created_at <= \$3 AND created_at >= NOW\(\) - \(\$4 \* INTERVAL '1 day'\)`).
+			WithArgs("ws-turn-2", now.Add(-zeroOutputDiagFallbackWindow), now.Add(zeroOutputDiagFallbackWindow), zeroOutputDiagRetentionDays).
 			WillReturnRows(sqlmock.NewRows(zeroOutputDiagColumns))
 		// No client_request_id query may be issued for WebSocket rows.
 

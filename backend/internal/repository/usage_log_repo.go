@@ -199,6 +199,11 @@ type usageLogRepository struct {
 func NewUsageLogRepository(client *dbent.Client, sqlDB *sql.DB, rdb *redis.Client, cfg *config.Config) service.UsageLogRepository {
 	repo := newUsageLogRepositoryWithSQL(client, sqlDB)
 	repo.statsCache = newUsageStatsCache(rdb, cfg)
+	if client != nil && sqlDB != nil {
+		// Start diagnostic retention loop on production startup so 3-day pruning
+		// runs reliably even in low-write or read-heavy instances.
+		repo.startConnectionWriter()
+	}
 	return repo
 }
 

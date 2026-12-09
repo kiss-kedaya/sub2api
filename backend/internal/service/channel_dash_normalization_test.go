@@ -3,6 +3,7 @@
 package service
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -235,5 +236,16 @@ func TestChannelModelPricingUnicodeDashNormalization(t *testing.T) {
 		probeTP, _ := decodeModelTimePricingWithConflictsFromMap(probeData["model_time_pricing"])
 		require.Contains(t, probeTP, "qwen3.8-*")
 		require.NotContains(t, probeTP, asciiModel)
+
+		// Conflicts beyond maxBillingInfoModelTimePricingEntries (100) must still be detected and returned.
+		overCap := make(map[string]*ChannelTimePricing, maxBillingInfoModelTimePricingEntries+5)
+		for i := 0; i < maxBillingInfoModelTimePricingEntries+2; i++ {
+			overCap[fmt.Sprintf("aaa-model-%03d", i)] = schedA
+		}
+		overCap["zzz-late-conflict"] = schedA
+		overCap["zzz\u2011late\u2011conflict"] = schedB
+		cappedOut, overCapAmb := sanitizeUpstreamModelTimePricingWithConflicts(overCap)
+		require.Len(t, cappedOut, maxBillingInfoModelTimePricingEntries)
+		require.Equal(t, []string{"zzz-late-conflict"}, overCapAmb)
 	})
 }

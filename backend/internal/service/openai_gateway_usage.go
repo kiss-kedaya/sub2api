@@ -776,7 +776,6 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		observeSmallUsage(ctx, usageLog, account, errSmallSimpleMode, false)
 		if !nonBillableUpstreamError {
 			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
-			recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, result.UpstreamTerminalEvent, hasNonTokenOutput, nonBillableUpstreamError)
 			recordTeamUsageDailyBestEffort(ctx, s.teamUsageRecorder, usageLog)
 		}
 		logger.LegacyPrintf("service.openai_gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
@@ -819,7 +818,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		s.usageLogRepo,
 		"service.openai_gateway",
 	)
-	recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, result.UpstreamTerminalEvent, hasNonTokenOutput, nonBillableUpstreamError)
+	if shouldRecordZeroOutputDiagnosticAfterBilling(billingErr) {
+		recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, result.UpstreamTerminalEvent, hasNonTokenOutput, nonBillableUpstreamError)
+	}
 	return billingErr
 }
 

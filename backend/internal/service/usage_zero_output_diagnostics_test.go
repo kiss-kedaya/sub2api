@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -272,4 +273,10 @@ func TestNewClientGoneOpenAIForwardResultWithPartialPreservesUpstreamHeaders(t *
 	require.NotNil(t, res)
 	require.Empty(t, res.RequestID, "client-gone must not overwrite RequestID with untrusted upstream header values")
 	require.Equal(t, hdr, res.UpstreamHeaders)
+}
+
+func TestShouldRecordZeroOutputDiagnosticAfterBilling(t *testing.T) {
+	require.True(t, shouldRecordZeroOutputDiagnosticAfterBilling(nil))
+	require.True(t, shouldRecordZeroOutputDiagnosticAfterBilling(errUsageBillingAmbiguousCommitDuplicate))
+	require.False(t, shouldRecordZeroOutputDiagnosticAfterBilling(errors.New("billing commit failed")))
 }

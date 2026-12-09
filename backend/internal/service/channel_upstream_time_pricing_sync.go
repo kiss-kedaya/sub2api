@@ -769,7 +769,11 @@ func sanitizeUpstreamModelTimePricingWithConflicts(raw map[string]*ChannelTimePr
 	}
 	sort.Strings(keys)
 
-	out := make(map[string]*ChannelTimePricing)
+	// Detect signatures and conflicts across ALL valid normalized keys BEFORE
+	// applying the 100-entry cap on returned schedules so >100 entries can never
+	// hide an exact-model conflict behind a wildcard.
+	validAll := make(map[string]*ChannelTimePricing)
+	validOrder := make([]string, 0, len(keys))
 	sigs := make(map[string]string)
 	chosenKey := make(map[string]string)
 	ambiguous := make(map[string]struct{})
@@ -782,10 +786,6 @@ func sanitizeUpstreamModelTimePricingWithConflicts(raw map[string]*ChannelTimePr
 		if _, isAmb := ambiguous[norm]; isAmb {
 			continue
 		}
-		_, alreadyChosen := chosenKey[norm]
-		if !alreadyChosen && len(out) >= maxBillingInfoModelTimePricingEntries {
-			continue
-		}
 		tp := normalizeAndValidateChannelTimePricing(raw[k])
 		if tp == nil {
 			continue
@@ -794,14 +794,24 @@ func sanitizeUpstreamModelTimePricingWithConflicts(raw map[string]*ChannelTimePr
 		if prevSig, exists := sigs[norm]; exists {
 			if prevSig != sig {
 				ambiguous[norm] = struct{}{}
-				delete(out, chosenKey[norm])
+				delete(validAll, chosenKey[norm])
 				delete(chosenKey, norm)
 			}
 			continue
 		}
 		sigs[norm] = sig
 		chosenKey[norm] = model
-		out[model] = tp
+		validAll[model] = tp
+		validOrder = append(validOrder, model)
+	}
+	out := make(map[string]*ChannelTimePricing, min(len(validAll), maxBillingInfoModelTimePricingEntries))
+	for _, model := range validOrder {
+		if len(out) >= maxBillingInfoModelTimePricingEntries {
+			break
+		}
+		if tp, ok := validAll[model]; ok {
+			out[model] = tp
+		}
 	}
 	var ambiguousNames []string
 	if len(ambiguous) > 0 {

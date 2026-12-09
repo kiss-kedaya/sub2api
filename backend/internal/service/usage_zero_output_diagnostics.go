@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -125,6 +126,13 @@ func isExcludedZeroOutputDiagnosticModel(model string) bool {
 		return true
 	}
 	return false
+}
+
+// shouldRecordZeroOutputDiagnosticAfterBilling returns true only when billing
+// succeeded or the charge already committed on an earlier attempt before a
+// transient disconnect. Unbilled failures must not persist upstream bodies.
+func shouldRecordZeroOutputDiagnosticAfterBilling(billingErr error) bool {
+	return billingErr == nil || errors.Is(billingErr, errUsageBillingAmbiguousCommitDuplicate)
 }
 
 func classifyZeroOutputPhase(usageLog *UsageLog, snap *zerooutputdiag.Snapshot, clientDisconnect bool, upstreamTerminalEvent string) string {
