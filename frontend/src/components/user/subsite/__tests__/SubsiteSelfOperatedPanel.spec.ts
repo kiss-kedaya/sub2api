@@ -175,7 +175,11 @@ function mountPanel() {
           emits: ['update:modelValue'],
           template: '<input :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />',
         },
-        Select: { template: '<div />' },
+        Select: {
+          props: ['modelValue', 'options', 'disabled'],
+          emits: ['update:modelValue'],
+          template: '<div />',
+        },
         PlatformTypeBadge: { template: '<span />' },
         EmptyState: { template: '<div />' },
         LoadingSpinner: { template: '<div />' },
@@ -772,6 +776,63 @@ describe('SubsiteSelfOperatedPanel', () => {
       expect.objectContaining({
         name: 'Self Op Group',
         description: '',
+      }),
+    )
+
+    wrapper.unmount()
+  })
+
+  it('creates self-operated group with Chinese name and image generation config without breaking IME spaces', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8199,
+      name: '「自营」中文 生图分组',
+      platform: 'gemini',
+      rate_multiplier: 1.5,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      allow_image_generation: true,
+      allow_batch_image_generation: true,
+      image_rate_independent: true,
+      image_rate_multiplier: 2.2,
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+
+    const nameInput = wrapper.get('[data-testid="self-operated-group-name-input"]')
+    // Trailing space during Chinese IME composition is preserved in the live input (trimmed only on submit)
+    await nameInput.setValue('「自营」中文 生图分组 ')
+    expect((nameInput.element as HTMLInputElement).value).toBe('「自营」中文 生图分组 ')
+
+    wrapper.getComponent('[data-testid="self-operated-group-platform-select"]').vm.$emit('update:modelValue', 'gemini')
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-group-rate-input"]').setValue('1.5')
+    await wrapper.get('[data-testid="self-operated-group-allow-image-switch"]').trigger('click')
+    await wrapper.get('[data-testid="self-operated-group-allow-batch-image-switch"]').trigger('click')
+    await wrapper.get('[data-testid="self-operated-group-image-rate-independent-switch"]').trigger('click')
+    await wrapper.get('[data-testid="self-operated-group-image-rate-multiplier-input"]').setValue('2.2')
+
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: '「自营」中文 生图分组',
+        platform: 'gemini',
+        rate_multiplier: 1.5,
+        allow_image_generation: true,
+        allow_batch_image_generation: true,
+        image_rate_independent: true,
+        image_rate_multiplier: 2.2,
       }),
     )
 

@@ -247,7 +247,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 	}
 	// 与 ListModels 使用同一鉴权谓词（AllowBatchImageGeneration + Platform==Gemini），
 	// 避免两个入口校验口径不一致留下防御纵深缺口。
-	if err := s.ensureGroupAllowsBatchImage(ctx, owner.GroupID); err != nil {
+	if err := s.ensureGroupAllowsBatchImage(ctx, owner); err != nil {
 		return nil, err
 	}
 	requestHash := HashBatchImageSubmitRequest(normalized)
@@ -782,7 +782,7 @@ func (s *BatchImagePublicService) ListModels(ctx context.Context, owner BatchIma
 	if s.Pricing == nil {
 		return nil, ErrBatchImageSettlementPricingMissing
 	}
-	if err := s.ensureGroupAllowsBatchImage(ctx, owner.GroupID); err != nil {
+	if err := s.ensureGroupAllowsBatchImage(ctx, owner); err != nil {
 		return nil, err
 	}
 
@@ -1139,14 +1139,31 @@ func (s *BatchImagePublicService) listCandidateAccounts(ctx context.Context, gro
 	return s.AccountRepo.ListSchedulableByPlatform(ctx, platform)
 }
 
-func (s *BatchImagePublicService) ensureGroupAllowsBatchImage(ctx context.Context, groupID *int64) error {
-	if groupID == nil || *groupID <= 0 {
+func (s *BatchImagePublicService) resolveSubsiteImageForOwner(ctx context.Context, owner BatchImageOwner, group *Group) SubsiteImageResolution {
+	if s.SubsiteService == nil || group == nil || group.IsSelfOperated() {
+		return SubsiteImageResolution{AllowImageGeneration: group == nil || group.AllowImageGeneration}
+	}
+	if owner.APIKey != nil && owner.APIKey.TeamID != nil && *owner.APIKey.TeamID > 0 {
+		if subID := teamSubsiteIDFromAPIKey(owner.APIKey); subID != nil && *subID > 0 {
+			return s.SubsiteService.ResolveSubsiteImageConfigForTeam(ctx, *subID, group, group.ID)
+		}
+		return SubsiteImageResolution{AllowImageGeneration: group.AllowImageGeneration}
+	}
+	var userPtr *User
+	if owner.APIKey != nil {
+		userPtr = owner.APIKey.User
+	}
+	return s.SubsiteService.ResolveSubsiteImageConfig(ctx, userPtr, group, owner.UserID, group.ID)
+}
+
+func (s *BatchImagePublicService) ensureGroupAllowsBatchImage(ctx context.Context, owner BatchImageOwner) error {
+	if owner.GroupID == nil || *owner.GroupID <= 0 {
 		return nil
 	}
 	if s.GroupRepo == nil {
 		return ErrBatchImageSettlementPricingMissing
 	}
-	group, err := s.GroupRepo.GetByIDLite(ctx, *groupID)
+	group, err := s.GroupRepo.GetByIDLite(ctx, *owner.GroupID)
 	if err != nil || group == nil {
 		return ErrBatchImageSettlementPricingMissing
 	}
@@ -1154,6 +1171,10 @@ func (s *BatchImagePublicService) ensureGroupAllowsBatchImage(ctx context.Contex
 		return ErrBatchImageGroupDisabled
 	}
 	if group.Platform != PlatformGemini {
+		return ErrBatchImageGroupDisabled
+	}
+	imgRes := s.resolveSubsiteImageForOwner(ctx, owner, group)
+	if imgRes.Applied && !imgRes.AllowImageGeneration {
 		return ErrBatchImageGroupDisabled
 	}
 	return nil
@@ -1180,6 +1201,10 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			return nil, ErrBatchImageSettlementPricingMissing
 		}
 		if !group.AllowBatchImageGeneration {
+			return nil, ErrBatchImageGroupDisabled
+		}
+		subsiteImgRes := s.resolveSubsiteImageForOwner(ctx, owner, group)
+		if subsiteImgRes.Applied && !subsiteImgRes.AllowImageGeneration {
 			return nil, ErrBatchImageGroupDisabled
 		}
 		gidCopy := group.ID
@@ -1251,7 +1276,13 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			r := groupMultiplier
 			snapEffectiveRate = &r
 		}
-		if group.ImageRateIndependent {
+		if subsiteImgRes.HasCustomImageRate {
+			groupMultiplier = subsiteImgRes.EffectiveImageRate
+			fl := subsiteImgRes.ImageFloorRate
+			el := subsiteImgRes.EligibleForSpread
+			subsiteFloorRate = &fl
+			subsiteSpreadEligible = &el
+		} else if group.ImageRateIndependent {
 			groupMultiplier = group.ImageRateMultiplier
 			// Independent image rate overrides group/subsite markup completely:
 			// explicitly freeze spread eligibility as false so settlement mints 0 spread.

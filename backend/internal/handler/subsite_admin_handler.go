@@ -192,20 +192,32 @@ type subsiteDomainHTTPSCheckDTO struct {
 }
 
 type subsiteGroupConfigDTO struct {
-	GroupID             int64      `json:"group_id"`
-	GroupName           string     `json:"group_name"`
-	GroupDescription    string     `json:"group_description"`
-	Platform            string     `json:"platform"`
-	FloorRateMultiplier float64    `json:"floor_rate_multiplier"`
-	MaxRateMultiplier   float64    `json:"max_rate_multiplier"`
-	RateMultiplier      float64    `json:"rate_multiplier"`
-	Enabled             bool       `json:"enabled"`
-	Configured          bool       `json:"configured"`
-	DisplayName         string     `json:"display_name"`
-	Description         string     `json:"description"`
-	HideDescription     bool       `json:"hide_description"`
-	SortOrder           int        `json:"sort_order"`
-	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
+	GroupID                        int64      `json:"group_id"`
+	GroupName                      string     `json:"group_name"`
+	GroupDescription               string     `json:"group_description"`
+	Platform                       string     `json:"platform"`
+	FloorRateMultiplier            float64    `json:"floor_rate_multiplier"`
+	MaxRateMultiplier              float64    `json:"max_rate_multiplier"`
+	RateMultiplier                 float64    `json:"rate_multiplier"`
+	Enabled                        bool       `json:"enabled"`
+	Configured                     bool       `json:"configured"`
+	DisplayName                    string     `json:"display_name"`
+	Description                    string     `json:"description"`
+	HideDescription                bool       `json:"hide_description"`
+	SortOrder                      int        `json:"sort_order"`
+	GroupAllowImageGeneration      bool       `json:"group_allow_image_generation"`
+	GroupAllowBatchImageGeneration bool       `json:"group_allow_batch_image_generation"`
+	GroupImageRateIndependent      bool       `json:"group_image_rate_independent"`
+	GroupImageRateMultiplier       float64    `json:"group_image_rate_multiplier"`
+	ImageFloorRateMultiplier       float64    `json:"image_floor_rate_multiplier"`
+	GroupImagePrice1K              *float64   `json:"group_image_price_1k,omitempty"`
+	GroupImagePrice2K              *float64   `json:"group_image_price_2k,omitempty"`
+	GroupImagePrice4K              *float64   `json:"group_image_price_4k,omitempty"`
+	AllowImageGeneration           *bool      `json:"allow_image_generation"`
+	EffectiveAllowImageGeneration  bool       `json:"effective_allow_image_generation"`
+	ImageRateMultiplier            *float64   `json:"image_rate_multiplier"`
+	EffectiveImageRateMultiplier   float64    `json:"effective_image_rate_multiplier"`
+	UpdatedAt                      *time.Time `json:"updated_at,omitempty"`
 }
 
 type subsiteAnnouncementDTO struct {
@@ -440,20 +452,32 @@ func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 
 func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfigDTO {
 	return subsiteGroupConfigDTO{
-		GroupID:             v.GroupID,
-		GroupName:           v.GroupName,
-		GroupDescription:    v.GroupDescription,
-		Platform:            v.Platform,
-		FloorRateMultiplier: v.FloorRateMultiplier,
-		MaxRateMultiplier:   v.MaxRateMultiplier,
-		RateMultiplier:      v.RateMultiplier,
-		Enabled:             v.Enabled,
-		Configured:          v.Configured,
-		DisplayName:         v.DisplayName,
-		Description:         v.Description,
-		HideDescription:     v.HideDescription,
-		SortOrder:           v.SortOrder,
-		UpdatedAt:           v.UpdatedAt,
+		GroupID:                        v.GroupID,
+		GroupName:                      v.GroupName,
+		GroupDescription:               v.GroupDescription,
+		Platform:                       v.Platform,
+		FloorRateMultiplier:            v.FloorRateMultiplier,
+		MaxRateMultiplier:              v.MaxRateMultiplier,
+		RateMultiplier:                 v.RateMultiplier,
+		Enabled:                        v.Enabled,
+		Configured:                     v.Configured,
+		DisplayName:                    v.DisplayName,
+		Description:                    v.Description,
+		HideDescription:                v.HideDescription,
+		SortOrder:                      v.SortOrder,
+		GroupAllowImageGeneration:      v.GroupAllowImageGeneration,
+		GroupAllowBatchImageGeneration: v.GroupAllowBatchImageGeneration,
+		GroupImageRateIndependent:      v.GroupImageRateIndependent,
+		GroupImageRateMultiplier:       v.GroupImageRateMultiplier,
+		ImageFloorRateMultiplier:       v.ImageFloorRateMultiplier,
+		GroupImagePrice1K:              v.GroupImagePrice1K,
+		GroupImagePrice2K:              v.GroupImagePrice2K,
+		GroupImagePrice4K:              v.GroupImagePrice4K,
+		AllowImageGeneration:           v.AllowImageGeneration,
+		EffectiveAllowImageGeneration:  v.EffectiveAllowImageGeneration,
+		ImageRateMultiplier:            v.ImageRateMultiplier,
+		EffectiveImageRateMultiplier:   v.EffectiveImageRateMultiplier,
+		UpdatedAt:                      v.UpdatedAt,
 	}
 }
 
@@ -999,12 +1023,14 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Enabled         *bool    `json:"enabled"`
-		DisplayName     *string  `json:"display_name"`
-		Description     *string  `json:"description"`
-		HideDescription *bool    `json:"hide_description"`
-		RateMultiplier  *float64 `json:"rate_multiplier"`
-		SortOrder       *int     `json:"sort_order"`
+		Enabled              *bool                   `json:"enabled"`
+		DisplayName          *string                 `json:"display_name"`
+		Description          *string                 `json:"description"`
+		HideDescription      *bool                   `json:"hide_description"`
+		RateMultiplier       *float64                `json:"rate_multiplier"`
+		AllowImageGeneration optionalNullableBool    `json:"allow_image_generation"`
+		ImageRateMultiplier  optionalNullableFloat64 `json:"image_rate_multiplier"`
+		SortOrder            *int                    `json:"sort_order"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -1012,9 +1038,10 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 	}
 	// Display-only inline update (display_name, description, and/or hide_description):
 	// atomically update only the provided metadata columns without touching stored
-	// enabled/rate_multiplier/sort_order (prevents stale overwrites).
+	// enabled/rate_multiplier/allow_image_generation/image_rate_multiplier/sort_order (prevents stale overwrites).
 	isDisplayOnly := (req.DisplayName != nil || req.Description != nil || req.HideDescription != nil) &&
-		req.RateMultiplier == nil && req.Enabled == nil && req.SortOrder == nil
+		req.RateMultiplier == nil && req.Enabled == nil && req.SortOrder == nil &&
+		!req.AllowImageGeneration.Set && !req.ImageRateMultiplier.Set
 	if isDisplayOnly {
 		updated, err := h.consoleSvc.UpdateOwnerGroupDisplay(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupDisplayInput{
 			DisplayName:     req.DisplayName,
@@ -1055,23 +1082,30 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		sortOrder = *req.SortOrder
 	}
 	updated, err := h.consoleSvc.UpdateOwnerGroup(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupUpdateInput{
-		Enabled:          enabled,
-		DisplayName:      displayName,
-		DescriptionPatch: req.Description,
-		HideDescription:  req.HideDescription,
-		RateMultiplier:   *req.RateMultiplier,
-		SortOrder:        sortOrder,
+		Enabled:                 enabled,
+		DisplayName:             displayName,
+		DescriptionPatch:        req.Description,
+		HideDescription:         req.HideDescription,
+		RateMultiplier:          *req.RateMultiplier,
+		AllowImageGenerationSet: req.AllowImageGeneration.Set,
+		AllowImageGeneration:    req.AllowImageGeneration.Value,
+		ImageRateMultiplierSet:  req.ImageRateMultiplier.Set,
+		ImageRateMultiplier:     req.ImageRateMultiplier.Value,
+		SortOrder:               sortOrder,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), map[string]any{
-		"enabled":             updated.Enabled,
-		"rate_multiplier":     updated.RateMultiplier,
-		"display_name":        updated.DisplayName,
-		"description_updated": req.Description != nil,
-		"hide_description":    updated.HideDescription,
+		"enabled":                          updated.Enabled,
+		"rate_multiplier":                  updated.RateMultiplier,
+		"display_name":                     updated.DisplayName,
+		"description_updated":              req.Description != nil,
+		"hide_description":                 updated.HideDescription,
+		"allow_image_generation":           updated.AllowImageGeneration,
+		"effective_allow_image_generation": updated.EffectiveAllowImageGeneration,
+		"image_rate_multiplier":            updated.ImageRateMultiplier,
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteGroupConfigDTO(*updated))
 }
@@ -1084,13 +1118,15 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	}
 	var req struct {
 		Items []struct {
-			GroupID         int64   `json:"group_id" binding:"required"`
-			Enabled         bool    `json:"enabled"`
-			DisplayName     string  `json:"display_name"`
-			Description     *string `json:"description"`
-			HideDescription *bool   `json:"hide_description"`
-			RateMultiplier  float64 `json:"rate_multiplier" binding:"required"`
-			SortOrder       int     `json:"sort_order"`
+			GroupID              int64                   `json:"group_id" binding:"required"`
+			Enabled              bool                    `json:"enabled"`
+			DisplayName          string                  `json:"display_name"`
+			Description          *string                 `json:"description"`
+			HideDescription      *bool                   `json:"hide_description"`
+			RateMultiplier       float64                 `json:"rate_multiplier" binding:"required"`
+			AllowImageGeneration optionalNullableBool    `json:"allow_image_generation"`
+			ImageRateMultiplier  optionalNullableFloat64 `json:"image_rate_multiplier"`
+			SortOrder            int                     `json:"sort_order"`
 		} `json:"items" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1101,13 +1137,17 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	groupIDs := make([]int64, 0, len(req.Items))
 	for _, it := range req.Items {
 		inputs = append(inputs, service.SubsiteOwnerGroupBatchUpdateItem{
-			GroupID:          it.GroupID,
-			Enabled:          it.Enabled,
-			DisplayName:      it.DisplayName,
-			DescriptionPatch: it.Description,
-			HideDescription:  it.HideDescription,
-			RateMultiplier:   it.RateMultiplier,
-			SortOrder:        it.SortOrder,
+			GroupID:                 it.GroupID,
+			Enabled:                 it.Enabled,
+			DisplayName:             it.DisplayName,
+			DescriptionPatch:        it.Description,
+			HideDescription:         it.HideDescription,
+			RateMultiplier:          it.RateMultiplier,
+			AllowImageGenerationSet: it.AllowImageGeneration.Set,
+			AllowImageGeneration:    it.AllowImageGeneration.Value,
+			ImageRateMultiplierSet:  it.ImageRateMultiplier.Set,
+			ImageRateMultiplier:     it.ImageRateMultiplier.Value,
+			SortOrder:               it.SortOrder,
 		})
 		groupIDs = append(groupIDs, it.GroupID)
 	}
@@ -2726,6 +2766,26 @@ func (o *optionalNullableFloat64) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	var v float64
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
+type optionalNullableBool struct {
+	Set   bool
+	Value *bool
+}
+
+func (o *optionalNullableBool) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v bool
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}

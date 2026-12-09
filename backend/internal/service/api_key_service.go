@@ -561,6 +561,16 @@ func (s *APIKeyService) IsGroupAllowedForSubsiteAPIKey(ctx context.Context, apiK
 	return s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, checkUser, group)
 }
 
+// ApplySubsiteRuntimeGroupConstraints applies subsite-level image generation
+// restrictions onto a cloned copy of apiKey.Group so all downstream runtime
+// gates enforce subsite allow_image_generation=false fail-closed.
+func (s *APIKeyService) ApplySubsiteRuntimeGroupConstraints(ctx context.Context, apiKey *APIKey) {
+	if s == nil {
+		return
+	}
+	applySubsiteRuntimeGroupConstraints(ctx, s.subsiteService, apiKey)
+}
+
 // OverlaySubsiteGroupForAPIKey overlays subsite DisplayName, Description, and
 // L1 retail RateMultiplier on a cloned Group copy attached to a user-facing APIKey.
 func (s *APIKeyService) OverlaySubsiteGroupForAPIKey(ctx context.Context, key *APIKey) {
@@ -592,16 +602,26 @@ func (s *APIKeyService) overlaySubsiteGroupForUser(ctx context.Context, user *Us
 		return
 	}
 	proj := s.subsiteService.ProjectSubsiteGroupForUser(ctx, userID, subsiteID, key.Group.ID, key.Group.Name, key.Group.Description, key.Group.RateMultiplier)
-	if !proj.Applied {
+	if !proj.Applied && proj.AllowImageGeneration == nil {
 		return
 	}
 	cloned := *key.Group
-	if cloned.OriginalName == "" && proj.DisplayName != cloned.Name {
-		cloned.OriginalName = cloned.Name
+	if proj.Applied {
+		if cloned.OriginalName == "" && proj.DisplayName != cloned.Name {
+			cloned.OriginalName = cloned.Name
+		}
+		cloned.Name = proj.DisplayName
+		cloned.Description = proj.Description
+		cloned.RateMultiplier = proj.L1Rate
 	}
-	cloned.Name = proj.DisplayName
-	cloned.Description = proj.Description
-	cloned.RateMultiplier = proj.L1Rate
+	if proj.AllowImageGeneration != nil && !*proj.AllowImageGeneration {
+		cloned.AllowImageGeneration = false
+		cloned.AllowBatchImageGeneration = false
+	}
+	if proj.HasCustomImageRate {
+		cloned.ImageRateIndependent = true
+		cloned.ImageRateMultiplier = proj.EffectiveImageRate
+	}
 	key.Group = &cloned
 }
 
@@ -714,6 +734,10 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 					pg.Name = proj.DisplayName
 					pg.Description = proj.Description
 					pg.RateMultiplier = proj.L1Rate
+					if proj.HasCustomImageRate {
+						pg.ImageRateIndependent = true
+						pg.ImageRateMultiplier = proj.EffectiveImageRate
+					}
 					if proj.EffectiveRate != proj.L1Rate {
 						overlaidUserRates[pg.ID] = proj.EffectiveRate
 					}
@@ -755,6 +779,8 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 				SubscriptionType:        pg.SubscriptionType,
 				RateMultiplier:          pg.RateMultiplier,
 				IsExclusive:             pg.IsExclusive,
+				ImageRateIndependent:    pg.ImageRateIndependent,
+				ImageRateMultiplier:     pg.ImageRateMultiplier,
 				SubsiteID:               pg.SubsiteID,
 				SelfOperatedFundingMode: pg.SelfOperatedFundingMode,
 			})
@@ -764,6 +790,8 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 			pg.Name = overlaid.Name
 			pg.Description = overlaid.Description
 			pg.RateMultiplier = overlaid.RateMultiplier
+			pg.ImageRateIndependent = overlaid.ImageRateIndependent
+			pg.ImageRateMultiplier = overlaid.ImageRateMultiplier
 			out = append(out, pg)
 		}
 		sort.SliceStable(out, func(i, j int) bool {

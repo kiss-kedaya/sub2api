@@ -122,17 +122,19 @@ type SubsiteDomain struct {
 }
 
 type SubsiteGroupConfig struct {
-	ID              int64     `json:"id"`
-	SubsiteID       int64     `json:"subsite_id"`
-	GroupID         int64     `json:"group_id"`
-	Enabled         bool      `json:"enabled"`
-	DisplayName     string    `json:"display_name"`
-	Description     string    `json:"description"`
-	HideDescription bool      `json:"hide_description"`
-	RateMultiplier  float64   `json:"rate_multiplier"`
-	SortOrder       int       `json:"sort_order"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                   int64     `json:"id"`
+	SubsiteID            int64     `json:"subsite_id"`
+	GroupID              int64     `json:"group_id"`
+	Enabled              bool      `json:"enabled"`
+	DisplayName          string    `json:"display_name"`
+	Description          string    `json:"description"`
+	HideDescription      bool      `json:"hide_description"`
+	RateMultiplier       float64   `json:"rate_multiplier"`
+	AllowImageGeneration *bool     `json:"allow_image_generation,omitempty"`
+	ImageRateMultiplier  *float64  `json:"image_rate_multiplier,omitempty"`
+	SortOrder            int       `json:"sort_order"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // SubsiteGroupDisplayPatch selectively updates display metadata on a
@@ -300,18 +302,26 @@ type SubsiteUserSummary struct {
 }
 
 type SubsiteDistributableGroup struct {
-	ID                       int64    `json:"id"`
-	Name                     string   `json:"name"`
-	Description              string   `json:"description"`
-	Platform                 string   `json:"platform"`
-	Status                   string   `json:"status"`
-	SubscriptionType         string   `json:"subscription_type,omitempty"`
-	IsExclusive              bool     `json:"is_exclusive"`
-	RateMultiplier           float64  `json:"rate_multiplier"`
-	SubsiteDistributable     bool     `json:"subsite_distributable"`
-	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
-	FloorRateMultiplier      float64  `json:"floor_rate_multiplier"`
-	ActiveSubsitesCount      int64    `json:"active_subsites_count"`
+	ID                        int64    `json:"id"`
+	Name                      string   `json:"name"`
+	Description               string   `json:"description"`
+	Platform                  string   `json:"platform"`
+	Status                    string   `json:"status"`
+	SubscriptionType          string   `json:"subscription_type,omitempty"`
+	IsExclusive               bool     `json:"is_exclusive"`
+	RateMultiplier            float64  `json:"rate_multiplier"`
+	SubsiteDistributable      bool     `json:"subsite_distributable"`
+	SubsiteMinRateMultiplier  *float64 `json:"subsite_min_rate_multiplier,omitempty"`
+	FloorRateMultiplier       float64  `json:"floor_rate_multiplier"`
+	AllowImageGeneration      bool     `json:"allow_image_generation"`
+	AllowBatchImageGeneration bool     `json:"allow_batch_image_generation"`
+	ImageRateIndependent      bool     `json:"image_rate_independent"`
+	ImageRateMultiplier       float64  `json:"image_rate_multiplier"`
+	ImagePrice1K              *float64 `json:"image_price_1k,omitempty"`
+	ImagePrice2K              *float64 `json:"image_price_2k,omitempty"`
+	ImagePrice4K              *float64 `json:"image_price_4k,omitempty"`
+	ImageConfigKnown          bool     `json:"-"`
+	ActiveSubsitesCount       int64    `json:"active_subsites_count"`
 }
 
 type SubsitePaymentOrderSummary struct {

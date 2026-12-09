@@ -1524,6 +1524,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	baseMultiplier := multiplier
 	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, pricingAt)
+	subsiteImageRes := resolveAPIKeyImageConfigWithSubsite(ctx, s.subsiteService, apiKey, user, apiKey.Group)
+	if subsiteImageRes.HasCustomImageRate {
+		imageMultiplier = subsiteImageRes.EffectiveImageRate
+	}
 	toolMultiplier := resolveToolRateMultiplier(apiKey, baseMultiplier)
 
 	// 确定计费模型
@@ -1708,8 +1712,15 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	subsiteEff := subsiteRes.EffectiveRate
 	subsiteFloor := subsiteRes.FloorRate
 	subsiteEligible := subsiteRes.EligibleForSpread
-	if result.ForcedBillingCost > 0 ||
-		(result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group != nil && apiKey.Group.ImageRateIndependent) ||
+	isPerImageCharge := result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken))
+	if result.ForcedBillingCost > 0 {
+		subsiteEligible = false
+	} else if isPerImageCharge && subsiteImageRes.HasCustomImageRate {
+		subsiteFrozen = true
+		subsiteEff = subsiteImageRes.EffectiveImageRate
+		subsiteFloor = subsiteImageRes.ImageFloorRate
+		subsiteEligible = subsiteImageRes.EligibleForSpread
+	} else if (isPerImageCharge && apiKey.Group != nil && apiKey.Group.ImageRateIndependent) ||
 		((result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) ||
 		(result.AudioUsage != nil && result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) {
 		subsiteEligible = false

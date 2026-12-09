@@ -51,7 +51,26 @@ const UButtonStub = defineComponent({
   },
 })
 
+const USwitchStub = defineComponent({
+  props: { modelValue: Boolean, disabled: Boolean },
+  emits: ['update:modelValue'],
+  setup(props, { emit, attrs }) {
+    return () =>
+      h('input', {
+        ...attrs,
+        type: 'checkbox',
+        checked: props.modelValue,
+        disabled: props.disabled,
+        onChange: (e: Event) => emit('update:modelValue', (e.target as HTMLInputElement).checked),
+      })
+  },
+})
+
 const emptyForm = (): SubsiteGroupMediaPricingForm => ({
+  allow_image_generation: false,
+  allow_batch_image_generation: false,
+  image_rate_independent: false,
+  image_rate_multiplier: '1',
   image_price_1k: '',
   image_price_2k: '',
   image_price_4k: '',
@@ -66,6 +85,7 @@ const stubs = {
   UFormField: UFormFieldStub,
   UInput: UInputStub,
   UButton: UButtonStub,
+  USwitch: USwitchStub,
   UBadge: true,
   UIcon: true,
   MiniMaxH3PricingFields: defineComponent({
@@ -142,5 +162,53 @@ describe('SubsiteGroupMediaPricingSection', () => {
 
     await wrapper.setProps({ modelValue: draft })
     expect(wrapper.find('[data-testid="minimax-h3-stub"]').attributes('data-has-h3')).toBe('true')
+  })
+
+  it('toggles allow_image_generation, Gemini-only batch image, and independent image rate multiplier', async () => {
+    const wrapper = mount(SubsiteGroupMediaPricingSection, {
+      props: {
+        platform: 'gemini',
+        modelValue: emptyForm(),
+      },
+      global: { stubs },
+    })
+
+    // Batch switch is visible on gemini and disabled while allow_image_generation is false
+    const batchSwitch = wrapper.get('[data-testid="self-operated-group-allow-batch-image-switch"]')
+    expect(batchSwitch.attributes('disabled')).toBeDefined()
+
+    await wrapper.get('[data-testid="self-operated-group-allow-image-switch"]').trigger('click')
+    let emitted = wrapper.emitted('update:modelValue')!
+    const afterAllow = emitted[emitted.length - 1][0] as SubsiteGroupMediaPricingForm
+    expect(afterAllow.allow_image_generation).toBe(true)
+    await wrapper.setProps({ modelValue: afterAllow })
+    expect(wrapper.get('[data-testid="self-operated-group-allow-batch-image-switch"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('[data-testid="self-operated-group-allow-batch-image-switch"]').trigger('click')
+    emitted = wrapper.emitted('update:modelValue')!
+    const afterBatch = emitted[emitted.length - 1][0] as SubsiteGroupMediaPricingForm
+    expect(afterBatch.allow_batch_image_generation).toBe(true)
+    await wrapper.setProps({ modelValue: afterBatch })
+
+    // Turning off allow_image_generation clears allow_batch_image_generation automatically
+    await wrapper.get('[data-testid="self-operated-group-allow-image-switch"]').trigger('click')
+    emitted = wrapper.emitted('update:modelValue')!
+    const afterDisable = emitted[emitted.length - 1][0] as SubsiteGroupMediaPricingForm
+    expect(afterDisable.allow_image_generation).toBe(false)
+    expect(afterDisable.allow_batch_image_generation).toBe(false)
+
+    // Independent image rate toggle exposes numeric multiplier input
+    await wrapper.get('[data-testid="self-operated-group-image-rate-independent-switch"]').trigger('click')
+    emitted = wrapper.emitted('update:modelValue')!
+    const afterIndep = emitted[emitted.length - 1][0] as SubsiteGroupMediaPricingForm
+    expect(afterIndep.image_rate_independent).toBe(true)
+    await wrapper.setProps({ modelValue: afterIndep })
+    await wrapper.get('[data-testid="self-operated-group-image-rate-multiplier-input"]').setValue('1.75')
+    emitted = wrapper.emitted('update:modelValue')!
+    expect((emitted[emitted.length - 1][0] as SubsiteGroupMediaPricingForm).image_rate_multiplier).toBe('1.75')
+
+    // Non-gemini hides batch switch
+    await wrapper.setProps({ platform: 'openai' })
+    expect(wrapper.find('[data-testid="self-operated-group-allow-batch-image-switch"]').exists()).toBe(false)
   })
 })

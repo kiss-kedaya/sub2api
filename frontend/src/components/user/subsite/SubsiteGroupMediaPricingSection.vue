@@ -34,8 +34,89 @@
 
     <template #content>
       <div class="mt-3 space-y-4 border-t border-default pt-3">
+        <!-- Image Generation Permission & Independent Rate -->
+        <div class="space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <h5 class="text-xs font-medium text-highlighted">
+              {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.imageControlsTitle') }}
+            </h5>
+          </div>
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default/70 px-3 py-2">
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-default">
+                  {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowImageGeneration') }}
+                </p>
+                <p class="text-[11px] text-muted">
+                  {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowImageGenerationHint') }}
+                </p>
+              </div>
+              <USwitch
+                :model-value="Boolean(modelValue.allow_image_generation)"
+                data-testid="self-operated-group-allow-image-switch"
+                @update:model-value="toggleAllowImageGeneration(Boolean($event))"
+              />
+            </div>
+
+            <div
+              v-if="platform === 'gemini'"
+              class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default/70 px-3 py-2"
+            >
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-default">
+                  {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowBatchImageGeneration') }}
+                </p>
+                <p class="text-[11px] text-muted">
+                  {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowBatchImageGenerationHint') }}
+                </p>
+              </div>
+              <USwitch
+                :model-value="Boolean(modelValue.allow_batch_image_generation)"
+                :disabled="!modelValue.allow_image_generation"
+                data-testid="self-operated-group-allow-batch-image-switch"
+                @update:model-value="emitBoolField('allow_batch_image_generation', Boolean($event))"
+              />
+            </div>
+
+            <div class="space-y-2 rounded-lg border border-default bg-default/70 px-3 py-2">
+              <div class="flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-xs font-medium text-default">
+                    {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.imageRateIndependent') }}
+                  </p>
+                  <p class="text-[11px] text-muted">
+                    {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.imageRateIndependentHint') }}
+                  </p>
+                </div>
+                <USwitch
+                  :model-value="Boolean(modelValue.image_rate_independent)"
+                  data-testid="self-operated-group-image-rate-independent-switch"
+                  @update:model-value="emitBoolField('image_rate_independent', Boolean($event))"
+                />
+              </div>
+              <UFormField
+                v-if="modelValue.image_rate_independent"
+                :label="t('subsiteAdmin.selfOperated.groups.mediaPricing.imageRateMultiplier')"
+                size="xs"
+              >
+                <UInput
+                  :model-value="modelValue.image_rate_multiplier ?? '1'"
+                  type="number"
+                  min="0"
+                  step="any"
+                  size="sm"
+                  class="w-full"
+                  placeholder="1"
+                  data-testid="self-operated-group-image-rate-multiplier-input"
+                  @update:model-value="emitField('image_rate_multiplier', String($event ?? ''))"
+                />
+              </UFormField>
+            </div>
+          </div>
+        </div>
+
         <!-- Image Pricing (1K / 2K / 4K) -->
-        <div class="space-y-2">
+        <div class="space-y-2 border-t border-default pt-3">
           <div class="flex items-center justify-between gap-2">
             <h5 class="text-xs font-medium text-highlighted">
               {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.imageTitle') }}
@@ -254,6 +335,10 @@ import { getImagePricePlaceholder } from '@/views/admin/groupsImagePricing'
 const MINIMAX_H3_FAMILY = 'minimax-h3'
 
 export interface SubsiteGroupMediaPricingForm {
+  allow_image_generation?: boolean
+  allow_batch_image_generation?: boolean
+  image_rate_independent?: boolean
+  image_rate_multiplier?: string
   image_price_1k: string
   image_price_2k: string
   image_price_4k: string
@@ -284,6 +369,9 @@ const customModelName = ref('')
 const configuredCount = computed(() => {
   const v = props.modelValue
   let count = 0
+  if (v.allow_image_generation) count++
+  if (v.allow_batch_image_generation) count++
+  if (v.image_rate_independent) count++
   for (const field of [
     v.image_price_1k,
     v.image_price_2k,
@@ -385,8 +473,34 @@ const minimaxH3Value = computed<MiniMaxH3Pricing>(() => {
   return result
 })
 
-function emitField(field: Exclude<keyof SubsiteGroupMediaPricingForm, 'video_model_prices'>, value: string) {
+type SubsiteMediaStringField =
+  | 'image_rate_multiplier'
+  | 'image_price_1k'
+  | 'image_price_2k'
+  | 'image_price_4k'
+  | 'video_price_480p'
+  | 'video_price_720p'
+  | 'video_price_1080p'
+
+type SubsiteMediaBoolField =
+  | 'allow_image_generation'
+  | 'allow_batch_image_generation'
+  | 'image_rate_independent'
+
+function emitField(field: SubsiteMediaStringField, value: string) {
   emit('update:modelValue', { ...props.modelValue, [field]: value })
+}
+
+function emitBoolField(field: SubsiteMediaBoolField, value: boolean) {
+  emit('update:modelValue', { ...props.modelValue, [field]: value })
+}
+
+function toggleAllowImageGeneration(enabled: boolean) {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    allow_image_generation: enabled,
+    allow_batch_image_generation: enabled ? Boolean(props.modelValue.allow_batch_image_generation) : false,
+  })
 }
 
 function addVideoModelPreset(preset: DomesticVideoModelPreset) {

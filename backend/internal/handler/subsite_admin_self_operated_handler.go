@@ -404,25 +404,29 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name                    string                        `json:"name" binding:"required"`
-		Description             string                        `json:"description"`
-		Platform                string                        `json:"platform" binding:"required"`
-		RateMultiplier          float64                       `json:"rate_multiplier"`
-		IsExclusive             bool                          `json:"is_exclusive"`
-		SelfOperatedFundingMode string                        `json:"self_operated_funding_mode"`
-		FundingMode             string                        `json:"funding_mode"`
-		DailyLimitUSD           *float64                      `json:"daily_limit_usd"`
-		WeeklyLimitUSD          *float64                      `json:"weekly_limit_usd"`
-		MonthlyLimitUSD         *float64                      `json:"monthly_limit_usd"`
-		ImagePrice1K            *float64                      `json:"image_price_1k"`
-		ImagePrice2K            *float64                      `json:"image_price_2k"`
-		ImagePrice4K            *float64                      `json:"image_price_4k"`
-		VideoPrice480P          *float64                      `json:"video_price_480p"`
-		VideoPrice720P          *float64                      `json:"video_price_720p"`
-		VideoPrice1080P         *float64                      `json:"video_price_1080p"`
-		VideoModelPrices        map[string]map[string]float64 `json:"video_model_prices"`
-		SupportedModelScopes    []string                      `json:"supported_model_scopes"`
-		AccountIDs              []int64                       `json:"account_ids"`
+		Name                      string                        `json:"name" binding:"required"`
+		Description               string                        `json:"description"`
+		Platform                  string                        `json:"platform" binding:"required"`
+		RateMultiplier            float64                       `json:"rate_multiplier"`
+		IsExclusive               bool                          `json:"is_exclusive"`
+		SelfOperatedFundingMode   string                        `json:"self_operated_funding_mode"`
+		FundingMode               string                        `json:"funding_mode"`
+		DailyLimitUSD             *float64                      `json:"daily_limit_usd"`
+		WeeklyLimitUSD            *float64                      `json:"weekly_limit_usd"`
+		MonthlyLimitUSD           *float64                      `json:"monthly_limit_usd"`
+		AllowImageGeneration      *bool                         `json:"allow_image_generation"`
+		AllowBatchImageGeneration bool                          `json:"allow_batch_image_generation"`
+		ImageRateIndependent      bool                          `json:"image_rate_independent"`
+		ImageRateMultiplier       *float64                      `json:"image_rate_multiplier"`
+		ImagePrice1K              *float64                      `json:"image_price_1k"`
+		ImagePrice2K              *float64                      `json:"image_price_2k"`
+		ImagePrice4K              *float64                      `json:"image_price_4k"`
+		VideoPrice480P            *float64                      `json:"video_price_480p"`
+		VideoPrice720P            *float64                      `json:"video_price_720p"`
+		VideoPrice1080P           *float64                      `json:"video_price_1080p"`
+		VideoModelPrices          map[string]map[string]float64 `json:"video_model_prices"`
+		SupportedModelScopes      []string                      `json:"supported_model_scopes"`
+		AccountIDs                []int64                       `json:"account_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -433,24 +437,28 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		mode = strings.TrimSpace(req.FundingMode)
 	}
 	grp, err := h.consoleSvc.CreateOwnerSelfOperatedGroup(c.Request.Context(), subsite, service.SubsiteSelfOperatedGroupCreateInput{
-		Name:                    req.Name,
-		Description:             req.Description,
-		Platform:                req.Platform,
-		RateMultiplier:          req.RateMultiplier,
-		IsExclusive:             req.IsExclusive,
-		SelfOperatedFundingMode: mode,
-		DailyLimitUSD:           req.DailyLimitUSD,
-		WeeklyLimitUSD:          req.WeeklyLimitUSD,
-		MonthlyLimitUSD:         req.MonthlyLimitUSD,
-		ImagePrice1K:            req.ImagePrice1K,
-		ImagePrice2K:            req.ImagePrice2K,
-		ImagePrice4K:            req.ImagePrice4K,
-		VideoPrice480P:          req.VideoPrice480P,
-		VideoPrice720P:          req.VideoPrice720P,
-		VideoPrice1080P:         req.VideoPrice1080P,
-		VideoModelPrices:        req.VideoModelPrices,
-		SupportedModelScopes:    req.SupportedModelScopes,
-		AccountIDs:              req.AccountIDs,
+		Name:                      req.Name,
+		Description:               req.Description,
+		Platform:                  req.Platform,
+		RateMultiplier:            req.RateMultiplier,
+		IsExclusive:               req.IsExclusive,
+		SelfOperatedFundingMode:   mode,
+		DailyLimitUSD:             req.DailyLimitUSD,
+		WeeklyLimitUSD:            req.WeeklyLimitUSD,
+		MonthlyLimitUSD:           req.MonthlyLimitUSD,
+		AllowImageGeneration:      req.AllowImageGeneration,
+		AllowBatchImageGeneration: req.AllowBatchImageGeneration,
+		ImageRateIndependent:      req.ImageRateIndependent,
+		ImageRateMultiplier:       req.ImageRateMultiplier,
+		ImagePrice1K:              req.ImagePrice1K,
+		ImagePrice2K:              req.ImagePrice2K,
+		ImagePrice4K:              req.ImagePrice4K,
+		VideoPrice480P:            req.VideoPrice480P,
+		VideoPrice720P:            req.VideoPrice720P,
+		VideoPrice1080P:           req.VideoPrice1080P,
+		VideoModelPrices:          req.VideoModelPrices,
+		SupportedModelScopes:      req.SupportedModelScopes,
+		AccountIDs:                req.AccountIDs,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -486,6 +494,10 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		DailyLimitUSD               *float64                      `json:"daily_limit_usd"`
 		WeeklyLimitUSD              *float64                      `json:"weekly_limit_usd"`
 		MonthlyLimitUSD             *float64                      `json:"monthly_limit_usd"`
+		AllowImageGeneration        *bool                         `json:"allow_image_generation"`
+		AllowBatchImageGeneration   *bool                         `json:"allow_batch_image_generation"`
+		ImageRateIndependent        *bool                         `json:"image_rate_independent"`
+		ImageRateMultiplier         *float64                      `json:"image_rate_multiplier"`
 		ImagePrice1K                optionalNullableFloat64       `json:"image_price_1k"`
 		ImagePrice2K                optionalNullableFloat64       `json:"image_price_2k"`
 		ImagePrice4K                optionalNullableFloat64       `json:"image_price_4k"`
@@ -524,6 +536,10 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		DailyLimitUSD:               req.DailyLimitUSD,
 		WeeklyLimitUSD:              req.WeeklyLimitUSD,
 		MonthlyLimitUSD:             req.MonthlyLimitUSD,
+		AllowImageGeneration:        req.AllowImageGeneration,
+		AllowBatchImageGeneration:   req.AllowBatchImageGeneration,
+		ImageRateIndependent:        req.ImageRateIndependent,
+		ImageRateMultiplier:         req.ImageRateMultiplier,
 		ImagePrice1K:                req.ImagePrice1K.Value,
 		ImagePrice1KSet:             req.ImagePrice1K.Set,
 		ImagePrice2K:                req.ImagePrice2K.Value,

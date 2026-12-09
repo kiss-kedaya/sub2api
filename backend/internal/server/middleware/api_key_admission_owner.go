@@ -20,9 +20,16 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 	var lookup func(context.Context, string) (*service.APIKey, error)
 	var subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool
 	if apiKeyService != nil {
-		lookup = apiKeyService.GetByKey
+		baseLookup := apiKeyService.GetByKey
 		if isResponsesWebSocketRoute(c) {
-			lookup = apiKeyService.GetByKeyUncached
+			baseLookup = apiKeyService.GetByKeyUncached
+		}
+		lookup = func(ctx context.Context, rawKey string) (*service.APIKey, error) {
+			latest, err := baseLookup(ctx, rawKey)
+			if err == nil && latest != nil {
+				apiKeyService.ApplySubsiteRuntimeGroupConstraints(ctx, latest)
+			}
+			return latest, err
 		}
 		subsiteCheck = apiKeyService.IsGroupAllowedForSubsiteAPIKey
 	}

@@ -196,6 +196,18 @@ export interface SubsiteGroupConfig {
   description: string
   hide_description?: boolean
   sort_order: number
+  group_allow_image_generation?: boolean
+  group_allow_batch_image_generation?: boolean
+  group_image_rate_independent?: boolean
+  group_image_rate_multiplier?: number
+  image_floor_rate_multiplier?: number
+  group_image_price_1k?: number | null
+  group_image_price_2k?: number | null
+  group_image_price_4k?: number | null
+  allow_image_generation?: boolean | null
+  effective_allow_image_generation?: boolean
+  image_rate_multiplier?: number | null
+  effective_image_rate_multiplier?: number
   updated_at?: string
 }
 
@@ -235,6 +247,8 @@ export interface UpdateSubsiteGroupRequest {
   description: string
   hide_description?: boolean
   rate_multiplier: number
+  allow_image_generation?: boolean | null
+  image_rate_multiplier?: number | null
   sort_order?: number
 }
 
@@ -1469,6 +1483,10 @@ export interface SubsiteSelfOperatedGroup {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  allow_image_generation?: boolean
+  allow_batch_image_generation?: boolean
+  image_rate_independent?: boolean
+  image_rate_multiplier?: number
   image_price_1k?: number | null
   image_price_2k?: number | null
   image_price_4k?: number | null
@@ -1503,6 +1521,10 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  allow_image_generation?: boolean
+  allow_batch_image_generation?: boolean
+  image_rate_independent?: boolean
+  image_rate_multiplier?: number
   image_price_1k?: number | null
   image_price_2k?: number | null
   image_price_4k?: number | null
@@ -1525,6 +1547,10 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  allow_image_generation?: boolean
+  allow_batch_image_generation?: boolean
+  image_rate_independent?: boolean
+  image_rate_multiplier?: number
   image_price_1k?: number | null
   image_price_2k?: number | null
   image_price_4k?: number | null

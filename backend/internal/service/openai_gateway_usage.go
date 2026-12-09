@@ -342,6 +342,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	baseMultiplier := multiplier
 	pricingAt := openAIUsagePricingAt(input)
 	multiplier, imageMultiplier := computePeakAwareMultipliers(apiKey, baseMultiplier, pricingAt)
+	subsiteImageRes := resolveAPIKeyImageConfigWithSubsite(ctx, s.subsiteService, apiKey, user, apiKey.Group)
+	if subsiteImageRes.HasCustomImageRate {
+		imageMultiplier = subsiteImageRes.EffectiveImageRate
+	}
 	videoMultiplier := resolveVideoRateMultiplier(apiKey, baseMultiplier)
 	toolMultiplier := resolveToolRateMultiplier(apiKey, baseMultiplier)
 
@@ -748,14 +752,24 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	subsiteEff := subsiteRes.EffectiveRate
 	subsiteFloor := subsiteRes.FloorRate
 	subsiteEligible := subsiteRes.EligibleForSpread
+	isPerImageCharge := result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken))
 	if result.ForcedBillingCost > 0 {
 		subsiteEligible = false
+	} else if isPerImageCharge && subsiteImageRes.HasCustomImageRate {
+		subsiteFrozen = true
+		subsiteEff = subsiteImageRes.EffectiveImageRate
+		subsiteFloor = subsiteImageRes.ImageFloorRate
+		subsiteEligible = subsiteImageRes.EligibleForSpread
+		if apiKey.Group != nil && apiKey.Group.ToolRateIndependent &&
+			(result.WebSearchCalls > 0 || result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) {
+			subsiteEligible = false
+		}
 	} else if apiKey.Group != nil {
 		if isDeepSeekToolOnlyCharge && apiKey.Group.ToolRateIndependent {
 			subsiteEligible = false
 		} else if (isVideoUsage || (result.MiniMaxH3BaseCost != nil && result.VideoCount > 0)) && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.VideoRateIndependent {
 			subsiteEligible = false
-		} else if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.ImageRateIndependent {
+		} else if isPerImageCharge && apiKey.Group.ImageRateIndependent {
 			subsiteEligible = false
 		} else if (result.WebSearchCalls > 0 || result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group.ToolRateIndependent {
 			subsiteEligible = false

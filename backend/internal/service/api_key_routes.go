@@ -645,6 +645,7 @@ func (r *apiKeyRouteIterator) loadNext() bool {
 		if routed == nil || routed.Group == nil || !groupAllowsRequestedModel(routed.Group, r.requestedModel) {
 			continue
 		}
+		applySubsiteRuntimeGroupConstraints(r.ctx, r.subsiteService, routed)
 		if OpenAIImageGenerationIntentFromContext(r.ctx) && !GroupAllowsImageGeneration(routed.Group) {
 			continue
 		}

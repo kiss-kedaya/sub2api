@@ -217,6 +217,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if abortIfAPIKeyGroupNotAllowed(c, apiKeyService, apiKey) {
 			return
 		}
+		if apiKeyService != nil {
+			apiKeyService.ApplySubsiteRuntimeGroupConstraints(c.Request.Context(), apiKey)
+		}
 		var selfOperatedSnap *service.SubsiteSelfOperatedSnapshot
 		if apiKey.Group != nil && apiKey.Group.IsSelfOperated() {
 			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {

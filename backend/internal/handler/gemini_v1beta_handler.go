@@ -447,6 +447,15 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	if channelMapping.Mapped {
 		modelName = channelMapping.MappedModel
 	}
+	if service.IsGeminiImageGenerationRequest(reqModel, modelName, body) {
+		if !service.GroupAllowsImageGeneration(apiKey.Group) {
+			googleError(c, http.StatusForbidden, service.ImageGenerationPermissionMessage())
+			return
+		}
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(c.Request.Context())
+		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+		c.Request = c.Request.WithContext(service.WithAPIKeyQueueRequestPermissions(c.Request.Context(), permissions))
+	}
 
 	boundCache, rewrittenCacheBody, cacheOK := h.resolveGeminiCachedContentBinding(c, reqLog, apiKey, modelName, body)
 	if !cacheOK {

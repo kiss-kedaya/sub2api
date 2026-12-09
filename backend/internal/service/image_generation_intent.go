@@ -60,6 +60,66 @@ func GroupAllowsImageGeneration(group *Group) bool {
 	return group == nil || group.AllowImageGeneration
 }
 
+// IsGeminiImageGenerationRequest returns true when a Gemini/Antigravity native
+// generateContent request targets an image generation model or requests IMAGE
+// output modalities / imageConfig in generationConfig.
+func IsGeminiImageGenerationRequest(requestedModel, mappedModel string, body []byte) bool {
+	if isImageGenerationModel(requestedModel) || isImageGenerationModel(mappedModel) {
+		return true
+	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	for _, path := range []string{"generationConfig.responseModalities", "generation_config.response_modalities"} {
+		modalities := gjson.GetBytes(body, path)
+		if modalities.IsArray() {
+			found := false
+			modalities.ForEach(func(_, value gjson.Result) bool {
+				if strings.EqualFold(strings.TrimSpace(value.String()), "image") {
+					found = true
+					return false
+				}
+				return true
+			})
+			if found {
+				return true
+			}
+		}
+	}
+	for _, path := range []string{"generationConfig.imageConfig", "generation_config.image_config"} {
+		if cfg := gjson.GetBytes(body, path); cfg.Exists() && cfg.IsObject() {
+			return true
+		}
+	}
+	return false
+}
+
+// IsChatCompletionsImageGenerationRequest returns true when a /v1/chat/completions
+// request targets an image generation model or requests "image" output modality.
+func IsChatCompletionsImageGenerationRequest(requestedModel, mappedModel string, body []byte) bool {
+	if isImageGenerationModel(requestedModel) || isImageGenerationModel(mappedModel) ||
+		isOpenAIImageGenerationModel(requestedModel) || isOpenAIImageGenerationModel(mappedModel) {
+		return true
+	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	if modalities := gjson.GetBytes(body, "modalities"); modalities.IsArray() {
+		found := false
+		modalities.ForEach(func(_, value gjson.Result) bool {
+			if strings.EqualFold(strings.TrimSpace(value.String()), "image") {
+				found = true
+				return false
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
 // IsImageGenerationIntent classifies requests that can produce generated images.
 func IsImageGenerationIntent(endpoint string, requestedModel string, body []byte) bool {
 	if IsImageGenerationEndpoint(endpoint) {

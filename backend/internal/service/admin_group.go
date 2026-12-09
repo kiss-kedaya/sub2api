@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -20,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
@@ -504,6 +506,17 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 	*input = UpdateGroupInput{Name: input.Name, Description: input.Description}
 }
 
+// normalizeGroupName sanitizes a group name into plain text (preserving CJK,
+// punctuation, emojis, and spaces while stripping HTML/XSS/control/bidi chars)
+// and enforces 1..maxGroupNameRunes rune length (matching PostgreSQL VARCHAR(100)).
+func normalizeGroupName(raw string) (string, error) {
+	name := textsanitize.PlainText(raw)
+	if name == "" || utf8.RuneCountInString(name) > maxGroupNameRunes {
+		return "", infraerrors.BadRequest("INVALID_GROUP_NAME", "group name must be 1..100 characters")
+	}
+	return name, nil
+}
+
 func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupInput) (*Group, error) {
 	if err := validateOCRPrice(input.OCRPricePer1kPages); err != nil {
 		return nil, err
@@ -527,6 +540,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	}
 	if input.RateMultiplier <= 0 {
 		return nil, errors.New("rate_multiplier must be > 0")
+	}
+	name, err := normalizeGroupName(input.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	platform := NormalizeGroupPlatform(input.Platform)
@@ -726,7 +743,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		return nil, err
 	}
 	group := &Group{
-		Name:                            input.Name,
+		Name:                            name,
 		Description:                     input.Description,
 		Platform:                        platform,
 		RateMultiplier:                  input.RateMultiplier,
@@ -1074,7 +1091,11 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 	if input.Name != "" {
-		group.Name = input.Name
+		normalizedName, nameErr := normalizeGroupName(input.Name)
+		if nameErr != nil {
+			return nil, nameErr
+		}
+		group.Name = normalizedName
 	}
 	if input.Description != nil {
 		group.Description = *input.Description
@@ -1468,8 +1489,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, id)
 	}
 
-	if s.subsiteService != nil && group.IsExclusive != previousIsExclusive {
-		if group.IsExclusive {
+	if s.subsiteService != nil {
+		if group.IsExclusive != previousIsExclusive && group.IsExclusive {
 			revokedUsers, revokeErr := s.subsiteService.RevokeUnauthorizedExclusiveGroup(ctx, id)
 			if revokeErr != nil {
 				logger.LegacyPrintf("service.admin", "failed to revoke unauthorized subsite exclusive group: group_id=%d err=%v", id, revokeErr)
@@ -1478,7 +1499,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 					s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
 				}
 			}
-		} else {
+		} else if group.IsExclusive != previousIsExclusive || (group.SubsiteDistributable && (group.SubsiteID == nil || *group.SubsiteID == 0)) {
 			s.subsiteService.InvalidateCaches(ctx)
 		}
 	}

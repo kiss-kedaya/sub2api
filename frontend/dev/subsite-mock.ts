@@ -483,10 +483,25 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   const subsiteGroups: SubsiteGroupConfig[] = distributableGroups
     .filter((g) => g.subsite_distributable)
     .map((g, idx) => {
+      const isImagePlatform = ['openai', 'gemini', 'antigravity', 'grok', 'composite'].includes(g.platform)
+      const baseImageFields = {
+        group_allow_image_generation: isImagePlatform,
+        group_allow_batch_image_generation: g.platform === 'gemini',
+        group_image_rate_independent: false,
+        group_image_rate_multiplier: 1,
+        image_floor_rate_multiplier: g.effective_floor_rate,
+        group_image_price_1k: isImagePlatform ? 0.134 : null,
+        group_image_price_2k: isImagePlatform ? 0.201 : null,
+        group_image_price_4k: isImagePlatform ? 0.268 : null,
+        allow_image_generation: null as boolean | null,
+        effective_allow_image_generation: isImagePlatform,
+        image_rate_multiplier: null as number | null,
+      }
       const platformDesc = `平台默认 ${g.group_name} 通道说明`
       if (idx === 3) {
         // Newly opened platform distributable group: unconfigured and hidden by default.
         return {
+          ...baseImageFields,
           group_id: g.group_id,
           group_name: g.group_name,
           group_description: platformDesc,
@@ -494,6 +509,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           floor_rate_multiplier: g.effective_floor_rate,
           max_rate_multiplier: 0,
           rate_multiplier: g.effective_floor_rate,
+          effective_image_rate_multiplier: g.effective_floor_rate,
           enabled: false,
           configured: false,
           display_name: g.group_name,
@@ -504,14 +520,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       if (idx === 2) {
         // Configured earlier with markup, manually hidden by owner.
+        const rate = Number((g.effective_floor_rate * 1.2).toFixed(4))
         return {
+          ...baseImageFields,
           group_id: g.group_id,
           group_name: g.group_name,
           group_description: platformDesc,
           platform: g.platform,
           floor_rate_multiplier: g.effective_floor_rate,
           max_rate_multiplier: 0,
-          rate_multiplier: Number((g.effective_floor_rate * 1.2).toFixed(4)),
+          rate_multiplier: rate,
+          effective_image_rate_multiplier: rate,
           enabled: false,
           configured: true,
           display_name: g.group_name.replace('演示', '分站通道'),
@@ -521,14 +540,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           updated_at: at(-2 * DAY),
         }
       }
+      const rate = Number((g.effective_floor_rate * 1.25).toFixed(4))
       return {
+        ...baseImageFields,
         group_id: g.group_id,
         group_name: g.group_name,
         group_description: platformDesc,
         platform: g.platform,
         floor_rate_multiplier: g.effective_floor_rate,
         max_rate_multiplier: 0,
-        rate_multiplier: Number((g.effective_floor_rate * 1.25).toFixed(4)),
+        rate_multiplier: rate,
+        effective_image_rate_multiplier: rate,
         enabled: true,
         configured: true,
         display_name: g.group_name.replace('演示', '分站通道'),
@@ -3121,7 +3143,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           (body.display_name !== undefined || body.description !== undefined || body.hide_description !== undefined) &&
           body.rate_multiplier === undefined &&
           body.enabled === undefined &&
-          body.sort_order === undefined
+          body.sort_order === undefined &&
+          body.allow_image_generation === undefined &&
+          body.image_rate_multiplier === undefined
         if (isDisplayOnly) {
           if (body.display_name !== undefined) {
             target.display_name = String(body.display_name || target.group_name).trim() || target.group_name
@@ -3160,6 +3184,32 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           target.hide_description = false
         }
         target.rate_multiplier = rate
+        if (body.allow_image_generation !== undefined) {
+          if (body.allow_image_generation === true && !target.group_allow_image_generation) {
+            throw new PreviewError(400, '主站分组未开启图片生成')
+          }
+          target.allow_image_generation = body.allow_image_generation as boolean | null
+        }
+        if (body.image_rate_multiplier !== undefined) {
+          if (body.image_rate_multiplier === null) {
+            target.image_rate_multiplier = null
+          } else {
+            const imgRate = Number(body.image_rate_multiplier)
+            const imgFloor = target.image_floor_rate_multiplier ?? target.floor_rate_multiplier
+            if (!Number.isFinite(imgRate) || imgRate <= 0 || imgRate < imgFloor - 1e-9) {
+              throw new PreviewError(422, '生图倍率不能低于生图底价')
+            }
+            target.image_rate_multiplier = imgRate
+          }
+        }
+        target.effective_allow_image_generation =
+          Boolean(target.group_allow_image_generation) && target.allow_image_generation !== false
+        target.effective_image_rate_multiplier =
+          target.image_rate_multiplier != null
+            ? target.image_rate_multiplier
+            : target.group_image_rate_independent
+              ? (target.group_image_rate_multiplier ?? 1)
+              : target.rate_multiplier
         target.updated_at = new Date().toISOString()
         recordAudit(s.id, 'subsite.group.update', 'group', String(target.group_id), { rate_multiplier: rate })
         return clone(target)
@@ -5606,6 +5656,13 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             daily_limit_usd: typeof body.daily_limit_usd === 'number' ? body.daily_limit_usd : null,
             weekly_limit_usd: typeof body.weekly_limit_usd === 'number' ? body.weekly_limit_usd : null,
             monthly_limit_usd: typeof body.monthly_limit_usd === 'number' ? body.monthly_limit_usd : null,
+            allow_image_generation: typeof body.allow_image_generation === 'boolean' ? body.allow_image_generation : platform === 'grok',
+            allow_batch_image_generation:
+              platform === 'gemini' &&
+              Boolean(body.allow_image_generation) &&
+              Boolean(body.allow_batch_image_generation),
+            image_rate_independent: Boolean(body.image_rate_independent),
+            image_rate_multiplier: typeof body.image_rate_multiplier === 'number' ? body.image_rate_multiplier : 1,
             image_price_1k: typeof body.image_price_1k === 'number' ? body.image_price_1k : null,
             image_price_2k: typeof body.image_price_2k === 'number' ? body.image_price_2k : null,
             image_price_4k: typeof body.image_price_4k === 'number' ? body.image_price_4k : null,
@@ -5786,6 +5843,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           if (body.daily_limit_usd !== undefined) grp.daily_limit_usd = body.daily_limit_usd as number | null
           if (body.weekly_limit_usd !== undefined) grp.weekly_limit_usd = body.weekly_limit_usd as number | null
           if (body.monthly_limit_usd !== undefined) grp.monthly_limit_usd = body.monthly_limit_usd as number | null
+          if (typeof body.allow_image_generation === 'boolean') grp.allow_image_generation = body.allow_image_generation
+          if (typeof body.allow_batch_image_generation === 'boolean') grp.allow_batch_image_generation = body.allow_batch_image_generation
+          if (!grp.allow_image_generation || grp.platform !== 'gemini') grp.allow_batch_image_generation = false
+          if (typeof body.image_rate_independent === 'boolean') grp.image_rate_independent = body.image_rate_independent
+          if (typeof body.image_rate_multiplier === 'number' && body.image_rate_multiplier >= 0) grp.image_rate_multiplier = body.image_rate_multiplier
           if (body.image_price_1k !== undefined) grp.image_price_1k = body.image_price_1k as number | null
           if (body.image_price_2k !== undefined) grp.image_price_2k = body.image_price_2k as number | null
           if (body.image_price_4k !== undefined) grp.image_price_4k = body.image_price_4k as number | null
