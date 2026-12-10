@@ -643,6 +643,7 @@ export default {
         blockedHint: 'These users hold subsite bonus balance, unsettled owner funding, in-flight subsite orders, or active subsite team memberships. Settle them first or enable "Skip blocked users".',
         blockedReasons: {
           user_not_in_subsite: 'User no longer belongs to this subsite',
+          membership_superseded: 'Membership was superseded by a later migration or rebinding',
           has_subsite_bonus_balance: 'Remaining subsite bonus balance',
           has_owner_net_funded: 'Unsettled owner net funding (transfer/redeem)',
           has_inflight_subsite_order: 'In-flight subsite payment order',

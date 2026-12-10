@@ -333,7 +333,7 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid, exp
 		return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed or is no longer pending")
 	}
 	ok := []string{OrderStatusCompleted, OrderStatusPartiallyRefunded, OrderStatusRefundRequested, OrderStatusRefundFailed}
-	if !psSliceContains(ok, o.Status) {
+	if !psSliceContains(ok, o.Status) && !isRefundableSubsiteDriftFailedOrder(o) {
 		return nil, infraerrors.BadRequest("INVALID_STATUS", "order status does not allow refund")
 	}
 
@@ -472,7 +472,12 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		DeductBalance:            deduct,
 		DeductionType:            payment.DeductionTypeNone,
 	}
-	if deduct {
+	if isRefundableSubsiteDriftFailedOrder(o) {
+		// Subscription was never granted on drift-blocked failed orders; refund the paid amount
+		// directly through the payment gateway without deducting balance or revoking subscriptions.
+		p.DeductBalance = false
+		p.DeductionType = payment.DeductionTypeNone
+	} else if deduct {
 		er, dedErr := s.prepDeductWithSnapshot(ctx, o, p, force, snap)
 		if dedErr != nil {
 			return nil, nil, infraerrors.InternalServer("REFUND_DEDUCTION_CALC_FAILED", "failed to calculate refund deduction").WithCause(dedErr)
@@ -1066,7 +1071,7 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 	}
 
 	claimUpdate := tx.PaymentOrder.Update()
-	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefundFailed) {
+	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefundFailed || isRefundableSubsiteDriftFailedOrder(p.Order)) {
 		// CAS against exact status and stored refund_amount so concurrent partial refunds or retries cannot race.
 		claimUpdate = claimUpdate.Where(
 			paymentorder.IDEQ(p.OrderID),

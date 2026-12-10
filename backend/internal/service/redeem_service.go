@@ -563,6 +563,18 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 	// 将事务放入 context，使 repository 方法能够使用同一事务
 	txCtx := dbent.NewTxContext(ctx, tx)
 
+	// 分站卡密（赠金/代充）兑换前在事务内加用户行 FOR SHARE 复核实时 subsite_id，
+	// 与超管批量迁移/回滚（users FOR UPDATE）严格串行，防止回滚同时写入赠金或分站余额。
+	if redeemCode.SubsiteID != nil && *redeemCode.SubsiteID > 0 {
+		liveSubsiteID, subErr := loadLiveUserSubsiteIDForOrderTx(ctx, s.entClient, tx, userID, user)
+		if subErr != nil {
+			return nil, fmt.Errorf("verify live subsite membership for redeem: %w", subErr)
+		}
+		if liveSubsiteID == nil || *liveSubsiteID != *redeemCode.SubsiteID {
+			return nil, ErrRedeemCodeSubsiteMismatch
+		}
+	}
+
 	// 【关键】先标记兑换码为已使用，确保并发安全
 	// 利用数据库乐观锁（WHERE status = 'unused'）保证原子性
 	if err := s.redeemRepo.Use(txCtx, redeemCode.ID, userID); err != nil {

@@ -52,6 +52,7 @@ const (
 
 	// Rollback blocker reasons.
 	SubsiteMigrationRollbackBlockedNotInSubsite   = "user_not_in_subsite"
+	SubsiteMigrationRollbackBlockedSuperseded     = "membership_superseded"
 	SubsiteMigrationRollbackBlockedBonusBalance   = "has_subsite_bonus_balance"
 	SubsiteMigrationRollbackBlockedOwnerNetFunded = "has_owner_net_funded"
 	SubsiteMigrationRollbackBlockedInflightOrder  = "has_inflight_subsite_order"

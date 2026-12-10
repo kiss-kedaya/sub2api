@@ -124,6 +124,9 @@ func (s *PaymentService) RecoverStuckFulfillments(ctx context.Context, threshold
 			stats.SkippedCrypto++
 			continue
 		}
+		if o.Status == OrderStatusFailed && isSubsiteDriftBlockedReasonPtr(o.FailedReason) {
+			continue
+		}
 
 		attempts, attemptsErr := s.paymentFulfillmentRecoveryAttempts(sweepCtx, o.ID)
 		if attemptsErr != nil {

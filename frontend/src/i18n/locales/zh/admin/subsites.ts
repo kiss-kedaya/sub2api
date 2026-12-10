@@ -643,6 +643,7 @@ export default {
         blockedHint: '以下用户在分站内已有未结清赠金/站长入账/在途订单或团队关系，请先清退后再回滚，或勾选「自动跳过被拦截用户」。',
         blockedReasons: {
           user_not_in_subsite: '用户当前已不在该分站',
+          membership_superseded: '用户归属已被后续迁移或重新绑定覆盖',
           has_subsite_bonus_balance: '存在剩余分站赠金余额',
           has_owner_net_funded: '存在未结清站长净入账（划转/发码）',
           has_inflight_subsite_order: '存在在途分站支付订单',

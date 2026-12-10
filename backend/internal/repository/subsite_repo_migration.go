@@ -191,7 +191,7 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 		return existing, nil
 	}
 
-	now := r.now().UTC()
+	now := r.now().UTC().Truncate(time.Microsecond)
 	optionsPayload := map[string]any{
 		"source_type":                 input.SourceType,
 		"custom_rate_policy":          input.CustomRatePolicy,
@@ -593,9 +593,10 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 
 	// Lock all target users in deterministic ascending ID order.
 	userSubsiteMap := make(map[int64]*int64, len(targetUIDs))
+	userBoundAtMap := make(map[int64]*time.Time, len(targetUIDs))
 	userEmailMap := make(map[int64]string, len(targetUIDs))
 	uRows, err := tx.QueryContext(ctx, `
-		SELECT id, COALESCE(email, ''), subsite_id
+		SELECT id, COALESCE(email, ''), subsite_id, subsite_bound_at
 		  FROM users
 		 WHERE id = ANY($1)
 		   AND deleted_at IS NULL
@@ -607,11 +608,12 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 	}
 	for uRows.Next() {
 		var (
-			uid   int64
-			email string
-			sid   sql.NullInt64
+			uid     int64
+			email   string
+			sid     sql.NullInt64
+			boundAt sql.NullTime
 		)
-		if scanErr := uRows.Scan(&uid, &email, &sid); scanErr != nil {
+		if scanErr := uRows.Scan(&uid, &email, &sid, &boundAt); scanErr != nil {
 			_ = uRows.Close()
 			return nil, scanErr
 		}
@@ -621,6 +623,12 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 			userSubsiteMap[uid] = &v
 		} else {
 			userSubsiteMap[uid] = nil
+		}
+		if boundAt.Valid {
+			t := boundAt.Time.UTC().Truncate(time.Microsecond)
+			userBoundAtMap[uid] = &t
+		} else {
+			userBoundAtMap[uid] = nil
 		}
 	}
 	if err := uRows.Err(); err != nil {
@@ -633,7 +641,7 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 	eligibleItems := make([]service.SubsiteUserMigrationItem, 0, len(targetItems))
 
 	for _, item := range targetItems {
-		reasons, checkErr := checkUserRollbackGuardsTx(ctx, tx, subsiteID, item.UserID, userSubsiteMap[item.UserID])
+		reasons, checkErr := checkUserRollbackGuardsTx(ctx, tx, subsiteID, item.UserID, userSubsiteMap[item.UserID], userBoundAtMap[item.UserID], item.MigratedAt)
 		if checkErr != nil {
 			return nil, checkErr
 		}
@@ -658,7 +666,7 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 		}
 	}
 
-	now := r.now().UTC()
+	now := r.now().UTC().Truncate(time.Microsecond)
 	rolledBackUIDs := make([]int64, 0, len(eligibleItems))
 
 	for _, item := range eligibleItems {
@@ -1571,6 +1579,7 @@ func queryUninvoicedMainOrders(ctx context.Context, q subsiteSQLQuerier, userIDs
 		 WHERE po.user_id = ANY($1)
 		   AND po.subsite_id IS NULL
 		   AND po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED')
+		   AND GREATEST(po.pay_amount - COALESCE(po.refund_amount, 0), 0) > 0
 		   AND iro.id IS NULL
 		 GROUP BY po.user_id
 	`, pq.Array(userIDs))
@@ -1821,10 +1830,15 @@ func checkUserRollbackGuardsTx(
 	tx *sql.Tx,
 	subsiteID, userID int64,
 	currentSubsiteID *int64,
+	currentBoundAt *time.Time,
+	itemMigratedAt *time.Time,
 ) ([]string, error) {
 	reasons := make([]string, 0)
 	if currentSubsiteID == nil || *currentSubsiteID != subsiteID {
 		reasons = append(reasons, service.SubsiteMigrationRollbackBlockedNotInSubsite)
+	} else if currentBoundAt == nil || itemMigratedAt == nil ||
+		!currentBoundAt.UTC().Truncate(time.Microsecond).Equal(itemMigratedAt.UTC().Truncate(time.Microsecond)) {
+		reasons = append(reasons, service.SubsiteMigrationRollbackBlockedSuperseded)
 	}
 
 	var bonusStr string
@@ -1852,7 +1866,10 @@ func checkUserRollbackGuardsTx(
 		  FROM payment_orders
 		 WHERE user_id = $1
 		   AND subsite_id = $2
-		   AND status IN ('PENDING', 'PAID', 'RECHARGING', 'REFUND_REQUESTED', 'REFUNDING', 'REFUND_PENDING')
+		   AND (
+		        status IN ('PENDING', 'PAID', 'RECHARGING', 'REFUND_REQUESTED', 'REFUNDING', 'REFUND_PENDING')
+		        OR (status = 'FAILED' AND paid_at IS NOT NULL)
+		   )
 		 LIMIT 1
 	`, userID, subsiteID).Scan(&inflightMarker); err == nil {
 		reasons = append(reasons, service.SubsiteMigrationRollbackBlockedInflightOrder)

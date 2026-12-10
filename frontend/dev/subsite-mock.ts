@@ -6906,7 +6906,22 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             throw new PreviewError(400, 'idempotency_key 不能为空', 'IDEMPOTENCY_KEY_REQUIRED')
           }
           const existing = list.find((d) => d.batch.idempotency_key === idemKey)
+          const reqFingerprint = JSON.stringify({
+            source_type: body.source_type === 'explicit_user_ids' ? 'explicit_user_ids' : 'inviter_direct',
+            user_ids: Array.isArray(body.user_ids) ? [...body.user_ids].map(Number).sort((a, b) => a - b) : [],
+            registered_after: String(body.registered_after || '').trim(),
+            registered_before: String(body.registered_before || '').trim(),
+            include_negative_balance: Boolean(body.include_negative_balance),
+            include_downstream_inviters: Boolean(body.include_downstream_inviters),
+            skip_incompatible_key_users: Boolean(body.skip_incompatible_key_users),
+            custom_rate_policy: body.custom_rate_policy === 'carry_over_clamped_to_floor' ? 'carry_over_clamped_to_floor' : 'drop_to_subsite_l1',
+            limit: Math.min(100, Math.max(1, Number(body.limit || 100) || 100)),
+            note: String(body.note || '').trim(),
+          })
           if (existing) {
+            if (existing.batch.options?.request_fingerprint && existing.batch.options.request_fingerprint !== reqFingerprint) {
+              throw new PreviewError(409, 'idempotency_key was already used with different migration parameters', 'IDEMPOTENCY_KEY_CONFLICT')
+            }
             return { ...clone(existing), idempotent_replay: true }
           }
           const preview = buildMigrationPreview(sub, body)
@@ -6990,7 +7005,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             actor_email: 'admin@example.test',
             source_type: preview.source_type,
             status: 'completed',
-            options: clone(body),
+            options: { ...clone(body), request_fingerprint: reqFingerprint },
             matched_count: migratedCount + skippedCount,
             migrated_count: migratedCount,
             skipped_count: skippedCount,

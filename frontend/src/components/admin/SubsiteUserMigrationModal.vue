@@ -993,11 +993,14 @@ function openExecuteConfirm() {
 async function submitExecutePayload(subsiteId: number, payload: SubsiteUserMigrationExecutePayload) {
   const session = modalSessionGen
   const seq = ++executeSeq
+  const submittedKey = payload.idempotency_key
   executing.value = true
 
   try {
     const res = await subsitesAPI.executeUserMigration(subsiteId, payload)
-    pendingMigrationAttempts.delete(subsiteId)
+    if (pendingMigrationAttempts.get(subsiteId)?.idempotencyKey === submittedKey) {
+      pendingMigrationAttempts.delete(subsiteId)
+    }
     if (session !== modalSessionGen || seq !== executeSeq) return
     executeReceipt.value = res
     appStore.showSuccess(
@@ -1010,19 +1013,22 @@ async function submitExecutePayload(subsiteId: number, payload: SubsiteUserMigra
     emit('migrated')
     await Promise.all([handleRunPreview(false), loadBatches(1)])
   } catch (error) {
+    const existingPending = pendingMigrationAttempts.get(subsiteId)
     if (isStepUpCancelled(error)) {
-      if (!pendingMigrationAttempts.has(subsiteId)) {
+      if (existingPending?.idempotencyKey === submittedKey) {
         pendingMigrationAttempts.delete(subsiteId)
       }
       return
     }
     if (isAmbiguousExecuteFailure(error)) {
-      pendingMigrationAttempts.set(subsiteId, {
-        payload,
-        idempotencyKey: payload.idempotency_key,
-        createdAt: pendingMigrationAttempts.get(subsiteId)?.createdAt ?? new Date().toISOString(),
-      })
-    } else {
+      if (!existingPending || existingPending.idempotencyKey === submittedKey) {
+        pendingMigrationAttempts.set(subsiteId, {
+          payload,
+          idempotencyKey: submittedKey,
+          createdAt: existingPending?.createdAt ?? new Date().toISOString(),
+        })
+      }
+    } else if (existingPending?.idempotencyKey === submittedKey) {
       pendingMigrationAttempts.delete(subsiteId)
     }
     if (session !== modalSessionGen || seq !== executeSeq) return
@@ -1039,10 +1045,10 @@ async function handleConfirmExecute() {
   const subsiteId = props.subsite.id
   executeConfirmOpen.value = false
   const key = generateIdempotencyKey(subsiteId)
-  // Cap submitted limit strictly to the confirmed preview count (min(batchLimit, eligible_count)).
+  // Cap submitted limit strictly to the confirmed preview count as an integer.
   const payload: SubsiteUserMigrationExecutePayload = {
     ...buildFilterPayload(),
-    limit: executableCount.value,
+    limit: Math.max(1, Math.floor(executableCount.value)),
     idempotency_key: key,
     note: filters.note.trim(),
   }
