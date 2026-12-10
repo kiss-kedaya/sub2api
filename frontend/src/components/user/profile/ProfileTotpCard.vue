@@ -117,6 +117,10 @@ const props = withDefaults(defineProps<{ hideWhenDisabled?: boolean }>(), {
   hideWhenDisabled: false,
 })
 
+const emit = defineEmits<{
+  'status-change': [enabled: boolean]
+}>()
+
 const { t } = useI18n()
 
 const loading = ref(true)
@@ -132,6 +136,7 @@ const loadStatus = async () => {
   loading.value = true
   try {
     status.value = await totpAPI.getStatus()
+    emit('status-change', status.value?.enabled === true)
   } catch (error) {
     console.error('Failed to load TOTP status:', error)
   } finally {

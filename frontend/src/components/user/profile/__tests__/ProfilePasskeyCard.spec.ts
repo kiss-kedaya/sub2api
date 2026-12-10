@@ -312,4 +312,26 @@ describe('ProfilePasskeyCard 重命名 Passkey', () => {
     expect(showError).toHaveBeenCalledWith('rename failed')
     expect(wrapper.find('#passkey-rename-form').exists()).toBe(true)
   })
+
+  it('hides new Passkey registration when requireTotpBeforeAdd is true without TOTP, and allows it once TOTP is enabled', async () => {
+    isSupported.mockReturnValue(true)
+    list.mockResolvedValue([{ ...savedCredential }])
+    totpStatus.mockResolvedValueOnce({ enabled: false, feature_enabled: true })
+
+    const lockedWrapper = mount(ProfilePasskeyCard, {
+      props: { enabled: true, requireTotpBeforeAdd: true, totpRefreshKey: 0 },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+    expect(lockedWrapper.find('[data-test="passkey-add"]').exists()).toBe(false)
+    // Existing credentials remain visible for management/deletion.
+    expect(lockedWrapper.text()).toContain('ios')
+
+    // Completing TOTP setup on the same page bumps totpRefreshKey and unlocks Passkey creation live.
+    totpStatus.mockResolvedValueOnce({ enabled: true, feature_enabled: true })
+    await lockedWrapper.setProps({ totpRefreshKey: 1 })
+    await flushPromises()
+    expect(lockedWrapper.find('[data-test="passkey-add"]').exists()).toBe(true)
+    lockedWrapper.unmount()
+  })
 })

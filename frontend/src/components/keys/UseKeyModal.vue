@@ -347,7 +347,8 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
-import type { GroupPlatform } from '@/types'
+import type { GroupPlatform, User } from '@/types'
+import { isTenantIsolatedUser } from '@/utils/tenantProfile'
 import {
   findCodexCatalogModel,
   formatCodexReasoningEffortTomlLine,
@@ -369,6 +370,7 @@ interface Props {
   platform: GroupPlatform | null
   siteName?: string
   isSubsite?: boolean
+  isSubsiteUser?: boolean
   allowMessagesDispatch?: boolean
   showGuideLink?: boolean
   availableModels?: string[]
@@ -446,26 +448,39 @@ const ambientApp = computed(() => {
   }
 })
 
-const isSubsite = computed(
+const ambientAuthUser = computed<User | null>(() => {
+  const fromPinia = activePinia?.state.value?.auth as { user?: User | null } | undefined
+  return fromPinia?.user ?? null
+})
+
+const isHostSubsite = computed(
   () => Boolean(props.isSubsite) || ambientApp.value.tenantIsolated || ambientApp.value.subsiteId > 0
 )
+const isTenantUser = computed(
+  () => Boolean(props.isSubsiteUser) || isTenantIsolatedUser(ambientAuthUser.value)
+)
+const isTenantBranded = computed(() => isHostSubsite.value || isTenantUser.value)
 const effectiveBaseUrl = computed(() => {
   const resolved = resolveEffectiveApiBaseUrl(props.baseUrl, {
-    isSubsite: isSubsite.value,
+    isHostSubsite: isHostSubsite.value,
     subsiteDomain: ambientApp.value.subsiteDomain
   })
   return resolved || (typeof window !== 'undefined' ? window.location.origin : '')
 })
-const effectiveSiteName = computed(() =>
-  resolveSiteDisplayName(props.siteName || ambientApp.value.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: ambientApp.value.subsiteDomain,
+const effectiveSiteName = computed(() => {
+  const rawName =
+    !isHostSubsite.value && isTenantUser.value
+      ? props.siteName || ambientAuthUser.value?.tenant_profile?.site_name || ''
+      : props.siteName || ambientApp.value.siteName
+  return resolveSiteDisplayName(rawName, {
+    isSubsite: isTenantBranded.value,
+    subsiteDomain: isHostSubsite.value ? ambientApp.value.subsiteDomain : '',
     fallbackOrigin: effectiveBaseUrl.value
   })
-)
+})
 const providerSlug = computed(() =>
   resolveSiteProviderSlug(effectiveSiteName.value, {
-    isSubsite: isSubsite.value,
+    isSubsite: isTenantBranded.value,
     fallbackOrigin: effectiveBaseUrl.value
   })
 )

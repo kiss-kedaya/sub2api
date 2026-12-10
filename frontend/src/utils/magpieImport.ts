@@ -300,6 +300,32 @@ export function normalizeMagpieSiteRoot(baseUrl: string): string {
   }
 }
 
+export function resolveMagpieProviderId(input: {
+  providerId?: string
+  providerName?: string
+  baseUrl?: string
+  isSubsite?: boolean
+}): string {
+  const root = input.baseUrl ? normalizeMagpieSiteRoot(input.baseUrl) : ''
+  const rawName = stripControlChars(input.providerName ?? '').trim() || extractHostname(root) || 'AI API Gateway'
+  const providerName = rawName.slice(0, MAX_PROVIDER_NAME_LENGTH)
+  const rawProviderId = stripControlChars(input.providerId ?? '').trim()
+  return (
+    (
+      rawProviderId ||
+      resolveSiteProviderSlug(providerName, {
+        isSubsite: input.isSubsite,
+        fallbackOrigin: root,
+        defaultSlug: 'gateway',
+      })
+    )
+      .toLowerCase()
+      .replace(/_/g, '-')
+      .replace(/[^a-z0-9.-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'gateway'
+  )
+}
+
 /**
  * Builds the official URLSearchParams payload documented at https://usemagpie.ai/docs/import.
  *
@@ -317,20 +343,12 @@ export function buildMagpieImportParams(input: MagpieImportDeeplinkInput): URLSe
 
   const rawName = stripControlChars(input.providerName ?? '').trim() || extractHostname(root) || 'AI API Gateway'
   const providerName = rawName.slice(0, MAX_PROVIDER_NAME_LENGTH)
-  const rawProviderId = stripControlChars(input.providerId ?? '').trim()
-  const providerId =
-    (
-      rawProviderId ||
-      resolveSiteProviderSlug(providerName, {
-        isSubsite: input.isSubsite,
-        fallbackOrigin: root,
-        defaultSlug: 'gateway',
-      })
-    )
-      .toLowerCase()
-      .replace(/_/g, '-')
-      .replace(/[^a-z0-9.-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'gateway'
+  const providerId = resolveMagpieProviderId({
+    providerId: input.providerId,
+    providerName,
+    baseUrl: root,
+    isSubsite: input.isSubsite,
+  })
 
   const entries: [string, string][] = [
     ['name', providerName],

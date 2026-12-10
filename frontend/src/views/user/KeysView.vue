@@ -1741,7 +1741,8 @@
       :api-key="useKeyPlaintext"
       :base-url="effectiveApiBaseUrl"
       :site-name="effectiveSiteName"
-      :is-subsite="isSubsiteContext"
+      :is-subsite="isHostSubsite"
+      :is-subsite-user="authStore.isSubsiteUser"
       :platform="selectedKey?.group?.platform || null"
       :allow-messages-dispatch="selectedKey?.group?.allow_messages_dispatch || false"
       show-guide-link
@@ -2515,29 +2516,43 @@ const useKeyPlaintext = ref('')
 const groupStatusClasses = ref<Record<number, string>>({})
 const publicSettings = ref<PublicSettings | null>(null)
 const customEndpoints = ref<CustomEndpoint[]>([])
-const isSubsiteContext = computed(
+const isHostSubsite = computed(
   () =>
     appStore.isSubsite ||
     Boolean(publicSettings.value?.tenant_isolated) ||
-    (publicSettings.value?.subsite_id ?? 0) > 0 ||
-    authStore.isSubsiteUser
+    (publicSettings.value?.subsite_id ?? 0) > 0
+)
+const isSubsiteContext = computed(
+  () => isHostSubsite.value || authStore.isSubsiteUser
 )
 const effectiveSubsiteDomain = computed(
-  () => publicSettings.value?.subsite_domain || appStore.subsiteDomain || ''
+  () => (isHostSubsite.value ? (publicSettings.value?.subsite_domain || appStore.subsiteDomain || '') : '')
 )
 const effectiveApiBaseUrl = computed(() =>
   resolveEffectiveApiBaseUrl(publicSettings.value?.api_base_url || appStore.apiBaseUrl, {
-    isSubsite: isSubsiteContext.value,
+    isHostSubsite: isHostSubsite.value,
     subsiteDomain: effectiveSubsiteDomain.value,
   })
 )
-const effectiveSiteName = computed(() =>
-  resolveSiteDisplayName(publicSettings.value?.site_name || appStore.siteName, {
-    isSubsite: isSubsiteContext.value,
-    subsiteDomain: effectiveSubsiteDomain.value,
-    fallbackOrigin: effectiveApiBaseUrl.value,
-  })
-)
+const effectiveSiteName = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return resolveSiteDisplayName(
+      authStore.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      {
+        isSubsite: true,
+        fallbackOrigin: effectiveApiBaseUrl.value,
+      },
+    )
+  }
+  return resolveSiteDisplayName(
+    publicSettings.value?.site_name || appStore.effectiveSiteName || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: effectiveSubsiteDomain.value,
+      fallbackOrigin: effectiveApiBaseUrl.value,
+    },
+  )
+})
 const personalApiKeyEnabled = computed(() => {
   if (typeof publicSettings.value?.personal_api_key_enabled === 'boolean') {
     return publicSettings.value.personal_api_key_enabled

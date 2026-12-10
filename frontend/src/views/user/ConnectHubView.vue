@@ -1102,28 +1102,42 @@ function normalizeEndpointOrigin(raw: string): string {
   }
 }
 
-const isSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
+const isHostSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
+const isSubsite = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
 const hideCcsImport = computed(() => appStore.cachedPublicSettings?.hide_ccs_import_button === true)
-const siteName = computed(() =>
-  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: appStore.subsiteDomain,
-  }),
-)
-const siteLogo = computed(
-  () =>
-    sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', {
-      allowRelative: true,
-    }) || '/logo.svg',
-)
 const endpointOrigin = computed(() =>
   normalizeEndpointOrigin(
     resolveEffectiveApiBaseUrl(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, {
-      isSubsite: isSubsite.value,
+      isHostSubsite: isHostSubsite.value,
       subsiteDomain: appStore.subsiteDomain,
     }),
   ),
 )
+const siteName = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return resolveSiteDisplayName(
+      authStore.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      {
+        isSubsite: true,
+        fallbackOrigin: endpointOrigin.value,
+      },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || appStore.cachedPublicSettings?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? appStore.cachedPublicSettings?.site_logo ?? appStore.siteLogo ?? '')
+  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true }) || '/logo.svg'
+})
 const ccSwitchDownloadUrl = computed(() =>
   locale.value.toLowerCase().startsWith('zh') ? CC_SWITCH_HOME_ZH : CC_SWITCH_HOME_EN,
 )

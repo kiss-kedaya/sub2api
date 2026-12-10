@@ -279,7 +279,9 @@ router.beforeEach(async (to, _from, next) => {
   if (
     to.meta.requiresInvoice &&
     appStore.publicSettingsLoaded &&
-    appStore.cachedPublicSettings?.invoice_enabled !== true
+    (appStore.effectiveInvoiceEnabled !== undefined
+      ? appStore.effectiveInvoiceEnabled !== true
+      : appStore.cachedPublicSettings?.invoice_enabled !== true || isTenantIsolated)
   ) {
     next(authStore.isAdmin ? '/admin/orders' : '/dashboard')
     return

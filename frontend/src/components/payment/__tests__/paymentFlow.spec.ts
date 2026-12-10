@@ -417,6 +417,17 @@ describe('buildCreateOrderPayload', () => {
       is_mobile: true,
     })
   })
+
+  it('falls back to window.location.origin + /payment/result when origin is omitted in browser', () => {
+    const payload = buildCreateOrderPayload({
+      amount: 20,
+      paymentType: 'alipay',
+      orderType: 'balance',
+      isMobile: false,
+      isWechatBrowser: false,
+    })
+    expect(payload.return_url).toBe(`${window.location.origin}/payment/result`)
+  })
 })
 
 describe('readPaymentRecoverySnapshot', () => {

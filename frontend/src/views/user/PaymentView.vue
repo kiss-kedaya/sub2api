@@ -264,7 +264,7 @@
             </div>
           </section>
           <!-- Legacy subscription flow kept for compatibility with existing order recovery links. -->
-          <template v-else-if="activeTab === 'subscription'">
+          <template v-else-if="activeTab === 'subscription' && subscriptionTabAllowed">
             <!-- Subscription confirm (inline, replaces plan list) -->
             <template v-if="selectedPlan">
               <div class="pay-card rounded-lg p-5">
@@ -780,7 +780,22 @@ const renderedHelpText = computed(() => sanitizeMarkdownHtml(
   marked.parse(checkout.value.help_text || '', { async: false, gfm: true, breaks: false }),
 ))
 
-const rechargeCenterEnabled = computed(() => checkout.value.recharge_center_enabled === true)
+const isTenantIsolated = computed(() => Boolean(appStore.isSubsite || authStore.isSubsiteUser))
+const effectiveCustomMenuItems = computed(() => {
+  if (isTenantIsolated.value) return []
+  return appStore.effectiveCustomMenuItems ?? appStore.cachedPublicSettings?.custom_menu_items ?? []
+})
+const subscriptionTabAllowed = computed(() => {
+  if (isTenantIsolated.value) return false
+  if (appStore.effectivePurchaseSubscriptionEnabled === true) return true
+  if (appStore.cachedPublicSettings?.purchase_subscription_enabled === false && checkout.value.plans.length === 0) {
+    return false
+  }
+  return true
+})
+const rechargeCenterEnabled = computed(
+  () => !isTenantIsolated.value && checkout.value.recharge_center_enabled === true,
+)
 
 const visibleMethods = computed(() => getVisibleMethods(checkout.value.methods))
 const enabledMethods = computed(() => Object.keys(visibleMethods.value))
@@ -953,7 +968,7 @@ const localeCode = computed(() => {
 const selectedRechargeCenterId = ref('')
 const rechargeCenterItems = computed(() => {
   if (!rechargeCenterEnabled.value) return []
-  return resolveRechargeCenterItems(appStore.cachedPublicSettings?.custom_menu_items)
+  return resolveRechargeCenterItems(effectiveCustomMenuItems.value)
 })
 const activeRechargeCenterItem = computed(() => {
   const items = rechargeCenterItems.value
@@ -1223,8 +1238,26 @@ async function handleSubmitRecharge() {
 }
 
 async function confirmSubscribe() {
-  if (!selectedPlan.value || submitting.value) return
+  if (!subscriptionTabAllowed.value || !selectedPlan.value || submitting.value) return
   await createOrder(selectedPlan.value.price, 'subscription', selectedPlan.value.id)
+}
+
+function resolvePaymentOrigin(): string {
+  if (typeof window === 'undefined' || !window.location) return ''
+  if (window.location.origin && /^https?:\/\//i.test(window.location.origin)) {
+    return window.location.origin
+  }
+  if (window.location.href) {
+    try {
+      const parsed = new URL(window.location.href)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin
+      }
+    } catch {
+      return ''
+    }
+  }
+  return ''
 }
 
 async function createOrder(orderAmount: number, orderType: OrderType, planId?: number, options: CreateOrderOptions = {}) {
@@ -1238,7 +1271,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
       paymentType: requestType,
       orderType,
       planId,
-      origin: typeof window !== 'undefined' ? window.location.origin : '',
+      origin: resolvePaymentOrigin(),
       isMobile: isMobileDevice(),
       isWechatBrowser: typeof window !== 'undefined' && /MicroMessenger/i.test(window.navigator.userAgent),
       forceQRCode: !!(checkout.value.alipay_force_qrcode && normalizeVisibleMethod(requestType) === 'alipay'),
@@ -1489,7 +1522,7 @@ async function attemptMobileQrFallback(err: unknown, context: MobileQrFallbackCo
       paymentType: visibleMethod,
       orderType: context.orderType,
       planId: context.planId,
-      origin: typeof window !== 'undefined' ? window.location.origin : '',
+      origin: resolvePaymentOrigin(),
       isMobile: false,
       isWechatBrowser: false,
     })
@@ -1556,6 +1589,11 @@ async function resumeWechatPaymentFromQuery() {
     return
   }
 
+  if (resume.orderType === 'subscription' && !subscriptionTabAllowed.value) {
+    await router.replace({ path: route.path, query: stripWechatResumeQuery(route.query) })
+    return
+  }
+
   selectedMethod.value = resume.paymentType
   if (resume.orderType === 'balance' && resume.orderAmount > 0) {
     amount.value = resume.orderAmount
@@ -1611,9 +1649,9 @@ function resolveLandingTab(options?: { allowSubscriptionDeepLink?: boolean }) {
   } else if (availableTabKeys.value.length > 0) {
     activeTab.value = availableTabKeys.value[0]
   }
-  // Preserve legacy subscription deep links for payment callbacks and old renewal URLs.
-  // The visible navigation no longer exposes this tab; normal users use Recharge Center.
-  if (route.query.tab === 'subscription') {
+  // Preserve legacy subscription deep links for payment callbacks and old renewal URLs
+  // on main-site accounts; isolated tenant users cannot purchase platform subscriptions.
+  if (route.query.tab === 'subscription' && subscriptionTabAllowed.value) {
     activeTab.value = 'subscription'
     if (allowDeepLink && !subscriptionDeepLinkApplied && route.query.group) {
       const groupId = Number(route.query.group)

@@ -210,7 +210,9 @@ describe('console navigation search', () => {
     await flushPromises()
 
     await search('/admin/subsites')
-    expect(wrapper.text()).toContain('nav.subsiteManagement')
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('nav.subsiteManagement')
+    })
     await search('/subsite-apply')
     expect(wrapper.text()).toContain('nav.openSubsite')
 
@@ -244,6 +246,38 @@ describe('console navigation search', () => {
     expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
     expect(wrapper.text()).not.toContain('nav.subsiteAdmin')
     expect(wrapper.text()).not.toContain('nav.openSubsite')
+
+    // On main host, tenant-isolated users also hide /subscriptions, /available-channels, and disabled affiliate.
+    app.cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: true,
+      available_channels_enabled: true,
+      affiliate_enabled: true,
+      invoice_enabled: true,
+      tenant_isolated: false,
+    } as NonNullable<typeof app.cachedPublicSettings>
+    auth.user = {
+      id: 900002,
+      role: 'user',
+      tenant_isolated: true,
+      tenant_profile: {
+        site_name: 'Partner',
+        site_subtitle: '',
+        site_logo: '',
+        contact_url: '',
+        footer_text: '',
+        affiliate_enabled: false,
+        usage_user_ranking_enabled: false,
+        tenant_active: true,
+      },
+    } as NonNullable<typeof auth.user>
+
+    await search('/subscriptions')
+    expect(wrapper.text()).not.toContain('nav.mySubscriptions')
+    await search('/available-channels')
+    expect(wrapper.text()).not.toContain('nav.availableChannels')
+    await search('/affiliate')
+    expect(wrapper.text()).not.toContain('nav.affiliate')
   })
 
   it('hides /connect/cc-switch when hide_ccs_import_button is true while keeping /connect/magpie', async () => {

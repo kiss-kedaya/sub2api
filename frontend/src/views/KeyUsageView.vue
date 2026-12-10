@@ -457,7 +457,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '@/stores'
+import { useAppStore, useAuthStore } from '@/stores'
 import { toggleColorMode, useSiteColorMode } from '@/composables/useSiteTheme'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -469,25 +469,58 @@ import { resolveSiteDisplayName } from '@/utils/siteBrand'
 
 const { t, locale } = useI18n()
 const appStore = useAppStore()
+let authStore: ReturnType<typeof useAuthStore> | null = null
+try {
+  authStore = useAuthStore()
+} catch {
+  authStore = null
+}
 
 // ==================== Site Settings (same as HomeView) ====================
 
-const isSubsite = computed(() => appStore.isSubsite)
-const siteName = computed(() =>
-  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: appStore.subsiteDomain,
-  }),
-)
-const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
+const isHostSubsite = computed(() => appStore.isSubsite)
+const isSubsiteUser = computed(() => Boolean(authStore?.isSubsiteUser))
+const isSubsite = computed(() => isHostSubsite.value || isSubsiteUser.value)
+const siteName = computed(() => {
+  if (!isHostSubsite.value && isSubsiteUser.value) {
+    return resolveSiteDisplayName(
+      authStore?.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      { isSubsite: true },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || appStore.cachedPublicSettings?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && isSubsiteUser.value
+      ? (authStore?.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? appStore.cachedPublicSettings?.site_logo ?? appStore.siteLogo ?? '')
+  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
+})
 const docUrl = computed(() =>
   isSubsite.value
     ? INTERNAL_DOCS_URL
-    : resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
+    : resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
 )
 const docUrlExternal = computed(() => isExternalDocsUrl(docUrl.value))
-const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
-const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
+const subsiteFooterText = computed(() => {
+  if (!isHostSubsite.value && isSubsiteUser.value) {
+    return (authStore?.user?.tenant_profile?.footer_text ?? appStore.effectiveFooterText ?? '').trim()
+  }
+  return (appStore.effectiveFooterText ?? appStore.subsiteFooterText ?? '').trim()
+})
+const subsiteContactUrl = computed(() => {
+  if (!isHostSubsite.value && isSubsiteUser.value) {
+    return sanitizeHttpsUrl(authStore?.user?.tenant_profile?.contact_url ?? appStore.effectiveContactUrl ?? '')
+  }
+  return sanitizeHttpsUrl(appStore.effectiveContactUrl ?? appStore.subsiteContactUrl ?? '')
+})
 const githubUrl = ref('')
 watch(
   () => appStore.publicSettingsLoaded && !isSubsite.value,

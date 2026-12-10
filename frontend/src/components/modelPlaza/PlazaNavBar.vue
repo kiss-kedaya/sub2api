@@ -55,18 +55,31 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const settings = computed(() => appStore.cachedPublicSettings)
-const isSubsite = computed(
+const isHostSubsite = computed(
   () => Boolean(settings.value?.tenant_isolated) || (settings.value?.subsite_id ?? 0) > 0 || appStore.isSubsite
 )
-const siteName = computed(() =>
-  resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
-  }),
-)
-const siteLogo = computed(() =>
-  sanitizeUrl(settings.value?.site_logo || '', { allowRelative: true, allowDataUrl: true })
-)
+const siteName = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return resolveSiteDisplayName(
+      authStore.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      { isSubsite: true },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || settings.value?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? settings.value?.site_logo ?? '')
+  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
+})
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/dashboard'))
 </script>

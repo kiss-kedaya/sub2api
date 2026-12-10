@@ -195,6 +195,15 @@ export type RegisteredFeatureFlag = keyof typeof FeatureFlags
  */
 export function isFeatureFlagEnabled(flag: FeatureFlagDefinition): boolean {
   const appStore = useAppStore()
+  if (flag.key === 'affiliate_enabled' && typeof appStore.effectiveAffiliateEnabled === 'boolean') {
+    return appStore.effectiveAffiliateEnabled
+  }
+  if (flag.key === 'invoice_enabled' && typeof appStore.effectiveInvoiceEnabled === 'boolean') {
+    return appStore.effectiveInvoiceEnabled
+  }
+  if (flag.key === 'available_channels_enabled' && typeof appStore.effectiveAvailableChannelsEnabled === 'boolean') {
+    return appStore.effectiveAvailableChannelsEnabled
+  }
   const raw = appStore.cachedPublicSettings?.[flag.key] as
     | boolean
     | undefined

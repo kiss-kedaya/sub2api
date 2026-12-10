@@ -373,7 +373,14 @@ function resolveLegacyCompatibleWeChatSettings(
   }
 }
 
+const isMainHostSubsiteUser = computed(
+  () => !appStore.isSubsite && Boolean(authStore.isSubsiteUser),
+)
+
 const wechatOAuthSettings = computed<WeChatOAuthPublicSettings | null>(() => {
+  if (isMainHostSubsiteUser.value) {
+    return null
+  }
   const cachedSettings = resolveLegacyCompatibleWeChatSettings(appStore.cachedPublicSettings)
   if (cachedSettings) {
     return cachedSettings
@@ -445,6 +452,9 @@ function getDisplayableEmail(user: User | null | undefined): string {
 }
 
 function isProviderEnabledForBinding(provider: BindableProvider): boolean {
+  if (isMainHostSubsiteUser.value) {
+    return false
+  }
   if (provider === 'github') {
     return props.githubEnabled
   }
@@ -626,6 +636,10 @@ function toggleEmailForm(): void {
 
 async function startBinding(provider: UserAuthProvider): Promise<void> {
   if (provider === 'email' || bindingProvider.value) {
+    return
+  }
+  if (isMainHostSubsiteUser.value) {
+    appStore.showWarning(t('profile.authBindings.subsiteBindUnsupported'))
     return
   }
   const brokerOrigin = appStore.oauthBrokerOrigin

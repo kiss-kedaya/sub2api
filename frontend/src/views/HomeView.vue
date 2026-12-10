@@ -799,23 +799,55 @@ const authStore = useAuthStore()
 const appStore = useAppStore()
 
 // Site settings - directly from appStore (already initialized from injected config)
-const isSubsite = computed(() => appStore.isSubsite)
-const siteName = computed(() =>
-  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: appStore.subsiteDomain,
-  }),
-)
-const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
-const siteSubtitle = computed(() => appStore.cachedPublicSettings?.site_subtitle || t('auth.defaultSubtitle'))
+const isHostSubsite = computed(() => appStore.isSubsite)
+const isSubsite = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
+const siteName = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return resolveSiteDisplayName(
+      authStore.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      { isSubsite: true },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || appStore.cachedPublicSettings?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? appStore.cachedPublicSettings?.site_logo ?? appStore.siteLogo ?? '')
+  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
+})
+const siteSubtitle = computed(() => {
+  const subtitle =
+    !isHostSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.site_subtitle ?? appStore.effectiveSiteSubtitle ?? '')
+      : (appStore.effectiveSiteSubtitle ?? appStore.cachedPublicSettings?.site_subtitle ?? '')
+  return subtitle || t('auth.defaultSubtitle')
+})
 const docUrl = computed(() =>
   isSubsite.value
     ? INTERNAL_DOCS_URL
-    : resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
+    : resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
 )
-const subsiteFooterText = computed(() => (appStore.subsiteFooterText || '').trim())
-const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContactUrl))
-const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
+const subsiteFooterText = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return (authStore.user?.tenant_profile?.footer_text ?? appStore.effectiveFooterText ?? '').trim()
+  }
+  return (appStore.effectiveFooterText ?? appStore.subsiteFooterText ?? '').trim()
+})
+const subsiteContactUrl = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return sanitizeHttpsUrl(authStore.user?.tenant_profile?.contact_url ?? appStore.effectiveContactUrl ?? '')
+  }
+  return sanitizeHttpsUrl(appStore.effectiveContactUrl ?? appStore.subsiteContactUrl ?? '')
+})
+const homeContent = computed(() => (isSubsite.value ? '' : appStore.cachedPublicSettings?.home_content || ''))
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)
 const hideCcsImport = computed(() => appStore.cachedPublicSettings?.hide_ccs_import_button === true)
@@ -934,7 +966,7 @@ const endpointBase = computed(() => {
   const effective = resolveEffectiveApiBaseUrl(
     appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url,
     {
-      isSubsite: isSubsite.value,
+      isHostSubsite: isHostSubsite.value,
       subsiteDomain: appStore.subsiteDomain,
     },
   )

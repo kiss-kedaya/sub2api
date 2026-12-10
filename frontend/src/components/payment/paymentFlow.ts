@@ -119,9 +119,27 @@ export function getVisibleMethods(methods: Record<string, MethodLimit>): Record<
   return visible
 }
 
+function resolveBrowserPaymentOrigin(): string {
+  if (typeof window === 'undefined' || !window.location) return ''
+  if (window.location.origin && /^https?:\/\//i.test(window.location.origin)) {
+    return window.location.origin.replace(/\/+$/, '')
+  }
+  if (window.location.href) {
+    try {
+      const parsed = new URL(window.location.href)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin
+      }
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
 export function buildCreateOrderPayload(input: BuildCreateOrderPayloadInput): CreateOrderRequest {
   const visibleMethod = normalizeVisibleMethod(input.paymentType) || input.paymentType.trim()
-  const normalizedOrigin = (input.origin || '').trim().replace(/\/+$/, '')
+  const normalizedOrigin = (input.origin || '').trim().replace(/\/+$/, '') || resolveBrowserPaymentOrigin()
   // When forceQRCode is enabled for alipay, always tell the backend this is not a mobile
   // request so it generates a QR code instead of a mobile-redirect URL.
   const effectiveMobile = (input.forceQRCode && !input.mobilePrecreateDeepLink && visibleMethod === 'alipay')

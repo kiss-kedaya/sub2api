@@ -491,17 +491,18 @@ const { t, locale } = useI18n()
 const { copyToClipboard } = useClipboard()
 const { syncedHttpLang, resolveLanguage, selectLanguage } = useDocsSyncTabs()
 
-const isSubsite = computed(() => appStore.isSubsite)
+const isHostSubsite = computed(() => appStore.isSubsite)
+const isTenantBranded = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
 const origin = resolveDocsOrigin(typeof window !== 'undefined' ? window.location.origin : '')
 const agentSetupOrigin = computed(() => {
   const configured = resolveEffectiveApiBaseUrl(
     appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url,
-    { isSubsite: isSubsite.value, subsiteDomain: appStore.subsiteDomain },
+    { isHostSubsite: isHostSubsite.value, subsiteDomain: appStore.subsiteDomain },
   )
   return resolveAgentGatewayOrigin(configured, origin)
 })
 const pages = computed(() =>
-  getApiDocs(locale.value, agentSetupOrigin.value, { isSubsite: isSubsite.value }),
+  getApiDocs(locale.value, agentSetupOrigin.value, { isSubsite: isTenantBranded.value }),
 )
 const page = computed(() => resolveDocsPage(pages.value, route.query.page))
 const isAgentSetupPage = computed(() => page.value.id === 'agent-setup')
@@ -517,14 +518,32 @@ const tocSectionIdsKey = computed(() => tocSections.value.map(section => section
 function onAgentTocChange(items: AgentTocItem[]) {
   agentToc.value = items
 }
-const siteName = computed(() =>
-  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: appStore.subsiteDomain,
-    fallbackOrigin: agentSetupOrigin.value,
-  }),
-)
-const siteLogo = computed(() => sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
+const siteName = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return resolveSiteDisplayName(
+      authStore.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      {
+        isSubsite: true,
+        fallbackOrigin: agentSetupOrigin.value,
+      },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || appStore.cachedPublicSettings?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+      fallbackOrigin: agentSetupOrigin.value,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? appStore.cachedPublicSettings?.site_logo ?? appStore.siteLogo ?? '')
+  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
+})
 const showModels = computed(() => appStore.cachedPublicSettings?.model_plaza_enabled === true)
 const modelsPath = computed(() => (authStore.isAuthenticated ? { path: '/model-plaza', query: { embedded: '1' } } : '/model-plaza'))
 const consolePath = computed(() => !authStore.isAuthenticated ? '/login' : authStore.isAdminObserver ? '/admin/usage' : authStore.isAdmin ? '/admin/dashboard' : '/dashboard')

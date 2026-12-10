@@ -3,9 +3,9 @@
  * Manages global UI state including sidebar, loading indicators, and toast notifications
  */
 
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
 import { ref, computed } from 'vue'
-import type { Toast, ToastType, PublicSettings } from '@/types'
+import type { Toast, ToastType, PublicSettings, User } from '@/types'
 import { i18n } from '@/i18n'
 import type {
   VersionInfo,
@@ -14,6 +14,23 @@ import type {
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
 import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
+import {
+  resolveEffectiveAffiliateEnabled,
+  resolveEffectiveAvailableChannelsEnabled,
+  resolveEffectiveContactInfo,
+  resolveEffectiveContactUrl,
+  resolveEffectiveCustomMenuItems,
+  resolveEffectiveDocUrl,
+  resolveEffectiveFooterText,
+  resolveEffectiveInvoiceEnabled,
+  resolveEffectiveModelPlazaDescription,
+  resolveEffectivePurchaseSubscriptionEnabled,
+  resolveEffectiveSiteLogo,
+  resolveEffectiveSiteName,
+  resolveEffectiveSiteSubtitle,
+  resolveEffectiveTenantActive,
+  resolveEffectiveUsageUserRankingEnabled,
+} from '@/utils/tenantProfile'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -111,6 +128,50 @@ export const useAppStore = defineStore('app', () => {
   const barkNotifyEnabled = computed(() => cachedPublicSettings.value?.bark_notify_enabled !== false)
   const feishuNotifyEnabled = computed(() => cachedPublicSettings.value?.feishu_notify_enabled !== false)
   const wecomNotifyEnabled = computed(() => cachedPublicSettings.value?.wecom_notify_enabled !== false)
+
+  // Read-only derived tenant-profile overlay. Reads the active auth store user via Pinia's
+  // reactive state map so `stores/app` never mutates `cachedPublicSettings` / `window.__APP_CONFIG__`
+  // and never statically pulls `@/stores/auth` into public boot or standalone appStore tests.
+  const activeAuthUser = computed<User | null>(() => {
+    const pinia = getActivePinia()
+    const authState = pinia?.state.value?.auth as { user?: User | null } | undefined
+    return authState?.user ?? null
+  })
+  const effectiveBrandContext = computed(() => ({
+    isHostIsolated: isSubsite.value,
+    hostDomain: subsiteDomain.value,
+    fallbackSiteName: siteName.value,
+    fallbackSiteLogo: siteLogo.value,
+    fallbackContactInfo: contactInfo.value,
+    fallbackDocUrl: docUrl.value,
+    fallbackFooterText: subsiteFooterText.value,
+    fallbackContactUrl: subsiteContactUrl.value,
+    publicSettings: cachedPublicSettings.value,
+    user: activeAuthUser.value,
+  }))
+  const effectiveSiteName = computed(() => resolveEffectiveSiteName(effectiveBrandContext.value))
+  const effectiveSiteSubtitle = computed(() => resolveEffectiveSiteSubtitle(effectiveBrandContext.value))
+  const effectiveSiteLogo = computed(() => resolveEffectiveSiteLogo(effectiveBrandContext.value))
+  const effectiveContactUrl = computed(() => resolveEffectiveContactUrl(effectiveBrandContext.value))
+  const effectiveFooterText = computed(() => resolveEffectiveFooterText(effectiveBrandContext.value))
+  const effectiveDocUrl = computed(() => resolveEffectiveDocUrl(effectiveBrandContext.value))
+  const effectiveCustomMenuItems = computed(() => resolveEffectiveCustomMenuItems(effectiveBrandContext.value))
+  const effectiveAffiliateEnabled = computed(() => resolveEffectiveAffiliateEnabled(effectiveBrandContext.value))
+  const effectiveUsageUserRankingEnabled = computed(() =>
+    resolveEffectiveUsageUserRankingEnabled(effectiveBrandContext.value),
+  )
+  const effectiveInvoiceEnabled = computed(() => resolveEffectiveInvoiceEnabled(effectiveBrandContext.value))
+  const effectivePurchaseSubscriptionEnabled = computed(() =>
+    resolveEffectivePurchaseSubscriptionEnabled(effectiveBrandContext.value),
+  )
+  const effectiveAvailableChannelsEnabled = computed(() =>
+    resolveEffectiveAvailableChannelsEnabled(effectiveBrandContext.value),
+  )
+  const effectiveTenantActive = computed(() => resolveEffectiveTenantActive(effectiveBrandContext.value))
+  const effectiveModelPlazaDescription = computed(() =>
+    resolveEffectiveModelPlazaDescription(effectiveBrandContext.value),
+  )
+  const effectiveContactInfo = computed(() => resolveEffectiveContactInfo(effectiveBrandContext.value))
 
   const loadingCount = ref<number>(0)
 
@@ -726,6 +787,21 @@ export const useAppStore = defineStore('app', () => {
     barkNotifyEnabled,
     feishuNotifyEnabled,
     wecomNotifyEnabled,
+    effectiveSiteName,
+    effectiveSiteSubtitle,
+    effectiveSiteLogo,
+    effectiveContactUrl,
+    effectiveFooterText,
+    effectiveDocUrl,
+    effectiveCustomMenuItems,
+    effectiveAffiliateEnabled,
+    effectiveUsageUserRankingEnabled,
+    effectiveInvoiceEnabled,
+    effectivePurchaseSubscriptionEnabled,
+    effectiveAvailableChannelsEnabled,
+    effectiveTenantActive,
+    effectiveModelPlazaDescription,
+    effectiveContactInfo,
 
     // Actions
     toggleSidebar,
