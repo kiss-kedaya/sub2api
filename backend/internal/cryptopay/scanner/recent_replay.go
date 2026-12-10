@@ -170,7 +170,19 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 	}
 	// If forward scanning got far ahead while replay recovered, walk the
 	// intervening ranges instead of jumping a late deposit out of coverage.
+	// However, when an intentional stale-cursor skip recorded a security gap
+	// strictly inside (previous, through], start the new replay window near
+	// through instead of walking weeks of skipped blocks.
 	previous := state.Through
+	if previous > 0 && previous < through {
+		overlapsGap, gapErr := w.hasRecordedSecurityGapOverlap(ctx, chain, previous+1, through)
+		if gapErr != nil {
+			return nil, gapErr
+		}
+		if overlapsGap {
+			previous = 0
+		}
+	}
 	if previous > 0 && previous < through {
 		through = min(through, previous+span)
 	}

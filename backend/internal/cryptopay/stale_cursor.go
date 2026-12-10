@@ -89,8 +89,16 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 
 	rows, err := tx.QueryContext(resetCtx,
 		`DELETE FROM crypto_scan_cursors
-		 WHERE updated_at < $1
-		   AND chain = ANY($2)
+		 WHERE chain = ANY($2)
+		   AND (updated_at < $1
+		        OR (chain LIKE 'recent-replay:%'
+		            AND COALESCE(last_signature, '') <> ''
+		            AND COALESCE((last_signature::jsonb->>'next')::bigint, 0) > COALESCE((last_signature::jsonb->>'through')::bigint, 0)
+		            AND EXISTS (
+		                SELECT 1 FROM crypto_scan_cursors primary_cur
+		                WHERE primary_cur.chain = substring(crypto_scan_cursors.chain FROM length('recent-replay:') + 1)
+		                  AND primary_cur.updated_at < $1
+		            )))
 		   AND NOT EXISTS (
 		       SELECT 1 FROM deposit_transactions dt
 		       WHERE dt.status = 'pending'

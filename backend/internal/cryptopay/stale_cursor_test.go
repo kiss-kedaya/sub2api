@@ -87,7 +87,7 @@ func TestResetStaleReenabledCursors(t *testing.T) {
 	afterWindow := time.Now().Add(-StaleReenabledCursorAge).Add(10 * time.Second)
 	staleAt := time.Now().Add(-35 * 24 * time.Hour)
 	mock.ExpectBegin()
-	mock.ExpectQuery(`(?s)DELETE FROM crypto_scan_cursors\s+WHERE updated_at < \$1\s+AND chain = ANY\(\$2\)\s+AND NOT EXISTS \(\s+SELECT 1 FROM deposit_transactions dt\s+WHERE dt\.status = 'pending'`).
+	mock.ExpectQuery(`(?s)DELETE FROM crypto_scan_cursors\s+WHERE chain = ANY\(\$2\)\s+AND \(updated_at < \$1.*AND NOT EXISTS \(\s+SELECT 1 FROM deposit_transactions dt\s+WHERE dt\.status = 'pending'`).
 		WithArgs(timeWindowArg{min: beforeCall, max: afterWindow}, expectedExact).
 		WillReturnRows(sqlmock.NewRows([]string{"chain", "last_block", "updated_at"}).
 			AddRow("plasma", int64(36_943_614), staleAt).

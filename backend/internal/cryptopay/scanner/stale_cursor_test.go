@@ -55,8 +55,8 @@ func expectAtomicGapCursorJump(
 			WillReturnResult(sqlmock.NewResult(0, 1))
 	}
 	if clearReplay {
-		mock.ExpectExec(`DELETE FROM crypto_scan_cursors WHERE chain = \$1`).
-			WithArgs(recentReplayPrefix + chain).
+		mock.ExpectExec(`(?s)DELETE FROM crypto_scan_cursors\s+WHERE chain = \$1\s+AND \(updated_at < \$2`).
+			WithArgs(recentReplayPrefix+chain, sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 	}
 	cursorExec := mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
@@ -465,4 +465,40 @@ func TestWorkerManualFromBlockOverridesStaleCursor(t *testing.T) {
 	require.True(t, w.securityCovered("bsc", 9_000), "previously screened block below oldCursor retains coverage")
 	require.False(t, w.securityCovered("bsc", 250_000), "skipped gap before manual start must remain uncovered")
 	require.True(t, w.securityCovered("bsc", 500_050))
+}
+
+func TestSubtractSecurityGapDoesNotCollapseSplitAtCap(t *testing.T) {
+	gaps := make([]securityGap, 0, maxStoredSecurityGaps)
+	for i := uint64(0); i < maxStoredSecurityGaps; i++ {
+		base := 1 + i*100
+		gaps = append(gaps, securityGap{From: base, To: base + 50})
+	}
+	remaining, changed := subtractSecurityGap(gaps, 20, 30)
+	require.True(t, changed)
+	require.Len(t, remaining, maxStoredSecurityGaps+1)
+	require.False(t, blockInSecurityGaps(remaining, 25), "screened range must never be collapsed back into its gap")
+	require.True(t, blockInSecurityGaps(remaining, 19))
+	require.True(t, blockInSecurityGaps(remaining, 31))
+}
+
+func TestPrepareRecentReplaySkipsWalkAcrossRecordedSecurityGap(t *testing.T) {
+	w, mock, _ := workerFixture(t, newRPCFixture(testTransfer()))
+	now := time.Date(2026, 12, 10, 22, 45, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+	w.noteSecurityGaps("bsc", []securityGap{{From: 100_001, To: 499_800}})
+
+	prev := recentReplayState{Through: 100_000, Next: 100_001, After: -1}
+	encoded, err := json.Marshal(prev)
+	require.NoError(t, err)
+	mock.ExpectQuery(`SELECT last_signature, updated_at`).
+		WithArgs(recentReplayPrefix + "bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_signature", "updated_at"}).
+			AddRow(string(encoded), now.Add(-time.Minute)))
+	want := recentReplayState{Through: 500_000, Next: 499_901, After: -1}
+	expectReplaySave(mock, want).WillReturnResult(sqlmock.NewResult(0, 1))
+
+	state, err := w.prepareRecentReplay(t.Context(), "bsc", 500_000, 100, []string{testTransfer().To})
+	require.NoError(t, err)
+	require.NotNil(t, state)
+	require.Equal(t, want, *state)
 }

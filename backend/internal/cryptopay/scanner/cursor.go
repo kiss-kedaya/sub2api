@@ -107,7 +107,7 @@ func subtractSecurityGap(existing []securityGap, from, to uint64) ([]securityGap
 	if !changed {
 		return existing, false
 	}
-	return mergeSecurityGaps(out, securityGap{}), true
+	return out, true
 }
 
 func gapsOverlapRange(gaps []securityGap, from, to uint64) bool {
@@ -242,12 +242,13 @@ func (s *CursorStore) saveCursorWithSecurityGap(
 	recordGap bool,
 	gap securityGap,
 	consumeResetFrom bool,
-	clearReplay bool,
+	clearReplayBefore time.Time,
 ) ([]securityGap, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
 	}
 	needsGap := recordGap && gap.From > 0 && gap.To >= gap.From
+	clearReplay := !clearReplayBefore.IsZero()
 	if !needsGap && !clearReplay {
 		return nil, s.Save(ctx, chain, newCursor)
 	}
@@ -305,8 +306,16 @@ func (s *CursorStore) saveCursorWithSecurityGap(
 		}
 	}
 	if clearReplay {
+		// Delete recent-replay:<chain> only when the replay checkpoint itself
+		// is stale or already completed (next > through), preserving any fresh
+		// unfinished replay window.
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM crypto_scan_cursors WHERE chain = $1`, recentReplayPrefix+cursorKey); err != nil {
+			`DELETE FROM crypto_scan_cursors
+			 WHERE chain = $1
+			   AND (updated_at < $2
+			        OR (COALESCE(last_signature, '') <> ''
+			            AND COALESCE((last_signature::jsonb->>'next')::bigint, 0) > COALESCE((last_signature::jsonb->>'through')::bigint, 0)))`,
+			recentReplayPrefix+cursorKey, clearReplayBefore); err != nil {
 			return nil, fmt.Errorf("clear stale recent replay %s: %w", cursorKey, err)
 		}
 	}

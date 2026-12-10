@@ -531,6 +531,20 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							}
 						}
 						if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
+							// If this pending deposit sits inside an intentionally skipped gap
+							// (e.g. discovered via native txlist after a stale fast-forward),
+							// screen its exact single block on demand rather than leaving it
+							// permanently stuck or restarting a full historical backfill.
+							if w.securityRange != nil && w.blockInRecordedSecurityGap(chain.Chain, transfer.BlockNumber) {
+								if screenErr := w.securityRange(rpcCtx, chain.evmScanner(pool), pool, chain, transfer.BlockNumber, transfer.BlockNumber); screenErr == nil {
+									w.markSecurityCovered(chain.Chain, transfer.BlockNumber, transfer.BlockNumber)
+								} else {
+									slog.Debug("[cryptopay] pending deposit single-block security screen deferred",
+										"chain", chain.Chain, "tx", p.txHash, "block", transfer.BlockNumber, "cause", rpc.SafeError(screenErr))
+								}
+							}
+						}
+						if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
 							// Head observation records pending rows before any security
 							// range reached their block. Final alone is not enough: wait
 							// until the cursor or a successful security range covers it.
