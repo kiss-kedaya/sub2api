@@ -1,5 +1,6 @@
 import type { CcSwitchApp } from '@/utils/ccswitchImport'
 import type { GroupPlatform } from '@/types'
+import { resolveMagpieProviderId } from '@/utils/magpieImport'
 import { resolveSiteProviderSlug } from '@/utils/siteBrand'
 
 export type ConnectToolId = 'cc-switch' | 'magpie'
@@ -98,6 +99,11 @@ export function getConnectHubAgents(
     isSubsite: options.isSubsite,
     fallbackOrigin: origin,
     defaultSlug: 'gateway',
+  })
+  const magpieProviderId = resolveMagpieProviderId({
+    providerName: siteName,
+    baseUrl: origin,
+    isSubsite: options.isSubsite,
   })
 
   const claudeCodeVariant: ConnectAgentVariant = {
@@ -402,7 +408,7 @@ export function getConnectHubAgents(
       recommendedPlatform: null,
       installTabs: [
         { id: 'npm', label: 'npm', command: 'npm install -g @mariozechner/pi-coding-agent' },
-        { id: 'magpie', label: 'magpie CLI', command: `magpie pi ${providerSlug}/claude-sonnet-5-5` },
+        { id: 'magpie', label: 'magpie CLI', command: `magpie pi ${magpieProviderId}/claude-sonnet-5-5` },
       ],
       manualDescription: l(
         '推荐使用上方 CC Switch 或 magpie 自动写入配置；若手动配置自定义模型，填写以下接口与密钥。',

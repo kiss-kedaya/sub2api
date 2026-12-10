@@ -162,6 +162,18 @@ func (r *r1r2HandlerSubsiteRepo) CreateAuditLog(_ context.Context, entry *servic
 	return nil
 }
 
+func (r *r1r2HandlerSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, _ int64) (string, error) {
+	return "", service.ErrSubsiteDomainNotFound
+}
+
+func (r *r1r2HandlerSubsiteRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteGroupConfig, error) {
+	return nil, nil
+}
+
+func (r *r1r2HandlerSubsiteRepo) ListUserGroupRatesBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteUserGroupRate, error) {
+	return nil, nil
+}
+
 type r1r2HandlerAccountRepo struct {
 	service.AccountRepository
 	mu             sync.Mutex

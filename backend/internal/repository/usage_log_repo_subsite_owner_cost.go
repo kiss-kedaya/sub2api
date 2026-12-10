@@ -112,9 +112,12 @@ func (r *usageLogRepository) sumSubsiteOwnerUsageCostWithRollups(ctx context.Con
 }
 
 func (r *usageLogRepository) sumSubsiteOwnerUsageCostRaw(ctx context.Context, subsiteID int64, filters UsageLogFilters) (float64, error) {
-	var subsiteUserIDs []int64
+	var (
+		subsiteUserIDs []int64
+		hasBoundAt     bool
+	)
 	if filters.UserID == 0 {
-		ids, isEmpty, useList, err := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
+		ids, isEmpty, useList, boundAt, err := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
 		if err != nil {
 			return 0, err
 		}
@@ -123,9 +126,10 @@ func (r *usageLogRepository) sumSubsiteOwnerUsageCostRaw(ctx context.Context, su
 				return 0, nil
 			}
 			subsiteUserIDs = ids
+			hasBoundAt = boundAt
 		}
 	}
-	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs)
+	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs, hasBoundAt)
 	args = append(args, subsiteID)
 	sidArg := len(args)
 	// The filter conditions use unqualified usage_logs column names (user_id, created_at, group_id

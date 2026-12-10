@@ -481,7 +481,9 @@ func TestSubsiteWaveA_AssignableGroupsSelfOperatedWhitelistAndL2Rates(t *testing
 	distGrp := &Group{ID: distGroupID, Name: "Platform Claude", Platform: PlatformAnthropic, RateMultiplier: 1.0, Status: StatusActive}
 	tenantCtx := WithSubsiteTenant(ctx, subsite.ToTenant("sub60.example", SubsiteDomainStatusActive))
 
-	require.False(t, subSvc.IsGroupAllowedForSubsiteUser(ctx, memberUser, selfGrp), "self-operated group requires matching active subsite tenant context")
+	otherTenantCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: subID + 1, Status: SubsiteStatusActive, Domain: "other.example", DomainStatus: SubsiteDomainStatusActive})
+	require.True(t, subSvc.IsGroupAllowedForSubsiteUser(ctx, memberUser, selfGrp), "active subsite user on main host may use own self-operated group")
+	require.False(t, subSvc.IsGroupAllowedForSubsiteUser(otherTenantCtx, memberUser, selfGrp), "cross-subsite host must reject self-operated group")
 	require.True(t, subSvc.IsGroupAllowedForSubsiteUser(tenantCtx, memberUser, selfGrp))
 	effRate, _, gotSubID, eligible := subSvc.ResolveWithSubsiteSpread(tenantCtx, memberUser, selfGrp)
 	require.NotNil(t, gotSubID)

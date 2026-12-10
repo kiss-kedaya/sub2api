@@ -67,6 +67,7 @@ type Subsite struct {
 	UsageRankingPublicEnabled bool                     `json:"usage_ranking_public_enabled"`
 	AutoApproveDomains        bool                     `json:"auto_approve_domains"`
 	RebateMode                string                   `json:"rebate_mode"`
+	MainSiteAffPolicy         string                   `json:"main_site_aff_policy"`
 	InviteRebateEnabled       *bool                    `json:"invite_rebate_enabled,omitempty"`
 	InviteRebateRatePercent   *float64                 `json:"invite_rebate_rate_percent,omitempty"`
 	MaxMarkupRatio            float64                  `json:"max_markup_ratio"`
@@ -528,6 +529,7 @@ type SubsiteBrandUpdateInput struct {
 type SubsiteAdminConfigUpdateInput struct {
 	SiteName                *string
 	RebateMode              *string
+	MainSiteAffPolicy       *string
 	InviteRebateEnabled     *bool
 	InviteRebateRatePercent *float64
 	ClearInviteRatePercent  bool
@@ -536,6 +538,28 @@ type SubsiteAdminConfigUpdateInput struct {
 	DailyTransferLimit      *float64
 	AdminNote               *string
 	AutoApproveDomains      *bool
+}
+
+// EffectiveMainSiteAffPolicy returns the normalized main-site affiliate
+// registration binding policy, defaulting to keep_main_site.
+func (s *Subsite) EffectiveMainSiteAffPolicy() string {
+	if s != nil && strings.TrimSpace(s.MainSiteAffPolicy) == SubsiteMainSiteAffPolicyAutoBindSubsite {
+		return SubsiteMainSiteAffPolicyAutoBindSubsite
+	}
+	return SubsiteMainSiteAffPolicyKeepMainSite
+}
+
+// NormalizeSubsiteMainSiteAffPolicy validates and normalizes main_site_aff_policy.
+func NormalizeSubsiteMainSiteAffPolicy(raw string) (string, error) {
+	v := strings.TrimSpace(strings.ToLower(raw))
+	switch v {
+	case "", SubsiteMainSiteAffPolicyKeepMainSite:
+		return SubsiteMainSiteAffPolicyKeepMainSite, nil
+	case SubsiteMainSiteAffPolicyAutoBindSubsite:
+		return SubsiteMainSiteAffPolicyAutoBindSubsite, nil
+	default:
+		return "", infraerrors.BadRequest("INVALID_MAIN_SITE_AFF_POLICY", "main_site_aff_policy must be keep_main_site or auto_bind_subsite")
+	}
 }
 
 // IsInviteRebateEnabled reports whether invite-commission rebate is enabled for this subsite.
@@ -903,6 +927,13 @@ type cachedSubsiteTenantEntry struct {
 	found  bool
 	tenant *SubsiteTenant
 	gen    uint64
+}
+
+type cachedSubsiteProfileEntry struct {
+	found   bool
+	subsite *Subsite
+	domain  string
+	gen     uint64
 }
 
 type cachedSubsiteBrandEntry struct {
@@ -2367,6 +2398,13 @@ func (s *SubsiteService) AdminUpdateSubsiteConfig(ctx context.Context, subsiteID
 			return nil, infraerrors.BadRequest("INVALID_REBATE_MODE", "rebate_mode must be spread_only or hybrid")
 		}
 		input.RebateMode = &m
+	}
+	if input.MainSiteAffPolicy != nil {
+		policy, err := NormalizeSubsiteMainSiteAffPolicy(*input.MainSiteAffPolicy)
+		if err != nil {
+			return nil, err
+		}
+		input.MainSiteAffPolicy = &policy
 	}
 	if input.MaxMarkupRatio != nil && (math.IsNaN(*input.MaxMarkupRatio) || math.IsInf(*input.MaxMarkupRatio, 0) || *input.MaxMarkupRatio < 1.0 || *input.MaxMarkupRatio > 20.0) {
 		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be between 1.0 and 20.0")

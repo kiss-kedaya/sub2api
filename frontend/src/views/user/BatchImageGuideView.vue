@@ -848,7 +848,9 @@ import SearchInput from '@/components/common/SearchInput.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { getPersistedPageSize, setPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { isTenantIsolatedUser } from '@/utils/tenantProfile'
 import { keysAPI } from '@/api'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import {
@@ -869,7 +871,7 @@ import {
   type BatchImageStatus,
   type BatchImageSubmitItem,
 } from '@/api/batchImage'
-import type { ApiKey } from '@/types'
+import type { ApiKey, User } from '@/types'
 import type { Column } from '@/components/common/types'
 import { confirm } from '@/composables/useConfirmation'
 import {
@@ -1146,11 +1148,18 @@ const currentDisplayJob = computed(() => {
   return displayJob(currentJob.value)
 })
 
-const isSubsite = computed(() => appStore.isSubsite)
+const isHostSubsite = computed(() => appStore.isSubsite)
+const activeAuthUser = computed<User | null>(() => {
+  const pinia = getActivePinia()
+  const authState = pinia?.state.value?.auth as { user?: User | null } | undefined
+  return authState?.user ?? null
+})
+const isTenantUser = computed(() => isTenantIsolatedUser(activeAuthUser.value))
+const isTenantBranded = computed(() => isHostSubsite.value || isTenantUser.value)
 
 const endpointBase = computed(() => {
   const configured = resolveEffectiveApiBaseUrl(appStore.apiBaseUrl, {
-    isSubsite: isSubsite.value,
+    isHostSubsite: isHostSubsite.value,
     subsiteDomain: appStore.subsiteDomain,
   })
   if (configured) return configured.replace(/\/+$/, '')
@@ -1159,16 +1168,20 @@ const endpointBase = computed(() => {
 })
 
 const batchImageSkillName = computed(() => {
+  const rawName =
+    !isHostSubsite.value && isTenantUser.value
+      ? activeAuthUser.value?.tenant_profile?.site_name || appStore.effectiveSiteName || ''
+      : appStore.effectiveSiteName || appStore.cachedPublicSettings?.site_name || appStore.siteName
   const siteDisplayName = resolveSiteDisplayName(
-    appStore.cachedPublicSettings?.site_name || appStore.siteName,
+    rawName,
     {
-      isSubsite: isSubsite.value,
-      subsiteDomain: appStore.subsiteDomain,
+      isSubsite: isTenantBranded.value,
+      subsiteDomain: isHostSubsite.value ? appStore.subsiteDomain : '',
       fallbackOrigin: endpointBase.value,
     },
   )
   const slug = resolveSiteProviderSlug(siteDisplayName, {
-    isSubsite: isSubsite.value,
+    isSubsite: isTenantBranded.value,
     fallbackOrigin: endpointBase.value,
   })
   return `${slug}-batch-image`

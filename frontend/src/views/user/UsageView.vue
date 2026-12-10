@@ -328,6 +328,7 @@ import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useTeamsStore } from '@/stores/teams'
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import { teamsAPI } from '@/api/teams'
@@ -377,6 +378,12 @@ import { COMMON_ERROR_STATUS_CODES, formatErrorStatusLabel } from '@/utils/error
 
 const { t } = useI18n()
 const appStore = useAppStore()
+let authStore: ReturnType<typeof useAuthStore> | null = null
+try {
+  authStore = useAuthStore()
+} catch {
+  authStore = null
+}
 const teamsStore = getActivePinia() ? useTeamsStore() : null
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
 const selectedTeamId = ref<number | null>(null)
@@ -611,7 +618,20 @@ const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
 const activeTab = ref<'usage' | 'errors' | 'ranking'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
-const usageRankingEnabled = computed(() => appStore.cachedPublicSettings?.usage_user_ranking_enabled ?? false)
+const usageRankingEnabled = computed(() => {
+  if (!appStore.isSubsite && authStore?.isSubsiteUser) {
+    return authStore.user?.tenant_profile?.usage_user_ranking_enabled === true
+  }
+  if (typeof appStore.effectiveUsageUserRankingEnabled === 'boolean') {
+    return appStore.effectiveUsageUserRankingEnabled
+  }
+  return appStore.cachedPublicSettings?.usage_user_ranking_enabled ?? false
+})
+watch(usageRankingEnabled, (enabled) => {
+  if (!enabled && activeTab.value === 'ranking') {
+    activeTab.value = 'usage'
+  }
+})
 const rankingMounted = ref(false)
 const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
 

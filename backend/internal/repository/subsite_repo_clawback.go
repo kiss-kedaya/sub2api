@@ -115,6 +115,44 @@ func computeOwnerNetFundedQuery(ctx context.Context, q subsiteSQLQuerier, subsit
 	return net, nil
 }
 
+// computeProtectedClawbackLimits enforces two-tier funding sovereignty while protecting
+// pre-migration main-site balance from owner Tier 2 forfeiture:
+//   - protected      = min(max(0, targetBal), max(0, preMigrationBal))
+//   - maxRefundable  = min(withdrawable, max(0, ownerNetFunded))  (Tier 1, unchanged)
+//   - maxForfeitable = max(0, withdrawable - maxRefundable - protected) (Tier 2 capped)
+//   - maxDeductible  = maxRefundable + maxForfeitable (<= withdrawable)
+func computeProtectedClawbackLimits(targetBal, unsettled, ownerNetFunded, preMigrationBal decimal.Decimal) (withdrawable, maxRefundable, maxForfeitable, maxDeductible, protected decimal.Decimal) {
+	withdrawable = subsiteTrunc8(targetBal.Sub(unsettled))
+	if withdrawable.IsNegative() {
+		withdrawable = decimal.Zero
+	}
+	netFunded := ownerNetFunded
+	if netFunded.IsNegative() {
+		netFunded = decimal.Zero
+	}
+	maxRefundable = withdrawable
+	if netFunded.LessThan(maxRefundable) {
+		maxRefundable = netFunded
+	}
+	positiveBal := targetBal
+	if positiveBal.IsNegative() {
+		positiveBal = decimal.Zero
+	}
+	protected = preMigrationBal
+	if protected.IsNegative() {
+		protected = decimal.Zero
+	}
+	if positiveBal.LessThan(protected) {
+		protected = positiveBal
+	}
+	maxForfeitable = subsiteTrunc8(withdrawable.Sub(maxRefundable).Sub(protected))
+	if maxForfeitable.IsNegative() {
+		maxForfeitable = decimal.Zero
+	}
+	maxDeductible = subsiteTrunc8(maxRefundable.Add(maxForfeitable))
+	return withdrawable, maxRefundable, maxForfeitable, maxDeductible, protected
+}
+
 func (r *subsiteRepository) GetSubsiteUserClawbackPreview(ctx context.Context, subsiteID, ownerUserID, userID int64) (*service.SubsiteUserClawbackPreview, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
@@ -124,15 +162,15 @@ func (r *subsiteRepository) GetSubsiteUserClawbackPreview(ctx context.Context, s
 	}
 
 	var (
-		email, username, role, status, userBalStr string
-		uSubsiteID                                sql.NullInt64
-		balanceDisabled                           bool
+		email, username, role, status, userBalStr, preMigBalStr string
+		uSubsiteID                                              sql.NullInt64
+		balanceDisabled                                         bool
 	)
 	err := r.db.QueryRowContext(ctx, `
-		SELECT email, COALESCE(username, ''), role, status, balance_disabled, subsite_id, balance::text
+		SELECT email, COALESCE(username, ''), role, status, balance_disabled, subsite_id, balance::text, COALESCE(subsite_pre_migration_balance, 0)::text
 		FROM users
 		WHERE id = $1 AND deleted_at IS NULL
-	`, userID).Scan(&email, &username, &role, &status, &balanceDisabled, &uSubsiteID, &userBalStr)
+	`, userID).Scan(&email, &username, &role, &status, &balanceDisabled, &uSubsiteID, &userBalStr, &preMigBalStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, service.ErrSubsiteUserNotMember
 	}
@@ -171,22 +209,12 @@ func (r *subsiteRepository) GetSubsiteUserClawbackPreview(ctx context.Context, s
 	}
 
 	userBal := subsiteTrunc8(subsiteParseDecimal(userBalStr))
+	preMigBal := subsiteTrunc8(subsiteParseDecimal(preMigBalStr))
 	bonusBal := subsiteTrunc8(subsiteParseDecimal(bonusStr))
 	if bonusBal.IsNegative() {
 		bonusBal = decimal.Zero
 	}
-	availBal := subsiteTrunc8(userBal.Sub(unsettled))
-	if availBal.IsNegative() {
-		availBal = decimal.Zero
-	}
-	maxRefundable := availBal
-	if ownerNetFunded.LessThan(maxRefundable) {
-		maxRefundable = ownerNetFunded
-	}
-	forfeitable := subsiteTrunc8(availBal.Sub(maxRefundable))
-	if forfeitable.IsNegative() {
-		forfeitable = decimal.Zero
-	}
+	availBal, maxRefundable, forfeitable, maxDeductible, protectedBal := computeProtectedClawbackLimits(userBal, unsettled, ownerNetFunded, preMigBal)
 	debtBal := subsiteTrunc8(subsiteParseDecimal(debtStr))
 	if debtBal.IsNegative() {
 		debtBal = decimal.Zero
@@ -197,25 +225,28 @@ func (r *subsiteRepository) GetSubsiteUserClawbackPreview(ctx context.Context, s
 	unsettledF, _ := unsettled.Float64()
 	availF, _ := availBal.Float64()
 	netFundedF, _ := ownerNetFunded.Float64()
+	protectedF, _ := protectedBal.Float64()
 	maxRefundableF, _ := maxRefundable.Float64()
 	forfeitableF, _ := forfeitable.Float64()
+	maxDeductibleF, _ := maxDeductible.Float64()
 	debtF, _ := debtBal.Float64()
 
 	return &service.SubsiteUserClawbackPreview{
-		UserID:                userID,
-		UserEmail:             email,
-		Username:              username,
-		Status:                status,
-		BalanceDisabled:       balanceDisabled,
-		BonusBalance:          bonusF,
-		UserBalance:           userBalF,
-		UnsettledBalance:      unsettledF,
-		AvailableBalance:      availF,
-		OwnerNetFunded:        netFundedF,
-		MaxRefundableClawback: maxRefundableF,
-		ForfeitableBalance:    forfeitableF,
-		MaxBalanceClawback:    availF,
-		OwnerDebtBalance:      debtF,
+		UserID:                       userID,
+		UserEmail:                    email,
+		Username:                     username,
+		Status:                       status,
+		BalanceDisabled:              balanceDisabled,
+		BonusBalance:                 bonusF,
+		UserBalance:                  userBalF,
+		UnsettledBalance:             unsettledF,
+		AvailableBalance:             availF,
+		OwnerNetFunded:               netFundedF,
+		ProtectedPreMigrationBalance: protectedF,
+		MaxRefundableClawback:        maxRefundableF,
+		ForfeitableBalance:           forfeitableF,
+		MaxBalanceClawback:           maxDeductibleF,
+		OwnerDebtBalance:             debtF,
 	}, nil
 }
 
@@ -467,7 +498,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		firstID, secondID = secondID, firstID
 	}
 	userRows, err := tx.QueryContext(ctx, `
-		SELECT id, balance::text, subsite_id, role
+		SELECT id, balance::text, subsite_id, role, COALESCE(subsite_pre_migration_balance, 0)::text
 		FROM users
 		WHERE id IN ($1, $2) AND deleted_at IS NULL
 		ORDER BY id ASC
@@ -479,17 +510,19 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	var (
 		ownerFound, targetFound bool
 		targetBal               decimal.Decimal
+		targetPreMigrationBal   decimal.Decimal
 		targetSubsite           sql.NullInt64
 		targetRole              string
 	)
 	for userRows.Next() {
 		var (
-			uid    int64
-			balStr string
-			subID  sql.NullInt64
-			role   string
+			uid          int64
+			balStr       string
+			subID        sql.NullInt64
+			role         string
+			preMigBalStr string
 		)
-		if scanErr := userRows.Scan(&uid, &balStr, &subID, &role); scanErr != nil {
+		if scanErr := userRows.Scan(&uid, &balStr, &subID, &role, &preMigBalStr); scanErr != nil {
 			_ = userRows.Close()
 			return nil, scanErr
 		}
@@ -499,6 +532,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		if uid == input.TargetUserID {
 			targetFound = true
 			targetBal = subsiteTrunc8(subsiteParseDecimal(balStr))
+			targetPreMigrationBal = subsiteTrunc8(subsiteParseDecimal(preMigBalStr))
 			targetSubsite = subID
 			targetRole = role
 		}
@@ -548,14 +582,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		if nErr != nil {
 			return nil, nErr
 		}
-		withdrawable := subsiteTrunc8(targetBal.Sub(unsettled))
-		if withdrawable.IsNegative() {
-			withdrawable = decimal.Zero
-		}
-		maxRefundRem := withdrawable
-		if netFunded.LessThan(maxRefundRem) {
-			maxRefundRem = netFunded
-		}
+		withdrawable, maxRefundRem, _, maxDeductibleRem, _ := computeProtectedClawbackLimits(targetBal, unsettled, netFunded, targetPreMigrationBal)
 		deductedF, _ := subsiteTrunc8(subsiteParseDecimal(storedAmtStr)).Float64()
 		debtOffsetF, _ := subsiteTrunc8(subsiteParseDecimal(storedDebtStr)).Float64()
 		ownerRefundedF, _ := subsiteTrunc8(subsiteParseDecimal(storedRefundStr)).Float64()
@@ -564,6 +591,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		targetSpendableF, _ := withdrawable.Float64()
 		netFundedRemF, _ := netFunded.Float64()
 		maxRefundRemF, _ := maxRefundRem.Float64()
+		maxDeductibleRemF, _ := maxDeductibleRem.Float64()
 		return &service.SubsiteBalanceClawbackResult{
 			UserID:                  input.TargetUserID,
 			DeductedAmount:          deductedF,
@@ -576,7 +604,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 			ForfeitedAmount:         forfeitedF,
 			OwnerNetFundedRemaining: netFundedRemF,
 			MaxRefundableRemaining:  maxRefundRemF,
-			MaxDeductibleRemaining:  targetSpendableF,
+			MaxDeductibleRemaining:  maxDeductibleRemF,
 			IdempotentReplay:        true,
 		}, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -587,24 +615,20 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	if err != nil {
 		return nil, err
 	}
-	withdrawableBalance := subsiteTrunc8(targetBal.Sub(unsettledPersonal))
-	if withdrawableBalance.IsNegative() {
-		withdrawableBalance = decimal.Zero
-	}
-
-	deduct := normalizedReqAmt
-	if input.ZeroOut {
-		if withdrawableBalance.LessThanOrEqual(decimal.Zero) {
-			return nil, infraerrors.BadRequest("CLAWBACK_EXCEEDS_MAX_DEDUCTIBLE", "customer available balance is insufficient")
-		}
-		deduct = withdrawableBalance
-	} else if deduct.GreaterThan(withdrawableBalance) {
-		return nil, infraerrors.BadRequest("CLAWBACK_EXCEEDS_MAX_DEDUCTIBLE", "clawback amount exceeds available balance")
-	}
-
 	ownerNetFunded, err := computeOwnerNetFundedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
 	if err != nil {
 		return nil, err
+	}
+	_, _, _, maxDeductible, _ := computeProtectedClawbackLimits(targetBal, unsettledPersonal, ownerNetFunded, targetPreMigrationBal)
+
+	deduct := normalizedReqAmt
+	if input.ZeroOut {
+		if maxDeductible.LessThanOrEqual(decimal.Zero) {
+			return nil, infraerrors.BadRequest("CLAWBACK_EXCEEDS_MAX_DEDUCTIBLE", "customer available balance is insufficient or protected")
+		}
+		deduct = maxDeductible
+	} else if deduct.GreaterThan(maxDeductible) {
+		return nil, infraerrors.BadRequest("CLAWBACK_EXCEEDS_MAX_DEDUCTIBLE", "clawback amount exceeds deductible balance")
 	}
 
 	// Two-tier funding sovereignty split:
@@ -681,18 +705,11 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	}
 
 	afterBal := subsiteTrunc8(targetBal.Sub(deduct))
-	targetSpendable := subsiteTrunc8(afterBal.Sub(unsettledPersonal))
-	if targetSpendable.IsNegative() {
-		targetSpendable = decimal.Zero
-	}
 	netFundedRem := subsiteTrunc8(ownerNetFunded.Sub(refundable))
 	if netFundedRem.IsNegative() {
 		netFundedRem = decimal.Zero
 	}
-	maxRefundRem := targetSpendable
-	if netFundedRem.LessThan(maxRefundRem) {
-		maxRefundRem = netFundedRem
-	}
+	targetSpendable, maxRefundRem, _, maxDeductibleRem, _ := computeProtectedClawbackLimits(afterBal, unsettledPersonal, netFundedRem, targetPreMigrationBal)
 
 	deductF, _ := deduct.Float64()
 	beforeF, _ := targetBal.Float64()
@@ -703,6 +720,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	forfeitedF, _ := forfeited.Float64()
 	netFundedRemF, _ := netFundedRem.Float64()
 	maxRefundRemF, _ := maxRefundRem.Float64()
+	maxDeductibleRemF, _ := maxDeductibleRem.Float64()
 
 	return &service.SubsiteBalanceClawbackResult{
 		UserID:                  input.TargetUserID,
@@ -716,7 +734,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		ForfeitedAmount:         forfeitedF,
 		OwnerNetFundedRemaining: netFundedRemF,
 		MaxRefundableRemaining:  maxRefundRemF,
-		MaxDeductibleRemaining:  targetSpendableF,
+		MaxDeductibleRemaining:  maxDeductibleRemF,
 		IdempotentReplay:        false,
 	}, nil
 }
@@ -786,7 +804,7 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		firstID, secondID = secondID, firstID
 	}
 	userRows, err := tx.QueryContext(ctx, `
-		SELECT id, balance::text, status, subsite_id, role
+		SELECT id, balance::text, status, subsite_id, role, COALESCE(subsite_pre_migration_balance, 0)::text
 		FROM users
 		WHERE id IN ($1, $2) AND deleted_at IS NULL
 		ORDER BY id ASC
@@ -798,19 +816,21 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 	var (
 		ownerFound, targetFound bool
 		targetBal               decimal.Decimal
+		targetPreMigrationBal   decimal.Decimal
 		targetStatus            string
 		targetSubsite           sql.NullInt64
 		targetRole              string
 	)
 	for userRows.Next() {
 		var (
-			uid    int64
-			balStr string
-			st     string
-			subID  sql.NullInt64
-			role   string
+			uid          int64
+			balStr       string
+			st           string
+			subID        sql.NullInt64
+			role         string
+			preMigBalStr string
 		)
-		if scanErr := userRows.Scan(&uid, &balStr, &st, &subID, &role); scanErr != nil {
+		if scanErr := userRows.Scan(&uid, &balStr, &st, &subID, &role, &preMigBalStr); scanErr != nil {
 			_ = userRows.Close()
 			return nil, scanErr
 		}
@@ -820,6 +840,7 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		if uid == input.TargetUserID {
 			targetFound = true
 			targetBal = subsiteTrunc8(subsiteParseDecimal(balStr))
+			targetPreMigrationBal = subsiteTrunc8(subsiteParseDecimal(preMigBalStr))
 			targetStatus = st
 			targetSubsite = subID
 			targetRole = role
@@ -934,21 +955,16 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		if err != nil {
 			return nil, err
 		}
-		withdrawable := subsiteTrunc8(targetBal.Sub(unsettledPersonal))
-		if withdrawable.IsNegative() {
-			withdrawable = decimal.Zero
-		}
 		ownerNetFunded, nErr := computeOwnerNetFundedQuery(ctx, tx, input.SubsiteID, input.TargetUserID)
 		if nErr != nil {
 			return nil, nErr
 		}
+		withdrawable, maxRefundable, _, maxDeductible, _ := computeProtectedClawbackLimits(targetBal, unsettledPersonal, ownerNetFunded, targetPreMigrationBal)
 
-		deduct := withdrawable
-		zeroOutFlag := true
+		deduct := maxDeductible
+		zeroOutFlag := deduct.Equal(withdrawable)
 		if input.ReclaimMode == service.SubsiteDisableReclaimModeOwnerFunded {
-			if ownerNetFunded.LessThan(deduct) {
-				deduct = ownerNetFunded
-			}
+			deduct = maxRefundable
 			zeroOutFlag = false
 		}
 

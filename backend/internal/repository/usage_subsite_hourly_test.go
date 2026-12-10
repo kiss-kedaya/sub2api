@@ -100,16 +100,16 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 			WithArgs(int64(7), instant(from), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(12.12345678))
 		// Head [06:15, 07:00) raw lookup (resolveSubsiteUsageUserIDs -> empty? no, simulate users [101])
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil))
 		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
 			WithArgs("{101}", instant(start), instant(from), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(0.50000001))
 		// Tail [10:00, 10:25) raw lookup
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil))
 		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
 			WithArgs("{101}", instant(cutoff), instant(end), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(0.25000002))
@@ -131,9 +131,9 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 
 		start := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
 		end := cutoff
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil))
 		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
 			WithArgs("{101}", "claude-sonnet", instant(start), instant(end), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(1.23456789))
@@ -159,9 +159,9 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 		mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimension_coverage c`).
 			WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_subsite_hourly_invalidations does not exist"})
 		mock.ExpectRollback()
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil))
 		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
 			WithArgs("{101}", instant(start), instant(end), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(3.45678901))
@@ -187,9 +187,9 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 		mock.ExpectQuery(`(?s)pg_control_system\(\)`).
 			WillReturnError(&pq.Error{Code: "42501", Message: "permission denied for function pg_control_system"})
 		mock.ExpectRollback()
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil))
 		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
 			WithArgs("{101}", instant(start), instant(end), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(4.56789012))
@@ -237,9 +237,9 @@ func TestGetStatsWithFilters_SubsiteSummaryUsesUsageSubsiteHourly(t *testing.T) 
 		WithArgs(int64(7), instant(start), instant(cutoff)).
 		WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}).
 			AddRow(int64(10), int64(100), int64(200), int64(5), int64(5), 3.0, 2.5, int64(1000), int64(10)))
-	mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+	mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 		WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil))
 	mock.ExpectQuery(`FROM usage_logs`).
 		WithArgs("{101}", instant(cutoff), instant(now)).
 		WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "acc", "dur", "dur_n"}).
@@ -290,7 +290,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 
 		// Row updated -> must record per-subsite epoch tx_xid marker inside same tx.
 		mock.ExpectBegin()
-		mock.ExpectExec(`(?s)UPDATE users SET subsite_id = \$2, updated_at = NOW\(\)\s+WHERE id = \$1 AND subsite_id IS NULL AND deleted_at IS NULL`).
+		mock.ExpectExec(`(?s)UPDATE users SET subsite_id = \$2, subsite_bound_at = COALESCE\(subsite_bound_at, NOW\(\)\), updated_at = NOW\(\)\s+WHERE id = \$1 AND subsite_id IS NULL AND deleted_at IS NULL`).
 			WithArgs(int64(42), int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		expectPerSubsiteInvalidation(mock, "{7}")
@@ -302,7 +302,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 
 		// No-op bind (user already bound) -> must NOT issue invalidation SQL.
 		mock.ExpectBegin()
-		mock.ExpectExec(`(?s)UPDATE users SET subsite_id = \$2, updated_at = NOW\(\)\s+WHERE id = \$1 AND subsite_id IS NULL AND deleted_at IS NULL`).
+		mock.ExpectExec(`(?s)UPDATE users SET subsite_id = \$2, subsite_bound_at = COALESCE\(subsite_bound_at, NOW\(\)\), updated_at = NOW\(\)\s+WHERE id = \$1 AND subsite_id IS NULL AND deleted_at IS NULL`).
 			WithArgs(int64(42), int64(8)).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
@@ -350,9 +350,9 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 			WithArgs(int64(7), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(false))
 		mock.ExpectRollback()
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(102)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(102), nil))
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs("{102}", instant(start), instant(end)).
 			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "acc", "avg_dur"}).
@@ -376,9 +376,9 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 			WithArgs(int64(7), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(false))
 		mock.ExpectRollback()
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(102)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(102), nil))
 		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
 			WithArgs("{102}", instant(start), instant(end), int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(0.85))
@@ -400,9 +400,9 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
 			WithArgs(int64(8), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(42.5))
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(8), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}))
 		mock.ExpectRollback()
 
 		sub8Cost, err := usageRepo.SumSubsiteOwnerUsageCost(ctx, 8, UsageLogFilters{
@@ -422,9 +422,9 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
 			WithArgs(int64(7), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(11.25))
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}))
 		mock.ExpectRollback()
 
 		sub7RebuiltCost, err := usageRepo.SumSubsiteOwnerUsageCost(ctx, 7, UsageLogFilters{

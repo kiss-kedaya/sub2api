@@ -111,6 +111,22 @@ describe('siteBrand helpers', () => {
         subsiteDomain: 'partner.example.test',
       }),
     ).toBe('https://partner.example.test')
+    // Dual-axis: on main host (isHostSubsite: false), configured API subdomain must be preserved
+    // even when a tenant-isolated user logs in (never silently truncated to window.location.origin).
+    expect(
+      resolveEffectiveApiBaseUrl('https://api.main-platform.test', {
+        isHostSubsite: false,
+        isSubsite: true,
+        subsiteDomain: '',
+      }),
+    ).toBe('https://api.main-platform.test')
+    // Dedicated subsite host (isHostSubsite: true) remains strictly locked to subsite domain.
+    expect(
+      resolveEffectiveApiBaseUrl('https://api.main-platform.test', {
+        isHostSubsite: true,
+        subsiteDomain: 'partner.example.test',
+      }),
+    ).toBe('https://partner.example.test')
   })
 
   it('sanitizes multiline comments to a single line', () => {

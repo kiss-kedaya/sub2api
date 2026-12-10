@@ -487,6 +487,47 @@ func (_u *UserUpdate) ClearSubsiteID() *UserUpdate {
 	return _u
 }
 
+// SetSubsiteBoundAt sets the "subsite_bound_at" field.
+func (_u *UserUpdate) SetSubsiteBoundAt(v time.Time) *UserUpdate {
+	_u.mutation.SetSubsiteBoundAt(v)
+	return _u
+}
+
+// SetNillableSubsiteBoundAt sets the "subsite_bound_at" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableSubsiteBoundAt(v *time.Time) *UserUpdate {
+	if v != nil {
+		_u.SetSubsiteBoundAt(*v)
+	}
+	return _u
+}
+
+// ClearSubsiteBoundAt clears the value of the "subsite_bound_at" field.
+func (_u *UserUpdate) ClearSubsiteBoundAt() *UserUpdate {
+	_u.mutation.ClearSubsiteBoundAt()
+	return _u
+}
+
+// SetSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field.
+func (_u *UserUpdate) SetSubsitePreMigrationBalance(v float64) *UserUpdate {
+	_u.mutation.ResetSubsitePreMigrationBalance()
+	_u.mutation.SetSubsitePreMigrationBalance(v)
+	return _u
+}
+
+// SetNillableSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableSubsitePreMigrationBalance(v *float64) *UserUpdate {
+	if v != nil {
+		_u.SetSubsitePreMigrationBalance(*v)
+	}
+	return _u
+}
+
+// AddSubsitePreMigrationBalance adds value to the "subsite_pre_migration_balance" field.
+func (_u *UserUpdate) AddSubsitePreMigrationBalance(v float64) *UserUpdate {
+	_u.mutation.AddSubsitePreMigrationBalance(v)
+	return _u
+}
+
 // SetBalanceDisabled sets the "balance_disabled" field.
 func (_u *UserUpdate) SetBalanceDisabled(v bool) *UserUpdate {
 	_u.mutation.SetBalanceDisabled(v)
@@ -1182,6 +1223,18 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.SubsiteIDCleared() {
 		_spec.ClearField(user.FieldSubsiteID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.SubsiteBoundAt(); ok {
+		_spec.SetField(user.FieldSubsiteBoundAt, field.TypeTime, value)
+	}
+	if _u.mutation.SubsiteBoundAtCleared() {
+		_spec.ClearField(user.FieldSubsiteBoundAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.SubsitePreMigrationBalance(); ok {
+		_spec.SetField(user.FieldSubsitePreMigrationBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsitePreMigrationBalance(); ok {
+		_spec.AddField(user.FieldSubsitePreMigrationBalance, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.BalanceDisabled(); ok {
 		_spec.SetField(user.FieldBalanceDisabled, field.TypeBool, value)
@@ -2250,6 +2303,47 @@ func (_u *UserUpdateOne) ClearSubsiteID() *UserUpdateOne {
 	return _u
 }
 
+// SetSubsiteBoundAt sets the "subsite_bound_at" field.
+func (_u *UserUpdateOne) SetSubsiteBoundAt(v time.Time) *UserUpdateOne {
+	_u.mutation.SetSubsiteBoundAt(v)
+	return _u
+}
+
+// SetNillableSubsiteBoundAt sets the "subsite_bound_at" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableSubsiteBoundAt(v *time.Time) *UserUpdateOne {
+	if v != nil {
+		_u.SetSubsiteBoundAt(*v)
+	}
+	return _u
+}
+
+// ClearSubsiteBoundAt clears the value of the "subsite_bound_at" field.
+func (_u *UserUpdateOne) ClearSubsiteBoundAt() *UserUpdateOne {
+	_u.mutation.ClearSubsiteBoundAt()
+	return _u
+}
+
+// SetSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field.
+func (_u *UserUpdateOne) SetSubsitePreMigrationBalance(v float64) *UserUpdateOne {
+	_u.mutation.ResetSubsitePreMigrationBalance()
+	_u.mutation.SetSubsitePreMigrationBalance(v)
+	return _u
+}
+
+// SetNillableSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableSubsitePreMigrationBalance(v *float64) *UserUpdateOne {
+	if v != nil {
+		_u.SetSubsitePreMigrationBalance(*v)
+	}
+	return _u
+}
+
+// AddSubsitePreMigrationBalance adds value to the "subsite_pre_migration_balance" field.
+func (_u *UserUpdateOne) AddSubsitePreMigrationBalance(v float64) *UserUpdateOne {
+	_u.mutation.AddSubsitePreMigrationBalance(v)
+	return _u
+}
+
 // SetBalanceDisabled sets the "balance_disabled" field.
 func (_u *UserUpdateOne) SetBalanceDisabled(v bool) *UserUpdateOne {
 	_u.mutation.SetBalanceDisabled(v)
@@ -2975,6 +3069,18 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if _u.mutation.SubsiteIDCleared() {
 		_spec.ClearField(user.FieldSubsiteID, field.TypeInt64)
+	}
+	if value, ok := _u.mutation.SubsiteBoundAt(); ok {
+		_spec.SetField(user.FieldSubsiteBoundAt, field.TypeTime, value)
+	}
+	if _u.mutation.SubsiteBoundAtCleared() {
+		_spec.ClearField(user.FieldSubsiteBoundAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.SubsitePreMigrationBalance(); ok {
+		_spec.SetField(user.FieldSubsitePreMigrationBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSubsitePreMigrationBalance(); ok {
+		_spec.AddField(user.FieldSubsitePreMigrationBalance, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.BalanceDisabled(); ok {
 		_spec.SetField(user.FieldBalanceDisabled, field.TypeBool, value)

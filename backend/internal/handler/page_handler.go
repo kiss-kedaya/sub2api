@@ -272,8 +272,13 @@ func isActiveSubsiteRequest(c *gin.Context) bool {
 	if c == nil || c.Request == nil {
 		return false
 	}
-	tenant, ok := service.SubsiteTenantFromContext(c.Request.Context())
-	return ok && tenant != nil && tenant.ID > 0
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.ID > 0 {
+		return true
+	}
+	if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.SubsiteID != nil && *subject.SubsiteID > 0 {
+		return true
+	}
+	return false
 }
 
 // RegisterPageRoutes registers page routes on a router group.

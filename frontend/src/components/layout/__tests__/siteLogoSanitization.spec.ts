@@ -10,17 +10,20 @@ const homeViewSource = readFileSync(resolve(dir, '../../../views/HomeView.vue'),
 const keyUsageViewSource = readFileSync(resolve(dir, '../../../views/KeyUsageView.vue'), 'utf8')
 
 describe('site_logo sanitization', () => {
-  it('AppSidebar imports sanitizeUrl and applies it to siteLogo', () => {
+  it('AppSidebar imports sanitizeUrl and applies it to effectiveSiteLogo', () => {
     expect(sidebarSource).toContain("import { sanitizeUrl } from '@/utils/url'")
-    expect(sidebarSource).toContain('sanitizeUrl(appStore.siteLogo')
+    expect(sidebarSource).toContain('appStore.effectiveSiteLogo')
+    expect(sidebarSource).toContain('sanitizeUrl(rawLogo,')
   })
 
-  it('HomeView applies sanitizeUrl to siteLogo', () => {
-    expect(homeViewSource).toContain('sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo')
+  it('HomeView applies sanitizeUrl to effectiveSiteLogo', () => {
+    expect(homeViewSource).toContain('appStore.effectiveSiteLogo')
+    expect(homeViewSource).toContain('sanitizeUrl(rawLogo,')
   })
 
-  it('KeyUsageView applies sanitizeUrl to siteLogo', () => {
-    expect(keyUsageViewSource).toContain('sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo')
+  it('KeyUsageView applies sanitizeUrl to effectiveSiteLogo', () => {
+    expect(keyUsageViewSource).toContain('appStore.effectiveSiteLogo')
+    expect(keyUsageViewSource).toContain('sanitizeUrl(rawLogo,')
   })
 
   it('all three pass allowRelative and allowDataUrl options', () => {

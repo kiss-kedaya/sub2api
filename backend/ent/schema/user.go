@@ -128,6 +128,17 @@ func (User) Fields() []ent.Field {
 			Optional().
 			Nillable(),
 
+		// 分站归属绑定时间（用于历史主站用量与分站用量隔离；见 migration 456）。
+		field.Time("subsite_bound_at").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
+
+		// 迁入分站前的主站存量余额快照（受保护，禁止分站长通过 Tier 2 作废扣清；见 migration 456）。
+		field.Float("subsite_pre_migration_balance").
+			SchemaType(map[string]string{dialect.Postgres: "decimal(20,8)"}).
+			Default(0),
+
 		// 独立余额禁用开关：为 true 时用户仍可正常登录看账单/提工单，但个人余额与赠金消费、
 		// 购买订阅及余额划转全部拦截（见 migration 412）。
 		field.Bool("balance_disabled").

@@ -36,6 +36,10 @@ const (
 	SubsiteRebateModeSpreadOnly = "spread_only"
 	SubsiteRebateModeHybrid     = "hybrid"
 
+	SubsiteMainSiteAffPolicyKeepMainSite    = "keep_main_site"
+	SubsiteMainSiteAffPolicyAutoBindSubsite = "auto_bind_subsite"
+	SubsiteDefaultMainSiteAffPolicy         = SubsiteMainSiteAffPolicyKeepMainSite
+
 	SubsiteDefaultRebateMode          = SubsiteRebateModeHybrid
 	SubsiteDefaultMaxMarkupRatio      = 3.0
 	SubsiteDefaultCommissionFreezeDay = 7

@@ -67,6 +67,19 @@ export interface UserProfileSourceContext {
   provider_label?: string | null
 }
 
+export interface CurrentUserTenantProfile {
+  site_name: string
+  site_subtitle: string
+  site_logo: string
+  contact_url: string
+  footer_text: string
+  affiliate_enabled: boolean
+  usage_user_ranking_enabled: boolean
+  tenant_active: boolean
+  model_plaza_description?: string
+  profile_revision?: string
+}
+
 export interface User {
   id: number
   username: string
@@ -101,6 +114,7 @@ export interface User {
   balance_notify_extra_emails: NotifyEmailEntry[]
   subscriptions?: UserSubscription[] // User's active subscriptions
   tenant_isolated?: boolean
+  tenant_profile?: CurrentUserTenantProfile | null
   bonus_balance?: number
   subsite_id?: number | null
   is_subsite_user?: boolean

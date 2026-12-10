@@ -746,7 +746,7 @@ func TestSubsiteR1_InviteBindingAntiAbuse_CyclesAndBoundaries(t *testing.T) {
 	subRepo.userSubsite[108] = r1r2PtrInt64(10)
 	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive})
 	u108 := &User{ID: 108, SubsiteID: r1r2PtrInt64(10)}
-	require.True(t, authSvc.bindSubsitePostRegistrationWithCode(subCtx, u108, "INV101"))
+	require.True(t, authSvc.bindSubsitePostRegistrationWithAutoBound(subCtx, u108, "INV101", nil))
 	require.NotNil(t, affRepo.summaries[108].InviterID)
 	require.Equal(t, int64(101), *affRepo.summaries[108].InviterID, "explicit subsite invite code must win over owner auto-bind")
 
@@ -762,7 +762,7 @@ func TestSubsiteR1_InviteBindingAntiAbuse_CyclesAndBoundaries(t *testing.T) {
 	require.Nil(t, affRepo.summaries[303].InviterID, "disabled subsite must ignore explicit peer invite code")
 	disabledSubCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 30, OwnerUserID: 3, Status: SubsiteStatusActive, InviteRebateEnabled: false})
 	u303 := &User{ID: 303, SubsiteID: r1r2PtrInt64(30)}
-	require.True(t, authSvc.bindSubsitePostRegistrationWithCode(disabledSubCtx, u303, "INV302"))
+	require.True(t, authSvc.bindSubsitePostRegistrationWithAutoBound(disabledSubCtx, u303, "INV302", nil))
 	require.NotNil(t, affRepo.summaries[303].InviterID)
 	require.Equal(t, int64(3), *affRepo.summaries[303].InviterID, "disabled subsite must fall back to owner attribution")
 }
@@ -1130,14 +1130,15 @@ func TestSubsiteR2_SelfOperatedCRUD_AndTenantIsolation(t *testing.T) {
 		subsiteService: subSvc,
 	}
 
-	// Main-site user / main-site context / other-subsite context MUST NOT pass IsGroupAllowedForSubsiteAPIKey or canUserBindGroup
-	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxMain, &APIKey{User: userSub10}, grp10), "subsite user on main-site domain must not access self-operated group")
+	// Main-site user / other-subsite context MUST NOT pass IsGroupAllowedForSubsiteAPIKey;
+	// matching active subsite user IS allowed on both main host and matching active subsite host.
+	require.True(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxMain, &APIKey{User: userSub10}, grp10), "active subsite user on main-site host may access own self-operated group")
 	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub20, &APIKey{User: userSub10}, grp10), "subsite 10 user on subsite 20 domain must not access self-operated group")
 	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub10, &APIKey{User: userMain}, grp10), "main-site user must not access subsite 10 self-operated group")
 	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub10, &APIKey{User: userSub20}, grp10), "subsite 20 user must not access subsite 10 self-operated group")
 	require.True(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub10, &APIKey{User: userSub10}, grp10), "matching user + tenant must allow self-operated group")
 
-	// GetAvailableGroups strictly isolated by user.SubsiteID + request tenant
+	// GetAvailableGroups strictly isolated by user.SubsiteID (main host allows own active subsite self-operated groups, never cross-tenant)
 	availMain, err := apiKeySvc.GetAvailableGroups(ctxMain, 301)
 	require.NoError(t, err)
 	for _, g := range availMain {
@@ -1145,8 +1146,12 @@ func TestSubsiteR2_SelfOperatedCRUD_AndTenantIsolation(t *testing.T) {
 	}
 	availSub10OnMain, err := apiKeySvc.GetAvailableGroups(ctxMain, 101)
 	require.NoError(t, err)
-	for _, g := range availSub10OnMain {
-		require.Nil(t, g.SubsiteID, "subsite user on main-site domain must not see self-operated groups")
+	require.Len(t, availSub10OnMain, 1)
+	require.Equal(t, grp10.ID, availSub10OnMain[0].ID)
+	availSub10OnSub20, err := apiKeySvc.GetAvailableGroups(ctxSub20, 101)
+	require.NoError(t, err)
+	for _, g := range availSub10OnSub20 {
+		require.Nil(t, g.SubsiteID, "subsite 10 user on subsite 20 host must not see self-operated groups")
 	}
 	availSub10, err := apiKeySvc.GetAvailableGroups(ctxSub10, 101)
 	require.NoError(t, err)

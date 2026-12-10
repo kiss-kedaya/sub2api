@@ -140,7 +140,9 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores'
+import { isTenantIsolatedUser } from '@/utils/tenantProfile'
 import {
   extractHostname,
   resolveEffectiveApiBaseUrl,
@@ -158,7 +160,7 @@ import {
   resolveCcSwitchImportConfig,
   type CcSwitchApp,
 } from '@/utils/ccswitchImport'
-import type { GroupPlatform } from '@/types'
+import type { GroupPlatform, User } from '@/types'
 
 const props = withDefaults(
   defineProps<{
@@ -193,7 +195,14 @@ try {
   appStore = null
 }
 
-const isSubsite = computed(() => Boolean(appStore?.isSubsite) || (appStore?.subsiteId ?? 0) > 0)
+const isHostSubsite = computed(() => Boolean(appStore?.isSubsite) || (appStore?.subsiteId ?? 0) > 0)
+const activeAuthUser = computed<User | null>(() => {
+  const pinia = getActivePinia()
+  const authState = pinia?.state.value?.auth as { user?: User | null } | undefined
+  return authState?.user ?? null
+})
+const isTenantUser = computed(() => isTenantIsolatedUser(activeAuthUser.value))
+const isTenantBranded = computed(() => isHostSubsite.value || isTenantUser.value)
 
 const LAUNCH_HINT_DELAY_MS = 1300
 
@@ -218,7 +227,7 @@ let launchListenersCleanup: (() => void) | null = null
 
 const effectiveBaseUrl = computed(() => {
   const resolved = resolveEffectiveApiBaseUrl(props.baseUrl, {
-    isSubsite: isSubsite.value,
+    isHostSubsite: isHostSubsite.value,
     subsiteDomain: appStore?.subsiteDomain,
   })
   if (resolved) return resolved
@@ -272,11 +281,15 @@ const currentDeeplink = computed(() => {
       };
     }
   })`
+  const rawBrandName =
+    !isHostSubsite.value && isTenantUser.value
+      ? props.siteName || activeAuthUser.value?.tenant_profile?.site_name || appStore?.effectiveSiteName || ''
+      : props.siteName || appStore?.effectiveSiteName || appStore?.cachedPublicSettings?.site_name || appStore?.siteName
   const providerName = resolveSiteDisplayName(
-    props.siteName || appStore?.cachedPublicSettings?.site_name || appStore?.siteName,
+    rawBrandName,
     {
-      isSubsite: isSubsite.value,
-      subsiteDomain: appStore?.subsiteDomain,
+      isSubsite: isTenantBranded.value,
+      subsiteDomain: isHostSubsite.value ? appStore?.subsiteDomain : '',
       fallbackOrigin: effectiveBaseUrl.value,
       defaultMainName: extractHostname(effectiveBaseUrl.value) || 'AI API Gateway',
     },

@@ -14,6 +14,7 @@ import { resetTodaySpendCache } from '@/composables/useTodaySpendSummary'
 import { resetRouteDataPrefetchCooldowns } from '@/router/routePrefetchRegistry'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { hasSubsiteHandoffTarget } from '@/utils/oauthCallback'
+import { isTenantIsolatedUser } from '@/utils/tenantProfile'
 import { clearViewCache, setViewCacheScope } from '@/utils/viewCache'
 import type {
   User,
@@ -166,7 +167,9 @@ export const useAuthStore = defineStore('auth', () => {
   function computeViewCacheScope(currentUser: User | null): string {
     if (!currentUser || typeof currentUser !== 'object' || currentUser.id == null) return ''
     const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'ssr'
-    return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}`
+    const tenantState = isTenantIsolatedUser(currentUser) ? 't1' : 't0'
+    const revision = currentUser.tenant_profile?.profile_revision?.trim() || ''
+    return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}:${tenantState}:${revision}`
   }
 
   function clearLoadedTeamsStore(): void {
@@ -203,6 +206,7 @@ export const useAuthStore = defineStore('auth', () => {
       setViewCacheScope(nextScope)
       if (!nextScope || (prevScope && nextScope !== prevScope)) {
         clearLoadedTeamsStore()
+        resetRouteDataPrefetchCooldowns()
       }
       if (!nextScope) {
         clearViewCache()

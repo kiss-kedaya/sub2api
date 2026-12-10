@@ -235,8 +235,16 @@ func TestSubsiteWhiteLabel_PasswordResetAndSubsiteConsoleIsolation(t *testing.T)
 	require.Equal(t, "https://eu.nova.example.test/reset-password", resetURL)
 	require.Equal(t, "eu.nova.example.test", tenant.Domain)
 
-	// 3. Subsite user whose subsite has NO active domain fails closed (never falls back to main frontend_url).
-	_, _, _, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "https://main.example.test")
+	// 3. Subsite user whose active subsite has NO active domain falls back to main
+	//    frontendBaseURL for the reset link while preserving the subsite's brand name
+	//    (and still fails closed when no fallback URL is configured).
+	siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "https://main.example.test")
+	require.True(t, ok)
+	require.NotNil(t, tenant)
+	require.Equal(t, subNoDomainID, tenant.ID)
+	require.Equal(t, "Orphan Sub", siteName)
+	require.Equal(t, "https://main.example.test/reset-password", resetURL)
+	_, _, _, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "")
 	require.False(t, ok)
 
 	// 4. Suspended subsite user falls back to main platform recovery (preserving stranded-user recovery contract).
@@ -768,18 +776,18 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 		ID: subID, Status: SubsiteStatusActive, Domain: "prism.example.test", DomainStatus: SubsiteDomainStatusActive, SiteName: "Prism Cloud",
 	})
 	subUser := &User{ID: 601, SubsiteID: &subID}
-	gotURL, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURL(subCtx, "", subUser)
+	gotURL, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(subCtx, "", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
 
-	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(subCtx, "/payment/result", subUser)
+	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(subCtx, "/payment/result", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
 
 	// 6. Missing return_url for subsite user without tenant in ctx defaults to user's subsite domain.
-	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "", subUser)
+	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
@@ -788,7 +796,7 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 	spoofCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
 		ID: subID, Status: SubsiteStatusActive, Domain: "evil.example.test", DomainStatus: SubsiteDomainStatusActive,
 	})
-	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(spoofCtx, "", &User{ID: 999})
+	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(spoofCtx, "", "", &User{ID: 999})
 	require.NoError(t, err)
 	require.False(t, matched)
 }

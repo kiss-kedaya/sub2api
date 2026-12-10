@@ -280,9 +280,9 @@ func TestSubsiteUsageTrendAndModelsWithRollups(t *testing.T) {
 				AddRow(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), int64(10), int64(100), int64(200), int64(0), int64(0), 1.0, 1.2).
 				AddRow(time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC), int64(5), int64(50), int64(50), int64(0), int64(0), 0.5, 0.6))
 		// Raw tail resolves subsite users inside same REPEATABLE READ tx -> user_id = ANY($3)
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(77), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)).AddRow(int64(102)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil).AddRow(int64(102), nil))
 		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$1 AND created_at < \$2 AND user_id = ANY\(\$3\)`).
 			WithArgs(instant(cutoff), instant(end), "{101,102}").
 			WillReturnRows(sqlmock.NewRows([]string{"date", "r", "in", "out", "cc", "cr", "tot", "cost", "actual"}).
@@ -317,14 +317,14 @@ func TestSubsiteUsageTrendAndModelsWithRollups(t *testing.T) {
 		mock.ExpectQuery("x").WithArgs(instant(start), instant(cutoff)).WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
 		// resolveSubsiteUsageUserIDsForRollupEdge inside tx
 		mock.ExpectQuery("x").WithArgs(int64(77), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)).AddRow(int64(102)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil).AddRow(int64(102), nil))
 		// usage_dashboard_hourly_dimensions query (must NOT reference account_cost)
 		mock.ExpectQuery("x").WithArgs("user_model", "{101,102}", instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"model", "r", "in", "out", "cc", "cr", "cost", "actual"}).
 				AddRow("claude-sonnet-4-6", int64(20), int64(200), int64(300), int64(0), int64(0), 2.0, 2.5))
 		// raw tail
 		mock.ExpectQuery("x").WithArgs(int64(77), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)).AddRow(int64(102)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil).AddRow(int64(102), nil))
 		mock.ExpectQuery("x").WithArgs(instant(cutoff), instant(end), "{101,102}").
 			WillReturnRows(sqlmock.NewRows([]string{"model", "r", "in", "out", "cc", "cr", "tot", "cost", "actual", "acc"}).
 				AddRow("claude-sonnet-4-6", int64(4), int64(40), int64(60), int64(0), int64(0), int64(100), 0.4, 0.5, 0.0).
@@ -364,9 +364,9 @@ func TestSubsiteUsageTrendAndModelsWithRollups(t *testing.T) {
 			WithArgs(int64(77), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(false))
 		mock.ExpectRollback()
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(77), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil))
 		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$1 AND created_at < \$2 AND user_id = ANY\(\$3\)`).
 			WithArgs(instant(start), instant(end), "{101}").
 			WillReturnRows(sqlmock.NewRows([]string{"date", "r", "in", "out", "cc", "cr", "tot", "cost", "actual"}).
@@ -392,9 +392,9 @@ func TestSubsiteUsageTrendAndModelsWithRollups(t *testing.T) {
 
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColDimension, true)
-		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(99), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}))
 		mock.ExpectRollback()
 
 		got, err := repo.GetModelStatsWithUsageFiltersBySource(ctx, start, end, UsageLogFilters{
@@ -499,7 +499,7 @@ func TestGetUserBreakdownStatsWithRollups(t *testing.T) {
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
 		mock.ExpectQuery("x").WithArgs(instant(start), instant(closedEnd)).WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
 		mock.ExpectQuery("x").WithArgs(subID, maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)).AddRow(int64(102)))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(101), nil).AddRow(int64(102), nil))
 		mock.ExpectQuery("x").WithArgs("user", instant(start), instant(closedEnd), "{101,102}").
 			WillReturnRows(sqlmock.NewRows([]string{"user_id", "email", "r", "in", "out", "cache", "tot", "cost", "actual", "acc"}).
 				AddRow(int64(101), "s1@test", int64(12), int64(100), int64(200), int64(0), int64(300), 1.5, 1.8, 0.0))

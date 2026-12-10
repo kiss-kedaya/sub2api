@@ -1888,7 +1888,9 @@ func entUserMatchesSubsiteContext(ctx context.Context, user *dbent.User) bool {
 	if hasTenant && tenant != nil && tenant.IsActive() {
 		return user.SubsiteID != nil && *user.SubsiteID == tenant.ID
 	}
-	return user.SubsiteID == nil
+	// On the main host (tenant == nil), both main-site and subsite-attributed users
+	// are allowed to bind/claim an unbound WeChat identity.
+	return true
 }
 
 func serviceUserMatchesSubsiteContext(ctx context.Context, user *service.User) bool {
@@ -1899,7 +1901,7 @@ func serviceUserMatchesSubsiteContext(ctx context.Context, user *service.User) b
 	if hasTenant && tenant != nil && tenant.IsActive() {
 		return user.SubsiteID != nil && *user.SubsiteID == tenant.ID
 	}
-	return user.SubsiteID == nil
+	return true
 }
 
 func wechatFallbackUsername(subject string) string {

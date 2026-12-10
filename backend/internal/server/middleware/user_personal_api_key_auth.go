@@ -267,9 +267,15 @@ func authenticatePersonalAPIKey(
 		return
 	}
 
+	var subsiteIDCopy *int64
+	if user.SubsiteID != nil && *user.SubsiteID > 0 {
+		id := *user.SubsiteID
+		subsiteIDCopy = &id
+	}
 	c.Set(string(ContextKeyUser), AuthSubject{
 		UserID:      user.ID,
 		Concurrency: user.Concurrency,
+		SubsiteID:   subsiteIDCopy,
 	})
 	c.Set(string(ContextKeyUserRole), user.Role)
 	c.Set(ContextKeyAuthEmail, user.Email)

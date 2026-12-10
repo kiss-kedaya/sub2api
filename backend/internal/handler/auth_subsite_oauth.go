@@ -75,8 +75,19 @@ func (h *AuthHandler) SetSubsiteServices(subsiteSvc *service.SubsiteService, bro
 	if h == nil {
 		return
 	}
+	if subsiteSvc != nil && h.subsiteService != subsiteSvc {
+		subsiteSvc.OnInvalidate(h.InvalidateCurrentUserCache)
+	}
 	h.subsiteService = subsiteSvc
 	h.subsiteOAuthBroker = broker
+}
+
+// InvalidateCurrentUserCache clears the short-lived /api/v1/auth/me cache on this node.
+func (h *AuthHandler) InvalidateCurrentUserCache() {
+	if h == nil {
+		return
+	}
+	h.currentUserCache.clear()
 }
 
 func buildSubsiteOriginCookieValue(subsiteID int64, domain, secret string) string {

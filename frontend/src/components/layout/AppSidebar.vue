@@ -336,16 +336,32 @@ const homePath = computed(() => authStore.isAdminObserver ? '/admin/usage' : isA
 
 // Site settings from appStore (cached, no flicker)
 const isSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
-const siteName = computed(() =>
-  resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: appStore.subsiteDomain
-  })
-)
-const siteLogo = computed(() => sanitizeUrl(appStore.siteLogo || '', { allowRelative: true, allowDataUrl: true }))
+const isTenantIsolated = computed(() => isSubsite.value || authStore.isSubsiteUser)
+const siteName = computed(() => {
+  if (!isSubsite.value && authStore.isSubsiteUser) {
+    return resolveSiteDisplayName(
+      authStore.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      { isSubsite: true },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || appStore.cachedPublicSettings?.site_name || appStore.siteName,
+    {
+      isSubsite: isSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? appStore.siteLogo ?? '')
+  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
+})
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
-const showVersionBadge = computed(() => settingsLoaded.value && !isSubsite.value)
+const showVersionBadge = computed(() => settingsLoaded.value && !isTenantIsolated.value)
 const canProbeSubsiteAccess = computed(
   () =>
     settingsLoaded.value &&
@@ -361,8 +377,14 @@ const showSubscriptions = computed(() => !!authStore.user && subscriptionStore.h
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
 const flagPayment = makeSidebarFlag(FeatureFlags.payment)
 const flagCrypto = makeSidebarFlag(FeatureFlags.crypto)
-const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
-const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
+const flagAvailableChannels = () =>
+  !isTenantIsolated.value && isFeatureFlagEnabled(FeatureFlags.availableChannels)
+const flagAffiliate = () => {
+  if (!isSubsite.value && authStore.isSubsiteUser) {
+    return authStore.user?.tenant_profile?.affiliate_enabled === true
+  }
+  return isFeatureFlagEnabled(FeatureFlags.affiliate)
+}
 const flagTeams = makeSidebarFlag(FeatureFlags.teams)
 const flagSubsite = makeSidebarFlag(FeatureFlags.subsite)
 const flagAITools = makeSidebarFlag(FeatureFlags.aiTools)
@@ -370,7 +392,7 @@ const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
-const flagInvoice = makeSidebarFlag(FeatureFlags.invoice)
+const flagInvoice = () => !isTenantIsolated.value && isFeatureFlagEnabled(FeatureFlags.invoice)
 const flagAdminInvoice = () => flagAdminPayment() && flagInvoice()
 const flagBatchImageAccess = () => flagAITools() && canUseBatchImage.value
 const flagCcsImportVisible = () => appStore.cachedPublicSettings?.hide_ccs_import_button !== true
@@ -411,7 +433,8 @@ const hasAlternativeSpendWallet = computed(
 
 // Custom menu items filtered by visibility (keep legacy embedded recharge-center slot hidden from sidebar)
 const customMenuItemsForUser = computed(() => {
-  const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
+  if (isTenantIsolated.value) return []
+  const items = appStore.effectiveCustomMenuItems ?? appStore.cachedPublicSettings?.custom_menu_items ?? []
   return items
     .filter((item) => item.visibility === 'user' && item.id !== LEGACY_RECHARGE_CENTER_MENU_ID)
     .sort((a, b) => a.sort_order - b.sort_order)
@@ -1010,7 +1033,11 @@ function onFlyoutSelect(path: string, close?: () => void) {
 }
 
 // Bottom group, like the template's Feedback / Help links: docs and the model plaza.
-const docUrl = computed(() => (isSubsite.value ? INTERNAL_DOCS_URL : resolveDocsUrl(appStore.docUrl)))
+const docUrl = computed(() =>
+  isTenantIsolated.value
+    ? INTERNAL_DOCS_URL
+    : resolveDocsUrl(appStore.effectiveDocUrl ?? appStore.docUrl),
+)
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 const ownsSubsiteResolved = computed(() => ownsSubsite.value || subsiteAppOwns.value)
 const showSubsiteSecondaryEntry = computed(() => {

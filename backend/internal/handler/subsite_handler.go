@@ -61,6 +61,22 @@ func (h *SubsiteHandler) requireMainSiteInteractiveUser(c *gin.Context) (int64, 
 		response.Unauthorized(c, "User not authenticated")
 		return 0, false
 	}
+	if subject.SubsiteID != nil && *subject.SubsiteID > 0 {
+		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+			"code":    "NOT_FOUND",
+			"message": "Not found",
+		})
+		return 0, false
+	}
+	if h != nil && h.subsiteService != nil {
+		if subID, err := h.subsiteService.GetUserSubsiteIDCached(c.Request.Context(), subject.UserID); err == nil && subID != nil && *subID > 0 {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+				"code":    "NOT_FOUND",
+				"message": "Not found",
+			})
+			return 0, false
+		}
+	}
 	return subject.UserID, true
 }
 
