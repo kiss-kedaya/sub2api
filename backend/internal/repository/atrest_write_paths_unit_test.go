@@ -7,6 +7,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -86,6 +87,39 @@ func TestBulkUpdateRefusesSealedProjectionPatchWhenSealingDisabled(t *testing.T)
 		Credentials: map[string]any{"_sealed": true},
 	})
 	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+}
+
+// When sealing is disabled and a BulkUpdate batch mixes credentials with
+// schedulable/timer mutations on any sealed account, BulkUpdate must fail
+// closed and roll back BEFORE cancelling timers or executing UPDATE (so no
+// skipped sealed account can ever lose timers or be reported as successful).
+func TestBulkUpdateCredentialsRejectsSealedAccountsBeforeCancellingTimers(t *testing.T) {
+	configureRepositoryAtRestSealing(t, false)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)SELECT id, ` + regexp.QuoteMeta("(COALESCE(credentials, '{}'::jsonb) ? '_sealed')") + ` FROM accounts WHERE id = ANY\(\$1\) AND deleted_at IS NULL ORDER BY id FOR UPDATE`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "sealed"}).
+			AddRow(int64(27), false).
+			AddRow(int64(34910), true))
+	mock.ExpectRollback()
+
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	schedulable := false
+	ctx := accounttimer.WithManualIntent(context.Background(), 1)
+	affected, err := repo.BulkUpdate(ctx, []int64{27, 34910}, service.AccountBulkUpdate{
+		Credentials: map[string]any{"model_mapping": map[string]string{"gpt-5": "gpt-5"}},
+		Schedulable: &schedulable,
+	})
+	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+	require.Zero(t, affected)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRefreshAccountCredentialsCipherRefusesEmptyCipherOnSealedRow(t *testing.T) {

@@ -4644,6 +4644,16 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 	}
 
+	if len(updates.Credentials) > 0 && (tx != nil || contextTx != nil) {
+		sealedIDs, sealedErr := lockAndFindSealedAccountsInBatch(ctx, exec, ids, updates.ProbeEnabled != nil)
+		if sealedErr != nil {
+			return 0, sealedErr
+		}
+		if len(sealedIDs) > 0 {
+			return 0, fmt.Errorf("refusing to bulk-update credentials on sealed account(s) %v while sealing is disabled: %w", sealedIDs, atrest.ErrSealingDisabled)
+		}
+	}
+
 	if updates.Schedulable != nil && accounttimer.ManualActor(ctx) > 0 {
 		if contextTx == nil && tx == nil {
 			return 0, errors.New("manual bulk scheduling requires a transaction")
