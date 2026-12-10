@@ -499,3 +499,121 @@ func TestGroupModelAllowlistDuplicateIdenticalModelsAllowed(t *testing.T) {
 		t.Fatalf("expected handler to run once, got %v", *calls)
 	}
 }
+
+// 回归：Codex 回传 custom_tool_call_output 携带原始控制字符（如 \x1b/\x07/\x00/裸换行）时，
+// 即使 API Key 配了并发上限或分组开了模型白名单，也必须按路由请求体上限正常转义放行，
+// 不得因为误传 len(body) 作为上限而触发 400 "Failed to normalize request body"。
+func TestGroupModelAllowlistNormalizesControlBytesInCustomToolCallOutput(t *testing.T) {
+	rawPayload := "{\"model\":\"gpt-6.2-sol\",\"input\":[{\"type\":\"custom_tool_call_output\",\"call_id\":\"call_1\",\"output\":\"line1\n\x1b[32mok\x1b[0m\x07\x00\"}]}"
+
+	cases := []struct {
+		name   string
+		apiKey *service.APIKey
+		want   int
+	}{
+		{
+			name: "concurrency_limit_only_allows_and_normalizes",
+			apiKey: &service.APIKey{
+				ConcurrencyLimit: 3,
+				Group:            &service.Group{Platform: service.PlatformOpenAI},
+			},
+			want: http.StatusOK,
+		},
+		{
+			name:   "allowlist_listed_model_allows_and_normalizes",
+			apiKey: allowlistAPIKey(true, "gpt-6.2-*"),
+			want:   http.StatusOK,
+		},
+		{
+			name:   "allowlist_unlisted_model_still_rejected_404",
+			apiKey: allowlistAPIKey(true, "claude-*"),
+			want:   http.StatusNotFound,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			router.Use(RequestBodyLimit(1 << 20))
+			router.Use(func(c *gin.Context) {
+				c.Set(string(ContextKeyAPIKey), tc.apiKey)
+				c.Next()
+			})
+			router.Use(GroupModelAllowlist())
+
+			var seenBody []byte
+			router.POST("/v1/responses", func(c *gin.Context) {
+				var err error
+				seenBody, err = httputil.ReadRequestBodyWithPrealloc(c.Request)
+				if err != nil {
+					t.Errorf("handler reread normalized body: %v", err)
+					c.Status(http.StatusInternalServerError)
+					return
+				}
+				c.Status(http.StatusOK)
+			})
+
+			w := doJSON(t, router, http.MethodPost, "/v1/responses", rawPayload)
+			if w.Code != tc.want {
+				t.Fatalf("expected %d, got %d: %s", tc.want, w.Code, w.Body.String())
+			}
+			if tc.want == http.StatusOK {
+				for _, wantEsc := range []string{`\u000a`, `\u001b`, `\u0007`, `\u0000`} {
+					if !strings.Contains(string(seenBody), wantEsc) {
+						t.Fatalf("expected handler body to contain %s, got %q", wantEsc, string(seenBody))
+					}
+				}
+			}
+		})
+	}
+}
+
+// 回归：控制字符转义后若真实超过路由 RequestBodyLimit 上限，必须按 413 拒绝，
+// 不得绕过路由上限也不得误报为模糊的 400。
+func TestGroupModelAllowlistRejectsControlByteExpansionPastRouteLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	// 原始 body 为 40 字节（<= 64），含 6 个控制字符（+30 字节 -> 70 字节），超过 64 字节路由上限。
+	router.Use(RequestBodyLimit(64))
+	router.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyAPIKey), allowlistAPIKey(true, "gpt-6.2-sol"))
+		c.Next()
+	})
+	router.Use(GroupModelAllowlist())
+	router.POST("/v1/responses", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	payload := "{\"model\":\"gpt-6.2-sol\",\"input\":\"\x1b\x1b\x1b\x1b\x1b\x1b\"}"
+	w := doJSON(t, router, http.MethodPost, "/v1/responses", payload)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 when normalized body exceeds route limit, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "Request body is too large") {
+		t.Fatalf("expected 413 too-large message, got %s", w.Body.String())
+	}
+}
+
+// 回归：若路由额外收紧了 WithRequestDecompressedBodyLimit（如 Grok count_tokens 2 MiB），
+// 规范化膨胀同样受更严格上限约束。
+func TestGroupModelAllowlistRespectsStricterDecompressedBodyLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(RequestBodyLimit(1 << 20))
+	router.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(httputil.WithRequestDecompressedBodyLimit(c.Request.Context(), 50))
+		c.Set(string(ContextKeyAPIKey), allowlistAPIKey(true, "gpt-6.2-sol"))
+		c.Next()
+	})
+	router.Use(GroupModelAllowlist())
+	router.POST("/v1/responses", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	payload := "{\"model\":\"gpt-6.2-sol\",\"input\":\"\x1b\x1b\x1b\"}"
+	w := doJSON(t, router, http.MethodPost, "/v1/responses", payload)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 when normalized body exceeds stricter route limit, got %d: %s", w.Code, w.Body.String())
+	}
+}

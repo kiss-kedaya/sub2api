@@ -629,6 +629,23 @@ func readDecompressedRequestBody(reader io.Reader) ([]byte, error) {
 	return buf.data, err
 }
 
+type requestBodyLimitKey struct{}
+
+// WithRequestBodyLimit records the route's MaxBytesReader request body ceiling
+// on ctx so downstream normalization passes enforce the same effective limit.
+func WithRequestBodyLimit(ctx context.Context, limit int64) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		return ctx
+	}
+	if existing, ok := ctx.Value(requestBodyLimitKey{}).(int64); ok && existing > 0 && existing < limit {
+		limit = existing
+	}
+	return context.WithValue(ctx, requestBodyLimitKey{}, limit)
+}
+
 type requestDecompressedBodyLimitKey struct{}
 
 // WithRequestDecompressedBodyLimit attaches a stricter per-route ceiling on
@@ -647,6 +664,25 @@ func WithRequestDecompressedBodyLimit(ctx context.Context, limit int64) context.
 		limit = existing
 	}
 	return context.WithValue(ctx, requestDecompressedBodyLimitKey{}, limit)
+}
+
+// EffectiveNormalizedBodyLimit returns the tightest configured request-body
+// ceiling on ctx for JSON control-byte normalization (falling back to
+// maxDecompressedBodySize when no route limit is attached).
+func EffectiveNormalizedBodyLimit(ctx context.Context) int64 {
+	var limit int64
+	if ctx != nil {
+		if bodyLimit, ok := ctx.Value(requestBodyLimitKey{}).(int64); ok && bodyLimit > 0 {
+			limit = bodyLimit
+		}
+		if decompLimit, ok := ctx.Value(requestDecompressedBodyLimitKey{}).(int64); ok && decompLimit > 0 && (limit == 0 || decompLimit < limit) {
+			limit = decompLimit
+		}
+	}
+	if limit <= 0 {
+		return maxDecompressedBodySize
+	}
+	return limit
 }
 
 func requestDecompressedBodyLimit(ctx context.Context) int64 {
