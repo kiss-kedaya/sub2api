@@ -95,26 +95,6 @@ type triedRelayHistoryUpdater interface {
 	AppendPasswordResetTokenTriedRelay(ctx context.Context, email, expectedToken, relayID string, maxTracked int) error
 }
 
-func appendTriedRelayID(existing []string, relayID string) []string {
-	norm := strings.ToLower(strings.TrimSpace(relayID))
-	if norm == "" {
-		return existing
-	}
-	out := make([]string, 0, len(existing)+1)
-	for _, id := range existing {
-		idNorm := strings.ToLower(strings.TrimSpace(id))
-		if idNorm == "" || idNorm == norm {
-			continue
-		}
-		out = append(out, idNorm)
-	}
-	out = append(out, norm)
-	if len(out) > maxTrackedTriedRelays {
-		out = out[len(out)-maxTrackedTriedRelays:]
-	}
-	return out
-}
-
 func (s *EmailService) rollbackVerificationCodeOnSendFailure(ctx context.Context, cacheKey string, existing *VerificationCodeData, sendErr error) {
 	if s == nil || s.cache == nil || sendErr == nil || isAmbiguousSMTPSubmissionError(sendErr) {
 		return

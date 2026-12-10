@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -55,6 +56,26 @@ func allowPrivateSMTPForTest(t *testing.T) {
 	t.Cleanup(func() {
 		smtpAllowPrivateTargets.Store(prev)
 	})
+}
+
+func appendTriedRelayID(existing []string, relayID string) []string {
+	norm := strings.ToLower(strings.TrimSpace(relayID))
+	if norm == "" {
+		return existing
+	}
+	out := make([]string, 0, len(existing)+1)
+	for _, id := range existing {
+		idNorm := strings.ToLower(strings.TrimSpace(id))
+		if idNorm == "" || idNorm == norm {
+			continue
+		}
+		out = append(out, idNorm)
+	}
+	out = append(out, norm)
+	if len(out) > maxTrackedTriedRelays {
+		out = out[len(out)-maxTrackedTriedRelays:]
+	}
+	return out
 }
 
 func (c *inMemoryVerifyEmailCache) SetVerificationCode(ctx context.Context, email string, data *VerificationCodeData, _ time.Duration) error {
