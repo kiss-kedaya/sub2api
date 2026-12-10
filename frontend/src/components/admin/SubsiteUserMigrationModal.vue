@@ -32,6 +32,45 @@
 
       <!-- ==================== TAB 1: DRY-RUN PREVIEW & EXECUTE ==================== -->
       <div v-show="activeTab === 'preview'" class="space-y-4" data-testid="migration-panel-preview">
+        <!-- Pending Unconfirmed Attempt Recovery Banner -->
+        <div
+          v-if="pendingAttemptForSubsite"
+          class="rounded-xl border border-amber-300/80 bg-amber-50/70 p-3.5 text-xs space-y-2.5 dark:border-amber-500/40 dark:bg-amber-950/30"
+          data-testid="migration-pending-attempt-banner"
+        >
+          <p class="font-semibold text-amber-800 dark:text-amber-200 wrap-anywhere">
+            {{
+              t('admin.subsites.migrationModal.execute.pendingAttemptTitle', {
+                key: pendingAttemptForSubsite.idempotencyKey,
+              })
+            }}
+          </p>
+          <p class="text-amber-800/90 dark:text-amber-200/90">
+            {{ t('admin.subsites.migrationModal.execute.pendingAttemptDesc') }}
+          </p>
+          <div class="flex flex-wrap items-center gap-2 pt-0.5">
+            <UButton
+              size="xs"
+              color="warning"
+              icon="i-lucide-rotate-cw"
+              :loading="executing"
+              :disabled="subsite.status !== 'active' || executing"
+              :label="t('admin.subsites.migrationModal.execute.retryPendingButton')"
+              data-testid="migration-retry-pending-btn"
+              @click="() => handleRetryPendingAttempt()"
+            />
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              :disabled="executing"
+              :label="t('admin.subsites.migrationModal.execute.discardPendingButton')"
+              data-testid="migration-discard-pending-btn"
+              @click="() => handleDiscardPendingAttempt()"
+            />
+          </div>
+        </div>
+
         <div class="rounded-xl border border-default bg-elevated/50 p-4 space-y-4">
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <UFormField :label="t('admin.subsites.migrationModal.filters.registeredAfter')">
@@ -663,6 +702,21 @@
   </BaseDialog>
 </template>
 
+<script lang="ts">
+import { reactive as vueReactive } from 'vue'
+import type { SubsiteUserMigrationExecutePayload as PendingExecutePayload } from '@/api/admin/subsites'
+
+interface PendingMigrationAttempt {
+  payload: PendingExecutePayload
+  idempotencyKey: string
+  createdAt: string
+}
+
+// Survives preview refreshes, filter changes, and modal close/reopen so ambiguous
+// network/5xx failures can always be recovered idempotently without duplicate batches.
+const pendingMigrationAttempts = vueReactive(new Map<number, PendingMigrationAttempt>())
+</script>
+
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -739,8 +793,6 @@ const previewFilterSignature = ref('')
 const executeConfirmOpen = ref(false)
 const executing = ref(false)
 const executeReceipt = ref<SubsiteUserMigrationBatchDetail | null>(null)
-const pendingIdempotencyKey = ref<string | null>(null)
-const pendingExecutePayload = ref<SubsiteUserMigrationExecutePayload | null>(null)
 
 const batchesLoading = ref(false)
 const batches = ref<SubsiteUserMigrationBatch[]>([])
@@ -766,6 +818,13 @@ let batchesSeq = 0
 let detailSeq = 0
 let executeSeq = 0
 let rollbackSeq = 0
+let rollbackDialogGen = 0
+
+const pendingAttemptForSubsite = computed<PendingMigrationAttempt | null>(() => {
+  const sid = props.subsite?.id
+  if (!sid) return null
+  return pendingMigrationAttempts.get(sid) ?? null
+})
 
 const currentFilterSignature = computed(() =>
   JSON.stringify({
@@ -792,6 +851,7 @@ const executableCount = computed(() => {
 const canExecute = computed(
   () =>
     Boolean(props.subsite && props.subsite.status === 'active') &&
+    !pendingAttemptForSubsite.value &&
     previewMatchesCurrentFilters.value &&
     executableCount.value > 0 &&
     !previewLoading.value &&
@@ -814,39 +874,44 @@ const allExpandedMigratedSelected = computed(
 )
 
 watch(currentFilterSignature, () => {
-  // Invalidate any stale preview and pending idempotency key immediately when filters change.
+  // Invalidate any stale preview immediately when filters change, while preserving
+  // any unresolved pending execute attempt independently in pendingMigrationAttempts.
   previewSeq++
   previewLoading.value = false
   previewResult.value = null
   previewFilterSignature.value = ''
-  pendingIdempotencyKey.value = null
-  pendingExecutePayload.value = null
   executeConfirmOpen.value = false
 })
 
 watch(
   () => [props.show, props.subsite?.id] as const,
-  ([shown, subsiteId]) => {
+  ([shown, subsiteId], oldVal) => {
+    const prevSubsiteId = oldVal?.[1]
     modalSessionGen++
     previewSeq++
     batchesSeq++
     detailSeq++
     executeSeq++
     rollbackSeq++
+    rollbackDialogGen++
     previewLoading.value = false
     batchesLoading.value = false
     detailLoadingId.value = null
     executing.value = false
     rollingBack.value = false
     executeConfirmOpen.value = false
+    if (subsiteId !== prevSubsiteId) {
+      batches.value = []
+      batchesTotal.value = 0
+      batchesPages.value = 1
+    }
     if (!shown || !subsiteId) return
     activeTab.value = 'preview'
     previewResult.value = null
     previewFilterSignature.value = ''
     executeReceipt.value = null
-    pendingIdempotencyKey.value = null
-    pendingExecutePayload.value = null
     batchesPage.value = 1
+    batches.value = []
     batchesTotal.value = 0
     batchesPages.value = 1
     expandedBatchId.value = null
@@ -909,10 +974,6 @@ async function handleRunPreview(clearReceipt = true) {
     }
     previewResult.value = res
     previewFilterSignature.value = filterSig
-    if (clearReceipt) {
-      pendingIdempotencyKey.value = null
-      pendingExecutePayload.value = null
-    }
   } catch (error) {
     if (session !== modalSessionGen || seq !== previewSeq) return
     if (isStepUpCancelled(error)) return
@@ -929,33 +990,15 @@ function openExecuteConfirm() {
   executeConfirmOpen.value = true
 }
 
-async function handleConfirmExecute() {
-  if (!props.subsite || !canExecute.value) return
+async function submitExecutePayload(subsiteId: number, payload: SubsiteUserMigrationExecutePayload) {
   const session = modalSessionGen
   const seq = ++executeSeq
-  const subsiteId = props.subsite.id
-  executeConfirmOpen.value = false
   executing.value = true
-
-  // Reuse pending payload & idempotency_key when retrying after an ambiguous failure;
-  // otherwise bind a fresh key for this previewed filter snapshot.
-  let payload = pendingExecutePayload.value
-  if (!payload || !pendingIdempotencyKey.value) {
-    const key = generateIdempotencyKey(subsiteId)
-    payload = {
-      ...buildFilterPayload(),
-      idempotency_key: key,
-      note: filters.note.trim(),
-    }
-    pendingIdempotencyKey.value = key
-    pendingExecutePayload.value = payload
-  }
 
   try {
     const res = await subsitesAPI.executeUserMigration(subsiteId, payload)
+    pendingMigrationAttempts.delete(subsiteId)
     if (session !== modalSessionGen || seq !== executeSeq) return
-    pendingIdempotencyKey.value = null
-    pendingExecutePayload.value = null
     executeReceipt.value = res
     appStore.showSuccess(
       t('admin.subsites.migrationModal.execute.successSummary', {
@@ -967,22 +1010,55 @@ async function handleConfirmExecute() {
     emit('migrated')
     await Promise.all([handleRunPreview(false), loadBatches(1)])
   } catch (error) {
-    if (session !== modalSessionGen || seq !== executeSeq) return
     if (isStepUpCancelled(error)) {
-      pendingIdempotencyKey.value = null
-      pendingExecutePayload.value = null
+      if (!pendingMigrationAttempts.has(subsiteId)) {
+        pendingMigrationAttempts.delete(subsiteId)
+      }
       return
     }
-    if (!isAmbiguousExecuteFailure(error)) {
-      pendingIdempotencyKey.value = null
-      pendingExecutePayload.value = null
+    if (isAmbiguousExecuteFailure(error)) {
+      pendingMigrationAttempts.set(subsiteId, {
+        payload,
+        idempotencyKey: payload.idempotency_key,
+        createdAt: pendingMigrationAttempts.get(subsiteId)?.createdAt ?? new Date().toISOString(),
+      })
+    } else {
+      pendingMigrationAttempts.delete(subsiteId)
     }
+    if (session !== modalSessionGen || seq !== executeSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
     if (session === modalSessionGen && seq === executeSeq) {
       executing.value = false
     }
   }
+}
+
+async function handleConfirmExecute() {
+  if (!props.subsite || !canExecute.value) return
+  const subsiteId = props.subsite.id
+  executeConfirmOpen.value = false
+  const key = generateIdempotencyKey(subsiteId)
+  // Cap submitted limit strictly to the confirmed preview count (min(batchLimit, eligible_count)).
+  const payload: SubsiteUserMigrationExecutePayload = {
+    ...buildFilterPayload(),
+    limit: executableCount.value,
+    idempotency_key: key,
+    note: filters.note.trim(),
+  }
+  await submitExecutePayload(subsiteId, payload)
+}
+
+async function handleRetryPendingAttempt() {
+  if (!props.subsite || props.subsite.status !== 'active' || executing.value) return
+  const pending = pendingMigrationAttempts.get(props.subsite.id)
+  if (!pending) return
+  await submitExecutePayload(props.subsite.id, pending.payload)
+}
+
+function handleDiscardPendingAttempt() {
+  if (!props.subsite || executing.value) return
+  pendingMigrationAttempts.delete(props.subsite.id)
 }
 
 async function loadBatches(page = batchesPage.value) {
@@ -1071,6 +1147,8 @@ function toggleRollbackItemSelection(userId: number, checked: boolean) {
 }
 
 function openRollbackDialog(batch: SubsiteUserMigrationBatch, userIds: number[]) {
+  rollbackDialogGen++
+  rollingBack.value = false
   rollbackTarget.value = { batch, userIds }
   rollbackReason.value = ''
   rollbackSkipBlocked.value = false
@@ -1078,6 +1156,8 @@ function openRollbackDialog(batch: SubsiteUserMigrationBatch, userIds: number[])
 }
 
 function closeRollbackDialog() {
+  rollbackDialogGen++
+  rollingBack.value = false
   rollbackTarget.value = null
   rollbackReason.value = ''
   rollbackSkipBlocked.value = false
@@ -1119,6 +1199,7 @@ async function handleConfirmRollback() {
   }
   const session = modalSessionGen
   const seq = ++rollbackSeq
+  const dialogGen = rollbackDialogGen
   const subsiteId = props.subsite.id
   const batchId = rollbackTarget.value.batch.id
   const userIds = [...rollbackTarget.value.userIds]
@@ -1130,7 +1211,7 @@ async function handleConfirmRollback() {
       reason,
       skip_blocked: rollbackSkipBlocked.value,
     })
-    if (session !== modalSessionGen || seq !== rollbackSeq) return
+    if (session !== modalSessionGen || seq !== rollbackSeq || dialogGen !== rollbackDialogGen) return
     appStore.showSuccess(
       t('admin.subsites.migrationModal.rollback.success', { count: res.rolled_back_user_ids.length }),
     )
@@ -1149,7 +1230,7 @@ async function handleConfirmRollback() {
       }
     }
   } catch (error) {
-    if (session !== modalSessionGen || seq !== rollbackSeq) return
+    if (session !== modalSessionGen || seq !== rollbackSeq || dialogGen !== rollbackDialogGen) return
     if (isStepUpCancelled(error)) return
     const blocked = extractBlockedUsers(error)
     if (blocked.length > 0) {
@@ -1158,7 +1239,7 @@ async function handleConfirmRollback() {
     }
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    if (session === modalSessionGen && seq === rollbackSeq) {
+    if (session === modalSessionGen && seq === rollbackSeq && dialogGen === rollbackDialogGen) {
       rollingBack.value = false
     }
   }

@@ -43,14 +43,14 @@ func mockPreviewOrExecEvaluationQueries(
 		WithArgs(pq.Array([]int64{101, 102, 103})).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "email", "username", "role", "status", "subsite_id",
-			"balance", "frozen_balance", "total_recharged", "totp_enabled", "created_at",
+			"balance", "frozen_balance", "total_recharged", "totp_enabled", "restrict_public_groups", "created_at",
 		}).
 			// 101: eligible, custom rate 1.2 on group 10, passkey-only, uninvoiced main order
-			AddRow(101, "alice@example.com", "alice", "user", "active", nil, "50.25000000", "0", "100.00000000", false, now).
+			AddRow(101, "alice@example.com", "alice", "user", "active", nil, "50.25000000", "0", "100.00000000", false, false, now).
 			// 102: hard excluded by frozen_balance > 0
-			AddRow(102, "bob@example.com", "bob", "user", "active", nil, "20.00000000", "5.00000000", "20.00000000", true, now).
+			AddRow(102, "bob@example.com", "bob", "user", "active", nil, "20.00000000", "5.00000000", "20.00000000", true, false, now).
 			// 103: soft skipped by negative balance (when include_negative_balance=false)
-			AddRow(103, "carol@example.com", "carol", "user", "active", nil, "-3.50000000", "0", "10.00000000", true, now))
+			AddRow(103, "carol@example.com", "carol", "user", "active", nil, "-3.50000000", "0", "10.00000000", true, false, now))
 
 	// 3. owns_subsite
 	mock.ExpectQuery(`FROM subsites\s+WHERE owner_user_id = ANY\(\$1\)`).
@@ -104,6 +104,11 @@ func mockPreviewOrExecEvaluationQueries(
 		WithArgs(ownerID).
 		WillReturnRows(sqlmock.NewRows([]string{"group_id"}))
 
+	// 12b. candidate allowed groups (alice has direct platform grant on non-distributable exclusive group 30)
+	mock.ExpectQuery(`FROM user_allowed_groups\s+WHERE user_id = ANY\(\$1\)`).
+		WithArgs(pq.Array([]int64{101, 102, 103})).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}).AddRow(101, 30))
+
 	// 13. owner personal rates (must filter rate_multiplier IS NOT NULL)
 	mock.ExpectQuery(`FROM user_group_rate_multipliers\s+WHERE user_id = \$1\s+AND rate_multiplier IS NOT NULL`).
 		WithArgs(ownerID).
@@ -115,16 +120,18 @@ func mockPreviewOrExecEvaluationQueries(
 		WillReturnRows(sqlmock.NewRows([]string{"group_id", "enabled", "rate_multiplier"}).
 			AddRow(10, true, 2.0))
 
-	// 15. candidate active API keys (covers both primary api_keys.group_id and api_key_group_routes)
+	// 15. candidate active API keys (covers primary + secondary routes; group 30 direct grant is compatible, groups 20 & 21 on same key 501 are incompatible -> distinct key count = 1, route diagnostics = 2)
 	mock.ExpectQuery(`WITH key_groups AS[\s\S]*api_key_group_routes`).
 		WithArgs(pq.Array([]int64{101, 102, 103})).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "user_id", "name", "group_id", "g_name", "platform", "g_status",
-			"subsite_distributable", "is_exclusive", "g_subsite_id", "rate_multiplier",
+			"subsite_distributable", "subsite_only", "is_exclusive", "g_subsite_id", "rate_multiplier",
 			"subsite_min_rate_multiplier", "group_deleted",
 		}).
-			AddRow(501, 101, "prod-claude", 10, "Claude Pro", "anthropic", "active", true, false, nil, 1.0, 1.5, false).
-			AddRow(501, 101, "prod-claude", 20, "Secondary Private", "openai", "active", false, false, nil, 1.0, nil, false))
+			AddRow(501, 101, "prod-claude", 10, "Claude Pro", "anthropic", "active", true, false, false, nil, 1.0, 1.5, false).
+			AddRow(501, 101, "prod-claude", 20, "Secondary Private", "openai", "active", false, false, false, nil, 1.0, nil, false).
+			AddRow(501, 101, "prod-claude", 21, "SubsiteOnly Hidden", "openai", "active", false, true, false, nil, 1.0, nil, false).
+			AddRow(501, 101, "prod-claude", 30, "Direct Admin Grant", "anthropic", "active", false, false, true, nil, 1.0, nil, false))
 }
 
 func TestSubsiteRepo_PreviewSubsiteUserMigration(t *testing.T) {
@@ -165,10 +172,14 @@ func TestSubsiteRepo_PreviewSubsiteUserMigration(t *testing.T) {
 	require.Len(t, res.Candidates, 3)
 	require.True(t, res.Candidates[0].Eligible)
 	require.InDelta(t, 1.5, res.Candidates[0].PlannedSubsiteGroupRates[10], 1e-6)
-	require.Len(t, res.IncompatibleKeys, 1)
+	// Key 501 has 2 incompatible routes (20, 21) while direct-granted group 30 is compatible;
+	// KPI counts distinct api_key_id (=1) while detail rows retain both incompatible routes (=2).
+	require.Equal(t, 1, res.Summary.IncompatibleKeyCount)
+	require.Len(t, res.IncompatibleKeys, 2)
 	require.Equal(t, int64(20), res.IncompatibleKeys[0].GroupID)
+	require.Equal(t, int64(21), res.IncompatibleKeys[1].GroupID)
 	require.Equal(t, service.SubsiteMigrationKeyReasonGroupNotDistributable, res.IncompatibleKeys[0].Reason)
-	require.Len(t, res.GroupRateComparisons, 2)
+	require.Len(t, res.GroupRateComparisons, 4)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

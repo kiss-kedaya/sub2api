@@ -602,7 +602,11 @@ export default {
         confirmButton: '确认迁入',
         successTitle: '迁移批次 #{id} 已完成',
         successSummary: '命中 {matched} 人，成功迁入 {migrated} 人，跳过 {skipped} 人。',
-        noEligible: '当前筛选下暂无可迁入用户'
+        noEligible: '当前筛选下暂无可迁入用户',
+        pendingAttemptTitle: '存在未确认结果的迁移提交（幂等键：{key}）',
+        pendingAttemptDesc: '上次提交遇到网络中断或服务端超时，为防止重复创建批次，请先复用原幂等键与参数重试恢复，或显式放弃后再发起新批次。',
+        retryPendingButton: '重试恢复原批次（复用原幂等键）',
+        discardPendingButton: '放弃未决尝试并开始新批次'
       },
       history: {
         empty: '该分站暂无历史用户迁移批次',

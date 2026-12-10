@@ -537,6 +537,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       }
       filterUserIDs.add(n)
     }
+    if (sourceType === 'explicit_user_ids' && filterUserIDs.size === 0) {
+      throw new PreviewError(400, 'explicit_user_ids 模式必须提供 user_ids', 'MIGRATION_USER_IDS_REQUIRED')
+    }
     const pool = (migrationSeedCandidates[subsite.id] || []).filter((c) => {
       if (sourceType !== 'explicit_user_ids' && c.migrated) return false
       if (filterUserIDs.size > 0 && !filterUserIDs.has(c.user_id)) return false
@@ -7048,11 +7051,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const toRollback: SubsiteUserMigrationItem[] = []
         for (const item of targets) {
           const seed = pool.find((p) => p.user_id === item.user_id)
+          const reasons: string[] = []
           if (seed?.rollback_blocked_reason) {
+            reasons.push(seed.rollback_blocked_reason)
+          }
+          if ((userOwnerNetFunded.get(item.user_id) ?? 0) > 0 && !reasons.includes('has_owner_net_funded')) {
+            reasons.push('has_owner_net_funded')
+          }
+          if (reasons.length > 0) {
             blockedUsers.push({
               user_id: item.user_id,
               user_email: item.user_email,
-              reasons: [seed.rollback_blocked_reason],
+              reasons,
             })
           } else {
             toRollback.push(item)

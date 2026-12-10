@@ -149,8 +149,14 @@ func TestNormalizeSubsiteUserMigrationFilter(t *testing.T) {
 		UserIDs:    []int64{10, 20},
 		Limit:      100,
 	})
+	fp4 := ComputeSubsiteMigrationRequestFingerprint(SubsiteUserMigrationFilterInput{
+		SourceType: SubsiteUserMigrationSourceExplicitUserIDs,
+		UserIDs:    []int64{10, 20},
+		Limit:      50,
+	}, "different note")
 	require.Equal(t, fp1, fp2)
 	require.NotEqual(t, fp1, fp3)
+	require.NotEqual(t, fp1, fp4)
 
 	// AppliedRate unmarshals both legacy float and new structured {rate_multiplier, updated_at}
 	var legacyMap map[int64]SubsiteMigrationAppliedRate

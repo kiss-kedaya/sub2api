@@ -26,17 +26,18 @@ const (
 )
 
 type migrationUserRow struct {
-	ID             int64
-	Email          string
-	Username       string
-	Role           string
-	Status         string
-	SubsiteID      sql.NullInt64
-	Balance        decimal.Decimal
-	FrozenBalance  decimal.Decimal
-	TotalRecharged decimal.Decimal
-	TOTPEnabled    bool
-	CreatedAt      time.Time
+	ID                   int64
+	Email                string
+	Username             string
+	Role                 string
+	Status               string
+	SubsiteID            sql.NullInt64
+	Balance              decimal.Decimal
+	FrozenBalance        decimal.Decimal
+	TotalRecharged       decimal.Decimal
+	TOTPEnabled          bool
+	RestrictPublicGroups bool
+	CreatedAt            time.Time
 }
 
 type migrationAPIKeyRow struct {
@@ -48,6 +49,7 @@ type migrationAPIKeyRow struct {
 	Platform             string
 	GroupStatus          string
 	SubsiteDistributable bool
+	SubsiteOnly          bool
 	IsExclusive          bool
 	GroupSubsiteID       sql.NullInt64
 	GroupRateMultiplier  float64
@@ -156,7 +158,7 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 
 	fingerprint := strings.TrimSpace(input.RequestFingerprint)
 	if fingerprint == "" {
-		fingerprint = service.ComputeSubsiteMigrationRequestFingerprint(input.SubsiteUserMigrationFilterInput)
+		fingerprint = service.ComputeSubsiteMigrationRequestFingerprint(input.SubsiteUserMigrationFilterInput, input.Note)
 	}
 
 	// Fast path idempotency replay before opening a write transaction.
@@ -1012,6 +1014,11 @@ func evaluateSubsiteMigrationCandidates(
 		return nil, fmt.Errorf("load owner allowed groups: %w", err)
 	}
 
+	candidateAllowedGroups, err := queryUserAllowedGroupsMap(ctx, q, lockedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load candidate allowed groups: %w", err)
+	}
+
 	ownerPersonalRates, err := querySingleUserGroupRates(ctx, q, subsite.OwnerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("load owner personal group rates: %w", err)
@@ -1047,12 +1054,14 @@ func evaluateSubsiteMigrationCandidates(
 
 	uninvoicedTotalDec := decimal.Zero
 	preMigBalTotalDec := decimal.Zero
+	seenIncompatKeyIDs := make(map[int64]struct{})
 
 	for _, u := range users {
 		incompatKeys := make([]service.SubsiteMigrationIncompatibleKey, 0)
 		userKeys := apiKeyRowsByUser[u.ID]
+		userAllowed := candidateAllowedGroups[u.ID]
 		for _, ak := range userKeys {
-			reason := classifyMigrationAPIKeyIncompatibility(ak, subsite.ID, ownerAllowedGroups, subsiteGroupConfigs)
+			reason := classifyMigrationAPIKeyIncompatibility(ak, subsite.ID, ownerAllowedGroups, subsiteGroupConfigs, userAllowed, u.RestrictPublicGroups)
 			if reason != "" {
 				ik := service.SubsiteMigrationIncompatibleKey{
 					APIKeyID:   ak.APIKeyID,
@@ -1212,8 +1221,8 @@ func evaluateSubsiteMigrationCandidates(
 			}
 			if len(incompatKeys) > 0 {
 				bundle.Summary.IncompatibleKeyUserCount++
-				bundle.Summary.IncompatibleKeyCount += len(incompatKeys)
 				for _, ik := range incompatKeys {
+					seenIncompatKeyIDs[ik.APIKeyID] = struct{}{}
 					bundle.IncompatibleKeys = append(bundle.IncompatibleKeys, service.SubsiteMigrationIncompatibleKeyDetail{
 						UserID:                          u.ID,
 						UserEmail:                       u.Email,
@@ -1251,6 +1260,7 @@ func evaluateSubsiteMigrationCandidates(
 		})
 	}
 
+	bundle.Summary.IncompatibleKeyCount = len(seenIncompatKeyIDs)
 	bundle.Summary.UninvoicedMainOrdersTotal, _ = uninvoicedTotalDec.Truncate(2).Float64()
 	bundle.Summary.TotalPreMigrationBalance, _ = preMigBalTotalDec.Truncate(8).Float64()
 
@@ -1268,11 +1278,16 @@ func evaluateSubsiteMigrationCandidates(
 	return bundle, nil
 }
 
+// classifyMigrationAPIKeyIncompatibility aligns with subsite_pricing.go's
+// IsGroupAllowedForSubsiteUser semantics (including direct platform-admin grants on
+// non-distributable non-subsite_only groups when no subsite_group_configs override exists).
 func classifyMigrationAPIKeyIncompatibility(
 	ak migrationAPIKeyRow,
 	targetSubsiteID int64,
 	ownerAllowedGroups map[int64]bool,
 	subsiteGroupConfigs map[int64]migrationSubsiteGroupCfg,
+	userAllowedGroups map[int64]bool,
+	userRestrictPublicGroups bool,
 ) string {
 	if ak.GroupDeleted || !strings.EqualFold(strings.TrimSpace(ak.GroupStatus), "active") {
 		return service.SubsiteMigrationKeyReasonGroupInactive
@@ -1284,13 +1299,24 @@ func classifyMigrationAPIKeyIncompatibility(
 		}
 		return service.SubsiteMigrationKeyReasonGroupNotDistributable
 	}
-	if !ak.SubsiteDistributable {
-		return service.SubsiteMigrationKeyReasonGroupNotDistributable
-	}
-	if ak.IsExclusive && !ownerAllowedGroups[ak.GroupID] {
-		return service.SubsiteMigrationKeyReasonGroupNotDistributable
-	}
 	cfg, hasCfg := subsiteGroupConfigs[ak.GroupID]
+	if ak.SubsiteDistributable && ak.IsExclusive && !ownerAllowedGroups[ak.GroupID] {
+		return service.SubsiteMigrationKeyReasonGroupNotDistributable
+	}
+	// Explicitly disabled subsite group config ALWAYS denies access, even if in user_allowed_groups.
+	if hasCfg && !cfg.Enabled {
+		return service.SubsiteMigrationKeyReasonGroupNotEnabledOnSubsite
+	}
+	if !ak.SubsiteDistributable {
+		if ak.SubsiteOnly {
+			return service.SubsiteMigrationKeyReasonGroupNotDistributable
+		}
+		// Preserve direct platform-admin grants matching subsite_pricing.go:2423.
+		if !hasCfg && userAllowedGroups[ak.GroupID] && (ak.IsExclusive || !userRestrictPublicGroups) {
+			return ""
+		}
+		return service.SubsiteMigrationKeyReasonGroupNotDistributable
+	}
 	if !hasCfg || !cfg.Enabled {
 		return service.SubsiteMigrationKeyReasonGroupNotEnabledOnSubsite
 	}
@@ -1394,7 +1420,8 @@ func loadMigrationCandidateUsers(ctx context.Context, q subsiteSQLQuerier, ids [
 		SELECT u.id, COALESCE(u.email, ''), COALESCE(u.username, ''), COALESCE(u.role, 'user'),
 		       COALESCE(u.status, 'active'), u.subsite_id,
 		       u.balance::text, COALESCE(u.frozen_balance, 0)::text,
-		       COALESCE(u.total_recharged, 0)::text, COALESCE(u.totp_enabled, FALSE), u.created_at
+		       COALESCE(u.total_recharged, 0)::text, COALESCE(u.totp_enabled, FALSE),
+		       COALESCE(u.restrict_public_groups, FALSE), u.created_at
 		  FROM users u
 		 WHERE u.id = ANY($1)
 		   AND u.deleted_at IS NULL
@@ -1416,7 +1443,7 @@ func loadMigrationCandidateUsers(ctx context.Context, q subsiteSQLQuerier, ids [
 		)
 		if scanErr := rows.Scan(
 			&u.ID, &u.Email, &u.Username, &u.Role, &u.Status, &u.SubsiteID,
-			&balStr, &frozenStr, &rechgStr, &u.TOTPEnabled, &u.CreatedAt,
+			&balStr, &frozenStr, &rechgStr, &u.TOTPEnabled, &u.RestrictPublicGroups, &u.CreatedAt,
 		); scanErr != nil {
 			return nil, scanErr
 		}
@@ -1424,6 +1451,31 @@ func loadMigrationCandidateUsers(ctx context.Context, q subsiteSQLQuerier, ids [
 		u.FrozenBalance = subsiteParseDecimal(frozenStr)
 		u.TotalRecharged = subsiteParseDecimal(rechgStr)
 		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func queryUserAllowedGroupsMap(ctx context.Context, q subsiteSQLQuerier, userIDs []int64) (map[int64]map[int64]bool, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT user_id, group_id
+		  FROM user_allowed_groups
+		 WHERE user_id = ANY($1)
+	`, pq.Array(userIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[int64]map[int64]bool)
+	for rows.Next() {
+		var uid, gid int64
+		if scanErr := rows.Scan(&uid, &gid); scanErr != nil {
+			return nil, scanErr
+		}
+		if out[uid] == nil {
+			out[uid] = make(map[int64]bool)
+		}
+		out[uid][gid] = true
 	}
 	return out, rows.Err()
 }
@@ -1593,7 +1645,7 @@ func queryCandidateActiveAPIKeys(
 		)
 		SELECT kg.api_key_id, kg.user_id, kg.api_key_name, kg.group_id,
 		       COALESCE(g.name, ''), COALESCE(g.platform, ''), COALESCE(g.status, ''),
-		       COALESCE(g.subsite_distributable, FALSE), COALESCE(g.is_exclusive, FALSE),
+		       COALESCE(g.subsite_distributable, FALSE), COALESCE(g.subsite_only, FALSE), COALESCE(g.is_exclusive, FALSE),
 		       g.subsite_id, COALESCE(g.rate_multiplier, 1)::double precision,
 		       g.subsite_min_rate_multiplier::double precision,
 		       (g.id IS NULL OR g.deleted_at IS NOT NULL) AS group_deleted
@@ -1616,7 +1668,7 @@ func queryCandidateActiveAPIKeys(
 		if scanErr := rows.Scan(
 			&row.APIKeyID, &row.UserID, &row.APIKeyName, &row.GroupID,
 			&row.GroupName, &row.Platform, &row.GroupStatus,
-			&row.SubsiteDistributable, &row.IsExclusive,
+			&row.SubsiteDistributable, &row.SubsiteOnly, &row.IsExclusive,
 			&row.GroupSubsiteID, &row.GroupRateMultiplier,
 			&minRate, &row.GroupDeleted,
 		); scanErr != nil {

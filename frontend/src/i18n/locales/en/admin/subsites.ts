@@ -602,7 +602,11 @@ export default {
         confirmButton: 'Confirm Migration',
         successTitle: 'Migration Batch #{id} Completed',
         successSummary: 'Matched {matched}, migrated {migrated}, skipped {skipped}.',
-        noEligible: 'No eligible users under current filters'
+        noEligible: 'No eligible users under current filters',
+        pendingAttemptTitle: 'Unconfirmed Migration Attempt Pending (Key: {key})',
+        pendingAttemptDesc: 'The previous submission ended with a network/timeout error. Retry with the exact same idempotency key to safely recover the original batch, or explicitly discard it before starting a new batch.',
+        retryPendingButton: 'Retry & Recover Original Batch',
+        discardPendingButton: 'Discard Pending Attempt'
       },
       history: {
         empty: 'No migration batches recorded for this subsite yet.',

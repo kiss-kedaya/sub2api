@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-func TestMigration458SubsiteUserMigrations(t *testing.T) {
-	const name = "458_subsite_user_migrations.sql"
+func TestMigration465SubsiteUserMigrations(t *testing.T) {
+	const name = "465_subsite_user_migrations.sql"
 
 	raw, err := fs.ReadFile(FS, name)
 	if err != nil {

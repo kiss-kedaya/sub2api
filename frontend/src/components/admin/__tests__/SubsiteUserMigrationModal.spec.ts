@@ -276,6 +276,8 @@ describe('SubsiteUserMigrationModal', () => {
     expect(executeUserMigration).toHaveBeenCalledTimes(1)
     const [, execPayload] = executeUserMigration.mock.calls[0]
     expect(execPayload.idempotency_key).toMatch(/^subsite-mig-7-/)
+    // Confirmed preview had 1 eligible user while batch limit was 100 -> must submit limit: 1
+    expect(execPayload.limit).toBe(1)
     expect(wrapper.find('[data-testid="migration-execute-receipt"]').exists()).toBe(true)
     expect(wrapper.emitted('migrated')).toBeTruthy()
   })
@@ -318,7 +320,7 @@ describe('SubsiteUserMigrationModal', () => {
     expect(blockedPanel.text()).toContain('has_subsite_bonus_balance')
   })
 
-  it('invalidates stale preview when filters change and reuses idempotency_key across ambiguous 5xx retry', async () => {
+  it('persists pending attempt across preview refresh and modal close/reopen, reuses idempotency_key on retry, and allows explicit discard', async () => {
     executeUserMigration
       .mockRejectedValueOnce({ status: 504, message: 'Gateway Timeout' })
       .mockResolvedValueOnce(batchDetailFixture)
@@ -340,21 +342,30 @@ describe('SubsiteUserMigrationModal', () => {
     await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
     await flushPromises()
 
-    // First execute fails with ambiguous 504
+    // First execute fails with ambiguous 504 -> pending recovery banner appears
     await wrapper.get('[data-testid="migration-execute-btn"]').trigger('click')
     await flushPromises()
     await wrapper.get('[data-testid="confirm-dialog-ok"]').trigger('click')
     await flushPromises()
     expect(executeUserMigration).toHaveBeenCalledTimes(1)
-    const firstKey = executeUserMigration.mock.calls[0][1].idempotency_key
+    const firstPayload = executeUserMigration.mock.calls[0][1]
+    expect(firstPayload.limit).toBe(1)
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(true)
 
-    // Retry reuses the EXACT same idempotency_key and payload
-    await wrapper.get('[data-testid="migration-execute-btn"]').trigger('click')
+    // Re-running preview AND closing/reopening the modal MUST NOT clear the pending attempt
+    await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-testid="confirm-dialog-ok"]').trigger('click')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(true)
+
+    // Clicking "Retry & Recover Original Batch" reuses the EXACT same idempotency_key & payload
+    await wrapper.get('[data-testid="migration-retry-pending-btn"]').trigger('click')
     await flushPromises()
     expect(executeUserMigration).toHaveBeenCalledTimes(2)
-    expect(executeUserMigration.mock.calls[1][1].idempotency_key).toBe(firstKey)
+    expect(executeUserMigration.mock.calls[1][1]).toEqual(firstPayload)
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="migration-execute-receipt"]').exists()).toBe(true)
   })
 

@@ -384,8 +384,9 @@ func normalizeStrictPositiveUniqueInt64s(ids []int64) ([]int64, error) {
 }
 
 // ComputeSubsiteMigrationRequestFingerprint builds a deterministic SHA-256 hash over
-// the normalized execute parameters to detect idempotency key reuse with mismatched payloads.
-func ComputeSubsiteMigrationRequestFingerprint(f SubsiteUserMigrationFilterInput) string {
+// the normalized execute parameters (including sanitized note) to detect idempotency key
+// reuse with mismatched payloads.
+func ComputeSubsiteMigrationRequestFingerprint(f SubsiteUserMigrationFilterInput, note ...string) string {
 	afterStr := ""
 	if f.RegisteredAfter != nil {
 		afterStr = f.RegisteredAfter.UTC().Format(time.RFC3339Nano)
@@ -393,6 +394,10 @@ func ComputeSubsiteMigrationRequestFingerprint(f SubsiteUserMigrationFilterInput
 	beforeStr := ""
 	if f.RegisteredBefore != nil {
 		beforeStr = f.RegisteredBefore.UTC().Format(time.RFC3339Nano)
+	}
+	sanitizedNote := ""
+	if len(note) > 0 {
+		sanitizedNote = SanitizeSubsitePlainText(note[0], SubsiteUserMigrationMaxNoteLen)
 	}
 	ids := append([]int64(nil), f.UserIDs...)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
@@ -406,6 +411,7 @@ func ComputeSubsiteMigrationRequestFingerprint(f SubsiteUserMigrationFilterInput
 		SkipIncompatibleKeyUsers  bool    `json:"skip_incompatible_key_users"`
 		CustomRatePolicy          string  `json:"custom_rate_policy"`
 		Limit                     int     `json:"limit"`
+		Note                      string  `json:"note"`
 	}{
 		SourceType:                f.SourceType,
 		UserIDs:                   ids,
@@ -416,6 +422,7 @@ func ComputeSubsiteMigrationRequestFingerprint(f SubsiteUserMigrationFilterInput
 		SkipIncompatibleKeyUsers:  f.SkipIncompatibleKeyUsers,
 		CustomRatePolicy:          f.CustomRatePolicy,
 		Limit:                     f.Limit,
+		Note:                      sanitizedNote,
 	}
 	raw, _ := json.Marshal(canonical)
 	sum := sha256.Sum256(raw)
@@ -486,12 +493,13 @@ func (s *SubsiteConsoleService) AdminExecuteSubsiteUserMigration(
 	if err != nil {
 		return nil, err
 	}
+	sanitizedNote := SanitizeSubsitePlainText(input.Note, SubsiteUserMigrationMaxNoteLen)
 	execInput := SubsiteUserMigrationExecuteInput{
 		SubsiteUserMigrationFilterInput: normalizedFilter,
 		IdempotencyKey:                  idemKey,
-		Note:                            SanitizeSubsitePlainText(input.Note, SubsiteUserMigrationMaxNoteLen),
+		Note:                            sanitizedNote,
 		ClientIP:                        strings.TrimSpace(clientIP),
-		RequestFingerprint:              ComputeSubsiteMigrationRequestFingerprint(normalizedFilter),
+		RequestFingerprint:              ComputeSubsiteMigrationRequestFingerprint(normalizedFilter, sanitizedNote),
 	}
 
 	repo, err := s.migrationRepo()

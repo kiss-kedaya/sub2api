@@ -221,24 +221,148 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 	return strings.TrimSpace(orderPaymentType)
 }
 
+const (
+	paymentOrderSubsiteDriftSubscriptionPrefix = "SUBSITE_MIGRATION_SUBSCRIPTION_BLOCKED:"
+	paymentOrderSubsiteDriftOwnerPrefix        = "SUBSITE_MIGRATION_OWNER_DRIFT_BLOCKED:"
+)
+
+func checkPaymentOrderSubsiteDrift(o *dbent.PaymentOrder, liveSubsiteID *int64) string {
+	if o == nil {
+		return ""
+	}
+	if o.OrderType == payment.OrderTypeSubscription && (o.SubsiteID == nil || *o.SubsiteID <= 0) && liveSubsiteID != nil && *liveSubsiteID > 0 {
+		return paymentOrderSubsiteDriftSubscriptionPrefix + " user migrated to subsite before late webhook recovery; manual refund required"
+	}
+	if o.SubsiteID != nil && *o.SubsiteID > 0 && (liveSubsiteID == nil || *liveSubsiteID != *o.SubsiteID) {
+		return paymentOrderSubsiteDriftOwnerPrefix + " user subsite membership changed before late webhook recovery; manual refund required"
+	}
+	return ""
+}
+
+func isPaymentOrderSubsiteDriftFailedReason(reason *string) bool {
+	if reason == nil {
+		return false
+	}
+	r := strings.TrimSpace(*reason)
+	return strings.HasPrefix(r, paymentOrderSubsiteDriftSubscriptionPrefix) ||
+		strings.HasPrefix(r, paymentOrderSubsiteDriftOwnerPrefix)
+}
+
+func (s *PaymentService) verifyOrderSubsiteConsistencyForFulfillment(ctx context.Context, o *dbent.PaymentOrder) error {
+	if s == nil || s.entClient == nil || o == nil {
+		return nil
+	}
+	if o.OrderType != payment.OrderTypeSubscription && (o.SubsiteID == nil || *o.SubsiteID <= 0) {
+		return nil
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin order subsite consistency tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	liveSubsiteID, err := loadLiveUserSubsiteIDForOrderTx(ctx, s.entClient, tx, o.UserID, nil)
+	if err != nil {
+		return err
+	}
+	if driftReason := checkPaymentOrderSubsiteDrift(o, liveSubsiteID); driftReason != "" {
+		return infraerrors.Conflict("ORDER_SUBSITE_DRIFT_BLOCKED", driftReason)
+	}
+	return nil
+}
+
 func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string) error {
 	previousStatus := o.Status
 	now := time.Now()
+	isLateRecovery := previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired
+
 	// A verified success notification means the money has already moved, so
 	// an expired order is recovered no matter how long ago it expired, the
 	// same as a cancelled one. Gateways such as EasyPay keep the hosted
 	// cashier open after our local expiry, so late payments are normal.
-	c, err := s.entClient.PaymentOrder.Update().Where(
-		paymentorder.IDEQ(o.ID),
-		paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
-	).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
-	if err != nil {
-		return fmt.Errorf("update to PAID: %w", err)
+	//
+	// For late recovery of CANCELLED/EXPIRED orders, lock the user row FOR SHARE
+	// inside the recovery transaction so concurrent subsite migration/rollback
+	// (which locks users FOR UPDATE) strictly linearizes with reopening: if the
+	// user's subsite membership drifted, mark FAILED with an explicit audit trail
+	// for manual refund rather than issuing a forbidden subscription or polluting
+	// a former subsite's recharge/commission ledger.
+	if isLateRecovery {
+		tx, err := s.entClient.Tx(ctx)
+		if err != nil {
+			return fmt.Errorf("begin late recovery tx: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		liveSubsiteID, err := loadLiveUserSubsiteIDForOrderTx(ctx, s.entClient, tx, o.UserID, nil)
+		if err != nil {
+			return err
+		}
+		if driftReason := checkPaymentOrderSubsiteDrift(o, liveSubsiteID); driftReason != "" {
+			c, updErr := tx.PaymentOrder.Update().Where(
+				paymentorder.IDEQ(o.ID),
+				paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
+			).SetStatus(OrderStatusFailed).
+				SetPayAmount(paid).
+				SetPaymentTradeNo(tradeNo).
+				SetPaidAt(now).
+				SetFailedAt(now).
+				SetFailedReason(driftReason).
+				Save(ctx)
+			if updErr != nil {
+				return fmt.Errorf("mark drifted recovered order failed: %w", updErr)
+			}
+			if c == 0 {
+				_ = tx.Rollback()
+				return s.alreadyProcessed(ctx, o)
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return fmt.Errorf("commit drifted recovered order tx: %w", commitErr)
+			}
+			s.writeAuditLog(ctx, o.ID, "ORDER_RECOVERED", pk, map[string]any{
+				"previous_status": previousStatus,
+				"tradeNo":         tradeNo,
+				"paidAmount":      paid,
+				"reason":          "webhook payment success received after order " + previousStatus,
+			})
+			s.writeAuditLog(ctx, o.ID, "ORDER_SUBSITE_DRIFT_BLOCKED", pk, map[string]any{
+				"previous_status":  previousStatus,
+				"order_type":       o.OrderType,
+				"order_subsite_id": o.SubsiteID,
+				"live_subsite_id":  liveSubsiteID,
+				"tradeNo":          tradeNo,
+				"paidAmount":       paid,
+				"reason":           driftReason,
+			})
+			return infraerrors.Conflict("ORDER_SUBSITE_DRIFT_BLOCKED", driftReason)
+		}
+
+		c, updErr := tx.PaymentOrder.Update().Where(
+			paymentorder.IDEQ(o.ID),
+			paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
+		).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+		if updErr != nil {
+			return fmt.Errorf("update recovered order to PAID: %w", updErr)
+		}
+		if c == 0 {
+			_ = tx.Rollback()
+			return s.alreadyProcessed(ctx, o)
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			return fmt.Errorf("commit recovered order to PAID: %w", commitErr)
+		}
+	} else {
+		c, err := s.entClient.PaymentOrder.Update().Where(
+			paymentorder.IDEQ(o.ID),
+			paymentorder.StatusIn(OrderStatusPending, OrderStatusCancelled, OrderStatusExpired),
+		).SetStatus(OrderStatusPaid).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).SetPaidAt(now).ClearFailedAt().ClearFailedReason().Save(ctx)
+		if err != nil {
+			return fmt.Errorf("update to PAID: %w", err)
+		}
+		if c == 0 {
+			return s.alreadyProcessed(ctx, o)
+		}
 	}
-	if c == 0 {
-		return s.alreadyProcessed(ctx, o)
-	}
-	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired {
+	if isLateRecovery {
 		slog.Info("order recovered from webhook payment success",
 			"orderID", o.ID,
 			"previousStatus", previousStatus,
@@ -264,7 +388,12 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentO
 	switch cur.Status {
 	case OrderStatusCompleted, OrderStatusRefunded:
 		return nil
-	case OrderStatusFailed, OrderStatusPaid, OrderStatusRecharging:
+	case OrderStatusFailed:
+		if isPaymentOrderSubsiteDriftFailedReason(cur.FailedReason) {
+			return infraerrors.Conflict("ORDER_SUBSITE_DRIFT_BLOCKED", strings.TrimSpace(*cur.FailedReason))
+		}
+		return s.executeFulfillment(ctx, o.ID)
+	case OrderStatusPaid, OrderStatusRecharging:
 		return s.executeFulfillment(ctx, o.ID)
 	default:
 		return nil
@@ -315,6 +444,15 @@ func (s *PaymentService) ExecuteBalanceFulfillment(ctx context.Context, oid int6
 	}
 	if lease == nil {
 		return nil
+	}
+	if err := s.verifyOrderSubsiteConsistencyForFulfillment(ctx, o); err != nil {
+		s.markFailed(ctx, oid, lease, err)
+		s.writeAuditLog(ctx, oid, "ORDER_SUBSITE_DRIFT_BLOCKED", "system", map[string]any{
+			"order_type":       o.OrderType,
+			"order_subsite_id": o.SubsiteID,
+			"reason":           err.Error(),
+		})
+		return err
 	}
 	if err := s.doBalance(ctx, o, lease); err != nil {
 		s.markFailed(ctx, oid, lease, err)
@@ -613,6 +751,15 @@ func (s *PaymentService) ExecuteSubscriptionFulfillment(ctx context.Context, oid
 	}
 	if lease == nil {
 		return nil
+	}
+	if err := s.verifyOrderSubsiteConsistencyForFulfillment(ctx, o); err != nil {
+		s.markFailed(ctx, oid, lease, err)
+		s.writeAuditLog(ctx, oid, "ORDER_SUBSITE_DRIFT_BLOCKED", "system", map[string]any{
+			"order_type":       o.OrderType,
+			"order_subsite_id": o.SubsiteID,
+			"reason":           err.Error(),
+		})
+		return err
 	}
 	if err := s.doSub(ctx, o, lease); err != nil {
 		s.markFailed(ctx, oid, lease, err)
