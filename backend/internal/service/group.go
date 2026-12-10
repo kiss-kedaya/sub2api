@@ -177,6 +177,7 @@ type Group struct {
 
 	// 分站分销白名单与 L0 平台分销底价倍率（migration 359）。
 	SubsiteDistributable     bool
+	SubsiteOnly              bool
 	SubsiteMinRateMultiplier *float64
 	// 分站自营分组归属与出资模式（migration 388）。
 	SubsiteID               *int64
@@ -205,6 +206,58 @@ func IsGroupBindableInSimpleMode(group *Group) bool {
 
 func (g *Group) IsActive() bool {
 	return g.Status == StatusActive
+}
+
+// IsSubsiteOnly reports whether this group is restricted exclusively to subsite
+// distribution and must behave identically to an inactive/delisted group for
+// main-site users, main-site anonymous visitors, and main-site API keys.
+func (g *Group) IsSubsiteOnly() bool {
+	return g != nil && g.SubsiteOnly
+}
+
+// IsActiveForMainSite reports whether this group is active and visible/usable
+// on the main site (non-subsite users, anonymous visitors, and main-site keys).
+func (g *Group) IsActiveForMainSite() bool {
+	return g != nil && g.IsActive() && !g.SubsiteOnly
+}
+
+// IsActiveForSubsiteID reports whether this group is active and usable for a
+// caller attributed to userSubsiteID (nil or <= 0 means main-site caller).
+// Main-site callers treat subsite_only=true identically to status=inactive;
+// subsite callers still require status=active (plus normal subsite distribution checks).
+func (g *Group) IsActiveForSubsiteID(userSubsiteID *int64) bool {
+	if g == nil || !g.IsActive() {
+		return false
+	}
+	if g.SubsiteOnly && (userSubsiteID == nil || *userSubsiteID <= 0) {
+		return false
+	}
+	return true
+}
+
+// IsActiveForUser reports whether this group is active and usable for user.
+// A nil user is treated as main-site (fail-closed against subsite_only groups).
+func (g *Group) IsActiveForUser(user *User) bool {
+	var subsiteID *int64
+	if user != nil {
+		subsiteID = user.SubsiteID
+	}
+	return g.IsActiveForSubsiteID(subsiteID)
+}
+
+const StatusGroupInactive = "inactive"
+
+// EffectiveStatusForSubsiteID returns StatusGroupInactive when a subsite_only group
+// is projected to a main-site caller (userSubsiteID == nil or <= 0), matching
+// the exact delisted/inactive appearance without leaking the subsite_only flag.
+func (g *Group) EffectiveStatusForSubsiteID(userSubsiteID *int64) string {
+	if g == nil {
+		return StatusGroupInactive
+	}
+	if g.IsActive() && g.SubsiteOnly && (userSubsiteID == nil || *userSubsiteID <= 0) {
+		return StatusGroupInactive
+	}
+	return g.Status
 }
 
 // IsSelfOperated reports whether this group is owned by a subsite for self-operated routing.

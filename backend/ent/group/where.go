@@ -420,6 +420,11 @@ func SubsiteDistributable(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldSubsiteDistributable, v))
 }
 
+// SubsiteOnly applies equality check predicate on the "subsite_only" field. It's identical to SubsiteOnlyEQ.
+func SubsiteOnly(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteOnly, v))
+}
+
 // SubsiteMinRateMultiplier applies equality check predicate on the "subsite_min_rate_multiplier" field. It's identical to SubsiteMinRateMultiplierEQ.
 func SubsiteMinRateMultiplier(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldSubsiteMinRateMultiplier, v))
@@ -3303,6 +3308,16 @@ func SubsiteDistributableEQ(v bool) predicate.Group {
 // SubsiteDistributableNEQ applies the NEQ predicate on the "subsite_distributable" field.
 func SubsiteDistributableNEQ(v bool) predicate.Group {
 	return predicate.Group(sql.FieldNEQ(FieldSubsiteDistributable, v))
+}
+
+// SubsiteOnlyEQ applies the EQ predicate on the "subsite_only" field.
+func SubsiteOnlyEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteOnly, v))
+}
+
+// SubsiteOnlyNEQ applies the NEQ predicate on the "subsite_only" field.
+func SubsiteOnlyNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSubsiteOnly, v))
 }
 
 // SubsiteMinRateMultiplierEQ applies the EQ predicate on the "subsite_min_rate_multiplier" field.

@@ -581,6 +581,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if subscriptionType == "" {
 		subscriptionType = SubscriptionTypeStandard
 	}
+	if err := validateGroupSubsiteOnly(input.SubsiteOnly, subscriptionType, nil); err != nil {
+		return nil, err
+	}
 	if err := ValidateDailyResetMode(input.DailyResetMode); err != nil {
 		return nil, infraerrors.BadRequest("INVALID_DAILY_RESET_MODE", err.Error())
 	}
@@ -756,6 +759,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		Platform:                        platform,
 		RateMultiplier:                  input.RateMultiplier,
 		IsExclusive:                     input.IsExclusive,
+		SubsiteOnly:                     input.SubsiteOnly,
 		Status:                          StatusActive,
 		SubscriptionType:                subscriptionType,
 		DailyResetMode:                  dailyResetMode,
@@ -1058,6 +1062,21 @@ func validateToolPricingInputs(searchPrice, fetchPrice, toolRateMultiplier *floa
 	return nil
 }
 
+// validateGroupSubsiteOnly enforces that subsite_only may only be enabled on
+// standard platform groups (never on self-operated subsite groups or subscription groups).
+func validateGroupSubsiteOnly(subsiteOnly bool, subscriptionType string, subsiteID *int64) error {
+	if !subsiteOnly {
+		return nil
+	}
+	if subsiteID != nil && *subsiteID > 0 {
+		return ErrSubsiteSelfOperatedIsolation
+	}
+	if strings.EqualFold(strings.TrimSpace(subscriptionType), SubscriptionTypeSubscription) {
+		return infraerrors.BadRequest("SUBSITE_ONLY_SUBSCRIPTION_NOT_SUPPORTED", "subscription groups cannot be set to subsite-only")
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *UpdateGroupInput) (*Group, error) {
 	if err := validateOCRPrice(input.OCRPricePer1kPages); err != nil {
 		return nil, err
@@ -1089,6 +1108,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	previousPlatform := group.Platform
 	previousIsExclusive := group.IsExclusive
 	previousSubsiteDistributable := group.SubsiteDistributable
+	previousSubsiteOnly := group.SubsiteOnly
 	previousStatus := group.Status
 	previousSubscriptionType := group.SubscriptionType
 	// 在就地修改字段前保留改价对比快照，供落库成功后通知分组订阅用户。
@@ -1120,6 +1140,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.IsExclusive != nil {
 		group.IsExclusive = *input.IsExclusive
+	}
+	if input.SubsiteOnly != nil {
+		group.SubsiteOnly = *input.SubsiteOnly
 	}
 	if input.Status != "" {
 		group.Status = input.Status
@@ -1490,6 +1513,10 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
+	if err := validateGroupSubsiteOnly(group.SubsiteOnly, group.SubscriptionType, group.SubsiteID); err != nil {
+		return nil, err
+	}
+
 	if err := s.groupRepo.Update(ctx, group); err != nil {
 		return nil, err
 	}
@@ -1509,7 +1536,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 					s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
 				}
 			}
-		} else if group.IsExclusive != previousIsExclusive || ((group.SubsiteDistributable || previousSubsiteDistributable) && (group.SubsiteID == nil || *group.SubsiteID == 0)) {
+		} else if group.IsExclusive != previousIsExclusive || group.SubsiteOnly != previousSubsiteOnly || ((group.SubsiteDistributable || previousSubsiteDistributable) && (group.SubsiteID == nil || *group.SubsiteID == 0)) {
 			s.subsiteService.InvalidateCaches(ctx)
 		}
 	}
@@ -1866,7 +1893,7 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 
 		isTeamKey := apiKey.TeamID != nil && *apiKey.TeamID > 0
 		var creator *User
-		if s.userRepo != nil && (isTeamKey || group.IsSelfOperated() || s.subsiteService != nil) {
+		if s.userRepo != nil && (isTeamKey || group.IsSelfOperated() || group.SubsiteOnly || s.subsiteService != nil) {
 			u, uErr := s.userRepo.GetByID(ctx, apiKey.UserID)
 			if uErr != nil {
 				return nil, uErr
@@ -1884,17 +1911,20 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 			if group.IsExclusive && (creator == nil || !creator.CanBindGroup(group.ID, true)) {
 				return nil, ErrGroupNotAllowed
 			}
-			if s.subsiteService != nil {
-				var teamSubsiteID *int64
-				if s.teamRepo != nil {
-					team, tErr := s.teamRepo.GetTeamByID(ctx, *apiKey.TeamID)
-					if tErr != nil {
-						return nil, tErr
-					}
-					teamSubsiteID = team.SubsiteID
-				} else if creator != nil {
-					teamSubsiteID = creator.SubsiteID
+			var teamSubsiteID *int64
+			if s.teamRepo != nil {
+				team, tErr := s.teamRepo.GetTeamByID(ctx, *apiKey.TeamID)
+				if tErr != nil {
+					return nil, tErr
 				}
+				teamSubsiteID = team.SubsiteID
+			} else if creator != nil {
+				teamSubsiteID = creator.SubsiteID
+			}
+			if !group.IsActiveForSubsiteID(teamSubsiteID) {
+				return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
+			}
+			if s.subsiteService != nil {
 				if teamSubsiteID != nil && *teamSubsiteID > 0 {
 					var checkUser User
 					if creator != nil {
@@ -1909,6 +1939,9 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 				}
 			}
 		} else {
+			if !group.IsActiveForUser(creator) {
+				return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
+			}
 			if group.IsSelfOperated() {
 				if creator == nil || creator.SubsiteID == nil || *creator.SubsiteID != *group.SubsiteID {
 					return nil, infraerrors.BadRequest("SELF_OPERATED_GROUP_SUBSITE_MISMATCH", "self-operated group can only be bound to users of the same subsite")

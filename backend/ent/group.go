@@ -181,6 +181,8 @@ type Group struct {
 	ProfitSafetyBuffer float64 `json:"profit_safety_buffer,omitempty"`
 	// 是否开放给分站分销
 	SubsiteDistributable bool `json:"subsite_distributable,omitempty"`
+	// 是否仅限分站对接使用（主站用户与 API Key 均不可见/不可用）
+	SubsiteOnly bool `json:"subsite_only,omitempty"`
 	// 分站分销底价倍率，NULL 表示回退 rate_multiplier
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
 	// 分站自营分组归属 subsite_id，NULL 表示主站/公共分组
@@ -295,7 +297,7 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case group.FieldVideoModelPrices, group.FieldModelPricing, group.FieldModelRouting, group.FieldSupportedModelScopes, group.FieldMessagesDispatchModelConfig, group.FieldModelAllowlist, group.FieldCodexModelsManifestConfig, group.FieldReasoningEffortMappings:
 			values[i] = new([]byte)
-		case group.FieldPeakRateEnabled, group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldAllowBatchImageGeneration, group.FieldImageRateIndependent, group.FieldVideoRateIndependent, group.FieldToolRateIndependent, group.FieldLongContextPricingEnabled, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldCrossProtocolConversionEnabled, group.FieldReturnRequestedModel, group.FieldSaveResponseMsgID, group.FieldRedactUpstreamErrors, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldFreeOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldProfitControlEnabled, group.FieldSubsiteDistributable:
+		case group.FieldPeakRateEnabled, group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldAllowBatchImageGeneration, group.FieldImageRateIndependent, group.FieldVideoRateIndependent, group.FieldToolRateIndependent, group.FieldLongContextPricingEnabled, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldCrossProtocolConversionEnabled, group.FieldReturnRequestedModel, group.FieldSaveResponseMsgID, group.FieldRedactUpstreamErrors, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldFreeOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldProfitControlEnabled, group.FieldSubsiteDistributable, group.FieldSubsiteOnly:
 			values[i] = new(sql.NullBool)
 		case group.FieldRateMultiplier, group.FieldPeakRateMultiplier, group.FieldDailyLimitUsd, group.FieldWeeklyLimitUsd, group.FieldMonthlyLimitUsd, group.FieldImageRateMultiplier, group.FieldImagePrice1k, group.FieldImagePrice2k, group.FieldImagePrice4k, group.FieldBatchImageDiscountMultiplier, group.FieldBatchImageHoldMultiplier, group.FieldVideoRateMultiplier, group.FieldVideoPrice480p, group.FieldVideoPrice720p, group.FieldVideoPrice1080p, group.FieldWebSearchPricePerCall, group.FieldToolRateMultiplier, group.FieldSearchPricePer1k, group.FieldFetchPricePer1k, group.FieldOcrPricePer1kPages, group.FieldGrokModerationRefusalPrice, group.FieldAudioRealtimePricePerMin, group.FieldAudioTtsPricePerMillionChars, group.FieldAudioSttPricePerHour, group.FieldOpenaiFastMultiplier, group.FieldOpenaiUltrafastMultiplier, group.FieldProfitMinMargin, group.FieldProfitSafetyBuffer, group.FieldSubsiteMinRateMultiplier:
 			values[i] = new(sql.NullFloat64)
@@ -854,6 +856,12 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.SubsiteDistributable = value.Bool
 			}
+		case group.FieldSubsiteOnly:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field subsite_only", values[i])
+			} else if value.Valid {
+				_m.SubsiteOnly = value.Bool
+			}
 		case group.FieldSubsiteMinRateMultiplier:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
 				return fmt.Errorf("unexpected type %T for field subsite_min_rate_multiplier", values[i])
@@ -1242,6 +1250,9 @@ func (_m *Group) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("subsite_distributable=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SubsiteDistributable))
+	builder.WriteString(", ")
+	builder.WriteString("subsite_only=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SubsiteOnly))
 	builder.WriteString(", ")
 	if v := _m.SubsiteMinRateMultiplier; v != nil {
 		builder.WriteString("subsite_min_rate_multiplier=")

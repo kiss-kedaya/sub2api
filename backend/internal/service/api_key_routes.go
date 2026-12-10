@@ -409,6 +409,9 @@ func (s *GatewayService) UpstreamPlatformForModel(ctx context.Context, apiKey *A
 			group = apiKey.Group
 		}
 		group = applySubsiteRuntimeGroupConstraintsForGroup(ctx, s.subsiteService, apiKey, group)
+		if group != nil && !group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
+			continue
+		}
 		if !groupAllowsRequestedModel(group, model) {
 			continue
 		}
@@ -474,7 +477,7 @@ func ContextWithAPIKeyRoute(ctx context.Context, key *APIKey) context.Context {
 
 func apiKeyRouteGroupAllowed(key *APIKey) bool {
 	if key == nil || key.User == nil || key.GroupID == nil || key.Group == nil ||
-		key.Group.ID != *key.GroupID || !IsGroupContextValid(key.Group) || !key.Group.IsActive() {
+		key.Group.ID != *key.GroupID || !IsGroupContextValid(key.Group) || !key.Group.IsActiveForSubsiteID(key.EffectiveSubsiteID()) {
 		return false
 	}
 	// Subscription admission and limits are checked by the request's subscription

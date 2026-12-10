@@ -691,7 +691,7 @@ func validateAPIKeyGroupAvailable(apiKey *service.APIKey) (string, string, bool)
 	if group == nil || strings.EqualFold(group.Status, "deleted") {
 		return "GROUP_DELETED", "API Key 所属分组已删除", false
 	}
-	if !group.IsActive() {
+	if !group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
 		return "GROUP_DISABLED", "API Key 所属分组已停用", false
 	}
 	return "", "", true

@@ -738,6 +738,8 @@ export interface GroupRecentRateChange {
 }
 
 export interface AdminGroup extends Group {
+  // 仅限分站对接使用（主站用户/匿名/主站 API Key 均不可见/不可用，仅管理端可见）
+  subsite_only?: boolean
   force_openai_fast: boolean
   free_openai_fast: boolean
   // 叠在分组倍率上的服务档位倍率（OpenAI / Composite 分组）；null / 缺省 = 官方默认。
@@ -1093,6 +1095,7 @@ export interface CreateGroupRequest {
   platform?: GroupPlatform
   rate_multiplier?: number
   is_exclusive?: boolean
+  subsite_only?: boolean
   subscription_type?: SubscriptionType
   daily_reset_mode?: DailyResetMode
   daily_limit_usd?: number | null
@@ -1175,6 +1178,7 @@ export interface UpdateGroupRequest {
   platform?: GroupPlatform
   rate_multiplier?: number
   is_exclusive?: boolean
+  subsite_only?: boolean
   status?: 'active' | 'inactive'
   subscription_type?: SubscriptionType
   daily_reset_mode?: DailyResetMode

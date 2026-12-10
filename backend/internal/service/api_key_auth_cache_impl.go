@@ -728,24 +728,109 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 	if s == nil || s.apiKeyRepo == nil {
 		return nil, ErrAPIKeyNotFound
 	}
+	var (
+		apiKey *APIKey
+		err    error
+	)
 	if s.authLookupSlots == nil {
-		return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+		apiKey, err = s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+	} else {
+		s.authLookupTotal.Add(1)
+		select {
+		case s.authLookupSlots <- struct{}{}:
+			s.authLookupInFlight.Add(1)
+			defer func() {
+				s.authLookupInFlight.Add(-1)
+				<-s.authLookupSlots
+			}()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+			s.authLookupRejected.Add(1)
+			return nil, ErrAPIKeyAuthOverloaded
+		}
+		apiKey, err = s.apiKeyRepo.GetByKeyForAuth(ctx, key)
 	}
-	s.authLookupTotal.Add(1)
-	select {
-	case s.authLookupSlots <- struct{}{}:
-		s.authLookupInFlight.Add(1)
-		defer func() {
-			s.authLookupInFlight.Add(-1)
-			<-s.authLookupSlots
-		}()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-		s.authLookupRejected.Add(1)
-		return nil, ErrAPIKeyAuthOverloaded
+	if err != nil || apiKey == nil {
+		return apiKey, err
 	}
-	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
+	s.filterMainSiteSubsiteOnlyRoutes(ctx, apiKey)
+	return apiKey, nil
+}
+
+// filterMainSiteSubsiteOnlyRoutes prunes subsite_only groups from a main-site
+// multi-group key at auth-load time (once per cache miss, zero PG hits on cache
+// hit). When the primary group is subsite_only, the first remaining active and
+// allowed candidate is promoted; if zero active allowed candidates remain, the
+// original subsite_only primary stays intact so middleware rejects with GROUP_DISABLED.
+func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, apiKey *APIKey) {
+	if s == nil || s.groupRepo == nil || apiKey == nil || apiKey.EffectiveSubsiteID() != nil {
+		return
+	}
+	candidateIDs := apiKey.CandidateGroupIDs()
+	if len(candidateIDs) <= 1 {
+		return
+	}
+	loaded := make(map[int64]*Group, len(candidateIDs))
+	if apiKey.Group != nil && apiKey.Group.ID > 0 {
+		loaded[apiKey.Group.ID] = apiKey.Group
+	}
+	filteredIDs := make([]int64, 0, len(candidateIDs))
+	for _, gid := range candidateIDs {
+		g, ok := loaded[gid]
+		if !ok {
+			fetched, err := s.groupRepo.GetByIDLite(ctx, gid)
+			if err == nil && fetched != nil {
+				g = fetched
+				loaded[gid] = g
+			}
+		}
+		if g != nil && g.IsSubsiteOnly() {
+			continue
+		}
+		filteredIDs = append(filteredIDs, gid)
+	}
+	if len(filteredIDs) == len(candidateIDs) {
+		return
+	}
+	primaryWasSubsiteOnly := apiKey.Group != nil && apiKey.Group.IsSubsiteOnly()
+	if primaryWasSubsiteOnly {
+		var promoted *Group
+		for _, gid := range filteredIDs {
+			g := loaded[gid]
+			if g == nil || !g.IsActiveForMainSite() || g.IsSelfOperated() {
+				continue
+			}
+			if apiKey.User != nil && !g.IsSubscriptionType() && !apiKey.User.CanBindGroup(g.ID, g.IsExclusive) {
+				continue
+			}
+			if apiKey.TeamID != nil && *apiKey.TeamID > 0 && (g.IsSubscriptionType() || g.IsSelfOperated()) {
+				continue
+			}
+			promoted = g
+			break
+		}
+		if promoted == nil {
+			// Zero active allowed non-subsite_only routes remain: keep the
+			// subsite_only primary so auth rejects identically to inactive.
+			apiKey.RouteGroupIDs = nil
+			return
+		}
+		// Move the promoted primary to the head of RouteGroupIDs while preserving order.
+		reordered := make([]int64, 0, len(filteredIDs))
+		reordered = append(reordered, promoted.ID)
+		for _, gid := range filteredIDs {
+			if gid != promoted.ID {
+				reordered = append(reordered, gid)
+			}
+		}
+		promotedID := promoted.ID
+		apiKey.GroupID = &promotedID
+		apiKey.Group = promoted
+		apiKey.RouteGroupIDs = persistedRouteGroupIDs(reordered)
+		return
+	}
+	apiKey.RouteGroupIDs = persistedRouteGroupIDs(filteredIDs)
 }
 
 func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry, precomputedKeyHash ...string) (*APIKey, bool, error) {
@@ -927,6 +1012,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ProfitMinMargin:                   apiKey.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:                apiKey.Group.ProfitSafetyBuffer,
 			SubsiteDistributable:              apiKey.Group.SubsiteDistributable,
+			SubsiteOnly:                       apiKey.Group.SubsiteOnly,
 			SubsiteMinRateMultiplier:          cloneGroupValuePointer(apiKey.Group.SubsiteMinRateMultiplier),
 			SubsiteID:                         cloneInt64Pointer(apiKey.Group.SubsiteID),
 			SelfOperatedFundingMode:           cloneStringPtr(apiKey.Group.SelfOperatedFundingMode),
@@ -1097,6 +1183,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ProfitMinMargin:                 snapshot.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              snapshot.Group.ProfitSafetyBuffer,
 			SubsiteDistributable:            snapshot.Group.SubsiteDistributable,
+			SubsiteOnly:                     snapshot.Group.SubsiteOnly,
 			SubsiteMinRateMultiplier:        cloneGroupValuePointer(snapshot.Group.SubsiteMinRateMultiplier),
 			SubsiteID:                       cloneInt64Pointer(snapshot.Group.SubsiteID),
 			SelfOperatedFundingMode:         cloneStringPtr(snapshot.Group.SelfOperatedFundingMode),

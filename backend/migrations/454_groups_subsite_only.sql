@@ -1,0 +1,4 @@
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE groups
+    ADD COLUMN IF NOT EXISTS subsite_only BOOLEAN NOT NULL DEFAULT FALSE;

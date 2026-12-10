@@ -4,7 +4,7 @@ import "time"
 
 // APIKeyAuthCacheSchemaVersion namespaces L2 entries as well as validating
 // payloads. Different rolling-release writers must not replace each other.
-const APIKeyAuthCacheSchemaVersion = 30
+const APIKeyAuthCacheSchemaVersion = 31
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
@@ -214,6 +214,7 @@ type APIKeyAuthGroupSnapshot struct {
 
 	// Subsite distribution & self-operated metadata for zero-PG-query rate clamping and R4 isolation.
 	SubsiteDistributable     bool     `json:"subsite_distributable,omitempty"`
+	SubsiteOnly              bool     `json:"subsite_only,omitempty"`
 	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
 	SubsiteID                *int64   `json:"subsite_id,omitempty"`
 	SelfOperatedFundingMode  *string  `json:"self_operated_funding_mode,omitempty"`

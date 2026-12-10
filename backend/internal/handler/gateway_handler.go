@@ -1377,7 +1377,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						if fallbackGroup.Platform != service.PlatformAnthropic ||
 							fallbackGroup.SubscriptionType == service.SubscriptionTypeSubscription ||
-							fallbackGroup.FallbackGroupIDOnInvalidRequest != nil {
+							fallbackGroup.FallbackGroupIDOnInvalidRequest != nil ||
+							(fallbackGroup.Status != "" && !fallbackGroup.IsActive()) ||
+							(fallbackGroup.IsSubsiteOnly() && currentAPIKey.EffectiveSubsiteID() == nil) {
 							reqLog.Warn("gateway.fallback_group_invalid",
 								zap.Int64("fallback_group_id", fallbackGroup.ID),
 								zap.String("fallback_platform", fallbackGroup.Platform),
@@ -1561,7 +1563,11 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		responsePlatform = apiKey.Group.Platform
 	}
 
-	availableModels := h.availableModelsForAPIKey(c.Request.Context(), apiKey, forcedPlatform)
+	availableModels, allGroupsUnavailable := h.availableModelsForAPIKeyChecked(c.Request.Context(), apiKey, forcedPlatform)
+	if allGroupsUnavailable {
+		h.writeModelsList(c, responsePlatform, []string{})
+		return
+	}
 
 	// Custom list on the primary group only changes the OpenAI/Claude wire
 	// shape. Filtering already happened per bound group so a later group's
@@ -1628,22 +1634,35 @@ func (h *GatewayHandler) groupForModelsList(ctx context.Context, apiKey *service
 }
 
 func (h *GatewayHandler) availableModelsForAPIKey(ctx context.Context, apiKey *service.APIKey, forcedPlatform string) []string {
+	models, _ := h.availableModelsForAPIKeyChecked(ctx, apiKey, forcedPlatform)
+	return models
+}
+
+func (h *GatewayHandler) availableModelsForAPIKeyChecked(ctx context.Context, apiKey *service.APIKey, forcedPlatform string) ([]string, bool) {
 	groupIDs := apiKeyModelsListGroupIDs(apiKey)
 	if len(groupIDs) == 0 {
-		return h.modelsForGroupID(ctx, nil, nil, forcedPlatform, false)
+		return h.modelsForGroupID(ctx, nil, nil, forcedPlatform, false), false
 	}
 	// 单分组也要回落到平台默认清单：账号侧若配了封闭 model_mapping，
 	// GetAvailableModels 只返回映射里的模型；映射为空时更可能直接返回空数组，
 	// 客户端 /v1/models 就什么都拿不到。注入默认值只在"没拿到任何模型"时生效，
 	// 不会覆盖真实映射结果。
 	injectDefaults := true
+	subsiteID := apiKey.EffectiveSubsiteID()
 	var models []string
+	usableCount := 0
 	for _, id := range groupIDs {
 		gid := id
 		group := h.groupForModelsList(ctx, apiKey, gid)
+		if group != nil && !group.IsActiveForSubsiteID(subsiteID) {
+			if group.Status != "" || group.SubsiteOnly {
+				continue
+			}
+		}
+		usableCount++
 		models = mergeModelIDs(models, h.modelsForGroupID(ctx, &gid, group, forcedPlatform, injectDefaults))
 	}
-	return models
+	return models, usableCount == 0
 }
 
 func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, group *service.Group, forcedPlatform string, injectDefaults bool) []string {

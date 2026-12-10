@@ -1079,6 +1079,7 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 
 	currentID := *groupID
 	visited := map[int64]struct{}{}
+	originSubsiteOnly := false
 	for {
 		if err := CheckSecurityPenaltySchedulingGroup(ctx, &currentID); err != nil {
 			return nil, nil, err
@@ -1086,11 +1087,19 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 		if _, seen := visited[currentID]; seen {
 			return nil, nil, fmt.Errorf("fallback group cycle detected")
 		}
+		isOrigin := len(visited) == 0
 		visited[currentID] = struct{}{}
 
 		group, err := s.resolveGroupByID(ctx, currentID)
 		if err != nil {
 			return nil, nil, err
+		}
+		if isOrigin {
+			originSubsiteOnly = group.IsSubsiteOnly()
+		} else if group.IsSubsiteOnly() && !originSubsiteOnly {
+			// Never allow a main-site-accessible group to silently fall back
+			// into a subsite_only group.
+			return nil, nil, ErrClaudeCodeOnly
 		}
 
 		if !group.ClaudeCodeOnly || IsClaudeCodeClient(ctx) {

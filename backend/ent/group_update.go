@@ -1512,6 +1512,20 @@ func (_u *GroupUpdate) SetNillableSubsiteDistributable(v *bool) *GroupUpdate {
 	return _u
 }
 
+// SetSubsiteOnly sets the "subsite_only" field.
+func (_u *GroupUpdate) SetSubsiteOnly(v bool) *GroupUpdate {
+	_u.mutation.SetSubsiteOnly(v)
+	return _u
+}
+
+// SetNillableSubsiteOnly sets the "subsite_only" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableSubsiteOnly(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetSubsiteOnly(*v)
+	}
+	return _u
+}
+
 // SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
 func (_u *GroupUpdate) SetSubsiteMinRateMultiplier(v float64) *GroupUpdate {
 	_u.mutation.ResetSubsiteMinRateMultiplier()
@@ -2393,6 +2407,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.SubsiteDistributable(); ok {
 		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SubsiteOnly(); ok {
+		_spec.SetField(group.FieldSubsiteOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.SubsiteMinRateMultiplier(); ok {
 		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)
@@ -4207,6 +4224,20 @@ func (_u *GroupUpdateOne) SetNillableSubsiteDistributable(v *bool) *GroupUpdateO
 	return _u
 }
 
+// SetSubsiteOnly sets the "subsite_only" field.
+func (_u *GroupUpdateOne) SetSubsiteOnly(v bool) *GroupUpdateOne {
+	_u.mutation.SetSubsiteOnly(v)
+	return _u
+}
+
+// SetNillableSubsiteOnly sets the "subsite_only" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableSubsiteOnly(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetSubsiteOnly(*v)
+	}
+	return _u
+}
+
 // SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
 func (_u *GroupUpdateOne) SetSubsiteMinRateMultiplier(v float64) *GroupUpdateOne {
 	_u.mutation.ResetSubsiteMinRateMultiplier()
@@ -5118,6 +5149,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.SubsiteDistributable(); ok {
 		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SubsiteOnly(); ok {
+		_spec.SetField(group.FieldSubsiteOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.SubsiteMinRateMultiplier(); ok {
 		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)

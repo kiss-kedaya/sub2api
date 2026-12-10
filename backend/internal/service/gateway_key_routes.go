@@ -45,6 +45,9 @@ func (s *GatewayService) resolveAPIKeyRouteCandidate(ctx context.Context, key *A
 	if group == nil || resolvedID == nil || *resolvedID == *key.GroupID {
 		return key, nil
 	}
+	if !group.IsActiveForSubsiteID(key.EffectiveSubsiteID()) {
+		return nil, ErrNoAvailableAccounts
+	}
 	return cloneAPIKeyWithGroupID(key, group), nil
 }
 

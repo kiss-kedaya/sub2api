@@ -71,10 +71,14 @@ func (s *APIKeyService) loadActiveTeamAndMember(ctx context.Context, teamID, use
 }
 
 func (s *APIKeyService) overlaySubsiteGroupForTeam(ctx context.Context, subsiteID *int64, key *APIKey) {
-	if s == nil || s.subsiteService == nil || key == nil || key.Group == nil {
+	if key == nil || key.Group == nil {
 		return
 	}
 	if subsiteID == nil || *subsiteID <= 0 {
+		projectGroupStatusForSubsiteID(nil, key)
+		return
+	}
+	if s == nil || s.subsiteService == nil {
 		return
 	}
 	proj := s.subsiteService.ProjectSubsiteGroupForUser(ctx, 0, subsiteID, key.Group.ID, key.Group.Name, key.Group.Description, key.Group.RateMultiplier)
@@ -92,7 +96,16 @@ func (s *APIKeyService) overlaySubsiteGroupForTeam(ctx context.Context, subsiteI
 }
 
 func (s *APIKeyService) overlaySubsiteGroupsForTeam(ctx context.Context, subsiteID *int64, keys []APIKey) {
-	if s == nil || s.subsiteService == nil || subsiteID == nil || *subsiteID <= 0 || len(keys) == 0 {
+	if len(keys) == 0 {
+		return
+	}
+	if subsiteID == nil || *subsiteID <= 0 {
+		for i := range keys {
+			projectGroupStatusForSubsiteID(nil, &keys[i])
+		}
+		return
+	}
+	if s == nil || s.subsiteService == nil {
 		return
 	}
 	for i := range keys {
@@ -128,7 +141,11 @@ func (s *APIKeyService) validateTeamAPIKeyGroupRoutes(
 		if group.IsSelfOperated() {
 			return nil, nil, nil, ErrTeamSelfOperatedNotSupported
 		}
-		if group.Status != StatusActive {
+		var teamSubsiteID *int64
+		if team != nil && team.SubsiteID != nil && *team.SubsiteID > 0 {
+			teamSubsiteID = team.SubsiteID
+		}
+		if !group.IsActiveForSubsiteID(teamSubsiteID) {
 			return nil, nil, nil, ErrGroupNotAllowed
 		}
 		if group.IsSubscriptionType() {

@@ -1020,6 +1020,7 @@ var (
 		{Name: "profit_min_margin", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(10,4)"}},
 		{Name: "profit_safety_buffer", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(10,4)"}},
 		{Name: "subsite_distributable", Type: field.TypeBool, Default: false},
+		{Name: "subsite_only", Type: field.TypeBool, Default: false},
 		{Name: "subsite_min_rate_multiplier", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "numeric(12,6)"}},
 		{Name: "subsite_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "self_operated_funding_mode", Type: field.TypeString, Nullable: true, Size: 20},
