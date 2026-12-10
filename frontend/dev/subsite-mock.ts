@@ -515,13 +515,36 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
   }
 
   function buildMigrationPreview(subsite: AdminSubsiteItem, req: Record<string, unknown>): SubsiteUserMigrationPreviewResponse {
+    const sourceType = req.source_type === 'explicit_user_ids' ? 'explicit_user_ids' : 'inviter_direct'
     const ratePolicy = req.custom_rate_policy === 'carry_over_clamped_to_floor'
       ? 'carry_over_clamped_to_floor'
       : 'drop_to_subsite_l1'
     const includeNeg = Boolean(req.include_negative_balance)
     const includeDownstream = Boolean(req.include_downstream_inviters)
     const skipIncompat = Boolean(req.skip_incompatible_key_users)
-    const pool = (migrationSeedCandidates[subsite.id] || []).filter((c) => !c.migrated)
+    const afterMs = typeof req.registered_after === 'string' && req.registered_after.trim()
+      ? Date.parse(req.registered_after.trim())
+      : Number.NaN
+    const beforeMs = typeof req.registered_before === 'string' && req.registered_before.trim()
+      ? Date.parse(req.registered_before.trim())
+      : Number.NaN
+    const rawUserIDs = Array.isArray(req.user_ids) ? (req.user_ids as unknown[]) : []
+    const filterUserIDs = new Set<number>()
+    for (const v of rawUserIDs) {
+      const n = Number(v)
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new PreviewError(400, 'user_ids 必须全部为正整数', 'INVALID_USER_IDS')
+      }
+      filterUserIDs.add(n)
+    }
+    const pool = (migrationSeedCandidates[subsite.id] || []).filter((c) => {
+      if (sourceType !== 'explicit_user_ids' && c.migrated) return false
+      if (filterUserIDs.size > 0 && !filterUserIDs.has(c.user_id)) return false
+      const createdMs = Date.parse(c.created_at)
+      if (Number.isFinite(afterMs) && createdMs < afterMs) return false
+      if (Number.isFinite(beforeMs) && createdMs > beforeMs) return false
+      return true
+    })
     const buckets: Record<string, number> = {}
     const incompatDetails: SubsiteUserMigrationPreviewResponse['incompatible_keys'] = []
     const candidates: SubsiteUserMigrationCandidate[] = []
@@ -548,7 +571,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         : []
       let exclusionReason = ''
       let isHard = false
-      if (c.hard_reason) {
+      if (c.migrated) {
+        exclusionReason = 'already_in_subsite'
+        isHard = true
+      } else if (c.hard_reason) {
         exclusionReason = c.hard_reason
         isHard = true
       } else if (c.balance < 0 && !includeNeg) {
@@ -6912,6 +6938,28 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             if (migratedCount >= maxLimit) continue
             const seed = pool.find((p) => p.user_id === cand.user_id)
             if (seed) seed.migrated = true
+            if (sub.id === 101 && !downstreamUsers.some((du) => du.id === cand.user_id)) {
+              downstreamUsers.push({
+                id: cand.user_id,
+                email: cand.email,
+                username: cand.username,
+                status: 'active',
+                balance_disabled: false,
+                balance: cand.balance,
+                total_spent: 0,
+                total_recharged: cand.total_recharged,
+                total_requests: 0,
+                allowed_groups: null,
+                group_rates: cand.planned_subsite_group_rates || {},
+                api_keys_count: cand.incompatible_keys?.length || 0,
+                last_active_at: ts,
+                created_at: cand.created_at,
+              })
+            }
+            const appliedStructured: Record<string, { rate_multiplier: number; updated_at: string }> = {}
+            for (const [gid, rate] of Object.entries(cand.planned_subsite_group_rates || {})) {
+              appliedStructured[gid] = { rate_multiplier: rate, updated_at: ts }
+            }
             items.push({
               id: batchId * 100 + items.length + 1,
               batch_id: batchId,
@@ -6923,7 +6971,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
               pre_balance_snapshot: cand.balance,
               pre_total_recharged_snapshot: cand.total_recharged,
               pre_user_group_rates: cand.pre_user_group_rates || {},
-              applied_subsite_group_rates: cand.planned_subsite_group_rates || {},
+              applied_subsite_group_rates: appliedStructured,
               incompatible_keys: cand.incompatible_keys || [],
               created_at: ts,
               migrated_at: ts,
@@ -6971,13 +7019,23 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const batchId = Number(migRollback[2])
         const sub = subsites.find((s) => s.id === subId)
         if (!sub) throw new PreviewError(404, '分站不存在', 'SUBSITE_NOT_FOUND')
+        if (sub.status !== 'active' && sub.status !== 'suspended') {
+          throw new PreviewError(400, '仅运行中或已暂停分站允许回滚', 'SUBSITE_ROLLBACK_STATUS_INVALID')
+        }
         const found = (migrationBatchesBySubsite.get(subId) || []).find((d) => d.batch.id === batchId)
         if (!found) throw new PreviewError(404, '迁移批次不存在', 'MIGRATION_BATCH_NOT_FOUND')
         const reason = String(body.reason || '').trim()
         if (!reason) throw new PreviewError(400, '回滚原因不能为空', 'ROLLBACK_REASON_REQUIRED')
-        const requestedIds = Array.isArray(body.user_ids)
-          ? (body.user_ids as unknown[]).map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0)
-          : []
+        const requestedIds: number[] = []
+        if (Array.isArray(body.user_ids) && body.user_ids.length > 0) {
+          for (const v of body.user_ids as unknown[]) {
+            const n = Number(v)
+            if (!Number.isInteger(n) || n <= 0) {
+              throw new PreviewError(400, 'user_ids 必须全部为正整数', 'INVALID_USER_IDS')
+            }
+            requestedIds.push(n)
+          }
+        }
         const skipBlocked = Boolean(body.skip_blocked)
         const targets = found.items.filter(
           (i) => i.status === 'migrated' && (requestedIds.length === 0 || requestedIds.includes(i.user_id)),
@@ -7015,6 +7073,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           item.rolled_back_at = ts
           const seed = pool.find((p) => p.user_id === item.user_id)
           if (seed) seed.migrated = false
+          if (sub.id === 101) {
+            const idx = downstreamUsers.findIndex((du) => du.id === item.user_id)
+            if (idx >= 0) downstreamUsers.splice(idx, 1)
+          }
           rolledBackIds.push(item.user_id)
         }
         if (rolledBackIds.length > 0) {

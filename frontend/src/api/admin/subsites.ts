@@ -715,6 +715,11 @@ export interface SubsiteUserMigrationBatch {
   rolled_back_by?: number | null
 }
 
+export interface SubsiteMigrationAppliedRate {
+  rate_multiplier: number
+  updated_at?: string
+}
+
 export interface SubsiteUserMigrationItem {
   id: number
   batch_id: number
@@ -727,7 +732,7 @@ export interface SubsiteUserMigrationItem {
   pre_balance_snapshot: number
   pre_total_recharged_snapshot: number
   pre_user_group_rates: Record<string, number>
-  applied_subsite_group_rates: Record<string, number>
+  applied_subsite_group_rates: Record<string, number | SubsiteMigrationAppliedRate>
   incompatible_keys: SubsiteMigrationIncompatibleKey[]
   created_at: string
   migrated_at?: string | null

@@ -612,6 +612,8 @@ export default {
         selectAllMigrated: '全选可回滚用户',
         rollbackBatch: '整批回滚',
         rollbackSelected: '回滚已选（{count} 人）',
+        prevPage: '上一页',
+        nextPage: '下一页',
         batchStatuses: {
           completed: '已完成',
           partially_rolled_back: '部分已回滚',

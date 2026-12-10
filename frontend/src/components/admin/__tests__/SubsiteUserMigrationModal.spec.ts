@@ -317,4 +317,87 @@ describe('SubsiteUserMigrationModal', () => {
     expect(blockedPanel.text()).toContain('alice@example.test')
     expect(blockedPanel.text()).toContain('has_subsite_bonus_balance')
   })
+
+  it('invalidates stale preview when filters change and reuses idempotency_key across ambiguous 5xx retry', async () => {
+    executeUserMigration
+      .mockRejectedValueOnce({ status: 504, message: 'Gateway Timeout' })
+      .mockResolvedValueOnce(batchDetailFixture)
+
+    const wrapper = mountModal(true)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-execute-btn"]').exists()).toBe(true)
+
+    // Changing a filter immediately invalidates the old preview
+    await wrapper.get('[data-testid="migration-filter-limit"]').setValue('50')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-preview-results"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="migration-execute-btn"]').exists()).toBe(false)
+
+    // Re-preview under new filters
+    await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
+    await flushPromises()
+
+    // First execute fails with ambiguous 504
+    await wrapper.get('[data-testid="migration-execute-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-dialog-ok"]').trigger('click')
+    await flushPromises()
+    expect(executeUserMigration).toHaveBeenCalledTimes(1)
+    const firstKey = executeUserMigration.mock.calls[0][1].idempotency_key
+
+    // Retry reuses the EXACT same idempotency_key and payload
+    await wrapper.get('[data-testid="migration-execute-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-dialog-ok"]').trigger('click')
+    await flushPromises()
+    expect(executeUserMigration).toHaveBeenCalledTimes(2)
+    expect(executeUserMigration.mock.calls[1][1].idempotency_key).toBe(firstKey)
+    expect(wrapper.find('[data-testid="migration-execute-receipt"]').exists()).toBe(true)
+  })
+
+  it('discards stale in-flight preview response after closing modal and supports history pagination', async () => {
+    let resolvePreview!: (v: SubsiteUserMigrationPreviewResponse) => void
+    previewUserMigration.mockReturnValueOnce(
+      new Promise<SubsiteUserMigrationPreviewResponse>((resolve) => {
+        resolvePreview = resolve
+      }),
+    )
+    listUserMigrationBatches
+      .mockResolvedValueOnce({
+        items: [batchDetailFixture.batch],
+        total: 25,
+        page: 1,
+        page_size: 20,
+        pages: 2,
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...batchDetailFixture.batch, id: 41 }],
+        total: 25,
+        page: 2,
+        page_size: 20,
+        pages: 2,
+      })
+
+    const wrapper = mountModal(false)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    // Verify history pagination renders and advances to page 2
+    expect(wrapper.find('[data-testid="migration-history-pagination"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="migration-history-next-btn"]').trigger('click')
+    await flushPromises()
+    expect(listUserMigrationBatches).toHaveBeenLastCalledWith(7, { page: 2, page_size: 20 })
+
+    // Trigger preview, close modal before it settles, then resolve -> stale result must be ignored
+    await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
+    await wrapper.setProps({ show: false })
+    resolvePreview(previewFixture)
+    await flushPromises()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-preview-results"]').exists()).toBe(false)
+  })
 })

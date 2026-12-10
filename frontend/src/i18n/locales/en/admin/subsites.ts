@@ -612,6 +612,8 @@ export default {
         selectAllMigrated: 'Select All Rollbackable',
         rollbackBatch: 'Rollback Batch',
         rollbackSelected: 'Rollback Selected ({count})',
+        prevPage: 'Previous',
+        nextPage: 'Next',
         batchStatuses: {
           completed: 'Completed',
           partially_rolled_back: 'Partially Rolled Back',

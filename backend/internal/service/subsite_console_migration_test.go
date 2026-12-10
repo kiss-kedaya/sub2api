@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -22,7 +23,6 @@ type fakeMigrationSubsiteRepo struct {
 	rollbackErr  error
 	batches      []SubsiteUserMigrationBatch
 	batchDetail  *SubsiteUserMigrationBatchDetail
-	auditLogs    []SubsiteAuditLog
 	lastFilter   SubsiteUserMigrationFilterInput
 	lastExecute  SubsiteUserMigrationExecuteInput
 	lastRollback SubsiteUserMigrationRollbackInput
@@ -59,15 +59,6 @@ func (r *fakeMigrationSubsiteRepo) RollbackSubsiteUserMigrationAtomic(_ context.
 	defer r.mu.Unlock()
 	r.lastRollback = input
 	return r.rollbackRes, r.rollbackErr
-}
-
-func (r *fakeMigrationSubsiteRepo) CreateAuditLog(_ context.Context, log *SubsiteAuditLog) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if log != nil {
-		r.auditLogs = append(r.auditLogs, *log)
-	}
-	return nil
 }
 
 type fakeMigrationAuthCache struct {
@@ -107,9 +98,23 @@ func TestNormalizeSubsiteUserMigrationFilter(t *testing.T) {
 	require.Equal(t, SubsiteUserMigrationRatePolicyDrop, f.CustomRatePolicy)
 	require.Equal(t, SubsiteUserMigrationMaxExecuteLimit, f.Limit)
 
+	// explicit_user_ids requires non-empty valid IDs
 	_, err = NormalizeSubsiteUserMigrationFilter(SubsiteUserMigrationFilterInput{
 		SourceType: SubsiteUserMigrationSourceExplicitUserIDs,
 	}, true)
+	require.Error(t, err)
+
+	// Non-empty user_ids containing <= 0 must be rejected with 400 (never degrade to full inviter_direct pool)
+	_, err = NormalizeSubsiteUserMigrationFilter(SubsiteUserMigrationFilterInput{
+		SourceType: SubsiteUserMigrationSourceInviterDirect,
+		UserIDs:    []int64{0},
+	}, true)
+	require.Error(t, err)
+
+	_, err = NormalizeSubsiteUserMigrationFilter(SubsiteUserMigrationFilterInput{
+		SourceType: SubsiteUserMigrationSourceInviterDirect,
+		UserIDs:    []int64{10, -5},
+	}, false)
 	require.Error(t, err)
 
 	_, err = NormalizeSubsiteUserMigrationFilter(SubsiteUserMigrationFilterInput{
@@ -127,9 +132,39 @@ func TestNormalizeSubsiteUserMigrationFilter(t *testing.T) {
 
 	require.InDelta(t, 1.5, ComputeSubsiteMigrationCarriedRate(1.1, 1.5), 1e-9)
 	require.InDelta(t, 2.2, ComputeSubsiteMigrationCarriedRate(2.2, 1.5), 1e-9)
+
+	// Request fingerprint is order-independent for user_ids and distinguishes parameter diffs
+	fp1 := ComputeSubsiteMigrationRequestFingerprint(SubsiteUserMigrationFilterInput{
+		SourceType: SubsiteUserMigrationSourceExplicitUserIDs,
+		UserIDs:    []int64{20, 10},
+		Limit:      50,
+	})
+	fp2 := ComputeSubsiteMigrationRequestFingerprint(SubsiteUserMigrationFilterInput{
+		SourceType: SubsiteUserMigrationSourceExplicitUserIDs,
+		UserIDs:    []int64{10, 20},
+		Limit:      50,
+	})
+	fp3 := ComputeSubsiteMigrationRequestFingerprint(SubsiteUserMigrationFilterInput{
+		SourceType: SubsiteUserMigrationSourceExplicitUserIDs,
+		UserIDs:    []int64{10, 20},
+		Limit:      100,
+	})
+	require.Equal(t, fp1, fp2)
+	require.NotEqual(t, fp1, fp3)
+
+	// AppliedRate unmarshals both legacy float and new structured {rate_multiplier, updated_at}
+	var legacyMap map[int64]SubsiteMigrationAppliedRate
+	require.NoError(t, json.Unmarshal([]byte(`{"10":1.5}`), &legacyMap))
+	require.InDelta(t, 1.5, legacyMap[10].RateMultiplier, 1e-9)
+	require.Nil(t, legacyMap[10].UpdatedAt)
+
+	var newMap map[int64]SubsiteMigrationAppliedRate
+	require.NoError(t, json.Unmarshal([]byte(`{"10":{"rate_multiplier":1.5,"updated_at":"2026-12-10T14:00:00Z"}}`), &newMap))
+	require.InDelta(t, 1.5, newMap[10].RateMultiplier, 1e-9)
+	require.NotNil(t, newMap[10].UpdatedAt)
 }
 
-func TestSubsiteConsoleService_ExecuteAndRollbackInvalidateCachesAndAudit(t *testing.T) {
+func TestSubsiteConsoleService_ExecuteAndRollbackInvalidateCachesAndRejectInvalidUserIDs(t *testing.T) {
 	repo := &fakeMigrationSubsiteRepo{
 		executeRes: &SubsiteUserMigrationBatchDetail{
 			Batch: SubsiteUserMigrationBatch{
@@ -159,42 +194,47 @@ func TestSubsiteConsoleService_ExecuteAndRollbackInvalidateCachesAndAudit(t *tes
 	subSvc.OnInvalidate(func() { onInvalidateCalls++ })
 	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, authCache, nil)
 
-	// Execute fresh batch -> invalidates each migrated user's auth cache + global subsite cache + audit log
+	// Execute fresh batch -> passes fingerprint & clientIP to repo (which audits in-tx), then invalidates caches
 	detail, err := consoleSvc.AdminExecuteSubsiteUserMigration(context.Background(), 7, 1, SubsiteUserMigrationExecuteInput{
 		IdempotencyKey: "idem-exec-1",
 		Note:           "initial batch",
 	}, "127.0.0.1")
 	require.NoError(t, err)
 	require.Equal(t, int64(88), detail.Batch.ID)
+	require.Equal(t, "127.0.0.1", repo.lastExecute.ClientIP)
+	require.NotEmpty(t, repo.lastExecute.RequestFingerprint)
 	require.Equal(t, []int64{101, 102}, authCache.userIDs)
 	require.Equal(t, 1, bus.pubHits)
 	require.Equal(t, 1, onInvalidateCalls)
-	require.Len(t, repo.auditLogs, 1)
-	require.Equal(t, "admin.subsite.user_migration.execute", repo.auditLogs[0].Action)
 
-	// Idempotent replay -> must NOT re-invalidate caches or duplicate audit log
+	// Idempotent replay -> must NOT re-invalidate caches
 	repo.executeRes.IdempotentReplay = true
 	_, err = consoleSvc.AdminExecuteSubsiteUserMigration(context.Background(), 7, 1, SubsiteUserMigrationExecuteInput{
 		IdempotencyKey: "idem-exec-1",
 	}, "127.0.0.1")
 	require.NoError(t, err)
 	require.Equal(t, 1, bus.pubHits)
-	require.Len(t, repo.auditLogs, 1)
 
 	// Rollback requires non-empty reason
 	_, err = consoleSvc.AdminRollbackSubsiteUserMigration(context.Background(), 7, 88, 1, SubsiteUserMigrationRollbackInput{}, "127.0.0.1")
 	require.Error(t, err)
 
-	// Rollback success -> invalidates rolled-back user auth caches + global subsite cache + audit log
+	// Rollback with non-empty invalid user_ids like [0] MUST return 400 (never silently rollback entire batch)
+	_, err = consoleSvc.AdminRollbackSubsiteUserMigration(context.Background(), 7, 88, 1, SubsiteUserMigrationRollbackInput{
+		UserIDs: []int64{0},
+		Reason:  "partial revert",
+	}, "127.0.0.1")
+	require.Error(t, err)
+
+	// Rollback success -> forwards ClientIP to repo and invalidates caches
 	authCache.userIDs = nil
 	rbRes, err := consoleSvc.AdminRollbackSubsiteUserMigration(context.Background(), 7, 88, 1, SubsiteUserMigrationRollbackInput{
 		Reason: "undo migration",
 	}, "127.0.0.1")
 	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1", repo.lastRollback.ClientIP)
 	require.Equal(t, []int64{101, 102}, rbRes.RolledBackUserIDs)
 	require.Equal(t, []int64{101, 102}, authCache.userIDs)
 	require.Equal(t, 2, bus.pubHits)
 	require.Equal(t, 2, onInvalidateCalls)
-	require.Len(t, repo.auditLogs, 2)
-	require.Equal(t, "admin.subsite.user_migration.rollback", repo.auditLogs[1].Action)
 }

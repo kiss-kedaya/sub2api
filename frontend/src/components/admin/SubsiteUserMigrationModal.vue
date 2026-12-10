@@ -116,7 +116,7 @@
               color="primary"
               icon="i-lucide-user-round-check"
               :loading="executing"
-              :disabled="subsite.status !== 'active' || executableCount <= 0"
+              :disabled="!canExecute"
               :label="t('admin.subsites.migrationModal.execute.button', { count: executableCount })"
               data-testid="migration-execute-btn"
               @click="() => openExecuteConfirm()"
@@ -523,6 +523,36 @@
               </div>
             </div>
           </div>
+
+          <div
+            v-if="batchesPages > 1"
+            class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted"
+            data-testid="migration-history-pagination"
+          >
+            <span class="tabular-nums">{{ batchesPage }} / {{ batchesPages }} ({{ batchesTotal }})</span>
+            <div class="flex items-center gap-2">
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-chevron-left"
+                :disabled="batchesLoading || batchesPage <= 1"
+                :label="t('admin.subsites.migrationModal.history.prevPage')"
+                data-testid="migration-history-prev-btn"
+                @click="() => goBatchesPage(batchesPage - 1)"
+              />
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                trailing-icon="i-lucide-chevron-right"
+                :disabled="batchesLoading || batchesPage >= batchesPages"
+                :label="t('admin.subsites.migrationModal.history.nextPage')"
+                data-testid="migration-history-next-btn"
+                @click="() => goBatchesPage(batchesPage + 1)"
+              />
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -646,8 +676,10 @@ import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
   subsitesAPI,
   type AdminSubsiteItem,
+  type SubsiteMigrationAppliedRate,
   type SubsiteUserMigrationBatch,
   type SubsiteUserMigrationBatchDetail,
+  type SubsiteUserMigrationExecutePayload,
   type SubsiteUserMigrationFilterPayload,
   type SubsiteUserMigrationPreviewResponse,
   type SubsiteUserMigrationRatePolicy,
@@ -703,12 +735,19 @@ const filters = reactive({
 
 const previewLoading = ref(false)
 const previewResult = ref<SubsiteUserMigrationPreviewResponse | null>(null)
+const previewFilterSignature = ref('')
 const executeConfirmOpen = ref(false)
 const executing = ref(false)
 const executeReceipt = ref<SubsiteUserMigrationBatchDetail | null>(null)
+const pendingIdempotencyKey = ref<string | null>(null)
+const pendingExecutePayload = ref<SubsiteUserMigrationExecutePayload | null>(null)
 
 const batchesLoading = ref(false)
 const batches = ref<SubsiteUserMigrationBatch[]>([])
+const batchesPage = ref(1)
+const batchesPageSize = 20
+const batchesTotal = ref(0)
+const batchesPages = ref(1)
 const expandedBatchId = ref<number | null>(null)
 const expandedBatchDetail = ref<SubsiteUserMigrationBatchDetail | null>(null)
 const detailLoadingId = ref<number | null>(null)
@@ -720,11 +759,44 @@ const rollbackSkipBlocked = ref(false)
 const rollingBack = ref(false)
 const rollbackBlockedUsers = ref<SubsiteUserMigrationRollbackBlockedUser[]>([])
 
+// Session & per-operation sequence guards to discard stale async responses across modal close/reopen/switch.
+let modalSessionGen = 0
+let previewSeq = 0
+let batchesSeq = 0
+let detailSeq = 0
+let executeSeq = 0
+let rollbackSeq = 0
+
+const currentFilterSignature = computed(() =>
+  JSON.stringify({
+    registered_after: filters.registered_after.trim(),
+    registered_before: filters.registered_before.trim(),
+    custom_rate_policy: filters.custom_rate_policy,
+    limit: Math.min(100, Math.max(1, Math.floor(Number(filters.limit) || 100))),
+    include_negative_balance: filters.include_negative_balance,
+    include_downstream_inviters: filters.include_downstream_inviters,
+    skip_incompatible_key_users: filters.skip_incompatible_key_users,
+  }),
+)
+
+const previewMatchesCurrentFilters = computed(
+  () => Boolean(previewResult.value) && previewFilterSignature.value === currentFilterSignature.value,
+)
+
 const executableCount = computed(() => {
-  if (!previewResult.value) return 0
+  if (!previewResult.value || !previewMatchesCurrentFilters.value) return 0
   const maxBatch = Math.min(100, Math.max(1, Number(filters.limit) || 100))
   return Math.min(previewResult.value.summary.eligible_count, maxBatch)
 })
+
+const canExecute = computed(
+  () =>
+    Boolean(props.subsite && props.subsite.status === 'active') &&
+    previewMatchesCurrentFilters.value &&
+    executableCount.value > 0 &&
+    !previewLoading.value &&
+    !executing.value,
+)
 
 const exclusionBucketEntries = computed<[string, number][]>(() => {
   const buckets = previewResult.value?.exclusion_buckets || {}
@@ -741,19 +813,48 @@ const allExpandedMigratedSelected = computed(
     migratedItemsInExpanded.value.every((i) => selectedRollbackUserIds.value.includes(i.user_id)),
 )
 
+watch(currentFilterSignature, () => {
+  // Invalidate any stale preview and pending idempotency key immediately when filters change.
+  previewSeq++
+  previewLoading.value = false
+  previewResult.value = null
+  previewFilterSignature.value = ''
+  pendingIdempotencyKey.value = null
+  pendingExecutePayload.value = null
+  executeConfirmOpen.value = false
+})
+
 watch(
   () => [props.show, props.subsite?.id] as const,
   ([shown, subsiteId]) => {
+    modalSessionGen++
+    previewSeq++
+    batchesSeq++
+    detailSeq++
+    executeSeq++
+    rollbackSeq++
+    previewLoading.value = false
+    batchesLoading.value = false
+    detailLoadingId.value = null
+    executing.value = false
+    rollingBack.value = false
+    executeConfirmOpen.value = false
     if (!shown || !subsiteId) return
     activeTab.value = 'preview'
     previewResult.value = null
+    previewFilterSignature.value = ''
     executeReceipt.value = null
+    pendingIdempotencyKey.value = null
+    pendingExecutePayload.value = null
+    batchesPage.value = 1
+    batchesTotal.value = 0
+    batchesPages.value = 1
     expandedBatchId.value = null
     expandedBatchDetail.value = null
     selectedRollbackUserIds.value = []
     rollbackTarget.value = null
     rollbackBlockedUsers.value = []
-    void loadBatches()
+    void loadBatches(1)
   },
 )
 
@@ -781,37 +882,80 @@ function generateIdempotencyKey(subsiteId: number): string {
   return `subsite-mig-${subsiteId}-${Date.now()}-${rand}`
 }
 
+function isAmbiguousExecuteFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return true
+  const status = (error as { status?: number }).status
+  if (typeof status !== 'number' || status === 0 || status >= 500 || status === 408 || status === 429) {
+    return true
+  }
+  return false
+}
+
 async function handleRunPreview(clearReceipt = true) {
   if (!props.subsite) return
+  const session = modalSessionGen
+  const seq = ++previewSeq
+  const subsiteId = props.subsite.id
+  const filterSig = currentFilterSignature.value
+  const payload = buildFilterPayload()
   previewLoading.value = true
   if (clearReceipt) {
     executeReceipt.value = null
   }
   try {
-    previewResult.value = await subsitesAPI.previewUserMigration(props.subsite.id, buildFilterPayload())
+    const res = await subsitesAPI.previewUserMigration(subsiteId, payload)
+    if (session !== modalSessionGen || seq !== previewSeq || filterSig !== currentFilterSignature.value) {
+      return
+    }
+    previewResult.value = res
+    previewFilterSignature.value = filterSig
+    if (clearReceipt) {
+      pendingIdempotencyKey.value = null
+      pendingExecutePayload.value = null
+    }
   } catch (error) {
+    if (session !== modalSessionGen || seq !== previewSeq) return
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    previewLoading.value = false
+    if (session === modalSessionGen && seq === previewSeq) {
+      previewLoading.value = false
+    }
   }
 }
 
 function openExecuteConfirm() {
-  if (!props.subsite || props.subsite.status !== 'active' || executableCount.value <= 0) return
+  if (!canExecute.value) return
   executeConfirmOpen.value = true
 }
 
 async function handleConfirmExecute() {
-  if (!props.subsite) return
+  if (!props.subsite || !canExecute.value) return
+  const session = modalSessionGen
+  const seq = ++executeSeq
+  const subsiteId = props.subsite.id
   executeConfirmOpen.value = false
   executing.value = true
-  try {
-    const res = await subsitesAPI.executeUserMigration(props.subsite.id, {
+
+  // Reuse pending payload & idempotency_key when retrying after an ambiguous failure;
+  // otherwise bind a fresh key for this previewed filter snapshot.
+  let payload = pendingExecutePayload.value
+  if (!payload || !pendingIdempotencyKey.value) {
+    const key = generateIdempotencyKey(subsiteId)
+    payload = {
       ...buildFilterPayload(),
-      idempotency_key: generateIdempotencyKey(props.subsite.id),
+      idempotency_key: key,
       note: filters.note.trim(),
-    })
+    }
+    pendingIdempotencyKey.value = key
+    pendingExecutePayload.value = payload
+  }
+
+  try {
+    const res = await subsitesAPI.executeUserMigration(subsiteId, payload)
+    if (session !== modalSessionGen || seq !== executeSeq) return
+    pendingIdempotencyKey.value = null
+    pendingExecutePayload.value = null
     executeReceipt.value = res
     appStore.showSuccess(
       t('admin.subsites.migrationModal.execute.successSummary', {
@@ -821,48 +965,90 @@ async function handleConfirmExecute() {
       }),
     )
     emit('migrated')
-    await Promise.all([handleRunPreview(false), loadBatches()])
+    await Promise.all([handleRunPreview(false), loadBatches(1)])
   } catch (error) {
-    if (isStepUpCancelled(error)) return
+    if (session !== modalSessionGen || seq !== executeSeq) return
+    if (isStepUpCancelled(error)) {
+      pendingIdempotencyKey.value = null
+      pendingExecutePayload.value = null
+      return
+    }
+    if (!isAmbiguousExecuteFailure(error)) {
+      pendingIdempotencyKey.value = null
+      pendingExecutePayload.value = null
+    }
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    executing.value = false
+    if (session === modalSessionGen && seq === executeSeq) {
+      executing.value = false
+    }
   }
 }
 
-async function loadBatches() {
+async function loadBatches(page = batchesPage.value) {
   if (!props.subsite) return
+  const session = modalSessionGen
+  const seq = ++batchesSeq
+  const subsiteId = props.subsite.id
+  const targetPage = Math.max(1, page)
   batchesLoading.value = true
   try {
-    const res = await subsitesAPI.listUserMigrationBatches(props.subsite.id, { page: 1, page_size: 20 })
+    const res = await subsitesAPI.listUserMigrationBatches(subsiteId, {
+      page: targetPage,
+      page_size: batchesPageSize,
+    })
+    if (session !== modalSessionGen || seq !== batchesSeq) return
     batches.value = res.items || []
+    batchesPage.value = res.page || targetPage
+    batchesTotal.value = res.total ?? batches.value.length
+    batchesPages.value = Math.max(1, res.pages ?? Math.ceil(batchesTotal.value / batchesPageSize))
   } catch (error) {
+    if (session !== modalSessionGen || seq !== batchesSeq) return
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    batchesLoading.value = false
+    if (session === modalSessionGen && seq === batchesSeq) {
+      batchesLoading.value = false
+    }
   }
+}
+
+function goBatchesPage(nextPage: number) {
+  if (nextPage < 1 || nextPage > batchesPages.value || batchesLoading.value) return
+  expandedBatchId.value = null
+  expandedBatchDetail.value = null
+  selectedRollbackUserIds.value = []
+  void loadBatches(nextPage)
 }
 
 async function toggleBatchDetail(batchId: number) {
   if (!props.subsite) return
   if (expandedBatchId.value === batchId) {
+    detailSeq++
     expandedBatchId.value = null
     expandedBatchDetail.value = null
+    detailLoadingId.value = null
     selectedRollbackUserIds.value = []
     return
   }
+  const session = modalSessionGen
+  const seq = ++detailSeq
+  const subsiteId = props.subsite.id
   detailLoadingId.value = batchId
   try {
-    const detail = await subsitesAPI.getUserMigrationBatch(props.subsite.id, batchId)
+    const detail = await subsitesAPI.getUserMigrationBatch(subsiteId, batchId)
+    if (session !== modalSessionGen || seq !== detailSeq) return
     expandedBatchId.value = batchId
     expandedBatchDetail.value = detail
     selectedRollbackUserIds.value = []
   } catch (error) {
+    if (session !== modalSessionGen || seq !== detailSeq) return
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    detailLoadingId.value = null
+    if (session === modalSessionGen && seq === detailSeq) {
+      detailLoadingId.value = null
+    }
   }
 }
 
@@ -931,15 +1117,20 @@ async function handleConfirmRollback() {
     appStore.showError(t('admin.subsites.migrationModal.rollback.reasonRequired'))
     return
   }
+  const session = modalSessionGen
+  const seq = ++rollbackSeq
+  const subsiteId = props.subsite.id
+  const batchId = rollbackTarget.value.batch.id
+  const userIds = [...rollbackTarget.value.userIds]
   rollingBack.value = true
   rollbackBlockedUsers.value = []
   try {
-    const batchId = rollbackTarget.value.batch.id
-    const res = await subsitesAPI.rollbackUserMigration(props.subsite.id, batchId, {
-      ...(rollbackTarget.value.userIds.length > 0 ? { user_ids: rollbackTarget.value.userIds } : {}),
+    const res = await subsitesAPI.rollbackUserMigration(subsiteId, batchId, {
+      ...(userIds.length > 0 ? { user_ids: userIds } : {}),
       reason,
       skip_blocked: rollbackSkipBlocked.value,
     })
+    if (session !== modalSessionGen || seq !== rollbackSeq) return
     appStore.showSuccess(
       t('admin.subsites.migrationModal.rollback.success', { count: res.rolled_back_user_ids.length }),
     )
@@ -950,11 +1141,15 @@ async function handleConfirmRollback() {
     }
     selectedRollbackUserIds.value = []
     emit('migrated')
-    await loadBatches()
-    if (expandedBatchId.value === batchId) {
-      expandedBatchDetail.value = await subsitesAPI.getUserMigrationBatch(props.subsite.id, batchId)
+    await loadBatches(batchesPage.value)
+    if (session === modalSessionGen && expandedBatchId.value === batchId) {
+      const refreshedDetail = await subsitesAPI.getUserMigrationBatch(subsiteId, batchId)
+      if (session === modalSessionGen && expandedBatchId.value === batchId) {
+        expandedBatchDetail.value = refreshedDetail
+      }
     }
   } catch (error) {
+    if (session !== modalSessionGen || seq !== rollbackSeq) return
     if (isStepUpCancelled(error)) return
     const blocked = extractBlockedUsers(error)
     if (blocked.length > 0) {
@@ -963,7 +1158,9 @@ async function handleConfirmRollback() {
     }
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    rollingBack.value = false
+    if (session === modalSessionGen && seq === rollbackSeq) {
+      rollingBack.value = false
+    }
   }
 }
 
@@ -1015,9 +1212,12 @@ function itemStatusColor(status: string): 'success' | 'warning' | 'neutral' {
   return 'neutral'
 }
 
-function formatAppliedRates(rates: Record<string, number>): string {
+function formatAppliedRates(rates: Record<string, number | SubsiteMigrationAppliedRate>): string {
   return Object.entries(rates)
-    .map(([gid, rate]) => `#${gid}: ${formatSubsiteRate(rate)}`)
+    .map(([gid, rate]) => {
+      const val = typeof rate === 'number' ? rate : rate.rate_multiplier
+      return `#${gid}: ${formatSubsiteRate(val)}`
+    })
     .join(', ')
 }
 </script>

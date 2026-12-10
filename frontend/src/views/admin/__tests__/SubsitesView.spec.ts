@@ -745,6 +745,7 @@ describe('Admin SubsitesView', () => {
     expect(apiMock.updatePolicy).toHaveBeenCalledWith(101, {
       site_name: 'Partner Alpha Pro',
       rebate_mode: 'spread_only',
+      main_site_aff_policy: 'keep_main_site',
       max_markup_ratio: 3,
       commission_freeze_days: 7,
     })

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 
 var _ service.SubsiteUserMigrationRepository = (*subsiteRepository)(nil)
 
-const subsiteMigrationExecuteCandidateScanLimit = 500
+const (
+	subsiteMigrationExecutePageSize = 500
+	subsiteMigrationExecuteMaxPages = 20
+)
 
 type migrationUserRow struct {
 	ID             int64
@@ -87,6 +91,8 @@ type migrationEvaluationBundle struct {
 	IncompatibleKeys     []service.SubsiteMigrationIncompatibleKeyDetail
 	GroupRateComparisons []service.SubsiteMigrationGroupRateComparison
 	Evaluated            []migrationEvaluatedCandidate
+	RawCandidateCount    int
+	LastCandidateID      int64
 }
 
 func (r *subsiteRepository) PreviewSubsiteUserMigration(
@@ -101,7 +107,7 @@ func (r *subsiteRepository) PreviewSubsiteUserMigration(
 	if err != nil {
 		return nil, err
 	}
-	bundle, err := evaluateSubsiteMigrationCandidates(ctx, r.db, subsite, ownerEmail, filter, false, 0)
+	bundle, err := evaluateSubsiteMigrationCandidates(ctx, r.db, subsite, ownerEmail, filter, false, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +154,13 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 		return nil, service.ErrServiceUnavailable
 	}
 
+	fingerprint := strings.TrimSpace(input.RequestFingerprint)
+	if fingerprint == "" {
+		fingerprint = service.ComputeSubsiteMigrationRequestFingerprint(input.SubsiteUserMigrationFilterInput)
+	}
+
 	// Fast path idempotency replay before opening a write transaction.
-	if existing, found, err := r.findMigrationBatchByIdempotencyKey(ctx, r.db, subsiteID, input.IdempotencyKey); err != nil {
+	if existing, found, err := r.findMigrationBatchByIdempotencyKey(ctx, r.db, subsiteID, input.IdempotencyKey, fingerprint); err != nil {
 		return nil, err
 	} else if found {
 		existing.IdempotentReplay = true
@@ -171,7 +182,7 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 	}
 
 	// Re-check idempotency inside the transaction in case a concurrent caller committed first.
-	if existing, found, err := r.findMigrationBatchByIdempotencyKey(ctx, tx, subsiteID, input.IdempotencyKey); err != nil {
+	if existing, found, err := r.findMigrationBatchByIdempotencyKey(ctx, tx, subsiteID, input.IdempotencyKey, fingerprint); err != nil {
 		return nil, err
 	} else if found {
 		existing.IdempotentReplay = true
@@ -186,6 +197,7 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 		"include_downstream_inviters": input.IncludeDownstreamInviters,
 		"skip_incompatible_key_users": input.SkipIncompatibleKeyUsers,
 		"limit":                       input.Limit,
+		"request_fingerprint":         fingerprint,
 	}
 	if input.RegisteredAfter != nil {
 		optionsPayload["registered_after"] = input.RegisteredAfter.UTC().Format(time.RFC3339)
@@ -225,7 +237,7 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 	if err != nil {
 		if isPGUniqueViolation(err) {
 			_ = tx.Rollback()
-			existing, found, findErr := r.findMigrationBatchByIdempotencyKey(ctx, r.db, subsiteID, input.IdempotencyKey)
+			existing, found, findErr := r.findMigrationBatchByIdempotencyKey(ctx, r.db, subsiteID, input.IdempotencyKey, fingerprint)
 			if findErr != nil {
 				return nil, findErr
 			}
@@ -237,105 +249,133 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 		return nil, fmt.Errorf("insert migration batch: %w", err)
 	}
 
-	bundle, err := evaluateSubsiteMigrationCandidates(
-		ctx, tx, subsite, ownerEmail, input.SubsiteUserMigrationFilterInput, true, subsiteMigrationExecuteCandidateScanLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-
 	executeLimit := input.Limit
 	if executeLimit <= 0 || executeLimit > service.SubsiteUserMigrationMaxExecuteLimit {
 		executeLimit = service.SubsiteUserMigrationMaxExecuteLimit
 	}
 
-	items := make([]service.SubsiteUserMigrationItem, 0, len(bundle.Evaluated))
+	paginateInviterPool := input.SourceType == service.SubsiteUserMigrationSourceInviterDirect && len(input.UserIDs) == 0
+	maxPages := 1
+	if paginateInviterPool {
+		maxPages = subsiteMigrationExecuteMaxPages
+	}
+
+	items := make([]service.SubsiteUserMigrationItem, 0, executeLimit)
 	migratedUserIDs := make([]int64, 0, executeLimit)
 	migratedCount := 0
 	skippedCount := 0
+	var cursorID int64
 
-	for _, ev := range bundle.Evaluated {
-		if !ev.Candidate.Eligible {
-			item, insErr := insertMigrationItemTx(ctx, tx, batch.ID, subsite.ID, ev, service.SubsiteUserMigrationItemStatusSkipped, ev.Candidate.ExclusionReason, nil, nil, now)
-			if insErr != nil {
-				return nil, insErr
-			}
-			items = append(items, item)
-			skippedCount++
-			continue
+	for page := 0; page < maxPages && migratedCount < executeLimit; page++ {
+		scanLimit := subsiteMigrationExecutePageSize
+		if !paginateInviterPool {
+			scanLimit = 0
 		}
+		bundle, evalErr := evaluateSubsiteMigrationCandidates(
+			ctx, tx, subsite, ownerEmail, input.SubsiteUserMigrationFilterInput, true, scanLimit, cursorID,
+		)
+		if evalErr != nil {
+			return nil, evalErr
+		}
+		if bundle.RawCandidateCount == 0 {
+			break
+		}
+		cursorID = bundle.LastCandidateID
 
-		// Cap the number of migrated users per batch; excess eligible users stay untouched
-		// for subsequent batches rather than being falsely recorded as skipped.
-		if migratedCount >= executeLimit {
-			continue
-		}
-
-		res, updErr := tx.ExecContext(ctx, `
-			UPDATE users
-			   SET subsite_id = $1,
-			       subsite_bound_at = $2,
-			       subsite_pre_migration_balance = GREATEST(balance, 0),
-			       updated_at = NOW()
-			 WHERE id = $3
-			   AND subsite_id IS NULL
-			   AND role = 'user'
-			   AND deleted_at IS NULL
-		`, subsite.ID, now, ev.User.ID)
-		if updErr != nil {
-			return nil, fmt.Errorf("migrate user %d to subsite %d: %w", ev.User.ID, subsite.ID, updErr)
-		}
-		affected, affErr := res.RowsAffected()
-		if affErr != nil {
-			return nil, fmt.Errorf("check migrated user %d rows affected: %w", ev.User.ID, affErr)
-		}
-		if affected == 0 {
-			item, insErr := insertMigrationItemTx(ctx, tx, batch.ID, subsite.ID, ev, service.SubsiteUserMigrationItemStatusSkipped, service.SubsiteMigrationSkipAlreadyInSubsite, nil, nil, now)
-			if insErr != nil {
-				return nil, insErr
-			}
-			items = append(items, item)
-			skippedCount++
-			continue
-		}
-
-		appliedRates := make(map[int64]float64)
-		if input.CustomRatePolicy == service.SubsiteUserMigrationRatePolicyCarryOver && len(ev.PlannedSubsiteGroupRates) > 0 {
-			groupIDs := make([]int64, 0, len(ev.PlannedSubsiteGroupRates))
-			for gid := range ev.PlannedSubsiteGroupRates {
-				groupIDs = append(groupIDs, gid)
-			}
-			sort.Slice(groupIDs, func(i, j int) bool { return groupIDs[i] < groupIDs[j] })
-			for _, gid := range groupIDs {
-				rate := ev.PlannedSubsiteGroupRates[gid]
-				if rate <= 0 {
-					continue
+		for _, ev := range bundle.Evaluated {
+			if !ev.Candidate.Eligible {
+				item, insErr := insertMigrationItemTx(ctx, tx, batch.ID, subsite.ID, ev, service.SubsiteUserMigrationItemStatusSkipped, ev.Candidate.ExclusionReason, nil, nil, now)
+				if insErr != nil {
+					return nil, insErr
 				}
-				var insertedGroupID int64
-				insRateErr := tx.QueryRowContext(ctx, `
-					INSERT INTO subsite_user_group_rates (subsite_id, user_id, group_id, rate_multiplier, created_at, updated_at)
-					VALUES ($1, $2, $3, $4, NOW(), NOW())
-					ON CONFLICT (subsite_id, user_id, group_id) DO NOTHING
-					RETURNING group_id
-				`, subsite.ID, ev.User.ID, gid, rate).Scan(&insertedGroupID)
-				if insRateErr != nil {
-					if errors.Is(insRateErr, sql.ErrNoRows) {
+				items = append(items, item)
+				skippedCount++
+				continue
+			}
+
+			// Cap the number of migrated users per batch; excess eligible users stay untouched
+			// for subsequent batches rather than being falsely recorded as skipped.
+			if migratedCount >= executeLimit {
+				break
+			}
+
+			res, updErr := tx.ExecContext(ctx, `
+				UPDATE users
+				   SET subsite_id = $1,
+				       subsite_bound_at = $2,
+				       subsite_pre_migration_balance = GREATEST(balance, 0),
+				       updated_at = NOW()
+				 WHERE id = $3
+				   AND subsite_id IS NULL
+				   AND role = 'user'
+				   AND deleted_at IS NULL
+			`, subsite.ID, now, ev.User.ID)
+			if updErr != nil {
+				return nil, fmt.Errorf("migrate user %d to subsite %d: %w", ev.User.ID, subsite.ID, updErr)
+			}
+			affected, affErr := res.RowsAffected()
+			if affErr != nil {
+				return nil, fmt.Errorf("check migrated user %d rows affected: %w", ev.User.ID, affErr)
+			}
+			if affected == 0 {
+				item, insErr := insertMigrationItemTx(ctx, tx, batch.ID, subsite.ID, ev, service.SubsiteUserMigrationItemStatusSkipped, service.SubsiteMigrationSkipAlreadyInSubsite, nil, nil, now)
+				if insErr != nil {
+					return nil, insErr
+				}
+				items = append(items, item)
+				skippedCount++
+				continue
+			}
+
+			appliedRates := make(map[int64]service.SubsiteMigrationAppliedRate)
+			if input.CustomRatePolicy == service.SubsiteUserMigrationRatePolicyCarryOver && len(ev.PlannedSubsiteGroupRates) > 0 {
+				groupIDs := make([]int64, 0, len(ev.PlannedSubsiteGroupRates))
+				for gid := range ev.PlannedSubsiteGroupRates {
+					groupIDs = append(groupIDs, gid)
+				}
+				sort.Slice(groupIDs, func(i, j int) bool { return groupIDs[i] < groupIDs[j] })
+				for _, gid := range groupIDs {
+					rate := ev.PlannedSubsiteGroupRates[gid]
+					if rate <= 0 {
 						continue
 					}
-					return nil, fmt.Errorf("carry over subsite user group rate uid=%d gid=%d: %w", ev.User.ID, gid, insRateErr)
+					var (
+						insertedGroupID int64
+						insertedAt      time.Time
+					)
+					insRateErr := tx.QueryRowContext(ctx, `
+						INSERT INTO subsite_user_group_rates (subsite_id, user_id, group_id, rate_multiplier, created_at, updated_at)
+						VALUES ($1, $2, $3, $4, NOW(), NOW())
+						ON CONFLICT (subsite_id, user_id, group_id) DO NOTHING
+						RETURNING group_id, updated_at
+					`, subsite.ID, ev.User.ID, gid, rate).Scan(&insertedGroupID, &insertedAt)
+					if insRateErr != nil {
+						if errors.Is(insRateErr, sql.ErrNoRows) {
+							continue
+						}
+						return nil, fmt.Errorf("carry over subsite user group rate uid=%d gid=%d: %w", ev.User.ID, gid, insRateErr)
+					}
+					ts := insertedAt.UTC()
+					appliedRates[insertedGroupID] = service.SubsiteMigrationAppliedRate{
+						RateMultiplier: rate,
+						UpdatedAt:      &ts,
+					}
 				}
-				appliedRates[insertedGroupID] = rate
 			}
+
+			migratedAt := now
+			item, insErr := insertMigrationItemTx(ctx, tx, batch.ID, subsite.ID, ev, service.SubsiteUserMigrationItemStatusMigrated, "", appliedRates, &migratedAt, now)
+			if insErr != nil {
+				return nil, insErr
+			}
+			items = append(items, item)
+			migratedUserIDs = append(migratedUserIDs, ev.User.ID)
+			migratedCount++
 		}
 
-		migratedAt := now
-		item, insErr := insertMigrationItemTx(ctx, tx, batch.ID, subsite.ID, ev, service.SubsiteUserMigrationItemStatusMigrated, "", appliedRates, &migratedAt, now)
-		if insErr != nil {
-			return nil, insErr
+		if !paginateInviterPool || bundle.RawCandidateCount < subsiteMigrationExecutePageSize {
+			break
 		}
-		items = append(items, item)
-		migratedUserIDs = append(migratedUserIDs, ev.User.ID)
-		migratedCount++
 	}
 
 	batch.MatchedCount = migratedCount + skippedCount
@@ -356,6 +396,19 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{subsite.ID}); err != nil {
 			return nil, fmt.Errorf("invalidate subsite usage rollups on migration: %w", err)
 		}
+	}
+
+	if err := insertMigrationAuditLogTx(ctx, tx, subsite.ID, actorUserID, "admin.subsite.user_migration.execute", "migration_batch", strconv.FormatInt(batch.ID, 10), map[string]any{
+		"batch_id":           batch.ID,
+		"source_type":        batch.SourceType,
+		"custom_rate_policy": input.CustomRatePolicy,
+		"idempotency_key":    batch.IdempotencyKey,
+		"matched_count":      batch.MatchedCount,
+		"migrated_count":     batch.MigratedCount,
+		"skipped_count":      batch.SkippedCount,
+		"note":               batch.Note,
+	}, input.ClientIP); err != nil {
+		return nil, fmt.Errorf("insert migration execute audit log: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -445,7 +498,23 @@ func (r *subsiteRepository) GetSubsiteUserMigrationBatchDetail(
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
-	return r.loadMigrationBatchDetail(ctx, r.db, subsiteID, batchID)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("begin repeatable read migration batch detail tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	detail, err := r.loadMigrationBatchDetail(ctx, tx, subsiteID, batchID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit repeatable read migration batch detail tx: %w", err)
+	}
+	return detail, nil
 }
 
 func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
@@ -620,14 +689,29 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 				}
 			}
 			sort.Slice(appliedGroupIDs, func(i, j int) bool { return appliedGroupIDs[i] < appliedGroupIDs[j] })
-			if len(appliedGroupIDs) > 0 {
-				if _, delErr := tx.ExecContext(ctx, `
-					DELETE FROM subsite_user_group_rates
-					 WHERE subsite_id = $1
-					   AND user_id = $2
-					   AND group_id = ANY($3)
-				`, subsiteID, item.UserID, pq.Array(appliedGroupIDs)); delErr != nil {
-					return nil, fmt.Errorf("delete migration-applied subsite user group rates uid=%d: %w", item.UserID, delErr)
+			for _, gid := range appliedGroupIDs {
+				applied := item.AppliedSubsiteGroupRates[gid]
+				if applied.UpdatedAt != nil {
+					if _, delErr := tx.ExecContext(ctx, `
+						DELETE FROM subsite_user_group_rates
+						 WHERE subsite_id = $1
+						   AND user_id = $2
+						   AND group_id = $3
+						   AND rate_multiplier = $4
+						   AND updated_at = $5
+					`, subsiteID, item.UserID, gid, applied.RateMultiplier, *applied.UpdatedAt); delErr != nil {
+						return nil, fmt.Errorf("delete migration-applied subsite user group rate uid=%d gid=%d: %w", item.UserID, gid, delErr)
+					}
+				} else {
+					if _, delErr := tx.ExecContext(ctx, `
+						DELETE FROM subsite_user_group_rates
+						 WHERE subsite_id = $1
+						   AND user_id = $2
+						   AND group_id = $3
+						   AND rate_multiplier = $4
+					`, subsiteID, item.UserID, gid, applied.RateMultiplier); delErr != nil {
+						return nil, fmt.Errorf("delete legacy migration-applied subsite user group rate uid=%d gid=%d: %w", item.UserID, gid, delErr)
+					}
 				}
 			}
 		}
@@ -679,6 +763,18 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{subsiteID}); err != nil {
 			return nil, fmt.Errorf("invalidate subsite usage rollups on rollback: %w", err)
 		}
+
+		if err := insertMigrationAuditLogTx(ctx, tx, subsiteID, actorUserID, "admin.subsite.user_migration.rollback", "migration_batch", strconv.FormatInt(batchID, 10), map[string]any{
+			"batch_id":             batchID,
+			"rolled_back_count":    len(rolledBackUIDs),
+			"blocked_count":        len(blockedUsers),
+			"skip_blocked":         input.SkipBlocked,
+			"batch_status":         batch.Status,
+			"reason":               input.Reason,
+			"partial_user_request": len(input.UserIDs) > 0,
+		}, input.ClientIP); err != nil {
+			return nil, fmt.Errorf("insert migration rollback audit log: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -693,6 +789,30 @@ func (r *subsiteRepository) RollbackSubsiteUserMigrationAtomic(
 }
 
 // --- Shared evaluation engine & query helpers ---
+
+func insertMigrationAuditLogTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	subsiteID, actorUserID int64,
+	action, targetType, targetID string,
+	detail map[string]any,
+	clientIP string,
+) error {
+	if tx == nil || subsiteID <= 0 || actorUserID <= 0 {
+		return nil
+	}
+	detailBytes := []byte("{}")
+	if len(detail) > 0 {
+		if b, err := json.Marshal(detail); err == nil {
+			detailBytes = b
+		}
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO subsite_audit_logs (subsite_id, actor_user_id, action, target_type, target_id, detail_json, ip)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+	`, subsiteID, actorUserID, action, targetType, targetID, string(detailBytes), strings.TrimSpace(clientIP))
+	return err
+}
 
 func loadMigrationTargetSubsite(ctx context.Context, q subsiteSQLQuerier, subsiteID int64, lockShare bool) (*service.Subsite, string, error) {
 	query := `
@@ -727,6 +847,7 @@ func evaluateSubsiteMigrationCandidates(
 	filter service.SubsiteUserMigrationFilterInput,
 	lockUsers bool,
 	scanLimit int,
+	afterUserID int64,
 ) (*migrationEvaluationBundle, error) {
 	bundle := &migrationEvaluationBundle{
 		Subsite:              subsite,
@@ -737,13 +858,15 @@ func evaluateSubsiteMigrationCandidates(
 		Evaluated:            make([]migrationEvaluatedCandidate, 0),
 	}
 
-	candidateIDs, err := queryMigrationCandidateIDs(ctx, q, subsite.OwnerUserID, filter, scanLimit)
+	candidateIDs, err := queryMigrationCandidateIDs(ctx, q, subsite.OwnerUserID, filter, scanLimit, afterUserID)
 	if err != nil {
 		return nil, err
 	}
+	bundle.RawCandidateCount = len(candidateIDs)
 	if len(candidateIDs) == 0 {
 		return bundle, nil
 	}
+	bundle.LastCandidateID = candidateIDs[len(candidateIDs)-1]
 
 	users, err := loadMigrationCandidateUsers(ctx, q, candidateIDs, lockUsers)
 	if err != nil {
@@ -804,6 +927,7 @@ func evaluateSubsiteMigrationCandidates(
 		 WHERE user_id = ANY($1)
 		   AND status = 'active'
 		   AND expires_at > NOW()
+		   AND deleted_at IS NULL
 	`, pq.Array(lockedIDs))
 	if err != nil {
 		return nil, fmt.Errorf("check has_active_subscription: %w", err)
@@ -1188,6 +1312,7 @@ func queryMigrationCandidateIDs(
 	ownerUserID int64,
 	filter service.SubsiteUserMigrationFilterInput,
 	scanLimit int,
+	afterUserID int64,
 ) ([]int64, error) {
 	var (
 		rows *sql.Rows
@@ -1203,11 +1328,17 @@ func queryMigrationCandidateIDs(
 			 WHERE u.id = ANY($1)
 			   AND u.deleted_at IS NULL
 			   AND ($2::timestamptz IS NULL OR u.created_at >= $2)
-			   AND ($3::timestamptz IS NULL OR u.created_at <= $3)
-			 ORDER BY u.id ASC`
+			   AND ($3::timestamptz IS NULL OR u.created_at <= $3)`
 		args := []any{pq.Array(filter.UserIDs), filter.RegisteredAfter, filter.RegisteredBefore}
+		nextIdx := 4
+		if afterUserID > 0 {
+			query += fmt.Sprintf(` AND u.id > $%d`, nextIdx)
+			args = append(args, afterUserID)
+			nextIdx++
+		}
+		query += ` ORDER BY u.id ASC`
 		if scanLimit > 0 {
-			query += ` LIMIT $4`
+			query += fmt.Sprintf(` LIMIT $%d`, nextIdx)
 			args = append(args, scanLimit)
 		}
 		rows, err = q.QueryContext(ctx, query, args...)
@@ -1226,6 +1357,11 @@ func queryMigrationCandidateIDs(
 		if len(filter.UserIDs) > 0 {
 			query += fmt.Sprintf(` AND u.id = ANY($%d)`, nextIdx)
 			args = append(args, pq.Array(filter.UserIDs))
+			nextIdx++
+		}
+		if afterUserID > 0 {
+			query += fmt.Sprintf(` AND u.id > $%d`, nextIdx)
+			args = append(args, afterUserID)
 			nextIdx++
 		}
 		query += ` ORDER BY u.id ASC`
@@ -1317,6 +1453,7 @@ func queryUserMainGroupRates(ctx context.Context, q subsiteSQLQuerier, userIDs [
 		SELECT user_id, group_id, rate_multiplier::double precision
 		  FROM user_group_rate_multipliers
 		 WHERE user_id = ANY($1)
+		   AND rate_multiplier IS NOT NULL
 		 ORDER BY user_id ASC, group_id ASC
 	`, pq.Array(userIDs))
 	if err != nil {
@@ -1352,6 +1489,7 @@ func querySingleUserGroupRates(ctx context.Context, q subsiteSQLQuerier, userID 
 		SELECT group_id, rate_multiplier::double precision
 		  FROM user_group_rate_multipliers
 		 WHERE user_id = $1
+		   AND rate_multiplier IS NOT NULL
 	`, userID)
 	if err != nil {
 		return nil, err
@@ -1428,26 +1566,40 @@ func querySubsiteGroupConfigsMap(ctx context.Context, q subsiteSQLQuerier, subsi
 	return out, rows.Err()
 }
 
+// queryCandidateActiveAPIKeys inspects both primary api_keys.group_id and all
+// secondary smart-routing groups in api_key_group_routes for each active personal key.
 func queryCandidateActiveAPIKeys(
 	ctx context.Context,
 	q subsiteSQLQuerier,
 	userIDs []int64,
 ) (map[int64][]migrationAPIKeyRow, map[int64]migrationGroupMeta, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT ak.id, ak.user_id, COALESCE(ak.name, ''), ak.group_id,
+		WITH key_groups AS (
+			SELECT ak.id AS api_key_id, ak.user_id, COALESCE(ak.name, '') AS api_key_name, ak.group_id
+			  FROM api_keys ak
+			 WHERE ak.user_id = ANY($1)
+			   AND ak.deleted_at IS NULL
+			   AND ak.status = 'active'
+			   AND ak.team_id IS NULL
+			   AND ak.group_id IS NOT NULL
+			UNION
+			SELECT ak.id AS api_key_id, ak.user_id, COALESCE(ak.name, '') AS api_key_name, r.group_id
+			  FROM api_keys ak
+			  JOIN api_key_group_routes r ON r.api_key_id = ak.id
+			 WHERE ak.user_id = ANY($1)
+			   AND ak.deleted_at IS NULL
+			   AND ak.status = 'active'
+			   AND ak.team_id IS NULL
+		)
+		SELECT kg.api_key_id, kg.user_id, kg.api_key_name, kg.group_id,
 		       COALESCE(g.name, ''), COALESCE(g.platform, ''), COALESCE(g.status, ''),
 		       COALESCE(g.subsite_distributable, FALSE), COALESCE(g.is_exclusive, FALSE),
 		       g.subsite_id, COALESCE(g.rate_multiplier, 1)::double precision,
 		       g.subsite_min_rate_multiplier::double precision,
 		       (g.id IS NULL OR g.deleted_at IS NOT NULL) AS group_deleted
-		  FROM api_keys ak
-		  LEFT JOIN groups g ON g.id = ak.group_id
-		 WHERE ak.user_id = ANY($1)
-		   AND ak.deleted_at IS NULL
-		   AND ak.status = 'active'
-		   AND ak.team_id IS NULL
-		   AND ak.group_id IS NOT NULL
-		 ORDER BY ak.user_id ASC, ak.id ASC
+		  FROM key_groups kg
+		  LEFT JOIN groups g ON g.id = kg.group_id
+		 ORDER BY kg.user_id ASC, kg.api_key_id ASC, kg.group_id ASC
 	`, pq.Array(userIDs))
 	if err != nil {
 		return nil, nil, err
@@ -1544,7 +1696,7 @@ func insertMigrationItemTx(
 	batchID, subsiteID int64,
 	ev migrationEvaluatedCandidate,
 	status, skipReason string,
-	appliedRates map[int64]float64,
+	appliedRates map[int64]service.SubsiteMigrationAppliedRate,
 	migratedAt *time.Time,
 	now time.Time,
 ) (service.SubsiteUserMigrationItem, error) {
@@ -1553,7 +1705,7 @@ func insertMigrationItemTx(
 		preRates = map[int64]float64{}
 	}
 	if appliedRates == nil {
-		appliedRates = map[int64]float64{}
+		appliedRates = map[int64]service.SubsiteMigrationAppliedRate{}
 	}
 	incompatKeys := ev.IncompatibleKeys
 	if incompatKeys == nil {
@@ -1687,6 +1839,7 @@ func (r *subsiteRepository) findMigrationBatchByIdempotencyKey(
 	q subsiteSQLQuerier,
 	subsiteID int64,
 	idempotencyKey string,
+	expectedFingerprint string,
 ) (*service.SubsiteUserMigrationBatchDetail, bool, error) {
 	row := q.QueryRowContext(ctx, `
 		SELECT b.id, b.subsite_id, b.owner_user_id, b.actor_user_id, COALESCE(u.email, ''),
@@ -1703,6 +1856,15 @@ func (r *subsiteRepository) findMigrationBatchByIdempotencyKey(
 			return nil, false, nil
 		}
 		return nil, false, fmt.Errorf("lookup migration batch by idempotency_key: %w", err)
+	}
+	if expectedFingerprint != "" {
+		storedFP, _ := batch.Options["request_fingerprint"].(string)
+		if storedFP != "" && storedFP != expectedFingerprint {
+			return nil, false, infraerrors.Conflict(
+				"IDEMPOTENCY_KEY_CONFLICT",
+				"idempotency_key was already used with different migration parameters",
+			)
+		}
 	}
 	items, err := loadMigrationBatchItems(ctx, q, subsiteID, batch.ID)
 	if err != nil {
@@ -1829,7 +1991,7 @@ func loadMigrationBatchItems(
 		if len(preRatesRaw) > 0 {
 			_ = json.Unmarshal(preRatesRaw, &item.PreUserGroupRates)
 		}
-		item.AppliedSubsiteGroupRates = make(map[int64]float64)
+		item.AppliedSubsiteGroupRates = make(map[int64]service.SubsiteMigrationAppliedRate)
 		if len(appliedRatesRaw) > 0 {
 			_ = json.Unmarshal(appliedRatesRaw, &item.AppliedSubsiteGroupRates)
 		}

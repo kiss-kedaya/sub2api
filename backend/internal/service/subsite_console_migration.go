@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -79,8 +81,10 @@ type SubsiteUserMigrationFilterInput struct {
 // SubsiteUserMigrationExecuteInput defines Execute request parameters.
 type SubsiteUserMigrationExecuteInput struct {
 	SubsiteUserMigrationFilterInput
-	IdempotencyKey string `json:"idempotency_key"`
-	Note           string `json:"note"`
+	IdempotencyKey     string `json:"idempotency_key"`
+	Note               string `json:"note"`
+	ClientIP           string `json:"-"`
+	RequestFingerprint string `json:"-"`
 }
 
 // SubsiteUserMigrationRollbackInput defines Rollback request parameters.
@@ -88,9 +92,34 @@ type SubsiteUserMigrationRollbackInput struct {
 	UserIDs     []int64 `json:"user_ids,omitempty"`
 	Reason      string  `json:"reason"`
 	SkipBlocked bool    `json:"skip_blocked"`
+	ClientIP    string  `json:"-"`
 }
 
-// SubsiteMigrationIncompatibleKey describes one active API key whose group
+// SubsiteMigrationAppliedRate records the exact rate_multiplier and updated_at written
+// into subsite_user_group_rates during migration so rollback only deletes unmodified rows.
+// UnmarshalJSON also accepts legacy plain float values for backward compatibility.
+type SubsiteMigrationAppliedRate struct {
+	RateMultiplier float64    `json:"rate_multiplier"`
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+}
+
+func (r *SubsiteMigrationAppliedRate) UnmarshalJSON(data []byte) error {
+	var plain float64
+	if err := json.Unmarshal(data, &plain); err == nil {
+		r.RateMultiplier = plain
+		r.UpdatedAt = nil
+		return nil
+	}
+	type alias SubsiteMigrationAppliedRate
+	var obj alias
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	*r = SubsiteMigrationAppliedRate(obj)
+	return nil
+}
+
+// SubsiteMigrationIncompatibleKey describes one active API key route whose group
 // will not work on the target subsite.
 type SubsiteMigrationIncompatibleKey struct {
 	APIKeyID   int64  `json:"api_key_id"`
@@ -201,22 +230,22 @@ type SubsiteUserMigrationBatch struct {
 
 // SubsiteUserMigrationItem models a row in subsite_user_migration_items.
 type SubsiteUserMigrationItem struct {
-	ID                        int64                             `json:"id"`
-	BatchID                   int64                             `json:"batch_id"`
-	SubsiteID                 int64                             `json:"subsite_id"`
-	UserID                    int64                             `json:"user_id"`
-	UserEmail                 string                            `json:"user_email,omitempty"`
-	Username                  string                            `json:"username,omitempty"`
-	Status                    string                            `json:"status"`
-	SkipReason                string                            `json:"skip_reason,omitempty"`
-	PreBalanceSnapshot        float64                           `json:"pre_balance_snapshot"`
-	PreTotalRechargedSnapshot float64                           `json:"pre_total_recharged_snapshot"`
-	PreUserGroupRates         map[int64]float64                 `json:"pre_user_group_rates"`
-	AppliedSubsiteGroupRates  map[int64]float64                 `json:"applied_subsite_group_rates"`
-	IncompatibleKeys          []SubsiteMigrationIncompatibleKey `json:"incompatible_keys"`
-	CreatedAt                 time.Time                         `json:"created_at"`
-	MigratedAt                *time.Time                        `json:"migrated_at,omitempty"`
-	RolledBackAt              *time.Time                        `json:"rolled_back_at,omitempty"`
+	ID                        int64                                 `json:"id"`
+	BatchID                   int64                                 `json:"batch_id"`
+	SubsiteID                 int64                                 `json:"subsite_id"`
+	UserID                    int64                                 `json:"user_id"`
+	UserEmail                 string                                `json:"user_email,omitempty"`
+	Username                  string                                `json:"username,omitempty"`
+	Status                    string                                `json:"status"`
+	SkipReason                string                                `json:"skip_reason,omitempty"`
+	PreBalanceSnapshot        float64                               `json:"pre_balance_snapshot"`
+	PreTotalRechargedSnapshot float64                               `json:"pre_total_recharged_snapshot"`
+	PreUserGroupRates         map[int64]float64                     `json:"pre_user_group_rates"`
+	AppliedSubsiteGroupRates  map[int64]SubsiteMigrationAppliedRate `json:"applied_subsite_group_rates"`
+	IncompatibleKeys          []SubsiteMigrationIncompatibleKey     `json:"incompatible_keys"`
+	CreatedAt                 time.Time                             `json:"created_at"`
+	MigratedAt                *time.Time                            `json:"migrated_at,omitempty"`
+	RolledBackAt              *time.Time                            `json:"rolled_back_at,omitempty"`
 }
 
 // SubsiteUserMigrationBatchDetail pairs a batch header with its item rows.
@@ -299,7 +328,11 @@ func NormalizeSubsiteUserMigrationFilter(in SubsiteUserMigrationFilterInput, for
 		return out, infraerrors.BadRequest("INVALID_DATE_RANGE", "registered_after must not be later than registered_before")
 	}
 
-	out.UserIDs = normalizePositiveUniqueInt64s(out.UserIDs)
+	normalizedIDs, err := normalizeStrictPositiveUniqueInt64s(out.UserIDs)
+	if err != nil {
+		return out, err
+	}
+	out.UserIDs = normalizedIDs
 	if out.SourceType == SubsiteUserMigrationSourceExplicitUserIDs {
 		if len(out.UserIDs) == 0 {
 			return out, infraerrors.BadRequest("MIGRATION_USER_IDS_REQUIRED", "user_ids is required when source_type is explicit_user_ids")
@@ -327,15 +360,18 @@ func NormalizeSubsiteUserMigrationFilter(in SubsiteUserMigrationFilterInput, for
 	return out, nil
 }
 
-func normalizePositiveUniqueInt64s(ids []int64) []int64 {
+// normalizeStrictPositiveUniqueInt64s deduplicates and sorts user IDs, rejecting any
+// non-positive entry so callers passing e.g. [0] or [-1] never silently degrade to a
+// broader unfiltered pool or full-batch rollback.
+func normalizeStrictPositiveUniqueInt64s(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	seen := make(map[int64]struct{}, len(ids))
 	out := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if id <= 0 {
-			continue
+			return nil, infraerrors.BadRequest("INVALID_USER_IDS", "user_ids must contain only positive integer IDs")
 		}
 		if _, ok := seen[id]; ok {
 			continue
@@ -344,7 +380,46 @@ func normalizePositiveUniqueInt64s(ids []int64) []int64 {
 		out = append(out, id)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
+	return out, nil
+}
+
+// ComputeSubsiteMigrationRequestFingerprint builds a deterministic SHA-256 hash over
+// the normalized execute parameters to detect idempotency key reuse with mismatched payloads.
+func ComputeSubsiteMigrationRequestFingerprint(f SubsiteUserMigrationFilterInput) string {
+	afterStr := ""
+	if f.RegisteredAfter != nil {
+		afterStr = f.RegisteredAfter.UTC().Format(time.RFC3339Nano)
+	}
+	beforeStr := ""
+	if f.RegisteredBefore != nil {
+		beforeStr = f.RegisteredBefore.UTC().Format(time.RFC3339Nano)
+	}
+	ids := append([]int64(nil), f.UserIDs...)
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	canonical := struct {
+		SourceType                string  `json:"source_type"`
+		UserIDs                   []int64 `json:"user_ids"`
+		RegisteredAfter           string  `json:"registered_after"`
+		RegisteredBefore          string  `json:"registered_before"`
+		IncludeNegativeBalance    bool    `json:"include_negative_balance"`
+		IncludeDownstreamInviters bool    `json:"include_downstream_inviters"`
+		SkipIncompatibleKeyUsers  bool    `json:"skip_incompatible_key_users"`
+		CustomRatePolicy          string  `json:"custom_rate_policy"`
+		Limit                     int     `json:"limit"`
+	}{
+		SourceType:                f.SourceType,
+		UserIDs:                   ids,
+		RegisteredAfter:           afterStr,
+		RegisteredBefore:          beforeStr,
+		IncludeNegativeBalance:    f.IncludeNegativeBalance,
+		IncludeDownstreamInviters: f.IncludeDownstreamInviters,
+		SkipIncompatibleKeyUsers:  f.SkipIncompatibleKeyUsers,
+		CustomRatePolicy:          f.CustomRatePolicy,
+		Limit:                     f.Limit,
+	}
+	raw, _ := json.Marshal(canonical)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // ComputeSubsiteMigrationCarriedRate clamps a user's main-site custom group rate
@@ -385,8 +460,9 @@ func (s *SubsiteConsoleService) AdminPreviewSubsiteUserMigration(
 	return repo.PreviewSubsiteUserMigration(ctx, subsiteID, normalized)
 }
 
-// AdminExecuteSubsiteUserMigration atomically migrates eligible users into the target subsite,
-// invalidates auth + subsite caches on commit, and records an immutable audit log entry.
+// AdminExecuteSubsiteUserMigration atomically migrates eligible users into the target subsite
+// (persisting the immutable audit log inside the same DB transaction) and invalidates auth +
+// subsite caches after commit.
 func (s *SubsiteConsoleService) AdminExecuteSubsiteUserMigration(
 	ctx context.Context,
 	subsiteID, actorUserID int64,
@@ -414,6 +490,8 @@ func (s *SubsiteConsoleService) AdminExecuteSubsiteUserMigration(
 		SubsiteUserMigrationFilterInput: normalizedFilter,
 		IdempotencyKey:                  idemKey,
 		Note:                            SanitizeSubsitePlainText(input.Note, SubsiteUserMigrationMaxNoteLen),
+		ClientIP:                        strings.TrimSpace(clientIP),
+		RequestFingerprint:              ComputeSubsiteMigrationRequestFingerprint(normalizedFilter),
 	}
 
 	repo, err := s.migrationRepo()
@@ -434,16 +512,6 @@ func (s *SubsiteConsoleService) AdminExecuteSubsiteUserMigration(
 			}
 		}
 		s.subsiteService.InvalidateCaches(ctx)
-		s.RecordAuditLog(ctx, subsiteID, actorUserID, "admin.subsite.user_migration.execute", "migration_batch", strconv.FormatInt(detail.Batch.ID, 10), map[string]any{
-			"batch_id":           detail.Batch.ID,
-			"source_type":        detail.Batch.SourceType,
-			"custom_rate_policy": execInput.CustomRatePolicy,
-			"idempotency_key":    detail.Batch.IdempotencyKey,
-			"matched_count":      detail.Batch.MatchedCount,
-			"migrated_count":     detail.Batch.MigratedCount,
-			"skipped_count":      detail.Batch.SkippedCount,
-			"note":               detail.Batch.Note,
-		}, clientIP)
 	}
 	return detail, nil
 }
@@ -495,7 +563,8 @@ func (s *SubsiteConsoleService) AdminGetSubsiteUserMigrationBatch(
 }
 
 // AdminRollbackSubsiteUserMigration rolls back an entire batch or selected users after verifying
-// all rollback guards, invalidates caches, and records an immutable audit log entry.
+// all rollback guards, atomically persists the audit log inside the same DB transaction, and
+// invalidates auth + subsite caches after commit.
 func (s *SubsiteConsoleService) AdminRollbackSubsiteUserMigration(
 	ctx context.Context,
 	subsiteID, batchID, actorUserID int64,
@@ -515,10 +584,15 @@ func (s *SubsiteConsoleService) AdminRollbackSubsiteUserMigration(
 	if reason == "" {
 		return nil, infraerrors.BadRequest("ROLLBACK_REASON_REQUIRED", "reason is required for migration rollback")
 	}
+	userIDs, err := normalizeStrictPositiveUniqueInt64s(input.UserIDs)
+	if err != nil {
+		return nil, err
+	}
 	normalized := SubsiteUserMigrationRollbackInput{
-		UserIDs:     normalizePositiveUniqueInt64s(input.UserIDs),
+		UserIDs:     userIDs,
 		Reason:      reason,
 		SkipBlocked: input.SkipBlocked,
+		ClientIP:    strings.TrimSpace(clientIP),
 	}
 	if len(normalized.UserIDs) > SubsiteUserMigrationMaxExplicitUserIDs {
 		return nil, infraerrors.BadRequest("MIGRATION_USER_IDS_LIMIT_EXCEEDED", fmt.Sprintf("user_ids cannot exceed %d entries", SubsiteUserMigrationMaxExplicitUserIDs))
@@ -542,15 +616,6 @@ func (s *SubsiteConsoleService) AdminRollbackSubsiteUserMigration(
 			}
 		}
 		s.subsiteService.InvalidateCaches(ctx)
-		s.RecordAuditLog(ctx, subsiteID, actorUserID, "admin.subsite.user_migration.rollback", "migration_batch", strconv.FormatInt(batchID, 10), map[string]any{
-			"batch_id":             batchID,
-			"rolled_back_count":    len(res.RolledBackUserIDs),
-			"blocked_count":        len(res.BlockedUsers),
-			"skip_blocked":         normalized.SkipBlocked,
-			"batch_status":         res.Batch.Status,
-			"reason":               reason,
-			"partial_user_request": len(normalized.UserIDs) > 0,
-		}, clientIP)
 	}
 	return res, nil
 }

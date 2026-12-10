@@ -6,11 +6,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -26,7 +28,7 @@ func mockPreviewOrExecEvaluationQueries(
 	// 1. Candidate IDs
 	candQ := mock.ExpectQuery(`FROM user_affiliates ua`)
 	if lockUsers {
-		candQ.WithArgs(ownerID, sqlmock.AnyArg(), sqlmock.AnyArg(), subsiteMigrationExecuteCandidateScanLimit)
+		candQ.WithArgs(ownerID, sqlmock.AnyArg(), sqlmock.AnyArg(), subsiteMigrationExecutePageSize)
 	} else {
 		candQ.WithArgs(ownerID, sqlmock.AnyArg(), sqlmock.AnyArg())
 	}
@@ -60,8 +62,8 @@ func mockPreviewOrExecEvaluationQueries(
 		WithArgs(pq.Array([]int64{101, 102, 103})).
 		WillReturnRows(sqlmock.NewRows([]string{"uid"}))
 
-	// 5. has_active_subscription
-	mock.ExpectQuery(`FROM user_subscriptions`).
+	// 5. has_active_subscription (must filter deleted_at IS NULL)
+	mock.ExpectQuery(`FROM user_subscriptions[\s\S]*AND deleted_at IS NULL`).
 		WithArgs(pq.Array([]int64{101, 102, 103})).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}))
 
@@ -85,8 +87,8 @@ func mockPreviewOrExecEvaluationQueries(
 		WithArgs(pq.Array([]int64{101, 102, 103})).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(101))
 
-	// 10. user_group_rate_multipliers (alice has custom rate 1.2 on group 10)
-	mock.ExpectQuery(`FROM user_group_rate_multipliers\s+WHERE user_id = ANY\(\$1\)`).
+	// 10. user_group_rate_multipliers (must filter rate_multiplier IS NOT NULL)
+	mock.ExpectQuery(`FROM user_group_rate_multipliers\s+WHERE user_id = ANY\(\$1\)\s+AND rate_multiplier IS NOT NULL`).
 		WithArgs(pq.Array([]int64{101, 102, 103})).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id", "rate_multiplier"}).
 			AddRow(101, 10, 1.2))
@@ -102,8 +104,8 @@ func mockPreviewOrExecEvaluationQueries(
 		WithArgs(ownerID).
 		WillReturnRows(sqlmock.NewRows([]string{"group_id"}))
 
-	// 13. owner personal rates
-	mock.ExpectQuery(`FROM user_group_rate_multipliers\s+WHERE user_id = \$1`).
+	// 13. owner personal rates (must filter rate_multiplier IS NOT NULL)
+	mock.ExpectQuery(`FROM user_group_rate_multipliers\s+WHERE user_id = \$1\s+AND rate_multiplier IS NOT NULL`).
 		WithArgs(ownerID).
 		WillReturnRows(sqlmock.NewRows([]string{"group_id", "rate_multiplier"}))
 
@@ -113,8 +115,8 @@ func mockPreviewOrExecEvaluationQueries(
 		WillReturnRows(sqlmock.NewRows([]string{"group_id", "enabled", "rate_multiplier"}).
 			AddRow(10, true, 2.0))
 
-	// 15. candidate active API keys (alice has 1 compatible key on group 10 and 1 incompatible key on group 20)
-	mock.ExpectQuery(`FROM api_keys ak\s+LEFT JOIN groups g ON g\.id = ak\.group_id`).
+	// 15. candidate active API keys (covers both primary api_keys.group_id and api_key_group_routes)
+	mock.ExpectQuery(`WITH key_groups AS[\s\S]*api_key_group_routes`).
 		WithArgs(pq.Array([]int64{101, 102, 103})).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "user_id", "name", "group_id", "g_name", "platform", "g_status",
@@ -122,7 +124,7 @@ func mockPreviewOrExecEvaluationQueries(
 			"subsite_min_rate_multiplier", "group_deleted",
 		}).
 			AddRow(501, 101, "prod-claude", 10, "Claude Pro", "anthropic", "active", true, false, nil, 1.0, 1.5, false).
-			AddRow(502, 101, "private-key", 20, "Internal Only", "openai", "active", false, false, nil, 1.0, nil, false))
+			AddRow(501, 101, "prod-claude", 20, "Secondary Private", "openai", "active", false, false, nil, 1.0, nil, false))
 }
 
 func TestSubsiteRepo_PreviewSubsiteUserMigration(t *testing.T) {
@@ -132,7 +134,6 @@ func TestSubsiteRepo_PreviewSubsiteUserMigration(t *testing.T) {
 
 	repo := &subsiteRepository{db: db}
 
-	// Load target subsite
 	mock.ExpectQuery(`FROM subsites s\s+LEFT JOIN users u ON u\.id = s\.owner_user_id\s+WHERE s\.id = \$1`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -161,17 +162,17 @@ func TestSubsiteRepo_PreviewSubsiteUserMigration(t *testing.T) {
 	require.InDelta(t, 88.5, res.Summary.UninvoicedMainOrdersTotal, 1e-6)
 	require.InDelta(t, 50.25, res.Summary.TotalPreMigrationBalance, 1e-6)
 
-	// Verify carry_over_clamped_to_floor clamped alice's 1.2 rate up to floor 1.5
 	require.Len(t, res.Candidates, 3)
 	require.True(t, res.Candidates[0].Eligible)
 	require.InDelta(t, 1.5, res.Candidates[0].PlannedSubsiteGroupRates[10], 1e-6)
 	require.Len(t, res.IncompatibleKeys, 1)
+	require.Equal(t, int64(20), res.IncompatibleKeys[0].GroupID)
 	require.Equal(t, service.SubsiteMigrationKeyReasonGroupNotDistributable, res.IncompatibleKeys[0].Reason)
 	require.Len(t, res.GroupRateComparisons, 2)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_CarryOverAndRollupInvalidation(t *testing.T) {
+func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_CarryOverAndAuditInTx(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -179,43 +180,36 @@ func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_CarryOverAndRollupInvalid
 	fixedNow := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
 	repo := &subsiteRepository{db: db, clock: func() time.Time { return fixedNow }}
 
-	// Fast-path idempotency miss
 	mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.subsite_id = \$1 AND b\.idempotency_key = \$2`).
 		WithArgs(int64(7), "idem-001").
 		WillReturnError(sql.ErrNoRows)
 
 	mock.ExpectBegin()
 
-	// Lock subsite FOR SHARE
 	mock.ExpectQuery(`FROM subsites s.*WHERE s\.id = \$1 FOR SHARE OF s`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "owner_user_id", "status", "site_name", "max_markup_ratio", "owner_email",
 		}).AddRow(7, 900, "active", "Partner Sub", 3.0, "owner@example.com"))
 
-	// In-tx idempotency miss
 	mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.subsite_id = \$1 AND b\.idempotency_key = \$2`).
 		WithArgs(int64(7), "idem-001").
 		WillReturnError(sql.ErrNoRows)
 
-	// Insert batch header
 	mock.ExpectQuery(`INSERT INTO subsite_user_migration_batches`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(55, fixedNow))
 
-	// Evaluate candidates under FOR UPDATE
 	mockPreviewOrExecEvaluationQueries(mock, 7, 900, true)
 
-	// Migrate user 101 (with GREATEST(balance, 0))
 	mock.ExpectExec(`UPDATE users\s+SET subsite_id = \$1,\s+subsite_bound_at = \$2,\s+subsite_pre_migration_balance = GREATEST\(balance, 0\)`).
 		WithArgs(int64(7), fixedNow, int64(101)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// Carry over clamped rate (1.5) into subsite_user_group_rates with ON CONFLICT DO NOTHING RETURNING group_id
-	mock.ExpectQuery(`INSERT INTO subsite_user_group_rates`).
+	// Carry over clamped rate (1.5) returns both group_id and updated_at for safe rollback verification
+	mock.ExpectQuery(`INSERT INTO subsite_user_group_rates[\s\S]*RETURNING group_id, updated_at`).
 		WithArgs(int64(7), int64(101), int64(10), 1.5).
-		WillReturnRows(sqlmock.NewRows([]string{"group_id"}).AddRow(10))
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "updated_at"}).AddRow(10, fixedNow))
 
-	// Insert 3 migration items (1 migrated, 2 skipped)
 	mock.ExpectQuery(`INSERT INTO subsite_user_migration_items`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(1, fixedNow))
 	mock.ExpectQuery(`INSERT INTO subsite_user_migration_items`).
@@ -223,12 +217,10 @@ func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_CarryOverAndRollupInvalid
 	mock.ExpectQuery(`INSERT INTO subsite_user_migration_items`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(3, fixedNow))
 
-	// Update batch counts
 	mock.ExpectExec(`UPDATE subsite_user_migration_batches\s+SET matched_count = \$1`).
 		WithArgs(3, 1, 2, int64(55)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	// Same-tx rollup invalidation (NO subsite_usage_daily.new_users touch!)
 	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT usage_subsite_hourly_invalidate")).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`INSERT INTO usage_subsite_hourly_invalidations`).
@@ -236,6 +228,11 @@ func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_CarryOverAndRollupInvalid
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("RELEASE SAVEPOINT usage_subsite_hourly_invalidate")).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	// Atomic audit log in same transaction
+	mock.ExpectExec(`INSERT INTO subsite_audit_logs`).
+		WithArgs(int64(7), int64(1), "admin.subsite.user_migration.execute", "migration_batch", "55", sqlmock.AnyArg(), "127.0.0.1").
+		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	mock.ExpectCommit()
 
@@ -247,6 +244,7 @@ func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_CarryOverAndRollupInvalid
 		},
 		IdempotencyKey: "idem-001",
 		Note:           "Wave 2 batch 1",
+		ClientIP:       "127.0.0.1",
 	})
 	require.NoError(t, err)
 	require.False(t, detail.IdempotentReplay)
@@ -254,11 +252,89 @@ func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_CarryOverAndRollupInvalid
 	require.Equal(t, 1, detail.Batch.MigratedCount)
 	require.Equal(t, 2, detail.Batch.SkippedCount)
 	require.Equal(t, []int64{101}, detail.MigratedUserIDs)
-	require.InDelta(t, 1.5, detail.Items[0].AppliedSubsiteGroupRates[10], 1e-6)
+	require.InDelta(t, 1.5, detail.Items[0].AppliedSubsiteGroupRates[10].RateMultiplier, 1e-6)
+	require.NotNil(t, detail.Items[0].AppliedSubsiteGroupRates[10].UpdatedAt)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_IdempotentReplay(t *testing.T) {
+func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_IdempotencyReplayAndConflict(t *testing.T) {
+	t.Run("matching fingerprint replays cleanly", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		fixedNow := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+		repo := &subsiteRepository{db: db}
+		filter := service.SubsiteUserMigrationFilterInput{
+			SourceType:       service.SubsiteUserMigrationSourceInviterDirect,
+			CustomRatePolicy: service.SubsiteUserMigrationRatePolicyDrop,
+			Limit:            100,
+		}
+		fp := service.ComputeSubsiteMigrationRequestFingerprint(filter)
+
+		mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.subsite_id = \$1 AND b\.idempotency_key = \$2`).
+			WithArgs(int64(7), "idem-replay").
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "subsite_id", "owner_user_id", "actor_user_id", "actor_email",
+				"source_type", "status", "options_json",
+				"matched_count", "migrated_count", "skipped_count", "rolled_back_count",
+				"idempotency_key", "note", "created_at", "rolled_back_at", "rolled_back_by",
+			}).AddRow(55, 7, 900, 1, "admin@example.com", "inviter_direct", "completed", []byte(`{"request_fingerprint":"`+fp+`"}`), 1, 1, 0, 0, "idem-replay", "first", fixedNow, nil, nil))
+
+		mock.ExpectQuery(`FROM subsite_user_migration_items i`).
+			WithArgs(int64(55), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "batch_id", "subsite_id", "user_id", "email", "username",
+				"status", "skip_reason", "pre_balance_snapshot", "pre_total_recharged_snapshot",
+				"pre_user_group_rates_json", "applied_subsite_group_rates_json", "incompatible_keys_json",
+				"created_at", "migrated_at", "rolled_back_at",
+			}).AddRow(1, 55, 7, 101, "alice@example.com", "alice", "migrated", "", "50.00000000", "100.00000000", []byte(`{}`), []byte(`{"10":1.5}`), []byte(`[]`), fixedNow, fixedNow, nil))
+
+		detail, err := repo.ExecuteSubsiteUserMigrationAtomic(context.Background(), 7, 1, service.SubsiteUserMigrationExecuteInput{
+			SubsiteUserMigrationFilterInput: filter,
+			IdempotencyKey:                  "idem-replay",
+			RequestFingerprint:              fp,
+		})
+		require.NoError(t, err)
+		require.True(t, detail.IdempotentReplay)
+		require.Equal(t, int64(55), detail.Batch.ID)
+		require.InDelta(t, 1.5, detail.Items[0].AppliedSubsiteGroupRates[10].RateMultiplier, 1e-6)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("mismatched fingerprint returns 409 Conflict", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		fixedNow := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+		repo := &subsiteRepository{db: db}
+
+		mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.subsite_id = \$1 AND b\.idempotency_key = \$2`).
+			WithArgs(int64(7), "idem-conflict").
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "subsite_id", "owner_user_id", "actor_user_id", "actor_email",
+				"source_type", "status", "options_json",
+				"matched_count", "migrated_count", "skipped_count", "rolled_back_count",
+				"idempotency_key", "note", "created_at", "rolled_back_at", "rolled_back_by",
+			}).AddRow(55, 7, 900, 1, "admin@example.com", "inviter_direct", "completed", []byte(`{"request_fingerprint":"old-fingerprint"}`), 1, 1, 0, 0, "idem-conflict", "first", fixedNow, nil, nil))
+
+		_, err = repo.ExecuteSubsiteUserMigrationAtomic(context.Background(), 7, 1, service.SubsiteUserMigrationExecuteInput{
+			SubsiteUserMigrationFilterInput: service.SubsiteUserMigrationFilterInput{
+				SourceType: service.SubsiteUserMigrationSourceInviterDirect,
+				Limit:      50,
+			},
+			IdempotencyKey:     "idem-conflict",
+			RequestFingerprint: "new-fingerprint",
+		})
+		require.Error(t, err)
+		require.Equal(t, http.StatusConflict, infraerrors.Code(err))
+		require.Equal(t, "IDEMPOTENCY_KEY_CONFLICT", infraerrors.Reason(err))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestSubsiteRepo_GetSubsiteUserMigrationBatchDetail_RepeatableReadSnapshot(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
@@ -266,15 +342,15 @@ func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_IdempotentReplay(t *testi
 	fixedNow := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
 	repo := &subsiteRepository{db: db}
 
-	mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.subsite_id = \$1 AND b\.idempotency_key = \$2`).
-		WithArgs(int64(7), "idem-replay").
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.id = \$1 AND b\.subsite_id = \$2`).
+		WithArgs(int64(55), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "subsite_id", "owner_user_id", "actor_user_id", "actor_email",
 			"source_type", "status", "options_json",
 			"matched_count", "migrated_count", "skipped_count", "rolled_back_count",
 			"idempotency_key", "note", "created_at", "rolled_back_at", "rolled_back_by",
-		}).AddRow(55, 7, 900, 1, "admin@example.com", "inviter_direct", "completed", []byte(`{}`), 1, 1, 0, 0, "idem-replay", "first", fixedNow, nil, nil))
-
+		}).AddRow(55, 7, 900, 1, "admin@example.com", "inviter_direct", "completed", []byte(`{}`), 1, 1, 0, 0, "idem-1", "", fixedNow, nil, nil))
 	mock.ExpectQuery(`FROM subsite_user_migration_items i`).
 		WithArgs(int64(55), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -282,19 +358,12 @@ func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_IdempotentReplay(t *testi
 			"status", "skip_reason", "pre_balance_snapshot", "pre_total_recharged_snapshot",
 			"pre_user_group_rates_json", "applied_subsite_group_rates_json", "incompatible_keys_json",
 			"created_at", "migrated_at", "rolled_back_at",
-		}).AddRow(1, 55, 7, 101, "alice@example.com", "alice", "migrated", "", "50.00000000", "100.00000000", []byte(`{}`), []byte(`{"10":1.5}`), []byte(`[]`), fixedNow, fixedNow, nil))
+		}))
+	mock.ExpectCommit()
 
-	detail, err := repo.ExecuteSubsiteUserMigrationAtomic(context.Background(), 7, 1, service.SubsiteUserMigrationExecuteInput{
-		SubsiteUserMigrationFilterInput: service.SubsiteUserMigrationFilterInput{
-			SourceType: service.SubsiteUserMigrationSourceInviterDirect,
-			Limit:      100,
-		},
-		IdempotencyKey: "idem-replay",
-	})
+	detail, err := repo.GetSubsiteUserMigrationBatchDetail(context.Background(), 7, 55)
 	require.NoError(t, err)
-	require.True(t, detail.IdempotentReplay)
 	require.Equal(t, int64(55), detail.Batch.ID)
-	require.Len(t, detail.Items, 1)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -329,25 +398,20 @@ func TestSubsiteRepo_RollbackSubsiteUserMigrationAtomic_BlockedAndSuccess(t *tes
 				"status", "skip_reason", "pre_balance_snapshot", "pre_total_recharged_snapshot",
 				"pre_user_group_rates_json", "applied_subsite_group_rates_json", "incompatible_keys_json",
 				"created_at", "migrated_at", "rolled_back_at",
-			}).AddRow(1, 55, 7, 101, "alice@example.com", "alice", "migrated", "", "50.00000000", "100.00000000", []byte(`{}`), []byte(`{"10":1.5}`), []byte(`[]`), fixedNow, fixedNow, nil))
+			}).AddRow(1, 55, 7, 101, "alice@example.com", "alice", "migrated", "", "50.00000000", "100.00000000", []byte(`{}`), []byte(`{"10":{"rate_multiplier":1.5,"updated_at":"2026-12-10T14:00:00Z"}}`), []byte(`[]`), fixedNow, fixedNow, nil))
 
 		mock.ExpectQuery(`FROM users\s+WHERE id = ANY\(\$1\)\s+AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(pq.Array([]int64{101})).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "email", "subsite_id"}).AddRow(101, "alice@example.com", int64(7)))
 
-		// Bonus wallet > 0!
 		mock.ExpectQuery(`FROM subsite_bonus_wallets`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("12.00000000"))
 
-		// computeOwnerNetFundedQuery (3 queries)
 		mock.ExpectQuery(`FROM subsite_commission_ledger`).WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0"))
 		mock.ExpectQuery(`FROM redeem_codes`).WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0"))
 		mock.ExpectQuery(`FROM subsite_offline_clawbacks`).WithArgs(int64(7), int64(101)).WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0"))
-
-		// Inflight order check
 		mock.ExpectQuery(`FROM payment_orders`).WithArgs(int64(101), int64(7)).WillReturnError(sql.ErrNoRows)
-		// Subsite team check
 		mock.ExpectQuery(`FROM teams`).WithArgs(int64(101), int64(7)).WillReturnError(sql.ErrNoRows)
 
 		mock.ExpectRollback()
@@ -364,11 +428,12 @@ func TestSubsiteRepo_RollbackSubsiteUserMigrationAtomic_BlockedAndSuccess(t *tes
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("clean rollback restores user fields, deletes only applied rates, invalidates rollups", func(t *testing.T) {
+	t.Run("clean rollback preserves owner-edited rates by matching rate_multiplier and updated_at, invalidates rollups, audits in tx", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
+		appliedAt := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
 		fixedNow := time.Date(2026, 12, 10, 15, 30, 0, 0, time.UTC)
 		repo := &subsiteRepository{db: db, clock: func() time.Time { return fixedNow }}
 
@@ -394,7 +459,7 @@ func TestSubsiteRepo_RollbackSubsiteUserMigrationAtomic_BlockedAndSuccess(t *tes
 				"status", "skip_reason", "pre_balance_snapshot", "pre_total_recharged_snapshot",
 				"pre_user_group_rates_json", "applied_subsite_group_rates_json", "incompatible_keys_json",
 				"created_at", "migrated_at", "rolled_back_at",
-			}).AddRow(1, 55, 7, 101, "alice@example.com", "alice", "migrated", "", "50.00000000", "100.00000000", []byte(`{}`), []byte(`{"10":1.5}`), []byte(`[]`), fixedNow, fixedNow, nil))
+			}).AddRow(1, 55, 7, 101, "alice@example.com", "alice", "migrated", "", "50.00000000", "100.00000000", []byte(`{}`), []byte(`{"10":{"rate_multiplier":1.5,"updated_at":"2026-12-10T14:00:00Z"}}`), []byte(`[]`), fixedNow, fixedNow, nil))
 
 		mock.ExpectQuery(`FROM users\s+WHERE id = ANY\(\$1\)\s+AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(pq.Array([]int64{101})).
@@ -407,32 +472,27 @@ func TestSubsiteRepo_RollbackSubsiteUserMigrationAtomic_BlockedAndSuccess(t *tes
 		mock.ExpectQuery(`FROM payment_orders`).WithArgs(int64(101), int64(7)).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`FROM teams`).WithArgs(int64(101), int64(7)).WillReturnError(sql.ErrNoRows)
 
-		// Restore user columns atomically
 		mock.ExpectExec(`UPDATE users\s+SET subsite_id = NULL,\s+subsite_bound_at = NULL,\s+subsite_pre_migration_balance = 0`).
 			WithArgs(int64(101), int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
-		// Delete ONLY group 10 written by migration
-		mock.ExpectExec(`DELETE FROM subsite_user_group_rates\s+WHERE subsite_id = \$1\s+AND user_id = \$2\s+AND group_id = ANY\(\$3\)`).
-			WithArgs(int64(7), int64(101), pq.Array([]int64{10})).
+		// Delete ONLY if unmodified since migration (matches rate_multiplier AND updated_at)
+		mock.ExpectExec(`DELETE FROM subsite_user_group_rates\s+WHERE subsite_id = \$1\s+AND user_id = \$2\s+AND group_id = \$3\s+AND rate_multiplier = \$4\s+AND updated_at = \$5`).
+			WithArgs(int64(7), int64(101), int64(10), 1.5, appliedAt).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
-		// Mark item rolled_back
 		mock.ExpectExec(`UPDATE subsite_user_migration_items\s+SET status = \$1,\s+rolled_back_at = \$2\s+WHERE id = \$3`).
 			WithArgs(service.SubsiteUserMigrationItemStatusRolledBack, fixedNow, int64(1)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
-		// Recount batch
 		mock.ExpectQuery(`FROM subsite_user_migration_items\s+WHERE batch_id = \$1`).
 			WithArgs(int64(55)).
 			WillReturnRows(sqlmock.NewRows([]string{"rem", "rb"}).AddRow(0, 1))
 
-		// Update batch status
 		mock.ExpectExec(`UPDATE subsite_user_migration_batches\s+SET status = \$1,\s+rolled_back_count = \$2`).
 			WithArgs(service.SubsiteUserMigrationBatchStatusRolledBack, 1, fixedNow, int64(1), int64(55)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
-		// Same-tx rollup invalidation
 		mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT usage_subsite_hourly_invalidate")).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`INSERT INTO usage_subsite_hourly_invalidations`).
@@ -441,10 +501,15 @@ func TestSubsiteRepo_RollbackSubsiteUserMigrationAtomic_BlockedAndSuccess(t *tes
 		mock.ExpectExec(regexp.QuoteMeta("RELEASE SAVEPOINT usage_subsite_hourly_invalidate")).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 
+		mock.ExpectExec(`INSERT INTO subsite_audit_logs`).
+			WithArgs(int64(7), int64(1), "admin.subsite.user_migration.rollback", "migration_batch", "55", sqlmock.AnyArg(), "127.0.0.1").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+
 		mock.ExpectCommit()
 
 		res, err := repo.RollbackSubsiteUserMigrationAtomic(context.Background(), 7, 55, 1, service.SubsiteUserMigrationRollbackInput{
-			Reason: "revert test batch",
+			Reason:   "revert test batch",
+			ClientIP: "127.0.0.1",
 		})
 		require.NoError(t, err)
 		require.Equal(t, []int64{101}, res.RolledBackUserIDs)
