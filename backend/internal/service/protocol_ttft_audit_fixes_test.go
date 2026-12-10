@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestAnthropicUsageIterations_NonStreamAndStream(t *testing.T) {
@@ -263,4 +265,72 @@ func TestPopulateConnectionTraceFromDetail(t *testing.T) {
 	require.Equal(t, "502,200", rec.UpstreamStatus)
 	require.Equal(t, "timeout", rec.NetworkError)
 	require.Equal(t, "TLS 1.3", rec.TLSVersion)
+}
+
+func TestCodeRabbitFixes_IterationsTTL_ReasoningDedup_RefusalPreservation(t *testing.T) {
+	t.Run("iterations cache_creation without per-iteration TTL details assigns remainder to 5m", func(t *testing.T) {
+		usage := &ClaudeUsage{
+			InputTokens:              10,
+			CacheCreationInputTokens: 100,
+			CacheCreation5mTokens:    100,
+		}
+		raw := gjson.Parse(`{
+			"cache_creation_input_tokens": 100,
+			"cache_creation": {"ephemeral_5m_input_tokens": 100},
+			"iterations": [
+				{"input_tokens": 50, "output_tokens": 20, "cache_creation_input_tokens": 300},
+				{"input_tokens": 40, "output_tokens": 15, "cache_creation_input_tokens": 100}
+			]
+		}`)
+		mergeAnthropicUsageIterations(raw, usage)
+		require.Equal(t, 400, usage.CacheCreationInputTokens)
+		require.Equal(t, 400, usage.CacheCreation5mTokens)
+		require.Equal(t, 0, usage.CacheCreation1hTokens)
+
+		patch := &sseUsagePatch{
+			cacheCreationInputTokens: 100,
+			hasCacheCreationInput:    true,
+			cacheCreation5mTokens:    100,
+			hasCacheCreation5m:       true,
+		}
+		mergeAnthropicUsageIterationsFromMap(map[string]any{
+			"iterations": []any{
+				map[string]any{"cache_creation_input_tokens": float64(300)},
+				map[string]any{"cache_creation_input_tokens": float64(100)},
+			},
+		}, patch)
+		require.Equal(t, 400, patch.cacheCreationInputTokens)
+		require.Equal(t, 400, patch.cacheCreation5mTokens)
+		require.True(t, patch.hasCacheCreation5m)
+	})
+
+	t.Run("chat non-stream output estimator counts equivalent reasoning aliases only once", func(t *testing.T) {
+		both := []byte(`{"choices":[{"message":{"content":"ok","reasoning":"plan carefully","reasoning_content":"plan carefully"}}]}`)
+		single := []byte(`{"choices":[{"message":{"content":"ok","reasoning_content":"plan carefully"}}]}`)
+		require.Equal(t, estimateOpenAIChatNonStreamOutputTokens(single), estimateOpenAIChatNonStreamOutputTokens(both))
+	})
+
+	t.Run("parseSSEUsageBytesWithType preserves Refusal set on response.incomplete", func(t *testing.T) {
+		svc := &OpenAIGatewayService{}
+		usage := &OpenAIUsage{Refusal: true}
+		payload := []byte(`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"usage":{"input_tokens":100,"output_tokens":0}}}`)
+		svc.parseSSEUsageBytesWithType(payload, "response.incomplete", usage)
+		require.Equal(t, 100, usage.InputTokens)
+		require.True(t, usage.Refusal)
+	})
+
+	t.Run("chat stream output meter handles thinking and reasoning_details without double counting", func(t *testing.T) {
+		var mThinking apicompat.ChatCompletionsOutputMeter
+		mThinking.ObservePayloadBytes([]byte(`{"choices":[{"delta":{"thinking":"step by step plan"}}]}`))
+		require.Greater(t, mThinking.Tokens(), 0)
+
+		var mDetails apicompat.ChatCompletionsOutputMeter
+		mDetails.ObservePayloadBytes([]byte(`{"choices":[{"delta":{"reasoning_details":[{"text":"detail one"}]}}]}`))
+		require.Greater(t, mDetails.Tokens(), 0)
+
+		var mBoth, mSingle apicompat.ChatCompletionsOutputMeter
+		mBoth.ObservePayloadBytes([]byte(`{"choices":[{"delta":{"reasoning_content":"same thought","thinking":"same thought"}}]}`))
+		mSingle.ObservePayloadBytes([]byte(`{"choices":[{"delta":{"reasoning_content":"same thought"}}]}`))
+		require.Equal(t, mSingle.Tokens(), mBoth.Tokens())
+	})
 }

@@ -1237,11 +1237,25 @@ const closeZeroOutputDiagnostic = () => {
 const handleViewCorrelatedOpsErrors = (clientRequestId: string) => {
   const cleaned = clientRequestId.trim()
   if (!cleaned) return
+  const createdAtRaw = zeroOutputDiagRow.value?.created_at
+  let timeRangeParam: '1h' | '6h' | '24h' = '1h'
+  if (createdAtRaw) {
+    const parsedTs = Date.parse(createdAtRaw)
+    if (Number.isFinite(parsedTs)) {
+      const ageMs = Date.now() - parsedTs
+      if (ageMs > 6 * 60 * 60 * 1000) {
+        timeRangeParam = '24h'
+      } else if (ageMs > 60 * 60 * 1000) {
+        timeRangeParam = '6h'
+      }
+    }
+  }
   closeZeroOutputDiagnostic()
   if (router && typeof router.push === 'function') {
     void router.push({
       path: '/admin/ops',
       query: {
+        tr: timeRangeParam,
         open_error_details: '1',
         error_type: 'request',
         client_request_id: cleaned,

@@ -949,6 +949,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	// （issue #491：此前只在 Grok 平台计数，其余通道次数被直接丢弃）。
 	var streamSearchSeen map[string]struct{}
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
+	terminalSnapshotOutputTokens := 0
 	resultWithUsage := func() *openaiStreamingResult {
 		applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
@@ -960,9 +961,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// estimate of what the upstream already produced so it is not free.
 			incompleteOutputTokens = max(streamOutputMeter.Tokens(), estimateIncompleteStreamOutputTokens(streamOutputAccumulator))
 		} else if !nonBillable && usage != nil && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
-			// Upstream reached a terminal frame (e.g. response.incomplete) with
-			// output_tokens=0 despite delivering real non-whitespace output.
-			deliveredOut := max(streamOutputMeter.Tokens(), estimateIncompleteStreamOutputTokens(streamOutputAccumulator))
+			// Upstream reached a terminal frame (e.g. response.incomplete or
+			// response.completed with inline output snapshot) with output_tokens=0
+			// despite delivering real non-whitespace output.
+			deliveredOut := max(streamOutputMeter.Tokens(), max(estimateIncompleteStreamOutputTokens(streamOutputAccumulator), terminalSnapshotOutputTokens))
 			if deliveredOut > 0 {
 				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
 				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
@@ -1238,6 +1240,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(frame.root.Get("response")) && usage != nil {
 					usage.Refusal = true
+				}
+				if eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" {
+					if snapOut := estimateOpenAIResponsesNonStreamOutputTokens(dataBytes); snapOut > terminalSnapshotOutputTokens {
+						terminalSnapshotOutputTokens = snapOut
+					}
 				}
 			}
 			if responseID == "" {
@@ -2379,6 +2386,7 @@ func (s *OpenAIGatewayService) parseSSEUsageBytesWithType(data []byte, eventType
 		parsedUsage.CacheCreation30mInputTokens = usage.CacheCreation30mInputTokens
 		parsedUsage.CacheCreation12hInputTokens = usage.CacheCreation12hInputTokens
 		parsedUsage.cacheCreationTTLDetailsPresent = usage.cacheCreationTTLDetailsPresent
+		parsedUsage.Refusal = usage.Refusal || parsedUsage.Refusal
 		*usage = parsedUsage
 		return
 	}
@@ -3273,6 +3281,20 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		body = []byte(bodyText)
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+	if !nonBillableUpstreamError && usage != nil {
+		if ok && terminalType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(gjson.ParseBytes(body)) {
+			usage.Refusal = true
+		}
+		if ok && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			if deliveredOut := estimateOpenAIResponsesNonStreamOutputTokens(body); deliveredOut > 0 {
+				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
+				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+				if clamped > 0 {
+					usage.OutputTokens = clamped
+				}
+			}
+		}
+	}
 
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	if account != nil && account.Platform == PlatformKimi && ok {

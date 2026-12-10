@@ -309,9 +309,38 @@ func estimateOpenAIChatNonStreamOutputTokens(body []byte) int {
 					return true
 				})
 			}
-			for _, field := range []string{"reasoning_content", "reasoning", "reasoning_summary", "thinking", "refusal"} {
-				total += apicompat.EstimateTokensForTextFast(msg.Get(field).String())
+			// Equivalent reasoning aliases (e.g. Ollama Cloud copies reasoning into
+			// reasoning_content without removing reasoning) must only be counted once.
+			reasoningCounted := false
+			for _, field := range []string{"reasoning_content", "reasoning", "reasoning_summary", "thinking"} {
+				if val := strings.TrimSpace(msg.Get(field).String()); val != "" {
+					total += apicompat.EstimateTokensForTextFast(val)
+					reasoningCounted = true
+					break
+				}
 			}
+			if !reasoningCounted {
+				if rd := msg.Get("reasoning_details"); rd.Exists() {
+					if rd.Type == gjson.String {
+						total += apicompat.EstimateTokensForTextFast(rd.Str)
+					} else if rd.IsArray() {
+						rd.ForEach(func(_, part gjson.Result) bool {
+							if part.Type == gjson.String {
+								total += apicompat.EstimateTokensForTextFast(part.Str)
+							} else if part.IsObject() {
+								for _, f := range []string{"text", "thinking", "summary"} {
+									if v := strings.TrimSpace(part.Get(f).String()); v != "" {
+										total += apicompat.EstimateTokensForTextFast(v)
+										break
+									}
+								}
+							}
+							return true
+						})
+					}
+				}
+			}
+			total += apicompat.EstimateTokensForTextFast(msg.Get("refusal").String())
 			if tc := msg.Get("tool_calls"); tc.IsArray() {
 				tc.ForEach(func(_, call gjson.Result) bool {
 					total += apicompat.EstimateTokensForTextFast(call.Get("function.name").String())

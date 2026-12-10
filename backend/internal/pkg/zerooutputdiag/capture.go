@@ -296,6 +296,7 @@ type Attempt struct {
 	// cross-chunk lines spill into lineScratch (capped at MaxSSELineScanBytes).
 	lineScratch      []byte
 	lineOverflow     bool
+	overflowTail     []byte
 	pendingEventType string
 	sseEventCount    int
 	lastSSEEventType string
@@ -405,6 +406,7 @@ func (a *Attempt) clearBuffers() {
 	a.tail = nil
 	a.headers = nil
 	a.lineScratch = nil
+	a.overflowTail = nil
 	a.rawUsageJSON = nil
 	a.acceptedEventTypes = nil
 	a.mu.Unlock()
@@ -507,7 +509,10 @@ func (a *Attempt) scanSSELocked(chunk []byte) {
 			} else {
 				a.lineScratch = append(a.lineScratch, part[:space]...)
 				a.lineOverflow = true
+				a.scanOverflowDeliveredLocked(part[space:])
 			}
+		} else if a.lineOverflow && len(part) > 0 {
+			a.scanOverflowDeliveredLocked(part)
 		}
 		if nl >= 0 {
 			a.flushLineLocked()
@@ -518,12 +523,116 @@ func (a *Attempt) scanSSELocked(chunk []byte) {
 func (a *Attempt) flushLineLocked() {
 	if len(a.lineScratch) == 0 {
 		a.lineOverflow = false
+		a.overflowTail = a.overflowTail[:0]
 		return
 	}
 	line := a.lineScratch
 	a.lineScratch = a.lineScratch[:0]
 	a.lineOverflow = false
+	a.overflowTail = a.overflowTail[:0]
 	a.processSSELineLocked(line)
+}
+
+var overflowDeliveredKeys = [][]byte{
+	[]byte(`"text"`),
+	[]byte(`"thinking"`),
+	[]byte(`"delta"`),
+	[]byte(`"arguments"`),
+	[]byte(`"partial_json"`),
+	[]byte(`"reasoning_content"`),
+	[]byte(`"reasoning"`),
+	[]byte(`"content"`),
+}
+
+// scanOverflowDeliveredLocked scans overflow chunks of SSE lines exceeding
+// MaxSSELineScanBytes so delivered content after huge whitespace or metadata
+// prefixes is still recognized while keeping lineScratch strictly bounded.
+func (a *Attempt) scanOverflowDeliveredLocked(part []byte) {
+	if len(part) == 0 || a.upstreamProgress == UpstreamProgressDelivered {
+		return
+	}
+	// Only inspect lines that could carry SSE data payloads.
+	if !bytes.HasPrefix(bytes.TrimLeft(a.lineScratch, " \t"), []byte("data:")) {
+		return
+	}
+	buf := part
+	if len(a.overflowTail) > 0 {
+		combined := make([]byte, 0, len(a.overflowTail)+len(part))
+		combined = append(combined, a.overflowTail...)
+		combined = append(combined, part...)
+		buf = combined
+	}
+	if added := scanRawJSONDeliveredBytes(buf); added > 0 {
+		a.addDeliveredLocked(added)
+		a.overflowTail = a.overflowTail[:0]
+		return
+	}
+	const maxOverflowTail = 128
+	if len(buf) > maxOverflowTail {
+		buf = buf[len(buf)-maxOverflowTail:]
+	}
+	a.overflowTail = append(a.overflowTail[:0], buf...)
+}
+
+func scanRawJSONDeliveredBytes(buf []byte) int64 {
+	var total int64
+	for _, key := range overflowDeliveredKeys {
+		off := 0
+		for off < len(buf) {
+			idx := bytes.Index(buf[off:], key)
+			if idx < 0 {
+				break
+			}
+			pos := off + idx + len(key)
+			off = pos
+			for pos < len(buf) && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n') {
+				pos++
+			}
+			if pos >= len(buf) || buf[pos] != ':' {
+				continue
+			}
+			pos++
+			for pos < len(buf) && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n') {
+				pos++
+			}
+			if pos >= len(buf) || buf[pos] != '"' {
+				continue
+			}
+			pos++
+			start := pos
+			escaped := false
+			for pos < len(buf) {
+				ch := buf[pos]
+				if escaped {
+					escaped = false
+					pos++
+					continue
+				}
+				if ch == '\\' {
+					escaped = true
+					pos++
+					continue
+				}
+				if ch == '"' {
+					break
+				}
+				pos++
+			}
+			if pos > start {
+				raw := buf[start:pos]
+				var decoded string
+				if pos < len(buf) && buf[pos] == '"' {
+					if err := json.Unmarshal(buf[start-1:pos+1], &decoded); err != nil {
+						decoded = string(raw)
+					}
+				} else {
+					decoded = string(raw)
+				}
+				total += deliveredTextBytes(decoded)
+			}
+		}
+	}
+	return total
 }
 
 func (a *Attempt) processSSELineLocked(line []byte) {
@@ -732,14 +841,7 @@ func (a *Attempt) analyzeSSEPayloadLocked(eventType string, payload []byte) {
 	case "message_start", "content_block_start", "content_block_stop", "message_delta", "message_stop":
 		a.markAcceptedLocked(eventLower)
 		if eventLower == "content_block_start" && bytes.Contains(payload, []byte(`"content_block"`)) {
-			var added int64
-			if t := gjson.GetBytes(payload, "content_block.text"); t.Type == gjson.String {
-				added += deliveredTextBytes(t.String())
-			}
-			if th := gjson.GetBytes(payload, "content_block.thinking"); th.Type == gjson.String {
-				added += deliveredTextBytes(th.String())
-			}
-			if added > 0 {
+			if added := deliveredBytesFromAnthropicBlock(gjson.GetBytes(payload, "content_block")); added > 0 {
 				a.addDeliveredLocked(added)
 			}
 		}

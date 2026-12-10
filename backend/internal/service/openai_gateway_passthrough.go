@@ -2920,6 +2920,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
 	searchCounter := 0
 	streamSearchSeen := make(map[string]struct{})
+	terminalSnapshotOutputTokens := 0
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
 		applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
@@ -2930,7 +2931,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			// estimate of what the upstream already produced so it is not free.
 			incompleteOutputTokens = streamOutputEstimator.tokens()
 		} else if !nonBillable && usage != nil && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
-			if deliveredOut := streamOutputEstimator.tokens(); deliveredOut > 0 {
+			if deliveredOut := max(streamOutputEstimator.tokens(), terminalSnapshotOutputTokens); deliveredOut > 0 {
 				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
 				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
 				if clamped > 0 {
@@ -3174,6 +3175,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 				if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(frame.root.Get("response")) && usage != nil {
 					usage.Refusal = true
+				}
+				if eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" {
+					if snapOut := estimateOpenAIResponsesNonStreamOutputTokens(dataBytes); snapOut > terminalSnapshotOutputTokens {
+						terminalSnapshotOutputTokens = snapOut
+					}
 				}
 			}
 			if responseID == "" {
@@ -3682,6 +3688,20 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		body = []byte(bodyText)
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+	if !nonBillableUpstreamError && usage != nil {
+		if ok && terminalType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(gjson.ParseBytes(body)) {
+			usage.Refusal = true
+		}
+		if ok && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			if deliveredOut := estimateOpenAIResponsesNonStreamOutputTokens(body); deliveredOut > 0 {
+				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
+				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+				if clamped > 0 {
+					usage.OutputTokens = clamped
+				}
+			}
+		}
+	}
 
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	if account != nil && account.Platform == PlatformKimi && ok {

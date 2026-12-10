@@ -515,4 +515,54 @@ func TestCaptureStopReasonRawUsageVendorFingerprintAndFailover(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("content_block_start tool_use marks delivered while empty text stays accepted", func(t *testing.T) {
+		sseTool := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu1\",\"name\":\"ping\",\"input\":{}}}\n\n"
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, attempt := StartAttempt(req)
+		resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sseTool))}
+		attempt.ObserveResponse(resp, nil)
+		_, _ = io.ReadAll(resp.Body)
+		snap := cap.Snapshot(0, true)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.Greater(t, snap.DeliveredContentBytes, int64(0))
+
+		sseEmptyText := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+		cap2 := NewCapture()
+		req2, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap2), http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, attempt2 := StartAttempt(req2)
+		resp2 := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sseEmptyText))}
+		attempt2.ObserveResponse(resp2, nil)
+		_, _ = io.ReadAll(resp2.Body)
+		snap2 := cap2.Snapshot(0, true)
+		require.Equal(t, UpstreamProgressAccepted, snap2.UpstreamProgress)
+		require.Zero(t, snap2.DeliveredContentBytes)
+	})
+
+	t.Run("SSE line exceeding 32KiB spanning multiple reads still detects delivered content", func(t *testing.T) {
+		padding := strings.Repeat(" ", MaxSSELineScanBytes+1024)
+		line := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"," + padding + "\"text\":\"Hello world\"}}\n\n"
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, attempt := StartAttempt(req)
+		pr, pw := io.Pipe()
+		resp := &http.Response{StatusCode: 200, Body: pr}
+		attempt.ObserveResponse(resp, nil)
+		go func() {
+			const chunkSz = 4096
+			for i := 0; i < len(line); i += chunkSz {
+				end := i + chunkSz
+				if end > len(line) {
+					end = len(line)
+				}
+				_, _ = pw.Write([]byte(line[i:end]))
+			}
+			_ = pw.Close()
+		}()
+		_, _ = io.ReadAll(resp.Body)
+		snap := cap.Snapshot(0, true)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.Greater(t, snap.DeliveredContentBytes, int64(0))
+	})
 }
