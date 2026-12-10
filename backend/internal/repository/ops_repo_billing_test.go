@@ -99,67 +99,7 @@ func TestOpsRepositoryGetBillingAnomalySnapshotPopulatesAllFields(t *testing.T) 
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestOpsRepositoryGetBillingAnomalySnapshotGapTolerantRollupDisablesSkipScan(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	start := time.Date(2026, 12, 5, 10, 30, 0, 0, time.UTC)
-	end := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
-	prevStart := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	missingPrev := time.Date(2026, 12, 5, 10, 12, 0, 0, time.UTC)
-	missingCur := time.Date(2026, 12, 5, 10, 59, 0, 0, time.UTC)
-
-	mock.ExpectBegin()
-	// 58 of 60 minutes present (2 missing: 10:12 in prev, 10:59 in cur).
-	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
-		WithArgs(prevStart, end).
-		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
-			AddRow(int64(58), time.Date(2026, 12, 5, 10, 58, 0, 0, time.UTC)))
-	mock.ExpectQuery(`(?s)FROM generate_series\(\$1::timestamptz.*FROM ops_traffic_metrics_1m`).
-		WithArgs(prevStart, end, maxBillingAnomalyRollupGaps+1).
-		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}).
-			AddRow(missingPrev).
-			AddRow(missingCur))
-	// Sum all 58 covered buckets from ops_traffic_metrics_1m.
-	mock.ExpectQuery(`(?s)FROM ops_traffic_metrics_1m\s+WHERE scope = 0`).
-		WithArgs(start, end, prevStart).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"metered_requests", "zero_cost_requests", "window_cost", "previous_window_cost", "previous_zero_cost_requests",
-		}).AddRow(int64(500), int64(2), 50.0, 40.0, int64(1)))
-	// Disable PG18 Index-Only Skip Scan once before patching the 2 missing 1m slices.
-	mock.ExpectQuery(`SELECT set_config\('enable_indexonlyscan', 'off', true\)`).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("off"))
-	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
-		WithArgs(start, missingPrev.Add(time.Minute), missingPrev).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"metered_requests", "zero_cost_requests", "window_cost", "previous_window_cost", "previous_zero_cost_requests",
-		}).AddRow(int64(0), int64(0), 0.0, 2.5, int64(1)))
-	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
-		WithArgs(start, missingCur.Add(time.Minute), missingCur).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"metered_requests", "zero_cost_requests", "window_cost", "previous_window_cost", "previous_zero_cost_requests",
-		}).AddRow(int64(20), int64(1), 3.0, 0.0, int64(0)))
-	mock.ExpectRollback()
-	mock.ExpectQuery(`FROM users`).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
-	mock.ExpectQuery(`FROM billing_balance_settlements`).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
-
-	repo := &opsRepository{db: db}
-	snap, err := repo.GetBillingAnomalySnapshot(context.Background(), start, end)
-	require.NoError(t, err)
-	require.Equal(t, int64(520), snap.MeteredRequests)
-	require.Equal(t, int64(3), snap.ZeroCostRequests)
-	require.InDelta(t, 53.0, snap.WindowCostUSD, 1e-9)
-	require.InDelta(t, 42.5, snap.PreviousWindowCostUSD, 1e-9)
-	require.Equal(t, int64(2), snap.PreviousWindowZeroCostRequests)
-	require.Equal(t, int64(1), snap.NegativeBalanceUsers)
-	require.Equal(t, int64(0), snap.StuckHolds)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestOpsRepositoryGetBillingAnomalySnapshotOverThresholdGapsFallsBackWithSkipScanGuard(t *testing.T) {
+func TestOpsRepositoryGetBillingAnomalySnapshotInteriorGapFallsBackWithSkipScanGuard(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -169,11 +109,13 @@ func TestOpsRepositoryGetBillingAnomalySnapshotOverThresholdGapsFallsBackWithSki
 	prevStart := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 
 	mock.ExpectBegin()
-	// 40 of 60 minutes present (20 missing > maxBillingAnomalyRollupGaps=10) -> single raw fallback with enable_indexonlyscan=off.
+	// Interior gap (58 of 60 contiguous minutes) rejects gapped rollup so late-row
+	// buckets cannot be read stale, and falls back to raw usage_logs with
+	// enable_indexonlyscan=off inside a read-only snapshot.
 	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
 		WithArgs(prevStart, end).
 		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
-			AddRow(int64(40), time.Date(2026, 12, 5, 10, 59, 0, 0, time.UTC)))
+			AddRow(int64(58), time.Date(2026, 12, 5, 10, 59, 0, 0, time.UTC)))
 	mock.ExpectRollback()
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT set_config\('enable_indexonlyscan', 'off', true\)`).

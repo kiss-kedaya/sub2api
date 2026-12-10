@@ -17,35 +17,53 @@ func TestAPIKeyDashboardStats_ClosedAndTodaySplitWithHourlyRollups(t *testing.T)
 	useRollupTestTimezone(t, "UTC")
 	ctx := context.Background()
 
-	t.Run("cached split caches closed days 26h and refreshes today from usage_api_key_hourly plus <1h raw tail", func(t *testing.T) {
+	t.Run("cached split preserves exact rolling 30d start and uses short TTL so cleanup updates are observed", func(t *testing.T) {
 		repo, mock, server := newKeyWindowRepo(t, time.Minute)
 		repo.SetDashboardRollupReadEnabled(true)
 
 		now := time.Date(2026, 12, 5, 10, 25, 0, 0, time.UTC)
 		repo.clock = func() time.Time { return now }
 		today := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
-		closedStart := dashboardSubjectWindowStart(today, today) // Nov 5 00:00
+		windowStart := dashboardSubjectWindowStart(now, today) // Nov 5 10:25 UTC
+		headHourStart := time.Date(2026, 11, 5, 11, 0, 0, 0, time.UTC)
+		firstFullDay := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 		cutoff := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+		coverageMin := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
 
-		// Closed part [Nov 5 00:00, Dec 5 00:00) -> 100% from usage_api_key_daily!
+		partCols := []string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}
+
+		// 1. Head [Nov 5 10:25, Nov 6 00:00) -> hourly [11:00, 24:00) + raw <1h [10:25, 11:00)
 		mock.ExpectBegin()
-		expectCoverageWindowSQL(mock, now, closedStart, closedStart, today, rollupCoverageColAPIKey, true)
+		expectCoverageWindowSQL(mock, now, coverageMin, headHourStart, firstFullDay, rollupCoverageColAPIKey, true)
+		mock.ExpectQuery(`FROM usage_api_key_hourly`).
+			WithArgs(int64(7), instant(headHourStart), instant(firstFullDay)).
+			WillReturnRows(sqlmock.NewRows(partCols).
+				AddRow(int64(10), int64(100), int64(200), int64(0), int64(0), 0.5, 0.4, int64(1000), int64(10)))
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2 AND created_at < \$3`).
+			WithArgs(int64(7), instant(windowStart), instant(headHourStart)).
+			WillReturnRows(sqlmock.NewRows(partCols).
+				AddRow(int64(2), int64(20), int64(30), int64(0), int64(0), 0.1, 0.08, int64(200), int64(2)))
+		mock.ExpectRollback()
+
+		// 2. Closed interior days [Nov 6 00:00, Dec 5 00:00) -> 100% from usage_api_key_daily!
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, coverageMin, firstFullDay, today, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_daily`).
-			WithArgs(int64(7), "2026-11-05", "2026-12-05").
-			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}).
+			WithArgs(int64(7), "2026-11-06", "2026-12-05").
+			WillReturnRows(sqlmock.NewRows(partCols).
 				AddRow(int64(200), int64(2000), int64(4000), int64(10), int64(20), 10.0, 8.0, int64(20000), int64(200)))
 		mock.ExpectRollback()
 
-		// Today part [Dec 5 00:00, open) -> usage_api_key_hourly [00:00, 10:00) + <1h raw tail [10:00, open) + 5m RPM/TPM
+		// 3. Today [Dec 5 00:00, open) -> usage_api_key_hourly [00:00, 10:00) + <1h raw tail [10:00, open) + 5m RPM/TPM
 		mock.ExpectBegin()
-		expectCoverageWindowSQL(mock, now, closedStart, today, cutoff, rollupCoverageColAPIKey, true)
+		expectCoverageWindowSQL(mock, now, coverageMin, today, cutoff, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_hourly`).
 			WithArgs(int64(7), instant(today), instant(cutoff)).
-			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}).
+			WillReturnRows(sqlmock.NewRows(partCols).
 				AddRow(int64(30), int64(300), int64(500), int64(5), int64(5), 1.5, 1.2, int64(3000), int64(30)))
 		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2$`).
 			WithArgs(int64(7), instant(cutoff)).
-			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}).
+			WillReturnRows(sqlmock.NewRows(partCols).
 				AddRow(int64(5), int64(50), int64(50), int64(0), int64(0), 0.25, 0.2, int64(500), int64(5)))
 		mock.ExpectRollback()
 		mock.ExpectQuery(`FROM usage_logs\s+WHERE created_at >= \$1 AND api_key_id = \$2`).
@@ -54,9 +72,9 @@ func TestAPIKeyDashboardStats_ClosedAndTodaySplitWithHourlyRollups(t *testing.T)
 
 		got, err := repo.GetAPIKeyDashboardStats(ctx, 7)
 		require.NoError(t, err)
-		require.EqualValues(t, 235, got.TotalRequests)
+		require.EqualValues(t, 247, got.TotalRequests)
 		require.EqualValues(t, 35, got.TodayRequests)
-		require.InDelta(t, 9.4, got.TotalActualCost, 1e-9)
+		require.InDelta(t, 9.88, got.TotalActualCost, 1e-9)
 		require.InDelta(t, 1.4, got.TodayActualCost, 1e-9)
 		require.InDelta(t, 100.0, got.AverageDurationMs, 1e-9)
 		require.EqualValues(t, 3, got.Rpm)
@@ -69,17 +87,38 @@ func TestAPIKeyDashboardStats_ClosedAndTodaySplitWithHourlyRollups(t *testing.T)
 		require.Equal(t, got, cached)
 		require.NoError(t, mock.ExpectationsWereMet())
 
-		// After 61s, closed days remain cached for 26h; ONLY today's part re-queries hourly rollup + <1h tail.
+		// After 61s, all parts expire at the standard short TTL so both historical
+		// cleanup updates and fresh live tail traffic are picked up cleanly.
 		server.FastForward(61 * time.Second)
 		mock.ExpectBegin()
-		expectCoverageWindowSQL(mock, now, closedStart, today, cutoff, rollupCoverageColAPIKey, true)
+		expectCoverageWindowSQL(mock, now, coverageMin, headHourStart, firstFullDay, rollupCoverageColAPIKey, true)
+		mock.ExpectQuery(`FROM usage_api_key_hourly`).
+			WithArgs(int64(7), instant(headHourStart), instant(firstFullDay)).
+			WillReturnRows(sqlmock.NewRows(partCols).
+				AddRow(int64(10), int64(100), int64(200), int64(0), int64(0), 0.5, 0.4, int64(1000), int64(10)))
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2 AND created_at < \$3`).
+			WithArgs(int64(7), instant(windowStart), instant(headHourStart)).
+			WillReturnRows(sqlmock.NewRows(partCols).
+				AddRow(int64(2), int64(20), int64(30), int64(0), int64(0), 0.1, 0.08, int64(200), int64(2)))
+		mock.ExpectRollback()
+
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, coverageMin, firstFullDay, today, rollupCoverageColAPIKey, true)
+		mock.ExpectQuery(`FROM usage_api_key_daily`).
+			WithArgs(int64(7), "2026-11-06", "2026-12-05").
+			WillReturnRows(sqlmock.NewRows(partCols).
+				AddRow(int64(190), int64(1900), int64(3800), int64(10), int64(20), 9.5, 7.6, int64(19000), int64(190)))
+		mock.ExpectRollback()
+
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, coverageMin, today, cutoff, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_hourly`).
 			WithArgs(int64(7), instant(today), instant(cutoff)).
-			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}).
+			WillReturnRows(sqlmock.NewRows(partCols).
 				AddRow(int64(30), int64(300), int64(500), int64(5), int64(5), 1.5, 1.2, int64(3000), int64(30)))
 		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2$`).
 			WithArgs(int64(7), instant(cutoff)).
-			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}).
+			WillReturnRows(sqlmock.NewRows(partCols).
 				AddRow(int64(8), int64(80), int64(80), int64(0), int64(0), 0.4, 0.32, int64(800), int64(8)))
 		mock.ExpectRollback()
 		mock.ExpectQuery(`FROM usage_logs\s+WHERE created_at >= \$1 AND api_key_id = \$2`).
@@ -88,9 +127,9 @@ func TestAPIKeyDashboardStats_ClosedAndTodaySplitWithHourlyRollups(t *testing.T)
 
 		refreshed, err := repo.GetAPIKeyDashboardStats(ctx, 7)
 		require.NoError(t, err)
-		require.EqualValues(t, 238, refreshed.TotalRequests)
+		require.EqualValues(t, 240, refreshed.TotalRequests)
 		require.EqualValues(t, 38, refreshed.TodayRequests)
-		require.InDelta(t, 9.52, refreshed.TotalActualCost, 1e-9)
+		require.InDelta(t, 9.6, refreshed.TotalActualCost, 1e-9)
 		require.InDelta(t, 1.52, refreshed.TodayActualCost, 1e-9)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -495,46 +534,48 @@ func TestGetUserBreakdownStatsWithRollups(t *testing.T) {
 	})
 }
 
-func TestResolvePersonalOnlyFilterForRange(t *testing.T) {
+func TestResolvePersonalOnlySnapshotAndCacheSafety(t *testing.T) {
 	useRollupTestTimezone(t, "UTC")
 	ctx := context.Background()
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 
-	t.Run("relaxes PersonalOnly when filtering by a personal API key (team_id IS NULL)", func(t *testing.T) {
+	t.Run("relaxes PersonalOnly for personal API key and rejects team API key", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM api_keys WHERE id = $1 AND user_id = $2 AND team_id IS NULL)`)).
 			WithArgs(int64(77), int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-
-		got := repo.resolvePersonalOnlyFilterForRange(ctx, UsageLogFilters{
+		require.True(t, repo.canRelaxPersonalOnlyInSnapshot(ctx, UsageLogFilters{
 			UserID: 42, APIKeyID: 77, PersonalOnly: true,
-		}, start, end)
-		require.False(t, got.PersonalOnly)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("keeps PersonalOnly when filtering by a team API key", func(t *testing.T) {
-		db, mock := newSQLMock(t)
-		repo := newUsageLogRepositoryWithSQL(nil, db)
+		}, start, end))
 
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM api_keys WHERE id = $1 AND user_id = $2 AND team_id IS NULL)`)).
 			WithArgs(int64(88), int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-
-		got := repo.resolvePersonalOnlyFilterForRange(ctx, UsageLogFilters{
+		require.False(t, repo.canRelaxPersonalOnlyInSnapshot(ctx, UsageLogFilters{
 			UserID: 42, APIKeyID: 88, PersonalOnly: true,
-		}, start, end)
-		require.True(t, got.PersonalOnly)
+		}, start, end))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("relaxes PersonalOnly when team user has zero team usage logs and zero team_usage_daily in range", func(t *testing.T) {
+	t.Run("refuses range relaxation without an active transaction snapshot", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 
+		// No SQL queries should even run when not inside a REPEATABLE READ tx.
+		require.False(t, repo.canRelaxPersonalOnlyInSnapshot(ctx, UsageLogFilters{
+			UserID: 42, PersonalOnly: true,
+		}, start, end))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("checks team usage absence inside the snapshot tx and fails closed on team rows or DB errors", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL LIMIT $2`)).
 			WithArgs(int64(42), maxPersonalOnlyTeamKeysCheck+1).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(901)))
@@ -547,38 +588,149 @@ func TestResolvePersonalOnlyFilterForRange(t *testing.T) {
 		mock.ExpectQuery(`(?s)FROM team_usage_daily\s+WHERE team_id = ANY\(\$1\)`).
 			WithArgs("{5}", int64(42), "2026-11-30", "2026-12-11").
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectRollback()
 
-		got := repo.resolvePersonalOnlyFilterForRange(ctx, UsageLogFilters{
-			UserID: 42, PersonalOnly: true,
-		}, start, end)
-		require.False(t, got.PersonalOnly)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
+		var relaxed bool
+		err := repo.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+			relaxed = snap.canRelaxPersonalOnlyInSnapshot(ctx, UsageLogFilters{
+				UserID: 42, PersonalOnly: true,
+			}, start, end)
+			return nil
+		})
+		require.NoError(t, err)
+		require.True(t, relaxed)
 
-	t.Run("keeps PersonalOnly when team key has usage in range or DB errors", func(t *testing.T) {
-		db, mock := newSQLMock(t)
-		repo := newUsageLogRepositoryWithSQL(nil, db)
-
+		// Team row present -> returns false.
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL LIMIT $2`)).
 			WithArgs(int64(42), maxPersonalOnlyTeamKeysCheck+1).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(901)))
 		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE api_key_id = ANY\(\$1\).*AND team_id IS NOT NULL`).
 			WithArgs("{901}", instant(start), instant(end)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectRollback()
 
-		got := repo.resolvePersonalOnlyFilterForRange(ctx, UsageLogFilters{
-			UserID: 42, PersonalOnly: true,
-		}, start, end)
-		require.True(t, got.PersonalOnly)
+		err = repo.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+			relaxed = snap.canRelaxPersonalOnlyInSnapshot(ctx, UsageLogFilters{
+				UserID: 42, PersonalOnly: true,
+			}, start, end)
+			return nil
+		})
+		require.NoError(t, err)
+		require.False(t, relaxed)
 
-		// DB error fails safe to PersonalOnly = true.
+		// DB error -> fails closed to false.
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL LIMIT $2`)).
 			WithArgs(int64(43), maxPersonalOnlyTeamKeysCheck+1).
 			WillReturnError(errors.New("db timeout"))
-		gotErr := repo.resolvePersonalOnlyFilterForRange(ctx, UsageLogFilters{
-			UserID: 43, PersonalOnly: true,
-		}, start, end)
-		require.True(t, gotErr.PersonalOnly)
+		mock.ExpectRollback()
+
+		err = repo.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+			relaxed = snap.canRelaxPersonalOnlyInSnapshot(ctx, UsageLogFilters{
+				UserID: 43, PersonalOnly: true,
+			}, start, end)
+			return nil
+		})
+		require.NoError(t, err)
+		require.False(t, relaxed)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("warm cache hit issues zero DB queries and raw fallback preserves team_id IS NULL", func(t *testing.T) {
+		repo, mock, _ := newKeyWindowRepo(t, time.Minute)
+		repo.SetDashboardRollupReadEnabled(true)
+		now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+		repo.clock = func() time.Time { return now }
+
+		// Use a unique user ID so sharedUserTeamHistoryCache starts cold.
+		const uid int64 = 948271
+		// First call: resolvePersonalOnlyFilter sees team history (cached in memory/Redis).
+		mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM team_members`).
+			WithArgs(uid).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		// Cache miss enters loader -> opens ONE REPEATABLE READ snapshot for absence check + rollup.
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL LIMIT $2`)).
+			WithArgs(uid, maxPersonalOnlyTeamKeysCheck+1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(901)))
+		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE api_key_id = ANY\(\$1\).*AND team_id IS NOT NULL`).
+			WithArgs("{901}", instant(start), instant(end)).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT DISTINCT team_id FROM team_members WHERE user_id = $1 LIMIT $2`)).
+			WithArgs(uid, maxPersonalOnlyTeamIDsCheck+1).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id"}).AddRow(int64(5)))
+		mock.ExpectQuery(`(?s)FROM team_usage_daily\s+WHERE team_id = ANY\(\$1\)`).
+			WithArgs("{5}", uid, "2026-11-30", "2026-12-11").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		// Rollup watermark check fails (uncovered) -> snapshot rolls back, raw fallback MUST retain team_id IS NULL!
+		mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark`).
+			WillReturnError(errors.New("watermark unavailable"))
+		mock.ExpectRollback()
+		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$1 AND created_at < \$2\s+AND team_id IS NULL\s+AND user_id = \$3`).
+			WithArgs(instant(start), instant(end), uid).
+			WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "in", "out", "cc", "cr", "tot", "cost", "actual"}).
+				AddRow("2026-12-01", int64(4), int64(40), int64(60), int64(0), int64(0), int64(100), 0.4, 0.3))
+
+		filters := UsageLogFilters{UserID: uid, PersonalOnly: true}
+		got1, err := repo.GetUsageTrendWithUsageFilters(ctx, start, end, "day", filters)
+		require.NoError(t, err)
+		require.Len(t, got1, 1)
+		require.EqualValues(t, 4, got1[0].Requests)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// Second call (warm cache hit): ZERO DB queries (neither team-usage probes nor aggregate SQL)!
+		got2, err := repo.GetUsageTrendWithUsageFilters(ctx, start, end, "day", filters)
+		require.NoError(t, err)
+		require.Equal(t, got1, got2)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// Model & group stats also avoid DB probes on warm cache hit and preserve team_id IS NULL on raw fallback.
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL LIMIT $2`)).
+			WithArgs(uid, maxPersonalOnlyTeamKeysCheck+1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT DISTINCT team_id FROM team_members WHERE user_id = $1 LIMIT $2`)).
+			WithArgs(uid, maxPersonalOnlyTeamIDsCheck+1).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id"}))
+		mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark`).
+			WillReturnError(errors.New("watermark unavailable"))
+		mock.ExpectRollback()
+		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$1 AND created_at < \$2\s+AND team_id IS NULL\s+AND user_id = \$3`).
+			WithArgs(instant(start), instant(end), uid).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"model", "requests", "in", "out", "cc", "cr", "tot", "cost", "actual", "account_cost",
+			}).AddRow("claude-sonnet-4-6", int64(3), int64(30), int64(70), int64(0), int64(0), int64(100), 0.3, 0.25, 0.0))
+
+		m1, err := repo.GetModelStatsWithUsageFiltersBySource(ctx, start, end, UsageLogFilters{UserID: uid, PersonalOnly: true, OmitAccountCost: true}, usagestats.ModelSourceRequested)
+		require.NoError(t, err)
+		require.Len(t, m1, 1)
+		m2, err := repo.GetModelStatsWithUsageFiltersBySource(ctx, start, end, UsageLogFilters{UserID: uid, PersonalOnly: true, OmitAccountCost: true}, usagestats.ModelSourceRequested)
+		require.NoError(t, err)
+		require.Equal(t, m1, m2)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL LIMIT $2`)).
+			WithArgs(uid, maxPersonalOnlyTeamKeysCheck+1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT DISTINCT team_id FROM team_members WHERE user_id = $1 LIMIT $2`)).
+			WithArgs(uid, maxPersonalOnlyTeamIDsCheck+1).
+			WillReturnRows(sqlmock.NewRows([]string{"team_id"}))
+		mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark`).
+			WillReturnError(errors.New("watermark unavailable"))
+		mock.ExpectRollback()
+		mock.ExpectQuery(`(?s)FROM usage_logs ul\s+LEFT JOIN groups g ON g\.id = ul\.group_id\s+WHERE ul\.created_at >= \$1 AND ul\.created_at < \$2\s+AND ul\.team_id IS NULL\s+AND ul\.user_id = \$3`).
+			WithArgs(instant(start), instant(end), uid).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"group_id", "group_name", "requests", "total_tokens", "cost", "actual_cost", "account_cost",
+			}).AddRow(int64(9), "Default", int64(3), int64(100), 0.3, 0.25, 0.0))
+
+		g1, err := repo.GetGroupStatsWithUsageFilters(ctx, start, end, UsageLogFilters{UserID: uid, PersonalOnly: true, OmitAccountCost: true})
+		require.NoError(t, err)
+		require.Len(t, g1, 1)
+		g2, err := repo.GetGroupStatsWithUsageFilters(ctx, start, end, UsageLogFilters{UserID: uid, PersonalOnly: true, OmitAccountCost: true})
+		require.NoError(t, err)
+		require.Equal(t, g1, g2)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

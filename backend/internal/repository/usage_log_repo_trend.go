@@ -448,7 +448,6 @@ func (r *usageLogRepository) getUsageTrendWithFiltersResolved(ctx context.Contex
 
 func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) (results []TrendDataPoint, err error) {
 	filters = r.resolvePersonalOnlyFilter(ctx, filters)
-	filters = r.resolvePersonalOnlyFilterForRange(ctx, filters, startTime, endTime)
 	bucket := usageStatsCacheTimeBucket(startTime, endTime)
 	return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
 		Query: "usage_trend_usage_filters", Timezone: resolveUsageStatsTimezone(),
@@ -460,6 +459,9 @@ func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, 
 				return trend, nil
 			}
 			if trend, covered, rollupErr := r.getExtendedUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
+				return trend, nil
+			}
+			if trend, covered, rollupErr := r.getPersonalOnlyUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
 				return trend, nil
 			}
 		}
@@ -763,7 +765,6 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySourceResolved(ctx contex
 // parts (keyWindowParts), whatever the other filters are: each is a condition on the row, so the parts add up.
 func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) (results []ModelStat, err error) {
 	filters = r.resolvePersonalOnlyFilter(ctx, filters)
-	filters = r.resolvePersonalOnlyFilterForRange(ctx, filters, startTime, endTime)
 	return readKeyWindow(ctx, r, filters.APIKeyID, startTime, endTime, 0, func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
 		startKey := p.start.UTC().Format(time.RFC3339)
 		endKey := p.end.UTC().Format(time.RFC3339)
@@ -796,6 +797,9 @@ func (r *usageLogRepository) getModelStatsWithUsageFiltersBySourceResolved(ctx c
 			return stats, nil
 		}
 		if stats, covered, rollupErr := r.getExtendedModelStatsWithRollups(ctx, startTime, endTime, filters, source); rollupErr == nil && covered {
+			return stats, nil
+		}
+		if stats, covered, rollupErr := r.getPersonalOnlyModelStatsWithRollups(ctx, startTime, endTime, filters, source); rollupErr == nil && covered {
 			return stats, nil
 		}
 	}
@@ -926,7 +930,6 @@ func (r *usageLogRepository) GetGroupStatsWithFilters(ctx context.Context, start
 
 func (r *usageLogRepository) GetGroupStatsWithUsageFilters(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) (results []usagestats.GroupStat, err error) {
 	filters = r.resolvePersonalOnlyFilter(ctx, filters)
-	filters = r.resolvePersonalOnlyFilterForRange(ctx, filters, startTime, endTime)
 	bucket := usageStatsCacheTimeBucket(startTime, endTime)
 	// Cached like the other usage-page aggregates (60 s, one shared load per key): switching a filter back and
 	// forth, or two tabs, must not run the same aggregate again.
@@ -937,6 +940,9 @@ func (r *usageLogRepository) GetGroupStatsWithUsageFilters(ctx context.Context, 
 	}, func(ctx context.Context) ([]usagestats.GroupStat, error) {
 		if r.rollupReadEnabled.Load() {
 			if stats, covered, rollupErr := r.GetGroupStatsWithRollups(ctx, startTime, endTime, filters); rollupErr == nil && covered {
+				return stats, nil
+			}
+			if stats, covered, rollupErr := r.getPersonalOnlyGroupStatsWithRollups(ctx, startTime, endTime, filters); rollupErr == nil && covered {
 				return stats, nil
 			}
 		}

@@ -15,9 +15,10 @@ import (
 )
 
 // apiKeyDashboardPart holds additive dashboard counters for one slice of an API
-// key's 30-day window so closed days (cached 26h) and today (cached at the
-// default TTL, backed by usage_api_key_hourly + <1h raw tail) can be merged
-// losslessly without rescanning historical usage_logs on every poll.
+// key's rolling 30-day window so the partial oldest day (head), complete
+// interior closed days (backed by usage_api_key_daily), and today (backed by
+// usage_api_key_hourly + <1h raw tail) can be queried and merged losslessly
+// without widening the rolling 30-day start or outliving short-TTL invalidation.
 type apiKeyDashboardPart struct {
 	Requests            int64   `json:"requests"`
 	InputTokens         int64   `json:"input_tokens"`
@@ -44,14 +45,26 @@ func (p *apiKeyDashboardPart) add(o apiKeyDashboardPart) {
 	p.DurationCount += o.DurationCount
 }
 
-func apiKeyDashboardClosedKey(apiKeyID int64, windowStart, cut time.Time) usageStatsCacheKey {
+func apiKeyDashboardHeadKey(apiKeyID int64, windowStart, firstFullDay time.Time) usageStatsCacheKey {
+	return usageStatsCacheKey{
+		Query:    "api_key_dashboard_head",
+		APIKeyID: apiKeyID,
+		Timezone: resolveUsageStatsTimezone(),
+		Start:    formatUsageStatsCacheTime(windowStart, time.Minute),
+		End:      firstFullDay.UTC().Format(time.RFC3339Nano),
+	}
+}
+
+func apiKeyDashboardClosedKey(apiKeyID int64, firstFullDay, cut time.Time) usageStatsCacheKey {
+	// Keep the cache's default short TTL (TTL: 0) rather than a 26-hour TTL so
+	// historical usage deletions (usage_cleanup_repo.go) remain reflected within
+	// the same default cache window once database rollup coverage is invalidated.
 	return usageStatsCacheKey{
 		Query:    "api_key_dashboard_closed",
 		APIKeyID: apiKeyID,
 		Timezone: resolveUsageStatsTimezone(),
-		Start:    windowStart.UTC().Format(time.RFC3339Nano),
+		Start:    firstFullDay.UTC().Format(time.RFC3339Nano),
 		End:      cut.UTC().Format(time.RFC3339Nano),
-		TTL:      userDashboardClosedTTL,
 	}
 }
 
@@ -64,9 +77,19 @@ func apiKeyDashboardTodayKey(apiKeyID int64, cut time.Time) usageStatsCacheKey {
 	}
 }
 
-func mergeAPIKeyDashboardParts(closed, today *apiKeyDashboardPart) *UserDashboardStats {
-	total := *closed
-	total.add(*today)
+func mergeAPIKeyDashboardParts(head, closed, today *apiKeyDashboardPart) *UserDashboardStats {
+	var total apiKeyDashboardPart
+	if head != nil {
+		total.add(*head)
+	}
+	if closed != nil {
+		total.add(*closed)
+	}
+	var todayVal apiKeyDashboardPart
+	if today != nil {
+		todayVal = *today
+		total.add(todayVal)
+	}
 	stats := &UserDashboardStats{
 		TotalAPIKeys:  1,
 		ActiveAPIKeys: 1,
@@ -79,16 +102,16 @@ func mergeAPIKeyDashboardParts(closed, today *apiKeyDashboardPart) *UserDashboar
 		TotalCost:                total.Cost,
 		TotalActualCost:          total.ActualCost,
 
-		TodayRequests:            today.Requests,
-		TodayInputTokens:         today.InputTokens,
-		TodayOutputTokens:        today.OutputTokens,
-		TodayCacheCreationTokens: today.CacheCreationTokens,
-		TodayCacheReadTokens:     today.CacheReadTokens,
-		TodayCost:                today.Cost,
-		TodayActualCost:          today.ActualCost,
+		TodayRequests:            todayVal.Requests,
+		TodayInputTokens:         todayVal.InputTokens,
+		TodayOutputTokens:        todayVal.OutputTokens,
+		TodayCacheCreationTokens: todayVal.CacheCreationTokens,
+		TodayCacheReadTokens:     todayVal.CacheReadTokens,
+		TodayCost:                todayVal.Cost,
+		TodayActualCost:          todayVal.ActualCost,
 
-		Rpm: today.Rpm,
-		Tpm: today.Tpm,
+		Rpm: todayVal.Rpm,
+		Tpm: todayVal.Tpm,
 	}
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
 	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
@@ -98,18 +121,26 @@ func mergeAPIKeyDashboardParts(closed, today *apiKeyDashboardPart) *UserDashboar
 	return stats
 }
 
-// apiKeyDashboardUsageWithMode splits GetAPIKeyDashboardStats into a 26h-cached
-// closed-days part and a short-TTL today part whenever the cache is enabled and
-// today is past the grace window (mirroring userDashboardUsageWithMode).
-// Today's part reads closed hours from usage_api_key_hourly and scans raw
-// usage_logs only for the current <1h open hour, completely isolating live
-// polls from historical uncovered prefixes or older coverage holes.
+// apiKeyDashboardUsageWithMode splits GetAPIKeyDashboardStats into exact
+// disjoint parts whenever the cache is enabled and today is past the grace
+// window:
+//   - head [windowStart, firstFullDay): partial oldest day, preserving the
+//     exact rolling 30-day start without widening to midnight;
+//   - closed [firstFullDay, cut): complete interior closed days aligned to local
+//     midnights at both ends (served from usage_api_key_daily when covered);
+//   - today [cut, open): today's closed hours from usage_api_key_hourly plus
+//     only the <1h open hour from raw usage_logs, isolating live polls from
+//     historical uncovered prefixes or older coverage holes.
+//
+// All parts retain the cache's default short TTL so historical usage cleanup
+// invalidations are observed within the standard cache lifetime.
 func (r *usageLogRepository) apiKeyDashboardUsageWithMode(ctx context.Context, apiKeyID int64, parallel bool) (*UserDashboardStats, error) {
 	now := r.dashboardNow()
 	today := timezone.StartOfDay(now)
 	windowStart := dashboardSubjectWindowStart(now, today)
 	cut, split := r.userDashboardCut(now, today, windowStart)
-	if !split {
+	firstFullDay := localMidnightAtOrAfter(windowStart, today.Location())
+	if !split || firstFullDay.Before(windowStart) || !firstFullDay.Before(cut) {
 		return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
 			Query: "api_key_dashboard", APIKeyID: apiKeyID,
 			Start: today.UTC().Format(time.RFC3339Nano),
@@ -121,18 +152,28 @@ func (r *usageLogRepository) apiKeyDashboardUsageWithMode(ctx context.Context, a
 		})
 	}
 
-	closedStart := dashboardSubjectWindowStart(cut, cut)
 	var (
-		closed    *apiKeyDashboardPart
-		todayPart *apiKeyDashboardPart
+		headPart   *apiKeyDashboardPart
+		closedPart *apiKeyDashboardPart
+		todayPart  *apiKeyDashboardPart
 	)
-	splitParallel := parallel && canParallelizeWave7StatsGate(r.statsCache, 2)
-	if err := runWave7Tasks(ctx, splitParallel,
+	tasks := make([]func(context.Context) error, 0, 3)
+	if firstFullDay.After(windowStart) {
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			var err error
+			headPart, err = loadUsageStatsCached(r.statsCache, taskCtx, apiKeyDashboardHeadKey(apiKeyID, windowStart, firstFullDay),
+				func(loadCtx context.Context) (*apiKeyDashboardPart, error) {
+					return r.queryAPIKeyDashboardRangePart(loadCtx, apiKeyID, windowStart, firstFullDay)
+				})
+			return err
+		})
+	}
+	tasks = append(tasks,
 		func(taskCtx context.Context) error {
 			var err error
-			closed, err = loadUsageStatsCached(r.statsCache, taskCtx, apiKeyDashboardClosedKey(apiKeyID, closedStart, cut),
+			closedPart, err = loadUsageStatsCached(r.statsCache, taskCtx, apiKeyDashboardClosedKey(apiKeyID, firstFullDay, cut),
 				func(loadCtx context.Context) (*apiKeyDashboardPart, error) {
-					return r.queryAPIKeyDashboardRangePart(loadCtx, apiKeyID, closedStart, cut)
+					return r.queryAPIKeyDashboardRangePart(loadCtx, apiKeyID, firstFullDay, cut)
 				})
 			return err
 		},
@@ -144,10 +185,12 @@ func (r *usageLogRepository) apiKeyDashboardUsageWithMode(ctx context.Context, a
 				})
 			return err
 		},
-	); err != nil {
+	)
+	splitParallel := parallel && canParallelizeWave7StatsGate(r.statsCache, len(tasks))
+	if err := runWave7Tasks(ctx, splitParallel, tasks...); err != nil {
 		return nil, err
 	}
-	return mergeAPIKeyDashboardParts(closed, todayPart), nil
+	return mergeAPIKeyDashboardParts(headPart, closedPart, todayPart), nil
 }
 
 func (r *usageLogRepository) apiKeyDashboardTodayPartWithMode(ctx context.Context, apiKeyID int64, cut time.Time, parallel bool) (*apiKeyDashboardPart, error) {
@@ -1212,37 +1255,186 @@ const (
 	personalOnlyRangeCheckTimeout = 1500 * time.Millisecond
 )
 
-// resolvePersonalOnlyFilterForRange extends resolvePersonalOnlyFilter for users
-// who have historical team_members or team api_keys entries (so the cached
-// userHasTeamHistory check returned true), checking whether the specific scope
-// or time range actually has zero team_id IS NOT NULL usage:
+// isPersonalOnlyTrendRollupCandidate reports whether clearing PersonalOnly on a
+// user-scoped trend request would qualify for either usage_dashboard_hourly_dimensions
+// (user) or usage_api_key_{daily,hourly} (single personal API key).
+func isPersonalOnlyTrendRollupCandidate(granularity string, filters UsageLogFilters) bool {
+	if !filters.PersonalOnly || filters.UserID <= 0 || filters.TeamID != nil || filters.UserSubsiteID != 0 {
+		return false
+	}
+	if granularity != "hour" && granularity != "day" {
+		return false
+	}
+	relaxed := filters
+	relaxed.PersonalOnly = false
+	return hasNoExtraUsageRollupFilters(relaxed)
+}
+
+// isPersonalOnlyUserDimRollupCandidate reports whether clearing PersonalOnly on
+// a user-scoped model or group breakdown request would qualify for
+// usage_dashboard_hourly_dimensions (user_model* / user_group).
+func isPersonalOnlyUserDimRollupCandidate(filters UsageLogFilters) bool {
+	if !filters.PersonalOnly || filters.UserID <= 0 || filters.TeamID != nil || filters.UserSubsiteID != 0 || filters.APIKeyID != 0 {
+		return false
+	}
+	relaxed := filters
+	relaxed.PersonalOnly = false
+	return hasNoExtraUsageRollupFilters(relaxed)
+}
+
+// getPersonalOnlyUsageTrendWithRollups serves a PersonalOnly user trend from
+// rollups ONLY when the team-usage absence proof and the rollup + raw-edge
+// aggregate execute inside the exact same REPEATABLE READ snapshot. On any
+// team usage in range, uncovered rollup, or error, it returns covered=false so
+// the caller falls back to raw usage_logs with PersonalOnly (team_id IS NULL)
+// preserved.
+func (r *usageLogRepository) getPersonalOnlyUsageTrendWithRollups(
+	ctx context.Context,
+	startTime, endTime time.Time,
+	granularity string,
+	filters UsageLogFilters,
+) ([]TrendDataPoint, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
+		return nil, false, nil
+	}
+	if !isPersonalOnlyTrendRollupCandidate(granularity, filters) {
+		return nil, false, nil
+	}
+	var (
+		result  []TrendDataPoint
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		if !snap.canRelaxPersonalOnlyInSnapshot(ctx, filters, startTime, endTime) {
+			return nil
+		}
+		relaxed := filters
+		relaxed.PersonalOnly = false
+		if relaxed.APIKeyID > 0 {
+			trend, ok, err := snap.getExtendedUsageTrendWithRollups(ctx, startTime, endTime, granularity, relaxed)
+			if err != nil || !ok {
+				return err
+			}
+			result = trend
+			covered = true
+			return nil
+		}
+		trend, ok, err := snap.GetUsageTrendWithRollups(ctx, startTime, endTime, granularity, relaxed)
+		if err != nil || !ok {
+			return err
+		}
+		result = trend
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return result, covered, nil
+}
+
+// getPersonalOnlyModelStatsWithRollups serves PersonalOnly user model stats from
+// usage_dashboard_hourly_dimensions inside a single REPEATABLE READ snapshot
+// shared with the team-usage absence check.
+func (r *usageLogRepository) getPersonalOnlyModelStatsWithRollups(
+	ctx context.Context,
+	startTime, endTime time.Time,
+	filters UsageLogFilters,
+	source string,
+) ([]ModelStat, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
+		return nil, false, nil
+	}
+	if !isPersonalOnlyUserDimRollupCandidate(filters) {
+		return nil, false, nil
+	}
+	var (
+		result  []ModelStat
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		if !snap.canRelaxPersonalOnlyInSnapshot(ctx, filters, startTime, endTime) {
+			return nil
+		}
+		relaxed := filters
+		relaxed.PersonalOnly = false
+		stats, ok, err := snap.GetModelStatsWithRollups(ctx, startTime, endTime, relaxed, source)
+		if err != nil || !ok {
+			return err
+		}
+		result = stats
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return result, covered, nil
+}
+
+// getPersonalOnlyGroupStatsWithRollups serves PersonalOnly user group stats from
+// usage_dashboard_hourly_dimensions inside a single REPEATABLE READ snapshot
+// shared with the team-usage absence check.
+func (r *usageLogRepository) getPersonalOnlyGroupStatsWithRollups(
+	ctx context.Context,
+	startTime, endTime time.Time,
+	filters UsageLogFilters,
+) ([]usagestats.GroupStat, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
+		return nil, false, nil
+	}
+	if !isPersonalOnlyUserDimRollupCandidate(filters) {
+		return nil, false, nil
+	}
+	var (
+		result  []usagestats.GroupStat
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		if !snap.canRelaxPersonalOnlyInSnapshot(ctx, filters, startTime, endTime) {
+			return nil
+		}
+		relaxed := filters
+		relaxed.PersonalOnly = false
+		stats, ok, err := snap.GetGroupStatsWithRollups(ctx, startTime, endTime, relaxed)
+		if err != nil || !ok {
+			return err
+		}
+		if filters.OmitAccountCost {
+			for i := range stats {
+				stats[i].AccountCost = 0
+			}
+		}
+		result = stats
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return result, covered, nil
+}
+
+// canRelaxPersonalOnlyInSnapshot proves within the caller's REPEATABLE READ
+// transaction snapshot that a user with historical team entries has zero
+// team_id IS NOT NULL usage in [startTime, endTime):
 //   - If APIKeyID > 0 and api_keys.team_id IS NULL (immutable on key creation),
-//     every usage_logs row for that key has team_id IS NULL -> PersonalOnly can
-//     be relaxed safely to unlock usage_api_key_{daily,hourly}.
-//   - If APIKeyID == 0 and [startTime, endTime) is bounded, checks both:
-//     (1) all team API keys of userID (including soft-deleted) against
-//     usage_logs via idx_usage_logs_api_key_created_at, AND
-//     (2) all team_members team_ids of userID (including soft-deleted) against
-//     team_usage_daily via its (team_id, user_id, bucket_date) PK.
-//     Only when BOTH prove zero team usage in range is PersonalOnly relaxed to
-//     unlock usage_dashboard_hourly_dimensions and idx_usage_logs_user_created_dims.
+//     every usage_logs row for that key has team_id IS NULL.
+//   - If APIKeyID == 0, requires r.sql to be an active *sql.Tx (opened by
+//     withReadOnlySnapshot) so concurrent team inserts cannot commit between the
+//     absence check and the rollup/raw-edge aggregate. Checks BOTH all team API
+//     keys of userID (including soft-deleted) against usage_logs AND all
+//     team_members team_ids of userID against team_usage_daily.
 //
-// Fail-safe: on any error, missing table, or cardinality exceeding bounds,
-// PersonalOnly remains true.
-func (r *usageLogRepository) resolvePersonalOnlyFilterForRange(
+// Fail-safe: on any error, missing table, non-transactional executor, or
+// cardinality exceeding bounds, returns false so PersonalOnly remains enforced.
+func (r *usageLogRepository) canRelaxPersonalOnlyInSnapshot(
 	ctx context.Context,
 	filters UsageLogFilters,
 	startTime, endTime time.Time,
-) UsageLogFilters {
+) bool {
 	if !filters.PersonalOnly || filters.UserID <= 0 || filters.TeamID != nil {
-		return filters
+		return false
 	}
 	if r == nil || r.sql == nil {
-		return filters
-	}
-	db, ok := r.sql.(*sql.DB)
-	if !ok || db == nil {
-		return filters
+		return false
 	}
 
 	qCtx, cancel := context.WithTimeout(ctx, personalOnlyRangeCheckTimeout)
@@ -1252,34 +1444,40 @@ func (r *usageLogRepository) resolvePersonalOnlyFilterForRange(
 	// creation, so a personal key (team_id IS NULL) cannot produce team usage.
 	if filters.APIKeyID > 0 {
 		var isPersonalKey bool
-		if err := db.QueryRowContext(
-			qCtx,
+		if err := scanSingleRow(
+			qCtx, r.sql,
 			`SELECT EXISTS (SELECT 1 FROM api_keys WHERE id = $1 AND user_id = $2 AND team_id IS NULL)`,
-			filters.APIKeyID, filters.UserID,
-		).Scan(&isPersonalKey); err == nil && isPersonalKey {
-			filters.PersonalOnly = false
+			[]any{filters.APIKeyID, filters.UserID},
+			&isPersonalKey,
+		); err == nil && isPersonalKey {
+			return true
 		}
-		return filters
+		return false
 	}
 
+	// Fast path 2 requires an active REPEATABLE READ snapshot transaction so the
+	// absence proof and the aggregate read observe the exact same MVCC snapshot.
+	if _, inTx := r.sql.(*sql.Tx); !inTx {
+		return false
+	}
 	if startTime.IsZero() || endTime.IsZero() || !endTime.After(startTime) {
-		return filters
+		return false
 	}
 
-	// Fast path 2: check whether any of the user's team API keys (including
-	// soft-deleted historical keys) recorded team_id IS NOT NULL usage in range.
+	// Check whether any of the user's team API keys (including soft-deleted
+	// historical keys) recorded team_id IS NOT NULL usage in range.
 	teamKeyIDs, ok := queryBoundedInt64Column(
-		qCtx, db,
+		qCtx, r.sql,
 		`SELECT id FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL LIMIT $2`,
 		filters.UserID, maxPersonalOnlyTeamKeysCheck,
 	)
 	if !ok {
-		return filters
+		return false
 	}
 	if len(teamKeyIDs) > 0 {
 		var hasTeamLog bool
-		if err := db.QueryRowContext(
-			qCtx,
+		if err := scanSingleRow(
+			qCtx, r.sql,
 			`SELECT EXISTS (
 				SELECT 1
 				FROM usage_logs
@@ -1288,9 +1486,10 @@ func (r *usageLogRepository) resolvePersonalOnlyFilterForRange(
 				  AND created_at < $3
 				  AND team_id IS NOT NULL
 			)`,
-			pq.Array(teamKeyIDs), startTime, endTime,
-		).Scan(&hasTeamLog); err != nil || hasTeamLog {
-			return filters
+			[]any{pq.Array(teamKeyIDs), startTime, endTime},
+			&hasTeamLog,
+		); err != nil || hasTeamLog {
+			return false
 		}
 	}
 
@@ -1298,20 +1497,20 @@ func (r *usageLogRepository) resolvePersonalOnlyFilterForRange(
 	// to (including soft-deleted memberships) using the PK (team_id, user_id, bucket_date)
 	// with a +/- 1 day timezone safety margin.
 	teamIDs, ok := queryBoundedInt64Column(
-		qCtx, db,
+		qCtx, r.sql,
 		`SELECT DISTINCT team_id FROM team_members WHERE user_id = $1 LIMIT $2`,
 		filters.UserID, maxPersonalOnlyTeamIDsCheck,
 	)
 	if !ok {
-		return filters
+		return false
 	}
 	if len(teamIDs) > 0 {
 		loc := timezone.Location()
 		startDate := startTime.In(loc).AddDate(0, 0, -1).Format("2006-01-02")
 		endDate := endTime.In(loc).AddDate(0, 0, 1).Format("2006-01-02")
 		var hasTeamDaily bool
-		if err := db.QueryRowContext(
-			qCtx,
+		if err := scanSingleRow(
+			qCtx, r.sql,
 			`SELECT EXISTS (
 				SELECT 1
 				FROM team_usage_daily
@@ -1320,18 +1519,18 @@ func (r *usageLogRepository) resolvePersonalOnlyFilterForRange(
 				  AND bucket_date >= $3::date
 				  AND bucket_date <= $4::date
 			)`,
-			pq.Array(teamIDs), filters.UserID, startDate, endDate,
-		).Scan(&hasTeamDaily); err != nil || hasTeamDaily {
-			return filters
+			[]any{pq.Array(teamIDs), filters.UserID, startDate, endDate},
+			&hasTeamDaily,
+		); err != nil || hasTeamDaily {
+			return false
 		}
 	}
 
-	filters.PersonalOnly = false
-	return filters
+	return true
 }
 
-func queryBoundedInt64Column(ctx context.Context, db *sql.DB, query string, userID int64, maxRows int) ([]int64, bool) {
-	rows, err := db.QueryContext(ctx, query, userID, maxRows+1)
+func queryBoundedInt64Column(ctx context.Context, exec sqlExecutor, query string, userID int64, maxRows int) ([]int64, bool) {
+	rows, err := exec.QueryContext(ctx, query, userID, maxRows+1)
 	if err != nil {
 		return nil, false
 	}

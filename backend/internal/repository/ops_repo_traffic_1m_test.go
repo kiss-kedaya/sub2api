@@ -1260,34 +1260,25 @@ func TestOpsTraffic1mCleanupInvalidationTriggersBillingAnomalyRawFallback(t *tes
 	require.Equal(t, int64(1), deleted)
 
 	// Step 2: GetBillingAnomalySnapshot checks ops_traffic_metrics_1m coverage
-	// across [prevStart=10:00, end=10:10), sees 9 covered minutes (10:02 missing,
-	// max_bucket=10:09 -> expected=10), sums the 9 covered buckets from rollup,
-	// and patches only the single invalidated minute 10:02 from raw usage_logs
-	// with transaction-local enable_indexonlyscan=off inside the same snapshot.
+	// across [prevStart=10:00, end=10:10), sees a gap (9 covered minutes instead
+	// of 10), rejects the gapped rollup, and falls back to raw usage_logs with
+	// transaction-local enable_indexonlyscan=off inside a read-only snapshot.
 	opsRepo := &opsRepository{db: db}
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 		WithArgs(prevStart, end).
 		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
 			AddRow(int64(9), end.Add(-time.Minute)))
-	mock.ExpectQuery(`(?s)FROM generate_series\(\$1::timestamptz.*FROM ops_traffic_metrics_1m`).
-		WithArgs(prevStart, end, maxBillingAnomalyRollupGaps+1).
-		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}).
-			AddRow(affectedBucket))
-	mock.ExpectQuery(`(?s)FROM ops_traffic_metrics_1m\s+WHERE scope = 0`).
+	mock.ExpectRollback()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT set_config\('enable_indexonlyscan', 'off', true\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("off"))
+	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
 		WithArgs(start, end, prevStart).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"metered_requests", "zero_cost_requests", "window_cost",
 			"previous_window_cost", "previous_zero_cost_requests",
-		}).AddRow(int64(120), int64(1), 6.0, 4.0, int64(0)))
-	mock.ExpectQuery(`SELECT set_config\('enable_indexonlyscan', 'off', true\)`).
-		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("off"))
-	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
-		WithArgs(start, affectedBucket.Add(time.Minute), affectedBucket).
-		WillReturnRows(sqlmock.NewRows([]string{
-			"metered_requests", "zero_cost_requests", "window_cost",
-			"previous_window_cost", "previous_zero_cost_requests",
-		}).AddRow(int64(0), int64(0), 0.0, 0.5, int64(0)))
+		}).AddRow(int64(120), int64(1), 6.0, 4.5, int64(0)))
 	mock.ExpectRollback()
 	mock.ExpectQuery(`FROM users`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
