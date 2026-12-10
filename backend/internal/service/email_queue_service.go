@@ -7,12 +7,17 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 )
 
 // Task type constants
 const (
 	TaskTypeVerifyCode    = "verify_code"
 	TaskTypePasswordReset = "password_reset"
+
+	// emailQueueTaskTimeout provides sufficient budget for multi-relay failover
+	// across Cloudflare + backup SMTP relays (each relay has 10s dial / 20s I/O).
+	emailQueueTaskTimeout = 60 * time.Second
 )
 
 // EmailTask 邮件发送任务
@@ -89,7 +94,7 @@ func (s *EmailQueueService) worker(id int) {
 
 // processTask 处理任务
 func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), emailQueueTaskTimeout)
 	defer cancel()
 	if task.SubsiteID > 0 && s.subsiteService != nil {
 		if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, task.SubsiteID); ok && tenant != nil {
@@ -97,18 +102,21 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 		}
 	}
 
+	maskedEmail := logredact.MaskEmail(task.Email)
+	domain := emailRecipientDomain(task.Email)
+
 	switch task.TaskType {
 	case TaskTypeVerifyCode:
 		if err := s.emailService.SendVerifyCode(ctx, task.Email, task.SiteName, task.Locale); err != nil {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code to %s: %v", workerID, task.Email, err)
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code to %s (domain=%s): %v", workerID, maskedEmail, domain, err)
 		} else {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent verify code to %s", workerID, task.Email)
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent verify code to %s (domain=%s)", workerID, maskedEmail, domain)
 		}
 	case TaskTypePasswordReset:
 		if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send password reset to %s: %v", workerID, task.Email, err)
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send password reset to %s (domain=%s): %v", workerID, maskedEmail, domain, err)
 		} else {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent password reset to %s", workerID, task.Email)
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent password reset to %s (domain=%s)", workerID, maskedEmail, domain)
 		}
 	default:
 		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d unknown task type: %s", workerID, task.TaskType)
@@ -132,7 +140,7 @@ func (s *EmailQueueService) EnqueueVerifyCodeWithSubsite(subsiteID int64, email,
 
 	select {
 	case s.taskChan <- task:
-		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued verify code task for %s", email)
+		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued verify code task for %s", logredact.MaskEmail(email))
 		return nil
 	default:
 		return fmt.Errorf("email queue is full")
@@ -157,7 +165,7 @@ func (s *EmailQueueService) EnqueuePasswordResetWithSubsite(subsiteID int64, ema
 
 	select {
 	case s.taskChan <- task:
-		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued password reset task for %s", email)
+		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued password reset task for %s", logredact.MaskEmail(email))
 		return nil
 	default:
 		return fmt.Errorf("email queue is full")

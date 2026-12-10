@@ -87,6 +87,52 @@ func (s *EmailCacheSuite) TestGetVerificationCode_JSONCorruption() {
 	require.False(s.T(), errors.Is(err, redis.Nil), "expected decoding error, not redis.Nil")
 }
 
+func (s *EmailCacheSuite) TestAppendTriedRelay_AtomicConditional() {
+	ec, ok := s.cache.(*emailCache)
+	require.True(s.T(), ok)
+
+	// Verification code: updates TriedRelayIDs, preserves Attempts and TTL, ignores mismatch/missing.
+	email := "atomic-code@example.com"
+	require.NoError(s.T(), s.cache.SetVerificationCode(s.ctx, email, &service.VerificationCodeData{
+		Code:      "123456",
+		Attempts:  2,
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(2 * time.Minute),
+	}, 2*time.Minute))
+
+	require.NoError(s.T(), ec.AppendVerificationCodeTriedRelay(s.ctx, email, "123456", "CF-Kedaya", 21))
+	require.NoError(s.T(), ec.AppendVerificationCodeTriedRelay(s.ctx, email, "000000", "wrong-code-relay", 21))
+	got, err := s.cache.GetVerificationCode(s.ctx, email)
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), 2, got.Attempts)
+	require.Equal(s.T(), []string{"cf-kedaya"}, got.TriedRelayIDs)
+	ttl, err := s.rdb.TTL(s.ctx, verifyCodeKey(email)).Result()
+	require.NoError(s.T(), err)
+	s.AssertTTLWithin(ttl, 1*time.Second, 2*time.Minute)
+
+	// Deleted/consumed verification code must never be recreated.
+	require.NoError(s.T(), s.cache.DeleteVerificationCode(s.ctx, email))
+	require.NoError(s.T(), ec.AppendVerificationCodeTriedRelay(s.ctx, email, "123456", "mail2-new", 21))
+	_, err = s.cache.GetVerificationCode(s.ctx, email)
+	require.True(s.T(), errors.Is(err, redis.Nil))
+
+	// Password reset token: updates TriedRelayIDs while active, never recreates after deletion.
+	resetEmail := "atomic-reset@example.com"
+	require.NoError(s.T(), s.cache.SetPasswordResetToken(s.ctx, resetEmail, &service.PasswordResetTokenData{
+		Token:     "tok-1",
+		CreatedAt: time.Now(),
+	}, 2*time.Minute))
+	require.NoError(s.T(), ec.AppendPasswordResetTokenTriedRelay(s.ctx, resetEmail, "tok-1", "cf-kedaya", 21))
+	tokGot, err := s.cache.GetPasswordResetToken(s.ctx, resetEmail)
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), []string{"cf-kedaya"}, tokGot.TriedRelayIDs)
+
+	require.NoError(s.T(), s.cache.DeletePasswordResetToken(s.ctx, resetEmail))
+	require.NoError(s.T(), ec.AppendPasswordResetTokenTriedRelay(s.ctx, resetEmail, "tok-1", "mail2-new", 21))
+	_, err = s.cache.GetPasswordResetToken(s.ctx, resetEmail)
+	require.True(s.T(), errors.Is(err, redis.Nil))
+}
+
 func TestEmailCacheSuite(t *testing.T) {
 	suite.Run(t, new(EmailCacheSuite))
 }
