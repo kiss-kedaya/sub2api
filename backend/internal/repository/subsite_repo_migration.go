@@ -285,6 +285,12 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 		cursorID = bundle.LastCandidateID
 
 		for _, ev := range bundle.Evaluated {
+			// Cap the number of migrated users per batch; once reached, stop
+			// immediately so trailing candidates (eligible or not) stay untouched
+			// for subsequent batches rather than being falsely recorded as skipped.
+			if migratedCount >= executeLimit {
+				break
+			}
 			if !ev.Candidate.Eligible {
 				item, insErr := insertMigrationItemTx(ctx, tx, batch.ID, subsite.ID, ev, service.SubsiteUserMigrationItemStatusSkipped, ev.Candidate.ExclusionReason, nil, nil, now)
 				if insErr != nil {
@@ -293,12 +299,6 @@ func (r *subsiteRepository) ExecuteSubsiteUserMigrationAtomic(
 				items = append(items, item)
 				skippedCount++
 				continue
-			}
-
-			// Cap the number of migrated users per batch; excess eligible users stay untouched
-			// for subsequent batches rather than being falsely recorded as skipped.
-			if migratedCount >= executeLimit {
-				break
 			}
 
 			res, updErr := tx.ExecContext(ctx, `

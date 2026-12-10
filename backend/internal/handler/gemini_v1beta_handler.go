@@ -950,7 +950,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 			result.DetachRequestStrings()
 			if result.Usage.OutputTokens > 0 {
-				zerooutputdiag.Discard(c.Request.Context())
+				zerooutputdiag.DiscardBuffers(c.Request.Context())
 			}
 			payloadHash := precomputedRequestPayloadHash
 			if payloadHash == "" && len(body) > 0 {

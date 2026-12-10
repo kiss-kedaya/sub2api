@@ -269,22 +269,24 @@ describe('RegisterView invitation layout', () => {
     expect(wrapper.get('[data-testid="register-account-pane"]').attributes('data-pane-state')).toBe('idle')
   })
 
-  it('submits a non-whitelist email domain so the backend can enforce its registration quota', async () => {
+  it('submits a non-whitelist email domain when both email verification and domain quota are enabled', async () => {
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,
+      email_verify_enabled: true,
       turnstile_enabled: false,
       registration_email_suffix_whitelist: ['allowed.com'],
       registration_email_domain_quota_enabled: true
     })
+    sendVerifyCodeMock.mockResolvedValueOnce({ countdown: 60 })
 
     const wrapper = mountRegister()
     await flushPromises()
     await wrapper.get('#email').setValue('first@custom.example')
     await wrapper.get('#password').setValue('secret-123')
-    await wrapper.get('form').trigger('submit.prevent')
+    await clickStepAction(wrapper)
     await flushPromises()
 
-    expect(registerMock).toHaveBeenCalledWith(
+    expect(sendVerifyCodeMock).toHaveBeenCalledWith(
       expect.objectContaining({ email: 'first@custom.example' })
     )
     expect(showErrorMock).not.toHaveBeenCalled()
@@ -293,11 +295,12 @@ describe('RegisterView invitation layout', () => {
   it('shows the localized registration domain quota message returned by the backend', async () => {
     getPublicSettingsMock.mockResolvedValueOnce({
       ...publicSettings,
+      email_verify_enabled: true,
       turnstile_enabled: false,
       registration_email_suffix_whitelist: ['allowed.com'],
       registration_email_domain_quota_enabled: true
     })
-    registerMock.mockRejectedValueOnce({
+    sendVerifyCodeMock.mockRejectedValueOnce({
       reason: 'EMAIL_DOMAIN_REGISTRATION_LIMIT',
       message: 'raw backend message'
     })
@@ -306,12 +309,45 @@ describe('RegisterView invitation layout', () => {
     await flushPromises()
     await wrapper.get('#email').setValue('second@custom.example')
     await wrapper.get('#password').setValue('secret-123')
-    await wrapper.get('form').trigger('submit.prevent')
+    await clickStepAction(wrapper)
     await flushPromises()
 
     expect(showErrorMock).toHaveBeenCalledWith(
       '该邮箱域名无法注册新账户。请使用主流邮箱注册；如需使用企业邮箱，请联系客服添加域名白名单。'
     )
+  })
+
+  // Issue #1015: 关闭注册邮箱验证时禁用域名限量豁免，严格按白名单本地拦截非白名单后缀并放行白名单后缀。
+  it('rejects a non-whitelist email domain locally when email verification is disabled even if domain quota is enabled', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      email_verify_enabled: false,
+      turnstile_enabled: false,
+      registration_email_suffix_whitelist: ['allowed.com'],
+      registration_email_domain_quota_enabled: true
+    })
+
+    const wrapper = mountRegister()
+    await flushPromises()
+    await wrapper.get('#email').setValue('123@mmmmeodqwjdowcqw.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(registerMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('auth.emailSuffixNotAllowedWithAllowed')
+    expect(wrapper.get('#email').classes()).toContain('input-error')
+
+    // Whitelisted suffix is still allowed to register.
+    showErrorMock.mockReset()
+    await wrapper.get('#email').setValue('ok@allowed.com')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(registerMock).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'ok@allowed.com' })
+    )
+    expect(showErrorMock).not.toHaveBeenCalled()
   })
 
   // 域名限量注册开关默认关闭：恢复 PR5423 之前的客户端白名单预检，非白名单域名不发起注册请求。

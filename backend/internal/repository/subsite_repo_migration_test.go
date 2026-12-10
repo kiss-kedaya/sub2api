@@ -585,3 +585,76 @@ func TestSubsiteRepo_RollbackSubsiteUserMigrationAtomic_BlockedAndSuccess(t *tes
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestSubsiteRepo_ExecuteSubsiteUserMigrationAtomic_BreaksImmediatelyAtExecuteLimit(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	fixedNow := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
+	repo := &subsiteRepository{db: db, clock: func() time.Time { return fixedNow }}
+
+	mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.subsite_id = \$1 AND b\.idempotency_key = \$2`).
+		WithArgs(int64(7), "idem-limit-1").
+		WillReturnError(sql.ErrNoRows)
+
+	mock.ExpectBegin()
+
+	mock.ExpectQuery(`FROM subsites s.*WHERE s\.id = \$1 FOR SHARE OF s`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "owner_user_id", "status", "site_name", "max_markup_ratio", "owner_email",
+		}).AddRow(7, 900, "active", "Partner Sub", 3.0, "owner@example.com"))
+
+	mock.ExpectQuery(`FROM subsite_user_migration_batches b.*WHERE b\.subsite_id = \$1 AND b\.idempotency_key = \$2`).
+		WithArgs(int64(7), "idem-limit-1").
+		WillReturnError(sql.ErrNoRows)
+
+	mock.ExpectQuery(`INSERT INTO subsite_user_migration_batches`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(56, fixedNow))
+
+	// Returns [101 (eligible), 102 (ineligible), 103 (ineligible)].
+	mockPreviewOrExecEvaluationQueries(mock, 7, 900, true)
+
+	// Limit=1: migrates user 101, then MUST break immediately without recording 102/103 as skipped.
+	mock.ExpectExec(`UPDATE users\s+SET subsite_id = \$1,\s+subsite_bound_at = \$2,\s+subsite_pre_migration_balance = GREATEST\(balance, 0\)`).
+		WithArgs(int64(7), fixedNow, int64(101)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectQuery(`INSERT INTO subsite_user_migration_items`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(1, fixedNow))
+
+	mock.ExpectExec(`UPDATE subsite_user_migration_batches\s+SET matched_count = \$1`).
+		WithArgs(1, 1, 0, int64(56)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectExec(regexp.QuoteMeta("SAVEPOINT usage_subsite_hourly_invalidate")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO usage_subsite_hourly_invalidations`).
+		WithArgs(pq.Array([]int64{7})).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta("RELEASE SAVEPOINT usage_subsite_hourly_invalidate")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	mock.ExpectExec(`INSERT INTO subsite_audit_logs`).
+		WithArgs(int64(7), int64(1), "admin.subsite.user_migration.execute", "migration_batch", "56", sqlmock.AnyArg(), "127.0.0.1").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	mock.ExpectCommit()
+
+	detail, err := repo.ExecuteSubsiteUserMigrationAtomic(context.Background(), 7, 1, service.SubsiteUserMigrationExecuteInput{
+		SubsiteUserMigrationFilterInput: service.SubsiteUserMigrationFilterInput{
+			SourceType:       service.SubsiteUserMigrationSourceInviterDirect,
+			CustomRatePolicy: service.SubsiteUserMigrationRatePolicyDrop,
+			Limit:            1,
+		},
+		IdempotencyKey: "idem-limit-1",
+		ClientIP:       "127.0.0.1",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, detail.Batch.MigratedCount)
+	require.Equal(t, 0, detail.Batch.SkippedCount, "trailing ineligible users after executeLimit must NOT be recorded as skipped")
+	require.Len(t, detail.Items, 1)
+	require.Equal(t, int64(101), detail.Items[0].UserID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

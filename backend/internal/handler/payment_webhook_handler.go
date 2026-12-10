@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -174,12 +175,29 @@ func (h *PaymentWebhookHandler) handleNotify(c *gin.Context, providerKey string)
 			writeSuccessResponse(c, resolvedProviderKey)
 			return
 		}
+		// Terminal subsite drift block: user migrated across main/subsite after
+		// order creation, so fulfillment is permanently blocked until admin review.
+		// Ack with 2xx so upstream payment gateways stop 24-72h webhook retry storms.
+		if isWebhookTerminalAckError(err) {
+			slog.Warn("[Payment Webhook] order fulfillment blocked by subsite drift, acking to stop retries",
+				"provider", resolvedProviderKey,
+				"order_id", notification.OrderID,
+				"tradeNo", notification.TradeNo,
+				"error", err,
+			)
+			writeSuccessResponse(c, resolvedProviderKey)
+			return
+		}
 		slog.Error("[Payment Webhook] handle notification failed", "provider", resolvedProviderKey, "error", err)
 		c.String(http.StatusInternalServerError, "handle failed")
 		return
 	}
 
 	writeSuccessResponse(c, resolvedProviderKey)
+}
+
+func isWebhookTerminalAckError(err error) bool {
+	return infraerrors.Reason(err) == "ORDER_SUBSITE_DRIFT_BLOCKED"
 }
 
 // extractOutTradeNo parses the webhook body to find the out_trade_no.

@@ -795,7 +795,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 				partial.DetachRequestStrings()
 				if partial.Usage.OutputTokens > 0 {
-					zerooutputdiag.Discard(c.Request.Context())
+					zerooutputdiag.DiscardBuffers(c.Request.Context())
 				}
 				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 					if recordErr := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
@@ -1323,7 +1323,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// result 里的模型名等字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 				result.DetachRequestStrings()
 				if result.Usage.OutputTokens > 0 {
-					zerooutputdiag.Discard(c.Request.Context())
+					zerooutputdiag.DiscardBuffers(c.Request.Context())
 				}
 				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 					if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{

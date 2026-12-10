@@ -474,7 +474,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// diagnostics, and skip persisting a normal usage_logs / rollup entry so failed
 	// requests never overcharge users or mimic zero-cost billing leaks (issue #802).
 	zoSnap := resolveZeroOutputSnapshot(ctx)
-	nonBillableUpstreamError := (result.NonBillableUpstreamError || (zoSnap != nil && zoSnap.UpstreamStatus >= 400 && !result.PolicyRefusalBilled && !result.Usage.Refusal && !input.CyberBlocked)) && result.ForcedBillingCost <= 0
+	zoStatusMatchesAttempt := zoSnap != nil && !result.OpenAIWSMode && (zoSnap.AccountID == 0 || zoSnap.AccountID == account.ID)
+	nonBillableUpstreamError := (result.NonBillableUpstreamError || (zoStatusMatchesAttempt && zoSnap.UpstreamStatus >= 400 && !result.PolicyRefusalBilled && !result.Usage.Refusal && !input.CyberBlocked)) && result.ForcedBillingCost <= 0
 	if nonBillableUpstreamError {
 		billingMode := string(BillingModeToken)
 		if cost != nil && strings.TrimSpace(cost.BillingMode) != "" {
@@ -851,7 +852,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		Decision:            zoDecision,
 		ClientDisconnect:    result.ClientDisconnect,
 		IncompleteStream:    result.IncompleteStream,
-		TokensEstimated:     result.Usage.CacheReadEstimated || ((result.ClientDisconnect || result.IncompleteStream) && usageLog.InputTokens > 0 && (zoSnap == nil || len(zoSnap.RawUsageJSON) == 0)),
+		TokensEstimated:     result.Usage.CacheReadEstimated || ((result.ClientDisconnect || result.IncompleteStream) && usageLog.InputTokens > 0 && (zoSnap == nil || (!zoSnap.HasRawUsage && len(zoSnap.RawUsageJSON) == 0))),
 		ClaudeRefusal:       result.Usage.Refusal,
 		PolicyRefusalBilled: result.PolicyRefusalBilled,
 		CyberBlocked:        input.CyberBlocked,

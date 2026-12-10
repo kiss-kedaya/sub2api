@@ -76,6 +76,7 @@ type relayKeepaliveCtxKey struct{}
 // Snapshot is an immutable, redacted, bounded upstream response capture ready
 // to be carried across async usage workers without pinning request buffers.
 type Snapshot struct {
+	AccountID             int64
 	RequestWritten        bool
 	UpstreamStatus        int
 	UpstreamRequestID     string
@@ -93,6 +94,7 @@ type Snapshot struct {
 	UpstreamProgress      string
 	DeliveredContentBytes int64
 	StopReason            string
+	HasRawUsage           bool
 	RawUsageJSON          json.RawMessage
 	VendorFingerprint     string
 	AcceptedEventTypes    []string
@@ -220,12 +222,40 @@ func CaptureFrom(ctx context.Context) *Capture {
 	return c
 }
 
-// Discard releases any buffered upstream response bytes on the request capture.
-// Call this as soon as a request produces output_tokens > 0 so normal traffic
-// never retains capture buffers in async usage queues.
+// Discard releases any buffered upstream response bytes on the request capture
+// and marks the capture discarded so subsequent Snapshot calls return nil.
 func Discard(ctx context.Context) {
 	if c := CaptureFrom(ctx); c != nil {
 		c.Discard()
+	}
+}
+
+// DiscardBuffers releases large buffered upstream payload slices (body head/tail,
+// raw headers, SSE line scratch, raw usage JSON) on the request capture while
+// preserving lightweight scalar metadata (AccountID, UpstreamStatus,
+// FailoverAttempts, StopReason, UpstreamProgress, HasRawUsage,
+// UpstreamRequestID, VendorFingerprint) so normal output_tokens > 0 traffic
+// still records usage_logs diagnostic columns without retaining body buffers.
+func DiscardBuffers(ctx context.Context) {
+	if c := CaptureFrom(ctx); c != nil {
+		c.DiscardBuffers()
+	}
+}
+
+// SetAttemptAccountID records the upstream account ID on the active capture attempt.
+func SetAttemptAccountID(ctx context.Context, accountID int64) {
+	if c := CaptureFrom(ctx); c != nil {
+		c.SetAttemptAccountID(accountID)
+	}
+}
+
+// ResetNonHTTPAttempt resets the active capture attempt when a request switches
+// to a non-HTTP transport (such as OpenAI WebSocket V2) after an earlier HTTP
+// attempt. Stale HTTP status/headers/body/request-ID are cleared while cumulative
+// failoverAttempts are preserved.
+func ResetNonHTTPAttempt(ctx context.Context, accountID int64) {
+	if c := CaptureFrom(ctx); c != nil {
+		c.ResetNonHTTPAttempt(accountID)
 	}
 }
 
@@ -260,6 +290,56 @@ func (c *Capture) Discard() {
 	c.mu.Unlock()
 }
 
+// DiscardBuffers releases large buffered slices on the active attempt while
+// keeping discarded=false and preserving lightweight scalar diagnostics.
+func (c *Capture) DiscardBuffers() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	latest := c.latest
+	c.mu.Unlock()
+	if latest != nil {
+		latest.discardBuffers()
+	}
+}
+
+// SetAttemptAccountID tags the current latest attempt with accountID.
+func (c *Capture) SetAttemptAccountID(accountID int64) {
+	if c == nil || accountID <= 0 {
+		return
+	}
+	c.mu.Lock()
+	latest := c.latest
+	c.mu.Unlock()
+	if latest != nil {
+		latest.SetAccountID(accountID)
+	}
+}
+
+// ResetNonHTTPAttempt replaces any prior attempt with a fresh non-HTTP attempt
+// tagged with accountID, clearing stale HTTP status/headers/body/request-ID
+// while advancing attemptCount so failoverAttempts stays accurate.
+func (c *Capture) ResetNonHTTPAttempt(accountID int64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.discarded {
+		c.mu.Unlock()
+		return
+	}
+	c.attemptCount++
+	if c.latest != nil {
+		c.latest.clearBuffers()
+	}
+	c.latest = &Attempt{
+		accountID:        accountID,
+		upstreamProgress: UpstreamProgressNone,
+	}
+	c.mu.Unlock()
+}
+
 // IsDiscarded reports whether Discard has already been called.
 func (c *Capture) IsDiscarded() bool {
 	if c == nil {
@@ -275,6 +355,7 @@ func (c *Capture) IsDiscarded() bool {
 type Attempt struct {
 	mu sync.Mutex
 
+	accountID         int64
 	requestWritten    bool
 	upstreamStatus    int
 	upstreamRequestID string
@@ -310,7 +391,18 @@ type Attempt struct {
 	acceptedEventTypes    []string
 	deliveredContentBytes int64
 	stopReason            string
+	hasRawUsage           bool
 	rawUsageJSON          []byte
+}
+
+// SetAccountID records the upstream account ID associated with this attempt.
+func (a *Attempt) SetAccountID(accountID int64) {
+	if a == nil || accountID <= 0 {
+		return
+	}
+	a.mu.Lock()
+	a.accountID = accountID
+	a.mu.Unlock()
 }
 
 // SetRelayKeepaliveEvents updates per-account custom relay keepalive SSE event
@@ -413,6 +505,33 @@ func (a *Attempt) clearBuffers() {
 	a.lineEscaped = false
 	a.rawUsageJSON = nil
 	a.acceptedEventTypes = nil
+	a.mu.Unlock()
+}
+
+func (a *Attempt) discardBuffers() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	// Flush any trailing SSE line and extract non-stream JSON metadata before
+	// dropping buffers so StopReason, HasRawUsage, UpstreamProgress, and
+	// SawTerminalEvent remain available for Snapshot().
+	a.flushLineLocked()
+	a.analyzeNonStreamJSONLocked()
+	if !a.sawTerminalEvent && a.bodyContainsTerminalSignalLocked() {
+		a.sawTerminalEvent = true
+	}
+	if len(a.rawUsageJSON) > 0 {
+		a.hasRawUsage = true
+	}
+	a.head = nil
+	a.tail = nil
+	a.headers = nil
+	a.lineScratch = nil
+	a.lineStartedJSON = false
+	a.lineInString = false
+	a.lineEscaped = false
+	a.rawUsageJSON = nil
 	a.mu.Unlock()
 }
 
@@ -865,6 +984,7 @@ func (a *Attempt) extractUsageFromJSONLocked(payload []byte) {
 		if res.Exists() && res.IsObject() && len(res.Raw) > 2 {
 			if cleaned := compactAndScrubUsageJSON(res.Raw); len(cleaned) > 0 {
 				a.rawUsageJSON = cleaned
+				a.hasRawUsage = true
 			}
 			return
 		}
@@ -1054,6 +1174,7 @@ func (a *Attempt) extractUsageFromTailSnippetLocked(tail []byte) {
 			if depth == 0 {
 				if cleaned := compactAndScrubUsageJSON(string(rest[:i+1])); len(cleaned) > 0 {
 					a.rawUsageJSON = cleaned
+					a.hasRawUsage = true
 				}
 				return
 			}
@@ -1117,6 +1238,7 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 	a.mu.Lock()
 	a.flushLineLocked()
 	a.analyzeNonStreamJSONLocked()
+	accountID := a.accountID
 	requestWritten := a.requestWritten || requestWrittenFallback || a.upstreamStatus > 0
 	upstreamStatus := a.upstreamStatus
 	upstreamReqID := a.upstreamRequestID
@@ -1140,6 +1262,7 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 		upstreamProgress = UpstreamProgressDelivered
 	}
 	stopReason := a.stopReason
+	hasRawUsage := a.hasRawUsage || len(a.rawUsageJSON) > 0
 	var rawUsageCopy json.RawMessage
 	if len(a.rawUsageJSON) > 0 {
 		rawUsageCopy = make(json.RawMessage, len(a.rawUsageJSON))
@@ -1154,6 +1277,7 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 	a.mu.Unlock()
 
 	return &Snapshot{
+		AccountID:             accountID,
 		RequestWritten:        requestWritten,
 		UpstreamStatus:        upstreamStatus,
 		UpstreamRequestID:     truncateUTF8(ScrubSensitiveTokens(upstreamReqID), 128),
@@ -1171,6 +1295,7 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 		UpstreamProgress:      upstreamProgress,
 		DeliveredContentBytes: deliveredContentBytes,
 		StopReason:            truncateUTF8(SanitizePGText(strings.TrimSpace(stopReason)), MaxStopReasonBytes),
+		HasRawUsage:           hasRawUsage,
 		RawUsageJSON:          rawUsageCopy,
 		VendorFingerprint:     truncateUTF8(SanitizePGText(strings.TrimSpace(vendorFingerprint)), MaxVendorFingerprintBytes),
 		AcceptedEventTypes:    acceptedCopy,

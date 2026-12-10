@@ -508,6 +508,48 @@ func TestAuthService_SendVerifyCodeAsync_FailsFastWhenEmailNotConfiguredWithoutE
 	require.ErrorIs(t, errFresh, ErrEmailNotConfigured)
 }
 
+func TestAuthService_SendVerifyCodeAsync_AllowsPureCloudflareWithoutPrimarySMTP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"errors":[],"result":{"message_id":"<ok@example.test>","delivered":["fresh@example.com"],"queued":[],"permanent_bounces":[],"suppressed_recipients":[]}}`))
+	}))
+	defer srv.Close()
+	withCloudflareTestEnv(t, srv.URL)
+
+	relaysJSON, err := json.Marshal([]SMTPRelayConfig{
+		{
+			ID:        "cf-auth-only",
+			Name:      "CF Auth Only",
+			Provider:  EmailRelayProviderCloudflare,
+			AccountID: "0123456789abcdef0123456789abcdef",
+			Enabled:   true,
+			Priority:  0,
+			Weight:    1,
+			Password:  "cf-test-token-preflight",
+			From:      "noreply@example.test",
+		},
+	})
+	require.NoError(t, err)
+
+	settingRepo := &countingSMTPSettingRepo{values: map[string]string{
+		SettingKeyRegistrationEnabled: "true",
+		SettingKeyEmailVerifyEnabled:  "true",
+		SettingKeySMTPRelays:          string(relaysJSON),
+	}}
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	emailSvc := NewEmailService(settingRepo, newInMemoryVerifyEmailCache())
+	queueSvc := NewEmailQueueService(emailSvc, 1)
+	defer queueSvc.Stop()
+
+	userRepo := &subsiteEmailTestUserRepo{usersByEmail: map[string]*User{}}
+	authSvc := NewAuthService(nil, userRepo, nil, nil, &config.Config{}, settingSvc, emailSvc, nil, queueSvc, nil, nil, nil, nil)
+
+	res, err := authSvc.SendVerifyCodeAsync(context.Background(), "fresh@example.com")
+	require.NoError(t, err, "pure Cloudflare email delivery without primary SMTP must pass SendVerifyCodeAsync preflight")
+	require.NotNil(t, res)
+	require.Equal(t, 60, res.Countdown)
+}
+
 func TestEmailService_TriedRelayHistory_NeverResurrectsConsumedCredentialsAndPreservesAttempts(t *testing.T) {
 	cache := newInMemoryVerifyEmailCache()
 	svc := NewEmailService(&countingSMTPSettingRepo{}, cache)
