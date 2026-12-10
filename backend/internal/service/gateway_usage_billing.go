@@ -1498,10 +1498,13 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// Cache TTL Override: 确保计费时 token 分类与账号设置一致。
 	// 优先级：密钥 > 账号 > 全局（见 resolveCacheTTLUsageOverrideTarget）。
 	cacheTTLOverridden := false
+	effectiveCacheTTLHint := cacheCreationTTLHintForAPIKey(apiKey)
 	if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, apiKey, account); ok {
+		effectiveCacheTTLHint = overrideTarget
 		applyCacheTTLOverride(&result.Usage, overrideTarget)
 		cacheTTLOverridden = (result.Usage.CacheCreation5mTokens + result.Usage.CacheCreation1hTokens) > 0
 	}
+	reconcileClaudeIterationsCacheCreationTTL(&result.Usage, effectiveCacheTTLHint)
 
 	// 获取费率倍数（优先级：用户专属 > 分组默认 > 系统默认）
 	multiplier := 1.0
@@ -1716,7 +1719,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
-			resolveClaudeUsageBillingTokens(result.Usage, cacheCreationTTLHintForAPIKey(apiKey)),
+			resolveClaudeUsageBillingTokens(result.Usage, effectiveCacheTTLHint),
 			preWaiveTotalCost, pricingAt,
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
@@ -2512,8 +2515,24 @@ func (s *GatewayService) calculateImageCost(
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
+func reconcileClaudeIterationsCacheCreationTTL(usage *ClaudeUsage, ttlHint string) {
+	if usage == nil || !usage.CacheCreationRecoveredFromIterations {
+		return
+	}
+	if (usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0) &&
+		usage.CacheCreation5mTokens+usage.CacheCreation1hTokens < usage.CacheCreationInputTokens {
+		remainder := usage.CacheCreationInputTokens - (usage.CacheCreation5mTokens + usage.CacheCreation1hTokens)
+		if ttlHint == cacheTTLTarget1h {
+			usage.CacheCreation1hTokens += remainder
+		} else {
+			usage.CacheCreation5mTokens += remainder
+		}
+	}
+}
+
 func resolveClaudeUsageBillingTokens(usage ClaudeUsage, ttlHint string) UsageTokens {
-	tokens := UsageTokens{
+	reconcileClaudeIterationsCacheCreationTTL(&usage, ttlHint)
+	return UsageTokens{
 		InputTokens:           usage.InputTokens,
 		OutputTokens:          usage.OutputTokens,
 		CacheCreationTokens:   usage.CacheCreationInputTokens,
@@ -2523,17 +2542,6 @@ func resolveClaudeUsageBillingTokens(usage ClaudeUsage, ttlHint string) UsageTok
 		ImageOutputTokens:     usage.ImageOutputTokens,
 		CacheReadEstimated:    usage.CacheReadEstimated,
 	}
-	if usage.CacheCreationRecoveredFromIterations &&
-		(tokens.CacheCreation5mTokens > 0 || tokens.CacheCreation1hTokens > 0) &&
-		tokens.CacheCreation5mTokens+tokens.CacheCreation1hTokens < tokens.CacheCreationTokens {
-		remainder := tokens.CacheCreationTokens - (tokens.CacheCreation5mTokens + tokens.CacheCreation1hTokens)
-		if ttlHint == cacheTTLTarget1h {
-			tokens.CacheCreation1hTokens += remainder
-		} else {
-			tokens.CacheCreation5mTokens += remainder
-		}
-	}
-	return tokens
 }
 
 // calculateTokenCost 计算 Token 计费：路径选择（分组/渠道定价 → 内置定价）

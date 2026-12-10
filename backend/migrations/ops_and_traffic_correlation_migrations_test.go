@@ -20,16 +20,16 @@ func TestOpsAndTrafficCorrelationMigrations(t *testing.T) {
 		whereCheck string
 	}{
 		{
-			file:       "455_ops_error_logs_upstream_request_id.sql",
-			indexFile:  "456_ops_error_logs_upstream_request_id_index_notx.sql",
+			file:       "458_ops_error_logs_upstream_request_id.sql",
+			indexFile:  "459_ops_error_logs_upstream_request_id_index_notx.sql",
 			table:      "ops_error_logs",
 			column:     "upstream_request_id VARCHAR(128)",
 			indexName:  "idx_ops_error_logs_upstream_request_id",
 			whereCheck: "WHERE upstream_request_id IS NOT NULL",
 		},
 		{
-			file:       "460_user_traffic_events_client_request_id.sql",
-			indexFile:  "461_user_traffic_events_client_request_id_index_notx.sql",
+			file:       "463_user_traffic_events_client_request_id.sql",
+			indexFile:  "464_user_traffic_events_client_request_id_index_notx.sql",
 			table:      "user_traffic_events",
 			column:     "client_request_id VARCHAR(128)",
 			indexName:  "idx_user_traffic_events_client_request_id",

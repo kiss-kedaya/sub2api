@@ -667,6 +667,8 @@ func mergeAnthropicUsageIterations(usageNode gjson.Result, usage *ClaudeUsage) {
 	if sumCC > usage.CacheCreationInputTokens {
 		usage.CacheCreationInputTokens = sumCC
 		usage.CacheCreationRecoveredFromIterations = true
+	} else if sumCC > 0 && sumCC == usage.CacheCreationInputTokens && sumCC5m+sumCC1h < sumCC {
+		usage.CacheCreationRecoveredFromIterations = true
 	}
 	if sumCR > usage.CacheReadInputTokens {
 		usage.CacheReadInputTokens = sumCR
@@ -747,6 +749,8 @@ func mergeAnthropicUsageIterationsFromMap(usageObj map[string]any, patch *sseUsa
 	if sumCC > patch.cacheCreationInputTokens {
 		patch.cacheCreationInputTokens = sumCC
 		patch.hasCacheCreationInput = true
+		patch.cacheCreationRecoveredFromIterations = true
+	} else if sumCC > 0 && sumCC == patch.cacheCreationInputTokens && sumCC5m+sumCC1h < sumCC {
 		patch.cacheCreationRecoveredFromIterations = true
 	}
 	if sumCR > patch.cacheReadInputTokens {

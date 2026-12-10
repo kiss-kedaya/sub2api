@@ -312,6 +312,17 @@ func TestCodeRabbitFixes_IterationsTTL_ReasoningDedup_RefusalPreservation(t *tes
 		require.Equal(t, 400, usage.CacheCreation1hTokens)
 		costFull1h := bs.computeCacheCreationCostWithCacheTTL(pricing, resolveClaudeUsageBillingTokens(*usage, ""), 1.0, 1.0, "")
 		require.InDelta(t, 800.0, costFull1h, 1e-9)
+
+		// Equal aggregate (top=400, 1h=100, iterations total=400 without TTL details) still marks recovered and honors 1h override.
+		eqUsage := &ClaudeUsage{
+			CacheCreationInputTokens: 400,
+			CacheCreation1hTokens:    100,
+		}
+		mergeAnthropicUsageIterations(gjson.Parse(`{"cache_creation_input_tokens":400,"iterations":[{"cache_creation_input_tokens":400}]}`), eqUsage)
+		require.True(t, eqUsage.CacheCreationRecoveredFromIterations)
+		tok1h := resolveClaudeUsageBillingTokens(*eqUsage, cacheTTLTarget1h)
+		require.Equal(t, 400, tok1h.CacheCreation1hTokens)
+		require.Equal(t, 0, tok1h.CacheCreation5mTokens)
 	})
 
 	t.Run("chat non-stream output estimator counts equivalent reasoning aliases only once", func(t *testing.T) {
