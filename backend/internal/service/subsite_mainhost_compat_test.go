@@ -470,3 +470,82 @@ func TestP0_6_PaymentReturnURLPreservesMainHostOrigin(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "https://sub7.example.test/payment/result", u4)
 }
+
+type txAwareSubsiteIDStubRepo struct {
+	*m3StubSubsiteRepo
+	inTxSubsiteID map[int64]*int64
+}
+
+func (r *txAwareSubsiteIDStubRepo) GetUserSubsiteID(ctx context.Context, userID int64) (*int64, error) {
+	if dbent.TxFromContext(ctx) != nil {
+		if sid, ok := r.inTxSubsiteID[userID]; ok {
+			return cloneInt64Pointer(sid), nil
+		}
+	}
+	return r.m3StubSubsiteRepo.GetUserSubsiteID(ctx, userID)
+}
+
+func TestSubsiteService_GetUserSubsiteIDCached_TxBypassDoesNotPolluteSharedCache(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+
+	dsn := fmt.Sprintf("file:tx_cache_bypass_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano())
+	sqlDB, err := sql.Open("sqlite", dsn)
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	_, err = sqlDB.Exec("PRAGMA foreign_keys = ON")
+	require.NoError(t, err)
+	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, sqlDB))))
+	t.Cleanup(func() { _ = entClient.Close() })
+
+	repo := &txAwareSubsiteIDStubRepo{
+		m3StubSubsiteRepo: &m3StubSubsiteRepo{
+			userSubsite: map[int64]*int64{},
+		},
+		inTxSubsiteID: map[int64]*int64{
+			501: &subID,
+			502: &subID,
+		},
+	}
+	subSvc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+
+	// Prime shared negative cache (nil) for user 502 before transaction begins.
+	pre, err := subSvc.GetUserSubsiteIDCached(ctx, 502)
+	require.NoError(t, err)
+	require.Nil(t, pre)
+	_, hitBeforeTx := subSvc.getCachedUserSubsiteIDOnly(502)
+	require.True(t, hitBeforeTx)
+
+	tx, err := entClient.Tx(ctx)
+	require.NoError(t, err)
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	// 1. Inside tx, uncommitted positive binding for 501 is visible AND must NOT populate shared cache.
+	got501, err := subSvc.GetUserSubsiteIDCached(txCtx, 501)
+	require.NoError(t, err)
+	require.NotNil(t, got501)
+	require.Equal(t, subID, *got501)
+	_, hit501 := subSvc.getCachedUserSubsiteIDOnly(501)
+	require.False(t, hit501, "in-tx GetUserSubsiteIDCached must NEVER write uncommitted state into shared userSubsiteIDCache")
+
+	// 2. Inside tx, stale pre-tx negative cache for 502 is bypassed so uncommitted binding is visible.
+	got502, err := subSvc.GetUserSubsiteIDCached(txCtx, 502)
+	require.NoError(t, err)
+	require.NotNil(t, got502)
+	require.Equal(t, subID, *got502)
+	require.NoError(t, tx.Rollback())
+
+	// 3. After rollback, non-tx read for 501 still sees committed nil (zero uncommitted cache leak).
+	after501, err := subSvc.GetUserSubsiteIDCached(ctx, 501)
+	require.NoError(t, err)
+	require.Nil(t, after501)
+
+	// 4. Simulate commit + post-commit invalidation for 502: stale negative cache is evicted and committed binding is seen.
+	repo.userSubsite[502] = &subID
+	subSvc.InvalidateUserSubsiteCache(502)
+	after502, err := subSvc.GetUserSubsiteIDCached(ctx, 502)
+	require.NoError(t, err)
+	require.NotNil(t, after502)
+	require.Equal(t, subID, *after502)
+}

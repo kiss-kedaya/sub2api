@@ -326,6 +326,44 @@ func TestBindUserSubsiteIfEmpty_ReusesEntTxFromContext(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestSubsiteRepo_TxAware_GetUserSubsiteID_And_IncrementDailyNewUsers(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	day := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// Both GetUserSubsiteID and IncrementDailyNewUsers MUST execute on the caller's entTx
+	// (never touching r.db) so uncommitted subsite bindings are visible in-tx and daily
+	// new_users increments roll back atomically if the OAuth transaction aborts.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT subsite_id FROM users WHERE id = \$1 AND deleted_at IS NULL`).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(7)))
+	mock.ExpectExec(`(?s)INSERT INTO subsite_usage_daily \(subsite_id, bucket_date, new_users, updated_at\)`).
+		WithArgs(int64(7), "2026-12-10", int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectRollback()
+
+	entClient := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	tx, err := entClient.Tx(ctx)
+	require.NoError(t, err)
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	subRepo := NewSubsiteRepository(nil)
+	sid, err := subRepo.GetUserSubsiteID(txCtx, 42)
+	require.NoError(t, err)
+	require.NotNil(t, sid)
+	require.Equal(t, int64(7), *sid)
+
+	err = subRepo.IncrementDailyNewUsers(txCtx, 7, day, 1)
+	require.NoError(t, err)
+
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestSubsiteBoundAtUsageCutoff_RollupOverflowAndMidHourUserBreakdown(t *testing.T) {
 	useRollupTestTimezone(t, "UTC")
 	ctx := context.Background()

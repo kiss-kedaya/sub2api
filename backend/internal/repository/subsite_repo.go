@@ -3801,11 +3801,20 @@ func (r *subsiteRepository) UpsertUsageDailyDelta(ctx context.Context, delta ser
 }
 
 func (r *subsiteRepository) IncrementDailyNewUsers(ctx context.Context, subsiteID int64, day time.Time, delta int64) error {
-	if r == nil || r.db == nil || subsiteID <= 0 || delta == 0 {
+	if r == nil || subsiteID <= 0 || delta == 0 {
 		return nil
 	}
+	var exec subsiteSQLExecutor
+	if entTx := dbent.TxFromContext(ctx); entTx != nil {
+		exec = entTx
+	} else {
+		if r.db == nil {
+			return nil
+		}
+		exec = r.db
+	}
 	bucketDate := day.UTC().Format("2006-01-02")
-	_, err := r.db.ExecContext(ctx,
+	_, err := exec.ExecContext(ctx,
 		`INSERT INTO subsite_usage_daily (subsite_id, bucket_date, new_users, updated_at)
 		 VALUES ($1, $2::date, $3, NOW())
 		 ON CONFLICT (subsite_id, bucket_date) DO UPDATE SET
@@ -4057,16 +4066,39 @@ func bindUserSubsiteIfEmptyExec(ctx context.Context, tx subsiteSQLExecutor, user
 }
 
 func (r *subsiteRepository) GetUserSubsiteID(ctx context.Context, userID int64) (*int64, error) {
-	if r == nil || r.db == nil || userID <= 0 {
+	if r == nil || userID <= 0 {
 		return nil, nil
 	}
 	var sid sql.NullInt64
-	err := r.db.QueryRowContext(ctx, `SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`, userID).Scan(&sid)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	if entTx := dbent.TxFromContext(ctx); entTx != nil {
+		rows, err := entTx.QueryContext(ctx, `SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`, userID)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}
-		return nil, err
+		if err := rows.Scan(&sid); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		if r.db == nil {
+			return nil, nil
+		}
+		err := r.db.QueryRowContext(ctx, `SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`, userID).Scan(&sid)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
 	}
 	if !sid.Valid {
 		return nil, nil

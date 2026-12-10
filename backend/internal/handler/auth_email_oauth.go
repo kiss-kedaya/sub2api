@@ -824,6 +824,9 @@ func (h *AuthHandler) completeEmailOAuthRegistration(c *gin.Context, provider st
 		response.ErrorFrom(c, infraerrors.InternalServer("PENDING_AUTH_BIND_APPLY_FAILED", "failed to consume pending oauth session").WithCause(err))
 		return
 	}
+	if h.subsiteService != nil && user != nil && user.ID > 0 {
+		h.subsiteService.InvalidateUserSubsiteCache(user.ID)
+	}
 	h.authService.ApplyOAuthSignupPromoCode(c.Request.Context(), user.ID, pendingOAuthPromoCode(session))
 	if crossOriginHandoff {
 		if h.finishSubsiteHandoffAndConsume(c, session, user, strings.TrimSpace(session.ProviderType), tokenPair, clearCookies) {

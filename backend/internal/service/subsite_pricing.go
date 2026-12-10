@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/shopspring/decimal"
 )
 
@@ -282,6 +283,16 @@ func (s *SubsiteService) getCachedUserSubsiteIDOnly(userID int64) (*int64, bool)
 func (s *SubsiteService) GetUserSubsiteIDCached(ctx context.Context, userID int64) (*int64, error) {
 	if s == nil || s.repo == nil || userID <= 0 {
 		return nil, nil
+	}
+	// Inside an open Ent transaction, read directly via the tx so uncommitted bindings
+	// are visible and NEVER read/write the shared userSubsiteIDCache (prevents stale
+	// negative-cache hits and uncommitted cache pollution if the transaction rolls back).
+	if dbent.TxFromContext(ctx) != nil {
+		sid, err := s.repo.GetUserSubsiteID(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		return cloneInt64Pointer(sid), nil
 	}
 	if sid, hit := s.getCachedUserSubsiteIDOnly(userID); hit {
 		return sid, nil
