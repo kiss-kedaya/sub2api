@@ -2471,11 +2471,15 @@ func executeUpstreamRequestWithIdleConnRetry(client *http.Client, req *http.Requ
 // Observe the existing transport without buffering, replaying, changing its
 // status or owning cancellation used for billing by the caller.
 func observedUpstreamRequest(client *http.Client, req *http.Request) (result *http.Response, resultErr error) {
-	req, trace := requesttiming.StartAttempt(req, requestcapture.AccountFromContext(req.Context()), 0)
+	accountID := requestcapture.AccountFromContext(req.Context())
+	req, trace := requesttiming.StartAttempt(req, accountID, 0)
 	defer func() { trace.Response(result, resultErr) }()
 	req, zoAttempt := zerooutputdiag.StartAttempt(req)
+	if zoAttempt != nil && accountID > 0 {
+		zoAttempt.SetAccountID(accountID)
+	}
 	defer func() { zoAttempt.ObserveResponse(result, resultErr) }()
-	_, observe := requestcapture.FromContext(req.Context()).ObserveHTTPRequest(req, requestcapture.AccountFromContext(req.Context()))
+	_, observe := requestcapture.FromContext(req.Context()).ObserveHTTPRequest(req, accountID)
 	defer func() { observe(result, resultErr) }()
 	result, resultErr = servertiming.Do(client, req)
 	if result != nil {

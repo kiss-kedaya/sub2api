@@ -4201,7 +4201,7 @@
                       <UInput
                         v-model.number="form.zero_output_cancel_guard_ratio_threshold"
                         type="number"
-                        min="0"
+                        min="0.05"
                         max="1"
                         step="0.05"
                         data-testid="zero-output-cancel-guard-ratio-threshold"
@@ -10348,7 +10348,7 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       ),
       zero_output_cancel_guard_ratio_threshold: Math.min(
         1,
-        Math.max(0, Number.isFinite(Number(form.zero_output_cancel_guard_ratio_threshold))
+        Math.max(0.05, Number.isFinite(Number(form.zero_output_cancel_guard_ratio_threshold))
           ? Number(form.zero_output_cancel_guard_ratio_threshold)
           : 0.6),
       ),

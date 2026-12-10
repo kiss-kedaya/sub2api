@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -135,6 +136,25 @@ func TestUnknownOrderWebhookAcksWithSuccess(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code,
 		"Stripe requires 2xx to stop retrying; anything else restarts the retry loop")
 	require.Empty(t, w.Body.String(), "Stripe expects an empty body on the ack path")
+}
+
+func TestSubsiteDriftBlockedWebhookAcksWithSuccess(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	driftErr := infraerrors.Conflict("ORDER_SUBSITE_DRIFT_BLOCKED", "order subsite drift blocked")
+	require.True(t, isWebhookTerminalAckError(driftErr), "direct ORDER_SUBSITE_DRIFT_BLOCKED must ack with 2xx")
+	require.True(t, isWebhookTerminalAckError(fmt.Errorf("fulfill order: %w", driftErr)), "wrapped ORDER_SUBSITE_DRIFT_BLOCKED must ack with 2xx")
+
+	// Transient DB failures and unrelated 409 conflicts must NOT be silently acked.
+	require.False(t, isWebhookTerminalAckError(errors.New("db timeout")))
+	require.False(t, isWebhookTerminalAckError(infraerrors.Conflict("OTHER_CONFLICT", "other")))
+
+	for _, providerKey := range []string{payment.TypeStripe, payment.TypeAlipay, payment.TypeWxpay} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		writeSuccessResponse(c, providerKey)
+		require.Equal(t, http.StatusOK, w.Code, "provider=%s must receive 2xx ACK to stop retry storms", providerKey)
+	}
 }
 
 func TestWebhookConstants(t *testing.T) {

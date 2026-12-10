@@ -207,6 +207,7 @@ func TestRegisterOAuthEmailAccount_NonWhitelistDomainLimit(t *testing.T) {
 		&refreshTokenCacheStub{},
 		map[string]string{
 			SettingKeyRegistrationEnabled:                 "true",
+			SettingKeyEmailVerifyEnabled:                  "true",
 			SettingKeyRegistrationEmailSuffixWhitelist:    `["@example.com"]`,
 			SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
 		},
@@ -238,6 +239,7 @@ func TestRegisterVerifiedOAuthEmailAccount_NonWhitelistDomainLimit(t *testing.T)
 		&refreshTokenCacheStub{},
 		map[string]string{
 			SettingKeyRegistrationEnabled:                 "true",
+			SettingKeyEmailVerifyEnabled:                  "true",
 			SettingKeyRegistrationEmailSuffixWhitelist:    `["@example.com"]`,
 			SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
 		},
@@ -264,6 +266,7 @@ func TestSendPendingOAuthVerifyCode_NonWhitelistDomainLimit(t *testing.T) {
 		nil,
 		map[string]string{
 			SettingKeyRegistrationEnabled:                 "true",
+			SettingKeyEmailVerifyEnabled:                  "true",
 			SettingKeyRegistrationEmailSuffixWhitelist:    `["@example.com"]`,
 			SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
 		},

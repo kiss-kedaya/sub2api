@@ -1253,10 +1253,10 @@ function validateForm(scope: 'account' | 'full' = 'full'): boolean {
     errors.email = t('auth.emailFormatInvalid')
     isValid = false
   } else if (
-    !emailDomainQuotaEnabled.value &&
+    (!emailDomainQuotaEnabled.value || !emailVerifyEnabled.value) &&
     !isRegistrationEmailSuffixAllowed(formData.email, registrationEmailSuffixWhitelist.value)
   ) {
-    // 域名限量注册关闭时保持严格白名单预检；开启时交给后端按域名额度判定
+    // 域名限量注册关闭或注册邮箱验证关闭时保持严格白名单预检；两者同时开启时交给后端按域名额度判定
     errors.email = buildEmailSuffixNotAllowedMessage()
     isValid = false
   }

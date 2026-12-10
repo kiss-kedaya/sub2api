@@ -1658,3 +1658,138 @@ func TestZeroOutputDiagnostic_CapturesCyberBlockedAndZeroTokenRefusal(t *testing
 		})
 	}
 }
+
+func TestOpenAIGatewayRecordUsage_HTTP502FailoverToWSV2ZeroOutputDoesNotZeroBilling(t *testing.T) {
+	runCase := func(t *testing.T, ctx context.Context, openAIWSMode bool, accountID int64) *UsageLog {
+		t.Helper()
+		usageRepo := &zeroOutputWaiveUsageRepoStub{
+			openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
+			assignedID:                   77050,
+		}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(
+			usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil,
+		)
+		svc.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(750)
+		require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:    "req-ws-failover-billable",
+				Model:        "gpt-5.1",
+				Stream:       true,
+				OpenAIWSMode: openAIWSMode,
+				SearchCount:  1,
+				Usage: OpenAIUsage{
+					InputTokens:              1000,
+					OutputTokens:             0,
+					CacheCreationInputTokens: 200,
+				},
+			},
+			APIKey:  &APIKey{ID: 750, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.0}},
+			User:    &User{ID: 750},
+			Account: &Account{ID: accountID, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		}))
+		return usageRepo.lastLog
+	}
+
+	t.Run("reset_non_http_attempt_on_ws_v2_preserves_failover_and_bills", func(t *testing.T) {
+		cap := zerooutputdiag.NewCapture()
+		reqCtx := zerooutputdiag.WithCapture(context.Background(), cap)
+		req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, "https://upstream.example/v1/responses", nil)
+		_, a1 := zerooutputdiag.StartAttempt(req)
+		a1.SetAccountID(1)
+		a1.ObserveResponse(&http.Response{
+			StatusCode: http.StatusBadGateway,
+			Body:       io.NopCloser(strings.NewReader(`{"error":"bad gateway"}`)),
+		}, nil)
+
+		zerooutputdiag.ResetNonHTTPAttempt(reqCtx, 2)
+		ctx := zerooutputdiag.WithSnapshot(context.Background(), cap.Snapshot(64, true))
+
+		log := runCase(t, ctx, true, 2)
+		require.NotNil(t, log, "WS V2 success after HTTP 502 failover must record usage log")
+		require.Positive(t, log.ActualCost, "WS V2 success must NOT be zeroed as nonBillableUpstreamError")
+		require.NotNil(t, log.FailoverAttempts)
+		require.Equal(t, int16(1), *log.FailoverAttempts)
+	})
+
+	t.Run("defense_in_depth_ws_mode_and_account_mismatch_guards", func(t *testing.T) {
+		staleSnap := &zerooutputdiag.Snapshot{
+			AccountID:      1,
+			UpstreamStatus: http.StatusBadGateway,
+			RequestWritten: true,
+		}
+		// Guard 1: OpenAIWSMode=true ignores stale HTTP >= 400 status even if AccountID matches.
+		wsLog := runCase(t, zerooutputdiag.WithSnapshot(context.Background(), staleSnap), true, 1)
+		require.NotNil(t, wsLog)
+		require.Positive(t, wsLog.ActualCost)
+
+		// Guard 2: AccountID mismatch (snapshot from Account 1, billing on Account 2) ignores stale status.
+		acctLog := runCase(t, zerooutputdiag.WithSnapshot(context.Background(), staleSnap), false, 2)
+		require.NotNil(t, acctLog)
+		require.Positive(t, acctLog.ActualCost)
+	})
+}
+
+func TestOpenAIGatewayRecordUsage_DiscardBuffersPreservesDiagColsWithoutFalseTokensEstimated(t *testing.T) {
+	cap := zerooutputdiag.NewCapture()
+	reqCtx := zerooutputdiag.WithCapture(context.Background(), cap)
+	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, "https://upstream.example/v1/responses", nil)
+	_, attempt := zerooutputdiag.StartAttempt(req)
+	attempt.SetAccountID(760)
+	sse := strings.Join([]string{
+		`event: response.output_text.delta`,
+		`data: {"type":"response.output_text.delta","delta":"hello"}`,
+		``,
+		`event: response.incomplete`,
+		`data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":500,"output_tokens":12}}}`,
+		``,
+	}, "\n")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"X-Request-Id": []string{"req_norm_1"}},
+		Body:       io.NopCloser(strings.NewReader(sse)),
+	}
+	attempt.ObserveResponse(resp, nil)
+	_, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	// Handler calls DiscardBuffers on OutputTokens > 0 before submitting async usage task.
+	zerooutputdiag.DiscardBuffers(reqCtx)
+	snap := cap.Snapshot(128, true)
+	require.NotNil(t, snap)
+	require.Empty(t, snap.UpstreamBody)
+	require.Empty(t, snap.RawUsageJSON)
+	require.True(t, snap.HasRawUsage)
+
+	usageRepo := &zeroOutputWaiveUsageRepoStub{
+		openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
+		assignedID:                   77060,
+	}
+	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+	svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(
+		usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil,
+	)
+	svc.billingService = newZeroOutputWaiveBillingService()
+	groupID := int64(760)
+	require.NoError(t, svc.RecordUsage(zerooutputdiag.WithSnapshot(context.Background(), snap), &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:        "req-norm-discard-buffers",
+			Model:            "gpt-5.1",
+			Stream:           true,
+			IncompleteStream: true,
+			Usage:            OpenAIUsage{InputTokens: 500, OutputTokens: 12},
+		},
+		APIKey:  &APIKey{ID: 760, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.0}},
+		User:    &User{ID: 760},
+		Account: &Account{ID: 760, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+	}))
+
+	require.NotNil(t, usageRepo.lastLog)
+	require.NotNil(t, usageRepo.lastLog.UpstreamStatusCode)
+	require.Equal(t, int16(200), *usageRepo.lastLog.UpstreamStatusCode)
+	require.NotNil(t, usageRepo.lastLog.StopReason)
+	require.Equal(t, "response.incomplete", *usageRepo.lastLog.StopReason)
+	require.NotZero(t, usageRepo.lastLog.DiagFlags&DiagFlagUpstreamAccepted)
+	require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagTokensEstimated, "real upstream usage JSON seen before DiscardBuffers must NOT set DiagFlagTokensEstimated")
+}

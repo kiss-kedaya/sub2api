@@ -320,3 +320,46 @@ func TestRedeemService_SubsiteCodeRejectsWhenLiveUserSubsiteChangedInTx(t *testi
 	require.Empty(t, redeemRepo.useCalls, "redeem code must NOT be consumed when live subsite check fails")
 	require.Equal(t, StatusUnused, redeemCode.Status, "redeem code must remain unused")
 }
+
+func TestRedeemService_MainSiteCodeRejectsWhenLiveUserMigratedToSubsiteInTx(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	// Live DB user has already been migrated to subsite 77, while stale userRepo cache
+	// still reports SubsiteID = nil (concurrent race with admin bulk migration).
+	subID := int64(77)
+	user, err := client.User.Create().
+		SetEmail("main-redeem-race@example.com").
+		SetPasswordHash("hash").
+		SetUsername("main-redeem-race").
+		SetSubsiteID(subID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	redeemCode := &RedeemCode{
+		ID:        2,
+		Code:      "MAIN-BALANCE-RACE",
+		Type:      RedeemTypeBalance,
+		Value:     25,
+		Status:    StatusUnused,
+		SubsiteID: nil,
+	}
+	redeemRepo := &paymentOrderLifecycleRedeemRepo{
+		codesByCode: map[string]*RedeemCode{
+			"MAIN-BALANCE-RACE": redeemCode,
+		},
+	}
+	staleUserRepo := &mockUserRepo{
+		getByIDUser: &User{
+			ID:        user.ID,
+			Email:     user.Email,
+			SubsiteID: nil,
+		},
+	}
+
+	svc := NewRedeemService(redeemRepo, staleUserRepo, nil, nil, nil, client, nil, nil)
+	_, err = svc.Redeem(ctx, user.ID, "MAIN-BALANCE-RACE")
+	require.ErrorIs(t, err, ErrRedeemCodeSubsiteMismatch)
+	require.Empty(t, redeemRepo.useCalls, "main-site redeem code must NOT be consumed after live user migrated to subsite")
+	require.Equal(t, StatusUnused, redeemCode.Status, "main-site redeem code must remain unused")
+}

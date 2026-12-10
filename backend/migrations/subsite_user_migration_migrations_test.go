@@ -59,3 +59,37 @@ func TestMigration465SubsiteUserMigrations(t *testing.T) {
 		t.Fatalf("migration guard violations:\n- %s", strings.Join(violations, "\n- "))
 	}
 }
+
+func TestMigration466SubsiteUserMigrationsGrants(t *testing.T) {
+	const name = "466_subsite_user_migrations_grants.sql"
+
+	raw, err := fs.ReadFile(FS, name)
+	if err != nil {
+		t.Fatalf("expected migration %s to exist in embedded FS: %v", name, err)
+	}
+	content := string(raw)
+
+	if !containsActiveLockTimeout(content) {
+		t.Fatalf("migration %s must contain an active SET LOCAL lock_timeout statement", name)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(content), "SET LOCAL lock_timeout = '5s';") {
+		t.Fatalf("migration %s must start with SET LOCAL lock_timeout = '5s';", name)
+	}
+
+	requiredSnippets := []string{
+		"IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sub2api_app')",
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.subsite_user_migration_batches TO sub2api_app",
+		"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.subsite_user_migration_items TO sub2api_app",
+		"GRANT USAGE, SELECT ON SEQUENCE %I.subsite_user_migration_batches_id_seq TO sub2api_app",
+		"GRANT USAGE, SELECT ON SEQUENCE %I.subsite_user_migration_items_id_seq TO sub2api_app",
+	}
+	for _, snippet := range requiredSnippets {
+		if !strings.Contains(content, snippet) {
+			t.Fatalf("migration %s must contain %q", name, snippet)
+		}
+	}
+
+	if violations := validateNewMigrations(FS, migrationGuardBaseline); len(violations) > 0 {
+		t.Fatalf("migration guard violations:\n- %s", strings.Join(violations, "\n- "))
+	}
+}

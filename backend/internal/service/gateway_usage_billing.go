@@ -1636,7 +1636,8 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// Explicit upstream failures (including HTTP >= 400 observed by capture) settle
 	// billing/preauthorization at zero and skip usage_logs / rollup writes so
 	// non-billable upstream errors never overcharge users even if IncompleteStream=true.
-	nonBillableUpstreamError := (result.NonBillableUpstreamError || (zoSnap != nil && zoSnap.UpstreamStatus >= 400 && !result.PolicyRefusalBilled && !claudeRefusal)) && result.ForcedBillingCost <= 0
+	zoStatusMatchesAttempt := zoSnap != nil && (zoSnap.AccountID == 0 || zoSnap.AccountID == account.ID)
+	nonBillableUpstreamError := (result.NonBillableUpstreamError || (zoStatusMatchesAttempt && zoSnap.UpstreamStatus >= 400 && !result.PolicyRefusalBilled && !claudeRefusal)) && result.ForcedBillingCost <= 0
 	if nonBillableUpstreamError {
 		billingMode := string(BillingModeToken)
 		if cost != nil && strings.TrimSpace(cost.BillingMode) != "" {
@@ -1798,7 +1799,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		Decision:            zoDecision,
 		ClientDisconnect:    result.ClientDisconnect,
 		IncompleteStream:    result.IncompleteStream,
-		TokensEstimated:     result.Usage.CacheReadEstimated || ((result.ClientDisconnect || result.IncompleteStream) && usageLog.InputTokens > 0 && (zoSnap == nil || len(zoSnap.RawUsageJSON) == 0)),
+		TokensEstimated:     result.Usage.CacheReadEstimated || ((result.ClientDisconnect || result.IncompleteStream) && usageLog.InputTokens > 0 && (zoSnap == nil || (!zoSnap.HasRawUsage && len(zoSnap.RawUsageJSON) == 0))),
 		ClaudeRefusal:       claudeRefusal,
 		PolicyRefusalBilled: result.PolicyRefusalBilled,
 	})

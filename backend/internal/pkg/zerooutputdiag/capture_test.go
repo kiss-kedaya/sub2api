@@ -609,3 +609,125 @@ func TestCaptureStopReasonRawUsageVendorFingerprintAndFailover(t *testing.T) {
 		require.Zero(t, snapEsc.DeliveredContentBytes)
 	})
 }
+
+func TestCapture_DiscardBuffers_PreservesScalarsAndReleasesPayloads(t *testing.T) {
+	t.Run("sse_stream_releases_buffers_keeps_scalars_and_has_raw_usage", func(t *testing.T) {
+		cap := NewCapture()
+		ctx := WithCapture(context.Background(), cap)
+
+		// First attempt fails with 502 to test FailoverAttempts preservation.
+		req1, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, a1 := StartAttempt(req1)
+		a1.SetAccountID(11)
+		a1.ObserveResponse(&http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader(`{"error":"bad gateway"}`))}, nil)
+
+		// Second attempt succeeds with SSE payload + usage + stop_reason.
+		req2, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, a2 := StartAttempt(req2)
+		a2.SetAccountID(22)
+		sseBody := strings.Join([]string{
+			`event: message_start`,
+			`data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":120,"output_tokens":1}}}`,
+			``,
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello world"}}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":15}}`,
+			``,
+			`event: message_stop`,
+			`data: {"type":"message_stop"}`,
+			``,
+		}, "\n")
+		resp2 := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"X-Request-Id":      []string{"req_upstream_ok"},
+				"Anthropic-Version": []string{"2023-06-01"},
+			},
+			Body: io.NopCloser(strings.NewReader(sseBody)),
+		}
+		a2.ObserveResponse(resp2, nil)
+		_, err := io.ReadAll(resp2.Body)
+		require.NoError(t, err)
+
+		DiscardBuffers(ctx)
+		require.False(t, cap.IsDiscarded(), "DiscardBuffers must NOT mark capture discarded")
+
+		snap := cap.Snapshot(256, true)
+		require.NotNil(t, snap)
+		require.Empty(t, snap.UpstreamBody, "body buffer must be released")
+		require.Empty(t, snap.UpstreamHeaders, "headers buffer must be released")
+		require.Empty(t, snap.RawUsageJSON, "raw usage JSON buffer must be released")
+		require.Equal(t, int64(22), snap.AccountID)
+		require.Equal(t, http.StatusOK, snap.UpstreamStatus)
+		require.Equal(t, 1, snap.FailoverAttempts)
+		require.Equal(t, "end_turn", snap.StopReason)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.True(t, snap.HasRawUsage)
+		require.Equal(t, "req_upstream_ok", snap.UpstreamRequestID)
+		require.Equal(t, VendorFingerprintAnthropicOfficial, snap.VendorFingerprint)
+		require.True(t, snap.SawTerminalEvent)
+	})
+
+	t.Run("non_stream_json_extracts_scalars_before_releasing_buffers", func(t *testing.T) {
+		cap := NewCapture()
+		ctx := WithCapture(context.Background(), cap)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example/v1/chat/completions", nil)
+		_, attempt := StartAttempt(req)
+		attempt.SetAccountID(33)
+		jsonBody := `{"id":"chatcmpl-1","choices":[{"message":{"content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Openai-Organization": []string{"org-demo"}, "X-Request-Id": []string{"req_json_1"}},
+			Body:       io.NopCloser(strings.NewReader(jsonBody)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		DiscardBuffers(ctx)
+		require.False(t, cap.IsDiscarded())
+
+		snap := cap.Snapshot(64, true)
+		require.NotNil(t, snap)
+		require.Empty(t, snap.UpstreamBody)
+		require.Empty(t, snap.UpstreamHeaders)
+		require.Empty(t, snap.RawUsageJSON)
+		require.Equal(t, int64(33), snap.AccountID)
+		require.Equal(t, http.StatusOK, snap.UpstreamStatus)
+		require.Equal(t, "stop", snap.StopReason)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.True(t, snap.HasRawUsage)
+		require.True(t, snap.SawTerminalEvent)
+		require.Equal(t, VendorFingerprintOpenAIOfficial, snap.VendorFingerprint)
+	})
+}
+
+func TestCapture_ResetNonHTTPAttempt_ClearsStaleHTTPStatusPreservesFailover(t *testing.T) {
+	cap := NewCapture()
+	ctx := WithCapture(context.Background(), cap)
+
+	// Account 1 fails over HTTP with 502 + headers + body + request ID.
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example/v1/responses", nil)
+	_, attempt := StartAttempt(req)
+	attempt.SetAccountID(101)
+	resp := &http.Response{
+		StatusCode: http.StatusBadGateway,
+		Header:     http.Header{"X-Request-Id": []string{"req_http_502"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":"bad gateway"}`)),
+	}
+	attempt.ObserveResponse(resp, nil)
+	_, _ = io.ReadAll(resp.Body)
+
+	// Failover switches to Account 202 over OpenAI WebSocket V2.
+	ResetNonHTTPAttempt(ctx, 202)
+	snap := cap.Snapshot(128, true)
+	require.NotNil(t, snap)
+	require.Equal(t, int64(202), snap.AccountID)
+	require.Zero(t, snap.UpstreamStatus, "stale HTTP 502 status must be cleared on WS V2 failover")
+	require.Empty(t, snap.UpstreamHeaders)
+	require.Empty(t, snap.UpstreamBody)
+	require.Empty(t, snap.UpstreamRequestID)
+	require.Equal(t, 1, snap.FailoverAttempts, "cumulative failoverAttempts must be preserved")
+}

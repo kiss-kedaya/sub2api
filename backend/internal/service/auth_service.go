@@ -1566,8 +1566,9 @@ func (s *AuthService) validateRegistrationEmailSuffixPolicy(ctx context.Context,
 }
 
 // validateRegistrationEmailQuota 精确黑名单命中直接拒绝；保留白名单为空时的全放行行为；
-// 配置白名单后，非白名单域名默认直接拒绝（严格白名单模式）；仅当域名限量注册开关开启时，
-// 非白名单域名每个最多允许一个账户。
+// 配置白名单后，非白名单域名默认直接拒绝（严格白名单模式）；仅当域名限量注册开关开启
+// 且当前租户有效开启了注册邮箱验证时，非白名单域名才允许每域名最多注册一个账户
+// （关闭邮箱验证时跳过限量豁免，严格执行白名单，防止随机未验证域名绕过注册）。
 func (s *AuthService) validateRegistrationEmailQuota(ctx context.Context, email string) error {
 	if err := s.validateRegistrationEmailAlias(ctx, email); err != nil {
 		return err
@@ -1582,7 +1583,7 @@ func (s *AuthService) validateRegistrationEmailQuota(ctx context.Context, email 
 	if !IsRegistrationEmailSuffixLimited(email, whitelist) {
 		return nil
 	}
-	if !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) {
+	if !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) || !s.settingService.IsEmailVerifyEnabled(ctx) {
 		return buildEmailSuffixNotAllowedError(whitelist)
 	}
 
@@ -1637,8 +1638,8 @@ func (s *AuthService) createUserWithRegistrationEmailGuard(ctx context.Context, 
 	if !IsRegistrationEmailSuffixLimited(user.Email, whitelist) {
 		return s.userRepo.CreateWithEmailAliasGuard(ctx, user)
 	}
-	// 开关关闭时非白名单域名在校验阶段已被拒绝；此处兜底防御设置竞态变更。
-	if s.settingService == nil || !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) {
+	// 开关关闭或邮箱验证关闭时非白名单域名在校验阶段已被拒绝；此处兜底防御设置竞态变更。
+	if s.settingService == nil || !s.settingService.IsRegistrationEmailDomainQuotaEnabled(ctx) || !s.settingService.IsEmailVerifyEnabled(ctx) {
 		return buildEmailSuffixNotAllowedError(whitelist)
 	}
 	if domain == "" {

@@ -4765,10 +4765,10 @@ func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, tas
 }
 
 func (h *OpenAIGatewayHandler) submitOpenAIUsageRecordTask(parent context.Context, result *service.OpenAIForwardResult, task service.UsageRecordTask) {
-	// Release zero-output diagnostic capture immediately on normal output_tokens > 0
-	// requests so async usage queues retain zero bytes of upstream response buffers.
+	// Release large zero-output capture payload buffers immediately on normal
+	// output_tokens > 0 requests while retaining lightweight scalar diagnostics.
 	if result != nil && result.Usage.OutputTokens > 0 {
-		zerooutputdiag.Discard(parent)
+		zerooutputdiag.DiscardBuffers(parent)
 	}
 	// 结果里的模型名等字符串可能是请求体的零拷贝子串：任务在队列里排队期间会通过它们钉住整份请求体。
 	result.DetachRequestStrings()
