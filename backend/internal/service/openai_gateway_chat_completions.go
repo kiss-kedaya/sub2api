@@ -595,6 +595,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 				Cause: err, OutputEstimate: bufferedOutputTokens,
 				ReplaceOutputUpTo: base.Usage.OutputTokens,
 			})
+			base.IncompleteStream = true
 			return base, err
 		}
 		if errors.Is(err, errOpenAIUpstreamWaitLimit) {
@@ -1126,7 +1127,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				OutputEstimate:    streamOutputMeter.Tokens(),
 				ReplaceOutputUpTo: replaceUpTo,
 			})
-			return resultWithUsage(), streamBalanceAbortErr
+			res := resultWithUsage()
+			res.IncompleteStream = true
+			return res, streamBalanceAbortErr
 		}
 		if streamFailoverErr != nil {
 			if c == nil || c.Writer == nil || !c.Writer.Written() {
@@ -1249,6 +1252,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			ReplaceOutputUpTo: replaceUpTo,
 		})
 		result := resultWithUsage()
+		result.IncompleteStream = !nonBillableUpstreamError
 		if gone {
 			return result, nil
 		}

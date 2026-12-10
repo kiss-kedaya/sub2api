@@ -82,7 +82,7 @@ func recordUsageWithChannelPricing(t *testing.T, requestedModel string, subscrip
 			BillingModel: requestedModel,
 			Usage: OpenAIUsage{
 				InputTokens:  1_000_000,
-				OutputTokens: 0,
+				OutputTokens: 1,
 			},
 			Duration: time.Second,
 		},

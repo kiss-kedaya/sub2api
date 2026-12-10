@@ -19,8 +19,8 @@ func TestGatewayServiceRecordUsage_AccountStatsKeepsTheEstimatedCacheReadMark(t 
 		estimated bool
 		wantTotal float64
 	}{
-		{"estimated cache read is priced as input", true, 1000 * 2e-6},
-		{"reported cache read without a price stays free", false, 50 * 2e-6},
+		{"estimated cache read is priced as input", true, 1000*2e-6 + 10*10e-6},
+		{"reported cache read without a price stays free", false, 50*2e-6 + 10*10e-6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -33,7 +33,7 @@ func TestGatewayServiceRecordUsage_AccountStatsKeepsTheEstimatedCacheReadMark(t 
 				Result: &ForwardResult{
 					RequestID: "gateway_account_stats_estimated_cache",
 					Model:     "claude-sonnet-4",
-					Usage:     ClaudeUsage{InputTokens: 50, CacheReadInputTokens: 950, CacheReadEstimated: tc.estimated},
+					Usage:     ClaudeUsage{InputTokens: 50, OutputTokens: 10, CacheReadInputTokens: 950, CacheReadEstimated: tc.estimated},
 				},
 				APIKey:  &APIKey{ID: 806, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformAnthropic, RateMultiplier: 1}},
 				User:    &User{ID: 606},

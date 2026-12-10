@@ -1511,6 +1511,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		var imageOutputSizes []string
 		nonBillableUpstreamError := false
 		clientDisconnect := false
+		incompleteStream := false
 		buildForwardResult := func() *OpenAIForwardResult {
 			if usage == nil {
 				usage = &OpenAIUsage{}
@@ -1534,6 +1535,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				Duration:                      time.Since(startTime),
 				FirstTokenMs:                  firstTokenMs,
 				ClientDisconnect:              clientDisconnect,
+				IncompleteStream:              incompleteStream,
 				NonBillableUpstreamError:      nonBillableUpstreamError,
 			}
 			if imageCount > 0 {
@@ -1568,6 +1570,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				searchCount = streamResult.searchCount
 				nonBillableUpstreamError = streamResult.nonBillableUpstreamError
 				clientDisconnect = streamResult.clientDisconnect
+				incompleteStream = streamResult.incompleteStream
 			}
 			if err != nil {
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {
@@ -1633,6 +1636,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
 			if err != nil {
 				if nonStreamResult != nil && (nonStreamResult.balanceAborted || isBalanceHoldTopUpError(err)) {
+					incompleteStream = true
 					usage = nonStreamResult.usage
 					if usage == nil {
 						usage = &OpenAIUsage{}

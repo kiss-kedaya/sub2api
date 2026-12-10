@@ -754,10 +754,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）
+	preWaiveTotalCost := 0.0
+	if cost != nil {
+		preWaiveTotalCost = cost.TotalCost
+	}
 	if apiKey.GroupID != nil && !nonBillableUpstreamError {
 		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
-			tokens, cost.TotalCost, pricingAt,
+			tokens, preWaiveTotalCost, pricingAt,
 		)
 	}
 
@@ -792,6 +796,32 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 
+	accountQuotaTotalCost := 0.0
+	if !nonBillableUpstreamError && cost != nil {
+		accountQuotaTotalCost = cost.TotalCost
+	}
+	zeroOutputBillingWaived := shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
+		UsageLog:                 usageLog,
+		Cost:                     cost,
+		ClientDisconnect:         result.ClientDisconnect,
+		IncompleteStream:         result.IncompleteStream,
+		ClaudeRefusal:            result.Usage.Refusal,
+		PolicyRefusalBilled:      result.PolicyRefusalBilled,
+		CyberBlocked:             input.CyberBlocked,
+		NonBillableUpstreamError: nonBillableUpstreamError,
+		ForcedBillingCost:        result.ForcedBillingCost,
+		HasNonTokenOutput:        hasNonTokenOutput,
+		WebSearchCalls:           result.WebSearchCalls,
+		SearchCount:              result.SearchCount,
+		FetchCount:               result.FetchCount,
+		AudioUsage:               result.AudioUsage,
+		OCRPages:                 result.OCRPages,
+	})
+	if zeroOutputBillingWaived {
+		waiveZeroOutputUserBilling("service.openai_gateway", account, user, usageLog, cost, preWaiveTotalCost, result.ClientDisconnect)
+		subsiteEligible = false
+	}
+
 	if capturePreparedMediaUsage(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible, subsiteSnap) {
 		return nil
 	}
@@ -823,6 +853,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		IsSubscriptionBill:       isSubscriptionBilling,
 		NonBillableUpstreamError: nonBillableUpstreamError,
 		AccountRateMultiplier:    accountRateMultiplier,
+		AccountQuotaTotalCost:    accountQuotaTotalCost,
 		APIKeyService:            input.APIKeyService,
 		Platform:                 quotaPlatform,
 		SubsiteHasFrozenRates:    subsiteFrozen,
@@ -842,7 +873,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		"service.openai_gateway",
 	)
 	if shouldRecordZeroOutputDiagnosticAfterBilling(billingErr) {
-		recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, result.UpstreamTerminalEvent, hasNonTokenOutput, nonBillableUpstreamError)
+		recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, result.UpstreamTerminalEvent, hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived)
 	}
 	return billingErr
 }

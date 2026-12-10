@@ -339,8 +339,17 @@ func requireCompatBilled(t *testing.T, h *incompleteStreamHarness, p compatDisco
 
 	usageRepo, billingRepo := billIncompleteStreamResult(t, out.result)
 	require.Equal(t, 1, usageRepo.calls)
+	require.NotNil(t, usageRepo.lastLog)
 	require.NotNil(t, billingRepo.lastCmd)
-	require.Greater(t, billingRepo.lastCmd.BalanceCost, 0.0)
+	if want.disconnect && want.output == 0 {
+		require.Zero(t, usageRepo.lastLog.TotalCost)
+		require.Zero(t, usageRepo.lastLog.ActualCost)
+		require.Zero(t, billingRepo.lastCmd.BalanceCost)
+		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+		require.Greater(t, *usageRepo.lastLog.AccountStatsCost, 0.0)
+	} else {
+		require.Greater(t, billingRepo.lastCmd.BalanceCost, 0.0)
+	}
 }
 
 // The client leaves after receiving output and the upstream never sent a terminal

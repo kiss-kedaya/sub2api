@@ -920,6 +920,8 @@ func (s *deepSeekHostedSearchState) addResult(result *OpenAIForwardResult) {
 	}
 	addOpenAIUsage(&s.result.Usage, result.Usage)
 	s.result.ClientDisconnect = s.result.ClientDisconnect || result.ClientDisconnect
+	s.result.IncompleteStream = s.result.IncompleteStream || result.IncompleteStream
+	s.result.PolicyRefusalBilled = s.result.PolicyRefusalBilled || result.PolicyRefusalBilled
 	s.result.NonBillableUpstreamError = s.result.NonBillableUpstreamError || result.NonBillableUpstreamError
 	if result.RequestID != "" {
 		s.result.RequestID = result.RequestID

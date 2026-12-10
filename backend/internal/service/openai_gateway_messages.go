@@ -740,6 +740,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 				Cause: err, OutputEstimate: bufferedOutputTokens,
 				ReplaceOutputUpTo: base.Usage.OutputTokens,
 			})
+			base.IncompleteStream = true
 			return base, err
 		}
 		if errors.Is(err, errOpenAIUpstreamWaitLimit) {
@@ -1852,7 +1853,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				OutputEstimate:    streamOutputMeter.Tokens(),
 				ReplaceOutputUpTo: replaceUpTo,
 			})
-			return resultWithUsage(), streamBalanceAbortErr
+			res := resultWithUsage()
+			res.IncompleteStream = true
+			return res, streamBalanceAbortErr
 		}
 		if streamFailoverErr != nil {
 			return resultWithUsage(), streamFailoverErr
@@ -1917,6 +1920,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			ReplaceOutputUpTo: replaceUpTo,
 		})
 		result := resultWithUsage()
+		result.IncompleteStream = !nonBillableUpstreamError
 		if gone {
 			return result, nil
 		}
@@ -1942,7 +1946,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		if !clientOutputStarted {
 			// Nothing reached the client yet: replayable. The marked error keeps the
 			// estimate so the attempt bills if no retry succeeds (issue #456).
-			return resultWithUsage(), markOpenAIStreamEndedWithoutTerminal(
+			res := resultWithUsage()
+			res.IncompleteStream = !nonBillableUpstreamError
+			return res, markOpenAIStreamEndedWithoutTerminal(
 				s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, nil, message, upstreamModel),
 			)
 		}

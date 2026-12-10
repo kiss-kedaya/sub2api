@@ -513,6 +513,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	finishIncomplete := func(cause error) (*OpenAIForwardResult, error) {
 		gone := clientDisconnected || watch.Gone()
 		result := buildResult()
+		result.IncompleteStream = !nonBillableUpstreamError
 		replaceUpTo := 0
 		if !tally.sawFinalOutput {
 			replaceUpTo = result.Usage.OutputTokens
@@ -714,7 +715,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				}
 				if errors.Is(readErr, bufio.ErrTooLong) {
 					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, readErr)
-					return buildResult(), readErr
+					res := buildResult()
+					res.IncompleteStream = !nonBillableUpstreamError
+					return res, readErr
 				}
 				return finishIncomplete(fmt.Errorf("stream read error: %w", readErr))
 			}

@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
+	"go.uber.org/zap"
 )
 
 const (
@@ -71,18 +73,185 @@ func (s *UsageService) GetZeroOutputDiagnostic(ctx context.Context, usageLogID i
 	return reader.GetZeroOutputDiagnosticByUsageLogID(ctx, usageLogID)
 }
 
-// shouldRecordZeroOutputDiagnostic returns true ONLY for billed LLM token-mode
-// rows where output_tokens == 0 and zero output is unexpected (strictly
-// excluding tools, embeddings, audio/OCR/TTS/ASR, image/video, count_tokens).
+type zeroOutputBillingWaiveInput struct {
+	UsageLog                 *UsageLog
+	Cost                     *CostBreakdown
+	ClientDisconnect         bool
+	IncompleteStream         bool
+	ClaudeRefusal            bool
+	PolicyRefusalBilled      bool
+	CyberBlocked             bool
+	NonBillableUpstreamError bool
+	ForcedBillingCost        float64
+	HasNonTokenOutput        bool
+	WebSearchCalls           int
+	SearchCount              int
+	FetchCount               int
+	GeminiGroundingCharged   bool
+	AudioUsage               *AudioUsage
+	OCRPages                 int
+	CacheStorageTokenHours   float64
+}
+
+// shouldWaiveZeroOutputUserCharge returns true when a token-billed LLM request
+// produced output_tokens == 0 and should waive all user-facing charges while
+// keeping usage_logs, upstream AccountStatsCost traceability, and zero-output
+// diagnostics intact.
+//
+// Strictly preserved as billable (returns false):
+//   - any output_tokens > 0 (including partial output before client disconnect or balance hold abort)
+//   - Claude policy refusal (type=6) and CyberBlocked (type=4)
+//   - issue #456 non-client truncated streams (!clientDisconnect && incompleteStream)
+//   - ForcedBillingCost > 0 and NonBillableUpstreamError (issue #802 path)
+//   - non-token / inherently zero-text-output calls (images, video, audio, OCR,
+//     tools, hosted search/fetch/grounding, embeddings, count_tokens, cache storage, live)
+func shouldWaiveZeroOutputUserCharge(in zeroOutputBillingWaiveInput) bool {
+	usageLog := in.UsageLog
+	cost := in.Cost
+	if usageLog == nil || cost == nil {
+		return false
+	}
+	if cost.TotalCost <= 0 && cost.ActualCost <= 0 {
+		return false
+	}
+	if usageLog.OutputTokens != 0 {
+		return false
+	}
+	if in.NonBillableUpstreamError || in.ForcedBillingCost > 0 {
+		return false
+	}
+	if in.ClaudeRefusal || in.PolicyRefusalBilled || usageLog.RequestType == RequestTypeClaudeRefusal {
+		return false
+	}
+	if in.CyberBlocked || usageLog.RequestType == RequestTypeCyberBlocked {
+		return false
+	}
+	if usageLog.RequestType == RequestTypeLive {
+		return false
+	}
+	if !in.ClientDisconnect && in.IncompleteStream {
+		return false
+	}
+	if in.HasNonTokenOutput ||
+		usageLog.ImageCount > 0 ||
+		usageLog.ImageOutputTokens > 0 ||
+		usageLog.VideoCount > 0 ||
+		in.AudioUsage != nil ||
+		in.OCRPages > 0 ||
+		in.WebSearchCalls > 0 ||
+		in.SearchCount > 0 ||
+		in.FetchCount > 0 ||
+		in.GeminiGroundingCharged ||
+		in.CacheStorageTokenHours > 0 {
+		return false
+	}
+	if mode := strings.TrimSpace(cost.BillingMode); mode != "" && mode != string(BillingModeToken) {
+		return false
+	}
+	if usageLog.BillingMode != nil {
+		if mode := strings.TrimSpace(*usageLog.BillingMode); mode != "" && mode != string(BillingModeToken) {
+			return false
+		}
+	}
+	if isZeroOutputByDesignEndpoint(optionalStringValue(usageLog.InboundEndpoint), optionalStringValue(usageLog.UpstreamEndpoint)) {
+		return false
+	}
+	if strings.HasPrefix(strings.TrimSpace(usageLog.RequestID), GeminiCachedContentUsageRequestIDPrefix) {
+		return false
+	}
+	if isExcludedZeroOutputDiagnosticModel(usageLog.Model) || isExcludedZeroOutputDiagnosticModel(usageLog.RequestedModel) {
+		return false
+	}
+	return true
+}
+
+// waiveZeroOutputUserBilling zeroes all user-facing cost fields on cost and
+// usageLog while preserving BillingMode, AccountStatsCost (falling back to
+// preWaiveTotalCost when unset so admin reconciliation retains upstream cost),
+// and emits a structured Info log for observability.
+func waiveZeroOutputUserBilling(
+	component string,
+	account *Account,
+	user *User,
+	usageLog *UsageLog,
+	cost *CostBreakdown,
+	preWaiveTotalCost float64,
+	clientDisconnect bool,
+) {
+	if usageLog == nil || cost == nil {
+		return
+	}
+	preWaiveActualCost := usageLog.ActualCost
+	if preWaiveTotalCost <= 0 {
+		preWaiveTotalCost = cost.TotalCost
+	}
+	if usageLog.AccountStatsCost == nil && preWaiveTotalCost > 0 {
+		v := preWaiveTotalCost
+		usageLog.AccountStatsCost = &v
+	}
+
+	cost.InputCost = 0
+	cost.ImageInputCost = 0
+	cost.OutputCost = 0
+	cost.ImageOutputCost = 0
+	cost.CacheCreationCost = 0
+	cost.CacheReadCost = 0
+	cost.TotalCost = 0
+	cost.ActualCost = 0
+
+	usageLog.InputCost = 0
+	usageLog.ImageInputCost = 0
+	usageLog.OutputCost = 0
+	usageLog.ImageOutputCost = 0
+	usageLog.CacheCreationCost = 0
+	usageLog.CacheReadCost = 0
+	usageLog.TotalCost = 0
+	usageLog.ActualCost = 0
+	usageLog.SubsiteBonusDeducted = 0
+
+	var accountID, userID int64
+	if account != nil {
+		accountID = account.ID
+	}
+	if user != nil {
+		userID = user.ID
+	}
+	logger.L().With(
+		zap.String("component", component),
+		zap.Int64("account_id", accountID),
+		zap.Int64("user_id", userID),
+		zap.String("request_id", strings.TrimSpace(usageLog.RequestID)),
+		zap.String("model", strings.TrimSpace(usageLog.Model)),
+		zap.Bool("client_disconnect", clientDisconnect),
+		zap.String("request_type", usageLog.EffectiveRequestType().String()),
+		zap.Float64("pre_waive_total_cost", preWaiveTotalCost),
+		zap.Float64("pre_waive_actual_cost", preWaiveActualCost),
+		zap.Int("input_tokens", usageLog.InputTokens),
+		zap.Int("cache_read_tokens", usageLog.CacheReadTokens),
+		zap.Int("cache_creation_tokens", usageLog.CacheCreationTokens),
+		zap.String("upstream_request_id", usageLogUpstreamRequestIDValue(usageLog.UpstreamRequestID)),
+	).Info("zero_output_billing_waived")
+}
+
+// shouldRecordZeroOutputDiagnostic returns true ONLY for billed or waived LLM
+// token-mode rows where output_tokens == 0 and zero output is unexpected
+// (strictly excluding tools, embeddings, audio/OCR/TTS/ASR, image/video,
+// count_tokens).
 func shouldRecordZeroOutputDiagnostic(
 	usageLog *UsageLog,
 	hasNonTokenOutput bool,
 	nonBillableUpstreamError bool,
+	zeroOutputBillingWaived bool,
 ) bool {
 	if usageLog == nil || nonBillableUpstreamError || hasNonTokenOutput {
 		return false
 	}
-	if usageLog.OutputTokens != 0 || usageLog.ActualCost <= 0 {
+	if usageLog.OutputTokens != 0 {
+		return false
+	}
+	hasWaivedPromptTokens := zeroOutputBillingWaived &&
+		(usageLog.InputTokens > 0 || usageLog.CacheReadTokens > 0 || usageLog.CacheCreationTokens > 0)
+	if usageLog.ActualCost <= 0 && !hasWaivedPromptTokens {
 		return false
 	}
 	if usageLog.ImageCount > 0 || usageLog.ImageOutputTokens > 0 || usageLog.VideoCount > 0 {
@@ -95,6 +264,9 @@ func shouldRecordZeroOutputDiagnostic(
 		}
 	}
 	if isZeroOutputByDesignEndpoint(optionalStringValue(usageLog.InboundEndpoint), optionalStringValue(usageLog.UpstreamEndpoint)) {
+		return false
+	}
+	if strings.HasPrefix(strings.TrimSpace(usageLog.RequestID), GeminiCachedContentUsageRequestIDPrefix) {
 		return false
 	}
 	if isExcludedZeroOutputDiagnosticModel(usageLog.Model) || isExcludedZeroOutputDiagnosticModel(usageLog.RequestedModel) {
@@ -177,8 +349,9 @@ func recordZeroOutputDiagnosticIfEligible(
 	upstreamTerminalEvent string,
 	hasNonTokenOutput bool,
 	nonBillableUpstreamError bool,
+	zeroOutputBillingWaived bool,
 ) {
-	if !shouldRecordZeroOutputDiagnostic(usageLog, hasNonTokenOutput, nonBillableUpstreamError) {
+	if !shouldRecordZeroOutputDiagnostic(usageLog, hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived) {
 		return
 	}
 	recorder, ok := repo.(zeroOutputDiagnosticRecorder)

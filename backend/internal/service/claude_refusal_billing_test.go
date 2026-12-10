@@ -106,6 +106,9 @@ func TestGatewayServiceRecordUsage_ClaudeRefusalIsBilledAndTagged(t *testing.T) 
 			f := newClaudeRefusalBillingFixture(t, refusal, stream, false, false)
 			log := f.record(t)
 			ctl := newClaudeRefusalBillingFixture(t, sameTokens, stream, false, false)
+			// Mark control as an issue #456 incomplete stream so its 0-output token
+			// math remains directly comparable to Claude refusal pricing.
+			ctl.input.Result.IncompleteStream = true
 			ctlLog := ctl.record(t)
 
 			require.Positive(t, log.TotalCost, "上游照常收费，拒答也照常计费")
@@ -139,6 +142,7 @@ func TestGatewayServiceRecordUsage_ClaudeRefusalIsBilledAndTagged(t *testing.T) 
 			f := newClaudeRefusalBillingFixture(t, refusal, stream, false, true)
 			log := f.record(t)
 			ctl := newClaudeRefusalBillingFixture(t, sameTokens, stream, false, true)
+			ctl.input.Result.IncompleteStream = true
 			ctl.record(t)
 
 			require.Equal(t, RequestTypeClaudeRefusal, log.RequestType)
@@ -162,6 +166,7 @@ func TestGatewayServiceRecordUsage_ClaudeRefusalIsBilledAndTagged(t *testing.T) 
 		f := newClaudeRefusalBillingFixture(t, refusal, true, true, false)
 		log := f.record(t)
 		ctl := newClaudeRefusalBillingFixture(t, sameTokens, true, true, false)
+		ctl.input.Result.IncompleteStream = true
 		ctlLog := ctl.record(t)
 		require.Equal(t, BillingTypeSubscription, log.BillingType)
 		require.Equal(t, RequestTypeClaudeRefusal, log.RequestType)
@@ -176,6 +181,7 @@ func TestGatewayServiceRecordUsage_ClaudeRefusalIsBilledAndTagged(t *testing.T) 
 		f := newClaudeRefusalBillingFixture(t, refusal, true, true, true)
 		f.record(t)
 		ctl := newClaudeRefusalBillingFixture(t, sameTokens, true, true, true)
+		ctl.input.Result.IncompleteStream = true
 		ctl.record(t)
 		require.NotNil(t, f.billingRepo.lastCmd)
 		require.Positive(t, f.billingRepo.lastCmd.SubscriptionCost)

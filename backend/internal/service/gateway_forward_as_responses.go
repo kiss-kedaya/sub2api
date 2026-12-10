@@ -619,16 +619,17 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 					responseMsgID = normalizeUsageTraceID(finalResp.ID)
 				}
 				return &ForwardResult{
-					RequestID:       requestID,
-					ResponseMsgID:   responseMsgID,
-					UpstreamHeaders: resp.Header,
-					Usage:           usage,
-					Model:           originalModel,
-					UpstreamModel:   mappedModel,
-					ReasoningEffort: reasoningEffort,
-					Stream:          false,
-					Duration:        time.Since(startTime),
-					SearchCount:     usage.WebSearchRequests,
+					RequestID:        requestID,
+					ResponseMsgID:    responseMsgID,
+					UpstreamHeaders:  resp.Header,
+					Usage:            usage,
+					Model:            originalModel,
+					UpstreamModel:    mappedModel,
+					ReasoningEffort:  reasoningEffort,
+					Stream:           false,
+					Duration:         time.Since(startTime),
+					IncompleteStream: !sawStop,
+					SearchCount:      usage.WebSearchRequests,
 				}, wrapStreamOutputHoldTopUpFailure(topUpErr)
 			}
 		}
@@ -655,6 +656,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 			Stream:                   false,
 			Duration:                 time.Since(startTime),
 			ClientDisconnect:         true,
+			IncompleteStream:         !sawStop && !sawError,
 			NonBillableUpstreamError: sawError && !sawStop,
 			// Anthropic 上游已完成的检索在客户端断开时仍要收费（issue #491）。
 			SearchCount: usage.WebSearchRequests,
@@ -731,6 +733,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		ReasoningEffort:          reasoningEffort,
 		Stream:                   false,
 		Duration:                 time.Since(startTime),
+		IncompleteStream:         !sawStop && !sawError,
 		SearchCount:              billedUsage.WebSearchRequests,
 	}, nil
 }
@@ -814,6 +817,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			Duration:                 time.Since(startTime),
 			FirstTokenMs:             firstTokenMs,
 			ClientDisconnect:         clientDisconnected,
+			IncompleteStream:         !sawStop && !sawError,
 			NonBillableUpstreamError: sawError && !sawStop,
 			SearchCount:              usage.WebSearchRequests,
 		}

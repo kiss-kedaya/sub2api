@@ -650,6 +650,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 			Duration:                 time.Since(startTime),
 			FirstTokenMs:             firstTokenMs,
 			ClientDisconnect:         clientDisconnected || watch.Gone(),
+			IncompleteStream:         !sawMessageStop && !outcome.failed,
 		}
 	}
 

@@ -78,7 +78,7 @@ func TestGeminiBridgeCacheCreationSplitBilling(t *testing.T) {
 		nil, nil, billing, nil, &service.BillingCacheService{}, nil, nil, &service.DeferredService{},
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	upstream := &service.OpenAIForwardResult{Model: "claude-sonnet-5-5", Usage: service.OpenAIUsage{
-		InputTokens: 1000, CacheCreationInputTokens: 200, CacheCreation5mTokens: 80, CacheCreation1hTokens: 120,
+		InputTokens: 1000, OutputTokens: 10, CacheCreationInputTokens: 200, CacheCreation5mTokens: 80, CacheCreation1hTokens: 120,
 	}}
 	converted := openAIForwardResultAsGateway(upstream)
 	require.NoError(t, gateway.RecordUsage(context.Background(), &service.RecordUsageInput{
@@ -86,7 +86,7 @@ func TestGeminiBridgeCacheCreationSplitBilling(t *testing.T) {
 		Account: &service.Account{ID: 3, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey},
 	}))
 	want, err := billing.CalculateCost("claude-sonnet-5-5", service.UsageTokens{
-		InputTokens: 800, CacheCreationTokens: 200, CacheCreation5mTokens: 80, CacheCreation1hTokens: 120,
+		InputTokens: 800, OutputTokens: 10, CacheCreationTokens: 200, CacheCreation5mTokens: 80, CacheCreation1hTokens: 120,
 	}, 1)
 	require.NoError(t, err)
 	require.NotNil(t, logs.last)
@@ -104,7 +104,7 @@ func TestGeminiBridgeCacheCreationSplitAuthoritativeZero(t *testing.T) {
 		nil, nil, service.NewBillingService(cfg, nil), nil, &service.BillingCacheService{}, nil, nil, &service.DeferredService{},
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	converted := openAIForwardResultAsGateway(&service.OpenAIForwardResult{
-		Model: "claude-sonnet-5-5", Usage: service.OpenAIUsage{InputTokens: 1000, CacheCreation1hTokens: 200},
+		Model: "claude-sonnet-5-5", Usage: service.OpenAIUsage{InputTokens: 1000, OutputTokens: 10, CacheCreation1hTokens: 200},
 	})
 	require.NoError(t, gateway.RecordUsage(context.Background(), &service.RecordUsageInput{
 		Result: converted, APIKey: &service.APIKey{ID: 2}, User: &service.User{ID: 1},

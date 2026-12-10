@@ -366,6 +366,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			Duration:                    time.Since(startTime),
 			FirstTokenMs:                scan.FirstTokenMs,
 			ClientDisconnect:            gone,
+			IncompleteStream:            upstreamErr == nil && !nonBillable,
 		}
 		if upstreamErr != nil {
 			return result, upstreamErr

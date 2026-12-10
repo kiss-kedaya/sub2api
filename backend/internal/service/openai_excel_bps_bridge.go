@@ -128,6 +128,7 @@ func (s *OpenAIGatewayService) forwardSelectedExcelBPS(ctx context.Context, c *g
 			}
 			result.ResponseID, result.FirstTokenMs = v.responseID, v.firstTokenMs
 			result.ClientDisconnect = v.clientDisconnect
+			result.IncompleteStream = v.incompleteStream
 			result.NonBillableUpstreamError = v.nonBillableUpstreamError
 			result.ImageCount = v.imageCount
 			result.ImageOutputSizes = append([]string{}, v.imageOutputSizes...)
@@ -147,15 +148,18 @@ func (s *OpenAIGatewayService) forwardSelectedExcelBPS(ctx context.Context, c *g
 			result.NonBillableUpstreamError = v.nonBillableUpstreamError
 			result.ImageCount = v.imageCount
 			result.ImageOutputSizes = append([]string{}, v.imageOutputSizes...)
-		}
-		if v == nil {
+		} else {
 			result.Usage = tap.usage
 			result.NonBillableUpstreamError = tap.nonBillableUpstreamError
+		}
+		if relayErr != nil && !tap.sawTerminal && !tap.nonBillableUpstreamError && !result.NonBillableUpstreamError {
+			result.IncompleteStream = true
 		}
 		err = relayErr
 	}
 	if localFailure != nil && localFailure.LocalFailure() {
 		result.NonBillableUpstreamError = false
+		result.IncompleteStream = true
 	}
 	result.Duration = time.Since(start)
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
@@ -195,7 +199,25 @@ type excelBPSUsageBody struct {
 	pending                  []byte
 	usage                    OpenAIUsage
 	nonBillableUpstreamError bool
+	sawTerminal              bool
 	parse                    func([]byte, string, *OpenAIUsage)
+}
+
+func (b *excelBPSUsageBody) consumeLine(line []byte) {
+	line = bytes.TrimSuffix(line, []byte{'\r'})
+	if bytes.HasPrefix(line, []byte("data:")) {
+		data := bytes.TrimSpace(line[5:])
+		root := gjson.ParseBytes(data)
+		eventType := root.Get("type").String()
+		b.parse(data, eventType, &b.usage)
+		if openAIExplicitUpstreamError(root, eventType) {
+			b.nonBillableUpstreamError = true
+			b.sawTerminal = true
+		} else if eventType == "response.completed" || eventType == "response.done" {
+			b.nonBillableUpstreamError = false
+			b.sawTerminal = true
+		}
+	}
 }
 
 func (b *excelBPSUsageBody) Read(p []byte) (int, error) {
@@ -207,23 +229,16 @@ func (b *excelBPSUsageBody) Read(p []byte) (int, error) {
 			if at < 0 {
 				break
 			}
-			line := bytes.TrimSuffix(b.pending[:at], []byte{'\r'})
-			if bytes.HasPrefix(line, []byte("data:")) {
-				data := bytes.TrimSpace(line[5:])
-				root := gjson.ParseBytes(data)
-				eventType := root.Get("type").String()
-				b.parse(data, eventType, &b.usage)
-				if openAIExplicitUpstreamError(root, eventType) {
-					b.nonBillableUpstreamError = true
-				} else if eventType == "response.completed" || eventType == "response.done" {
-					b.nonBillableUpstreamError = false
-				}
-			}
+			b.consumeLine(b.pending[:at])
 			b.pending = b.pending[at+1:]
 		}
 		if len(b.pending) > 16<<20 {
 			b.pending = nil
 		}
+	}
+	if errors.Is(err, io.EOF) && len(b.pending) > 0 {
+		b.consumeLine(b.pending)
+		b.pending = nil
 	}
 	return n, err
 }

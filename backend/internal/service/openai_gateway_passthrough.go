@@ -492,6 +492,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	var imageOutputSizes []string
 	nonBillableUpstreamError := false
 	clientDisconnect := false
+	incompleteStream := false
 	var serviceTier *string
 	inPassthroughStream := false
 	estimatedInputTokens := 0
@@ -530,6 +531,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnect,
+			IncompleteStream:              incompleteStream,
 			NonBillableUpstreamError:      nonBillableUpstreamError,
 		}
 		if imageCount > 0 {
@@ -760,6 +762,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					searchCount = result.searchCount
 					nonBillableUpstreamError = result.nonBillableUpstreamError
 					clientDisconnect = result.clientDisconnect
+					incompleteStream = result.incompleteStream
 				}
 				_ = resp.Body.Close()
 				// The stream ended without a terminal frame after the upstream accepted
@@ -780,6 +783,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			searchCount = result.searchCount
 			nonBillableUpstreamError = result.nonBillableUpstreamError
 			clientDisconnect = result.clientDisconnect
+			incompleteStream = result.incompleteStream
 		} else {
 			if !compactFallbackArmed && !isCompactFallbackPossible(ctx) {
 				releaseOpenAIResponsesRejectedFieldRetryBodies(c)
@@ -787,6 +791,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, upstreamPassthroughModel)
 			if handleErr != nil {
 				if result != nil && (result.balanceAborted || isBalanceHoldTopUpError(handleErr)) {
+					incompleteStream = true
 					usage = result.usage
 					if usage == nil {
 						usage = &OpenAIUsage{}

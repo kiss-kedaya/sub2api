@@ -156,6 +156,7 @@ func (s *GatewayService) forwardBedrock(
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var incompleteStream bool
 	var nonBillableUpstreamError bool
 	if reqStream {
 		modelMaxOutputTokens := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, reqModel)
@@ -190,6 +191,7 @@ func (s *GatewayService) forwardBedrock(
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
+		incompleteStream = streamResult.incompleteStream
 		nonBillableUpstreamError = streamResult.nonBillableUpstreamError
 	} else {
 		nonStreamResult, err := s.handleBedrockNonStreamingResponse(ctx, resp, c, account)
@@ -219,6 +221,7 @@ func (s *GatewayService) forwardBedrock(
 		Duration:                 time.Since(startTime),
 		FirstTokenMs:             firstTokenMs,
 		ClientDisconnect:         clientDisconnect,
+		IncompleteStream:         incompleteStream,
 		// Bedrock 目前不支持 Anthropic 服务端 web_search，字段恒为 0；
 		// 一并接线，避免上游以后支持时又变成一条只对某平台开着的计费口子。
 		SearchCount: usage.WebSearchRequests,

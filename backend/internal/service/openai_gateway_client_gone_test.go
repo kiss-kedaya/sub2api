@@ -74,9 +74,15 @@ func TestOpenAIForward_ClientLeavesAfterDispatchIsBilledForInput(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("the upstream connection was not closed")
 			}
-			_, billing := billIncompleteStreamResult(t, got.result)
+			usageRepo, billing := billIncompleteStreamResult(t, got.result)
+			require.Equal(t, 1, usageRepo.calls)
+			require.NotNil(t, usageRepo.lastLog)
+			require.Zero(t, usageRepo.lastLog.TotalCost)
+			require.Zero(t, usageRepo.lastLog.ActualCost)
+			require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
+			require.Greater(t, *usageRepo.lastLog.AccountStatsCost, 0.0)
 			require.NotNil(t, billing.lastCmd)
-			require.Greater(t, billing.lastCmd.BalanceCost, 0.0)
+			require.Zero(t, billing.lastCmd.BalanceCost)
 		})
 	}
 }

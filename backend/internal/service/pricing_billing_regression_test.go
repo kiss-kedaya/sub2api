@@ -57,7 +57,8 @@ func TestOpenAIGatewayServiceRecordUsage_NonBillableFreeFastDoesNotCharge(t *tes
 func TestGroupPricing_AcceptedModelVariantResolution(t *testing.T) {
 	price := func(models []string, perMillion float64) ChannelModelPricing {
 		inputPrice := perMillion / 1e6
-		return ChannelModelPricing{Models: models, BillingMode: BillingModeToken, InputPrice: &inputPrice}
+		outputPrice := 0.0
+		return ChannelModelPricing{Models: models, BillingMode: BillingModeToken, InputPrice: &inputPrice, OutputPrice: &outputPrice}
 	}
 	basePricing := price([]string{"gpt-5.6-luna"}, 0.4)
 
@@ -86,7 +87,7 @@ func TestGroupPricing_AcceptedModelVariantResolution(t *testing.T) {
 			require.NoError(t, err)
 			upstream := &httpUpstreamRecorder{responses: []*http.Response{
 				newOpenAIRejectedFieldTestResponse(http.StatusOK,
-					`{"id":"group-price-regression","output":[],"usage":{"input_tokens":1000000,"output_tokens":0}}`),
+					`{"id":"group-price-regression","output":[],"usage":{"input_tokens":1000000,"output_tokens":1}}`),
 			}}
 			result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
 				context.Background(), newOpenAIRejectedFieldTestContext(body), account, body,
