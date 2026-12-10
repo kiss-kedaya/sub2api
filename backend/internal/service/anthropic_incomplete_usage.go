@@ -666,6 +666,7 @@ func mergeAnthropicUsageIterations(usageNode gjson.Result, usage *ClaudeUsage) {
 	}
 	if sumCC > usage.CacheCreationInputTokens {
 		usage.CacheCreationInputTokens = sumCC
+		usage.CacheCreationRecoveredFromIterations = true
 	}
 	if sumCR > usage.CacheReadInputTokens {
 		usage.CacheReadInputTokens = sumCR
@@ -675,13 +676,6 @@ func mergeAnthropicUsageIterations(usageNode gjson.Result, usage *ClaudeUsage) {
 	}
 	if sumCC1h > usage.CacheCreation1hTokens {
 		usage.CacheCreation1hTokens = sumCC1h
-	}
-	// If any TTL split is present but lags behind the recovered total (e.g.
-	// iterations omitted per-iteration ephemeral_5m/1h breakdown), assign the
-	// unattributed creation tokens to 5m so billing does not drop them.
-	if (usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0) &&
-		usage.CacheCreation5mTokens+usage.CacheCreation1hTokens < usage.CacheCreationInputTokens {
-		usage.CacheCreation5mTokens += usage.CacheCreationInputTokens - (usage.CacheCreation5mTokens + usage.CacheCreation1hTokens)
 	}
 }
 
@@ -753,6 +747,7 @@ func mergeAnthropicUsageIterationsFromMap(usageObj map[string]any, patch *sseUsa
 	if sumCC > patch.cacheCreationInputTokens {
 		patch.cacheCreationInputTokens = sumCC
 		patch.hasCacheCreationInput = true
+		patch.cacheCreationRecoveredFromIterations = true
 	}
 	if sumCR > patch.cacheReadInputTokens {
 		patch.cacheReadInputTokens = sumCR
@@ -765,11 +760,6 @@ func mergeAnthropicUsageIterationsFromMap(usageObj map[string]any, patch *sseUsa
 	if sumCC1h > patch.cacheCreation1hTokens {
 		patch.cacheCreation1hTokens = sumCC1h
 		patch.hasCacheCreation1h = true
-	}
-	if (patch.cacheCreation5mTokens > 0 || patch.cacheCreation1hTokens > 0) &&
-		patch.cacheCreation5mTokens+patch.cacheCreation1hTokens < patch.cacheCreationInputTokens {
-		patch.cacheCreation5mTokens += patch.cacheCreationInputTokens - (patch.cacheCreation5mTokens + patch.cacheCreation1hTokens)
-		patch.hasCacheCreation5m = true
 	}
 }
 

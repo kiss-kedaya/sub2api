@@ -28,7 +28,7 @@ const (
 	MaxHeaderValueBytes       = 512
 	MaxErrorSummaryBytes      = 512
 	MaxSSEEventTypeBytes      = 128
-	MaxSSELineScanBytes       = 32 * 1024
+	MaxSSELineScanBytes       = 128 * 1024
 	MaxRawUsageJSONBytes      = 2 * 1024
 	MaxStopReasonBytes        = 64
 	MaxVendorFingerprintBytes = 32
@@ -296,7 +296,9 @@ type Attempt struct {
 	// cross-chunk lines spill into lineScratch (capped at MaxSSELineScanBytes).
 	lineScratch      []byte
 	lineOverflow     bool
-	overflowTail     []byte
+	lineStartedJSON  bool
+	lineInString     bool
+	lineEscaped      bool
 	pendingEventType string
 	sseEventCount    int
 	lastSSEEventType string
@@ -406,7 +408,9 @@ func (a *Attempt) clearBuffers() {
 	a.tail = nil
 	a.headers = nil
 	a.lineScratch = nil
-	a.overflowTail = nil
+	a.lineStartedJSON = false
+	a.lineInString = false
+	a.lineEscaped = false
 	a.rawUsageJSON = nil
 	a.acceptedEventTypes = nil
 	a.mu.Unlock()
@@ -503,16 +507,7 @@ func (a *Attempt) scanSSELocked(chunk []byte) {
 			chunk = chunk[nl+1:]
 		}
 		if !a.lineOverflow && len(part) > 0 {
-			space := MaxSSELineScanBytes - len(a.lineScratch)
-			if len(part) <= space {
-				a.lineScratch = append(a.lineScratch, part...)
-			} else {
-				a.lineScratch = append(a.lineScratch, part[:space]...)
-				a.lineOverflow = true
-				a.scanOverflowDeliveredLocked(part[space:])
-			}
-		} else if a.lineOverflow && len(part) > 0 {
-			a.scanOverflowDeliveredLocked(part)
+			a.appendCompactedSSELineLocked(part)
 		}
 		if nl >= 0 {
 			a.flushLineLocked()
@@ -523,116 +518,55 @@ func (a *Attempt) scanSSELocked(chunk []byte) {
 func (a *Attempt) flushLineLocked() {
 	if len(a.lineScratch) == 0 {
 		a.lineOverflow = false
-		a.overflowTail = a.overflowTail[:0]
+		a.lineStartedJSON = false
+		a.lineInString = false
+		a.lineEscaped = false
 		return
 	}
 	line := a.lineScratch
 	a.lineScratch = a.lineScratch[:0]
 	a.lineOverflow = false
-	a.overflowTail = a.overflowTail[:0]
+	a.lineStartedJSON = false
+	a.lineInString = false
+	a.lineEscaped = false
 	a.processSSELineLocked(line)
 }
 
-var overflowDeliveredKeys = [][]byte{
-	[]byte(`"text"`),
-	[]byte(`"thinking"`),
-	[]byte(`"delta"`),
-	[]byte(`"arguments"`),
-	[]byte(`"partial_json"`),
-	[]byte(`"reasoning_content"`),
-	[]byte(`"reasoning"`),
-	[]byte(`"content"`),
-}
-
-// scanOverflowDeliveredLocked scans overflow chunks of SSE lines exceeding
-// MaxSSELineScanBytes so delivered content after huge whitespace or metadata
-// prefixes is still recognized while keeping lineScratch strictly bounded.
-func (a *Attempt) scanOverflowDeliveredLocked(part []byte) {
-	if len(part) == 0 || a.upstreamProgress == UpstreamProgressDelivered {
-		return
-	}
-	// Only inspect lines that could carry SSE data payloads.
-	if !bytes.HasPrefix(bytes.TrimLeft(a.lineScratch, " \t"), []byte("data:")) {
-		return
-	}
-	buf := part
-	if len(a.overflowTail) > 0 {
-		combined := make([]byte, 0, len(a.overflowTail)+len(part))
-		combined = append(combined, a.overflowTail...)
-		combined = append(combined, part...)
-		buf = combined
-	}
-	if added := scanRawJSONDeliveredBytes(buf); added > 0 {
-		a.addDeliveredLocked(added)
-		a.overflowTail = a.overflowTail[:0]
-		return
-	}
-	const maxOverflowTail = 128
-	if len(buf) > maxOverflowTail {
-		buf = buf[len(buf)-maxOverflowTail:]
-	}
-	a.overflowTail = append(a.overflowTail[:0], buf...)
-}
-
-func scanRawJSONDeliveredBytes(buf []byte) int64 {
-	var total int64
-	for _, key := range overflowDeliveredKeys {
-		off := 0
-		for off < len(buf) {
-			idx := bytes.Index(buf[off:], key)
-			if idx < 0 {
-				break
-			}
-			pos := off + idx + len(key)
-			off = pos
-			for pos < len(buf) && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n') {
-				pos++
-			}
-			if pos >= len(buf) || buf[pos] != ':' {
-				continue
-			}
-			pos++
-			for pos < len(buf) && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n') {
-				pos++
-			}
-			if pos >= len(buf) || buf[pos] != '"' {
-				continue
-			}
-			pos++
-			start := pos
-			escaped := false
-			for pos < len(buf) {
-				ch := buf[pos]
-				if escaped {
-					escaped = false
-					pos++
-					continue
-				}
-				if ch == '\\' {
-					escaped = true
-					pos++
-					continue
-				}
-				if ch == '"' {
-					break
-				}
-				pos++
-			}
-			if pos > start {
-				raw := buf[start:pos]
-				var decoded string
-				if pos < len(buf) && buf[pos] == '"' {
-					if err := json.Unmarshal(buf[start-1:pos+1], &decoded); err != nil {
-						decoded = string(raw)
-					}
-				} else {
-					decoded = string(raw)
-				}
-				total += deliveredTextBytes(decoded)
-			}
+// appendCompactedSSELineLocked appends part into lineScratch while compacting
+// unquoted JSON whitespace so padded multi-chunk SSE lines stay compact and
+// flow through the exact full processSSELineLocked event/path/escape parser.
+func (a *Attempt) appendCompactedSSELineLocked(part []byte) {
+	for _, b := range part {
+		if len(a.lineScratch) >= MaxSSELineScanBytes {
+			a.lineOverflow = true
+			return
 		}
+		if !a.lineStartedJSON {
+			if b == '{' || b == '[' {
+				a.lineStartedJSON = true
+			}
+			a.lineScratch = append(a.lineScratch, b)
+			continue
+		}
+		if a.lineInString {
+			a.lineScratch = append(a.lineScratch, b)
+			if a.lineEscaped {
+				a.lineEscaped = false
+			} else if b == '\\' {
+				a.lineEscaped = true
+			} else if b == '"' {
+				a.lineInString = false
+			}
+			continue
+		}
+		if b == ' ' || b == '\t' || b == '\r' {
+			continue
+		}
+		if b == '"' {
+			a.lineInString = true
+		}
+		a.lineScratch = append(a.lineScratch, b)
 	}
-	return total
 }
 
 func (a *Attempt) processSSELineLocked(line []byte) {

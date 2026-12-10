@@ -1746,11 +1746,12 @@ func observeChatDelta(c *jsonCursor, text, refusal, reasoning, tools *TrimmedTex
 }
 
 func observeReasoningDetailsSpan(raw []byte, reasoning *TrimmedTextTokenMeter) int {
-	if len(raw) == 0 || reasoning == nil {
+	if len(raw) == 0 {
 		return 0
 	}
 	if raw[0] == '"' {
-		return reasoning.AddJSONStringRaw(raw)
+		sub := jsonCursor{b: raw}
+		return sub.readTrimmed(reasoning)
 	}
 	if raw[0] != '[' {
 		return 0

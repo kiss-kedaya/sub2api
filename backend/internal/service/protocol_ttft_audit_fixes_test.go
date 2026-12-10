@@ -268,40 +268,50 @@ func TestPopulateConnectionTraceFromDetail(t *testing.T) {
 }
 
 func TestCodeRabbitFixes_IterationsTTL_ReasoningDedup_RefusalPreservation(t *testing.T) {
-	t.Run("iterations cache_creation without per-iteration TTL details assigns remainder to 5m", func(t *testing.T) {
+	t.Run("iterations cache_creation defers unattributed remainder to final billing without polluting reported 5m/1h", func(t *testing.T) {
 		usage := &ClaudeUsage{
 			InputTokens:              10,
 			CacheCreationInputTokens: 100,
-			CacheCreation5mTokens:    100,
+			CacheCreation1hTokens:    100,
 		}
-		raw := gjson.Parse(`{
+		// Intermediate update: total=400, 1h still 100, no 5m reported -> 5m must stay 0!
+		rawMid := gjson.Parse(`{
 			"cache_creation_input_tokens": 100,
-			"cache_creation": {"ephemeral_5m_input_tokens": 100},
+			"cache_creation": {"ephemeral_1h_input_tokens": 100},
 			"iterations": [
 				{"input_tokens": 50, "output_tokens": 20, "cache_creation_input_tokens": 300},
 				{"input_tokens": 40, "output_tokens": 15, "cache_creation_input_tokens": 100}
 			]
 		}`)
-		mergeAnthropicUsageIterations(raw, usage)
+		mergeAnthropicUsageIterations(rawMid, usage)
 		require.Equal(t, 400, usage.CacheCreationInputTokens)
-		require.Equal(t, 400, usage.CacheCreation5mTokens)
-		require.Equal(t, 0, usage.CacheCreation1hTokens)
+		require.Equal(t, 0, usage.CacheCreation5mTokens)
+		require.Equal(t, 100, usage.CacheCreation1hTokens)
+		require.True(t, usage.CacheCreationRecoveredFromIterations)
 
-		patch := &sseUsagePatch{
-			cacheCreationInputTokens: 100,
-			hasCacheCreationInput:    true,
-			cacheCreation5mTokens:    100,
-			hasCacheCreation5m:       true,
+		// Final billing of partial split (400 total, 100 reported 1h, 0 reported 5m) bills 100@1h + 300@5m.
+		bs := &BillingService{}
+		pricing := &ModelPricing{
+			SupportsCacheBreakdown: true,
+			CacheCreation5mPrice:   1.0,
+			CacheCreation1hPrice:   2.0,
 		}
-		mergeAnthropicUsageIterationsFromMap(map[string]any{
-			"iterations": []any{
-				map[string]any{"cache_creation_input_tokens": float64(300)},
-				map[string]any{"cache_creation_input_tokens": float64(100)},
-			},
-		}, patch)
-		require.Equal(t, 400, patch.cacheCreationInputTokens)
-		require.Equal(t, 400, patch.cacheCreation5mTokens)
-		require.True(t, patch.hasCacheCreation5m)
+		costPartial := bs.computeCacheCreationCostWithCacheTTL(pricing, resolveClaudeUsageBillingTokens(*usage, ""), 1.0, 1.0, "")
+		require.InDelta(t, 500.0, costPartial, 1e-9)
+
+		// Later frame supplies full 1h=400: 5m remains 0 so final billing charges 400@1h = 800.0 (not diluted!).
+		rawFinal := gjson.Parse(`{
+			"cache_creation_input_tokens": 400,
+			"iterations": [
+				{"cache_creation_input_tokens": 400, "cache_creation": {"ephemeral_1h_input_tokens": 400}}
+			]
+		}`)
+		mergeAnthropicUsageIterations(rawFinal, usage)
+		require.Equal(t, 400, usage.CacheCreationInputTokens)
+		require.Equal(t, 0, usage.CacheCreation5mTokens)
+		require.Equal(t, 400, usage.CacheCreation1hTokens)
+		costFull1h := bs.computeCacheCreationCostWithCacheTTL(pricing, resolveClaudeUsageBillingTokens(*usage, ""), 1.0, 1.0, "")
+		require.InDelta(t, 800.0, costFull1h, 1e-9)
 	})
 
 	t.Run("chat non-stream output estimator counts equivalent reasoning aliases only once", func(t *testing.T) {

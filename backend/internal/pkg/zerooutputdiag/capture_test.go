@@ -565,4 +565,47 @@ func TestCaptureStopReasonRawUsageVendorFingerprintAndFailover(t *testing.T) {
 		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
 		require.Greater(t, snap.DeliveredContentBytes, int64(0))
 	})
+
+	t.Run("padded keepalive, metadata text, and split whitespace escape never falsely mark delivered", func(t *testing.T) {
+		padding := strings.Repeat(" ", 40000)
+		runChunked := func(sse string, splitAt int) *Snapshot {
+			cap := NewCapture()
+			req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/messages", nil)
+			_, attempt := StartAttempt(req)
+			pr, pw := io.Pipe()
+			resp := &http.Response{StatusCode: 200, Body: pr}
+			attempt.ObserveResponse(resp, nil)
+			go func() {
+				if splitAt > 0 && splitAt < len(sse) {
+					_, _ = pw.Write([]byte(sse[:splitAt]))
+					_, _ = pw.Write([]byte(sse[splitAt:]))
+				} else {
+					for i := 0; i < len(sse); i += 4096 {
+						end := min(i+4096, len(sse))
+						_, _ = pw.Write([]byte(sse[i:end]))
+					}
+				}
+				_ = pw.Close()
+			}()
+			_, _ = io.ReadAll(resp.Body)
+			return cap.Snapshot(0, true)
+		}
+
+		// 1. Padded event: ping with "text":"metadata" stays none.
+		snapPing := runChunked("event: ping\ndata: {"+padding+"\"text\":\"metadata\"}\n\n", 0)
+		require.Equal(t, UpstreamProgressNone, snapPing.UpstreamProgress)
+		require.Zero(t, snapPing.DeliveredContentBytes)
+
+		// 2. Padded response.created with response.metadata.text stays accepted.
+		snapMeta := runChunked("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"metadata\":{"+padding+"\"text\":\"not output\"}}}\n\n", 0)
+		require.Equal(t, UpstreamProgressAccepted, snapMeta.UpstreamProgress)
+		require.Zero(t, snapMeta.DeliveredContentBytes)
+
+		// 3. Padded content_block_start with \u0020 split mid-escape stays accepted (0 delivered bytes).
+		escSSE := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"," + padding + "\"text\":\"\\u0020\"}}\n\n"
+		splitPos := strings.Index(escSSE, `\u0020`) + 4 // split right after \u00
+		snapEsc := runChunked(escSSE, splitPos)
+		require.Equal(t, UpstreamProgressAccepted, snapEsc.UpstreamProgress)
+		require.Zero(t, snapEsc.DeliveredContentBytes)
+	})
 }

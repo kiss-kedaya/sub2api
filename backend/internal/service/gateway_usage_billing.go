@@ -1716,17 +1716,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
-			UsageTokens{
-				InputTokens:           result.Usage.InputTokens,
-				OutputTokens:          result.Usage.OutputTokens,
-				CacheCreationTokens:   result.Usage.CacheCreationInputTokens,
-				CacheCreation5mTokens: result.Usage.CacheCreation5mTokens,
-				CacheCreation1hTokens: result.Usage.CacheCreation1hTokens,
-				CacheReadTokens:       result.Usage.CacheReadInputTokens,
-				ImageOutputTokens:     result.Usage.ImageOutputTokens,
-				// An estimated cache read must be priced like the user's bill.
-				CacheReadEstimated: result.Usage.CacheReadEstimated,
-			},
+			resolveClaudeUsageBillingTokens(result.Usage, cacheCreationTTLHintForAPIKey(apiKey)),
 			preWaiveTotalCost, pricingAt,
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
@@ -2522,6 +2512,30 @@ func (s *GatewayService) calculateImageCost(
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
+func resolveClaudeUsageBillingTokens(usage ClaudeUsage, ttlHint string) UsageTokens {
+	tokens := UsageTokens{
+		InputTokens:           usage.InputTokens,
+		OutputTokens:          usage.OutputTokens,
+		CacheCreationTokens:   usage.CacheCreationInputTokens,
+		CacheReadTokens:       usage.CacheReadInputTokens,
+		CacheCreation5mTokens: usage.CacheCreation5mTokens,
+		CacheCreation1hTokens: usage.CacheCreation1hTokens,
+		ImageOutputTokens:     usage.ImageOutputTokens,
+		CacheReadEstimated:    usage.CacheReadEstimated,
+	}
+	if usage.CacheCreationRecoveredFromIterations &&
+		(tokens.CacheCreation5mTokens > 0 || tokens.CacheCreation1hTokens > 0) &&
+		tokens.CacheCreation5mTokens+tokens.CacheCreation1hTokens < tokens.CacheCreationTokens {
+		remainder := tokens.CacheCreationTokens - (tokens.CacheCreation5mTokens + tokens.CacheCreation1hTokens)
+		if ttlHint == cacheTTLTarget1h {
+			tokens.CacheCreation1hTokens += remainder
+		} else {
+			tokens.CacheCreation5mTokens += remainder
+		}
+	}
+	return tokens
+}
+
 // calculateTokenCost 计算 Token 计费：路径选择（分组/渠道定价 → 内置定价）
 // 统一交给 BillingService.CalculateTokenCostForRequest，与模型广场的阶梯表查询同源。
 func (s *GatewayService) calculateTokenCost(
@@ -2532,16 +2546,8 @@ func (s *GatewayService) calculateTokenCost(
 	multiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
-	tokens := UsageTokens{
-		InputTokens:           result.Usage.InputTokens,
-		OutputTokens:          result.Usage.OutputTokens,
-		CacheCreationTokens:   result.Usage.CacheCreationInputTokens,
-		CacheReadTokens:       result.Usage.CacheReadInputTokens,
-		CacheCreation5mTokens: result.Usage.CacheCreation5mTokens,
-		CacheCreation1hTokens: result.Usage.CacheCreation1hTokens,
-		ImageOutputTokens:     result.Usage.ImageOutputTokens,
-		CacheReadEstimated:    result.Usage.CacheReadEstimated,
-	}
+	ttlHint := cacheCreationTTLHintForAPIKey(apiKey)
+	tokens := resolveClaudeUsageBillingTokens(result.Usage, ttlHint)
 
 	var resolved *ResolvedPricing
 	if s.resolver != nil && apiKey.Group != nil {

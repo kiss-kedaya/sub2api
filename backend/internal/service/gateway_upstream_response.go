@@ -1702,7 +1702,8 @@ type sseUsagePatch struct {
 	webSearchRequests        int
 	hasWebSearchRequests     bool
 	// refusal：message_delta.delta.stop_reason == "refusal"。该事件可以不带 usage。
-	refusal bool
+	refusal                              bool
+	cacheCreationRecoveredFromIterations bool
 }
 
 func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePatch {
@@ -1882,6 +1883,9 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 			usage.CacheCreation5mTokens = 0
 			usage.CacheCreation1hTokens = 0
 		}
+	}
+	if patch.cacheCreationRecoveredFromIterations {
+		usage.CacheCreationRecoveredFromIterations = true
 	}
 	if patch.hasCacheReadInput {
 		usage.CacheReadInputTokens = patch.cacheReadInputTokens
