@@ -26,7 +26,7 @@ const showInfo = vi.hoisted(() => vi.fn())
 const showWarning = vi.hoisted(() => vi.fn())
 const getCheckoutInfo = vi.hoisted(() => vi.fn())
 const updatePaymentConfig = vi.hoisted(() => vi.fn())
-const authState = vi.hoisted(() => ({ isAdmin: false }))
+const authState = vi.hoisted(() => ({ isAdmin: false, isSubsiteUser: false }))
 const bridgeInvoke = vi.hoisted(() => vi.fn())
 const translate = vi.hoisted(() => vi.fn((key: string) => key))
 
@@ -62,6 +62,9 @@ vi.mock('@/stores/auth', () => ({
     refreshUser,
     get isAdmin() {
       return authState.isAdmin
+    },
+    get isSubsiteUser() {
+      return authState.isSubsiteUser
     },
   }),
 }))
@@ -1498,6 +1501,74 @@ describe('PaymentView key rotation gate', () => {
       coldWrapper?.unmount()
       warmWrapper?.unmount()
       vi.useRealTimers()
+    }
+  })
+
+  it('hides main-site recharge center iframe and blocks subscription deep-link for subsite users on main host, while passing explicit return_url', async () => {
+    authState.isSubsiteUser = true
+    try {
+      routeState.path = '/purchase'
+      routeState.query = { tab: 'subscription' }
+      getCheckoutInfo.mockReset().mockResolvedValue(
+        checkoutInfoFixture({
+          recharge_center_enabled: true,
+          payment_default_tab: 'rechargeCenter',
+          plans: [
+            {
+              id: 7,
+              name: 'Main Plan',
+              price: 99,
+              group_id: 1,
+              group_platform: 'anthropic',
+              validity_days: 30,
+              rate_multiplier: 1,
+            } as SubscriptionPlan,
+          ],
+        }),
+      )
+      createOrder.mockReset().mockResolvedValue({
+        order_id: 501,
+        amount: 20,
+        pay_amount: 20,
+        fee_rate: 0,
+        qr_code: 'https://pay.example.test/qr/501',
+        expires_at: '2099-01-01T00:10:00.000Z',
+      })
+
+      const wrapper = shallowMount(PaymentView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<div><slot /></div>' },
+            UButton: { template: '<button type="button" @click="$emit(\'click\')"><slot /></button>' },
+            Button: { template: '<button type="button" @click="$emit(\'click\')"><slot /></button>' },
+            BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+            Teleport: true,
+            Transition: false,
+          },
+        },
+      })
+      await flushPromises()
+
+      // Main-site recharge center iframe and subscription plan cards must NEVER render for subsite users.
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      expect(wrapper.find('#payment-view-panel-rechargeCenter').exists()).toBe(false)
+      expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(0)
+      expect(wrapper.find('#payment-view-panel-recharge').exists()).toBe(true)
+
+      // Submitting balance top-up passes explicit current-origin /payment/result return_url.
+      const vm = wrapper.vm as unknown as { amount: number | null; handleSubmitRecharge: () => Promise<void> }
+      vm.amount = 20
+      await vm.handleSubmitRecharge()
+      await flushPromises()
+
+      expect(createOrder).toHaveBeenCalledTimes(1)
+      expect(createOrder.mock.calls[0]?.[0]).toMatchObject({
+        order_type: 'balance',
+        return_url: `${window.location.origin}/payment/result`,
+      })
+      wrapper.unmount()
+    } finally {
+      authState.isSubsiteUser = false
     }
   })
 })

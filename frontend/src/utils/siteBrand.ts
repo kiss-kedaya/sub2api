@@ -15,6 +15,8 @@ export interface SiteProviderSlugOptions {
 
 export interface EffectiveApiBaseUrlOptions {
   isSubsite?: boolean
+  /** Explicit host-level subsite flag; when provided, only host-level isolation rewrites cross-host URLs. */
+  isHostSubsite?: boolean
   subsiteDomain?: string | null
 }
 
@@ -165,7 +167,9 @@ export function resolveEffectiveApiBaseUrl(
   options: EffectiveApiBaseUrlOptions = {},
 ): string {
   const trimmed = (configuredBaseUrl ?? '').trim()
-  if (!options.isSubsite) {
+  const hostSubsite =
+    options.isHostSubsite !== undefined ? Boolean(options.isHostSubsite) : Boolean(options.isSubsite)
+  if (!hostSubsite) {
     return trimmed
   }
 

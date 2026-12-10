@@ -1263,5 +1263,64 @@ describe('useAuthStore', () => {
       expect(teamsStore.loaded).toBe(false)
       expect(teamsStore.activeTeamId).toBeNull()
     })
+
+    it('invalidates viewCache and teamsStore synchronously when an online user flips tenant isolation or profile_revision', async () => {
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      const store = useAuthStore()
+      const teamsStore = useTeamsStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      setViewCache('user:purchase:checkout', { from: 'main-site' })
+      teamsStore.myTeams = [{ id: 11, name: 'Main Team' } as never]
+      teamsStore.loaded = true
+      teamsStore.setActiveTeamId(11)
+
+      // Online migration: same user.id/role/origin, tenant_isolated flips false -> true
+      mockGetCurrentUser.mockResolvedValueOnce({
+        data: {
+          ...fakeUser,
+          tenant_isolated: true,
+          tenant_profile: {
+            site_name: 'Partner',
+            site_subtitle: '',
+            site_logo: '',
+            contact_url: '',
+            footer_text: '',
+            affiliate_enabled: false,
+            usage_user_ranking_enabled: false,
+            tenant_active: true,
+            profile_revision: 'rev-1',
+          },
+        },
+      })
+      await store.refreshUser({ force: true })
+
+      expect(getViewCache('user:purchase:checkout')).toBeUndefined()
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
+
+      // Subsequent profile_revision change invalidates SWR cache again.
+      setViewCache('user:dashboard:stats', { rev: 1 })
+      mockGetCurrentUser.mockResolvedValueOnce({
+        data: {
+          ...fakeUser,
+          tenant_isolated: true,
+          tenant_profile: {
+            site_name: 'Partner v2',
+            site_subtitle: '',
+            site_logo: '',
+            contact_url: '',
+            footer_text: '',
+            affiliate_enabled: true,
+            usage_user_ranking_enabled: true,
+            tenant_active: true,
+            profile_revision: 'rev-2',
+          },
+        },
+      })
+      await store.refreshUser({ force: true })
+      expect(getViewCache('user:dashboard:stats')).toBeUndefined()
+    })
   })
 })

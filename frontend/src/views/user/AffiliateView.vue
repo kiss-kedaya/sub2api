@@ -372,7 +372,16 @@ const inviteeColumns = computed<Column[]>(() => [
 
 const customCodes = computed<UserAffiliateCode[]>(() => detail.value?.custom_codes ?? [])
 const customCodeQuota = computed(() => detail.value?.custom_code_quota ?? { max: 9, used: 0, limit: 9 })
-const affiliateDisabled = computed(() => appStore.cachedPublicSettings?.affiliate_enabled === false)
+const affiliateDisabled = computed(() => {
+  if (!appStore.isSubsite && authStore.isSubsiteUser) {
+    return authStore.user?.tenant_profile?.affiliate_enabled !== true
+  }
+  if (appStore.cachedPublicSettings == null) return false
+  if (typeof appStore.effectiveAffiliateEnabled === 'boolean') {
+    return !appStore.effectiveAffiliateEnabled
+  }
+  return appStore.cachedPublicSettings?.affiliate_enabled === false
+})
 
 const inviteLink = computed(() => {
   if (!detail.value) return ''

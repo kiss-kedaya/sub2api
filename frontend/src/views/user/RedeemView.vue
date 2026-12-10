@@ -492,7 +492,13 @@ const historyPageSizeOptions = [
 const historyTotal = ref(historyMatched ? cachedHistory.total : 0)
 let historyRequest = 0
 let loadedHistoryPageSize = 20
-const contactInfo = ref(appStore.cachedPublicSettings?.contact_info || '')
+const fetchedContactInfo = ref(appStore.cachedPublicSettings?.contact_info || '')
+const contactInfo = computed(() => {
+  if (!appStore.isSubsite && authStore.isSubsiteUser) {
+    return ''
+  }
+  return (appStore.effectiveContactInfo ?? fetchedContactInfo.value ?? '').trim()
+})
 
 // Helper functions for history display
 const isBalanceType = (type: string) => {
@@ -708,7 +714,7 @@ onMounted(async () => {
   }
   try {
     const settings = await authAPI.getPublicSettings()
-    contactInfo.value = settings.contact_info || ''
+    fetchedContactInfo.value = settings.contact_info || ''
   } catch (error) {
     console.error('Failed to load contact info:', error)
   }

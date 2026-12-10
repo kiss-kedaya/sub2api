@@ -73,11 +73,18 @@ import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import type { LoginAgreementDocument } from '@/types'
 
 const route = useRoute()
 const { t } = useI18n()
 const appStore = useAppStore()
+let authStore: ReturnType<typeof useAuthStore> | null = null
+try {
+  authStore = useAuthStore()
+} catch {
+  authStore = null
+}
 const settings = computed(() => appStore.cachedPublicSettings)
 const loading = ref(!settings.value)
 const currentYear = computed(() => new Date().getFullYear())
@@ -88,12 +95,14 @@ marked.setOptions({
 })
 
 const documentId = computed(() => String(route.params.documentId || ''))
-const isSubsite = computed(() =>
+const isHostSubsite = computed(() =>
   Boolean(settings.value?.tenant_isolated) ||
   (settings.value?.subsite_id ?? 0) > 0 ||
   Boolean(appStore.isSubsite) ||
   (appStore.subsiteId ?? 0) > 0,
 )
+const isSubsiteUser = computed(() => Boolean(authStore?.isSubsiteUser))
+const isSubsite = computed(() => isHostSubsite.value || isSubsiteUser.value)
 const isAdminComplianceDocument = computed(() => !isSubsite.value && documentId.value === 'admin-compliance')
 const locale = computed(() => getLocale())
 const adminComplianceContent = ref('')
@@ -131,16 +140,32 @@ const activeDomain = computed(() => {
   }
   return ''
 })
-const siteName = computed(() =>
-  resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: activeDomain.value,
-  }),
-)
-const siteLogo = computed(() => sanitizeUrl(settings.value?.site_logo || '', {
-  allowRelative: true,
-  allowDataUrl: true,
-}))
+const siteName = computed(() => {
+  if (!isHostSubsite.value && isSubsiteUser.value) {
+    return resolveSiteDisplayName(
+      authStore?.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      { isSubsite: true },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || settings.value?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: activeDomain.value,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && isSubsiteUser.value
+      ? (authStore?.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? settings.value?.site_logo ?? '')
+  return sanitizeUrl(rawLogo, {
+    allowRelative: true,
+    allowDataUrl: true,
+    forbidSvg: true,
+  })
+})
 
 const sidebarDocuments = computed(() => {
   if (isAdminComplianceDocument.value) {
@@ -150,7 +175,10 @@ const sidebarDocuments = computed(() => {
       content_md: adminComplianceContent.value,
     }]
   }
-  return mergeLegalDocuments(locale.value, settings.value?.login_agreement_documents)
+  return mergeLegalDocuments(
+    locale.value,
+    !isHostSubsite.value && isSubsiteUser.value ? undefined : settings.value?.login_agreement_documents,
+  )
 })
 
 const activeId = computed(() => {

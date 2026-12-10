@@ -96,7 +96,11 @@
         <ProfilePasswordForm />
         <TwoFactorSuggestionBanner v-if="totpEnabled" storage-key="profile" />
         <ProfileTotpCard :hide-when-disabled="!totpEnabled" />
-        <ProfilePasskeyCard v-if="passkeyEnabled" :enabled="passkeyEnabled" />
+        <ProfilePasskeyCard
+          v-if="passkeyEnabled"
+          :enabled="passkeyEnabled"
+          :require-totp-before-add="isSubsiteUserOnMainHost"
+        />
         <ProfileKeyVerificationCard v-if="apiKeyCreateVerificationEnabled" />
       </div>
 
@@ -160,6 +164,9 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
+const isSubsiteUserOnMainHost = computed(
+  () => !appStore.isSubsite && Boolean(authStore.isSubsiteUser),
+)
 const activeTab = ref<ProfileTab>('profile')
 const tabsToolbarRef = ref<HTMLElement | null>(null)
 
@@ -172,17 +179,35 @@ function scrollActiveTabIntoView(): void {
   }
 }
 
-const contactInfo = ref('')
+const rawContactInfo = ref('')
+const contactInfo = computed(() => {
+  if (isSubsiteUserOnMainHost.value) {
+    return ''
+  }
+  return (appStore.effectiveContactInfo || rawContactInfo.value || '').trim()
+})
 const balanceLowNotifyEnabled = ref(false)
 const systemDefaultThreshold = ref(0)
-const githubOAuthEnabled = ref(false)
-const googleOAuthEnabled = ref(false)
-const linuxdoOAuthEnabled = ref(false)
-const dingtalkOAuthEnabled = ref(false)
-const wechatOAuthEnabled = ref(false)
-const wechatOAuthOpenEnabled = ref<boolean | undefined>(undefined)
-const wechatOAuthMPEnabled = ref<boolean | undefined>(undefined)
-const oidcOAuthEnabled = ref(false)
+const rawGithubOAuthEnabled = ref(false)
+const rawGoogleOAuthEnabled = ref(false)
+const rawLinuxdoOAuthEnabled = ref(false)
+const rawDingtalkOAuthEnabled = ref(false)
+const rawWechatOAuthEnabled = ref(false)
+const rawWechatOAuthOpenEnabled = ref<boolean | undefined>(undefined)
+const rawWechatOAuthMPEnabled = ref<boolean | undefined>(undefined)
+const rawOidcOAuthEnabled = ref(false)
+const githubOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawGithubOAuthEnabled.value)
+const googleOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawGoogleOAuthEnabled.value)
+const linuxdoOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawLinuxdoOAuthEnabled.value)
+const dingtalkOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawDingtalkOAuthEnabled.value)
+const wechatOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawWechatOAuthEnabled.value)
+const wechatOAuthOpenEnabled = computed(() =>
+  isSubsiteUserOnMainHost.value ? false : rawWechatOAuthOpenEnabled.value,
+)
+const wechatOAuthMPEnabled = computed(() =>
+  isSubsiteUserOnMainHost.value ? false : rawWechatOAuthMPEnabled.value,
+)
+const oidcOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawOidcOAuthEnabled.value)
 const oidcOAuthProviderName = ref('OIDC')
 const totpEnabled = ref(false)
 const passkeyEnabled = ref(false)
@@ -205,21 +230,21 @@ function applyPublicSettings(settings: typeof appStore.cachedPublicSettings): vo
   if (!settings) {
     return
   }
-  contactInfo.value = settings.contact_info || ''
+  rawContactInfo.value = settings.contact_info || ''
   balanceLowNotifyEnabled.value = settings.balance_low_notify_enabled ?? false
   systemDefaultThreshold.value = settings.balance_low_notify_threshold ?? 0
-  githubOAuthEnabled.value = settings.github_oauth_enabled ?? false
-  googleOAuthEnabled.value = settings.google_oauth_enabled ?? false
-  linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false
-  dingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
-  wechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)
-  wechatOAuthOpenEnabled.value = typeof settings.wechat_oauth_open_enabled === 'boolean'
+  rawGithubOAuthEnabled.value = settings.github_oauth_enabled ?? false
+  rawGoogleOAuthEnabled.value = settings.google_oauth_enabled ?? false
+  rawLinuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false
+  rawDingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
+  rawWechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)
+  rawWechatOAuthOpenEnabled.value = typeof settings.wechat_oauth_open_enabled === 'boolean'
     ? settings.wechat_oauth_open_enabled
     : undefined
-  wechatOAuthMPEnabled.value = typeof settings.wechat_oauth_mp_enabled === 'boolean'
+  rawWechatOAuthMPEnabled.value = typeof settings.wechat_oauth_mp_enabled === 'boolean'
     ? settings.wechat_oauth_mp_enabled
     : undefined
-  oidcOAuthEnabled.value = settings.oidc_oauth_enabled ?? false
+  rawOidcOAuthEnabled.value = settings.oidc_oauth_enabled ?? false
   oidcOAuthProviderName.value = settings.oidc_oauth_provider_name || 'OIDC'
   totpEnabled.value = settings.totp_enabled === true
   passkeyEnabled.value = settings.passkey_enabled === true

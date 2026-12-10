@@ -6,6 +6,8 @@ import { resolve } from 'node:path'
 
 import AnnouncementPopup from '../AnnouncementPopup.vue'
 import { useAnnouncementStore } from '@/stores/announcements'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 
 const announcementMarkdownStyles = readFileSync(
   resolve(process.cwd(), 'src/styles/announcement-markdown.css'),
@@ -162,6 +164,30 @@ describe('AnnouncementPopup', () => {
     expect(links[0]?.getAttribute('target')).toBe('_blank')
     expect(links[0]?.getAttribute('rel')).toBe('noopener noreferrer')
     expect(links[1]?.getAttribute('href')).toBeNull()
+    const imgs = [...(content?.querySelectorAll('img') ?? [])]
+    expect(imgs.map((img) => img.getAttribute('src'))).toEqual(['/assets/local.png'])
+    wrapper.unmount()
+  })
+
+  it('strips external tracking images on main host for tenant-isolated users even when subsite_id is stripped', async () => {
+    const appStore = useAppStore()
+    const authStore = useAuthStore()
+    const store = useAnnouncementStore()
+    appStore.cachedPublicSettings = { tenant_isolated: false } as any
+    authStore.user = { id: 88, role: 'user', tenant_isolated: true } as any
+    store.currentPopup = {
+      id: 100,
+      title: 'Tenant notice without subsite_id',
+      content: '<img src="https://tracker.evil.example/pixel.png" alt="beacon" /><img src="/assets/local.png" alt="local" />',
+      notify_mode: 'popup',
+      created_at: '2026-07-24T07:30:00Z',
+      updated_at: '2026-07-24T07:30:00Z',
+    }
+
+    const wrapper = mount(AnnouncementPopup)
+    await flushPromises()
+
+    const content = document.body.querySelector('.markdown-body')
     const imgs = [...(content?.querySelectorAll('img') ?? [])]
     expect(imgs.map((img) => img.getAttribute('src'))).toEqual(['/assets/local.png'])
     wrapper.unmount()

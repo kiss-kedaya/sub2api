@@ -116,11 +116,21 @@ const avatar = computed(() => ({
 }))
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
-const isSubsite = computed(() => appStore.isSubsite)
-const contactInfo = computed(() => (appStore.contactInfo || '').trim())
-const contactUrl = computed(() =>
-  sanitizeHttpsUrl(appStore.subsiteContactUrl) || sanitizeHttpsUrl(contactInfo.value)
-)
+const isHostSubsite = computed(() => appStore.isSubsite)
+const isSubsite = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
+const contactInfo = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) return ''
+  return (appStore.effectiveContactInfo ?? appStore.contactInfo ?? '').trim()
+})
+const contactUrl = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return sanitizeHttpsUrl(authStore.user?.tenant_profile?.contact_url ?? appStore.effectiveContactUrl ?? '')
+  }
+  return (
+    sanitizeHttpsUrl(appStore.effectiveContactUrl ?? appStore.subsiteContactUrl ?? '') ||
+    sanitizeHttpsUrl(contactInfo.value)
+  )
+})
 const contactDisplayLabel = computed(() => contactInfo.value || contactUrl.value)
 // The onboarding tour exists for admins in standard mode only.
 const showOnboardingButton = computed(() => !authStore.isSimpleMode && user.value?.role === 'admin')

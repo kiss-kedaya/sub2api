@@ -224,10 +224,13 @@ const menuItemId = computed(() => route.params.id as string)
 
 const menuItem = computed(() => {
   const id = menuItemId.value
-  const publicItems = appStore.cachedPublicSettings?.custom_menu_items ?? []
+  const isTenantIsolated = Boolean(appStore.isSubsite || authStore.isSubsiteUser)
+  const publicItems = isTenantIsolated
+    ? []
+    : (appStore.effectiveCustomMenuItems ?? appStore.cachedPublicSettings?.custom_menu_items ?? [])
   const found = publicItems.find((item) => item.id === id) ?? null
   if (found) return found
-  if (authStore.isAdmin) {
+  if (authStore.isAdmin && !isTenantIsolated) {
     return adminSettingsStore.customMenuItems.find((item) => item.id === id) ?? null
   }
   return null

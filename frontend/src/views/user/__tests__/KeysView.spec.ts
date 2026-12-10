@@ -66,7 +66,14 @@ const {
   copyToClipboard: vi.fn(),
   isCurrentStep: vi.fn(),
   nextStep: vi.fn(),
-  authUser: { value: null as null | { id: number; email: string } },
+  authUser: {
+    value: null as null | {
+      id: number
+      email: string
+      tenant_isolated?: boolean
+      tenant_profile?: { site_name: string }
+    },
+  },
 }))
 
 const messages: Record<string, string> = {
@@ -268,7 +275,12 @@ vi.mock('@/stores/onboarding', () => ({
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
-    user: authUser.value,
+    get user() {
+      return authUser.value
+    },
+    get isSubsiteUser() {
+      return Boolean(authUser.value?.tenant_isolated)
+    },
   }),
 }))
 
@@ -4324,6 +4336,69 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
         httpWrapper.unmount()
       }
     } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: originalLocation,
+      })
+    }
+  })
+
+  it('preserves main-site api_base_url while branding with tenant_profile and hiding customEndpoints for subsite users on main host', async () => {
+    const originalLocation = window.location
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
+    authUser.value = {
+      id: 707,
+      email: 'partner-user@example.test',
+      tenant_isolated: true,
+      tenant_profile: { site_name: 'Partner Relay' },
+    }
+    try {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: {
+          ...originalLocation,
+          protocol: 'https:',
+          origin: 'https://main.example.test',
+          host: 'main.example.test',
+          hostname: 'main.example.test',
+          href: 'https://main.example.test/keys',
+        },
+      })
+      getPublicSettings.mockResolvedValue({
+        site_name: 'Main Platform',
+        api_base_url: 'https://api.main.example.test',
+        personal_api_key_enabled: true,
+      })
+      getCustomEndpoints.mockClear()
+      getCustomEndpoints.mockResolvedValue([
+        { name: 'Main Edge', endpoint: 'https://edge.main.example.test', description: 'Main only' },
+      ])
+
+      const wrapper = await mountView()
+      try {
+        // Must NOT leak main-site custom endpoints.
+        expect(getCustomEndpoints).not.toHaveBeenCalled()
+        expect(wrapper.text()).not.toContain('edge.main.example.test')
+
+        // Agent setup pill must preserve https://api.main.example.test (not truncate to https://main.example.test)
+        // AND display the user's tenant_profile site_name instead of Main Platform.
+        await wrapper.get('[data-test="keys-agent-setup-pill"]').trigger('click')
+        await flushPromises()
+        expect(writeTextMock).toHaveBeenCalledTimes(1)
+        const copiedPrompt = String(writeTextMock.mock.calls[0]?.[0] ?? '')
+        expect(copiedPrompt).toContain('https://api.main.example.test/agent-setup/prompt.md')
+        expect(copiedPrompt).toContain('Partner Relay')
+        expect(copiedPrompt).not.toContain('Main Platform')
+      } finally {
+        wrapper.unmount()
+      }
+    } finally {
+      authUser.value = null
       Object.defineProperty(window, 'location', {
         configurable: true,
         value: originalLocation,

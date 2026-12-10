@@ -165,7 +165,7 @@ export function useRouteIntentPrefetch(router: Router): void {
     if (appStore?.publicSettingsLoaded) {
       const settings = appStore.cachedPublicSettings
       if (meta.requiresPayment && settings?.payment_enabled === false) return true
-      if (meta.requiresInvoice && settings?.invoice_enabled !== true) return true
+      if (meta.requiresInvoice && (isTenantIsolated || settings?.invoice_enabled !== true)) return true
       if (meta.requiresCrypto && settings?.crypto_enabled !== true) return true
       if (meta.requiresRiskControl && settings?.risk_control_enabled === false) return true
       if (meta.requiresTeams && settings?.teams_enabled === false) return true

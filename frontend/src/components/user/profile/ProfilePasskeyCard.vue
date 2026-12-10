@@ -10,7 +10,7 @@
         </p>
       </div>
       <UButton
-        v-if="enabled && supported && !showAddForm"
+        v-if="canAddPasskey && !showAddForm"
         type="button"
         :disabled="busy"
         data-test="passkey-add"
@@ -29,7 +29,7 @@
       </div>
       <div>
         <form
-          v-if="enabled && supported && showAddForm"
+          v-if="canAddPasskey && showAddForm"
           class="mb-5 flex flex-col gap-3 rounded-lg border border-default p-4"
           @submit.prevent="addPasskey"
         >
@@ -280,7 +280,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { passkeyAPI, totpAPI, type PasskeyCredentialSummary } from '@/api'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -297,7 +297,16 @@ import {
   passkeyMarkerOf,
 } from '@/utils/passkeyErrors'
 
-const props = defineProps<{ enabled: boolean }>()
+const props = withDefaults(
+  defineProps<{
+    enabled: boolean
+    /** Block creating new Passkeys without TOTP so tenant-isolated users cannot lock themselves out on dedicated domains. */
+    requireTotpBeforeAdd?: boolean
+  }>(),
+  {
+    requireTotpBeforeAdd: false,
+  },
+)
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -306,6 +315,8 @@ const clientMounted = ref(false)
 const supported = ref(false)
 // 账号自身的 TOTP 状态只用于提示「创建/删除前要输动态码」，门禁在服务端。
 const totpEnabled = ref(false)
+const needsTotpBeforeAdd = computed(() => props.requireTotpBeforeAdd && !totpEnabled.value)
+const canAddPasskey = computed(() => props.enabled && supported.value && !needsTotpBeforeAdd.value)
 const loading = ref(false)
 const loadError = ref(false)
 const busy = ref(false)
@@ -385,7 +396,7 @@ async function loadCredentials(): Promise<void> {
 }
 
 async function addPasskey(): Promise<void> {
-  if (newPassword.value.length === 0) return
+  if (needsTotpBeforeAdd.value || newPassword.value.length === 0) return
   busy.value = true
   try {
     await passkeyAPI.register(newName.value.trim(), newPassword.value)

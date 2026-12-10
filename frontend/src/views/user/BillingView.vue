@@ -1050,7 +1050,9 @@ const invoiceEnabled = computed(() =>
   !isSubsite.value &&
   !authStore.isSubsiteUser &&
   !authStore.isSimpleMode &&
-  Boolean((appStore.cachedPublicSettings as Record<string, unknown> | null)?.invoice_enabled),
+  (typeof appStore.effectiveInvoiceEnabled === 'boolean'
+    ? appStore.effectiveInvoiceEnabled
+    : Boolean((appStore.cachedPublicSettings as Record<string, unknown> | null)?.invoice_enabled)),
 )
 
 const availableBalance = computed(() => Number(authStore.user?.balance ?? 0))

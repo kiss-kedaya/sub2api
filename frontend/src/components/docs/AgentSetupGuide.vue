@@ -2300,7 +2300,10 @@ import AgentMobileProtocolMatrix from '@/components/docs/AgentMobileProtocolMatr
 import CcSwitchInteractiveDemo from '@/components/docs/CcSwitchInteractiveDemo.vue'
 import DocsApiKeyBar from '@/components/docs/DocsApiKeyBar.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { isTenantIsolatedUser } from '@/utils/tenantProfile'
+import type { User } from '@/types'
 import {
   isCcSwitchApp,
   parseCcSwitchModelsList,
@@ -2371,7 +2374,12 @@ try {
 } catch {
   appStore = null
 }
-const isSubsite = computed(() => Boolean(appStore?.isSubsite) || (appStore?.subsiteId ?? 0) > 0)
+const isSubsite = computed(() => {
+  if (Boolean(appStore?.isSubsite) || (appStore?.subsiteId ?? 0) > 0) return true
+  const pinia = getActivePinia()
+  const authState = pinia?.state.value?.auth as { user?: User | null } | undefined
+  return isTenantIsolatedUser(authState?.user ?? null)
+})
 
 const keyBarRef = ref<InstanceType<typeof DocsApiKeyBar> | null>(null)
 const autoDetectedDevice = ref<AgentDeviceMode>(detectDefaultDeviceMode())

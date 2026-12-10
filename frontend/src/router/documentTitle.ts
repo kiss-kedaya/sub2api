@@ -30,11 +30,25 @@ export function applyDocumentTitle(
   if (typeof document === 'undefined') return
   const appStore = useAppStore()
   const authStore = useAuthStore()
+  const isTenantIsolated = Boolean(appStore.isSubsite || authStore.isSubsiteUser)
+  const publicCustomMenuItems = isTenantIsolated
+    ? []
+    : (appStore.effectiveCustomMenuItems ?? appStore.cachedPublicSettings?.custom_menu_items ?? [])
   const customMenuItems = [
-    ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? readLoadedAdminCustomMenuItems() : []),
+    ...publicCustomMenuItems,
+    ...(authStore.isAdmin && !isTenantIsolated ? readLoadedAdminCustomMenuItems() : []),
   ]
-  const resolvedTitle = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems)
+  const siteName =
+    appStore.effectiveSiteName ||
+    (!appStore.isSubsite && authStore.isSubsiteUser ? authStore.user?.tenant_profile?.site_name || '' : '') ||
+    appStore.siteName
+  const siteSubtitle =
+    appStore.effectiveSiteSubtitle !== undefined
+      ? appStore.effectiveSiteSubtitle
+      : !appStore.isSubsite && authStore.isSubsiteUser
+        ? (authStore.user?.tenant_profile?.site_subtitle ?? '')
+        : appStore.cachedPublicSettings?.site_subtitle
+  const resolvedTitle = resolveRouteDocumentTitle(route, siteName, customMenuItems)
   document.title = resolvedTitle
-  syncRouteSeo(route, appStore.siteName, appStore.cachedPublicSettings?.site_subtitle, resolvedTitle)
+  syncRouteSeo(route, siteName, siteSubtitle, resolvedTitle)
 }

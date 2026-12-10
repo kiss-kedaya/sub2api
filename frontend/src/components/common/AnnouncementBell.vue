@@ -293,6 +293,7 @@ import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { marked } from 'marked'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeTime, formatRelativeWithDateTime } from '@/utils/format'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
@@ -304,6 +305,7 @@ import '@/styles/announcement-markdown.css'
 const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const announcementStore = useAnnouncementStore()
 
 // Configure marked
@@ -362,7 +364,10 @@ function renderMarkdown(
 ): string {
   if (!content) return ''
   const html = marked.parse(content) as string
-  const isSubsiteScoped = Boolean(item?.subsite_id && item.subsite_id > 0) || appStore.isSubsite
+  const isSubsiteScoped =
+    Boolean(item?.subsite_id && item.subsite_id > 0) ||
+    appStore.isSubsite ||
+    authStore.isSubsiteUser
   return sanitizeMarkdownHtml(html, { forbidExternalImages: isSubsiteScoped })
 }
 

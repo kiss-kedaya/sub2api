@@ -143,7 +143,12 @@ const resolvedSiteName = computed(() => {
   const explicit = props.siteName.trim()
   if (explicit) return explicit
 
-  const storeName = typeof appStore?.siteName === 'string' ? appStore.siteName.trim() : ''
+  const storeEffectiveName =
+    typeof (appStore as { effectiveSiteName?: string } | null)?.effectiveSiteName === 'string'
+      ? (appStore as { effectiveSiteName?: string }).effectiveSiteName!.trim()
+      : ''
+  const storeName =
+    storeEffectiveName || (typeof appStore?.siteName === 'string' ? appStore.siteName.trim() : '')
   const isSubsite = Boolean((appStore as { isSubsite?: boolean } | null)?.isSubsite)
   if (storeName && !(isSubsite && storeName.toLowerCase() === 'sub2api')) {
     return storeName

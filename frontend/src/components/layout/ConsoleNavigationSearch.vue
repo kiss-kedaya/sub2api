@@ -101,7 +101,16 @@ interface Destination {
 // The same permission and feature-flag rules as AppSidebar; only the presentation changed.
 const destinations = computed((): Destination[] => {
   const isSubsite = Boolean(app.isSubsite || (app.subsiteId ?? 0) > 0)
-  const isMainSiteUser = !isSubsite && !auth.isSubsiteUser
+  const isTenantIsolated = isSubsite || auth.isSubsiteUser
+  const isMainSiteUser = !isTenantIsolated
+  const affiliateEnabledForUser =
+    !isSubsite && auth.isSubsiteUser
+      ? auth.user?.tenant_profile?.affiliate_enabled === true
+      : isFeatureFlagEnabled(FeatureFlags.affiliate)
+  const availableChannelsEnabledForUser =
+    !isTenantIsolated && isFeatureFlagEnabled(FeatureFlags.availableChannels)
+  const invoiceEnabledForUser =
+    !isTenantIsolated && isFeatureFlagEnabled(FeatureFlags.invoice)
   const subsiteFeatureEnabled = isFeatureFlagEnabled(FeatureFlags.subsite)
   const ownsSubsiteResolved = subsiteFeatureEnabled && isMainSiteUser && (ownsSubsite.value || subsiteAppOwns.value)
   const showSubsiteApply =
@@ -130,16 +139,16 @@ const destinations = computed((): Destination[] => {
     ...(!auth.isSimpleMode ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', group: 'personal' as const }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.teams) ? [{ path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', group: 'personal' as const, keywords: ['team', 'teams', 'workspace', 'members', '团队', '协作', '钱包'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/traffic', label: t('traffic.title'), icon: 'i-lucide-arrow-left-right', group: 'personal' as const, keywords: ['traffic', '流量', '请求'] }] : []),
-    ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.availableChannels) ? [{ path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', group: 'personal' as const, keywords: ['channels', '可用渠道'] }] : []),
+    ...(!auth.isSimpleMode && availableChannelsEnabledForUser ? [{ path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', group: 'personal' as const, keywords: ['channels', '可用渠道'] }] : []),
     ...(isFeatureFlagEnabled(FeatureFlags.channelMonitor) ? [{ path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', group: 'personal' as const, keywords: ['monitor', '渠道状态'] }] : []),
-    ...(!auth.isSimpleMode ? [{ path: '/billing', label: t('nav.billing'), icon: 'i-lucide-receipt', group: 'personal' as const, keywords: ['billing', 'orders', '账单', '我的订单', '流水', '充值记录', ...(isFeatureFlagEnabled(FeatureFlags.invoice) ? ['invoice', '发票', '开票'] : [])] }] : []),
+    ...(!auth.isSimpleMode ? [{ path: '/billing', label: t('nav.billing'), icon: 'i-lucide-receipt', group: 'personal' as const, keywords: ['billing', 'orders', '账单', '我的订单', '流水', '充值记录', ...(invoiceEnabledForUser ? ['invoice', '发票', '开票'] : [])] }] : []),
     ...(isFeatureFlagEnabled(FeatureFlags.crypto) ? [{ path: '/deposit', label: t('nav.cryptoDeposit'), icon: 'i-lucide-wallet', group: 'personal' as const, keywords: ['usdt', 'crypto', 'deposit', '链上充值'] }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.payment) ? [
       { path: '/purchase', label: t('nav.buySubscription'), icon: 'i-lucide-circle-dollar-sign', group: 'personal' as const, keywords: ['recharge', 'payment', '充值中心'] },
     ] : []),
-    ...(!auth.isSimpleMode ? [{ path: '/subscriptions', label: t('nav.mySubscriptions'), icon: 'i-lucide-credit-card', group: 'personal' as const, keywords: ['subscriptions', '我的订阅'] }] : []),
+    ...(!auth.isSimpleMode && !isTenantIsolated ? [{ path: '/subscriptions', label: t('nav.mySubscriptions'), icon: 'i-lucide-credit-card', group: 'personal' as const, keywords: ['subscriptions', '我的订阅'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/redeem', label: t('nav.redeem'), icon: 'i-lucide-gift', group: 'personal' as const }] : []),
-    ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.affiliate) ? [{ path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', group: 'personal' as const, keywords: ['affiliate', 'invite', 'rebate', '邀请返利'] }] : []),
+    ...(!auth.isSimpleMode && affiliateEnabledForUser ? [{ path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', group: 'personal' as const, keywords: ['affiliate', 'invite', 'rebate', '邀请返利'] }] : []),
     ...(partnerSearchModule.value
       ? partnerSearchModule.value.buildPersonalPartnerSearchEntries({
           t,
