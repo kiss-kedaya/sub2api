@@ -1318,15 +1318,40 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     },
   ]
 
-  const redeemCodes: SubsiteRedeemCode[] = [
+  const redeemCodes: Array<SubsiteRedeemCode & { full_code?: string; used_by_username?: string | null }> = [
     {
       id: 901,
-      code: 'SUB-DEMO-CODE-901',
+      code: 'SUB-DEMO****',
+      full_code: 'SUB-DEMO-CODE-901',
       value: 10,
       status: 'unused',
       notes: '演示活动码',
       expires_at: at(20 * DAY),
       created_at: at(-2 * DAY),
+    },
+    {
+      id: 902,
+      code: 'SUB-USED****',
+      full_code: 'SUB-USED-CODE-902',
+      value: 25,
+      status: 'used',
+      used_by_user_id: 910001,
+      used_by_username: '分站下级一',
+      used_by_email: 'sub-user-1@example.test',
+      used_at: at(-6 * 3600_000),
+      notes: '老客户专属充值码',
+      expires_at: at(15 * DAY),
+      created_at: at(-4 * DAY),
+    },
+    {
+      id: 903,
+      code: 'SUB-EXP9****',
+      full_code: 'SUB-EXP9-CODE-903',
+      value: 5,
+      status: 'expired',
+      notes: '过期测试码',
+      expires_at: at(-DAY),
+      created_at: at(-31 * DAY),
     },
   ]
 
@@ -3817,8 +3842,92 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           owner_balance: ownerUser.balance,
         }
       }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/redeem-codes/lookup') {
+        const rawCode = typeof body.code === 'string' ? body.code.trim() : ''
+        if (!rawCode || rawCode.length > 128) {
+          throw new PreviewError(400, '请输入有效的兑换码', 'INVALID_REDEEM_CODE')
+        }
+        const maskPrefix = (val: string) => {
+          const prefix = val.trim().slice(0, 8)
+          return prefix ? `${prefix}****` : '****'
+        }
+        const matchedBalance = redeemCodes.find((c) => (c.full_code || c.code) === rawCode)
+        if (matchedBalance) {
+          const effectiveStatus =
+            matchedBalance.status === 'unused' &&
+            matchedBalance.expires_at &&
+            new Date(matchedBalance.expires_at).getTime() <= Date.now()
+              ? 'expired'
+              : matchedBalance.status
+          const userMatch = matchedBalance.used_by_user_id
+            ? downstreamUsers.find((u) => u.id === matchedBalance.used_by_user_id)
+            : undefined
+          return {
+            found: true,
+            redeem_code: {
+              id: matchedBalance.id,
+              code: matchedBalance.code.includes('*')
+                ? matchedBalance.code
+                : maskPrefix(matchedBalance.full_code || matchedBalance.code),
+              type: 'balance',
+              value: matchedBalance.value,
+              status: effectiveStatus,
+              ...(matchedBalance.used_by_user_id
+                ? {
+                    used_by: matchedBalance.used_by_user_id,
+                    used_by_username: matchedBalance.used_by_username ?? userMatch?.username ?? undefined,
+                    used_by_email: matchedBalance.used_by_email ?? userMatch?.email ?? undefined,
+                    used_at: matchedBalance.used_at ?? undefined,
+                  }
+                : {}),
+              ...(matchedBalance.expires_at ? { expires_at: matchedBalance.expires_at } : {}),
+              ...(matchedBalance.notes ? { notes: matchedBalance.notes } : {}),
+              created_at: matchedBalance.created_at,
+            },
+          }
+        }
+        const matchedBonus = bonusRedeemCodes.find((c) => c.full_code === rawCode)
+        if (matchedBonus) {
+          const effectiveStatus =
+            matchedBonus.status === 'unused' &&
+            matchedBonus.expires_at &&
+            new Date(matchedBonus.expires_at).getTime() <= Date.now()
+              ? 'expired'
+              : matchedBonus.status
+          const userMatch = matchedBonus.used_by
+            ? downstreamUsers.find((u) => u.id === matchedBonus.used_by)
+            : undefined
+          return {
+            found: true,
+            redeem_code: {
+              id: matchedBonus.id,
+              code: maskPrefix(matchedBonus.code_prefix || matchedBonus.full_code),
+              type: 'subsite_bonus',
+              value: matchedBonus.value,
+              status: effectiveStatus,
+              ...(matchedBonus.used_by
+                ? {
+                    used_by: matchedBonus.used_by,
+                    used_by_username: userMatch?.username ?? undefined,
+                    used_by_email: matchedBonus.used_by_email ?? userMatch?.email ?? undefined,
+                    used_at: matchedBonus.used_at ?? undefined,
+                  }
+                : {}),
+              ...(matchedBonus.expires_at ? { expires_at: matchedBonus.expires_at } : {}),
+              ...(matchedBonus.notes ? { notes: matchedBonus.notes } : {}),
+              created_at: matchedBonus.created_at,
+            },
+          }
+        }
+        return { found: false, redeem_code: null }
+      }
       if (path === '/api/v1/subsite-admin/redeem-codes') {
-        if (method === 'GET') return paginate(clone(redeemCodes), query)
+        if (method === 'GET') {
+          return paginate(
+            redeemCodes.map(({ full_code: _hidden, used_by_username: _u, ...pub }) => clone(pub)),
+            query,
+          )
+        }
         if (method === 'POST') {
           const value = Number(body.value)
           const count = Number(body.count)
@@ -3842,7 +3951,13 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
               created_at: new Date().toISOString(),
             }
           })
-          redeemCodes.unshift(...created)
+          redeemCodes.unshift(
+            ...created.map((c) => ({
+              ...c,
+              full_code: c.code,
+              code: `${c.code.slice(0, 8)}****`,
+            })),
+          )
           recordAudit(s.id, 'subsite.redeem.create', 'redeem_batch', String(created[0]?.id ?? 0), { count, totalCost })
           return {
             codes: clone(created),

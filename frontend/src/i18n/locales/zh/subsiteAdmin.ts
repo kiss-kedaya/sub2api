@@ -867,6 +867,33 @@ export default {
       revoked: '已作废',
       expired: '已过期'
     },
+    redeemLookup: {
+      title: '兑换码查询',
+      description: '输入完整兑换码，查询该码在本分站的核销状态、面额及使用用户详情（支持余额兑换码与赠金兑换码）。',
+      placeholder: '输入或粘贴完整兑换码',
+      submit: '查询',
+      clear: '清空',
+      emptyInputHint: '请输入完整的兑换码后再查询',
+      notFoundTitle: '未找到该兑换码',
+      notFoundDescription: '请核对兑换码拼写是否完整准确，并确认该兑换码属于当前分站。',
+      codeIdLabel: '编号',
+      valueLabel: '面额',
+      usedByLabel: '使用用户',
+      notRedeemedYet: '尚未被使用',
+      usedAtLabel: '使用时间',
+      createdAtLabel: '创建时间',
+      expiresAtLabel: '过期时间',
+      neverExpires: '永不过期',
+      notesLabel: '备注',
+      types: {
+        balance: '余额兑换码',
+        subsite_bonus: '赠金兑换码',
+        concurrency: '并发兑换码',
+        subscription: '订阅兑换码',
+        invitation: '邀请码',
+        other: '兑换码'
+      }
+    },
     bonusCodes: {
       title: '零成本分站赠金码',
       description: '免费发放分站专属赠金兑换码，不扣减站长余额或分润；用户兑换后仅限用于「仅使用赠金」的自营分组。',

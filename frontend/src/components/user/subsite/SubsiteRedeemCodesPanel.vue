@@ -1,5 +1,7 @@
 <template>
   <div class="space-y-4 sm:space-y-5">
+    <SubsiteRedeemCodeLookupCard />
+
     <div class="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-5">
       <!-- Balance Transfer -->
       <div class="surface-card space-y-4 p-4 sm:p-5 lg:col-span-2">
@@ -291,6 +293,7 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
+import SubsiteRedeemCodeLookupCard from '@/components/user/subsite/SubsiteRedeemCodeLookupCard.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'

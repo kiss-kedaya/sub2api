@@ -2461,6 +2461,58 @@ func (s *SubsiteConsoleService) RevokeOwnerBonusRedeemCode(
 	return bonusRedeemRepo.RevokeUnusedSubsiteBonusRedeemCodeAtomic(ctx, subsite.ID, codeID)
 }
 
+const subsiteRedeemLookupMaxCodeLen = 128
+
+func isSubsiteLookupExcludedRedeemType(codeType string) bool {
+	switch strings.TrimSpace(codeType) {
+	case RedeemTypeCryptoRevoke,
+		RedeemTypeInvoiceFee,
+		RedeemTypeInvoiceFeeRefund,
+		RedeemTypePaymentBalance,
+		AdjustmentTypeAdminBalance,
+		AdjustmentTypeAdminConcurrency:
+		return true
+	default:
+		return false
+	}
+}
+
+// LookupOwnerRedeemCode resolves an exact redeem code belonging strictly to the
+// caller's owned subsite. Main-site codes (subsite_id IS NULL), other subsites'
+// codes, synthetic ledger rows, and nonexistent codes all yield ErrRedeemCodeNotFound
+// with zero existence oracle.
+func (s *SubsiteConsoleService) LookupOwnerRedeemCode(
+	ctx context.Context,
+	subsite *Subsite,
+	rawCode string,
+) (*SubsiteRedeemCodeSummary, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil || subsite.ID <= 0 {
+		return nil, ErrServiceUnavailable
+	}
+	lookupRepo, ok := repo.(SubsiteRedeemCodeLookupRepository)
+	if !ok {
+		return nil, ErrServiceUnavailable
+	}
+	normalized := NormalizeRedeemCode(rawCode)
+	if normalized == "" {
+		return nil, infraerrors.BadRequest("INVALID_REDEEM_CODE", "redeem code is required")
+	}
+	if len(normalized) > subsiteRedeemLookupMaxCodeLen {
+		return nil, infraerrors.BadRequest("INVALID_REDEEM_CODE", "redeem code is too long")
+	}
+
+	codeHash := HashRedeemCode(normalized)
+	item, err := lookupRepo.LookupSubsiteRedeemCodeByPlaintext(ctx, subsite.ID, codeHash, normalized)
+	if err != nil {
+		return nil, err
+	}
+	if item == nil || item.SubsiteID != subsite.ID || isSubsiteLookupExcludedRedeemType(item.Type) {
+		return nil, ErrRedeemCodeNotFound
+	}
+	return item, nil
+}
+
 func (s *SubsiteConsoleService) GetUserSubsiteBonusOverview(
 	ctx context.Context,
 	userID int64,

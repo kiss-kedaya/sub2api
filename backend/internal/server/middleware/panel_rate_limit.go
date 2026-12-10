@@ -116,6 +116,7 @@ const (
 	admin2FAResetPerMinute     = 3
 	admin2FAResetPerHour       = 20
 	subsiteSMTPTestRPM         = 5
+	subsiteRedeemLookupRPM     = 30
 	userWebhookTestBurstLimit  = 1
 	userWebhookTestBurstWindow = 10 * time.Second
 	userWebhookTestRPM         = 5
@@ -137,6 +138,31 @@ func (p *PanelRateLimiter) SubsiteSMTPTest() gin.HandlerFunc {
 			result, err := p.limiter.Allow(c.Request.Context(), key, subsiteSMTPTestRPM, panelRateLimitWindow)
 			if err != nil {
 				slog.Warn("panel subsite smtp test rate limit check failed, allowing request", "subsite_id", subsite.ID, "error", err)
+			} else if !result.Allowed {
+				abortPanelRateLimited(c, result.RetryAfter)
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
+// SubsiteRedeemLookup enforces a fixed 30 req/min rate limit per user and per owned
+// subsite on redeem code lookup requests to prevent code enumeration or brute-forcing.
+func (p *PanelRateLimiter) SubsiteRedeemLookup() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if p == nil || p.limiter == nil {
+			c.Next()
+			return
+		}
+		if !p.fixedUserAllow(c, "subsite_redeem_lookup", subsiteRedeemLookupRPM, panelRateLimitWindow, nil) {
+			return
+		}
+		if subsite, ok := GetOwnedSubsiteFromContext(c); ok && subsite != nil && subsite.ID > 0 {
+			key := "panel:subsite_redeem_lookup:subsite:" + strconv.FormatInt(subsite.ID, 10)
+			result, err := p.limiter.Allow(c.Request.Context(), key, subsiteRedeemLookupRPM, panelRateLimitWindow)
+			if err != nil {
+				slog.Warn("panel subsite redeem lookup rate limit check failed, allowing request", "subsite_id", subsite.ID, "error", err)
 			} else if !result.Allowed {
 				abortPanelRateLimited(c, result.RetryAfter)
 				return

@@ -35,6 +35,17 @@ func GetOwnedSubsiteFromContext(c *gin.Context) (*service.Subsite, bool) {
 	return sub, ok && sub != nil
 }
 
+// isReadOnlySubsitePostQuery identifies POST endpoints that perform strictly
+// read-only queries (using POST body only to keep sensitive lookup inputs such
+// as plaintext redeem codes out of URL query strings and access logs).
+func isReadOnlySubsitePostQuery(method, fullPath, rawPath string) bool {
+	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodPost {
+		return false
+	}
+	const lookupPath = "/api/v1/subsite-admin/redeem-codes/lookup"
+	return strings.TrimSpace(fullPath) == lookupPath || strings.TrimSpace(rawPath) == lookupPath
+}
+
 // isPendingSubsiteAllowedMutation returns true for brand/domain setup writes
 // permitted while a subsite is still in `pending` status so owners can prepare
 // branding and verify DNS ownership ahead of approval.
@@ -159,13 +170,14 @@ func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) Subsi
 		// Read-only methods remain visible for pending/suspended/closed owners so
 		// they can inspect status banners, ledger history, and audit logs.
 		method := strings.ToUpper(strings.TrimSpace(c.Request.Method))
-		isReadOnly := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+		rawPath := ""
+		if c.Request != nil && c.Request.URL != nil {
+			rawPath = c.Request.URL.Path
+		}
+		isReadOnly := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions ||
+			isReadOnlySubsitePostQuery(method, c.FullPath(), rawPath)
 		if !isReadOnly && subsite.Status != service.SubsiteStatusActive {
 			if subsite.Status == service.SubsiteStatusPending {
-				rawPath := ""
-				if c.Request != nil && c.Request.URL != nil {
-					rawPath = c.Request.URL.Path
-				}
 				if !isPendingSubsiteAllowedMutation(method, c.FullPath(), rawPath) {
 					AbortWithError(c, http.StatusForbidden, "SUBSITE_PENDING_APPROVAL", "Subsite is pending approval; only branding and domain verification are allowed")
 					return

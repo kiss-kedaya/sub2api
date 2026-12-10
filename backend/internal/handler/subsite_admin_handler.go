@@ -348,6 +348,21 @@ type subsiteRedeemCodeDTO struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
+type subsiteRedeemCodeLookupDTO struct {
+	ID             int64      `json:"id"`
+	Code           string     `json:"code"`
+	Type           string     `json:"type"`
+	Value          float64    `json:"value"`
+	Status         string     `json:"status"`
+	UsedBy         *int64     `json:"used_by,omitempty"`
+	UsedByUsername *string    `json:"used_by_username,omitempty"`
+	UsedByEmail    *string    `json:"used_by_email,omitempty"`
+	UsedAt         *time.Time `json:"used_at,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Notes          string     `json:"notes,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
 type subsiteTicketSummaryDTO struct {
 	ID          int64      `json:"id"`
 	UserID      int64      `json:"user_id"`
@@ -573,6 +588,40 @@ func toSubsiteRedeemCodeDTO(r service.SubsiteRedeemCodeSummary) subsiteRedeemCod
 		Notes:        r.Notes,
 		CreatedAt:    r.CreatedAt,
 	}
+}
+
+func toSubsiteRedeemCodeLookupDTO(r service.SubsiteRedeemCodeSummary) subsiteRedeemCodeLookupDTO {
+	code := strings.TrimSpace(r.CodePrefix)
+	if code == "" {
+		code = "****"
+	} else if !strings.Contains(code, "*") {
+		code += "****"
+	}
+	status := r.Status
+	if status == service.StatusUnused && r.ExpiresAt != nil && !r.ExpiresAt.After(time.Now().UTC()) {
+		status = service.StatusExpired
+	}
+	dto := subsiteRedeemCodeLookupDTO{
+		ID:        r.ID,
+		Code:      code,
+		Type:      r.Type,
+		Value:     r.Value,
+		Status:    status,
+		ExpiresAt: r.ExpiresAt,
+		Notes:     r.Notes,
+		CreatedAt: r.CreatedAt,
+	}
+	if r.UsedBy != nil {
+		dto.UsedBy = r.UsedBy
+		if username := strings.TrimSpace(r.UsedByUsername); username != "" {
+			dto.UsedByUsername = &username
+		}
+		if email := strings.TrimSpace(r.UsedByEmail); email != "" {
+			dto.UsedByEmail = &email
+		}
+		dto.UsedAt = r.UsedAt
+	}
+	return dto
 }
 
 func mapSubsiteTicketStatusToDTO(dbStatus string) string {
@@ -2099,6 +2148,48 @@ func (h *SubsiteAdminHandler) ListRedeemCodes(c *gin.Context) {
 		total = pageRes.Total
 	}
 	response.Paginated(c, out, total, page, pageSize)
+}
+
+// LookupRedeemCode POST /api/v1/subsite-admin/redeem-codes/lookup
+// Read-only exact lookup by plaintext redeem code (sent in JSON body to keep
+// credentials out of URL access logs and browser history). Enforces strict
+// subsite_id isolation and returns an identical neutral not-found payload for
+// missing, main-site, and cross-subsite codes (zero existence oracle).
+func (h *SubsiteAdminHandler) LookupRedeemCode(c *gin.Context) {
+	middleware2.SkipAudit(c)
+	c.Header("Cache-Control", "no-store")
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	normalized := service.NormalizeRedeemCode(req.Code)
+	if normalized == "" || len(normalized) > 128 {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid redeem code", "INVALID_REDEEM_CODE", nil)
+		return
+	}
+	item, err := h.consoleSvc.LookupOwnerRedeemCode(c.Request.Context(), subsite, normalized)
+	if err != nil {
+		if errors.Is(err, service.ErrRedeemCodeNotFound) {
+			response.Success(c, gin.H{
+				"found":       false,
+				"redeem_code": nil,
+			})
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"found":       true,
+		"redeem_code": toSubsiteRedeemCodeLookupDTO(*item),
+	})
 }
 
 // CreateRedeemCodes POST /api/v1/subsite-admin/redeem-codes

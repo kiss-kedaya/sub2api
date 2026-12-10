@@ -867,6 +867,33 @@ export default {
       revoked: 'Revoked',
       expired: 'Expired'
     },
+    redeemLookup: {
+      title: 'Redeem Code Lookup',
+      description: 'Enter a full redeem code to inspect its status, value, and redeemer details within your subsite (supports balance and bonus codes).',
+      placeholder: 'Enter or paste full redeem code',
+      submit: 'Lookup',
+      clear: 'Clear',
+      emptyInputHint: 'Please enter a complete redeem code before searching',
+      notFoundTitle: 'Redeem code not found',
+      notFoundDescription: 'Check that the full code is entered accurately and belongs to your subsite.',
+      codeIdLabel: 'ID',
+      valueLabel: 'Value',
+      usedByLabel: 'Redeemed By',
+      notRedeemedYet: 'Not redeemed yet',
+      usedAtLabel: 'Redeemed At',
+      createdAtLabel: 'Created At',
+      expiresAtLabel: 'Expires At',
+      neverExpires: 'Never expires',
+      notesLabel: 'Notes',
+      types: {
+        balance: 'Balance Code',
+        subsite_bonus: 'Bonus Code',
+        concurrency: 'Concurrency Code',
+        subscription: 'Subscription Code',
+        invitation: 'Invitation Code',
+        other: 'Redeem Code'
+      }
+    },
     bonusCodes: {
       title: 'Zero-Cost Bonus Codes',
       description: 'Issue subsite bonus codes at zero owner cost. Redeemed bonus is strictly isolated to your bonus-only self-operated groups.',
