@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -1171,8 +1170,7 @@ func computeCurrentUserTenantProfileRevision(subsiteID int64, status string, p *
 	if p == nil {
 		return ""
 	}
-	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%d|%s|%s|%s|%s|%s|%s|%t|%t|%t|%s",
+	raw, err := json.Marshal([]any{
 		subsiteID,
 		strings.TrimSpace(status),
 		p.SiteName,
@@ -1184,8 +1182,12 @@ func computeCurrentUserTenantProfileRevision(subsiteID int64, status string, p *
 		p.UsageUserRankingEnabled,
 		p.TenantActive,
 		p.ModelPlazaDescription,
-	)
-	return hex.EncodeToString(h.Sum(nil))[:16]
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 func (h *AuthHandler) buildCurrentUserTenantProfile(ctx context.Context, subsiteID int64) *CurrentUserTenantProfile {

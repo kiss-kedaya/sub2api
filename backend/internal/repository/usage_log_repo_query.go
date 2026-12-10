@@ -247,6 +247,39 @@ func (r *usageLogRepository) resolvePersonalOnlyFilter(ctx context.Context, filt
 	return filters
 }
 
+func (r *usageLogRepository) subsiteHasBoundAtCutoff(ctx context.Context, subsiteID int64) (bool, error) {
+	if r == nil || r.sql == nil || subsiteID <= 0 {
+		return true, nil
+	}
+	var exists bool
+	err := scanSingleRow(
+		ctx,
+		r.sql,
+		"SELECT EXISTS (SELECT 1 FROM users WHERE subsite_id = $1 AND subsite_bound_at IS NOT NULL)",
+		[]any{subsiteID},
+		&exists,
+	)
+	if err != nil {
+		return true, err
+	}
+	return exists, nil
+}
+
+func (r *usageLogRepository) subsiteUserBoundAt(ctx context.Context, subsiteID, userID int64) (sql.NullTime, error) {
+	var boundAt sql.NullTime
+	if r == nil || r.sql == nil || subsiteID <= 0 || userID <= 0 {
+		return boundAt, sql.ErrNoRows
+	}
+	err := scanSingleRow(
+		ctx,
+		r.sql,
+		"SELECT subsite_bound_at FROM users WHERE id = $1 AND subsite_id = $2",
+		[]any{userID, subsiteID},
+		&boundAt,
+	)
+	return boundAt, err
+}
+
 // resolveSubsiteUsageUserIDs loads up to maxSubsiteUsageUserIDs+1 user IDs belonging to
 // subsiteID (including soft-deleted users so historical usage remains reconcilable),
 // along with whether any member carries a non-NULL subsite_bound_at cutoff.
@@ -254,39 +287,51 @@ func (r *usageLogRepository) resolvePersonalOnlyFilter(ctx context.Context, filt
 // hit idx_usage_logs_user_created_dims; if hasBoundAt is true, callers ALSO enforce the
 // per-user (u.subsite_bound_at IS NULL OR created_at >= u.subsite_bound_at) cutoff via EXISTS.
 // Returns (userIDs, isEmpty, useUserIDList, hasBoundAt). On error or >2000 users,
-// useUserIDList=false so callers safely fall back to EXISTS with the same cutoff.
+// useUserIDList=false and hasBoundAt is checked via EXISTS (fail-closed true on error)
+// so callers never bypass subsite_bound_at cutoffs on large subsites.
 func (r *usageLogRepository) resolveSubsiteUsageUserIDs(ctx context.Context, subsiteID int64) ([]int64, bool, bool, bool) {
 	if r == nil || r.sql == nil || subsiteID <= 0 {
-		return nil, false, false, false
+		return nil, false, false, true
 	}
 	if _, ok := r.sql.(*sql.DB); !ok {
-		return nil, false, false, false
+		return nil, false, false, true
 	}
 	rows, err := r.sql.QueryContext(ctx, "SELECT id, subsite_bound_at FROM users WHERE subsite_id = $1 LIMIT $2", subsiteID, maxSubsiteUsageUserIDs+1)
 	if err != nil {
-		return nil, false, false, false
+		return nil, false, false, true
 	}
-	defer func() { _ = rows.Close() }()
 	ids := make([]int64, 0, 64)
 	hasBoundAt := false
+	overflow := false
 	for rows.Next() {
 		var (
 			id      int64
 			boundAt sql.NullTime
 		)
 		if err := rows.Scan(&id, &boundAt); err != nil {
-			return nil, false, false, false
+			_ = rows.Close()
+			return nil, false, false, true
 		}
 		if boundAt.Valid {
 			hasBoundAt = true
 		}
 		ids = append(ids, id)
 		if len(ids) > maxSubsiteUsageUserIDs {
-			return nil, false, false, false
+			overflow = true
+			break
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, false, false
+	if !overflow {
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, false, false, true
+		}
+	}
+	_ = rows.Close()
+	if overflow {
+		// On >2000 users, raw callers fall back to EXISTS (which enforces u.subsite_bound_at
+		// directly), so return hasBoundAt=true conservatively without an extra DB roundtrip.
+		return nil, false, false, true
 	}
 	if len(ids) == 0 {
 		return nil, true, true, false

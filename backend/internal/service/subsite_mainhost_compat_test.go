@@ -4,18 +4,26 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 type mainHostCompatSubsiteRepo struct {
 	*wlSubsiteRepoStub
 	dailyNewUsersCalls []int64
 	boundUsers         map[int64]int64
+	lastBindTxPresent  bool
 	updatedPolicy      string
 	cumReverseCalls    int
 }
@@ -25,7 +33,8 @@ func (r *mainHostCompatSubsiteRepo) IncrementDailyNewUsers(_ context.Context, su
 	return nil
 }
 
-func (r *mainHostCompatSubsiteRepo) BindUserSubsiteIfEmpty(_ context.Context, userID, subsiteID int64) (bool, error) {
+func (r *mainHostCompatSubsiteRepo) BindUserSubsiteIfEmpty(ctx context.Context, userID, subsiteID int64) (bool, error) {
+	r.lastBindTxPresent = dbent.TxFromContext(ctx) != nil
 	if r.boundUsers == nil {
 		r.boundUsers = map[int64]int64{}
 	}
@@ -287,8 +296,8 @@ func TestP0_4_MainSiteAffPolicyValidationAndRegistrationAutoBind(t *testing.T) {
 	require.Nil(t, uSusp.SubsiteID)
 	require.Equal(t, 2, defaultSubs.calls)
 
-	// 5. OAuth registration (createEmailOAuthUser) with auto_bind_subsite binds BEFORE default subscriptions.
-	uOAuth, err := authSvc.createEmailOAuthUser(ctx, "oauth-auto@example.test", "oauth-user", "github", "", "AUTO7777")
+	// 5. OAuth registration (createEmailOAuthUser) with lowercase auto_bind_subsite code binds BEFORE default subscriptions.
+	uOAuth, err := authSvc.createEmailOAuthUser(ctx, "oauth-auto@example.test", "oauth-user", "github", "", "auto7777")
 	require.NoError(t, err)
 	require.NotNil(t, uOAuth.SubsiteID)
 	require.Equal(t, subAutoID, *uOAuth.SubsiteID)
@@ -296,6 +305,57 @@ func TestP0_4_MainSiteAffPolicyValidationAndRegistrationAutoBind(t *testing.T) {
 	require.Equal(t, 2, defaultSubs.calls, "OAuth auto-bound subsite user must NOT receive main-site default subscriptions")
 	require.Equal(t, []int64{subAutoID, subAutoID}, subRepo.dailyNewUsersCalls)
 	require.Equal(t, ownerAuto, affRepo.bindings[uOAuth.ID])
+
+	// 6. When affiliate feature is disabled globally, auto_bind_subsite is NOT triggered.
+	settingRepo.values[SettingKeyAffiliateEnabled] = "false"
+	_, uAffOff, err := authSvc.RegisterWithVerification(ctx, "aff-off@example.test", "StrongPass123!", "", "", "", "AUTO7777")
+	require.NoError(t, err)
+	require.Nil(t, uAffOff.SubsiteID, "disabled affiliate feature must not auto-bind to subsite")
+	require.Equal(t, 3, defaultSubs.calls)
+	settingRepo.values[SettingKeyAffiliateEnabled] = "true"
+
+	// 7. Single pre-registration decision: flipping policy to auto_bind_subsite AFTER assignSubscriptions
+	//    must NOT trigger a second auto-bind post-registration.
+	uPostDecision := &User{ID: 9001, Email: "late-flip@example.test"}
+	require.False(t, authSvc.bindSubsitePostRegistrationWithAutoBound(ctx, uPostDecision, "AUTO7777", nil))
+	require.Nil(t, uPostDecision.SubsiteID)
+
+	// 8. FinalizeOAuthEmailAccount inside an active Ent tx passes txCtx through to BindUserSubsiteIfEmpty
+	//    (no nested tx self-deadlock), skips main-site default subscriptions, and binds owner inviter.
+	dsn := fmt.Sprintf("file:oauth_tx_autobind_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano())
+	sqlDB, err := sql.Open("sqlite", dsn)
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	_, err = sqlDB.Exec("PRAGMA foreign_keys = ON")
+	require.NoError(t, err)
+	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, sqlDB))))
+	t.Cleanup(func() { _ = entClient.Close() })
+
+	entUser, err := entClient.User.Create().
+		SetEmail("oauth-tx-auto@example.test").
+		SetPasswordHash("test-only").
+		Save(ctx)
+	require.NoError(t, err)
+
+	txAuthSvc := NewAuthService(entClient, userRepo, nil, nil, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+	txAuthSvc.SetSubsiteService(subSvc)
+	txAuthSvc.affiliateService = affSvc
+	txAuthSvc.defaultSubAssigner = defaultSubs
+
+	tx, err := entClient.Tx(ctx)
+	require.NoError(t, err)
+	txCtx := dbent.NewTxContext(ctx, tx)
+	txUser := &User{ID: entUser.ID, Email: entUser.Email}
+	err = txAuthSvc.FinalizeOAuthEmailAccount(txCtx, txUser, "", "github", "auto7777")
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+
+	require.True(t, subRepo.lastBindTxPresent, "BindUserSubsiteIfEmpty must receive caller txCtx inside FinalizeOAuthEmailAccount")
+	require.NotNil(t, txUser.SubsiteID)
+	require.Equal(t, subAutoID, *txUser.SubsiteID)
+	require.Equal(t, 3, defaultSubs.calls, "in-tx OAuth auto-bind must skip main-site default subscriptions")
+	require.Equal(t, ownerAuto, affRepo.bindings[txUser.ID])
 }
 
 func TestP0_6_SelfOperatedGroupHostAllowed_MainHostAndSubsiteHostMatrix(t *testing.T) {
@@ -396,4 +456,17 @@ func TestP0_6_PaymentReturnURLPreservesMainHostOrigin(t *testing.T) {
 	}, subUser, nil)
 	require.NoError(t, err)
 	require.Equal(t, "https://sub7.example.test/payment/result", u3)
+
+	// Active subsite host whose domain misses ResolveActiveTenantByDomain still falls back to
+	// GetActiveTenantByID instead of being swallowed by the main-host SrcHost bypass.
+	staleDomainSubCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID: subID, Status: SubsiteStatusActive, Domain: "stale.example.test", DomainStatus: SubsiteDomainStatusActive,
+	})
+	u4, err := paySvc.canonicalizeOrderReturnURL(staleDomainSubCtx, CreateOrderRequest{
+		ReturnURL: "",
+		SrcHost:   "stale.example.test",
+		SrcScheme: "https",
+	}, subUser, nil)
+	require.NoError(t, err)
+	require.Equal(t, "https://sub7.example.test/payment/result", u4)
 }

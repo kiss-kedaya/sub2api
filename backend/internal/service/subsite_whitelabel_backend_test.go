@@ -776,18 +776,18 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 		ID: subID, Status: SubsiteStatusActive, Domain: "prism.example.test", DomainStatus: SubsiteDomainStatusActive, SiteName: "Prism Cloud",
 	})
 	subUser := &User{ID: 601, SubsiteID: &subID}
-	gotURL, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURL(subCtx, "", subUser)
+	gotURL, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(subCtx, "", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
 
-	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(subCtx, "/payment/result", subUser)
+	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(subCtx, "/payment/result", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
 
 	// 6. Missing return_url for subsite user without tenant in ctx defaults to user's subsite domain.
-	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "", subUser)
+	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
@@ -796,7 +796,7 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 	spoofCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
 		ID: subID, Status: SubsiteStatusActive, Domain: "evil.example.test", DomainStatus: SubsiteDomainStatusActive,
 	})
-	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(spoofCtx, "", &User{ID: 999})
+	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(spoofCtx, "", "", &User{ID: 999})
 	require.NoError(t, err)
 	require.False(t, matched)
 }

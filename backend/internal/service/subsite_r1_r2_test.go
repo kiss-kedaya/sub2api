@@ -746,7 +746,7 @@ func TestSubsiteR1_InviteBindingAntiAbuse_CyclesAndBoundaries(t *testing.T) {
 	subRepo.userSubsite[108] = r1r2PtrInt64(10)
 	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 10, OwnerUserID: 1, Status: SubsiteStatusActive})
 	u108 := &User{ID: 108, SubsiteID: r1r2PtrInt64(10)}
-	require.True(t, authSvc.bindSubsitePostRegistrationWithCode(subCtx, u108, "INV101"))
+	require.True(t, authSvc.bindSubsitePostRegistrationWithAutoBound(subCtx, u108, "INV101", nil))
 	require.NotNil(t, affRepo.summaries[108].InviterID)
 	require.Equal(t, int64(101), *affRepo.summaries[108].InviterID, "explicit subsite invite code must win over owner auto-bind")
 
@@ -762,7 +762,7 @@ func TestSubsiteR1_InviteBindingAntiAbuse_CyclesAndBoundaries(t *testing.T) {
 	require.Nil(t, affRepo.summaries[303].InviterID, "disabled subsite must ignore explicit peer invite code")
 	disabledSubCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 30, OwnerUserID: 3, Status: SubsiteStatusActive, InviteRebateEnabled: false})
 	u303 := &User{ID: 303, SubsiteID: r1r2PtrInt64(30)}
-	require.True(t, authSvc.bindSubsitePostRegistrationWithCode(disabledSubCtx, u303, "INV302"))
+	require.True(t, authSvc.bindSubsitePostRegistrationWithAutoBound(disabledSubCtx, u303, "INV302", nil))
 	require.NotNil(t, affRepo.summaries[303].InviterID)
 	require.Equal(t, int64(3), *affRepo.summaries[303].InviterID, "disabled subsite must fall back to owner attribution")
 }

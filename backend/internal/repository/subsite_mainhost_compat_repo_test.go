@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
@@ -285,6 +288,168 @@ func TestSubsiteBoundAtUsageCutoff_QueriesAndHourlyRollup(t *testing.T) {
 		}, 10)
 		require.NoError(t, err)
 		require.Contains(t, captured.last(), "AND u.subsite_id = $3 AND (u.subsite_bound_at IS NULL OR ul.created_at >= u.subsite_bound_at)")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestBindUserSubsiteIfEmpty_ReusesEntTxFromContext(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Caller opens an Ent transaction and passes txCtx; BindUserSubsiteIfEmpty MUST reuse
+	// the caller's tx (no nested BeginTx/Commit on subRepo.db) to prevent same-row self-deadlock.
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE users SET subsite_id = \$2, subsite_bound_at = COALESCE\(subsite_bound_at, NOW\(\)\), updated_at = NOW\(\)\s+WHERE id = \$1 AND subsite_id IS NULL AND deleted_at IS NULL`).
+		WithArgs(int64(42), int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO usage_subsite_hourly_invalidations`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`RELEASE SAVEPOINT usage_subsite_hourly_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	entClient := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	tx, err := entClient.Tx(ctx)
+	require.NoError(t, err)
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	// Pass nil *sql.DB to prove BindUserSubsiteIfEmpty does NOT touch r.db when entTx is active.
+	subRepo := NewSubsiteRepository(nil)
+	bound, err := subRepo.BindUserSubsiteIfEmpty(txCtx, 42, 7)
+	require.NoError(t, err)
+	require.True(t, bound)
+	require.NoError(t, tx.Commit())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteBoundAtUsageCutoff_RollupOverflowAndMidHourUserBreakdown(t *testing.T) {
+	useRollupTestTimezone(t, "UTC")
+	ctx := context.Background()
+	start := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	now := end
+
+	t.Run("overflow >2000 users checks EXISTS for subsite_bound_at and forces raw fallback when true", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+		repo.clock = func() time.Time { return now }
+
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, start, start, end, rollupCoverageColDimension, true)
+		overflowRows := sqlmock.NewRows([]string{"id", "subsite_bound_at"})
+		for i := int64(1); i <= maxSubsiteUsageUserIDs+1; i++ {
+			overflowRows.AddRow(i, nil)
+		}
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+			WithArgs(int64(77), maxSubsiteUsageUserIDs+1).
+			WillReturnRows(overflowRows)
+		mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM users WHERE subsite_id = \$1 AND subsite_bound_at IS NOT NULL\)`).
+			WithArgs(int64(77)).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectRollback()
+
+		_, covered, err := repo.getExtendedModelStatsWithRollups(ctx, start, end, usagestats.UsageLogFilters{
+			UserSubsiteID: 77,
+		}, "requested")
+		require.NoError(t, err)
+		require.False(t, covered, "large subsite with any subsite_bound_at member must fall back to raw usage_logs")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("overflow >2000 users with zero subsite_bound_at members stays rollup-eligible", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+		repo.clock = func() time.Time { return now }
+
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, start, start, end, rollupCoverageColDimension, true)
+		overflowRows := sqlmock.NewRows([]string{"id", "subsite_bound_at"})
+		for i := int64(1); i <= maxSubsiteUsageUserIDs+1; i++ {
+			overflowRows.AddRow(i, nil)
+		}
+		mock.ExpectQuery(`SELECT id, subsite_bound_at FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+			WithArgs(int64(77), maxSubsiteUsageUserIDs+1).
+			WillReturnRows(overflowRows)
+		mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM users WHERE subsite_id = \$1 AND subsite_bound_at IS NOT NULL\)`).
+			WithArgs(int64(77)).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimensions d\s+INNER JOIN users u ON u\.id = d\.user_id AND u\.subsite_id = \$2`).
+			WithArgs("user_model", int64(77), instant(start), instant(end)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"dimension_key", "total_requests", "input_tokens", "output_tokens",
+				"cache_creation_tokens", "cache_read_tokens", "total_cost", "actual_cost",
+			}).AddRow("claude-sonnet-4", int64(3), int64(100), int64(50), int64(0), int64(0), 1.5, 1.5))
+		mock.ExpectRollback()
+
+		stats, covered, err := repo.getExtendedModelStatsWithRollups(ctx, start, end, usagestats.UsageLogFilters{
+			UserSubsiteID: 77,
+		}, "requested")
+		require.NoError(t, err)
+		require.True(t, covered)
+		require.Len(t, stats, 1)
+		require.Equal(t, int64(3), stats[0].Requests)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("user_id + subsite_id breakdown falls back to raw on mid-hour subsite_bound_at", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+		repo.clock = func() time.Time { return now }
+		subID := int64(77)
+		midHourBoundAt := time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, start, start, end, rollupCoverageColDimension, true)
+		mock.ExpectQuery(`SELECT subsite_bound_at FROM users WHERE id = \$1 AND subsite_id = \$2`).
+			WithArgs(int64(101), int64(77)).
+			WillReturnRows(sqlmock.NewRows([]string{"subsite_bound_at"}).AddRow(midHourBoundAt))
+		mock.ExpectRollback()
+
+		_, covered, err := repo.getUserBreakdownStatsWithRollups(ctx, start, end, usagestats.UserBreakdownDimension{
+			UserSubsiteID: &subID,
+			UserID:        101,
+		}, 10)
+		require.NoError(t, err)
+		require.False(t, covered, "mid-hour subsite_bound_at must fall back to raw so post-binding 08:40 requests are kept and pre-08:30 are excluded")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("user_id + subsite_id breakdown uses rollup when subsite_bound_at <= window.from", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+		repo.clock = func() time.Time { return now }
+		subID := int64(77)
+		priorBoundAt := time.Date(2026, 12, 1, 7, 30, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, start, start, end, rollupCoverageColDimension, true)
+		mock.ExpectQuery(`SELECT subsite_bound_at FROM users WHERE id = \$1 AND subsite_id = \$2`).
+			WithArgs(int64(101), int64(77)).
+			WillReturnRows(sqlmock.NewRows([]string{"subsite_bound_at"}).AddRow(priorBoundAt))
+		mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimensions d\s+INNER JOIN users u ON u\.id = d\.user_id AND u\.subsite_id = \$4\s+WHERE`).
+			WithArgs("user", instant(start), instant(end), int64(77), int64(101)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"user_id", "email", "requests", "input_tokens", "output_tokens",
+				"cache_tokens", "total_tokens", "cost", "actual_cost", "account_cost",
+			}).AddRow(int64(101), "u101@test.local", int64(5), int64(100), int64(50), int64(0), int64(150), 2.0, 2.0, 0.0))
+		mock.ExpectRollback()
+
+		items, covered, err := repo.getUserBreakdownStatsWithRollups(ctx, start, end, usagestats.UserBreakdownDimension{
+			UserSubsiteID: &subID,
+			UserID:        101,
+		}, 10)
+		require.NoError(t, err)
+		require.True(t, covered)
+		require.Len(t, items, 1)
+		require.Equal(t, int64(5), items[0].Requests)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

@@ -668,7 +668,7 @@ func TestPaymentOrderSubsiteID_NeverPoachesMainUserAndOAuthCountsNewUsers(t *tes
 	authSvc := &AuthService{subsiteService: subSvc}
 
 	newOAuthUser := &User{ID: 777, SubsiteID: &subID}
-	authSvc.bindOAuthAffiliate(tenantCtx, newOAuthUser, "")
+	authSvc.bindOAuthAffiliate(tenantCtx, newOAuthUser, "", nil)
 	require.Equal(t, int64(1), repo.dailyNewUserCalls)
 	require.Len(t, binder.calls, 1)
 	require.Equal(t, [2]int64{777, 500}, binder.calls[0])
@@ -878,36 +878,36 @@ func TestPaymentService_TryCanonicalizeActiveSubsiteReturnURL(t *testing.T) {
 	otherUser := &User{ID: 2, SubsiteID: &otherSubID}
 
 	// Valid HTTPS subsite return URL for matching user's subsite
-	got, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result", subUser)
+	got, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "https://pay.example.com/payment/result", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://pay.example.com/payment/result", got)
 
 	// Valid via request tenant context
 	tenantCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 50, Status: SubsiteStatusActive, Domain: "pay.example.com", DomainStatus: SubsiteDomainStatusActive})
-	got, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(tenantCtx, "https://PAY.EXAMPLE.COM/payment/result", otherUser)
+	got, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(tenantCtx, "https://PAY.EXAMPLE.COM/payment/result", "", otherUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://pay.example.com/payment/result", got)
 
 	// HTTP downgrade rejected (not matched)
-	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "http://pay.example.com/payment/result", subUser)
+	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "http://pay.example.com/payment/result", "", subUser)
 	require.NoError(t, err)
 	require.False(t, matched)
 
 	// Other subsite / unattributed user cannot bounce to another subsite
-	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result", otherUser)
+	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "https://pay.example.com/payment/result", "", otherUser)
 	require.NoError(t, err)
 	require.False(t, matched)
 
 	// Control chars & backslashes return explicit 400 error
-	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result\r\n", subUser)
+	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "https://pay.example.com/payment/result\r\n", "", subUser)
 	require.Error(t, err)
-	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com\\evil.com/payment/result", subUser)
+	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "https://pay.example.com\\evil.com/payment/result", "", subUser)
 	require.Error(t, err)
 
 	// Query params rejected
-	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "https://pay.example.com/payment/result?next=https://evil.com", subUser)
+	_, _, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "https://pay.example.com/payment/result?next=https://evil.com", "", subUser)
 	require.Error(t, err)
 }
 

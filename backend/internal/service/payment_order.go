@@ -585,7 +585,10 @@ func (s *PaymentService) canonicalizeOrderReturnURL(ctx context.Context, req Cre
 		requestOrigin = scheme + "://" + requestOrigin
 	}
 	rawReturnURL := strings.TrimSpace(req.ReturnURL)
-	if (rawReturnURL == "" || rawReturnURL == paymentResultReturnPath) &&
+	reqTenant, hasReqTenant := SubsiteTenantFromContext(ctx)
+	activeReqTenant := hasReqTenant && reqTenant != nil && reqTenant.IsActive()
+	if !activeReqTenant &&
+		(rawReturnURL == "" || rawReturnURL == paymentResultReturnPath) &&
 		strings.TrimSpace(req.SrcHost) != "" &&
 		user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
 		if authOrigin, ok := ip.ExtractHTTPOrigin(authoritativeOrigin); ok {
@@ -595,10 +598,6 @@ func (s *PaymentService) canonicalizeOrderReturnURL(ctx context.Context, req Cre
 		}
 	}
 	return CanonicalizeReturnURLWithOrigin(rawReturnURL, requestOrigin, authoritativeOrigin)
-}
-
-func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURL(ctx context.Context, raw string, user *User) (string, bool, error) {
-	return s.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, raw, "", user)
 }
 
 // tryCanonicalizeActiveSubsiteReturnURLWithSrcHost permits an HTTPS return URL pointing to
@@ -621,7 +620,9 @@ func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx co
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == paymentResultReturnPath {
-		if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() {
+		reqTenant, hasReqTenant := SubsiteTenantFromContext(ctx)
+		activeReqTenant := hasReqTenant && reqTenant != nil && reqTenant.IsActive()
+		if activeReqTenant {
 			userBelongsToOtherSubsite := user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && *user.SubsiteID != reqTenant.ID
 			if !userBelongsToOtherSubsite {
 				if normDomain, err := NormalizeSubsiteDomain(reqTenant.Domain); err == nil {
@@ -631,9 +632,11 @@ func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx co
 				}
 			}
 		}
-		// Main-host request with a main-site SrcHost: keep main-site return_url origin
-		// so subsite users logged in on the main host do not lose their localStorage session.
-		if trimmedSrcHost := strings.TrimSpace(srcHost); trimmedSrcHost != "" {
+		// Main-host request (no active subsite tenant in context) with a main-site SrcHost:
+		// keep main-site return_url origin so subsite users logged in on the main host do not
+		// lose their localStorage session. Never swallow fallback when an active subsite
+		// tenant is present in context.
+		if !activeReqTenant && strings.TrimSpace(srcHost) != "" {
 			return "", false, nil
 		}
 		if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {

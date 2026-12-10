@@ -427,7 +427,7 @@ func (s *AffiliateService) ResolveAffiliateInviterIDByCode(ctx context.Context, 
 	if s == nil || s.repo == nil {
 		return 0, nil
 	}
-	code := strings.TrimSpace(rawCode)
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
 	if code == "" || !isValidAffiliateCodeFormat(code) {
 		return 0, nil
 	}

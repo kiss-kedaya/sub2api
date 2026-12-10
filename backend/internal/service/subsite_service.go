@@ -929,6 +929,13 @@ type cachedSubsiteTenantEntry struct {
 	gen    uint64
 }
 
+type cachedSubsiteProfileEntry struct {
+	found   bool
+	subsite *Subsite
+	domain  string
+	gen     uint64
+}
+
 type cachedSubsiteBrandEntry struct {
 	found    bool
 	siteName string

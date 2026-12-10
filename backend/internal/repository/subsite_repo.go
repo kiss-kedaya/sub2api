@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -198,7 +199,11 @@ func clearUserSubsiteIDInTx(ctx context.Context, tx *sql.Tx, userID int64) (int6
 // after a backward database clock step. Unrelated subsites keep using their
 // historical rollups, and membership transactions never block on long-running
 // reporting rebuilds.
-func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx *sql.Tx, subsiteIDs []int64) error {
+type subsiteSQLExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx subsiteSQLExecutor, subsiteIDs []int64) error {
 	if tx == nil || len(subsiteIDs) == 0 {
 		return nil
 	}
@@ -4008,7 +4013,13 @@ func (r *subsiteRepository) ListAllAuditLogs(ctx context.Context, filter service
 // --- Cross-table Scoped Helpers (M1–M4) ---
 
 func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, subsiteID int64) (bool, error) {
-	if r == nil || r.db == nil || userID <= 0 || subsiteID <= 0 {
+	if r == nil || userID <= 0 || subsiteID <= 0 {
+		return false, nil
+	}
+	if entTx := dbent.TxFromContext(ctx); entTx != nil {
+		return bindUserSubsiteIfEmptyExec(ctx, entTx, userID, subsiteID)
+	}
+	if r.db == nil {
 		return false, nil
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -4017,6 +4028,17 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	bound, err := bindUserSubsiteIfEmptyExec(ctx, tx, userID, subsiteID)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit bind user subsite tx: %w", err)
+	}
+	return bound, nil
+}
+
+func bindUserSubsiteIfEmptyExec(ctx context.Context, tx subsiteSQLExecutor, userID, subsiteID int64) (bool, error) {
 	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = $2, subsite_bound_at = COALESCE(subsite_bound_at, NOW()), updated_at = NOW()
 		  WHERE id = $1 AND subsite_id IS NULL AND deleted_at IS NULL`,
@@ -4030,9 +4052,6 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{subsiteID}); err != nil {
 			return false, fmt.Errorf("invalidate subsite usage rollups on bind: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit bind user subsite tx: %w", err)
 	}
 	return n > 0, nil
 }

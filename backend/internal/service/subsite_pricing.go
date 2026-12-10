@@ -2236,22 +2236,75 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 
 // GetSubsiteForUserProfile returns the cached subsite metadata (active, suspended, or closed)
 // and active primary domain (if any) for user profile / registration projection.
+// Uses a lightweight profile cache (GetSubsiteByID + GetPrimaryActiveDomain when active)
+// without loading group pricing snapshots or user group rate overrides.
 func (s *SubsiteService) GetSubsiteForUserProfile(ctx context.Context, subsiteID int64) (*Subsite, string, bool) {
 	if s == nil || s.repo == nil || subsiteID <= 0 {
 		return nil, "", false
 	}
-	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
-	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-		return nil, "", false
-	}
-	subCopy := *snap.subsite
-	domain := ""
-	if subCopy.Status == SubsiteStatusActive {
-		if tenant, ok := s.GetActiveTenantByID(ctx, subsiteID); ok && tenant != nil {
-			domain = strings.TrimSpace(tenant.Domain)
+	cacheKey := fmt.Sprintf("profile:%d", subsiteID)
+	curGen := s.tenantCacheGen.Load()
+	if s.tenantByIDCache != nil {
+		if cached, hit := s.tenantByIDCache.Get(cacheKey); hit {
+			if entry, ok := cached.(*cachedSubsiteProfileEntry); ok && entry != nil && entry.gen == curGen {
+				if !entry.found || entry.subsite == nil {
+					return nil, "", false
+				}
+				cp := *entry.subsite
+				return &cp, entry.domain, true
+			}
 		}
 	}
-	return &subCopy, domain, true
+
+	gen := s.tenantCacheGen.Load()
+	val, err, _ := s.sf.Do(fmt.Sprintf("%s:g%d", cacheKey, gen), func() (any, error) {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		sub, subErr := s.repo.GetSubsiteByID(sfCtx, subsiteID)
+		if subErr != nil {
+			if errors.Is(subErr, ErrSubsiteNotFound) {
+				entry := &cachedSubsiteProfileEntry{found: false, gen: gen}
+				if s.tenantByIDCache != nil && s.tenantCacheGen.Load() == gen {
+					s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+				}
+				return entry, nil
+			}
+			return nil, subErr
+		}
+		if sub == nil {
+			entry := &cachedSubsiteProfileEntry{found: false, gen: gen}
+			if s.tenantByIDCache != nil && s.tenantCacheGen.Load() == gen {
+				s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+			}
+			return entry, nil
+		}
+		domain := ""
+		if sub.Status == SubsiteStatusActive {
+			if primaryDomain, domErr := s.repo.GetPrimaryActiveDomain(sfCtx, subsiteID); domErr == nil {
+				domain = strings.TrimSpace(primaryDomain)
+			}
+		}
+		subCopy := *sub
+		entry := &cachedSubsiteProfileEntry{
+			found:   true,
+			subsite: &subCopy,
+			domain:  domain,
+			gen:     gen,
+		}
+		if s.tenantByIDCache != nil && s.tenantCacheGen.Load() == gen {
+			s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCachePositiveTTL)
+		}
+		return entry, nil
+	})
+	if err != nil {
+		return nil, "", false
+	}
+	entry, ok := val.(*cachedSubsiteProfileEntry)
+	if !ok || entry == nil || !entry.found || entry.subsite == nil {
+		return nil, "", false
+	}
+	cp := *entry.subsite
+	return &cp, entry.domain, true
 }
 
 // IsSelfOperatedGroupHostAllowed is the single shared host/tenant gate for self-operated

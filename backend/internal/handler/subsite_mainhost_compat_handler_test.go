@@ -189,6 +189,20 @@ func TestAuthMe_TenantProfileContractHeadersAndInvalidation(t *testing.T) {
 	require.Equal(t, false, tp3["usage_user_ranking_enabled"])
 	require.Equal(t, "", tp3["site_logo"], "main-site logo URL must be stripped")
 	require.NotEqual(t, rev1, tp3["profile_revision"])
+
+	// 4. profile_revision uses structured JSON encoding and never collides on "|" boundaries.
+	revA := computeCurrentUserTenantProfileRevision(subID, service.SubsiteStatusActive, &CurrentUserTenantProfile{
+		SiteName:     "Alpha|Beta",
+		SiteSubtitle: "Gamma",
+		TenantActive: true,
+	})
+	revB := computeCurrentUserTenantProfileRevision(subID, service.SubsiteStatusActive, &CurrentUserTenantProfile{
+		SiteName:     "Alpha",
+		SiteSubtitle: "Beta|Gamma",
+		TenantActive: true,
+	})
+	require.NotEmpty(t, revA)
+	require.NotEqual(t, revA, revB)
 }
 
 func TestMainHostCompat_PageSubsiteAppWeChatRedeemAndChannelMonitorV2(t *testing.T) {

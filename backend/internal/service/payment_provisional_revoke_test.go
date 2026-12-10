@@ -16,6 +16,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -363,4 +364,83 @@ func TestRevokeProvisionalDepositCreditDeletedUserStillReversesAffiliateRebate(t
 	require.Empty(t, authInvalidator.userIDs)
 	require.Equal(t, 1, affRepo.reverseCalls)
 	require.Equal(t, env.orderID, affRepo.lastReverseOrderID)
+}
+
+func TestRevokeProvisionalDepositCreditSubsiteCommissionCaptureAndMainSiteIsolation(t *testing.T) {
+	subID := int64(7)
+
+	t.Run("subsite order captures order.SubsiteID inside revoke tx and reverses commission", func(t *testing.T) {
+		env := newProvisionalRevokeEnv(t, 20, 10)
+		_, err := env.db.Exec(`UPDATE payment_orders SET subsite_id = $1 WHERE id = $2`, subID, env.orderID)
+		require.NoError(t, err)
+
+		subRepo := &mainHostCompatSubsiteRepo{
+			wlSubsiteRepoStub: &wlSubsiteRepoStub{
+				m3StubSubsiteRepo: &m3StubSubsiteRepo{
+					subsites: map[int64]*Subsite{
+						subID: {ID: subID, OwnerUserID: 900, Status: SubsiteStatusActive},
+					},
+					userSubsite:  map[int64]*int64{},
+					earnedSpread: decimal.NewFromInt(10),
+				},
+			},
+		}
+		env.service.SetSubsiteService(NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil))
+
+		res, err := env.revoke()
+		require.NoError(t, err)
+		require.True(t, res.Revoked)
+		require.Len(t, subRepo.reverseCalls, 1)
+		require.Equal(t, subID, subRepo.reverseCalls[0].subsiteID)
+		require.Equal(t, env.orderID, subRepo.reverseCalls[0].orderID)
+
+		var revAudits int
+		require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM payment_audit_logs WHERE action = 'SUBSITE_COMMISSION_REVERSED'`).Scan(&revAudits))
+		require.Equal(t, 1, revAudits)
+	})
+
+	t.Run("main-site order (order.SubsiteID == NULL) never claws back migrated user's subsite", func(t *testing.T) {
+		env := newProvisionalRevokeEnv(t, 20, 10)
+		subRepo := &mainHostCompatSubsiteRepo{
+			wlSubsiteRepoStub: &wlSubsiteRepoStub{
+				m3StubSubsiteRepo: &m3StubSubsiteRepo{
+					subsites: map[int64]*Subsite{
+						subID: {ID: subID, OwnerUserID: 900, Status: SubsiteStatusActive},
+					},
+					userSubsite:  map[int64]*int64{env.userID: &subID},
+					earnedSpread: decimal.NewFromInt(10),
+				},
+			},
+		}
+		env.service.SetSubsiteService(NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil))
+
+		res, err := env.revoke()
+		require.NoError(t, err)
+		require.True(t, res.Revoked)
+		require.Empty(t, subRepo.reverseCalls, "main-site order with NULL subsite_id must NOT fall back to user's post-migration subsite")
+	})
+
+	t.Run("unknown order metadata logs SUBSITE_COMMISSION_REVERSAL_FAILED instead of silently skipping", func(t *testing.T) {
+		env := newProvisionalRevokeEnv(t, 20, 10)
+		subRepo := &mainHostCompatSubsiteRepo{
+			wlSubsiteRepoStub: &wlSubsiteRepoStub{
+				m3StubSubsiteRepo: &m3StubSubsiteRepo{
+					subsites: map[int64]*Subsite{
+						subID: {ID: subID, OwnerUserID: 900, Status: SubsiteStatusActive},
+					},
+				},
+			},
+		}
+		env.service.SetSubsiteService(NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil))
+
+		// Pass a non-existent orderID with orderMetaKnown=false to simulate lookup failure.
+		env.service.reverseSubsiteCommissionForProvisionalRevoke(
+			context.Background(), 999999, env.userID, nil, time.Time{}, false, 10, env.chain, env.txHash, env.logIdx,
+		)
+		require.Empty(t, subRepo.reverseCalls)
+
+		var failAudits int
+		require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM payment_audit_logs WHERE action = 'SUBSITE_COMMISSION_REVERSAL_FAILED' AND order_id = '999999'`).Scan(&failAudits))
+		require.Equal(t, 1, failAudits)
+	})
 }

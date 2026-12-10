@@ -1914,40 +1914,56 @@ func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Conte
 // users from the exact same MVCC snapshot as usage_subsite_hourly and usage_logs.
 func (r *usageLogRepository) resolveSubsiteUsageUserIDsForRollupEdge(ctx context.Context, subsiteID int64) ([]int64, bool, bool, bool, error) {
 	if r == nil || r.sql == nil || subsiteID <= 0 {
-		return nil, false, false, false, nil
+		return nil, false, false, true, nil
 	}
 	if _, ok := r.sql.(*sql.DB); ok {
 		ids, isEmpty, useList, hasBoundAt := r.resolveSubsiteUsageUserIDs(ctx, subsiteID)
 		return ids, isEmpty, useList, hasBoundAt, nil
 	}
 	if _, ok := r.sql.(*sql.Tx); !ok {
-		return nil, false, false, false, nil
+		return nil, false, false, true, nil
 	}
 	rows, err := r.sql.QueryContext(ctx, "SELECT id, subsite_bound_at FROM users WHERE subsite_id = $1 LIMIT $2", subsiteID, maxSubsiteUsageUserIDs+1)
 	if err != nil {
-		return nil, false, false, false, err
+		return nil, false, false, true, err
 	}
-	defer func() { _ = rows.Close() }()
 	ids := make([]int64, 0, 64)
 	hasBoundAt := false
+	overflow := false
 	for rows.Next() {
 		var (
 			id      int64
 			boundAt sql.NullTime
 		)
 		if err := rows.Scan(&id, &boundAt); err != nil {
-			return nil, false, false, false, err
+			_ = rows.Close()
+			return nil, false, false, true, err
 		}
 		if boundAt.Valid {
 			hasBoundAt = true
 		}
 		ids = append(ids, id)
 		if len(ids) > maxSubsiteUsageUserIDs {
-			return nil, false, false, false, nil
+			overflow = true
+			break
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, false, false, false, err
+	if !overflow {
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, false, false, true, err
+		}
+	}
+	_ = rows.Close()
+	if overflow {
+		if hasBoundAt {
+			return nil, false, false, true, nil
+		}
+		boundExists, boundErr := r.subsiteHasBoundAtCutoff(ctx, subsiteID)
+		if boundErr != nil {
+			return nil, false, false, true, boundErr
+		}
+		return nil, false, false, boundExists, nil
 	}
 	if len(ids) == 0 {
 		return nil, true, true, false, nil

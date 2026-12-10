@@ -12,6 +12,3 @@ DO $$ BEGIN
             CHECK (main_site_aff_policy IN ('keep_main_site', 'auto_bind_subsite')) NOT VALID;
     END IF;
 END $$;
-
-ALTER TABLE subsites
-    VALIDATE CONSTRAINT chk_subsites_main_site_aff_policy;

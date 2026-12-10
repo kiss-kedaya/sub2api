@@ -262,7 +262,7 @@ func applySubsiteAttributionOnNewUser(ctx context.Context, user *User) {
 // bindSubsitePostRegistration finalizes subsite user attribution (daily counter + affiliate inviter)
 // without ever overwriting existing user attribution. Returns true if subsite attribution took precedence.
 func (s *AuthService) bindSubsitePostRegistration(ctx context.Context, user *User) bool {
-	return s.bindSubsitePostRegistrationWithCode(ctx, user, "")
+	return s.bindSubsitePostRegistrationWithAutoBound(ctx, user, "", nil)
 }
 
 // resolveAutoBindSubsiteByAffiliateCode checks whether a main-host registration carrying
@@ -270,6 +270,9 @@ func (s *AuthService) bindSubsitePostRegistration(ctx context.Context, user *Use
 // opts into main_site_aff_policy == "auto_bind_subsite").
 func (s *AuthService) resolveAutoBindSubsiteByAffiliateCode(ctx context.Context, affiliateCode string) (*Subsite, bool) {
 	if s == nil || s.affiliateService == nil || s.subsiteService == nil {
+		return nil, false
+	}
+	if !s.affiliateService.IsEnabled(ctx) {
 		return nil, false
 	}
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
@@ -316,53 +319,31 @@ func (s *AuthService) applySubsiteAttributionForRegistration(ctx context.Context
 	return sub
 }
 
-func (s *AuthService) bindSubsitePostRegistrationWithCode(ctx context.Context, user *User, affiliateCode string) bool {
+func (s *AuthService) bindSubsitePostRegistrationWithAutoBound(ctx context.Context, user *User, affiliateCode string, autoBoundSubsite *Subsite) bool {
 	if s == nil || user == nil || user.ID <= 0 {
 		return false
 	}
 	tenant, ok := SubsiteTenantFromContext(ctx)
 	if !ok || tenant == nil || !tenant.IsActive() {
-		sub, autoBind := s.resolveAutoBindSubsiteByAffiliateCode(ctx, affiliateCode)
-		if !autoBind || sub == nil || sub.OwnerUserID == user.ID {
+		// On main host, honor ONLY the single pre-registration auto-bind decision resolved
+		// before main-site default subscriptions were granted; never re-resolve or trigger a
+		// second auto-bind after assignSubscriptions has already run.
+		if autoBoundSubsite == nil || autoBoundSubsite.OwnerUserID == user.ID {
 			return false
 		}
-		bindOwnerInviter := func() {
-			if s.subsiteService != nil {
-				s.subsiteService.BindAffiliateInviterForSubsite(ctx, user.ID, sub.OwnerUserID)
-			} else if s.affiliateService != nil {
-				_, _ = s.affiliateService.BindInviterIfEmpty(ctx, user.ID, sub.OwnerUserID)
-			}
+		if user.SubsiteID == nil || *user.SubsiteID != autoBoundSubsite.ID {
+			return false
 		}
-		if user.SubsiteID != nil && *user.SubsiteID == sub.ID {
-			if s.subsiteService != nil {
-				s.subsiteService.InvalidateUserSubsiteCache(user.ID)
-				if repo := s.subsiteService.Repository(); repo != nil {
-					_ = repo.IncrementDailyNewUsers(ctx, sub.ID, time.Now().UTC(), 1)
-				}
-			}
-			bindOwnerInviter()
-			return true
-		}
-		if user.SubsiteID == nil && s.subsiteService != nil {
+		if s.subsiteService != nil {
+			s.subsiteService.InvalidateUserSubsiteCache(user.ID)
 			if repo := s.subsiteService.Repository(); repo != nil {
-				bound, err := repo.BindUserSubsiteIfEmpty(ctx, user.ID, sub.ID)
-				if err != nil {
-					logger.LegacyPrintf("service.auth", "[Auth] Failed to auto-bind user %d to subsite %d via aff code: %v", user.ID, sub.ID, err)
-					return false
-				}
-				if bound {
-					id := sub.ID
-					now := time.Now().UTC()
-					user.SubsiteID = &id
-					user.SubsiteBoundAt = &now
-					s.subsiteService.InvalidateUserSubsiteCache(user.ID)
-					_ = repo.IncrementDailyNewUsers(ctx, sub.ID, now, 1)
-					bindOwnerInviter()
-					return true
-				}
+				_ = repo.IncrementDailyNewUsers(ctx, autoBoundSubsite.ID, time.Now().UTC(), 1)
 			}
+			s.subsiteService.BindAffiliateInviterForSubsite(ctx, user.ID, autoBoundSubsite.OwnerUserID)
+		} else if s.affiliateService != nil {
+			_, _ = s.affiliateService.BindInviterIfEmpty(ctx, user.ID, autoBoundSubsite.OwnerUserID)
 		}
-		return false
+		return true
 	}
 	if tenant.OwnerUserID == user.ID {
 		return false
@@ -571,7 +552,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", user.ID, err)
 		}
 	}
-	if !s.bindSubsitePostRegistrationWithCode(ctx, user, affiliateCode) && s.affiliateService != nil {
+	if !s.bindSubsitePostRegistrationWithAutoBound(ctx, user, affiliateCode, autoBoundSubsite) && s.affiliateService != nil {
 		if code := strings.TrimSpace(affiliateCode); code != "" {
 			if err := s.affiliateService.BindInviterByCode(ctx, user.ID, code); err != nil {
 				// 邀请返利码绑定失败不影响注册，只记录日志
@@ -1187,7 +1168,7 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 					}
 					// snapshot user × platform quota（fail-open）
 					_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-					s.bindOAuthAffiliate(ctx, user, affiliateCode)
+					s.bindOAuthAffiliate(ctx, user, affiliateCode, autoBoundSubsite)
 				}
 			} else {
 				if err := s.createOAuthRegisteredUser(ctx, newUser); err != nil {
@@ -1210,7 +1191,7 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 					}
 					// snapshot user × platform quota（fail-open）
 					_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-					s.bindOAuthAffiliate(ctx, user, affiliateCode)
+					s.bindOAuthAffiliate(ctx, user, affiliateCode, autoBoundSubsite)
 					if invitationRedeemCode != nil {
 						if err := s.redeemRepo.Use(ctx, invitationRedeemCode.ID, user.ID); err != nil {
 							return nil, nil, false, ErrInvitationCodeInvalid
@@ -1371,7 +1352,7 @@ func authSourceSignupSettings(defaults *AuthSourceDefaultSettings, signupSource 
 
 // bindOAuthAffiliate initializes the affiliate profile and binds subsite attribution /
 // inviter for an OAuth-registered user. Failures are logged but never block registration.
-func (s *AuthService) bindOAuthAffiliate(ctx context.Context, user *User, affiliateCode string) {
+func (s *AuthService) bindOAuthAffiliate(ctx context.Context, user *User, affiliateCode string, autoBoundSubsite *Subsite) {
 	if user == nil || user.ID <= 0 {
 		return
 	}
@@ -1380,7 +1361,7 @@ func (s *AuthService) bindOAuthAffiliate(ctx context.Context, user *User, affili
 			logger.LegacyPrintf("service.auth", "[Auth] Failed to initialize affiliate profile for user %d: %v", user.ID, err)
 		}
 	}
-	if s.bindSubsitePostRegistrationWithCode(ctx, user, affiliateCode) {
+	if s.bindSubsitePostRegistrationWithAutoBound(ctx, user, affiliateCode, autoBoundSubsite) {
 		return
 	}
 	if s.affiliateService == nil {

@@ -1099,6 +1099,26 @@ func (r *usageLogRepository) getUserBreakdownStatsWithRollups(
 				subsiteUserIDs = ids
 				useSubsiteList = true
 			}
+		} else if isSubsite && dim.UserID > 0 {
+			boundAt, err := snap.subsiteUserBoundAt(ctx, *dim.UserSubsiteID, dim.UserID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					result = []usagestats.UserBreakdownItem{}
+					covered = true
+					return nil
+				}
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
+			}
+			if boundAt.Valid && boundAt.Time.After(window.from) {
+				// User has a subsite_bound_at cutoff after rollup window start (including
+				// mid-hour bindings such as 08:30 inside [08:00, 09:00)); fall back to raw
+				// usage_logs so pre-binding usage is excluded without dropping post-binding
+				// requests in the binding hour.
+				return nil
+			}
 		}
 
 		accountCostExpr := "COALESCE(SUM(d.account_cost), 0) as account_cost"
@@ -1110,7 +1130,7 @@ func (r *usageLogRepository) getUserBreakdownStatsWithRollups(
 		joinClause := "LEFT JOIN users u ON u.id = d.user_id"
 		if isSubsite && !useSubsiteList {
 			args = append(args, *dim.UserSubsiteID)
-			joinClause = fmt.Sprintf("INNER JOIN users u ON u.id = d.user_id AND u.subsite_id = $%d AND (u.subsite_bound_at IS NULL OR d.bucket_start >= u.subsite_bound_at)", len(args))
+			joinClause = fmt.Sprintf("INNER JOIN users u ON u.id = d.user_id AND u.subsite_id = $%d", len(args))
 		} else if !isSubsite && dim.MainSiteOnly {
 			joinClause = "INNER JOIN users u ON u.id = d.user_id AND u.subsite_id IS NULL"
 		}
