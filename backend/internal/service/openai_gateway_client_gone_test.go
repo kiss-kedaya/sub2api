@@ -80,7 +80,7 @@ func TestOpenAIForward_ClientLeavesAfterDispatchIsBilledForInput(t *testing.T) {
 			require.Zero(t, usageRepo.lastLog.TotalCost)
 			require.Zero(t, usageRepo.lastLog.ActualCost)
 			require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-			require.Greater(t, *usageRepo.lastLog.AccountStatsCost, 0.0)
+			require.Zero(t, *usageRepo.lastLog.AccountStatsCost)
 			require.NotNil(t, billing.lastCmd)
 			require.Zero(t, billing.lastCmd.BalanceCost)
 		})

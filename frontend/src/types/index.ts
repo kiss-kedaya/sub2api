@@ -1663,6 +1663,7 @@ export interface AccountZeroOutputProfile {
   buckets: AccountZeroOutputProfileBucket[]
   recommendation: string
   recommendation_reason: string
+  recommendation_reason_code?: string
 }
 
 export interface Account {

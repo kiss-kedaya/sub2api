@@ -21,7 +21,7 @@
         :content="false"
         variant="link"
         size="sm"
-        class="sticky top-0 z-10 -mt-1 bg-default"
+        class="sticky -top-4 z-20 -mx-4 -mt-4 border-b border-default/60 bg-default px-4 pt-3 sm:-top-6 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-4"
         data-testid="edit-section-nav"
         @update:model-value="onEditSectionSelect"
       />

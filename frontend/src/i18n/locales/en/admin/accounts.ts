@@ -826,6 +826,15 @@ export default {
           recommendationTitle: 'Recommended Policy',
           applyRecommended: 'Apply Recommended Policy',
           appliedFeedback: 'Applied to policy field — click Save to persist',
+          recommendationReasons: {
+            vendor_new_api: 'Detected New-API/One-API upstream headers (typically does not charge zero-output client cancellations); verify sample upstream IDs on upstream billing before applying.',
+            vendor_sub2api: 'Detected Sub2API relay upstream headers; bill_after_accepted waives pre-accepted keepalive cancels while charging post-accepted client cancellations.',
+            vendor_official: 'Detected official provider headers; bill_after_accepted waives pre-accepted disconnects and bills once model execution is accepted.',
+            no_samples: 'No zero-output diagnostic samples observed in the selected window; inherit the global default policy.',
+            observed_accepted_cancels: 'Observed post-accepted client-cancel samples; verify sample upstream IDs against upstream bills to confirm bill_after_accepted vs waive_always.',
+            observed_none_only: 'Observed pre-accepted (none) zero-output samples; verify one sample upstream ID on upstream to decide between bill_after_accepted (default) and bill_always.',
+            default_verify: 'Keep default bill_after_accepted policy and verify sample upstream IDs on upstream ledger if billing diverges.'
+          },
           progress: {
             none: 'Keepalive / None (none)',
             accepted: 'Accepted (accepted)',

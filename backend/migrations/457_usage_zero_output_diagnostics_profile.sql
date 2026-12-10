@@ -10,6 +10,3 @@ ALTER TABLE usage_zero_output_diagnostics
     ADD COLUMN IF NOT EXISTS stop_reason VARCHAR(64),
     ADD COLUMN IF NOT EXISTS delivered_content_bytes BIGINT NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS raw_usage_json JSONB;
-
-CREATE INDEX IF NOT EXISTS idx_usage_zero_output_diag_account_created_at
-    ON usage_zero_output_diagnostics (account_id, created_at DESC);

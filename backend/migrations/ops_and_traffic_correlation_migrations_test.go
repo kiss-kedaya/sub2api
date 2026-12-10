@@ -13,6 +13,7 @@ func TestOpsAndTrafficCorrelationMigrations(t *testing.T) {
 
 	cases := []struct {
 		file       string
+		indexFile  string
 		table      string
 		column     string
 		indexName  string
@@ -20,13 +21,15 @@ func TestOpsAndTrafficCorrelationMigrations(t *testing.T) {
 	}{
 		{
 			file:       "455_ops_error_logs_upstream_request_id.sql",
+			indexFile:  "456_ops_error_logs_upstream_request_id_index_notx.sql",
 			table:      "ops_error_logs",
 			column:     "upstream_request_id VARCHAR(128)",
 			indexName:  "idx_ops_error_logs_upstream_request_id",
 			whereCheck: "WHERE upstream_request_id IS NOT NULL",
 		},
 		{
-			file:       "458_user_traffic_events_client_request_id.sql",
+			file:       "460_user_traffic_events_client_request_id.sql",
+			indexFile:  "461_user_traffic_events_client_request_id_index_notx.sql",
 			table:      "user_traffic_events",
 			column:     "client_request_id VARCHAR(128)",
 			indexName:  "idx_user_traffic_events_client_request_id",
@@ -50,14 +53,23 @@ func TestOpsAndTrafficCorrelationMigrations(t *testing.T) {
 			if !strings.Contains(sql, "ADD COLUMN IF NOT EXISTS "+tc.column) {
 				t.Fatalf("%s must add %s", tc.file, tc.column)
 			}
-			if !strings.Contains(sql, "CREATE INDEX IF NOT EXISTS "+tc.indexName) {
-				t.Fatalf("%s must create partial index %s", tc.file, tc.indexName)
-			}
-			if !strings.Contains(sql, tc.whereCheck) {
-				t.Fatalf("%s must include partial predicate %q", tc.file, tc.whereCheck)
+			if strings.Contains(strings.ToUpper(sql), "CREATE INDEX") {
+				t.Fatalf("%s must keep index creation in %s (CONCURRENTLY)", tc.file, tc.indexFile)
 			}
 			if strings.Count(strings.ToUpper(sql), "ALTER TABLE ") != 1 {
 				t.Fatalf("%s must alter only one table", tc.file)
+			}
+
+			idxRaw, err := fs.ReadFile(FS, tc.indexFile)
+			if err != nil {
+				t.Fatalf("read %s: %v", tc.indexFile, err)
+			}
+			idxSQL := string(idxRaw)
+			if !strings.Contains(idxSQL, "CREATE INDEX CONCURRENTLY IF NOT EXISTS "+tc.indexName) {
+				t.Fatalf("%s must create partial index concurrently %s", tc.indexFile, tc.indexName)
+			}
+			if !strings.Contains(idxSQL, tc.whereCheck) {
+				t.Fatalf("%s must include partial predicate %q", tc.indexFile, tc.whereCheck)
 			}
 		})
 	}

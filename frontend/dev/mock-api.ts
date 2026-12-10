@@ -2517,6 +2517,9 @@ export function createMockApi(now = new Date()) {
             recommendation_reason: recommendation === 'waive_always'
               ? 'Demo profile: upstream fingerprint new-api returned 0-output responses without upstream billing on pre-delivery cancels.'
               : 'Demo profile: upstream accepted lifecycle events before client cancel; recommend bill_after_accepted to protect margin.',
+            recommendation_reason_code: recommendation === 'waive_always'
+              ? 'vendor_new_api'
+              : 'observed_accepted_cancels',
           }
         }
         const adminAccount = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)$/)

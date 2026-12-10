@@ -70,6 +70,18 @@ const normalizedRecommendation = computed<ZeroOutputEffectivePolicy | ''>(() => 
   return normalizeZeroOutputClientCancelPolicy(profile.value?.recommendation)
 })
 
+const localizedRecommendationReason = computed(() => {
+  const code = profile.value?.recommendation_reason_code?.trim()
+  if (code) {
+    const key = `admin.accounts.zeroOutputBilling.profile.recommendationReasons.${code}`
+    const translated = t(key)
+    if (translated && translated !== key) {
+      return translated
+    }
+  }
+  return profile.value?.recommendation_reason?.trim() || ''
+})
+
 function onPolicyChange(value: unknown) {
   policy.value = normalizeZeroOutputClientCancelPolicy(value)
   appliedRecommendation.value = false
@@ -147,6 +159,25 @@ function progressLabel(progress: string): string {
   if (normalized === 'accepted') return t('admin.accounts.zeroOutputBilling.profile.progress.accepted')
   if (normalized === 'delivered') return t('admin.accounts.zeroOutputBilling.profile.progress.delivered')
   return t('admin.accounts.zeroOutputBilling.profile.progress.unknown')
+}
+
+function phaseLabel(phase: string): string {
+  switch (phase) {
+    case 'pre_header_client_cancel':
+      return t('admin.usage.zeroOutputDiag.phases.preHeaderClientCancelTitle')
+    case 'post_header_client_cancel':
+      return t('admin.usage.zeroOutputDiag.phases.postHeaderClientCancelTitle')
+    case 'upstream_zero_output':
+      return t('admin.usage.zeroOutputDiag.phases.upstreamZeroOutputTitle')
+    case 'stream_truncated':
+      return t('admin.usage.zeroOutputDiag.phases.streamTruncatedTitle')
+    case 'policy_refusal':
+      return t('admin.usage.zeroOutputDiag.phases.policyRefusalTitle')
+    case 'capture_unavailable':
+      return t('admin.usage.zeroOutputDiag.phases.captureUnavailableTitle')
+    default:
+      return phase
+  }
 }
 
 function progressBadgeClass(progress: string): string {
@@ -501,9 +532,10 @@ watch(
                   </span>
                   <span
                     v-if="bucket.phase"
-                    class="rounded bg-default px-1.5 py-0.5 font-mono text-[11px] text-toned ring-1 ring-inset ring-default"
+                    class="rounded bg-default px-1.5 py-0.5 text-[11px] text-toned ring-1 ring-inset ring-default"
+                    :title="bucket.phase"
                   >
-                    {{ bucket.phase }}
+                    {{ phaseLabel(bucket.phase) }}
                   </span>
                 </div>
                 <div class="flex items-center gap-3 tabular-nums">
@@ -561,8 +593,8 @@ watch(
                 {{ normalizedRecommendation }}
               </span>
             </div>
-            <p v-if="profile.recommendation_reason" class="text-muted">
-              {{ profile.recommendation_reason }}
+            <p v-if="localizedRecommendationReason" class="text-muted">
+              {{ localizedRecommendationReason }}
             </p>
             <p
               v-if="appliedRecommendation"

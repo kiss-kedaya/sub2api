@@ -919,6 +919,15 @@ export default {
           recommendationTitle: '推荐策略',
           applyRecommended: '一键应用推荐策略',
           appliedFeedback: '已填入上方策略栏，点击保存后生效',
+          recommendationReasons: {
+            vendor_new_api: '识别到 New-API/One-API 上游响应头（通常不对 0 输出客户端断连扣费），建议先用样本上游 ID 在对方账单核实后应用。',
+            vendor_sub2api: '识别到 Sub2API 中转上游响应头，推荐 bill_after_accepted：纯心跳断连免扣，收到模型受理事件后主动撤单正常计费。',
+            vendor_official: '识别到官方上游响应头，推荐 bill_after_accepted：未受理前断连免扣，模型已开始受理后主动撤单正常计费。',
+            no_samples: '当前时间窗内暂无 0 输出诊断样本，建议沿用全局默认策略。',
+            observed_accepted_cancels: '观测到已开流受理后的客户端断连样本，建议复制上方样本上游 ID 核对上游账单，以确认选 bill_after_accepted 或 waive_always。',
+            observed_none_only: '观测到纯心跳/未受理阶段的 0 输出样本，建议抽取 1 条样本 ID 在上游核对是否扣费，以决定选 bill_after_accepted（默认）或 bill_always。',
+            default_verify: '建议保持默认 bill_after_accepted 策略；若与上游账单口径存在差异，可复制样本 ID 核对后微调。'
+          },
           progress: {
             none: '纯心跳 / 未受理 (none)',
             accepted: '已开流受理 (accepted)',

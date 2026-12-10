@@ -442,15 +442,16 @@ type AccountZeroOutputProfileAggregate struct {
 // AccountZeroOutputProfile is the Admin API response for
 // GET /api/v1/admin/accounts/:id/zero-output-profile.
 type AccountZeroOutputProfile struct {
-	AccountID            int64                            `json:"account_id"`
-	EffectivePolicy      string                           `json:"effective_policy"`
-	ConfiguredPolicy     string                           `json:"configured_policy"`
-	DefaultPolicy        string                           `json:"default_policy"`
-	VendorFingerprint    string                           `json:"vendor_fingerprint"`
-	RelayKeepaliveEvents []string                         `json:"relay_keepalive_events"`
-	Buckets              []AccountZeroOutputProfileBucket `json:"buckets"`
-	Recommendation       string                           `json:"recommendation"`
-	RecommendationReason string                           `json:"recommendation_reason"`
+	AccountID                int64                            `json:"account_id"`
+	EffectivePolicy          string                           `json:"effective_policy"`
+	ConfiguredPolicy         string                           `json:"configured_policy"`
+	DefaultPolicy            string                           `json:"default_policy"`
+	VendorFingerprint        string                           `json:"vendor_fingerprint"`
+	RelayKeepaliveEvents     []string                         `json:"relay_keepalive_events"`
+	Buckets                  []AccountZeroOutputProfileBucket `json:"buckets"`
+	Recommendation           string                           `json:"recommendation"`
+	RecommendationReason     string                           `json:"recommendation_reason"`
+	RecommendationReasonCode string                           `json:"recommendation_reason_code,omitempty"`
 }
 
 type accountZeroOutputProfileReader interface {
@@ -541,21 +542,22 @@ func BuildAccountZeroOutputProfile(
 		}
 	}
 
-	rec, reason := recommendZeroOutputCancelPolicy(vendorFP, defaultPolicy, buckets)
+	rec, reasonCode, reason := recommendZeroOutputCancelPolicy(vendorFP, defaultPolicy, buckets)
 	var accountID int64
 	if account != nil {
 		accountID = account.ID
 	}
 	return &AccountZeroOutputProfile{
-		AccountID:            accountID,
-		EffectivePolicy:      string(effective),
-		ConfiguredPolicy:     string(configured),
-		DefaultPolicy:        string(defaultPolicy),
-		VendorFingerprint:    vendorFP,
-		RelayKeepaliveEvents: keepalives,
-		Buckets:              buckets,
-		Recommendation:       string(rec),
-		RecommendationReason: reason,
+		AccountID:                accountID,
+		EffectivePolicy:          string(effective),
+		ConfiguredPolicy:         string(configured),
+		DefaultPolicy:            string(defaultPolicy),
+		VendorFingerprint:        vendorFP,
+		RelayKeepaliveEvents:     keepalives,
+		Buckets:                  buckets,
+		Recommendation:           string(rec),
+		RecommendationReason:     reason,
+		RecommendationReasonCode: reasonCode,
 	}
 }
 
@@ -563,7 +565,7 @@ func recommendZeroOutputCancelPolicy(
 	vendorFP string,
 	defaultPolicy ZeroOutputClientCancelPolicy,
 	buckets []AccountZeroOutputProfileBucket,
-) (ZeroOutputClientCancelPolicy, string) {
+) (ZeroOutputClientCancelPolicy, string, string) {
 	var totalCount, noneCount, acceptedCount, acceptedCancelCount int64
 	for _, b := range buckets {
 		totalCount += b.Count
@@ -581,27 +583,32 @@ func recommendZeroOutputCancelPolicy(
 	switch vendorFP {
 	case zerooutputdiag.VendorFingerprintNewAPI:
 		return ZeroOutputPolicyWaiveAlways,
+			"vendor_new_api",
 			"Detected New-API/One-API upstream headers (typically does not bill zero-output client cancellations); verify sample upstream_request_ids on upstream billing before applying."
 	case zerooutputdiag.VendorFingerprintSub2API:
 		return ZeroOutputPolicyBillAfterAccepted,
+			"vendor_sub2api",
 			"Detected Sub2API relay upstream headers; bill_after_accepted waives pre-accepted keepalive cancels while charging post-accepted client cancellations."
 	case zerooutputdiag.VendorFingerprintOpenAIOfficial, zerooutputdiag.VendorFingerprintAnthropicOfficial:
 		return ZeroOutputPolicyBillAfterAccepted,
+			"vendor_official",
 			"Detected official provider headers; bill_after_accepted waives pre-accepted disconnects and bills once model execution is accepted."
 	}
 
 	if totalCount == 0 {
-		return defaultPolicy, "No zero-output diagnostic samples observed in the selected window; inherit the global default policy."
+		return defaultPolicy, "no_samples", "No zero-output diagnostic samples observed in the selected window; inherit the global default policy."
 	}
 	if acceptedCancelCount > 0 {
 		return ZeroOutputPolicyBillAfterAccepted,
+			"observed_accepted_cancels",
 			fmt.Sprintf("Observed %d post-accepted client-cancel samples (%d accepted / %d total); verify sample upstream_request_ids against upstream bills to confirm bill_after_accepted vs waive_always.",
 				acceptedCancelCount, acceptedCount, totalCount)
 	}
 	if noneCount > 0 && acceptedCount == 0 {
 		return ZeroOutputPolicyBillAfterAccepted,
+			"observed_none_only",
 			fmt.Sprintf("Observed %d pre-accepted (none) zero-output samples; verify one sample upstream_request_id on upstream to decide between bill_after_accepted (default) and bill_always.",
 				noneCount)
 	}
-	return defaultPolicy, "Keep default bill_after_accepted policy and verify sample upstream_request_ids on upstream ledger if billing diverges."
+	return defaultPolicy, "default_verify", "Keep default bill_after_accepted policy and verify sample upstream_request_ids on upstream ledger if billing diverges."
 }

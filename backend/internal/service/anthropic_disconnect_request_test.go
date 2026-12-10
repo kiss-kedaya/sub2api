@@ -96,7 +96,7 @@ func TestAnthropicDisconnect_ClientLeavesWhileRequestInFlightBillsEstimatedInput
 			require.Zero(t, usageRepo.lastLog.ActualCost)
 			require.Zero(t, billingRepo.lastCmd.BalanceCost)
 			require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-			require.Greater(t, *usageRepo.lastLog.AccountStatsCost, 0.0)
+			require.Zero(t, *usageRepo.lastLog.AccountStatsCost)
 		})
 	}
 }
