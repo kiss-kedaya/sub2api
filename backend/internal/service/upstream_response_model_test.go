@@ -270,3 +270,24 @@ func TestObservedUpstreamResponseServiceTierFromContext(t *testing.T) {
 	observer.ObserveOpenAI([]byte(`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.6-sol","service_tier":"default"}}`), "response.completed")
 	require.Equal(t, "default", observedUpstreamResponseServiceTier(c))
 }
+
+func TestUpstreamModelMismatchNormalizesDeepSeekCaseAndVendorPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		sent         string
+		response     string
+		wantMismatch bool
+	}{
+		{name: "deepseek_case_only", sent: "deepseek-v3.2", response: "DeepSeek-V3.2", wantMismatch: false},
+		{name: "deepseek_vendor_prefix_ai", sent: "deepseek-v3.2", response: "deepseek-ai/DeepSeek-V3.2", wantMismatch: false},
+		{name: "deepseek_vendor_prefix_short", sent: "DeepSeek-R1", response: "deepseek/deepseek-r1", wantMismatch: false},
+		{name: "unicode_en_dash_case", sent: "deepseek-v3.2", response: "DeepSeek–V3.2", wantMismatch: false},
+		{name: "different_deepseek_models_still_mismatch", sent: "deepseek-v3.2", response: "deepseek-ai/DeepSeek-R1", wantMismatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := upstreamModelMismatch(tc.sent, tc.response)
+			require.NotNil(t, got)
+			require.Equal(t, tc.wantMismatch, *got)
+		})
+	}
+}

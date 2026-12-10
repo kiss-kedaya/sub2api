@@ -685,6 +685,18 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.WeComNotifyEnabled != after.WeComNotifyEnabled {
 		changed = append(changed, "wecom_notify_enabled")
 	}
+	if before.ZeroOutputClientCancelDefaultPolicy != after.ZeroOutputClientCancelDefaultPolicy {
+		changed = append(changed, service.SettingKeyZeroOutputClientCancelDefaultPolicy)
+	}
+	if before.ZeroOutputCancelGuardEnabled != after.ZeroOutputCancelGuardEnabled {
+		changed = append(changed, service.SettingKeyZeroOutputCancelGuardEnabled)
+	}
+	if before.ZeroOutputCancelGuardHourlyThreshold != after.ZeroOutputCancelGuardHourlyThreshold {
+		changed = append(changed, service.SettingKeyZeroOutputCancelGuardHourlyThreshold)
+	}
+	if before.ZeroOutputCancelGuardRatioThreshold != after.ZeroOutputCancelGuardRatioThreshold {
+		changed = append(changed, service.SettingKeyZeroOutputCancelGuardRatioThreshold)
+	}
 	if before.RiskControlEnabled != after.RiskControlEnabled {
 		changed = append(changed, "risk_control_enabled")
 	}

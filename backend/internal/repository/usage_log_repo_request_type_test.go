@@ -110,6 +110,10 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			sqlmock.AnyArg(), // subsite_id
 			sqlmock.AnyArg(), // subsite_funding_mode
 			sqlmock.AnyArg(), // subsite_bonus_deducted
+			sqlmock.AnyArg(), // diag_flags
+			sqlmock.AnyArg(), // upstream_status_code
+			sqlmock.AnyArg(), // failover_attempts
+			sqlmock.AnyArg(), // stop_reason
 			createdAt,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
@@ -213,6 +217,10 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			sqlmock.AnyArg(), // subsite_id
 			sqlmock.AnyArg(), // subsite_funding_mode
 			sqlmock.AnyArg(), // subsite_bonus_deducted
+			sqlmock.AnyArg(), // diag_flags
+			sqlmock.AnyArg(), // upstream_status_code
+			sqlmock.AnyArg(), // failover_attempts
+			sqlmock.AnyArg(), // stop_reason
 			createdAt,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
@@ -295,8 +303,8 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	prepared := prepareUsageLogInsert(log)
 
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-6])
-	require.Equal(t, true, prepared.args[len(prepared.args)-6])
+	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-10])
+	require.Equal(t, true, prepared.args[len(prepared.args)-10])
 	require.Equal(t, int16(service.RequestTypeStream), prepared.args[31])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)

@@ -453,6 +453,11 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
 		FeishuNotifyEnabled:             settings.FeishuNotifyEnabled,
 		WeComNotifyEnabled:              settings.WeComNotifyEnabled,
+
+		ZeroOutputClientCancelDefaultPolicy:  settings.ZeroOutputClientCancelDefaultPolicy,
+		ZeroOutputCancelGuardEnabled:         settings.ZeroOutputCancelGuardEnabled,
+		ZeroOutputCancelGuardHourlyThreshold: settings.ZeroOutputCancelGuardHourlyThreshold,
+		ZeroOutputCancelGuardRatioThreshold:  settings.ZeroOutputCancelGuardRatioThreshold,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)

@@ -848,3 +848,11 @@ const (
 	SettingKeyWeComNotifyEnabled              = "wecom_notify_enabled"
 	WeComNotifyEnabledDefault                 = true
 )
+
+// Reusable upstream zero-output billing policy & 1h high-cancel soft guard settings.
+const (
+	SettingKeyZeroOutputClientCancelDefaultPolicy  = "zero_output_client_cancel_default_policy"
+	SettingKeyZeroOutputCancelGuardEnabled         = "zero_output_cancel_guard_enabled"
+	SettingKeyZeroOutputCancelGuardHourlyThreshold = "zero_output_cancel_guard_hourly_threshold"
+	SettingKeyZeroOutputCancelGuardRatioThreshold  = "zero_output_cancel_guard_ratio_threshold"
+)

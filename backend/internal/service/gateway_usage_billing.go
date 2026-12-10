@@ -1629,10 +1629,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// （余额 / 订阅 / key 额度 / 账号额度 / 账号统计成本全部照常），只在用量日志上打「Claude违规拒答」类型标记，
 	// 便于按用户、按类型查询。
 	claudeRefusal := result.Usage.Refusal
-	// Explicit upstream failures settle billing/preauthorization at zero and skip
-	// usage_logs / rollup writes so non-billable tokens do not pollute usage stats
-	// (issue #802). Diagnostics are emitted to structured logs and ops_error_logs.
-	nonBillableUpstreamError := result.NonBillableUpstreamError && result.ForcedBillingCost <= 0
+	zoSnap := resolveZeroOutputSnapshot(ctx)
+	// Explicit upstream failures (including HTTP >= 400 observed by capture) settle
+	// billing/preauthorization at zero and skip usage_logs / rollup writes so
+	// non-billable upstream errors never overcharge users even if IncompleteStream=true.
+	nonBillableUpstreamError := (result.NonBillableUpstreamError || (zoSnap != nil && zoSnap.UpstreamStatus >= 400 && !result.PolicyRefusalBilled && !claudeRefusal)) && result.ForcedBillingCost <= 0
 	if nonBillableUpstreamError {
 		billingMode := string(BillingModeToken)
 		if cost != nil && strings.TrimSpace(cost.BillingMode) != "" {
@@ -1730,6 +1731,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
+	if (claudeRefusal || result.PolicyRefusalBilled || usageLog.RequestType == RequestTypeClaudeRefusal) &&
+		usageLog.AccountStatsCost == nil && !nonBillableUpstreamError && preWaiveTotalCost > 0 {
+		v := preWaiveTotalCost
+		usageLog.AccountStatsCost = &v
+	}
 
 	subsiteFrozen := subsiteRes.Applied
 	subsiteEff := subsiteRes.EffectiveRate
@@ -1753,9 +1759,19 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if !nonBillableUpstreamError && cost != nil {
 		accountQuotaTotalCost = cost.TotalCost
 	}
-	zeroOutputBillingWaived := shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
+	zoSettings := s.settingService.GetZeroOutputBillingSettings(ctx)
+	cancelGuard := s.settingService.ZeroOutputCancelGuard()
+	cancelGuardBlocked := false
+	if cancelGuard != nil && result.ClientDisconnect && usageLog.OutputTokens == 0 && !nonBillableUpstreamError {
+		cancelGuardBlocked, _, _ = cancelGuard.ShouldSkipNoneWaiver(ctx, user.ID, time.Now(), zoSettings)
+	}
+	zoDecision := evaluateZeroOutputBillingWaive(zeroOutputBillingWaiveInput{
 		UsageLog:                 usageLog,
 		Cost:                     cost,
+		Account:                  account,
+		Snapshot:                 zoSnap,
+		BillingSettings:          zoSettings,
+		CancelGuardBlocked:       cancelGuardBlocked,
 		ClientDisconnect:         result.ClientDisconnect,
 		IncompleteStream:         result.IncompleteStream,
 		ClaudeRefusal:            claudeRefusal,
@@ -1770,10 +1786,29 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		OCRPages:                 result.OCRPages,
 		CacheStorageTokenHours:   result.CacheStorageTokenHours,
 	})
+	zeroOutputBillingWaived := zoDecision.WaiveUser
+	preWaiveDiagCost := 0.0
 	if zeroOutputBillingWaived {
-		waiveZeroOutputUserBilling("service.gateway", account, user, usageLog, cost, preWaiveTotalCost, result.ClientDisconnect)
+		preWaiveDiagCost = waiveZeroOutputUserBilling("service.gateway", account, user, usageLog, cost, preWaiveTotalCost, result.ClientDisconnect, zoDecision)
 		subsiteEligible = false
+		if zoDecision.ClearAccountStatsCost {
+			accountQuotaTotalCost = 0
+		}
 	}
+	if cancelGuard != nil && !nonBillableUpstreamError {
+		cancelGuard.ObserveRequest(ctx, user.ID, zeroOutputBillingWaived && result.ClientDisconnect, time.Now())
+	}
+	populateUsageLogDiagnosticMetadata(usageLogDiagMetadataInput{
+		UsageLog:            usageLog,
+		Snapshot:            zoSnap,
+		Account:             account,
+		Decision:            zoDecision,
+		ClientDisconnect:    result.ClientDisconnect,
+		IncompleteStream:    result.IncompleteStream,
+		TokensEstimated:     result.Usage.CacheReadEstimated || ((result.ClientDisconnect || result.IncompleteStream) && usageLog.InputTokens > 0 && (zoSnap == nil || len(zoSnap.RawUsageJSON) == 0)),
+		ClaudeRefusal:       claudeRefusal,
+		PolicyRefusalBilled: result.PolicyRefusalBilled,
+	})
 
 	if capturePreparedCachedContentCharge(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible, subsiteSnap) {
 		return nil
@@ -1830,7 +1865,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		"service.gateway",
 	)
 	if shouldRecordZeroOutputDiagnosticAfterBilling(billingErr) {
-		recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived)
+		recordZeroOutputDiagnosticWithMeta(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived, zeroOutputDiagnosticMeta{
+			Snapshot:     zoSnap,
+			Decision:     zoDecision,
+			PreWaiveCost: preWaiveDiagCost,
+		})
 	}
 	return billingErr
 }

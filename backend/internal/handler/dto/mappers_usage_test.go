@@ -510,3 +510,46 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageLogFromServiceAdmin_IncludesDiagnosticMetadataOnlyOnAdmin(t *testing.T) {
+	t.Parallel()
+
+	status := int16(504)
+	failovers := int16(2)
+	stopReason := "refusal"
+	log := &service.UsageLog{
+		RequestID:          "req_diag_meta",
+		Model:              "claude-sonnet-4",
+		DiagFlags:          service.DiagFlagClientDisconnect | service.DiagFlagUpstreamAccepted | service.DiagFlagHadFailover,
+		UpstreamStatusCode: &status,
+		FailoverAttempts:   &failovers,
+		StopReason:         &stopReason,
+	}
+
+	userJSON, err := json.Marshal(UsageLogFromService(log))
+	require.NoError(t, err)
+	var userFields map[string]any
+	require.NoError(t, json.Unmarshal(userJSON, &userFields))
+	require.NotContains(t, userFields, "diag_flags")
+	require.NotContains(t, userFields, "upstream_status_code")
+	require.NotContains(t, userFields, "failover_attempts")
+	require.NotContains(t, userFields, "stop_reason")
+
+	adminDTO := UsageLogFromServiceAdmin(log)
+	require.Equal(t, log.DiagFlags, adminDTO.DiagFlags)
+	require.NotNil(t, adminDTO.UpstreamStatusCode)
+	require.Equal(t, int16(504), *adminDTO.UpstreamStatusCode)
+	require.NotNil(t, adminDTO.FailoverAttempts)
+	require.Equal(t, int16(2), *adminDTO.FailoverAttempts)
+	require.NotNil(t, adminDTO.StopReason)
+	require.Equal(t, "refusal", *adminDTO.StopReason)
+
+	adminJSON, err := json.Marshal(adminDTO)
+	require.NoError(t, err)
+	var adminFields map[string]any
+	require.NoError(t, json.Unmarshal(adminJSON, &adminFields))
+	require.Equal(t, float64(log.DiagFlags), adminFields["diag_flags"])
+	require.Equal(t, float64(504), adminFields["upstream_status_code"])
+	require.Equal(t, float64(2), adminFields["failover_attempts"])
+	require.Equal(t, "refusal", adminFields["stop_reason"])
+}

@@ -131,7 +131,7 @@ func TestPrepareUsageLogInsert_UpstreamRequestIDArgWiring(t *testing.T) {
 	})
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
 
-	idx := len(prepared.args) - 8
+	idx := len(prepared.args) - 12
 	arg, ok := prepared.args[idx].(sql.NullString)
 	require.True(t, ok, "upstream_request_id arg should be sql.NullString, got %T", prepared.args[idx])
 	require.True(t, arg.Valid)
@@ -156,7 +156,7 @@ func TestPrepareUsageLogInsert_ServiceTierMultiplierArgWiring(t *testing.T) {
 	})
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
 
-	idx := len(prepared.args) - 5
+	idx := len(prepared.args) - 9
 	require.Equal(t, "numeric", usageLogInsertArgTypes[idx])
 	require.Equal(t, "timestamptz", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-1], "created_at stays last")
 	got, ok := prepared.args[idx].(*float64)
@@ -193,9 +193,9 @@ func TestPrepareUsageLogInsert_ResponseIDsArgWiring(t *testing.T) {
 		idx  int
 		want string
 	}{
-		{"response_request_id", len(prepared.args) - 11, respID},
-		{"client_request_id", len(prepared.args) - 10, clientID},
-		{"response_msg_id", len(prepared.args) - 9, msgID},
+		{"response_request_id", len(prepared.args) - 15, respID},
+		{"client_request_id", len(prepared.args) - 14, clientID},
+		{"response_msg_id", len(prepared.args) - 13, msgID},
 	}
 	for _, tc := range checks {
 		require.Equal(t, "text", usageLogInsertArgTypes[tc.idx], tc.name)
@@ -211,5 +211,38 @@ func TestPrepareUsageLogInsert_ResponseIDsArgWiring(t *testing.T) {
 		nullArg, ok := absent.args[tc.idx].(sql.NullString)
 		require.True(t, ok, tc.name)
 		require.False(t, nullArg.Valid, "absent %s must be NULL", tc.name)
+	}
+}
+
+func TestPrepareUsageLogInsert_DiagnosticMetadataArgWiring(t *testing.T) {
+	statusCode := int16(200)
+	failover := int16(2)
+	stopReason := "response.incomplete"
+	prepared := prepareUsageLogInsert(&service.UsageLog{
+		UserID:             1,
+		APIKeyID:           2,
+		RequestID:          "client:diag-meta",
+		Model:              "gpt-5.4",
+		DiagFlags:          service.DiagFlagClientDisconnect | service.DiagFlagZeroOutputWaived | service.DiagFlagHadFailover,
+		UpstreamStatusCode: &statusCode,
+		FailoverAttempts:   &failover,
+		StopReason:         &stopReason,
+		CreatedAt:          time.Now().UTC(),
+	})
+	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
+	n := len(prepared.args)
+	require.Equal(t, "smallint", usageLogInsertArgTypes[n-5])
+	require.Equal(t, "smallint", usageLogInsertArgTypes[n-4])
+	require.Equal(t, "smallint", usageLogInsertArgTypes[n-3])
+	require.Equal(t, "text", usageLogInsertArgTypes[n-2])
+	require.Equal(t, "timestamptz", usageLogInsertArgTypes[n-1])
+
+	require.Equal(t, service.DiagFlagClientDisconnect|service.DiagFlagZeroOutputWaived|service.DiagFlagHadFailover, prepared.args[n-5])
+	require.Equal(t, sql.NullInt16{Int16: 200, Valid: true}, prepared.args[n-4])
+	require.Equal(t, sql.NullInt16{Int16: 2, Valid: true}, prepared.args[n-3])
+	require.Equal(t, sql.NullString{String: "response.incomplete", Valid: true}, prepared.args[n-2])
+
+	for _, col := range []string{"diag_flags", "upstream_status_code", "failover_attempts", "stop_reason"} {
+		require.Contains(t, usageLogSelectColumns, col)
 	}
 }

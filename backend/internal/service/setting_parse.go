@@ -283,6 +283,11 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyBarkNotifyEnabled:               "true",
 		SettingKeyFeishuNotifyEnabled:             "true",
 		SettingKeyWeComNotifyEnabled:              "true",
+
+		SettingKeyZeroOutputClientCancelDefaultPolicy:  string(DefaultZeroOutputClientCancelPolicy),
+		SettingKeyZeroOutputCancelGuardEnabled:         strconv.FormatBool(DefaultZeroOutputCancelGuardEnabled),
+		SettingKeyZeroOutputCancelGuardHourlyThreshold: strconv.Itoa(DefaultZeroOutputCancelGuardHourlyLimit),
+		SettingKeyZeroOutputCancelGuardRatioThreshold:  strconv.FormatFloat(DefaultZeroOutputCancelGuardRatioThreshold, 'f', 2, 64),
 	}
 
 	return s.settingRepo.SetMultiple(ctx, defaults)
@@ -1053,6 +1058,12 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	result.BarkNotifyEnabled = !isFalseSettingValue(settings[SettingKeyBarkNotifyEnabled])                             // default true
 	result.FeishuNotifyEnabled = !isFalseSettingValue(settings[SettingKeyFeishuNotifyEnabled])                         // default true
 	result.WeComNotifyEnabled = !isFalseSettingValue(settings[SettingKeyWeComNotifyEnabled])                           // default true
+
+	zoBilling := parseZeroOutputBillingSettings(settings)
+	result.ZeroOutputClientCancelDefaultPolicy = string(zoBilling.DefaultPolicy)
+	result.ZeroOutputCancelGuardEnabled = zoBilling.CancelGuardEnabled
+	result.ZeroOutputCancelGuardHourlyThreshold = zoBilling.CancelGuardHourlyLimit
+	result.ZeroOutputCancelGuardRatioThreshold = zoBilling.CancelGuardRatio
 
 	// Publish Grok default model_mapping options for accounts with empty mapping.
 	xai.SetRuntimeModelMappingOptions(xai.ModelMappingOptions{

@@ -462,6 +462,12 @@ type SystemSettings struct {
 
 	// 用户端企业微信机器人通知开关（默认开启）
 	WeComNotifyEnabled bool `json:"wecom_notify_enabled"`
+
+	// 零输出客户端取消默认计费策略与 1h 高撤单软保护
+	ZeroOutputClientCancelDefaultPolicy  string  `json:"zero_output_client_cancel_default_policy"`
+	ZeroOutputCancelGuardEnabled         bool    `json:"zero_output_cancel_guard_enabled"`
+	ZeroOutputCancelGuardHourlyThreshold int     `json:"zero_output_cancel_guard_hourly_threshold"`
+	ZeroOutputCancelGuardRatioThreshold  float64 `json:"zero_output_cancel_guard_ratio_threshold"`
 }
 
 type DefaultSubscriptionSetting struct {

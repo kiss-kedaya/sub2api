@@ -20,6 +20,8 @@ var zeroOutputDiagColumns = []string{
 	"upstream_headers", "upstream_body_snippet", "body_bytes_total", "body_truncated",
 	"sse_event_count", "last_sse_event_type", "response_bytes", "downstream_bytes",
 	"duration_ms", "error_summary", "created_at",
+	"upstream_progress", "vendor_fingerprint", "waive_reason", "pre_waive_cost",
+	"stop_reason", "delivered_content_bytes", "raw_usage_json",
 }
 
 func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
@@ -36,6 +38,7 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 				int64(1), int64(613074372), "req-1", "cli-1", int64(34787), int64(119),
 				"gpt-6.2-sol", "openai", "pre_header_client_cancel", true, 0, "",
 				nil, "", int64(0), false, 0, "", int64(0), int64(26), 59979, "context canceled", now,
+				"none", "new-api", "client_cancel_before_accepted", 0.025, "", int64(0), nil,
 			))
 
 		repo := newUsageLogRepositoryWithSQL(nil, db)
@@ -66,6 +69,7 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 				int64(2), int64(0), "client:abc-123", "abc-123", int64(34787), int64(119),
 				"gpt-6.2-sol", "openai", "upstream_zero_output", true, 200, "up-id-7",
 				[]byte(`{"Content-Type":"text/event-stream"}`), "event: response.completed\n", int64(26), false, 1, "response.completed", int64(26), int64(26), 10063, "", now,
+				"accepted", "sub2api", "upstream_zero_output", 0.012, "response.completed", int64(0), []byte(`{"input_tokens":100,"output_tokens":0}`),
 			))
 
 		repo := newUsageLogRepositoryWithSQL(nil, db)
@@ -99,6 +103,7 @@ func TestZeroOutputDiagLookupByIDAndFallbacks(t *testing.T) {
 				int64(3), int64(0), "other-req", "cli-700", int64(1), int64(2),
 				"gpt-6.2-sol", "openai", "post_header_client_cancel", true, 200, "up-700",
 				nil, "data: {}\n", int64(9), false, 1, "", int64(9), int64(9), 1500, "context canceled", now,
+				"none", "", "client_cancel_before_accepted", 0.004, "", int64(0), nil,
 			))
 
 		repo := newUsageLogRepositoryWithSQL(nil, db)
@@ -143,23 +148,57 @@ func TestZeroOutputDiagBatchFlushUsesAsyncCommitAndSanitizesNUL(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("SET LOCAL synchronous_commit = off")).
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(`(?s)INSERT INTO usage_zero_output_diagnostics.*VALUES \(\$1,\$2.*\$12::jsonb.*\$22\)`).
+	mock.ExpectExec(`(?s)INSERT INTO usage_zero_output_diagnostics.*VALUES \(\$1,\$2.*\$12::jsonb.*\$29::jsonb\)`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	repo.flushZeroOutputDiagBatch(context.Background(), []service.UsageZeroOutputDiagnostic{{
-		UsageLogID:          10,
-		RequestID:           "req-nul\x00-1",
-		Model:               "gpt-6.2-sol",
-		Platform:            "openai",
-		Phase:               service.ZeroOutputPhaseUpstreamZeroOutput,
-		RequestWritten:      true,
-		UpstreamStatus:      200,
-		UpstreamHeaders:     json.RawMessage(`{"X-Request-Id":"ok"}`),
-		UpstreamBodySnippet: "body\x00with\xffnul",
-		CreatedAt:           now,
+		UsageLogID:            10,
+		RequestID:             "req-nul\x00-1",
+		Model:                 "gpt-6.2-sol",
+		Platform:              "openai",
+		Phase:                 service.ZeroOutputPhaseUpstreamZeroOutput,
+		RequestWritten:        true,
+		UpstreamStatus:        200,
+		UpstreamHeaders:       json.RawMessage(`{"X-Request-Id":"ok"}`),
+		UpstreamBodySnippet:   "body\x00with\xffnul",
+		UpstreamProgress:      "accepted",
+		VendorFingerprint:     "sub2api",
+		WaiveReason:           "upstream_zero_output",
+		PreWaiveCost:          0.015,
+		StopReason:            "response.incomplete",
+		DeliveredContentBytes: 0,
+		RawUsageJSON:          json.RawMessage(`{"input_tokens":120,"output_tokens":0}`),
+		CreatedAt:             now,
 	}})
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestZeroOutputDiagAccountProfileAggregates(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	since := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(`(?s)FROM usage_zero_output_diagnostics\s+WHERE account_id = \$1 AND created_at >= \$2\s+GROUP BY 1, 2`).
+		WithArgs(int64(34787), since).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"progress", "phase", "cnt", "total_pre_waive_cost", "sample_ids_json", "latest_vendor_fp",
+		}).
+			AddRow("accepted", "post_header_client_cancel", int64(8), 0.24, `["up-1","up-2","up-3"]`, "sub2api").
+			AddRow("none", "pre_header_client_cancel", int64(3), 0.05, `["up-4"]`, ""))
+
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	agg, err := repo.GetAccountZeroOutputProfileAggregates(context.Background(), 34787, since)
+	require.NoError(t, err)
+	require.NotNil(t, agg)
+	require.Equal(t, "sub2api", agg.DetectedVendorFingerprint)
+	require.Len(t, agg.Buckets, 2)
+	require.Equal(t, "accepted", agg.Buckets[0].Progress)
+	require.Equal(t, int64(8), agg.Buckets[0].Count)
+	require.InDelta(t, 0.24, agg.Buckets[0].TotalPreWaiveCost, 1e-12)
+	require.Equal(t, []string{"up-1", "up-2", "up-3"}, agg.Buckets[0].SampleUpstreamRequestIDs)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

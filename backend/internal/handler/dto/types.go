@@ -910,6 +910,12 @@ type AdminUsageLog struct {
 	// AccountStatsCost 自定义定价规则计算的账号统计费用（nil 表示使用默认公式）
 	AccountStatsCost *float64 `json:"account_stats_cost,omitempty"`
 
+	// Diagnostic metadata (migration 457)
+	DiagFlags          int16   `json:"diag_flags,omitempty"`
+	UpstreamStatusCode *int16  `json:"upstream_status_code,omitempty"`
+	FailoverAttempts   *int16  `json:"failover_attempts,omitempty"`
+	StopReason         *string `json:"stop_reason,omitempty"`
+
 	// IPAddress 用户请求 IP
 	IPAddress *string `json:"ip_address,omitempty"`
 

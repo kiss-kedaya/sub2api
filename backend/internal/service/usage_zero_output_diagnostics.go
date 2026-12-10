@@ -26,29 +26,36 @@ const (
 // that produced output_tokens == 0. Stored in usage_zero_output_diagnostics
 // (3-day retention, excluded from Vault backups, super-admin step-up only).
 type UsageZeroOutputDiagnostic struct {
-	ID                  int64           `json:"id"`
-	UsageLogID          int64           `json:"usage_log_id"`
-	RequestID           string          `json:"request_id"`
-	ClientRequestID     string          `json:"client_request_id"`
-	AccountID           int64           `json:"account_id"`
-	GroupID             int64           `json:"group_id"`
-	Model               string          `json:"model"`
-	Platform            string          `json:"platform"`
-	Phase               string          `json:"phase"`
-	RequestWritten      bool            `json:"request_written"`
-	UpstreamStatus      int             `json:"upstream_status"`
-	UpstreamRequestID   string          `json:"upstream_request_id"`
-	UpstreamHeaders     json.RawMessage `json:"upstream_headers"`
-	UpstreamBodySnippet string          `json:"upstream_body_snippet"`
-	BodyBytesTotal      int64           `json:"body_bytes_total"`
-	BodyTruncated       bool            `json:"body_truncated"`
-	SSEEventCount       int             `json:"sse_event_count"`
-	LastSSEEventType    string          `json:"last_sse_event_type"`
-	ResponseBytes       int64           `json:"response_bytes"`
-	DownstreamBytes     int64           `json:"downstream_bytes"`
-	DurationMs          int             `json:"duration_ms"`
-	ErrorSummary        string          `json:"error_summary"`
-	CreatedAt           time.Time       `json:"created_at"`
+	ID                    int64           `json:"id"`
+	UsageLogID            int64           `json:"usage_log_id"`
+	RequestID             string          `json:"request_id"`
+	ClientRequestID       string          `json:"client_request_id"`
+	AccountID             int64           `json:"account_id"`
+	GroupID               int64           `json:"group_id"`
+	Model                 string          `json:"model"`
+	Platform              string          `json:"platform"`
+	Phase                 string          `json:"phase"`
+	RequestWritten        bool            `json:"request_written"`
+	UpstreamStatus        int             `json:"upstream_status"`
+	UpstreamRequestID     string          `json:"upstream_request_id"`
+	UpstreamHeaders       json.RawMessage `json:"upstream_headers"`
+	UpstreamBodySnippet   string          `json:"upstream_body_snippet"`
+	BodyBytesTotal        int64           `json:"body_bytes_total"`
+	BodyTruncated         bool            `json:"body_truncated"`
+	SSEEventCount         int             `json:"sse_event_count"`
+	LastSSEEventType      string          `json:"last_sse_event_type"`
+	ResponseBytes         int64           `json:"response_bytes"`
+	DownstreamBytes       int64           `json:"downstream_bytes"`
+	DurationMs            int             `json:"duration_ms"`
+	ErrorSummary          string          `json:"error_summary"`
+	UpstreamProgress      string          `json:"upstream_progress"`
+	VendorFingerprint     string          `json:"vendor_fingerprint"`
+	WaiveReason           string          `json:"waive_reason"`
+	PreWaiveCost          float64         `json:"pre_waive_cost"`
+	StopReason            string          `json:"stop_reason"`
+	DeliveredContentBytes int64           `json:"delivered_content_bytes"`
+	RawUsageJSON          json.RawMessage `json:"raw_usage_json,omitempty"`
+	CreatedAt             time.Time       `json:"created_at"`
 }
 
 type zeroOutputDiagnosticRecorder interface {
@@ -76,6 +83,10 @@ func (s *UsageService) GetZeroOutputDiagnostic(ctx context.Context, usageLogID i
 type zeroOutputBillingWaiveInput struct {
 	UsageLog                 *UsageLog
 	Cost                     *CostBreakdown
+	Account                  *Account
+	Snapshot                 *zerooutputdiag.Snapshot
+	BillingSettings          ZeroOutputBillingSettings
+	CancelGuardBlocked       bool
 	ClientDisconnect         bool
 	IncompleteStream         bool
 	ClaudeRefusal            bool
@@ -93,44 +104,72 @@ type zeroOutputBillingWaiveInput struct {
 	CacheStorageTokenHours   float64
 }
 
-// shouldWaiveZeroOutputUserCharge returns true when a token-billed LLM request
-// produced output_tokens == 0 and should waive all user-facing charges while
-// keeping usage_logs, upstream AccountStatsCost traceability, and zero-output
-// diagnostics intact.
-//
-// Strictly preserved as billable (returns false):
-//   - any output_tokens > 0 (including partial output before client disconnect or balance hold abort)
-//   - Claude policy refusal (type=6) and CyberBlocked (type=4)
-//   - issue #456 non-client truncated streams (!clientDisconnect && incompleteStream)
-//   - ForcedBillingCost > 0 and NonBillableUpstreamError (issue #802 path)
-//   - non-token / inherently zero-text-output calls (images, video, audio, OCR,
-//     tools, hosted search/fetch/grounding, embeddings, count_tokens, cache storage, live)
-func shouldWaiveZeroOutputUserCharge(in zeroOutputBillingWaiveInput) bool {
+type zeroOutputWaiveDecision struct {
+	WaiveUser             bool
+	ClearAccountStatsCost bool
+	WaiveReason           string
+	EffectivePolicy       ZeroOutputClientCancelPolicy
+	UpstreamProgress      string
+	DeliveredContentBytes int64
+	CancelGuardTriggered  bool
+	CacheWarmGuarded      bool
+}
+
+func resolveZeroOutputSnapshot(ctx context.Context) *zerooutputdiag.Snapshot {
+	if ctx == nil {
+		return nil
+	}
+	if snap := zerooutputdiag.SnapshotFrom(ctx); snap != nil {
+		return snap
+	}
+	if cap := zerooutputdiag.CaptureFrom(ctx); cap != nil && !cap.IsDiscarded() {
+		return cap.Snapshot(0, true)
+	}
+	return nil
+}
+
+// evaluateZeroOutputBillingWaive applies the 3-tier progress and per-account
+// billing policy engine to determine whether user charges should be waived and
+// whether account_stats_cost should be cleared or kept for subsidy tracking.
+func evaluateZeroOutputBillingWaive(in zeroOutputBillingWaiveInput) zeroOutputWaiveDecision {
+	progress := in.Snapshot.EffectiveUpstreamProgress(AccountRelayKeepaliveEvents(in.Account))
+	var deliveredBytes int64
+	if in.Snapshot != nil {
+		deliveredBytes = in.Snapshot.DeliveredContentBytes
+	}
+	effectivePolicy := ResolveEffectiveZeroOutputCancelPolicy(in.Account, in.BillingSettings.DefaultPolicy)
+
+	decision := zeroOutputWaiveDecision{
+		EffectivePolicy:       effectivePolicy,
+		UpstreamProgress:      progress,
+		DeliveredContentBytes: deliveredBytes,
+	}
+
 	usageLog := in.UsageLog
 	cost := in.Cost
 	if usageLog == nil || cost == nil {
-		return false
+		return decision
 	}
 	if cost.TotalCost <= 0 && cost.ActualCost <= 0 {
-		return false
+		return decision
 	}
 	if usageLog.OutputTokens != 0 {
-		return false
+		return decision
 	}
 	if in.NonBillableUpstreamError || in.ForcedBillingCost > 0 {
-		return false
+		return decision
 	}
 	if in.ClaudeRefusal || in.PolicyRefusalBilled || usageLog.RequestType == RequestTypeClaudeRefusal {
-		return false
+		return decision
 	}
 	if in.CyberBlocked || usageLog.RequestType == RequestTypeCyberBlocked {
-		return false
+		return decision
 	}
 	if usageLog.RequestType == RequestTypeLive {
-		return false
+		return decision
 	}
 	if !in.ClientDisconnect && in.IncompleteStream {
-		return false
+		return decision
 	}
 	if in.HasNonTokenOutput ||
 		usageLog.ImageCount > 0 ||
@@ -143,32 +182,113 @@ func shouldWaiveZeroOutputUserCharge(in zeroOutputBillingWaiveInput) bool {
 		in.FetchCount > 0 ||
 		in.GeminiGroundingCharged ||
 		in.CacheStorageTokenHours > 0 {
-		return false
+		return decision
 	}
 	if mode := strings.TrimSpace(cost.BillingMode); mode != "" && mode != string(BillingModeToken) {
-		return false
+		return decision
 	}
 	if usageLog.BillingMode != nil {
 		if mode := strings.TrimSpace(*usageLog.BillingMode); mode != "" && mode != string(BillingModeToken) {
-			return false
+			return decision
 		}
 	}
 	if isZeroOutputByDesignEndpoint(optionalStringValue(usageLog.InboundEndpoint), optionalStringValue(usageLog.UpstreamEndpoint)) {
-		return false
+		return decision
 	}
 	if strings.HasPrefix(strings.TrimSpace(usageLog.RequestID), GeminiCachedContentUsageRequestIDPrefix) {
-		return false
+		return decision
 	}
 	if isExcludedZeroOutputDiagnosticModel(usageLog.Model) || isExcludedZeroOutputDiagnosticModel(usageLog.RequestedModel) {
-		return false
+		return decision
 	}
-	return true
+
+	// Hard guard 1: NEVER waive when prompt cache creation tokens were generated
+	// (prevents free prompt-cache warming abuse).
+	if usageLog.CacheCreationTokens > 0 {
+		decision.CacheWarmGuarded = true
+		decision.WaiveReason = "cache_warm_guarded"
+		return decision
+	}
+	// Hard guard 2: NEVER waive when non-whitespace output/thinking/tool bytes
+	// were already delivered downstream.
+	if deliveredBytes > 0 || progress == zerooutputdiag.UpstreamProgressDelivered {
+		decision.WaiveReason = "delivered_content_guarded"
+		return decision
+	}
+
+	// Non-client-disconnect upstream empty response: always waive user charge.
+	if !in.ClientDisconnect {
+		decision.WaiveUser = true
+		decision.WaiveReason = "upstream_zero_output"
+		switch effectivePolicy {
+		case ZeroOutputPolicyWaiveAlways:
+			decision.ClearAccountStatsCost = true
+		default:
+			// Under bill_after_accepted / bill_always: clear account_stats_cost only
+			// when capture confirmed upstream never reached "accepted"; keep
+			// account_stats_cost on "accepted" (or capture-unavailable WS) for subsidy tracking.
+			decision.ClearAccountStatsCost = in.Snapshot != nil && progress == zerooutputdiag.UpstreamProgressNone
+		}
+		return decision
+	}
+
+	// Client-disconnect zero-output: apply resolved per-account policy.
+	requestWritten := true
+	if in.Snapshot != nil {
+		requestWritten = in.Snapshot.RequestWritten
+	}
+	switch effectivePolicy {
+	case ZeroOutputPolicyWaiveAlways:
+		decision.WaiveUser = true
+		decision.ClearAccountStatsCost = true
+		decision.WaiveReason = "client_cancel_waive_always"
+		return decision
+
+	case ZeroOutputPolicyBillAlways:
+		if requestWritten {
+			decision.WaiveUser = false
+			decision.ClearAccountStatsCost = false
+			decision.WaiveReason = "client_cancel_bill_always"
+			return decision
+		}
+		decision.WaiveUser = true
+		decision.ClearAccountStatsCost = true
+		decision.WaiveReason = "client_cancel_before_request_written"
+		return decision
+
+	default: // ZeroOutputPolicyBillAfterAccepted
+		if progress == zerooutputdiag.UpstreamProgressAccepted {
+			decision.WaiveUser = false
+			decision.ClearAccountStatsCost = false
+			decision.WaiveReason = "client_cancel_after_accepted"
+			return decision
+		}
+		if in.CancelGuardBlocked {
+			decision.WaiveUser = false
+			decision.ClearAccountStatsCost = false
+			decision.CancelGuardTriggered = true
+			decision.WaiveReason = "cancel_guard_triggered"
+			return decision
+		}
+		decision.WaiveUser = true
+		decision.ClearAccountStatsCost = true
+		decision.WaiveReason = "client_cancel_before_accepted"
+		return decision
+	}
+}
+
+// shouldWaiveZeroOutputUserCharge returns true when a token-billed LLM request
+// produced output_tokens == 0 and should waive user-facing charges according to
+// evaluateZeroOutputBillingWaive.
+func shouldWaiveZeroOutputUserCharge(in zeroOutputBillingWaiveInput) bool {
+	return evaluateZeroOutputBillingWaive(in).WaiveUser
 }
 
 // waiveZeroOutputUserBilling zeroes all user-facing cost fields on cost and
-// usageLog while preserving BillingMode, AccountStatsCost (falling back to
-// preWaiveTotalCost when unset so admin reconciliation retains upstream cost),
-// and emits a structured Info log for observability.
+// usageLog while either clearing AccountStatsCost to 0 (when upstream did not
+// bill) or preserving AccountStatsCost for subsidy tracking, and emits a
+// structured Info log for observability. Returns the pre-waive user actual cost
+// (falling back to preWaiveTotalCost) for diagnostic persistence.
 func waiveZeroOutputUserBilling(
 	component string,
 	account *Account,
@@ -177,15 +297,19 @@ func waiveZeroOutputUserBilling(
 	cost *CostBreakdown,
 	preWaiveTotalCost float64,
 	clientDisconnect bool,
-) {
+	decision zeroOutputWaiveDecision,
+) float64 {
 	if usageLog == nil || cost == nil {
-		return
+		return 0
 	}
 	preWaiveActualCost := usageLog.ActualCost
 	if preWaiveTotalCost <= 0 {
 		preWaiveTotalCost = cost.TotalCost
 	}
-	if usageLog.AccountStatsCost == nil && preWaiveTotalCost > 0 {
+	if decision.ClearAccountStatsCost {
+		zero := 0.0
+		usageLog.AccountStatsCost = &zero
+	} else if usageLog.AccountStatsCost == nil && preWaiveTotalCost > 0 {
 		v := preWaiveTotalCost
 		usageLog.AccountStatsCost = &v
 	}
@@ -224,6 +348,10 @@ func waiveZeroOutputUserBilling(
 		zap.String("model", strings.TrimSpace(usageLog.Model)),
 		zap.Bool("client_disconnect", clientDisconnect),
 		zap.String("request_type", usageLog.EffectiveRequestType().String()),
+		zap.String("effective_policy", string(decision.EffectivePolicy)),
+		zap.String("upstream_progress", decision.UpstreamProgress),
+		zap.String("waive_reason", decision.WaiveReason),
+		zap.Bool("clear_account_stats_cost", decision.ClearAccountStatsCost),
 		zap.Float64("pre_waive_total_cost", preWaiveTotalCost),
 		zap.Float64("pre_waive_actual_cost", preWaiveActualCost),
 		zap.Int("input_tokens", usageLog.InputTokens),
@@ -231,6 +359,97 @@ func waiveZeroOutputUserBilling(
 		zap.Int("cache_creation_tokens", usageLog.CacheCreationTokens),
 		zap.String("upstream_request_id", usageLogUpstreamRequestIDValue(usageLog.UpstreamRequestID)),
 	).Info("zero_output_billing_waived")
+
+	if preWaiveActualCost > 0 {
+		return preWaiveActualCost
+	}
+	return preWaiveTotalCost
+}
+
+type usageLogDiagMetadataInput struct {
+	UsageLog            *UsageLog
+	Snapshot            *zerooutputdiag.Snapshot
+	Account             *Account
+	Decision            zeroOutputWaiveDecision
+	ClientDisconnect    bool
+	IncompleteStream    bool
+	TokensEstimated     bool
+	ClaudeRefusal       bool
+	PolicyRefusalBilled bool
+	CyberBlocked        bool
+}
+
+// populateUsageLogDiagnosticMetadata stamps DiagFlags, UpstreamStatusCode,
+// FailoverAttempts, and StopReason onto usageLog prior to DB persistence.
+func populateUsageLogDiagnosticMetadata(in usageLogDiagMetadataInput) {
+	u := in.UsageLog
+	if u == nil {
+		return
+	}
+	var flags int16
+	if in.ClientDisconnect {
+		flags |= DiagFlagClientDisconnect
+	}
+	if in.Decision.WaiveUser {
+		flags |= DiagFlagZeroOutputWaived
+	}
+	if in.TokensEstimated {
+		flags |= DiagFlagTokensEstimated
+	}
+	if in.Snapshot != nil && in.Snapshot.FailoverAttempts > 0 {
+		attempts := int16(min(in.Snapshot.FailoverAttempts, 32767))
+		u.FailoverAttempts = &attempts
+		flags |= DiagFlagHadFailover
+	}
+	if in.IncompleteStream && !in.ClientDisconnect {
+		flags |= DiagFlagStreamTruncated
+	}
+	if in.Decision.CacheWarmGuarded {
+		flags |= DiagFlagCacheWarmGuarded
+	}
+	progress := in.Decision.UpstreamProgress
+	if progress == "" && in.Snapshot != nil {
+		progress = in.Snapshot.EffectiveUpstreamProgress(AccountRelayKeepaliveEvents(in.Account))
+	}
+	if progress == zerooutputdiag.UpstreamProgressAccepted || progress == zerooutputdiag.UpstreamProgressDelivered {
+		flags |= DiagFlagUpstreamAccepted
+	}
+	if in.ClaudeRefusal || in.PolicyRefusalBilled || in.CyberBlocked ||
+		u.RequestType == RequestTypeClaudeRefusal || u.RequestType == RequestTypeCyberBlocked {
+		flags |= DiagFlagPolicyRefusal
+	}
+	if in.Decision.CancelGuardTriggered {
+		flags |= DiagFlagCancelGuardTriggered
+	}
+	u.DiagFlags = flags
+
+	if in.Snapshot != nil && in.Snapshot.UpstreamStatus > 0 && in.Snapshot.UpstreamStatus <= 999 {
+		code := int16(in.Snapshot.UpstreamStatus)
+		u.UpstreamStatusCode = &code
+	}
+
+	stopReason := resolveDiagnosticStopReason(u, in.Snapshot, in.ClaudeRefusal, in.CyberBlocked)
+	if stopReason != "" {
+		if len(stopReason) > 48 {
+			stopReason = stopReason[:48]
+		}
+		u.StopReason = &stopReason
+	}
+}
+
+func resolveDiagnosticStopReason(u *UsageLog, snap *zerooutputdiag.Snapshot, claudeRefusal, cyberBlocked bool) string {
+	if snap != nil {
+		if sr := strings.TrimSpace(snap.StopReason); sr != "" {
+			return sr
+		}
+	}
+	if claudeRefusal || (u != nil && u.RequestType == RequestTypeClaudeRefusal) {
+		return claudeStopReasonRefusal
+	}
+	if cyberBlocked || (u != nil && u.RequestType == RequestTypeCyberBlocked) {
+		return "cyber_policy"
+	}
+	return ""
 }
 
 // shouldRecordZeroOutputDiagnostic returns true ONLY for billed or waived LLM
@@ -251,7 +470,10 @@ func shouldRecordZeroOutputDiagnostic(
 	}
 	hasWaivedPromptTokens := zeroOutputBillingWaived &&
 		(usageLog.InputTokens > 0 || usageLog.CacheReadTokens > 0 || usageLog.CacheCreationTokens > 0)
-	if usageLog.ActualCost <= 0 && !hasWaivedPromptTokens {
+	isForcedDiagRequestType := usageLog.RequestType == RequestTypeCyberBlocked ||
+		usageLog.RequestType == RequestTypeClaudeRefusal ||
+		usageLog.RequestType == RequestTypeUpstreamZeroOutput
+	if usageLog.ActualCost <= 0 && !hasWaivedPromptTokens && !isForcedDiagRequestType {
 		return false
 	}
 	if usageLog.ImageCount > 0 || usageLog.ImageOutputTokens > 0 || usageLog.VideoCount > 0 {
@@ -308,7 +530,7 @@ func shouldRecordZeroOutputDiagnosticAfterBilling(billingErr error) bool {
 }
 
 func classifyZeroOutputPhase(usageLog *UsageLog, snap *zerooutputdiag.Snapshot, clientDisconnect bool, upstreamTerminalEvent string) string {
-	if usageLog != nil && usageLog.RequestType == RequestTypeClaudeRefusal {
+	if usageLog != nil && (usageLog.RequestType == RequestTypeClaudeRefusal || usageLog.RequestType == RequestTypeCyberBlocked) {
 		return ZeroOutputPhasePolicyRefusal
 	}
 	if snap == nil || snap.UpstreamStatus == 0 {
@@ -340,6 +562,12 @@ func classifyZeroOutputPhase(usageLog *UsageLog, snap *zerooutputdiag.Snapshot, 
 	return ZeroOutputPhaseUpstreamZeroOutput
 }
 
+type zeroOutputDiagnosticMeta struct {
+	Snapshot     *zerooutputdiag.Snapshot
+	Decision     zeroOutputWaiveDecision
+	PreWaiveCost float64
+}
+
 func recordZeroOutputDiagnosticIfEligible(
 	ctx context.Context,
 	repo UsageLogRepository,
@@ -351,6 +579,32 @@ func recordZeroOutputDiagnosticIfEligible(
 	nonBillableUpstreamError bool,
 	zeroOutputBillingWaived bool,
 ) {
+	recordZeroOutputDiagnosticWithMeta(
+		ctx,
+		repo,
+		usageLog,
+		account,
+		clientDisconnect,
+		upstreamTerminalEvent,
+		hasNonTokenOutput,
+		nonBillableUpstreamError,
+		zeroOutputBillingWaived,
+		zeroOutputDiagnosticMeta{},
+	)
+}
+
+func recordZeroOutputDiagnosticWithMeta(
+	ctx context.Context,
+	repo UsageLogRepository,
+	usageLog *UsageLog,
+	account *Account,
+	clientDisconnect bool,
+	upstreamTerminalEvent string,
+	hasNonTokenOutput bool,
+	nonBillableUpstreamError bool,
+	zeroOutputBillingWaived bool,
+	meta zeroOutputDiagnosticMeta,
+) {
 	if !shouldRecordZeroOutputDiagnostic(usageLog, hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived) {
 		return
 	}
@@ -359,11 +613,9 @@ func recordZeroOutputDiagnosticIfEligible(
 		return
 	}
 
-	snap := zerooutputdiag.SnapshotFrom(ctx)
+	snap := meta.Snapshot
 	if snap == nil {
-		if cap := zerooutputdiag.CaptureFrom(ctx); cap != nil && !cap.IsDiscarded() {
-			snap = cap.Snapshot(0, true)
-		}
+		snap = resolveZeroOutputSnapshot(ctx)
 	}
 
 	var groupID int64
@@ -388,6 +640,23 @@ func recordZeroOutputDiagnosticIfEligible(
 		createdAt = time.Now().UTC()
 	}
 
+	progress := meta.Decision.UpstreamProgress
+	if progress == "" {
+		progress = snap.EffectiveUpstreamProgress(AccountRelayKeepaliveEvents(account))
+	}
+	vendorFP := AccountVendorFingerprintOverride(account)
+	if vendorFP == "" && snap != nil {
+		vendorFP = snap.VendorFingerprint
+	}
+	stopReason := resolveDiagnosticStopReason(usageLog, snap, false, false)
+	if stopReason == "" && usageLog.StopReason != nil {
+		stopReason = strings.TrimSpace(*usageLog.StopReason)
+	}
+	preWaiveCost := 0.0
+	if zeroOutputBillingWaived && meta.PreWaiveCost > 0 {
+		preWaiveCost = meta.PreWaiveCost
+	}
+
 	diag := UsageZeroOutputDiagnostic{
 		UsageLogID:        usageLog.ID,
 		RequestID:         strings.TrimSpace(usageLog.RequestID),
@@ -400,6 +669,11 @@ func recordZeroOutputDiagnosticIfEligible(
 		RequestWritten:    snap != nil || clientDisconnect,
 		UpstreamRequestID: upstreamReqID,
 		DurationMs:        durationMs,
+		UpstreamProgress:  progress,
+		VendorFingerprint: vendorFP,
+		WaiveReason:       strings.TrimSpace(meta.Decision.WaiveReason),
+		PreWaiveCost:      preWaiveCost,
+		StopReason:        stopReason,
 		CreatedAt:         createdAt,
 	}
 
@@ -418,6 +692,8 @@ func recordZeroOutputDiagnosticIfEligible(
 		diag.ResponseBytes = snap.ResponseBytes
 		diag.DownstreamBytes = snap.DownstreamBytes
 		diag.ErrorSummary = snap.ErrorSummary
+		diag.DeliveredContentBytes = snap.DeliveredContentBytes
+		diag.RawUsageJSON = snap.RawUsageJSON
 	} else if clientDisconnect {
 		diag.ErrorSummary = "client disconnected before upstream response headers"
 	}
