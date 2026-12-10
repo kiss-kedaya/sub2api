@@ -164,6 +164,11 @@ func RegisterSubsiteAdminRoutesWithSettings(
 
 	// Subsite-Scoped Redeem Codes & Direct Transfers
 	group.GET("/redeem-codes", h.SubsiteAdmin.ListRedeemCodes)
+	if panelRateLimiter != nil {
+		group.POST("/redeem-codes/lookup", panelRateLimiter.SubsiteRedeemLookup(), h.SubsiteAdmin.LookupRedeemCode)
+	} else {
+		group.POST("/redeem-codes/lookup", h.SubsiteAdmin.LookupRedeemCode)
+	}
 	group.POST("/redeem-codes", stepUp, h.SubsiteAdmin.CreateRedeemCodes)
 	group.POST("/redeem-codes/batch-revoke", stepUp, h.SubsiteAdmin.BatchRevokeRedeemCodes)
 	group.POST("/redeem-codes/:id/revoke", stepUp, h.SubsiteAdmin.RevokeRedeemCode)

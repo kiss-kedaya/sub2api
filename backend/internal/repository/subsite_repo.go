@@ -5787,10 +5787,12 @@ func (r *subsiteRepository) ListSubsiteRedeemCodes(ctx context.Context, subsiteI
 		where = append(where, fmt.Sprintf("rc.status = $%d", len(args)))
 	}
 	if search := strings.TrimSpace(filter.Search); search != "" {
+		normalized := service.NormalizeRedeemCode(search)
+		codeHash := service.HashRedeemCode(normalized)
 		prefixPattern := escapeSQLLike(search) + "%"
 		notesPattern := "%" + escapeSQLLike(search) + "%"
-		args = append(args, prefixPattern, notesPattern)
-		where = append(where, fmt.Sprintf(`(COALESCE(rc.code_prefix, '') ILIKE $%d ESCAPE '\' OR COALESCE(rc.notes, '') ILIKE $%d ESCAPE '\' OR COALESCE(u.email, '') ILIKE $%d ESCAPE '\')`, len(args)-1, len(args), len(args)))
+		args = append(args, codeHash, normalized, prefixPattern, notesPattern)
+		where = append(where, fmt.Sprintf(`(rc.code_hash = $%d OR rc.code = $%d OR COALESCE(rc.code_prefix, '') ILIKE $%d ESCAPE '\' OR COALESCE(rc.notes, '') ILIKE $%d ESCAPE '\' OR COALESCE(u.email, '') ILIKE $%d ESCAPE '\')`, len(args)-3, len(args)-2, len(args)-1, len(args), len(args)))
 	}
 	whereSQL := strings.Join(where, " AND ")
 
@@ -5838,6 +5840,78 @@ func (r *subsiteRepository) ListSubsiteRedeemCodes(ctx context.Context, subsiteI
 		out = append(out, c)
 	}
 	return out, paginationResultFromTotal(total, filter.PaginationParams), rows.Err()
+}
+
+const subsiteRedeemLookupBaseSQL = `SELECT rc.id, COALESCE(rc.code_prefix, ''), rc.type, rc.value::double precision, rc.status,
+	       rc.used_by, COALESCE(u.username, ''), COALESCE(u.email, ''), rc.used_at, COALESCE(rc.notes, ''),
+	       COALESCE(rc.source_ref, ''), rc.subsite_id, rc.created_at, rc.expires_at
+	  FROM redeem_codes rc
+	  LEFT JOIN users u ON u.id = rc.used_by
+	 WHERE rc.subsite_id = $1
+	   AND rc.type NOT IN ('crypto_revoke', 'invoice_fee', 'invoice_fee_refund', 'payment_balance', 'admin_balance', 'admin_concurrency')`
+
+func (r *subsiteRepository) scanSubsiteRedeemCodeLookupRow(row *sql.Row) (*service.SubsiteRedeemCodeSummary, error) {
+	var c service.SubsiteRedeemCodeSummary
+	var usedBy sql.NullInt64
+	var usedAt, expiresAt sql.NullTime
+	if err := row.Scan(
+		&c.ID, &c.CodePrefix, &c.Type, &c.Value, &c.Status,
+		&usedBy, &c.UsedByUsername, &c.UsedByEmail, &usedAt, &c.Notes,
+		&c.SourceRef, &c.SubsiteID, &c.CreatedAt, &expiresAt,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrRedeemCodeNotFound
+		}
+		return nil, err
+	}
+	if usedBy.Valid {
+		v := usedBy.Int64
+		c.UsedBy = &v
+	}
+	if usedAt.Valid {
+		t := usedAt.Time
+		c.UsedAt = &t
+	}
+	if expiresAt.Valid {
+		t := expiresAt.Time
+		c.ExpiresAt = &t
+	}
+	return &c, nil
+}
+
+// LookupSubsiteRedeemCodeByPlaintext resolves a redeem code scoped strictly to subsiteID.
+// Mirrors RedeemCodeRepository.GetByCode: hash-first on the indexed code_hash column,
+// falling back to the legacy plaintext code column only for pre-backfill rows.
+func (r *subsiteRepository) LookupSubsiteRedeemCodeByPlaintext(ctx context.Context, subsiteID int64, codeHash, plaintext string) (*service.SubsiteRedeemCodeSummary, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 {
+		return nil, service.ErrRedeemCodeNotFound
+	}
+	codeHash = strings.TrimSpace(codeHash)
+	plaintext = service.NormalizeRedeemCode(plaintext)
+	if codeHash == "" && plaintext == "" {
+		return nil, service.ErrRedeemCodeNotFound
+	}
+	if codeHash != "" {
+		item, err := r.scanSubsiteRedeemCodeLookupRow(r.db.QueryRowContext(
+			ctx,
+			subsiteRedeemLookupBaseSQL+` AND rc.code_hash = $2 LIMIT 1`,
+			subsiteID, codeHash,
+		))
+		if err == nil {
+			return item, nil
+		}
+		if !errors.Is(err, service.ErrRedeemCodeNotFound) {
+			return nil, err
+		}
+	}
+	if plaintext != "" {
+		return r.scanSubsiteRedeemCodeLookupRow(r.db.QueryRowContext(
+			ctx,
+			subsiteRedeemLookupBaseSQL+` AND rc.code = $2 LIMIT 1`,
+			subsiteID, plaintext,
+		))
+	}
+	return nil, service.ErrRedeemCodeNotFound
 }
 
 func (r *subsiteRepository) SetPaymentOrderSubsiteID(ctx context.Context, orderID, subsiteID int64) error {

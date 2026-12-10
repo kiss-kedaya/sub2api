@@ -48,6 +48,7 @@
     "GET /subsite-admin/users/${userId}/clawback-preview :: src/api/subsiteAdmin.ts#getUserClawbackPreview",
     "POST /subsite-admin/payout-account/alipay-qr :: src/api/subsiteAdmin.ts#if",
     "GET /subsite-admin/users/${id}/api-keys :: src/api/subsiteAdmin.ts#listUserApiKeys",
+    "POST /subsite-admin/redeem-codes/lookup :: src/api/subsiteAdmin.ts#lookupRedeemCode",
     "POST /subsite-admin/self-operated/accounts/upstream-billing-probe/batch :: src/api/subsiteAdmin.ts#probeSelfOperatedUpstreamBillingBatch",
     "POST /subsite-admin/self-operated/accounts/${accountId}/upstream-billing-probe :: src/api/subsiteAdmin.ts#probeSelfOperatedUpstreamBilling",
     "POST /subsite-admin/tickets/${id}/reply :: src/api/subsiteAdmin.ts#replyTicket",

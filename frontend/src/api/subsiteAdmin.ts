@@ -547,6 +547,26 @@ export interface SubsiteRedeemCode {
   created_at: string
 }
 
+export interface SubsiteRedeemCodeLookupItem {
+  id: number
+  code: string
+  type: 'balance' | 'subsite_bonus' | 'concurrency' | 'subscription' | 'invitation' | string
+  value: number
+  status: 'unused' | 'used' | 'revoked' | 'expired' | string
+  used_by?: number | null
+  used_by_username?: string | null
+  used_by_email?: string | null
+  used_at?: string | null
+  expires_at?: string | null
+  notes?: string
+  created_at: string
+}
+
+export interface SubsiteRedeemCodeLookupResponse {
+  found: boolean
+  redeem_code: SubsiteRedeemCodeLookupItem | null
+}
+
 export interface CreateSubsiteRedeemCodesRequest {
   value: number
   count: number
@@ -994,6 +1014,14 @@ export async function listRedeemCodes(
   const { data } = await apiClient.get<PaginatedResponse<SubsiteRedeemCode>>('/subsite-admin/redeem-codes', {
     params,
   })
+  return data
+}
+
+export async function lookupRedeemCode(code: string): Promise<SubsiteRedeemCodeLookupResponse> {
+  const { data } = await apiClient.post<SubsiteRedeemCodeLookupResponse>(
+    '/subsite-admin/redeem-codes/lookup',
+    { code: code.trim() },
+  )
   return data
 }
 
@@ -2657,6 +2685,7 @@ export const subsiteAdminAPI = {
   listCommissionLedger,
   transferCommissionToBalance,
   listRedeemCodes,
+  lookupRedeemCode,
   createRedeemCodes,
   revokeRedeemCode,
   batchRevokeRedeemCodes,

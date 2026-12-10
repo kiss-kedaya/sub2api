@@ -571,6 +571,7 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	// 分站控制台敏感/凭证与工单接口：绝不将密码重置细节、卡密批次或工单正文落入平台审计请求体。
 	"POST /api/v1/subsite-admin/users/:id/reset-password": {},
 	"POST /api/v1/subsite-admin/redeem-codes":             {},
+	"POST /api/v1/subsite-admin/redeem-codes/lookup":      {},
 	"POST /api/v1/subsite-admin/tickets":                  {},
 	"POST /api/v1/subsite-admin/tickets/attachments":      {},
 	"POST /api/v1/subsite-admin/tickets/:id/reply":        {},

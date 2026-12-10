@@ -426,19 +426,20 @@ type SubsitePaymentOrderSummary struct {
 }
 
 type SubsiteRedeemCodeSummary struct {
-	ID          int64      `json:"id"`
-	CodePrefix  string     `json:"code_prefix"`
-	Type        string     `json:"type"`
-	Value       float64    `json:"value"`
-	Status      string     `json:"status"`
-	UsedBy      *int64     `json:"used_by,omitempty"`
-	UsedByEmail string     `json:"used_by_email,omitempty"`
-	UsedAt      *time.Time `json:"used_at,omitempty"`
-	Notes       string     `json:"notes"`
-	SourceRef   string     `json:"-"`
-	SubsiteID   int64      `json:"subsite_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	ID             int64      `json:"id"`
+	CodePrefix     string     `json:"code_prefix"`
+	Type           string     `json:"type"`
+	Value          float64    `json:"value"`
+	Status         string     `json:"status"`
+	UsedBy         *int64     `json:"used_by,omitempty"`
+	UsedByUsername string     `json:"used_by_username,omitempty"`
+	UsedByEmail    string     `json:"used_by_email,omitempty"`
+	UsedAt         *time.Time `json:"used_at,omitempty"`
+	Notes          string     `json:"notes"`
+	SourceRef      string     `json:"-"`
+	SubsiteID      int64      `json:"subsite_id"`
+	CreatedAt      time.Time  `json:"created_at"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 }
 
 type SubsiteTicketMessageItem struct {
@@ -616,6 +617,12 @@ type SubsiteIssueBonusRedeemCodesInput struct {
 type SubsiteBonusRedeemRepository interface {
 	IssueSubsiteBonusRedeemCodesAtomic(ctx context.Context, input SubsiteIssueBonusRedeemCodesInput) error
 	RevokeUnusedSubsiteBonusRedeemCodeAtomic(ctx context.Context, subsiteID, codeID int64) (*SubsiteRedeemCodeSummary, error)
+}
+
+// SubsiteRedeemCodeLookupRepository optionally extends SubsiteRepository with
+// tenant-scoped exact redeem code lookup (hash-first + legacy plaintext fallback).
+type SubsiteRedeemCodeLookupRepository interface {
+	LookupSubsiteRedeemCodeByPlaintext(ctx context.Context, subsiteID int64, codeHash, plaintext string) (*SubsiteRedeemCodeSummary, error)
 }
 
 type SubsiteThawResult struct {
