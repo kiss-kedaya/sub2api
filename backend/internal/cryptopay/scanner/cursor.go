@@ -26,6 +26,11 @@ const DefaultStaleCursorMaxAge = 72 * time.Hour
 // blocks previously screened below an old cursor retain their coverage.
 const SecurityGapPrefix = "security-gaps:"
 
+// SecurityResetFromPrefix hands off a chain's previously screened block height
+// when config re-enable clears a stale cursor row before the next scan tick,
+// so first-run bootstrap records only (resetFrom, bootstrap] as uncovered.
+const SecurityResetFromPrefix = "security-reset-from:"
+
 // maxStoredSecurityGaps bounds the JSON list size if a chain is repeatedly
 // disabled and re-enabled; oldest gaps are merged before dropping anything.
 const maxStoredSecurityGaps = 64
@@ -73,6 +78,48 @@ func mergeSecurityGaps(existing []securityGap, add securityGap) []securityGap {
 		merged = append([]securityGap{collapsed}, merged[excess+1:]...)
 	}
 	return merged
+}
+
+// subtractSecurityGap removes the screened range [from, to] from gaps and
+// reports whether any gap was narrowed, split, or removed.
+func subtractSecurityGap(existing []securityGap, from, to uint64) ([]securityGap, bool) {
+	if len(existing) == 0 || from == 0 || to < from {
+		return existing, false
+	}
+	out := make([]securityGap, 0, len(existing)+1)
+	changed := false
+	for _, g := range existing {
+		if g.From == 0 || g.To < g.From {
+			continue
+		}
+		if to < g.From || from > g.To {
+			out = append(out, g)
+			continue
+		}
+		changed = true
+		if from > g.From {
+			out = append(out, securityGap{From: g.From, To: from - 1})
+		}
+		if to < g.To {
+			out = append(out, securityGap{From: to + 1, To: g.To})
+		}
+	}
+	if !changed {
+		return existing, false
+	}
+	return mergeSecurityGaps(out, securityGap{}), true
+}
+
+func gapsOverlapRange(gaps []securityGap, from, to uint64) bool {
+	if from == 0 || to < from {
+		return false
+	}
+	for _, g := range gaps {
+		if g.From > 0 && g.To >= g.From && from <= g.To && to >= g.From {
+			return true
+		}
+	}
+	return false
 }
 
 func blockInSecurityGaps(gaps []securityGap, block uint64) bool {
@@ -165,11 +212,14 @@ func (s *CursorStore) loadSecurityGaps(ctx context.Context, chain string) ([]sec
 	var raw sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT last_signature FROM crypto_scan_cursors WHERE chain = $1`, key).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) || !raw.Valid || raw.String == "" {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load security gaps %s: %w", key, err)
+	}
+	if !raw.Valid || raw.String == "" {
+		return nil, nil
 	}
 	var gaps []securityGap
 	if err := json.Unmarshal([]byte(raw.String), &gaps); err != nil {
@@ -178,15 +228,27 @@ func (s *CursorStore) loadSecurityGaps(ctx context.Context, chain string) ([]sec
 	return mergeSecurityGaps(gaps, securityGap{}), nil
 }
 
-// saveCursorWithSecurityGap atomically persists both a skipped security gap
-// interval (when recordGap is true and gap is non-empty) and the new cursor
-// position in a single database transaction. Either both commit or neither does,
-// preventing an orphaned gap/floor update on cursor save failure.
-func (s *CursorStore) saveCursorWithSecurityGap(ctx context.Context, chain string, newCursor uint64, recordGap bool, gap securityGap) ([]securityGap, error) {
+// saveCursorWithSecurityGap atomically persists a cursor jump alongside:
+//   - the skipped security-gap interval (honoring any security-reset-from
+//     handoff watermark when bootstrapping from last==0), and
+//   - optional deletion of recent-replay:<chain> (only when clearReplay is true
+//     for an actual stale fast-forward, never on normal fresh ticks).
+//
+// Either every mutation commits together or the transaction rolls back.
+func (s *CursorStore) saveCursorWithSecurityGap(
+	ctx context.Context,
+	chain string,
+	newCursor uint64,
+	recordGap bool,
+	gap securityGap,
+	consumeResetFrom bool,
+	clearReplay bool,
+) ([]securityGap, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
 	}
-	if !recordGap || gap.From == 0 || gap.To < gap.From {
+	needsGap := recordGap && gap.From > 0 && gap.To >= gap.From
+	if !needsGap && !clearReplay {
 		return nil, s.Save(ctx, chain, newCursor)
 	}
 	cursorKey := s.prefix + chain
@@ -197,33 +259,56 @@ func (s *CursorStore) saveCursorWithSecurityGap(ctx context.Context, chain strin
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var raw sql.NullString
-	err = tx.QueryRowContext(ctx,
-		`SELECT last_signature FROM crypto_scan_cursors WHERE chain = $1 FOR UPDATE`, gapKey).Scan(&raw)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("lock security gaps %s: %w", gapKey, err)
-	}
-	var existing []securityGap
-	if raw.Valid && raw.String != "" {
-		if err := json.Unmarshal([]byte(raw.String), &existing); err != nil {
-			return nil, fmt.Errorf("decode security gaps %s: %w", gapKey, err)
+	var merged []securityGap
+	if needsGap {
+		if consumeResetFrom {
+			resetKey := SecurityResetFromPrefix + s.prefix + chain
+			var resetFrom sql.NullInt64
+			err = tx.QueryRowContext(ctx,
+				`DELETE FROM crypto_scan_cursors WHERE chain = $1 RETURNING last_block`, resetKey).Scan(&resetFrom)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("consume security reset watermark %s: %w", resetKey, err)
+			}
+			if resetFrom.Valid && resetFrom.Int64 > 0 && uint64(resetFrom.Int64) >= gap.From {
+				gap.From = uint64(resetFrom.Int64) + 1
+			}
+		}
+		if gap.To >= gap.From {
+			var raw sql.NullString
+			err = tx.QueryRowContext(ctx,
+				`SELECT last_signature FROM crypto_scan_cursors WHERE chain = $1 FOR UPDATE`, gapKey).Scan(&raw)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, fmt.Errorf("lock security gaps %s: %w", gapKey, err)
+			}
+			var existing []securityGap
+			if raw.Valid && raw.String != "" {
+				if err := json.Unmarshal([]byte(raw.String), &existing); err != nil {
+					return nil, fmt.Errorf("decode security gaps %s: %w", gapKey, err)
+				}
+			}
+			merged = mergeSecurityGaps(existing, gap)
+			encoded, err := json.Marshal(merged)
+			if err != nil {
+				return nil, fmt.Errorf("encode security gaps %s: %w", gapKey, err)
+			}
+			maxTo := merged[len(merged)-1].To
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO crypto_scan_cursors (chain, last_block, last_signature, updated_at)
+				 VALUES ($1, $2, $3, NOW())
+				 ON CONFLICT (chain) DO UPDATE
+				 SET last_block = GREATEST(crypto_scan_cursors.last_block, EXCLUDED.last_block),
+				     last_signature = EXCLUDED.last_signature,
+				     updated_at = NOW()`,
+				gapKey, int64(maxTo), string(encoded)); err != nil {
+				return nil, fmt.Errorf("save security gaps %s: %w", gapKey, err)
+			}
 		}
 	}
-	merged := mergeSecurityGaps(existing, gap)
-	encoded, err := json.Marshal(merged)
-	if err != nil {
-		return nil, fmt.Errorf("encode security gaps %s: %w", gapKey, err)
-	}
-	maxTo := merged[len(merged)-1].To
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO crypto_scan_cursors (chain, last_block, last_signature, updated_at)
-		 VALUES ($1, $2, $3, NOW())
-		 ON CONFLICT (chain) DO UPDATE
-		 SET last_block = GREATEST(crypto_scan_cursors.last_block, EXCLUDED.last_block),
-		     last_signature = EXCLUDED.last_signature,
-		     updated_at = NOW()`,
-		gapKey, int64(maxTo), string(encoded)); err != nil {
-		return nil, fmt.Errorf("save security gaps %s: %w", gapKey, err)
+	if clearReplay {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM crypto_scan_cursors WHERE chain = $1`, recentReplayPrefix+cursorKey); err != nil {
+			return nil, fmt.Errorf("clear stale recent replay %s: %w", cursorKey, err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO crypto_scan_cursors (chain, last_block, updated_at)
@@ -236,4 +321,74 @@ func (s *CursorStore) saveCursorWithSecurityGap(ctx context.Context, chain strin
 		return nil, fmt.Errorf("commit cursor jump tx %s: %w", cursorKey, err)
 	}
 	return merged, nil
+}
+
+// saveCursorSubtractingSecurityGap atomically persists a newly screened batch
+// cursor while punching [screenedFrom, screenedTo] out of security-gaps:<chain>,
+// so deposits discovered during a permitted rewind that stay pending (e.g.
+// after a transient pricing error) remain security-covered on later passes.
+func (s *CursorStore) saveCursorSubtractingSecurityGap(
+	ctx context.Context,
+	chain string,
+	newCursor uint64,
+	screenedFrom, screenedTo uint64,
+) ([]securityGap, error) {
+	if err := mode.CheckWritable(); err != nil {
+		return nil, err
+	}
+	cursorKey := s.prefix + chain
+	gapKey := SecurityGapPrefix + s.prefix + chain
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin gap subtract tx %s: %w", cursorKey, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var raw sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT last_signature FROM crypto_scan_cursors WHERE chain = $1 FOR UPDATE`, gapKey).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("lock security gaps %s: %w", gapKey, err)
+	}
+	var remaining []securityGap
+	if raw.Valid && raw.String != "" {
+		var existing []securityGap
+		if err := json.Unmarshal([]byte(raw.String), &existing); err != nil {
+			return nil, fmt.Errorf("decode security gaps %s: %w", gapKey, err)
+		}
+		var changed bool
+		remaining, changed = subtractSecurityGap(existing, screenedFrom, screenedTo)
+		if changed {
+			if len(remaining) == 0 {
+				if _, err := tx.ExecContext(ctx,
+					`DELETE FROM crypto_scan_cursors WHERE chain = $1`, gapKey); err != nil {
+					return nil, fmt.Errorf("delete cleared security gaps %s: %w", gapKey, err)
+				}
+			} else {
+				encoded, err := json.Marshal(remaining)
+				if err != nil {
+					return nil, fmt.Errorf("encode security gaps %s: %w", gapKey, err)
+				}
+				maxTo := remaining[len(remaining)-1].To
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE crypto_scan_cursors
+					 SET last_block = $2, last_signature = $3, updated_at = NOW()
+					 WHERE chain = $1`,
+					gapKey, int64(maxTo), string(encoded)); err != nil {
+					return nil, fmt.Errorf("update security gaps %s: %w", gapKey, err)
+				}
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO crypto_scan_cursors (chain, last_block, updated_at)
+		 VALUES ($1, $2, NOW())
+		 ON CONFLICT (chain) DO UPDATE SET last_block = EXCLUDED.last_block, updated_at = NOW()`,
+		cursorKey, int64(newCursor)); err != nil {
+		return nil, fmt.Errorf("save cursor %s: %w", cursorKey, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit gap subtract tx %s: %w", cursorKey, err)
+	}
+	return remaining, nil
 }

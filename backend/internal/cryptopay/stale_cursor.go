@@ -42,8 +42,9 @@ func NewlyEnabledScanChains(before, after CryptoConfig) []string {
 // ResetStaleReenabledCursors deletes stale deposit-scan cursor rows for chains
 // that were just re-enabled after being disabled for at least
 // StaleReenabledCursorAge, provided the chain has no pending deposits waiting
-// for reconciliation. Fresh cursors (<72h), chains with pending deposits,
-// idle wallet-security cursors, and native explorer cursors are all preserved.
+// for reconciliation. For each reset primary cursor it hands off the previous
+// screened block height via security-reset-from:<chain> in the same transaction
+// so first-run bootstrap excludes only the skipped gap above that height.
 func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []string) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
@@ -80,7 +81,13 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 	resetCtx, cancel := context.WithTimeout(ctx, resetStaleCursorsTimeout)
 	defer cancel()
 
-	rows, err := s.db.QueryContext(resetCtx,
+	tx, err := s.db.BeginTx(resetCtx, nil)
+	if err != nil {
+		return fmt.Errorf("begin reset stale cursors tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(resetCtx,
 		`DELETE FROM crypto_scan_cursors
 		 WHERE updated_at < $1
 		   AND chain = ANY($2)
@@ -94,30 +101,63 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 	if err != nil {
 		return fmt.Errorf("reset stale cursors: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
 
-	resetChains := make(map[string]struct{}, len(validChains))
+	type deletedCursor struct {
+		key       string
+		lastBlock int64
+		staleFor  string
+	}
+	var deleted []deletedCursor
 	for rows.Next() {
 		var key string
 		var lastBlock sql.NullInt64
 		var updatedAt sql.NullTime
 		if scanErr := rows.Scan(&key, &lastBlock, &updatedAt); scanErr != nil {
+			_ = rows.Close()
 			return fmt.Errorf("scan reset cursor: %w", scanErr)
 		}
 		staleFor := ""
 		if updatedAt.Valid {
 			staleFor = now.Sub(updatedAt.Time).Round(time.Second).String()
 		}
-		slog.Warn("[cryptopay] cleared stale cursor on chain re-enable; scanner will start near head",
-			"cursor_key", key,
-			"previous_block", max(lastBlock.Int64, 0),
-			"stale_for", staleFor)
-		if IsEVMChain(key) {
-			resetChains[key] = struct{}{}
-		}
+		deleted = append(deleted, deletedCursor{
+			key:       key,
+			lastBlock: max(lastBlock.Int64, 0),
+			staleFor:  staleFor,
+		})
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return fmt.Errorf("iterate reset cursors: %w", err)
+	}
+	_ = rows.Close()
+
+	resetChains := make(map[string]struct{}, len(validChains))
+	for _, item := range deleted {
+		if IsEVMChain(item.key) {
+			resetChains[item.key] = struct{}{}
+			if item.lastBlock > 0 {
+				if _, err := tx.ExecContext(resetCtx,
+					`INSERT INTO crypto_scan_cursors (chain, last_block, updated_at)
+					 VALUES ($1, $2, NOW())
+					 ON CONFLICT (chain) DO UPDATE
+					 SET last_block = GREATEST(crypto_scan_cursors.last_block, EXCLUDED.last_block),
+					     updated_at = NOW()`,
+					scanner.SecurityResetFromPrefix+item.key, item.lastBlock); err != nil {
+					return fmt.Errorf("save security reset watermark %s: %w", item.key, err)
+				}
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit reset stale cursors tx: %w", err)
+	}
+
+	for _, item := range deleted {
+		slog.Warn("[cryptopay] cleared stale cursor on chain re-enable; scanner will start near head",
+			"cursor_key", item.key,
+			"previous_block", item.lastBlock,
+			"stale_for", item.staleFor)
 	}
 	for chain := range resetChains {
 		s.monitor().clearChain(chain)

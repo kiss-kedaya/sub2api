@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -149,27 +148,17 @@ func (w *Worker) prepareRecentReplay(ctx context.Context, chain string, through,
 	err := w.db.QueryRowContext(ctx,
 		`SELECT last_signature, updated_at FROM crypto_scan_cursors WHERE chain = $1`, recentReplayPrefix+chain).Scan(&encoded, &updated)
 	state := &recentReplayState{}
-	now := w.now()
-	staleLimit := w.staleCursorAgeLimit()
 	if err == nil {
-		if staleLimit > 0 && !updated.IsZero() && now.Sub(updated) >= staleLimit {
-			// A replay checkpoint left behind by a long-disabled chain must not
-			// walk thousands of historical ranges after the forward cursor
-			// fast-forwarded near head. Reset it cleanly to the current window.
-			slog.Warn("[cryptopay] discarded stale recent replay checkpoint; resetting near forward cursor",
-				"chain", chain, "cursor_age", now.Sub(updated).Round(time.Second).String())
-		} else {
-			if json.Unmarshal([]byte(encoded), state) != nil || state.Next == 0 || state.Through == 0 ||
-				state.Through >= math.MaxInt64 || state.Next > state.Through+1 || state.After < -1 ||
-				(state.After >= 0 && !validHash(state.Hash)) {
-				return nil, errors.New("invalid durable recent replay checkpoint")
-			}
-			if state.Next <= state.Through {
-				return state, nil // Never replace an unfinished window with a later one.
-			}
-			if now.Sub(updated) < replayInterval {
-				return nil, nil
-			}
+		if json.Unmarshal([]byte(encoded), state) != nil || state.Next == 0 || state.Through == 0 ||
+			state.Through >= math.MaxInt64 || state.Next > state.Through+1 || state.After < -1 ||
+			(state.After >= 0 && !validHash(state.Hash)) {
+			return nil, errors.New("invalid durable recent replay checkpoint")
+		}
+		if state.Next <= state.Through {
+			return state, nil // Never replace an unfinished window with a later one.
+		}
+		if w.now().Sub(updated) < replayInterval {
+			return nil, nil
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("load recent replay checkpoint: %w", err)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
@@ -74,9 +75,10 @@ func TestResetStaleReenabledCursors(t *testing.T) {
 	svc.monitor().record(ChainBSC, 138_548_000, 138_548_100)
 	svc.monitor().cursorMissingFor(ChainPlasma, false)
 
-	// Strictly verify the SQL predicate: 72h cutoff, exact block-scan keys only
+	// Strictly verify the atomic TX: 72h cutoff, exact block-scan keys only
 	// (preserving wallet-security:*, native-txlist:*, security-gaps:*, fresh <72h
-	// plasma rows, and unrelated chains such as bsc), and pending-deposit guard.
+	// plasma rows, and unrelated chains such as bsc), pending-deposit guard,
+	// and handoff of the previous screened watermark via security-reset-from:plasma.
 	expectedExact := pq.Array([]string{
 		"plasma",
 		"recent-replay:plasma",
@@ -84,11 +86,16 @@ func TestResetStaleReenabledCursors(t *testing.T) {
 	beforeCall := time.Now().Add(-StaleReenabledCursorAge).Add(-2 * time.Second)
 	afterWindow := time.Now().Add(-StaleReenabledCursorAge).Add(10 * time.Second)
 	staleAt := time.Now().Add(-35 * 24 * time.Hour)
+	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)DELETE FROM crypto_scan_cursors\s+WHERE updated_at < \$1\s+AND chain = ANY\(\$2\)\s+AND NOT EXISTS \(\s+SELECT 1 FROM deposit_transactions dt\s+WHERE dt\.status = 'pending'`).
 		WithArgs(timeWindowArg{min: beforeCall, max: afterWindow}, expectedExact).
 		WillReturnRows(sqlmock.NewRows([]string{"chain", "last_block", "updated_at"}).
 			AddRow("plasma", int64(36_943_614), staleAt).
 			AddRow("recent-replay:plasma", int64(36_887_506), staleAt))
+	mock.ExpectExec(`INSERT INTO crypto_scan_cursors .*GREATEST`).
+		WithArgs(scanner.SecurityResetFromPrefix+"plasma", int64(36_943_614)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	require.NoError(t, svc.ResetStaleReenabledCursors(t.Context(), []string{"plasma", "plasma", "solana", "unknown"}))
 	require.NoError(t, mock.ExpectationsWereMet())

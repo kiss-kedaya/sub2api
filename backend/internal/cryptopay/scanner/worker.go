@@ -474,6 +474,23 @@ func (w *Worker) noteSecurityGaps(chain string, gaps []securityGap) {
 	}
 }
 
+func (w *Worker) replaceSecurityGaps(chain string, gaps []securityGap) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.chainCoverageLocked(chain)
+	c.securityGaps = append([]securityGap(nil), gaps...)
+}
+
+func (w *Worker) securityGapsOverlap(chain string, from, to uint64) bool {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.coverage[chain]
+	if c == nil || len(c.securityGaps) == 0 {
+		return false
+	}
+	return gapsOverlapRange(c.securityGaps, from, to)
+}
+
 func (w *Worker) markObserveAuthQuotaFailed(chain string) {
 	w.replayMu.Lock()
 	w.chainCoverageLocked(chain).observeAuthQuotaFailed = true
@@ -1534,7 +1551,9 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePerio
 		if last == 0 || stale || target < last {
 			recordGap := w.tracksSecurityGaps() && (last == 0 || stale) && target > last
 			gap := securityGap{From: last + 1, To: target}
-			if _, saveErr := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, target, recordGap, gap); saveErr != nil {
+			consumeReset := last == 0
+			clearReplay := w.handler != nil && stale && target > last
+			if _, saveErr := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, target, recordGap, gap, consumeReset, clearReplay); saveErr != nil {
 				return saveErr
 			}
 			if stale && target > last {
@@ -1937,7 +1956,9 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		if prevLast == 0 || cursorStale || target < prevLast {
 			recordGap := w.tracksSecurityGaps() && (prevLast == 0 || cursorStale) && target > prevLast
 			gap := securityGap{From: prevLast + 1, To: target}
-			mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, target, recordGap, gap)
+			consumeReset := prevLast == 0
+			clearReplay := w.handler != nil && cursorStale && target > prevLast
+			mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, target, recordGap, gap, consumeReset, clearReplay)
 			if err != nil {
 				return err
 			}
@@ -1956,15 +1977,16 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		// First run: start from a small lookback window instead of the exact
 		// head. Starting AT the head leaves nothing to scan, so the cursor
 		// never advances and deposits landing right after boot are missed.
-		// Atomically record the unscreened [1, bootstrap] gap with the
-		// bootstrap cursor so any pending row inside it stays gated.
+		// Atomically record the unscreened gap (consuming any reset watermark
+		// left by ResetStaleReenabledCursors so previously screened blocks stay
+		// covered) alongside the bootstrap cursor.
 		if confirmed > evmFirstRunLookback {
 			last = confirmed - evmFirstRunLookback
 		} else {
 			last = 0
 		}
 		recordGap := w.tracksSecurityGaps() && last > 0
-		mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, last, recordGap, securityGap{From: 1, To: last})
+		mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, last, recordGap, securityGap{From: 1, To: last}, true, false)
 		if err != nil {
 			return err
 		}
@@ -1975,8 +1997,9 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		// A chain disabled or idle for days/weeks must not attempt to backfill
 		// millions of historical blocks on re-enable when no pending deposits
 		// await reconciliation. Atomically persist the exact skipped interval
-		// [prevLast+1, bootstrap] alongside the new cursor so blocks previously
-		// screened <= prevLast keep coverage while skipped blocks stay gated.
+		// [prevLast+1, bootstrap], clear any stale recent-replay checkpoint,
+		// and advance the cursor so previously screened blocks <= prevLast keep
+		// coverage while skipped blocks stay gated.
 		bootstrap := uint64(0)
 		if confirmed > evmFirstRunLookback {
 			bootstrap = confirmed - evmFirstRunLookback
@@ -1992,7 +2015,8 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 			} else {
 				prevLast := last
 				recordGap := w.tracksSecurityGaps()
-				mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, bootstrap, recordGap, securityGap{From: prevLast + 1, To: bootstrap})
+				clearReplay := w.handler != nil
+				mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, bootstrap, recordGap, securityGap{From: prevLast + 1, To: bootstrap}, false, clearReplay)
 				if err != nil {
 					return err
 				}
@@ -2097,8 +2121,16 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		if observation != nil && to == confirmed {
 			observation.NearHeadScanned = true
 		}
-		if err := w.cursor.Save(ctx, chain.Chain, to); err != nil {
-			return errors.Join(liveErr, stageErr(chain.Chain, "deposit", from, to, err))
+		if w.tracksSecurityGaps() && w.securityGapsOverlap(chain.Chain, from, to) {
+			remaining, err := w.cursor.saveCursorSubtractingSecurityGap(ctx, chain.Chain, to, from, to)
+			if err != nil {
+				return errors.Join(liveErr, stageErr(chain.Chain, "deposit", from, to, err))
+			}
+			w.replaceSecurityGaps(chain.Chain, remaining)
+		} else {
+			if err := w.cursor.Save(ctx, chain.Chain, to); err != nil {
+				return errors.Join(liveErr, stageErr(chain.Chain, "deposit", from, to, err))
+			}
 		}
 		w.noteCursor(chain.Chain, to)
 		if observation != nil {
