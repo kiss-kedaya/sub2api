@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -1199,16 +1200,32 @@ func (s *TotpService) SendVerifyCode(ctx context.Context, userID int64, locale .
 	// subsite tenant for main-site users and platform admins.
 	var subsiteID int64
 	var siteName string
+	sendCtx := WithoutSubsiteTenant(ctx)
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
 		if tenant := s.resolveActiveSubsiteTenant(ctx, user); tenant != nil && tenant.IsActive() {
 			subsiteID = tenant.ID
 			siteName = tenant.DisplayName()
+			sendCtx = WithSubsiteTenant(ctx, tenant)
 		}
 		if siteName == "" {
 			siteName = defaultSiteName
 		}
 	} else {
-		siteName = s.settingService.GetSiteName(WithoutSubsiteTenant(ctx))
+		siteName = s.settingService.GetSiteName(sendCtx)
+	}
+
+	if s.emailQueueService == nil {
+		return ErrServiceUnavailable
+	}
+	// Fail fast when email delivery is unconfigured or disabled for the resolved tenant
+	// instead of returning a misleading 200 OK while the async worker drops the send.
+	if s.emailService != nil && s.emailService.settingRepo != nil {
+		if _, cfgErr := s.emailService.GetSMTPConfig(sendCtx); cfgErr != nil {
+			if errors.Is(cfgErr, ErrEmailNotConfigured) {
+				return ErrEmailNotConfigured
+			}
+			return ErrServiceUnavailable
+		}
 	}
 
 	// Send verification code via queue with subsite SMTP/brand propagation

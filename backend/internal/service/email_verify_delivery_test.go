@@ -571,3 +571,127 @@ func TestEmailService_RollbackUsesDetachedContextAndRetainsFullPoolHistory(t *te
 	require.Equal(t, "relay-0", tried[0])
 	require.Equal(t, "relay-"+strconv.Itoa(maxSMTPRelaysCount), tried[len(tried)-1])
 }
+
+func TestEmailService_SendVerifyCode_ResendPrefersFreshSenderDomainAndCloudflare(t *testing.T) {
+	var cfDomainACalls, cfDomainBCalls atomic.Int32
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var payload struct {
+			From any `json:"from"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		rawFrom, _ := json.Marshal(payload.From)
+		if strings.Contains(string(rawFrom), "domain-a.test") {
+			cfDomainACalls.Add(1)
+		} else if strings.Contains(string(rawFrom), "domain-b.test") {
+			cfDomainBCalls.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"success":true,"errors":[],"result":{"message_id":"<cf@ok.test>","delivered":["user@gmail.com"],"queued":[],"permanent_bounces":[],"suppressed_recipients":[]}}`))
+	}))
+	defer cfSrv.Close()
+	withCloudflareTestEnv(t, cfSrv.URL)
+
+	smtpDomainA, portA := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
+	smtpDomainC, portC := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
+
+	relaysJSON, err := json.Marshal([]SMTPRelayConfig{
+		{
+			ID: "cf-domain-a", Name: "CF Domain A", Provider: EmailRelayProviderCloudflare,
+			AccountID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Enabled: true, Priority: 0, Weight: 1,
+			Password: "cf-token", From: "noreply@domain-a.test",
+		},
+		{
+			ID: "cf-domain-b", Name: "CF Domain B", Provider: EmailRelayProviderCloudflare,
+			AccountID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Enabled: true, Priority: 5, Weight: 1,
+			Password: "cf-token", From: "noreply@domain-b.test",
+		},
+		{
+			ID: "smtp-domain-c", Name: "SMTP Domain C", Provider: EmailRelayProviderSMTP,
+			Enabled: true, Priority: 90, Weight: 1,
+			Host: "127.0.0.1", Port: portC, Username: "c", Password: "p", From: "mailer@domain-c.test",
+		},
+	})
+	require.NoError(t, err)
+
+	repo := &countingSMTPSettingRepo{values: map[string]string{
+		SettingKeySMTPHost:             "127.0.0.1",
+		SettingKeySMTPPort:             strconv.Itoa(portA),
+		SettingKeySMTPUsername:         "a",
+		SettingKeySMTPPassword:         "p",
+		SettingKeySMTPFrom:             "noreply@domain-a.test",
+		SettingKeySMTPUseTLS:           "false",
+		SettingKeySMTPRelays:           string(relaysJSON),
+		SettingKeySMTPDispatchStrategy: SMTPDispatchStrategyWeightedRoundRobin,
+	}}
+	cache := newInMemoryVerifyEmailCache()
+	svc := NewEmailService(repo, cache)
+
+	const recipient = "user@gmail.com"
+
+	// Attempt #1: priority-0 Cloudflare relay on domain-a.test.
+	require.NoError(t, svc.SendVerifyCode(context.Background(), recipient, "Kedaya", "zh"))
+	require.Equal(t, int32(1), cfDomainACalls.Load())
+	require.Equal(t, int32(0), cfDomainBCalls.Load())
+	require.Equal(t, int64(0), smtpDomainA.sent.Load())
+	require.Equal(t, int64(0), smtpDomainC.sent.Load())
+
+	// Attempt #2 (resend): jumps over primary SMTP (same domain-a.test) and picks
+	// untried Cloudflare relay on fresh sender domain domain-b.test.
+	cache.ageVerificationCode(recipient, 2*time.Minute)
+	require.NoError(t, svc.SendVerifyCode(context.Background(), recipient, "Kedaya", "zh"))
+	require.Equal(t, int32(1), cfDomainBCalls.Load(), "resend must prefer untried fresh-domain Cloudflare relay over same-domain SMTP")
+	require.Equal(t, int64(0), smtpDomainA.sent.Load())
+
+	// Attempt #3 (2nd resend): jumps over same-domain SMTP (domain-a.test) to fresh-domain SMTP (domain-c.test).
+	cache.ageVerificationCode(recipient, 2*time.Minute)
+	require.NoError(t, svc.SendVerifyCode(context.Background(), recipient, "Kedaya", "zh"))
+	require.Equal(t, int64(1), smtpDomainC.sent.Load(), "second resend must prefer untried fresh-domain SMTP before retrying already-tried sender domain")
+	require.Equal(t, int64(0), smtpDomainA.sent.Load())
+
+	// Attempt #4 (3rd resend): uses remaining untried relay on domain-a.test.
+	cache.ageVerificationCode(recipient, 2*time.Minute)
+	require.NoError(t, svc.SendVerifyCode(context.Background(), recipient, "Kedaya", "zh"))
+	require.Equal(t, int64(1), smtpDomainA.sent.Load())
+
+	// Attempt #5 (all tried): wraps around to oldest-tried relay (cf-domain-a).
+	cache.ageVerificationCode(recipient, 2*time.Minute)
+	require.NoError(t, svc.SendVerifyCode(context.Background(), recipient, "Kedaya", "zh"))
+	require.Equal(t, int32(2), cfDomainACalls.Load())
+}
+
+type totpSendTestUserRepo struct {
+	userRepoStub
+	users map[int64]*User
+}
+
+func (r *totpSendTestUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
+	if u, ok := r.users[id]; ok {
+		return u, nil
+	}
+	return nil, ErrUserNotFound
+}
+
+func TestTotpService_SendVerifyCode_FailsFastWhenEmailNotConfigured(t *testing.T) {
+	settingRepo := &countingSMTPSettingRepo{values: map[string]string{
+		SettingKeyEmailVerifyEnabled: "true",
+	}}
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	emailSvc := NewEmailService(settingRepo, newInMemoryVerifyEmailCache())
+	queueSvc := NewEmailQueueService(emailSvc, 1)
+	defer queueSvc.Stop()
+
+	userRepo := &totpSendTestUserRepo{
+		users: map[int64]*User{
+			7: {ID: 7, Email: "totp-user@example.com", Status: StatusActive, Role: RoleUser},
+		},
+	}
+	totpSvc := NewTotpService(userRepo, nil, nil, settingSvc, emailSvc, queueSvc)
+
+	err := totpSvc.SendVerifyCode(context.Background(), 7, "zh")
+	require.ErrorIs(t, err, ErrEmailNotConfigured)
+
+	// Nil queue also fails cleanly instead of panicking.
+	totpNoQueue := NewTotpService(userRepo, nil, nil, settingSvc, emailSvc, nil)
+	err = totpNoQueue.SendVerifyCode(context.Background(), 7, "zh")
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+}
