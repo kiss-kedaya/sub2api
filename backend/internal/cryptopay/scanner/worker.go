@@ -186,6 +186,10 @@ type Worker struct {
 	// cursor has not moved for at least this duration (e.g. a chain disabled
 	// for days/weeks and later re-enabled). Zero disables auto fast-forward.
 	staleCursorMaxAge time.Duration
+	// onCursorFastForward is invoked after the worker fast-forwards a stale
+	// cursor so in-process observers (such as node-status speed windows) can
+	// discard pre-skip samples.
+	onCursorFastForward func(chain string)
 	// clock is a test seam; nil falls back to time.Now.
 	clock func() time.Time
 }
@@ -202,6 +206,29 @@ func (w *Worker) SetStaleCursorMaxAge(maxAge time.Duration) {
 	w.staleCursorMaxAge = maxAge
 }
 
+// SetOnCursorFastForward registers an optional callback invoked after a stale
+// cursor fast-forward commits so callers can drop pre-skip rate baselines.
+func (w *Worker) SetOnCursorFastForward(fn func(chain string)) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	w.onCursorFastForward = fn
+}
+
+func (w *Worker) notifyCursorFastForward(chain string) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	fn := w.onCursorFastForward
+	w.replayMu.Unlock()
+	if fn != nil {
+		fn(chain)
+	}
+}
+
 func (w *Worker) staleCursorAgeLimit() time.Duration {
 	if w == nil {
 		return 0
@@ -209,6 +236,24 @@ func (w *Worker) staleCursorAgeLimit() time.Duration {
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
 	return w.staleCursorMaxAge
+}
+
+func (w *Worker) tracksSecurityFloor() bool {
+	return w != nil && w.db != nil && w.securityRange != nil && w.staleCursorAgeLimit() > 0
+}
+
+func (w *Worker) loadSecurityFloor(ctx context.Context, chain string) (uint64, error) {
+	if !w.tracksSecurityFloor() {
+		return 0, nil
+	}
+	return NewNamespacedCursorStore(w.db, SecurityFloorPrefix).Load(ctx, chain)
+}
+
+func (w *Worker) saveSecurityFloor(ctx context.Context, chain string, floor uint64) error {
+	if !w.tracksSecurityFloor() || floor == 0 {
+		return nil
+	}
+	return NewNamespacedCursorStore(w.db, SecurityFloorPrefix).SaveMax(ctx, chain, floor)
 }
 
 func (w *Worker) loadCursor(ctx context.Context, chain string, now time.Time) (last uint64, updatedAt time.Time, stale bool, err error) {
@@ -358,6 +403,10 @@ type securityCoverageRange struct {
 type chainCoverage struct {
 	cursor    uint64
 	hasCursor bool
+	// securityFloor is the highest skipped/bootstrapped block whose intervening
+	// range never passed securityRange. Blocks <= securityFloor are never
+	// treated as security-covered by cursor position alone.
+	securityFloor uint64
 	// startCursor is the first durable cursor this pass saw, so the pass can tell
 	// afterwards whether the chain moved forward at all.
 	startCursor uint64
@@ -406,6 +455,18 @@ func (w *Worker) noteCursor(chain string, cursor uint64) {
 	}
 }
 
+func (w *Worker) noteSecurityFloor(chain string, floor uint64) {
+	if floor == 0 {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.chainCoverageLocked(chain)
+	if floor > c.securityFloor {
+		c.securityFloor = floor
+	}
+}
+
 func (w *Worker) markObserveAuthQuotaFailed(chain string) {
 	w.replayMu.Lock()
 	w.chainCoverageLocked(chain).observeAuthQuotaFailed = true
@@ -449,7 +510,7 @@ func (w *Worker) securityCovered(chain string, block uint64) bool {
 	if c == nil {
 		return false
 	}
-	if c.hasCursor && block <= c.cursor {
+	if c.hasCursor && block <= c.cursor && block > c.securityFloor {
 		return true
 	}
 	for _, r := range c.ranges {
@@ -1450,10 +1511,21 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePerio
 		}
 		// Never skip an earlier unfinished range on a fresh cursor, even when
 		// the caller supplies a more recent block. Uninitialized or long-stale
-		// cursors may jump directly to the bounded manual start block.
+		// cursors may jump directly to the bounded manual start block, recording
+		// the skipped boundary in security-floor first so unscreened blocks
+		// cannot pass securityCovered on this or later passes.
 		if last == 0 || stale || fromBlock-1 < last {
-			if saveErr := w.cursor.Save(ctx, chain.Chain, fromBlock-1); saveErr != nil {
+			target := fromBlock - 1
+			if (last == 0 || stale) && target > last {
+				if floorErr := w.saveSecurityFloor(ctx, chain.Chain, target); floorErr != nil {
+					return floorErr
+				}
+			}
+			if saveErr := w.cursor.Save(ctx, chain.Chain, target); saveErr != nil {
 				return saveErr
+			}
+			if stale && target > last {
+				w.notifyCursorFastForward(chain.Chain)
 			}
 		}
 	}
@@ -1814,8 +1886,16 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		slog.Warn("[cryptopay] cursor load failed", "chain", chain.Chain, "error", err)
 		return err
 	}
-	// The durable cursor is the security boundary for pending credit: every
-	// block at or below it passed securityRange before the cursor moved.
+	securityFloor, floorErr := w.loadSecurityFloor(ctx, chain.Chain)
+	if floorErr != nil {
+		slog.Warn("[cryptopay] security floor load failed", "chain", chain.Chain, "error", floorErr)
+		return floorErr
+	}
+	// The durable cursor is the security boundary for pending credit above
+	// securityFloor: every block in (securityFloor, cursor] passed securityRange
+	// before the cursor moved, while skipped/bootstrapped gaps <= securityFloor
+	// remain uncovered unless explicitly scanned by securityRange.
+	w.noteSecurityFloor(chain.Chain, securityFloor)
 	w.noteCursor(chain.Chain, last)
 	hadCursor := last != 0
 	if observation != nil {
@@ -1831,38 +1911,64 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		// that have not yet been scanned on a non-stale cursor. Keep the
 		// earlier durable boundary until every intervening range succeeds.
 		if last == 0 || cursorStale || manualFromBlock-1 < last {
-			last = manualFromBlock - 1
+			prevLast := last
+			target := manualFromBlock - 1
+			if (prevLast == 0 || cursorStale) && target > prevLast {
+				if err := w.saveSecurityFloor(ctx, chain.Chain, target); err != nil {
+					return err
+				}
+				w.noteSecurityFloor(chain.Chain, target)
+			}
+			last = target
 			if err := w.cursor.Save(ctx, chain.Chain, last); err != nil {
 				return err
 			}
-			w.noteCursor(chain.Chain, last)
+			if !cursorStale || target < prevLast {
+				w.noteCursor(chain.Chain, last)
+			}
+			if cursorStale && target > prevLast {
+				w.notifyCursorFastForward(chain.Chain)
+			}
 		}
 	} else if last == 0 {
 		// First run: start from a small lookback window instead of the exact
 		// head. Starting AT the head leaves nothing to scan, so the cursor
 		// never advances and deposits landing right after boot are missed.
+		// Record the skipped floor before saving the bootstrap cursor so any
+		// pre-existing pending row below it stays gated until security-scanned.
 		if confirmed > evmFirstRunLookback {
 			last = confirmed - evmFirstRunLookback
 		} else {
 			last = 0
+		}
+		if last > 0 {
+			if err := w.saveSecurityFloor(ctx, chain.Chain, last); err != nil {
+				return err
+			}
+			w.noteSecurityFloor(chain.Chain, last)
 		}
 		if err := w.cursor.Save(ctx, chain.Chain, last); err != nil {
 			return err
 		}
 	} else if cursorStale {
 		// A chain disabled or idle for days/weeks must not attempt to backfill
-		// millions of historical blocks on re-enable. Fast-forward to the same
-		// bounded lookback window as a fresh chain without marking the skipped
-		// gap as security-covered.
+		// millions of historical blocks on re-enable. Persist the security
+		// coverage floor first, then fast-forward to the bounded lookback
+		// window without counting skipped blocks as security-covered.
 		bootstrap := uint64(0)
 		if confirmed > evmFirstRunLookback {
 			bootstrap = confirmed - evmFirstRunLookback
 		}
 		if bootstrap > last {
 			prevLast := last
+			if err := w.saveSecurityFloor(ctx, chain.Chain, bootstrap); err != nil {
+				return err
+			}
+			w.noteSecurityFloor(chain.Chain, bootstrap)
 			if err := w.cursor.Save(ctx, chain.Chain, bootstrap); err != nil {
 				return err
 			}
+			w.notifyCursorFastForward(chain.Chain)
 			slog.Warn("[cryptopay] skipped historical backfill for stale chain cursor; fast-forwarded near head",
 				"chain", chain.Chain,
 				"previous_block", prevLast,

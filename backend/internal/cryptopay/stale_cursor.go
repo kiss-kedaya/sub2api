@@ -50,7 +50,7 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 	if s == nil || s.db == nil || len(chains) == 0 {
 		return nil
 	}
-	exactKeys := make([]string, 0, len(chains)*4)
+	exactKeys := make([]string, 0, len(chains)*2)
 	likePatterns := make([]string, 0, len(chains))
 	validChains := make([]string, 0, len(chains))
 	seen := make(map[string]struct{}, len(chains))
@@ -64,11 +64,11 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 		}
 		seen[chain] = struct{}{}
 		validChains = append(validChains, chain)
+		// Only clear inbound deposit cursors (never wallet-security: or
+		// native-txlist:out: hot-wallet outflow cursors, nor security-floor:).
 		exactKeys = append(exactKeys,
 			chain,
 			"recent-replay:"+chain,
-			"wallet-security:"+chain,
-			"native-txlist:out:"+chain,
 		)
 		likePatterns = append(likePatterns, "native-txlist:in:"+chain+":%")
 	}

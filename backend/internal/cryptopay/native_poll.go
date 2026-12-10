@@ -48,6 +48,13 @@ type nativeCursorStore interface {
 	Save(ctx context.Context, key string, lastBlock uint64) error
 }
 
+// nativeCursorStoreWithAge is optionally implemented by scanner.CursorStore so
+// inbound native deposit polling can skip multi-day historical backfills when a
+// long-disabled chain is re-enabled without relying solely on config-save reset.
+type nativeCursorStoreWithAge interface {
+	LoadWithUpdatedAt(ctx context.Context, key string) (uint64, time.Time, bool, error)
+}
+
 // nativePollSink is where observed transfers go. Deposits must reuse the
 // scanner's existing verification and ledger path; outflows reuse the wallet
 // security guard.
@@ -79,6 +86,10 @@ type nativePoll struct {
 	// firstRunLookback bounds the first query of a new address so a fresh
 	// deployment does not backfill the address's entire history.
 	firstRunLookback uint64
+	// staleCursorMaxAge fast-forwards long-idle inbound ("in:") deposit cursors
+	// to firstRunLookback behind confirmed head. Hot-wallet outflow ("out:")
+	// cursors are never skipped so theft detection stays contiguous.
+	staleCursorMaxAge time.Duration
 	// outflowOnly skips incoming deposit polling: the block-scan fallback is
 	// already reading every block, so the address poll only watches the hot
 	// wallet's native spend.
@@ -306,9 +317,29 @@ func (p *nativePoll) pollOutgoing(ctx context.Context, chain scanner.ChainConfig
 // nextRange resolves the cursor into the inclusive start of the query window.
 // A first-run address starts a bounded lookback behind the confirmed head.
 func (p *nativePoll) nextRange(ctx context.Context, key string, confirmed uint64) (start, last uint64, skip bool, err error) {
-	last, err = p.cursor.Load(ctx, key)
-	if err != nil {
-		return 0, 0, false, err
+	stale := false
+	if p.staleCursorMaxAge > 0 && strings.HasPrefix(key, "in:") {
+		if aged, ok := p.cursor.(nativeCursorStoreWithAge); ok {
+			var updatedAt time.Time
+			var found bool
+			last, updatedAt, found, err = aged.LoadWithUpdatedAt(ctx, key)
+			if err != nil {
+				return 0, 0, false, err
+			}
+			if found && last > 0 && !updatedAt.IsZero() && p.now().Sub(updatedAt) >= p.staleCursorMaxAge {
+				stale = true
+			}
+		} else {
+			last, err = p.cursor.Load(ctx, key)
+			if err != nil {
+				return 0, 0, false, err
+			}
+		}
+	} else {
+		last, err = p.cursor.Load(ctx, key)
+		if err != nil {
+			return 0, 0, false, err
+		}
 	}
 	start = last + 1
 	if last > nativePollOverlap {
@@ -323,6 +354,14 @@ func (p *nativePoll) nextRange(ctx context.Context, key string, confirmed uint64
 			start = confirmed - p.firstRunLookback
 		} else {
 			start = 1
+		}
+	} else if stale {
+		bootstrap := uint64(1)
+		if confirmed > p.firstRunLookback {
+			bootstrap = confirmed - p.firstRunLookback
+		}
+		if bootstrap > start {
+			start = bootstrap
 		}
 	}
 	if start > confirmed {
@@ -569,6 +608,7 @@ func (s *Service) newNativePoll(cfg CryptoConfig, chainConfigs []scanner.ChainCo
 	poll.chains = reachable
 	poll.lister = client
 	poll.cursor = scanner.NewNamespacedCursorStore(s.db, "native-txlist:")
+	poll.staleCursorMaxAge = scanner.DefaultStaleCursorMaxAge
 	poll.sink = nativeServiceSink{svc: s, worker: worker}
 	poll.addresses = addressLister
 	poll.hotWallet = s.hotAddress

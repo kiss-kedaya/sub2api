@@ -18,6 +18,11 @@ import (
 // attempting multi-million-block historical backfills when re-enabled.
 const DefaultStaleCursorMaxAge = 72 * time.Hour
 
+// SecurityFloorPrefix namespaces the highest skipped/bootstrapped block whose
+// intervening range was never scanned by securityRange. Blocks at or below this
+// durable floor are never considered security-covered by cursor position alone.
+const SecurityFloorPrefix = "security-floor:"
+
 // CursorStore persists per-chain scan progress.
 type CursorStore struct {
 	db     *sql.DB
@@ -89,6 +94,26 @@ func (s *CursorStore) Save(ctx context.Context, chain string, lastBlock uint64) 
 		chain, int64(lastBlock))
 	if err != nil {
 		return fmt.Errorf("save cursor %s: %w", chain, err)
+	}
+	return nil
+}
+
+// SaveMax atomically advances the cursor to at least lastBlock without ever
+// lowering an existing higher value. Used for durable security-coverage floors.
+func (s *CursorStore) SaveMax(ctx context.Context, chain string, lastBlock uint64) error {
+	chain = s.prefix + chain
+	if err := mode.CheckWritable(); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO crypto_scan_cursors (chain, last_block, updated_at)
+		 VALUES ($1, $2, NOW())
+		 ON CONFLICT (chain) DO UPDATE
+		 SET last_block = GREATEST(crypto_scan_cursors.last_block, EXCLUDED.last_block),
+		     updated_at = NOW()`,
+		chain, int64(lastBlock))
+	if err != nil {
+		return fmt.Errorf("save cursor max %s: %w", chain, err)
 	}
 	return nil
 }

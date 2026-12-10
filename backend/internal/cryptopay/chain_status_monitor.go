@@ -25,6 +25,7 @@ type chainMonitor struct {
 	mu      sync.Mutex
 	rings   map[string]*sampleRing
 	missing map[string]time.Time
+	gen     map[string]uint64
 	cache   map[string]chainProbeEntry
 	flights singleflight.Group
 
@@ -52,6 +53,7 @@ func (m *chainMonitor) init() {
 		defer m.mu.Unlock()
 		m.rings = map[string]*sampleRing{}
 		m.missing = map[string]time.Time{}
+		m.gen = map[string]uint64{}
 		m.cache = map[string]chainProbeEntry{}
 		if m.now == nil {
 			m.now = time.Now
@@ -183,14 +185,31 @@ func (m *chainMonitor) stop() {
 	}
 }
 
+// chainGeneration returns the current reset generation for one chain so
+// in-flight status probes can reject observations read before a cursor reset.
+func (m *chainMonitor) chainGeneration(chain string) uint64 {
+	if m == nil || chain == "" {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.gen[chain]
+}
+
 // clearChain drops cached rate samples and cursor-missing timestamps for one
 // chain (for example after a stale cursor is reset on re-enable) so the status
 // panel does not compute a synthetic speed spike across the skipped gap.
+// Incrementing m.gen[chain] ensures in-flight status reads started before this
+// reset cannot recreate the deleted ring with pre-reset cursor samples.
 func (m *chainMonitor) clearChain(chain string) {
 	if m == nil || chain == "" {
 		return
 	}
 	m.mu.Lock()
+	if m.gen == nil {
+		m.gen = map[string]uint64{}
+	}
+	m.gen[chain]++
 	delete(m.rings, chain)
 	delete(m.missing, chain)
 	m.mu.Unlock()

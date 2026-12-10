@@ -196,7 +196,6 @@ func newIdleGuardWorker(db *sql.DB, pools map[string]*rpc.Pool, chains []scanner
 	worker := scanner.NewWorker(db, pools, chains, scanner.NewNamespacedCursorStore(db, "wallet-security:"), nil,
 		func(context.Context, string) ([]string, error) { return nil, nil }, 5*time.Second, 2000)
 	worker.SetScanLockKey(scanner.GuardScanLockKey)
-	worker.SetStaleCursorMaxAge(scanner.DefaultStaleCursorMaxAge)
 	return worker
 }
 
