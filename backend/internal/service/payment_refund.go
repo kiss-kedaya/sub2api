@@ -333,7 +333,7 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid, exp
 		return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed or is no longer pending")
 	}
 	ok := []string{OrderStatusCompleted, OrderStatusPartiallyRefunded, OrderStatusRefundRequested, OrderStatusRefundFailed}
-	if !psSliceContains(ok, o.Status) {
+	if !psSliceContains(ok, o.Status) && !isRefundableSubsiteDriftFailedOrder(o) {
 		return nil, infraerrors.BadRequest("INVALID_STATUS", "order status does not allow refund")
 	}
 
@@ -472,7 +472,13 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		DeductBalance:            deduct,
 		DeductionType:            payment.DeductionTypeNone,
 	}
-	if deduct {
+	if isSubsiteDriftUndeliveredOrder(o) {
+		// Subscription was never granted on drift-blocked orders; across full, partial,
+		// and retry refunds, refund the paid amount directly through the payment gateway
+		// without deducting balance or revoking subscriptions.
+		p.DeductBalance = false
+		p.DeductionType = payment.DeductionTypeNone
+	} else if deduct {
 		er, dedErr := s.prepDeductWithSnapshot(ctx, o, p, force, snap)
 		if dedErr != nil {
 			return nil, nil, infraerrors.InternalServer("REFUND_DEDUCTION_CALC_FAILED", "failed to calculate refund deduction").WithCause(dedErr)
@@ -1066,7 +1072,7 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 	}
 
 	claimUpdate := tx.PaymentOrder.Update()
-	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefundFailed) {
+	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefundFailed || isRefundableSubsiteDriftFailedOrder(p.Order)) {
 		// CAS against exact status and stored refund_amount so concurrent partial refunds or retries cannot race.
 		claimUpdate = claimUpdate.Where(
 			paymentorder.IDEQ(p.OrderID),
@@ -1206,7 +1212,7 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 				s.restoreStatus(ctx, p)
 			} else {
 				now := time.Now()
-				_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(OrderStatusRefundFailed).SetFailedAt(now).SetFailedReason(psErrMsg(err)).Save(ctx)
+				_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(OrderStatusRefundFailed).SetFailedAt(now).SetFailedReason(preserveSubsiteDriftFailedReason(p.Order, psErrMsg(err))).Save(ctx)
 			}
 		} else {
 			s.restoreStatus(ctx, p)
@@ -1561,7 +1567,7 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 	now := time.Now()
 	orderUpdate := tx.PaymentOrder.UpdateOneID(o.ID).
 		SetFailedAt(now).
-		SetFailedReason(psErrMsg(gErr))
+		SetFailedReason(preserveSubsiteDriftFailedReason(o, psErrMsg(gErr)))
 	if pendingDetail.PriorRefundedAmount > 0 {
 		orderUpdate = orderUpdate.
 			SetStatus(OrderStatusPartiallyRefunded).
@@ -1780,7 +1786,7 @@ func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr e
 		return &RefundResult{Success: false, Warning: "gateway failed: " + psErrMsg(gErr) + ", rolled back"}, nil
 	}
 	now := time.Now()
-	_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(OrderStatusRefundFailed).SetFailedAt(now).SetFailedReason(psErrMsg(gErr)).Save(ctx)
+	_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(OrderStatusRefundFailed).SetFailedAt(now).SetFailedReason(preserveSubsiteDriftFailedReason(p.Order, psErrMsg(gErr))).Save(ctx)
 	failDetail := map[string]any{
 		"detail":              psErrMsg(gErr),
 		"priorRefundedAmount": refundPlanPriorRefunded(p),
@@ -1947,15 +1953,17 @@ func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, r
 	defer func() { _ = tx.Rollback() }()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
-	_, err = tx.PaymentOrder.UpdateOneID(p.OrderID).
+	pendingUpd := tx.PaymentOrder.UpdateOneID(p.OrderID).
 		SetStatus(OrderStatusRefundPending).
 		SetRefundAmount(p.RefundAmount).
 		SetRefundReason(p.Reason).
 		ClearRefundAt().
 		SetForceRefund(p.Force).
-		ClearFailedAt().
-		ClearFailedReason().
-		Save(txCtx)
+		ClearFailedAt()
+	if !isSubsiteDriftUndeliveredOrder(p.Order) {
+		pendingUpd = pendingUpd.ClearFailedReason()
+	}
+	_, err = pendingUpd.Save(txCtx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund pending: %w", err)
 	}
@@ -2359,6 +2367,23 @@ func (s *PaymentService) liveBalanceBillingCache() *BillingCacheService {
 	return s.redeemService.billingCacheService
 }
 
+// preserveSubsiteDriftFailedReason ensures refund-failure status transitions never
+// overwrite the SUBSITE_MIGRATION_SUBSCRIPTION_BLOCKED marker on undelivered drift orders,
+// so subsequent retry/partial refunds continue treating them as undelivered (no deduction).
+func preserveSubsiteDriftFailedReason(o *dbent.PaymentOrder, errMsg string) string {
+	if !isSubsiteDriftUndeliveredOrder(o) {
+		return errMsg
+	}
+	trimmed := strings.TrimSpace(errMsg)
+	if isSubsiteDriftBlockedReason(trimmed) {
+		return trimmed
+	}
+	if trimmed == "" {
+		return strings.TrimSpace(*o.FailedReason)
+	}
+	return paymentOrderSubsiteDriftSubscriptionPrefix + " refund failed: " + trimmed
+}
+
 func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 	rs := OrderStatusCompleted
 	if p.Order != nil {
@@ -2369,6 +2394,10 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 			rs = OrderStatusPartiallyRefunded
 		case OrderStatusRefundFailed:
 			rs = OrderStatusRefundFailed
+		case OrderStatusFailed:
+			if isSubsiteDriftUndeliveredOrder(p.Order) {
+				rs = OrderStatusFailed
+			}
 		}
 	}
 	_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(rs).Save(ctx)
@@ -2385,6 +2414,10 @@ func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p 
 	rs := OrderStatusCompleted
 	if p.Order != nil && p.Order.Status == OrderStatusRefundRequested {
 		rs = OrderStatusRefundRequested
+	} else if isSubsiteDriftUndeliveredOrder(p.Order) {
+		// Undelivered drift-blocked orders must never be promoted to COMPLETED on clean
+		// gateway rollback; keep FAILED with its original failed_reason intact.
+		rs = OrderStatusFailed
 	}
 	upd := s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(rs)
 	if p.Order != nil && p.Order.Status == OrderStatusRefundFailed {
@@ -2798,6 +2831,8 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		restoredStatus = OrderStatusRefunded
 	} else if priorRefunded > 1e-6 {
 		restoredStatus = OrderStatusPartiallyRefunded
+	} else if isSubsiteDriftUndeliveredOrder(o) {
+		restoredStatus = OrderStatusFailed
 	}
 
 	rejectUpdate := tx.PaymentOrder.Update().

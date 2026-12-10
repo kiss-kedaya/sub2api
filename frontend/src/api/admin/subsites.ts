@@ -51,6 +51,8 @@ export interface AdminApproveSubsiteApplicationResponse {
   subsite: AdminSubsiteItem
 }
 
+export type SubsiteMainSiteAffPolicy = 'keep_main_site' | 'auto_bind_subsite'
+
 export interface AdminSubsiteItem {
   id: number
   owner_user_id: number
@@ -64,6 +66,7 @@ export interface AdminSubsiteItem {
   footer_text?: string
   model_plaza_description?: string
   rebate_mode: SubsiteRebateMode
+  main_site_aff_policy?: SubsiteMainSiteAffPolicy
   max_markup_ratio: number
   commission_freeze_days: number
   auto_approve_domains?: boolean
@@ -100,6 +103,7 @@ export interface CreateAdminSubsiteRequest {
 export interface UpdateAdminSubsitePolicyRequest {
   site_name?: string
   rebate_mode: SubsiteRebateMode
+  main_site_aff_policy?: SubsiteMainSiteAffPolicy
   max_markup_ratio: number
   commission_freeze_days: number
   auto_approve_domains?: boolean
@@ -583,6 +587,231 @@ export async function rejectAdminSubsiteWithdrawal(
   return data
 }
 
+// ==================== Batch User Migration & Rollback ====================
+
+export type SubsiteUserMigrationSourceType = 'inviter_direct' | 'explicit_user_ids'
+export type SubsiteUserMigrationRatePolicy = 'drop_to_subsite_l1' | 'carry_over_clamped_to_floor'
+export type SubsiteUserMigrationBatchStatus = 'completed' | 'partially_rolled_back' | 'rolled_back'
+export type SubsiteUserMigrationItemStatus = 'migrated' | 'skipped' | 'rolled_back'
+
+export interface SubsiteUserMigrationFilterPayload {
+  source_type?: SubsiteUserMigrationSourceType
+  user_ids?: number[]
+  registered_after?: string
+  registered_before?: string
+  include_negative_balance?: boolean
+  include_downstream_inviters?: boolean
+  skip_incompatible_key_users?: boolean
+  custom_rate_policy?: SubsiteUserMigrationRatePolicy
+  limit?: number
+}
+
+export interface SubsiteUserMigrationExecutePayload extends SubsiteUserMigrationFilterPayload {
+  idempotency_key: string
+  note?: string
+}
+
+export interface SubsiteUserMigrationRollbackPayload {
+  user_ids?: number[]
+  reason: string
+  skip_blocked?: boolean
+}
+
+export interface SubsiteMigrationIncompatibleKey {
+  api_key_id: number
+  api_key_name: string
+  group_id: number
+  group_name: string
+  platform: string
+  reason: 'group_not_distributable' | 'group_not_enabled_on_subsite' | 'group_inactive' | string
+}
+
+export interface SubsiteMigrationIncompatibleKeyDetail extends SubsiteMigrationIncompatibleKey {
+  user_id: number
+  user_email: string
+}
+
+export interface SubsiteMigrationGroupRateComparison {
+  group_id: number
+  group_name: string
+  platform: string
+  main_rate: number
+  subsite_rate: number
+  floor_rate: number
+  enabled_on_subsite: boolean
+  affected_key_count: number
+  affected_user_count: number
+}
+
+export interface SubsiteUserMigrationCandidate {
+  user_id: number
+  email: string
+  username: string
+  status: string
+  balance: number
+  total_recharged: number
+  created_at: string
+  eligible: boolean
+  exclusion_reason?: string
+  is_hard_exclusion?: boolean
+  warnings?: string[]
+  passkey_only_no_totp: boolean
+  has_custom_main_rates: boolean
+  uninvoiced_main_orders_amount: number
+  incompatible_keys?: SubsiteMigrationIncompatibleKey[]
+  pre_user_group_rates?: Record<string, number>
+  planned_subsite_group_rates?: Record<string, number>
+}
+
+export interface SubsiteUserMigrationPreviewSummary {
+  total_matched: number
+  eligible_count: number
+  excluded_count: number
+  hard_excluded_count: number
+  soft_skipped_count: number
+  warning_user_count: number
+  incompatible_key_count: number
+  incompatible_key_user_count: number
+  passkey_only_count: number
+  custom_main_rate_user_count: number
+  uninvoiced_main_orders_total: number
+  total_pre_migration_balance: number
+  truncated: boolean
+  returned_count: number
+}
+
+export interface SubsiteUserMigrationPreviewResponse {
+  subsite_id: number
+  subsite_name: string
+  subsite_status: string
+  owner_user_id: number
+  owner_email?: string
+  source_type: SubsiteUserMigrationSourceType | string
+  custom_rate_policy: SubsiteUserMigrationRatePolicy | string
+  summary: SubsiteUserMigrationPreviewSummary
+  exclusion_buckets: Record<string, number>
+  incompatible_keys: SubsiteMigrationIncompatibleKeyDetail[]
+  group_rate_comparisons: SubsiteMigrationGroupRateComparison[]
+  candidates: SubsiteUserMigrationCandidate[]
+}
+
+export interface SubsiteUserMigrationBatch {
+  id: number
+  subsite_id: number
+  owner_user_id: number
+  actor_user_id: number
+  actor_email?: string
+  source_type: SubsiteUserMigrationSourceType | string
+  status: SubsiteUserMigrationBatchStatus | string
+  options: Record<string, unknown>
+  matched_count: number
+  migrated_count: number
+  skipped_count: number
+  rolled_back_count: number
+  idempotency_key: string
+  note: string
+  created_at: string
+  rolled_back_at?: string | null
+  rolled_back_by?: number | null
+}
+
+export interface SubsiteMigrationAppliedRate {
+  rate_multiplier: number
+  updated_at?: string
+}
+
+export interface SubsiteUserMigrationItem {
+  id: number
+  batch_id: number
+  subsite_id: number
+  user_id: number
+  user_email?: string
+  username?: string
+  status: SubsiteUserMigrationItemStatus | string
+  skip_reason?: string
+  pre_balance_snapshot: number
+  pre_total_recharged_snapshot: number
+  pre_user_group_rates: Record<string, number>
+  applied_subsite_group_rates: Record<string, number | SubsiteMigrationAppliedRate>
+  incompatible_keys: SubsiteMigrationIncompatibleKey[]
+  created_at: string
+  migrated_at?: string | null
+  rolled_back_at?: string | null
+}
+
+export interface SubsiteUserMigrationBatchDetail {
+  batch: SubsiteUserMigrationBatch
+  items: SubsiteUserMigrationItem[]
+  idempotent_replay?: boolean
+}
+
+export interface SubsiteUserMigrationRollbackBlockedUser {
+  user_id: number
+  user_email?: string
+  reasons: string[]
+}
+
+export interface SubsiteUserMigrationRollbackResponse {
+  batch: SubsiteUserMigrationBatch
+  rolled_back_user_ids: number[]
+  blocked_users: SubsiteUserMigrationRollbackBlockedUser[]
+}
+
+export async function previewSubsiteUserMigration(
+  subsiteId: number,
+  payload?: SubsiteUserMigrationFilterPayload,
+): Promise<SubsiteUserMigrationPreviewResponse> {
+  const { data } = await apiClient.post<SubsiteUserMigrationPreviewResponse>(
+    `/admin/subsites/${subsiteId}/user-migrations/preview`,
+    payload ?? {},
+  )
+  return data
+}
+
+export async function executeSubsiteUserMigration(
+  subsiteId: number,
+  payload: SubsiteUserMigrationExecutePayload,
+): Promise<SubsiteUserMigrationBatchDetail> {
+  const { data } = await apiClient.post<SubsiteUserMigrationBatchDetail>(
+    `/admin/subsites/${subsiteId}/user-migrations`,
+    payload,
+  )
+  return data
+}
+
+export async function listSubsiteUserMigrationBatches(
+  subsiteId: number,
+  params?: { page?: number; page_size?: number },
+): Promise<PaginatedResponse<SubsiteUserMigrationBatch>> {
+  const { data } = await apiClient.get<PaginatedResponse<SubsiteUserMigrationBatch>>(
+    `/admin/subsites/${subsiteId}/user-migrations`,
+    { params },
+  )
+  return data
+}
+
+export async function getSubsiteUserMigrationBatch(
+  subsiteId: number,
+  batchId: number,
+): Promise<SubsiteUserMigrationBatchDetail> {
+  const { data } = await apiClient.get<SubsiteUserMigrationBatchDetail>(
+    `/admin/subsites/${subsiteId}/user-migrations/${batchId}`,
+  )
+  return data
+}
+
+export async function rollbackSubsiteUserMigration(
+  subsiteId: number,
+  batchId: number,
+  payload: SubsiteUserMigrationRollbackPayload,
+): Promise<SubsiteUserMigrationRollbackResponse> {
+  const { data } = await apiClient.post<SubsiteUserMigrationRollbackResponse>(
+    `/admin/subsites/${subsiteId}/user-migrations/${batchId}/rollback`,
+    payload,
+  )
+  return data
+}
+
 export const subsitesAPI = {
   getConfig: getSubsiteConfig,
   updateConfig: updateSubsiteConfig,
@@ -617,6 +846,11 @@ export const subsitesAPI = {
   approveWithdrawal: approveAdminSubsiteWithdrawal,
   markWithdrawalPaid: markAdminSubsiteWithdrawalPaid,
   rejectWithdrawal: rejectAdminSubsiteWithdrawal,
+  previewUserMigration: previewSubsiteUserMigration,
+  executeUserMigration: executeSubsiteUserMigration,
+  listUserMigrationBatches: listSubsiteUserMigrationBatches,
+  getUserMigrationBatch: getSubsiteUserMigrationBatch,
+  rollbackUserMigration: rollbackSubsiteUserMigration,
 }
 
 export default subsitesAPI

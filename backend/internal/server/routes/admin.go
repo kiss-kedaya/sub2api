@@ -1146,6 +1146,11 @@ func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		subsites.DELETE("/:id/domains/:domain_id", h.Admin.Subsite.DeleteDomain)
 		subsites.GET("/:id/security", h.Admin.Subsite.GetSecurity)
 		subsites.POST("/:id/security/reset", h.Admin.Subsite.ResetSecurity)
+		subsites.POST("/:id/user-migrations/preview", h.Admin.Subsite.PreviewUserMigration)
+		subsites.POST("/:id/user-migrations", h.Admin.Subsite.ExecuteUserMigration)
+		subsites.GET("/:id/user-migrations", h.Admin.Subsite.ListUserMigrationBatches)
+		subsites.GET("/:id/user-migrations/:batch_id", h.Admin.Subsite.GetUserMigrationBatch)
+		subsites.POST("/:id/user-migrations/:batch_id/rollback", h.Admin.Subsite.RollbackUserMigration)
 	}
 }
 

@@ -237,6 +237,13 @@ func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOr
 	if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
 		return nil, 0, "", err
 	}
+	liveSubsiteID, err := loadLiveUserSubsiteIDForOrderTx(ctx, s.entClient, tx, req.UserID, user)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	if req.OrderType == payment.OrderTypeSubscription && liveSubsiteID != nil && *liveSubsiteID > 0 {
+		return nil, 0, "", infraerrors.NotFound("PLAN_NOT_AVAILABLE", "plan not found or not for sale")
+	}
 	tm := cfg.OrderTimeoutMin
 	if tm <= 0 {
 		tm = defaultOrderTimeoutMin
@@ -279,8 +286,8 @@ func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOr
 	if req.SrcURL != "" {
 		b.SetSrcURL(req.SrcURL)
 	}
-	if orderSubsiteID := resolvePaymentOrderSubsiteID(ctx, user); orderSubsiteID != nil {
-		b.SetSubsiteID(*orderSubsiteID)
+	if liveSubsiteID != nil && *liveSubsiteID > 0 {
+		b.SetSubsiteID(*liveSubsiteID)
 	}
 	if selectedInstanceID != "" {
 		b.SetProviderInstanceID(selectedInstanceID)
@@ -369,6 +376,53 @@ func lockPaymentOrderCreateForUser(ctx context.Context, client *dbent.Client, tx
 
 func paymentOrderCreateLockKey(userID int64) string {
 	return paymentOrderCreateLockNamespace + strconv.FormatInt(userID, 10)
+}
+
+// loadLiveUserSubsiteIDForOrderTx re-reads users.subsite_id inside the order-creation
+// or late-recovery transaction under FOR SHARE (on Postgres) so concurrent subsite user
+// migration or rollback (which locks users FOR UPDATE in ascending ID order) strictly
+// linearizes against order attribution with zero deadlock cycle.
+func loadLiveUserSubsiteIDForOrderTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User) (*int64, error) {
+	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR SHARE")
+}
+
+// loadLiveUserSubsiteIDForRedeemTx re-reads users.subsite_id inside a redeem transaction
+// under FOR NO KEY UPDATE (on Postgres) because the same transaction subsequently updates
+// users.balance; acquiring FOR NO KEY UPDATE upfront avoids a FOR SHARE -> FOR NO KEY UPDATE
+// lock-upgrade deadlock when two concurrent subsite balance redeems target the same user,
+// while still strictly serializing against migration/rollback's FOR UPDATE.
+func loadLiveUserSubsiteIDForRedeemTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User) (*int64, error) {
+	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR NO KEY UPDATE")
+}
+
+func loadLiveUserSubsiteIDWithLockTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User, pgLockClause string) (*int64, error) {
+	if client == nil || tx == nil || userID <= 0 {
+		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
+	}
+	query := "SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL"
+	if client.Driver().Dialect() == dialect.Postgres && pgLockClause != "" {
+		query += " " + pgLockClause
+	}
+	var rows entsql.Rows
+	if err := tx.Client().Driver().Query(ctx, query, []any{userID}, &rows); err != nil {
+		return nil, fmt.Errorf("load live user subsite_id for order: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read live user subsite_id for order: %w", err)
+		}
+		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
+	}
+	var subsiteID entsql.NullInt64
+	if err := rows.Scan(&subsiteID); err != nil {
+		return nil, fmt.Errorf("scan live user subsite_id for order: %w", err)
+	}
+	if subsiteID.Valid && subsiteID.Int64 > 0 {
+		id := subsiteID.Int64
+		return &id, nil
+	}
+	return nil, nil
 }
 
 func (s *PaymentService) checkPendingLimit(ctx context.Context, tx *dbent.Tx, userID int64, max int) error {

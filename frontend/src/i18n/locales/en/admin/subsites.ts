@@ -61,6 +61,7 @@ export default {
       create: 'Create Subsite',
       approve: 'Approve',
       policy: 'Edit',
+      migrateUsers: 'Migrate Invitees',
       domains: 'Domains',
       security: 'Security',
       suspend: 'Suspend',
@@ -112,6 +113,13 @@ export default {
       siteNameLabel: 'Site Name',
       siteNamePlaceholder: 'e.g. Partner AI',
       rebateModeLabel: 'Rebate Mode',
+      mainSiteAffPolicyLabel: 'Main-Site Affiliate Sign-Up Policy',
+      mainSiteAffPolicyHint: 'When set to Auto-Bind, new users signing up via the owner’s main-site affiliate link automatically join this subsite. Historical main-site users are unaffected.',
+      mainSiteAffPolicies: {
+        keep_main_site: 'Keep on Main Site (Default)',
+        auto_bind_subsite: 'Auto-Bind to Subsite'
+      },
+      autoBindBadge: 'Auto-Bind Aff',
       maxMarkupLabel: 'Max Markup Ratio',
       freezeDaysLabel: 'Freeze Days',
       save: 'Save',
@@ -496,6 +504,151 @@ export default {
         approveSuccess: 'Withdrawal approved and locked for manual payout',
         markPaidSuccess: 'Withdrawal marked as paid',
         rejectSuccess: 'Withdrawal rejected and commission refunded to subsite wallet'
+      }
+    },
+    migrationModal: {
+      title: 'Migrate Invited Users: {name}',
+      subtitle: 'Dry-run risk bucket checks before migrating main-site direct invitees into this subsite, with full audit ledger and guarded rollback.',
+      tabs: {
+        preview: 'Dry-Run & Migrate',
+        history: 'Ledger & Rollback'
+      },
+      inactiveSubsiteWarning: 'Subsite status is {status}. Read-only preview and rollback remain available, but execution requires Active status.',
+      filters: {
+        registeredAfter: 'Registered After (Optional)',
+        registeredBefore: 'Registered Before (Optional)',
+        customRatePolicy: 'Main-Site Custom Rate Policy',
+        ratePolicies: {
+          drop_to_subsite_l1: 'Use Subsite L1 Default Rates (Default)',
+          carry_over_clamped_to_floor: 'Carry Over Custom Rates (Clamped to Floor)'
+        },
+        limit: 'Batch Limit (Max 100)',
+        includeNegativeBalance: 'Include negative-balance users',
+        includeDownstreamInviters: 'Include users with main-site invitees',
+        skipIncompatibleKeyUsers: 'Skip users with incompatible API keys',
+        noteLabel: 'Migration Note (Optional)',
+        notePlaceholder: 'e.g. Initial direct-invitee migration wave',
+        runPreview: 'Run Preview'
+      },
+      summary: {
+        totalMatched: 'Matched',
+        eligible: 'Eligible',
+        excluded: 'Excluded / Skipped',
+        warningUsers: 'With Warnings',
+        incompatibleKeys: 'Incompatible Keys',
+        preMigrationBalance: 'Protected Pre-Migration Balance'
+      },
+      sections: {
+        exclusionBuckets: 'Exclusion & Skip Buckets',
+        incompatibleKeys: 'Incompatible API Keys (Must Re-bind Group After Migration)',
+        rateComparisons: 'Group Rate Comparison',
+        candidates: 'Candidate Users',
+        truncatedNotice: 'Candidates exceeded preview row cap; showing first {returned} of {total}.'
+      },
+      exclusionReasons: {
+        non_standard_role: 'Non-standard role',
+        owns_subsite: 'Owns a subsite',
+        already_in_subsite: 'Already in a subsite',
+        in_main_team: 'Active main-site team / pending invite',
+        has_active_subscription: 'Active main-site subscription',
+        has_frozen_balance: 'Has frozen balance',
+        has_inflight_order: 'In-flight payment order',
+        has_pending_refund_or_invoice: 'Pending refund / invoice / provisional credit',
+        negative_balance: 'Negative balance (not opted in)',
+        has_downstream_invitees: 'Has main-site invitees (not opted in)',
+        has_incompatible_api_keys: 'Has incompatible API keys (skip enabled)'
+      },
+      keyReasons: {
+        group_inactive: 'Group inactive / deleted',
+        group_not_distributable: 'Group not distributable',
+        group_not_enabled_on_subsite: 'Group not enabled on subsite'
+      },
+      warnings: {
+        incompatible_api_keys: 'Incompatible Keys',
+        passkey_only_no_totp: 'Passkey-Only (No TOTP)',
+        has_custom_main_rates: 'Custom Main Rates',
+        uninvoiced_main_orders: 'Uninvoiced Main Orders'
+      },
+      columns: {
+        user: 'User',
+        status: 'Result',
+        balance: 'Balance / Recharged',
+        warnings: 'Warnings / Exclusion',
+        apiKey: 'API Key',
+        group: 'Group',
+        reason: 'Reason',
+        mainRate: 'Main Rate',
+        subsiteRate: 'Subsite L1',
+        floorRate: 'Floor Rate',
+        affectedKeys: 'Affected Keys / Users',
+        batch: 'Batch',
+        counts: 'Counts',
+        actor: 'Actor / Note',
+        snapshot: 'Pre-Migration Snapshot',
+        appliedRates: 'Applied Rates'
+      },
+      badges: {
+        eligible: 'Eligible',
+        hardExcluded: 'Hard Excluded',
+        softSkipped: 'Skipped',
+        enabled: 'Enabled',
+        disabled: 'Disabled',
+        idempotentReplay: 'Idempotent Replay'
+      },
+      execute: {
+        button: 'Execute Migration (Up to {count})',
+        confirmTitle: 'Execute Batch User Migration?',
+        confirmMessage: 'Migrate up to {count} eligible direct invitees into "{name}" (max 100 per batch). Pre-migration balances are protected and auth caches are invalidated immediately.',
+        confirmButton: 'Confirm Migration',
+        successTitle: 'Migration Batch #{id} Completed',
+        successSummary: 'Matched {matched}, migrated {migrated}, skipped {skipped}.',
+        noEligible: 'No eligible users under current filters',
+        pendingAttemptTitle: 'Unconfirmed Migration Attempt Pending (Key: {key})',
+        pendingAttemptDesc: 'The previous submission ended with a network/timeout error. Retry with the exact same idempotency key to safely recover the original batch, or explicitly discard it before starting a new batch.',
+        retryPendingButton: 'Retry & Recover Original Batch',
+        discardPendingButton: 'Discard Pending Attempt'
+      },
+      history: {
+        empty: 'No migration batches recorded for this subsite yet.',
+        refresh: 'Refresh Ledger',
+        expandItems: 'Inspect Items',
+        collapseItems: 'Hide Items',
+        selectAllMigrated: 'Select All Rollbackable',
+        rollbackBatch: 'Rollback Batch',
+        rollbackSelected: 'Rollback Selected ({count})',
+        prevPage: 'Previous',
+        nextPage: 'Next',
+        batchStatuses: {
+          completed: 'Completed',
+          partially_rolled_back: 'Partially Rolled Back',
+          rolled_back: 'Rolled Back'
+        },
+        itemStatuses: {
+          migrated: 'Migrated',
+          skipped: 'Skipped',
+          rolled_back: 'Rolled Back'
+        }
+      },
+      rollback: {
+        title: 'Rollback Migration Batch #{id}',
+        scopeAll: 'Rollback all {count} currently migrated users in this batch.',
+        scopeSelected: 'Rollback the {count} selected user(s) in this batch.',
+        reasonLabel: 'Rollback Reason (Required)',
+        reasonPlaceholder: 'Explain why this migration is being rolled back (stored in audit logs)',
+        skipBlockedLabel: 'Automatically skip blocked users and rollback the rest',
+        reasonRequired: 'Please provide a rollback reason',
+        confirmButton: 'Confirm Rollback',
+        success: 'Rolled back {count} user(s) and invalidated auth caches',
+        blockedTitle: 'Rollback Blocked by Safety Guards ({count} user(s))',
+        blockedHint: 'These users hold subsite bonus balance, unsettled owner funding, in-flight subsite orders, or active subsite team memberships. Settle them first or enable "Skip blocked users".',
+        blockedReasons: {
+          user_not_in_subsite: 'User no longer belongs to this subsite',
+          membership_superseded: 'Membership was superseded by a later migration or rebinding',
+          has_subsite_bonus_balance: 'Remaining subsite bonus balance',
+          has_owner_net_funded: 'Unsettled owner net funding (transfer/redeem)',
+          has_inflight_subsite_order: 'In-flight subsite payment order',
+          in_subsite_team: 'Active subsite team membership/ownership'
+        }
       }
     }
   }
