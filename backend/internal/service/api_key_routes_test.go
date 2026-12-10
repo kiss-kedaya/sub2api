@@ -308,7 +308,7 @@ func TestUpstreamPlatformForModel_DoesNotGuessFromModelName(t *testing.T) {
 			},
 		},
 	}
-	key := &APIKey{GroupID: &openaiID, Group: &Group{ID: openaiID, Platform: PlatformOpenAI}}
+	key := &APIKey{GroupID: &openaiID, Group: &Group{ID: openaiID, Platform: PlatformOpenAI, Status: StatusActive}}
 
 	platform, ok := svc.UpstreamPlatformForModel(context.Background(), key, "grok-imagine-video-1.5")
 	require.False(t, ok)
@@ -334,7 +334,7 @@ func TestUpstreamPlatformForModel_GeminiGroupOpenAIAccount(t *testing.T) {
 			},
 		},
 	}
-	key := &APIKey{GroupID: &geminiID, Group: &Group{ID: geminiID, Platform: PlatformGemini}}
+	key := &APIKey{GroupID: &geminiID, Group: &Group{ID: geminiID, Platform: PlatformGemini, Status: StatusActive}}
 
 	platform, ok := svc.UpstreamPlatformForModel(context.Background(), key, "gemini-3.8-flash")
 	require.True(t, ok)
@@ -398,7 +398,7 @@ func TestUpstreamPlatformForModel_OpenAIGroupGeminiMapping(t *testing.T) {
 			},
 		},
 	}
-	key := &APIKey{GroupID: &openaiID, Group: &Group{ID: openaiID, Platform: PlatformOpenAI}}
+	key := &APIKey{GroupID: &openaiID, Group: &Group{ID: openaiID, Platform: PlatformOpenAI, Status: StatusActive}}
 
 	platform, ok := svc.UpstreamPlatformForModel(context.Background(), key, "gemini-3.8-flash")
 	require.True(t, ok)

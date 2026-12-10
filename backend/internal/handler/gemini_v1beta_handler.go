@@ -67,6 +67,9 @@ func (h *GatewayHandler) selectGeminiStudioAccount(ctx context.Context, apiKey *
 	sawAntigravity := false
 	for _, id := range geminiStudioGroupIDs(apiKey) {
 		gid := id
+		if grp := h.groupForModelsList(ctx, apiKey, gid); !h.isCandidateGroupAuthorizedForListing(ctx, apiKey, gid, grp) {
+			continue
+		}
 		account, err := h.geminiCompatService.SelectAccountForAIStudioEndpoints(ctx, &gid)
 		if err == nil {
 			return account, nil
@@ -128,10 +131,16 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		return filtered
 	}
 
-	studioGroupIDs := geminiStudioGroupIDs(apiKey)
-	perGroupPolicies := make(map[int64]*service.Group, len(studioGroupIDs))
-	for _, groupID := range studioGroupIDs {
-		perGroupPolicies[groupID] = h.groupForModelsList(c.Request.Context(), apiKey, groupID)
+	rawStudioGroupIDs := geminiStudioGroupIDs(apiKey)
+	studioGroupIDs := make([]int64, 0, len(rawStudioGroupIDs))
+	perGroupPolicies := make(map[int64]*service.Group, len(rawStudioGroupIDs))
+	for _, groupID := range rawStudioGroupIDs {
+		grp := h.groupForModelsList(c.Request.Context(), apiKey, groupID)
+		if !h.isCandidateGroupAuthorizedForListing(c.Request.Context(), apiKey, groupID, grp) {
+			continue
+		}
+		studioGroupIDs = append(studioGroupIDs, groupID)
+		perGroupPolicies[groupID] = grp
 	}
 
 	agModels := make([]gemini.Model, 0)

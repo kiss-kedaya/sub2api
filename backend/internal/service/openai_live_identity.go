@@ -30,7 +30,7 @@ func cloneLiveAPIKey(key *APIKey) *APIKey {
 func liveRouteGroupAllowed(key *APIKey) bool {
 	return key != nil && key.GroupID != nil && key.Group != nil &&
 		key.Group.ID == *key.GroupID && IsGroupContextValid(key.Group) &&
-		key.Group.IsActive() && key.Group.AllowLive &&
+		key.Group.IsActiveForSubsiteID(key.EffectiveSubsiteID()) && key.Group.AllowLive &&
 		(key.Group.Platform == PlatformOpenAI || key.Group.Platform == PlatformComposite)
 }
 

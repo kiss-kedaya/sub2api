@@ -269,6 +269,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	}
 	out := &AdminGroup{
 		Group:                           groupFromServiceBase(g),
+		SubsiteOnly:                     g.SubsiteOnly,
 		FallbackGroupID:                 g.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: g.FallbackGroupIDOnInvalidRequest,
 		RequireOAuthOnly:                g.RequireOAuthOnly,

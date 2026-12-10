@@ -53,6 +53,10 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Billing information is unavailable")
 		return
 	}
+	if !apiKey.Group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) && (apiKey.Group.Status != "" || apiKey.Group.SubsiteOnly) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "API Key 所属分组已停用")
+		return
+	}
 
 	resolvedRate, ok := h.resolveKeyBillingRate(c, apiKey)
 	if !ok {

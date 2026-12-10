@@ -178,6 +178,8 @@ const (
 	FieldProfitSafetyBuffer = "profit_safety_buffer"
 	// FieldSubsiteDistributable holds the string denoting the subsite_distributable field in the database.
 	FieldSubsiteDistributable = "subsite_distributable"
+	// FieldSubsiteOnly holds the string denoting the subsite_only field in the database.
+	FieldSubsiteOnly = "subsite_only"
 	// FieldSubsiteMinRateMultiplier holds the string denoting the subsite_min_rate_multiplier field in the database.
 	FieldSubsiteMinRateMultiplier = "subsite_min_rate_multiplier"
 	// FieldSubsiteID holds the string denoting the subsite_id field in the database.
@@ -340,6 +342,7 @@ var Columns = []string{
 	FieldProfitMinMargin,
 	FieldProfitSafetyBuffer,
 	FieldSubsiteDistributable,
+	FieldSubsiteOnly,
 	FieldSubsiteMinRateMultiplier,
 	FieldSubsiteID,
 	FieldSelfOperatedFundingMode,
@@ -512,6 +515,8 @@ var (
 	DefaultProfitSafetyBuffer float64
 	// DefaultSubsiteDistributable holds the default value on creation for the "subsite_distributable" field.
 	DefaultSubsiteDistributable bool
+	// DefaultSubsiteOnly holds the default value on creation for the "subsite_only" field.
+	DefaultSubsiteOnly bool
 	// SelfOperatedFundingModeValidator is a validator for the "self_operated_funding_mode" field. It is called by the builders before save.
 	SelfOperatedFundingModeValidator func(string) error
 )
@@ -887,6 +892,11 @@ func ByProfitSafetyBuffer(opts ...sql.OrderTermOption) OrderOption {
 // BySubsiteDistributable orders the results by the subsite_distributable field.
 func BySubsiteDistributable(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSubsiteDistributable, opts...).ToFunc()
+}
+
+// BySubsiteOnly orders the results by the subsite_only field.
+func BySubsiteOnly(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteOnly, opts...).ToFunc()
 }
 
 // BySubsiteMinRateMultiplier orders the results by the subsite_min_rate_multiplier field.

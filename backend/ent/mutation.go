@@ -23466,6 +23466,7 @@ type GroupMutation struct {
 	profit_safety_buffer                    *float64
 	addprofit_safety_buffer                 *float64
 	subsite_distributable                   *bool
+	subsite_only                            *bool
 	subsite_min_rate_multiplier             *float64
 	addsubsite_min_rate_multiplier          *float64
 	subsite_id                              *int64
@@ -27613,6 +27614,42 @@ func (m *GroupMutation) ResetSubsiteDistributable() {
 	m.subsite_distributable = nil
 }
 
+// SetSubsiteOnly sets the "subsite_only" field.
+func (m *GroupMutation) SetSubsiteOnly(b bool) {
+	m.subsite_only = &b
+}
+
+// SubsiteOnly returns the value of the "subsite_only" field in the mutation.
+func (m *GroupMutation) SubsiteOnly() (r bool, exists bool) {
+	v := m.subsite_only
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteOnly returns the old "subsite_only" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldSubsiteOnly(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteOnly is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteOnly requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteOnly: %w", err)
+	}
+	return oldValue.SubsiteOnly, nil
+}
+
+// ResetSubsiteOnly resets all changes to the "subsite_only" field.
+func (m *GroupMutation) ResetSubsiteOnly() {
+	m.subsite_only = nil
+}
+
 // SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
 func (m *GroupMutation) SetSubsiteMinRateMultiplier(f float64) {
 	m.subsite_min_rate_multiplier = &f
@@ -28160,7 +28197,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 84)
+	fields := make([]string, 0, 85)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -28404,6 +28441,9 @@ func (m *GroupMutation) Fields() []string {
 	if m.subsite_distributable != nil {
 		fields = append(fields, group.FieldSubsiteDistributable)
 	}
+	if m.subsite_only != nil {
+		fields = append(fields, group.FieldSubsiteOnly)
+	}
 	if m.subsite_min_rate_multiplier != nil {
 		fields = append(fields, group.FieldSubsiteMinRateMultiplier)
 	}
@@ -28583,6 +28623,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.ProfitSafetyBuffer()
 	case group.FieldSubsiteDistributable:
 		return m.SubsiteDistributable()
+	case group.FieldSubsiteOnly:
+		return m.SubsiteOnly()
 	case group.FieldSubsiteMinRateMultiplier:
 		return m.SubsiteMinRateMultiplier()
 	case group.FieldSubsiteID:
@@ -28760,6 +28802,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldProfitSafetyBuffer(ctx)
 	case group.FieldSubsiteDistributable:
 		return m.OldSubsiteDistributable(ctx)
+	case group.FieldSubsiteOnly:
+		return m.OldSubsiteOnly(ctx)
 	case group.FieldSubsiteMinRateMultiplier:
 		return m.OldSubsiteMinRateMultiplier(ctx)
 	case group.FieldSubsiteID:
@@ -29341,6 +29385,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSubsiteDistributable(v)
+		return nil
+	case group.FieldSubsiteOnly:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteOnly(v)
 		return nil
 	case group.FieldSubsiteMinRateMultiplier:
 		v, ok := value.(float64)
@@ -30272,6 +30323,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldSubsiteDistributable:
 		m.ResetSubsiteDistributable()
+		return nil
+	case group.FieldSubsiteOnly:
+		m.ResetSubsiteOnly()
 		return nil
 	case group.FieldSubsiteMinRateMultiplier:
 		m.ResetSubsiteMinRateMultiplier()

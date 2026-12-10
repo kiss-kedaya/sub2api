@@ -572,6 +572,15 @@ func (h *ModelPlazaHandler) assemblePlazaResponse(
 		} else {
 			description = ""
 		}
+	} else {
+		filtered := make([]service.PlazaGroup, 0, len(visible))
+		for i := range visible {
+			if (visible[i].SubsiteID != nil && *visible[i].SubsiteID > 0) || visible[i].SubsiteOnly {
+				continue
+			}
+			filtered = append(filtered, visible[i])
+		}
+		visible = filtered
 	}
 
 	out := make([]modelPlazaGroup, 0, len(visible))

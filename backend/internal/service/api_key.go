@@ -158,6 +158,24 @@ func (k *APIKey) IsActive() bool {
 	return k.Status == StatusActive
 }
 
+// EffectiveSubsiteID returns the authoritative subsite ID for this API key's
+// caller (Team.SubsiteID for team keys, else User.SubsiteID). Nil means main-site.
+func (k *APIKey) EffectiveSubsiteID() *int64 {
+	if k == nil {
+		return nil
+	}
+	if k.TeamID != nil && *k.TeamID > 0 {
+		if k.Team != nil && k.Team.SubsiteID != nil && *k.Team.SubsiteID > 0 {
+			return k.Team.SubsiteID
+		}
+		return nil
+	}
+	if k.User != nil && k.User.SubsiteID != nil && *k.User.SubsiteID > 0 {
+		return k.User.SubsiteID
+	}
+	return nil
+}
+
 // DisplayPrefix 返回可对外展示的前缀：优先用落库的 key_prefix；内存里只有
 // 明文时（创建 / 轮换回执）退化为临时截取。库里没有明文之后，这是列表、
 // 后台视图、渠道日志展示「这是哪把 key」的唯一来源。

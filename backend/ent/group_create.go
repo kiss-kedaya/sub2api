@@ -1116,6 +1116,20 @@ func (_c *GroupCreate) SetNillableSubsiteDistributable(v *bool) *GroupCreate {
 	return _c
 }
 
+// SetSubsiteOnly sets the "subsite_only" field.
+func (_c *GroupCreate) SetSubsiteOnly(v bool) *GroupCreate {
+	_c.mutation.SetSubsiteOnly(v)
+	return _c
+}
+
+// SetNillableSubsiteOnly sets the "subsite_only" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteOnly(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteOnly(*v)
+	}
+	return _c
+}
+
 // SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
 func (_c *GroupCreate) SetSubsiteMinRateMultiplier(v float64) *GroupCreate {
 	_c.mutation.SetSubsiteMinRateMultiplier(v)
@@ -1495,6 +1509,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultSubsiteDistributable
 		_c.mutation.SetSubsiteDistributable(v)
 	}
+	if _, ok := _c.mutation.SubsiteOnly(); !ok {
+		v := group.DefaultSubsiteOnly
+		_c.mutation.SetSubsiteOnly(v)
+	}
 	return nil
 }
 
@@ -1745,6 +1763,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
 		return &ValidationError{Name: "subsite_distributable", err: errors.New(`ent: missing required field "Group.subsite_distributable"`)}
+	}
+	if _, ok := _c.mutation.SubsiteOnly(); !ok {
+		return &ValidationError{Name: "subsite_only", err: errors.New(`ent: missing required field "Group.subsite_only"`)}
 	}
 	if v, ok := _c.mutation.SelfOperatedFundingMode(); ok {
 		if err := group.SelfOperatedFundingModeValidator(v); err != nil {
@@ -2101,6 +2122,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.SubsiteDistributable(); ok {
 		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
 		_node.SubsiteDistributable = value
+	}
+	if value, ok := _c.mutation.SubsiteOnly(); ok {
+		_spec.SetField(group.FieldSubsiteOnly, field.TypeBool, value)
+		_node.SubsiteOnly = value
 	}
 	if value, ok := _c.mutation.SubsiteMinRateMultiplier(); ok {
 		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)
@@ -3581,6 +3606,18 @@ func (u *GroupUpsert) SetSubsiteDistributable(v bool) *GroupUpsert {
 // UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateSubsiteDistributable() *GroupUpsert {
 	u.SetExcluded(group.FieldSubsiteDistributable)
+	return u
+}
+
+// SetSubsiteOnly sets the "subsite_only" field.
+func (u *GroupUpsert) SetSubsiteOnly(v bool) *GroupUpsert {
+	u.Set(group.FieldSubsiteOnly, v)
+	return u
+}
+
+// UpdateSubsiteOnly sets the "subsite_only" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteOnly() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteOnly)
 	return u
 }
 
@@ -5228,6 +5265,20 @@ func (u *GroupUpsertOne) SetSubsiteDistributable(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateSubsiteDistributable() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteOnly sets the "subsite_only" field.
+func (u *GroupUpsertOne) SetSubsiteOnly(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteOnly(v)
+	})
+}
+
+// UpdateSubsiteOnly sets the "subsite_only" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteOnly() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteOnly()
 	})
 }
 
@@ -7052,6 +7103,20 @@ func (u *GroupUpsertBulk) SetSubsiteDistributable(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateSubsiteDistributable() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteOnly sets the "subsite_only" field.
+func (u *GroupUpsertBulk) SetSubsiteOnly(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteOnly(v)
+	})
+}
+
+// UpdateSubsiteOnly sets the "subsite_only" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteOnly() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteOnly()
 	})
 }
 

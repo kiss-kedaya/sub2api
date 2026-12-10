@@ -117,7 +117,7 @@ func planRouteGroups(ctx context.Context, deps routeGroupDeps, apiKey *APIKey, g
 		}
 	}
 
-	cost := routeCostTerms(groupIDs, groups, rates, model)
+	cost := routeCostTerms(groupIDs, groups, rates, model, apiKey.EffectiveSubsiteID())
 	scores := make(map[int64]float64, len(groupIDs))
 	last := float64(len(groupIDs) - 1)
 	for i, id := range groupIDs {
@@ -143,6 +143,9 @@ func planRouteGroups(ctx context.Context, deps routeGroupDeps, apiKey *APIKey, g
 	}
 	bound := plan.readBinding(ctx)
 	if bound <= 0 || !containsGroupID(groupIDs, bound) || routeBoundGroupFailing(deps.quality, bound, model) {
+		return plan
+	}
+	if boundGroup := groups[bound]; boundGroup != nil && !boundGroup.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
 		return plan
 	}
 	plan.Bound = bound
@@ -198,22 +201,26 @@ func routeQualityTerms(q GroupRouteQuality, known bool) (success, cache, ttft fl
 // about what this request would cost: a complete, active, token-priced group that
 // is allowed to serve the model. Subscription groups are paid for up front and an
 // incomplete group has no trustworthy multiplier, so both stay neutral.
-func routeGroupComparableByRate(group *Group, model string) bool {
-	return group != nil && group.Hydrated && group.IsActive() && !group.IsSubscriptionType() &&
+func routeGroupComparableByRate(group *Group, model string, userSubsiteID *int64) bool {
+	return group != nil && group.Hydrated && group.IsActiveForSubsiteID(userSubsiteID) && !group.IsSubscriptionType() &&
 		groupAllowsRequestedModel(group, model)
 }
 
 // routeCostTerms scores price: the cheapest comparable group gets 1 and a group that
 // costs k times as much gets 1/k; a free group gets 1. With fewer than two
 // comparable groups there is nothing to compare and everyone stays neutral.
-func routeCostTerms(groupIDs []int64, groups map[int64]*Group, rates map[int64]float64, model string) map[int64]float64 {
+func routeCostTerms(groupIDs []int64, groups map[int64]*Group, rates map[int64]float64, model string, userSubsiteIDs ...*int64) map[int64]float64 {
+	var userSubsiteID *int64
+	if len(userSubsiteIDs) > 0 {
+		userSubsiteID = userSubsiteIDs[0]
+	}
 	terms := make(map[int64]float64, len(groupIDs))
 	comparable := 0
 	minRate := math.Inf(1)
 	for _, id := range groupIDs {
 		terms[id] = groupRouteQualityNeutralScore
 		rate, ok := rates[id]
-		if !ok || !routeGroupComparableByRate(groups[id], model) {
+		if !ok || !routeGroupComparableByRate(groups[id], model, userSubsiteID) {
 			continue
 		}
 		comparable++
@@ -226,7 +233,7 @@ func routeCostTerms(groupIDs []int64, groups map[int64]*Group, rates map[int64]f
 	}
 	for _, id := range groupIDs {
 		rate, ok := rates[id]
-		if !ok || !routeGroupComparableByRate(groups[id], model) {
+		if !ok || !routeGroupComparableByRate(groups[id], model, userSubsiteID) {
 			continue
 		}
 		if rate <= 0 || math.IsInf(minRate, 1) {

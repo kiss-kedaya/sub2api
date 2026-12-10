@@ -147,8 +147,12 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 		// 请求头覆写变量（{{user_id}} 等）的取值来源，与 APIKeyAuth 保持一致。
-		c.Request = c.Request.WithContext(service.WithHeaderOverrideRequestScope(
-			c.Request.Context(), apiKey.User.ID, apiKey.ID, apiKey.GroupID))
+		baseCtx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		baseCtx = service.WithHeaderOverrideRequestScope(baseCtx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
+		if subID := apiKey.EffectiveSubsiteID(); subID != nil && *subID > 0 {
+			baseCtx = context.WithValue(baseCtx, ctxkey.CallerSubsiteID, *subID)
+		}
+		c.Request = c.Request.WithContext(baseCtx)
 		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
 			if apiKey.Team == nil || !apiKey.Team.IsActive() {
 				abortWithGoogleError(c, http.StatusForbidden, "Team is disabled or unavailable")

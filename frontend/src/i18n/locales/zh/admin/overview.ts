@@ -992,6 +992,10 @@ export default {
         rateMultiplier: '费率倍数',
         status: '状态',
         exclusive: '专属分组',
+        subsiteOnly: '仅限分站对接使用',
+        subsiteOnlyHint: '开启后，主站用户、匿名模型广场及主站 API Key 均不可见/不可用（效果等同已下架停用）；开启分站分销后，分站仍可正常对接使用。',
+        subsiteOnlyActive: '仅分站可用（主站隐藏停用）',
+        subsiteOnlyInactive: '主站与分站按常规权限可见',
         nameLabel: '分组名称',
         namePlaceholder: '请输入分组名称',
         descriptionLabel: '描述',
@@ -1048,6 +1052,7 @@ export default {
         no: '否'
       },
       exclusive: '专属',
+      subsiteOnly: '仅限分站',
       exclusiveHint: '专属分组，可以手动指定给特定用户',
       exclusiveTooltip: {
         title: '什么是专属分组？',

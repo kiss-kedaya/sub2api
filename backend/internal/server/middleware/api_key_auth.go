@@ -241,6 +241,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			}
 			c.Set(string(ContextKeyTeamID), *apiKey.TeamID)
 		}
+		if subID := apiKey.EffectiveSubsiteID(); subID != nil && *subID > 0 {
+			ctx = context.WithValue(ctx, ctxkey.CallerSubsiteID, *subID)
+		}
 		c.Request = c.Request.WithContext(ctx)
 		// /v1/sub2api/billing and the key self-service endpoints (key, groups, usage, account): authentication only.
 		keySelfServiceRequest := isKeySelfServicePath(c.Request.URL.Path)
@@ -691,7 +694,7 @@ func validateAPIKeyGroupAvailable(apiKey *service.APIKey) (string, string, bool)
 	if group == nil || strings.EqualFold(group.Status, "deleted") {
 		return "GROUP_DELETED", "API Key 所属分组已删除", false
 	}
-	if !group.IsActive() {
+	if !group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
 		return "GROUP_DISABLED", "API Key 所属分组已停用", false
 	}
 	return "", "", true

@@ -163,10 +163,22 @@
           @sort="handleSort"
           @update:selected-keys="handleSelectionChange"
         >
-          <template #cell-name="{ value }">
-            <span class="block max-w-[220px] truncate font-medium text-highlighted" :title="value">{{
-              value
-            }}</span>
+          <template #cell-name="{ value, row }">
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span class="block max-w-[220px] truncate font-medium text-highlighted" :title="value">{{
+                value
+              }}</span>
+              <UBadge
+                v-if="row.subsite_only"
+                color="warning"
+                variant="subtle"
+                size="xs"
+                class="shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4"
+                data-testid="group-subsite-only-badge"
+              >
+                {{ t("admin.groups.subsiteOnly") }}
+              </UBadge>
+            </div>
           </template>
 
           <template #cell-id="{ value }">
@@ -516,6 +528,20 @@
                     </GroupFieldHelp></span>
                 </template>
                 <Toggle v-model="createForm.is_exclusive" />
+              </UFormField>
+            </div>
+            <div v-if="createForm.subscription_type !== 'subscription'">
+              <UFormField
+                :description="createForm.subsite_only
+                  ? t('admin.groups.form.subsiteOnlyActive')
+                  : t('admin.groups.form.subsiteOnlyInactive')"
+                class="flex items-center justify-between gap-4"
+                :ui="{ container: 'mt-0 shrink-0' }"
+              >
+                <template #label>
+                  <span class="inline-flex items-center gap-1">{{ t("admin.groups.form.subsiteOnly") }} <GroupFieldHelp :label="t('admin.groups.form.subsiteOnly')" :title="t('admin.groups.form.subsiteOnly')" :text="t('admin.groups.form.subsiteOnlyHint')" /></span>
+                </template>
+                <Toggle v-model="createForm.subsite_only" data-testid="create-subsite-only-toggle" />
               </UFormField>
             </div>
             <!-- Subscription Configuration -->
@@ -2005,6 +2031,20 @@
                     </GroupFieldHelp></span>
                 </template>
                 <Toggle v-model="editForm.is_exclusive" />
+              </UFormField>
+            </div>
+            <div v-if="editForm.subscription_type !== 'subscription' && !editingGroup?.is_self_operated">
+              <UFormField
+                :description="editForm.subsite_only
+                  ? t('admin.groups.form.subsiteOnlyActive')
+                  : t('admin.groups.form.subsiteOnlyInactive')"
+                class="flex items-center justify-between gap-4"
+                :ui="{ container: 'mt-0 shrink-0' }"
+              >
+                <template #label>
+                  <span class="inline-flex items-center gap-1">{{ t("admin.groups.form.subsiteOnly") }} <GroupFieldHelp :label="t('admin.groups.form.subsiteOnly')" :title="t('admin.groups.form.subsiteOnly')" :text="t('admin.groups.form.subsiteOnlyHint')" /></span>
+                </template>
+                <Toggle v-model="editForm.subsite_only" data-testid="edit-subsite-only-toggle" />
               </UFormField>
             </div>
             <!-- Subscription Configuration -->
@@ -4674,6 +4714,7 @@ const createForm = reactive({
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
   is_exclusive: false,
+  subsite_only: false,
   subscription_type: "standard" as SubscriptionType,
   daily_reset_mode: "calendar" as DailyResetMode,
   daily_limit_usd: null as number | null,
@@ -5186,6 +5227,7 @@ const editForm = reactive({
   platform: "anthropic" as GroupPlatform,
   rate_multiplier: 1.0,
   is_exclusive: false,
+  subsite_only: false,
   status: "active" as "active" | "inactive",
   subscription_type: "standard" as SubscriptionType,
   daily_reset_mode: "calendar" as DailyResetMode,
@@ -5773,6 +5815,7 @@ const closeCreateModal = () => {
   createForm.platform = "anthropic";
   createForm.rate_multiplier = 1.0;
   createForm.is_exclusive = false;
+  createForm.subsite_only = false;
   createForm.subscription_type = "standard";
   createForm.daily_reset_mode = "calendar";
   createForm.daily_limit_usd = null;
@@ -5983,6 +6026,9 @@ const handleCreateGroup = async () => {
     // 构建请求数据，包含模型路由配置
     const requestData = {
       ...createGroupForm,
+      subsite_only:
+        createForm.subscription_type !== "subscription" &&
+        Boolean(createForm.subsite_only),
       force_openai_fast: normalizeGroupOpenAIFast(
         createForm.platform,
         createForm.force_openai_fast,
@@ -6154,6 +6200,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.platform = group.platform;
   editForm.rate_multiplier = group.rate_multiplier;
   editForm.is_exclusive = group.is_exclusive;
+  editForm.subsite_only = Boolean(group.subsite_only);
   editForm.status = group.status;
   editForm.subscription_type = group.subscription_type || "standard";
   editForm.daily_reset_mode =
@@ -6323,6 +6370,7 @@ const closeEditModal = () => {
   editReasoningEffortPolicyRef.value?.resetValidation();
   editModelRoutingRules.value = [];
   editForm.copy_accounts_from_group_ids = [];
+  editForm.subsite_only = false;
   editForm.peak_rate_enabled = false;
   editForm.daily_reset_mode = "calendar";
   editForm.peak_start = "";
@@ -6414,6 +6462,10 @@ const handleUpdateGroup = async () => {
     // 转换 fallback_group_id: null -> 0 (后端使用 0 表示清除)
     const payload = {
       ...editForm,
+      subsite_only:
+        editForm.subscription_type !== "subscription" &&
+        !editingGroup.value?.is_self_operated &&
+        Boolean(editForm.subsite_only),
       force_openai_fast: normalizeGroupOpenAIFast(
         editForm.platform,
         editForm.force_openai_fast,
@@ -7012,6 +7064,7 @@ watch(
   (newVal) => {
     if (newVal === "subscription") {
       createForm.is_exclusive = true;
+      createForm.subsite_only = false;
       createForm.fallback_group_id_on_invalid_request = null;
     } else {
       createForm.daily_reset_mode = "calendar";

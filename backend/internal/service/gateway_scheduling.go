@@ -950,6 +950,14 @@ func (s *GatewayService) GroupPolicyForRequest(ctx context.Context, groupID int6
 	return s.schedulingGroupForRequest(ctx, &groupID)
 }
 
+// HasGroupPolicySource reports whether the gateway service is wired with a group
+// policy source (scheduler snapshot or group repository). When true, a nil result
+// from GroupPolicyForRequest indicates an unresolved/failed lookup rather than an
+// unwired test harness.
+func (s *GatewayService) HasGroupPolicySource() bool {
+	return s != nil && (s.schedulerSnapshot != nil || s.groupRepo != nil)
+}
+
 func (s *GatewayService) schedulingGroupForRequest(ctx context.Context, groupID *int64) *Group {
 	if groupID == nil || *groupID <= 0 {
 		return nil
@@ -1069,6 +1077,23 @@ func (s *GatewayService) routingAccountIDsForRequest(ctx context.Context, groupI
 	return ids
 }
 
+func callerSubsiteIDFromContext(ctx context.Context) *int64 {
+	if ctx == nil {
+		return nil
+	}
+	if id, ok := ctx.Value(ctxkey.CallerSubsiteID).(int64); ok && id > 0 {
+		return &id
+	}
+	if id, ok := ctx.Value(ctxkey.TeamSubsiteID).(int64); ok && id > 0 {
+		return &id
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && tenant.ID > 0 {
+		id := tenant.ID
+		return &id
+	}
+	return nil
+}
+
 func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64) (*Group, *int64, error) {
 	if err := CheckSecurityPenaltySchedulingGroup(ctx, groupID); err != nil {
 		return nil, nil, err
@@ -1079,6 +1104,11 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 
 	currentID := *groupID
 	visited := map[int64]struct{}{}
+	callerSubsiteID := callerSubsiteIDFromContext(ctx)
+	var callerUserID int64
+	if uid, ok := ctx.Value(ctxkey.UserID).(int64); ok && uid > 0 {
+		callerUserID = uid
+	}
 	for {
 		if err := CheckSecurityPenaltySchedulingGroup(ctx, &currentID); err != nil {
 			return nil, nil, err
@@ -1086,11 +1116,24 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 		if _, seen := visited[currentID]; seen {
 			return nil, nil, fmt.Errorf("fallback group cycle detected")
 		}
+		isOrigin := len(visited) == 0
 		visited[currentID] = struct{}{}
 
 		group, err := s.resolveGroupByID(ctx, currentID)
 		if err != nil {
 			return nil, nil, err
+		}
+		if !isOrigin && group.IsSubsiteOnly() {
+			if callerSubsiteID == nil || *callerSubsiteID <= 0 {
+				// Main-site callers must never fall back into a subsite_only group.
+				return nil, nil, ErrClaudeCodeOnly
+			}
+			if s.subsiteService != nil && !group.IsSubscriptionType() {
+				checkUser := &User{ID: callerUserID, SubsiteID: callerSubsiteID}
+				if !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, checkUser, group) {
+					return nil, nil, ErrClaudeCodeOnly
+				}
+			}
 		}
 
 		if !group.ClaudeCodeOnly || IsClaudeCodeClient(ctx) {

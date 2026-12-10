@@ -232,7 +232,7 @@ func (h *GatewayHandler) keyInfoGroups(ctx context.Context, apiKey *service.APIK
 	} else if apiKey.User != nil {
 		subsiteID = apiKey.User.SubsiteID
 	}
-	for i, id := range ids {
+	for _, id := range ids {
 		var g *service.Group
 		if apiKey.Group != nil && apiKey.Group.ID == id {
 			g = apiKey.Group
@@ -242,11 +242,17 @@ func (h *GatewayHandler) keyInfoGroups(ctx context.Context, apiKey *service.APIK
 		if g == nil {
 			continue
 		}
+		// Never expose subsite-only secondary groups to main-site callers.
+		if g.SubsiteOnly && (subsiteID == nil || *subsiteID <= 0) {
+			if len(ids) > 1 {
+				continue
+			}
+		}
 		name := g.Name
 		if subsiteSvc != nil && (subsiteID != nil || (!isTeam && apiKey.User == nil)) {
 			name = subsiteSvc.GroupDisplayNameForUser(ctx, projUserID, subsiteID, g.ID, name)
 		}
-		out = append(out, keyInfoGroupRef{ID: g.ID, Name: name, Platform: g.Platform, Status: g.Status, Primary: i == 0})
+		out = append(out, keyInfoGroupRef{ID: g.ID, Name: name, Platform: g.Platform, Status: g.EffectiveStatusForSubsiteID(subsiteID), Primary: len(out) == 0})
 	}
 	return out
 }
@@ -365,8 +371,12 @@ func (h *GatewayHandler) KeyGroups(c *gin.Context) {
 	now := timezone.Now()
 	out := make([]keyInfoGroup, 0, len(available)+1)
 	seen := make(map[int64]bool, len(available)+1)
+	callerSubsiteID := apiKey.EffectiveSubsiteID()
 	appendGroup := func(g *service.Group) {
 		if g == nil || seen[g.ID] {
+			return
+		}
+		if g.SubsiteOnly && (callerSubsiteID == nil || *callerSubsiteID <= 0) {
 			return
 		}
 		seen[g.ID] = true

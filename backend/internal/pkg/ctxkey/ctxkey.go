@@ -78,6 +78,10 @@ const (
 	// TeamSubsiteID 认证后的团队所属分站 ID（仅分站团队 API Key 有值），由 API Key 认证中间件设置。
 	TeamSubsiteID Key = "ctx_team_subsite_id"
 
+	// CallerSubsiteID 认证后的调用方有效分站 ID（团队 Key 取 Team.SubsiteID，个人 Key 取 User.SubsiteID）。
+	// 供 service 层分组降级等策略判断调用方是否归属分站，避免主站请求误落入 subsite_only 分组。
+	CallerSubsiteID Key = "ctx_caller_subsite_id"
+
 	// IsMaxTokensOneHaikuRequest 标识当前请求是否为 max_tokens=1 + haiku 模型的探测请求
 	// 用于 ClaudeCodeOnly 验证绕过（绕过 system prompt 检查，但仍需验证 User-Agent）
 	IsMaxTokensOneHaikuRequest Key = "ctx_is_max_tokens_one_haiku"

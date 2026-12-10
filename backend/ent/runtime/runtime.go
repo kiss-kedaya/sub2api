@@ -1295,8 +1295,12 @@ func init() {
 	groupDescSubsiteDistributable := groupFields[77].Descriptor()
 	// group.DefaultSubsiteDistributable holds the default value on creation for the subsite_distributable field.
 	group.DefaultSubsiteDistributable = groupDescSubsiteDistributable.Default.(bool)
+	// groupDescSubsiteOnly is the schema descriptor for subsite_only field.
+	groupDescSubsiteOnly := groupFields[78].Descriptor()
+	// group.DefaultSubsiteOnly holds the default value on creation for the subsite_only field.
+	group.DefaultSubsiteOnly = groupDescSubsiteOnly.Default.(bool)
 	// groupDescSelfOperatedFundingMode is the schema descriptor for self_operated_funding_mode field.
-	groupDescSelfOperatedFundingMode := groupFields[80].Descriptor()
+	groupDescSelfOperatedFundingMode := groupFields[81].Descriptor()
 	// group.SelfOperatedFundingModeValidator is a validator for the "self_operated_funding_mode" field. It is called by the builders before save.
 	group.SelfOperatedFundingModeValidator = groupDescSelfOperatedFundingMode.Validators[0].(func(string) error)
 	idempotencyrecordMixin := schema.IdempotencyRecord{}.Mixin()

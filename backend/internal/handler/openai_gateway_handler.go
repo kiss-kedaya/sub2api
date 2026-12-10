@@ -2544,6 +2544,9 @@ func validateOpenAIWSTurnAPIKey(key *service.APIKey, requireExplicitActive bool)
 			return errOpenAIWSGroupUnauthorized
 		}
 	}
+	if key.Group != nil && key.Group.IsSubsiteOnly() && key.EffectiveSubsiteID() == nil {
+		return errOpenAIWSGroupDisabled
+	}
 	return nil
 }
 
@@ -2733,7 +2736,7 @@ func refreshOpenAIWSTurnBillingAPIKey(ctx context.Context, lookup openAIWSAPIKey
 			liveGroup = loadedGroup
 		}
 		if liveGroup != nil {
-			if liveGroup.Status != "" && !liveGroup.IsActive() {
+			if (liveGroup.Status != "" && !liveGroup.IsActive()) || (liveGroup.IsSubsiteOnly() && turnKey.EffectiveSubsiteID() == nil) {
 				return nil, errOpenAIWSGroupDisabled
 			}
 			if conn.Group != nil && (liveGroup.Platform != conn.Group.Platform || liveGroup.SubscriptionType != conn.Group.SubscriptionType) {

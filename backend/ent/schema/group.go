@@ -388,6 +388,10 @@ func (Group) Fields() []ent.Field {
 		field.Bool("subsite_distributable").
 			Default(false).
 			Comment("是否开放给分站分销"),
+		// 仅限分站对接使用（migration 454）：对主站用户/匿名/主站 API Key 视同已下架停用。
+		field.Bool("subsite_only").
+			Default(false).
+			Comment("是否仅限分站对接使用（主站用户与 API Key 均不可见/不可用）"),
 		field.Float("subsite_min_rate_multiplier").
 			Optional().
 			Nillable().

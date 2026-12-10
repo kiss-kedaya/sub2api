@@ -705,7 +705,7 @@ func TestGroupDailyResetMode_ValidationNormalizationDuplicateAndAuthSnapshot(t *
 	require.Equal(t, DailyResetModeCalendar, legacyRestored.Group.DailyResetMode)
 
 	// Rolling-upgrade safety: v28+ rejects legacy v27 snapshots that omit daily_reset_mode.
-	require.Equal(t, 30, APIKeyAuthCacheSchemaVersion)
+	require.Equal(t, 31, APIKeyAuthCacheSchemaVersion)
 	legacyV27Entry := &APIKeyAuthCacheEntry{
 		Snapshot: &APIKeyAuthSnapshot{
 			Version:  27,

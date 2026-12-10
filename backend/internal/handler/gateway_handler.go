@@ -1377,7 +1377,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						if fallbackGroup.Platform != service.PlatformAnthropic ||
 							fallbackGroup.SubscriptionType == service.SubscriptionTypeSubscription ||
-							fallbackGroup.FallbackGroupIDOnInvalidRequest != nil {
+							fallbackGroup.FallbackGroupIDOnInvalidRequest != nil ||
+							(fallbackGroup.Status != "" && !fallbackGroup.IsActive()) ||
+							(fallbackGroup.IsSubsiteOnly() && currentAPIKey.EffectiveSubsiteID() == nil) {
 							reqLog.Warn("gateway.fallback_group_invalid",
 								zap.Int64("fallback_group_id", fallbackGroup.ID),
 								zap.String("fallback_platform", fallbackGroup.Platform),
@@ -1561,7 +1563,11 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		responsePlatform = apiKey.Group.Platform
 	}
 
-	availableModels := h.availableModelsForAPIKey(c.Request.Context(), apiKey, forcedPlatform)
+	availableModels, allGroupsUnavailable := h.availableModelsForAPIKeyChecked(c.Request.Context(), apiKey, forcedPlatform)
+	if allGroupsUnavailable {
+		h.writeModelsList(c, responsePlatform, []string{})
+		return
+	}
 
 	// Custom list on the primary group only changes the OpenAI/Claude wire
 	// shape. Filtering already happened per bound group so a later group's
@@ -1627,10 +1633,29 @@ func (h *GatewayHandler) groupForModelsList(ctx context.Context, apiKey *service
 	return nil
 }
 
-func (h *GatewayHandler) availableModelsForAPIKey(ctx context.Context, apiKey *service.APIKey, forcedPlatform string) []string {
+func (h *GatewayHandler) isCandidateGroupAuthorizedForListing(ctx context.Context, apiKey *service.APIKey, gid int64, group *service.Group) bool {
+	if group == nil {
+		// Fail closed on unresolved secondary-group policy when a policy source
+		// is wired, so a failed snapshot/repo lookup never authorizes a
+		// subsite_only secondary group.
+		if apiKey != nil && gid != derefGroupID(apiKey.GroupID) && h != nil && h.gatewayService != nil && h.gatewayService.HasGroupPolicySource() {
+			return false
+		}
+		return true
+	}
+	if !group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) && (group.Status != "" || group.SubsiteOnly) {
+		return false
+	}
+	if h != nil && h.apiKeyService != nil && !h.apiKeyService.IsGroupAllowedForSubsiteAPIKey(ctx, apiKey, group) {
+		return false
+	}
+	return true
+}
+
+func (h *GatewayHandler) availableModelsForAPIKeyChecked(ctx context.Context, apiKey *service.APIKey, forcedPlatform string) ([]string, bool) {
 	groupIDs := apiKeyModelsListGroupIDs(apiKey)
 	if len(groupIDs) == 0 {
-		return h.modelsForGroupID(ctx, nil, nil, forcedPlatform, false)
+		return h.modelsForGroupID(ctx, nil, nil, forcedPlatform, false), false
 	}
 	// 单分组也要回落到平台默认清单：账号侧若配了封闭 model_mapping，
 	// GetAvailableModels 只返回映射里的模型；映射为空时更可能直接返回空数组，
@@ -1638,12 +1663,17 @@ func (h *GatewayHandler) availableModelsForAPIKey(ctx context.Context, apiKey *s
 	// 不会覆盖真实映射结果。
 	injectDefaults := true
 	var models []string
+	usableCount := 0
 	for _, id := range groupIDs {
 		gid := id
 		group := h.groupForModelsList(ctx, apiKey, gid)
+		if !h.isCandidateGroupAuthorizedForListing(ctx, apiKey, gid, group) {
+			continue
+		}
+		usableCount++
 		models = mergeModelIDs(models, h.modelsForGroupID(ctx, &gid, group, forcedPlatform, injectDefaults))
 	}
-	return models
+	return models, usableCount == 0
 }
 
 func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, group *service.Group, forcedPlatform string, injectDefaults bool) []string {

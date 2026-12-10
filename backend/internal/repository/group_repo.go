@@ -173,6 +173,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
+		SetSubsiteOnly(groupIn.SubsiteOnly).
 		SetNillableSubsiteID(groupIn.SubsiteID).
 		SetNillableSelfOperatedFundingMode(groupIn.SelfOperatedFundingMode)
 	if groupIn.DuplicateOperationID != "" {
@@ -363,6 +364,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
+		SetSubsiteOnly(groupIn.SubsiteOnly).
 		SetNillableSubsiteID(groupIn.SubsiteID).
 		SetNillableSelfOperatedFundingMode(groupIn.SelfOperatedFundingMode)
 

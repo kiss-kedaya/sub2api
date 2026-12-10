@@ -957,6 +957,7 @@ export default {
       allGroups: 'All Groups',
       exclusiveFilter: 'Exclusive',
       exclusive: 'Exclusive',
+      subsiteOnly: 'Subsite Only',
       nonExclusive: 'Non-Exclusive',
       public: 'Public',
       columns: {
@@ -1032,6 +1033,10 @@ export default {
         rateMultiplier: 'Rate Multiplier',
         status: 'Status',
         exclusive: 'Exclusive Group',
+        subsiteOnly: 'Subsite Distribution Only',
+        subsiteOnlyHint: 'When enabled, this group is hidden and disabled for main-site users, anonymous Model Plaza, and main-site API keys (behaves as inactive). Active subsites can still distribute and use it when subsite distribution is enabled.',
+        subsiteOnlyActive: 'Subsite only (hidden on main site)',
+        subsiteOnlyInactive: 'Standard main-site visibility',
         nameLabel: 'Group Name',
         namePlaceholder: 'Enter group name',
         descriptionLabel: 'Description',

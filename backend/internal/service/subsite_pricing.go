@@ -2279,19 +2279,25 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 		}
 		return snap.subsite.Status != SubsiteStatusClosed
 	}
-	if s == nil || s.repo == nil || user == nil || group == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
+	if group == nil {
+		return true
+	}
+	if user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
+		return !group.SubsiteOnly
+	}
+	if s == nil || s.repo == nil {
 		return true
 	}
 	snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
 	if err != nil {
-		return !group.IsExclusive
+		return !group.IsExclusive && !group.SubsiteOnly
 	}
 	if snap == nil || !snap.found || snap.subsite == nil {
-		return true
+		return !group.SubsiteOnly
 	}
-	// Closed subsites fall back to standard main-site group visibility.
+	// Closed subsites fall back to standard main-site group visibility (subsite_only stays hidden).
 	if snap.subsite.Status == SubsiteStatusClosed {
-		return true
+		return !group.SubsiteOnly
 	}
 	// Authoritative distributable status when distGroups is loaded (N-4).
 	distGroups, distErr := s.loadDistributableGroupsMap(ctx)
@@ -2318,6 +2324,11 @@ func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user 
 		return false
 	}
 	if !distributable {
+		// Subsite-only groups require active subsite distribution; turning off
+		// distribution keeps them fail-closed for everyone.
+		if group.SubsiteOnly {
+			return false
+		}
 		// Preserve direct platform-admin grants for non-distributable groups that were
 		// never managed as subsite groups (exclusive groups or unrestricted direct admin grants).
 		// Owner-created allowlist grants on previously distributable groups (including exclusive
@@ -2434,7 +2445,7 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 		return group, true
 	}
 	if s == nil || s.repo == nil || tenant == nil || !tenant.IsActive() {
-		return group, true
+		return group, !group.SubsiteOnly
 	}
 	snap, err := s.loadPricingSnapshot(ctx, tenant.ID)
 	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
@@ -2443,7 +2454,7 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 		return group, false
 	}
 	if snap.subsite.Status == SubsiteStatusClosed {
-		return group, true
+		return group, !group.SubsiteOnly
 	}
 	distGroups, distErr := s.loadDistributableGroupsMap(ctx)
 	distributable := false
