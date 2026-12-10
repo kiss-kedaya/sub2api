@@ -311,6 +311,13 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 	go func() {
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logSSEReaderPanic("service.antigravity_gateway", "Antigravity upstream", recovered)
+				_ = sendEvent(scanEvent{err: errAntigravitySSEPanic})
+			}
+		}()
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: scanner.Text()}) {
@@ -379,6 +386,14 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 				}
 			}
 			if ev.err != nil {
+				if errors.Is(ev.err, errAntigravitySSEPanic) {
+					return &antigravityStreamResult{
+						usage:          usage,
+						firstTokenMs:   firstTokenMs,
+						outputTokens:   meter.tokens(),
+						hasFinalOutput: hasFinalOutput && usage.OutputTokens > 0,
+					}
+				}
 				if disconnect, handled := handleStreamReadError(ev.err, isGinClientStreamDisconnect(c, cw.Disconnected(), geminiClientGone(c)), "antigravity upstream"); handled {
 					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: disconnect, outputTokens: meter.tokens(), hasFinalOutput: hasFinalOutput && usage.OutputTokens > 0}
 				}

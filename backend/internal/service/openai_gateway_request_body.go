@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -1377,6 +1378,34 @@ func openAIRequestBodyHasTools(c *gin.Context, body []byte) bool {
 	return found
 }
 
+// accountResolvesToOfficialOpenAIEndpoint reports whether the account's resolved
+// OpenAI upstream is OpenAI's own endpoint. Replayed visible reasoning content
+// must be stripped only there: compatible providers may require the raw
+// reasoning_text content that OpenAI rejects.
+//
+// GetOpenAIBaseURL never returns "" for a PlatformOpenAI API Key account: it
+// falls back to the official domain. An empty result only occurs for
+// multi-protocol accounts without a provider profile, and every call site runs
+// after the account.IsOpenAI() check, so nil, empty, and unparsable base URLs
+// are conservatively treated as official to preserve the legacy behavior.
+func accountResolvesToOfficialOpenAIEndpoint(account *Account) bool {
+	if account == nil {
+		return true
+	}
+	if account.IsOpenAIOAuthLike() {
+		return true
+	}
+	base := strings.TrimSpace(account.GetOpenAIBaseURL())
+	if base == "" {
+		return true
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), "api.openai.com")
+}
+
 // normalizeOpenAIResponsesReasoningContentReplay removes non-portable
 // reasoning.content arrays before history is sent to a real OpenAI Responses
 // endpoint. Compatible providers may return visible reasoning blocks there,
@@ -2403,11 +2432,13 @@ func normalizeOpenAIResponsesCompatibilityBody(body []byte, account *Account, re
 			return body, false, err
 		}
 	}
-	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
-		return body, false, err
-	} else if normalizedReasoningContent {
-		normalized = next
-		changed = true
+	if accountResolvesToOfficialOpenAIEndpoint(account) {
+		if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
+			return body, false, err
+		} else if normalizedReasoningContent {
+			normalized = next
+			changed = true
+		}
 	}
 	if account.IsOpenAIApiKey() {
 		if next, normalizedParallel, err := normalizeOpenAIParallelToolCallsWithoutTools(nil, normalized, responsesLite); err != nil {

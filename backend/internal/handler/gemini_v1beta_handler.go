@@ -1004,6 +1004,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				}
 			}
 			// ForwardNative already wrote the response
+			if result != nil {
+				reqLog.Warn("gemini.stream_partial_usage_recorded", zap.Int64("account_id", account.ID), zap.Error(err))
+			}
 			logGatewayForwardFailure(reqLog, c, "gemini.forward_failed", err, zap.Int64("account_id", account.ID))
 			return
 		}

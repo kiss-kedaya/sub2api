@@ -420,6 +420,13 @@ func (s *AntigravityGatewayService) startAntigravityCompatScanner(
 				return false
 			}
 		}
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logSSEReaderPanic("service.antigravity_gateway", "Antigravity compat", recovered)
+				send(antigravityCompatScanEvent{err: errAntigravitySSEPanic})
+			}
+		}()
 		for scanner.Scan() {
 			if !send(antigravityCompatScanEvent{line: scanner.Text()}) {
 				return
@@ -479,6 +486,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	maxLineSize int,
 	prefix string,
 ) (*antigravityStreamResult, error) {
+	if errors.Is(err, errAntigravitySSEPanic) {
+		return session.collectResult(false), errAntigravitySSEPanic
+	}
 	if isGinClientStreamDisconnect(c, session.writer.Disconnected(), geminiClientGone(c)) {
 		return session.collectResult(true), nil
 	}

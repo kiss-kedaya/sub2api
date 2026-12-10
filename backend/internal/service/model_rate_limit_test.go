@@ -612,3 +612,93 @@ func TestIsAnthropicFableModel(t *testing.T) {
 	require.False(t, isAnthropicFableModel("claude-sonnet-4-6"))
 	require.False(t, isAnthropicFableModel(""))
 }
+
+func TestModelRateLimit_OpenAIUpstreamModelCooldownParity(t *testing.T) {
+	future := time.Now().Add(10 * time.Minute).Format(time.RFC3339)
+
+	t.Run("oauth normalized mapping matches upstream model cooldown", func(t *testing.T) {
+		account := &Account{
+			ID:          93301,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"astra-alias": "openai/gpt-6.2-astra",
+					"gpt-6.2-sol": "gpt-6.2-sol",
+				},
+			},
+			Extra: map[string]any{
+				modelRateLimitsKey: map[string]any{
+					"gpt-6.2-astra": map[string]any{
+						"rate_limit_reset_at": future,
+						"reason":              "upstream_503_overloaded",
+					},
+				},
+			},
+		}
+
+		require.True(t, account.isModelRateLimitedWithContext(context.Background(), "astra-alias"))
+		require.False(t, account.IsSchedulableForModel("astra-alias"))
+		require.Greater(t, account.GetModelRateLimitRemainingTime("astra-alias"), time.Duration(0))
+		reason, active := account.activeModelRateLimitReasonWithContext(context.Background(), "astra-alias")
+		require.True(t, active)
+		require.Equal(t, "upstream_503_overloaded", reason)
+		require.True(t, account.IsSchedulableForModel("gpt-6.2-sol"))
+	})
+
+	t.Run("oauth legacy mapped key cooldown still hits", func(t *testing.T) {
+		account := &Account{
+			ID:          93302,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"astra-alias": "openai/gpt-6.2-astra",
+				},
+			},
+			Extra: map[string]any{
+				modelRateLimitsKey: map[string]any{
+					"openai/gpt-6.2-astra": map[string]any{
+						"rate_limit_reset_at": future,
+					},
+				},
+			},
+		}
+
+		require.True(t, account.isModelRateLimitedWithContext(context.Background(), "astra-alias"))
+		require.False(t, account.IsSchedulableForModel("astra-alias"))
+	})
+
+	t.Run("apikey passthrough matches actual upstream model cooldown", func(t *testing.T) {
+		account := &Account{
+			ID:          93303,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"gpt-6.2-astra": "gpt-6.2-sol",
+					"gpt-6.2-sol":   "gpt-6.2-sol",
+				},
+			},
+			Extra: map[string]any{
+				"openai_passthrough": true,
+				modelRateLimitsKey: map[string]any{
+					"gpt-6.2-astra": map[string]any{
+						"rate_limit_reset_at": future,
+						"reason":              "upstream_429_rate_limit",
+					},
+				},
+			},
+		}
+
+		require.True(t, account.isModelRateLimitedWithContext(context.Background(), "gpt-6.2-astra"))
+		require.False(t, account.IsSchedulableForModel("gpt-6.2-astra"))
+		require.True(t, account.IsSchedulableForModel("gpt-6.2-sol"))
+	})
+}

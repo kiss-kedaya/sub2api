@@ -404,20 +404,53 @@ func convertResponsesInputToAnthropicWithThinking(instructions string, inputRaw 
 	}
 
 	var messages []AnthropicMessage
+	// System/developer items after the first model output item are kept in
+	// place as user <system-reminder> messages instead of being joined into the
+	// top-level system, so system stays stable across turns and the previous
+	// turn's messages remain a prefix of the next one (prompt caching).
+	seenModelOutput := false
 
 	for _, item := range items {
+		if item.Role == "assistant" || item.Type == "function_call" || item.Type == "web_search_call" || item.Type == "reasoning" {
+			seenModelOutput = true
+		}
 		switch {
 		case item.Role == "system" || item.Role == "developer":
 			blocks := responsesSystemBlocks(item)
-			if len(blocks) > 1 || item.CacheControl != nil {
-				preserveSystemBlocks = true
+			if len(blocks) == 0 {
+				continue
 			}
-			for _, block := range blocks {
-				if block.CacheControl != nil {
+			if !seenModelOutput {
+				if len(blocks) > 1 || item.CacheControl != nil {
 					preserveSystemBlocks = true
 				}
+				for _, block := range blocks {
+					if block.CacheControl != nil {
+						preserveSystemBlocks = true
+					}
+				}
+				systemParts = append(systemParts, blocks...)
+				continue
 			}
-			systemParts = append(systemParts, blocks...)
+			texts := make([]string, 0, len(blocks))
+			var reminderCC *AnthropicCacheControl
+			for _, block := range blocks {
+				if block.Text != "" {
+					texts = append(texts, block.Text)
+				}
+				if block.CacheControl != nil {
+					reminderCC = block.CacheControl
+				}
+			}
+			text := strings.Join(texts, "\n\n")
+			if text == "" {
+				continue
+			}
+			content, _ := json.Marshal("<system-reminder>\n" + text + "\n</system-reminder>")
+			messages = append(messages, AnthropicMessage{
+				Role:    "user",
+				Content: applyAnthropicMessageCacheControl(content, reminderCC),
+			})
 
 		case item.Type == "function_call":
 			// function_call → assistant message with tool_use block
