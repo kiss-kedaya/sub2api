@@ -248,41 +248,76 @@ func (r *usageLogRepository) resolvePersonalOnlyFilter(ctx context.Context, filt
 }
 
 // resolveSubsiteUsageUserIDs loads up to maxSubsiteUsageUserIDs+1 user IDs belonging to
-// subsiteID (including soft-deleted users so historical usage remains reconcilable).
+// subsiteID (including soft-deleted users so historical usage remains reconcilable),
+// along with whether any member carries a non-NULL subsite_bound_at cutoff.
 // When the subsite has <= 2000 users, callers filter usage_logs with user_id = ANY($N) to
-// hit idx_usage_logs_user_created_dims instead of a correlated EXISTS against users.
-// Returns (userIDs, isEmpty, useUserIDList). On error or >2000 users, useUserIDList=false
-// so callers safely fall back to EXISTS.
-func (r *usageLogRepository) resolveSubsiteUsageUserIDs(ctx context.Context, subsiteID int64) ([]int64, bool, bool) {
+// hit idx_usage_logs_user_created_dims; if hasBoundAt is true, callers ALSO enforce the
+// per-user (u.subsite_bound_at IS NULL OR created_at >= u.subsite_bound_at) cutoff via EXISTS.
+// Returns (userIDs, isEmpty, useUserIDList, hasBoundAt). On error or >2000 users,
+// useUserIDList=false so callers safely fall back to EXISTS with the same cutoff.
+func (r *usageLogRepository) resolveSubsiteUsageUserIDs(ctx context.Context, subsiteID int64) ([]int64, bool, bool, bool) {
 	if r == nil || r.sql == nil || subsiteID <= 0 {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	if _, ok := r.sql.(*sql.DB); !ok {
-		return nil, false, false
+		return nil, false, false, false
 	}
-	rows, err := r.sql.QueryContext(ctx, "SELECT id FROM users WHERE subsite_id = $1 LIMIT $2", subsiteID, maxSubsiteUsageUserIDs+1)
+	rows, err := r.sql.QueryContext(ctx, "SELECT id, subsite_bound_at FROM users WHERE subsite_id = $1 LIMIT $2", subsiteID, maxSubsiteUsageUserIDs+1)
 	if err != nil {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	defer func() { _ = rows.Close() }()
 	ids := make([]int64, 0, 64)
+	hasBoundAt := false
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, false, false
+		var (
+			id      int64
+			boundAt sql.NullTime
+		)
+		if err := rows.Scan(&id, &boundAt); err != nil {
+			return nil, false, false, false
+		}
+		if boundAt.Valid {
+			hasBoundAt = true
 		}
 		ids = append(ids, id)
 		if len(ids) > maxSubsiteUsageUserIDs {
-			return nil, false, false
+			return nil, false, false, false
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, false
+		return nil, false, false, false
 	}
 	if len(ids) == 0 {
-		return nil, true, true
+		return nil, true, true, false
 	}
-	return ids, false, true
+	return ids, false, true, hasBoundAt
+}
+
+// appendSubsiteUsageUserCondition appends the subsite membership predicate for usage_logs
+// (optionally aliased by tableAlias, e.g. "ul"). When any subsite member has a non-NULL
+// subsite_bound_at cutoff (or when falling back to EXISTS), historical main-site rows with
+// created_at < u.subsite_bound_at are strictly excluded.
+func appendSubsiteUsageUserCondition(conditions []string, args []any, tableAlias string, subsiteID int64, userID int64, subsiteUserIDs []int64, hasBoundAt bool) ([]string, []any) {
+	colPrefix := ""
+	existsRefPrefix := "usage_logs."
+	if tableAlias != "" {
+		colPrefix = tableAlias + "."
+		existsRefPrefix = tableAlias + "."
+	}
+	if userID == 0 && len(subsiteUserIDs) > 0 {
+		conditions = append(conditions, fmt.Sprintf("%suser_id = ANY($%d)", colPrefix, len(args)+1))
+		args = append(args, pq.Array(subsiteUserIDs))
+		if !hasBoundAt {
+			return conditions, args
+		}
+	}
+	conditions = append(conditions, fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM users u WHERE u.id = %suser_id AND u.subsite_id = $%d AND (u.subsite_bound_at IS NULL OR %screated_at >= u.subsite_bound_at))",
+		existsRefPrefix, len(args)+1, existsRefPrefix,
+	))
+	args = append(args, subsiteID)
+	return conditions, args
 }
 
 // ListWithFilters lists usage logs with optional filters (for admin)
@@ -297,8 +332,12 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		args = append(args, filters.UserID)
 	}
 	if filters.UserSubsiteID > 0 {
+		var (
+			subsiteUserIDs []int64
+			hasBoundAt     bool
+		)
 		if filters.UserID == 0 {
-			if subsiteUserIDs, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
+			if ids, isEmpty, useList, boundAt := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
 				if isEmpty {
 					if filters.CursorMode || filters.Cursor != nil {
 						return []service.UsageLog{}, &pagination.PaginationResult{
@@ -309,16 +348,11 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 					}
 					return []service.UsageLog{}, paginationResultFromTotal(0, params), nil
 				}
-				conditions = append(conditions, fmt.Sprintf("user_id = ANY($%d)", len(args)+1))
-				args = append(args, pq.Array(subsiteUserIDs))
-			} else {
-				conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1))
-				args = append(args, filters.UserSubsiteID)
+				subsiteUserIDs = ids
+				hasBoundAt = boundAt
 			}
-		} else {
-			conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1))
-			args = append(args, filters.UserSubsiteID)
 		}
+		conditions, args = appendSubsiteUsageUserCondition(conditions, args, "", filters.UserSubsiteID, filters.UserID, subsiteUserIDs, hasBoundAt)
 	}
 	if filters.TeamID != nil && *filters.TeamID > 0 {
 		conditions = append(conditions, fmt.Sprintf("team_id = $%d", len(args)+1))

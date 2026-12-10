@@ -10,7 +10,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
-	"github.com/lib/pq"
 )
 
 func usageStatsCacheTimeBucket(start, end time.Time) time.Duration {
@@ -548,8 +547,12 @@ func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context
 
 	args := []any{startTime, endTime}
 	if userSubsiteID > 0 {
+		var (
+			subsiteUserIDs []int64
+			hasBoundAt     bool
+		)
 		if userID == 0 {
-			subsiteUserIDs, isEmpty, useList, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
+			ids, isEmpty, useList, boundAt, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
 			if subsiteErr != nil {
 				return nil, subsiteErr
 			}
@@ -557,15 +560,14 @@ func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context
 				if isEmpty {
 					return []TrendDataPoint{}, nil
 				}
-				query += fmt.Sprintf(" AND user_id = ANY($%d)", len(args)+1)
-				args = append(args, pq.Array(subsiteUserIDs))
-			} else {
-				query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
-				args = append(args, userSubsiteID)
+				subsiteUserIDs = ids
+				hasBoundAt = boundAt
 			}
-		} else {
-			query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
-			args = append(args, userSubsiteID)
+		}
+		var subConds []string
+		subConds, args = appendSubsiteUsageUserCondition(nil, args, "", userSubsiteID, userID, subsiteUserIDs, hasBoundAt)
+		for _, cond := range subConds {
+			query += " AND " + cond
 		}
 	}
 	if teamID != nil && *teamID > 0 {
@@ -839,8 +841,12 @@ func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, s
 
 	args := []any{startTime, endTime}
 	if userSubsiteID > 0 {
+		var (
+			subsiteUserIDs []int64
+			hasBoundAt     bool
+		)
 		if userID == 0 {
-			subsiteUserIDs, isEmpty, useList, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
+			ids, isEmpty, useList, boundAt, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
 			if subsiteErr != nil {
 				return nil, subsiteErr
 			}
@@ -848,15 +854,14 @@ func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, s
 				if isEmpty {
 					return []ModelStat{}, nil
 				}
-				query += fmt.Sprintf(" AND user_id = ANY($%d)", len(args)+1)
-				args = append(args, pq.Array(subsiteUserIDs))
-			} else {
-				query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
-				args = append(args, userSubsiteID)
+				subsiteUserIDs = ids
+				hasBoundAt = boundAt
 			}
-		} else {
-			query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
-			args = append(args, userSubsiteID)
+		}
+		var subConds []string
+		subConds, args = appendSubsiteUsageUserCondition(nil, args, "", userSubsiteID, userID, subsiteUserIDs, hasBoundAt)
+		for _, cond := range subConds {
+			query += " AND " + cond
 		}
 	}
 	if teamID != nil && *teamID > 0 {
@@ -979,20 +984,23 @@ func (r *usageLogRepository) getGroupStatsWithTeamFilters(ctx context.Context, s
 
 	args := []any{startTime, endTime}
 	if userSubsiteID > 0 {
+		var (
+			subsiteUserIDs []int64
+			hasBoundAt     bool
+		)
 		if userID == 0 {
-			if subsiteUserIDs, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, userSubsiteID); useList {
+			if ids, isEmpty, useList, boundAt := r.resolveSubsiteUsageUserIDs(ctx, userSubsiteID); useList {
 				if isEmpty {
 					return []usagestats.GroupStat{}, nil
 				}
-				query += fmt.Sprintf(" AND ul.user_id = ANY($%d)", len(args)+1)
-				args = append(args, pq.Array(subsiteUserIDs))
-			} else {
-				query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = ul.user_id AND u.subsite_id = $%d)", len(args)+1)
-				args = append(args, userSubsiteID)
+				subsiteUserIDs = ids
+				hasBoundAt = boundAt
 			}
-		} else {
-			query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = ul.user_id AND u.subsite_id = $%d)", len(args)+1)
-			args = append(args, userSubsiteID)
+		}
+		var subConds []string
+		subConds, args = appendSubsiteUsageUserCondition(nil, args, "ul", userSubsiteID, userID, subsiteUserIDs, hasBoundAt)
+		for _, cond := range subConds {
+			query += " AND " + cond
 		}
 	}
 	if teamID != nil && *teamID > 0 {
@@ -1140,7 +1148,7 @@ func (r *usageLogRepository) getUserBreakdownStatsRaw(ctx context.Context, start
 		args = append(args, *dim.BillingType)
 	}
 	if dim.UserSubsiteID != nil && *dim.UserSubsiteID > 0 {
-		query += fmt.Sprintf(" AND u.subsite_id = $%d", len(args)+1)
+		query += fmt.Sprintf(" AND u.subsite_id = $%d AND (u.subsite_bound_at IS NULL OR ul.created_at >= u.subsite_bound_at)", len(args)+1)
 		args = append(args, *dim.UserSubsiteID)
 	} else if dim.MainSiteOnly {
 		query += " AND ul.user_id IS NOT NULL AND u.id IS NOT NULL AND u.subsite_id IS NULL"

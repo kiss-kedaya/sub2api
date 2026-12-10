@@ -2011,13 +2011,6 @@ func (s *SubsiteService) RecordRechargeRollup(ctx context.Context, userID int64,
 	defer cancel()
 
 	subsiteID := cloneInt64Pointer(orderSubsiteID)
-	if subsiteID == nil && userID > 0 {
-		var err error
-		subsiteID, err = s.GetUserSubsiteIDCached(rollupCtx, userID)
-		if err != nil || subsiteID == nil || *subsiteID <= 0 {
-			return
-		}
-	}
 	if subsiteID == nil || *subsiteID <= 0 {
 		return
 	}
@@ -2089,13 +2082,6 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 	}
 
 	subsiteID := cloneInt64Pointer(orderSubsiteID)
-	if subsiteID == nil {
-		var err error
-		subsiteID, err = s.GetUserSubsiteIDCached(ctx, userID)
-		if err != nil {
-			return 0, err
-		}
-	}
 	if subsiteID == nil || *subsiteID <= 0 {
 		return 0, nil
 	}
@@ -2199,13 +2185,6 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 	}
 	if atomicRepo, ok := s.repo.(subsiteCumulativeReversalRepository); ok {
 		subsiteID := cloneInt64Pointer(orderSubsiteID)
-		if subsiteID == nil {
-			var err error
-			subsiteID, err = s.GetUserSubsiteIDCached(ctx, userID)
-			if err != nil {
-				return 0, err
-			}
-		}
 		if subsiteID == nil || *subsiteID <= 0 {
 			return 0, nil
 		}
@@ -2255,29 +2234,71 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 	return s.ReverseCommissionForRefundOrder(ctx, userID, orderSubsiteID, orderID, remainingRatio, refundAmount, orderCreatedAt, refID, note)
 }
 
-// IsGroupAllowedForSubsiteUser enforces subsite group visibility & authorization
-// for users attributed to an active subsite. Owner-managed AllowedGroups cannot
-// bypass subsite_distributable=false or disabled subsite_group_configs (N-3/N-4).
-// Self-operated groups (group.SubsiteID != nil) are strictly isolated to users
-// of that exact subsite on an active matching subsite tenant context and never
-// fall back to wholesale subsite_group_configs.
-func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user *User, group *Group) bool {
-	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
-		if user == nil || user.SubsiteID == nil || *user.SubsiteID != *group.SubsiteID {
-			return false
+// GetSubsiteForUserProfile returns the cached subsite metadata (active, suspended, or closed)
+// and active primary domain (if any) for user profile / registration projection.
+func (s *SubsiteService) GetSubsiteForUserProfile(ctx context.Context, subsiteID int64) (*Subsite, string, bool) {
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return nil, "", false
+	}
+	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		return nil, "", false
+	}
+	subCopy := *snap.subsite
+	domain := ""
+	if subCopy.Status == SubsiteStatusActive {
+		if tenant, ok := s.GetActiveTenantByID(ctx, subsiteID); ok && tenant != nil {
+			domain = strings.TrimSpace(tenant.Domain)
 		}
-		tenant, ok := SubsiteTenantFromContext(ctx)
-		if !ok || tenant == nil || !tenant.IsActive() || tenant.ID != *group.SubsiteID {
+	}
+	return &subCopy, domain, true
+}
+
+// IsSelfOperatedGroupHostAllowed is the single shared host/tenant gate for self-operated
+// subsite groups (group.SubsiteID > 0):
+//   - On a subsite host (tenant != nil): strictly requires tenant.IsActive() && tenant.ID == groupSubsiteID
+//     (and userSubsiteID == groupSubsiteID) to preserve fail-closed cross-subsite isolation.
+//   - On the main host (tenant == nil): requires userSubsiteID == groupSubsiteID AND the subsite's
+//     current status is strictly active (suspended/closed subsites cannot run self-operated groups).
+func (s *SubsiteService) IsSelfOperatedGroupHostAllowed(ctx context.Context, userSubsiteID *int64, groupSubsiteID int64) bool {
+	if groupSubsiteID <= 0 || userSubsiteID == nil || *userSubsiteID != groupSubsiteID {
+		return false
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil {
+		if !tenant.IsActive() || tenant.ID != groupSubsiteID {
 			return false
 		}
 		if s == nil || s.repo == nil {
 			return true
 		}
-		snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
+		snap, err := s.loadPricingSnapshot(ctx, groupSubsiteID)
 		if err != nil || snap == nil || !snap.found || snap.subsite == nil {
 			return false
 		}
-		return snap.subsite.Status != SubsiteStatusClosed
+		return snap.subsite.Status == SubsiteStatusActive
+	}
+	// Main host (tenant == nil): fail closed unless the user's subsite is verified active.
+	if s == nil || s.repo == nil {
+		return false
+	}
+	snap, err := s.loadPricingSnapshot(ctx, groupSubsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		return false
+	}
+	return snap.subsite.Status == SubsiteStatusActive
+}
+
+// IsGroupAllowedForSubsiteUser enforces subsite group visibility & authorization
+// for users attributed to an active subsite. Owner-managed AllowedGroups cannot
+// bypass subsite_distributable=false or disabled subsite_group_configs (N-3/N-4).
+// Self-operated groups (group.SubsiteID != nil) use IsSelfOperatedGroupHostAllowed
+// and never fall back to wholesale subsite_group_configs.
+func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user *User, group *Group) bool {
+	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
+		if user == nil {
+			return false
+		}
+		return s.IsSelfOperatedGroupHostAllowed(ctx, user.SubsiteID, *group.SubsiteID)
 	}
 	if group == nil {
 		return true

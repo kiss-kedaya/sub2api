@@ -679,28 +679,32 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 	subSpreadOnly := int64(40)
 	subHybrid := int64(41)
 	subClosed := int64(42)
-	inviterID := int64(1)
+	ownerID := int64(1)
+	inviterID := int64(2)
 	subRepo := &advSubsiteRepo{
 		subsites: map[int64]*Subsite{
-			subSpreadOnly: {ID: subSpreadOnly, OwnerUserID: inviterID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeSpreadOnly},
-			subHybrid:     {ID: subHybrid, OwnerUserID: inviterID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid},
-			subClosed:     {ID: subClosed, OwnerUserID: inviterID, Status: SubsiteStatusClosed, RebateMode: SubsiteRebateModeSpreadOnly},
+			subSpreadOnly: {ID: subSpreadOnly, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeSpreadOnly},
+			subHybrid:     {ID: subHybrid, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid},
+			subClosed:     {ID: subClosed, OwnerUserID: ownerID, Status: SubsiteStatusClosed, RebateMode: SubsiteRebateModeSpreadOnly},
 		},
 		userSubsite: map[int64]*int64{
 			700: &subSpreadOnly,
 			701: &subHybrid,
 			702: &subClosed,
 			703: nil,
+			704: &subHybrid,
 		},
 	}
 	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
 	affRepo := &advAffiliateRepo{
 		summaries: map[int64]*AffiliateSummary{
+			ownerID:   {UserID: ownerID},
 			inviterID: {UserID: inviterID},
 			700:       {UserID: 700, InviterID: &inviterID},
 			701:       {UserID: 701, InviterID: &inviterID},
 			702:       {UserID: 702, InviterID: &inviterID},
 			703:       {UserID: 703, InviterID: &inviterID},
+			704:       {UserID: 704, InviterID: &ownerID}, // direct owner invitee on hybrid -> self-rebate MUST be blocked
 		},
 	}
 	settingSvc := NewSettingService(&advSettingRepo{
@@ -720,11 +724,17 @@ func TestAdversarialBilling_AntiArbitrageAndSpreadPrecision(t *testing.T) {
 	require.Zero(t, rebate)
 	require.Empty(t, affRepo.accruedList, "spread_only subsite user MUST NOT accrue recharge affiliate rebate")
 
-	// hybrid -> rebate allowed (10% of 100 = 10)
+	// hybrid with non-owner inviter -> rebate allowed (10% of 100 = 10)
 	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 701, 100.0, nil)
 	require.NoError(t, err)
 	require.InDelta(t, 10.0, rebate, 1e-9)
 	require.Len(t, affRepo.accruedList, 1)
+
+	// hybrid with subsite owner as inviter -> blocked to prevent self-rebate double-dip
+	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 704, 100.0, nil)
+	require.NoError(t, err)
+	require.Zero(t, rebate)
+	require.Len(t, affRepo.accruedList, 1, "subsite owner MUST NOT accrue platform invite rebate on own direct invitees")
 
 	// closed subsite -> falls back to main affiliate rules (allowed)
 	rebate, err = affSvc.AccrueInviteRebateForOrder(ctx, 702, 100.0, nil)

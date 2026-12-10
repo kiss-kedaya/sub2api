@@ -295,8 +295,25 @@ func (s *AuthService) FinalizeOAuthEmailAccount(
 	}
 
 	s.updateOAuthSignupSource(ctx, user.ID, signupSource)
+	skipMainSubscriptions := false
+	if user.SubsiteID == nil {
+		if sub, ok := s.resolveAutoBindSubsiteByAffiliateCode(ctx, affiliateCode); ok && sub != nil && sub.OwnerUserID != user.ID && s.subsiteService != nil {
+			if repo := s.subsiteService.Repository(); repo != nil {
+				if bound, bindErr := repo.BindUserSubsiteIfEmpty(ctx, user.ID, sub.ID); bindErr == nil && bound {
+					id := sub.ID
+					now := time.Now().UTC()
+					user.SubsiteID = &id
+					user.SubsiteBoundAt = &now
+					s.subsiteService.InvalidateUserSubsiteCache(user.ID)
+					skipMainSubscriptions = true
+				}
+			}
+		}
+	}
 	grantPlan := s.resolveSignupGrantPlan(ctx, signupSource)
-	s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+	if !skipMainSubscriptions {
+		s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+	}
 	// snapshot user × platform quota（fail-open）
 	_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
 	s.bindOAuthAffiliate(ctx, user, affiliateCode)

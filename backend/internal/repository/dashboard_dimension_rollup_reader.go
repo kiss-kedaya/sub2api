@@ -1912,46 +1912,56 @@ func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Conte
 // while also working inside a REPEATABLE READ READ ONLY snapshot *sql.Tx so
 // subsite raw edge queries keep the fast user_id = ANY($1) index plan and read
 // users from the exact same MVCC snapshot as usage_subsite_hourly and usage_logs.
-func (r *usageLogRepository) resolveSubsiteUsageUserIDsForRollupEdge(ctx context.Context, subsiteID int64) ([]int64, bool, bool, error) {
+func (r *usageLogRepository) resolveSubsiteUsageUserIDsForRollupEdge(ctx context.Context, subsiteID int64) ([]int64, bool, bool, bool, error) {
 	if r == nil || r.sql == nil || subsiteID <= 0 {
-		return nil, false, false, nil
+		return nil, false, false, false, nil
 	}
 	if _, ok := r.sql.(*sql.DB); ok {
-		ids, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, subsiteID)
-		return ids, isEmpty, useList, nil
+		ids, isEmpty, useList, hasBoundAt := r.resolveSubsiteUsageUserIDs(ctx, subsiteID)
+		return ids, isEmpty, useList, hasBoundAt, nil
 	}
 	if _, ok := r.sql.(*sql.Tx); !ok {
-		return nil, false, false, nil
+		return nil, false, false, false, nil
 	}
-	rows, err := r.sql.QueryContext(ctx, "SELECT id FROM users WHERE subsite_id = $1 LIMIT $2", subsiteID, maxSubsiteUsageUserIDs+1)
+	rows, err := r.sql.QueryContext(ctx, "SELECT id, subsite_bound_at FROM users WHERE subsite_id = $1 LIMIT $2", subsiteID, maxSubsiteUsageUserIDs+1)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, false, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	ids := make([]int64, 0, 64)
+	hasBoundAt := false
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, false, false, err
+		var (
+			id      int64
+			boundAt sql.NullTime
+		)
+		if err := rows.Scan(&id, &boundAt); err != nil {
+			return nil, false, false, false, err
+		}
+		if boundAt.Valid {
+			hasBoundAt = true
 		}
 		ids = append(ids, id)
 		if len(ids) > maxSubsiteUsageUserIDs {
-			return nil, false, false, nil
+			return nil, false, false, false, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, false, err
+		return nil, false, false, false, err
 	}
 	if len(ids) == 0 {
-		return nil, true, true, nil
+		return nil, true, true, false, nil
 	}
-	return ids, false, true, nil
+	return ids, false, true, hasBoundAt, nil
 }
 
 func (r *usageLogRepository) queryUsageStatsSummaryWithDuration(ctx context.Context, filters UsageLogFilters) (*UsageStats, int64, int64, error) {
-	var subsiteUserIDs []int64
+	var (
+		subsiteUserIDs []int64
+		hasBoundAt     bool
+	)
 	if filters.UserSubsiteID > 0 && filters.UserID == 0 {
-		ids, isEmpty, useList, err := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
+		ids, isEmpty, useList, boundAt, err := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -1960,9 +1970,10 @@ func (r *usageLogRepository) queryUsageStatsSummaryWithDuration(ctx context.Cont
 				return &UsageStats{TotalAccountCost: ptrFloat64(0)}, 0, 0, nil
 			}
 			subsiteUserIDs = ids
+			hasBoundAt = boundAt
 		}
 	}
-	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs)
+	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs, hasBoundAt)
 	accountCostExpr := "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)"
 	if filters.OmitAccountCost {
 		accountCostExpr = "0::double precision"

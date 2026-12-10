@@ -2757,6 +2757,7 @@ type AdminCreateSubsiteInput struct {
 	SiteName             string
 	InitialDomain        string
 	RebateMode           string
+	MainSiteAffPolicy    string
 	MaxMarkupRatio       float64
 	CommissionFreezeDays *int
 	DailyTransferLimit   *float64
@@ -2880,6 +2881,10 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 	if rebateMode != SubsiteRebateModeSpreadOnly && rebateMode != SubsiteRebateModeHybrid {
 		return nil, infraerrors.BadRequest("INVALID_REBATE_MODE", "rebate_mode must be spread_only or hybrid")
 	}
+	mainSiteAffPolicy, err := NormalizeSubsiteMainSiteAffPolicy(input.MainSiteAffPolicy)
+	if err != nil {
+		return nil, err
+	}
 
 	maxMarkup := input.MaxMarkupRatio
 	if math.IsNaN(maxMarkup) || math.IsInf(maxMarkup, 0) {
@@ -2942,6 +2947,7 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 		ShowSelfOperatedMonitor: true,
 		AutoApproveDomains:      autoApproveDomains,
 		RebateMode:              rebateMode,
+		MainSiteAffPolicy:       mainSiteAffPolicy,
 		MaxMarkupRatio:          maxMarkup,
 		CommissionFreezeDays:    freezeDays,
 		DailyTransferLimit:      dailyTransferLimit,

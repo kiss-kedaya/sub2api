@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -1125,18 +1127,35 @@ func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), userID)
 }
 
+// CurrentUserTenantProfile carries brand-neutral console configuration for a
+// subsite-attributed user logged in on the main host (isolatedHost == false).
+// On active subsite hosts (isolatedHost == true), TenantProfile MUST remain nil.
+type CurrentUserTenantProfile struct {
+	SiteName                string `json:"site_name"`
+	SiteSubtitle            string `json:"site_subtitle"`
+	SiteLogo                string `json:"site_logo"`
+	ContactURL              string `json:"contact_url"`
+	FooterText              string `json:"footer_text"`
+	AffiliateEnabled        bool   `json:"affiliate_enabled"`
+	UsageUserRankingEnabled bool   `json:"usage_user_ranking_enabled"`
+	TenantActive            bool   `json:"tenant_active"`
+	ModelPlazaDescription   string `json:"model_plaza_description,omitempty"`
+	ProfileRevision         string `json:"profile_revision,omitempty"`
+}
+
 // currentUserResponse is the /auth/me payload. It is a named type so the short
 // reuse window can cache it without re-marshalling on every poll.
 type currentUserResponse struct {
 	userProfileResponse
-	RunMode             string   `json:"run_mode"`
-	TenantIsolated      bool     `json:"tenant_isolated,omitempty"`
-	BonusBalance        *float64 `json:"bonus_balance,omitempty"`
-	SubsiteID           *int64   `json:"subsite_id,omitempty"`
-	IsSubsiteUser       *bool    `json:"is_subsite_user,omitempty"`
-	OwnsSubsite         *bool    `json:"owns_subsite,omitempty"`
-	OwnedSubsiteID      *int64   `json:"owned_subsite_id,omitempty"`
-	SubsiteBonusBalance *float64 `json:"subsite_bonus_balance,omitempty"`
+	RunMode             string                    `json:"run_mode"`
+	TenantIsolated      bool                      `json:"tenant_isolated,omitempty"`
+	TenantProfile       *CurrentUserTenantProfile `json:"tenant_profile,omitempty"`
+	BonusBalance        *float64                  `json:"bonus_balance,omitempty"`
+	SubsiteID           *int64                    `json:"subsite_id,omitempty"`
+	IsSubsiteUser       *bool                     `json:"is_subsite_user,omitempty"`
+	OwnsSubsite         *bool                     `json:"owns_subsite,omitempty"`
+	OwnedSubsiteID      *int64                    `json:"owned_subsite_id,omitempty"`
+	SubsiteBonusBalance *float64                  `json:"subsite_bonus_balance,omitempty"`
 
 	// cachedSubsiteID keeps the user's tenant binding for cache refresh without
 	// exposing subsite_id on isolated tenant responses.
@@ -1148,7 +1167,67 @@ func isActiveSubsiteHost(ctx context.Context) bool {
 	return ok && tenant != nil && tenant.IsActive()
 }
 
-func projectCurrentUserResponse(base *currentUserResponse, isolatedHost bool, freshBonus *float64) *currentUserResponse {
+func computeCurrentUserTenantProfileRevision(subsiteID int64, status string, p *CurrentUserTenantProfile) string {
+	if p == nil {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d|%s|%s|%s|%s|%s|%s|%t|%t|%t|%s",
+		subsiteID,
+		strings.TrimSpace(status),
+		p.SiteName,
+		p.SiteSubtitle,
+		p.SiteLogo,
+		p.ContactURL,
+		p.FooterText,
+		p.AffiliateEnabled,
+		p.UsageUserRankingEnabled,
+		p.TenantActive,
+		p.ModelPlazaDescription,
+	)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func (h *AuthHandler) buildCurrentUserTenantProfile(ctx context.Context, subsiteID int64) *CurrentUserTenantProfile {
+	if h == nil || h.subsiteService == nil || subsiteID <= 0 {
+		return nil
+	}
+	sub, activeDomain, ok := h.subsiteService.GetSubsiteForUserProfile(ctx, subsiteID)
+	if !ok || sub == nil {
+		return nil
+	}
+	tenantActive := sub.Status == service.SubsiteStatusActive
+	siteName := strings.TrimSpace(sub.SiteName)
+	if siteName == "" && activeDomain != "" {
+		siteName = activeDomain
+	}
+	var frontendURL, cfgFrontendURL, apiBaseURL string
+	if h.cfg != nil {
+		cfgFrontendURL = h.cfg.Server.FrontendURL
+	}
+	platformAffiliateEnabled := false
+	if h.settingSvc != nil {
+		baseCtx := service.WithoutSubsiteTenant(ctx)
+		frontendURL = h.settingSvc.GetFrontendURL(baseCtx)
+		apiBaseURL = h.settingSvc.GetAPIBaseURL(baseCtx)
+		platformAffiliateEnabled = h.settingSvc.IsAffiliateEnabled(baseCtx)
+	}
+	profile := &CurrentUserTenantProfile{
+		SiteName:                siteName,
+		SiteSubtitle:            strings.TrimSpace(sub.SiteSubtitle),
+		SiteLogo:                service.SanitizeSubsiteLogoURL(sub.LogoURL, frontendURL, cfgFrontendURL, apiBaseURL),
+		ContactURL:              strings.TrimSpace(sub.ContactURL),
+		FooterText:              sub.FooterText,
+		AffiliateEnabled:        platformAffiliateEnabled && tenantActive && sub.IsInviteRebateEnabled(),
+		UsageUserRankingEnabled: tenantActive && sub.UsageRankingPublicEnabled,
+		TenantActive:            tenantActive,
+		ModelPlazaDescription:   strings.TrimSpace(sub.ModelPlazaDescription),
+	}
+	profile.ProfileRevision = computeCurrentUserTenantProfileRevision(sub.ID, sub.Status, profile)
+	return profile
+}
+
+func projectCurrentUserResponse(base *currentUserResponse, isolatedHost bool, freshBonus *float64, tenantProfile *CurrentUserTenantProfile) *currentUserResponse {
 	if base == nil {
 		return nil
 	}
@@ -1160,6 +1239,20 @@ func projectCurrentUserResponse(base *currentUserResponse, isolatedHost bool, fr
 		resp.OwnsSubsite = nil
 		resp.OwnedSubsiteID = nil
 		resp.SubsiteBonusBalance = nil
+		// White-label invariant: active subsite hosts already project branding via
+		// host-scoped /api/v1/settings/public; TenantProfile is ONLY populated for
+		// subsite-attributed users accessing the main host (!isolatedHost).
+		if isolatedHost {
+			resp.TenantProfile = nil
+		} else if tenantProfile != nil {
+			cp := *tenantProfile
+			resp.TenantProfile = &cp
+		} else if base.TenantProfile != nil {
+			cp := *base.TenantProfile
+			resp.TenantProfile = &cp
+		} else {
+			resp.TenantProfile = nil
+		}
 		bonus := freshBonus
 		if bonus == nil {
 			bonus = base.BonusBalance
@@ -1175,6 +1268,7 @@ func projectCurrentUserResponse(base *currentUserResponse, isolatedHost bool, fr
 	isSub := false
 	resp.IsSubsiteUser = &isSub
 	resp.TenantIsolated = false
+	resp.TenantProfile = nil
 	resp.BonusBalance = nil
 	resp.SubsiteBonusBalance = nil
 	return &resp
@@ -1195,6 +1289,9 @@ func shouldBypassCurrentUserCache(c *gin.Context) bool {
 // GetCurrentUser handles getting current authenticated user
 // GET /api/v1/auth/me
 func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Vary", "Host, Authorization")
+
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
@@ -1215,7 +1312,11 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 					}
 				}
 			}
-			response.Success(c, projectCurrentUserResponse(cached, isolatedHost, freshBonus))
+			var tenantProfile *CurrentUserTenantProfile
+			if !isolatedHost && cached.cachedSubsiteID > 0 {
+				tenantProfile = h.buildCurrentUserTenantProfile(reqCtx, cached.cachedSubsiteID)
+			}
+			response.Success(c, projectCurrentUserResponse(cached, isolatedHost, freshBonus, tenantProfile))
 			return
 		}
 	}
@@ -1299,11 +1400,16 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
 	}
+	var tenantProfile *CurrentUserTenantProfile
 	if isSubsiteUser {
 		payload.cachedSubsiteID = *user.SubsiteID
 		if bonusBalance != nil && *bonusBalance > 0 {
 			val := *bonusBalance
 			payload.BonusBalance = &val
+		}
+		if !isolatedHost {
+			tenantProfile = h.buildCurrentUserTenantProfile(reqCtx, *user.SubsiteID)
+			payload.TenantProfile = tenantProfile
 		}
 	}
 	if ownedSubsiteOK {
@@ -1315,7 +1421,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		}
 	}
 	h.currentUserCache.put(subject.UserID, payload)
-	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance))
+	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance, tenantProfile))
 }
 
 // ValidatePromoCodeRequest 验证优惠码请求

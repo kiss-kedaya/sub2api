@@ -159,6 +159,8 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		SetRpmLimit(userIn.RPMLimit).
 		SetRestrictPublicGroups(userIn.RestrictPublicGroups).
 		SetNillableSubsiteID(userIn.SubsiteID).
+		SetNillableSubsiteBoundAt(userIn.SubsiteBoundAt).
+		SetSubsitePreMigrationBalance(userIn.SubsitePreMigrationBalance).
 		SetBalanceDisabled(userIn.BalanceDisabled).
 		Save(txCtx)
 	if err != nil {
@@ -1576,6 +1578,8 @@ func applyUserEntityToService(dst *service.User, src *dbent.User) {
 	dst.ID = src.ID
 	dst.SignupSource = src.SignupSource
 	dst.SubsiteID = src.SubsiteID
+	dst.SubsiteBoundAt = src.SubsiteBoundAt
+	dst.SubsitePreMigrationBalance = src.SubsitePreMigrationBalance
 	dst.BalanceDisabled = src.BalanceDisabled
 	dst.LastLoginAt = src.LastLoginAt
 	dst.LastActiveAt = src.LastActiveAt

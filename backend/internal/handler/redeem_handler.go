@@ -48,6 +48,19 @@ var allowedRedeemHistoryTypes = map[string]struct{}{
 	service.RedeemTypeInvoiceFeeRefund:     {},
 }
 
+func isSubsiteRedeemScope(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.SubsiteID != nil && *subject.SubsiteID > 0 {
+		return true
+	}
+	return false
+}
+
 func parseRedeemHistoryTypeQuery(c *gin.Context) (string, bool) {
 	raw, exists := c.GetQuery("type")
 	if !exists {
@@ -61,7 +74,7 @@ func parseRedeemHistoryTypeQuery(c *gin.Context) (string, bool) {
 		return service.RedeemTypeSubsiteBonus, true
 	}
 	if codeType == service.RedeemTypeSubsiteBonus {
-		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		if isSubsiteRedeemScope(c) {
 			return "", false
 		}
 	}
@@ -74,12 +87,10 @@ func parseRedeemHistoryTypeQuery(c *gin.Context) (string, bool) {
 func (h *RedeemHandler) buildSanitizedRedeemHistoryDTOs(c *gin.Context, userID int64, codes []service.RedeemCode) []dto.RedeemCode {
 	var enrichMap map[int64]service.RedeemInvoiceEnrichment
 	ctx := c.Request.Context()
-	if h != nil && h.invoiceService != nil && len(codes) > 0 {
-		if tenant, ok := service.SubsiteTenantFromContext(ctx); !ok || tenant == nil || !tenant.IsActive() {
-			if h.invoiceService.IsEnabled(ctx) {
-				if m, err := h.invoiceService.EnrichRedeemHistoryForUser(ctx, userID, codes); err == nil && len(m) > 0 {
-					enrichMap = m
-				}
+	if h != nil && h.invoiceService != nil && len(codes) > 0 && !isSubsiteRedeemScope(c) {
+		if h.invoiceService.IsEnabled(ctx) {
+			if m, err := h.invoiceService.EnrichRedeemHistoryForUser(ctx, userID, codes); err == nil && len(m) > 0 {
+				enrichMap = m
 			}
 		}
 	}

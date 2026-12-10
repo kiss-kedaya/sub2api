@@ -235,8 +235,16 @@ func TestSubsiteWhiteLabel_PasswordResetAndSubsiteConsoleIsolation(t *testing.T)
 	require.Equal(t, "https://eu.nova.example.test/reset-password", resetURL)
 	require.Equal(t, "eu.nova.example.test", tenant.Domain)
 
-	// 3. Subsite user whose subsite has NO active domain fails closed (never falls back to main frontend_url).
-	_, _, _, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "https://main.example.test")
+	// 3. Subsite user whose active subsite has NO active domain falls back to main
+	//    frontendBaseURL for the reset link while preserving the subsite's brand name
+	//    (and still fails closed when no fallback URL is configured).
+	siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "https://main.example.test")
+	require.True(t, ok)
+	require.NotNil(t, tenant)
+	require.Equal(t, subNoDomainID, tenant.ID)
+	require.Equal(t, "Orphan Sub", siteName)
+	require.Equal(t, "https://main.example.test/reset-password", resetURL)
+	_, _, _, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "")
 	require.False(t, ok)
 
 	// 4. Suspended subsite user falls back to main platform recovery (preserving stranded-user recovery contract).

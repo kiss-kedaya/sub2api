@@ -71,6 +71,10 @@ type User struct {
 	RpmLimit int `json:"rpm_limit,omitempty"`
 	// SubsiteID holds the value of the "subsite_id" field.
 	SubsiteID *int64 `json:"subsite_id,omitempty"`
+	// SubsiteBoundAt holds the value of the "subsite_bound_at" field.
+	SubsiteBoundAt *time.Time `json:"subsite_bound_at,omitempty"`
+	// SubsitePreMigrationBalance holds the value of the "subsite_pre_migration_balance" field.
+	SubsitePreMigrationBalance float64 `json:"subsite_pre_migration_balance,omitempty"`
 	// BalanceDisabled holds the value of the "balance_disabled" field.
 	BalanceDisabled bool `json:"balance_disabled,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
@@ -247,13 +251,13 @@ func (*User) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case user.FieldTotpEnabled, user.FieldRestrictPublicGroups, user.FieldBalanceNotifyEnabled, user.FieldBalanceNotifyPrimaryEmailDisabled, user.FieldBalanceDisabled:
 			values[i] = new(sql.NullBool)
-		case user.FieldBalance, user.FieldFrozenBalance, user.FieldBalanceNotifyThreshold, user.FieldTotalRecharged:
+		case user.FieldBalance, user.FieldFrozenBalance, user.FieldBalanceNotifyThreshold, user.FieldTotalRecharged, user.FieldSubsitePreMigrationBalance:
 			values[i] = new(sql.NullFloat64)
 		case user.FieldID, user.FieldConcurrency, user.FieldRpmLimit, user.FieldSubsiteID:
 			values[i] = new(sql.NullInt64)
 		case user.FieldEmail, user.FieldPasswordHash, user.FieldRole, user.FieldStatus, user.FieldUsername, user.FieldNotes, user.FieldTotpSecretEncrypted, user.FieldSignupSource, user.FieldBalanceNotifyThresholdType, user.FieldBalanceNotifyExtraEmails:
 			values[i] = new(sql.NullString)
-		case user.FieldCreatedAt, user.FieldUpdatedAt, user.FieldDeletedAt, user.FieldTotpEnabledAt, user.FieldLastLoginAt, user.FieldLastActiveAt:
+		case user.FieldCreatedAt, user.FieldUpdatedAt, user.FieldDeletedAt, user.FieldTotpEnabledAt, user.FieldLastLoginAt, user.FieldLastActiveAt, user.FieldSubsiteBoundAt:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -444,6 +448,19 @@ func (_m *User) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.SubsiteID = new(int64)
 				*_m.SubsiteID = value.Int64
+			}
+		case user.FieldSubsiteBoundAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field subsite_bound_at", values[i])
+			} else if value.Valid {
+				_m.SubsiteBoundAt = new(time.Time)
+				*_m.SubsiteBoundAt = value.Time
+			}
+		case user.FieldSubsitePreMigrationBalance:
+			if value, ok := values[i].(*sql.NullFloat64); !ok {
+				return fmt.Errorf("unexpected type %T for field subsite_pre_migration_balance", values[i])
+			} else if value.Valid {
+				_m.SubsitePreMigrationBalance = value.Float64
 			}
 		case user.FieldBalanceDisabled:
 			if value, ok := values[i].(*sql.NullBool); !ok {
@@ -651,6 +668,14 @@ func (_m *User) String() string {
 		builder.WriteString("subsite_id=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
+	builder.WriteString(", ")
+	if v := _m.SubsiteBoundAt; v != nil {
+		builder.WriteString("subsite_bound_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("subsite_pre_migration_balance=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SubsitePreMigrationBalance))
 	builder.WriteString(", ")
 	builder.WriteString("balance_disabled=")
 	builder.WriteString(fmt.Sprintf("%v", _m.BalanceDisabled))

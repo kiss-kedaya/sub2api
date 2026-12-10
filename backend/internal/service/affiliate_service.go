@@ -421,6 +421,29 @@ func (s *AffiliateService) BindInviterByCode(ctx context.Context, userID int64, 
 	return nil
 }
 
+// ResolveAffiliateInviterIDByCode resolves a valid affiliate code to its owner user ID.
+// Returns (0, nil) when the code is empty, malformed, or does not match any user.
+func (s *AffiliateService) ResolveAffiliateInviterIDByCode(ctx context.Context, rawCode string) (int64, error) {
+	if s == nil || s.repo == nil {
+		return 0, nil
+	}
+	code := strings.TrimSpace(rawCode)
+	if code == "" || !isValidAffiliateCodeFormat(code) {
+		return 0, nil
+	}
+	summary, err := s.repo.GetAffiliateByCode(ctx, code)
+	if err != nil {
+		if errors.Is(err, ErrAffiliateProfileNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if summary == nil || summary.UserID <= 0 {
+		return 0, nil
+	}
+	return summary.UserID, nil
+}
+
 // BindInviterIfEmpty atomically binds inviterID for userID only if the user has
 // no existing inviter. Used by subsite registration attribution so new subsite
 // users are locked to the subsite owner without ever stealing existing users.
@@ -762,6 +785,12 @@ func (s *AffiliateService) AccrueInviteRebateForOrderDetailed(ctx context.Contex
 			}
 			if sub != nil && sub.Status != SubsiteStatusClosed {
 				if !sub.IsInviteRebateEnabled() {
+					return AffiliateRebateAccrualDetail{}, nil
+				}
+				// Prevent hybrid self-rebate double-dip: the subsite owner already earns
+				// consumption spread on their subsite's users and must not additionally
+				// collect platform-subsidized invite rebates for their own direct invitees.
+				if *inviteeSummary.InviterID == sub.OwnerUserID {
 					return AffiliateRebateAccrualDetail{}, nil
 				}
 				baselineRate := clampAffiliateRebateRate(s.globalRebateRatePercent(ctx))

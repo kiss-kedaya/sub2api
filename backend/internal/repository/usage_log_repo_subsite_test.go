@@ -31,7 +31,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.False(t, shouldUseFastUsageLogTotal(filters))
 
 		// Subsite user lookup (<= 2000 users) + boundedCount query + list query
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(10), nil).AddRow(int64(11), nil))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
@@ -39,7 +39,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.NoError(t, err)
 
 		require.GreaterOrEqual(t, len(captured.queries), 2)
-		require.Contains(t, captured.queries[0], "SELECT id FROM users WHERE subsite_id = $1 LIMIT $2")
+		require.Contains(t, captured.queries[0], "SELECT id, subsite_bound_at FROM users WHERE subsite_id = $1 LIMIT $2")
 		require.NotContains(t, captured.queries[0], "deleted_at IS NULL", "soft-deleted subsite users must remain reconcilable")
 		var sawListQuery bool
 		for _, q := range captured.queries {
@@ -52,7 +52,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.NoError(t, mock.ExpectationsWereMet())
 
 		// Empty subsite short-circuits without touching usage_logs.
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}))
 		emptyLogs, emptyPage, err := repo.ListWithFilters(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, filters)
 		require.NoError(t, err)
 		require.Empty(t, emptyLogs)
@@ -60,9 +60,9 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.NoError(t, mock.ExpectationsWereMet())
 
 		// >2000 users falls back to EXISTS without deleted_at filter.
-		overRows := sqlmock.NewRows([]string{"id"})
+		overRows := sqlmock.NewRows([]string{"id", "subsite_bound_at"})
 		for i := int64(1); i <= maxSubsiteUsageUserIDs+1; i++ {
-			overRows.AddRow(i)
+			overRows.AddRow(i, nil)
 		}
 		mock.ExpectQuery("x").WillReturnRows(overRows)
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
@@ -74,7 +74,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		for _, q := range captured.queries[beforeIdx:] {
 			if strings.Contains(q, "FROM usage_logs") {
 				sawExists = true
-				require.Contains(t, q, "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $1)")
+				require.Contains(t, q, "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $1 AND (u.subsite_bound_at IS NULL OR usage_logs.created_at >= u.subsite_bound_at))")
 				require.NotContains(t, q, "u.deleted_at IS NULL", "soft-deleted subsite users must remain reconcilable")
 			}
 		}
@@ -86,7 +86,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		db, mock, captured := newCapturingSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(21)).AddRow(int64(22)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(21), nil).AddRow(int64(22), nil))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
 			"inbound_grouped", "upstream_grouped", "inbound_endpoint", "upstream_endpoint",
 			"requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
@@ -211,7 +211,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.Equal(t, "s77", trendKey.gateOwner())
 		require.Equal(t, "s77", modelKey.gateOwner())
 
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(10), nil).AddRow(int64(11), nil))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
 			"date", "requests", "input_tokens", "output_tokens",
 			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost",
@@ -224,7 +224,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.Contains(t, captured.last(), "user_id = ANY($3)")
 		require.NotContains(t, captured.last(), "usage_dashboard_daily")
 
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(10), nil).AddRow(int64(11), nil))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
 			"model", "requests", "input_tokens", "output_tokens",
 			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost", "account_cost",
@@ -242,7 +242,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		// (ANY($3) for subsite-wide scope, empty-subsite short-circuit, and EXISTS for
 		// user+subsite scope), and always omit platform account_cost for subsite callers.
 		repo.rollupReadEnabled.Store(true)
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}).AddRow(int64(10), nil).AddRow(int64(11), nil))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
 			"group_id", "group_name", "requests", "total_tokens", "cost", "actual_cost", "account_cost",
 		}).AddRow(int64(5), "subsite-group", int64(3), int64(420), 0.12, 0.18, 0.0))
@@ -257,7 +257,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.Contains(t, captured.last(), "0::double precision as account_cost")
 
 		// Empty subsite user list short-circuits without querying usage_logs.
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_bound_at"}))
 		emptySubFilters := usagestats.UsageLogFilters{UserSubsiteID: 99, StartTime: &start, EndTime: &end}
 		emptyGroups, err := repo.GetGroupStatsWithUsageFilters(context.Background(), start, end, emptySubFilters)
 		require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		userGroups, err := repo.GetGroupStatsWithUsageFilters(context.Background(), start, end, userSubFilters)
 		require.NoError(t, err)
 		require.Len(t, userGroups, 1)
-		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = ul.user_id AND u.subsite_id = $3)")
+		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = ul.user_id AND u.subsite_id = $3 AND (u.subsite_bound_at IS NULL OR ul.created_at >= u.subsite_bound_at))")
 		require.Contains(t, captured.last(), "ul.user_id = $4")
 		require.Contains(t, captured.last(), "0::double precision as account_cost")
 		require.NoError(t, mock.ExpectationsWereMet())

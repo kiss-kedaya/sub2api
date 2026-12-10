@@ -2750,16 +2750,20 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 
 // getStatsWithFiltersRaw gets usage statistics with optional filters.
 func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters UsageLogFilters) (*UsageStats, error) {
-	var subsiteUserIDs []int64
+	var (
+		subsiteUserIDs []int64
+		hasBoundAt     bool
+	)
 	if filters.UserSubsiteID > 0 && filters.UserID == 0 {
-		if ids, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
+		if ids, isEmpty, useList, boundAt := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
 			if isEmpty {
 				return &UsageStats{TotalAccountCost: ptrFloat64(0)}, nil
 			}
 			subsiteUserIDs = ids
+			hasBoundAt = boundAt
 		}
 	}
-	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs)
+	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs, hasBoundAt)
 
 	switch filters.StatsScope {
 	case usagestats.StatsScopeSummary:
@@ -2773,22 +2777,16 @@ func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters
 // usageStatsFilterConditionsWithSubsiteUsers builds the unqualified usage_logs WHERE conditions shared
 // by the raw stats queries. Column names are unqualified, so callers must only use them against a FROM
 // clause whose sole relation exposing these names is usage_logs.
-func usageStatsFilterConditionsWithSubsiteUsers(filters UsageLogFilters, subsiteUserIDs []int64) ([]string, []any) {
-	conditions := make([]string, 0, 9)
-	args := make([]any, 0, 9)
+func usageStatsFilterConditionsWithSubsiteUsers(filters UsageLogFilters, subsiteUserIDs []int64, hasBoundAt bool) ([]string, []any) {
+	conditions := make([]string, 0, 10)
+	args := make([]any, 0, 10)
 
 	if filters.UserID > 0 {
 		conditions = append(conditions, fmt.Sprintf("user_id = $%d", len(args)+1))
 		args = append(args, filters.UserID)
 	}
 	if filters.UserSubsiteID > 0 {
-		if filters.UserID == 0 && len(subsiteUserIDs) > 0 {
-			conditions = append(conditions, fmt.Sprintf("user_id = ANY($%d)", len(args)+1))
-			args = append(args, pq.Array(subsiteUserIDs))
-		} else {
-			conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1))
-			args = append(args, filters.UserSubsiteID)
-		}
+		conditions, args = appendSubsiteUsageUserCondition(conditions, args, "", filters.UserSubsiteID, filters.UserID, subsiteUserIDs, hasBoundAt)
 	}
 	if filters.TeamID != nil && *filters.TeamID > 0 {
 		conditions = append(conditions, fmt.Sprintf("team_id = $%d", len(args)+1))

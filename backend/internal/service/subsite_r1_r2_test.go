@@ -1130,14 +1130,15 @@ func TestSubsiteR2_SelfOperatedCRUD_AndTenantIsolation(t *testing.T) {
 		subsiteService: subSvc,
 	}
 
-	// Main-site user / main-site context / other-subsite context MUST NOT pass IsGroupAllowedForSubsiteAPIKey or canUserBindGroup
-	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxMain, &APIKey{User: userSub10}, grp10), "subsite user on main-site domain must not access self-operated group")
+	// Main-site user / other-subsite context MUST NOT pass IsGroupAllowedForSubsiteAPIKey;
+	// matching active subsite user IS allowed on both main host and matching active subsite host.
+	require.True(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxMain, &APIKey{User: userSub10}, grp10), "active subsite user on main-site host may access own self-operated group")
 	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub20, &APIKey{User: userSub10}, grp10), "subsite 10 user on subsite 20 domain must not access self-operated group")
 	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub10, &APIKey{User: userMain}, grp10), "main-site user must not access subsite 10 self-operated group")
 	require.False(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub10, &APIKey{User: userSub20}, grp10), "subsite 20 user must not access subsite 10 self-operated group")
 	require.True(t, apiKeySvc.IsGroupAllowedForSubsiteAPIKey(ctxSub10, &APIKey{User: userSub10}, grp10), "matching user + tenant must allow self-operated group")
 
-	// GetAvailableGroups strictly isolated by user.SubsiteID + request tenant
+	// GetAvailableGroups strictly isolated by user.SubsiteID (main host allows own active subsite self-operated groups, never cross-tenant)
 	availMain, err := apiKeySvc.GetAvailableGroups(ctxMain, 301)
 	require.NoError(t, err)
 	for _, g := range availMain {
@@ -1145,8 +1146,12 @@ func TestSubsiteR2_SelfOperatedCRUD_AndTenantIsolation(t *testing.T) {
 	}
 	availSub10OnMain, err := apiKeySvc.GetAvailableGroups(ctxMain, 101)
 	require.NoError(t, err)
-	for _, g := range availSub10OnMain {
-		require.Nil(t, g.SubsiteID, "subsite user on main-site domain must not see self-operated groups")
+	require.Len(t, availSub10OnMain, 1)
+	require.Equal(t, grp10.ID, availSub10OnMain[0].ID)
+	availSub10OnSub20, err := apiKeySvc.GetAvailableGroups(ctxSub20, 101)
+	require.NoError(t, err)
+	for _, g := range availSub10OnSub20 {
+		require.Nil(t, g.SubsiteID, "subsite 10 user on subsite 20 host must not see self-operated groups")
 	}
 	availSub10, err := apiKeySvc.GetAvailableGroups(ctxSub10, 101)
 	require.NoError(t, err)

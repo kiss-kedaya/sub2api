@@ -52,20 +52,21 @@ func NormalizeSubsiteDisableReclaimMode(raw string) (string, error) {
 // across Channel A (subsite bonus wallet) and Channel B (two-tier main balance:
 // refundable owner net-funded tier + non-refundable forfeited accounting tier).
 type SubsiteUserClawbackPreview struct {
-	UserID                int64   `json:"user_id"`
-	UserEmail             string  `json:"user_email"`
-	Username              string  `json:"username"`
-	Status                string  `json:"status"`
-	BalanceDisabled       bool    `json:"balance_disabled"`
-	BonusBalance          float64 `json:"bonus_balance"`
-	UserBalance           float64 `json:"user_balance"`
-	UnsettledBalance      float64 `json:"unsettled_balance"`
-	AvailableBalance      float64 `json:"available_balance"`
-	OwnerNetFunded        float64 `json:"owner_net_funded"`
-	MaxRefundableClawback float64 `json:"max_refundable_clawback"`
-	ForfeitableBalance    float64 `json:"forfeitable_balance"`
-	MaxBalanceClawback    float64 `json:"max_balance_clawback"`
-	OwnerDebtBalance      float64 `json:"owner_debt_balance"`
+	UserID                       int64   `json:"user_id"`
+	UserEmail                    string  `json:"user_email"`
+	Username                     string  `json:"username"`
+	Status                       string  `json:"status"`
+	BalanceDisabled              bool    `json:"balance_disabled"`
+	BonusBalance                 float64 `json:"bonus_balance"`
+	UserBalance                  float64 `json:"user_balance"`
+	UnsettledBalance             float64 `json:"unsettled_balance"`
+	AvailableBalance             float64 `json:"available_balance"`
+	OwnerNetFunded               float64 `json:"owner_net_funded"`
+	ProtectedPreMigrationBalance float64 `json:"protected_pre_migration_balance,omitempty"`
+	MaxRefundableClawback        float64 `json:"max_refundable_clawback"`
+	ForfeitableBalance           float64 `json:"forfeitable_balance"`
+	MaxBalanceClawback           float64 `json:"max_balance_clawback"`
+	OwnerDebtBalance             float64 `json:"owner_debt_balance"`
 }
 
 // SubsiteBonusClawbackInput defines Channel A bonus clawback request parameters.

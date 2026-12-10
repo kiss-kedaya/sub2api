@@ -788,9 +788,14 @@ func (r *usageLogRepository) getExtendedModelStatsWithRollups(
 		if !ok || txAborted {
 			return nil
 		}
-		subsiteUserIDs, isEmpty, useList, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
+		subsiteUserIDs, isEmpty, useList, hasBoundAt, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
 		if err != nil {
 			return err
+		}
+		if hasBoundAt {
+			// Migrated users carry exact subsite_bound_at cutoffs that can split an
+			// hourly dimension bucket; fall back to raw usage_logs for exact filtering.
+			return nil
 		}
 		if useList && isEmpty {
 			result = []ModelStat{}
@@ -1078,9 +1083,12 @@ func (r *usageLogRepository) getUserBreakdownStatsWithRollups(
 			useSubsiteList bool
 		)
 		if isSubsite && dim.UserID == 0 {
-			ids, isEmpty, useList, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, *dim.UserSubsiteID)
+			ids, isEmpty, useList, hasBoundAt, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, *dim.UserSubsiteID)
 			if err != nil {
 				return err
+			}
+			if hasBoundAt {
+				return nil
 			}
 			if useList {
 				if isEmpty {
@@ -1102,7 +1110,7 @@ func (r *usageLogRepository) getUserBreakdownStatsWithRollups(
 		joinClause := "LEFT JOIN users u ON u.id = d.user_id"
 		if isSubsite && !useSubsiteList {
 			args = append(args, *dim.UserSubsiteID)
-			joinClause = fmt.Sprintf("INNER JOIN users u ON u.id = d.user_id AND u.subsite_id = $%d", len(args))
+			joinClause = fmt.Sprintf("INNER JOIN users u ON u.id = d.user_id AND u.subsite_id = $%d AND (u.subsite_bound_at IS NULL OR d.bucket_start >= u.subsite_bound_at)", len(args))
 		} else if !isSubsite && dim.MainSiteOnly {
 			joinClause = "INNER JOIN users u ON u.id = d.user_id AND u.subsite_id IS NULL"
 		}

@@ -2357,8 +2357,12 @@ func init() {
 	userDescRpmLimit := userFields[22].Descriptor()
 	// user.DefaultRpmLimit holds the default value on creation for the rpm_limit field.
 	user.DefaultRpmLimit = userDescRpmLimit.Default.(int)
+	// userDescSubsitePreMigrationBalance is the schema descriptor for subsite_pre_migration_balance field.
+	userDescSubsitePreMigrationBalance := userFields[25].Descriptor()
+	// user.DefaultSubsitePreMigrationBalance holds the default value on creation for the subsite_pre_migration_balance field.
+	user.DefaultSubsitePreMigrationBalance = userDescSubsitePreMigrationBalance.Default.(float64)
 	// userDescBalanceDisabled is the schema descriptor for balance_disabled field.
-	userDescBalanceDisabled := userFields[24].Descriptor()
+	userDescBalanceDisabled := userFields[26].Descriptor()
 	// user.DefaultBalanceDisabled holds the default value on creation for the balance_disabled field.
 	user.DefaultBalanceDisabled = userDescBalanceDisabled.Default.(bool)
 	userallowedgroupFields := schema.UserAllowedGroup{}.Fields()
