@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,7 +67,72 @@ type ConnectionTraceList struct {
 	RetentionDays int               `json:"retention_days"`
 }
 
+// PopulateConnectionTraceFromDetail fills top-level summary columns
+// (upstream_status, network_error, tls_version) from recorded attempt details
+// whenever they were not already provided by an edge collector or TLS listener.
+func PopulateConnectionTraceFromDetail(record *ConnectionTrace) {
+	if record == nil {
+		return
+	}
+	if strings.TrimSpace(record.UpstreamStatus) == "" && len(record.Detail.Attempts) > 0 {
+		var egressStatuses []string
+		var httpStatuses []string
+		for _, a := range record.Detail.Attempts {
+			if a.Status <= 0 {
+				continue
+			}
+			code := strconv.Itoa(a.Status)
+			if a.Kind == "egress" {
+				egressStatuses = append(egressStatuses, code)
+			} else {
+				httpStatuses = append(httpStatuses, code)
+			}
+		}
+		chosen := egressStatuses
+		if len(chosen) == 0 {
+			chosen = httpStatuses
+		}
+		if len(chosen) > 0 {
+			joined := strings.Join(chosen, ",")
+			if len(joined) > 64 {
+				joined = joined[:64]
+			}
+			record.UpstreamStatus = joined
+		}
+	}
+	if strings.TrimSpace(record.NetworkError) == "" {
+		for i := len(record.Detail.Attempts) - 1; i >= 0; i-- {
+			a := record.Detail.Attempts[i]
+			if a.CleanupCanceled {
+				continue
+			}
+			if errStr := strings.TrimSpace(a.Error); errStr != "" {
+				if len(errStr) > 64 {
+					errStr = errStr[:64]
+				}
+				record.NetworkError = errStr
+				break
+			}
+		}
+		if strings.TrimSpace(record.NetworkError) == "" && record.Detail.DownstreamError {
+			record.NetworkError = "downstream_write_error"
+		}
+	}
+	if strings.TrimSpace(record.TLSVersion) == "" {
+		for i := len(record.Detail.Attempts) - 1; i >= 0; i-- {
+			if v := strings.TrimSpace(record.Detail.Attempts[i].TLSVersion); v != "" {
+				if len(v) > 32 {
+					v = v[:32]
+				}
+				record.TLSVersion = v
+				break
+			}
+		}
+	}
+}
+
 func (s *UsageService) RecordConnectionTrace(record ConnectionTrace) {
+	PopulateConnectionTraceFromDetail(&record)
 	if repo, ok := s.usageRepo.(interface{ RecordConnectionTrace(ConnectionTrace) }); ok {
 		repo.RecordConnectionTrace(record)
 	}

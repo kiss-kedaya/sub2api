@@ -4143,6 +4143,79 @@
                     <Toggle v-model="form.billing_inflight_reservation_enabled" />
                   </template>
                 </SettingRow>
+                <!-- 0 输出客户端撤单全局默认策略与高频撤单守卫 -->
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelDefaultPolicy')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelDefaultPolicyHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <div
+                      class="w-full max-w-xs"
+                      data-testid="zero-output-default-policy-select"
+                    >
+                      <Select
+                        :model-value="form.zero_output_client_cancel_default_policy"
+                        :options="zeroOutputDefaultPolicyOptions"
+                        :searchable="false"
+                        @update:model-value="form.zero_output_client_cancel_default_policy = normalizeZeroOutputEffectivePolicy($event)"
+                      />
+                    </div>
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardEnabled')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardEnabledHint')"
+                  :on="form.zero_output_cancel_guard_enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="form.zero_output_cancel_guard_enabled"
+                      data-testid="zero-output-cancel-guard-enabled"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardHourlyThreshold')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardHourlyThresholdHint')"
+                  :on="form.zero_output_cancel_guard_enabled"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model.number="form.zero_output_cancel_guard_hourly_threshold"
+                      type="number"
+                      min="1"
+                      max="100000"
+                      step="1"
+                      data-testid="zero-output-cancel-guard-hourly-threshold"
+                      class="max-w-xs tabular-nums"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardRatioThreshold')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardRatioThresholdHint')"
+                  :on="form.zero_output_cancel_guard_enabled"
+                  :in-summary="false">
+                  <template #control>
+                    <div class="flex max-w-xs items-center gap-2">
+                      <UInput
+                        v-model.number="form.zero_output_cancel_guard_ratio_threshold"
+                        type="number"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        data-testid="zero-output-cancel-guard-ratio-threshold"
+                        class="min-w-0 flex-1 tabular-nums"
+                      />
+                      <span
+                        data-testid="zero-output-cancel-guard-ratio-percent"
+                        class="shrink-0 rounded-lg border border-default bg-elevated px-2 py-1 font-mono text-xs font-semibold tabular-nums text-highlighted"
+                      >
+                        {{ Math.round(Math.min(1, Math.max(0, Number(form.zero_output_cancel_guard_ratio_threshold) || 0)) * 100) }}%
+                      </span>
+                    </div>
+                  </template>
+                </SettingRow>
                 <!-- messages cache_control 改写 -->
                 <SettingRow
                   :label="t(
@@ -7385,6 +7458,8 @@ import type {
 import type { ProviderInstance } from "@/types/payment";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import Select from "@/components/common/Select.vue";
+import { normalizeZeroOutputEffectivePolicy } from "@/utils/zeroOutputBilling";
+import type { ZeroOutputEffectivePolicy } from "@/types";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
@@ -8317,6 +8392,10 @@ type SettingsForm = Omit<
   // 系统全局平台限额 map；form 内始终归一化为全 4 平台对象（模板非空绑定依赖此不变量）
   default_platform_quotas: DefaultPlatformQuotasMap;
   account_scheduling_thresholds: ReturnType<typeof normalizeAccountSchedulingThresholdsMap>;
+  zero_output_client_cancel_default_policy: ZeroOutputEffectivePolicy;
+  zero_output_cancel_guard_enabled: boolean;
+  zero_output_cancel_guard_hourly_threshold: number;
+  zero_output_cancel_guard_ratio_threshold: number;
 };
 
 const schedulingThresholdPlatforms = SCHEDULING_THRESHOLD_PLATFORMS;
@@ -8590,6 +8669,11 @@ const form = reactive<SettingsForm>({
   // 两套预扣费系统运行时开关，默认都关
   billing_balance_preauthorization_enabled: false,
   billing_inflight_reservation_enabled: false,
+  // 0 输出客户端撤单全局默认策略与防刷守卫
+  zero_output_client_cancel_default_policy: "bill_after_accepted" as ZeroOutputEffectivePolicy,
+  zero_output_cancel_guard_enabled: true,
+  zero_output_cancel_guard_hourly_threshold: 100,
+  zero_output_cancel_guard_ratio_threshold: 0.6,
   rewrite_message_cache_control: false,
   enable_client_dateline_normalization: true,
   antigravity_user_agent_version: "",
@@ -8648,6 +8732,21 @@ const form = reactive<SettingsForm>({
   // Allow user view masked usage ranking
   usage_user_ranking_enabled: false,
 });
+
+const zeroOutputDefaultPolicyOptions = computed(() => [
+  {
+    value: "bill_after_accepted",
+    label: t("admin.accounts.zeroOutputBilling.policyOptions.bill_after_accepted"),
+  },
+  {
+    value: "waive_always",
+    label: t("admin.accounts.zeroOutputBilling.policyOptions.waive_always"),
+  },
+  {
+    value: "bill_always",
+    label: t("admin.accounts.zeroOutputBilling.policyOptions.bill_always"),
+  },
+]);
 
 // 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
 // enabled 键（与上游一致），由下面的映射保证同一时间至多一家启用。
@@ -9755,6 +9854,23 @@ function applySettingsToForm(rawSettings: SystemSettings) {
     settings.account_scheduling_thresholds,
   );
   form.backend_mode_enabled = settings.backend_mode_enabled;
+  form.zero_output_client_cancel_default_policy = normalizeZeroOutputEffectivePolicy(
+    settings.zero_output_client_cancel_default_policy,
+    "bill_after_accepted",
+  );
+  form.zero_output_cancel_guard_enabled =
+    settings.zero_output_cancel_guard_enabled !== false;
+  form.zero_output_cancel_guard_hourly_threshold =
+    typeof settings.zero_output_cancel_guard_hourly_threshold === "number" &&
+    Number.isFinite(settings.zero_output_cancel_guard_hourly_threshold) &&
+    settings.zero_output_cancel_guard_hourly_threshold >= 1
+      ? Math.trunc(settings.zero_output_cancel_guard_hourly_threshold)
+      : 100;
+  form.zero_output_cancel_guard_ratio_threshold =
+    typeof settings.zero_output_cancel_guard_ratio_threshold === "number" &&
+    Number.isFinite(settings.zero_output_cancel_guard_ratio_threshold)
+      ? Math.min(1, Math.max(0, settings.zero_output_cancel_guard_ratio_threshold))
+      : 0.6;
   form.default_subscriptions = normalizeDefaultSubscriptionSettings(
     settings.default_subscriptions,
   );
@@ -10219,6 +10335,23 @@ function buildSettingsPayload(): UpdateSettingsRequest {
         form.billing_balance_preauthorization_enabled,
       billing_inflight_reservation_enabled:
         form.billing_inflight_reservation_enabled,
+      zero_output_client_cancel_default_policy: normalizeZeroOutputEffectivePolicy(
+        form.zero_output_client_cancel_default_policy,
+        "bill_after_accepted",
+      ),
+      zero_output_cancel_guard_enabled: Boolean(
+        form.zero_output_cancel_guard_enabled,
+      ),
+      zero_output_cancel_guard_hourly_threshold: Math.max(
+        1,
+        Math.trunc(Number(form.zero_output_cancel_guard_hourly_threshold) || 100),
+      ),
+      zero_output_cancel_guard_ratio_threshold: Math.min(
+        1,
+        Math.max(0, Number.isFinite(Number(form.zero_output_cancel_guard_ratio_threshold))
+          ? Number(form.zero_output_cancel_guard_ratio_threshold)
+          : 0.6),
+      ),
       rewrite_message_cache_control: form.rewrite_message_cache_control,
       enable_client_dateline_normalization:
         form.enable_client_dateline_normalization,

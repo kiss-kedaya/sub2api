@@ -747,7 +747,8 @@ func observeUpstreamMessage(
 	}
 	now := nowFn()
 
-	if state.firstTokenMs == nil && isTokenEvent(eventType) {
+	tokenEvent := isTokenEventWithPayload(eventType, message)
+	if state.firstTokenMs == nil && tokenEvent {
 		ms := int(now.Sub(startAt).Milliseconds())
 		if ms >= 0 {
 			state.firstTokenMs = &ms
@@ -768,7 +769,7 @@ func observeUpstreamMessage(
 	var turnTiming *relayTurnTiming
 	if responseID != "" {
 		turnTiming = openAIWSRelayGetOrInitTurnTiming(state, responseID, now)
-		if turnTiming != nil && turnTiming.firstTokenMs == nil && isTokenEvent(eventType) {
+		if turnTiming != nil && turnTiming.firstTokenMs == nil && tokenEvent {
 			ms := int(now.Sub(turnTiming.startAt).Milliseconds())
 			if ms >= 0 {
 				turnTiming.firstTokenMs = &ms
@@ -1378,9 +1379,33 @@ func shouldParseUsage(eventType string) bool {
 
 func isTokenEvent(eventType string) bool {
 	eventType = strings.TrimSpace(eventType)
+	switch eventType {
+	case "response.relay_ready", "keepalive", "codex.client.keepalive", "ping":
+		return false
+	}
 	return strings.HasSuffix(eventType, ".delta") ||
 		eventType == "response.output_text.done" ||
 		eventType == "response.function_call_arguments.done"
+}
+
+func isTokenEventWithPayload(eventType string, message []byte) bool {
+	if !isTokenEvent(eventType) {
+		return false
+	}
+	switch strings.TrimSpace(eventType) {
+	case "response.output_text.delta",
+		"response.reasoning_summary_text.delta",
+		"response.reasoning_text.delta",
+		"response.refusal.delta",
+		"response.audio_transcript.delta":
+		if len(message) > 0 {
+			d := gjson.GetBytes(message, "delta")
+			if d.Exists() && d.Type == gjson.String && strings.TrimSpace(d.Str) == "" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func minDuration(a, b time.Duration) time.Duration {

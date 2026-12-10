@@ -204,13 +204,15 @@ func TestZeroOutputWaive_ClientDisconnectPoint1_OpenAIAndAnthropic(t *testing.T)
 			require.Zero(t, log.SubsiteBonusDeducted)
 			require.NotNil(t, log.BillingMode)
 			require.Equal(t, string(BillingModeToken), *log.BillingMode)
-			require.NotNil(t, log.AccountStatsCost, "upstream cost traceability must be preserved even when GroupID==nil")
+			require.NotNil(t, log.AccountStatsCost, "none client-cancel under bill_after_accepted must explicitly clear account_stats_cost to 0")
 			wantPreWaiveTotal := 1500*2e-6 + 500*0.2e-6
-			require.InDelta(t, wantPreWaiveTotal, *log.AccountStatsCost, 1e-12)
+			require.Zero(t, *log.AccountStatsCost)
 			require.NotNil(t, log.DurationMs)
 			require.Equal(t, 3000, *log.DurationMs)
 			require.NotNil(t, log.FirstTokenMs)
 			require.Equal(t, 120, *log.FirstTokenMs)
+			require.NotZero(t, log.DiagFlags&DiagFlagClientDisconnect)
+			require.NotZero(t, log.DiagFlags&DiagFlagZeroOutputWaived)
 
 			require.Equal(t, 1, billingRepo.calls)
 			cmd := billingRepo.lastCmd
@@ -219,14 +221,18 @@ func TestZeroOutputWaive_ClientDisconnectPoint1_OpenAIAndAnthropic(t *testing.T)
 			require.Zero(t, cmd.SubscriptionCost)
 			require.Zero(t, cmd.APIKeyQuotaCost)
 			require.Zero(t, cmd.APIKeyRateLimitCost)
-			require.InDelta(t, wantPreWaiveTotal*account.BillingRateMultiplier(), cmd.AccountQuotaCost, 1e-8,
-				"upstream account quota must still track pre-waive cost when user charge is waived")
+			require.Zero(t, cmd.AccountQuotaCost,
+				"upstream account quota must be 0 when none-progress client cancel clears account_stats_cost")
 			require.Zero(t, cmd.SubsiteBonusCost)
 			require.Zero(t, cmd.TeamUsageTotalCost)
 			require.Zero(t, cmd.TeamUsageActualCost)
 
 			require.Len(t, usageRepo.diags, 1, "zero-output diagnostic must still be captured for waived prompt tokens")
 			require.Equal(t, int64(55001), usageRepo.diags[0].UsageLogID)
+			require.Equal(t, zerooutputdiag.UpstreamProgressNone, usageRepo.diags[0].UpstreamProgress)
+			require.Equal(t, "client_cancel_before_accepted", usageRepo.diags[0].WaiveReason)
+			require.Positive(t, usageRepo.diags[0].PreWaiveCost)
+			require.GreaterOrEqual(t, usageRepo.diags[0].PreWaiveCost, wantPreWaiveTotal-1e-12)
 			if tc.preHeader {
 				require.Equal(t, ZeroOutputPhasePreHeaderClientCancel, usageRepo.diags[0].Phase)
 			} else {
@@ -337,7 +343,9 @@ func TestZeroOutputWaive_ClientDisconnectPoint1_OpenAIAndAnthropic(t *testing.T)
 			require.Zero(t, log.ActualCost)
 			require.NotNil(t, log.AccountStatsCost)
 			wantPreWaiveTotal := 1000*3e-6 + 400*0.3e-6
-			require.InDelta(t, wantPreWaiveTotal, *log.AccountStatsCost, 1e-12)
+			require.Zero(t, *log.AccountStatsCost)
+			require.NotZero(t, log.DiagFlags&DiagFlagClientDisconnect)
+			require.NotZero(t, log.DiagFlags&DiagFlagZeroOutputWaived)
 
 			require.Equal(t, 1, billingRepo.calls)
 			cmd := billingRepo.lastCmd
@@ -345,13 +353,15 @@ func TestZeroOutputWaive_ClientDisconnectPoint1_OpenAIAndAnthropic(t *testing.T)
 			require.Zero(t, cmd.SubscriptionCost)
 			require.Zero(t, cmd.APIKeyQuotaCost)
 			require.Zero(t, cmd.APIKeyRateLimitCost)
-			require.InDelta(t, wantPreWaiveTotal*account.BillingRateMultiplier(), cmd.AccountQuotaCost, 1e-8,
-				"upstream account quota must still track pre-waive cost when user charge is waived")
+			require.Zero(t, cmd.AccountQuotaCost,
+				"upstream account quota must be 0 when none-progress client cancel clears account_stats_cost")
 			require.Zero(t, cmd.TeamUsageTotalCost)
 			require.Zero(t, cmd.TeamUsageActualCost)
 
 			require.Len(t, usageRepo.diags, 1)
 			require.Equal(t, int64(55002), usageRepo.diags[0].UsageLogID)
+			require.Equal(t, zerooutputdiag.UpstreamProgressNone, usageRepo.diags[0].UpstreamProgress)
+			require.GreaterOrEqual(t, usageRepo.diags[0].PreWaiveCost, wantPreWaiveTotal-1e-12)
 		})
 	}
 }
@@ -621,7 +631,11 @@ func TestZeroOutputWaive_Upstream200CompletedPoint3_WithAndWithoutUpstreamID(t *
 			require.Zero(t, usageRepo.lastLog.ActualCost)
 			require.Zero(t, billingRepo.lastCmd.BalanceCost)
 			require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-			require.InDelta(t, 900*2e-6, *usageRepo.lastLog.AccountStatsCost, 1e-12)
+			if disc {
+				require.Zero(t, *usageRepo.lastLog.AccountStatsCost, "none-progress client cancel clears account_stats_cost to 0")
+			} else {
+				require.InDelta(t, 900*2e-6, *usageRepo.lastLog.AccountStatsCost, 1e-12, "upstream zero-output keeps account_stats_cost for subsidy tracking")
+			}
 		}
 	})
 }
@@ -1037,16 +1051,24 @@ func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
 			RateMultiplier: &rateMult,
 			Extra:          map[string]any{"quota_limit": 100.0},
 		}
+		// Upstream accepted but returned 0 output (!ClientDisconnect): user is waived
+		// while account_stats_cost & AccountQuotaCost preserve upstream subsidy tracking.
 		usageRepo := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
 		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
 		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
 		svc.billingService = newZeroOutputWaiveBillingService()
 		groupID := int64(504)
-		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+		acceptedCtx := zerooutputdiag.WithSnapshot(context.Background(), &zerooutputdiag.Snapshot{
+			RequestWritten:   true,
+			UpstreamStatus:   http.StatusOK,
+			UpstreamProgress: zerooutputdiag.UpstreamProgressAccepted,
+			SawTerminalEvent: true,
+		})
+		require.NoError(t, svc.RecordUsage(acceptedCtx, &OpenAIRecordUsageInput{
 			Result: &OpenAIForwardResult{
-				RequestID:        "req-quota-waive-1",
+				RequestID:        "req-quota-waive-accepted-1",
 				Model:            "gpt-5.1",
-				ClientDisconnect: true,
+				ClientDisconnect: false,
 				Usage:            OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
 			},
 			APIKey:  &APIKey{ID: 504, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 2.0}},
@@ -1067,7 +1089,28 @@ func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
 		require.Zero(t, billingRepo.lastCmd.TeamUsageActualCost)
 		require.InDelta(t, wantPreWaive*rateMult, billingRepo.lastCmd.AccountQuotaCost, 1e-8)
 
-		// Contrast: NonBillableUpstreamError (#802) must keep AccountQuotaCost == 0.
+		// Contrast 1: Client disconnect with progress="none" clears both AccountStatsCost and AccountQuotaCost to 0.
+		billingRepoNone := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		usageRepoNone := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+		svcNone := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepoNone, billingRepoNone, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
+		svcNone.billingService = newZeroOutputWaiveBillingService()
+		require.NoError(t, svcNone.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:        "req-quota-waive-none-1",
+				Model:            "gpt-5.1",
+				ClientDisconnect: true,
+				Usage:            OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+			},
+			APIKey:  &APIKey{ID: 504, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 2.0}},
+			User:    &User{ID: 504},
+			Account: account,
+		}))
+		require.Zero(t, usageRepoNone.lastLog.ActualCost)
+		require.NotNil(t, usageRepoNone.lastLog.AccountStatsCost)
+		require.Zero(t, *usageRepoNone.lastLog.AccountStatsCost)
+		require.Zero(t, billingRepoNone.lastCmd.AccountQuotaCost)
+
+		// Contrast 2: NonBillableUpstreamError (#802) must keep AccountQuotaCost == 0.
 		billingRepo2 := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
 		usageRepo2 := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
 		svc2 := newOpenAIRecordUsageServiceWithBillingRepoForTest(usageRepo2, billingRepo2, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil)
@@ -1173,3 +1216,445 @@ func (r *zeroOutputPreludeThenWaitReader) Read(p []byte) (int, error) {
 }
 
 func (r *zeroOutputPreludeThenWaitReader) Close() error { return nil }
+
+func TestZeroOutputBillingPolicyMatrix_3TierAndPerAccount(t *testing.T) {
+	runOpenAICase := func(
+		t *testing.T,
+		accountExtra map[string]any,
+		snap *zerooutputdiag.Snapshot,
+		clientDisconnect bool,
+		usage OpenAIUsage,
+	) (*UsageLog, *UsageBillingCommand, []UsageZeroOutputDiagnostic) {
+		t.Helper()
+		usageRepo := &zeroOutputWaiveUsageRepoStub{
+			openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
+			assignedID:                   77001,
+		}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(
+			usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil,
+		)
+		svc.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(701)
+		account := &Account{
+			ID:       701,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Extra:    accountExtra,
+		}
+		ctx := context.Background()
+		if snap != nil {
+			ctx = zerooutputdiag.WithSnapshot(ctx, snap)
+		}
+		err := svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:        "req-policy-matrix",
+				Model:            "gpt-5.1",
+				Stream:           true,
+				ClientDisconnect: clientDisconnect,
+				Usage:            usage,
+			},
+			APIKey:  &APIKey{ID: 701, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.5}},
+			User:    &User{ID: 701},
+			Account: account,
+		})
+		require.NoError(t, err)
+		return usageRepo.lastLog, billingRepo.lastCmd, usageRepo.diags
+	}
+
+	t.Run("waive_always_waives_accepted_and_clears_account_stats_cost", func(t *testing.T) {
+		log, cmd, diags := runOpenAICase(
+			t,
+			map[string]any{AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyWaiveAlways)},
+			&zerooutputdiag.Snapshot{
+				RequestWritten:    true,
+				UpstreamStatus:    http.StatusOK,
+				UpstreamProgress:  zerooutputdiag.UpstreamProgressAccepted,
+				VendorFingerprint: zerooutputdiag.VendorFingerprintNewAPI,
+				LastSSEEventType:  "response.in_progress",
+			},
+			true,
+			OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+		)
+		require.Zero(t, log.ActualCost)
+		require.Zero(t, cmd.BalanceCost)
+		require.NotNil(t, log.AccountStatsCost)
+		require.Zero(t, *log.AccountStatsCost)
+		require.Zero(t, cmd.AccountQuotaCost)
+		require.NotZero(t, log.DiagFlags&DiagFlagZeroOutputWaived)
+		require.NotZero(t, log.DiagFlags&DiagFlagUpstreamAccepted)
+		require.Len(t, diags, 1)
+		require.Equal(t, "client_cancel_waive_always", diags[0].WaiveReason)
+		require.Equal(t, zerooutputdiag.UpstreamProgressAccepted, diags[0].UpstreamProgress)
+		require.Equal(t, zerooutputdiag.VendorFingerprintNewAPI, diags[0].VendorFingerprint)
+		require.InDelta(t, 2000*2e-6*1.5, diags[0].PreWaiveCost, 1e-12)
+	})
+
+	t.Run("bill_after_accepted_default_bills_accepted_client_cancel", func(t *testing.T) {
+		log, cmd, diags := runOpenAICase(
+			t,
+			map[string]any{"quota_limit": 100.0},
+			&zerooutputdiag.Snapshot{
+				RequestWritten:    true,
+				UpstreamStatus:    http.StatusOK,
+				UpstreamProgress:  zerooutputdiag.UpstreamProgressAccepted,
+				VendorFingerprint: zerooutputdiag.VendorFingerprintOpenAIOfficial,
+				LastSSEEventType:  "keepalive",
+				FailoverAttempts:  2,
+			},
+			true,
+			OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+		)
+		wantTotal := 2000 * 2e-6
+		require.InDelta(t, wantTotal*1.5, log.ActualCost, 1e-12)
+		require.InDelta(t, wantTotal*1.5, cmd.BalanceCost, 1e-12)
+		require.InDelta(t, wantTotal, cmd.AccountQuotaCost, 1e-12)
+		require.Zero(t, log.DiagFlags&DiagFlagZeroOutputWaived)
+		require.NotZero(t, log.DiagFlags&DiagFlagClientDisconnect)
+		require.NotZero(t, log.DiagFlags&DiagFlagUpstreamAccepted)
+		require.NotZero(t, log.DiagFlags&DiagFlagHadFailover)
+		require.NotNil(t, log.FailoverAttempts)
+		require.Equal(t, int16(2), *log.FailoverAttempts)
+		require.NotNil(t, log.UpstreamStatusCode)
+		require.Equal(t, int16(200), *log.UpstreamStatusCode)
+		require.Len(t, diags, 1)
+		require.Equal(t, "client_cancel_after_accepted", diags[0].WaiveReason)
+		require.Zero(t, diags[0].PreWaiveCost)
+	})
+
+	t.Run("bill_after_accepted_custom_relay_keepalive_downgrades_to_none_and_waives", func(t *testing.T) {
+		log, cmd, diags := runOpenAICase(
+			t,
+			map[string]any{AccountExtraRelayKeepaliveEvents: []string{"vendor.heartbeat"}},
+			&zerooutputdiag.Snapshot{
+				RequestWritten:     true,
+				UpstreamStatus:     http.StatusOK,
+				UpstreamProgress:   zerooutputdiag.UpstreamProgressAccepted,
+				AcceptedEventTypes: []string{"vendor.heartbeat"},
+			},
+			true,
+			OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+		)
+		require.Zero(t, log.ActualCost)
+		require.Zero(t, cmd.BalanceCost)
+		require.NotNil(t, log.AccountStatsCost)
+		require.Zero(t, *log.AccountStatsCost)
+		require.Len(t, diags, 1)
+		require.Equal(t, zerooutputdiag.UpstreamProgressNone, diags[0].UpstreamProgress)
+		require.Equal(t, "client_cancel_before_accepted", diags[0].WaiveReason)
+	})
+
+	t.Run("bill_always_bills_none_when_request_written_and_client_disconnect", func(t *testing.T) {
+		log, cmd, diags := runOpenAICase(
+			t,
+			map[string]any{AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyBillAlways)},
+			&zerooutputdiag.Snapshot{
+				RequestWritten:   true,
+				UpstreamStatus:   0,
+				UpstreamProgress: zerooutputdiag.UpstreamProgressNone,
+			},
+			true,
+			OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+		)
+		wantTotal := 2000 * 2e-6
+		require.InDelta(t, wantTotal*1.5, log.ActualCost, 1e-12)
+		require.InDelta(t, wantTotal*1.5, cmd.BalanceCost, 1e-12)
+		require.Zero(t, log.DiagFlags&DiagFlagZeroOutputWaived)
+		require.Len(t, diags, 1)
+		require.Equal(t, "client_cancel_bill_always", diags[0].WaiveReason)
+	})
+
+	t.Run("bill_always_waives_when_request_not_written", func(t *testing.T) {
+		log, cmd, diags := runOpenAICase(
+			t,
+			map[string]any{AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyBillAlways)},
+			&zerooutputdiag.Snapshot{
+				RequestWritten:   false,
+				UpstreamStatus:   0,
+				UpstreamProgress: zerooutputdiag.UpstreamProgressNone,
+			},
+			true,
+			OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+		)
+		require.Zero(t, log.ActualCost)
+		require.Zero(t, cmd.BalanceCost)
+		require.NotNil(t, log.AccountStatsCost)
+		require.Zero(t, *log.AccountStatsCost)
+		require.Len(t, diags, 1)
+		require.Equal(t, "client_cancel_before_request_written", diags[0].WaiveReason)
+	})
+
+	t.Run("bill_always_waives_when_not_client_disconnect", func(t *testing.T) {
+		log, cmd, diags := runOpenAICase(
+			t,
+			map[string]any{AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyBillAlways)},
+			&zerooutputdiag.Snapshot{
+				RequestWritten:   true,
+				UpstreamStatus:   http.StatusOK,
+				UpstreamProgress: zerooutputdiag.UpstreamProgressAccepted,
+				SawTerminalEvent: true,
+			},
+			false,
+			OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+		)
+		require.Zero(t, log.ActualCost)
+		require.Zero(t, cmd.BalanceCost)
+		require.NotNil(t, log.AccountStatsCost)
+		require.InDelta(t, 2000*2e-6, *log.AccountStatsCost, 1e-12)
+		require.Len(t, diags, 1)
+		require.Equal(t, "upstream_zero_output", diags[0].WaiveReason)
+	})
+}
+
+func TestZeroOutputHardGuards_CacheCreationAndDeliveredContent(t *testing.T) {
+	t.Run("cache_creation_tokens_never_waived_even_under_waive_always", func(t *testing.T) {
+		usageRepo := &zeroOutputWaiveUsageRepoStub{
+			openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
+			assignedID:                   77010,
+		}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		svc := newGatewayRecordUsageServiceWithBillingRepoForTest(
+			usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{},
+		)
+		svc.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(710)
+		ctx := zerooutputdiag.WithSnapshot(context.Background(), &zerooutputdiag.Snapshot{
+			RequestWritten:   true,
+			UpstreamStatus:   0,
+			UpstreamProgress: zerooutputdiag.UpstreamProgressNone,
+		})
+		require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{
+			Result: &ForwardResult{
+				RequestID:        "req-cache-warm-guard",
+				Model:            "claude-sonnet-4",
+				Stream:           true,
+				ClientDisconnect: true,
+				Usage: ClaudeUsage{
+					InputTokens:              1000,
+					CacheCreationInputTokens: 5000,
+					OutputTokens:             0,
+				},
+			},
+			APIKey:  &APIKey{ID: 710, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformAnthropic, RateMultiplier: 1.0}},
+			User:    &User{ID: 710},
+			Account: &Account{ID: 710, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Extra: map[string]any{AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyWaiveAlways)}},
+		}))
+		require.Positive(t, usageRepo.lastLog.ActualCost, "cache_creation_tokens > 0 must never be waived")
+		require.Positive(t, billingRepo.lastCmd.BalanceCost)
+		require.NotZero(t, usageRepo.lastLog.DiagFlags&DiagFlagCacheWarmGuarded)
+		require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagZeroOutputWaived)
+	})
+
+	t.Run("delivered_content_bytes_never_waived_even_under_waive_always", func(t *testing.T) {
+		usageRepo := &zeroOutputWaiveUsageRepoStub{
+			openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
+			assignedID:                   77011,
+		}
+		billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+		svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(
+			usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil,
+		)
+		svc.billingService = newZeroOutputWaiveBillingService()
+		groupID := int64(711)
+		ctx := zerooutputdiag.WithSnapshot(context.Background(), &zerooutputdiag.Snapshot{
+			RequestWritten:        true,
+			UpstreamStatus:        http.StatusOK,
+			UpstreamProgress:      zerooutputdiag.UpstreamProgressDelivered,
+			DeliveredContentBytes: 42,
+			RawUsageJSON:          []byte(`{"input_tokens":1000,"output_tokens":0}`),
+		})
+		require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:        "req-delivered-guard",
+				Model:            "gpt-5.1",
+				Stream:           true,
+				ClientDisconnect: true,
+				Usage:            OpenAIUsage{InputTokens: 1000, OutputTokens: 0},
+			},
+			APIKey:  &APIKey{ID: 711, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.0}},
+			User:    &User{ID: 711},
+			Account: &Account{ID: 711, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: map[string]any{AccountExtraZeroOutputClientCancelPolicy: string(ZeroOutputPolicyWaiveAlways)}},
+		}))
+		require.Positive(t, usageRepo.lastLog.ActualCost, "delivered content must never be waived")
+		require.Positive(t, billingRepo.lastCmd.BalanceCost)
+		require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagZeroOutputWaived)
+		require.Len(t, usageRepo.diags, 1)
+		require.Equal(t, int64(42), usageRepo.diags[0].DeliveredContentBytes)
+		require.JSONEq(t, `{"input_tokens":1000,"output_tokens":0}`, string(usageRepo.diags[0].RawUsageJSON))
+	})
+}
+
+func TestZeroOutputP0_HTTP4xx5xxNeverChargesOnIncompleteStream(t *testing.T) {
+	for _, statusCode := range []int{http.StatusBadRequest, http.StatusGatewayTimeout} {
+		t.Run("openai_http_"+http.StatusText(statusCode), func(t *testing.T) {
+			usageRepo := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+			billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+			svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(
+				usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil,
+			)
+			svc.billingService = newZeroOutputWaiveBillingService()
+			groupID := int64(720)
+			ctx := zerooutputdiag.WithSnapshot(context.Background(), &zerooutputdiag.Snapshot{
+				RequestWritten: true,
+				UpstreamStatus: statusCode,
+			})
+			require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{
+					RequestID:        "req-p0-oa-err",
+					Model:            "gpt-5.1",
+					Stream:           true,
+					IncompleteStream: true,
+					Usage:            OpenAIUsage{InputTokens: 2000, OutputTokens: 0},
+				},
+				APIKey:  &APIKey{ID: 720, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.0}},
+				User:    &User{ID: 720},
+				Account: &Account{ID: 720, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+			}))
+			require.Zero(t, usageRepo.calls, "HTTP >= 400 non-billable error must skip usage_logs write")
+			require.Zero(t, billingRepo.lastCmd.BalanceCost)
+			require.Zero(t, billingRepo.lastCmd.AccountQuotaCost)
+		})
+
+		t.Run("anthropic_http_"+http.StatusText(statusCode), func(t *testing.T) {
+			usageRepo := &zeroOutputWaiveUsageRepoStub{openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true}}
+			billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+			svc := newGatewayRecordUsageServiceWithBillingRepoForTest(
+				usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{},
+			)
+			svc.billingService = newZeroOutputWaiveBillingService()
+			groupID := int64(721)
+			ctx := zerooutputdiag.WithSnapshot(context.Background(), &zerooutputdiag.Snapshot{
+				RequestWritten: true,
+				UpstreamStatus: statusCode,
+			})
+			require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{
+				Result: &ForwardResult{
+					RequestID:        "req-p0-anth-err",
+					Model:            "claude-sonnet-4",
+					Stream:           true,
+					IncompleteStream: true,
+					Usage:            ClaudeUsage{InputTokens: 2000, OutputTokens: 0},
+				},
+				APIKey:  &APIKey{ID: 721, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformAnthropic, RateMultiplier: 1.0}},
+				User:    &User{ID: 721},
+				Account: &Account{ID: 721, Platform: PlatformAnthropic, Type: AccountTypeAPIKey},
+			}))
+			require.Zero(t, usageRepo.calls, "HTTP >= 400 non-billable error must skip usage_logs write")
+			require.Zero(t, billingRepo.lastCmd.BalanceCost)
+			require.Zero(t, billingRepo.lastCmd.AccountQuotaCost)
+		})
+	}
+}
+
+func TestAnthropicClaudeRefusal_PopulatesAccountStatsCostAndDiag(t *testing.T) {
+	usageRepo := &zeroOutputWaiveUsageRepoStub{
+		openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
+		assignedID:                   77030,
+	}
+	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+	svc := newGatewayRecordUsageServiceWithBillingRepoForTest(
+		usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{},
+	)
+	svc.billingService = newZeroOutputWaiveBillingService()
+	ctx := zerooutputdiag.WithSnapshot(context.Background(), &zerooutputdiag.Snapshot{
+		RequestWritten:    true,
+		UpstreamStatus:    http.StatusOK,
+		UpstreamProgress:  zerooutputdiag.UpstreamProgressAccepted,
+		StopReason:        "refusal",
+		VendorFingerprint: zerooutputdiag.VendorFingerprintAnthropicOfficial,
+	})
+	require.NoError(t, svc.RecordUsage(ctx, &RecordUsageInput{
+		Result: &ForwardResult{
+			RequestID: "req-anth-refusal-stats",
+			Model:     "claude-sonnet-4",
+			Stream:    true,
+			Usage:     ClaudeUsage{InputTokens: 1200, OutputTokens: 0, Refusal: true},
+		},
+		APIKey:  &APIKey{ID: 730, UserID: 730}, // GroupID == nil -> channelService absent
+		User:    &User{ID: 730},
+		Account: &Account{ID: 730, Platform: PlatformAnthropic, Type: AccountTypeAPIKey},
+	}))
+	require.Equal(t, 1, usageRepo.calls)
+	log := usageRepo.lastLog
+	require.Equal(t, RequestTypeClaudeRefusal, log.RequestType)
+	require.NotNil(t, log.AccountStatsCost, "request_type=6 refusal must populate account_stats_cost")
+	require.InDelta(t, 1200*3e-6, *log.AccountStatsCost, 1e-12)
+	require.NotZero(t, log.DiagFlags&DiagFlagPolicyRefusal)
+	require.NotNil(t, log.StopReason)
+	require.Equal(t, "refusal", *log.StopReason)
+	require.Len(t, usageRepo.diags, 1)
+	require.Equal(t, ZeroOutputPhasePolicyRefusal, usageRepo.diags[0].Phase)
+	require.Equal(t, "refusal", usageRepo.diags[0].StopReason)
+}
+
+func TestZeroOutputCancelGuard_SkipsNoneWaiverWhenTriggered(t *testing.T) {
+	settingSvc := &SettingService{}
+	settingSvc.publishZeroOutputBillingSettings(ZeroOutputBillingSettings{
+		DefaultPolicy:          ZeroOutputPolicyBillAfterAccepted,
+		CancelGuardEnabled:     true,
+		CancelGuardHourlyLimit: 2,
+		CancelGuardRatio:       0.50,
+	})
+	settingSvc.SetZeroOutputCancelGuard(NewZeroOutputCancelGuard(nil))
+
+	usageRepo := &zeroOutputWaiveUsageRepoStub{
+		openAIRecordUsageLogRepoStub: openAIRecordUsageLogRepoStub{inserted: true},
+		assignedID:                   77040,
+	}
+	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
+	svc := newOpenAIRecordUsageServiceWithBillingRepoForTest(
+		usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, nil,
+	)
+	svc.billingService = newZeroOutputWaiveBillingService()
+	svc.settingService = settingSvc
+	groupID := int64(740)
+
+	for i := 0; i < 3; i++ {
+		ctx := zerooutputdiag.WithSnapshot(context.Background(), &zerooutputdiag.Snapshot{
+			RequestWritten:   true,
+			UpstreamStatus:   0,
+			UpstreamProgress: zerooutputdiag.UpstreamProgressNone,
+		})
+		require.NoError(t, svc.RecordUsage(ctx, &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID:        "req-guard-trip",
+				Model:            "gpt-5.1",
+				Stream:           true,
+				ClientDisconnect: true,
+				Usage:            OpenAIUsage{InputTokens: 1000, OutputTokens: 0},
+			},
+			APIKey:  &APIKey{ID: 740, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.0}},
+			User:    &User{ID: 740},
+			Account: &Account{ID: 740, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		}))
+		if i < 2 {
+			require.Zero(t, usageRepo.lastLog.ActualCost, "attempt %d below threshold must waive", i+1)
+			require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagCancelGuardTriggered)
+		} else {
+			require.Positive(t, usageRepo.lastLog.ActualCost, "attempt 3 once threshold+ratio reached must skip none waiver")
+			require.NotZero(t, usageRepo.lastLog.DiagFlags&DiagFlagCancelGuardTriggered)
+			require.Zero(t, usageRepo.lastLog.DiagFlags&DiagFlagZeroOutputWaived)
+		}
+	}
+}
+
+func TestZeroOutputDiagnostic_CapturesCyberBlockedAndZeroTokenRefusal(t *testing.T) {
+	tokenMode := string(BillingModeToken)
+	for _, tc := range []struct {
+		name string
+		rt   RequestType
+	}{
+		{name: "cyber_blocked_type4_zero_tokens", rt: RequestTypeCyberBlocked},
+		{name: "claude_refusal_type6_zero_tokens", rt: RequestTypeClaudeRefusal},
+		{name: "upstream_zero_output_type7_zero_tokens", rt: RequestTypeUpstreamZeroOutput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &UsageLog{
+				Model:       "claude-sonnet-4",
+				RequestType: tc.rt,
+				BillingMode: &tokenMode,
+			}
+			require.True(t, shouldRecordZeroOutputDiagnostic(log, false, false, false))
+		})
+	}
+}

@@ -731,6 +731,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
 			NonBillableUpstreamError:      nonBillableUpstreamError,
+			UpstreamHeaders:               buildWSUpstreamHeaders(resp.Header, responseID),
 			ResponseHeaders:               cloneHeader(resp.Header),
 			Duration:                      time.Since(turnStart),
 			FirstTokenMs:                  firstTokenMs,

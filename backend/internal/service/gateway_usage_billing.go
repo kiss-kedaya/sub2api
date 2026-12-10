@@ -1498,10 +1498,13 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// Cache TTL Override: 确保计费时 token 分类与账号设置一致。
 	// 优先级：密钥 > 账号 > 全局（见 resolveCacheTTLUsageOverrideTarget）。
 	cacheTTLOverridden := false
+	effectiveCacheTTLHint := cacheCreationTTLHintForAPIKey(apiKey)
 	if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, apiKey, account); ok {
+		effectiveCacheTTLHint = overrideTarget
 		applyCacheTTLOverride(&result.Usage, overrideTarget)
 		cacheTTLOverridden = (result.Usage.CacheCreation5mTokens + result.Usage.CacheCreation1hTokens) > 0
 	}
+	reconcileClaudeIterationsCacheCreationTTL(&result.Usage, effectiveCacheTTLHint)
 
 	// 获取费率倍数（优先级：用户专属 > 分组默认 > 系统默认）
 	multiplier := 1.0
@@ -1629,10 +1632,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// （余额 / 订阅 / key 额度 / 账号额度 / 账号统计成本全部照常），只在用量日志上打「Claude违规拒答」类型标记，
 	// 便于按用户、按类型查询。
 	claudeRefusal := result.Usage.Refusal
-	// Explicit upstream failures settle billing/preauthorization at zero and skip
-	// usage_logs / rollup writes so non-billable tokens do not pollute usage stats
-	// (issue #802). Diagnostics are emitted to structured logs and ops_error_logs.
-	nonBillableUpstreamError := result.NonBillableUpstreamError && result.ForcedBillingCost <= 0
+	zoSnap := resolveZeroOutputSnapshot(ctx)
+	// Explicit upstream failures (including HTTP >= 400 observed by capture) settle
+	// billing/preauthorization at zero and skip usage_logs / rollup writes so
+	// non-billable upstream errors never overcharge users even if IncompleteStream=true.
+	nonBillableUpstreamError := (result.NonBillableUpstreamError || (zoSnap != nil && zoSnap.UpstreamStatus >= 400 && !result.PolicyRefusalBilled && !claudeRefusal)) && result.ForcedBillingCost <= 0
 	if nonBillableUpstreamError {
 		billingMode := string(BillingModeToken)
 		if cost != nil && strings.TrimSpace(cost.BillingMode) != "" {
@@ -1715,20 +1719,15 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
-			UsageTokens{
-				InputTokens:           result.Usage.InputTokens,
-				OutputTokens:          result.Usage.OutputTokens,
-				CacheCreationTokens:   result.Usage.CacheCreationInputTokens,
-				CacheCreation5mTokens: result.Usage.CacheCreation5mTokens,
-				CacheCreation1hTokens: result.Usage.CacheCreation1hTokens,
-				CacheReadTokens:       result.Usage.CacheReadInputTokens,
-				ImageOutputTokens:     result.Usage.ImageOutputTokens,
-				// An estimated cache read must be priced like the user's bill.
-				CacheReadEstimated: result.Usage.CacheReadEstimated,
-			},
+			resolveClaudeUsageBillingTokens(result.Usage, effectiveCacheTTLHint),
 			preWaiveTotalCost, pricingAt,
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
+	}
+	if (claudeRefusal || result.PolicyRefusalBilled || usageLog.RequestType == RequestTypeClaudeRefusal) &&
+		usageLog.AccountStatsCost == nil && !nonBillableUpstreamError && preWaiveTotalCost > 0 {
+		v := preWaiveTotalCost
+		usageLog.AccountStatsCost = &v
 	}
 
 	subsiteFrozen := subsiteRes.Applied
@@ -1753,9 +1752,19 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	if !nonBillableUpstreamError && cost != nil {
 		accountQuotaTotalCost = cost.TotalCost
 	}
-	zeroOutputBillingWaived := shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
+	zoSettings := s.settingService.GetZeroOutputBillingSettings(ctx)
+	cancelGuard := s.settingService.ZeroOutputCancelGuard()
+	cancelGuardBlocked := false
+	if cancelGuard != nil && result.ClientDisconnect && usageLog.OutputTokens == 0 && !nonBillableUpstreamError {
+		cancelGuardBlocked, _, _ = cancelGuard.ShouldSkipNoneWaiver(ctx, user.ID, time.Now(), zoSettings)
+	}
+	zoDecision := evaluateZeroOutputBillingWaive(zeroOutputBillingWaiveInput{
 		UsageLog:                 usageLog,
 		Cost:                     cost,
+		Account:                  account,
+		Snapshot:                 zoSnap,
+		BillingSettings:          zoSettings,
+		CancelGuardBlocked:       cancelGuardBlocked,
 		ClientDisconnect:         result.ClientDisconnect,
 		IncompleteStream:         result.IncompleteStream,
 		ClaudeRefusal:            claudeRefusal,
@@ -1770,10 +1779,29 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		OCRPages:                 result.OCRPages,
 		CacheStorageTokenHours:   result.CacheStorageTokenHours,
 	})
+	zeroOutputBillingWaived := zoDecision.WaiveUser
+	preWaiveDiagCost := 0.0
 	if zeroOutputBillingWaived {
-		waiveZeroOutputUserBilling("service.gateway", account, user, usageLog, cost, preWaiveTotalCost, result.ClientDisconnect)
+		preWaiveDiagCost = waiveZeroOutputUserBilling("service.gateway", account, user, usageLog, cost, preWaiveTotalCost, result.ClientDisconnect, zoDecision)
 		subsiteEligible = false
+		if zoDecision.ClearAccountStatsCost {
+			accountQuotaTotalCost = 0
+		}
 	}
+	if cancelGuard != nil && !nonBillableUpstreamError {
+		cancelGuard.ObserveRequest(ctx, user.ID, zeroOutputBillingWaived && result.ClientDisconnect, time.Now())
+	}
+	populateUsageLogDiagnosticMetadata(usageLogDiagMetadataInput{
+		UsageLog:            usageLog,
+		Snapshot:            zoSnap,
+		Account:             account,
+		Decision:            zoDecision,
+		ClientDisconnect:    result.ClientDisconnect,
+		IncompleteStream:    result.IncompleteStream,
+		TokensEstimated:     result.Usage.CacheReadEstimated || ((result.ClientDisconnect || result.IncompleteStream) && usageLog.InputTokens > 0 && (zoSnap == nil || len(zoSnap.RawUsageJSON) == 0)),
+		ClaudeRefusal:       claudeRefusal,
+		PolicyRefusalBilled: result.PolicyRefusalBilled,
+	})
 
 	if capturePreparedCachedContentCharge(ctx, usageLog, input, cost, accountRateMultiplier, isSubscriptionBilling, subsiteFrozen, subsiteEff, subsiteFloor, subsiteEligible, subsiteSnap) {
 		return nil
@@ -1830,7 +1858,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		"service.gateway",
 	)
 	if shouldRecordZeroOutputDiagnosticAfterBilling(billingErr) {
-		recordZeroOutputDiagnosticIfEligible(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived)
+		recordZeroOutputDiagnosticWithMeta(ctx, s.usageLogRepo, usageLog, account, result.ClientDisconnect, "", hasNonTokenOutput, nonBillableUpstreamError, zeroOutputBillingWaived, zeroOutputDiagnosticMeta{
+			Snapshot:     zoSnap,
+			Decision:     zoDecision,
+			PreWaiveCost: preWaiveDiagCost,
+		})
 	}
 	return billingErr
 }
@@ -2483,6 +2515,35 @@ func (s *GatewayService) calculateImageCost(
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
+func reconcileClaudeIterationsCacheCreationTTL(usage *ClaudeUsage, ttlHint string) {
+	if usage == nil || !usage.CacheCreationRecoveredFromIterations {
+		return
+	}
+	if (usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0) &&
+		usage.CacheCreation5mTokens+usage.CacheCreation1hTokens < usage.CacheCreationInputTokens {
+		remainder := usage.CacheCreationInputTokens - (usage.CacheCreation5mTokens + usage.CacheCreation1hTokens)
+		if ttlHint == cacheTTLTarget1h {
+			usage.CacheCreation1hTokens += remainder
+		} else {
+			usage.CacheCreation5mTokens += remainder
+		}
+	}
+}
+
+func resolveClaudeUsageBillingTokens(usage ClaudeUsage, ttlHint string) UsageTokens {
+	reconcileClaudeIterationsCacheCreationTTL(&usage, ttlHint)
+	return UsageTokens{
+		InputTokens:           usage.InputTokens,
+		OutputTokens:          usage.OutputTokens,
+		CacheCreationTokens:   usage.CacheCreationInputTokens,
+		CacheReadTokens:       usage.CacheReadInputTokens,
+		CacheCreation5mTokens: usage.CacheCreation5mTokens,
+		CacheCreation1hTokens: usage.CacheCreation1hTokens,
+		ImageOutputTokens:     usage.ImageOutputTokens,
+		CacheReadEstimated:    usage.CacheReadEstimated,
+	}
+}
+
 // calculateTokenCost 计算 Token 计费：路径选择（分组/渠道定价 → 内置定价）
 // 统一交给 BillingService.CalculateTokenCostForRequest，与模型广场的阶梯表查询同源。
 func (s *GatewayService) calculateTokenCost(
@@ -2493,16 +2554,8 @@ func (s *GatewayService) calculateTokenCost(
 	multiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
-	tokens := UsageTokens{
-		InputTokens:           result.Usage.InputTokens,
-		OutputTokens:          result.Usage.OutputTokens,
-		CacheCreationTokens:   result.Usage.CacheCreationInputTokens,
-		CacheReadTokens:       result.Usage.CacheReadInputTokens,
-		CacheCreation5mTokens: result.Usage.CacheCreation5mTokens,
-		CacheCreation1hTokens: result.Usage.CacheCreation1hTokens,
-		ImageOutputTokens:     result.Usage.ImageOutputTokens,
-		CacheReadEstimated:    result.Usage.CacheReadEstimated,
-	}
+	ttlHint := cacheCreationTTLHintForAPIKey(apiKey)
+	tokens := resolveClaudeUsageBillingTokens(result.Usage, ttlHint)
 
 	var resolved *ResolvedPricing
 	if s.resolver != nil && apiKey.Group != nil {

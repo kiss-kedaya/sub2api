@@ -1961,4 +1961,60 @@ describe('local custom usage fixtures', () => {
       expect(accountsPage.items[0].id).toBe(targetAccount.id)
     }
   })
+
+  it('serves zero-output profile, enriched diagnostic, ops correlation filters, and zero-output settings updates', () => {
+    const api = createMockApi(date)
+
+    const profile = api.handle('GET', '/api/v1/admin/accounts/920001/zero-output-profile', query('hours=24')) as {
+      account_id: number
+      effective_policy: string
+      vendor_fingerprint: string
+      buckets: Array<{ progress: string; sample_upstream_request_ids: string[] }>
+      recommendation: string
+    }
+    expect(profile.account_id).toBe(920001)
+    expect(profile.effective_policy).toBe('bill_after_accepted')
+    expect(profile.buckets.length).toBeGreaterThanOrEqual(2)
+    expect(profile.buckets[0].sample_upstream_request_ids[0]).toContain('demo-upstream-')
+
+    const diag = api.handle('GET', '/api/v1/admin/usage/950002/zero-output-diagnostic', query()) as {
+      found: boolean
+      diagnostic: {
+        upstream_progress: string
+        waive_reason: string
+        pre_waive_cost: number
+        raw_usage_json: Record<string, unknown>
+      }
+    }
+    expect(diag.found).toBe(true)
+    expect(diag.diagnostic.upstream_progress).toBe('none')
+    expect(diag.diagnostic.waive_reason).toBe('client_cancel_before_accepted')
+    expect(diag.diagnostic.pre_waive_cost).toBeGreaterThan(0)
+    expect(diag.diagnostic.raw_usage_json).toBeTruthy()
+
+    const filteredOps = api.handle('GET', '/api/v1/admin/ops/errors', query('client_request_id=cli_20261204_session_8801_alpha')) as PaginatedResponse<{
+      id: number
+      duration_ms?: number | null
+      provider_error_code?: string | null
+    }>
+    expect(filteredOps.items).toHaveLength(1)
+    expect(filteredOps.items[0]).toMatchObject({
+      id: 8801,
+      duration_ms: 1840,
+      provider_error_code: 'overloaded_error',
+    })
+
+    const updated = api.handle('PUT', '/api/v1/admin/settings', query(), {
+      zero_output_client_cancel_default_policy: 'waive_always',
+      zero_output_cancel_guard_enabled: false,
+      zero_output_cancel_guard_hourly_threshold: 150,
+      zero_output_cancel_guard_ratio_threshold: 0.75,
+    }) as Record<string, unknown>
+    expect(updated).toMatchObject({
+      zero_output_client_cancel_default_policy: 'waive_always',
+      zero_output_cancel_guard_enabled: false,
+      zero_output_cancel_guard_hourly_threshold: 150,
+      zero_output_cancel_guard_ratio_threshold: 0.75,
+    })
+  })
 })

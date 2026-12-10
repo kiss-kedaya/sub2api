@@ -1672,6 +1672,8 @@ func observeChatDelta(c *jsonCursor, text, refusal, reasoning, tools *TrimmedTex
 	var keyBuf, tkeyBuf [64]byte
 	added, hasRC, first := 0, false, true
 	fbStart, fbEnd := 0, 0
+	thinkStart, thinkEnd := 0, 0
+	rdStart, rdEnd := 0, 0
 	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
 		switch string(key) {
 		case "content":
@@ -1689,6 +1691,16 @@ func observeChatDelta(c *jsonCursor, text, refusal, reasoning, tools *TrimmedTex
 			vs, ve := c.readSpan()
 			if !hasRC && vs < ve && c.b[vs] == '"' {
 				fbStart, fbEnd = vs, ve
+			}
+		case "thinking":
+			vs, ve := c.readSpan()
+			if !hasRC && vs < ve && c.b[vs] == '"' {
+				thinkStart, thinkEnd = vs, ve
+			}
+		case "reasoning_details":
+			vs, ve := c.readSpan()
+			if !hasRC && vs < ve && (c.b[vs] == '"' || c.b[vs] == '[') {
+				rdStart, rdEnd = vs, ve
 			}
 		case "tool_calls":
 			if c.peek() == '[' && c.enterArr() {
@@ -1720,8 +1732,55 @@ func observeChatDelta(c *jsonCursor, text, refusal, reasoning, tools *TrimmedTex
 			c.skipVal()
 		}
 	}
-	if !c.err && !hasRC && fbEnd > fbStart {
-		added += reasoning.AddJSONStringRaw(c.b[fbStart:fbEnd])
+	if !c.err && !hasRC {
+		switch {
+		case fbEnd > fbStart:
+			added += reasoning.AddJSONStringRaw(c.b[fbStart:fbEnd])
+		case thinkEnd > thinkStart:
+			added += reasoning.AddJSONStringRaw(c.b[thinkStart:thinkEnd])
+		case rdEnd > rdStart:
+			added += observeReasoningDetailsSpan(c.b[rdStart:rdEnd], reasoning)
+		}
+	}
+	return added
+}
+
+func observeReasoningDetailsSpan(raw []byte, reasoning *TrimmedTextTokenMeter) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	if raw[0] == '"' {
+		sub := jsonCursor{b: raw}
+		return sub.readTrimmed(reasoning)
+	}
+	if raw[0] != '[' {
+		return 0
+	}
+	sub := jsonCursor{b: raw}
+	if !sub.enterArr() {
+		return 0
+	}
+	var keyBuf [64]byte
+	added, first := 0, true
+	for sub.nextElem(&first) {
+		switch sub.peek() {
+		case '"':
+			added += sub.readTrimmed(reasoning)
+		case '{':
+			if sub.enterObj() {
+				of := true
+				for k, ok := sub.nextKey(&of, &keyBuf); ok; k, ok = sub.nextKey(&of, &keyBuf) {
+					switch string(k) {
+					case "text", "thinking", "summary":
+						added += sub.readTrimmed(reasoning)
+					default:
+						sub.skipVal()
+					}
+				}
+			}
+		default:
+			sub.skipVal()
+		}
 	}
 	return added
 }

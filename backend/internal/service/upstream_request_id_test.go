@@ -52,7 +52,23 @@ func TestUsageUpstreamRequestIDPtr(t *testing.T) {
 	account := &Account{Extra: map[string]any{AccountExtraUpstreamRequestIDHeader: "X-Request-ID"}}
 	h := http.Header{}
 	h.Set("X-Request-ID", strings.Repeat("a", 200))
-	require.Nil(t, usageUpstreamRequestIDPtr(account, h, true))
+	wsGot := usageUpstreamRequestIDPtr(account, h, true)
+	require.NotNil(t, wsGot)
+	require.Len(t, *wsGot, maxUsageUpstreamRequestIDLen)
+
+	// WS v2 standard header & response.created response.id fallback when unconfigured.
+	wsStd := http.Header{}
+	wsStd.Set("x-request-id", "ws-req-std-123")
+	wsStdGot := usageUpstreamRequestIDPtr(&Account{Platform: PlatformOpenAI}, wsStd, true)
+	require.NotNil(t, wsStdGot)
+	require.Equal(t, "ws-req-std-123", *wsStdGot)
+
+	wsFallback := buildWSUpstreamHeaders(nil, "resp_ws_fallback_999")
+	wsFallbackGot := usageUpstreamRequestIDPtr(&Account{Platform: PlatformOpenAI}, wsFallback, true)
+	require.NotNil(t, wsFallbackGot)
+	require.Equal(t, "resp_ws_fallback_999", *wsFallbackGot)
+
+	// Non-WS unconfigured account still records nothing.
 	require.Nil(t, usageUpstreamRequestIDPtr(account, http.Header{}, false))
 	require.Nil(t, usageUpstreamRequestIDPtr(nil, h, false))
 	require.Nil(t, usageUpstreamRequestIDPtr(&Account{}, h, false))

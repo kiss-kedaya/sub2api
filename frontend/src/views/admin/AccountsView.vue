@@ -202,7 +202,7 @@
                 :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
                 :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
               <div
-                v-if="upstreamKindOf(row) || getAntigravityTierLabel(row)"
+                v-if="upstreamKindOf(row) || getAntigravityTierLabel(row) || getVendorFingerprintBadge(row) || getZeroOutputPolicyBadge(row)"
                 class="flex flex-wrap items-center gap-1"
               >
                 <UpstreamKindBadge v-if="upstreamKindOf(row)" :kind="upstreamKindOf(row)!" />
@@ -215,6 +215,22 @@
                 >
                   {{ getAntigravityTierLabel(row) }}
                 </UBadge>
+                <span
+                  v-if="getVendorFingerprintBadge(row)"
+                  data-testid="account-vendor-fingerprint-badge"
+                  class="inline-flex h-[22px] items-center whitespace-nowrap rounded-md bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium leading-4 text-toned ring-1 ring-inset ring-default"
+                  :title="t('admin.accounts.zeroOutputBilling.vendorFingerprintLabel')"
+                >
+                  {{ getVendorFingerprintBadge(row) }}
+                </span>
+                <span
+                  v-if="getZeroOutputPolicyBadge(row)"
+                  data-testid="account-zero-output-policy-badge"
+                  :class="['inline-flex h-[22px] items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-4 ring-1 ring-inset', getZeroOutputPolicyBadge(row)!.className]"
+                  :title="t('admin.accounts.zeroOutputBilling.policyLabel')"
+                >
+                  {{ getZeroOutputPolicyBadge(row)!.label }}
+                </span>
               </div>
               <div
                 v-if="getOpenAICompactMeta(row)"
@@ -762,6 +778,7 @@ import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import UpstreamBalanceCell from '@/components/account/UpstreamBalanceCell.vue'
 import UpstreamKindBadge from '@/components/account/UpstreamKindBadge.vue'
+import { normalizeVendorFingerprint, normalizeZeroOutputClientCancelPolicy } from '@/utils/zeroOutputBilling'
 import { upstreamKindOf } from '@/components/account/upstreamBalance'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
@@ -2355,6 +2372,31 @@ function getAntigravityTierLabel(row: any): string | null {
     case 'g1-pro-tier': return t('admin.accounts.tier.pro')
     case 'g1-ultra-tier': return t('admin.accounts.tier.ultra')
     default: return null
+  }
+}
+
+function getVendorFingerprintBadge(row: any): string {
+  return normalizeVendorFingerprint(row?.extra?.upstream_vendor_fingerprint)
+}
+
+function getZeroOutputPolicyBadge(row: any): { label: string; className: string } | null {
+  const policy = normalizeZeroOutputClientCancelPolicy(row?.extra?.zero_output_client_cancel_policy)
+  if (!policy) return null
+  if (policy === 'waive_always') {
+    return {
+      label: t('admin.accounts.zeroOutputBilling.policyShort.waive_always'),
+      className: 'bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30',
+    }
+  }
+  if (policy === 'bill_always') {
+    return {
+      label: t('admin.accounts.zeroOutputBilling.policyShort.bill_always'),
+      className: 'bg-rose-50 text-rose-700 ring-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30',
+    }
+  }
+  return {
+    label: t('admin.accounts.zeroOutputBilling.policyShort.bill_after_accepted'),
+    className: 'bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/30',
   }
 }
 

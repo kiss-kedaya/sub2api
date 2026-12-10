@@ -533,6 +533,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			ClientDisconnect:              clientDisconnect,
 			IncompleteStream:              incompleteStream,
 			NonBillableUpstreamError:      nonBillableUpstreamError,
+			PolicyRefusalBilled:           usage != nil && usage.Refusal,
 		}
 		if imageCount > 0 {
 			forwardResult.ImageCount = imageCount
@@ -784,6 +785,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			nonBillableUpstreamError = result.nonBillableUpstreamError
 			clientDisconnect = result.clientDisconnect
 			incompleteStream = result.incompleteStream
+			if !nonBillableUpstreamError && usage != nil {
+				reqMaxOut := requestedMaxOutputTokens
+				if reqMaxOut <= 0 && len(body) > 0 {
+					reqMaxOut = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
+				}
+				outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamPassthroughModel, reqModel))
+				fillDeliveredOpenAIOutputAndZeroInputUsage(usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamPassthroughModel, reqModel)
+			}
 		} else {
 			if !compactFallbackArmed && !isCompactFallbackPossible(ctx) {
 				releaseOpenAIResponsesRejectedFieldRetryBodies(c)
@@ -868,6 +877,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			imageOutputSizes = result.imageOutputSizes
 			searchCount = result.searchCount
 			nonBillableUpstreamError = result.nonBillableUpstreamError
+			if !nonBillableUpstreamError && usage != nil {
+				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamPassthroughModel, reqModel))
+				fillDeliveredOpenAIOutputAndZeroInputUsage(usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamPassthroughModel, reqModel)
+			}
 		}
 		break
 	}
@@ -1556,7 +1569,7 @@ func openAIStreamClientOutputStarted(c *gin.Context, localStarted bool) bool {
 func openAIStreamEventIsPreamble(eventType string) bool {
 	switch strings.TrimSpace(eventType) {
 	case "response.created", "response.queued", "response.in_progress", "response.metadata",
-		"codex.client.keepalive", "keepalive", "ping", "response.audio.done":
+		"response.relay_ready", "codex.client.keepalive", "keepalive", "ping", "response.audio.done":
 		return true
 	default:
 		return false
@@ -1790,12 +1803,15 @@ func openAIStreamFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 }
 
 func openAIStreamItemHasVisibleOutput(item gjson.Result) bool {
-	if item.Get("arguments").String() != "" || item.Get("input").String() != "" || item.Get("result").String() != "" {
+	if strings.TrimSpace(item.Get("arguments").String()) != "" ||
+		strings.TrimSpace(item.Get("input").String()) != "" ||
+		strings.TrimSpace(item.Get("result").String()) != "" {
 		return true
 	}
 	for _, path := range []string{"content", "summary"} {
 		for _, part := range item.Get(path).Array() {
-			if part.Get("text").String() != "" || part.Get("transcript").String() != "" {
+			if strings.TrimSpace(part.Get("text").String()) != "" ||
+				strings.TrimSpace(part.Get("transcript").String()) != "" {
 				return true
 			}
 		}
@@ -1832,17 +1848,17 @@ func openAIStreamFrameStartsVisibleOutput(frame openAISSEDataFrame) bool {
 		"response.reasoning_summary_text.done",
 		"response.reasoning_text.done",
 		"response.audio_transcript.done":
-		return frame.root.Get("text").String() != ""
+		return strings.TrimSpace(frame.root.Get("text").String()) != ""
 	case "response.function_call_arguments.done":
-		return frame.root.Get("arguments").String() != ""
+		return strings.TrimSpace(frame.root.Get("arguments").String()) != ""
 	case "response.custom_tool_call_input.done":
-		return frame.root.Get("input").String() != ""
+		return strings.TrimSpace(frame.root.Get("input").String()) != ""
 	case "response.image_generation_call.partial_image":
-		return frame.root.Get("partial_image_b64").String() != ""
+		return strings.TrimSpace(frame.root.Get("partial_image_b64").String()) != ""
 	case "response.content_part.added", "response.content_part.done",
 		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
 		part := frame.root.Get("part")
-		return part.Get("text").String() != "" || part.Get("transcript").String() != ""
+		return strings.TrimSpace(part.Get("text").String()) != "" || strings.TrimSpace(part.Get("transcript").String()) != ""
 	case "response.output_item.added", "response.output_item.done":
 		return openAIStreamItemHasVisibleOutput(frame.root.Get("item"))
 	case "response.completed", "response.done":
@@ -2904,14 +2920,24 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
 	searchCounter := 0
 	streamSearchSeen := make(map[string]struct{})
+	terminalSnapshotOutputTokens := 0
 	resultWithUsage := func() *openaiStreamingResultPassthrough {
 		applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
-		incompleteStream := !sawTerminalEvent && !nonBillableUpstreamError
+		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		incompleteStream := !sawTerminalEvent && !nonBillable && (resp == nil || resp.StatusCode < http.StatusBadRequest)
 		incompleteOutputTokens := 0
 		if incompleteStream {
 			// No terminal frame means no real usage can arrive. Keep a lower-bound
 			// estimate of what the upstream already produced so it is not free.
 			incompleteOutputTokens = streamOutputEstimator.tokens()
+		} else if !nonBillable && usage != nil && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			if deliveredOut := max(streamOutputEstimator.tokens(), terminalSnapshotOutputTokens); deliveredOut > 0 {
+				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
+				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+				if clamped > 0 {
+					usage.OutputTokens = clamped
+				}
+			}
 		}
 		return &openaiStreamingResultPassthrough{
 			usage:                    usage,
@@ -2920,7 +2946,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			imageCount:               imageCounter.Count(),
 			imageOutputSizes:         imageCounter.Sizes(),
 			searchCount:              searchCounter,
-			nonBillableUpstreamError: nonBillableUpstreamError,
+			nonBillableUpstreamError: nonBillable,
 			clientDisconnect:         clientDisconnected,
 			incompleteStream:         incompleteStream,
 			incompleteOutputTokens:   incompleteOutputTokens,
@@ -3146,6 +3172,14 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				sawTerminalEvent = true
 				if trimmedData != "[DONE]" {
 					terminalEventType = eventType
+				}
+				if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(frame.root.Get("response")) && usage != nil {
+					usage.Refusal = true
+				}
+				if eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete" {
+					if snapOut := estimateOpenAIResponsesNonStreamOutputTokens(dataBytes); snapOut > terminalSnapshotOutputTokens {
+						terminalSnapshotOutputTokens = snapOut
+					}
 				}
 			}
 			if responseID == "" {
@@ -3492,7 +3526,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if isEventStreamResponse(resp.Header) && (!gjson.ValidBytes(body) || bodyHasSSEFraming(body)) {
 		return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 	}
-	nonBillableUpstreamError := openAIBufferedUpstreamError(gjson.ParseBytes(body), "")
+	nonBillableUpstreamError := openAIBufferedUpstreamError(gjson.ParseBytes(body), "") || resp.StatusCode >= http.StatusBadRequest
 	if nonBillableUpstreamError {
 		observeDeepSeekHostedUpstreamEvent(ctx, "error")
 	}
@@ -3513,6 +3547,24 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		usage = s.parseSSEUsageFromBody(string(body))
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+	if !nonBillableUpstreamError && usage != nil {
+		if openAIChatBodyHasPolicyRefusal(body) {
+			usage.Refusal = true
+		}
+		if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			deliveredOut := estimateOpenAIResponsesNonStreamOutputTokens(body)
+			if deliveredOut == 0 {
+				deliveredOut = estimateOpenAIChatNonStreamOutputTokens(body)
+			}
+			if deliveredOut > 0 {
+				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
+				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+				if clamped > 0 {
+					usage.OutputTokens = clamped
+				}
+			}
+		}
+	}
 	logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, "json", false)
 
 	body = InjectResponsesCacheCreation(body, resp.Header)
@@ -3636,6 +3688,20 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		body = []byte(bodyText)
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+	if !nonBillableUpstreamError && usage != nil {
+		if ok && terminalType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(gjson.ParseBytes(body)) {
+			usage.Refusal = true
+		}
+		if ok && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			if deliveredOut := estimateOpenAIResponsesNonStreamOutputTokens(body); deliveredOut > 0 {
+				modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
+				clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+				if clamped > 0 {
+					usage.OutputTokens = clamped
+				}
+			}
+		}
+	}
 
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	if account != nil && account.Platform == PlatformKimi && ok {

@@ -1134,7 +1134,11 @@ func TestAPIContracts(t *testing.T) {
 					"feishu_notify_enabled": true,
 					"wecom_notify_enabled": true,
 					"allow_user_view_error_requests": false,
-					"usage_user_ranking_enabled": false
+					"usage_user_ranking_enabled": false,
+					"zero_output_client_cancel_default_policy": "bill_after_accepted",
+					"zero_output_cancel_guard_enabled": true,
+					"zero_output_cancel_guard_hourly_threshold": 100,
+					"zero_output_cancel_guard_ratio_threshold": 0.6
 				}
 			}`,
 		},
@@ -1516,7 +1520,11 @@ func TestAPIContracts(t *testing.T) {
 					"feishu_notify_enabled": true,
 					"wecom_notify_enabled": true,
 					"allow_user_view_error_requests": false,
-					"usage_user_ranking_enabled": false
+					"usage_user_ranking_enabled": false,
+					"zero_output_client_cancel_default_policy": "bill_after_accepted",
+					"zero_output_cancel_guard_enabled": true,
+					"zero_output_cancel_guard_hourly_threshold": 100,
+					"zero_output_cancel_guard_ratio_threshold": 0.6
 				}
 			}`,
 		},

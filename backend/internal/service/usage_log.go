@@ -11,6 +11,19 @@ const (
 	BillingTypeSubscription int8 = 1 // 订阅套餐
 )
 
+// UsageLog.DiagFlags bitmask constants (persisted in usage_logs.diag_flags SMALLINT).
+const (
+	DiagFlagClientDisconnect     int16 = 1 << 0
+	DiagFlagZeroOutputWaived     int16 = 1 << 1
+	DiagFlagTokensEstimated      int16 = 1 << 2
+	DiagFlagHadFailover          int16 = 1 << 3
+	DiagFlagStreamTruncated      int16 = 1 << 4
+	DiagFlagCacheWarmGuarded     int16 = 1 << 5
+	DiagFlagUpstreamAccepted     int16 = 1 << 6
+	DiagFlagPolicyRefusal        int16 = 1 << 7
+	DiagFlagCancelGuardTriggered int16 = 1 << 8
+)
+
 type RequestType int16
 
 const (
@@ -232,6 +245,12 @@ type UsageLog struct {
 	VideoCount           int
 	VideoResolution      *string
 	VideoDurationSeconds *int
+
+	// Diagnostic metadata (migration 457)
+	DiagFlags          int16
+	UpstreamStatusCode *int16
+	FailoverAttempts   *int16
+	StopReason         *string
 
 	CreatedAt time.Time
 

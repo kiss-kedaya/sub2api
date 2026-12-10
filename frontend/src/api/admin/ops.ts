@@ -931,8 +931,11 @@ export interface OpsErrorLog {
 
   client_request_id: string
   request_id: string
-  upstream_request_id: string
+  upstream_request_id?: string | null
   message: string
+  duration_ms?: number | null
+  provider_error_code?: string | null
+  network_error_type?: string | null
 
   user_id?: number | null
   user_email: string
@@ -1138,6 +1141,8 @@ export type OpsErrorListQueryParams = {
   sort_by?: string
   sort_order?: 'asc' | 'desc'
   request_id?: string
+  client_request_id?: string
+  upstream_request_id?: string
 }
 
 // Legacy unified endpoints

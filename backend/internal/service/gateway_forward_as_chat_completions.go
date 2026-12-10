@@ -168,7 +168,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			return nil, fmt.Errorf("build upstream request: %w", err)
 		}
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
+		upstreamStart := time.Now()
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		releaseUpstreamRequestPayload(upstreamReq, resp)
 		if err != nil {
 			if resp != nil && resp.Body != nil {

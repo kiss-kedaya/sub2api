@@ -15,13 +15,14 @@ import (
 )
 
 const (
-	zeroOutputDiagQueueCap        = 2048
-	zeroOutputDiagBatchMax        = 128
-	zeroOutputDiagBatchWindow     = 25 * time.Millisecond
-	zeroOutputDiagWriteTimeout    = 5 * time.Second
-	zeroOutputDiagWriteAttempts   = 3
-	zeroOutputDiagColumnCount     = 22
-	zeroOutputDiagHeadersColIndex = 11 // zero-based position of upstream_headers JSONB column
+	zeroOutputDiagQueueCap         = 2048
+	zeroOutputDiagBatchMax         = 128
+	zeroOutputDiagBatchWindow      = 25 * time.Millisecond
+	zeroOutputDiagWriteTimeout     = 5 * time.Second
+	zeroOutputDiagWriteAttempts    = 3
+	zeroOutputDiagColumnCount      = 29
+	zeroOutputDiagHeadersColIndex  = 11 // zero-based position of upstream_headers JSONB column
+	zeroOutputDiagRawUsageColIndex = 28 // zero-based position of raw_usage_json JSONB column
 
 	zeroOutputDiagRetentionDays = 3
 	zeroOutputDiagPruneBatch    = 5000
@@ -229,6 +230,17 @@ func appendZeroOutputDiagArgs(args []any, v service.UsageZeroOutputDiagnostic) [
 		}
 		v.BodyTruncated = true
 	}
+	var rawUsageArg any
+	if len(v.RawUsageJSON) > 0 && json.Valid(v.RawUsageJSON) {
+		cleaned := zerooutputdiag.ScrubSensitiveTokens(string(v.RawUsageJSON))
+		if len(cleaned) > 0 && len(cleaned) <= zerooutputdiag.MaxRawUsageJSONBytes && json.Valid([]byte(cleaned)) {
+			rawUsageArg = cleaned
+		}
+	}
+	var preWaiveCostArg any
+	if v.PreWaiveCost > 0 {
+		preWaiveCostArg = v.PreWaiveCost
+	}
 	return append(args,
 		v.UsageLogID,
 		truncateZeroDiagCol(v.RequestID, 128),
@@ -252,6 +264,13 @@ func appendZeroOutputDiagArgs(args []any, v service.UsageZeroOutputDiagnostic) [
 		v.DurationMs,
 		truncateZeroDiagCol(zerooutputdiag.ScrubSensitiveTokens(v.ErrorSummary), zerooutputdiag.MaxErrorSummaryBytes),
 		createdAt,
+		truncateZeroDiagCol(v.UpstreamProgress, 16),
+		truncateZeroDiagCol(v.VendorFingerprint, 32),
+		truncateZeroDiagCol(v.WaiveReason, 64),
+		preWaiveCostArg,
+		truncateZeroDiagCol(v.StopReason, 64),
+		v.DeliveredContentBytes,
+		rawUsageArg,
 	)
 }
 
@@ -268,9 +287,9 @@ func truncateZeroDiagCol(s string, maxBytes int) string {
 }
 
 func zeroOutputDiagInsertSQL(rows int) string {
-	buf := make([]byte, 0, 512+rows*zeroOutputDiagColumnCount*6)
+	buf := make([]byte, 0, 768+rows*zeroOutputDiagColumnCount*6)
 	buf = append(buf, `INSERT INTO usage_zero_output_diagnostics
-  (usage_log_id,request_id,client_request_id,account_id,group_id,model,platform,phase,request_written,upstream_status,upstream_request_id,upstream_headers,upstream_body_snippet,body_bytes_total,body_truncated,sse_event_count,last_sse_event_type,response_bytes,downstream_bytes,duration_ms,error_summary,created_at)
+  (usage_log_id,request_id,client_request_id,account_id,group_id,model,platform,phase,request_written,upstream_status,upstream_request_id,upstream_headers,upstream_body_snippet,body_bytes_total,body_truncated,sse_event_count,last_sse_event_type,response_bytes,downstream_bytes,duration_ms,error_summary,created_at,upstream_progress,vendor_fingerprint,waive_reason,pre_waive_cost,stop_reason,delivered_content_bytes,raw_usage_json)
   VALUES `...)
 	n := 0
 	for row := 0; row < rows; row++ {
@@ -285,7 +304,7 @@ func zeroOutputDiagInsertSQL(rows int) string {
 			n++
 			buf = append(buf, '$')
 			buf = strconv.AppendInt(buf, int64(n), 10)
-			if col == zeroOutputDiagHeadersColIndex {
+			if col == zeroOutputDiagHeadersColIndex || col == zeroOutputDiagRawUsageColIndex {
 				buf = append(buf, "::jsonb"...)
 			}
 		}
@@ -294,7 +313,7 @@ func zeroOutputDiagInsertSQL(rows int) string {
 	return string(buf)
 }
 
-const zeroOutputDiagSelectColumns = `id, usage_log_id, request_id, client_request_id, account_id, group_id, model, platform, phase, request_written, upstream_status, upstream_request_id, upstream_headers, upstream_body_snippet, body_bytes_total, body_truncated, sse_event_count, last_sse_event_type, response_bytes, downstream_bytes, duration_ms, error_summary, created_at`
+const zeroOutputDiagSelectColumns = `id, usage_log_id, request_id, client_request_id, account_id, group_id, model, platform, phase, request_written, upstream_status, upstream_request_id, upstream_headers, upstream_body_snippet, body_bytes_total, body_truncated, sse_event_count, last_sse_event_type, response_bytes, downstream_bytes, duration_ms, error_summary, created_at, COALESCE(upstream_progress, ''), COALESCE(vendor_fingerprint, ''), COALESCE(waive_reason, ''), COALESCE(pre_waive_cost, 0), COALESCE(stop_reason, ''), COALESCE(delivered_content_bytes, 0), raw_usage_json`
 
 // GetZeroOutputDiagnosticByUsageLogID fetches the diagnostic row matching
 // usage_log_id first; when absent (e.g. async batched usage_logs insert where
@@ -396,6 +415,7 @@ func (r *usageLogRepository) queryZeroOutputDiag(ctx context.Context, query stri
 	}
 	var d service.UsageZeroOutputDiagnostic
 	var headersRaw []byte
+	var rawUsageRaw []byte
 	if err := rows.Scan(
 		&d.ID, &d.UsageLogID, &d.RequestID, &d.ClientRequestID,
 		&d.AccountID, &d.GroupID, &d.Model, &d.Platform, &d.Phase,
@@ -404,6 +424,8 @@ func (r *usageLogRepository) queryZeroOutputDiag(ctx context.Context, query stri
 		&d.BodyTruncated, &d.SSEEventCount, &d.LastSSEEventType,
 		&d.ResponseBytes, &d.DownstreamBytes, &d.DurationMs,
 		&d.ErrorSummary, &d.CreatedAt,
+		&d.UpstreamProgress, &d.VendorFingerprint, &d.WaiveReason,
+		&d.PreWaiveCost, &d.StopReason, &d.DeliveredContentBytes, &rawUsageRaw,
 	); err != nil {
 		return nil, err
 	}
@@ -413,5 +435,86 @@ func (r *usageLogRepository) queryZeroOutputDiag(ctx context.Context, query stri
 	if len(headersRaw) > 0 && string(headersRaw) != "null" {
 		d.UpstreamHeaders = json.RawMessage(headersRaw)
 	}
+	if len(rawUsageRaw) > 0 && string(rawUsageRaw) != "null" {
+		d.RawUsageJSON = json.RawMessage(rawUsageRaw)
+	}
 	return &d, nil
+}
+
+// GetAccountZeroOutputProfileAggregates aggregates recent zero-output diagnostic
+// rows for one account grouped by (upstream_progress, phase) with up to 3 unique
+// copyable upstream_request_id samples per bucket and the latest detected vendor fingerprint.
+func (r *usageLogRepository) GetAccountZeroOutputProfileAggregates(
+	ctx context.Context,
+	accountID int64,
+	since time.Time,
+) (*service.AccountZeroOutputProfileAggregate, error) {
+	if r == nil || r.sql == nil || accountID <= 0 {
+		return &service.AccountZeroOutputProfileAggregate{}, nil
+	}
+	const query = `
+		SELECT
+			COALESCE(NULLIF(upstream_progress, ''), 'none') AS progress,
+			COALESCE(phase, '') AS phase,
+			COUNT(*) AS cnt,
+			COALESCE(SUM(COALESCE(pre_waive_cost, 0)), 0) AS total_pre_waive_cost,
+			COALESCE(
+				array_to_json((ARRAY_AGG(DISTINCT upstream_request_id)
+					FILTER (WHERE upstream_request_id IS NOT NULL AND upstream_request_id <> ''))[1:3])::text,
+				'[]'
+			) AS sample_ids_json,
+			COALESCE(
+				(ARRAY_AGG(vendor_fingerprint ORDER BY created_at DESC)
+					FILTER (WHERE vendor_fingerprint IS NOT NULL AND vendor_fingerprint <> ''))[1],
+				''
+			) AS latest_vendor_fp
+		FROM usage_zero_output_diagnostics
+		WHERE account_id = $1 AND created_at >= $2
+		GROUP BY 1, 2
+		ORDER BY cnt DESC, progress ASC, phase ASC
+	`
+	rows, err := r.sql.QueryContext(ctx, query, accountID, since)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := &service.AccountZeroOutputProfileAggregate{}
+	for rows.Next() {
+		var (
+			progress          string
+			phase             string
+			count             int64
+			totalPreWaiveCost float64
+			sampleIDsJSON     string
+			latestVendorFP    string
+		)
+		if err := rows.Scan(&progress, &phase, &count, &totalPreWaiveCost, &sampleIDsJSON, &latestVendorFP); err != nil {
+			return nil, err
+		}
+		var sampleIDs []string
+		if trimmed := strings.TrimSpace(sampleIDsJSON); trimmed != "" && trimmed != "null" {
+			_ = json.Unmarshal([]byte(trimmed), &sampleIDs)
+		}
+		if sampleIDs == nil {
+			sampleIDs = []string{}
+		}
+		if len(sampleIDs) > 3 {
+			sampleIDs = sampleIDs[:3]
+		}
+		if out.DetectedVendorFingerprint == "" && strings.TrimSpace(latestVendorFP) != "" {
+			out.DetectedVendorFingerprint = strings.TrimSpace(latestVendorFP)
+		}
+		out.Buckets = append(out.Buckets, service.AccountZeroOutputProfileBucket{
+			Progress:                 progress,
+			Phase:                    phase,
+			Count:                    count,
+			TotalPreWaiveCost:        totalPreWaiveCost,
+			SampleUpstreamRequestIDs: sampleIDs,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

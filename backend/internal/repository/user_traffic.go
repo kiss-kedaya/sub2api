@@ -18,7 +18,7 @@ import (
 // when newly inserted. Retrying after an unknown commit outcome is safe.
 const insertTrafficSQLTemplate = `WITH inserted AS (
  INSERT INTO user_traffic_events
- (event_id,user_id,api_key_id,group_id,request_id,endpoint,method,started_at,finished_at,
+ (event_id,user_id,api_key_id,group_id,request_id,client_request_id,endpoint,method,started_at,finished_at,
  upload_bytes,download_bytes,status_code,outcome,request_complete,measurement_version)
  VALUES %s
  ON CONFLICT (event_id) DO NOTHING
@@ -51,17 +51,21 @@ func (r *usageLogRepository) RecordTrafficBatch(ctx context.Context, events []se
 		return errors.New("traffic database unavailable")
 	}
 	values := make([]string, 0, len(events))
-	args := make([]any, 0, len(events)*15)
+	args := make([]any, 0, len(events)*16)
 	for _, e := range events {
 		if err := service.ValidateTrafficEvent(e); err != nil {
 			return err
 		}
-		placeholders := make([]string, 15)
+		placeholders := make([]string, 16)
 		for i := range placeholders {
 			placeholders[i] = fmt.Sprintf("$%d", len(args)+i+1)
 		}
 		values = append(values, "("+strings.Join(placeholders, ",")+")")
-		args = append(args, e.EventID, e.UserID, e.APIKeyID, e.GroupID, e.RequestID, e.Endpoint, e.Method, e.StartedAt, e.FinishedAt, e.UploadBytes, e.DownloadBytes, e.StatusCode, e.Outcome, e.RequestComplete, e.MeasurementVersion)
+		var clientReqID sql.NullString
+		if crid := strings.TrimSpace(e.ClientRequestID); crid != "" {
+			clientReqID = sql.NullString{String: crid, Valid: true}
+		}
+		args = append(args, e.EventID, e.UserID, e.APIKeyID, e.GroupID, e.RequestID, clientReqID, e.Endpoint, e.Method, e.StartedAt, e.FinishedAt, e.UploadBytes, e.DownloadBytes, e.StatusCode, e.Outcome, e.RequestComplete, e.MeasurementVersion)
 	}
 	query := fmt.Sprintf(insertTrafficSQLTemplate, strings.Join(values, ","))
 	// Traffic metering is diagnostic, so its commit does not wait for a WAL flush
@@ -247,7 +251,7 @@ func trafficDetails(ctx context.Context, tx *sql.Tx, f service.TrafficFilter, ou
 		detailArgs = append(detailArgs, (f.Page-1)*f.PageSize)
 		pagination += fmt.Sprintf(" OFFSET $%d", len(detailArgs))
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT event_id,user_id,api_key_id,group_id,request_id,endpoint,method,
+	rows, err := tx.QueryContext(ctx, `SELECT event_id,user_id,api_key_id,group_id,request_id,COALESCE(client_request_id,''),endpoint,method,
  started_at,finished_at,upload_bytes,download_bytes,status_code,outcome,request_complete,measurement_version
  FROM user_traffic_events WHERE started_at >= $1 AND started_at < $2`+scope+
 		` ORDER BY started_at DESC,event_id DESC`+pagination, detailArgs...)
@@ -256,7 +260,7 @@ func trafficDetails(ctx context.Context, tx *sql.Tx, f service.TrafficFilter, ou
 	}
 	for rows.Next() {
 		var e service.TrafficEvent
-		if err := rows.Scan(&e.EventID, &e.UserID, &e.APIKeyID, &e.GroupID, &e.RequestID, &e.Endpoint, &e.Method,
+		if err := rows.Scan(&e.EventID, &e.UserID, &e.APIKeyID, &e.GroupID, &e.RequestID, &e.ClientRequestID, &e.Endpoint, &e.Method,
 			&e.StartedAt, &e.FinishedAt, &e.UploadBytes, &e.DownloadBytes, &e.StatusCode, &e.Outcome, &e.RequestComplete, &e.MeasurementVersion); err != nil {
 			_ = rows.Close()
 			return err

@@ -295,6 +295,11 @@ type SettingService struct {
 	gatewayIPNoticeMu         sync.Mutex
 	gatewayIPNoticeRefreshing atomic.Bool
 
+	zeroOutputBillingCache    atomic.Value // *cachedZeroOutputBillingSettings
+	zeroOutputBillingSF       singleflight.Group
+	zeroOutputCancelGuardOnce sync.Once
+	zeroOutputCancelGuard     *ZeroOutputCancelGuard
+
 	// Cross-instance settings invalidation. settingsVersion is bumped on every
 	// settings change this process observes (local write or peer broadcast) and
 	// keys the embedded frontend server's rendered-HTML cache. The subscriber

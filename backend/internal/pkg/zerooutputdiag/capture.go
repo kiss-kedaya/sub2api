@@ -16,16 +16,37 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/tidwall/gjson"
 )
 
 const (
-	MaxBodyHeadBytes     = 12 * 1024
-	MaxBodyTailBytes     = 4 * 1024
-	MaxBodySnippetBytes  = MaxBodyHeadBytes + MaxBodyTailBytes // 16 KiB
-	MaxHeadersJSONBytes  = 4 * 1024
-	MaxHeaderValueBytes  = 512
-	MaxErrorSummaryBytes = 512
-	MaxSSEEventTypeBytes = 128
+	MaxBodyHeadBytes          = 12 * 1024
+	MaxBodyTailBytes          = 4 * 1024
+	MaxBodySnippetBytes       = MaxBodyHeadBytes + MaxBodyTailBytes // 16 KiB
+	MaxHeadersJSONBytes       = 4 * 1024
+	MaxHeaderValueBytes       = 512
+	MaxErrorSummaryBytes      = 512
+	MaxSSEEventTypeBytes      = 128
+	MaxSSELineScanBytes       = 128 * 1024
+	MaxRawUsageJSONBytes      = 2 * 1024
+	MaxStopReasonBytes        = 64
+	MaxVendorFingerprintBytes = 32
+	maxTrackedAcceptedEvents  = 16
+
+	// UpstreamProgress 3-tier classification:
+	//   - none: pre-header, HTTP >=400, SSE comments, or relay-only keepalive events
+	//   - accepted: real upstream model lifecycle/reasoning-start frames without visible output
+	//   - delivered: non-whitespace visible text/thinking/reasoning/tool-call payload bytes
+	UpstreamProgressNone      = "none"
+	UpstreamProgressAccepted  = "accepted"
+	UpstreamProgressDelivered = "delivered"
+
+	// VendorFingerprint canonical values detected from upstream response headers.
+	VendorFingerprintNewAPI            = "new-api"
+	VendorFingerprintSub2API           = "sub2api"
+	VendorFingerprintOpenAIOfficial    = "openai-official"
+	VendorFingerprintAnthropicOfficial = "anthropic-official"
 )
 
 var (
@@ -50,31 +71,130 @@ var (
 
 type captureCtxKey struct{}
 type snapshotCtxKey struct{}
+type relayKeepaliveCtxKey struct{}
 
 // Snapshot is an immutable, redacted, bounded upstream response capture ready
 // to be carried across async usage workers without pinning request buffers.
 type Snapshot struct {
-	RequestWritten    bool
-	UpstreamStatus    int
-	UpstreamRequestID string
-	UpstreamHeaders   json.RawMessage
-	UpstreamBody      string
-	BodyBytesTotal    int64
-	BodyTruncated     bool
-	SSEEventCount     int
-	LastSSEEventType  string
-	SawTerminalEvent  bool
-	ResponseBytes     int64
-	DownstreamBytes   int64
-	BodyEOF           bool
-	ErrorSummary      string
+	RequestWritten        bool
+	UpstreamStatus        int
+	UpstreamRequestID     string
+	UpstreamHeaders       json.RawMessage
+	UpstreamBody          string
+	BodyBytesTotal        int64
+	BodyTruncated         bool
+	SSEEventCount         int
+	LastSSEEventType      string
+	SawTerminalEvent      bool
+	ResponseBytes         int64
+	DownstreamBytes       int64
+	BodyEOF               bool
+	ErrorSummary          string
+	UpstreamProgress      string
+	DeliveredContentBytes int64
+	StopReason            string
+	RawUsageJSON          json.RawMessage
+	VendorFingerprint     string
+	AcceptedEventTypes    []string
+	FailoverAttempts      int
+}
+
+// EffectiveUpstreamProgress evaluates the 3-tier upstream progress on s while
+// honoring optional per-account custom relay_keepalive_events. It works for
+// both live Capture.Snapshot() outputs and manually constructed test snapshots.
+func (s *Snapshot) EffectiveUpstreamProgress(customKeepaliveEvents []string) string {
+	if s == nil {
+		return UpstreamProgressNone
+	}
+	if s.UpstreamStatus >= 400 {
+		return UpstreamProgressNone
+	}
+	if s.DeliveredContentBytes > 0 || s.UpstreamProgress == UpstreamProgressDelivered {
+		return UpstreamProgressDelivered
+	}
+	if s.UpstreamProgress == UpstreamProgressNone {
+		return UpstreamProgressNone
+	}
+	customSet := buildRelayKeepaliveSet(customKeepaliveEvents)
+	if s.UpstreamProgress == UpstreamProgressAccepted {
+		if len(customSet) > 0 && len(s.AcceptedEventTypes) > 0 {
+			allMasked := true
+			for _, ev := range s.AcceptedEventTypes {
+				if !isEventMaskedByCustomKeepalives(ev, customSet) {
+					allMasked = false
+					break
+				}
+			}
+			if allMasked {
+				return UpstreamProgressNone
+			}
+		}
+		return UpstreamProgressAccepted
+	}
+	// Fallback for legacy/hand-built Snapshot literals that left UpstreamProgress empty.
+	if s.UpstreamStatus <= 0 {
+		return UpstreamProgressNone
+	}
+	if s.SawTerminalEvent {
+		if s.LastSSEEventType != "" && isEventMaskedByCustomKeepalives(strings.ToLower(strings.TrimSpace(s.LastSSEEventType)), customSet) {
+			return UpstreamProgressNone
+		}
+		return UpstreamProgressAccepted
+	}
+	if ev := strings.ToLower(strings.TrimSpace(s.LastSSEEventType)); ev != "" {
+		if isKnownAcceptedEventName(ev) && !isEventMaskedByCustomKeepalives(ev, customSet) {
+			return UpstreamProgressAccepted
+		}
+	}
+	return UpstreamProgressNone
+}
+
+// WithRelayKeepaliveEvents attaches per-account custom relay keepalive SSE
+// event names to ctx so StartAttempt suppresses them during progress tracking.
+func WithRelayKeepaliveEvents(ctx context.Context, events []string) context.Context {
+	if ctx == nil || len(events) == 0 {
+		return ctx
+	}
+	normalized := normalizeRelayKeepaliveSlice(events)
+	if len(normalized) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, relayKeepaliveCtxKey{}, normalized)
+}
+
+// RelayKeepaliveEventsFrom returns any custom relay keepalive SSE event names
+// attached to ctx.
+func RelayKeepaliveEventsFrom(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	events, _ := ctx.Value(relayKeepaliveCtxKey{}).([]string)
+	return events
 }
 
 // Capture holds the latest upstream attempt observation for one HTTP request.
 type Capture struct {
-	mu        sync.Mutex
-	discarded bool
-	latest    *Attempt
+	mu                  sync.Mutex
+	discarded           bool
+	attemptCount        int
+	relayKeepaliveEvent []string
+	latest              *Attempt
+}
+
+// SetRelayKeepaliveEvents configures per-account custom relay keepalive SSE
+// event names on the capture handle (and its active attempt, if any).
+func (c *Capture) SetRelayKeepaliveEvents(events []string) {
+	if c == nil {
+		return
+	}
+	normalized := normalizeRelayKeepaliveSlice(events)
+	c.mu.Lock()
+	c.relayKeepaliveEvent = normalized
+	latest := c.latest
+	c.mu.Unlock()
+	if latest != nil {
+		latest.SetRelayKeepaliveEvents(normalized)
+	}
 }
 
 // NewCapture creates a lightweight per-request capture handle. No body buffers
@@ -158,6 +278,7 @@ type Attempt struct {
 	requestWritten    bool
 	upstreamStatus    int
 	upstreamRequestID string
+	vendorFingerprint string
 	headers           http.Header
 	errorSummary      string
 
@@ -170,14 +291,38 @@ type Attempt struct {
 	responseBytes  int64
 	bodyEOF        bool
 
-	// Zero-alloc incremental SSE line parser state.
-	lineBuf          [192]byte
-	lineLen          int
+	// Incremental SSE line parser state. Lines completely inside one Read chunk
+	// are scanned directly from the chunk slice with zero copy/alloc; only
+	// cross-chunk lines spill into lineScratch (capped at MaxSSELineScanBytes).
+	lineScratch      []byte
 	lineOverflow     bool
+	lineStartedJSON  bool
+	lineInString     bool
+	lineEscaped      bool
 	pendingEventType string
 	sseEventCount    int
 	lastSSEEventType string
 	sawTerminalEvent bool
+
+	// 3-tier progress & semantic metadata extracted incrementally before truncation.
+	relayKeepaliveSet     map[string]struct{}
+	upstreamProgress      string
+	acceptedEventTypes    []string
+	deliveredContentBytes int64
+	stopReason            string
+	rawUsageJSON          []byte
+}
+
+// SetRelayKeepaliveEvents updates per-account custom relay keepalive SSE event
+// names on this attempt.
+func (a *Attempt) SetRelayKeepaliveEvents(events []string) {
+	if a == nil {
+		return
+	}
+	set := buildRelayKeepaliveSet(events)
+	a.mu.Lock()
+	a.relayKeepaliveSet = set
+	a.mu.Unlock()
 }
 
 // StartAttempt attaches a lightweight httptrace hook to req when ctx carries
@@ -191,11 +336,20 @@ func StartAttempt(req *http.Request) (*http.Request, *Attempt) {
 	if c == nil {
 		return req, nil
 	}
-	a := &Attempt{}
+	a := &Attempt{
+		upstreamProgress: UpstreamProgressNone,
+	}
+	ctxKeepalives := RelayKeepaliveEventsFrom(req.Context())
 	c.mu.Lock()
 	if c.discarded {
 		c.mu.Unlock()
 		return req, nil
+	}
+	c.attemptCount++
+	if len(ctxKeepalives) > 0 {
+		a.relayKeepaliveSet = buildRelayKeepaliveSet(ctxKeepalives)
+	} else if len(c.relayKeepaliveEvent) > 0 {
+		a.relayKeepaliveSet = buildRelayKeepaliveSet(c.relayKeepaliveEvent)
 	}
 	if c.latest != nil {
 		c.latest.clearBuffers()
@@ -231,6 +385,12 @@ func (a *Attempt) ObserveResponse(resp *http.Response, err error) {
 		a.upstreamStatus = resp.StatusCode
 		a.headers = cloneHeaderShallow(resp.Header)
 		a.upstreamRequestID = extractUpstreamRequestID(resp.Header)
+		a.vendorFingerprint = DetectVendorFingerprint(resp.Header)
+		if resp.StatusCode >= 400 {
+			a.upstreamProgress = UpstreamProgressNone
+			a.deliveredContentBytes = 0
+			a.acceptedEventTypes = nil
+		}
 	}
 	a.mu.Unlock()
 
@@ -247,6 +407,12 @@ func (a *Attempt) clearBuffers() {
 	a.head = nil
 	a.tail = nil
 	a.headers = nil
+	a.lineScratch = nil
+	a.lineStartedJSON = false
+	a.lineInString = false
+	a.lineEscaped = false
+	a.rawUsageJSON = nil
+	a.acceptedEventTypes = nil
 	a.mu.Unlock()
 }
 
@@ -326,6 +492,12 @@ func (a *Attempt) appendBody(chunk []byte) {
 func (a *Attempt) scanSSELocked(chunk []byte) {
 	for len(chunk) > 0 {
 		nl := bytes.IndexByte(chunk, '\n')
+		if len(a.lineScratch) == 0 && !a.lineOverflow && nl >= 0 {
+			// Zero-copy fast path: entire line resides in chunk[:nl].
+			a.processSSELineLocked(chunk[:nl])
+			chunk = chunk[nl+1:]
+			continue
+		}
 		var part []byte
 		if nl < 0 {
 			part = chunk
@@ -335,15 +507,7 @@ func (a *Attempt) scanSSELocked(chunk []byte) {
 			chunk = chunk[nl+1:]
 		}
 		if !a.lineOverflow && len(part) > 0 {
-			space := len(a.lineBuf) - a.lineLen
-			if len(part) <= space {
-				copy(a.lineBuf[a.lineLen:], part)
-				a.lineLen += len(part)
-			} else {
-				copy(a.lineBuf[a.lineLen:], part[:space])
-				a.lineLen = len(a.lineBuf)
-				a.lineOverflow = true
-			}
+			a.appendCompactedSSELineLocked(part)
 		}
 		if nl >= 0 {
 			a.flushLineLocked()
@@ -352,16 +516,71 @@ func (a *Attempt) scanSSELocked(chunk []byte) {
 }
 
 func (a *Attempt) flushLineLocked() {
-	if a.lineLen == 0 {
+	if len(a.lineScratch) == 0 {
 		a.lineOverflow = false
+		a.lineStartedJSON = false
+		a.lineInString = false
+		a.lineEscaped = false
 		return
 	}
-	line := a.lineBuf[:a.lineLen]
+	line := a.lineScratch
+	a.lineScratch = a.lineScratch[:0]
+	a.lineOverflow = false
+	a.lineStartedJSON = false
+	a.lineInString = false
+	a.lineEscaped = false
+	a.processSSELineLocked(line)
+}
+
+// appendCompactedSSELineLocked appends part into lineScratch while compacting
+// unquoted JSON whitespace so padded multi-chunk SSE lines stay compact and
+// flow through the exact full processSSELineLocked event/path/escape parser.
+func (a *Attempt) appendCompactedSSELineLocked(part []byte) {
+	for _, b := range part {
+		if len(a.lineScratch) >= MaxSSELineScanBytes {
+			a.lineOverflow = true
+			return
+		}
+		if !a.lineStartedJSON {
+			if b == '{' || b == '[' {
+				a.lineStartedJSON = true
+			}
+			a.lineScratch = append(a.lineScratch, b)
+			continue
+		}
+		if a.lineInString {
+			a.lineScratch = append(a.lineScratch, b)
+			if a.lineEscaped {
+				a.lineEscaped = false
+			} else if b == '\\' {
+				a.lineEscaped = true
+			} else if b == '"' {
+				a.lineInString = false
+			}
+			continue
+		}
+		if b == ' ' || b == '\t' || b == '\r' {
+			continue
+		}
+		if b == '"' {
+			a.lineInString = true
+		}
+		a.lineScratch = append(a.lineScratch, b)
+	}
+}
+
+func (a *Attempt) processSSELineLocked(line []byte) {
 	if len(line) > 0 && line[len(line)-1] == '\r' {
 		line = line[:len(line)-1]
 	}
-	a.lineLen = 0
-	a.lineOverflow = false
+	if len(line) == 0 {
+		return
+	}
+	// SSE comment lines (e.g. ":", ": PING", ": keepalive") are relay/proxy
+	// heartbeats and must leave UpstreamProgress at "none".
+	if line[0] == ':' {
+		return
+	}
 
 	if bytes.HasPrefix(line, []byte("event:")) {
 		ev := strings.TrimSpace(string(line[len("event:"):]))
@@ -386,18 +605,457 @@ func (a *Attempt) flushLineLocked() {
 		if reNonNullFinishReason.Match(payload) {
 			a.sawTerminalEvent = true
 		}
-		if a.pendingEventType != "" {
-			a.lastSSEEventType = a.pendingEventType
-			if IsTerminalSSEEventType(a.pendingEventType) {
+
+		eventType := a.pendingEventType
+		a.pendingEventType = ""
+		if eventType != "" {
+			a.lastSSEEventType = eventType
+			if IsTerminalSSEEventType(eventType) {
 				a.sawTerminalEvent = true
 			}
-			a.pendingEventType = ""
+		} else if typ := extractShallowJSONType(payload); typ != "" {
+			eventType = truncateUTF8(SanitizePGText(typ), MaxSSEEventTypeBytes)
+			a.lastSSEEventType = eventType
+			if IsTerminalSSEEventType(eventType) {
+				a.sawTerminalEvent = true
+			}
+		}
+
+		a.analyzeSSEPayloadLocked(eventType, payload)
+	}
+}
+
+func (a *Attempt) analyzeSSEPayloadLocked(eventType string, payload []byte) {
+	eventLower := strings.ToLower(strings.TrimSpace(eventType))
+
+	// Always extract stop_reason and usage from valid JSON payloads when present.
+	isJSONObject := len(payload) >= 2 && payload[0] == '{'
+	if isJSONObject {
+		a.extractUsageFromJSONLocked(payload)
+		a.extractStopReasonFromSSELocked(eventLower, payload)
+	}
+
+	// HTTP >= 400 responses never advance progress beyond "none".
+	if a.upstreamStatus >= 400 {
+		return
+	}
+
+	// Relay-only synthetic keepalive events keep UpstreamProgress at "none".
+	if eventLower != "" {
+		if _, custom := a.relayKeepaliveSet[eventLower]; custom {
 			return
 		}
-		if typ := extractShallowJSONType(payload); typ != "" {
-			a.lastSSEEventType = truncateUTF8(SanitizePGText(typ), MaxSSEEventTypeBytes)
-			if IsTerminalSSEEventType(a.lastSSEEventType) {
-				a.sawTerminalEvent = true
+		switch eventLower {
+		case "codex.client.keepalive", "response.relay_ready", "ping":
+			return
+		case "keepalive":
+			// Real upstream keepalive carries "sequence_number" (e.g. Responses relay);
+			// synthetic keepalive without "sequence_number" stays "none".
+			if isJSONObject && bytes.Contains(payload, []byte(`"sequence_number"`)) && gjson.GetBytes(payload, "sequence_number").Exists() {
+				a.markAcceptedLocked("keepalive#seq")
+			}
+			return
+		}
+	}
+
+	if !isJSONObject {
+		if isKnownAcceptedEventName(eventLower) {
+			a.markAcceptedLocked(eventLower)
+		}
+		return
+	}
+
+	// OpenAI Responses API SSE events.
+	switch eventLower {
+	case "response.output_text.delta",
+		"response.reasoning_text.delta",
+		"response.reasoning_summary_text.delta",
+		"response.function_call_arguments.delta",
+		"response.refusal.delta",
+		"response.custom_tool_call_input.delta",
+		"response.mcp_call_arguments.delta",
+		"response.code_interpreter_call_code.delta":
+		if bytes.Contains(payload, []byte(`"delta"`)) {
+			if delta := gjson.GetBytes(payload, "delta"); delta.Type == gjson.String {
+				if n := deliveredTextBytes(delta.String()); n > 0 {
+					a.addDeliveredLocked(n)
+					return
+				}
+			}
+		}
+		// Whitespace-only delta (e.g. " " in response.reasoning_summary_text.delta) is accepted, not delivered.
+		a.markAcceptedLocked(eventLower)
+		return
+
+	case "response.audio.delta":
+		if bytes.Contains(payload, []byte(`"delta"`)) {
+			if delta := gjson.GetBytes(payload, "delta"); delta.Type == gjson.String {
+				if n := deliveredTextBytes(delta.String()); n > 0 {
+					a.addDeliveredLocked(n)
+					return
+				}
+			}
+		}
+		a.markAcceptedLocked(eventLower)
+		return
+
+	case "response.output_text.done",
+		"response.reasoning_text.done",
+		"response.reasoning_summary_text.done":
+		a.markAcceptedLocked(eventLower)
+		if a.deliveredContentBytes == 0 && bytes.Contains(payload, []byte(`"text"`)) {
+			if n := deliveredTextBytes(gjson.GetBytes(payload, "text").String()); n > 0 {
+				a.addDeliveredLocked(n)
+			}
+		}
+		return
+
+	case "response.function_call_arguments.done",
+		"response.custom_tool_call_input.done",
+		"response.mcp_call_arguments.done":
+		a.markAcceptedLocked(eventLower)
+		if a.deliveredContentBytes == 0 && bytes.Contains(payload, []byte(`"arguments"`)) {
+			if n := deliveredTextBytes(gjson.GetBytes(payload, "arguments").String()); n > 0 {
+				a.addDeliveredLocked(n)
+			}
+		}
+		return
+
+	case "response.created",
+		"response.in_progress",
+		"response.queued",
+		"response.output_item.added",
+		"response.content_part.added",
+		"response.reasoning_summary_part.added",
+		"response.audio.done",
+		"response.content_part.done",
+		"response.reasoning_summary_part.done":
+		a.markAcceptedLocked(eventLower)
+		return
+
+	case "response.output_item.done":
+		a.markAcceptedLocked(eventLower)
+		if a.deliveredContentBytes == 0 && bytes.Contains(payload, []byte(`"item"`)) {
+			if n := deliveredBytesFromResponsesItem(gjson.GetBytes(payload, "item")); n > 0 {
+				a.addDeliveredLocked(n)
+			}
+		}
+		return
+
+	case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+		a.markAcceptedLocked(eventLower)
+		if a.deliveredContentBytes == 0 && bytes.Contains(payload, []byte(`"output"`)) {
+			if n := deliveredBytesFromResponsesOutput(gjson.GetBytes(payload, "response.output")); n > 0 {
+				a.addDeliveredLocked(n)
+			}
+		}
+		return
+
+	// Anthropic Messages SSE events.
+	case "content_block_delta":
+		if bytes.Contains(payload, []byte(`"delta"`)) {
+			var added int64
+			if t := gjson.GetBytes(payload, "delta.text"); t.Type == gjson.String {
+				added += deliveredTextBytes(t.String())
+			}
+			if th := gjson.GetBytes(payload, "delta.thinking"); th.Type == gjson.String {
+				added += deliveredTextBytes(th.String())
+			}
+			if pj := gjson.GetBytes(payload, "delta.partial_json"); pj.Type == gjson.String {
+				added += deliveredTextBytes(pj.String())
+			}
+			if added > 0 {
+				a.addDeliveredLocked(added)
+				return
+			}
+		}
+		a.markAcceptedLocked("content_block_delta")
+		return
+
+	case "message_start", "content_block_start", "content_block_stop", "message_delta", "message_stop":
+		a.markAcceptedLocked(eventLower)
+		if eventLower == "content_block_start" && bytes.Contains(payload, []byte(`"content_block"`)) {
+			if added := deliveredBytesFromAnthropicBlock(gjson.GetBytes(payload, "content_block")); added > 0 {
+				a.addDeliveredLocked(added)
+			}
+		}
+		return
+	}
+
+	// OpenAI Chat Completions SSE chunks ("choices":[...]).
+	if bytes.Contains(payload, []byte(`"choices"`)) {
+		choices := gjson.GetBytes(payload, "choices")
+		if choices.IsArray() {
+			var added int64
+			hasChoice := false
+			choices.ForEach(func(_, ch gjson.Result) bool {
+				hasChoice = true
+				added += deliveredBytesFromChatChoice(ch)
+				return true
+			})
+			if added > 0 {
+				a.addDeliveredLocked(added)
+				return
+			}
+			if hasChoice {
+				a.markAcceptedLocked("chat.chunk")
+				return
+			}
+		}
+	}
+
+	// Gemini SSE chunks ("candidates":[...] or "response":{"candidates":[...]}).
+	if bytes.Contains(payload, []byte(`"candidates"`)) || bytes.Contains(payload, []byte(`"usageMetadata"`)) {
+		cands := gjson.GetBytes(payload, "candidates")
+		if !cands.Exists() {
+			cands = gjson.GetBytes(payload, "response.candidates")
+		}
+		if cands.IsArray() {
+			var added int64
+			cands.ForEach(func(_, cand gjson.Result) bool {
+				added += deliveredBytesFromGeminiCandidate(cand)
+				return true
+			})
+			if added > 0 {
+				a.addDeliveredLocked(added)
+				return
+			}
+			a.markAcceptedLocked("gemini.shell_chunk")
+			return
+		}
+		if gjson.GetBytes(payload, "usageMetadata").Exists() || gjson.GetBytes(payload, "response.usageMetadata").Exists() {
+			a.markAcceptedLocked("gemini.shell_chunk")
+			return
+		}
+	}
+}
+
+func (a *Attempt) markAcceptedLocked(eventKey string) {
+	if a.upstreamStatus >= 400 {
+		return
+	}
+	if a.upstreamProgress == "" || a.upstreamProgress == UpstreamProgressNone {
+		a.upstreamProgress = UpstreamProgressAccepted
+	}
+	if eventKey == "" || len(a.acceptedEventTypes) >= maxTrackedAcceptedEvents {
+		return
+	}
+	for _, existing := range a.acceptedEventTypes {
+		if existing == eventKey {
+			return
+		}
+	}
+	a.acceptedEventTypes = append(a.acceptedEventTypes, eventKey)
+}
+
+func (a *Attempt) addDeliveredLocked(n int64) {
+	if a.upstreamStatus >= 400 || n <= 0 {
+		return
+	}
+	a.deliveredContentBytes += n
+	a.upstreamProgress = UpstreamProgressDelivered
+}
+
+func (a *Attempt) extractUsageFromJSONLocked(payload []byte) {
+	if !bytes.Contains(payload, []byte(`"usage"`)) && !bytes.Contains(payload, []byte(`"usageMetadata"`)) {
+		return
+	}
+	for _, path := range []string{"response.usage", "message.usage", "usage", "usageMetadata", "response.usageMetadata"} {
+		res := gjson.GetBytes(payload, path)
+		if res.Exists() && res.IsObject() && len(res.Raw) > 2 {
+			if cleaned := compactAndScrubUsageJSON(res.Raw); len(cleaned) > 0 {
+				a.rawUsageJSON = cleaned
+			}
+			return
+		}
+	}
+}
+
+func (a *Attempt) extractStopReasonFromSSELocked(eventLower string, payload []byte) {
+	if bytes.Contains(payload, []byte(`"stop_reason"`)) {
+		for _, path := range []string{"delta.stop_reason", "stop_reason", "message.stop_reason"} {
+			if res := gjson.GetBytes(payload, path); res.Type == gjson.String {
+				if sr := strings.TrimSpace(res.String()); sr != "" {
+					a.stopReason = sr
+					return
+				}
+			}
+		}
+	}
+	if bytes.Contains(payload, []byte(`"finish_reason"`)) {
+		if res := gjson.GetBytes(payload, "choices.0.finish_reason"); res.Type == gjson.String {
+			if sr := strings.TrimSpace(res.String()); sr != "" {
+				a.stopReason = sr
+				return
+			}
+		}
+	}
+	if bytes.Contains(payload, []byte(`"finishReason"`)) {
+		for _, path := range []string{"candidates.0.finishReason", "response.candidates.0.finishReason"} {
+			if res := gjson.GetBytes(payload, path); res.Type == gjson.String {
+				if sr := strings.TrimSpace(res.String()); sr != "" {
+					a.stopReason = sr
+					return
+				}
+			}
+		}
+	}
+	if eventLower == "response.incomplete" || bytes.Contains(payload, []byte(`"incomplete"`)) {
+		isIncomplete := eventLower == "response.incomplete" ||
+			strings.EqualFold(gjson.GetBytes(payload, "response.status").String(), "incomplete") ||
+			strings.EqualFold(gjson.GetBytes(payload, "status").String(), "incomplete")
+		if isIncomplete {
+			reason := strings.TrimSpace(gjson.GetBytes(payload, "response.incomplete_details.reason").String())
+			if reason == "" {
+				reason = strings.TrimSpace(gjson.GetBytes(payload, "incomplete_details.reason").String())
+			}
+			switch strings.ToLower(reason) {
+			case "content_filter", "refusal", "sensitive", "pause_turn":
+				a.stopReason = strings.ToLower(reason)
+			default:
+				a.stopReason = "response.incomplete"
+			}
+			return
+		}
+	}
+	if eventLower == "response.refusal.delta" && a.stopReason == "" {
+		a.stopReason = "refusal"
+		return
+	}
+	if bytes.Contains(payload, []byte(`"refusal"`)) && a.stopReason == "" {
+		if res := gjson.GetBytes(payload, "choices.0.delta.refusal"); res.Type == gjson.String && strings.TrimSpace(res.String()) != "" {
+			a.stopReason = "refusal"
+		}
+	}
+}
+
+func (a *Attempt) analyzeNonStreamJSONLocked() {
+	if a.sseEventCount > 0 || a.upstreamStatus <= 0 || len(a.head) == 0 {
+		return
+	}
+	var payload []byte
+	if !a.bodyTruncated {
+		payload = bytes.TrimSpace(a.head)
+	} else {
+		tailBytes := a.linearTailLocked()
+		omitted := a.bodyBytesTotal - int64(len(a.head)) - int64(len(tailBytes))
+		if omitted <= 0 {
+			joined := make([]byte, 0, len(a.head)+len(tailBytes))
+			joined = append(joined, a.head...)
+			joined = append(joined, tailBytes...)
+			payload = bytes.TrimSpace(joined)
+		} else {
+			payload = bytes.TrimSpace(a.head)
+		}
+	}
+	if len(payload) < 2 || payload[0] != '{' {
+		return
+	}
+
+	// Extract usage & stop_reason even on truncated/error JSON when visible.
+	a.extractUsageFromJSONLocked(payload)
+	if a.rawUsageJSON == nil && a.bodyTruncated {
+		if tailBytes := a.linearTailLocked(); len(tailBytes) > 0 {
+			a.extractUsageFromTailSnippetLocked(tailBytes)
+		}
+	}
+	a.extractStopReasonFromSSELocked("", payload)
+
+	if a.upstreamStatus >= 400 {
+		return
+	}
+
+	// Check non-stream JSON delivered content across Anthropic, OpenAI Chat,
+	// OpenAI Responses, and Gemini formats.
+	var delivered int64
+	if content := gjson.GetBytes(payload, "content"); content.IsArray() {
+		content.ForEach(func(_, blk gjson.Result) bool {
+			delivered += deliveredBytesFromAnthropicBlock(blk)
+			return true
+		})
+	}
+	if choices := gjson.GetBytes(payload, "choices"); choices.IsArray() {
+		choices.ForEach(func(_, ch gjson.Result) bool {
+			delivered += deliveredBytesFromChatChoice(ch)
+			return true
+		})
+	}
+	if output := gjson.GetBytes(payload, "output"); output.IsArray() {
+		delivered += deliveredBytesFromResponsesOutput(output)
+	}
+	cands := gjson.GetBytes(payload, "candidates")
+	if !cands.Exists() {
+		cands = gjson.GetBytes(payload, "response.candidates")
+	}
+	if cands.IsArray() {
+		cands.ForEach(func(_, cand gjson.Result) bool {
+			delivered += deliveredBytesFromGeminiCandidate(cand)
+			return true
+		})
+	}
+
+	if delivered > 0 {
+		a.addDeliveredLocked(delivered)
+		return
+	}
+	// Non-stream 2xx JSON response shell without content/thinking/tool payload.
+	if gjson.GetBytes(payload, "id").Exists() ||
+		gjson.GetBytes(payload, "model").Exists() ||
+		gjson.GetBytes(payload, "choices").Exists() ||
+		gjson.GetBytes(payload, "content").Exists() ||
+		gjson.GetBytes(payload, "output").Exists() ||
+		gjson.GetBytes(payload, "candidates").Exists() ||
+		gjson.GetBytes(payload, "response.candidates").Exists() ||
+		gjson.GetBytes(payload, "usage").Exists() ||
+		gjson.GetBytes(payload, "usageMetadata").Exists() {
+		a.markAcceptedLocked("json.response")
+	}
+}
+
+func (a *Attempt) extractUsageFromTailSnippetLocked(tail []byte) {
+	idx := bytes.LastIndex(tail, []byte(`"usage"`))
+	if idx < 0 {
+		idx = bytes.LastIndex(tail, []byte(`"usageMetadata"`))
+	}
+	if idx < 0 {
+		return
+	}
+	rest := tail[idx:]
+	colon := bytes.IndexByte(rest, ':')
+	if colon < 0 {
+		return
+	}
+	rest = bytes.TrimLeft(rest[colon+1:], " \t\r\n")
+	if len(rest) == 0 || rest[0] != '{' {
+		return
+	}
+	depth := 0
+	inStr := false
+	escaped := false
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if inStr {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				if cleaned := compactAndScrubUsageJSON(string(rest[:i+1])); len(cleaned) > 0 {
+					a.rawUsageJSON = cleaned
+				}
+				return
 			}
 		}
 	}
@@ -439,20 +1097,30 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 		return nil
 	}
 	a := c.latest
+	attemptCount := c.attemptCount
 	c.mu.Unlock()
+
+	failoverAttempts := 0
+	if attemptCount > 1 {
+		failoverAttempts = attemptCount - 1
+	}
 
 	if a == nil {
 		return &Snapshot{
-			RequestWritten:  requestWrittenFallback,
-			DownstreamBytes: downstreamBytes,
+			RequestWritten:   requestWrittenFallback,
+			DownstreamBytes:  downstreamBytes,
+			UpstreamProgress: UpstreamProgressNone,
+			FailoverAttempts: failoverAttempts,
 		}
 	}
 
 	a.mu.Lock()
 	a.flushLineLocked()
+	a.analyzeNonStreamJSONLocked()
 	requestWritten := a.requestWritten || requestWrittenFallback || a.upstreamStatus > 0
 	upstreamStatus := a.upstreamStatus
 	upstreamReqID := a.upstreamRequestID
+	vendorFingerprint := a.vendorFingerprint
 	headers := a.headers
 	bodyBytesTotal := a.bodyBytesTotal
 	sseEventCount := a.sseEventCount
@@ -461,24 +1129,52 @@ func (c *Capture) Snapshot(downstreamBytes int64, requestWrittenFallback bool) *
 	responseBytes := a.responseBytes
 	bodyEOF := a.bodyEOF
 	errorSummary := a.errorSummary
+	upstreamProgress := a.upstreamProgress
+	if upstreamStatus <= 0 || upstreamStatus >= 400 || upstreamProgress == "" {
+		upstreamProgress = UpstreamProgressNone
+	}
+	deliveredContentBytes := a.deliveredContentBytes
+	if upstreamStatus <= 0 || upstreamStatus >= 400 {
+		deliveredContentBytes = 0
+	} else if deliveredContentBytes > 0 {
+		upstreamProgress = UpstreamProgressDelivered
+	}
+	stopReason := a.stopReason
+	var rawUsageCopy json.RawMessage
+	if len(a.rawUsageJSON) > 0 {
+		rawUsageCopy = make(json.RawMessage, len(a.rawUsageJSON))
+		copy(rawUsageCopy, a.rawUsageJSON)
+	}
+	var acceptedCopy []string
+	if len(a.acceptedEventTypes) > 0 {
+		acceptedCopy = make([]string, len(a.acceptedEventTypes))
+		copy(acceptedCopy, a.acceptedEventTypes)
+	}
 	scrubbedBody, bodyTruncated := a.assembleScrubbedBodyLocked()
 	a.mu.Unlock()
 
 	return &Snapshot{
-		RequestWritten:    requestWritten,
-		UpstreamStatus:    upstreamStatus,
-		UpstreamRequestID: truncateUTF8(ScrubSensitiveTokens(upstreamReqID), 128),
-		UpstreamHeaders:   RedactHeaders(headers),
-		UpstreamBody:      scrubbedBody,
-		BodyBytesTotal:    bodyBytesTotal,
-		BodyTruncated:     bodyTruncated,
-		SSEEventCount:     sseEventCount,
-		LastSSEEventType:  truncateUTF8(SanitizePGText(lastSSEEventType), MaxSSEEventTypeBytes),
-		SawTerminalEvent:  sawTerminal,
-		ResponseBytes:     responseBytes,
-		DownstreamBytes:   downstreamBytes,
-		BodyEOF:           bodyEOF,
-		ErrorSummary:      truncateUTF8(ScrubSensitiveTokens(errorSummary), MaxErrorSummaryBytes),
+		RequestWritten:        requestWritten,
+		UpstreamStatus:        upstreamStatus,
+		UpstreamRequestID:     truncateUTF8(ScrubSensitiveTokens(upstreamReqID), 128),
+		UpstreamHeaders:       RedactHeaders(headers),
+		UpstreamBody:          scrubbedBody,
+		BodyBytesTotal:        bodyBytesTotal,
+		BodyTruncated:         bodyTruncated,
+		SSEEventCount:         sseEventCount,
+		LastSSEEventType:      truncateUTF8(SanitizePGText(lastSSEEventType), MaxSSEEventTypeBytes),
+		SawTerminalEvent:      sawTerminal,
+		ResponseBytes:         responseBytes,
+		DownstreamBytes:       downstreamBytes,
+		BodyEOF:               bodyEOF,
+		ErrorSummary:          truncateUTF8(ScrubSensitiveTokens(errorSummary), MaxErrorSummaryBytes),
+		UpstreamProgress:      upstreamProgress,
+		DeliveredContentBytes: deliveredContentBytes,
+		StopReason:            truncateUTF8(SanitizePGText(strings.TrimSpace(stopReason)), MaxStopReasonBytes),
+		RawUsageJSON:          rawUsageCopy,
+		VendorFingerprint:     truncateUTF8(SanitizePGText(strings.TrimSpace(vendorFingerprint)), MaxVendorFingerprintBytes),
+		AcceptedEventTypes:    acceptedCopy,
+		FailoverAttempts:      failoverAttempts,
 	}
 }
 
@@ -677,14 +1373,17 @@ var priorityHeaderOrder = map[string]int{
 	"request-id":             2,
 	"x-client-request-id":    3,
 	"x-goog-request-id":      4,
-	"content-type":           5,
-	"cf-ray":                 6,
-	"retry-after":            7,
-	"server":                 8,
-	"date":                   9,
-	"openai-processing-ms":   10,
-	"openai-organization":    11,
-	"anthropic-organization": 12,
+	"x-new-api-version":      5,
+	"x-oneapi-request-id":    6,
+	"content-type":           7,
+	"cf-ray":                 8,
+	"retry-after":            9,
+	"server":                 10,
+	"date":                   11,
+	"openai-processing-ms":   12,
+	"openai-organization":    13,
+	"anthropic-version":      14,
+	"anthropic-organization": 15,
 }
 
 // RedactHeaders serializes HTTP headers as a bounded (<=4KB) JSON object with
@@ -858,4 +1557,275 @@ func truncateUTF8(s string, maxBytes int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// DetectVendorFingerprint identifies the upstream gateway/vendor family from
+// response headers. Relay fingerprints are checked before official headers
+// because relays occasionally forward upstream official headers.
+func DetectVendorFingerprint(h http.Header) string {
+	if len(h) == 0 {
+		return ""
+	}
+	has := func(key string) bool {
+		return strings.TrimSpace(h.Get(key)) != ""
+	}
+	if has("X-New-Api-Version") || has("X-Oneapi-Request-Id") {
+		return VendorFingerprintNewAPI
+	}
+	if has("X-Client-Request-Id") && has("X-Request-Id") {
+		return VendorFingerprintSub2API
+	}
+	if has("Openai-Organization") || has("Openai-Processing-Ms") {
+		return VendorFingerprintOpenAIOfficial
+	}
+	if has("Anthropic-Version") || has("Request-Id") || has("Anthropic-Organization") {
+		return VendorFingerprintAnthropicOfficial
+	}
+	return ""
+}
+
+func deliveredTextBytes(s string) int64 {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return 0
+	}
+	return int64(len(trimmed))
+}
+
+func deliveredBytesFromAnthropicBlock(blk gjson.Result) int64 {
+	if !blk.IsObject() {
+		return 0
+	}
+	var total int64
+	if t := blk.Get("text"); t.Type == gjson.String {
+		total += deliveredTextBytes(t.String())
+	}
+	if th := blk.Get("thinking"); th.Type == gjson.String {
+		total += deliveredTextBytes(th.String())
+	}
+	typ := strings.ToLower(strings.TrimSpace(blk.Get("type").String()))
+	if typ == "tool_use" || typ == "server_tool_use" {
+		if name := blk.Get("name"); name.Type == gjson.String {
+			total += deliveredTextBytes(name.String())
+		}
+		if inp := blk.Get("input"); inp.Exists() {
+			raw := strings.TrimSpace(inp.Raw)
+			if raw != "" && raw != "{}" && raw != "null" {
+				total += int64(len(raw))
+			}
+		}
+	}
+	return total
+}
+
+func deliveredBytesFromChatChoice(ch gjson.Result) int64 {
+	if !ch.IsObject() {
+		return 0
+	}
+	var total int64
+	for _, container := range []string{"delta", "message"} {
+		obj := ch.Get(container)
+		if !obj.IsObject() {
+			continue
+		}
+		for _, field := range []string{"content", "reasoning_content", "reasoning", "refusal"} {
+			if v := obj.Get(field); v.Type == gjson.String {
+				total += deliveredTextBytes(v.String())
+			}
+		}
+		if toolCalls := obj.Get("tool_calls"); toolCalls.IsArray() {
+			toolCalls.ForEach(func(_, tc gjson.Result) bool {
+				if args := tc.Get("function.arguments"); args.Type == gjson.String {
+					total += deliveredTextBytes(args.String())
+				}
+				if name := tc.Get("function.name"); name.Type == gjson.String && total == 0 {
+					// In non-stream messages or tool_calls chunks that only carry a tool name
+					// without streaming arguments yet, treat explicit non-empty message tool calls
+					// as delivered; delta-only role/header without arguments counts if args present.
+					if container == "message" {
+						total += deliveredTextBytes(name.String())
+					}
+				}
+				return true
+			})
+		}
+	}
+	return total
+}
+
+func deliveredBytesFromResponsesOutput(output gjson.Result) int64 {
+	if !output.IsArray() {
+		return 0
+	}
+	var total int64
+	output.ForEach(func(_, item gjson.Result) bool {
+		total += deliveredBytesFromResponsesItem(item)
+		return true
+	})
+	return total
+}
+
+func deliveredBytesFromResponsesItem(item gjson.Result) int64 {
+	if !item.IsObject() {
+		return 0
+	}
+	var total int64
+	if content := item.Get("content"); content.IsArray() {
+		content.ForEach(func(_, part gjson.Result) bool {
+			if t := part.Get("text"); t.Type == gjson.String {
+				total += deliveredTextBytes(t.String())
+			}
+			if r := part.Get("refusal"); r.Type == gjson.String {
+				total += deliveredTextBytes(r.String())
+			}
+			return true
+		})
+	}
+	if summary := item.Get("summary"); summary.IsArray() {
+		summary.ForEach(func(_, part gjson.Result) bool {
+			if t := part.Get("text"); t.Type == gjson.String {
+				total += deliveredTextBytes(t.String())
+			}
+			return true
+		})
+	}
+	if args := item.Get("arguments"); args.Type == gjson.String {
+		total += deliveredTextBytes(args.String())
+	}
+	if inp := item.Get("input"); inp.Type == gjson.String {
+		total += deliveredTextBytes(inp.String())
+	}
+	return total
+}
+
+func deliveredBytesFromGeminiCandidate(cand gjson.Result) int64 {
+	if !cand.IsObject() {
+		return 0
+	}
+	parts := cand.Get("content.parts")
+	if !parts.IsArray() {
+		return 0
+	}
+	var total int64
+	parts.ForEach(func(_, part gjson.Result) bool {
+		if t := part.Get("text"); t.Type == gjson.String {
+			total += deliveredTextBytes(t.String())
+		}
+		if fc := part.Get("functionCall"); fc.IsObject() {
+			if name := fc.Get("name"); name.Type == gjson.String {
+				total += deliveredTextBytes(name.String())
+			}
+			if args := fc.Get("args"); args.Exists() {
+				raw := strings.TrimSpace(args.Raw)
+				if raw != "" && raw != "{}" && raw != "null" {
+					total += int64(len(raw))
+				}
+			}
+		}
+		return true
+	})
+	return total
+}
+
+func compactAndScrubUsageJSON(raw string) []byte {
+	scrubbed := ScrubSensitiveTokens(strings.TrimSpace(raw))
+	if scrubbed == "" || !json.Valid([]byte(scrubbed)) {
+		return nil
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, []byte(scrubbed)); err != nil {
+		return nil
+	}
+	if buf.Len() == 0 || buf.Len() > MaxRawUsageJSONBytes {
+		return nil
+	}
+	return append([]byte(nil), buf.Bytes()...)
+}
+
+func normalizeRelayKeepaliveSlice(events []string) []string {
+	if len(events) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(events))
+	seen := make(map[string]struct{}, len(events))
+	for _, ev := range events {
+		norm := strings.ToLower(strings.TrimSpace(ev))
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+func buildRelayKeepaliveSet(events []string) map[string]struct{} {
+	if len(events) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(events))
+	for _, ev := range events {
+		if norm := strings.ToLower(strings.TrimSpace(ev)); norm != "" {
+			set[norm] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+func isEventMaskedByCustomKeepalives(eventKey string, customSet map[string]struct{}) bool {
+	if len(customSet) == 0 || eventKey == "" {
+		return false
+	}
+	if _, ok := customSet[eventKey]; ok {
+		return true
+	}
+	// Allow configuring "keepalive" to mask sequenced keepalive if an operator explicitly overrides it.
+	if eventKey == "keepalive#seq" {
+		_, ok := customSet["keepalive"]
+		return ok
+	}
+	return false
+}
+
+func isKnownAcceptedEventName(eventLower string) bool {
+	switch eventLower {
+	case "response.created",
+		"response.in_progress",
+		"response.queued",
+		"response.output_item.added",
+		"response.content_part.added",
+		"response.reasoning_summary_part.added",
+		"response.reasoning_summary_text.delta",
+		"response.reasoning_text.delta",
+		"response.output_text.delta",
+		"response.function_call_arguments.delta",
+		"response.refusal.delta",
+		"response.audio.done",
+		"response.audio.delta",
+		"response.completed",
+		"response.done",
+		"response.incomplete",
+		"response.failed",
+		"response.cancelled",
+		"response.canceled",
+		"message_start",
+		"content_block_start",
+		"content_block_delta",
+		"content_block_stop",
+		"message_delta",
+		"message_stop",
+		"keepalive#seq",
+		"chat.chunk",
+		"gemini.shell_chunk",
+		"json.response":
+		return true
+	default:
+		return false
+	}
 }

@@ -694,6 +694,29 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 
 	chatResp := apicompat.ResponsesToChatCompletionsWithOptions(finalResponse, originalModel, account.Platform == PlatformDeepseek)
 
+	policyRefusal := finalResponse != nil && strings.TrimSpace(finalResponse.Status) == "incomplete" &&
+		finalResponse.IncompleteDetails != nil && isOpenAIPolicyRefusalFinishReason(finalResponse.IncompleteDetails.Reason)
+	if !policyRefusal && chatResp != nil {
+		for _, ch := range chatResp.Choices {
+			if isOpenAIPolicyRefusalFinishReason(ch.FinishReason) {
+				policyRefusal = true
+				break
+			}
+		}
+	}
+	if policyRefusal {
+		usage.Refusal = true
+	}
+	if resp.StatusCode < http.StatusBadRequest {
+		deliveredOut := 0
+		if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 && chatResp != nil {
+			if rawChat, mErr := json.Marshal(chatResp); mErr == nil {
+				deliveredOut = estimateOpenAIChatNonStreamOutputTokens(rawChat)
+			}
+		}
+		fillCompatDeliveredOutputAndZeroInput(c, &usage, deliveredOut, account, upstreamModel, billingModel, originalModel)
+	}
+
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
@@ -716,6 +739,8 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
+		NonBillableUpstreamError:      resp.StatusCode >= http.StatusBadRequest,
+		PolicyRefusalBilled:           policyRefusal || usage.Refusal,
 	}
 	// Chat bridge: bill native search tools found in the terminal Responses body.
 	// 按次计费与平台无关（issue #491）：OpenAI / DeepSeek / Anthropic 兼容通道
@@ -870,7 +895,19 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	}
 
 	sawFinalOutput := false
+	policyRefusal := false
 	resultWithUsage := func() *OpenAIForwardResult {
+		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		if policyRefusal {
+			usage.Refusal = true
+		}
+		if !nonBillable {
+			deliveredOut := 0
+			if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+				deliveredOut = streamOutputMeter.Tokens()
+			}
+			fillCompatDeliveredOutputAndZeroInput(c, &usage, deliveredOut, account, upstreamModel, billingModel, originalModel)
+		}
 		out := &OpenAIForwardResult{
 			RequestID:                     requestID,
 			UpstreamHeaders:               resp.Header,
@@ -885,7 +922,8 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnected || watch.Gone(),
-			NonBillableUpstreamError:      nonBillableUpstreamError,
+			NonBillableUpstreamError:      nonBillable,
+			PolicyRefusalBilled:           policyRefusal || usage.Refusal,
 		}
 		if searchCount > 0 {
 			out.SearchCount = searchCount
@@ -933,6 +971,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 			if event.Response != nil && event.Response.Usage != nil {
 				usage = copyOpenAIUsageFromResponsesUsage(event.Response.Usage)
+			}
+			if terminalEventType == "response.incomplete" && event.Response != nil &&
+				event.Response.IncompleteDetails != nil && isOpenAIPolicyRefusalFinishReason(event.Response.IncompleteDetails.Reason) {
+				policyRefusal = true
 			}
 			if terminalEventType != "response.failed" && usage.OutputTokens > 0 {
 				sawFinalOutput = true
@@ -1242,6 +1284,15 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		if len(pendingBareError) > 0 && !gone {
 			return resultWithUsage(), writeCompatUpstreamStreamError(c, "chat", originalModel, pendingBareError)
 		}
+		if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+			nonBillableUpstreamError = true
+			result := resultWithUsage()
+			result.IncompleteStream = false
+			if gone {
+				return result, nil
+			}
+			return result, cause
+		}
 		replaceUpTo := 0
 		if !sawFinalOutput {
 			replaceUpTo = usage.OutputTokens
@@ -1252,7 +1303,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			ReplaceOutputUpTo: replaceUpTo,
 		})
 		result := resultWithUsage()
-		result.IncompleteStream = !nonBillableUpstreamError
+		result.IncompleteStream = !result.NonBillableUpstreamError
 		if gone {
 			return result, nil
 		}

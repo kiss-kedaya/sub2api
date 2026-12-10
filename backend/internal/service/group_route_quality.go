@@ -13,12 +13,14 @@ import (
 // monitor query. How the numbers, the group's price and the user's own order are
 // combined is in group_route_plan.go.
 const (
-	groupRouteQualityNeutralScore = 0.5
-	groupRouteQualityTTL          = 2 * time.Minute
-	groupRouteQualityWindow       = time.Hour
-	groupRouteQualityBucket       = 5 * time.Minute
-	groupRouteQualityMinSamples   = int64(20)
-	groupRouteQualityTTFTTargetMs = 5000.0
+	groupRouteQualityNeutralScore  = 0.5
+	groupRouteQualityTTL           = 2 * time.Minute
+	groupRouteQualityWindow        = time.Hour
+	groupRouteQualityBucket        = 5 * time.Minute
+	groupRouteQualityMinSamples    = int64(20)
+	groupRouteQualityTTFTTargetMs  = 5000.0
+	groupRouteQualityP95WarningMs  = 30000.0
+	groupRouteQualityP95CriticalMs = 60000.0
 )
 
 // GroupRouteQuality is the monitor's aggregate for one group, either for one
@@ -29,6 +31,7 @@ type GroupRouteQuality struct {
 	SuccessRate float64
 	CacheRate   float64
 	TTFTMs      float64
+	TTFTP95Ms   float64
 	Samples     int64
 }
 
@@ -217,7 +220,9 @@ func aggregateRouteQualityRows(rows []ChannelMonitorV2MatrixRow) map[int64]Group
 	type sums struct {
 		requests             int64
 		success, cache, ttft float64
+		ttftP95              float64
 		ttftRequests         int64
+		ttftP95Requests      int64
 		models               map[string]GroupRouteQuality
 	}
 	acc := map[int64]*sums{}
@@ -242,8 +247,9 @@ func aggregateRouteQualityRows(rows []ChannelMonitorV2MatrixRow) map[int64]Group
 			CacheRate:   row.Metrics.CacheRate,
 			Samples:     n,
 		}
-		if row.Metrics.TTFT.P50Ms != nil {
-			quality.TTFTMs = float64(*row.Metrics.TTFT.P50Ms)
+		quality.TTFTMs = effectiveRouteQualityTTFTMs(row.Metrics.TTFT.P50Ms, row.Metrics.TTFT.P95Ms)
+		if row.Metrics.TTFT.P95Ms != nil && *row.Metrics.TTFT.P95Ms > 0 {
+			quality.TTFTP95Ms = float64(*row.Metrics.TTFT.P95Ms)
 		}
 		s.requests += n
 		s.success += quality.SuccessRate * float64(n)
@@ -251,6 +257,10 @@ func aggregateRouteQualityRows(rows []ChannelMonitorV2MatrixRow) map[int64]Group
 		if quality.TTFTMs > 0 {
 			s.ttft += quality.TTFTMs * float64(n)
 			s.ttftRequests += n
+		}
+		if quality.TTFTP95Ms > 0 {
+			s.ttftP95 += quality.TTFTP95Ms * float64(n)
+			s.ttftP95Requests += n
 		}
 		if quality.Model != "" {
 			// The same model can appear on several platforms of one group row set;
@@ -271,9 +281,43 @@ func aggregateRouteQualityRows(rows []ChannelMonitorV2MatrixRow) map[int64]Group
 		if s.ttftRequests > 0 {
 			overall.TTFTMs = s.ttft / float64(s.ttftRequests)
 		}
+		if s.ttftP95Requests > 0 {
+			overall.TTFTP95Ms = s.ttftP95 / float64(s.ttftP95Requests)
+		}
 		out[id] = GroupRouteQualitySnapshot{Overall: overall, ByModel: s.models}
 	}
 	return out
+}
+
+// effectiveRouteQualityTTFTMs blends P50 and P95 TTFT for smart routing so tail
+// latency spikes (>30s warning degradation, >60s severe degradation) lower the
+// route's TTFT score while preserving exact P50 behavior when P95 is absent.
+func effectiveRouteQualityTTFTMs(p50, p95 *int64) float64 {
+	if p50 == nil && p95 == nil {
+		return 0
+	}
+	var eff float64
+	switch {
+	case p50 != nil && p95 == nil:
+		return float64(*p50)
+	case p50 == nil && p95 != nil:
+		eff = float64(*p95) / 3.0
+	default:
+		eff = 0.5*float64(*p50) + 0.5*(float64(*p95)/3.0)
+	}
+	if p95 != nil {
+		p95f := float64(*p95)
+		if p95f > groupRouteQualityP95CriticalMs {
+			if eff < groupRouteQualityTTFTTargetMs {
+				eff = groupRouteQualityTTFTTargetMs
+			}
+		} else if p95f > groupRouteQualityP95WarningMs {
+			if floor := groupRouteQualityTTFTTargetMs * 0.75; eff < floor {
+				eff = floor
+			}
+		}
+	}
+	return eff
 }
 
 var (

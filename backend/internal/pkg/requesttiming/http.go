@@ -75,7 +75,14 @@ func (t *Trace) clientTrace() *httptrace.ClientTrace {
 		},
 		DNSStart: func(httptrace.DNSStartInfo) { t.mark("dns_start") }, DNSDone: func(httptrace.DNSDoneInfo) { t.mark("dns_end") },
 		ConnectStart: func(string, string) { t.mark("tcp_start") }, ConnectDone: func(string, string, error) { t.mark("tcp_end") },
-		TLSHandshakeStart: func() { t.mark("tls_start") }, TLSHandshakeDone: func(tls.ConnectionState, error) { t.mark("tls_end") },
+		TLSHandshakeStart: func() { t.mark("tls_start") }, TLSHandshakeDone: func(state tls.ConnectionState, err error) {
+			t.update(func(a *Attempt) {
+				a.Events["tls_end"] = t.c.offset(time.Now())
+				if err == nil && state.Version != 0 {
+					a.TLSVersion = tls.VersionName(state.Version)
+				}
+			})
+		},
 		WroteHeaders: func() { t.mark("headers_written") }, WroteRequest: func(i httptrace.WroteRequestInfo) {
 			if i.Err == nil {
 				t.mark("request_written")
@@ -94,6 +101,9 @@ func (t *Trace) Response(resp *http.Response, err error) {
 		}
 		if resp != nil {
 			a.Status = resp.StatusCode
+			if a.TLSVersion == "" && resp.TLS != nil && resp.TLS.Version != 0 {
+				a.TLSVersion = tls.VersionName(resp.TLS.Version)
+			}
 			a.Route.ResponseFormat = transportdiag.ResponseFormat(resp.Header)
 			a.Events["response_headers"] = t.c.offset(time.Now())
 		}

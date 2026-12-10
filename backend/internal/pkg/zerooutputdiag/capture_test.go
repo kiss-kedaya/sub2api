@@ -295,3 +295,317 @@ func TestCaptureScrubsUpstreamRequestIDAndSubscriptionKeyHeaders(t *testing.T) {
 	require.Equal(t, "[redacted]", hdr["X-Xai-Token-Auth"])
 	require.Equal(t, "1000", hdr["X-Ratelimit-Remaining-Tokens"])
 }
+
+func TestCaptureThreeTierUpstreamProgress(t *testing.T) {
+	runSSE := func(t *testing.T, status int, headers http.Header, body string, ctxKeepalives []string) *Snapshot {
+		t.Helper()
+		cap := NewCapture()
+		ctx := WithCapture(context.Background(), cap)
+		if len(ctxKeepalives) > 0 {
+			ctx = WithRelayKeepaliveEvents(ctx, ctxKeepalives)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example/v1/responses", nil)
+		require.NoError(t, err)
+		_, attempt := StartAttempt(req)
+		if headers == nil {
+			headers = http.Header{"Content-Type": {"text/event-stream"}}
+		}
+		resp := &http.Response{
+			StatusCode: status,
+			Header:     headers,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		attempt.ObserveResponse(resp, nil)
+		_, err = io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return cap.Snapshot(0, true)
+	}
+
+	noneCases := []struct {
+		name      string
+		status    int
+		body      string
+		keepalive []string
+	}{
+		{"sse_comments_only", 200, ":\n\n: PING\n\n: keepalive\n\n", nil},
+		{"codex_client_keepalive", 200, "event: codex.client.keepalive\ndata: {\"type\":\"codex.client.keepalive\"}\n\n", nil},
+		{"response_relay_ready", 200, "event: response.relay_ready\ndata: {\"type\":\"response.relay_ready\"}\n\n", nil},
+		{"anthropic_ping", 200, "event: ping\ndata: {\"type\":\"ping\"}\n\n", nil},
+		{"keepalive_without_sequence_number", 200, "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n", nil},
+		{"custom_relay_keepalive_event", 200, "event: response.created\ndata: {\"type\":\"response.created\"}\n\n", []string{"response.created"}},
+		{"http_400_with_body", 400, `{"error":{"message":"bad request"}}`, nil},
+		{"http_504_with_sse", 504, "event: response.created\ndata: {\"type\":\"response.created\"}\n\n", nil},
+	}
+	for _, tc := range noneCases {
+		t.Run("none/"+tc.name, func(t *testing.T) {
+			snap := runSSE(t, tc.status, nil, tc.body, tc.keepalive)
+			require.Equal(t, UpstreamProgressNone, snap.UpstreamProgress)
+			require.Zero(t, snap.DeliveredContentBytes)
+		})
+	}
+
+	acceptedCases := []struct {
+		name string
+		body string
+	}{
+		{"response_created", "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n"},
+		{"response_in_progress", "event: response.in_progress\ndata: {\"type\":\"response.in_progress\"}\n\n"},
+		{"response_queued", "event: response.queued\ndata: {\"type\":\"response.queued\"}\n\n"},
+		{"response_output_item_added", "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\"}\n\n"},
+		{"response_reasoning_summary_part_added", "event: response.reasoning_summary_part.added\ndata: {\"type\":\"response.reasoning_summary_part.added\"}\n\n"},
+		{"whitespace_only_reasoning_summary_delta", "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"   \"}\n\n"},
+		{"keepalive_with_sequence_number", "event: keepalive\ndata: {\"type\":\"keepalive\",\"sequence_number\":3}\n\n"},
+		{"response_audio_done", "event: response.audio.done\ndata: {\"type\":\"response.audio.done\"}\n\n"},
+		{"anthropic_message_start", "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n"},
+		{"anthropic_content_block_start", "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"},
+		{"chat_role_only_empty_chunk", "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n"},
+		{"gemini_shell_chunk", "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]}}]}\n\n"},
+	}
+	for _, tc := range acceptedCases {
+		t.Run("accepted/"+tc.name, func(t *testing.T) {
+			snap := runSSE(t, 200, nil, tc.body, nil)
+			require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+			require.Zero(t, snap.DeliveredContentBytes)
+		})
+	}
+
+	t.Run("effective_progress_masks_custom_keepalives_at_billing_time", func(t *testing.T) {
+		snap := runSSE(t, 200, nil, "event: response.created\ndata: {\"type\":\"response.created\"}\n\n", nil)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+		require.Equal(t, UpstreamProgressNone, snap.EffectiveUpstreamProgress([]string{"response.created"}))
+		require.Equal(t, UpstreamProgressAccepted, snap.EffectiveUpstreamProgress([]string{"other.event"}))
+	})
+
+	deliveredCases := []struct {
+		name      string
+		body      string
+		wantBytes int64
+	}{
+		{
+			"responses_output_text_delta",
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n",
+			5,
+		},
+		{
+			"responses_reasoning_text_delta",
+			"event: response.reasoning_text.delta\ndata: {\"type\":\"response.reasoning_text.delta\",\"delta\":\" think \"}\n\n",
+			5,
+		},
+		{
+			"responses_function_call_args_delta",
+			"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"a\\\":1}\"}\n\n",
+			7,
+		},
+		{
+			"anthropic_thinking_delta",
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step1\"}}\n\n",
+			5,
+		},
+		{
+			"anthropic_tool_partial_json_delta",
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"x\\\":2}\"}}\n\n",
+			7,
+		},
+		{
+			"chat_content_and_reasoning",
+			"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n",
+			10,
+		},
+		{
+			"gemini_text_chunk",
+			"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n\n",
+			5,
+		},
+		{
+			"non_stream_anthropic_json_tool_use",
+			`{"id":"msg_1","type":"message","content":[{"type":"tool_use","id":"tu_1","name":"search","input":{"q":"go"}}],"stop_reason":"tool_use","usage":{"input_tokens":10,"output_tokens":5}}`,
+			16, // "search" (6) + `{"q":"go"}` (10)
+		},
+		{
+			"non_stream_openai_chat_json",
+			`{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`,
+			4,
+		},
+	}
+	for _, tc := range deliveredCases {
+		t.Run("delivered/"+tc.name, func(t *testing.T) {
+			snap := runSSE(t, 200, nil, tc.body, nil)
+			require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+			require.Equal(t, tc.wantBytes, snap.DeliveredContentBytes)
+		})
+	}
+}
+
+func TestCaptureStopReasonRawUsageVendorFingerprintAndFailover(t *testing.T) {
+	t.Run("vendor_fingerprints", func(t *testing.T) {
+		require.Equal(t, VendorFingerprintNewAPI, DetectVendorFingerprint(http.Header{"X-New-Api-Version": {"0.5"}}))
+		require.Equal(t, VendorFingerprintNewAPI, DetectVendorFingerprint(http.Header{"X-Oneapi-Request-Id": {"one-1"}}))
+		require.Equal(t, VendorFingerprintSub2API, DetectVendorFingerprint(http.Header{"X-Client-Request-Id": {"c1"}, "X-Request-Id": {"r1"}}))
+		require.Equal(t, VendorFingerprintOpenAIOfficial, DetectVendorFingerprint(http.Header{"Openai-Processing-Ms": {"120"}}))
+		require.Equal(t, VendorFingerprintOpenAIOfficial, DetectVendorFingerprint(http.Header{"Openai-Organization": {"org-1"}}))
+		require.Equal(t, VendorFingerprintAnthropicOfficial, DetectVendorFingerprint(http.Header{"Anthropic-Version": {"2023-06-01"}}))
+		require.Equal(t, VendorFingerprintAnthropicOfficial, DetectVendorFingerprint(http.Header{"Request-Id": {"req_123"}}))
+		require.Equal(t, "", DetectVendorFingerprint(http.Header{"Server": {"nginx"}}))
+	})
+
+	t.Run("stop_reasons_raw_usage_before_truncation_and_failover_count", func(t *testing.T) {
+		cap := NewCapture()
+		ctx := WithCapture(context.Background(), cap)
+
+		// Attempt 1 fails -> failover count becomes 1 on attempt 2.
+		req1, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example/v1/responses", nil)
+		require.NoError(t, err)
+		_, a1 := StartAttempt(req1)
+		a1.ObserveResponse(&http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("bad gw"))}, nil)
+
+		req2, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://upstream.example/v1/responses", nil)
+		require.NoError(t, err)
+		_, a2 := StartAttempt(req2)
+
+		// Large body > 16KB so truncation triggers, while RawUsageJSON captures the final usage object cleanly.
+		pad := strings.Repeat("a", 18000)
+		sse := "event: response.created\ndata: {\"type\":\"response.created\",\"pad\":\"" + pad + "\"}\n\n" +
+			"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":500,\"output_tokens\":0,\"api_key\":\"secret-val\"}}}\n\n"
+		resp := &http.Response{
+			StatusCode: 200,
+			Header: http.Header{
+				"Content-Type":      {"text/event-stream"},
+				"X-New-Api-Version": {"1.2.3"},
+			},
+			Body: io.NopCloser(strings.NewReader(sse)),
+		}
+		a2.ObserveResponse(resp, nil)
+		_, err = io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		snap := cap.Snapshot(100, true)
+		require.NotNil(t, snap)
+		require.Equal(t, 1, snap.FailoverAttempts)
+		require.Equal(t, VendorFingerprintNewAPI, snap.VendorFingerprint)
+		require.Equal(t, UpstreamProgressAccepted, snap.UpstreamProgress)
+		require.Equal(t, "response.incomplete", snap.StopReason)
+		require.True(t, snap.BodyTruncated)
+		require.NotEmpty(t, snap.RawUsageJSON)
+		require.LessOrEqual(t, len(snap.RawUsageJSON), MaxRawUsageJSONBytes)
+		require.True(t, json.Valid(snap.RawUsageJSON))
+		require.NotContains(t, string(snap.RawUsageJSON), "secret-val")
+		require.Contains(t, string(snap.RawUsageJSON), `"input_tokens":500`)
+	})
+
+	t.Run("stop_reason_variants", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sse  string
+			want string
+		}{
+			{"pause_turn", "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"}}\n\n", "pause_turn"},
+			{"refusal", "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n", "refusal"},
+			{"sensitive", "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"sensitive\"}]}\n\n", "sensitive"},
+			{"content_filter", "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}\n\n", "content_filter"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cap := NewCapture()
+				req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/chat/completions", nil)
+				_, attempt := StartAttempt(req)
+				resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.sse))}
+				attempt.ObserveResponse(resp, nil)
+				_, _ = io.ReadAll(resp.Body)
+				snap := cap.Snapshot(0, true)
+				require.Equal(t, tc.want, snap.StopReason)
+			})
+		}
+	})
+
+	t.Run("content_block_start tool_use marks delivered while empty text stays accepted", func(t *testing.T) {
+		sseTool := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu1\",\"name\":\"ping\",\"input\":{}}}\n\n"
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, attempt := StartAttempt(req)
+		resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sseTool))}
+		attempt.ObserveResponse(resp, nil)
+		_, _ = io.ReadAll(resp.Body)
+		snap := cap.Snapshot(0, true)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.Greater(t, snap.DeliveredContentBytes, int64(0))
+
+		sseEmptyText := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+		cap2 := NewCapture()
+		req2, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap2), http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, attempt2 := StartAttempt(req2)
+		resp2 := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sseEmptyText))}
+		attempt2.ObserveResponse(resp2, nil)
+		_, _ = io.ReadAll(resp2.Body)
+		snap2 := cap2.Snapshot(0, true)
+		require.Equal(t, UpstreamProgressAccepted, snap2.UpstreamProgress)
+		require.Zero(t, snap2.DeliveredContentBytes)
+	})
+
+	t.Run("SSE line exceeding 32KiB spanning multiple reads still detects delivered content", func(t *testing.T) {
+		padding := strings.Repeat(" ", MaxSSELineScanBytes+1024)
+		line := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"," + padding + "\"text\":\"Hello world\"}}\n\n"
+		cap := NewCapture()
+		req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/messages", nil)
+		_, attempt := StartAttempt(req)
+		pr, pw := io.Pipe()
+		resp := &http.Response{StatusCode: 200, Body: pr}
+		attempt.ObserveResponse(resp, nil)
+		go func() {
+			const chunkSz = 4096
+			for i := 0; i < len(line); i += chunkSz {
+				end := i + chunkSz
+				if end > len(line) {
+					end = len(line)
+				}
+				_, _ = pw.Write([]byte(line[i:end]))
+			}
+			_ = pw.Close()
+		}()
+		_, _ = io.ReadAll(resp.Body)
+		snap := cap.Snapshot(0, true)
+		require.Equal(t, UpstreamProgressDelivered, snap.UpstreamProgress)
+		require.Greater(t, snap.DeliveredContentBytes, int64(0))
+	})
+
+	t.Run("padded keepalive, metadata text, and split whitespace escape never falsely mark delivered", func(t *testing.T) {
+		padding := strings.Repeat(" ", 40000)
+		runChunked := func(sse string, splitAt int) *Snapshot {
+			cap := NewCapture()
+			req, _ := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/messages", nil)
+			_, attempt := StartAttempt(req)
+			pr, pw := io.Pipe()
+			resp := &http.Response{StatusCode: 200, Body: pr}
+			attempt.ObserveResponse(resp, nil)
+			go func() {
+				if splitAt > 0 && splitAt < len(sse) {
+					_, _ = pw.Write([]byte(sse[:splitAt]))
+					_, _ = pw.Write([]byte(sse[splitAt:]))
+				} else {
+					for i := 0; i < len(sse); i += 4096 {
+						end := min(i+4096, len(sse))
+						_, _ = pw.Write([]byte(sse[i:end]))
+					}
+				}
+				_ = pw.Close()
+			}()
+			_, _ = io.ReadAll(resp.Body)
+			return cap.Snapshot(0, true)
+		}
+
+		// 1. Padded event: ping with "text":"metadata" stays none.
+		snapPing := runChunked("event: ping\ndata: {"+padding+"\"text\":\"metadata\"}\n\n", 0)
+		require.Equal(t, UpstreamProgressNone, snapPing.UpstreamProgress)
+		require.Zero(t, snapPing.DeliveredContentBytes)
+
+		// 2. Padded response.created with response.metadata.text stays accepted.
+		snapMeta := runChunked("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"metadata\":{"+padding+"\"text\":\"not output\"}}}\n\n", 0)
+		require.Equal(t, UpstreamProgressAccepted, snapMeta.UpstreamProgress)
+		require.Zero(t, snapMeta.DeliveredContentBytes)
+
+		// 3. Padded content_block_start with \u0020 split mid-escape stays accepted (0 delivered bytes).
+		escSSE := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\"," + padding + "\"text\":\"\\u0020\"}}\n\n"
+		splitPos := strings.Index(escSSE, `\u0020`) + 4 // split right after \u00
+		snapEsc := runChunked(escSSE, splitPos)
+		require.Equal(t, UpstreamProgressAccepted, snapEsc.UpstreamProgress)
+		require.Zero(t, snapEsc.DeliveredContentBytes)
+	})
+}

@@ -320,4 +320,49 @@ describe('OpsErrorDetailModal', () => {
     await upBtn.trigger('click')
     expect(mocks.copyToClipboard).toHaveBeenCalledWith('up-fresh-B', 'admin.ops.errorLog.upstreamRequestIdCopied')
   })
+
+  it('displays duration_ms, provider_error_code, and network_error_type when present', async () => {
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 205,
+      created_at: '2026-12-10T10:00:00Z',
+      phase: 'upstream',
+      type: 'upstream_http',
+      error_owner: 'provider',
+      error_source: 'upstream_http',
+      severity: 'error',
+      status_code: 504,
+      upstream_status_code: 504,
+      platform: 'openai',
+      model: 'gpt-6.2-sol',
+      resolved: false,
+      request_id: 'req-205',
+      client_request_id: 'cli-205',
+      upstream_request_id: 'demo-upstream-alpha-205',
+      duration_ms: 1840,
+      provider_error_code: 'overloaded_error',
+      network_error_type: 'read_timeout',
+      message: 'Upstream timed out',
+      error_body: '{}',
+      user_email: 'u@example.test',
+      account_name: 'acct-demo',
+      group_name: 'grp-demo',
+      is_business_limited: false,
+    })
+
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 205, errorType: 'request' },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: { template: '<span />' },
+          OpsCopyableId: { template: '<span />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="error-detail-duration-ms"]').text()).toContain('1.84s')
+    expect(wrapper.get('[data-testid="error-detail-provider-error-code"]').text()).toContain('overloaded_error')
+    expect(wrapper.get('[data-testid="error-detail-network-error-type"]').text()).toContain('read_timeout')
+  })
 })

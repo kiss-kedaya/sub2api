@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -415,6 +417,11 @@ type UpdateSettingsRequest struct {
 	BarkNotifyEnabled               *bool `json:"bark_notify_enabled"`
 	FeishuNotifyEnabled             *bool `json:"feishu_notify_enabled"`
 	WeComNotifyEnabled              *bool `json:"wecom_notify_enabled"`
+
+	ZeroOutputClientCancelDefaultPolicy  *string  `json:"zero_output_client_cancel_default_policy"`
+	ZeroOutputCancelGuardEnabled         *bool    `json:"zero_output_cancel_guard_enabled"`
+	ZeroOutputCancelGuardHourlyThreshold *int     `json:"zero_output_cancel_guard_hourly_threshold"`
+	ZeroOutputCancelGuardRatioThreshold  *float64 `json:"zero_output_cancel_guard_ratio_threshold"`
 }
 
 // UpdateSettings 更新系统设置
@@ -735,6 +742,27 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if req.WeComNotifyEnabled == nil {
 		omitted[service.SettingKeyWeComNotifyEnabled] = struct{}{}
+	}
+	if req.ZeroOutputClientCancelDefaultPolicy == nil {
+		omitted[service.SettingKeyZeroOutputClientCancelDefaultPolicy] = struct{}{}
+	} else if _, valid := service.NormalizeGlobalZeroOutputClientCancelPolicy(*req.ZeroOutputClientCancelDefaultPolicy); !valid {
+		response.BadRequest(c, "zero_output_client_cancel_default_policy must be one of: waive_always, bill_after_accepted, bill_always")
+		return
+	}
+	if req.ZeroOutputCancelGuardEnabled == nil {
+		omitted[service.SettingKeyZeroOutputCancelGuardEnabled] = struct{}{}
+	}
+	if req.ZeroOutputCancelGuardHourlyThreshold == nil {
+		omitted[service.SettingKeyZeroOutputCancelGuardHourlyThreshold] = struct{}{}
+	} else if *req.ZeroOutputCancelGuardHourlyThreshold < 1 || *req.ZeroOutputCancelGuardHourlyThreshold > service.MaxZeroOutputCancelGuardHourlyLimit {
+		response.BadRequest(c, fmt.Sprintf("zero_output_cancel_guard_hourly_threshold must be between 1 and %d", service.MaxZeroOutputCancelGuardHourlyLimit))
+		return
+	}
+	if req.ZeroOutputCancelGuardRatioThreshold == nil {
+		omitted[service.SettingKeyZeroOutputCancelGuardRatioThreshold] = struct{}{}
+	} else if math.IsNaN(*req.ZeroOutputCancelGuardRatioThreshold) || math.IsInf(*req.ZeroOutputCancelGuardRatioThreshold, 0) || *req.ZeroOutputCancelGuardRatioThreshold <= 0 || *req.ZeroOutputCancelGuardRatioThreshold > 1.0 {
+		response.BadRequest(c, "zero_output_cancel_guard_ratio_threshold must be > 0 and <= 1")
+		return
 	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
 	if req.PasskeyEnabled != nil {
@@ -2073,6 +2101,31 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.WeComNotifyEnabled
 		}(),
+		ZeroOutputClientCancelDefaultPolicy: func() string {
+			if req.ZeroOutputClientCancelDefaultPolicy != nil {
+				normalized, _ := service.NormalizeGlobalZeroOutputClientCancelPolicy(*req.ZeroOutputClientCancelDefaultPolicy)
+				return string(normalized)
+			}
+			return previousSettings.ZeroOutputClientCancelDefaultPolicy
+		}(),
+		ZeroOutputCancelGuardEnabled: func() bool {
+			if req.ZeroOutputCancelGuardEnabled != nil {
+				return *req.ZeroOutputCancelGuardEnabled
+			}
+			return previousSettings.ZeroOutputCancelGuardEnabled
+		}(),
+		ZeroOutputCancelGuardHourlyThreshold: func() int {
+			if req.ZeroOutputCancelGuardHourlyThreshold != nil {
+				return *req.ZeroOutputCancelGuardHourlyThreshold
+			}
+			return previousSettings.ZeroOutputCancelGuardHourlyThreshold
+		}(),
+		ZeroOutputCancelGuardRatioThreshold: func() float64 {
+			if req.ZeroOutputCancelGuardRatioThreshold != nil {
+				return *req.ZeroOutputCancelGuardRatioThreshold
+			}
+			return previousSettings.ZeroOutputCancelGuardRatioThreshold
+		}(),
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -2942,6 +2995,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		BarkNotifyEnabled:               updatedSettings.BarkNotifyEnabled,
 		FeishuNotifyEnabled:             updatedSettings.FeishuNotifyEnabled,
 		WeComNotifyEnabled:              updatedSettings.WeComNotifyEnabled,
+
+		ZeroOutputClientCancelDefaultPolicy:  updatedSettings.ZeroOutputClientCancelDefaultPolicy,
+		ZeroOutputCancelGuardEnabled:         updatedSettings.ZeroOutputCancelGuardEnabled,
+		ZeroOutputCancelGuardHourlyThreshold: updatedSettings.ZeroOutputCancelGuardHourlyThreshold,
+		ZeroOutputCancelGuardRatioThreshold:  updatedSettings.ZeroOutputCancelGuardRatioThreshold,
 	}
 	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)

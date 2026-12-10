@@ -351,6 +351,12 @@ type SystemSettings struct {
 
 	// 用户端企业微信机器人通知开关（默认开启）
 	WeComNotifyEnabled bool
+
+	// 零输出客户端取消默认计费策略与 1h 高撤单软保护
+	ZeroOutputClientCancelDefaultPolicy  string
+	ZeroOutputCancelGuardEnabled         bool
+	ZeroOutputCancelGuardHourlyThreshold int
+	ZeroOutputCancelGuardRatioThreshold  float64
 }
 
 type DefaultSubscriptionSetting struct {

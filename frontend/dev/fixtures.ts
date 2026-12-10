@@ -317,6 +317,20 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
       extra: {
         preview: true,
         plan_type: index % 2 === 0 ? 'team' : 'pro',
+        ...(index === 0 ? {
+          zero_output_client_cancel_policy: 'bill_after_accepted' as const,
+          upstream_vendor_fingerprint: 'sub2api',
+          relay_keepalive_events: ['response.relay_ready'],
+        } : {}),
+        ...(index === 1 ? {
+          zero_output_client_cancel_policy: 'waive_always' as const,
+          upstream_vendor_fingerprint: 'new-api',
+          relay_keepalive_events: ['codex.client.keepalive'],
+        } : {}),
+        ...(index === 2 ? {
+          zero_output_client_cancel_policy: 'bill_always' as const,
+          upstream_vendor_fingerprint: 'openai-official',
+        } : {}),
         ...(upstreamBillingProbe ? { upstream_billing_probe: upstreamBillingProbe as never, upstream_billing_probe_enabled: true } : {}),
         ...(index === 1 ? {
           upstream_balance_alert: {
@@ -358,17 +372,22 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
     const owner = adminUsers.find(item => item.id === apiKey.user_id) ?? adminUsers[0]
     const account = adminAccounts[index % adminAccounts.length]
     const group = adminGroups[(row.group_id ?? 1) - 1]
-    return {
+    const baseRow: AdminUsageLog = {
       ...row,
       id: 950001 + index,
       user_id: owner.id,
       api_key_id: apiKey.id,
       account_id: account.id,
       request_id: `admin-preview-request-${index + 1}`,
+      client_request_id: `cli-demo-usage-${index + 1}`,
       upstream_request_id: `upstream-demo-${index + 1}`,
       upstream_model: row.model,
       upstream_response_model: row.model,
       upstream_model_mismatch: false,
+      upstream_status_code: 200,
+      failover_attempts: 0,
+      stop_reason: 'end_turn',
+      diag_flags: 0,
       account_rate_multiplier: account.rate_multiplier ?? 1,
       account_stats_cost: row.total_cost * (account.rate_multiplier ?? 1),
       user: owner,
@@ -376,6 +395,45 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
       account: { id: account.id, name: account.name },
       group,
     }
+    if (index === 1) {
+      return {
+        ...baseRow,
+        output_tokens: 0,
+        output_cost: 0,
+        actual_cost: 0,
+        request_type: 'upstream_zero_output',
+        client_request_id: 'cli_20261204_session_8801_alpha',
+        upstream_request_id: 'demo-upstream-alpha-req-01',
+        diag_flags: (1 << 0) | (1 << 1),
+        upstream_status_code: 200,
+        stop_reason: 'client_disconnect',
+      }
+    }
+    if (index === 2) {
+      return {
+        ...baseRow,
+        output_tokens: 0,
+        output_cost: 0,
+        actual_cost: 0.0124,
+        total_cost: 0.0124,
+        client_request_id: 'cli_demo_zero_accepted_8802',
+        upstream_request_id: 'demo-upstream-beta-req-02',
+        diag_flags: (1 << 0) | (1 << 2) | (1 << 6),
+        upstream_status_code: 200,
+        failover_attempts: 1,
+        stop_reason: 'client_disconnect',
+      }
+    }
+    if (index === 3) {
+      return {
+        ...baseRow,
+        diag_flags: (1 << 3) | (1 << 5),
+        upstream_status_code: 502,
+        failover_attempts: 2,
+        stop_reason: 'max_tokens',
+      }
+    }
+    return baseRow
   })
 
   const adminProxies: Proxy[] = [

@@ -639,6 +639,11 @@ export interface SystemSettings {
   // 两套预扣费系统的运行时开关（默认都关）
   billing_balance_preauthorization_enabled: boolean;
   billing_inflight_reservation_enabled: boolean;
+  // 零输出客户端撤单计费策略与防刷守卫
+  zero_output_client_cancel_default_policy?: 'waive_always' | 'bill_after_accepted' | 'bill_always' | string;
+  zero_output_cancel_guard_enabled?: boolean;
+  zero_output_cancel_guard_hourly_threshold?: number;
+  zero_output_cancel_guard_ratio_threshold?: number;
   rewrite_message_cache_control: boolean;
   enable_client_dateline_normalization: boolean;
   antigravity_user_agent_version: string;
@@ -994,6 +999,10 @@ export interface UpdateSettingsRequest {
   enable_anthropic_cache_ttl_1h_injection?: boolean;
   billing_balance_preauthorization_enabled?: boolean;
   billing_inflight_reservation_enabled?: boolean;
+  zero_output_client_cancel_default_policy?: 'waive_always' | 'bill_after_accepted' | 'bill_always';
+  zero_output_cancel_guard_enabled?: boolean;
+  zero_output_cancel_guard_hourly_threshold?: number;
+  zero_output_cancel_guard_ratio_threshold?: number;
   rewrite_message_cache_control?: boolean;
   enable_client_dateline_normalization?: boolean;
   antigravity_user_agent_version?: string;

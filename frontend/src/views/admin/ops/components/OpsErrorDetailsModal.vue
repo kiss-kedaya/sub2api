@@ -16,12 +16,16 @@ interface Props {
   groupId?: number | null
   errorType: 'request' | 'upstream'
   resumeState?: boolean
+  initialClientRequestId?: string
+  initialUpstreamRequestId?: string
 }
 
 const props = defineProps<Props>()
 const emit = defineEmits<{
   (e: 'update:show', value: boolean): void
   (e: 'openErrorDetail', errorId: number): void
+  (e: 'update:clientRequestId', value: string): void
+  (e: 'update:upstreamRequestId', value: string): void
 }>()
 
 const { t } = useI18n()
@@ -34,6 +38,8 @@ const page = ref(1)
 const pageSize = ref(10)
 
 const q = ref('')
+const clientRequestId = ref('')
+const upstreamRequestId = ref('')
 const statusCode = ref<number | 'other' | null>(null)
 const phase = ref<string>('')
 const errorOwner = ref<string>('')
@@ -132,6 +138,8 @@ async function fetchErrorLogs() {
     if (typeof props.groupId === 'number' && props.groupId > 0) params.group_id = props.groupId
 
     if (q.value.trim()) params.q = q.value.trim()
+    if (clientRequestId.value.trim()) params.client_request_id = clientRequestId.value.trim()
+    if (upstreamRequestId.value.trim()) params.upstream_request_id = upstreamRequestId.value.trim()
     if (statusCode.value === 'other') params.status_codes_other = '1'
     else if (typeof statusCode.value === 'number') params.status_codes = String(statusCode.value)
 
@@ -160,14 +168,20 @@ async function fetchErrorLogs() {
   }
 }
 
-  function resetFilters() {
+  function resetFilters(preserveInitialIds = false) {
     q.value = ''
+    clientRequestId.value = preserveInitialIds ? String(props.initialClientRequestId || '').trim() : ''
+    upstreamRequestId.value = preserveInitialIds ? String(props.initialUpstreamRequestId || '').trim() : ''
+    if (!preserveInitialIds) {
+      emit('update:clientRequestId', '')
+      emit('update:upstreamRequestId', '')
+    }
     statusCode.value = null
     phase.value = props.errorType === 'upstream' ? 'upstream' : ''
     errorOwner.value = ''
     viewMode.value = 'errors'
     page.value = 1
-    fetchErrorLogs()
+    void fetchErrorLogs()
   }
 
 
@@ -182,9 +196,31 @@ watch(
     if (props.resumeState) return
     page.value = 1
     pageSize.value = 10
-    resetFilters()
+    resetFilters(true)
   },
   { immediate: true }
+)
+
+watch(
+  [() => props.initialClientRequestId, () => props.initialUpstreamRequestId],
+  ([nextClientId, nextUpstreamId]) => {
+    if (!props.show) return
+    const cleanedClient = String(nextClientId || '').trim()
+    const cleanedUpstream = String(nextUpstreamId || '').trim()
+    let changed = false
+    if (cleanedClient !== clientRequestId.value.trim()) {
+      clientRequestId.value = cleanedClient
+      changed = true
+    }
+    if (cleanedUpstream !== upstreamRequestId.value.trim()) {
+      upstreamRequestId.value = cleanedUpstream
+      changed = true
+    }
+    if (changed) {
+      page.value = 1
+      void fetchErrorLogs()
+    }
+  }
 )
 
 watch(
@@ -192,7 +228,7 @@ watch(
   () => {
     if (!props.show) return
     page.value = 1
-    fetchErrorLogs()
+    void fetchErrorLogs()
   }
 )
 
@@ -200,19 +236,21 @@ watch(
   [page, pageSize],
   () => {
     if (!props.show) return
-    fetchErrorLogs()
+    void fetchErrorLogs()
   }
 )
 
 let searchTimeout: number | null = null
 watch(
-  () => q.value,
+  [q, clientRequestId, upstreamRequestId],
   () => {
     if (!props.show) return
+    emit('update:clientRequestId', clientRequestId.value.trim())
+    emit('update:upstreamRequestId', upstreamRequestId.value.trim())
     if (searchTimeout) window.clearTimeout(searchTimeout)
     searchTimeout = window.setTimeout(() => {
       page.value = 1
-      fetchErrorLogs()
+      void fetchErrorLogs()
     }, 350)
   }
 )
@@ -232,7 +270,7 @@ watch(
     <div class="flex h-full min-h-0 flex-col">
       <!-- Filters -->
       <div class="mb-4 flex-shrink-0 border-b border-default pb-4">
-        <div class="grid grid-cols-2 gap-2 md:grid-cols-8">
+        <div class="grid grid-cols-2 gap-2 md:grid-cols-10">
           <div class="col-span-2 compact-select">
             <div class="relative group">
               <div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
@@ -254,6 +292,26 @@ watch(
             </div>
           </div>
 
+          <div class="col-span-2 md:col-span-2">
+            <input
+              v-model="clientRequestId"
+              type="text"
+              data-testid="ops-errors-client-request-id-filter"
+              class="input rounded-lg px-3 py-1.5 font-mono text-xs"
+              :placeholder="t('admin.ops.errorDetails.clientRequestIdPlaceholder')"
+            />
+          </div>
+
+          <div class="col-span-2 md:col-span-2">
+            <input
+              v-model="upstreamRequestId"
+              type="text"
+              data-testid="ops-errors-upstream-request-id-filter"
+              class="input rounded-lg px-3 py-1.5 font-mono text-xs"
+              :placeholder="t('admin.ops.errorDetails.upstreamRequestIdPlaceholder')"
+            />
+          </div>
+
           <div class="compact-select">
             <Select :model-value="statusCode" :options="statusCodeSelectOptions" @update:model-value="statusCode = $event as any" />
           </div>
@@ -266,14 +324,11 @@ watch(
             <Select :model-value="errorOwner" :options="ownerSelectOptions" @update:model-value="errorOwner = String($event ?? '')" />
           </div>
 
-
-
-          <div class="compact-select">
-            <Select :model-value="viewMode" :options="viewModeSelectOptions" @update:model-value="viewMode = $event as any" />
-          </div>
-
-          <div class="flex items-center justify-end">
-            <button type="button" class="btn btn-secondary btn-sm min-h-11 sm:min-h-0" @click="resetFilters">
+          <div class="flex items-center gap-2">
+            <div class="min-w-0 flex-1 compact-select">
+              <Select :model-value="viewMode" :options="viewModeSelectOptions" @update:model-value="viewMode = $event as any" />
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm shrink-0 min-h-11 sm:min-h-0" @click="() => resetFilters(false)">
               {{ t('common.reset') }}
             </button>
           </div>

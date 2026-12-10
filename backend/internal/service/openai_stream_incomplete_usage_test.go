@@ -288,7 +288,7 @@ func TestOpenAIForward_ClientLeavesBeforeAnyOutputIsBilledForInputOnly(t *testin
 	require.Zero(t, usageRepo.lastLog.TotalCost)
 	require.Zero(t, usageRepo.lastLog.ActualCost)
 	require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
-	require.Greater(t, *usageRepo.lastLog.AccountStatsCost, 0.0)
+	require.Zero(t, *usageRepo.lastLog.AccountStatsCost)
 	require.NotNil(t, billingRepo.lastCmd)
 	require.Zero(t, billingRepo.lastCmd.BalanceCost)
 	body, _ := h.recorder.snapshot()

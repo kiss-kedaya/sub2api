@@ -259,11 +259,34 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 		c.JSON(http.StatusOK, responsesResp)
 	}
 
+	policyRefusal := false
+	if ccResp != nil {
+		for _, ch := range ccResp.Choices {
+			if isOpenAIPolicyRefusalFinishReason(ch.FinishReason) {
+				policyRefusal = true
+				break
+			}
+		}
+	}
+	nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+	if !nonBillable {
+		if policyRefusal {
+			usage.Refusal = true
+		}
+		deliveredOut := 0
+		if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 && ccResp != nil {
+			if rawCC, mErr := json.Marshal(ccResp); mErr == nil {
+				deliveredOut = estimateOpenAIChatNonStreamOutputTokens(rawCC)
+			}
+		}
+		fillCompatDeliveredOutputAndZeroInput(c, &usage, deliveredOut, nil, upstreamModel, billingModel, originalModel)
+	}
 	return &OpenAIForwardResult{
 		RequestID:                   requestID,
 		UpstreamHeaders:             resp.Header,
 		Usage:                       usage,
-		NonBillableUpstreamError:    nonBillableUpstreamError,
+		NonBillableUpstreamError:    nonBillable,
+		PolicyRefusalBilled:         policyRefusal || usage.Refusal,
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,
@@ -309,6 +332,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	watch := newCompatClientWatch(c, resp.Body)
 	defer watch.Stop()
 	var tally compatChatTally
+	policyRefusal := false
 
 	writeEvents := func(events []apicompat.ResponsesStreamEvent) {
 		if clientDisconnected || len(events) == 0 {
@@ -340,6 +364,11 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	// scanCCStream reads the body through the watch, which reports the read error that
 	// closing it causes as a canceled context, as the shared scanner expects.
 	scan := s.scanCCStream(c, watch.wrapResponse(resp), "openai responses chat fallback", requestID, startTime, func(chunk *apicompat.ChatCompletionsChunk) {
+		for _, ch := range chunk.Choices {
+			if ch.FinishReason != nil && isOpenAIPolicyRefusalFinishReason(*ch.FinishReason) {
+				policyRefusal = true
+			}
+		}
 		tally.AddChunk(chunk)
 		events := apicompat.ChatCompletionsChunkToResponsesEvents(chunk, state)
 		s.cacheReasoningItemsFromEvents(events)
@@ -357,8 +386,8 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 
 	// The stream ended without [DONE] and the client is gone: nothing more will come.
 	if gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()); upstreamErr != nil || scan.Err != nil || (gone && !scan.SawDone) {
-		nonBillable := scan.NonBillableUpstreamError
-		if isBalanceHoldTopUpError(scan.Err) {
+		nonBillable := scan.NonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		if isBalanceHoldTopUpError(scan.Err) && (resp == nil || resp.StatusCode < http.StatusBadRequest) {
 			nonBillable = false
 		}
 		result := &OpenAIForwardResult{
@@ -366,6 +395,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			UpstreamHeaders:             resp.Header,
 			Usage:                       scan.Usage,
 			NonBillableUpstreamError:    nonBillable,
+			PolicyRefusalBilled:         policyRefusal || scan.Usage.Refusal,
 			Model:                       originalModel,
 			BillingModel:                billingModel,
 			UpstreamModel:               upstreamModel,
@@ -444,11 +474,24 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		logCCStreamMissingDoneSentinel("openai responses chat fallback", requestID)
 	}
 
+	finalUsage := scan.Usage
+	nonBillable := scan.NonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+	if !nonBillable {
+		if policyRefusal {
+			finalUsage.Refusal = true
+		}
+		deliveredOut := 0
+		if finalUsage.OutputTokens == 0 && finalUsage.ImageOutputTokens == 0 {
+			deliveredOut = tally.EstimateTokens()
+		}
+		fillCompatDeliveredOutputAndZeroInput(c, &finalUsage, deliveredOut, nil, upstreamModel, billingModel, originalModel)
+	}
 	return &OpenAIForwardResult{
 		RequestID:                   requestID,
 		UpstreamHeaders:             resp.Header,
-		Usage:                       scan.Usage,
-		NonBillableUpstreamError:    scan.NonBillableUpstreamError,
+		Usage:                       finalUsage,
+		NonBillableUpstreamError:    nonBillable,
+		PolicyRefusalBilled:         policyRefusal || finalUsage.Refusal,
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,

@@ -108,7 +108,7 @@
         </template>
 
         <template #cell-status="{ row }">
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             <span class="inline-flex items-center whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums" :class="getStatusClass(row.status_code)">
               {{ formatStatusLabel(row.status_code) }}
             </span>
@@ -120,6 +120,22 @@
               v-if="row.request_type != null && row.request_type > 0"
               class="inline-flex items-center rounded-sm bg-elevated px-2 py-0.5 text-xs font-medium text-default"
             >{{ formatRequestType(row.request_type) }}</span>
+            <span
+              v-if="row.provider_error_code"
+              data-testid="error-log-provider-code"
+              class="inline-flex max-w-[140px] items-center truncate rounded-sm bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30"
+              :title="row.provider_error_code"
+            >{{ row.provider_error_code }}</span>
+            <span
+              v-if="row.network_error_type"
+              data-testid="error-log-network-error"
+              class="inline-flex items-center rounded-sm bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-rose-700 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30"
+            >{{ row.network_error_type }}</span>
+            <span
+              v-if="row.duration_ms != null && row.duration_ms > 0"
+              data-testid="error-log-duration"
+              class="inline-flex items-center rounded-sm bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted"
+            >{{ formatDurationMs(row.duration_ms) }}</span>
           </div>
         </template>
 
@@ -304,6 +320,12 @@ function formatRequestType(type: number | null | undefined): string {
     case 3: return t('admin.ops.errorLog.requestTypeWs')
     default: return ''
   }
+}
+
+function formatDurationMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return ''
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(2)}s`
 }
 
 // 徽章配色对齐用量明细(UsageTable)的 bg-X-100/text-X-800 体系

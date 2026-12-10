@@ -17,7 +17,7 @@ func TestOpsInsertErrorLogArgsPreservesExplicitZeroUpstreamStatus(t *testing.T) 
 	zero := 0
 	args := opsInsertErrorLogArgs(&service.OpsInsertErrorLogInput{UpstreamStatusCode: &zero})
 
-	require.Len(t, args, 41)
+	require.Len(t, args, 45)
 	encoded, ok := args[27].(sql.NullInt64)
 	require.True(t, ok)
 	require.True(t, encoded.Valid)
@@ -111,24 +111,27 @@ func TestOpsSanitizeAndTruncateHelpers(t *testing.T) {
 
 func TestOpsInsertErrorLogArgsEnforcesAllVarcharLimits(t *testing.T) {
 	args := opsInsertErrorLogArgs(&service.OpsInsertErrorLogInput{
-		RequestID:        strings.Repeat("r", 100),
-		ClientRequestID:  strings.Repeat("c", 100),
-		Platform:         strings.Repeat("p", 50),
-		Model:            strings.Repeat("m", 150),
-		RequestPath:      strings.Repeat("/", 300),
-		InboundEndpoint:  strings.Repeat("i", 300),
-		UpstreamEndpoint: strings.Repeat("u", 300),
-		RequestedModel:   strings.Repeat("q", 150),
-		UpstreamModel:    strings.Repeat("w", 150),
-		ErrorPhase:       strings.Repeat("e", 50),
-		ErrorType:        strings.Repeat("t", 100),
-		Severity:         strings.Repeat("s", 20),
-		ErrorSource:      strings.Repeat("x", 100),
-		ErrorOwner:       strings.Repeat("y", 50),
-		APIKeyPrefix:     strings.Repeat("k", 50),
+		RequestID:         strings.Repeat("r", 100),
+		ClientRequestID:   strings.Repeat("c", 100),
+		Platform:          strings.Repeat("p", 50),
+		Model:             strings.Repeat("m", 150),
+		RequestPath:       strings.Repeat("/", 300),
+		InboundEndpoint:   strings.Repeat("i", 300),
+		UpstreamEndpoint:  strings.Repeat("u", 300),
+		RequestedModel:    strings.Repeat("q", 150),
+		UpstreamModel:     strings.Repeat("w", 150),
+		ErrorPhase:        strings.Repeat("e", 50),
+		ErrorType:         strings.Repeat("t", 100),
+		Severity:          strings.Repeat("s", 20),
+		ErrorSource:       strings.Repeat("x", 100),
+		ErrorOwner:        strings.Repeat("y", 50),
+		APIKeyPrefix:      strings.Repeat("k", 50),
+		UpstreamRequestID: strings.Repeat("z", 200),
+		ProviderErrorCode: strings.Repeat("c", 100),
+		NetworkErrorType:  strings.Repeat("n", 80),
 	})
 
-	require.Len(t, args, 41)
+	require.Len(t, args, 45)
 	assertNullStrLen := func(idx, want int) {
 		t.Helper()
 		ns, ok := args[idx].(sql.NullString)
@@ -157,4 +160,7 @@ func TestOpsInsertErrorLogArgsEnforcesAllVarcharLimits(t *testing.T) {
 	assertNullStrLen(25, 64)
 	assertNullStrLen(26, 32)
 	assertNullStrLen(37, 32)
+	assertNullStrLen(41, 128)
+	assertNullStrLen(43, 64)
+	assertNullStrLen(44, 50)
 }

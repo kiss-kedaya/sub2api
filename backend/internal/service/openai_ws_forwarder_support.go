@@ -413,7 +413,9 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 		return false
 	}
 	switch eventType {
-	case "response.created", "response.in_progress", "response.output_item.added", "response.output_item.done":
+	case "response.created", "response.in_progress", "response.queued", "response.metadata",
+		"response.relay_ready", "keepalive", "codex.client.keepalive", "ping",
+		"response.output_item.added", "response.output_item.done":
 		return false
 	}
 	if strings.Contains(eventType, ".delta") {
@@ -429,6 +431,23 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 	// 不能把它们当作 token event，否则当上游没有可识别的 delta 时，
 	// firstTokenMs 会被填到终止时刻，等于把"总耗时"误报为"首 token 延迟"。
 	return false
+}
+
+// isOpenAIWSTokenEventWithPayload refines isOpenAIWSTokenEvent by ignoring
+// whitespace-only text/reasoning delta frames (such as `" "` heartbeat deltas
+// on response.reasoning_summary_text.delta).
+func isOpenAIWSTokenEventWithPayload(eventType string, payload []byte) bool {
+	if !isOpenAIWSTokenEvent(eventType) {
+		return false
+	}
+	trimmedType := strings.TrimSpace(eventType)
+	if openAIStreamEventIsTextLikeDelta(trimmedType) && len(payload) > 0 {
+		d := gjson.GetBytes(payload, "delta")
+		if d.Exists() && d.Type == gjson.String && strings.TrimSpace(d.Str) == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func replaceOpenAIWSMessageModel(message []byte, fromModel, toModel string) []byte {

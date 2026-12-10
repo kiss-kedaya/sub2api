@@ -208,7 +208,7 @@ func TestRecordZeroOutputDiagnosticPhases(t *testing.T) {
 			DurationMs:      &dur,
 			CreatedAt:       time.Now().UTC(),
 		}
-		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, true, "", false, false, false)
+		recordZeroOutputDiagnosticWithMeta(ctx, repo, log, &Account{Platform: PlatformOpenAI}, true, "", false, false, false, zeroOutputDiagnosticMeta{})
 		require.Len(t, repo.recorded, 1)
 		got := repo.recorded[0]
 		require.Equal(t, ZeroOutputPhasePreHeaderClientCancel, got.Phase)
@@ -245,7 +245,7 @@ func TestRecordZeroOutputDiagnosticPhases(t *testing.T) {
 			Stream:            true,
 			DurationMs:        &dur,
 		}
-		recordZeroOutputDiagnosticIfEligible(ctx, repo, log, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false, false)
+		recordZeroOutputDiagnosticWithMeta(ctx, repo, log, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false, false, zeroOutputDiagnosticMeta{})
 		require.Len(t, repo.recorded, 1)
 		got := repo.recorded[0]
 		require.Equal(t, ZeroOutputPhaseUpstreamZeroOutput, got.Phase)
@@ -347,7 +347,7 @@ func TestRecordZeroOutputDiagnostic_UsesBackfilledBestEffortUsageLogID(t *testin
 	writeUsageLogBestEffort(context.Background(), repo, usageLog, "service.test")
 	require.Equal(t, int64(987654321), usageLog.ID)
 
-	recordZeroOutputDiagnosticIfEligible(context.Background(), repo, usageLog, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false, false)
+	recordZeroOutputDiagnosticWithMeta(context.Background(), repo, usageLog, &Account{Platform: PlatformOpenAI}, false, "response.completed", false, false, false, zeroOutputDiagnosticMeta{})
 	require.Len(t, repo.recorded, 1)
 	require.Equal(t, int64(987654321), repo.recorded[0].UsageLogID)
 }

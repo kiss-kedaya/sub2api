@@ -208,6 +208,7 @@ func (s *SettingService) handleRemoteSettingsChanged() {
 	if inv, ok := s.settingRepo.(settingCacheInvalidator); ok && inv != nil {
 		inv.InvalidateAll()
 	}
+	s.invalidateZeroOutputBillingSettingsCache()
 	s.notifySettingsChanged()
 	s.notifyChannelMonitorRuntimeListeners()
 }

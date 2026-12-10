@@ -422,12 +422,42 @@ func upstreamModelsMatchForAudit(sentModel, responseModel string) bool {
 	if strings.EqualFold(sentModel, responseModel) {
 		return true
 	}
+	sentNorm := strings.ToLower(NormalizeModelNameDashes(sentModel))
+	respNorm := strings.ToLower(NormalizeModelNameDashes(responseModel))
+	if sentNorm != "" && sentNorm == respNorm {
+		return true
+	}
+	// Strip vendor-only DeepSeek namespace prefixes (e.g. "deepseek-ai/DeepSeek-V3.2" vs "deepseek-v3.2")
+	// after case and dash normalization so DeepSeek relays do not generate false mismatch noise.
+	if stripDeepSeekVendorPrefix(sentNorm) != "" && stripDeepSeekVendorPrefix(sentNorm) == stripDeepSeekVendorPrefix(respNorm) {
+		return true
+	}
 
 	// xAI reports the runtime build ID for these supported public aliases.
 	// Canonicalize only for mismatch auditing; keep the raw response model for
 	// observability and for the separate response-model billing safeguards.
 	sentGrokModel := canonicalGrokBuildRuntimeModel(sentModel)
 	return sentGrokModel != "" && sentGrokModel == canonicalGrokBuildRuntimeModel(responseModel)
+}
+
+func stripDeepSeekVendorPrefix(lowerModel string) string {
+	lowerModel = strings.TrimSpace(lowerModel)
+	if lowerModel == "" {
+		return ""
+	}
+	for _, prefix := range []string{"deepseek-ai/", "deepseek/"} {
+		if strings.HasPrefix(lowerModel, prefix) {
+			trimmed := strings.TrimPrefix(lowerModel, prefix)
+			if strings.HasPrefix(trimmed, "deepseek") {
+				return trimmed
+			}
+			return ""
+		}
+	}
+	if strings.HasPrefix(lowerModel, "deepseek") {
+		return lowerModel
+	}
+	return ""
 }
 
 func canonicalGrokBuildRuntimeModel(model string) string {

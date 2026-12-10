@@ -602,6 +602,33 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyFeishuNotifyEnabled] = strconv.FormatBool(settings.FeishuNotifyEnabled)
 	updates[SettingKeyWeComNotifyEnabled] = strconv.FormatBool(settings.WeComNotifyEnabled)
 
+	zoDefaultPolicy, ok := NormalizeGlobalZeroOutputClientCancelPolicy(settings.ZeroOutputClientCancelDefaultPolicy)
+	if !ok {
+		return nil, infraerrors.BadRequest("INVALID_ZERO_OUTPUT_CANCEL_POLICY",
+			"zero_output_client_cancel_default_policy must be one of: waive_always, bill_after_accepted, bill_always")
+	}
+	zoHourly := settings.ZeroOutputCancelGuardHourlyThreshold
+	if zoHourly == 0 {
+		zoHourly = DefaultZeroOutputCancelGuardHourlyLimit
+	} else if zoHourly < 0 || zoHourly > MaxZeroOutputCancelGuardHourlyLimit {
+		return nil, infraerrors.BadRequest("INVALID_ZERO_OUTPUT_CANCEL_GUARD_THRESHOLD",
+			fmt.Sprintf("zero_output_cancel_guard_hourly_threshold must be between 1 and %d", MaxZeroOutputCancelGuardHourlyLimit))
+	}
+	zoRatio := settings.ZeroOutputCancelGuardRatioThreshold
+	if zoRatio == 0 {
+		zoRatio = DefaultZeroOutputCancelGuardRatioThreshold
+	} else if math.IsNaN(zoRatio) || math.IsInf(zoRatio, 0) || zoRatio < 0 || zoRatio > 1.0 {
+		return nil, infraerrors.BadRequest("INVALID_ZERO_OUTPUT_CANCEL_GUARD_RATIO",
+			"zero_output_cancel_guard_ratio_threshold must be between 0 and 1")
+	}
+	settings.ZeroOutputClientCancelDefaultPolicy = string(zoDefaultPolicy)
+	settings.ZeroOutputCancelGuardHourlyThreshold = zoHourly
+	settings.ZeroOutputCancelGuardRatioThreshold = zoRatio
+	updates[SettingKeyZeroOutputClientCancelDefaultPolicy] = string(zoDefaultPolicy)
+	updates[SettingKeyZeroOutputCancelGuardEnabled] = strconv.FormatBool(settings.ZeroOutputCancelGuardEnabled)
+	updates[SettingKeyZeroOutputCancelGuardHourlyThreshold] = strconv.Itoa(zoHourly)
+	updates[SettingKeyZeroOutputCancelGuardRatioThreshold] = strconv.FormatFloat(zoRatio, 'f', -1, 64)
+
 	return updates, nil
 }
 
@@ -770,6 +797,12 @@ func (s *SettingService) refreshCachedSettings(settings *SystemSettings) {
 		expiresAt: time.Now().Add(hotSettingCacheTTL).UnixNano(),
 	})
 	s.publishGrokDefaultBaseURLMode(settings.GrokDefaultBaseURLMode)
+	s.publishZeroOutputBillingSettings(ZeroOutputBillingSettings{
+		DefaultPolicy:          ZeroOutputClientCancelPolicy(settings.ZeroOutputClientCancelDefaultPolicy),
+		CancelGuardEnabled:     settings.ZeroOutputCancelGuardEnabled,
+		CancelGuardHourlyLimit: settings.ZeroOutputCancelGuardHourlyThreshold,
+		CancelGuardRatio:       settings.ZeroOutputCancelGuardRatioThreshold,
+	})
 	gatewayForwardingSF.Forget("gateway_forwarding")
 	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{
 		openAITTFTMode:                   normalizeOpenAITTFTMode(settings.OpenAITTFTMode),

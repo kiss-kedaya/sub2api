@@ -22,6 +22,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -36,6 +37,7 @@ const (
 
 	opsUpstreamModelKey = service.OpsUpstreamModelKey
 	opsRequestTypeKey   = "ops_request_type"
+	opsRequestStartKey  = "ops_request_start"
 
 	// 错误过滤匹配常量 — shouldSkipOpsErrorLog 和错误分类共用
 	opsErrContextCanceled            = "context canceled"
@@ -1559,6 +1561,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			releaseOpsCaptureWriter(w)
 		}()
 		c.Writer = w
+		c.Set(opsRequestStartKey, time.Now())
 		// 入站请求头快照：在业务处理之前采一次（后续中间件/服务可能改写请求体，
 		// 但原始头不会再变）。上游出站与回程头由 HTTPUpstream 装饰器回写。
 		service.SetOpsRequestHeaders(c, c.Request.Header)
@@ -1782,6 +1785,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			clientIP = ip
 			entry.ClientIP = &clientIP
 		}
+		applyOpsTelemetryFields(c, entry, parsed.Code, body)
 
 		enqueueOpsErrorLog(ops, entry)
 	}
@@ -1905,6 +1909,7 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		entry.ClientIP = &clientIP
 	}
 	applyOpsLatencyFieldsFromContext(c, entry)
+	applyOpsTelemetryFields(c, entry, "", nil)
 	enqueueOpsErrorLog(ops, entry)
 }
 
@@ -2065,6 +2070,8 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		}(),
 		UserAgent: c.GetHeader("User-Agent"),
 
+		RequestHeaders: service.GetOpsRequestHeaders(c),
+
 		ErrorPhase:        phase,
 		ErrorType:         normalizedType,
 		Severity:          classifyOpsSeverity(normalizedType, classifyStatus),
@@ -2081,6 +2088,8 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	}
 	applyOpsLatencyFieldsFromContext(c, entry)
 	if !streamErr.RequestScoped {
+		entry.UpstreamRequestHeaders = service.GetOpsUpstreamRequestHeaders(c)
+		entry.UpstreamResponseHeaders = service.GetOpsUpstreamResponseHeaders(c)
 		applyOpsUpstreamFieldsFromContext(c, entry)
 	}
 	if streamErr.Turn > 0 && !streamErr.RequestScoped {
@@ -2104,6 +2113,7 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 	if clientIP := strings.TrimSpace(ip.GetClientIP(c)); clientIP != "" {
 		entry.ClientIP = &clientIP
 	}
+	applyOpsTelemetryFields(c, entry, streamErr.Code, []byte(errorBody))
 
 	enqueueOpsErrorLog(ops, entry)
 }
@@ -2193,6 +2203,297 @@ func applyOpsLatencyFieldsFromContext(c *gin.Context, entry *service.OpsInsertEr
 	entry.UpstreamLatencyMs = getContextLatencyMs(c, service.OpsUpstreamLatencyMsKey)
 	entry.ResponseLatencyMs = getContextLatencyMs(c, service.OpsResponseLatencyMsKey)
 	entry.TimeToFirstTokenMs = getContextLatencyMs(c, service.OpsTimeToFirstTokenMsKey)
+	if entry.UpstreamLatencyMs == nil && c.Request != nil {
+		if collector := requesttiming.From(c.Request.Context()); collector != nil {
+			if ms, ok := collector.LastAttemptUpstreamLatencyMs(); ok && ms >= 0 {
+				entry.UpstreamLatencyMs = &ms
+			}
+		}
+	}
+}
+
+var opsUpstreamRequestIDHeaderPriority = []string{
+	"x-request-id",
+	"request-id",
+	"x-oneapi-request-id",
+	"x-amzn-requestid",
+	"x-goog-request-id",
+	"x-openai-request-id",
+	"cf-ray",
+	"x-trace-id",
+	"trace-id",
+	"x-correlation-id",
+	"x-b3-traceid",
+}
+
+func applyOpsTelemetryFields(c *gin.Context, entry *service.OpsInsertErrorLogInput, parsedCode string, body []byte) {
+	if entry == nil {
+		return
+	}
+	if entry.DurationMs == nil {
+		entry.DurationMs = opsRequestDurationMs(c)
+	}
+	if strings.TrimSpace(entry.UpstreamRequestID) == "" {
+		entry.UpstreamRequestID = extractOpsUpstreamRequestID(entry.UpstreamResponseHeaders, entry.UpstreamRequestHeaders, entry.UpstreamErrors)
+	}
+	if strings.TrimSpace(entry.ProviderErrorCode) == "" {
+		entry.ProviderErrorCode = extractOpsProviderErrorCode(parsedCode, entry.UpstreamErrorDetail, entry.UpstreamErrors, body)
+	}
+	if strings.TrimSpace(entry.NetworkErrorType) == "" {
+		entry.NetworkErrorType = classifyOpsNetworkErrorType(c, entry)
+	}
+}
+
+func opsRequestDurationMs(c *gin.Context) *int {
+	if c == nil {
+		return nil
+	}
+	if v, ok := c.Get(opsRequestStartKey); ok {
+		if start, ok := v.(time.Time); ok && !start.IsZero() {
+			ms := int(time.Since(start).Milliseconds())
+			if ms < 0 {
+				ms = 0
+			}
+			return &ms
+		}
+	}
+	if c.Request != nil {
+		if collector := requesttiming.From(c.Request.Context()); collector != nil {
+			ms := int(collector.ElapsedMs())
+			if ms < 0 {
+				ms = 0
+			}
+			return &ms
+		}
+	}
+	return nil
+}
+
+func lookupOpsHeaderCaseInsensitive(headers service.OpsHeaderSnapshot, name string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	if v := strings.TrimSpace(headers[name]); v != "" {
+		return v
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func extractOpsUpstreamRequestID(respHeaders, reqHeaders service.OpsHeaderSnapshot, events []*service.OpsUpstreamErrorEvent) string {
+	for _, key := range opsUpstreamRequestIDHeaderPriority {
+		if v := lookupOpsHeaderCaseInsensitive(respHeaders, key); v != "" {
+			return truncateString(v, 128)
+		}
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i] != nil {
+			if v := strings.TrimSpace(events[i].UpstreamRequestID); v != "" {
+				return truncateString(v, 128)
+			}
+		}
+	}
+	if v := lookupOpsHeaderCaseInsensitive(reqHeaders, "x-request-id"); v != "" {
+		return truncateString(v, 128)
+	}
+	return ""
+}
+
+func extractProviderErrorCodeFromJSON(raw []byte) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return ""
+	}
+	// Handle SSE error payloads by checking the last data: line containing JSON.
+	if raw[0] != '{' {
+		lines := bytes.Split(raw, []byte("\n"))
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := bytes.TrimSpace(lines[i])
+			if bytes.HasPrefix(line, []byte("data:")) {
+				payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+				if len(payload) > 0 && payload[0] == '{' {
+					if code := extractProviderErrorCodeFromJSON(payload); code != "" {
+						return code
+					}
+				}
+			}
+		}
+		return ""
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return ""
+	}
+	stringVal := func(m map[string]any, key string) string {
+		if m == nil {
+			return ""
+		}
+		switch v := m[key].(type) {
+		case string:
+			return strings.TrimSpace(v)
+		case float64:
+			if v != 0 {
+				return strconv.FormatInt(int64(v), 10)
+			}
+		}
+		return ""
+	}
+	pickFromErrorObj := func(errObj map[string]any) string {
+		if code := stringVal(errObj, "code"); code != "" {
+			return code
+		}
+		if typ := stringVal(errObj, "type"); typ != "" {
+			return typ
+		}
+		if status := stringVal(errObj, "status"); status != "" {
+			return status
+		}
+		return ""
+	}
+	if errObj, ok := obj["error"].(map[string]any); ok {
+		if code := pickFromErrorObj(errObj); code != "" {
+			return truncateString(code, 64)
+		}
+	}
+	if respObj, ok := obj["response"].(map[string]any); ok {
+		if errObj, ok := respObj["error"].(map[string]any); ok {
+			if code := pickFromErrorObj(errObj); code != "" {
+				return truncateString(code, 64)
+			}
+		}
+	}
+	if code := stringVal(obj, "code"); code != "" {
+		return truncateString(code, 64)
+	}
+	if typ := stringVal(obj, "type"); typ != "" && typ != "error" {
+		return truncateString(typ, 64)
+	}
+	return ""
+}
+
+func extractOpsProviderErrorCode(parsedCode string, upstreamDetail *string, events []*service.OpsUpstreamErrorEvent, body []byte) string {
+	if upstreamDetail != nil {
+		if code := extractProviderErrorCodeFromJSON([]byte(*upstreamDetail)); code != "" {
+			return code
+		}
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		ev := events[i]
+		if ev == nil {
+			continue
+		}
+		if code := extractProviderErrorCodeFromJSON([]byte(ev.UpstreamResponseBody)); code != "" {
+			return code
+		}
+		if code := extractProviderErrorCodeFromJSON([]byte(ev.Detail)); code != "" {
+			return code
+		}
+	}
+	if code := extractProviderErrorCodeFromJSON(body); code != "" {
+		return code
+	}
+	if c := strings.TrimSpace(parsedCode); c != "" {
+		return truncateString(c, 64)
+	}
+	return ""
+}
+
+func classifyOpsNetworkErrorType(c *gin.Context, entry *service.OpsInsertErrorLogInput) string {
+	if entry == nil {
+		return ""
+	}
+	transportErr := ""
+	if c != nil && c.Request != nil {
+		if collector := requesttiming.From(c.Request.Context()); collector != nil {
+			transportErr = strings.TrimSpace(collector.CurrentTransportError())
+		}
+	}
+	var parts []string
+	if entry.ErrorType != "" {
+		parts = append(parts, entry.ErrorType)
+	}
+	if entry.ErrorMessage != "" {
+		parts = append(parts, entry.ErrorMessage)
+	}
+	if entry.UpstreamErrorMessage != nil && *entry.UpstreamErrorMessage != "" {
+		parts = append(parts, *entry.UpstreamErrorMessage)
+	}
+	if entry.UpstreamErrorDetail != nil && *entry.UpstreamErrorDetail != "" {
+		parts = append(parts, *entry.UpstreamErrorDetail)
+	}
+	hasRequestErrorEvent := false
+	for i := len(entry.UpstreamErrors) - 1; i >= 0; i-- {
+		ev := entry.UpstreamErrors[i]
+		if ev == nil {
+			continue
+		}
+		if ev.Kind == "request_error" || ev.Kind == "transport_error" || ev.UpstreamStatusCode == 0 {
+			hasRequestErrorEvent = true
+		}
+		if ev.Message != "" {
+			parts = append(parts, ev.Message)
+		}
+		if ev.Reason != "" {
+			parts = append(parts, ev.Reason)
+		}
+		break
+	}
+	lowerPhase := strings.ToLower(strings.TrimSpace(entry.ErrorPhase))
+	lowerType := strings.ToLower(strings.TrimSpace(entry.ErrorType))
+	hasUpstreamHTTPStatus := entry.UpstreamStatusCode != nil && *entry.UpstreamStatusCode >= 400
+	// Pure HTTP 4xx/5xx from upstream without any transport error should leave network_error_type empty,
+	// except when the gateway itself timed out (504) or experienced mid-stream transport failure.
+	isNetworkCandidate := lowerPhase == "network" ||
+		transportErr != "" ||
+		hasRequestErrorEvent ||
+		!hasUpstreamHTTPStatus && (entry.StatusCode == http.StatusBadGateway || entry.StatusCode == http.StatusGatewayTimeout || entry.StatusCode == 499) ||
+		strings.Contains(lowerType, "timeout") ||
+		strings.Contains(lowerType, "network") ||
+		strings.Contains(lowerType, "transport") ||
+		strings.Contains(lowerType, "cancel") ||
+		strings.Contains(lowerType, "eof") ||
+		strings.Contains(lowerType, "reset") ||
+		strings.Contains(lowerType, "http2")
+	if !isNetworkCandidate {
+		return ""
+	}
+	combined := strings.ToLower(strings.Join(parts, " | "))
+	switch {
+	case strings.Contains(combined, "no such host") || strings.Contains(combined, "lookup ") || strings.Contains(combined, "server misbehaving") || strings.Contains(combined, "dns"):
+		return "dns_error"
+	case strings.Contains(combined, "connection refused"):
+		return "connection_refused"
+	case strings.Contains(combined, "connection reset") || strings.Contains(combined, "reset by peer") || strings.Contains(combined, "rst_stream") || strings.Contains(combined, "http2_stream_error") || strings.Contains(combined, "stream error:"):
+		return "connection_reset"
+	case strings.Contains(combined, "broken pipe"):
+		return "broken_pipe"
+	case strings.Contains(combined, "tls:") || strings.Contains(combined, "x509:") || strings.Contains(combined, "handshake timeout") || strings.Contains(combined, "certificate") || strings.Contains(combined, "remote error: tls"):
+		return "tls_error"
+	case strings.Contains(combined, "proxyconnect") || strings.Contains(combined, "socks") || strings.Contains(combined, "proxy error") || strings.Contains(combined, "407 proxy"):
+		return "proxy_error"
+	case strings.Contains(combined, "unexpected eof") || strings.Contains(combined, " eof") || strings.HasSuffix(combined, "eof") || strings.Contains(combined, "stream_truncated"):
+		return "eof"
+	case strings.Contains(combined, "deadline exceeded") || strings.Contains(combined, "i/o timeout") || strings.Contains(combined, "timed out") || strings.Contains(combined, "timeout"):
+		return "timeout"
+	case strings.Contains(combined, "context canceled") || strings.Contains(combined, "client disconnected") || strings.Contains(combined, "canceled"):
+		return "context_canceled"
+	}
+	if transportErr != "" {
+		if transportErr == "canceled" {
+			return "context_canceled"
+		}
+		return truncateString(transportErr, 50)
+	}
+	if lowerPhase == "network" || hasRequestErrorEvent {
+		return "transport_error"
+	}
+	return ""
 }
 
 // applyOpsUpstreamFieldsFromContext captures attempt-level upstream context.

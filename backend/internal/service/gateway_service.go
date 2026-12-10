@@ -667,6 +667,11 @@ type ClaudeUsage struct {
 	// 拒答照常计费（上游照常收费，余额 / 订阅 / 额度都和普通请求一样扣），置位后只在用量日志上
 	// 打 request_type=claude_refusal 标记，见 recordUsageCore。
 	Refusal bool `json:"-"`
+	// CacheCreationRecoveredFromIterations marks that CacheCreationInputTokens
+	// was recovered by summing usage.iterations[] (where per-iteration TTL
+	// details are optional); final billing allocates any unattributed remainder
+	// without polluting reported mid-stream 5m/1h counters.
+	CacheCreationRecoveredFromIterations bool `json:"-"`
 }
 
 // claudeStopReasonRefusal 是 Anthropic 违规拒答的结构化 stop_reason。

@@ -81,8 +81,9 @@ type OpsRepository interface {
 const OpsMinimumInputPolicyMessagePrefix = "Context length requirement (minimum input): "
 
 type OpsInsertErrorLogInput struct {
-	RequestID       string
-	ClientRequestID string
+	RequestID         string
+	ClientRequestID   string
+	UpstreamRequestID string
 
 	UserID    *int64
 	APIKeyID  *int64
@@ -143,6 +144,9 @@ type OpsInsertErrorLogInput struct {
 	UpstreamLatencyMs  *int64
 	ResponseLatencyMs  *int64
 	TimeToFirstTokenMs *int64
+	DurationMs         *int
+	ProviderErrorCode  string
+	NetworkErrorType   string
 
 	CreatedAt time.Time
 

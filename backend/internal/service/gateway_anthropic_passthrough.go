@@ -158,7 +158,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		}
 
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
+		upstreamStart := time.Now()
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		releaseUpstreamRequestPayload(upstreamReq, resp)
 		if err != nil {
 			if resp != nil && resp.Body != nil {
@@ -372,6 +374,22 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		clientDisconnect = streamResult.clientDisconnect
 		incompleteStream = streamResult.incompleteStream
 		nonBillableUpstreamError = streamResult.nonBillableUpstreamError
+		if !nonBillableUpstreamError && usage != nil {
+			deliveredOut := 0
+			if streamResult.progress != nil {
+				deliveredOut = streamResult.progress.producedTokens()
+			}
+			fillDeliveredAnthropicOutputAndZeroInputUsage(
+				usage,
+				deliveredOut,
+				sentBody,
+				estimatedInputTokens,
+				hasEstimatedInputTokens,
+				incompleteOutputCap,
+				input.RequestModel,
+				input.OriginalModel,
+			)
+		}
 	} else {
 		nonStreamResult, err := s.handleNonStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account, input.RequestModel)
 		if err != nil {
@@ -383,6 +401,20 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		}
 		usage = nonStreamResult.ClaudeUsage
 		nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
+		if !nonBillableUpstreamError && usage != nil {
+			modelMaxOutputTokens := resolveModelMaxOutputTokens(s.billingService, account, input.RequestModel, input.OriginalModel)
+			outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(sentBody, incompleteProtocolAnthropic), modelMaxOutputTokens)
+			fillDeliveredAnthropicOutputAndZeroInputUsage(
+				usage,
+				0,
+				sentBody,
+				0,
+				false,
+				outputCap,
+				input.RequestModel,
+				input.OriginalModel,
+			)
+		}
 	}
 	if usage == nil {
 		usage = &ClaudeUsage{}
@@ -555,7 +587,12 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	defer func() {
 		if result != nil {
 			result.progress = progress
-			result.incompleteStream = err != nil && !sawTerminalEvent
+			if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+				result.nonBillableUpstreamError = true
+				result.incompleteStream = false
+				return
+			}
+			result.incompleteStream = err != nil && !sawTerminalEvent && !result.nonBillableUpstreamError
 		}
 	}()
 	// 客户端已走：立刻关上游。已读入队列的帧仍会处理，已到达的终帧保留真实 usage。
@@ -898,15 +935,15 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						pendingTerminalHeader = false
 						pendingTerminalHasData = false
 					}
-					if firstTokenMs == nil {
-						ms := int(time.Since(startTime).Milliseconds())
-						firstTokenMs = &ms
-					}
 					switch fast.eventType {
 					case "content_block_delta":
 						observedBytes, sseUnescapeBuf = observeAnthropicFastDeltaProgress(progress, fast.deltaType, fast.deltaPayloadRaw, sseUnescapeBuf)
 						if cap(sseUnescapeBuf) > passthroughUnescapeScratchRetainCap {
 							sseUnescapeBuf = nil
+						}
+						if firstTokenMs == nil && observedBytes > 0 && anthropicFastDeltaStartsTTFT(fast.deltaType, fast.deltaPayloadRaw) {
+							ms := int(time.Since(startTime).Milliseconds())
+							firstTokenMs = &ms
 						}
 					case "content_block_start":
 						observedBytes, sseUnescapeBuf = observeAnthropicFastStartProgress(progress, fast.blockType, fast.blockPayloadRaw, sseUnescapeBuf)
@@ -944,12 +981,12 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						pendingTerminalHeader = false
 						pendingTerminalHasData = false
 					}
-					if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
+					parseSSEUsagePassthrough(data, usage)
+					observedBytes = progress.observeData(trimmed)
+					if firstTokenMs == nil && observedBytes > 0 && anthropicSlowFrameStartsTTFT(trimmed) {
 						ms := int(time.Since(startTime).Milliseconds())
 						firstTokenMs = &ms
 					}
-					parseSSEUsagePassthrough(data, usage)
-					observedBytes = progress.observeData(trimmed)
 				}
 				if runawayOutputLimit > 0 && !sawTerminalEvent && progress.bpeApproxTokens() > runawayOutputLimit {
 					releaseRing()
@@ -1341,6 +1378,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	if eventType == "message_start" {
 		usageNode = msgUsage
 	}
+	mergeAnthropicUsageIterations(usageNode, usage)
 	mergeAnthropicWebSearchRequests(usage, usageNode)
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
 	clampNonNegativeClaudeUsage(usage)
@@ -1515,6 +1553,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 	if n, ok := anthropicServerToolWebSearchRequests(usageNode); ok {
 		usage.WebSearchRequests = n
 	}
+	mergeAnthropicUsageIterations(usageNode, usage)
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
 	clampNonNegativeClaudeUsage(usage)
 	return usage
@@ -1597,7 +1636,17 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 		}
 	}
 
+	nonBillable := anthropicNonStreamingUpstreamError(body) || resp.StatusCode >= http.StatusBadRequest
 	usage := parseClaudeUsageFromResponseBody(body)
+	if !nonBillable && usage != nil && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+		if deliveredOut := estimateAnthropicNonStreamOutputTokens(body); deliveredOut > 0 {
+			modelMax := resolveModelMaxOutputTokens(s.billingService, account, requestedModel...)
+			clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+			if clamped > 0 {
+				usage.OutputTokens = clamped
+			}
+		}
+	}
 	if IsForceCacheBilling(ctx) && usage.InputTokens > 0 {
 		body, err = classifyAnthropicResponseInputAsCacheRead(body, usage)
 		if err != nil {
@@ -1618,7 +1667,7 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 	if len(requestedModel) > 0 {
 		s.rateLimitService.observeModelTransientSuccess(ctx, c, account, requestedModel[0], body)
 	}
-	return &anthropicNonStreamingResult{ClaudeUsage: usage, nonBillableUpstreamError: anthropicNonStreamingUpstreamError(body)}, nil
+	return &anthropicNonStreamingResult{ClaudeUsage: usage, nonBillableUpstreamError: nonBillable}, nil
 }
 
 func classifyAnthropicResponseInputAsCacheRead(body []byte, usage *ClaudeUsage) ([]byte, error) {

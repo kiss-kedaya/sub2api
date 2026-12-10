@@ -47,7 +47,7 @@ func usageLogMockRowValues(id, userID int64, model, requestedModel string, creat
 			}
 		case "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
 			"cache_creation_5m_tokens", "cache_creation_1h_tokens", "image_output_tokens",
-			"image_input_tokens", "billing_type", "request_type", "image_count", "video_count":
+			"image_input_tokens", "billing_type", "request_type", "image_count", "video_count", "diag_flags":
 			vals[i] = int64(0)
 		case "image_output_cost", "image_input_cost", "input_cost", "output_cost",
 			"cache_creation_cost", "cache_read_cost", "total_cost", "actual_cost", "subsite_bonus_deducted":

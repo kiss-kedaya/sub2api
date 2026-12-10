@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -305,4 +306,22 @@ func TestTrafficAuxiliaryQueueCannotDelayGatewayResponse(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 5, health.QueueDroppedEvents)
 	require.Equal(t, health.QueueCapacity, health.QueuedEvents)
+}
+
+func TestTrafficCapturesClientRequestIDFromContext(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := &trafficTestRecorder{}
+	r := gin.New()
+	r.Use(UserTraffic(recorder), trafficTestAuth)
+	r.POST("/v1/messages", func(c *gin.Context) {
+		c.String(200, "ok")
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("hi"))
+	ctx := context.WithValue(req.Context(), ctxkey.RequestID, "req-internal-1")
+	ctx = context.WithValue(ctx, ctxkey.ClientRequestID, "cli-corr-987")
+	req = req.WithContext(ctx)
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	require.Len(t, recorder.events, 1)
+	require.Equal(t, "req-internal-1", recorder.events[0].RequestID)
+	require.Equal(t, "cli-corr-987", recorder.events[0].ClientRequestID)
 }

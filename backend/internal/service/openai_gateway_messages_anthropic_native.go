@@ -340,7 +340,25 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		return nil, invalidNonStreamingJSONFailoverError(ctx, s.rateLimitService, resp, account, body, err, billingModel)
 	}
 
+	nonBillable := openAIExplicitUpstreamError(gjson.ParseBytes(body), "") || resp.StatusCode >= http.StatusBadRequest
 	usage := parseClaudeUsageFromResponseBody(body)
+	if !nonBillable && usage != nil {
+		deliveredOut := 0
+		if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			deliveredOut = estimateAnthropicNonStreamOutputTokens(body)
+		}
+		openUsage := claudeUsageToOpenAIUsage(usage)
+		fillCompatDeliveredOutputAndZeroInput(c, &openUsage, deliveredOut, account, upstreamModel, billingModel, originalModel)
+		if openUsage.OutputTokens > usage.OutputTokens {
+			usage.OutputTokens = openUsage.OutputTokens
+		}
+		if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 && openUsage.InputTokens > 0 {
+			split := splitAnthropicIncompleteInput(openUsage.InputTokens)
+			usage.InputTokens = split.Fresh
+			usage.CacheReadInputTokens = split.CacheRead
+			usage.CacheReadEstimated = true
+		}
+	}
 	explicitBucketsPresent := gjson.GetBytes(body, "usage.cache_creation").IsObject()
 	applyMSHCacheWriteBucketsToClaudeUsage(usage, resp.Header, explicitBucketsPresent)
 	if usage.CacheCreationInputTokens > 0 && !explicitBucketsPresent {
@@ -384,7 +402,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		Stream:                   false,
 		ReasoningEffort:          reasoningEffort,
 		Duration:                 time.Since(startTime),
-		NonBillableUpstreamError: openAIExplicitUpstreamError(gjson.ParseBytes(body), ""),
+		NonBillableUpstreamError: nonBillable,
 	}, nil
 }
 
@@ -499,8 +517,26 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	}
 	buildResult := func() *OpenAIForwardResult {
 		applyMSHCacheWriteBucketsToClaudeUsage(usage, resp.Header, sawExplicitCacheCreationBuckets)
+		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		if !nonBillable && usage != nil {
+			deliveredOut := 0
+			if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+				deliveredOut = tally.EstimateTokens()
+			}
+			openUsage := claudeUsageToOpenAIUsage(usage)
+			fillCompatDeliveredOutputAndZeroInput(c, &openUsage, deliveredOut, account, upstreamModel, billingModel, originalModel)
+			if openUsage.OutputTokens > usage.OutputTokens {
+				usage.OutputTokens = openUsage.OutputTokens
+			}
+			if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 && openUsage.InputTokens > 0 {
+				split := splitAnthropicIncompleteInput(openUsage.InputTokens)
+				usage.InputTokens = split.Fresh
+				usage.CacheReadInputTokens = split.CacheRead
+				usage.CacheReadEstimated = true
+			}
+		}
 		result := s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected || watch.Gone(), originalModel, billingModel, upstreamModel, reasoningEffort, startTime)
-		result.NonBillableUpstreamError = nonBillableUpstreamError
+		result.NonBillableUpstreamError = nonBillable
 		return result
 	}
 	// finishIncomplete ends a stream that has no terminal event. When the client is gone
@@ -513,7 +549,15 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	finishIncomplete := func(cause error) (*OpenAIForwardResult, error) {
 		gone := clientDisconnected || watch.Gone()
 		result := buildResult()
-		result.IncompleteStream = !nonBillableUpstreamError
+		if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+			result.NonBillableUpstreamError = true
+			result.IncompleteStream = false
+			if gone {
+				return result, nil
+			}
+			return result, cause
+		}
+		result.IncompleteStream = !result.NonBillableUpstreamError
 		replaceUpTo := 0
 		if !tally.sawFinalOutput {
 			replaceUpTo = result.Usage.OutputTokens
@@ -824,11 +868,11 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					pendingTerminalHeader = false
 					pendingTerminalHasData = false
 				}
-				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
+				observedBytes = tally.AddData(data)
+				if firstTokenMs == nil && observedBytes > 0 && frameType == "content_block_delta" && anthropicSlowFrameStartsTTFT(trimmed) {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
-				observedBytes = tally.AddData(data)
 			} else if pendingErrorHeader != "" {
 				if pendingErrorLines.Len()+len(line)+1 <= anthropicSSEEventBufferCap {
 					_, _ = pendingErrorLines.WriteString(line)

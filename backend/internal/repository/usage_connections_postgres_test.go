@@ -91,8 +91,8 @@ func runConnectionTracePostgresChecks(t *testing.T, db *sql.DB) {
 		require.True(t, rec.StartedAt.Equal(startedAt))
 		require.Equal(t, []any{rec.RequestID, rec.ClientRequestID, rec.UserID, rec.APIKeyID, rec.AccountID, rec.GroupID, rec.Model, rec.Path, rec.ClientIP, rec.UserAgent, rec.Stream, rec.Source, rec.Host, rec.Method, rec.UpstreamStatus, rec.NetworkError, rec.TraceID, "12.5"},
 			[]any{requestID, clientRequestID, userID, apiKeyID, accountID, groupID, model, path, clientIP, agent, stream, source, host, method, upstreamStatus, networkError, detailTraceID, firstByte})
-		// Protocol metadata is deliberately not stored (connectionTraceProtocol*).
-		require.Equal(t, []string{"", "", ""}, []string{scheme, httpVersion, tlsVersion})
+		// scheme and http_version remain unstored; tls_version is now persisted.
+		require.Equal(t, []string{"", "", rec.TLSVersion}, []string{scheme, httpVersion, tlsVersion})
 
 		// Replaying the batch is a no-op.
 		repo.flushConnectionBatch(ctx, records)
