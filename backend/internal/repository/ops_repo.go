@@ -170,15 +170,15 @@ func (r *opsRepository) BatchInsertErrorLogs(ctx context.Context, inputs []*serv
 }
 
 const (
-	opsErrorLogMaxRequestIDLen    = 64
-	opsErrorLogMaxPlatformLen     = 32
-	opsErrorLogMaxModelLen        = 100
-	opsErrorLogMaxPathLen         = 256
-	opsErrorLogMaxErrorPhaseLen   = 32
-	opsErrorLogMaxErrorTypeLen    = 64
-	opsErrorLogMaxSeverityLen     = 8
-	opsErrorLogDefaultSeverity    = "P2"
-	opsErrorLogMaxErrorSourceLen  = 64
+	opsErrorLogMaxRequestIDLen         = 64
+	opsErrorLogMaxPlatformLen          = 32
+	opsErrorLogMaxModelLen             = 100
+	opsErrorLogMaxPathLen              = 256
+	opsErrorLogMaxErrorPhaseLen        = 32
+	opsErrorLogMaxErrorTypeLen         = 64
+	opsErrorLogMaxSeverityLen          = 8
+	opsErrorLogDefaultSeverity         = "P2"
+	opsErrorLogMaxErrorSourceLen       = 64
 	opsErrorLogMaxErrorOwnerLen        = 32
 	opsErrorLogMaxAPIKeyPrefixLen      = 32
 	opsErrorLogMaxUpstreamRequestIDLen = 128

@@ -1094,6 +1094,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)
@@ -1188,6 +1192,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)
@@ -1259,6 +1267,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)
@@ -1331,6 +1343,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)

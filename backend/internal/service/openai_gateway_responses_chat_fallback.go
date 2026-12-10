@@ -387,7 +387,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	// The stream ended without [DONE] and the client is gone: nothing more will come.
 	if gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()); upstreamErr != nil || scan.Err != nil || (gone && !scan.SawDone) {
 		nonBillable := scan.NonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
-		if isBalanceHoldTopUpError(scan.Err) && !(resp != nil && resp.StatusCode >= http.StatusBadRequest) {
+		if isBalanceHoldTopUpError(scan.Err) && (resp == nil || resp.StatusCode < http.StatusBadRequest) {
 			nonBillable = false
 		}
 		result := &OpenAIForwardResult{

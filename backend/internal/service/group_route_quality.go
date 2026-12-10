@@ -13,13 +13,13 @@ import (
 // monitor query. How the numbers, the group's price and the user's own order are
 // combined is in group_route_plan.go.
 const (
-	groupRouteQualityNeutralScore = 0.5
-	groupRouteQualityTTL          = 2 * time.Minute
-	groupRouteQualityWindow       = time.Hour
-	groupRouteQualityBucket       = 5 * time.Minute
-	groupRouteQualityMinSamples   = int64(20)
-	groupRouteQualityTTFTTargetMs = 5000.0
-	groupRouteQualityP95WarningMs = 30000.0
+	groupRouteQualityNeutralScore  = 0.5
+	groupRouteQualityTTL           = 2 * time.Minute
+	groupRouteQualityWindow        = time.Hour
+	groupRouteQualityBucket        = 5 * time.Minute
+	groupRouteQualityMinSamples    = int64(20)
+	groupRouteQualityTTFTTargetMs  = 5000.0
+	groupRouteQualityP95WarningMs  = 30000.0
 	groupRouteQualityP95CriticalMs = 60000.0
 )
 
@@ -218,12 +218,12 @@ func (s *channelMonitorRouteQualitySource) Snapshot(ctx context.Context) (map[in
 // model medians (an approximation, which is all a ranking signal needs).
 func aggregateRouteQualityRows(rows []ChannelMonitorV2MatrixRow) map[int64]GroupRouteQualitySnapshot {
 	type sums struct {
-		requests                int64
-		success, cache, ttft    float64
-		ttftP95                 float64
-		ttftRequests            int64
-		ttftP95Requests         int64
-		models                  map[string]GroupRouteQuality
+		requests             int64
+		success, cache, ttft float64
+		ttftP95              float64
+		ttftRequests         int64
+		ttftP95Requests      int64
+		models               map[string]GroupRouteQuality
 	}
 	acc := map[int64]*sums{}
 	for _, row := range rows {

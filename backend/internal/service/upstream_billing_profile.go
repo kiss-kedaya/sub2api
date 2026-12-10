@@ -42,9 +42,9 @@ const (
 	AccountExtraRelayKeepaliveEvents         = "relay_keepalive_events"
 	AccountExtraUpstreamVendorFingerprint    = "upstream_vendor_fingerprint"
 
-	maxRelayKeepaliveEvents          = 20
-	maxRelayKeepaliveEventNameBytes  = 64
-	maxVendorFingerprintExtraBytes   = 32
+	maxRelayKeepaliveEvents           = 20
+	maxRelayKeepaliveEventNameBytes   = 64
+	maxVendorFingerprintExtraBytes    = 32
 	zeroOutputBillingSettingsCacheKey = "zero_output_billing_settings"
 
 	// Global defaults for zero-output billing & 1h high-cancel soft guard.

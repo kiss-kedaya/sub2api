@@ -568,31 +568,6 @@ type zeroOutputDiagnosticMeta struct {
 	PreWaiveCost float64
 }
 
-func recordZeroOutputDiagnosticIfEligible(
-	ctx context.Context,
-	repo UsageLogRepository,
-	usageLog *UsageLog,
-	account *Account,
-	clientDisconnect bool,
-	upstreamTerminalEvent string,
-	hasNonTokenOutput bool,
-	nonBillableUpstreamError bool,
-	zeroOutputBillingWaived bool,
-) {
-	recordZeroOutputDiagnosticWithMeta(
-		ctx,
-		repo,
-		usageLog,
-		account,
-		clientDisconnect,
-		upstreamTerminalEvent,
-		hasNonTokenOutput,
-		nonBillableUpstreamError,
-		zeroOutputBillingWaived,
-		zeroOutputDiagnosticMeta{},
-	)
-}
-
 func recordZeroOutputDiagnosticWithMeta(
 	ctx context.Context,
 	repo UsageLogRepository,

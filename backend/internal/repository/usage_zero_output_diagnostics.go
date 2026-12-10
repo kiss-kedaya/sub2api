@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	zeroOutputDiagQueueCap        = 2048
-	zeroOutputDiagBatchMax        = 128
-	zeroOutputDiagBatchWindow     = 25 * time.Millisecond
-	zeroOutputDiagWriteTimeout    = 5 * time.Second
+	zeroOutputDiagQueueCap         = 2048
+	zeroOutputDiagBatchMax         = 128
+	zeroOutputDiagBatchWindow      = 25 * time.Millisecond
+	zeroOutputDiagWriteTimeout     = 5 * time.Second
 	zeroOutputDiagWriteAttempts    = 3
 	zeroOutputDiagColumnCount      = 29
 	zeroOutputDiagHeadersColIndex  = 11 // zero-based position of upstream_headers JSONB column

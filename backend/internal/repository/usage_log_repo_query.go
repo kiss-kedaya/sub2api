@@ -1166,7 +1166,7 @@ func scanUsageLogWithExtra(scanner interface{ Scan(...any) error }, extraDest ..
 		subsiteID                 sql.NullInt64
 		subsiteFundingMode        sql.NullString
 		subsiteBonusDeducted      float64
-		diagFlags                 int16
+		diagFlags                 sql.NullInt16
 		upstreamStatusCode        sql.NullInt16
 		failoverAttempts          sql.NullInt16
 		stopReason                sql.NullString
@@ -1396,7 +1396,9 @@ func scanUsageLogWithExtra(scanner interface{ Scan(...any) error }, extraDest ..
 		log.SubsiteFundingMode = &value
 	}
 	log.SubsiteBonusDeducted = subsiteBonusDeducted
-	log.DiagFlags = diagFlags
+	if diagFlags.Valid {
+		log.DiagFlags = diagFlags.Int16
+	}
 	if upstreamStatusCode.Valid {
 		value := upstreamStatusCode.Int16
 		log.UpstreamStatusCode = &value

@@ -1582,12 +1582,12 @@ func errorRateScore(errorRate, critical float64) float64 {
 }
 
 const (
-	channelMonitorV2TTFTP95WarningMs           = 30000
-	channelMonitorV2TTFTP95CriticalMs          = 60000
-	channelMonitorV2TTFTP95WarningTTFTScoreCap = 50.0
+	channelMonitorV2TTFTP95WarningMs            = 30000
+	channelMonitorV2TTFTP95CriticalMs           = 60000
+	channelMonitorV2TTFTP95WarningTTFTScoreCap  = 50.0
 	channelMonitorV2TTFTP95CriticalTTFTScoreCap = 15.0
-	channelMonitorV2TTFTP95WarningOverallCap   = 75.0
-	channelMonitorV2TTFTP95CriticalOverallCap  = 45.0
+	channelMonitorV2TTFTP95WarningOverallCap    = 75.0
+	channelMonitorV2TTFTP95CriticalOverallCap   = 45.0
 )
 
 // ttftP95Score maps TTFT p95 ms to 0–100.

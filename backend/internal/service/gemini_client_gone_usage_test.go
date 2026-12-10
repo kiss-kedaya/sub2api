@@ -189,8 +189,8 @@ func requireGeminiGoneBilled(t *testing.T, result *ForwardResult, account *Accou
 		require.Zero(t, repo.lastCmd.BalanceCost, "zero-output client disconnect waives user charge")
 		require.Zero(t, logs.lastLog.TotalCost)
 		require.Zero(t, logs.lastLog.ActualCost)
-		require.NotNil(t, logs.lastLog.AccountStatsCost, "upstream cost traceability must remain recorded")
-		require.InDelta(t, want, *logs.lastLog.AccountStatsCost, 1e-12)
+		require.NotNil(t, logs.lastLog.AccountStatsCost, "pre-accepted client cancel clears upstream stats cost")
+		require.Zero(t, *logs.lastLog.AccountStatsCost)
 		return
 	}
 	require.InDelta(t, want, repo.lastCmd.BalanceCost, 1e-12)

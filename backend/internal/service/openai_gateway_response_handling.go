@@ -953,7 +953,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
 		balanceAborted := isBalanceHoldTopUpError(streamEarlyErr)
-		incompleteStream := ((!sawTerminalEvent && !nonBillable) || balanceAborted) && !(resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		incompleteStream := ((!sawTerminalEvent && !nonBillable) || balanceAborted) && (resp == nil || resp.StatusCode < http.StatusBadRequest)
 		incompleteOutputTokens := 0
 		if incompleteStream {
 			// No terminal frame means no real usage can arrive. Keep a lower-bound
