@@ -10,6 +10,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -48,6 +49,7 @@ type CryptoHandler struct {
 	poolTopUpper cryptoPoolTopUpper
 	// reloader is an optional test seam; production applies config through service.
 	reloader                    cryptoConfigReloader
+	staleCursorResetter         cryptoStaleCursorResetter
 	sharedOrders                cryptoAdminSharedOrderService
 	sharedAddressChecker        cryptoSharedAddressCollisionChecker
 	sharedActiveOrderRPCChecker cryptoSharedActiveOrderRPCChecker
@@ -349,6 +351,12 @@ func (h *CryptoHandler) AdminUpdateConfig(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if newlyEnabled := cryptopay.NewlyEnabledScanChains(existing, merged); len(newlyEnabled) > 0 {
+		if err := h.resetStaleReenabledCursors(c.Request.Context(), newlyEnabled); err != nil {
+			slog.Warn("[cryptopay] failed to reset stale cursors on chain re-enable; scanner will fast-forward on next pass",
+				"chains", newlyEnabled, "error", err)
+		}
+	}
 	// The save is durable now; applied only says whether the running service
 	// already uses it. A sweep or scan in progress delays the apply, and the
 	// admin must not be held behind it (see reloadCryptoConfig).
@@ -364,6 +372,23 @@ var cryptoConfigApplyWait = 3 * time.Second
 // cryptoConfigReloader applies the stored crypto config to the running service.
 type cryptoConfigReloader interface {
 	ReloadWithin(ctx context.Context, wait time.Duration) bool
+}
+
+// cryptoStaleCursorResetter clears stale scan cursors for long-disabled chains
+// right after they are re-enabled so neither the status UI nor the scanner
+// tries to backfill days/weeks of historical blocks.
+type cryptoStaleCursorResetter interface {
+	ResetStaleReenabledCursors(ctx context.Context, chains []string) error
+}
+
+func (h *CryptoHandler) resetStaleReenabledCursors(ctx context.Context, chains []string) error {
+	if h.staleCursorResetter != nil {
+		return h.staleCursorResetter.ResetStaleReenabledCursors(ctx, chains)
+	}
+	if h.service != nil {
+		return h.service.ResetStaleReenabledCursors(ctx, chains)
+	}
+	return nil
 }
 
 func (h *CryptoHandler) configReloader() cryptoConfigReloader {

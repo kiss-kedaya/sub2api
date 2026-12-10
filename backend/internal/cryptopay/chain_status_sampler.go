@@ -52,6 +52,24 @@ func (m *chainMonitor) record(chain string, cursor, head uint64) {
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.recordLocked(chain, now, cursor, head)
+}
+
+// recordIfGen stores an observation only when chain's reset generation still
+// matches gen, preventing a status request that read cursors before clearChain
+// from repopulating the ring with pre-reset cursor numbers.
+func (m *chainMonitor) recordIfGen(chain string, gen uint64, cursor, head uint64) {
+	m.init()
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.gen[chain] != gen {
+		return
+	}
+	m.recordLocked(chain, now, cursor, head)
+}
+
+func (m *chainMonitor) recordLocked(chain string, now time.Time, cursor, head uint64) {
 	ring := m.rings[chain]
 	if ring == nil {
 		ring = &sampleRing{}

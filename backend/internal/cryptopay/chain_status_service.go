@@ -39,6 +39,10 @@ func (s *Service) buildChainStatus(ctx context.Context) (*ChainStatusReport, err
 		cursorErr  error
 		pendingErr error
 	)
+	chainGens := make(map[string]uint64, len(plans))
+	for _, plan := range plans {
+		chainGens[plan.Chain] = mon.chainGeneration(plan.Chain)
+	}
 	if len(plans) > 0 {
 		cursors, cursorErr = s.readChainCursors(ctx)
 		pending, pendingErr = s.readChainPending(ctx)
@@ -52,7 +56,7 @@ func (s *Service) buildChainStatus(ctx context.Context) (*ChainStatusReport, err
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			chains[i], errs[i] = s.chainStatusFor(ctx, plan, cursors, cursorErr != nil, pending, pendingErr != nil, now)
+			chains[i], errs[i] = s.chainStatusFor(ctx, plan, chainGens[plan.Chain], cursors, cursorErr != nil, pending, pendingErr != nil, now)
 		}()
 	}
 	wg.Wait()
@@ -70,7 +74,7 @@ func (s *Service) buildChainStatus(ctx context.Context) (*ChainStatusReport, err
 }
 
 func (s *Service) chainStatusFor(
-	ctx context.Context, plan chainPlan,
+	ctx context.Context, plan chainPlan, gen uint64,
 	cursors map[string]chainCursor, cursorFailed bool,
 	pending map[string]int64, pendingFailed bool, now time.Time,
 ) (ChainStatus, error) {
@@ -95,7 +99,7 @@ func (s *Service) chainStatusFor(
 		in.Pending, in.PendingKnown = pending[plan.Chain], true
 	}
 	if head, ok := bestProbeHead(probes); ok && in.Cursor != nil {
-		mon.record(plan.Chain, in.Cursor.Block, head)
+		mon.recordIfGen(plan.Chain, gen, in.Cursor.Block, head)
 	}
 	in.Window = mon.window(plan.Chain)
 	st := assembleChainStatus(in)
