@@ -141,4 +141,43 @@ describe('SubsiteRedeemCodeLookupCard', () => {
     expect(wrapper.find('[data-testid="redeem-lookup-result-not-found"]').exists()).toBe(false)
     expect((wrapper.find('[data-testid="redeem-lookup-input"]').element as HTMLInputElement).value).toBe('')
   })
+
+  it('clears stale lookup result on input edit and when a subsequent lookup fails', async () => {
+    lookupRedeemCodeMock
+      .mockResolvedValueOnce({
+        found: true,
+        redeem_code: {
+          id: 902,
+          code: 'SUB-AAA1****',
+          type: 'balance',
+          value: 25,
+          status: 'used',
+          used_by: 910001,
+          used_by_username: 'alice_sub',
+          used_by_email: 'alice@example.test',
+          used_at: '2026-12-01T10:00:00Z',
+          created_at: '2026-11-28T08:00:00Z',
+        },
+      })
+      .mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = mountCard()
+    const input = wrapper.find('[data-testid="redeem-lookup-input"]')
+
+    // First lookup succeeds and renders code A
+    await input.setValue('SUB-AAA1-CODE')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="redeem-lookup-result-found"]').exists()).toBe(true)
+
+    // Editing input immediately clears stale code A details
+    await input.setValue('SUB-BBB2-CODE')
+    expect(wrapper.find('[data-testid="redeem-lookup-result-found"]').exists()).toBe(false)
+
+    // Subsequent failing lookup keeps result cleared and reports error
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="redeem-lookup-result-found"]').exists()).toBe(false)
+    expect(showErrorMock).toHaveBeenCalledTimes(1)
+  })
 })

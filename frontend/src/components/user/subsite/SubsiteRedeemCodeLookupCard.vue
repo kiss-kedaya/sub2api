@@ -300,13 +300,23 @@ function typeLabel(type: string): string {
   return t('subsiteAdmin.finance.redeemLookup.types.other')
 }
 
+let lookupRequestSeq = 0
+
 function handleInputChange() {
   if (validationHint.value) {
     validationHint.value = ''
   }
+  if (lookupState.value !== 'idle' || lookupResult.value !== null || lookingUp.value) {
+    lookupRequestSeq += 1
+    lookingUp.value = false
+    lookupState.value = 'idle'
+    lookupResult.value = null
+  }
 }
 
 function handleClear() {
+  lookupRequestSeq += 1
+  lookingUp.value = false
   codeInput.value = ''
   validationHint.value = ''
   lookupState.value = 'idle'
@@ -319,10 +329,14 @@ async function handleLookup() {
     validationHint.value = t('subsiteAdmin.finance.redeemLookup.emptyInputHint')
     return
   }
+  const reqSeq = ++lookupRequestSeq
   validationHint.value = ''
+  lookupState.value = 'idle'
+  lookupResult.value = null
   lookingUp.value = true
   try {
     const res = await subsiteAdminAPI.lookupRedeemCode(trimmed)
+    if (reqSeq !== lookupRequestSeq) return
     if (res.found && res.redeem_code) {
       lookupResult.value = res.redeem_code
       lookupState.value = 'found'
@@ -331,9 +345,12 @@ async function handleLookup() {
       lookupState.value = 'not_found'
     }
   } catch (error) {
+    if (reqSeq !== lookupRequestSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    lookingUp.value = false
+    if (reqSeq === lookupRequestSeq) {
+      lookingUp.value = false
+    }
   }
 }
 </script>

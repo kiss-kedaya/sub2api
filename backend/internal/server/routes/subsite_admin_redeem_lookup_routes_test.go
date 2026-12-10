@@ -96,7 +96,7 @@ type captureAuditLogRepo struct {
 	entries []*service.AuditLog
 }
 
-func (r *captureAuditLogRepo) Create(_ context.Context, log *service.AuditLog) error {
+func (r *captureAuditLogRepo) Insert(_ context.Context, log *service.AuditLog) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if log != nil {
@@ -104,6 +104,20 @@ func (r *captureAuditLogRepo) Create(_ context.Context, log *service.AuditLog) e
 		r.entries = append(r.entries, &cp)
 	}
 	return nil
+}
+
+func (r *captureAuditLogRepo) BatchInsert(_ context.Context, logs []*service.AuditLog) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var n int64
+	for _, log := range logs {
+		if log != nil {
+			cp := *log
+			r.entries = append(r.entries, &cp)
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (r *captureAuditLogRepo) count() int {
@@ -126,7 +140,7 @@ func newRedeemLookupTestRouter(
 	rateLimiter *middleware.PanelRateLimiter,
 	auditRepo *captureAuditLogRepo,
 	injectAuth func(c *gin.Context),
-) *gin.Engine {
+) (*gin.Engine, func()) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
@@ -135,9 +149,18 @@ func newRedeemLookupTestRouter(
 	adminHandler := handler.NewSubsiteAdminHandler(consoleSvc)
 	handlers := &handler.Handlers{SubsiteAdmin: adminHandler}
 
-	var auditMW middleware.AuditLogMiddleware
+	var (
+		auditMW  middleware.AuditLogMiddleware
+		stopOnce sync.Once
+		drain    = func() {}
+	)
 	if auditRepo != nil {
 		auditSvc := service.NewAuditLogService(auditRepo, nil)
+		auditSvc.Start()
+		drain = func() {
+			stopOnce.Do(auditSvc.Stop)
+		}
+		t.Cleanup(drain)
 		auditMW = middleware.NewAuditLogMiddleware(auditSvc)
 	}
 
@@ -153,7 +176,7 @@ func newRedeemLookupTestRouter(
 		rateLimiter,
 		nil,
 	)
-	return r
+	return r, drain
 }
 
 func postRedeemLookup(r *gin.Engine, body string) *httptest.ResponseRecorder {
@@ -312,7 +335,7 @@ func TestSubsiteAdminRedeemLookup_SuccessZeroOracleHashAndLegacy(t *testing.T) {
 	}
 
 	auditRepo := &captureAuditLogRepo{}
-	r := newRedeemLookupTestRouter(t, repo, nil, auditRepo, func(c *gin.Context) {
+	r, drainAudit := newRedeemLookupTestRouter(t, repo, nil, auditRepo, func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10})
 		c.Set("auth_method", service.AuditAuthMethodJWT)
 		c.Next()
@@ -421,7 +444,8 @@ func TestSubsiteAdminRedeemLookup_SuccessZeroOracleHashAndLegacy(t *testing.T) {
 	wMalformed := postRedeemLookup(r, `{not-json`)
 	require.Equal(t, http.StatusBadRequest, wMalformed.Code)
 
-	// 8. SkipAudit: none of the read-only lookup calls should have created audit rows.
+	// 8. SkipAudit: drain the async writer and confirm none of the read-only lookup calls persisted audit rows.
+	drainAudit()
 	require.Equal(t, 0, auditRepo.count(), "SkipAudit must suppress audit entries for read-only lookup")
 }
 
@@ -453,7 +477,7 @@ func TestSubsiteAdminRedeemLookup_AuthGuardsLifecycleAndRateLimit(t *testing.T) 
 
 	// 1. Non-owner rejected with 403 SUBSITE_NOT_OWNER AND request body omitted from audit log.
 	auditRepo := &captureAuditLogRepo{}
-	rNonOwner := newRedeemLookupTestRouter(t, repo, nil, auditRepo, func(c *gin.Context) {
+	rNonOwner, drainNonOwnerAudit := newRedeemLookupTestRouter(t, repo, nil, auditRepo, func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 999})
 		c.Set("auth_method", service.AuditAuthMethodJWT)
 		c.Next()
@@ -461,12 +485,14 @@ func TestSubsiteAdminRedeemLookup_AuthGuardsLifecycleAndRateLimit(t *testing.T) 
 	w := postRedeemLookup(rNonOwner, `{"code":"SECRET-CODE-SHOULD-NOT-LEAK"}`)
 	require.Equal(t, http.StatusForbidden, w.Code)
 	require.Contains(t, w.Body.String(), "SUBSITE_NOT_OWNER")
-	for _, entry := range auditRepo.snapshot() {
-		require.NotContains(t, entry.RequestBody, "SECRET-CODE-SHOULD-NOT-LEAK")
-	}
+	drainNonOwnerAudit()
+	entries := auditRepo.snapshot()
+	require.Len(t, entries, 1, "denied non-owner POST must persist an audit entry")
+	require.Equal(t, "<credential-bearing body omitted>", entries[0].RequestBody)
+	require.NotContains(t, entries[0].RequestBody, "SECRET-CODE-SHOULD-NOT-LEAK")
 
 	// 2. Personal API key (uak_) rejected with 403 PERSONAL_API_KEY_FORBIDDEN.
-	rAPIKey := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
+	rAPIKey, _ := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10})
 		c.Set("auth_method", service.AuditAuthMethodUserAPIKey)
 		c.Next()
@@ -476,14 +502,14 @@ func TestSubsiteAdminRedeemLookup_AuthGuardsLifecycleAndRateLimit(t *testing.T) 
 	require.Contains(t, w.Body.String(), "PERSONAL_API_KEY_FORBIDDEN")
 
 	// 3. Unauthenticated rejected with 401.
-	rUnauth := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
+	rUnauth, _ := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
 		c.Next()
 	})
 	w = postRedeemLookup(rUnauth, `{"code":"`+plainCode+`"}`)
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 
 	// 4. Subsite host context returns neutral 404 (MainSiteOnlyMiddleware).
-	rSubHost := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
+	rSubHost, _ := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10})
 		c.Set("auth_method", service.AuditAuthMethodJWT)
 		c.Next()
@@ -496,7 +522,7 @@ func TestSubsiteAdminRedeemLookup_AuthGuardsLifecycleAndRateLimit(t *testing.T) 
 	require.Equal(t, http.StatusNotFound, wSubHost.Code)
 
 	// 5. Suspended owner can still perform read-only lookup of their own historical codes.
-	rSuspended := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
+	rSuspended, _ := newRedeemLookupTestRouter(t, repo, nil, nil, func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 11})
 		c.Set("auth_method", service.AuditAuthMethodJWT)
 		c.Next()
@@ -511,7 +537,7 @@ func TestSubsiteAdminRedeemLookup_AuthGuardsLifecycleAndRateLimit(t *testing.T) 
 	defer func() { _ = rdb.Close() }()
 	limiter := middleware.NewPanelRateLimiter(rdb, nil)
 
-	rLimited := newRedeemLookupTestRouter(t, repo, limiter, nil, func(c *gin.Context) {
+	rLimited, _ := newRedeemLookupTestRouter(t, repo, limiter, nil, func(c *gin.Context) {
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 10})
 		c.Set("auth_method", service.AuditAuthMethodJWT)
 		c.Next()
