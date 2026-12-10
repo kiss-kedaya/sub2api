@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -108,18 +109,30 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 	switch task.TaskType {
 	case TaskTypeVerifyCode:
 		if err := s.emailService.SendVerifyCode(ctx, task.Email, task.SiteName, task.Locale); err != nil {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code to %s (domain=%s): %v", workerID, maskedEmail, domain, err)
+			slog.Error("email queue failed to send verify code",
+				"worker_id", workerID,
+				"subsite_id", task.SubsiteID,
+				"recipient_masked", maskedEmail,
+				"recipient_domain", domain,
+				"error", err,
+			)
 		} else {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent verify code to %s (domain=%s)", workerID, maskedEmail, domain)
 		}
 	case TaskTypePasswordReset:
 		if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send password reset to %s (domain=%s): %v", workerID, maskedEmail, domain, err)
+			slog.Error("email queue failed to send password reset",
+				"worker_id", workerID,
+				"subsite_id", task.SubsiteID,
+				"recipient_masked", maskedEmail,
+				"recipient_domain", domain,
+				"error", err,
+			)
 		} else {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent password reset to %s (domain=%s)", workerID, maskedEmail, domain)
 		}
 	default:
-		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d unknown task type: %s", workerID, task.TaskType)
+		slog.Error("email queue unknown task type", "worker_id", workerID, "task_type", task.TaskType)
 	}
 }
 

@@ -197,29 +197,88 @@ func relayTriedRank(relay SMTPRelayConfig, ranks map[string]int) int {
 	return -1
 }
 
-// reorderRelaysForResend moves untried relays ahead of previously-tried relays
-// (preserving priority & Cloudflare-first ordering among untried relays, and
-// ordering previously-tried relays oldest-tried first as fallback).
-func reorderRelaysForResend(relays []SMTPRelayConfig, ranks map[string]int) []SMTPRelayConfig {
-	if len(relays) <= 1 || len(ranks) == 0 {
-		return relays
+// relaySenderDomain returns the normalized lowercase domain portion of the
+// relay's effective From address (falling back to primary SMTP From when empty).
+func relaySenderDomain(relay SMTPRelayConfig, primary *SMTPConfig) string {
+	return emailRecipientDomain(relay.effectiveFrom(primary))
+}
+
+// buildTriedSenderDomains collects normalized sender domains for all relays in
+// relays that appear in triedRanks so resends can prefer an untried sender
+// domain (escaping domain-level ISP rate limits like Gmail 421 4.7.28).
+func buildTriedSenderDomains(relays []SMTPRelayConfig, primary *SMTPConfig, ranks map[string]int) map[string]struct{} {
+	if len(ranks) == 0 {
+		return nil
 	}
-	untried := make([]SMTPRelayConfig, 0, len(relays))
-	tried := make([]SMTPRelayConfig, 0, len(relays))
+	var domains map[string]struct{}
 	for _, r := range relays {
 		if relayTriedRank(r, ranks) < 0 {
-			untried = append(untried, r)
-		} else {
+			continue
+		}
+		if dom := relaySenderDomain(r, primary); dom != "" {
+			if domains == nil {
+				domains = make(map[string]struct{}, len(ranks))
+			}
+			domains[dom] = struct{}{}
+		}
+	}
+	return domains
+}
+
+func isRelayOnFreshSenderDomain(relay SMTPRelayConfig, primary *SMTPConfig, triedDomains map[string]struct{}) bool {
+	if len(triedDomains) == 0 {
+		return false
+	}
+	dom := relaySenderDomain(relay, primary)
+	if dom == "" {
+		return false
+	}
+	_, alreadyTried := triedDomains[dom]
+	return !alreadyTried
+}
+
+// reorderRelaysForResend moves untried relays ahead of previously-tried relays.
+// Among untried relays, relays on a fresh sender domain (one not yet tried for
+// this code/reset flow) come before relays sharing an already-tried sender
+// domain, and for Cloudflare-eligible auth emails untried fresh-domain
+// Cloudflare relays are preferred ahead of untried fresh-domain SMTP relays.
+// Previously-tried relays stay ordered oldest-tried first as fallback.
+func reorderRelaysForResend(relays []SMTPRelayConfig, primary *SMTPConfig, ranks map[string]int, cloudflareEligible bool) ([]SMTPRelayConfig, map[string]struct{}) {
+	if len(relays) <= 1 || len(ranks) == 0 {
+		return relays, nil
+	}
+	triedDomains := buildTriedSenderDomains(relays, primary, ranks)
+	untriedFreshCF := make([]SMTPRelayConfig, 0, len(relays))
+	untriedFreshOther := make([]SMTPRelayConfig, 0, len(relays))
+	untriedSameDomain := make([]SMTPRelayConfig, 0, len(relays))
+	tried := make([]SMTPRelayConfig, 0, len(relays))
+	for _, r := range relays {
+		if relayTriedRank(r, ranks) >= 0 {
 			tried = append(tried, r)
+			continue
+		}
+		if isRelayOnFreshSenderDomain(r, primary, triedDomains) {
+			if cloudflareEligible && NormalizeEmailRelayProvider(r.Provider) == EmailRelayProviderCloudflare {
+				untriedFreshCF = append(untriedFreshCF, r)
+			} else {
+				untriedFreshOther = append(untriedFreshOther, r)
+			}
+		} else {
+			untriedSameDomain = append(untriedSameDomain, r)
 		}
 	}
 	if len(tried) == 0 {
-		return relays
+		return relays, nil
 	}
 	sort.SliceStable(tried, func(i, j int) bool {
 		return relayTriedRank(tried[i], ranks) < relayTriedRank(tried[j], ranks)
 	})
-	return append(untried, tried...)
+	out := make([]SMTPRelayConfig, 0, len(relays))
+	out = append(out, untriedFreshCF...)
+	out = append(out, untriedFreshOther...)
+	out = append(out, untriedSameDomain...)
+	out = append(out, tried...)
+	return out, triedDomains
 }
 
 // SMTPRelayConfig describes one backup email relay stored in settings[smtp_relays].
@@ -1373,20 +1432,21 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 	recipientDomain := emailRecipientDomain(envelopeTo)
 
 	triedRanks := buildTriedRelayRank(deprioritizedRelayIDsFromContext(ctx))
-	effective = reorderRelaysForResend(effective, triedRanks)
+	effective, triedDomains := reorderRelaysForResend(effective, snap.primary, triedRanks, cloudflareEligible)
 
 	pool := s.ensureRelayPool()
 	transactional := isTransactionalEmailContext(ctx)
 
 	type softCappedCandidate struct {
-		relay      SMTPRelayConfig
-		hourlySent int
-		triedRank  int
+		relay       SMTPRelayConfig
+		hourlySent  int
+		triedRank   int
+		freshDomain bool
 	}
 	var softCapped []softCappedCandidate
 	var lastErr error
 
-	// Group effective relays into tiers (preserving untried-before-tried ordering on resends).
+	// Group effective relays into tiers (preserving untried-fresh-domain -> untried-same-domain -> tried ordering on resends).
 	for i := 0; i < len(effective); {
 		if ctx != nil && ctx.Err() != nil {
 			if lastErr != nil {
@@ -1397,10 +1457,12 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 		priority := effective[i].Priority
 		tierIsCF := NormalizeEmailRelayProvider(effective[i].Provider) == EmailRelayProviderCloudflare
 		tierTriedRank := relayTriedRank(effective[i], triedRanks)
+		tierFreshDomain := tierTriedRank < 0 && isRelayOnFreshSenderDomain(effective[i], snap.primary, triedDomains)
 		j := i + 1
 		if tierTriedRank < 0 {
 			for j < len(effective) && effective[j].Priority == priority &&
 				relayTriedRank(effective[j], triedRanks) < 0 &&
+				isRelayOnFreshSenderDomain(effective[j], snap.primary, triedDomains) == tierFreshDomain &&
 				(!cloudflareEligible || (NormalizeEmailRelayProvider(effective[j].Provider) == EmailRelayProviderCloudflare) == tierIsCF) {
 				j++
 			}
@@ -1423,10 +1485,12 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				continue
 			}
 			if rateLimited || !acquired {
+				rTriedRank := relayTriedRank(relay, triedRanks)
 				softCapped = append(softCapped, softCappedCandidate{
-					relay:      relay,
-					hourlySent: hourlyLoad,
-					triedRank:  relayTriedRank(relay, triedRanks),
+					relay:       relay,
+					hourlySent:  hourlyLoad,
+					triedRank:   rTriedRank,
+					freshDomain: rTriedRank < 0 && isRelayOnFreshSenderDomain(relay, snap.primary, triedDomains),
 				})
 				continue
 			}
@@ -1488,6 +1552,16 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			jTried := softCapped[j].triedRank >= 0
 			if iTried != jTried {
 				return !iTried
+			}
+			if !iTried && softCapped[i].freshDomain != softCapped[j].freshDomain {
+				return softCapped[i].freshDomain
+			}
+			if !iTried && cloudflareEligible {
+				iCF := NormalizeEmailRelayProvider(softCapped[i].relay.Provider) == EmailRelayProviderCloudflare
+				jCF := NormalizeEmailRelayProvider(softCapped[j].relay.Provider) == EmailRelayProviderCloudflare
+				if softCapped[i].freshDomain && iCF != jCF {
+					return iCF
+				}
 			}
 			if iTried && softCapped[i].triedRank != softCapped[j].triedRank {
 				return softCapped[i].triedRank < softCapped[j].triedRank
