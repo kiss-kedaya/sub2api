@@ -38,6 +38,11 @@ import type {
   AdminSubsiteWithdrawalItem,
   AdminSubsiteWithdrawalStatus,
   AdminSubsiteWithdrawalSummary,
+  SubsiteUserMigrationBatch,
+  SubsiteUserMigrationBatchDetail,
+  SubsiteUserMigrationCandidate,
+  SubsiteUserMigrationItem,
+  SubsiteUserMigrationPreviewResponse,
 } from '../src/api/admin/subsites'
 import type { SubsiteBonusLedgerItem, SubsiteBonusWalletSummary } from '../src/api/user'
 import type { SubsiteApplication, SubsiteApplicationStatusView } from '../src/api/subsiteApplication'
@@ -308,6 +313,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       footer_text: 'Powered by Partner Demo AI',
       model_plaza_description: '### 分站计费说明\n- **实时折算**：按官方目录价 × 本分站分组倍率扣费\n- **专属优惠**：查看分站公告获取最新活动与客服入口',
       rebate_mode: 'spread_only',
+      main_site_aff_policy: 'auto_bind_subsite',
       max_markup_ratio: 3.0,
       commission_freeze_days: 7,
       auto_approve_domains: false,
@@ -411,6 +417,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       contact_url: '',
       footer_text: '',
       rebate_mode: 'spread_only',
+      main_site_aff_policy: 'keep_main_site',
       max_markup_ratio: 2.5,
       commission_freeze_days: 7,
       auto_approve_domains: false,
@@ -442,6 +449,207 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       updated_at: at(-1800_000),
     },
   ]
+
+  const migrationBatchesBySubsite = new Map<number, SubsiteUserMigrationBatchDetail[]>()
+  let nextMigrationBatchId = 9001
+  const migrationSeedCandidates: Record<number, Array<{
+    user_id: number
+    email: string
+    username: string
+    balance: number
+    total_recharged: number
+    created_at: string
+    migrated: boolean
+    hard_reason?: string
+    has_downstream?: boolean
+    passkey_only?: boolean
+    custom_rate?: number
+    uninvoiced_amount?: number
+    incompatible_key?: boolean
+    rollback_blocked_reason?: string
+  }>> = {
+    101: [
+      {
+        user_id: 80101,
+        email: 'alice.invited@example.test',
+        username: 'alice_demo',
+        balance: 68.5,
+        total_recharged: 200,
+        created_at: at(-20 * DAY),
+        migrated: false,
+        passkey_only: true,
+        custom_rate: 1.2,
+        uninvoiced_amount: 120,
+        incompatible_key: true,
+      },
+      {
+        user_id: 80102,
+        email: 'bob.invited@example.test',
+        username: 'bob_demo',
+        balance: 25,
+        total_recharged: 50,
+        created_at: at(-14 * DAY),
+        migrated: false,
+        rollback_blocked_reason: 'has_subsite_bonus_balance',
+      },
+      {
+        user_id: 80103,
+        email: 'frozen.invited@example.test',
+        username: 'frozen_demo',
+        balance: 10,
+        total_recharged: 30,
+        created_at: at(-8 * DAY),
+        migrated: false,
+        hard_reason: 'has_frozen_balance',
+      },
+      {
+        user_id: 80104,
+        email: 'neg.invited@example.test',
+        username: 'neg_demo',
+        balance: -4.25,
+        total_recharged: 15,
+        created_at: at(-5 * DAY),
+        migrated: false,
+      },
+    ],
+  }
+
+  function buildMigrationPreview(subsite: AdminSubsiteItem, req: Record<string, unknown>): SubsiteUserMigrationPreviewResponse {
+    const ratePolicy = req.custom_rate_policy === 'carry_over_clamped_to_floor'
+      ? 'carry_over_clamped_to_floor'
+      : 'drop_to_subsite_l1'
+    const includeNeg = Boolean(req.include_negative_balance)
+    const includeDownstream = Boolean(req.include_downstream_inviters)
+    const skipIncompat = Boolean(req.skip_incompatible_key_users)
+    const pool = (migrationSeedCandidates[subsite.id] || []).filter((c) => !c.migrated)
+    const buckets: Record<string, number> = {}
+    const incompatDetails: SubsiteUserMigrationPreviewResponse['incompatible_keys'] = []
+    const candidates: SubsiteUserMigrationCandidate[] = []
+    let eligibleCount = 0
+    let excludedCount = 0
+    let hardExcludedCount = 0
+    let softSkippedCount = 0
+    let warningUsers = 0
+    let passkeyOnlyCount = 0
+    let customRateUsers = 0
+    let uninvoicedTotal = 0
+    let preBalanceTotal = 0
+
+    for (const c of pool) {
+      const incompatKeys = c.incompatible_key
+        ? [{
+            api_key_id: 7001,
+            api_key_name: 'demo-main-key',
+            group_id: 99,
+            group_name: 'Internal Exclusive',
+            platform: 'openai',
+            reason: 'group_not_distributable',
+          }]
+        : []
+      let exclusionReason = ''
+      let isHard = false
+      if (c.hard_reason) {
+        exclusionReason = c.hard_reason
+        isHard = true
+      } else if (c.balance < 0 && !includeNeg) {
+        exclusionReason = 'negative_balance'
+      } else if (c.has_downstream && !includeDownstream) {
+        exclusionReason = 'has_downstream_invitees'
+      } else if (skipIncompat && incompatKeys.length > 0) {
+        exclusionReason = 'has_incompatible_api_keys'
+      }
+      const eligible = !exclusionReason
+      const warnings: string[] = []
+      if (incompatKeys.length > 0) warnings.push('incompatible_api_keys')
+      if (c.passkey_only) warnings.push('passkey_only_no_totp')
+      if (c.custom_rate) warnings.push('has_custom_main_rates')
+      if ((c.uninvoiced_amount || 0) > 0) warnings.push('uninvoiced_main_orders')
+
+      const preRates = c.custom_rate ? { '1': c.custom_rate } : undefined
+      const plannedRates =
+        ratePolicy === 'carry_over_clamped_to_floor' && c.custom_rate
+          ? { '1': Math.max(c.custom_rate, 1.5) }
+          : undefined
+
+      if (eligible) {
+        eligibleCount++
+        if (c.balance > 0) preBalanceTotal += c.balance
+        if (warnings.length > 0) warningUsers++
+        if (c.passkey_only) passkeyOnlyCount++
+        if (c.custom_rate) customRateUsers++
+        uninvoicedTotal += c.uninvoiced_amount || 0
+        for (const ik of incompatKeys) {
+          incompatDetails.push({ user_id: c.user_id, user_email: c.email, ...ik })
+        }
+      } else {
+        excludedCount++
+        if (isHard) hardExcludedCount++
+        else softSkippedCount++
+        buckets[exclusionReason] = (buckets[exclusionReason] || 0) + 1
+      }
+
+      candidates.push({
+        user_id: c.user_id,
+        email: c.email,
+        username: c.username,
+        status: 'active',
+        balance: c.balance,
+        total_recharged: c.total_recharged,
+        created_at: c.created_at,
+        eligible,
+        ...(exclusionReason ? { exclusion_reason: exclusionReason, is_hard_exclusion: isHard } : {}),
+        warnings,
+        passkey_only_no_totp: Boolean(c.passkey_only),
+        has_custom_main_rates: Boolean(c.custom_rate),
+        uninvoiced_main_orders_amount: c.uninvoiced_amount || 0,
+        incompatible_keys: incompatKeys,
+        pre_user_group_rates: preRates,
+        planned_subsite_group_rates: plannedRates,
+      })
+    }
+
+    return {
+      subsite_id: subsite.id,
+      subsite_name: subsite.site_name,
+      subsite_status: subsite.status,
+      owner_user_id: subsite.owner_user_id,
+      owner_email: subsite.owner_email,
+      source_type: String(req.source_type || 'inviter_direct'),
+      custom_rate_policy: ratePolicy,
+      summary: {
+        total_matched: candidates.length,
+        eligible_count: eligibleCount,
+        excluded_count: excludedCount,
+        hard_excluded_count: hardExcludedCount,
+        soft_skipped_count: softSkippedCount,
+        warning_user_count: warningUsers,
+        incompatible_key_count: incompatDetails.length,
+        incompatible_key_user_count: incompatDetails.length > 0 ? 1 : 0,
+        passkey_only_count: passkeyOnlyCount,
+        custom_main_rate_user_count: customRateUsers,
+        uninvoiced_main_orders_total: uninvoicedTotal,
+        total_pre_migration_balance: preBalanceTotal,
+        truncated: false,
+        returned_count: candidates.length,
+      },
+      exclusion_buckets: buckets,
+      incompatible_keys: incompatDetails,
+      group_rate_comparisons: [
+        {
+          group_id: 1,
+          group_name: 'Claude Pro',
+          platform: 'anthropic',
+          main_rate: 1.0,
+          subsite_rate: 1.8,
+          floor_rate: 1.5,
+          enabled_on_subsite: true,
+          affected_key_count: 2,
+          affected_user_count: 2,
+        },
+      ],
+      candidates,
+    }
+  }
 
   function serializeAdminSubsite(item: AdminSubsiteItem): AdminSubsiteItem {
     const target = effectiveCnameTarget()
@@ -6544,6 +6752,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           item.site_name = trimmed
         }
         item.rebate_mode = body.rebate_mode === 'hybrid' ? 'hybrid' : 'spread_only'
+        if (body.main_site_aff_policy === 'auto_bind_subsite' || body.main_site_aff_policy === 'keep_main_site') {
+          item.main_site_aff_policy = body.main_site_aff_policy
+        }
         item.max_markup_ratio = Number(body.max_markup_ratio || item.max_markup_ratio)
         item.commission_freeze_days = Number(body.commission_freeze_days ?? item.commission_freeze_days)
         item.auto_approve_domains = Boolean(body.auto_approve_domains)
@@ -6640,6 +6851,190 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           reason,
         })
         return toSecurityDTO(item.id)
+      }
+
+      // ==================== Super-Admin Batch User Migrations ====================
+      const migPreview = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/user-migrations\/preview$/)
+      if (method === 'POST' && migPreview) {
+        const sub = subsites.find((s) => s.id === Number(migPreview[1]))
+        if (!sub) throw new PreviewError(404, '分站不存在', 'SUBSITE_NOT_FOUND')
+        return buildMigrationPreview(sub, body)
+      }
+      const migBase = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/user-migrations$/)
+      if (migBase) {
+        const sub = subsites.find((s) => s.id === Number(migBase[1]))
+        if (!sub) throw new PreviewError(404, '分站不存在', 'SUBSITE_NOT_FOUND')
+        const list = migrationBatchesBySubsite.get(sub.id) || []
+        if (method === 'GET') {
+          return paginate(clone(list.map((d) => d.batch)), query)
+        }
+        if (method === 'POST') {
+          if (sub.status !== 'active') {
+            throw new PreviewError(400, '目标分站非运行中状态', 'SUBSITE_NOT_ACTIVE')
+          }
+          const idemKey = String(body.idempotency_key || '').trim()
+          if (!idemKey) {
+            throw new PreviewError(400, 'idempotency_key 不能为空', 'IDEMPOTENCY_KEY_REQUIRED')
+          }
+          const existing = list.find((d) => d.batch.idempotency_key === idemKey)
+          if (existing) {
+            return { ...clone(existing), idempotent_replay: true }
+          }
+          const preview = buildMigrationPreview(sub, body)
+          const maxLimit = Math.min(100, Math.max(1, Number(body.limit || 100) || 100))
+          const batchId = nextMigrationBatchId++
+          const ts = new Date().toISOString()
+          const items: SubsiteUserMigrationItem[] = []
+          let migratedCount = 0
+          let skippedCount = 0
+          const pool = migrationSeedCandidates[sub.id] || []
+          for (const cand of preview.candidates) {
+            if (!cand.eligible) {
+              items.push({
+                id: batchId * 100 + items.length + 1,
+                batch_id: batchId,
+                subsite_id: sub.id,
+                user_id: cand.user_id,
+                user_email: cand.email,
+                username: cand.username,
+                status: 'skipped',
+                skip_reason: cand.exclusion_reason || '',
+                pre_balance_snapshot: cand.balance,
+                pre_total_recharged_snapshot: cand.total_recharged,
+                pre_user_group_rates: cand.pre_user_group_rates || {},
+                applied_subsite_group_rates: {},
+                incompatible_keys: cand.incompatible_keys || [],
+                created_at: ts,
+              })
+              skippedCount++
+              continue
+            }
+            if (migratedCount >= maxLimit) continue
+            const seed = pool.find((p) => p.user_id === cand.user_id)
+            if (seed) seed.migrated = true
+            items.push({
+              id: batchId * 100 + items.length + 1,
+              batch_id: batchId,
+              subsite_id: sub.id,
+              user_id: cand.user_id,
+              user_email: cand.email,
+              username: cand.username,
+              status: 'migrated',
+              pre_balance_snapshot: cand.balance,
+              pre_total_recharged_snapshot: cand.total_recharged,
+              pre_user_group_rates: cand.pre_user_group_rates || {},
+              applied_subsite_group_rates: cand.planned_subsite_group_rates || {},
+              incompatible_keys: cand.incompatible_keys || [],
+              created_at: ts,
+              migrated_at: ts,
+            })
+            migratedCount++
+          }
+          sub.downstream_users_count += migratedCount
+          const batch: SubsiteUserMigrationBatch = {
+            id: batchId,
+            subsite_id: sub.id,
+            owner_user_id: sub.owner_user_id,
+            actor_user_id: 1,
+            actor_email: 'admin@example.test',
+            source_type: preview.source_type,
+            status: 'completed',
+            options: clone(body),
+            matched_count: migratedCount + skippedCount,
+            migrated_count: migratedCount,
+            skipped_count: skippedCount,
+            rolled_back_count: 0,
+            idempotency_key: idemKey,
+            note: String(body.note || '').trim(),
+            created_at: ts,
+          }
+          const detail: SubsiteUserMigrationBatchDetail = { batch, items }
+          migrationBatchesBySubsite.set(sub.id, [detail, ...list])
+          recordAudit(sub.id, 'admin.subsite.user_migration.execute', 'migration_batch', String(batchId), {
+            migrated_count: migratedCount,
+            skipped_count: skippedCount,
+          })
+          return clone(detail)
+        }
+      }
+      const migDetail = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/user-migrations\/(\d+)$/)
+      if (method === 'GET' && migDetail) {
+        const subId = Number(migDetail[1])
+        const batchId = Number(migDetail[2])
+        const found = (migrationBatchesBySubsite.get(subId) || []).find((d) => d.batch.id === batchId)
+        if (!found) throw new PreviewError(404, '迁移批次不存在', 'MIGRATION_BATCH_NOT_FOUND')
+        return clone(found)
+      }
+      const migRollback = path.match(/^\/api\/v1\/admin\/subsites\/(\d+)\/user-migrations\/(\d+)\/rollback$/)
+      if (method === 'POST' && migRollback) {
+        const subId = Number(migRollback[1])
+        const batchId = Number(migRollback[2])
+        const sub = subsites.find((s) => s.id === subId)
+        if (!sub) throw new PreviewError(404, '分站不存在', 'SUBSITE_NOT_FOUND')
+        const found = (migrationBatchesBySubsite.get(subId) || []).find((d) => d.batch.id === batchId)
+        if (!found) throw new PreviewError(404, '迁移批次不存在', 'MIGRATION_BATCH_NOT_FOUND')
+        const reason = String(body.reason || '').trim()
+        if (!reason) throw new PreviewError(400, '回滚原因不能为空', 'ROLLBACK_REASON_REQUIRED')
+        const requestedIds = Array.isArray(body.user_ids)
+          ? (body.user_ids as unknown[]).map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0)
+          : []
+        const skipBlocked = Boolean(body.skip_blocked)
+        const targets = found.items.filter(
+          (i) => i.status === 'migrated' && (requestedIds.length === 0 || requestedIds.includes(i.user_id)),
+        )
+        if (targets.length === 0) {
+          throw new PreviewError(400, '没有可回滚的已迁入用户', 'NO_ROLLBACK_CANDIDATES')
+        }
+        const pool = migrationSeedCandidates[subId] || []
+        const blockedUsers: Array<{ user_id: number; user_email?: string; reasons: string[] }> = []
+        const toRollback: SubsiteUserMigrationItem[] = []
+        for (const item of targets) {
+          const seed = pool.find((p) => p.user_id === item.user_id)
+          if (seed?.rollback_blocked_reason) {
+            blockedUsers.push({
+              user_id: item.user_id,
+              user_email: item.user_email,
+              reasons: [seed.rollback_blocked_reason],
+            })
+          } else {
+            toRollback.push(item)
+          }
+        }
+        if (blockedUsers.length > 0 && !skipBlocked) {
+          throw new PreviewError(
+            409,
+            `migration rollback blocked for ${blockedUsers.length} user(s)`,
+            'SUBSITE_MIGRATION_ROLLBACK_BLOCKED',
+            { blocked_users: blockedUsers },
+          )
+        }
+        const ts = new Date().toISOString()
+        const rolledBackIds: number[] = []
+        for (const item of toRollback) {
+          item.status = 'rolled_back'
+          item.rolled_back_at = ts
+          const seed = pool.find((p) => p.user_id === item.user_id)
+          if (seed) seed.migrated = false
+          rolledBackIds.push(item.user_id)
+        }
+        if (rolledBackIds.length > 0) {
+          sub.downstream_users_count = Math.max(0, sub.downstream_users_count - rolledBackIds.length)
+          const remaining = found.items.filter((i) => i.status === 'migrated').length
+          const totalRb = found.items.filter((i) => i.status === 'rolled_back').length
+          found.batch.rolled_back_count = totalRb
+          found.batch.rolled_back_at = ts
+          found.batch.rolled_back_by = 1
+          found.batch.status = remaining === 0 ? 'rolled_back' : 'partially_rolled_back'
+          recordAudit(sub.id, 'admin.subsite.user_migration.rollback', 'migration_batch', String(batchId), {
+            rolled_back_count: rolledBackIds.length,
+            reason,
+          })
+        }
+        return clone({
+          batch: found.batch,
+          rolled_back_user_ids: rolledBackIds,
+          blocked_users: blockedUsers,
+        })
       }
 
       // ==================== Super-Admin Self-Operated Supervision ====================

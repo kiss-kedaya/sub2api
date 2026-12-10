@@ -61,6 +61,7 @@ export default {
       create: '新建分站',
       approve: '通过',
       policy: '编辑',
+      migrateUsers: '迁入受邀用户',
       domains: '域名',
       security: '安全',
       suspend: '暂停',
@@ -112,6 +113,13 @@ export default {
       siteNameLabel: '分站名称',
       siteNamePlaceholder: '例如：星河 AI',
       rebateModeLabel: '分润模式',
+      mainSiteAffPolicyLabel: '主站邀请链接注册归属',
+      mainSiteAffPolicyHint: '开启自动归属后，站长主站邀请码带来的新注册用户将自动绑定到该分站；不影响历史已注册主站用户。',
+      mainSiteAffPolicies: {
+        keep_main_site: '保持归属主站（默认）',
+        auto_bind_subsite: '自动归属分站'
+      },
+      autoBindBadge: '主站邀新自动归属',
       maxMarkupLabel: '加价上限倍数',
       freezeDaysLabel: '冻结周期（天）',
       save: '保存',
@@ -496,6 +504,144 @@ export default {
         approveSuccess: '已审核通过并锁定待打款，现可安全执行人工打款',
         markPaidSuccess: '已确认打款完成',
         rejectSuccess: '已拒绝申请并将冻结佣金退回分站钱包'
+      }
+    },
+    migrationModal: {
+      title: '迁入受邀用户：{name}',
+      subtitle: '干跑校验风险分桶后批量迁移主站直邀用户至该分站，支持批次台账与安全回滚。',
+      tabs: {
+        preview: '干跑预览与迁移',
+        history: '迁移台账与回滚'
+      },
+      inactiveSubsiteWarning: '当前分站状态为 {status}，仅支持只读预览与历史回滚，需恢复为「运行中」后才可执行迁入。',
+      filters: {
+        registeredAfter: '注册时间起（可选）',
+        registeredBefore: '注册时间止（可选）',
+        customRatePolicy: '主站专属倍率处理策略',
+        ratePolicies: {
+          drop_to_subsite_l1: '按分站 L1 统一倍率生效（默认）',
+          carry_over_clamped_to_floor: '沿用主站专属倍率（不低于分站底价）'
+        },
+        limit: '单批上限（最多 100 人）',
+        includeNegativeBalance: '包含负余额用户',
+        includeDownstreamInviters: '包含已有主站下线的邀请人',
+        skipIncompatibleKeyUsers: '自动跳过含不兼容 API Key 的用户',
+        noteLabel: '迁移备注（可选）',
+        notePlaceholder: '例如：首批历史直邀客户平迁',
+        runPreview: '运行预览'
+      },
+      summary: {
+        totalMatched: '命中候选',
+        eligible: '可迁入',
+        excluded: '已排除 / 跳过',
+        warningUsers: '含风险提醒',
+        incompatibleKeys: '不兼容 Key',
+        preMigrationBalance: '迁前受保护余额'
+      },
+      sections: {
+        exclusionBuckets: '排除与跳过分桶',
+        incompatibleKeys: '不兼容 API Key 明细（迁移后需在分站重选分组）',
+        rateComparisons: '分组倍率变化对比',
+        candidates: '候选用户列表',
+        truncatedNotice: '候选用户超过预览明细上限，当前展示前 {returned} / {total} 名。'
+      },
+      exclusionReasons: {
+        non_standard_role: '非普通用户角色',
+        owns_subsite: '本人已开通分站',
+        already_in_subsite: '已归属其他分站',
+        in_main_team: '存在主站团队关系/待接受邀请',
+        has_active_subscription: '存在有效主站订阅',
+        has_frozen_balance: '存在冻结余额',
+        has_inflight_order: '存在在途支付订单',
+        has_pending_refund_or_invoice: '存在待审退款/开票/未确认入账',
+        negative_balance: '余额为负（未勾选放行）',
+        has_downstream_invitees: '名下有主站受邀下线（未勾选放行）',
+        has_incompatible_api_keys: '含不兼容 API Key（已勾选跳过）'
+      },
+      keyReasons: {
+        group_inactive: '分组已停用/删除',
+        group_not_distributable: '分组未开放分销',
+        group_not_enabled_on_subsite: '目标分站未启用该分组'
+      },
+      warnings: {
+        incompatible_api_keys: '不兼容 Key',
+        passkey_only_no_totp: '仅绑定 Passkey（无 TOTP）',
+        has_custom_main_rates: '有主站专属倍率',
+        uninvoiced_main_orders: '存在未开票主站订单'
+      },
+      columns: {
+        user: '用户',
+        status: '评估结果',
+        balance: '余额 / 累充',
+        warnings: '提醒 / 排除原因',
+        apiKey: 'API Key',
+        group: '分组',
+        reason: '不可用原因',
+        mainRate: '主站倍率',
+        subsiteRate: '分站 L1 倍率',
+        floorRate: '分站底价',
+        affectedKeys: '影响 Key / 用户',
+        batch: '批次',
+        counts: '迁移统计',
+        actor: '操作人 / 备注',
+        snapshot: '迁前快照',
+        appliedRates: '沿用倍率'
+      },
+      badges: {
+        eligible: '可迁入',
+        hardExcluded: '硬排除',
+        softSkipped: '已跳过',
+        enabled: '已启用',
+        disabled: '未启用',
+        idempotentReplay: '幂等重放'
+      },
+      execute: {
+        button: '确认执行迁移（最多 {count} 人）',
+        confirmTitle: '确认执行批量迁移？',
+        confirmMessage: '将为分站「{name}」迁入最多 {count} 名符合条件的主站直邀用户（单批上限 100 人）。迁入后系统自动保护其迁前余额并立即刷新鉴权缓存。',
+        confirmButton: '确认迁入',
+        successTitle: '迁移批次 #{id} 已完成',
+        successSummary: '命中 {matched} 人，成功迁入 {migrated} 人，跳过 {skipped} 人。',
+        noEligible: '当前筛选下暂无可迁入用户'
+      },
+      history: {
+        empty: '该分站暂无历史用户迁移批次',
+        refresh: '刷新台账',
+        expandItems: '查看明细',
+        collapseItems: '收起明细',
+        selectAllMigrated: '全选可回滚用户',
+        rollbackBatch: '整批回滚',
+        rollbackSelected: '回滚已选（{count} 人）',
+        batchStatuses: {
+          completed: '已完成',
+          partially_rolled_back: '部分已回滚',
+          rolled_back: '已全部回滚'
+        },
+        itemStatuses: {
+          migrated: '已迁入',
+          skipped: '已跳过',
+          rolled_back: '已回滚'
+        }
+      },
+      rollback: {
+        title: '确认回滚迁移批次 #{id}',
+        scopeAll: '将回滚该批次内全部 {count} 名当前仍归属该分站的已迁入用户。',
+        scopeSelected: '将局部回滚已勾选的 {count} 名用户。',
+        reasonLabel: '回滚原因（必填）',
+        reasonPlaceholder: '请填写回滚原因（将写入不可变审计日志）',
+        skipBlockedLabel: '自动跳过不满足回滚守卫的用户（其余继续回滚）',
+        reasonRequired: '请填写回滚原因',
+        confirmButton: '确认回滚',
+        success: '已回滚 {count} 名用户并刷新鉴权缓存',
+        blockedTitle: '回滚被安全守卫拦截（{count} 名用户）',
+        blockedHint: '以下用户在分站内已有未结清赠金/站长入账/在途订单或团队关系，请先清退后再回滚，或勾选「自动跳过被拦截用户」。',
+        blockedReasons: {
+          user_not_in_subsite: '用户当前已不在该分站',
+          has_subsite_bonus_balance: '存在剩余分站赠金余额',
+          has_owner_net_funded: '存在未结清站长净入账（划转/发码）',
+          has_inflight_subsite_order: '存在在途分站支付订单',
+          in_subsite_team: '存在活跃分站团队成员/团长关系'
+        }
       }
     }
   }

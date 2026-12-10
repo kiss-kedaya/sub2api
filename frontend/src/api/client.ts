@@ -440,7 +440,8 @@ apiClient.interceptors.response.use(
             { code: apiData.code, reason: apiData.reason, metadata: apiData.metadata },
             apiData.message || apiData.detail || error.message,
           ),
-          metadata: apiData.metadata })
+          metadata: apiData.metadata,
+          ...(apiData.data !== undefined ? { data: apiData.data } : {}) })
       }
 
       // 401: Try to refresh the token if we have a refresh token
@@ -563,6 +564,7 @@ apiClient.interceptors.response.use(
           apiData.message || apiData.detail || error.message,
         ),
         metadata: apiData.metadata,
+        ...(apiData.data !== undefined ? { data: apiData.data } : {}),
       })
     }
 
