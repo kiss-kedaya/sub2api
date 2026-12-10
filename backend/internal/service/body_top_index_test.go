@@ -39,7 +39,7 @@ var topSites = []topSite{
 	{"handler.codexBootstrapInputLooksRelevant", []string{"input"}},
 	{"service.ValidateOpenAIServiceTierField", []string{"service_tier"}},
 	{"service.extractOpenAIServiceTierFromBody", []string{"service_tier"}},
-	{"service.filterOpenAIResponsesNoneReasoningEffortForAccount", []string{"reasoning.effort", "reasoning_effort", "reasoning"}},
+	{"service.filterOpenAIResponsesNoneReasoningEffortForAccount", []string{"model", "reasoning.effort", "reasoning_effort", "reasoning"}},
 	{"service.explicitRequestedReasoningEffortFromBody", []string{"reasoning.effort", "reasoning_effort", "output_config.effort"}},
 	{"service.extractOpenAIReasoningEffortFromBody", []string{"reasoning.effort", "reasoning_effort"}},
 	{"service.CanonicalRequestedReasoningEffort", []string{"model"}},

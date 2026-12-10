@@ -235,7 +235,7 @@ var codexRequestOps = []topOp{
 	{path: "generationConfig.maxOutputTokens"}, {path: "generation_config.max_output_tokens"},
 	{path: "model"}, {path: "reasoning.effort"}, // applyOpenAIReasoningEffortPolicyForRequest / CanonicalRequestedReasoningEffort
 	// service: Forward
-	{path: "reasoning.effort"}, {path: "reasoning_effort"}, {path: "reasoning"}, // filterOpenAIResponsesNoneReasoningEffortForAccount
+	{path: "model"}, {path: "reasoning.effort"}, {path: "reasoning_effort"}, {path: "reasoning"}, // filterOpenAIResponsesNoneReasoningEffortForAccount
 	{valid: true},                                                                                     // declaredClientFunctionToolNames
 	{valid: true},                                                                                     // normalizeOpenAIResponsesLegacyIngress
 	{valid: true}, {path: "client_metadata.ws_request_header_x_openai_internal_codex_responses_lite"}, // isOpenAIResponsesLiteWebSocketPayload

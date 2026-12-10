@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -317,6 +318,47 @@ func TestFilterOpenAIResponsesNoneReasoningEffortForAccount(t *testing.T) {
 			wantNested:    true,
 			wantReasoning: true,
 		},
+		{
+			name:          "custom relay preserves none for OpenAI reasoning model gpt-6.2-sol",
+			account:       &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example/v1"}},
+			body:          `{"model":"gpt-6.2-sol","reasoning":{"effort":"none"},"reasoning_effort":"none"}`,
+			wantNested:    true,
+			wantFlat:      true,
+			wantReasoning: true,
+		},
+		{
+			name:          "custom relay preserves none for OpenAI reasoning model gpt-5.4",
+			account:       &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example/v1"}},
+			body:          `{"model":"gpt-5.4","reasoning":{"effort":"none"}}`,
+			wantNested:    true,
+			wantReasoning: true,
+		},
+		{
+			name: "custom relay preserves none when alias maps to OpenAI reasoning model",
+			account: &Account{
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Credentials: map[string]any{
+					"base_url":      "https://relay.example/v1",
+					"model_mapping": map[string]any{"custom-uf": "gpt-6.2-sol"},
+				},
+			},
+			body:          `{"model":"custom-uf","reasoning":{"effort":"none"}}`,
+			wantNested:    true,
+			wantReasoning: true,
+		},
+		{
+			name:          "custom relay still strips none for non-reasoning OpenAI model gpt-4o",
+			account:       &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example/v1"}},
+			body:          `{"model":"gpt-4o","reasoning":{"effort":"none"},"reasoning_effort":"none"}`,
+			wantReasoning: false,
+		},
+		{
+			name:          "custom relay still strips none for non-reasoning gpt-5-chat-latest",
+			account:       &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example/v1"}},
+			body:          `{"model":"gpt-5-chat-latest","reasoning":{"effort":"none"}}`,
+			wantReasoning: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -327,6 +369,16 @@ func TestFilterOpenAIResponsesNoneReasoningEffortForAccount(t *testing.T) {
 			require.Equal(t, tt.wantFlat, gjson.GetBytes(got, "reasoning_effort").Exists())
 			require.Equal(t, tt.wantSummary, gjson.GetBytes(got, "reasoning.summary").Exists())
 			require.Equal(t, tt.wantReasoning, gjson.GetBytes(got, "reasoning").Exists())
+
+			var obj map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tt.body), &obj))
+			deleteOpenAIResponsesNoneReasoningEffortFromObject(tt.account, obj)
+			objJSON, err := json.Marshal(obj)
+			require.NoError(t, err)
+			require.Equal(t, tt.wantNested, gjson.GetBytes(objJSON, "reasoning.effort").Exists())
+			require.Equal(t, tt.wantFlat, gjson.GetBytes(objJSON, "reasoning_effort").Exists())
+			require.Equal(t, tt.wantSummary, gjson.GetBytes(objJSON, "reasoning.summary").Exists())
+			require.Equal(t, tt.wantReasoning, gjson.GetBytes(objJSON, "reasoning").Exists())
 		})
 	}
 }
