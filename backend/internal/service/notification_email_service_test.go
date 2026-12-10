@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
@@ -831,6 +833,29 @@ func (s *notificationEmailTestSMTPServer) lastMessageBody(t *testing.T) string {
 
 	message, err := mail.ReadMessage(strings.NewReader(s.lastMessage()))
 	require.NoError(t, err)
+
+	if mediaType, params, err := mime.ParseMediaType(message.Header.Get("Content-Type")); err == nil &&
+		strings.HasPrefix(strings.ToLower(mediaType), "multipart/") && params["boundary"] != "" {
+		mr := multipart.NewReader(message.Body, params["boundary"])
+		var fallback string
+		for {
+			part, nextErr := mr.NextPart()
+			if errors.Is(nextErr, io.EOF) {
+				break
+			}
+			require.NoError(t, nextErr)
+			partBytes, readErr := io.ReadAll(part)
+			require.NoError(t, readErr)
+			partType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+			if strings.EqualFold(partType, "text/html") {
+				return string(partBytes)
+			}
+			if fallback == "" {
+				fallback = string(partBytes)
+			}
+		}
+		return fallback
+	}
 
 	bodyReader := io.Reader(message.Body)
 	if strings.EqualFold(message.Header.Get("Content-Transfer-Encoding"), "quoted-printable") {

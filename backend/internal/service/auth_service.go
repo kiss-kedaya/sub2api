@@ -575,6 +575,17 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 	if err := ValidateRegistrationEmailFormat(email); err != nil {
 		return nil, err
 	}
+	// Fail fast before per-email checks when email delivery is explicitly
+	// unconfigured/disabled for this tenant (tenant-level gate -> zero enumeration).
+	if s.emailService != nil && s.emailService.settingRepo != nil {
+		if _, cfgErr := s.emailService.GetSMTPConfig(ctx); cfgErr != nil {
+			if errors.Is(cfgErr, ErrEmailNotConfigured) {
+				return nil, ErrEmailNotConfigured
+			}
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to check email delivery configuration: %v", cfgErr)
+			return nil, ErrServiceUnavailable
+		}
+	}
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化；在发信前拦截，避免批量脚本消耗发信配额）
 	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
 	if err != nil {

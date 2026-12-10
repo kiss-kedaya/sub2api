@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +25,35 @@ import (
 
 const hardeningTargetID = int64(3249)
 
-// decodeAdmin2FAResetMail 取出假 SMTP 收到的最后一封信的 HTML 正文（解 quoted-printable）。
+// decodeAdmin2FAResetMail 取出假 SMTP 收到的最后一封信的 HTML 正文（解 multipart / quoted-printable）。
 func decodeAdmin2FAResetMail(t *testing.T, fixture *admin2FAResetFixture) string {
 	t.Helper()
 	raw, _ := fixture.smtp.lastBody.Load().(string)
 	require.NotEmpty(t, raw, "no mail was captured")
+	if msg, err := mail.ReadMessage(strings.NewReader(raw)); err == nil {
+		if mediaType, params, mErr := mime.ParseMediaType(msg.Header.Get("Content-Type")); mErr == nil &&
+			strings.HasPrefix(strings.ToLower(mediaType), "multipart/") && params["boundary"] != "" {
+			mr := multipart.NewReader(msg.Body, params["boundary"])
+			var fallback string
+			for {
+				part, nextErr := mr.NextPart()
+				if errors.Is(nextErr, io.EOF) {
+					break
+				}
+				require.NoError(t, nextErr)
+				partBytes, readErr := io.ReadAll(part)
+				require.NoError(t, readErr)
+				partType, _, _ := mime.ParseMediaType(part.Header.Get("Content-Type"))
+				if strings.EqualFold(partType, "text/html") {
+					return string(partBytes)
+				}
+				if fallback == "" {
+					fallback = string(partBytes)
+				}
+			}
+			return fallback
+		}
+	}
 	_, body, found := strings.Cut(raw, "\n\n")
 	require.True(t, found, raw)
 	decoded, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(body)))
