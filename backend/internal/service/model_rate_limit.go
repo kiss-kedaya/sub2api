@@ -111,7 +111,7 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		// Cooldowns written by Responses forwarding use the model sent upstream.
 		// Keep the mapped key for cooldowns already stored under that name.
 		if limits, _ := a.Extra[modelRateLimitsKey].(map[string]any); len(limits) > 0 {
-			upstreamModel := canonicalOpenAIAccountSchedulingModel(a, requestedModel)
+			upstreamModel := resolveOpenAIModelRateLimitUpstreamKey(ctx, a, requestedModel)
 			if upstreamModel != "" && upstreamModel != modelKey {
 				keys = append(keys, upstreamModel)
 			}
@@ -125,6 +125,38 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		}
 	}
 	return keys
+}
+
+func resolveOpenAIModelRateLimitUpstreamKey(ctx context.Context, a *Account, requestedModel string) string {
+	lookupModel := strings.TrimSpace(requestedModel)
+	useCompact := false
+	compactFallback := ""
+	if cc, ok := openAICompactCooldownFromContext(ctx); ok {
+		useCompact = cc.requireCompact
+		compactFallback = cc.compactFallbackModel
+	}
+	if fwd, ok := openAIForwardModelFromContext(ctx); ok {
+		if m := strings.TrimSpace(fwd.model); m != "" {
+			lookupModel = m
+		}
+		// WithOpenAIForwardModel explicitly distinguishes legacy /responses/compact
+		// (useCompactModelMapping=true) from native remote compaction v2 (false).
+		useCompact = fwd.useCompactModelMapping
+	}
+	if !useCompact {
+		return canonicalOpenAIAccountSchedulingModel(a, lookupModel)
+	}
+	if mapped, matched := a.ResolveCompactMappedModel(lookupModel); matched {
+		if mapped = strings.TrimSpace(mapped); mapped != "" {
+			return mapped
+		}
+	}
+	if compactFallback != "" {
+		if resolved := strings.TrimSpace(canonicalOpenAIAccountSchedulingModel(a, compactFallback)); resolved != "" {
+			return resolved
+		}
+	}
+	return canonicalOpenAIAccountSchedulingModelForRequest(a, lookupModel, true)
 }
 
 // isAnthropicFableModel 判断是否为 Fable 模型家族（claude-fable-5、claude-fable-5[1m] 等变体）

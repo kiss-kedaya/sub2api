@@ -182,6 +182,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	var requestedMaxOutputTokens int
 	hasFinalOutput := false
 	nonClientInterrupted := false
+	incompleteStream := false
 
 	if claudeReq.Stream {
 		// 流式响应：透传
@@ -212,6 +213,10 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		nonClientInterrupted = streamRes.nonClientInterrupted
 		balanceAborted = streamRes.balanceAborted
 		responseErr = streamRes.balanceAbortErr
+		if responseErr == nil {
+			responseErr = streamRes.streamErr
+		}
+		incompleteStream = streamRes.streamErr != nil
 	} else {
 		// 非流式响应：有界读取后透传，防止超大上游响应体导致 OOM
 		respBody, err := ReadUpstreamResponseBody(resp.Body, s.upstreamConfig(), c, anthropicTooLargeError)
@@ -256,7 +261,11 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 
 	// 构建计费结果
 	duration := time.Since(startTime)
-	logger.LegacyPrintf("service.antigravity_gateway", "%s status=success duration_ms=%d", prefix, duration.Milliseconds())
+	if responseErr != nil {
+		logger.LegacyPrintf("service.antigravity_gateway", "%s status=error duration_ms=%d error=%v", prefix, duration.Milliseconds(), responseErr)
+	} else {
+		logger.LegacyPrintf("service.antigravity_gateway", "%s status=success duration_ms=%d", prefix, duration.Milliseconds())
+	}
 
 	return &ForwardResult{
 		Model:                         originalModel,
@@ -267,6 +276,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		Duration:                      duration,
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		IncompleteStream:              incompleteStream,
 		UpstreamHeaders:               resp.Header,
 		Usage: ClaudeUsage{
 			InputTokens:              usage.InputTokens,
@@ -388,10 +398,12 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 			if ev.err != nil {
 				if errors.Is(ev.err, errAntigravitySSEPanic) {
 					return &antigravityStreamResult{
-						usage:          usage,
-						firstTokenMs:   firstTokenMs,
-						outputTokens:   meter.tokens(),
-						hasFinalOutput: hasFinalOutput && usage.OutputTokens > 0,
+						usage:                usage,
+						firstTokenMs:         firstTokenMs,
+						nonClientInterrupted: true,
+						outputTokens:         meter.tokens(),
+						hasFinalOutput:       hasFinalOutput && usage.OutputTokens > 0,
+						streamErr:            errAntigravitySSEPanic,
 					}
 				}
 				if disconnect, handled := handleStreamReadError(ev.err, isGinClientStreamDisconnect(c, cw.Disconnected(), geminiClientGone(c)), "antigravity upstream"); handled {

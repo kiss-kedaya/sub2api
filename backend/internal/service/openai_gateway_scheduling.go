@@ -480,9 +480,15 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if requestedModel != "" && !account.IsModelSupported(requestedModel) {
 		return "model_not_supported"
 	}
-	if !account.IsSchedulableForModelWithContext(ctx, requestedModel) {
+	cooldownCtx := ctx
+	if requireCompact {
+		if _, hasCompactCtx := openAICompactCooldownFromContext(ctx); !hasCompactCtx {
+			cooldownCtx = withOpenAICompactCooldownContext(ctx, true, "")
+		}
+	}
+	if !account.IsSchedulableForModelWithContext(cooldownCtx, requestedModel) {
 		if account.IsSchedulable() {
-			return openAIModelCooldownSelectionFailureReason(ctx, account, requestedModel)
+			return openAIModelCooldownSelectionFailureReason(cooldownCtx, account, requestedModel)
 		}
 		return "not_schedulable"
 	}
@@ -1859,6 +1865,9 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 		return nil
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
+	if requireCompact && s != nil && s.cfg != nil {
+		ctx = withOpenAICompactCooldownContext(ctx, true, s.cfg.Gateway.OpenAICompactModel)
+	}
 	if s.schedulerSnapshot == nil || s.accountRepo == nil {
 		if s.openAIGroupRequiresPrivacySet(ctx, groupID) && !account.IsPrivacySet() {
 			return nil

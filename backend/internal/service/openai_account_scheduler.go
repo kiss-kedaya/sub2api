@@ -2062,11 +2062,19 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if req.RequestedModel != "" && !account.IsModelSupported(req.RequestedModel) {
 		return false, "model_not_supported"
 	}
-	if req.RequestedModel != "" && !account.IsSchedulableForModelWithContext(ctx, req.RequestedModel) {
+	cooldownCtx := ctx
+	if req.RequireCompact {
+		compactFallback := ""
+		if s != nil && s.service != nil && s.service.cfg != nil {
+			compactFallback = s.service.cfg.Gateway.OpenAICompactModel
+		}
+		cooldownCtx = withOpenAICompactCooldownContext(ctx, true, compactFallback)
+	}
+	if req.RequestedModel != "" && !account.IsSchedulableForModelWithContext(cooldownCtx, req.RequestedModel) {
 		if !account.IsSchedulable() {
 			return false, "not_schedulable"
 		}
-		return false, openAIModelCooldownSelectionFailureReason(ctx, account, req.RequestedModel)
+		return false, openAIModelCooldownSelectionFailureReason(cooldownCtx, account, req.RequestedModel)
 	}
 	if req.GroupID != nil && s != nil && s.service != nil &&
 		s.service.needsUpstreamChannelRestrictionCheck(ctx, req.GroupID) &&

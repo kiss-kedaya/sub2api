@@ -601,6 +601,40 @@ func TestOpenAIGatewayServiceKeepsReasoningContentForCompatibleEndpoint(t *testi
 	require.Equal(t, "keep", gjson.GetBytes(upstream.bodies[0], "input.5.summary.0.text").String())
 }
 
+// 自定义 BaseURL 网关回放 7 条非空 reasoning.content 数组且上游显式返回
+// array_above_max_length (maximum length 0) 时，单次重试必须一次性清理全部
+// reasoning.content 数组，避免耗尽 6 次重试预算。
+func TestOpenAIGatewayServiceRecoversSevenReasoningContentItemsOnMaxZeroRejection(t *testing.T) {
+	var items []string
+	for i := 0; i < 7; i++ {
+		items = append(items, fmt.Sprintf(`{"type":"reasoning","summary":[{"type":"summary_text","text":"keep_%d"}],"content":[{"type":"reasoning_text","text":"remove_%d"}]}`, i, i))
+	}
+	items = append(items, `{"type":"message","role":"user","content":"continue"}`)
+	body := []byte(`{"model":"gpt-5.5","stream":false,"store":true,"input":[` + strings.Join(items, ",") + `]}`)
+
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, `{"error":{"code":"array_above_max_length","message":"Invalid 'input[0].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead.","param":"input[0].content","type":"invalid_request_error"}}`),
+		newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"output":[],"usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"cached_tokens":0}}}`),
+	}}
+
+	result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
+		context.Background(),
+		newOpenAIRejectedFieldTestContext(body),
+		newOpenAIRejectedFieldTestAccount(),
+		body,
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, upstream.bodies, 2, "must recover all 7 reasoning items in a single retry within the 6-retry budget")
+	for i := 0; i < 7; i++ {
+		require.Equal(t, fmt.Sprintf("remove_%d", i), gjson.GetBytes(upstream.bodies[0], fmt.Sprintf("input.%d.content.0.text", i)).String(), "first attempt must keep compatible content intact")
+		require.False(t, gjson.GetBytes(upstream.bodies[1], fmt.Sprintf("input.%d.content", i)).Exists(), "retry must strip reasoning content at input[%d]", i)
+		require.Equal(t, fmt.Sprintf("keep_%d", i), gjson.GetBytes(upstream.bodies[1], fmt.Sprintf("input.%d.summary.0.text", i)).String())
+	}
+	require.Equal(t, "continue", gjson.GetBytes(upstream.bodies[1], "input.7.content").String())
+}
+
 func TestOpenAIGatewayService_OpenAIHTTPStripsInputNamespacesBeforeFirstForward(t *testing.T) {
 	accounts := []struct {
 		name    string

@@ -1,6 +1,9 @@
 package service
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 type openAIForwardModelContextKey struct{}
 
@@ -29,4 +32,33 @@ func openAIForwardModelFromContext(ctx context.Context) (openAIForwardModel, boo
 	}
 	forwardModel, ok := ctx.Value(openAIForwardModelContextKey{}).(openAIForwardModel)
 	return forwardModel, ok
+}
+
+type openAICompactCooldownContextKey struct{}
+
+type openAICompactCooldownContext struct {
+	requireCompact       bool
+	compactFallbackModel string
+}
+
+func withOpenAICompactCooldownContext(ctx context.Context, requireCompact bool, compactFallbackModel string) context.Context {
+	compactFallbackModel = strings.TrimSpace(compactFallbackModel)
+	if !requireCompact && compactFallbackModel == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, openAICompactCooldownContextKey{}, openAICompactCooldownContext{
+		requireCompact:       requireCompact,
+		compactFallbackModel: compactFallbackModel,
+	})
+}
+
+func openAICompactCooldownFromContext(ctx context.Context) (openAICompactCooldownContext, bool) {
+	if ctx == nil {
+		return openAICompactCooldownContext{}, false
+	}
+	v, ok := ctx.Value(openAICompactCooldownContextKey{}).(openAICompactCooldownContext)
+	return v, ok
 }

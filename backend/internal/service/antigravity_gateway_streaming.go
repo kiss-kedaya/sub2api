@@ -29,6 +29,7 @@ type antigravityStreamResult struct {
 	nonClientInterrupted     bool
 	balanceAborted           bool
 	balanceAbortErr          error
+	streamErr                error
 	nonBillableUpstreamError bool
 }
 
@@ -343,6 +344,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}
 			if ev.err != nil {
 				if errors.Is(ev.err, errAntigravitySSEPanic) {
+					sendErrorEvent("stream_read_error")
 					return &antigravityStreamResult{
 						usage:                    usage,
 						firstTokenMs:             firstTokenMs,

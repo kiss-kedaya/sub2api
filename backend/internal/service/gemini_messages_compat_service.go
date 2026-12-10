@@ -3805,6 +3805,12 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				} else {
 					rawBytes = payloadBytes
 				}
+				if err != nil && !errors.Is(err, io.EOF) && !gjson.ValidBytes(rawBytes) {
+					// A data line cut short by a mid-stream read error carries incomplete
+					// JSON; drop it so gjson cannot parse partial counters over the last
+					// complete frame's usage or emit broken framing downstream.
+					break
+				}
 
 				isKeepaliveObj := !framer.IsErrorEvent() && isGeminiEmptyKeepalivePayload(rawBytes)
 				if isKeepaliveObj && framer.SuppressKeepalive() {
@@ -4113,6 +4119,9 @@ func isValidBase64(data string) bool {
 }
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
+	if !gjson.ValidBytes(data) {
+		return nil
+	}
 	usage := gjson.GetBytes(data, "usageMetadata")
 	if !usage.IsObject() {
 		return nil

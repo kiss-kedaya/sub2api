@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +18,26 @@ type ssePanickingReader struct{}
 
 func (ssePanickingReader) Read([]byte) (int, error) {
 	panic("simulated SSE reader panic")
+}
+
+type ssePrefixThenPanicReader struct {
+	prefix *bytes.Reader
+}
+
+func (r *ssePrefixThenPanicReader) Read(p []byte) (int, error) {
+	if r.prefix.Len() > 0 {
+		return r.prefix.Read(p)
+	}
+	panic("simulated mid-stream SSE reader panic")
+}
+
+type ssePanicHTTPUpstreamStub struct {
+	HTTPUpstream
+	resp *http.Response
+}
+
+func (u *ssePanicHTTPUpstreamStub) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	return u.resp, nil
 }
 
 func newPanickingSSEContextAndResponse(target string) (*gin.Context, *httptest.ResponseRecorder, *http.Response) {
@@ -89,7 +111,32 @@ func TestSSEReaderGoroutinesRecoverPanic(t *testing.T) {
 		require.True(t, res.IncompleteStream)
 		var failover *UpstreamFailoverError
 		require.NotErrorAs(t, err, &failover)
-		require.Empty(t, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"error"`)
+	})
+
+	t.Run("GeminiMessagesCompatService.pipeOpenAIStreamAsGemini_MidStreamPanicEmitsErrorFrame", func(t *testing.T) {
+		svc := &GeminiMessagesCompatService{cfg: baseCfg}
+		c, rec, _ := newPanickingSSEContextAndResponse("/v1beta/models/gemini-2.5-pro:streamGenerateContent")
+		prefix := "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial text\"}}]}\n\n"
+		res, meteredTokens, _, err := svc.pipeOpenAIStreamAsGemini(
+			c.Request.Context(),
+			c,
+			&ssePrefixThenPanicReader{prefix: bytes.NewReader([]byte(prefix))},
+			"gemini-2.5-pro",
+			APIProtocolChatCompletions,
+			start,
+			false,
+			nil,
+			time.Second,
+		)
+		require.ErrorIs(t, err, errGatewaySSEPanic)
+		require.Equal(t, errGatewaySSEPanic, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect)
+		require.True(t, res.IncompleteStream)
+		require.Greater(t, meteredTokens, 0)
+		require.Contains(t, rec.Body.String(), "partial text")
+		require.Contains(t, rec.Body.String(), `"error"`)
 	})
 
 	agSvc := &AntigravityGatewayService{settingService: &SettingService{cfg: baseCfg}}
@@ -103,7 +150,8 @@ func TestSSEReaderGoroutinesRecoverPanic(t *testing.T) {
 		require.False(t, res.clientDisconnect)
 		var failover *UpstreamFailoverError
 		require.NotErrorAs(t, err, &failover)
-		require.Empty(t, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "event: error")
+		require.Contains(t, rec.Body.String(), "stream_read_error")
 	})
 
 	t.Run("AntigravityGatewayService.handleGeminiStreamToNonStreaming", func(t *testing.T) {
@@ -159,6 +207,46 @@ func TestSSEReaderGoroutinesRecoverPanic(t *testing.T) {
 		res := agSvc.streamUpstreamResponse(c, resp, start)
 		require.NotNil(t, res)
 		require.False(t, res.clientDisconnect)
-		require.False(t, res.nonClientInterrupted)
+		require.True(t, res.nonClientInterrupted)
+		require.ErrorIs(t, res.streamErr, errAntigravitySSEPanic)
+	})
+
+	t.Run("AntigravityGatewayService.ForwardUpstream_PanicAfterTextDeltaSettlesMeteredOutput", func(t *testing.T) {
+		prefix := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello world from upstream before panic!\"}}\n\n"
+		upstream := &ssePanicHTTPUpstreamStub{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(&ssePrefixThenPanicReader{prefix: bytes.NewReader([]byte(prefix))}),
+			},
+		}
+		svc := &AntigravityGatewayService{
+			settingService: &SettingService{cfg: baseCfg},
+			httpUpstream:   upstream,
+		}
+		reqBody := []byte(`{"model":"claude-sonnet-4-5","max_tokens":256,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
+		acct := &Account{
+			ID:       93009,
+			Name:     "ag-upstream-panic",
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeUpstream,
+			Credentials: map[string]any{
+				"base_url": "https://upstream.example.com",
+				"api_key":  "test-key",
+			},
+		}
+
+		res, err := svc.ForwardUpstream(context.Background(), c, acct, reqBody)
+		require.ErrorIs(t, err, errAntigravitySSEPanic)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect)
+		require.True(t, res.IncompleteStream)
+		require.Greater(t, res.Usage.OutputTokens, 0, "metered output must be settled on mid-stream panic")
+		require.Zero(t, res.Usage.InputTokens, "non-client interruption must not apply input estimate")
+		var failover *UpstreamFailoverError
+		require.NotErrorAs(t, err, &failover)
 	})
 }

@@ -114,4 +114,33 @@ func TestGeminiForwardNative_UpstreamReadErrorPreservesObservedUsageAndInvariant
 		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		require.Nil(t, res)
 	})
+
+	t.Run("truncated partial JSON frame does not overwrite previous complete usage", func(t *testing.T) {
+		completeFrame := `data: {"candidates":[{"content":{"parts":[{"text":"hello"}],"role":"model"}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"totalTokenCount":120}}` + "\n\n"
+		truncatedWithoutNL := `data: {"usageMetadata":{"promptTokenCount":1`
+		truncatedWithNL := `data: {"usageMetadata":{"promptTokenCount":1` + "\n\n"
+
+		for _, tc := range []struct {
+			name string
+			tail string
+		}{
+			{name: "unterminated partial line", tail: truncatedWithoutNL},
+			{name: "newline terminated partial JSON", tail: truncatedWithNL},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := newGeminiGoneService(&geminiStreamErrUpstream{sse: completeFrame + tc.tail, err: io.ErrUnexpectedEOF})
+				c, rec := newGeminiStreamReadErrTestCtx(target, reqBody)
+				account := geminiGoneAPIKeyAccount()
+
+				res, err := svc.ForwardNative(context.Background(), c, account, "gemini-2.5-pro", "streamGenerateContent", true, reqBody)
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				require.NotNil(t, res)
+				require.Equal(t, 100, res.Usage.InputTokens)
+				require.Equal(t, 20, res.Usage.OutputTokens)
+				require.False(t, res.ClientDisconnect)
+				require.True(t, res.IncompleteStream)
+				require.Contains(t, rec.Body.String(), "hello")
+			})
+		}
+	})
 }

@@ -1904,6 +1904,12 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 	if errors.Is(streamErr, errGatewaySSEPanic) {
 		result.PolicyRefusalBilled = policyFailure
 		result.IncompleteStream = !result.NonBillableUpstreamError
+		if !result.ClientDisconnect {
+			payload, _ := json.Marshal(map[string]any{"error": map[string]any{
+				"code": streamStatus, "status": googleapi.HTTPStatusToGoogleStatus(streamStatus), "message": streamMessage,
+			}, "usageMetadata": metadata})
+			_ = write(payload)
+		}
 		return result, meter.tokens(), hasFinalOutput, errGatewaySSEPanic
 	}
 	if ctx.Err() != nil {
