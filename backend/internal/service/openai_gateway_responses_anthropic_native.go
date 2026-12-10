@@ -635,12 +635,21 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 
 	resultWithUsage := func() *OpenAIForwardResult {
 		applyMSHCacheWriteBucketsToClaudeUsage(&usage, resp.Header, sawExplicitCacheCreationBuckets)
+		nonBillable := outcome.failed || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		openUsage := claudeUsageToOpenAIUsage(&usage)
+		if !nonBillable {
+			deliveredOut := 0
+			if openUsage.OutputTokens == 0 && openUsage.ImageOutputTokens == 0 {
+				deliveredOut = tally.EstimateTokens()
+			}
+			fillCompatDeliveredOutputAndZeroInput(c, &openUsage, deliveredOut, nil, upstreamModel, billingModel, originalModel)
+		}
 		return &OpenAIForwardResult{
 			RequestID:                requestID,
 			UpstreamHeaders:          resp.Header,
-			Usage:                    claudeUsageToOpenAIUsage(&usage),
+			Usage:                    openUsage,
 			SearchCount:              usage.WebSearchRequests,
-			NonBillableUpstreamError: outcome.failed,
+			NonBillableUpstreamError: nonBillable,
 			Model:                    originalModel,
 			BillingModel:             billingModel,
 			UpstreamModel:            upstreamModel,
@@ -650,7 +659,7 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 			Duration:                 time.Since(startTime),
 			FirstTokenMs:             firstTokenMs,
 			ClientDisconnect:         clientDisconnected || watch.Gone(),
-			IncompleteStream:         !sawMessageStop && !outcome.failed,
+			IncompleteStream:         !sawMessageStop && !nonBillable,
 		}
 	}
 
@@ -692,7 +701,8 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 	}
 
 	processAnthropicEvent := func(event *apicompat.AnthropicStreamEvent) {
-		if firstChunk {
+		if firstChunk && event.Type == "content_block_delta" && event.Delta != nil &&
+			(event.Delta.Text != "" || event.Delta.Thinking != "" || event.Delta.PartialJSON != "" || event.Delta.Content != "") {
 			firstChunk = false
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms

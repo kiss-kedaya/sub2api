@@ -90,6 +90,13 @@ func RequestTiming(recorders ...ConnectionTraceRecorder) gin.HandlerFunc {
 						if proto := c.GetHeader("X-Forwarded-Proto"); proto == "https" || proto == "http" {
 							record.Scheme = proto
 						}
+						if record.TLSVersion == "" {
+							if v := strings.TrimSpace(c.GetHeader("X-Forwarded-TLS-Version")); v != "" {
+								record.TLSVersion = connectionMetadata(v, 32)
+							} else if v := strings.TrimSpace(c.GetHeader("X-SSL-Protocol")); v != "" {
+								record.TLSVersion = connectionMetadata(v, 32)
+							}
+						}
 					}
 				}
 				// Diagnostic attribution is independent of authentication. The
@@ -134,6 +141,7 @@ func RequestTiming(recorders ...ConnectionTraceRecorder) gin.HandlerFunc {
 					detail.IdentitySource = identitySource
 					detail.AuthRejection = rejection
 					record.Detail = detail
+					service.PopulateConnectionTraceFromDetail(&record)
 					recorders[0].RecordConnectionTrace(record)
 				})
 			}

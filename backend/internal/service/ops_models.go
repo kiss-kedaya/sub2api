@@ -75,6 +75,10 @@ type OpsErrorLog struct {
 	// 关联 api_key 名称（LEFT JOIN api_keys 取得；软删只覆盖 key 列，name 保留，故已删 key 仍有原名）。
 	APIKeyName    string `json:"api_key_name,omitempty"`
 	APIKeyDeleted bool   `json:"api_key_deleted,omitempty"`
+
+	DurationMs        *int   `json:"duration_ms,omitempty"`
+	ProviderErrorCode string `json:"provider_error_code,omitempty"`
+	NetworkErrorType  string `json:"network_error_type,omitempty"`
 }
 
 type OpsErrorLogDetail struct {
@@ -128,8 +132,9 @@ type OpsErrorLogFilter struct {
 	UserQuery        string // Search by user email
 
 	// Optional correlation keys for exact matching.
-	RequestID       string
-	ClientRequestID string
+	RequestID         string
+	ClientRequestID   string
+	UpstreamRequestID string
 
 	// User-scoped filters (used by the user-facing error requests endpoint and
 	// by admin drill-down from the usage page).

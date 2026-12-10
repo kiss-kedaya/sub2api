@@ -191,3 +191,13 @@ func TestBuildOpsErrorLogsWhere_RequestIDSearchModes(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildOpsErrorLogsWhere_UpstreamRequestID(t *testing.T) {
+	where, args := buildOpsErrorLogsWhere(&service.OpsErrorLogFilter{UpstreamRequestID: "req_up_789"})
+	if !strings.Contains(where, "e.upstream_request_id = $1") {
+		t.Fatalf("expected e.upstream_request_id = $1 in where, got: %s", where)
+	}
+	if len(args) != 1 || args[0] != "req_up_789" {
+		t.Fatalf("unexpected args: %v", args)
+	}
+}

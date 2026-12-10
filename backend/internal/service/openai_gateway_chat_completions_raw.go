@@ -524,6 +524,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 	var usage OpenAIUsage
 	var firstTokenMs *int
+	var firstContentChunkMs *int
+	policyRefusal := false
 	clientDisconnected := false
 	clientOutputStarted := false
 	nonBillableUpstreamError := false
@@ -812,6 +814,31 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	}
 
 	resultWithUsage := func() *OpenAIForwardResult {
+		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		if policyRefusal {
+			usage.Refusal = true
+		}
+		if !nonBillable {
+			deliveredOut := 0
+			if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+				deliveredOut = tally.EstimateTokens()
+			}
+			fillCompatDeliveredOutputAndZeroInput(c, &usage, deliveredOut, account, upstreamModel, originalModel)
+		}
+		dur := time.Since(startTime)
+		ttft := firstTokenMs
+		if ttft == nil && !nonBillable && (usage.OutputTokens > 0 || tally.EstimateTokens() > 0) {
+			if firstContentChunkMs != nil {
+				v := *firstContentChunkMs
+				if maxMs := int(dur.Milliseconds()); v > maxMs {
+					v = maxMs
+				}
+				ttft = &v
+			} else {
+				v := int(dur.Milliseconds())
+				ttft = &v
+			}
+		}
 		return &OpenAIForwardResult{
 			RequestID:                     requestID,
 			UpstreamHeaders:               resp.Header,
@@ -825,15 +852,22 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			ReasoningEffort:               reasoningEffort,
 			ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 			Stream:                        true,
-			Duration:                      time.Since(startTime),
-			FirstTokenMs:                  firstTokenMs,
+			Duration:                      dur,
+			FirstTokenMs:                  ttft,
 			ClientDisconnect:              clientDisconnected || watch.Gone(),
-			NonBillableUpstreamError:      nonBillableUpstreamError,
+			NonBillableUpstreamError:      nonBillable,
+			PolicyRefusalBilled:           policyRefusal || usage.Refusal,
 		}
 	}
 	// finishIncomplete bills what the stream produced and the input that was sent when
 	// no usage chunk arrived. Usage the upstream reported is never overwritten.
 	finishIncomplete := func(cause error, clientGone bool) *OpenAIForwardResult {
+		if resp != nil && resp.StatusCode >= http.StatusBadRequest {
+			nonBillableUpstreamError = true
+			res := resultWithUsage()
+			res.IncompleteStream = false
+			return res
+		}
 		replaceUpTo := 0
 		if balanceAbortErr != nil && !sawFinalOutput {
 			replaceUpTo = usage.OutputTokens
@@ -844,7 +878,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			ReplaceOutputUpTo: replaceUpTo,
 		})
 		res := resultWithUsage()
-		res.IncompleteStream = !nonBillableUpstreamError
+		res.IncompleteStream = !res.NonBillableUpstreamError
 		return res
 	}
 
@@ -980,11 +1014,22 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 						validJSON: checkValidJSON(),
 					})
 				}
+				if jsonMayContainText(payload, "finish_reason") || rootType == "response.incomplete" {
+					if openAIChatRootHasPolicyRefusal(root) {
+						policyRefusal = true
+					}
+				}
 				observedBytes = tally.AddRoot(root, payload)
 				if u := extractCCStreamUsageFromRootWithBuckets(root, streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK); u != nil {
 					usage = *u
 					if (terminal.sawFinishReason || rootType == "response.completed" || rootType == "response.done") && u.OutputTokens > 0 {
 						sawFinalOutput = true
+					}
+				}
+				if completeDataLine && firstContentChunkMs == nil && root.IsObject() {
+					if choices := root.Get("choices"); choices.Exists() && choices.IsArray() && len(choices.Array()) > 0 {
+						elapsed := int(time.Since(startTime).Milliseconds())
+						firstContentChunkMs = &elapsed
 					}
 				}
 				if completeDataLine && (!rawCCOutputReady || firstTokenMs == nil) {
@@ -1606,6 +1651,8 @@ func rawCCDeltaHasOutput(delta gjson.Result) bool {
 		openAIJSONValueHasNonWhitespace(delta.Get("reasoning_content")) ||
 		openAIJSONValueHasNonWhitespace(delta.Get("reasoning")) ||
 		openAIJSONValueHasNonWhitespace(delta.Get("reasoning_summary")) ||
+		openAIJSONValueHasNonWhitespace(delta.Get("reasoning_details")) ||
+		openAIJSONValueHasNonWhitespace(delta.Get("thinking")) ||
 		openAIJSONValueHasNonWhitespace(delta.Get("refusal")) {
 		return true
 	}
@@ -1903,11 +1950,24 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	respBody = applyOllamaCloudRawChatCompletionsResponse(account, respBody)
 	respBody = InjectChatCompletionCacheCreation(respBody, resp.Header)
 
+	nonBillable := openAIBufferedUpstreamError(gjson.ParseBytes(respBody), "") || resp.StatusCode >= http.StatusBadRequest
+	policyRefusal := !nonBillable && openAIChatBodyHasPolicyRefusal(respBody)
+	if policyRefusal {
+		usage.Refusal = true
+	}
+	if !nonBillable {
+		deliveredOut := 0
+		if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+			deliveredOut = estimateOpenAIChatNonStreamOutputTokens(respBody)
+		}
+		fillCompatDeliveredOutputAndZeroInput(c, &usage, deliveredOut, account, upstreamModel, originalModel)
+	}
 	result := &OpenAIForwardResult{
 		RequestID:                     requestID,
 		UpstreamHeaders:               resp.Header,
 		Usage:                         usage,
-		NonBillableUpstreamError:      openAIBufferedUpstreamError(gjson.ParseBytes(respBody), ""),
+		NonBillableUpstreamError:      nonBillable,
+		PolicyRefusalBilled:           policyRefusal || usage.Refusal,
 		Model:                         originalModel,
 		BillingModel:                  billingModel,
 		UpstreamModel:                 upstreamModel,

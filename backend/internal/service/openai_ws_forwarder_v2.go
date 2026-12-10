@@ -474,6 +474,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
 			NonBillableUpstreamError:      nonBillableUpstreamError,
+			UpstreamHeaders:               buildWSUpstreamHeaders(lease.HandshakeHeaders(), responseID),
 			ResponseHeaders:               lease.HandshakeHeaders(),
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
@@ -680,7 +681,7 @@ readLoop:
 			responseID = eventResponseID
 		}
 
-		isTokenEvent := isOpenAIWSTokenEvent(eventType)
+		isTokenEvent := isOpenAIWSTokenEventWithPayload(eventType, message)
 		if isTokenEvent {
 			tokenEventCount++
 		}

@@ -70,6 +70,9 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 		"request_headers",
 		"upstream_request_headers",
 		"upstream_response_headers",
+		"duration_ms",
+		"provider_error_code",
+		"network_error_type",
 	}
 
 	rows := sqlmock.NewRows(cols).AddRow(
@@ -123,6 +126,9 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 		`{"x-request-id":"req-42"}`,
 		`{"x-request-id":"gw-out-42"}`,
 		`{"x-oneapi-request-id":"202612040343110636313488268d9d6hBPJEqUy"}`,
+		int64(980),
+		"overloaded_error",
+		"timeout",
 	)
 
 	mock.ExpectQuery(`upstream_response_headers->>'x-oneapi-request-id'.*upstream_response_headers->>'request-id'`).
@@ -137,4 +143,8 @@ func TestGetErrorLogByID_SelectsAndScansUpstreamRequestID(t *testing.T) {
 	require.Equal(t, "cli-req-42", detail.ClientRequestID)
 	require.Equal(t, "202612040343110636313488268d9d6hBPJEqUy", detail.UpstreamRequestID)
 	require.Equal(t, "202612040343110636313488268d9d6hBPJEqUy", detail.UpstreamResponseHeaders["x-oneapi-request-id"])
+	require.NotNil(t, detail.DurationMs)
+	require.Equal(t, 980, *detail.DurationMs)
+	require.Equal(t, "overloaded_error", detail.ProviderErrorCode)
+	require.Equal(t, "timeout", detail.NetworkErrorType)
 }

@@ -239,13 +239,52 @@ func UpstreamRequestIDFromHeaders(account *Account, h http.Header) string {
 	return lookupHeaderCaseInsensitive(h, name)
 }
 
-// usageUpstreamRequestIDPtr 生成落库到 usage_logs.upstream_request_id 的值。
-// WS 轮次没有 HTTP 响应头，保持 nil；超长时截断到列宽而不是让整条用量行失败。
-func usageUpstreamRequestIDPtr(account *Account, h http.Header, wsMode bool) *string {
-	if wsMode {
+// wsFallbackResponseIDHeader is an internal-only header placed on
+// OpenAIForwardResult.UpstreamHeaders (never forwarded to clients) so WS v2
+// turns without an upstream request-id handshake header fall back cleanly to
+// the response.created response.id.
+const wsFallbackResponseIDHeader = "X-Sub2api-WS-Response-Id"
+
+// buildWSUpstreamHeaders constructs the internal UpstreamHeaders map for a
+// WebSocket turn from its HTTP 101 handshake headers and optional response.id.
+func buildWSUpstreamHeaders(handshakeHeaders http.Header, responseID string) http.Header {
+	responseID = strings.TrimSpace(responseID)
+	if len(handshakeHeaders) == 0 && responseID == "" {
 		return nil
 	}
+	out := make(http.Header, len(handshakeHeaders)+1)
+	for k, vals := range handshakeHeaders {
+		if len(vals) == 0 {
+			continue
+		}
+		cp := make([]string, len(vals))
+		copy(cp, vals)
+		out[k] = cp
+	}
+	if responseID != "" {
+		out.Set(wsFallbackResponseIDHeader, responseID)
+	}
+	return out
+}
+
+// usageUpstreamRequestIDPtr 生成落库到 usage_logs.upstream_request_id 的值。
+// 普通 HTTP 轮次仅按账户配置的头提取；WS v2 轮次优先按账户配置头，其次标准请求
+// ID 握手头，最后回退到 response.created 的 response.id。超长时截断到列宽。
+func usageUpstreamRequestIDPtr(account *Account, h http.Header, wsMode bool) *string {
 	id := UpstreamRequestIDFromHeaders(account, h)
+	if id == "" && wsMode && len(h) > 0 {
+		for _, known := range knownUpstreamRequestIDHeaders {
+			if v := lookupHeaderCaseInsensitive(h, known); hasNonEmptyRequestIDHeaderValue(v) {
+				id = v
+				break
+			}
+		}
+		if id == "" {
+			if v := lookupHeaderCaseInsensitive(h, wsFallbackResponseIDHeader); hasNonEmptyRequestIDHeaderValue(v) {
+				id = v
+			}
+		}
+	}
 	if id == "" {
 		return nil
 	}

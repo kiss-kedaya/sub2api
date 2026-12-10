@@ -1473,18 +1473,43 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 		result.ErrorRate = healthBand(metrics.ErrorRate, thresholds.WarningErrorRate, thresholds.CriticalErrorRate)
 		parts = append(parts, scored{score: s, weight: thresholds.ErrorWeight, band: result.ErrorRate})
 	}
-	// Prefer p50 for TTFT scoring; fall back to p95 only if p50 is missing.
+	// Blend P50 and P95 TTFT scores when both are present so tail-latency
+	// explosions (P95 > 30s / > 60s) cannot hide behind an acceptable P50.
 	if metrics.TTFT.SampleCount >= result.MinimumSample {
-		var ttftMs *int64
-		if metrics.TTFT.P50Ms != nil {
-			ttftMs = metrics.TTFT.P50Ms
-		} else if metrics.TTFT.P95Ms != nil {
-			ttftMs = metrics.TTFT.P95Ms
-		}
-		if ttftMs != nil {
-			s := ttftP50Score(float64(*ttftMs), float64(thresholds.TargetTTFTMs), float64(thresholds.CriticalTTFTMs))
+		p50 := metrics.TTFT.P50Ms
+		p95 := metrics.TTFT.P95Ms
+		if p50 != nil || p95 != nil {
+			var s float64
+			var band string
+			if p50 != nil && p95 != nil {
+				s50 := ttftP50Score(float64(*p50), float64(thresholds.TargetTTFTMs), float64(thresholds.CriticalTTFTMs))
+				s95 := ttftP95Score(float64(*p95), float64(thresholds.TargetTTFTMs), float64(thresholds.CriticalTTFTMs))
+				s = 0.5*s50 + 0.5*s95
+				band = healthBand(float64(*p50), float64(thresholds.WarningTTFTMs), float64(thresholds.CriticalTTFTMs))
+			} else if p50 != nil {
+				s = ttftP50Score(float64(*p50), float64(thresholds.TargetTTFTMs), float64(thresholds.CriticalTTFTMs))
+				band = healthBand(float64(*p50), float64(thresholds.WarningTTFTMs), float64(thresholds.CriticalTTFTMs))
+			} else {
+				s = ttftP95Score(float64(*p95), float64(thresholds.TargetTTFTMs), float64(thresholds.CriticalTTFTMs))
+				band = healthBand(float64(*p95), float64(thresholds.WarningTTFTMs), float64(thresholds.CriticalTTFTMs))
+			}
+			if p95 != nil {
+				if *p95 > channelMonitorV2TTFTP95CriticalMs {
+					if s > channelMonitorV2TTFTP95CriticalTTFTScoreCap {
+						s = channelMonitorV2TTFTP95CriticalTTFTScoreCap
+					}
+					band = "critical"
+				} else if *p95 > channelMonitorV2TTFTP95WarningMs {
+					if s > channelMonitorV2TTFTP95WarningTTFTScoreCap {
+						s = channelMonitorV2TTFTP95WarningTTFTScoreCap
+					}
+					if band == "healthy" {
+						band = "warning"
+					}
+				}
+			}
 			result.TTFTScore = &s
-			result.TTFT = healthBand(float64(*ttftMs), float64(thresholds.WarningTTFTMs), float64(thresholds.CriticalTTFTMs))
+			result.TTFT = band
 			parts = append(parts, scored{score: s, weight: thresholds.TTFTWeight, band: result.TTFT})
 		}
 	}
@@ -1515,6 +1540,23 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 	overall := scoreSum / weightSum
 	result.Score = &overall
 	result.Overall = scoreBand(overall)
+	// Hard P95 TTFT degradation caps: prevent routes with severe tail latency
+	// (>30s warning, >60s critical) from appearing green/healthy despite low P50.
+	if metrics.TTFT.SampleCount >= result.MinimumSample && metrics.TTFT.P95Ms != nil {
+		if *metrics.TTFT.P95Ms > channelMonitorV2TTFTP95CriticalMs {
+			if overall > channelMonitorV2TTFTP95CriticalOverallCap {
+				overall = channelMonitorV2TTFTP95CriticalOverallCap
+			}
+			result.Overall = "critical"
+		} else if *metrics.TTFT.P95Ms > channelMonitorV2TTFTP95WarningMs {
+			if overall > channelMonitorV2TTFTP95WarningOverallCap {
+				overall = channelMonitorV2TTFTP95WarningOverallCap
+			}
+			if result.Overall == "healthy" {
+				result.Overall = "warning"
+			}
+		}
+	}
 	// 缓存率低于 30% 时，这个分组实际已经不可用：即使请求都成功，
 	// 也把整体状态压成 critical，让卡片直接显示红色。
 	cacheScoringEnabled := thresholds.WarningCacheRate > 0 || thresholds.CriticalCacheRate > 0
@@ -1537,6 +1579,42 @@ func errorRateScore(errorRate, critical float64) float64 {
 		return 0
 	}
 	return 100 * (1 - errorRate/critical)
+}
+
+const (
+	channelMonitorV2TTFTP95WarningMs           = 30000
+	channelMonitorV2TTFTP95CriticalMs          = 60000
+	channelMonitorV2TTFTP95WarningTTFTScoreCap = 50.0
+	channelMonitorV2TTFTP95CriticalTTFTScoreCap = 15.0
+	channelMonitorV2TTFTP95WarningOverallCap   = 75.0
+	channelMonitorV2TTFTP95CriticalOverallCap  = 45.0
+)
+
+// ttftP95Score maps TTFT p95 ms to 0–100.
+// Target scales with p50 target (at least 10s so normal p95<=10s scores 100);
+// reaches 0 at/above the 60s severe cap.
+func ttftP95Score(p95Ms, targetMs, criticalMs float64) float64 {
+	if targetMs <= 0 {
+		targetMs = 2500
+	}
+	p95Target := targetMs * 4
+	if p95Target < 10000 {
+		p95Target = 10000
+	}
+	p95Critical := float64(channelMonitorV2TTFTP95CriticalMs)
+	if criticalMs > 0 && criticalMs*5 > p95Critical {
+		p95Critical = criticalMs * 5
+	}
+	if p95Critical <= p95Target {
+		p95Critical = p95Target * 2
+	}
+	if p95Ms <= p95Target {
+		return 100
+	}
+	if p95Ms >= p95Critical {
+		return 0
+	}
+	return 100 * (1 - (p95Ms-p95Target)/(p95Critical-p95Target))
 }
 
 // ttftP50Score maps TTFT p50 ms to 0–100.

@@ -79,6 +79,9 @@ func UserTraffic(recorder TrafficRecorder) gin.HandlerFunc {
 				e.GroupID = *key.GroupID
 			}
 			e.RequestID, _ = c.Request.Context().Value(ctxkey.RequestID).(string)
+			if crid, _ := c.Request.Context().Value(ctxkey.ClientRequestID).(string); crid != "" {
+				e.ClientRequestID = connectionMetadata(crid, 128)
+			}
 			recorder.RecordTraffic(e)
 		}
 		defer func() {

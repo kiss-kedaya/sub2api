@@ -21,6 +21,7 @@ type TrafficEvent struct {
 	APIKeyID           int64     `json:"api_key_id"`
 	GroupID            int64     `json:"group_id"`
 	RequestID          string    `json:"request_id"`
+	ClientRequestID    string    `json:"client_request_id,omitempty"`
 	Endpoint           string    `json:"endpoint"`
 	Method             string    `json:"method"`
 	StartedAt          time.Time `json:"started_at"`
@@ -48,7 +49,7 @@ func ValidateTrafficEvent(e TrafficEvent) error {
 		value string
 		limit int
 	}{
-		{e.RequestID, 64}, {e.Endpoint, 256}, {e.Method, 16}, {e.Outcome, 32},
+		{e.RequestID, 64}, {e.ClientRequestID, 128}, {e.Endpoint, 256}, {e.Method, 16}, {e.Outcome, 32},
 	} {
 		if !utf8.ValidString(field.value) || strings.ContainsRune(field.value, 0) || utf8.RuneCountInString(field.value) > field.limit {
 			return ErrInvalidTrafficEvent

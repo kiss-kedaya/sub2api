@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
+	"time"
 )
 
 // errOpenAIRequestNotSent marks a client that was already gone before the request
@@ -58,7 +59,11 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamWithHeaderCancel(clientCtx contex
 // Codex-specific token, ticket or cookie injection on their requests.
 func (s *OpenAIGatewayService) doOpenAIRequestWithHeaderCancel(clientCtx context.Context, request *http.Request, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	if clientCtx == nil || clientCtx.Done() == nil {
+		upstreamStart := time.Now()
 		resp, err := send(request)
+		if ginCtx := OpsGinContextFrom(request.Context()); ginCtx != nil {
+			SetOpsLatencyMs(ginCtx, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+		}
 		releaseUpstreamRequestPayload(request, resp)
 		return resp, err
 	}
@@ -85,7 +90,11 @@ func (s *OpenAIGatewayService) doOpenAIRequestWithHeaderCancel(clientCtx context
 		cancelUpstream()
 	})
 	upstreamReq := request.WithContext(upstreamCtx)
+	upstreamStart := time.Now()
 	resp, err := send(upstreamReq)
+	if ginCtx := OpsGinContextFrom(request.Context()); ginCtx != nil {
+		SetOpsLatencyMs(ginCtx, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+	}
 	releaseUpstreamRequestPayload(upstreamReq, resp)
 	releaseUpstreamRequestPayload(request, resp)
 	if !stopWatch() {

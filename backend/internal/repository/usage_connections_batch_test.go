@@ -425,7 +425,7 @@ func TestConnectionTraceBatch_SingleRecordIsOneAsyncCommitTransaction(t *testing
 	require.Equal(t, []driver.Value{
 		rec.TraceID, rec.StartedAt, rec.RequestID, rec.ClientRequestID, rec.UserID, rec.APIKeyID, rec.AccountID, rec.GroupID,
 		rec.Model, rec.Path, rec.ClientIP, rec.UserAgent, rec.Stream, string(detail), rec.Source, rec.Host,
-		"", rec.Method, "", "", rec.UpstreamStatus, rec.NetworkError,
+		"", rec.Method, "", rec.TLSVersion, rec.UpstreamStatus, rec.NetworkError,
 	}, stmts[2].Args)
 }
 
@@ -899,7 +899,7 @@ func TestTrafficEventBatch_RunsInAsyncCommitTransaction(t *testing.T) {
 	require.Contains(t, stmts[2].Query, "INSERT INTO user_traffic_events")
 	require.Contains(t, stmts[2].Query, "ON CONFLICT (event_id) DO NOTHING")
 	require.Contains(t, stmts[2].Query, "INSERT INTO user_traffic_hourly")
-	require.Len(t, stmts[2].Args, len(events)*15)
+	require.Len(t, stmts[2].Args, len(events)*16)
 }
 
 func TestTrafficEventBatch_SingleEventUsesTheSamePath(t *testing.T) {

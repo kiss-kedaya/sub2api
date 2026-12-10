@@ -1750,6 +1750,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 			patch.webSearchRequests = v
 			patch.hasWebSearchRequests = true
 		}
+		mergeAnthropicUsageIterationsFromMap(usageObj, patch)
 		return patch
 
 	case "message_delta":
@@ -1812,6 +1813,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 			patch.webSearchRequests = v
 			patch.hasWebSearchRequests = true
 		}
+		mergeAnthropicUsageIterationsFromMap(usageObj, patch)
 		return patch
 	}
 
@@ -2103,7 +2105,18 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 			usage.CacheCreation1hTokens = clampNonNegativeInt(*cc.Ephemeral1hInputTokens)
 		}
 	}
+	mergeAnthropicUsageIterations(gjson.GetBytes(body, "usage"), &usage)
 	clampNonNegativeClaudeUsage(&usage)
+	nonBillable := anthropicNonStreamingUpstreamError(body) || resp.StatusCode >= http.StatusBadRequest
+	if !nonBillable && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+		if deliveredOut := estimateAnthropicNonStreamOutputTokens(body); deliveredOut > 0 {
+			modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
+			clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+			if clamped > 0 {
+				usage.OutputTokens = clamped
+			}
+		}
+	}
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens
 	if usage.CacheReadInputTokens == 0 && response.Usage.CachedTokens > 0 {
@@ -2149,7 +2162,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, mappedModel, body)
 
-	return &anthropicNonStreamingResult{ClaudeUsage: &usage, nonBillableUpstreamError: anthropicNonStreamingUpstreamError(body)}, nil
+	return &anthropicNonStreamingResult{ClaudeUsage: &usage, nonBillableUpstreamError: nonBillable}, nil
 }
 
 // replaceModelInResponseBody 替换响应体中的model字段
@@ -2667,6 +2680,9 @@ func parseAnthropicSSEUsageFast(raw string) (*anthropicSSEUsage, bool) {
 				return false
 			}
 			u.ServerToolUse = stu
+		case "iterations":
+			nestedOK = false
+			return false
 		}
 		return true
 	})

@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -573,4 +574,282 @@ func anthropicClientGoneResult(account *Account, requestBody []byte, model, upst
 	}
 	logAnthropicIncompleteEstimate(accountID, result.RequestID, model, true, 0, 0, 0, split.Total, nil)
 	return result
+}
+
+// anthropicFastDeltaStartsTTFT reports whether a fast-path Anthropic
+// content_block_delta frame carries non-empty text, thinking, tool input JSON,
+// or compaction content suitable for stamping firstTokenMs.
+func anthropicFastDeltaStartsTTFT(deltaType, payloadRaw string) bool {
+	if payloadRaw == "" || payloadRaw == "null" || payloadRaw == `""` {
+		return false
+	}
+	switch deltaType {
+	case "text_delta", "thinking_delta", "input_json_delta", "compaction_delta":
+		return true
+	default:
+		return false
+	}
+}
+
+// anthropicSlowFrameStartsTTFT reports whether a slow-path Anthropic SSE data
+// JSON frame is a content_block_delta carrying non-empty output content.
+func anthropicSlowFrameStartsTTFT(trimmed string) bool {
+	if trimmed == "" || trimmed == "[DONE]" || !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	parsed := gjson.Parse(trimmed)
+	if parsed.Get("type").String() != "content_block_delta" {
+		return false
+	}
+	delta := parsed.Get("delta")
+	if !delta.Exists() || !delta.IsObject() {
+		return false
+	}
+	switch delta.Get("type").String() {
+	case "text_delta":
+		return delta.Get("text").String() != ""
+	case "thinking_delta":
+		return delta.Get("thinking").String() != ""
+	case "input_json_delta":
+		return delta.Get("partial_json").String() != ""
+	case "compaction_delta":
+		return delta.Get("content").String() != ""
+	default:
+		return false
+	}
+}
+
+// mergeAnthropicUsageIterations parses Anthropic Compaction API usage.iterations[]
+// and raises usage counters to max(current, sum(iterations)) so compaction turns
+// whose top-level output_tokens is 0 retain full billing accuracy.
+func mergeAnthropicUsageIterations(usageNode gjson.Result, usage *ClaudeUsage) {
+	if usage == nil || !usageNode.Exists() || !usageNode.IsObject() {
+		return
+	}
+	iterations := usageNode.Get("iterations")
+	if !iterations.Exists() || !iterations.IsArray() {
+		return
+	}
+	var sumIn, sumOut, sumCC, sumCR, sumCC5m, sumCC1h int
+	count := 0
+	iterations.ForEach(func(_, it gjson.Result) bool {
+		if !it.IsObject() {
+			return true
+		}
+		count++
+		sumIn += clampNonNegativeInt(int(it.Get("input_tokens").Int()))
+		sumOut += clampNonNegativeInt(int(it.Get("output_tokens").Int()))
+		itCC := clampNonNegativeInt(int(it.Get("cache_creation_input_tokens").Int()))
+		itCC5m := clampNonNegativeInt(int(it.Get("cache_creation.ephemeral_5m_input_tokens").Int()))
+		itCC1h := clampNonNegativeInt(int(it.Get("cache_creation.ephemeral_1h_input_tokens").Int()))
+		if itCC == 0 && (itCC5m > 0 || itCC1h > 0) {
+			itCC = itCC5m + itCC1h
+		}
+		sumCC += itCC
+		sumCC5m += itCC5m
+		sumCC1h += itCC1h
+		itCR := clampNonNegativeInt(int(it.Get("cache_read_input_tokens").Int()))
+		if itCR == 0 {
+			itCR = clampNonNegativeInt(int(it.Get("cached_tokens").Int()))
+		}
+		sumCR += itCR
+		return true
+	})
+	if count == 0 {
+		return
+	}
+	if sumIn > usage.InputTokens {
+		usage.InputTokens = sumIn
+	}
+	if sumOut > usage.OutputTokens {
+		usage.OutputTokens = sumOut
+	}
+	if sumCC > usage.CacheCreationInputTokens {
+		usage.CacheCreationInputTokens = sumCC
+	}
+	if sumCR > usage.CacheReadInputTokens {
+		usage.CacheReadInputTokens = sumCR
+	}
+	if sumCC5m > usage.CacheCreation5mTokens {
+		usage.CacheCreation5mTokens = sumCC5m
+	}
+	if sumCC1h > usage.CacheCreation1hTokens {
+		usage.CacheCreation1hTokens = sumCC1h
+	}
+}
+
+// mergeAnthropicUsageIterationsFromMap mirrors mergeAnthropicUsageIterations for
+// map-decoded Anthropic SSE usage objects.
+func mergeAnthropicUsageIterationsFromMap(usageObj map[string]any, patch *sseUsagePatch) {
+	if len(usageObj) == 0 || patch == nil {
+		return
+	}
+	rawIters, ok := usageObj["iterations"].([]any)
+	if !ok || len(rawIters) == 0 {
+		return
+	}
+	var sumIn, sumOut, sumCC, sumCR, sumCC5m, sumCC1h int
+	count := 0
+	for _, raw := range rawIters {
+		it, ok := raw.(map[string]any)
+		if !ok || len(it) == 0 {
+			continue
+		}
+		count++
+		if v, ok := parseSSEUsageInt(it["input_tokens"]); ok {
+			sumIn += clampNonNegativeInt(v)
+		}
+		if v, ok := parseSSEUsageInt(it["output_tokens"]); ok {
+			sumOut += clampNonNegativeInt(v)
+		}
+		itCC := 0
+		if v, ok := parseSSEUsageInt(it["cache_creation_input_tokens"]); ok {
+			itCC = clampNonNegativeInt(v)
+		}
+		var itCC5m, itCC1h int
+		if cc, ok := it["cache_creation"].(map[string]any); ok {
+			if v, ok := parseSSEUsageInt(cc["ephemeral_5m_input_tokens"]); ok {
+				itCC5m = clampNonNegativeInt(v)
+			}
+			if v, ok := parseSSEUsageInt(cc["ephemeral_1h_input_tokens"]); ok {
+				itCC1h = clampNonNegativeInt(v)
+			}
+		}
+		if itCC == 0 && (itCC5m > 0 || itCC1h > 0) {
+			itCC = itCC5m + itCC1h
+		}
+		sumCC += itCC
+		sumCC5m += itCC5m
+		sumCC1h += itCC1h
+		itCR := 0
+		if v, ok := parseSSEUsageInt(it["cache_read_input_tokens"]); ok {
+			itCR = clampNonNegativeInt(v)
+		}
+		if itCR == 0 {
+			if v, ok := parseSSEUsageInt(it["cached_tokens"]); ok {
+				itCR = clampNonNegativeInt(v)
+			}
+		}
+		sumCR += itCR
+	}
+	if count == 0 {
+		return
+	}
+	if sumIn > patch.inputTokens {
+		patch.inputTokens = sumIn
+		patch.hasInputTokens = true
+	}
+	if sumOut > patch.outputTokens {
+		patch.outputTokens = sumOut
+		patch.hasOutputTokens = true
+	}
+	if sumCC > patch.cacheCreationInputTokens {
+		patch.cacheCreationInputTokens = sumCC
+		patch.hasCacheCreationInput = true
+	}
+	if sumCR > patch.cacheReadInputTokens {
+		patch.cacheReadInputTokens = sumCR
+		patch.hasCacheReadInput = true
+	}
+	if sumCC5m > patch.cacheCreation5mTokens {
+		patch.cacheCreation5mTokens = sumCC5m
+		patch.hasCacheCreation5m = true
+	}
+	if sumCC1h > patch.cacheCreation1hTokens {
+		patch.cacheCreation1hTokens = sumCC1h
+		patch.hasCacheCreation1h = true
+	}
+}
+
+// estimateAnthropicNonStreamOutputTokens estimates output tokens from delivered
+// content blocks in a non-streaming Anthropic Messages JSON response when the
+// upstream erroneously reports output_tokens=0.
+func estimateAnthropicNonStreamOutputTokens(body []byte) int {
+	if len(body) == 0 {
+		return 0
+	}
+	content := gjson.GetBytes(body, "content")
+	if !content.Exists() || !content.IsArray() {
+		return 0
+	}
+	total := 0
+	content.ForEach(func(_, block gjson.Result) bool {
+		if !block.IsObject() {
+			return true
+		}
+		switch block.Get("type").String() {
+		case "text":
+			total += apicompat.EstimateTokensForTextFast(block.Get("text").String())
+		case "thinking":
+			total += apicompat.EstimateTokensForTextFast(block.Get("thinking").String())
+		case "compaction":
+			total += apicompat.EstimateTokensForTextFast(block.Get("content").String())
+		case "redacted_thinking":
+			if data := strings.TrimSpace(block.Get("data").String()); data != "" {
+				total += apicompat.EstimateEncryptedBlobTokens(len(data))
+			}
+		case "tool_use", "server_tool_use", "mcp_tool_use":
+			total += apicompat.EstimateTokensForTextFast(block.Get("name").String())
+			if inp := block.Get("input"); inp.Exists() && inp.Type != gjson.Null {
+				raw := strings.TrimSpace(inp.Raw)
+				if raw != "" && raw != "{}" && raw != "null" {
+					total += apicompat.EstimateTokensForTextFast(raw)
+				}
+			}
+		}
+		return true
+	})
+	return total
+}
+
+// fillDeliveredAnthropicOutputAndZeroInputUsage guards completed Anthropic
+// responses against two upstream reporting bugs:
+//  1. Upstream delivered non-whitespace text/thinking/tool output (e.g. Kimi
+//     pause_turn or DeepSeek/Anthropic relays) yet reported output_tokens=0.
+//  2. Upstream reported input_tokens=0 & cache=0 even though output_tokens>0
+//     or stop_reason=refusal occurred.
+func fillDeliveredAnthropicOutputAndZeroInputUsage(
+	usage *ClaudeUsage,
+	deliveredOutputTokens int,
+	requestBody []byte,
+	precomputedInputTokens int,
+	hasPrecomputed bool,
+	outputCap int,
+	models ...string,
+) (filledOutput, filledInput int) {
+	if usage == nil {
+		return 0, 0
+	}
+	if usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 && deliveredOutputTokens > 0 {
+		effectiveCap := outputCap
+		if effectiveCap <= 0 {
+			modelMax := resolveModelMaxOutputTokens(nil, nil, models...)
+			if modelMax <= 0 && len(requestBody) > 0 {
+				modelMax = resolveModelMaxOutputTokens(nil, nil, extractJSONModelFromBody(requestBody))
+			}
+			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, incompleteProtocolAnthropic), modelMax)
+		}
+		clamped, _ := clampIncompleteOutputTokens(deliveredOutputTokens, effectiveCap)
+		if clamped > 0 {
+			usage.OutputTokens = clamped
+			filledOutput = clamped
+		}
+	}
+	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 &&
+		(usage.OutputTokens > 0 || usage.ImageOutputTokens > 0 || usage.Refusal) {
+		total := precomputedInputTokens
+		if !hasPrecomputed || total <= 0 {
+			if len(requestBody) > 0 {
+				total = estimateRequestInputTokensForProtocol(requestBody, incompleteProtocolAnthropic, models...)
+			}
+		}
+		if total > 0 {
+			split := splitAnthropicIncompleteInput(total)
+			usage.InputTokens = split.Fresh
+			usage.CacheReadInputTokens = split.CacheRead
+			usage.CacheReadEstimated = true
+			filledInput = split.Total
+		}
+	}
+	return filledOutput, filledInput
 }

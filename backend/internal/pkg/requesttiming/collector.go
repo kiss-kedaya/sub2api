@@ -31,6 +31,7 @@ type Attempt struct {
 	EndMS           *float64            `json:"end_ms"`
 	Status          int                 `json:"status"`
 	Error           string              `json:"error,omitempty"`
+	TLSVersion      string              `json:"tls_version,omitempty"`
 	Reused          *bool               `json:"reused"`
 	RequestBytes    int64               `json:"request_bytes"`
 	ResponseBytes   int64               `json:"response_bytes"`
@@ -273,4 +274,56 @@ func (c *Collector) CurrentProgress() (downstreamBytes int64, requestWritten boo
 		}
 	}
 	return downstreamBytes, requestWritten
+}
+
+// ElapsedMs returns the elapsed milliseconds since the collector started.
+func (c *Collector) ElapsedMs() int64 {
+	if c == nil {
+		return 0
+	}
+	ms := time.Since(c.start).Milliseconds()
+	if ms < 0 {
+		return 0
+	}
+	return ms
+}
+
+// CurrentTransportError returns the latest non-cleanup transport error recorded
+// across upstream attempts, without finalizing the collector.
+func (c *Collector) CurrentTransportError() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.data.Attempts) - 1; i >= 0; i-- {
+		a := c.data.Attempts[i]
+		if a.CleanupCanceled {
+			continue
+		}
+		if a.Error != "" {
+			return a.Error
+		}
+	}
+	return ""
+}
+
+// LastAttemptUpstreamLatencyMs returns the header-wait (or attempt duration) in
+// milliseconds from the latest upstream attempt, if recorded.
+func (c *Collector) LastAttemptUpstreamLatencyMs() (int64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.data.Attempts) - 1; i >= 0; i-- {
+		a := c.data.Attempts[i]
+		if hdr, ok := a.Events["response_headers"]; ok && hdr >= a.StartMS {
+			return int64(hdr - a.StartMS), true
+		}
+		if a.EndMS != nil && *a.EndMS >= a.StartMS {
+			return int64(*a.EndMS - a.StartMS), true
+		}
+	}
+	return 0, false
 }
