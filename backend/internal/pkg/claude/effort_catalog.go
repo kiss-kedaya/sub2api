@@ -53,6 +53,11 @@ func IsSonnet55(model string) bool {
 	return normalizeEffortModelID(model) == "claude-sonnet-5-5"
 }
 
+// IsHaiku55 identifies the fixed Haiku 5.5 ID after provider/local suffix normalization.
+func IsHaiku55(model string) bool {
+	return normalizeEffortModelID(model) == "claude-haiku-5-5"
+}
+
 // IsFable52 identifies Fable 5.2 after provider/local suffix normalization.
 // 5.2 与 5.0/5.1 不同价（$8/$40 vs $10/$50），调用方必须在本系列匹配之前精确拦截，
 // 否则会落进 "fable-5" 前缀按旧价多收 25%。

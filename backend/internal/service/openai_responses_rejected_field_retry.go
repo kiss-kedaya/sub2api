@@ -483,6 +483,16 @@ func removeOpenAIResponsesRejectedReasoningContentAtIndex(body []byte, index int
 	if !item.IsObject() || strings.TrimSpace(item.Get("type").String()) != "reasoning" || !content.IsArray() || len(content.Array()) == 0 {
 		return nil, "", false, nil
 	}
+	// The upstream names one offending index per 400 response, but a replayed
+	// conversation on a custom BaseURL relay may carry more reasoning items
+	// than the bounded retry budget allows. Once the upstream explicitly
+	// rejects reasoning.content with maximum length 0, clear every applicable
+	// reasoning.content array together in a single retry.
+	if retryBody, changed, err := normalizeOpenAIResponsesReasoningContentReplay(body); err != nil {
+		return nil, "", false, fmt.Errorf("delete rejected reasoning content at input[%d]: %w", index, err)
+	} else if changed {
+		return retryBody, "indexed reasoning content maximum-length rejection", true, nil
+	}
 	retryBody, err := sjson.DeleteBytes(body, itemPath+".content")
 	if err != nil {
 		return nil, "", false, fmt.Errorf("delete rejected reasoning content at input[%d]: %w", index, err)

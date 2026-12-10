@@ -541,7 +541,39 @@ func TestOpenAIGatewayService_APIKeyStripsAllIndexedNamespacesBeforeFirstForward
 	require.False(t, gjson.GetBytes(upstream.bodies[0], "input.1.namespace").Exists())
 }
 
-func TestOpenAIGatewayServiceProactivelyStripsCrossProviderReasoningContent(t *testing.T) {
+func TestOpenAIGatewayServiceStripsReasoningContentForOfficialEndpoint(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.5","stream":false,"store":true,"input":[` +
+		`{"type":"message","role":"user","content":"one"},` +
+		`{"type":"message","role":"assistant","content":"two"},` +
+		`{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"call_1","output":"ok"},` +
+		`{"type":"message","role":"user","content":"five"},` +
+		`{"type":"reasoning","summary":[{"type":"summary_text","text":"keep"}],"content":[{"type":"reasoning_text","text":"remove"}]}` +
+		`]}`)
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"output":[],"usage":{"input_tokens":1,"output_tokens":1,"input_tokens_details":{"cached_tokens":0}}}`),
+	}}
+	account := newOpenAIRejectedFieldTestAccount()
+	account.Credentials["base_url"] = "https://api.openai.com/v1"
+
+	result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
+		context.Background(),
+		newOpenAIRejectedFieldTestContext(body),
+		account,
+		body,
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, upstream.bodies, 1, "reasoning content should be normalized before the first upstream request")
+	require.Equal(t, "reasoning", gjson.GetBytes(upstream.bodies[0], "input.5.type").String())
+	require.False(t, gjson.GetBytes(upstream.bodies[0], "input.5.content").Exists())
+	require.Equal(t, "keep", gjson.GetBytes(upstream.bodies[0], "input.5.summary.0.text").String())
+}
+
+// issue #9290：兼容上游只认 content[].reasoning_text，非官方 base_url 的
+// 非透传 Forward 链路必须原样转发回放的历史 reasoning content。
+func TestOpenAIGatewayServiceKeepsReasoningContentForCompatibleEndpoint(t *testing.T) {
 	body := []byte(`{"model":"gpt-5.5","stream":false,"store":true,"input":[` +
 		`{"type":"message","role":"user","content":"one"},` +
 		`{"type":"message","role":"assistant","content":"two"},` +
@@ -563,10 +595,44 @@ func TestOpenAIGatewayServiceProactivelyStripsCrossProviderReasoningContent(t *t
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.Len(t, upstream.bodies, 1, "reasoning content should be normalized before the first upstream request")
+	require.Len(t, upstream.bodies, 1)
 	require.Equal(t, "reasoning", gjson.GetBytes(upstream.bodies[0], "input.5.type").String())
-	require.False(t, gjson.GetBytes(upstream.bodies[0], "input.5.content").Exists())
+	require.Equal(t, "remove", gjson.GetBytes(upstream.bodies[0], "input.5.content.0.text").String())
 	require.Equal(t, "keep", gjson.GetBytes(upstream.bodies[0], "input.5.summary.0.text").String())
+}
+
+// 自定义 BaseURL 网关回放 7 条非空 reasoning.content 数组且上游显式返回
+// array_above_max_length (maximum length 0) 时，单次重试必须一次性清理全部
+// reasoning.content 数组，避免耗尽 6 次重试预算。
+func TestOpenAIGatewayServiceRecoversSevenReasoningContentItemsOnMaxZeroRejection(t *testing.T) {
+	var items []string
+	for i := 0; i < 7; i++ {
+		items = append(items, fmt.Sprintf(`{"type":"reasoning","summary":[{"type":"summary_text","text":"keep_%d"}],"content":[{"type":"reasoning_text","text":"remove_%d"}]}`, i, i))
+	}
+	items = append(items, `{"type":"message","role":"user","content":"continue"}`)
+	body := []byte(`{"model":"gpt-5.5","stream":false,"store":true,"input":[` + strings.Join(items, ",") + `]}`)
+
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		newOpenAIRejectedFieldTestResponse(http.StatusBadRequest, `{"error":{"code":"array_above_max_length","message":"Invalid 'input[0].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead.","param":"input[0].content","type":"invalid_request_error"}}`),
+		newOpenAIRejectedFieldTestResponse(http.StatusOK, `{"output":[],"usage":{"input_tokens":10,"output_tokens":2,"input_tokens_details":{"cached_tokens":0}}}`),
+	}}
+
+	result, err := newOpenAIRejectedFieldTestService(upstream).Forward(
+		context.Background(),
+		newOpenAIRejectedFieldTestContext(body),
+		newOpenAIRejectedFieldTestAccount(),
+		body,
+	)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, upstream.bodies, 2, "must recover all 7 reasoning items in a single retry within the 6-retry budget")
+	for i := 0; i < 7; i++ {
+		require.Equal(t, fmt.Sprintf("remove_%d", i), gjson.GetBytes(upstream.bodies[0], fmt.Sprintf("input.%d.content.0.text", i)).String(), "first attempt must keep compatible content intact")
+		require.False(t, gjson.GetBytes(upstream.bodies[1], fmt.Sprintf("input.%d.content", i)).Exists(), "retry must strip reasoning content at input[%d]", i)
+		require.Equal(t, fmt.Sprintf("keep_%d", i), gjson.GetBytes(upstream.bodies[1], fmt.Sprintf("input.%d.summary.0.text", i)).String())
+	}
+	require.Equal(t, "continue", gjson.GetBytes(upstream.bodies[1], "input.7.content").String())
 }
 
 func TestOpenAIGatewayService_OpenAIHTTPStripsInputNamespacesBeforeFirstForward(t *testing.T) {

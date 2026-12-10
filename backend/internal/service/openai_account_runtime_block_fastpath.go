@@ -441,12 +441,16 @@ func (s *OpenAIGatewayService) getOpenAIAccountModelTransientState() *openAIAcco
 }
 
 func canonicalOpenAIAccountSchedulingModel(account *Account, requestedModel string) string {
+	return canonicalOpenAIAccountSchedulingModelForRequest(account, requestedModel, false)
+}
+
+func canonicalOpenAIAccountSchedulingModelForRequest(account *Account, requestedModel string, requireCompact bool) string {
 	model := strings.TrimSpace(requestedModel)
 	if account == nil || model == "" {
 		return model
 	}
 	if account.IsOpenAI() {
-		return resolveOpenAIAccountUpstreamModelForRequest(account, model, false)
+		return resolveOpenAIAccountUpstreamModelForRequest(account, model, requireCompact)
 	}
 	if mapped := strings.TrimSpace(account.GetMappedModel(model)); mapped != "" {
 		return mapped

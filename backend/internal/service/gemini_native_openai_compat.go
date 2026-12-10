@@ -1846,6 +1846,13 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 		}
 		go func() {
 			defer close(events)
+			// Must run before close(events): LIFO; a send on a closed channel would panic.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					logSSEReaderPanic("service.gemini_messages_compat", "Gemini OpenAI compat", recovered)
+					_ = sendEvent(scanEvent{err: errGatewaySSEPanic})
+				}
+			}()
 			for scanner.Scan() {
 				if !sendEvent(scanEvent{line: scanner.Text()}) {
 					return
@@ -1893,6 +1900,17 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 	consume(parser.Finish())
 	if streamErr == nil {
 		streamErr = scanErr
+	}
+	if errors.Is(streamErr, errGatewaySSEPanic) {
+		result.PolicyRefusalBilled = policyFailure
+		result.IncompleteStream = !result.NonBillableUpstreamError
+		if !result.ClientDisconnect {
+			payload, _ := json.Marshal(map[string]any{"error": map[string]any{
+				"code": streamStatus, "status": googleapi.HTTPStatusToGoogleStatus(streamStatus), "message": streamMessage,
+			}, "usageMetadata": metadata})
+			_ = write(payload)
+		}
+		return result, meter.tokens(), hasFinalOutput, errGatewaySSEPanic
 	}
 	if ctx.Err() != nil {
 		result.ClientDisconnect = true

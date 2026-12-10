@@ -1893,6 +1893,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	nonBillableUpstreamError := false
 	incompleteStream := false
 	policyRefusalBilled := false
+	partialOnError := false
+	streamFinished := false
 	// clientGone: the client left after the upstream accepted the request. The upstream
 	// body is closed by the deferred close above, with no drain window, and the request
 	// is billed from what was observed plus the estimates (gemini_family_incomplete_usage.go).
@@ -1925,11 +1927,13 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID, observeGrounding)
 		popRelease()
 		if err != nil {
-			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err)) {
+			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err) && !streamRes.partialOnError) {
 				return nil, err
 			}
 			responseErr = err
-			balanceAborted = true
+			if streamRes.balanceAborted || isBalanceHoldTopUpError(err) {
+				balanceAborted = true
+			}
 		}
 		if streamRes != nil {
 			usage = streamRes.usage
@@ -1940,6 +1944,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			nonBillableUpstreamError = streamRes.nonBillableUpstreamError
 			incompleteStream = streamRes.incompleteStream
 			policyRefusalBilled = streamRes.policyRefusalBilled
+			partialOnError = streamRes.partialOnError
+			streamFinished = streamRes.finished
 		}
 	} else {
 		if useUpstreamStream {
@@ -2051,9 +2057,10 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	}
 
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	if clientGone || balanceAborted {
+	if clientGone || balanceAborted || (partialOnError && !streamFinished) {
 		// The model-name floor of one image only holds for a request that ran to the
-		// end; a client that left bills only the images it really received.
+		// end; a client that left or an upstream stream that broke before finishReason
+		// bills only the images it really received.
 		imageCount = observedGeminiImageOutputs(c)
 	}
 
@@ -3323,6 +3330,18 @@ type geminiNativeStreamResult struct {
 	incompleteStream         bool
 	policyRefusalBilled      bool
 	balanceAborted           bool
+	finished                 bool // 上游流中断前已收到 finishReason
+	partialOnError           bool // 上游读流中断（客户端仍在），已下发的正文与用量需照常记账
+}
+
+// geminiStreamErrorBillable 判断上游读流失败时是否已有可记账的产出。用于客户端仍在、
+// 但上游 RST / 代理或传输中断 / 读间隔超时的场景：正文与累计 usageMetadata 已下发给
+// 客户端，直接丢弃会让这次请求在用量记录里完全消失（对齐 Anthropic/OpenAI 链 #5148）。
+func geminiStreamErrorBillable(c *gin.Context, usage *ClaudeUsage, sawDataEvent bool) bool {
+	if !sawDataEvent {
+		return false
+	}
+	return usage.hasObservedTokens() || observedGeminiImageOutputs(c) > 0
 }
 
 func isGeminiInsufficientScope(headers http.Header, body []byte) bool {
@@ -3786,6 +3805,12 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				} else {
 					rawBytes = payloadBytes
 				}
+				if err != nil && !errors.Is(err, io.EOF) && !gjson.ValidBytes(rawBytes) {
+					// A data line cut short by a mid-stream read error carries incomplete
+					// JSON; drop it so gjson cannot parse partial counters over the last
+					// complete frame's usage or emit broken framing downstream.
+					break
+				}
 
 				isKeepaliveObj := !framer.IsErrorEvent() && isGeminiEmptyKeepalivePayload(rawBytes)
 				if isKeepaliveObj && framer.SuppressKeepalive() {
@@ -3868,7 +3893,29 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 			break
 		}
 		if err != nil {
-			return nil, normalizeNonClientCancelError(err)
+			readErr := normalizeNonClientCancelError(err)
+			if geminiStreamErrorBillable(c, usage, sawDataEvent) {
+				// 上游读流中断但正文与累计 usageMetadata 已下发给客户端：错误照旧返回，
+				// 同时带回已观测结果，由 handler 记账（对齐 Anthropic/OpenAI 链 #5148），
+				// 并完整保留 IncompleteStream / PolicyRefusalBilled 语义。
+				accountID := int64(0)
+				if account != nil {
+					accountID = account.ID
+				}
+				logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] Upstream stream ended early (account=%d), returning observed usage with the error: %v", accountID, readErr)
+				return &geminiNativeStreamResult{
+					usage:                    usage,
+					firstTokenMs:             firstTokenMs,
+					outputTokens:             meter.tokens(),
+					hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
+					nonBillableUpstreamError: nonBillableUpstreamError,
+					incompleteStream:         !nonBillableUpstreamError && !sawUpstreamTerminal,
+					policyRefusalBilled:      !nonBillableUpstreamError && best.Kind == geminiSignalPromptBlocked,
+					finished:                 sawFinishReason,
+					partialOnError:           true,
+				}, readErr
+			}
+			return nil, readErr
 		}
 	}
 
@@ -4072,6 +4119,9 @@ func isValidBase64(data string) bool {
 }
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
+	if !gjson.ValidBytes(data) {
+		return nil
+	}
 	usage := gjson.GetBytes(data, "usageMetadata")
 	if !usage.IsObject() {
 		return nil

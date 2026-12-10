@@ -180,6 +180,173 @@ func TestGetModelPricing_GLM52UsesOwnPrice(t *testing.T) {
 	require.InDelta(t, 0.26e-6, got.CacheReadPricePerToken, 1e-12)
 }
 
+// 回归:glm-5.4 必须命中自己的兜底价,不能被 strings.Contains("glm-5") 抢成 glm-5 价。
+// 历史 bug:兜底表缺 glm-5.4 条目,使用记录按 $1.00/$3.20 计费,比官方 $1.40/$4.40 少收约 29%/27%。
+func TestGetModelPricing_GLM54UsesOwnPrice(t *testing.T) {
+	svc := newTestBillingService()
+
+	got, err := svc.GetModelPricing("glm-5.4")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	// 官方 z.ai 口径:与 glm-5.1–5.3 同价(见 TestGetFallbackPricing_FamilyMatching)。
+	require.InDelta(t, 1.4e-6, got.InputPricePerToken, 1e-12)
+	require.InDelta(t, 4.4e-6, got.OutputPricePerToken, 1e-12)
+	require.InDelta(t, 0.26e-6, got.CacheReadPricePerToken, 1e-12)
+}
+
+// 回归:glm-5.3-flashx 必须命中自己的兜底价,不能被 strings.Contains("glm-5.3-flash") 抢成 flash 价。
+// 历史 bug:兜底表缺 glm-5.3-flashx 条目,使用记录按 $0.15/$0.50 计费,比官方 $0.37/$1.25 少收约 60%。
+func TestGetModelPricing_GLM53FlashXUsesOwnPrice(t *testing.T) {
+	svc := newTestBillingService()
+
+	got, err := svc.GetModelPricing("glm-5.3-flashx")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	// 官方 z.ai 口径:GLM-5.3-FlashX 列表价(见 TestGetFallbackPricing_FamilyMatching)。
+	require.InDelta(t, 0.37e-6, got.InputPricePerToken, 1e-12)
+	require.InDelta(t, 1.25e-6, got.OutputPricePerToken, 1e-12)
+	require.InDelta(t, 0.075e-6, got.CacheReadPricePerToken, 1e-12)
+}
+
+// 回归:6 个现网活跃模型在无目录价/无渠道价时必须命中精准兜底价，不得掉回低价或错误基线。
+func TestGetFallbackPricing_ActiveSixModels(t *testing.T) {
+	svc := newTestBillingService()
+
+	tests := []struct {
+		name              string
+		model             string
+		input             float64
+		output            float64
+		cacheRead         float64
+		cacheCreation     float64
+		cacheCreation1h   float64
+		supportsBreakdown bool
+		longCtxThreshold  int
+		longCtxInclusive  bool
+		longCtxInputMult  float64
+		longCtxOutputMult float64
+	}{
+		{
+			name:      "glm-5.4",
+			model:     "glm-5.4",
+			input:     1.4e-6,
+			output:    4.4e-6,
+			cacheRead: 0.26e-6,
+		},
+		{
+			name:      "glm-5.3-flashx",
+			model:     "glm-5.3-flashx",
+			input:     0.37e-6,
+			output:    1.25e-6,
+			cacheRead: 0.075e-6,
+		},
+		{
+			name:      "minimax-m3.1-flash",
+			model:     "minimax-m3.1-flash",
+			input:     0.15e-6,
+			output:    0.60e-6,
+			cacheRead: 0.015e-6,
+		},
+		{
+			name:      "MiniMax-M3.1-Flash mixed case",
+			model:     "MiniMax-M3.1-Flash",
+			input:     0.15e-6,
+			output:    0.60e-6,
+			cacheRead: 0.015e-6,
+		},
+		{
+			name:              "claude-haiku-5-5",
+			model:             "claude-haiku-5-5",
+			input:             0.1e-6,
+			output:            0.5e-6,
+			cacheRead:         0.01e-6,
+			cacheCreation:     0.125e-6,
+			cacheCreation1h:   0.2e-6,
+			supportsBreakdown: true,
+			longCtxThreshold:  100000,
+			longCtxInputMult:  5,
+			longCtxOutputMult: 5,
+		},
+		{
+			name:              "claude-haiku-5.5 dotted alias",
+			model:             "anthropic/claude-haiku-5.5",
+			input:             0.1e-6,
+			output:            0.5e-6,
+			cacheRead:         0.01e-6,
+			cacheCreation:     0.125e-6,
+			cacheCreation1h:   0.2e-6,
+			supportsBreakdown: true,
+			longCtxThreshold:  100000,
+			longCtxInputMult:  5,
+			longCtxOutputMult: 5,
+		},
+		{
+			name:              "grok-4.7",
+			model:             "grok-4.7",
+			input:             2e-6,
+			output:            6e-6,
+			cacheRead:         0.5e-6,
+			longCtxThreshold:  200000,
+			longCtxInclusive:  true,
+			longCtxInputMult:  2,
+			longCtxOutputMult: 2,
+		},
+		{
+			name:              "grok-4.7-build",
+			model:             "grok-4.7-build",
+			input:             2e-6,
+			output:            6e-6,
+			cacheRead:         0.5e-6,
+			longCtxThreshold:  200000,
+			longCtxInclusive:  true,
+			longCtxInputMult:  2,
+			longCtxOutputMult: 2,
+		},
+		{
+			name:              "grok-4.7-fast",
+			model:             "grok-4.7-fast",
+			input:             4e-6,
+			output:            12e-6,
+			cacheRead:         1e-6,
+			longCtxThreshold:  200000,
+			longCtxInclusive:  true,
+			longCtxInputMult:  1.5,
+			longCtxOutputMult: 1.5,
+		},
+		{
+			name:              "grok-4.7-build-fast",
+			model:             "grok-4.7-build-fast",
+			input:             4e-6,
+			output:            12e-6,
+			cacheRead:         1e-6,
+			longCtxThreshold:  200000,
+			longCtxInclusive:  true,
+			longCtxInputMult:  1.5,
+			longCtxOutputMult: 1.5,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := svc.GetModelPricingWithChannel(tc.model, nil)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.InDelta(t, tc.input, got.InputPricePerToken, 1e-12)
+			require.InDelta(t, tc.output, got.OutputPricePerToken, 1e-12)
+			require.InDelta(t, tc.cacheRead, got.CacheReadPricePerToken, 1e-12)
+			require.InDelta(t, tc.cacheCreation, got.CacheCreationPricePerToken, 1e-12)
+			require.InDelta(t, tc.cacheCreation1h, got.CacheCreation1hPrice, 1e-12)
+			require.Equal(t, tc.supportsBreakdown, got.SupportsCacheBreakdown)
+			require.Equal(t, tc.longCtxThreshold, got.LongContextInputThreshold)
+			require.Equal(t, tc.longCtxInclusive, got.LongContextThresholdInclusive)
+			require.InDelta(t, tc.longCtxInputMult, got.LongContextInputMultiplier, 1e-12)
+			require.InDelta(t, tc.longCtxOutputMult, got.LongContextOutputMultiplier, 1e-12)
+		})
+	}
+}
+
 func TestGetModelPricing_UnknownClaudeModelFallsBackToSonnet(t *testing.T) {
 	svc := newTestBillingService()
 
@@ -552,11 +719,32 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 
 		// ---- 智谱 GLM（z.ai USD 口径）----
 		{
+			name:              "glm 5.4 flagship",
+			model:             "glm-5.4",
+			expectedInput:     1.4e-6,
+			expectedOutput:    floatPtr(4.4e-6),
+			expectedCacheRead: floatPtr(0.26e-6),
+		},
+		{
+			name:              "glm 5.4 uppercase",
+			model:             "GLM-5.4",
+			expectedInput:     1.4e-6,
+			expectedOutput:    floatPtr(4.4e-6),
+			expectedCacheRead: floatPtr(0.26e-6),
+		},
+		{
 			name:              "glm 5.3 flagship",
 			model:             "glm-5.3",
 			expectedInput:     1.4e-6,
 			expectedOutput:    floatPtr(4.4e-6),
 			expectedCacheRead: floatPtr(0.26e-6),
+		},
+		{
+			name:              "glm 5.3 flashx",
+			model:             "glm-5.3-flashx",
+			expectedInput:     0.37e-6,
+			expectedOutput:    floatPtr(1.25e-6),
+			expectedCacheRead: floatPtr(0.075e-6),
 		},
 		{
 			name:              "glm 5.3 flash",
@@ -655,11 +843,32 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			expectedInput:  0.1e-6,
 			expectedOutput: floatPtr(0.1e-6),
 		},
-		// 关键：5.1 / 5.2 / 5.3 必须先于 5 匹配（避免被 glm-5 抢走）
+		// 关键：5.1 / 5.2 / 5.3 / 5.4 必须先于 5 匹配（避免被 glm-5 抢走）
+		{
+			name:              "glm 5.4 vs glm 5 ordering (verbatim 5.4)",
+			model:             "glm-5.4",
+			expectedInput:     1.4e-6, // = glm-5.4 价格（不是 glm-5 的 1e-6）
+			expectedOutput:    floatPtr(4.4e-6),
+			expectedCacheRead: floatPtr(0.26e-6),
+		},
 		{
 			name:              "glm 5.3-flash vs glm 5.3 ordering (verbatim 5.3-flash)",
 			model:             "glm-5.3-flash",
 			expectedInput:     0.15e-6, // = glm-5.3-flash 价格（不是 glm-5.3 的 1.4e-6，更不是 glm-5 的 1e-6）
+			expectedOutput:    floatPtr(0.5e-6),
+			expectedCacheRead: floatPtr(0.03e-6),
+		},
+		{
+			name:              "glm 5.3 flashx vs flash ordering",
+			model:             "GLM-5.3-FlashX",
+			expectedInput:     0.37e-6, // = glm-5.3-flashx 价格（不是 glm-5.3-flash 的 0.15e-6，更不是 glm-5 的 1e-6）
+			expectedOutput:    floatPtr(1.25e-6),
+			expectedCacheRead: floatPtr(0.075e-6),
+		},
+		{
+			name:              "glm 5.3 flash no space alias stays flash",
+			model:             "glm-5.3flash",
+			expectedInput:     0.15e-6, // 无空格别名仍解析为 glm-5.3-flash，不得被新分支抢走
 			expectedOutput:    floatPtr(0.5e-6),
 			expectedCacheRead: floatPtr(0.03e-6),
 		},
@@ -793,6 +1002,13 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			expectedInput:     0.80e-6,
 			expectedOutput:    floatPtr(3.10e-6),
 			expectedCacheRead: floatPtr(0.05e-6),
+		},
+		{
+			name:              "minimax m3.1-flash ordering before m3",
+			model:             "minimax-m3.1-flash",
+			expectedInput:     0.15e-6,
+			expectedOutput:    floatPtr(0.60e-6),
+			expectedCacheRead: floatPtr(0.015e-6),
 		},
 		{
 			name:              "minimax m3",
