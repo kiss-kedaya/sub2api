@@ -239,9 +239,12 @@ func (h *PaymentHandler) isSubsitePaymentScope(c *gin.Context) bool {
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		return true
 	}
-	if h != nil && h.paymentService != nil {
-		if subsiteSvc := h.paymentService.SubsiteService(); subsiteSvc != nil {
-			if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+	if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+		if subject.SubsiteID != nil && *subject.SubsiteID > 0 {
+			return true
+		}
+		if h != nil && h.paymentService != nil {
+			if subsiteSvc := h.paymentService.SubsiteService(); subsiteSvc != nil {
 				subID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID)
 				if err != nil || (subID != nil && *subID > 0) {
 					return true
@@ -441,18 +444,16 @@ func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
 		return
 	}
 	items := sanitizePaymentOrdersForResponse(orders)
-	if h.invoiceService != nil && len(items) > 0 && h.invoiceService.IsEnabled(c.Request.Context()) {
-		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); !ok || tenant == nil || !tenant.IsActive() {
-			orderIDs := make([]int64, 0, len(items))
-			for _, it := range items {
-				orderIDs = append(orderIDs, it.ID)
-			}
-			if invMap, invErr := h.invoiceService.GetActiveOrderInvoiceMap(c.Request.Context(), subject.UserID, orderIDs); invErr == nil && len(invMap) > 0 {
-				for i := range items {
-					if summary, exists := invMap[items[i].ID]; exists {
-						copied := summary
-						items[i].Invoice = &copied
-					}
+	if h.invoiceService != nil && len(items) > 0 && !h.isSubsitePaymentScope(c) && h.invoiceService.IsEnabled(c.Request.Context()) {
+		orderIDs := make([]int64, 0, len(items))
+		for _, it := range items {
+			orderIDs = append(orderIDs, it.ID)
+		}
+		if invMap, invErr := h.invoiceService.GetActiveOrderInvoiceMap(c.Request.Context(), subject.UserID, orderIDs); invErr == nil && len(invMap) > 0 {
+			for i := range items {
+				if summary, exists := invMap[items[i].ID]; exists {
+					copied := summary
+					items[i].Invoice = &copied
 				}
 			}
 		}

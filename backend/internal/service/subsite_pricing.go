@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/shopspring/decimal"
 )
 
@@ -282,6 +283,16 @@ func (s *SubsiteService) getCachedUserSubsiteIDOnly(userID int64) (*int64, bool)
 func (s *SubsiteService) GetUserSubsiteIDCached(ctx context.Context, userID int64) (*int64, error) {
 	if s == nil || s.repo == nil || userID <= 0 {
 		return nil, nil
+	}
+	// Inside an open Ent transaction, read directly via the tx so uncommitted bindings
+	// are visible and NEVER read/write the shared userSubsiteIDCache (prevents stale
+	// negative-cache hits and uncommitted cache pollution if the transaction rolls back).
+	if dbent.TxFromContext(ctx) != nil {
+		sid, err := s.repo.GetUserSubsiteID(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		return cloneInt64Pointer(sid), nil
 	}
 	if sid, hit := s.getCachedUserSubsiteIDOnly(userID); hit {
 		return sid, nil
@@ -2011,13 +2022,6 @@ func (s *SubsiteService) RecordRechargeRollup(ctx context.Context, userID int64,
 	defer cancel()
 
 	subsiteID := cloneInt64Pointer(orderSubsiteID)
-	if subsiteID == nil && userID > 0 {
-		var err error
-		subsiteID, err = s.GetUserSubsiteIDCached(rollupCtx, userID)
-		if err != nil || subsiteID == nil || *subsiteID <= 0 {
-			return
-		}
-	}
 	if subsiteID == nil || *subsiteID <= 0 {
 		return
 	}
@@ -2089,13 +2093,6 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 	}
 
 	subsiteID := cloneInt64Pointer(orderSubsiteID)
-	if subsiteID == nil {
-		var err error
-		subsiteID, err = s.GetUserSubsiteIDCached(ctx, userID)
-		if err != nil {
-			return 0, err
-		}
-	}
 	if subsiteID == nil || *subsiteID <= 0 {
 		return 0, nil
 	}
@@ -2199,13 +2196,6 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 	}
 	if atomicRepo, ok := s.repo.(subsiteCumulativeReversalRepository); ok {
 		subsiteID := cloneInt64Pointer(orderSubsiteID)
-		if subsiteID == nil {
-			var err error
-			subsiteID, err = s.GetUserSubsiteIDCached(ctx, userID)
-			if err != nil {
-				return 0, err
-			}
-		}
 		if subsiteID == nil || *subsiteID <= 0 {
 			return 0, nil
 		}
@@ -2255,29 +2245,124 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 	return s.ReverseCommissionForRefundOrder(ctx, userID, orderSubsiteID, orderID, remainingRatio, refundAmount, orderCreatedAt, refID, note)
 }
 
-// IsGroupAllowedForSubsiteUser enforces subsite group visibility & authorization
-// for users attributed to an active subsite. Owner-managed AllowedGroups cannot
-// bypass subsite_distributable=false or disabled subsite_group_configs (N-3/N-4).
-// Self-operated groups (group.SubsiteID != nil) are strictly isolated to users
-// of that exact subsite on an active matching subsite tenant context and never
-// fall back to wholesale subsite_group_configs.
-func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user *User, group *Group) bool {
-	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
-		if user == nil || user.SubsiteID == nil || *user.SubsiteID != *group.SubsiteID {
-			return false
+// GetSubsiteForUserProfile returns the cached subsite metadata (active, suspended, or closed)
+// and active primary domain (if any) for user profile / registration projection.
+// Uses a lightweight profile cache (GetSubsiteByID + GetPrimaryActiveDomain when active)
+// without loading group pricing snapshots or user group rate overrides.
+func (s *SubsiteService) GetSubsiteForUserProfile(ctx context.Context, subsiteID int64) (*Subsite, string, bool) {
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return nil, "", false
+	}
+	cacheKey := fmt.Sprintf("profile:%d", subsiteID)
+	curGen := s.tenantCacheGen.Load()
+	if s.tenantByIDCache != nil {
+		if cached, hit := s.tenantByIDCache.Get(cacheKey); hit {
+			if entry, ok := cached.(*cachedSubsiteProfileEntry); ok && entry != nil && entry.gen == curGen {
+				if !entry.found || entry.subsite == nil {
+					return nil, "", false
+				}
+				cp := *entry.subsite
+				return &cp, entry.domain, true
+			}
 		}
-		tenant, ok := SubsiteTenantFromContext(ctx)
-		if !ok || tenant == nil || !tenant.IsActive() || tenant.ID != *group.SubsiteID {
+	}
+
+	gen := s.tenantCacheGen.Load()
+	val, err, _ := s.sf.Do(fmt.Sprintf("%s:g%d", cacheKey, gen), func() (any, error) {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		sub, subErr := s.repo.GetSubsiteByID(sfCtx, subsiteID)
+		if subErr != nil {
+			if errors.Is(subErr, ErrSubsiteNotFound) {
+				entry := &cachedSubsiteProfileEntry{found: false, gen: gen}
+				if s.tenantByIDCache != nil && s.tenantCacheGen.Load() == gen {
+					s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+				}
+				return entry, nil
+			}
+			return nil, subErr
+		}
+		if sub == nil {
+			entry := &cachedSubsiteProfileEntry{found: false, gen: gen}
+			if s.tenantByIDCache != nil && s.tenantCacheGen.Load() == gen {
+				s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+			}
+			return entry, nil
+		}
+		domain := ""
+		if sub.Status == SubsiteStatusActive {
+			if primaryDomain, domErr := s.repo.GetPrimaryActiveDomain(sfCtx, subsiteID); domErr == nil {
+				domain = strings.TrimSpace(primaryDomain)
+			}
+		}
+		subCopy := *sub
+		entry := &cachedSubsiteProfileEntry{
+			found:   true,
+			subsite: &subCopy,
+			domain:  domain,
+			gen:     gen,
+		}
+		if s.tenantByIDCache != nil && s.tenantCacheGen.Load() == gen {
+			s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCachePositiveTTL)
+		}
+		return entry, nil
+	})
+	if err != nil {
+		return nil, "", false
+	}
+	entry, ok := val.(*cachedSubsiteProfileEntry)
+	if !ok || entry == nil || !entry.found || entry.subsite == nil {
+		return nil, "", false
+	}
+	cp := *entry.subsite
+	return &cp, entry.domain, true
+}
+
+// IsSelfOperatedGroupHostAllowed is the single shared host/tenant gate for self-operated
+// subsite groups (group.SubsiteID > 0):
+//   - On a subsite host (tenant != nil): strictly requires tenant.IsActive() && tenant.ID == groupSubsiteID
+//     (and userSubsiteID == groupSubsiteID) to preserve fail-closed cross-subsite isolation.
+//   - On the main host (tenant == nil): requires userSubsiteID == groupSubsiteID AND the subsite's
+//     current status is strictly active (suspended/closed subsites cannot run self-operated groups).
+func (s *SubsiteService) IsSelfOperatedGroupHostAllowed(ctx context.Context, userSubsiteID *int64, groupSubsiteID int64) bool {
+	if groupSubsiteID <= 0 || userSubsiteID == nil || *userSubsiteID != groupSubsiteID {
+		return false
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil {
+		if !tenant.IsActive() || tenant.ID != groupSubsiteID {
 			return false
 		}
 		if s == nil || s.repo == nil {
 			return true
 		}
-		snap, err := s.loadPricingSnapshot(ctx, *user.SubsiteID)
+		snap, err := s.loadPricingSnapshot(ctx, groupSubsiteID)
 		if err != nil || snap == nil || !snap.found || snap.subsite == nil {
 			return false
 		}
-		return snap.subsite.Status != SubsiteStatusClosed
+		return snap.subsite.Status == SubsiteStatusActive
+	}
+	// Main host (tenant == nil): fail closed unless the user's subsite is verified active.
+	if s == nil || s.repo == nil {
+		return false
+	}
+	snap, err := s.loadPricingSnapshot(ctx, groupSubsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		return false
+	}
+	return snap.subsite.Status == SubsiteStatusActive
+}
+
+// IsGroupAllowedForSubsiteUser enforces subsite group visibility & authorization
+// for users attributed to an active subsite. Owner-managed AllowedGroups cannot
+// bypass subsite_distributable=false or disabled subsite_group_configs (N-3/N-4).
+// Self-operated groups (group.SubsiteID != nil) use IsSelfOperatedGroupHostAllowed
+// and never fall back to wholesale subsite_group_configs.
+func (s *SubsiteService) IsGroupAllowedForSubsiteUser(ctx context.Context, user *User, group *Group) bool {
+	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
+		if user == nil {
+			return false
+		}
+		return s.IsSelfOperatedGroupHostAllowed(ctx, user.SubsiteID, *group.SubsiteID)
 	}
 	if group == nil {
 		return true

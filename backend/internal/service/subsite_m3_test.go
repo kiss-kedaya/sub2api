@@ -322,14 +322,20 @@ func TestSubsiteM3_AntiArbitrageAndRefundCommissionReversal(t *testing.T) {
 
 	// Zero-spend refund -> MUST NOT call ReverseCommissionForUserOrderAtomic (no phantom debt!)
 	repo.earnedSpread = decimal.Zero
-	rev, err := svc.ReverseCommissionForRefundOrder(ctx, 700, nil, 9001, 1.0, 100, time.Now().Add(-time.Hour), "refund-1", "test")
+	rev, err := svc.ReverseCommissionForRefundOrder(ctx, 700, &subSpreadOnly, 9001, 1.0, 100, time.Now().Add(-time.Hour), "refund-1", "test")
 	require.NoError(t, err)
 	require.Zero(t, rev)
 	require.Empty(t, repo.reverseCalls)
 
-	// Partial 50% refund when user earned $12 spread -> reverses $6 proportionally
+	// Main-site order (orderSubsiteID == nil) MUST NOT claw back subsite commission even when user belongs to a subsite.
 	repo.earnedSpread = decimal.NewFromInt(12)
-	rev, err = svc.ReverseCommissionForRefundOrder(ctx, 700, nil, 9002, 0.5, 50, time.Now().Add(-time.Hour), "refund-2", "partial")
+	rev, err = svc.ReverseCommissionForRefundOrder(ctx, 700, nil, 9003, 0.5, 50, time.Now().Add(-time.Hour), "refund-main", "pre-migration main order")
+	require.NoError(t, err)
+	require.Zero(t, rev)
+	require.Empty(t, repo.reverseCalls)
+
+	// Partial 50% refund on subsite order when user earned $12 spread -> reverses $6 proportionally
+	rev, err = svc.ReverseCommissionForRefundOrder(ctx, 700, &subSpreadOnly, 9002, 0.5, 50, time.Now().Add(-time.Hour), "refund-2", "partial")
 	require.NoError(t, err)
 	require.InDelta(t, 6.0, rev, 1e-9)
 	require.Len(t, repo.reverseCalls, 1)

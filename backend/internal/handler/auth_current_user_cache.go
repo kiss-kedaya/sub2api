@@ -82,3 +82,13 @@ func (c *authCurrentUserCache) put(userID int64, value *currentUserResponse) {
 	}
 	c.entries[userID] = authCurrentUserCacheEntry{value: value, expires: now.Add(authCurrentUserCacheTTL)}
 }
+
+// clear drops all cached /auth/me entries immediately (called when subsite state invalidates).
+func (c *authCurrentUserCache) clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.entries = nil
+	c.mu.Unlock()
+}

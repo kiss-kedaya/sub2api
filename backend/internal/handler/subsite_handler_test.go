@@ -843,6 +843,16 @@ func (r *stubSelfApplySubsiteRepo) CreateAuditLog(_ context.Context, _ *service.
 	return nil
 }
 
+func (r *stubSelfApplySubsiteRepo) GetUserSubsiteID(_ context.Context, userID int64) (*int64, error) {
+	if r != nil && r.userRepo != nil {
+		if u, ok := r.userRepo.users[userID]; ok && u != nil && u.SubsiteID != nil {
+			cp := *u.SubsiteID
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -939,16 +949,16 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 		require.NotContains(t, w.Body.String(), "SUBSITE")
 	}
 
-	// 4. Downstream subsite user (subsite_id != nil) sees blocked GET status and gets 403 on POST.
+	// 4. Downstream subsite user (subsite_id != nil) gets neutral 404 on both GET and POST (even on main host).
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/user/subsite-application", nil)
 	c.Set("auth_method", service.AuditAuthMethodJWT)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 20})
 	h.GetMyApplication(c)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"can_apply":false`)
-	require.Contains(t, w.Body.String(), `"block_reason":"subsite_downstream_user"`)
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), `"code":"NOT_FOUND"`)
+	require.NotContains(t, w.Body.String(), "SUBSITE")
 
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
@@ -957,8 +967,9 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	c.Set("auth_method", service.AuditAuthMethodJWT)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 20})
 	h.SubmitMyApplication(c)
-	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_DOWNSTREAM_USER_FORBIDDEN")
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), `"code":"NOT_FOUND"`)
+	require.NotContains(t, w.Body.String(), "SUBSITE")
 
 	// 5. Main-site JWT user GET & POST strips XSS, debits 188, and updates spendable_balance.
 	// First verify max_fee_amount guard rejects higher fee without debiting.

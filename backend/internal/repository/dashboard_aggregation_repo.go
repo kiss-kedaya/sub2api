@@ -2708,7 +2708,7 @@ const usageSubsiteHourlyUpsertSQL = `
 				COALESCE(SUM(COALESCE(ul.duration_ms, 0)), 0)::bigint AS total_duration_ms,
 				COUNT(ul.duration_ms)::bigint AS duration_count
 			FROM usage_logs ul
-			INNER JOIN users u ON u.id = ul.user_id AND u.subsite_id IS NOT NULL AND u.subsite_id > 0
+			INNER JOIN users u ON u.id = ul.user_id AND u.subsite_id IS NOT NULL AND u.subsite_id > 0 AND (u.subsite_bound_at IS NULL OR ul.created_at >= u.subsite_bound_at)
 			LEFT JOIN LATERAL (
 				SELECT scl.platform_cost
 				FROM subsite_commission_ledger scl

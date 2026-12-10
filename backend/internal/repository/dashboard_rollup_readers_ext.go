@@ -788,9 +788,14 @@ func (r *usageLogRepository) getExtendedModelStatsWithRollups(
 		if !ok || txAborted {
 			return nil
 		}
-		subsiteUserIDs, isEmpty, useList, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
+		subsiteUserIDs, isEmpty, useList, hasBoundAt, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
 		if err != nil {
 			return err
+		}
+		if hasBoundAt {
+			// Migrated users carry exact subsite_bound_at cutoffs that can split an
+			// hourly dimension bucket; fall back to raw usage_logs for exact filtering.
+			return nil
 		}
 		if useList && isEmpty {
 			result = []ModelStat{}
@@ -1078,9 +1083,12 @@ func (r *usageLogRepository) getUserBreakdownStatsWithRollups(
 			useSubsiteList bool
 		)
 		if isSubsite && dim.UserID == 0 {
-			ids, isEmpty, useList, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, *dim.UserSubsiteID)
+			ids, isEmpty, useList, hasBoundAt, err := snap.resolveSubsiteUsageUserIDsForRollupEdge(ctx, *dim.UserSubsiteID)
 			if err != nil {
 				return err
+			}
+			if hasBoundAt {
+				return nil
 			}
 			if useList {
 				if isEmpty {
@@ -1090,6 +1098,26 @@ func (r *usageLogRepository) getUserBreakdownStatsWithRollups(
 				}
 				subsiteUserIDs = ids
 				useSubsiteList = true
+			}
+		} else if isSubsite && dim.UserID > 0 {
+			boundAt, err := snap.subsiteUserBoundAt(ctx, *dim.UserSubsiteID, dim.UserID)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					result = []usagestats.UserBreakdownItem{}
+					covered = true
+					return nil
+				}
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
+			}
+			if boundAt.Valid && boundAt.Time.After(window.from) {
+				// User has a subsite_bound_at cutoff after rollup window start (including
+				// mid-hour bindings such as 08:30 inside [08:00, 09:00)); fall back to raw
+				// usage_logs so pre-binding usage is excluded without dropping post-binding
+				// requests in the binding hour.
+				return nil
 			}
 		}
 

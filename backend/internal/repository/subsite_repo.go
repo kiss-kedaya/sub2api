@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -110,19 +111,22 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 		return fmt.Errorf("check pending subsite application: %w", err)
 	}
 
+	mainSiteAffPolicy := subsite.EffectiveMainSiteAffPolicy()
+	subsite.MainSiteAffPolicy = mainSiteAffPolicy
+
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsites (
 			owner_user_id, status, site_name, site_subtitle, logo_url, contact_url, footer_text,
 			model_plaza_description, show_main_announcements, show_self_operated_monitor, usage_ranking_public_enabled, auto_approve_domains,
-			rebate_mode, invite_rebate_enabled, invite_rebate_rate_percent,
+			rebate_mode, main_site_aff_policy, invite_rebate_enabled, invite_rebate_rate_percent,
 			max_markup_ratio, commission_freeze_days, daily_transfer_limit, admin_note,
 			approved_at, approved_by
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		RETURNING id, created_at, updated_at`,
 		subsite.OwnerUserID, subsite.Status, subsite.SiteName, subsite.SiteSubtitle,
 		subsite.LogoURL, subsite.ContactURL, subsite.FooterText, subsite.ModelPlazaDescription,
 		subsite.ShowMainAnnouncements, subsite.ShowSelfOperatedMonitor, subsite.UsageRankingPublicEnabled, subsite.AutoApproveDomains,
-		subsite.RebateMode, inviteRebateEnabled, subsite.InviteRebateRatePercent,
+		subsite.RebateMode, mainSiteAffPolicy, inviteRebateEnabled, subsite.InviteRebateRatePercent,
 		subsite.MaxMarkupRatio, subsite.CommissionFreezeDays,
 		subsite.DailyTransferLimit, subsite.AdminNote, subsite.ApprovedAt, subsite.ApprovedBy,
 	).Scan(&subsite.ID, &subsite.CreatedAt, &subsite.UpdatedAt)
@@ -195,7 +199,11 @@ func clearUserSubsiteIDInTx(ctx context.Context, tx *sql.Tx, userID int64) (int6
 // after a backward database clock step. Unrelated subsites keep using their
 // historical rollups, and membership transactions never block on long-running
 // reporting rebuilds.
-func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx *sql.Tx, subsiteIDs []int64) error {
+type subsiteSQLExecutor interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx subsiteSQLExecutor, subsiteIDs []int64) error {
 	if tx == nil || len(subsiteIDs) == 0 {
 		return nil
 	}
@@ -524,7 +532,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 		&s.ID, &s.OwnerUserID, &s.OwnerEmail, &s.OwnerUsername, &s.Status,
 		&s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText,
 		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &s.UsageRankingPublicEnabled, &s.AutoApproveDomains,
-		&s.RebateMode, &inviteRebateEnabled, &inviteRebateRate, &s.MaxMarkupRatio, &s.CommissionFreezeDays, &s.DailyTransferLimit,
+		&s.RebateMode, &s.MainSiteAffPolicy, &inviteRebateEnabled, &inviteRebateRate, &s.MaxMarkupRatio, &s.CommissionFreezeDays, &s.DailyTransferLimit,
 		&groupAutoSyncRuleRaw,
 		&s.AdminNote, &approvedAt, &approvedBy, &suspendedAt, &closedAt,
 		&s.CreatedAt, &s.UpdatedAt,
@@ -540,6 +548,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 		_ = json.Unmarshal(groupAutoSyncRuleRaw, &parsedRule)
 	}
 	s.GroupAutoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(parsedRule)
+	s.MainSiteAffPolicy = s.EffectiveMainSiteAffPolicy()
 	s.InviteRebateEnabled = &inviteRebateEnabled
 	if inviteRebateRate.Valid {
 		v := inviteRebateRate.Float64
@@ -568,7 +577,7 @@ const subsiteSelectCols = `
 	SELECT s.id, s.owner_user_id, COALESCE(u.email, ''), COALESCE(u.username, ''), s.status,
 	       s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
-	       s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
+	       s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 	       s.max_markup_ratio::double precision, s.commission_freeze_days,
 	       s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
 	       s.admin_note,
@@ -661,7 +670,7 @@ func (r *subsiteRepository) UpdateSubsiteGroupAutoSyncRule(ctx context.Context, 
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
-		            s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
+		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
 		            s.admin_note,
@@ -788,6 +797,9 @@ func (r *subsiteRepository) UpdateSubsiteAdminConfig(ctx context.Context, id int
 	}
 	if input.RebateMode != nil {
 		add("rebate_mode", *input.RebateMode)
+	}
+	if input.MainSiteAffPolicy != nil {
+		add("main_site_aff_policy", *input.MainSiteAffPolicy)
 	}
 	if input.InviteRebateEnabled != nil {
 		add("invite_rebate_enabled", *input.InviteRebateEnabled)
@@ -3789,11 +3801,20 @@ func (r *subsiteRepository) UpsertUsageDailyDelta(ctx context.Context, delta ser
 }
 
 func (r *subsiteRepository) IncrementDailyNewUsers(ctx context.Context, subsiteID int64, day time.Time, delta int64) error {
-	if r == nil || r.db == nil || subsiteID <= 0 || delta == 0 {
+	if r == nil || subsiteID <= 0 || delta == 0 {
 		return nil
 	}
+	var exec subsiteSQLExecutor
+	if entTx := dbent.TxFromContext(ctx); entTx != nil {
+		exec = entTx
+	} else {
+		if r.db == nil {
+			return nil
+		}
+		exec = r.db
+	}
 	bucketDate := day.UTC().Format("2006-01-02")
-	_, err := r.db.ExecContext(ctx,
+	_, err := exec.ExecContext(ctx,
 		`INSERT INTO subsite_usage_daily (subsite_id, bucket_date, new_users, updated_at)
 		 VALUES ($1, $2::date, $3, NOW())
 		 ON CONFLICT (subsite_id, bucket_date) DO UPDATE SET
@@ -4001,7 +4022,13 @@ func (r *subsiteRepository) ListAllAuditLogs(ctx context.Context, filter service
 // --- Cross-table Scoped Helpers (M1–M4) ---
 
 func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, subsiteID int64) (bool, error) {
-	if r == nil || r.db == nil || userID <= 0 || subsiteID <= 0 {
+	if r == nil || userID <= 0 || subsiteID <= 0 {
+		return false, nil
+	}
+	if entTx := dbent.TxFromContext(ctx); entTx != nil {
+		return bindUserSubsiteIfEmptyExec(ctx, entTx, userID, subsiteID)
+	}
+	if r.db == nil {
 		return false, nil
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -4010,8 +4037,19 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	bound, err := bindUserSubsiteIfEmptyExec(ctx, tx, userID, subsiteID)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit bind user subsite tx: %w", err)
+	}
+	return bound, nil
+}
+
+func bindUserSubsiteIfEmptyExec(ctx context.Context, tx subsiteSQLExecutor, userID, subsiteID int64) (bool, error) {
 	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET subsite_id = $2, updated_at = NOW()
+		`UPDATE users SET subsite_id = $2, subsite_bound_at = COALESCE(subsite_bound_at, NOW()), updated_at = NOW()
 		  WHERE id = $1 AND subsite_id IS NULL AND deleted_at IS NULL`,
 		userID, subsiteID,
 	)
@@ -4024,23 +4062,43 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 			return false, fmt.Errorf("invalidate subsite usage rollups on bind: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit bind user subsite tx: %w", err)
-	}
 	return n > 0, nil
 }
 
 func (r *subsiteRepository) GetUserSubsiteID(ctx context.Context, userID int64) (*int64, error) {
-	if r == nil || r.db == nil || userID <= 0 {
+	if r == nil || userID <= 0 {
 		return nil, nil
 	}
 	var sid sql.NullInt64
-	err := r.db.QueryRowContext(ctx, `SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`, userID).Scan(&sid)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+	if entTx := dbent.TxFromContext(ctx); entTx != nil {
+		rows, err := entTx.QueryContext(ctx, `SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`, userID)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
 			return nil, nil
 		}
-		return nil, err
+		if err := rows.Scan(&sid); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	} else {
+		if r.db == nil {
+			return nil, nil
+		}
+		err := r.db.QueryRowContext(ctx, `SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`, userID).Scan(&sid)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
 	}
 	if !sid.Valid {
 		return nil, nil
@@ -6557,7 +6615,7 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
-		            s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
+		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
 		            s.admin_note,

@@ -522,8 +522,9 @@ func (s *APIKeyService) SubsiteService() *SubsiteService {
 
 // IsGroupAllowedForSubsiteAPIKey enforces runtime subsite group authorization
 // on gateway paths using cached subsite snapshots (zero extra PG round trips when warm).
-// Self-operated groups (group.SubsiteID != nil) are strictly isolated to API keys whose
-// user (and team, if set) AND active SubsiteTenantFromContext match *group.SubsiteID.
+// IsGroupAllowedForSubsiteAPIKey checks subsite visibility & authorization for an API key's group.
+// Self-operated groups (group.SubsiteID != nil) use the shared IsSelfOperatedGroupHostAllowed gate
+// (strict active host match on subsite domains; matching active subsite user on main host).
 func (s *APIKeyService) IsGroupAllowedForSubsiteAPIKey(ctx context.Context, apiKey *APIKey, group *Group) bool {
 	if group != nil && group.SubsiteID != nil && *group.SubsiteID > 0 {
 		if apiKey == nil || apiKey.User == nil {
@@ -538,17 +539,11 @@ func (s *APIKeyService) IsGroupAllowedForSubsiteAPIKey(ctx context.Context, apiK
 			cloned.SubsiteID = cloneInt64Pointer(apiKey.Team.SubsiteID)
 			checkUser = &cloned
 		}
-		if checkUser.SubsiteID == nil || *checkUser.SubsiteID != *group.SubsiteID {
-			return false
+		var subsiteSvc *SubsiteService
+		if s != nil {
+			subsiteSvc = s.subsiteService
 		}
-		tenant, ok := SubsiteTenantFromContext(ctx)
-		if !ok || tenant == nil || !tenant.IsActive() || tenant.ID != *group.SubsiteID {
-			return false
-		}
-		if s != nil && s.subsiteService != nil {
-			return s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, checkUser, group)
-		}
-		return true
+		return subsiteSvc.IsSelfOperatedGroupHostAllowed(ctx, checkUser.SubsiteID, *group.SubsiteID)
 	}
 	if group != nil && group.SubsiteOnly {
 		effectiveSubsiteID := apiKey.EffectiveSubsiteID()
@@ -1113,14 +1108,7 @@ func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group 
 		}
 	}
 	if group.SubsiteID != nil && *group.SubsiteID > 0 {
-		if user == nil || user.SubsiteID == nil || *user.SubsiteID != *group.SubsiteID {
-			return false
-		}
-		tenant, ok := SubsiteTenantFromContext(ctx)
-		if !ok || tenant == nil || !tenant.IsActive() || tenant.ID != *group.SubsiteID {
-			return false
-		}
-		if s.subsiteService != nil && !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, user, group) {
+		if !s.subsiteService.IsSelfOperatedGroupHostAllowed(ctx, user.SubsiteID, *group.SubsiteID) {
 			return false
 		}
 		if group.IsSubscriptionType() {
@@ -2110,11 +2098,7 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 		}
 		if s.canUserBindGroupInternal(user, &group, subscribedGroupIDs) {
 			if group.SubsiteID != nil && *group.SubsiteID > 0 {
-				if user.SubsiteID == nil || *user.SubsiteID != *group.SubsiteID {
-					continue
-				}
-				tenant, ok := SubsiteTenantFromContext(ctx)
-				if !ok || tenant == nil || !tenant.IsActive() || tenant.ID != *group.SubsiteID {
+				if !s.subsiteService.IsSelfOperatedGroupHostAllowed(ctx, user.SubsiteID, *group.SubsiteID) {
 					continue
 				}
 			}

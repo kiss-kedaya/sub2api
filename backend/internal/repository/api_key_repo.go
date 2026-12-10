@@ -1500,6 +1500,8 @@ func userEntityToService(u *dbent.User) *service.User {
 		TotalRecharged:                    u.TotalRecharged,
 		RPMLimit:                          u.RpmLimit,
 		SubsiteID:                         u.SubsiteID,
+		SubsiteBoundAt:                    u.SubsiteBoundAt,
+		SubsitePreMigrationBalance:        u.SubsitePreMigrationBalance,
 		BalanceDisabled:                   u.BalanceDisabled,
 		CreatedAt:                         u.CreatedAt,
 		UpdatedAt:                         u.UpdatedAt,

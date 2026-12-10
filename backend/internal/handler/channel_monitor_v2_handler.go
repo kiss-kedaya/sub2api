@@ -352,6 +352,14 @@ func (h *ChannelMonitorV2Handler) scopeFilterWithDisplayNames(c *gin.Context, fi
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		tid := tenant.ID
 		filter.SubsiteID = &tid
+	} else if subject.SubsiteID != nil && *subject.SubsiteID > 0 {
+		tid := *subject.SubsiteID
+		filter.SubsiteID = &tid
+	} else if h.subsiteService != nil {
+		if subID, subErr := h.subsiteService.GetUserSubsiteIDCached(ctx, subject.UserID); subErr == nil && subID != nil && *subID > 0 {
+			tid := *subID
+			filter.SubsiteID = &tid
+		}
 	}
 	extraPlatformSet := make(map[string]struct{})
 	selfOpAllowedCache := make(map[int64]bool)

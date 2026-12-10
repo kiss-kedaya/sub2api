@@ -63,6 +63,12 @@ type User struct {
 	// SubsiteID 用户注册归属分站 ID（NULL 为主站用户；一旦非空不可变）。
 	SubsiteID *int64
 
+	// SubsiteBoundAt 分站归属绑定时间（NULL 表示原始归属/无需截断；非空时分站用量统计仅计入此时间及之后记录）。
+	SubsiteBoundAt *time.Time
+
+	// SubsitePreMigrationBalance 迁入分站前受保护的主站存量余额上限（禁止分站长通过 Tier 2 作废清零）。
+	SubsitePreMigrationBalance float64
+
 	// BalanceDisabled 独立余额禁用开关：为 true 时用户仍可登录看账单/提工单，
 	// 但个人余额与赠金消费、购买订阅与余额划转全部拦截。
 	BalanceDisabled bool

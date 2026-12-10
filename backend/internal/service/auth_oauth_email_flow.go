@@ -295,11 +295,34 @@ func (s *AuthService) FinalizeOAuthEmailAccount(
 	}
 
 	s.updateOAuthSignupSource(ctx, user.ID, signupSource)
+	var autoBoundSubsite *Subsite
+	if user.SubsiteID == nil {
+		if sub, ok := s.resolveAutoBindSubsiteByAffiliateCode(ctx, affiliateCode); ok && sub != nil && sub.OwnerUserID != user.ID && s.subsiteService != nil {
+			if repo := s.subsiteService.Repository(); repo != nil {
+				bound, bindErr := repo.BindUserSubsiteIfEmpty(ctx, user.ID, sub.ID)
+				if bindErr != nil {
+					if dbent.TxFromContext(ctx) != nil {
+						return bindErr
+					}
+					slog.Warn("oauth email finalize: auto-bind subsite failed", "user_id", user.ID, "subsite_id", sub.ID, "error", bindErr)
+				} else if bound {
+					id := sub.ID
+					now := time.Now().UTC()
+					user.SubsiteID = &id
+					user.SubsiteBoundAt = &now
+					s.subsiteService.InvalidateUserSubsiteCache(user.ID)
+					autoBoundSubsite = sub
+				}
+			}
+		}
+	}
 	grantPlan := s.resolveSignupGrantPlan(ctx, signupSource)
-	s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+	if autoBoundSubsite == nil {
+		s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+	}
 	// snapshot user × platform quota（fail-open）
 	_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-	s.bindOAuthAffiliate(ctx, user, affiliateCode)
+	s.bindOAuthAffiliate(ctx, user, affiliateCode, autoBoundSubsite)
 	return nil
 }
 

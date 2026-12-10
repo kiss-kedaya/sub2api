@@ -25,19 +25,19 @@ func TestSubsiteRepoClawback_PreviewAndOwnership(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("cross-tenant or admin user returns ErrSubsiteUserNotMember", func(t *testing.T) {
-		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text\s+FROM users`).
+		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users`).
 			WithArgs(int64(202)).
-			WillReturnRows(sqlmock.NewRows([]string{"email", "username", "role", "status", "balance_disabled", "subsite_id", "balance"}).
-				AddRow("other@sub99.test", "other", "user", "active", false, int64(99), "50.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"email", "username", "role", "status", "balance_disabled", "subsite_id", "balance", "pre_mig"}).
+				AddRow("other@sub99.test", "other", "user", "active", false, int64(99), "50.00000000", "0.00000000"))
 
 		got, err := repo.GetSubsiteUserClawbackPreview(ctx, 7, 10, 202)
 		require.Nil(t, got)
 		require.ErrorIs(t, err, service.ErrSubsiteUserNotMember)
 
-		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text\s+FROM users`).
+		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users`).
 			WithArgs(int64(203)).
-			WillReturnRows(sqlmock.NewRows([]string{"email", "username", "role", "status", "balance_disabled", "subsite_id", "balance"}).
-				AddRow("admin@sub7.test", "adm", "admin", "active", false, int64(7), "50.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"email", "username", "role", "status", "balance_disabled", "subsite_id", "balance", "pre_mig"}).
+				AddRow("admin@sub7.test", "adm", "admin", "active", false, int64(7), "50.00000000", "0.00000000"))
 
 		got, err = repo.GetSubsiteUserClawbackPreview(ctx, 7, 10, 203)
 		require.Nil(t, got)
@@ -46,10 +46,10 @@ func TestSubsiteRepoClawback_PreviewAndOwnership(t *testing.T) {
 	})
 
 	t.Run("owned customer computes two-tier preview without subtracting frozen_balance", func(t *testing.T) {
-		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text\s+FROM users`).
+		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users`).
 			WithArgs(int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"email", "username", "role", "status", "balance_disabled", "subsite_id", "balance"}).
-				AddRow("alice@sub7.test", "alice", "user", "active", true, int64(7), "60.00000000"))
+			WillReturnRows(sqlmock.NewRows([]string{"email", "username", "role", "status", "balance_disabled", "subsite_id", "balance", "pre_mig"}).
+				AddRow("alice@sub7.test", "alice", "user", "active", true, int64(7), "60.00000000", "0.00000000"))
 		mock.ExpectQuery(`SELECT balance::text\s+FROM subsite_bonus_wallets`).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("25.50000000"))
@@ -283,11 +283,11 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("5.00000000"))
-		mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(int64(10), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role"}).
-				AddRow(int64(10), "100.00000000", nil, "user").
-				AddRow(int64(101), "50.00000000", int64(7), "user"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role", "pre_mig"}).
+				AddRow(int64(10), "100.00000000", nil, "user", "0.00000000").
+				AddRow(int64(101), "50.00000000", int64(7), "user", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
 			WithArgs(int64(7), "k-bal-1").
 			WillReturnError(sql.ErrNoRows)
@@ -358,11 +358,11 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("5.00000000"))
-		mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(int64(10), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role"}).
-				AddRow(int64(10), "100.00000000", nil, "user").
-				AddRow(int64(101), "100.00000000", int64(7), "user"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role", "pre_mig"}).
+				AddRow(int64(10), "100.00000000", nil, "user", "0.00000000").
+				AddRow(int64(101), "100.00000000", int64(7), "user", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
 			WithArgs(int64(7), "k-split-1").
 			WillReturnError(sql.ErrNoRows)
@@ -427,11 +427,11 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("50.00000000"))
-		mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(int64(10), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role"}).
-				AddRow(int64(10), "10.00000000", nil, "user").
-				AddRow(int64(101), "66.50000000", int64(7), "user"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role", "pre_mig"}).
+				AddRow(int64(10), "10.00000000", nil, "user", "0.00000000").
+				AddRow(int64(101), "66.50000000", int64(7), "user", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
 			WithArgs(int64(7), "k-forfeit-only").
 			WillReturnError(sql.ErrNoRows)
@@ -491,11 +491,11 @@ func TestSubsiteRepoClawback_BalanceAtomic_ReplayReturnsCurrentTargetSpendableBa
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-	mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+	mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 		WithArgs(int64(10), int64(101)).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role"}).
-			AddRow(int64(10), "210.00000000", nil, "user").
-			AddRow(int64(101), "135.00000000", int64(7), "user"))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role", "pre_mig"}).
+			AddRow(int64(10), "210.00000000", nil, "user", "0.00000000").
+			AddRow(int64(101), "135.00000000", int64(7), "user", "0.00000000"))
 	mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
 		WithArgs(int64(7), "k-bal-1").
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -548,11 +548,11 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("2.00000000"))
-		mock.ExpectQuery(`SELECT id, balance::text, status, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, balance::text, status, subsite_id, role, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(int64(10), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "status", "subsite_id", "role"}).
-				AddRow(int64(10), "50.00000000", "active", nil, "user").
-				AddRow(int64(101), "30.00000000", "active", int64(7), "user"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "status", "subsite_id", "role", "pre_mig"}).
+				AddRow(int64(10), "50.00000000", "active", nil, "user", "0.00000000").
+				AddRow(int64(101), "30.00000000", "active", int64(7), "user", "0.00000000"))
 		// Dedicated disable-reclaim idempotency lookup
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_disable_reclaims`)).
 			WithArgs(int64(7), "k-dis-1").
@@ -642,11 +642,11 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
 		// Account has since been re-enabled to active by owner!
-		mock.ExpectQuery(`SELECT id, balance::text, status, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, balance::text, status, subsite_id, role, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(int64(10), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "status", "subsite_id", "role"}).
-				AddRow(int64(10), "58.00000000", "active", nil, "user").
-				AddRow(int64(101), "0.00000000", "active", int64(7), "user"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "status", "subsite_id", "role", "pre_mig"}).
+				AddRow(int64(10), "58.00000000", "active", nil, "user", "0.00000000").
+				AddRow(int64(101), "0.00000000", "active", int64(7), "user", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_disable_reclaims`)).
 			WithArgs(int64(7), "k-dis-1").
 			WillReturnRows(sqlmock.NewRows([]string{
@@ -692,11 +692,11 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
-		mock.ExpectQuery(`SELECT id, balance::text, status, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+		mock.ExpectQuery(`SELECT id, balance::text, status, subsite_id, role, COALESCE\(subsite_pre_migration_balance, 0\)::text\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
 			WithArgs(int64(10), int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "status", "subsite_id", "role"}).
-				AddRow(int64(10), "50.00000000", "active", nil, "user").
-				AddRow(int64(101), "10.00000000", "active", int64(7), "user"))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "status", "subsite_id", "role", "pre_mig"}).
+				AddRow(int64(10), "50.00000000", "active", nil, "user", "0.00000000").
+				AddRow(int64(101), "10.00000000", "active", int64(7), "user", "0.00000000"))
 		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_disable_reclaims`)).
 			WithArgs(int64(7), "k-zero-1").
 			WillReturnError(sql.ErrNoRows)

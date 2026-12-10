@@ -60,6 +60,7 @@ type adminSubsiteItemDTO struct {
 	FooterText              string                  `json:"footer_text,omitempty"`
 	ModelPlazaDescription   string                  `json:"model_plaza_description,omitempty"`
 	RebateMode              string                  `json:"rebate_mode"`
+	MainSiteAffPolicy       string                  `json:"main_site_aff_policy"`
 	MaxMarkupRatio          float64                 `json:"max_markup_ratio"`
 	CommissionFreezeDays    int                     `json:"commission_freeze_days"`
 	DailyTransferLimit      float64                 `json:"daily_transfer_limit"`
@@ -203,6 +204,7 @@ func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView,
 		FooterText:              v.Subsite.FooterText,
 		ModelPlazaDescription:   v.Subsite.ModelPlazaDescription,
 		RebateMode:              v.Subsite.RebateMode,
+		MainSiteAffPolicy:       v.Subsite.EffectiveMainSiteAffPolicy(),
 		MaxMarkupRatio:          v.Subsite.MaxMarkupRatio,
 		CommissionFreezeDays:    v.Subsite.CommissionFreezeDays,
 		DailyTransferLimit:      v.Subsite.DailyTransferLimit,
@@ -428,6 +430,7 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		SiteName             string   `json:"site_name" binding:"required"`
 		InitialDomain        string   `json:"initial_domain"`
 		RebateMode           string   `json:"rebate_mode"`
+		MainSiteAffPolicy    string   `json:"main_site_aff_policy"`
 		MaxMarkupRatio       float64  `json:"max_markup_ratio"`
 		CommissionFreezeDays *int     `json:"commission_freeze_days"`
 		DailyTransferLimit   *float64 `json:"daily_transfer_limit"`
@@ -443,6 +446,7 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		SiteName:             req.SiteName,
 		InitialDomain:        req.InitialDomain,
 		RebateMode:           req.RebateMode,
+		MainSiteAffPolicy:    req.MainSiteAffPolicy,
 		MaxMarkupRatio:       req.MaxMarkupRatio,
 		CommissionFreezeDays: req.CommissionFreezeDays,
 		DailyTransferLimit:   req.DailyTransferLimit,
@@ -593,6 +597,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 	var req struct {
 		SiteName             *string  `json:"site_name"`
 		RebateMode           *string  `json:"rebate_mode"`
+		MainSiteAffPolicy    *string  `json:"main_site_aff_policy"`
 		MaxMarkupRatio       *float64 `json:"max_markup_ratio"`
 		CommissionFreezeDays *int     `json:"commission_freeze_days"`
 		DailyTransferLimit   *float64 `json:"daily_transfer_limit"`
@@ -606,6 +611,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 	updated, err := h.consoleSvc.SubsiteService().AdminUpdateSubsiteConfig(c.Request.Context(), id, service.SubsiteAdminConfigUpdateInput{
 		SiteName:             req.SiteName,
 		RebateMode:           req.RebateMode,
+		MainSiteAffPolicy:    req.MainSiteAffPolicy,
 		MaxMarkupRatio:       req.MaxMarkupRatio,
 		CommissionFreezeDays: req.CommissionFreezeDays,
 		DailyTransferLimit:   req.DailyTransferLimit,
@@ -617,6 +623,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 	}
 	auditDetail := map[string]any{
 		"rebate_mode":            req.RebateMode,
+		"main_site_aff_policy":   req.MainSiteAffPolicy,
 		"max_markup_ratio":       req.MaxMarkupRatio,
 		"commission_freeze_days": req.CommissionFreezeDays,
 		"daily_transfer_limit":   req.DailyTransferLimit,

@@ -310,6 +310,18 @@ func (s *SettingService) GetFrontendURLWithError(ctx context.Context) (string, e
 	return "", readErr
 }
 
+// GetAPIBaseURL returns the configured platform API base URL (empty if unset or unreadable).
+func (s *SettingService) GetAPIBaseURL(ctx context.Context) string {
+	if s == nil || s.settingRepo == nil {
+		return ""
+	}
+	val, err := s.settingRepo.GetValue(ctx, SettingKeyAPIBaseURL)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
 // GetPublicSettings 获取公开设置（无需登录）
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
 	pub, _, err := s.GetPublicSettingsWithMeta(ctx)

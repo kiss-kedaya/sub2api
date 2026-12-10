@@ -190,6 +190,16 @@ func SubsiteID(v int64) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldSubsiteID, v))
 }
 
+// SubsiteBoundAt applies equality check predicate on the "subsite_bound_at" field. It's identical to SubsiteBoundAtEQ.
+func SubsiteBoundAt(v time.Time) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldSubsiteBoundAt, v))
+}
+
+// SubsitePreMigrationBalance applies equality check predicate on the "subsite_pre_migration_balance" field. It's identical to SubsitePreMigrationBalanceEQ.
+func SubsitePreMigrationBalance(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldSubsitePreMigrationBalance, v))
+}
+
 // BalanceDisabled applies equality check predicate on the "balance_disabled" field. It's identical to BalanceDisabledEQ.
 func BalanceDisabled(v bool) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldBalanceDisabled, v))
@@ -1473,6 +1483,96 @@ func SubsiteIDIsNil() predicate.User {
 // SubsiteIDNotNil applies the NotNil predicate on the "subsite_id" field.
 func SubsiteIDNotNil() predicate.User {
 	return predicate.User(sql.FieldNotNull(FieldSubsiteID))
+}
+
+// SubsiteBoundAtEQ applies the EQ predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtEQ(v time.Time) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldSubsiteBoundAt, v))
+}
+
+// SubsiteBoundAtNEQ applies the NEQ predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtNEQ(v time.Time) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldSubsiteBoundAt, v))
+}
+
+// SubsiteBoundAtIn applies the In predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtIn(vs ...time.Time) predicate.User {
+	return predicate.User(sql.FieldIn(FieldSubsiteBoundAt, vs...))
+}
+
+// SubsiteBoundAtNotIn applies the NotIn predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtNotIn(vs ...time.Time) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldSubsiteBoundAt, vs...))
+}
+
+// SubsiteBoundAtGT applies the GT predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtGT(v time.Time) predicate.User {
+	return predicate.User(sql.FieldGT(FieldSubsiteBoundAt, v))
+}
+
+// SubsiteBoundAtGTE applies the GTE predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtGTE(v time.Time) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldSubsiteBoundAt, v))
+}
+
+// SubsiteBoundAtLT applies the LT predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtLT(v time.Time) predicate.User {
+	return predicate.User(sql.FieldLT(FieldSubsiteBoundAt, v))
+}
+
+// SubsiteBoundAtLTE applies the LTE predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtLTE(v time.Time) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldSubsiteBoundAt, v))
+}
+
+// SubsiteBoundAtIsNil applies the IsNil predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtIsNil() predicate.User {
+	return predicate.User(sql.FieldIsNull(FieldSubsiteBoundAt))
+}
+
+// SubsiteBoundAtNotNil applies the NotNil predicate on the "subsite_bound_at" field.
+func SubsiteBoundAtNotNil() predicate.User {
+	return predicate.User(sql.FieldNotNull(FieldSubsiteBoundAt))
+}
+
+// SubsitePreMigrationBalanceEQ applies the EQ predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldSubsitePreMigrationBalance, v))
+}
+
+// SubsitePreMigrationBalanceNEQ applies the NEQ predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceNEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldSubsitePreMigrationBalance, v))
+}
+
+// SubsitePreMigrationBalanceIn applies the In predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldIn(FieldSubsitePreMigrationBalance, vs...))
+}
+
+// SubsitePreMigrationBalanceNotIn applies the NotIn predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceNotIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldSubsitePreMigrationBalance, vs...))
+}
+
+// SubsitePreMigrationBalanceGT applies the GT predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceGT(v float64) predicate.User {
+	return predicate.User(sql.FieldGT(FieldSubsitePreMigrationBalance, v))
+}
+
+// SubsitePreMigrationBalanceGTE applies the GTE predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceGTE(v float64) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldSubsitePreMigrationBalance, v))
+}
+
+// SubsitePreMigrationBalanceLT applies the LT predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceLT(v float64) predicate.User {
+	return predicate.User(sql.FieldLT(FieldSubsitePreMigrationBalance, v))
+}
+
+// SubsitePreMigrationBalanceLTE applies the LTE predicate on the "subsite_pre_migration_balance" field.
+func SubsitePreMigrationBalanceLTE(v float64) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldSubsitePreMigrationBalance, v))
 }
 
 // BalanceDisabledEQ applies the EQ predicate on the "balance_disabled" field.
