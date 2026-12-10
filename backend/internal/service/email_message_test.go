@@ -84,6 +84,34 @@ func TestBuildSMTPMessageProducesStandardsCompliantMIME(t *testing.T) {
 	require.ErrorIs(t, err, io.EOF)
 }
 
+func TestBuildSMTPMessagePlainTextPreservesAnchorDestinations(t *testing.T) {
+	config := &SMTPConfig{
+		Host:     "smtp.example.com",
+		From:     "reply@example.com",
+		FromName: "Sub2API",
+	}
+	body := `<html><body><p>Balance is low.</p><p><a href="https://example.com/unsub?token=AbC&amp;type=balance">Unsubscribe from optional balance alerts</a></p><p><a href="https://example.com/direct">https://example.com/direct</a></p></body></html>`
+
+	message, err := buildSMTPMessage(config, "user@example.net", "Balance Alert", body)
+	require.NoError(t, err)
+
+	parsed, err := mail.ReadMessage(bytes.NewReader(message.data))
+	require.NoError(t, err)
+	_, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
+	require.NoError(t, err)
+
+	mr := multipart.NewReader(parsed.Body, params["boundary"])
+	plainPart, err := mr.NextRawPart()
+	require.NoError(t, err)
+	plainBytes, err := io.ReadAll(quotedprintable.NewReader(plainPart))
+	require.NoError(t, err)
+	plain := string(plainBytes)
+
+	require.Contains(t, plain, "Unsubscribe from optional balance alerts (https://example.com/unsub?token=AbC&type=balance)")
+	// Bare-URL anchors must not duplicate the destination.
+	require.Equal(t, 1, strings.Count(plain, "https://example.com/direct"))
+}
+
 func TestBuildSMTPMessagePreventsHeaderInjection(t *testing.T) {
 	config := &SMTPConfig{
 		Host:     "smtp.example.com",

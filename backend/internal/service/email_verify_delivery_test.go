@@ -49,7 +49,18 @@ func (c *inMemoryVerifyEmailCache) GetVerificationCode(_ context.Context, email 
 	return &cp, nil
 }
 
-func (c *inMemoryVerifyEmailCache) SetVerificationCode(_ context.Context, email string, data *VerificationCodeData, _ time.Duration) error {
+func allowPrivateSMTPForTest(t *testing.T) {
+	t.Helper()
+	prev := smtpAllowPrivateTargets.Swap(true)
+	t.Cleanup(func() {
+		smtpAllowPrivateTargets.Store(prev)
+	})
+}
+
+func (c *inMemoryVerifyEmailCache) SetVerificationCode(ctx context.Context, email string, data *VerificationCodeData, _ time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cp := *data
@@ -58,10 +69,49 @@ func (c *inMemoryVerifyEmailCache) SetVerificationCode(_ context.Context, email 
 	return nil
 }
 
-func (c *inMemoryVerifyEmailCache) DeleteVerificationCode(_ context.Context, email string) error {
+func (c *inMemoryVerifyEmailCache) DeleteVerificationCode(ctx context.Context, email string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.verifyCodes, email)
+	return nil
+}
+
+func (c *inMemoryVerifyEmailCache) AppendVerificationCodeTriedRelay(ctx context.Context, email, expectedCode, relayID string, maxTracked int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur, ok := c.verifyCodes[email]
+	if !ok || cur == nil || cur.Code != expectedCode {
+		return nil
+	}
+	updated := appendTriedRelayID(cur.TriedRelayIDs, relayID)
+	if maxTracked > 0 && len(updated) > maxTracked {
+		updated = updated[len(updated)-maxTracked:]
+	}
+	cur.TriedRelayIDs = updated
+	return nil
+}
+
+func (c *inMemoryVerifyEmailCache) AppendPasswordResetTokenTriedRelay(ctx context.Context, email, expectedToken, relayID string, maxTracked int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur, ok := c.resetTokens[email]
+	if !ok || cur == nil || cur.Token != expectedToken {
+		return nil
+	}
+	updated := appendTriedRelayID(cur.TriedRelayIDs, relayID)
+	if maxTracked > 0 && len(updated) > maxTracked {
+		updated = updated[len(updated)-maxTracked:]
+	}
+	cur.TriedRelayIDs = updated
 	return nil
 }
 
@@ -231,6 +281,7 @@ func TestEmailService_SendVerifyCode_RotatesRelaysOnResend(t *testing.T) {
 }
 
 func TestEmailService_SendVerifyCode_TwoSamePrioritySMTPRelaysRotateOnResend(t *testing.T) {
+	allowPrivateSMTPForTest(t)
 	srvA, portA := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
 	srvB, portB := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
 
@@ -266,6 +317,7 @@ func TestEmailService_SendVerifyCode_TwoSamePrioritySMTPRelaysRotateOnResend(t *
 }
 
 func TestEmailService_SendVerifyCode_RollbackOnDefinitiveFailureAndPreserveOnAmbiguous(t *testing.T) {
+	allowPrivateSMTPForTest(t)
 	t.Run("definitive failure on initial send deletes cache so user can retry immediately", func(t *testing.T) {
 		failSrv, failPort := startProgrammableSMTPServer(t, "", "451 temporary failure", "")
 		repo := &countingSMTPSettingRepo{values: map[string]string{
@@ -433,4 +485,68 @@ func TestAuthService_SendVerifyCodeAsync_FailsFastWhenEmailNotConfiguredWithoutE
 
 	_, errFresh := authSvc.SendVerifyCodeAsync(context.Background(), "fresh@example.com")
 	require.ErrorIs(t, errFresh, ErrEmailNotConfigured)
+}
+
+func TestEmailService_TriedRelayHistory_NeverResurrectsConsumedCredentialsAndPreservesAttempts(t *testing.T) {
+	cache := newInMemoryVerifyEmailCache()
+	svc := NewEmailService(&countingSMTPSettingRepo{}, cache)
+
+	// 1. Consumed verification code must NOT be recreated by late relay-history recording.
+	const email = "race@example.com"
+	require.NoError(t, cache.SetVerificationCode(context.Background(), email, &VerificationCodeData{
+		Code:      "654321",
+		Attempts:  2,
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(15 * time.Minute),
+	}, 15*time.Minute))
+	// Recording while active preserves Attempts and appends relay ID.
+	svc.recordVerificationCodeDeliveredRelay(context.Background(), email, "654321", "cf-kedaya")
+	active, err := cache.GetVerificationCode(context.Background(), email)
+	require.NoError(t, err)
+	require.Equal(t, 2, active.Attempts, "relay history update must preserve Attempts")
+	require.Equal(t, []string{"cf-kedaya"}, active.TriedRelayIDs)
+
+	// Once consumed/deleted, a late relay-history write must NOT recreate the code.
+	require.NoError(t, cache.DeleteVerificationCode(context.Background(), email))
+	svc.recordVerificationCodeDeliveredRelay(context.Background(), email, "654321", "mail2-new")
+	_, err = cache.GetVerificationCode(context.Background(), email)
+	require.Error(t, err, "consumed verification code must never be resurrected")
+
+	// 2. Consumed password reset token must NOT be recreated either.
+	const resetEmail = "reset-race@example.com"
+	require.NoError(t, cache.SetPasswordResetToken(context.Background(), resetEmail, &PasswordResetTokenData{
+		Token:     "tok-abc",
+		CreatedAt: time.Now(),
+	}, 30*time.Minute))
+	require.NoError(t, cache.DeletePasswordResetToken(context.Background(), resetEmail))
+	svc.recordPasswordResetTokenDeliveredRelay(context.Background(), resetEmail, "tok-abc", "cf-kedaya")
+	_, err = cache.GetPasswordResetToken(context.Background(), resetEmail)
+	require.Error(t, err, "consumed password reset token must never be resurrected")
+}
+
+func TestEmailService_RollbackUsesDetachedContextAndRetainsFullPoolHistory(t *testing.T) {
+	cache := newInMemoryVerifyEmailCache()
+	svc := NewEmailService(&countingSMTPSettingRepo{}, cache)
+
+	const email = "ctx-canceled@example.com"
+	require.NoError(t, cache.SetVerificationCode(context.Background(), email, &VerificationCodeData{
+		Code:      "111222",
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(15 * time.Minute),
+	}, 15*time.Minute))
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.rollbackVerificationCodeOnSendFailure(canceledCtx, email, nil, errors.New("smtp failed"))
+	_, err := cache.GetVerificationCode(context.Background(), email)
+	require.Error(t, err, "rollback must still delete failed code even when caller ctx is canceled")
+
+	// Full supported pool size (20 additional relays + Primary SMTP = 21) must be retained without dropping relay-1.
+	var tried []string
+	for i := 0; i < maxSMTPRelaysCount+1; i++ {
+		tried = appendTriedRelayID(tried, "relay-"+strconv.Itoa(i))
+	}
+	require.Len(t, tried, maxSMTPRelaysCount+1)
+	require.Equal(t, "relay-0", tried[0])
+	require.Equal(t, "relay-"+strconv.Itoa(maxSMTPRelaysCount), tried[len(tried)-1])
 }

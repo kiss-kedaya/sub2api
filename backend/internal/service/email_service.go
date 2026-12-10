@@ -79,7 +79,21 @@ type PasswordResetTokenData struct {
 	TriedRelayIDs []string `json:"tried_relay_ids,omitempty"`
 }
 
-const maxTrackedTriedRelays = 8
+// maxTrackedTriedRelays covers the full supported relay pool (20 additional
+// relays plus Primary SMTP) so resends exhaust all untried relays before wrapping.
+const (
+	maxTrackedTriedRelays    = maxSMTPRelaysCount + 1
+	emailCacheCleanupTimeout = 5 * time.Second
+)
+
+// triedRelayHistoryUpdater is optionally implemented by caches that can
+// atomically record a delivered relay ID on an active credential entry ONLY
+// while the stored credential still matches (preserving Attempts and TTL, and
+// never recreating a deleted/consumed entry).
+type triedRelayHistoryUpdater interface {
+	AppendVerificationCodeTriedRelay(ctx context.Context, email, expectedCode, relayID string, maxTracked int) error
+	AppendPasswordResetTokenTriedRelay(ctx context.Context, email, expectedToken, relayID string, maxTracked int) error
+}
 
 func appendTriedRelayID(existing []string, relayID string) []string {
 	norm := strings.ToLower(strings.TrimSpace(relayID))
@@ -105,29 +119,43 @@ func (s *EmailService) rollbackVerificationCodeOnSendFailure(ctx context.Context
 	if s == nil || s.cache == nil || sendErr == nil || isAmbiguousSMTPSubmissionError(sendErr) {
 		return
 	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+	defer cancel()
 	if existing != nil {
 		if remaining := time.Until(existing.ExpiresAt); remaining > 0 {
-			_ = s.cache.SetVerificationCode(ctx, cacheKey, existing, remaining)
+			_ = s.cache.SetVerificationCode(cleanupCtx, cacheKey, existing, remaining)
 			return
 		}
 	}
-	_ = s.cache.DeleteVerificationCode(ctx, cacheKey)
+	_ = s.cache.DeleteVerificationCode(cleanupCtx, cacheKey)
 }
 
 func (s *EmailService) recordVerificationCodeDeliveredRelay(ctx context.Context, cacheKey, expectedCode, deliveredRelayID string) {
-	if s == nil || s.cache == nil || strings.TrimSpace(deliveredRelayID) == "" {
+	normRelay := strings.ToLower(strings.TrimSpace(deliveredRelayID))
+	if s == nil || s.cache == nil || expectedCode == "" || normRelay == "" {
 		return
 	}
-	cur, err := s.cache.GetVerificationCode(ctx, cacheKey)
-	if err != nil || cur == nil || cur.Code != expectedCode {
+	updater, ok := s.cache.(triedRelayHistoryUpdater)
+	if !ok {
 		return
 	}
-	remaining := time.Until(cur.ExpiresAt)
-	if remaining <= 0 {
+	updateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+	defer cancel()
+	_ = updater.AppendVerificationCodeTriedRelay(updateCtx, cacheKey, expectedCode, normRelay, maxTrackedTriedRelays)
+}
+
+func (s *EmailService) recordPasswordResetTokenDeliveredRelay(ctx context.Context, email, expectedToken, deliveredRelayID string) {
+	normRelay := strings.ToLower(strings.TrimSpace(deliveredRelayID))
+	if s == nil || s.cache == nil || expectedToken == "" || normRelay == "" {
 		return
 	}
-	cur.TriedRelayIDs = appendTriedRelayID(cur.TriedRelayIDs, deliveredRelayID)
-	_ = s.cache.SetVerificationCode(ctx, cacheKey, cur, remaining)
+	updater, ok := s.cache.(triedRelayHistoryUpdater)
+	if !ok {
+		return
+	}
+	updateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+	defer cancel()
+	_ = updater.AppendPasswordResetTokenTriedRelay(updateCtx, email, expectedToken, normRelay, maxTrackedTriedRelays)
 }
 
 const (
@@ -1111,19 +1139,13 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 		},
 	}); err != nil {
 		if needSaveToken && !isAmbiguousSMTPSubmissionError(err) {
-			_ = s.cache.DeletePasswordResetToken(ctx, email)
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+			_ = s.cache.DeletePasswordResetToken(cleanupCtx, email)
+			cancel()
 		}
 		return fmt.Errorf("send email: %w", err)
 	}
-	if deliveredRelayID != "" {
-		if cur, getErr := s.cache.GetPasswordResetToken(ctx, email); getErr == nil && cur != nil && cur.Token == token {
-			remaining := passwordResetTokenTTL - time.Since(cur.CreatedAt)
-			if remaining > 0 {
-				cur.TriedRelayIDs = appendTriedRelayID(cur.TriedRelayIDs, deliveredRelayID)
-				_ = s.cache.SetPasswordResetToken(ctx, email, cur, remaining)
-			}
-		}
-	}
+	s.recordPasswordResetTokenDeliveredRelay(ctx, email, token, deliveredRelayID)
 
 	return nil
 }

@@ -222,6 +222,79 @@ func (c *emailCache) ConsumeVerificationCode(ctx context.Context, email, code st
 	return int(result[0]), int(result[1]), nil
 }
 
+// appendTriedRelayScript atomically appends a delivered relay ID to the stored
+// credential JSON ONLY when the key still exists and the stored credential
+// matches the expected value. It preserves Attempts and remaining TTL and never
+// recreates a consumed/expired entry.
+var appendTriedRelayScript = redis.NewScript(`
+local key = KEYS[1]
+local field = ARGV[1]
+local expected = ARGV[2]
+local relayID = ARGV[3]
+local maxTracked = tonumber(ARGV[4]) or 21
+if expected == '' or relayID == '' then
+  return 0
+end
+local raw = redis.call('GET', key)
+if not raw then
+  return 0
+end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' then
+  return 0
+end
+if tostring(data[field] or '') ~= expected then
+  return 0
+end
+local existing = data['tried_relay_ids']
+local out = {}
+if type(existing) == 'table' then
+  for _, v in ipairs(existing) do
+    local s = string.lower(tostring(v or ''))
+    if s ~= '' and s ~= relayID then
+      table.insert(out, s)
+    end
+  end
+end
+table.insert(out, relayID)
+while #out > maxTracked do
+  table.remove(out, 1)
+end
+data['tried_relay_ids'] = out
+local ttl = redis.call('PTTL', key)
+if ttl == -2 or ttl == 0 then
+  return 0
+end
+if ttl > 0 then
+  redis.call('SET', key, cjson.encode(data), 'PX', ttl)
+else
+  redis.call('SET', key, cjson.encode(data))
+end
+return 1
+`)
+
+func (c *emailCache) AppendVerificationCodeTriedRelay(ctx context.Context, email, expectedCode, relayID string, maxTracked int) error {
+	normRelay := strings.ToLower(strings.TrimSpace(relayID))
+	if c == nil || c.rdb == nil || expectedCode == "" || normRelay == "" {
+		return nil
+	}
+	if maxTracked <= 0 {
+		maxTracked = 21
+	}
+	return appendTriedRelayScript.Run(ctx, c.rdb, []string{verifyCodeKey(email)}, "Code", expectedCode, normRelay, maxTracked).Err()
+}
+
+func (c *emailCache) AppendPasswordResetTokenTriedRelay(ctx context.Context, email, expectedToken, relayID string, maxTracked int) error {
+	normRelay := strings.ToLower(strings.TrimSpace(relayID))
+	if c == nil || c.rdb == nil || expectedToken == "" || normRelay == "" {
+		return nil
+	}
+	if maxTracked <= 0 {
+		maxTracked = 21
+	}
+	return appendTriedRelayScript.Run(ctx, c.rdb, []string{passwordResetKey(email)}, "Token", expectedToken, normRelay, maxTracked).Err()
+}
+
 // acquireEmailGuardScript atomically checks and acquires per-recipient cooldown,
 // per-event cap, and global non-transactional daily cap across instances.
 var acquireEmailGuardScript = redis.NewScript(`

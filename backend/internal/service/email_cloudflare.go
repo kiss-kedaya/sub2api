@@ -659,13 +659,17 @@ func htmlToPlainText(raw string) string {
 	inTag := false
 	skipTag := ""
 	tagBuf := strings.Builder{}
+	inAnchor := false
+	anchorHref := ""
+	anchorText := strings.Builder{}
 	for i := 0; i < len(trimmed); i++ {
 		ch := trimmed[i]
 		if inTag {
 			if ch == '>' {
 				inTag = false
-				tag := strings.ToLower(strings.TrimSpace(tagBuf.String()))
+				rawTag := strings.TrimSpace(tagBuf.String())
 				tagBuf.Reset()
+				tag := strings.ToLower(rawTag)
 				tagName := tag
 				if idx := strings.IndexAny(tagName, " \t\r\n/"); idx >= 0 {
 					if strings.HasPrefix(tagName, "/") {
@@ -675,6 +679,24 @@ func htmlToPlainText(raw string) string {
 						}
 						if skipTag != "" && closing == skipTag {
 							skipTag = ""
+							continue
+						}
+						if skipTag == "" && closing == "a" && inAnchor {
+							if anchorHref != "" {
+								visible := strings.TrimSpace(html.UnescapeString(anchorText.String()))
+								if !strings.Contains(strings.ToLower(visible), strings.ToLower(anchorHref)) {
+									if visible != "" {
+										_, _ = b.WriteString(" (")
+										_, _ = b.WriteString(html.EscapeString(anchorHref))
+										_ = b.WriteByte(')')
+									} else {
+										_, _ = b.WriteString(html.EscapeString(anchorHref))
+									}
+								}
+							}
+							inAnchor = false
+							anchorHref = ""
+							anchorText.Reset()
 							continue
 						}
 						if skipTag == "" && isHTMLBlockBreakTag(closing) {
@@ -692,6 +714,10 @@ func htmlToPlainText(raw string) string {
 					skipTag = tagName
 				case "br", "hr":
 					_ = b.WriteByte('\n')
+				case "a":
+					inAnchor = true
+					anchorHref = extractSafeHTMLAnchorHref(rawTag)
+					anchorText.Reset()
 				}
 			} else {
 				_ = tagBuf.WriteByte(ch)
@@ -707,6 +733,9 @@ func htmlToPlainText(raw string) string {
 			continue
 		}
 		_ = b.WriteByte(ch)
+		if inAnchor {
+			_ = anchorText.WriteByte(ch)
+		}
 	}
 
 	unescaped := html.UnescapeString(b.String())
@@ -734,5 +763,60 @@ func isHTMLBlockBreakTag(tag string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// extractSafeHTMLAnchorHref extracts an http/https/mailto href destination from
+// an opening <a> tag (preserving original URL casing and unescaping HTML entities).
+func extractSafeHTMLAnchorHref(rawTag string) string {
+	lower := strings.ToLower(rawTag)
+	searchFrom := 0
+	for {
+		rel := strings.Index(lower[searchFrom:], "href")
+		if rel < 0 {
+			return ""
+		}
+		idx := searchFrom + rel
+		// Require whitespace before attribute name (avoid matching data-href, etc.).
+		if idx == 0 || !strings.ContainsRune(" \t\r\n", rune(lower[idx-1])) {
+			searchFrom = idx + 4
+			continue
+		}
+		pos := idx + 4
+		for pos < len(rawTag) && strings.ContainsRune(" \t\r\n", rune(rawTag[pos])) {
+			pos++
+		}
+		if pos >= len(rawTag) || rawTag[pos] != '=' {
+			searchFrom = pos
+			continue
+		}
+		pos++
+		for pos < len(rawTag) && strings.ContainsRune(" \t\r\n", rune(rawTag[pos])) {
+			pos++
+		}
+		if pos >= len(rawTag) {
+			return ""
+		}
+		var rawVal string
+		if quote := rawTag[pos]; quote == '"' || quote == '\'' {
+			end := strings.IndexByte(rawTag[pos+1:], quote)
+			if end < 0 {
+				return ""
+			}
+			rawVal = rawTag[pos+1 : pos+1+end]
+		} else {
+			end := strings.IndexAny(rawTag[pos:], " \t\r\n>")
+			if end < 0 {
+				rawVal = rawTag[pos:]
+			} else {
+				rawVal = rawTag[pos : pos+end]
+			}
+		}
+		href := strings.TrimSpace(html.UnescapeString(rawVal))
+		hrefLower := strings.ToLower(href)
+		if strings.HasPrefix(hrefLower, "https://") || strings.HasPrefix(hrefLower, "http://") || strings.HasPrefix(hrefLower, "mailto:") {
+			return href
+		}
+		return ""
 	}
 }
