@@ -15,8 +15,8 @@ describe('doc_url sanitization', () => {
     expect(sidebarSource).toMatch(/import\s*\{[^}]*\bresolveDocsUrl\b[^}]*\}\s*from\s*'@\/utils\/docsUrl'/)
   })
 
-  it('AppSidebar resolves its configured docs URL', () => {
-    expect(sidebarSource).toContain('resolveDocsUrl(appStore.docUrl)')
+  it('AppSidebar resolves its configured docs URL via effectiveDocUrl', () => {
+    expect(sidebarSource).toContain('resolveDocsUrl(appStore.effectiveDocUrl ?? appStore.docUrl)')
   })
 
   it('HomeView imports sanitizeUrl', () => {
@@ -24,7 +24,7 @@ describe('doc_url sanitization', () => {
   })
 
   it('HomeView resolves configured docs without hiding the internal fallback', () => {
-    expect(homeViewSource).toContain('resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl')
+    expect(homeViewSource).toContain('resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl')
   })
 
   it('KeyUsageView imports sanitizeUrl', () => {
@@ -32,6 +32,6 @@ describe('doc_url sanitization', () => {
   })
 
   it('KeyUsageView resolves configured docs without hiding the internal fallback', () => {
-    expect(keyUsageViewSource).toContain('resolveDocsUrl(appStore.cachedPublicSettings?.doc_url || appStore.docUrl')
+    expect(keyUsageViewSource).toContain('resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl')
   })
 })

@@ -200,6 +200,7 @@ const currentDocument = computed<LoginAgreementDocument | null>(() => {
 
 const updatedAt = computed(() => {
   if (isAdminComplianceDocument.value) return ''
+  if (!isHostSubsite.value && isSubsiteUser.value) return LEGAL_UPDATED_AT
   return settings.value?.login_agreement_updated_at || LEGAL_UPDATED_AT
 })
 

@@ -1105,6 +1105,14 @@ function normalizeEndpointOrigin(raw: string): string {
 const isHostSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
 const isSubsite = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
 const hideCcsImport = computed(() => appStore.cachedPublicSettings?.hide_ccs_import_button === true)
+const endpointOrigin = computed(() =>
+  normalizeEndpointOrigin(
+    resolveEffectiveApiBaseUrl(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, {
+      isHostSubsite: isHostSubsite.value,
+      subsiteDomain: appStore.subsiteDomain,
+    }),
+  ),
+)
 const siteName = computed(() => {
   if (!isHostSubsite.value && authStore.isSubsiteUser) {
     return resolveSiteDisplayName(
@@ -1130,14 +1138,6 @@ const siteLogo = computed(() => {
       : (appStore.effectiveSiteLogo ?? appStore.cachedPublicSettings?.site_logo ?? appStore.siteLogo ?? '')
   return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true }) || '/logo.svg'
 })
-const endpointOrigin = computed(() =>
-  normalizeEndpointOrigin(
-    resolveEffectiveApiBaseUrl(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, {
-      isHostSubsite: isHostSubsite.value,
-      subsiteDomain: appStore.subsiteDomain,
-    }),
-  ),
-)
 const ccSwitchDownloadUrl = computed(() =>
   locale.value.toLowerCase().startsWith('zh') ? CC_SWITCH_HOME_ZH : CC_SWITCH_HOME_EN,
 )

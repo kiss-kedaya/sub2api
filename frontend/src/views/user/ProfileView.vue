@@ -95,11 +95,15 @@
       >
         <ProfilePasswordForm />
         <TwoFactorSuggestionBanner v-if="totpEnabled" storage-key="profile" />
-        <ProfileTotpCard :hide-when-disabled="!totpEnabled" />
+        <ProfileTotpCard
+          :hide-when-disabled="!totpEnabled"
+          @status-change="onTotpStatusChange"
+        />
         <ProfilePasskeyCard
           v-if="passkeyEnabled"
           :enabled="passkeyEnabled"
           :require-totp-before-add="isSubsiteUserOnMainHost"
+          :totp-refresh-key="totpStatusVersion"
         />
         <ProfileKeyVerificationCard v-if="apiKeyCreateVerificationEnabled" />
       </div>
@@ -167,6 +171,10 @@ const user = computed(() => authStore.user)
 const isSubsiteUserOnMainHost = computed(
   () => !appStore.isSubsite && Boolean(authStore.isSubsiteUser),
 )
+const totpStatusVersion = ref(0)
+function onTotpStatusChange(): void {
+  totpStatusVersion.value += 1
+}
 const activeTab = ref<ProfileTab>('profile')
 const tabsToolbarRef = ref<HTMLElement | null>(null)
 

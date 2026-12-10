@@ -302,9 +302,12 @@ const props = withDefaults(
     enabled: boolean
     /** Block creating new Passkeys without TOTP so tenant-isolated users cannot lock themselves out on dedicated domains. */
     requireTotpBeforeAdd?: boolean
+    /** Monotonic counter bumped when ProfileTotpCard updates TOTP status on the same page. */
+    totpRefreshKey?: number
   }>(),
   {
     requireTotpBeforeAdd: false,
+    totpRefreshKey: 0,
   },
 )
 
@@ -509,6 +512,13 @@ watch(
   () => props.enabled,
   () => {
     void loadCredentials()
+    void loadTotpStatus()
+  }
+)
+
+watch(
+  () => props.totpRefreshKey,
+  () => {
     void loadTotpStatus()
   }
 )

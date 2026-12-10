@@ -319,22 +319,19 @@ describe('ProfilePasskeyCard 重命名 Passkey', () => {
     totpStatus.mockResolvedValueOnce({ enabled: false, feature_enabled: true })
 
     const lockedWrapper = mount(ProfilePasskeyCard, {
-      props: { enabled: true, requireTotpBeforeAdd: true },
+      props: { enabled: true, requireTotpBeforeAdd: true, totpRefreshKey: 0 },
       global: { stubs: { teleport: true } },
     })
     await flushPromises()
     expect(lockedWrapper.find('[data-test="passkey-add"]').exists()).toBe(false)
     // Existing credentials remain visible for management/deletion.
     expect(lockedWrapper.text()).toContain('ios')
-    lockedWrapper.unmount()
 
+    // Completing TOTP setup on the same page bumps totpRefreshKey and unlocks Passkey creation live.
     totpStatus.mockResolvedValueOnce({ enabled: true, feature_enabled: true })
-    const allowedWrapper = mount(ProfilePasskeyCard, {
-      props: { enabled: true, requireTotpBeforeAdd: true },
-      global: { stubs: { teleport: true } },
-    })
+    await lockedWrapper.setProps({ totpRefreshKey: 1 })
     await flushPromises()
-    expect(allowedWrapper.find('[data-test="passkey-add"]').exists()).toBe(true)
-    allowedWrapper.unmount()
+    expect(lockedWrapper.find('[data-test="passkey-add"]').exists()).toBe(true)
+    lockedWrapper.unmount()
   })
 })

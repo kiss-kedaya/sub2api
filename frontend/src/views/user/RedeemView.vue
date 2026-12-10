@@ -492,12 +492,15 @@ const historyPageSizeOptions = [
 const historyTotal = ref(historyMatched ? cachedHistory.total : 0)
 let historyRequest = 0
 let loadedHistoryPageSize = 20
-const fetchedContactInfo = ref(appStore.cachedPublicSettings?.contact_info || '')
+const fetchedContactInfo = ref<string | null>(null)
 const contactInfo = computed(() => {
   if (!appStore.isSubsite && authStore.isSubsiteUser) {
     return ''
   }
-  return (appStore.effectiveContactInfo ?? fetchedContactInfo.value ?? '').trim()
+  if (fetchedContactInfo.value !== null) {
+    return fetchedContactInfo.value.trim()
+  }
+  return (appStore.effectiveContactInfo || appStore.cachedPublicSettings?.contact_info || '').trim()
 })
 
 // Helper functions for history display
