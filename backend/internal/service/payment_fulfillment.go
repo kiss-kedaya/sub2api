@@ -246,8 +246,16 @@ func isSubsiteDriftBlockedReasonPtr(reason *string) bool {
 	return isSubsiteDriftBlockedReason(*reason)
 }
 
+// isSubsiteDriftUndeliveredOrder reports whether o is a paid order whose
+// delivery was permanently blocked due to subsite migration drift, regardless
+// of its current refund lifecycle status (FAILED, PARTIALLY_REFUNDED,
+// REFUND_REQUESTED, REFUND_PENDING, REFUND_FAILED, etc.).
+func isSubsiteDriftUndeliveredOrder(o *dbent.PaymentOrder) bool {
+	return o != nil && o.PaidAt != nil && isSubsiteDriftBlockedReasonPtr(o.FailedReason)
+}
+
 func isRefundableSubsiteDriftFailedOrder(o *dbent.PaymentOrder) bool {
-	return o != nil && o.Status == OrderStatusFailed && o.PaidAt != nil && isSubsiteDriftBlockedReasonPtr(o.FailedReason)
+	return o != nil && o.Status == OrderStatusFailed && isSubsiteDriftUndeliveredOrder(o)
 }
 
 func (s *PaymentService) verifySubscriptionOrderSubsiteConsistency(ctx context.Context, o *dbent.PaymentOrder) error {

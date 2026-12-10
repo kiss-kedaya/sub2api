@@ -42,7 +42,8 @@ vi.mock('@/stores', () => ({
 vi.mock('vue-i18n', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vue-i18n')>()),
   useI18n: () => ({
-    t: (key: string) => key,
+    t: (key: string, params?: Record<string, unknown>) =>
+      params && typeof params.key === 'string' ? `${key}:${params.key}` : key,
     te: () => true,
   }),
 }))
@@ -410,5 +411,112 @@ describe('SubsiteUserMigrationModal', () => {
     await wrapper.setProps({ show: true })
     await flushPromises()
     expect(wrapper.find('[data-testid="migration-preview-results"]').exists()).toBe(false)
+  })
+
+  it('ignores stale retry failure after the same idempotency key already succeeded and a new batch started', async () => {
+    let rejectStaleRetry!: (err: unknown) => void
+    executeUserMigration
+      // 1. Initial attempt K fails ambiguously -> stored in pendingMigrationAttempts
+      .mockRejectedValueOnce({ status: 504, message: 'Gateway Timeout' })
+      // 2. First retry of K hangs in-flight while modal is closed and reopened
+      .mockReturnValueOnce(
+        new Promise<SubsiteUserMigrationBatchDetail>((_resolve, reject) => {
+          rejectStaleRetry = reject
+        }),
+      )
+      // 3. Second retry of K succeeds -> K is marked resolved and cleared from pending
+      .mockResolvedValueOnce(batchDetailFixture)
+      // 4. New batch J fails ambiguously -> J becomes the active pending attempt
+      .mockRejectedValueOnce({ status: 502, message: 'Bad Gateway' })
+
+    const wrapper = mountModal(true)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="migration-execute-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-dialog-ok"]').trigger('click')
+    await flushPromises()
+
+    const keyK = executeUserMigration.mock.calls[0][1].idempotency_key
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').text()).toContain(keyK)
+
+    // Start first retry of K (hangs), then close & reopen modal to unlock executing flag
+    await wrapper.get('[data-testid="migration-retry-pending-btn"]').trigger('click')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    // Second retry of K succeeds
+    await wrapper.get('[data-testid="migration-retry-pending-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(false)
+
+    // Start brand-new batch J (fails 502 -> banner shows J)
+    await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="migration-execute-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-dialog-ok"]').trigger('click')
+    await flushPromises()
+
+    const keyJ = executeUserMigration.mock.calls[3][1].idempotency_key
+    expect(keyJ).not.toBe(keyK)
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').text()).toContain(keyJ)
+
+    // Now the stale first retry of K rejects with 504 -> MUST NOT resurrect K or clobber J
+    rejectStaleRetry({ status: 504, message: 'Late Timeout for K' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').text()).toContain(keyJ)
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').text()).not.toContain(keyK)
+
+    // Retrying now must send J (not K) and clear the banner cleanly
+    executeUserMigration.mockResolvedValueOnce(batchDetailFixture)
+    await wrapper.get('[data-testid="migration-retry-pending-btn"]').trigger('click')
+    await flushPromises()
+    expect(executeUserMigration).toHaveBeenCalledTimes(5)
+    expect(executeUserMigration.mock.calls[4][1].idempotency_key).toBe(keyJ)
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(false)
+  })
+
+  it('preserves pending recovery attempt when retry hits STEP_UP_CANCELLED or a client 4xx error', async () => {
+    executeUserMigration
+      .mockRejectedValueOnce({ status: 504, message: 'Gateway Timeout' })
+      .mockRejectedValueOnce({ code: 'STEP_UP_CANCELLED' })
+      .mockRejectedValueOnce({ status: 403, message: 'Forbidden' })
+      .mockResolvedValueOnce(batchDetailFixture)
+
+    const wrapper = mountModal(true)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="migration-run-preview-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="migration-execute-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-dialog-ok"]').trigger('click')
+    await flushPromises()
+
+    const originalPayload = executeUserMigration.mock.calls[0][1]
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(true)
+
+    // Retry 1: Step-Up dialog dismissed -> pending entry MUST remain intact and no error toast
+    await wrapper.get('[data-testid="migration-retry-pending-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(true)
+    expect(showError).toHaveBeenCalledTimes(1) // only from initial 504
+
+    // Retry 2: client/auth 403 error -> pending entry MUST STILL remain intact
+    await wrapper.get('[data-testid="migration-retry-pending-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(true)
+    expect(showError).toHaveBeenCalledTimes(2)
+
+    // Retry 3: succeeds with the exact original idempotency_key
+    await wrapper.get('[data-testid="migration-retry-pending-btn"]').trigger('click')
+    await flushPromises()
+    expect(executeUserMigration).toHaveBeenCalledTimes(4)
+    expect(executeUserMigration.mock.calls[3][1]).toEqual(originalPayload)
+    expect(wrapper.find('[data-testid="migration-pending-attempt-banner"]').exists()).toBe(false)
   })
 })

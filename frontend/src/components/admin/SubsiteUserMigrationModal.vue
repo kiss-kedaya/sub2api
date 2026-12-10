@@ -715,6 +715,24 @@ interface PendingMigrationAttempt {
 // Survives preview refreshes, filter changes, and modal close/reopen so ambiguous
 // network/5xx failures can always be recovered idempotently without duplicate batches.
 const pendingMigrationAttempts = vueReactive(new Map<number, PendingMigrationAttempt>())
+
+// Tracks the latest live execute idempotency key per subsite (registered before sending)
+// and keys that have already succeeded on the server (bounded FIFO set), preventing a stale
+// rejection from a closed modal or superseded retry from resurrecting a resolved key or
+// overwriting a newer batch attempt.
+const MAX_RESOLVED_MIGRATION_ATTEMPT_KEYS = 500
+const activeMigrationAttemptKeys = new Map<number, string>()
+const resolvedMigrationAttemptKeys = new Set<string>()
+
+function markMigrationAttemptResolved(key: string) {
+  if (resolvedMigrationAttemptKeys.size >= MAX_RESOLVED_MIGRATION_ATTEMPT_KEYS) {
+    const oldest = resolvedMigrationAttemptKeys.values().next().value
+    if (oldest !== undefined) {
+      resolvedMigrationAttemptKeys.delete(oldest)
+    }
+  }
+  resolvedMigrationAttemptKeys.add(key)
+}
 </script>
 
 <script setup lang="ts">
@@ -990,14 +1008,26 @@ function openExecuteConfirm() {
   executeConfirmOpen.value = true
 }
 
-async function submitExecutePayload(subsiteId: number, payload: SubsiteUserMigrationExecutePayload) {
+async function submitExecutePayload(
+  subsiteId: number,
+  payload: SubsiteUserMigrationExecutePayload,
+  options: { isRecoveryRetry?: boolean } = {},
+) {
+  const isRecoveryRetry = Boolean(options.isRecoveryRetry)
   const session = modalSessionGen
   const seq = ++executeSeq
   const submittedKey = payload.idempotency_key
   executing.value = true
+  // Register live attempt before dispatch so any stale failure from an earlier
+  // in-flight request for this subsite cannot overwrite or resurrect an older key.
+  activeMigrationAttemptKeys.set(subsiteId, submittedKey)
 
   try {
     const res = await subsitesAPI.executeUserMigration(subsiteId, payload)
+    markMigrationAttemptResolved(submittedKey)
+    if (activeMigrationAttemptKeys.get(subsiteId) === submittedKey) {
+      activeMigrationAttemptKeys.delete(subsiteId)
+    }
     if (pendingMigrationAttempts.get(subsiteId)?.idempotencyKey === submittedKey) {
       pendingMigrationAttempts.delete(subsiteId)
     }
@@ -1013,9 +1043,24 @@ async function submitExecutePayload(subsiteId: number, payload: SubsiteUserMigra
     emit('migrated')
     await Promise.all([handleRunPreview(false), loadBatches(1)])
   } catch (error) {
+    // Ignore stale failures for a key that has already succeeded or has been
+    // superseded by a newer live attempt for the same subsite.
+    if (resolvedMigrationAttemptKeys.has(submittedKey)) {
+      return
+    }
+    const activeKey = activeMigrationAttemptKeys.get(subsiteId)
+    if (activeKey !== undefined && activeKey !== submittedKey) {
+      return
+    }
+    if (activeKey === submittedKey) {
+      activeMigrationAttemptKeys.delete(subsiteId)
+    }
+
     const existingPending = pendingMigrationAttempts.get(subsiteId)
     if (isStepUpCancelled(error)) {
-      if (existingPending?.idempotencyKey === submittedKey) {
+      // Never delete an existing recovery-retry entry on Step-Up cancel; only drop
+      // brand-new attempts that were never dispatched.
+      if (!isRecoveryRetry && existingPending?.idempotencyKey === submittedKey) {
         pendingMigrationAttempts.delete(subsiteId)
       }
       return
@@ -1028,7 +1073,9 @@ async function submitExecutePayload(subsiteId: number, payload: SubsiteUserMigra
           createdAt: existingPending?.createdAt ?? new Date().toISOString(),
         })
       }
-    } else if (existingPending?.idempotencyKey === submittedKey) {
+    } else if (!isRecoveryRetry && existingPending?.idempotencyKey === submittedKey) {
+      // Only discard deterministic client errors for brand-new submissions;
+      // keep existing recovery-retry entries intact unless explicitly discarded.
       pendingMigrationAttempts.delete(subsiteId)
     }
     if (session !== modalSessionGen || seq !== executeSeq) return
@@ -1052,19 +1099,23 @@ async function handleConfirmExecute() {
     idempotency_key: key,
     note: filters.note.trim(),
   }
-  await submitExecutePayload(subsiteId, payload)
+  await submitExecutePayload(subsiteId, payload, { isRecoveryRetry: false })
 }
 
 async function handleRetryPendingAttempt() {
   if (!props.subsite || props.subsite.status !== 'active' || executing.value) return
   const pending = pendingMigrationAttempts.get(props.subsite.id)
   if (!pending) return
-  await submitExecutePayload(props.subsite.id, pending.payload)
+  await submitExecutePayload(props.subsite.id, pending.payload, { isRecoveryRetry: true })
 }
 
 function handleDiscardPendingAttempt() {
   if (!props.subsite || executing.value) return
+  const existing = pendingMigrationAttempts.get(props.subsite.id)
   pendingMigrationAttempts.delete(props.subsite.id)
+  if (existing && activeMigrationAttemptKeys.get(props.subsite.id) === existing.idempotencyKey) {
+    activeMigrationAttemptKeys.delete(props.subsite.id)
+  }
 }
 
 async function loadBatches(page = batchesPage.value) {

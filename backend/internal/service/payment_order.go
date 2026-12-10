@@ -379,16 +379,29 @@ func paymentOrderCreateLockKey(userID int64) string {
 }
 
 // loadLiveUserSubsiteIDForOrderTx re-reads users.subsite_id inside the order-creation
-// transaction under FOR SHARE (on Postgres) so concurrent subsite user migration or
-// rollback (which locks users FOR UPDATE in ascending ID order) strictly linearizes
-// against order creation with zero stale subsite_id attribution and zero deadlock cycle.
+// or late-recovery transaction under FOR SHARE (on Postgres) so concurrent subsite user
+// migration or rollback (which locks users FOR UPDATE in ascending ID order) strictly
+// linearizes against order attribution with zero deadlock cycle.
 func loadLiveUserSubsiteIDForOrderTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User) (*int64, error) {
+	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR SHARE")
+}
+
+// loadLiveUserSubsiteIDForRedeemTx re-reads users.subsite_id inside a redeem transaction
+// under FOR NO KEY UPDATE (on Postgres) because the same transaction subsequently updates
+// users.balance; acquiring FOR NO KEY UPDATE upfront avoids a FOR SHARE -> FOR NO KEY UPDATE
+// lock-upgrade deadlock when two concurrent subsite balance redeems target the same user,
+// while still strictly serializing against migration/rollback's FOR UPDATE.
+func loadLiveUserSubsiteIDForRedeemTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User) (*int64, error) {
+	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR NO KEY UPDATE")
+}
+
+func loadLiveUserSubsiteIDWithLockTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User, pgLockClause string) (*int64, error) {
 	if client == nil || tx == nil || userID <= 0 {
 		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
 	}
 	query := "SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL"
-	if client.Driver().Dialect() == dialect.Postgres {
-		query += " FOR SHARE"
+	if client.Driver().Dialect() == dialect.Postgres && pgLockClause != "" {
+		query += " " + pgLockClause
 	}
 	var rows entsql.Rows
 	if err := tx.Client().Driver().Query(ctx, query, []any{userID}, &rows); err != nil {

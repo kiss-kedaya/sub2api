@@ -102,6 +102,10 @@ func (s *PaymentService) RecoverStuckFulfillments(ctx context.Context, threshold
 			paymentorder.PaidAtNotNil(),
 			paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusFailed),
 			paymentorder.UpdatedAtLTE(staleBefore),
+			paymentorder.Or(
+				paymentorder.FailedReasonIsNil(),
+				paymentorder.Not(paymentorder.FailedReasonContains(paymentOrderSubsiteDriftSubscriptionPrefix)),
+			),
 		).
 		Order(dbent.Asc(paymentorder.FieldUpdatedAt)).
 		Limit(paymentFulfillmentRecoveryBatchLimit).

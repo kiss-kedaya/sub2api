@@ -109,6 +109,119 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	require.False(t, plan.DeductBalance)
 	require.Equal(t, payment.DeductionTypeNone, plan.DeductionType)
 	require.InDelta(t, 29.0, plan.GatewayAmount, 1e-6)
+
+	// Gateway failure clean rollback with priorRefunded == 0 must restore FAILED (never COMPLETED)
+	// and preserve the drift failed_reason.
+	require.NoError(t, svc.claimRefundOrderForExecution(ctx, plan))
+	res, err := svc.handleGwFail(ctx, plan, infraerrors.InternalServer("GW_ERR", "temporary gateway error"))
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.False(t, res.Success)
+
+	afterRollback, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusFailed, afterRollback.Status, "clean rollback must restore FAILED, never COMPLETED")
+	require.NotNil(t, afterRollback.FailedReason)
+	require.True(t, isSubsiteDriftBlockedReason(*afterRollback.FailedReason))
+
+	// Partial refund 10 -> PARTIALLY_REFUNDED -> second installment 19 with deduct=true must STILL skip deduction.
+	partialPlan, earlyRes, err := svc.PrepareRefund(ctx, order.ID, 10, "partial refund 1", false, true)
+	require.NoError(t, err)
+	require.Nil(t, earlyRes)
+	require.False(t, partialPlan.DeductBalance)
+	require.Equal(t, payment.DeductionTypeNone, partialPlan.DeductionType)
+	require.NoError(t, svc.claimRefundOrderForExecution(ctx, partialPlan))
+	_, err = svc.markRefundOk(ctx, partialPlan)
+	require.NoError(t, err)
+
+	afterPartial, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPartiallyRefunded, afterPartial.Status)
+	require.NotNil(t, afterPartial.FailedReason)
+	require.True(t, isSubsiteDriftBlockedReason(*afterPartial.FailedReason))
+
+	secondPlan, earlyRes, err := svc.PrepareRefund(ctx, order.ID, 19, "partial refund 2", false, true)
+	require.NoError(t, err)
+	require.Nil(t, earlyRes)
+	require.NotNil(t, secondPlan)
+	require.False(t, secondPlan.DeductBalance, "second installment on drift-blocked order must still skip balance/subscription deduction")
+	require.Equal(t, payment.DeductionTypeNone, secondPlan.DeductionType)
+	require.InDelta(t, 19.0, secondPlan.GatewayAmount, 1e-6)
+}
+
+func TestRecoverStuckFulfillments_DriftBlockedOrdersDoNotStarveRecoveryBatch(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+
+	user, err := client.User.Create().
+		SetEmail("recovery-queue@example.com").
+		SetPasswordHash("hash").
+		SetUsername("recovery-queue").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Seed 25 older drift-blocked FAILED orders (> batch limit 20).
+	baseTime := time.Now().Add(-2 * time.Hour)
+	for i := 0; i < paymentFulfillmentRecoveryBatchLimit+5; i++ {
+		_, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetAmount(10).
+			SetPayAmount(10).
+			SetFeeRate(0).
+			SetRechargeCode("PAY-DRIFT-STARVE-" + strconv.Itoa(i)).
+			SetOutTradeNo("OUT-DRIFT-STARVE-" + strconv.Itoa(i)).
+			SetPaymentType(payment.TypeAlipay).
+			SetPaymentTradeNo("TRADE-DRIFT-" + strconv.Itoa(i)).
+			SetOrderType(payment.OrderTypeSubscription).
+			SetStatus(OrderStatusFailed).
+			SetPaidAt(baseTime).
+			SetFailedReason(paymentOrderSubsiteDriftSubscriptionPrefix + " blocked").
+			SetExpiresAt(baseTime).
+			SetUpdatedAt(baseTime.Add(time.Duration(i) * time.Second)).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("api.example.com").
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	// Seed 1 newer normal stuck PAID balance order that MUST be picked up and recovered.
+	normalStaleAt := time.Now().Add(-15 * time.Minute)
+	normalOrder, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(30).
+		SetPayAmount(30).
+		SetFeeRate(0).
+		SetRechargeCode("PAY-NORMAL-RECOVER-1").
+		SetOutTradeNo("OUT-NORMAL-RECOVER-1").
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("TRADE-NORMAL-1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusPaid).
+		SetPaidAt(normalStaleAt).
+		SetExpiresAt(normalStaleAt).
+		SetUpdatedAt(normalStaleAt).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	redeemRepo := &paymentFulfillmentRedeemRepo{}
+	svc, credited := newPaymentRecoveryTestService(t, client, user.ID, redeemRepo)
+	stats, err := svc.RecoverStuckFulfillments(ctx, 5*time.Minute, 3)
+	require.NoError(t, err)
+	require.Equal(t, 1, stats.Scanned, "drift-blocked orders must be excluded in SQL before LIMIT")
+	require.Equal(t, 1, stats.Recovered)
+	require.Zero(t, stats.Failed)
+	require.InDelta(t, 30.0, *credited, 1e-6)
+
+	reloaded, err := client.PaymentOrder.Get(ctx, normalOrder.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
 
 func TestToPaid_LateRecoveryReattributesSubsiteBalanceOrderAfterRollbackToMainSite(t *testing.T) {
