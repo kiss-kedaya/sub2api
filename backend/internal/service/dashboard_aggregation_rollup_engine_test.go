@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,15 +12,17 @@ import (
 
 type rollupEngineServiceRepoStub struct {
 	*dashboardAggregationRepoTestStub
-	routineCalls       int
-	dirtyHealCalls     int
-	dirtyHealLastLimit int
-	dirtyHealReturn    int
-	uncoveredHours     []time.Time
-	findCalls          int
-	findLastLimit      int
-	backfilledHours    []time.Time
-	sizeBytes          int64
+	routineCalls          int
+	dirtyHealCalls        int
+	dirtyHealLastLimit    int
+	dirtyHealLastCutoff   time.Time
+	dirtyHealReturn       int
+	uncoveredHours        []time.Time
+	findCalls             int
+	findLastLimit         int
+	backfilledHours       []time.Time
+	backfillErrByHourUnix map[int64]error
+	sizeBytes             int64
 }
 
 func (s *rollupEngineServiceRepoStub) AggregateRangeRoutine(ctx context.Context, start, end time.Time) error {
@@ -29,9 +32,10 @@ func (s *rollupEngineServiceRepoStub) AggregateRangeRoutine(ctx context.Context,
 	return s.aggregateErr
 }
 
-func (s *rollupEngineServiceRepoStub) HealDirtyRollupBuckets(_ context.Context, limit int) (int, error) {
+func (s *rollupEngineServiceRepoStub) HealDirtyRollupBuckets(_ context.Context, limit int, rawRetentionCutoff time.Time) (int, error) {
 	s.dirtyHealCalls++
 	s.dirtyHealLastLimit = limit
+	s.dirtyHealLastCutoff = rawRetentionCutoff
 	return s.dirtyHealReturn, nil
 }
 
@@ -45,6 +49,9 @@ func (s *rollupEngineServiceRepoStub) FindUncoveredClosedRollupHours(_ context.C
 }
 
 func (s *rollupEngineServiceRepoStub) BackfillMissingClosedHourRollups(_ context.Context, bucketStart time.Time) error {
+	if err, ok := s.backfillErrByHourUnix[bucketStart.UTC().Unix()]; ok {
+		return err
+	}
 	s.backfilledHours = append(s.backfilledHours, bucketStart)
 	return nil
 }
@@ -163,4 +170,62 @@ func TestDashboardAggregationService_DirtyHealAndBackfillSkipWhenDimensionRollup
 	require.Zero(t, repo.dirtyHealCalls)
 	require.Zero(t, repo.findCalls)
 	require.Empty(t, repo.backfilledHours)
+}
+
+func TestDashboardAggregationService_IncrementalBackfillDefersFailingHourAndConvergesOlderGaps(t *testing.T) {
+	baseHour := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	badHour := baseHour
+	good1 := baseHour.Add(-time.Hour)
+	good2 := baseHour.Add(-2 * time.Hour)
+	good3 := baseHour.Add(-3 * time.Hour)
+	good4 := baseHour.Add(-4 * time.Hour)
+
+	repo := &rollupEngineServiceRepoStub{
+		dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{},
+		uncoveredHours:                   []time.Time{badHour, good1, good2, good3, good4},
+		backfillErrByHourUnix: map[int64]error{
+			badHour.Unix(): errors.New("lock timeout on poisoned bucket"),
+		},
+	}
+	svc := NewDashboardAggregationService(repo, nil, &config.Config{
+		DashboardAgg: config.DashboardAggregationConfig{
+			Enabled:                 true,
+			DimensionRollupsEnabled: true,
+			Retention: config.DashboardAggregationRetentionConfig{
+				UsageLogsDays: 30,
+				HourlyDays:    180,
+			},
+		},
+	})
+
+	// Tick 1: badHour fails and enters cooldown, but good1/good2/good3 STILL backfill in the same tick!
+	svc.runIncrementalBackfill()
+	require.Equal(t, []time.Time{good1, good2, good3}, repo.backfilledHours)
+
+	// Tick 2: badHour is in cooldown, so fetch expands past it and reaches good4 instead of starving!
+	repo.uncoveredHours = []time.Time{badHour, good4}
+	repo.backfilledHours = nil
+	svc.runIncrementalBackfill()
+	require.Equal(t, []time.Time{good4}, repo.backfilledHours)
+}
+
+func TestDashboardAggregationService_PGFallbackDoesNotCreateOrphanedRedisLeaderKey(t *testing.T) {
+	cache := &fakeLeaderLockCache{}
+	repo := &rollupEngineServiceRepoStub{
+		dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{},
+	}
+	svc := NewDashboardAggregationService(repo, nil, &config.Config{
+		DashboardAgg: config.DashboardAggregationConfig{
+			Enabled:                 true,
+			BackfillBatchHours:      1,
+			DimensionRollupsEnabled: true,
+		},
+	})
+	svc.SetLeaderLock(cache, nil)
+
+	start := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	end := start.Add(2 * time.Hour)
+	// When renewRedisLease=false (PG advisory fallback), aggregateInBatches MUST NOT create a Redis key.
+	require.NoError(t, svc.aggregateInBatches(context.Background(), start, end, false))
+	require.Empty(t, cache.heldBy(dashboardAggregationLeaderLockKey))
 }

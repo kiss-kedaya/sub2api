@@ -29,6 +29,9 @@ const (
 	defaultRetentionCleanupMaxBatches = 2
 	defaultRetentionCleanupBatchPause = 300 * time.Millisecond
 	defaultDirtyRollupHealBatchLimit  = 6
+	defaultDirtyRollupPerBucketMax    = 30 * time.Second
+	defaultDirtyRollupPerBucketMin    = 5 * time.Second
+	defaultDirtyRollupDeferTimeout    = 3 * time.Second
 )
 
 // NewDashboardAggregationRepository 创建仪表盘预聚合仓储。
@@ -1467,9 +1470,10 @@ func (r *dashboardAggregationRepository) upsertDimensionAggregatesChunks(ctx con
 }
 
 // filterUncoveredClosedChunks returns only closed chunks that have at least one
-// hour missing from usage_dashboard_hourly_dimension_coverage or missing any
-// required coverage timestamp column. Routine 1-minute ticks call this so
-// already-covered hours are not rescanned across :00/:01/:02 lookback cycles.
+// hour missing from usage_dashboard_hourly_dimension_coverage, missing any
+// required coverage timestamp column, or carrying a subsite invalidation not yet
+// visible in c.subsite_snapshot. Routine 1-minute ticks call this so already-
+// covered hours are not rescanned across :00/:01/:02 lookback cycles.
 func (r *dashboardAggregationRepository) filterUncoveredClosedChunks(ctx context.Context, chunks []timeRange) ([]timeRange, error) {
 	if len(chunks) == 0 {
 		return nil, nil
@@ -1494,10 +1498,24 @@ func (r *dashboardAggregationRepository) filterUncoveredClosedChunks(ctx context
 					  AND c.account_dim_ext_computed_at IS NOT NULL
 					  AND c.group_dim_computed_at IS NOT NULL
 					  AND c.subsite_computed_at IS NOT NULL
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM usage_subsite_hourly_invalidations inv
+						WHERE (inv.bucket_start = TIMESTAMPTZ 'epoch' OR inv.bucket_start = c.bucket_start)
+						  AND (
+							c.subsite_snapshot IS NULL
+							OR position('|' IN c.subsite_snapshot) <= 1
+							OR split_part(c.subsite_snapshot, '|', 2) = ''
+							OR NOT pg_visible_in_snapshot(inv.tx_xid, split_part(c.subsite_snapshot, '|', 2)::pg_snapshot)
+						  )
+					  )
 				)
 			)
 		`, []any{chunk.start, chunk.end}, &complete)
 		if err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return chunks, nil
+			}
 			return nil, err
 		}
 		if !complete {
@@ -1796,7 +1814,7 @@ const usageAPIKeyModelHourlyUpsertSQL = `
 				COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
 				COALESCE(SUM(total_cost), 0)::numeric(20, 10) AS total_cost,
 				COALESCE(SUM(actual_cost), 0)::numeric(20, 10) AS actual_cost,
-				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)::numeric(20, 10) AS account_cost,
+				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)::numeric(28, 16) AS account_cost,
 				COALESCE(SUM(COALESCE(duration_ms, 0)), 0)::bigint AS total_duration_ms,
 				COUNT(duration_ms)::bigint AS duration_count
 			FROM usage_logs
@@ -1878,7 +1896,7 @@ const usageAPIKeyModelDailyUpsertSQL = `
 				COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
 				COALESCE(SUM(total_cost), 0)::numeric(20, 10) AS total_cost,
 				COALESCE(SUM(actual_cost), 0)::numeric(20, 10) AS actual_cost,
-				COALESCE(SUM(account_cost), 0)::numeric(20, 10) AS account_cost,
+				COALESCE(SUM(account_cost), 0)::numeric(28, 16) AS account_cost,
 				COALESCE(SUM(total_duration_ms), 0)::bigint AS total_duration_ms,
 				COALESCE(SUM(duration_count), 0)::bigint AS duration_count
 			FROM usage_api_key_model_hourly
@@ -2110,7 +2128,7 @@ const usageAccountHourlyUpsertSQL = `
 				COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
 				COALESCE(SUM(total_cost), 0)::numeric(20, 10) AS total_cost,
 				COALESCE(SUM(actual_cost), 0)::numeric(20, 10) AS actual_cost,
-				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)::numeric(20, 10) AS account_cost,
+				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)::numeric(28, 16) AS account_cost,
 				COALESCE(SUM(COALESCE(duration_ms, 0)), 0)::bigint AS total_duration_ms,
 				COUNT(duration_ms)::bigint AS duration_count
 			FROM usage_logs
@@ -2983,11 +3001,38 @@ func resolveCompleteClosedHourRange(bucketStart, closedCutoff time.Time, loc *ti
 	return timeRange{start: hourStart, end: hourEnd}, true
 }
 
-// HealDirtyRollupBuckets claims up to limit closed hours from
+func dirtyBucketAttemptTimeout(parentCtx context.Context, remainingBuckets int) time.Duration {
+	if remainingBuckets < 1 {
+		remainingBuckets = 1
+	}
+	timeout := defaultDirtyRollupPerBucketMax
+	if deadline, ok := parentCtx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return time.Millisecond
+		}
+		share := remaining / time.Duration(remainingBuckets)
+		if share < defaultDirtyRollupPerBucketMin {
+			share = min(remaining, defaultDirtyRollupPerBucketMin)
+		}
+		if share < timeout {
+			timeout = share
+		}
+	}
+	return timeout
+}
+
+// HealDirtyRollupBuckets claims up to limit eligible closed hours from
 // usage_dashboard_hourly_dirty_buckets, recomputes their rollups in bounded
 // per-hour transactions, and deletes each dirty marker only when
 // dirty_at <= recomputeStartedAt so concurrent late writes are never lost.
-func (r *dashboardAggregationRepository) HealDirtyRollupBuckets(ctx context.Context, limit int) (int, error) {
+//
+// Safety invariants:
+//   - Dirty markers older than rawRetentionCutoff (when non-zero) are discarded
+//     without rebuilding so expired raw usage_logs never overwrite retained history.
+//   - A failing dirty bucket is deferred to the back of the dirty_at queue and
+//     never blocks or starves subsequent healthy dirty buckets in the batch.
+func (r *dashboardAggregationRepository) HealDirtyRollupBuckets(ctx context.Context, limit int, rawRetentionCutoff time.Time) (int, error) {
 	if r == nil || r.sql == nil || !r.dimensionRollupsEnabled.Load() {
 		return 0, nil
 	}
@@ -2997,13 +3042,43 @@ func (r *dashboardAggregationRepository) HealDirtyRollupBuckets(ctx context.Cont
 	loc := timezone.Location()
 	closedCutoff := floorLocalHour(r.now().In(loc)).In(loc)
 
-	rows, err := r.sql.QueryContext(ctx, `
-		SELECT bucket_start
-		FROM usage_dashboard_hourly_dirty_buckets
-		WHERE bucket_start < $1
-		ORDER BY dirty_at ASC, bucket_start DESC
-		LIMIT $2
-	`, closedCutoff, limit)
+	var minRetainedStart time.Time
+	if !rawRetentionCutoff.IsZero() {
+		minRetainedStart = ceilLocalHour(rawRetentionCutoff.In(loc)).In(loc)
+		// Discard dirty markers whose source usage_logs may already have been pruned
+		// by retention cleanup without touching retained historical rollups.
+		if _, err := r.sql.ExecContext(ctx, `
+			DELETE FROM usage_dashboard_hourly_dirty_buckets
+			WHERE bucket_start < $1
+		`, minRetainedStart); err != nil {
+			if isMissingRelationError(err) {
+				return 0, nil
+			}
+			return 0, err
+		}
+	}
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if !minRetainedStart.IsZero() {
+		rows, err = r.sql.QueryContext(ctx, `
+			SELECT bucket_start
+			FROM usage_dashboard_hourly_dirty_buckets
+			WHERE bucket_start >= $1 AND bucket_start < $2
+			ORDER BY dirty_at ASC, bucket_start DESC
+			LIMIT $3
+		`, minRetainedStart, closedCutoff, limit)
+	} else {
+		rows, err = r.sql.QueryContext(ctx, `
+			SELECT bucket_start
+			FROM usage_dashboard_hourly_dirty_buckets
+			WHERE bucket_start < $1
+			ORDER BY dirty_at ASC, bucket_start DESC
+			LIMIT $2
+		`, closedCutoff, limit)
+	}
 	if err != nil {
 		if isMissingRelationError(err) {
 			return 0, nil
@@ -3030,56 +3105,120 @@ func (r *dashboardAggregationRepository) HealDirtyRollupBuckets(ctx context.Cont
 		return 0, nil
 	}
 
+	deferDirtyBucket := func(bucket time.Time) {
+		deferCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultDirtyRollupDeferTimeout)
+		defer cancel()
+		if _, deferErr := r.sql.ExecContext(deferCtx, `
+			UPDATE usage_dashboard_hourly_dirty_buckets
+			SET dirty_at = GREATEST(dirty_at, clock_timestamp())
+			WHERE bucket_start = $1
+		`, bucket); deferErr != nil && !isMissingRelationError(deferErr) {
+			log.Printf("[DashboardAggregation] defer failed dirty bucket failed (bucket=%s): %v", bucket.UTC().Format(time.RFC3339), deferErr)
+		}
+	}
+
 	healed := 0
-	for _, bucketStart := range buckets {
+	var firstErr error
+	for i, bucketStart := range buckets {
 		if err := ctx.Err(); err != nil {
-			return healed, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			return healed, firstErr
 		}
 		rg, ok := resolveCompleteClosedHourRange(bucketStart, closedCutoff, loc)
 		if !ok {
 			continue
 		}
+		if !minRetainedStart.IsZero() && rg.start.Before(minRetainedStart) {
+			// Resolved chunk (e.g. DST fall-back expansion) reaches before raw retention.
+			// Drop the stale marker without overwriting historical rollups.
+			if _, delErr := r.sql.ExecContext(ctx, `
+				DELETE FROM usage_dashboard_hourly_dirty_buckets
+				WHERE bucket_start = $1
+			`, bucketStart); delErr != nil && !isMissingRelationError(delErr) {
+				log.Printf("[DashboardAggregation] drop expired dirty bucket failed (bucket=%s): %v", bucketStart.UTC().Format(time.RFC3339), delErr)
+			}
+			continue
+		}
 		dayStart := truncateToDay(rg.start)
 		dayEnd := truncateToDay(rg.end.Add(-time.Nanosecond)).AddDate(0, 0, 1)
 
+		attemptTimeout := dirtyBucketAttemptTimeout(ctx, len(buckets)-i)
+		bucketCtx, cancelBucket := context.WithTimeout(ctx, attemptTimeout)
+
 		healInRepo := func(execRepo *dashboardAggregationRepository) error {
 			var recomputeStartedAt time.Time
-			if err := scanSingleRow(ctx, execRepo.sql, `SELECT clock_timestamp()`, nil, &recomputeStartedAt); err != nil {
+			if err := scanSingleRow(bucketCtx, execRepo.sql, `SELECT clock_timestamp()`, nil, &recomputeStartedAt); err != nil {
 				return err
 			}
-			if err := execRepo.aggregateRangeInTx(ctx, rg.start, rg.end, dayStart, dayEnd, false); err != nil {
+			if err := execRepo.aggregateRangeInTx(bucketCtx, rg.start, rg.end, dayStart, dayEnd, false); err != nil {
 				return err
 			}
-			_, err := execRepo.sql.ExecContext(ctx, `
+			_, err := execRepo.sql.ExecContext(bucketCtx, `
 				DELETE FROM usage_dashboard_hourly_dirty_buckets
 				WHERE bucket_start = $1 AND dirty_at <= $2
 			`, bucketStart, recomputeStartedAt)
 			return err
 		}
 
+		var bucketErr error
 		if db, ok := r.sql.(*sql.DB); ok {
-			tx, txErr := db.BeginTx(ctx, nil)
+			tx, txErr := db.BeginTx(bucketCtx, nil)
 			if txErr != nil {
-				return healed, txErr
-			}
-			txRepo := newDashboardAggregationRepositoryWithSQL(tx)
-			txRepo.clock = r.clock
-			txRepo.SetDashboardDimensionRollupsEnabled(r.dimensionRollupsEnabled.Load())
-			if err := healInRepo(txRepo); err != nil {
-				_ = tx.Rollback()
-				return healed, err
-			}
-			if err := tx.Commit(); err != nil {
-				return healed, err
+				bucketErr = txErr
+			} else {
+				txRepo := newDashboardAggregationRepositoryWithSQL(tx)
+				txRepo.clock = r.clock
+				txRepo.SetDashboardDimensionRollupsEnabled(r.dimensionRollupsEnabled.Load())
+				if err := healInRepo(txRepo); err != nil {
+					_ = tx.Rollback()
+					bucketErr = err
+				} else if err := tx.Commit(); err != nil {
+					bucketErr = err
+				}
 			}
 		} else {
-			if err := healInRepo(r); err != nil {
-				return healed, err
+			bucketErr = healInRepo(r)
+		}
+		cancelBucket()
+
+		if bucketErr != nil {
+			if ctx.Err() != nil {
+				if firstErr == nil {
+					firstErr = bucketErr
+				}
+				return healed, firstErr
 			}
+			log.Printf("[DashboardAggregation] dirty bucket heal failed, deferring bucket=%s: %v", bucketStart.UTC().Format(time.RFC3339), bucketErr)
+			deferDirtyBucket(bucketStart)
+			if firstErr == nil {
+				firstErr = bucketErr
+			}
+			continue
 		}
 		healed++
 	}
-	return healed, nil
+	return healed, firstErr
+}
+
+// localHourBucketStarts enumerates the exact local-hour bucket_start instants
+// in [from, to) using nextLocalHourBoundary so sub-hour DST transitions
+// (e.g. Australia/Lord_Howe :30/:00) stay aligned with writer bucket keys.
+func localHourBucketStarts(from, to time.Time, loc *time.Location) []time.Time {
+	if !to.After(from) {
+		return nil
+	}
+	buckets := make([]time.Time, 0, int(to.Sub(from)/time.Hour)+2)
+	for cur := from.In(loc); cur.Before(to); {
+		buckets = append(buckets, cur.UTC())
+		next := nextLocalHourBoundary(cur).In(loc)
+		if !next.After(cur) {
+			break
+		}
+		cur = next
+	}
+	return buckets
 }
 
 // FindUncoveredClosedRollupHours returns up to limit closed hours in [start, end)
@@ -3096,26 +3235,57 @@ func (r *dashboardAggregationRepository) FindUncoveredClosedRollupHours(ctx cont
 		return nil, nil
 	}
 
-	rows, err := r.sql.QueryContext(ctx, `
-		SELECT hours.bucket_start
-		FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
-		WHERE NOT EXISTS (
-			SELECT 1
-			FROM usage_dashboard_hourly_dimension_coverage c
-			WHERE c.bucket_start = hours.bucket_start
-			  AND c.computed_at IS NOT NULL
-			  AND c.api_key_computed_at IS NOT NULL
-			  AND c.api_key_model_computed_at IS NOT NULL
-			  AND c.account_computed_at IS NOT NULL
-			  AND c.account_daily_computed_at IS NOT NULL
-			  AND c.account_dim_computed_at IS NOT NULL
-			  AND c.account_dim_ext_computed_at IS NOT NULL
-			  AND c.group_dim_computed_at IS NOT NULL
-			  AND c.subsite_computed_at IS NOT NULL
-		)
-		ORDER BY hours.bucket_start DESC
-		LIMIT $3
-	`, from, to, limit)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if hasSubHourOffsetShift(from, to) {
+		localBuckets := localHourBucketStarts(from, to, loc)
+		if len(localBuckets) == 0 {
+			return nil, nil
+		}
+		rows, err = r.sql.QueryContext(ctx, `
+			SELECT hours.bucket_start
+			FROM UNNEST($1::timestamptz[]) AS hours(bucket_start)
+			WHERE NOT EXISTS (
+				SELECT 1
+				FROM usage_dashboard_hourly_dimension_coverage c
+				WHERE c.bucket_start = hours.bucket_start
+				  AND c.computed_at IS NOT NULL
+				  AND c.api_key_computed_at IS NOT NULL
+				  AND c.api_key_model_computed_at IS NOT NULL
+				  AND c.account_computed_at IS NOT NULL
+				  AND c.account_daily_computed_at IS NOT NULL
+				  AND c.account_dim_computed_at IS NOT NULL
+				  AND c.account_dim_ext_computed_at IS NOT NULL
+				  AND c.group_dim_computed_at IS NOT NULL
+				  AND c.subsite_computed_at IS NOT NULL
+			)
+			ORDER BY hours.bucket_start DESC
+			LIMIT $2
+		`, pq.Array(localBuckets), limit)
+	} else {
+		rows, err = r.sql.QueryContext(ctx, `
+			SELECT hours.bucket_start
+			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+			WHERE NOT EXISTS (
+				SELECT 1
+				FROM usage_dashboard_hourly_dimension_coverage c
+				WHERE c.bucket_start = hours.bucket_start
+				  AND c.computed_at IS NOT NULL
+				  AND c.api_key_computed_at IS NOT NULL
+				  AND c.api_key_model_computed_at IS NOT NULL
+				  AND c.account_computed_at IS NOT NULL
+				  AND c.account_daily_computed_at IS NOT NULL
+				  AND c.account_dim_computed_at IS NOT NULL
+				  AND c.account_dim_ext_computed_at IS NOT NULL
+				  AND c.group_dim_computed_at IS NOT NULL
+				  AND c.subsite_computed_at IS NOT NULL
+			)
+			ORDER BY hours.bucket_start DESC
+			LIMIT $3
+		`, from, to, limit)
+	}
 	if err != nil {
 		if isMissingRelationOrColumnError(err) {
 			return nil, nil
@@ -3177,20 +3347,24 @@ func (r *dashboardAggregationRepository) BackfillMissingClosedHourRollups(ctx co
 
 	backfillInRepo := func(execRepo *dashboardAggregationRepository) error {
 		var flags closedHourCoverageFlags
+		// Evaluate coverage across EVERY hour in the resolved chunk [rg.start, rg.end)
+		// so a 2-hour DST fall-back repeated-hour chunk is only considered covered when
+		// both occurrences have non-NULL stamps.
 		err := scanSingleRow(ctx, execRepo.sql, `
 			SELECT
-				computed_at IS NOT NULL,
-				api_key_computed_at IS NOT NULL,
-				api_key_model_computed_at IS NOT NULL,
-				account_computed_at IS NOT NULL,
-				account_daily_computed_at IS NOT NULL,
-				account_dim_computed_at IS NOT NULL,
-				account_dim_ext_computed_at IS NOT NULL,
-				group_dim_computed_at IS NOT NULL,
-				subsite_computed_at IS NOT NULL
-			FROM usage_dashboard_hourly_dimension_coverage
-			WHERE bucket_start = $1
-		`, []any{rg.start},
+				COALESCE(BOOL_AND(c.computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.api_key_computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.api_key_model_computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.account_computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.account_daily_computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.account_dim_computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.account_dim_ext_computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.group_dim_computed_at IS NOT NULL), FALSE),
+				COALESCE(BOOL_AND(c.subsite_computed_at IS NOT NULL), FALSE)
+			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+			LEFT JOIN usage_dashboard_hourly_dimension_coverage c
+			  ON c.bucket_start = hours.bucket_start
+		`, []any{rg.start, rg.end},
 			&flags.dimension,
 			&flags.apiKey,
 			&flags.apiKeyModel,

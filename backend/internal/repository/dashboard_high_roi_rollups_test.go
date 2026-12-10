@@ -1071,6 +1071,9 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
+			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets \(bucket_start, dirty_at, reason\).*date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1112,6 +1115,9 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1147,6 +1153,9 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1200,6 +1209,9 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		// 25s old inside the 10:00 open hour -> must remain untouched (0 queries).
 		openHourRecent := time.Date(2026, 12, 5, 10, 0, 5, 0, time.UTC)
 
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
+			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets \(bucket_start, dirty_at, reason\).*date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
 			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1221,6 +1233,9 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"id", "request_id", "api_key_id"}).
 				AddRow(int64(201), "rollover-closed", int64(2)).
 				AddRow(int64(202), "rollover-open", int64(2)))
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
 			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))

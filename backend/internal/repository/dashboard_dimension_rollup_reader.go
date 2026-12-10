@@ -490,6 +490,30 @@ func isRepeatedLocalHour(t time.Time) bool {
 	return false
 }
 
+// hasSubHourOffsetShift reports whether the aggregation timezone undergoes a
+// non-whole-hour UTC offset change (such as Australia/Lord_Howe's 30-minute DST
+// transition) anywhere across [from, cutoff]. In those windows a fixed 1-hour
+// generate_series grid drifts off local-hour bucket boundaries (e.g. :30 vs :00),
+// which could misclassify valid buckets as holes and double-count raw patches.
+func hasSubHourOffsetShift(from, cutoff time.Time) bool {
+	if !cutoff.After(from) {
+		return false
+	}
+	loc := timezone.Location()
+	_, baseOff := from.In(loc).Zone()
+	if _, endOff := cutoff.In(loc).Zone(); (endOff-baseOff)%3600 != 0 {
+		return true
+	}
+	const step = 6 * time.Hour
+	for cur := from.Add(step); cur.Before(cutoff); cur = cur.Add(step) {
+		_, off := cur.In(loc).Zone()
+		if (off-baseOff)%3600 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *usageLogRepository) rollupBounds(ctx context.Context, start, end time.Time) (rollupWindow, bool) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !end.After(start) {
 		return rollupWindow{}, false
@@ -644,7 +668,7 @@ func (r *usageLogRepository) getDimensionCoverageWindowDetailed(ctx context.Cont
 	if from.Before(coverageHour) {
 		from = coverageHour
 	}
-	if !cutoff.After(from) || isRepeatedLocalHour(from) || isRepeatedLocalHour(cutoff) {
+	if !cutoff.After(from) || isRepeatedLocalHour(from) || isRepeatedLocalHour(cutoff) || hasSubHourOffsetShift(from, cutoff) {
 		return rollupWindow{}, false, false, nil
 	}
 

@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"fmt"
 	"reflect"
@@ -525,26 +526,53 @@ func TestKeyModelsSplitLeavesOtherReadsWhole(t *testing.T) {
 	})
 }
 
-// With the rollup reads on, every part still goes the way it did: the rollups are asked first and, having no key
-// dimension, answer "not covered" before they ask the database anything, so each part is read from usage_logs and
-// nothing else is.
+// With the rollup reads on, requested-model key splits probe the api_key_model
+// rollup path first (and fall back cleanly to usage_logs when coverage is absent),
+// while non-requested sources (upstream/mapping) still return "not covered"
+// before touching the database.
 func TestKeyModelsSplitStillGoesThroughTheRollupReadPath(t *testing.T) {
 	shanghai := loadZone(t, "Asia/Shanghai")
 	start, end := time.Date(2026, 11, 12, 0, 0, 0, 0, shanghai), time.Date(2026, 11, 27, 0, 0, 0, 0, shanghai)
 	today := time.Date(2026, 11, 26, 0, 0, 0, 0, shanghai)
-	env := newSplitModelEnv(t, time.Date(2026, 11, 26, 10, 20, 0, 0, shanghai), time.Minute)
-	probe := &keyDailyProbe{inner: env.repo.sql}
-	env.repo.sql = probe
-	env.repo.rollupReadEnabled.Store(true)
 
-	env.expectModels(start, today, ms("a", 10))
-	env.expectModels(today, end, ms("a", 1))
-	env.requireModels(start, end, []ModelStat{ms("a", 11)}, "")
-	require.NoError(t, env.mock.ExpectationsWereMet())
-	require.Len(t, probe.calls, 2, "one statement per part, none for the rollups")
-	for _, call := range probe.calls {
-		require.Contains(t, call.query, "FROM usage_logs")
-	}
+	t.Run("requested source probes api_key_model rollup then falls back to usage_logs", func(t *testing.T) {
+		env := newSplitModelEnv(t, time.Date(2026, 11, 26, 10, 20, 0, 0, shanghai), time.Minute)
+		probe := &keyDailyProbe{inner: env.repo.sql}
+		env.repo.sql = probe
+		env.repo.rollupReadEnabled.Store(true)
+
+		env.mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
+			WillReturnError(sql.ErrNoRows)
+		env.expectModels(start, today, ms("a", 10))
+		env.mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
+			WillReturnError(sql.ErrNoRows)
+		env.expectModels(today, end, ms("a", 1))
+
+		env.requireModels(start, end, []ModelStat{ms("a", 11)}, "")
+		require.NoError(t, env.mock.ExpectationsWereMet())
+		require.Len(t, probe.calls, 4, "one rollup watermark probe + one usage_logs fallback per split part")
+		require.Contains(t, probe.calls[0].query, "usage_dashboard_aggregation_watermark")
+		require.Contains(t, probe.calls[1].query, "FROM usage_logs")
+		require.Contains(t, probe.calls[2].query, "usage_dashboard_aggregation_watermark")
+		require.Contains(t, probe.calls[3].query, "FROM usage_logs")
+	})
+
+	t.Run("upstream source skips rollup probes and reads usage_logs directly", func(t *testing.T) {
+		env := newSplitModelEnv(t, time.Date(2026, 11, 26, 10, 20, 0, 0, shanghai), time.Minute)
+		env.source = usagestats.ModelSourceUpstream
+		probe := &keyDailyProbe{inner: env.repo.sql}
+		env.repo.sql = probe
+		env.repo.rollupReadEnabled.Store(true)
+
+		env.expectModels(start, today, ms("a", 10))
+		env.expectModels(today, end, ms("a", 1))
+		env.requireModels(start, end, []ModelStat{ms("a", 11)}, "")
+		require.NoError(t, env.mock.ExpectationsWereMet())
+		require.Len(t, probe.calls, 2, "one statement per part, none for the rollups")
+		for _, call := range probe.calls {
+			require.Contains(t, call.query, "FROM usage_logs")
+		}
+	})
 }
 
 // The per-account model totals drive rate-limit admission and stay live: no cache, no parts, whatever the window.

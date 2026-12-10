@@ -3660,7 +3660,61 @@ func (r *usageLogRepository) queryAccountUsageHistoryWithCoverageCol(ctx context
 			return rows.Close()
 		}
 
+		rawRanges := window.rawRangesForEnd(endTime)
 		if useDaily {
+			// During incremental backfill, usage_account_hourly may cover earlier days
+			// than usage_account_daily (window.from > ceilLocalHour(startTime)).
+			// Read that pre-backfill prefix from usage_account_hourly inside the same
+			// REPEATABLE READ snapshot rather than scanning multi-day raw usage_logs.
+			requestedFrom := ceilLocalHour(startTime)
+			if window.from.After(requestedFrom) {
+				headWin, headOK, headAborted, _ := snap.getDimensionCoverageWindowDetailed(ctx, startTime, window.from, rollupCoverageColAccount, defaultRollupMaxMissingHours)
+				if headAborted {
+					return nil
+				}
+				if headOK {
+					headQuery := `
+						SELECT
+							((bucket_start AT TIME ZONE $4)::date)::text AS date,
+							COALESCE(SUM(total_requests), 0)::bigint AS requests,
+							COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint AS tokens,
+							COALESCE(SUM(total_cost), 0) AS cost,
+							COALESCE(SUM(account_cost), 0) AS actual_cost,
+							COALESCE(SUM(actual_cost), 0) AS user_cost,
+							COALESCE(SUM(total_duration_ms), 0)::bigint AS duration_sum,
+							COALESCE(SUM(duration_count), 0)::bigint AS duration_count
+						FROM usage_account_hourly
+						WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3`
+					headArgs := []any{accountID, headWin.from, headWin.cutoff, tzName}
+					if excl, exclArg, hasExcl := headWin.hourlyExclusionFilter("bucket_start", len(headArgs)+1); hasExcl {
+						headQuery += excl
+						headArgs = append(headArgs, exclArg)
+					}
+					headQuery += "\n\t\t\t\t\t\tGROUP BY 1\n\t\t\t\t\t\tORDER BY 1 ASC"
+					headRows, headErr := snap.sql.QueryContext(ctx, headQuery, headArgs...)
+					if headErr != nil {
+						if isMissingRelationOrColumnError(headErr) {
+							return nil
+						}
+						return headErr
+					}
+					if err := scanHistoryRows(headRows); err != nil {
+						return err
+					}
+					tailOnly := rollupWindow{
+						start:        window.from,
+						from:         window.from,
+						cutoff:       window.cutoff,
+						to:           window.to,
+						missingHours: window.missingHours,
+					}
+					combinedRaw := make([]timeRange, 0, len(headWin.missingHours)+len(window.missingHours)+3)
+					combinedRaw = append(combinedRaw, headWin.rawRangesForEnd(window.from)...)
+					combinedRaw = append(combinedRaw, tailOnly.rawRangesForEnd(endTime)...)
+					rawRanges = coalesceRawTimeRanges(combinedRaw)
+				}
+			}
+
 			split := window.coveredDailyHourlySplit()
 			for _, dr := range split.dailyRanges {
 				rows, qErr := snap.sql.QueryContext(ctx, `
@@ -3744,7 +3798,7 @@ func (r *usageLogRepository) queryAccountUsageHistoryWithCoverageCol(ctx context
 			}
 		}
 
-		for _, raw := range window.rawRangesForEnd(endTime) {
+		for _, raw := range rawRanges {
 			rawRows, rawErr := snap.sql.QueryContext(ctx, `
 				SELECT
 					((created_at AT TIME ZONE $4)::date)::text AS date,

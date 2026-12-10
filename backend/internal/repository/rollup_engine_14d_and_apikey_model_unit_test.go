@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -69,30 +70,48 @@ func TestDimensionWritersPreAggregateBaseCTEWithoutRawTempSpills(t *testing.T) {
 		require.Contains(t, usageAPIKeyHourlyUpsertSQL, "FROM usage_api_key_model_hourly")
 		require.NotContains(t, usageAPIKeyHourlyUpsertSQL, "FROM usage_logs")
 
-		// All usage rollups preserve every request_type (incl. 6 Claude refusal & 7 zero-output).
+		// All usage rollups preserve every request_type (incl. 6 Claude refusal & 7 zero-output)
+		// and preserve full unrounded account_cost precision before summing into usage_api_key_hourly.
 		require.NotContains(t, usageAPIKeyModelHourlyUpsertSQL, "request_type")
 		require.Contains(t, usageAPIKeyModelHourlyUpsertSQL, "COALESCE(SUM(actual_cost), 0)::numeric(20, 10) AS actual_cost")
-		require.Contains(t, usageAPIKeyModelHourlyUpsertSQL, "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)::numeric(20, 10) AS account_cost")
+		require.Contains(t, usageAPIKeyModelHourlyUpsertSQL, "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)::numeric(28, 16) AS account_cost")
 	})
 }
 
-func TestLateUsageRollupDirtyBucketFallbackPreMigration448(t *testing.T) {
+func TestLateUsageRollupInvalidatesCoverageAndEnqueuesDirtyEvenOnQueueFailure(t *testing.T) {
 	useRollupTestTimezone(t, "UTC")
-	db, mock := newSQLMock(t)
-	repo := newUsageLogRepositoryWithSQL(nil, db)
-	now := time.Date(2026, 12, 10, 12, 0, 30, 0, time.UTC)
-	repo.clock = func() time.Time { return now }
 
-	lateClosed := time.Date(2026, 12, 10, 11, 59, 50, 0, time.UTC)
-	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
-		WithArgs(instant(lateClosed), "UTC").
-		WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_dashboard_hourly_dirty_buckets does not exist"})
-	mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
-		WithArgs(instant(lateClosed), "UTC").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	for _, tc := range []struct {
+		name     string
+		queueErr error
+	}{
+		{
+			name:     "pre-migration-448 42P01 still invalidates coverage",
+			queueErr: &pq.Error{Code: "42P01", Message: "relation usage_dashboard_hourly_dirty_buckets does not exist"},
+		},
+		{
+			name:     "permission error 42501 on dirty queue still invalidates coverage",
+			queueErr: &pq.Error{Code: "42501", Message: "permission denied for table usage_dashboard_hourly_dirty_buckets"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newSQLMock(t)
+			repo := newUsageLogRepositoryWithSQL(nil, db)
+			now := time.Date(2026, 12, 10, 12, 0, 30, 0, time.UTC)
+			repo.clock = func() time.Time { return now }
 
-	repo.invalidateLateUsageRollupsBatch(context.Background(), db, []time.Time{lateClosed})
-	require.NoError(t, mock.ExpectationsWereMet())
+			lateClosed := time.Date(2026, 12, 10, 11, 59, 50, 0, time.UTC)
+			mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+				WithArgs(instant(lateClosed), "UTC").
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
+				WithArgs(instant(lateClosed), "UTC").
+				WillReturnError(tc.queueErr)
+
+			repo.invalidateLateUsageRollupsBatch(context.Background(), db, []time.Time{lateClosed})
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestAggregateRangeRoutineSkipsAlreadyCoveredClosedHours(t *testing.T) {
@@ -180,9 +199,86 @@ func TestHealDirtyRollupBucketsGuardsDeleteByRecomputeStartedAt(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	healed, err := repo.HealDirtyRollupBuckets(context.Background(), 6)
+	healed, err := repo.HealDirtyRollupBuckets(context.Background(), 6, time.Time{})
 	require.NoError(t, err)
 	require.Equal(t, 1, healed)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestHealDirtyRollupBucketsRespectsRawRetentionAndContinuesAfterFailure(t *testing.T) {
+	useRollupTestTimezone(t, "UTC")
+	db, mock := newSQLMock(t)
+	repo := newDashboardAggregationRepositoryWithSQL(db)
+	repo.SetDashboardDimensionRollupsEnabled(true)
+
+	now := time.Date(2026, 12, 10, 12, 5, 0, 0, time.UTC)
+	repo.clock = func() time.Time { return now }
+	closedCutoff := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	retentionCutoff := now.AddDate(0, 0, -90)
+	minRetained := ceilLocalHour(retentionCutoff)
+
+	failingHour := time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+	healthyHour := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	healthyHourEnd := healthyHour.Add(time.Hour)
+	recomputeStartedAt := time.Date(2026, 12, 10, 12, 5, 2, 0, time.UTC)
+
+	// 1. Expired dirty markers older than raw usage_logs retention are dropped without touching rollups.
+	mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dirty_buckets\s+WHERE bucket_start < \$1`).
+		WithArgs(instant(minRetained)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectQuery(`(?s)SELECT bucket_start\s+FROM usage_dashboard_hourly_dirty_buckets\s+WHERE bucket_start >= \$1 AND bucket_start < \$2\s+ORDER BY dirty_at ASC, bucket_start DESC\s+LIMIT \$3`).
+		WithArgs(instant(minRetained), instant(closedCutoff), 6).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}).AddRow(failingHour).AddRow(healthyHour))
+
+	// 2. Bucket #1 fails -> rollback, defer dirty_at to back of queue, and CONTINUE to bucket #2!
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT clock_timestamp\(\)`).WillReturnError(errors.New("lock timeout"))
+	mock.ExpectRollback()
+	mock.ExpectExec(`(?s)UPDATE usage_dashboard_hourly_dirty_buckets\s+SET dirty_at = GREATEST\(dirty_at, clock_timestamp\(\)\)\s+WHERE bucket_start = \$1`).
+		WithArgs(instant(failingHour)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	// 3. Bucket #2 still heals cleanly.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT clock_timestamp\(\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"clock_timestamp"}).AddRow(recomputeStartedAt))
+	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_users`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_dashboard_daily_users`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly\b`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT EXISTS \(`).WithArgs(instant(healthyHour), instant(healthyHourEnd)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 10))
+	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`usage_api_key_daily:`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_api_key_model_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`INSERT INTO usage_api_key_model_daily AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`api_key_model_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_api_key_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`INSERT INTO usage_api_key_daily AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`api_key_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_account_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`INSERT INTO usage_account_daily AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`account_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`account_daily_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_account_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 6))
+	mock.ExpectExec(`account_dim_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`account_dim_ext_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_group_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 7))
+	mock.ExpectExec(`group_dim_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`pg_current_snapshot`).WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("123|1:1:"))
+	mock.ExpectExec(`INSERT INTO usage_subsite_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`subsite_computed_at`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO usage_dashboard_daily\b`).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dirty_buckets\s+WHERE bucket_start = \$1 AND dirty_at <= \$2`).
+		WithArgs(instant(healthyHour), instant(recomputeStartedAt)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	healed, err := repo.HealDirtyRollupBuckets(context.Background(), 6, retentionCutoff)
+	require.Error(t, err)
+	require.Equal(t, 1, healed, "healthy dirty bucket #2 must still heal when bucket #1 fails")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -200,8 +296,8 @@ func TestBackfillMissingClosedHourRollupsOnlyComputesMissingColumns(t *testing.T
 	// Simulate an existing production hour where everything EXCEPT account_daily_computed_at is already filled:
 	// must derive usage_account_daily strictly from usage_account_hourly with ZERO raw usage_logs scans!
 	mock.ExpectBegin()
-	mock.ExpectQuery(`FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = \$1`).
-		WithArgs(instant(hour)).
+	mock.ExpectQuery(`(?s)COALESCE\(BOOL_AND\(c\.computed_at IS NOT NULL\), FALSE\).*LEFT JOIN usage_dashboard_hourly_dimension_coverage c`).
+		WithArgs(instant(hour), instant(hourEnd)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"dim", "ak", "akm", "acc", "acc_daily", "acc_dim", "acc_dim_ext", "grp_dim", "subsite",
 		}).AddRow(true, true, true, true, false, true, true, true, true))
@@ -514,4 +610,84 @@ func TestAPIKeyModelStatsWithRollupsMergesDailyHourlyAndRawTail(t *testing.T) {
 		require.InDelta(t, 0.7, stats[0].ActualCost, 1e-9)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestHoleTolerantRollupWindowRejectsSubHourDSTShift(t *testing.T) {
+	useRollupTestTimezone(t, "Australia/Lord_Howe")
+	loc, err := time.LoadLocation("Australia/Lord_Howe")
+	require.NoError(t, err)
+
+	// 2026-10-04 02:00+10:30 springs forward 30m to 02:30+11:00.
+	start := time.Date(2026, 10, 4, 1, 0, 0, 0, loc)
+	end := time.Date(2026, 10, 4, 5, 0, 0, 0, loc)
+	now := end.Add(10 * time.Minute)
+	require.True(t, hasSubHourOffsetShift(start.UTC(), end.UTC()))
+
+	db, mock := newSQLMock(t)
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	repo.SetDashboardRollupReadEnabled(true)
+	repo.clock = func() time.Time { return now }
+
+	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-10 * time.Second).UTC()))
+	mock.ExpectQuery(`SELECT COALESCE\(MIN\(bucket_start\), TIMESTAMPTZ 'epoch'\) FROM usage_dashboard_hourly_dimension_coverage WHERE account_computed_at IS NOT NULL`).
+		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start.UTC()))
+
+	// Must reject sub-hour DST transition BEFORE running fixed 1-hour missing-hours probe!
+	_, ok, txAborted := repo.getDimensionCoverageWindowHoleTolerant(context.Background(), start, end, rollupCoverageColAccount)
+	require.False(t, ok)
+	require.False(t, txAborted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAccountUsageHistoryPreBackfillPrefixUsesHourlyRollup(t *testing.T) {
+	useRollupTestTimezone(t, "UTC")
+	db, mock := newSQLMock(t)
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	repo.SetDashboardRollupReadEnabled(true)
+
+	now := time.Date(2026, 12, 4, 10, 30, 0, 0, time.UTC)
+	repo.clock = func() time.Time { return now }
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	dailyStart := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	cutoff := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Daily coverage only starts at Dec 3 (mid-backfill).
+	expectCheckedCoverageWindowSQL(mock, now.Add(-10*time.Second), dailyStart, dailyStart, cutoff, rollupCoverageColAccountDaily)
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	// Pre-backfill prefix [Dec 1, Dec 3) probes usage_account_hourly inside the SAME snapshot!
+	expectCheckedCoverageWindowSQL(mock, now.Add(-10*time.Second), start, start, dailyStart, rollupCoverageColAccount)
+	// Reads [Dec 1, Dec 3) from usage_account_hourly (NO raw usage_logs scan for Dec 1-2!).
+	mock.ExpectQuery(`FROM usage_account_hourly`).
+		WithArgs(int64(42), instant(start), instant(dailyStart), "UTC").
+		WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "tokens", "cost", "actual_cost", "user_cost", "duration_sum", "duration_count"}).
+			AddRow("2026-12-01", int64(50), int64(5000), 5.0, 4.0, 4.5, int64(5000), int64(50)).
+			AddRow("2026-12-02", int64(60), int64(6000), 6.0, 4.8, 5.4, int64(6000), int64(60)))
+	// Reads Dec 3 from usage_account_daily + Dec 4 [00:00, 10:00) from usage_account_hourly.
+	mock.ExpectQuery(`FROM usage_account_daily`).
+		WithArgs(int64(42), "2026-12-03", "2026-12-04").
+		WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "tokens", "cost", "actual_cost", "user_cost", "duration_sum", "duration_count"}).
+			AddRow("2026-12-03", int64(70), int64(7000), 7.0, 5.6, 6.3, int64(7000), int64(70)))
+	mock.ExpectQuery(`FROM usage_account_hourly`).
+		WithArgs(int64(42), time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC), cutoff, "UTC").
+		WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "tokens", "cost", "actual_cost", "user_cost", "duration_sum", "duration_count"}).
+			AddRow("2026-12-04", int64(20), int64(2000), 2.0, 1.6, 1.8, int64(2000), int64(20)))
+	// ONLY open tail [Dec 4 10:00, Dec 5 00:00) reads raw usage_logs!
+	mock.ExpectQuery(`FROM usage_logs`).
+		WithArgs(int64(42), instant(cutoff), instant(end), "UTC").
+		WillReturnRows(sqlmock.NewRows([]string{"date", "requests", "tokens", "cost", "actual_cost", "user_cost", "duration_sum", "duration_count"}).
+			AddRow("2026-12-04", int64(5), int64(500), 0.5, 0.4, 0.45, int64(500), int64(5)))
+	mock.ExpectRollback()
+
+	history, summary, covered, err := repo.queryAccountUsageHistoryWithRollups(context.Background(), db, 42, start, end)
+	require.NoError(t, err)
+	require.True(t, covered)
+	require.Len(t, history, 4)
+	require.Equal(t, int64(205), summary.TotalRequests)
+	require.InDelta(t, 16.4, summary.TotalCost, 1e-9)
+	require.InDelta(t, 18.45, summary.TotalUserCost, 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

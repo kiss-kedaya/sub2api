@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS usage_api_key_model_daily (
     cache_read_tokens BIGINT NOT NULL DEFAULT 0,
     total_cost NUMERIC(20, 10) NOT NULL DEFAULT 0,
     actual_cost NUMERIC(20, 10) NOT NULL DEFAULT 0,
-    account_cost NUMERIC(20, 10) NOT NULL DEFAULT 0,
+    account_cost NUMERIC(28, 16) NOT NULL DEFAULT 0,
     total_duration_ms BIGINT NOT NULL DEFAULT 0,
     duration_count BIGINT NOT NULL DEFAULT 0,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
