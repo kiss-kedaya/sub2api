@@ -11,6 +11,14 @@ import (
 var _ service.OpsBillingStockReader = (*opsRepository)(nil)
 
 const (
+	// opsBillingDisableIndexOnlyScanSQL prevents PostgreSQL 18 from picking an
+	// Index-Only Skip Scan over 28GB+ (api_key_id, created_at) / (user_id, created_at)
+	// covering indexes when filtering usage_logs only by created_at. With
+	// transaction-local index-only scan disabled inside the read-only snapshot,
+	// the planner deterministically chooses the narrow idx_usage_logs_created_at
+	// range scan.
+	opsBillingDisableIndexOnlyScanSQL = `SELECT set_config('enable_indexonlyscan', 'off', true)`
+
 	// users 只有万级行，且该查询只用于告警评估，不在请求热路径上。
 	opsBillingNegativeBalanceUsersSQL = `
 SELECT COUNT(*)
@@ -25,6 +33,27 @@ FROM billing_balance_settlements
 WHERE status IN (0, 1)
   AND expires_at IS NOT NULL
   AND expires_at < NOW()`
+
+	opsBillingUsageWindowRawSQL = `
+SELECT
+  COUNT(*) FILTER (
+    WHERE created_at >= $1 AND created_at < $2
+      AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+  ) AS metered_requests,
+  COUNT(*) FILTER (
+    WHERE created_at >= $1 AND created_at < $2
+      AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+      AND actual_cost = 0
+  ) AS zero_cost_requests,
+  COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $1 AND created_at < $2), 0) AS window_cost,
+  COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $3 AND created_at < $1), 0) AS previous_window_cost,
+  COUNT(*) FILTER (
+    WHERE created_at >= $3 AND created_at < $1
+      AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
+      AND actual_cost = 0
+  ) AS previous_zero_cost_requests
+FROM usage_logs
+WHERE created_at >= $3 AND created_at < $2`
 )
 
 // GetBillingNegativeBalanceUsers 只查询负余额未删除用户数，避免存量指标误扫 usage_logs。
@@ -56,8 +85,11 @@ func (r *opsRepository) GetBillingStuckHolds(ctx context.Context) (int64, error)
 // 只读：全部是 SELECT 聚合，不写任何表。
 //
 // 大规模 usage_logs 的性能约束：
-//   - 用一个 created_at 范围扫描同时覆盖「本窗」和「上一个等长窗」，
-//     只走一次索引（idx_usage_logs_created_at），避免两次全窗扫描。
+//   - 优先复用严格连续的 ops_traffic_metrics_1m 分钟聚合（遇到内部空洞时回退原始扫描，
+//     避免非原子迟到行失效窗口内读取过期分钟桶）。
+//   - 任何回退或补尾扫 usage_logs 前都在只读事务内设置 SET LOCAL enable_indexonlyscan = off，
+//     彻底避免 PG18 误选 28GB idx_usage_logs_api_key_created_stats 做 Index-Only Skip Scan，
+//     强制走窄索引 idx_usage_logs_created_at 范围扫描。
 //   - 调用方（评估器）负责把窗口限制在 opsBillingMetricMaxWindow 之内。
 func (r *opsRepository) GetBillingAnomalySnapshot(
 	ctx context.Context,
@@ -99,36 +131,13 @@ func (r *opsRepository) GetBillingAnomalySnapshot(
 	}
 
 	if !usedRollup {
-		// 一次范围扫描同时算本窗与上一窗。FILTER 让同一批行服务四个聚合。
-		const usageQuery = `
-SELECT
-  COUNT(*) FILTER (
-    WHERE created_at >= $1 AND created_at < $2
-      AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
-  ) AS metered_requests,
-  COUNT(*) FILTER (
-    WHERE created_at >= $1 AND created_at < $2
-      AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
-      AND actual_cost = 0
-  ) AS zero_cost_requests,
-  COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $1 AND created_at < $2), 0) AS window_cost,
-  COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $3 AND created_at < $1), 0) AS previous_window_cost,
-  COUNT(*) FILTER (
-    WHERE created_at >= $3 AND created_at < $1
-      AND (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) > 0
-      AND actual_cost = 0
-  ) AS previous_zero_cost_requests
-FROM usage_logs
-WHERE created_at >= $3 AND created_at < $2`
-
-		if err := r.db.QueryRowContext(ctx, usageQuery, start, end, prevStart).Scan(
-			&snapshot.MeteredRequests,
-			&snapshot.ZeroCostRequests,
-			&snapshot.WindowCostUSD,
-			&snapshot.PreviousWindowCostUSD,
-			&snapshot.PreviousWindowZeroCostRequests,
-		); err != nil {
-			return nil, fmt.Errorf("billing anomaly usage window: %w", err)
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			if err := snap.disableIndexOnlyScanForTx(ctx); err != nil {
+				return fmt.Errorf("billing anomaly disable index-only scan: %w", err)
+			}
+			return snap.queryBillingAnomalyUsageRaw(ctx, start, end, prevStart, snapshot)
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -145,6 +154,32 @@ WHERE created_at >= $3 AND created_at < $2`
 	snapshot.StuckHolds = stuckHolds
 
 	return snapshot, nil
+}
+
+func (r *opsRepository) disableIndexOnlyScanForTx(ctx context.Context) error {
+	q := r.querier()
+	if q == nil {
+		return fmt.Errorf("nil ops querier")
+	}
+	var applied string
+	return q.QueryRowContext(ctx, opsBillingDisableIndexOnlyScanSQL).Scan(&applied)
+}
+
+func (r *opsRepository) queryBillingAnomalyUsageRaw(
+	ctx context.Context,
+	start, end, prevStart time.Time,
+	snapshot *service.BillingAnomalySnapshot,
+) error {
+	if err := r.querier().QueryRowContext(ctx, opsBillingUsageWindowRawSQL, start, end, prevStart).Scan(
+		&snapshot.MeteredRequests,
+		&snapshot.ZeroCostRequests,
+		&snapshot.WindowCostUSD,
+		&snapshot.PreviousWindowCostUSD,
+		&snapshot.PreviousWindowZeroCostRequests,
+	); err != nil {
+		return fmt.Errorf("billing anomaly usage window: %w", err)
+	}
+	return nil
 }
 
 func (r *opsRepository) queryBillingAnomalyRollup(
@@ -178,6 +213,9 @@ WHERE scope = 0
 	}
 
 	if win.hasRawTail() {
+		if err := r.disableIndexOnlyScanForTx(ctx); err != nil {
+			return fmt.Errorf("billing anomaly raw tail disable index-only scan: %w", err)
+		}
 		const rawTailQuery = `
 SELECT
   COUNT(*) FILTER (

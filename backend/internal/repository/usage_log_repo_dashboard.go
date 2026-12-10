@@ -1043,12 +1043,7 @@ func (r *usageLogRepository) getPerformanceStatsByAPIKey(ctx context.Context, ap
 
 // GetAPIKeyDashboardStats 获取指定 API Key 的仪表盘统计（按 api_key_id 过滤）
 func (r *usageLogRepository) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*UserDashboardStats, error) {
-	return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
-		Query: "api_key_dashboard", APIKeyID: apiKeyID,
-		Start: timezone.Today().UTC().Format(time.RFC3339Nano),
-	}, func(ctx context.Context) (*UserDashboardStats, error) {
-		return r.getAPIKeyDashboardStatsUncached(ctx, apiKeyID)
-	})
+	return r.apiKeyDashboardUsageWithMode(ctx, apiKeyID, canParallelizeWave7SQLExecutor(r.sql))
 }
 
 func (r *usageLogRepository) getAPIKeyDashboardStatsUncached(ctx context.Context, apiKeyID int64) (*UserDashboardStats, error) {
@@ -1326,8 +1321,21 @@ func (r *usageLogRepository) fillAPIKeyDashboardUsageFromRollups(ctx context.Con
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
 		now := snap.dashboardNow().UTC()
-		window, ok := snap.getDimensionCoverageWindow(ctx, windowStart, now, rollupCoverageColAPIKey)
+		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, windowStart, now, rollupCoverageColAPIKey)
 		if !ok {
+			if txAborted {
+				return nil
+			}
+			todayAcc, todayDurMs, todayDurCnt, todayCovered, err := snap.fillAPIKeyDashboardUsageTodayClosedHoursFallback(ctx, apiKeyID, windowStart, today, now)
+			if err != nil {
+				return err
+			}
+			if todayCovered {
+				acc = todayAcc
+				totalDurationMs = todayDurMs
+				durationCount = todayDurCnt
+				covered = true
+			}
 			return nil
 		}
 

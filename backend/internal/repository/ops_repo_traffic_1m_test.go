@@ -489,6 +489,8 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 				"metered_requests", "zero_cost_requests", "window_cost",
 				"previous_window_cost", "previous_zero_cost_requests",
 			}).AddRow(int64(150), int64(3), 10.25, 8.5, int64(2)))
+		mock.ExpectQuery(`SELECT set_config\('enable_indexonlyscan', 'off', true\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("off"))
 		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$1 AND created_at < \$2`).
 			WithArgs(coveredEnd, end).
 			WillReturnRows(sqlmock.NewRows([]string{
@@ -1258,8 +1260,9 @@ func TestOpsTraffic1mCleanupInvalidationTriggersBillingAnomalyRawFallback(t *tes
 	require.Equal(t, int64(1), deleted)
 
 	// Step 2: GetBillingAnomalySnapshot checks ops_traffic_metrics_1m coverage
-	// across [prevStart=10:00, end=10:10), sees 9 covered minutes (10:02 missing,
-	// max_bucket=10:09 -> expected=10), and cleanly falls back to raw usage_logs.
+	// across [prevStart=10:00, end=10:10), sees a gap (9 covered minutes instead
+	// of 10), rejects the gapped rollup, and falls back to raw usage_logs with
+	// transaction-local enable_indexonlyscan=off inside a read-only snapshot.
 	opsRepo := &opsRepository{db: db}
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
@@ -1267,12 +1270,16 @@ func TestOpsTraffic1mCleanupInvalidationTriggersBillingAnomalyRawFallback(t *tes
 		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
 			AddRow(int64(9), end.Add(-time.Minute)))
 	mock.ExpectRollback()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT set_config\('enable_indexonlyscan', 'off', true\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"set_config"}).AddRow("off"))
 	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
 		WithArgs(start, end, prevStart).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"metered_requests", "zero_cost_requests", "window_cost",
 			"previous_window_cost", "previous_zero_cost_requests",
 		}).AddRow(int64(120), int64(1), 6.0, 4.5, int64(0)))
+	mock.ExpectRollback()
 	mock.ExpectQuery(`FROM users`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
 	mock.ExpectQuery(`FROM billing_balance_settlements`).
@@ -1381,6 +1388,8 @@ func TestOpsTraffic1mReadPathsEnforceRepeatableReadReadOnlySnapshot(t *testing.T
 			switch {
 			case strings.Contains(q, "covered_minutes"):
 				return &staticDriverRows{cols: []string{"c", "m"}, data: [][]driver.Value{{int64(9), end.Add(-2 * time.Minute)}}}, nil
+			case strings.Contains(q, "set_config"):
+				return &staticDriverRows{cols: []string{"set_config"}, data: [][]driver.Value{{"off"}}}, nil
 			case strings.Contains(q, "FROM ops_traffic_metrics_1m"):
 				return &staticDriverRows{cols: []string{"m", "z", "wc", "pwc", "pwz"}, data: [][]driver.Value{{int64(10), int64(0), 1.5, 1.0, int64(0)}}}, nil
 			case strings.Contains(q, "FROM usage_logs"):
@@ -1392,8 +1401,8 @@ func TestOpsTraffic1mReadPathsEnforceRepeatableReadReadOnlySnapshot(t *testing.T
 		snap, err := repo.GetBillingAnomalySnapshot(context.Background(), start, end)
 		require.NoError(t, err)
 		require.Equal(t, int64(12), snap.MeteredRequests)
-		// 3 queries inside snapshot tx + 2 stock queries (users, billing_balance_settlements) outside tx.
-		assertSingleRepeatableReadTx(t, conn, 5, 2)
+		// 4 queries inside snapshot tx (coverage + rollup + set_config + raw tail) + 2 stock queries outside tx.
+		assertSingleRepeatableReadTx(t, conn, 6, 2)
 	})
 
 	t.Run("GetLatencyPercentiles, GetLatencyHistogram, GetWindowStats, CountErrorLogs5xxBySource, GetRealtimeTrafficSummary, GetThroughputTrend, GetErrorTrend", func(t *testing.T) {

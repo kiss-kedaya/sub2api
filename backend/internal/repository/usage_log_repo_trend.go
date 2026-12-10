@@ -439,6 +439,9 @@ func (r *usageLogRepository) getUsageTrendWithFiltersResolved(ctx context.Contex
 		if trend, covered, rollupErr := r.GetUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
 			return trend, nil
 		}
+		if trend, covered, rollupErr := r.getExtendedUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
+			return trend, nil
+		}
 	}
 	return r.getUsageTrendWithFilters(ctx, startTime, endTime, granularity, userID, apiKeyID, accountID, groupID, model, "", requestType, stream, billingType, "", nil, nil)
 }
@@ -453,6 +456,12 @@ func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, 
 	}, func(ctx context.Context) ([]TrendDataPoint, error) {
 		if r.rollupReadEnabled.Load() {
 			if trend, covered, rollupErr := r.GetUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
+				return trend, nil
+			}
+			if trend, covered, rollupErr := r.getExtendedUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
+				return trend, nil
+			}
+			if trend, covered, rollupErr := r.getPersonalOnlyUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
 				return trend, nil
 			}
 		}
@@ -540,7 +549,11 @@ func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context
 	args := []any{startTime, endTime}
 	if userSubsiteID > 0 {
 		if userID == 0 {
-			if subsiteUserIDs, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, userSubsiteID); useList {
+			subsiteUserIDs, isEmpty, useList, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
+			if subsiteErr != nil {
+				return nil, subsiteErr
+			}
+			if useList {
 				if isEmpty {
 					return []TrendDataPoint{}, nil
 				}
@@ -783,6 +796,12 @@ func (r *usageLogRepository) getModelStatsWithUsageFiltersBySourceResolved(ctx c
 		if stats, covered, rollupErr := r.GetModelStatsWithRollups(ctx, startTime, endTime, filters, source); rollupErr == nil && covered {
 			return stats, nil
 		}
+		if stats, covered, rollupErr := r.getExtendedModelStatsWithRollups(ctx, startTime, endTime, filters, source); rollupErr == nil && covered {
+			return stats, nil
+		}
+		if stats, covered, rollupErr := r.getPersonalOnlyModelStatsWithRollups(ctx, startTime, endTime, filters, source); rollupErr == nil && covered {
+			return stats, nil
+		}
 	}
 	return r.getModelStatsWithTeamFilters(ctx, startTime, endTime, filters.UserSubsiteID, filters.TeamID, filters.PersonalOnly, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
 }
@@ -821,7 +840,11 @@ func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, s
 	args := []any{startTime, endTime}
 	if userSubsiteID > 0 {
 		if userID == 0 {
-			if subsiteUserIDs, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, userSubsiteID); useList {
+			subsiteUserIDs, isEmpty, useList, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
+			if subsiteErr != nil {
+				return nil, subsiteErr
+			}
+			if useList {
 				if isEmpty {
 					return []ModelStat{}, nil
 				}
@@ -917,6 +940,9 @@ func (r *usageLogRepository) GetGroupStatsWithUsageFilters(ctx context.Context, 
 	}, func(ctx context.Context) ([]usagestats.GroupStat, error) {
 		if r.rollupReadEnabled.Load() {
 			if stats, covered, rollupErr := r.GetGroupStatsWithRollups(ctx, startTime, endTime, filters); rollupErr == nil && covered {
+				return stats, nil
+			}
+			if stats, covered, rollupErr := r.getPersonalOnlyGroupStatsWithRollups(ctx, startTime, endTime, filters); rollupErr == nil && covered {
 				return stats, nil
 			}
 		}
@@ -1043,6 +1069,19 @@ func (r *usageLogRepository) getGroupStatsWithTeamFilters(ctx context.Context, s
 
 // GetUserBreakdownStats returns per-user usage breakdown within a specific dimension.
 func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTime, endTime time.Time, dim usagestats.UserBreakdownDimension, limit int) (results []usagestats.UserBreakdownItem, err error) {
+	if r.rollupReadEnabled.Load() {
+		if stats, covered, rollupErr := r.getUserBreakdownStatsWithRollups(ctx, startTime, endTime, dim, limit); rollupErr == nil && covered {
+			return stats, nil
+		}
+	}
+	return r.getUserBreakdownStatsRaw(ctx, startTime, endTime, dim, limit)
+}
+
+func (r *usageLogRepository) getUserBreakdownStatsRaw(ctx context.Context, startTime, endTime time.Time, dim usagestats.UserBreakdownDimension, limit int) (results []usagestats.UserBreakdownItem, err error) {
+	accountCostExpr := "COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)), 0) as account_cost"
+	if (dim.UserSubsiteID != nil && *dim.UserSubsiteID > 0) || dim.MainSiteOnly {
+		accountCostExpr = "0::double precision as account_cost"
+	}
 	query := `
 		SELECT
 			COALESCE(ul.user_id, 0) as user_id,
@@ -1054,7 +1093,7 @@ func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTim
 			COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) as total_tokens,
 			COALESCE(SUM(ul.total_cost), 0) as cost,
 			COALESCE(SUM(ul.actual_cost), 0) as actual_cost,
-			COALESCE(SUM(COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)), 0) as account_cost
+			` + accountCostExpr + `
 		FROM usage_logs ul
 		LEFT JOIN users u ON u.id = ul.user_id
 		WHERE ul.created_at >= $1 AND ul.created_at < $2

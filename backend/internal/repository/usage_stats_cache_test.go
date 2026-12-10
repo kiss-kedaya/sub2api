@@ -493,29 +493,50 @@ func TestUsageStatsCacheBatchAPIKeysCanonicalDefaultsAndRangeIsolation(t *testin
 }
 
 func TestUsageStatsCacheAPIKeyDashboardSeparatesKeys(t *testing.T) {
+	useRollupTestTimezone(t, "UTC")
 	cache, _ := newUsageStatsTestCache(t)
 	db, mock := newSQLMock(t)
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	repo.statsCache = cache
+
+	now := time.Date(2026, 12, 5, 10, 25, 0, 0, time.UTC)
+	repo.clock = func() time.Time { return now }
+	today := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	windowStart := dashboardSubjectWindowStart(now, today) // Nov 5 10:25 UTC
+	firstFullDay := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+
+	partCols := []string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}
 	for _, id := range []int64{7, 9} {
-		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2`).
-			WithArgs(id, sqlmock.AnyArg(), sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{
-				"total_requests", "total_input_tokens", "total_output_tokens", "total_cache_creation_tokens", "total_cache_read_tokens",
-				"total_cost", "total_actual_cost", "avg_duration_ms",
-				"today_requests", "today_input_tokens", "today_output_tokens", "today_cache_creation_tokens", "today_cache_read_tokens",
-				"today_cost", "today_actual_cost",
-			}).AddRow(id, 10, 20, 0, 0, 0.5, 0.4, 8.0, 1, 4, 6, 0, 0, 0.2, 0.2))
+		// Head [Nov 5 10:25, Nov 6 00:00)
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2 AND created_at < \$3`).
+			WithArgs(id, instant(windowStart), instant(firstFullDay)).
+			WillReturnRows(sqlmock.NewRows(partCols).AddRow(int64(1), 2, 3, 0, 0, 0.1, 0.08, int64(8), int64(1)))
+		// Closed [Nov 6 00:00, Dec 5 00:00)
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2 AND created_at < \$3`).
+			WithArgs(id, instant(firstFullDay), instant(today)).
+			WillReturnRows(sqlmock.NewRows(partCols).AddRow(id-2, 4, 11, 0, 0, 0.2, 0.12, (id-2)*8, id-2))
+		// Today [Dec 5 00:00, open)
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2$`).
+			WithArgs(id, instant(today)).
+			WillReturnRows(sqlmock.NewRows(partCols).AddRow(int64(1), 4, 6, 0, 0, 0.2, 0.2, int64(8), int64(1)))
+		// 5m RPM/TPM
 		mock.ExpectQuery(`FROM usage_logs\s+WHERE created_at >= \$1 AND api_key_id = \$2`).
 			WithArgs(sqlmock.AnyArg(), id).
 			WillReturnRows(sqlmock.NewRows([]string{"request_count", "token_count"}).AddRow(10, 100))
+
 		stats, err := repo.GetAPIKeyDashboardStats(context.Background(), id)
 		require.NoError(t, err)
 		require.Equal(t, id, stats.TotalRequests)
+		require.EqualValues(t, 1, stats.TodayRequests)
+		require.InDelta(t, 0.4, stats.TotalActualCost, 1e-9)
+		require.InDelta(t, 0.2, stats.TodayActualCost, 1e-9)
+		require.InDelta(t, 8.0, stats.AverageDurationMs, 1e-9)
 	}
+	// Repeated read for key 7 hits Redis for all 3 split parts with zero DB queries.
 	stats, err := repo.GetAPIKeyDashboardStats(context.Background(), 7)
 	require.NoError(t, err)
 	require.EqualValues(t, 7, stats.TotalRequests)
+	require.EqualValues(t, 1, stats.TodayRequests)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
