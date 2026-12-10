@@ -5,9 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 )
+
+// DefaultStaleCursorMaxAge is how old a chain's persisted scan cursor must be
+// before the scanner skips historical catch-up and fast-forwards near the
+// current confirmed head. Keeping this at 72 hours protects real short-term
+// outages and overnight accidental disables (which must still scan every block
+// without gaps) while preventing chains disabled for days or weeks from
+// attempting multi-million-block historical backfills when re-enabled.
+const DefaultStaleCursorMaxAge = 72 * time.Hour
 
 // CursorStore persists per-chain scan progress.
 type CursorStore struct {
@@ -41,6 +50,30 @@ func (s *CursorStore) Load(ctx context.Context, chain string) (uint64, error) {
 		return 0, nil
 	}
 	return uint64(last.Int64), nil
+}
+
+// LoadWithUpdatedAt returns the stored last block, its last update timestamp,
+// and whether a valid cursor row exists for the chain.
+func (s *CursorStore) LoadWithUpdatedAt(ctx context.Context, chain string) (uint64, time.Time, bool, error) {
+	chain = s.prefix + chain
+	var last sql.NullInt64
+	var updated sql.NullTime
+	err := s.db.QueryRowContext(ctx,
+		`SELECT last_block, updated_at FROM crypto_scan_cursors WHERE chain = $1`, chain).Scan(&last, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, time.Time{}, false, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, false, fmt.Errorf("load cursor %s: %w", chain, err)
+	}
+	if !last.Valid || last.Int64 < 0 {
+		return 0, time.Time{}, false, nil
+	}
+	var updatedAt time.Time
+	if updated.Valid {
+		updatedAt = updated.Time
+	}
+	return uint64(last.Int64), updatedAt, true, nil
 }
 
 // Save upserts the cursor after a committed batch.

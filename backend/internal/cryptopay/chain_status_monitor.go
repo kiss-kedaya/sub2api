@@ -182,3 +182,16 @@ func (m *chainMonitor) stop() {
 		cancel()
 	}
 }
+
+// clearChain drops cached rate samples and cursor-missing timestamps for one
+// chain (for example after a stale cursor is reset on re-enable) so the status
+// panel does not compute a synthetic speed spike across the skipped gap.
+func (m *chainMonitor) clearChain(chain string) {
+	if m == nil || chain == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.rings, chain)
+	delete(m.missing, chain)
+	m.mu.Unlock()
+}

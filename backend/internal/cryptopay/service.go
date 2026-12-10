@@ -702,6 +702,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// Finality is decided by the chain's safe/finalized tag, so a wider
 	// interval trades detection latency for lower RPC usage without lowering safety.
 	s.worker = scanner.NewWorker(s.db, pools, chainConfigs, cursor, depositHandler, addressLister, cfg.MinWorkerScanInterval(), 2000)
+	s.worker.SetStaleCursorMaxAge(scanner.DefaultStaleCursorMaxAge)
 	s.worker.SetRecentReplayConfig(
 		time.Duration(cfg.RecentReplayIntervalSeconds)*time.Second,
 		uint64(cfg.RecentReplayWindow),

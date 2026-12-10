@@ -182,8 +182,50 @@ type Worker struct {
 	headGates map[string]*chainHeadGate
 	// nativeCache caches parsed full-tx blocks for observeHead under NativeScanBlocks.
 	nativeCache *nativeBlockCache
+	// staleCursorMaxAge skips historical backfill when a chain's persisted
+	// cursor has not moved for at least this duration (e.g. a chain disabled
+	// for days/weeks and later re-enabled). Zero disables auto fast-forward.
+	staleCursorMaxAge time.Duration
 	// clock is a test seam; nil falls back to time.Now.
 	clock func() time.Time
+}
+
+// SetStaleCursorMaxAge configures how old a durable cursor must be before the
+// worker skips historical backfill and bootstraps near the confirmed head.
+// Zero disables fast-forwarding and keeps legacy catch-up behaviour.
+func (w *Worker) SetStaleCursorMaxAge(maxAge time.Duration) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	w.staleCursorMaxAge = maxAge
+}
+
+func (w *Worker) staleCursorAgeLimit() time.Duration {
+	if w == nil {
+		return 0
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	return w.staleCursorMaxAge
+}
+
+func (w *Worker) loadCursor(ctx context.Context, chain string, now time.Time) (last uint64, updatedAt time.Time, stale bool, err error) {
+	limit := w.staleCursorAgeLimit()
+	if limit <= 0 {
+		last, err = w.cursor.Load(ctx, chain)
+		return last, time.Time{}, false, err
+	}
+	var found bool
+	last, updatedAt, found, err = w.cursor.LoadWithUpdatedAt(ctx, chain)
+	if err != nil {
+		return 0, time.Time{}, false, err
+	}
+	if found && last > 0 && !updatedAt.IsZero() && now.Sub(updatedAt) >= limit {
+		return last, updatedAt, true, nil
+	}
+	return last, updatedAt, false, nil
 }
 
 const defaultHeadRefreshInterval = 30 * time.Second
@@ -1402,13 +1444,14 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePerio
 		if head <= chain.Confirmations || fromBlock > head-chain.Confirmations || head-fromBlock > 100000 {
 			return fmt.Errorf("historical scan must start within the last 100000 confirmed blocks")
 		}
-		last, loadErr := w.cursor.Load(ctx, chain.Chain)
+		last, _, stale, loadErr := w.loadCursor(ctx, chain.Chain, passNow)
 		if loadErr != nil {
 			return loadErr
 		}
-		// Never skip an earlier unfinished range, even when the caller supplies
-		// a more recent block. A zero cursor is the only uninitialized case.
-		if last == 0 || fromBlock-1 < last {
+		// Never skip an earlier unfinished range on a fresh cursor, even when
+		// the caller supplies a more recent block. Uninitialized or long-stale
+		// cursors may jump directly to the bounded manual start block.
+		if last == 0 || stale || fromBlock-1 < last {
 			if saveErr := w.cursor.Save(ctx, chain.Chain, fromBlock-1); saveErr != nil {
 				return saveErr
 			}
@@ -1766,7 +1809,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	}
 	confirmed := head - chain.Confirmations
 
-	last, err := w.cursor.Load(ctx, chain.Chain)
+	last, cursorUpdatedAt, cursorStale, err := w.loadCursor(ctx, chain.Chain, now)
 	if err != nil {
 		slog.Warn("[cryptopay] cursor load failed", "chain", chain.Chain, "error", err)
 		return err
@@ -1785,9 +1828,9 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	}
 	if manualFromBlock != 0 {
 		// A manual start may rewind the cursor, but must never skip blocks
-		// that have not yet been scanned. Keep the earlier durable boundary
-		// until every intervening range has been processed successfully.
-		if last == 0 || manualFromBlock-1 < last {
+		// that have not yet been scanned on a non-stale cursor. Keep the
+		// earlier durable boundary until every intervening range succeeds.
+		if last == 0 || cursorStale || manualFromBlock-1 < last {
 			last = manualFromBlock - 1
 			if err := w.cursor.Save(ctx, chain.Chain, last); err != nil {
 				return err
@@ -1805,6 +1848,34 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		}
 		if err := w.cursor.Save(ctx, chain.Chain, last); err != nil {
 			return err
+		}
+	} else if cursorStale {
+		// A chain disabled or idle for days/weeks must not attempt to backfill
+		// millions of historical blocks on re-enable. Fast-forward to the same
+		// bounded lookback window as a fresh chain without marking the skipped
+		// gap as security-covered.
+		bootstrap := uint64(0)
+		if confirmed > evmFirstRunLookback {
+			bootstrap = confirmed - evmFirstRunLookback
+		}
+		if bootstrap > last {
+			prevLast := last
+			if err := w.cursor.Save(ctx, chain.Chain, bootstrap); err != nil {
+				return err
+			}
+			slog.Warn("[cryptopay] skipped historical backfill for stale chain cursor; fast-forwarded near head",
+				"chain", chain.Chain,
+				"previous_block", prevLast,
+				"new_block", bootstrap,
+				"skipped_blocks", bootstrap-prevLast,
+				"cursor_age", now.Sub(cursorUpdatedAt).Round(time.Second).String())
+			last = bootstrap
+			hadCursor = false
+			if observation != nil {
+				observation.CursorBefore = last
+				observation.Cursor = last
+				observation.CanMeasure = false
+			}
 		}
 	}
 	if last >= confirmed && (!w.recentReplay || manualFromBlock != 0 || w.handler == nil) {
