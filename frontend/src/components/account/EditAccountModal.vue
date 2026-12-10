@@ -959,6 +959,14 @@
           :detect-preview-fn="activeAdapter.detectUpstreamRequestIdHeaderPreview"
         />
 
+        <ZeroOutputBillingPolicySection
+          v-model:policy="zeroOutputClientCancelPolicy"
+          v-model:keepalive-events="relayKeepaliveEvents"
+          v-model:vendor-fingerprint="upstreamVendorFingerprint"
+          :account-id="account.id"
+          :load-profile-fn="activeAdapter.getZeroOutputProfile"
+        />
+
         <h4 class="pt-2 text-sm font-semibold text-highlighted">{{ t('admin.accounts.formSections.scheduling') }}</h4>
 
         <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -2523,6 +2531,14 @@ import SettingPanel from '@/components/common/SettingPanel.vue'
 import SettingGroup from '@/components/common/SettingGroup.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import ZeroOutputBillingPolicySection from '@/components/account/ZeroOutputBillingPolicySection.vue'
+import {
+  normalizeRelayKeepaliveEvents,
+  normalizeVendorFingerprint,
+  normalizeZeroOutputClientCancelPolicy,
+  stringArraysEqual,
+} from '@/utils/zeroOutputBilling'
+import type { ZeroOutputClientCancelPolicy } from '@/types'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
@@ -3232,6 +3248,15 @@ const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
   return typeof value === 'string' ? value : ''
 }
+const zeroOutputClientCancelPolicy = ref<ZeroOutputClientCancelPolicy>('')
+const relayKeepaliveEvents = ref<string[]>([])
+const upstreamVendorFingerprint = ref('')
+const readZeroOutputClientCancelPolicy = (extra: unknown): ZeroOutputClientCancelPolicy =>
+  normalizeZeroOutputClientCancelPolicy((extra as Record<string, unknown> | undefined)?.zero_output_client_cancel_policy)
+const readRelayKeepaliveEvents = (extra: unknown): string[] =>
+  normalizeRelayKeepaliveEvents((extra as Record<string, unknown> | undefined)?.relay_keepalive_events)
+const readUpstreamVendorFingerprint = (extra: unknown): string =>
+  normalizeVendorFingerprint((extra as Record<string, unknown> | undefined)?.upstream_vendor_fingerprint)
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
 const antigravityProjectId = ref('')
 const antigravityModelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
@@ -3878,6 +3903,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+	zeroOutputClientCancelPolicy.value = readZeroOutputClientCancelPolicy(extra)
+	relayKeepaliveEvents.value = readRelayKeepaliveEvents(extra)
+	upstreamVendorFingerprint.value = readUpstreamVendorFingerprint(extra)
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	openAIImageSizeTiers.value = readOpenAIImageSizeTiers(extra)
 	autoPause5hThreshold.value = typeof extra?.auto_pause_5h_threshold === 'number' ? extra.auto_pause_5h_threshold * 100 : null
@@ -5639,15 +5667,33 @@ const handleSubmit = async () => {
       updatePayload.extra = extra
     }
 
-    // 上游ID头名只在改动时写回 extra，避免用弹窗打开时的快照覆盖运行态键。
+    // 上游ID头名与 0 输出识别/策略字段只在改动时写回 extra，避免用弹窗打开时的快照覆盖运行态键。
     const nextUpstreamRequestIdHeader = upstreamRequestIdHeader.value.trim()
-    if (nextUpstreamRequestIdHeader !== readUpstreamRequestIdHeader(props.account.extra)) {
+    const nextZeroOutputPolicy = normalizeZeroOutputClientCancelPolicy(zeroOutputClientCancelPolicy.value)
+    const nextRelayKeepaliveEvents = normalizeRelayKeepaliveEvents(relayKeepaliveEvents.value)
+    const nextVendorFingerprint = normalizeVendorFingerprint(upstreamVendorFingerprint.value)
+    const upstreamHeaderDirty = nextUpstreamRequestIdHeader !== readUpstreamRequestIdHeader(props.account.extra)
+    const zeroOutputPolicyDirty = nextZeroOutputPolicy !== readZeroOutputClientCancelPolicy(props.account.extra)
+    const relayKeepaliveDirty = !stringArraysEqual(nextRelayKeepaliveEvents, readRelayKeepaliveEvents(props.account.extra))
+    const vendorFingerprintDirty = nextVendorFingerprint !== readUpstreamVendorFingerprint(props.account.extra)
+    if (upstreamHeaderDirty || zeroOutputPolicyDirty || relayKeepaliveDirty || vendorFingerprintDirty) {
       const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
-      if (nextUpstreamRequestIdHeader) {
-        newExtra.upstream_request_id_header = nextUpstreamRequestIdHeader
-      } else {
-        delete newExtra.upstream_request_id_header
+      if (upstreamHeaderDirty) {
+        if (nextUpstreamRequestIdHeader) newExtra.upstream_request_id_header = nextUpstreamRequestIdHeader
+        else delete newExtra.upstream_request_id_header
+      }
+      if (zeroOutputPolicyDirty) {
+        if (nextZeroOutputPolicy) newExtra.zero_output_client_cancel_policy = nextZeroOutputPolicy
+        else delete newExtra.zero_output_client_cancel_policy
+      }
+      if (relayKeepaliveDirty) {
+        if (nextRelayKeepaliveEvents.length > 0) newExtra.relay_keepalive_events = nextRelayKeepaliveEvents
+        else delete newExtra.relay_keepalive_events
+      }
+      if (vendorFingerprintDirty) {
+        if (nextVendorFingerprint) newExtra.upstream_vendor_fingerprint = nextVendorFingerprint
+        else delete newExtra.upstream_vendor_fingerprint
       }
       updatePayload.extra = newExtra
     }

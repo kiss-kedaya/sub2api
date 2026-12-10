@@ -1905,6 +1905,12 @@
           :detect-preview-fn="activeAdapter.detectUpstreamRequestIdHeaderPreview"
         />
 
+        <ZeroOutputBillingPolicySection
+          v-model:policy="zeroOutputClientCancelPolicy"
+          v-model:keepalive-events="relayKeepaliveEvents"
+          v-model:vendor-fingerprint="upstreamVendorFingerprint"
+        />
+
         <UCollapsible>
           <UButton type="button" color="neutral" variant="ghost" data-testid="create-advanced-options-toggle" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-lucide-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" />
           <template #content>
@@ -2970,6 +2976,13 @@ import SettingPanel from '@/components/common/SettingPanel.vue'
 import SettingGroup from '@/components/common/SettingGroup.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import ZeroOutputBillingPolicySection from '@/components/account/ZeroOutputBillingPolicySection.vue'
+import {
+  normalizeRelayKeepaliveEvents,
+  normalizeVendorFingerprint,
+  normalizeZeroOutputClientCancelPolicy,
+} from '@/utils/zeroOutputBilling'
+import type { ZeroOutputClientCancelPolicy } from '@/types'
 import OpenAIImageSizeTiersField from '@/components/account/OpenAIImageSizeTiersField.vue'
 import {
   OPENAI_IMAGE_SIZE_TIERS,
@@ -3077,10 +3090,21 @@ const oauthStepTitle = computed(() => {
 // Platform-specific hints for API Key type
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
+const zeroOutputClientCancelPolicy = ref<ZeroOutputClientCancelPolicy>('')
+const relayKeepaliveEvents = ref<string[]>([])
+const upstreamVendorFingerprint = ref('')
 const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefined>(extra: T): T | Record<string, unknown> => {
   const name = upstreamRequestIdHeader.value.trim()
-  if (!name) return extra
-  return { ...(extra || {}), upstream_request_id_header: name }
+  const policy = normalizeZeroOutputClientCancelPolicy(zeroOutputClientCancelPolicy.value)
+  const keepalive = normalizeRelayKeepaliveEvents(relayKeepaliveEvents.value)
+  const vendor = normalizeVendorFingerprint(upstreamVendorFingerprint.value)
+  if (!name && !policy && keepalive.length === 0 && !vendor) return extra
+  const next: Record<string, unknown> = { ...(extra || {}) }
+  if (name) next.upstream_request_id_header = name
+  if (policy) next.zero_output_client_cancel_policy = policy
+  if (keepalive.length > 0) next.relay_keepalive_events = keepalive
+  if (vendor) next.upstream_vendor_fingerprint = vendor
+  return next
 }
 
 const baseUrlHint = computed(() => {
@@ -4609,6 +4633,9 @@ const resetForm = () => {
   apiKeyValue.value = ''
   cloudflareAccountID.value = ''
   upstreamRequestIdHeader.value = ''
+  zeroOutputClientCancelPolicy.value = ''
+  relayKeepaliveEvents.value = []
+  upstreamVendorFingerprint.value = ''
   upstreamBillingAutoProbeEnabled.value = true
   createSchedulingThresholdOverrideEnabled.value = false
   createSchedulingThresholdOverrideValue.value = 100

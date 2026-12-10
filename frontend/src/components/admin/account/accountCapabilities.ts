@@ -8,6 +8,7 @@ import type { Column } from '@/components/common/types'
 import type {
   Account,
   AccountListItem,
+  AccountZeroOutputProfile,
   CheckMixedChannelRequest,
   CheckMixedChannelResponse,
   CreateAccountRequest,
@@ -197,6 +198,7 @@ export interface AccountFormAdapter {
   detectUpstreamRequestIdHeaderPreview?: (
     params: DetectUpstreamRequestIdHeaderPreviewParams,
   ) => Promise<DetectUpstreamRequestIdHeaderResult>
+  getZeroOutputProfile?: (accountId: number, hours?: number) => Promise<AccountZeroOutputProfile>
   probeUpstreamBilling?: (accountId: number) => Promise<UpstreamBillingProbeResult | void>
   checkMixedChannelRisk?: (req: CheckMixedChannelRequest) => Promise<CheckMixedChannelResponse>
   getAntigravityDefaultMappings?: () => Promise<{ from: string; to: string }[]>

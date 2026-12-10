@@ -215,6 +215,7 @@
     :show="zeroOutputDiagVisible"
     :row="zeroOutputDiagRow"
     @close="closeZeroOutputDiagnostic"
+    @view-ops-errors="handleViewCorrelatedOpsErrors"
   />
 </template>
 
@@ -223,7 +224,7 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { useI18n } from 'vue-i18n'
 import { saveAs } from 'file-saver'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { useAuthStore } from '@/stores/auth'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
@@ -289,6 +290,7 @@ interface AdminUsageInitCache {
 const USAGE_CACHE_KEY = 'admin:usage:init'
 
 const route = useRoute()
+const router = typeof useRouter === 'function' ? useRouter() : null
 const hasRouteQueryFilters = Boolean(route.query.user_id || route.query.start_date || route.query.end_date)
 const initialPageSize = getPersistedPageSize()
 const cachedUsageInit = !hasRouteQueryFilters
@@ -1231,6 +1233,21 @@ const openZeroOutputDiagnostic = (row: AdminUsageLog) => {
 const closeZeroOutputDiagnostic = () => {
   zeroOutputDiagVisible.value = false
   zeroOutputDiagRow.value = null
+}
+const handleViewCorrelatedOpsErrors = (clientRequestId: string) => {
+  const cleaned = clientRequestId.trim()
+  if (!cleaned) return
+  closeZeroOutputDiagnostic()
+  if (router && typeof router.push === 'function') {
+    void router.push({
+      path: '/admin/ops',
+      query: {
+        open_error_details: '1',
+        error_type: 'request',
+        client_request_id: cleaned,
+      },
+    })
+  }
 }
 
 // 列设置收进筛选卡的「更多」菜单（UsageFilters 渲染），默认显示全部列（行为与改前一致）。

@@ -312,7 +312,9 @@ export default {
           internal: '内部'
         },
         total: '总计：',
-        searchPlaceholder: '搜索 request_id / client_request_id / message'
+        searchPlaceholder: '搜索 request_id / client_request_id / message',
+        clientRequestIdPlaceholder: '客户端 ID（client_request_id）',
+        upstreamRequestIdPlaceholder: '上游 ID（upstream_request_id）'
       },
       // Error Detail Modal
       errorDetail: {
@@ -355,6 +357,9 @@ export default {
         phase: '阶段',
         status: '状态码',
         upstreamStatus: '上游状态码',
+        durationMs: '总耗时',
+        providerErrorCode: '上游错误码',
+        networkErrorType: '网络错误类型',
         message: '消息',
         rootCause: '根因',
         diagnosticPayloads: '诊断载荷',

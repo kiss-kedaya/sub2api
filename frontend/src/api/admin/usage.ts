@@ -143,6 +143,13 @@ export interface UsageZeroOutputDiagnostic {
   downstream_bytes: number
   duration_ms: number
   error_summary: string
+  upstream_progress?: 'none' | 'accepted' | 'delivered' | string
+  vendor_fingerprint?: string
+  waive_reason?: string
+  pre_waive_cost?: number | null
+  stop_reason?: string
+  delivered_content_bytes?: number
+  raw_usage_json?: Record<string, unknown> | string | null
   created_at: string
 }
 

@@ -315,12 +315,19 @@ export function createMockApi(now = new Date()) {
     invoice_webhook_url: 'https://preview.example.com/api/v1/payment/webhook/invoice',
     invoice_webhook_secret_configured: true,
   }
+  const demoZeroOutputSettings = {
+    zero_output_client_cancel_default_policy: 'bill_after_accepted' as 'waive_always' | 'bill_after_accepted' | 'bill_always',
+    zero_output_cancel_guard_enabled: true,
+    zero_output_cancel_guard_hourly_threshold: 100,
+    zero_output_cancel_guard_ratio_threshold: 0.6,
+  }
   const adminSettings = () => ({
     ...settings, ops_monitoring_enabled: true, ops_realtime_monitoring_enabled: false,
     ops_query_mode_default: 'auto', custom_menu_items: [],
     payment_recharge_center_enabled: data.checkoutInfo.recharge_center_enabled === true,
     payment_enabled_types: data.paymentConfig.enabled_payment_types,
     ...demoInvoiceConfig,
+    ...demoZeroOutputSettings,
   })
   const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
   const demoInvoiceTaxRates: Record<string, string[]> = {
@@ -2453,6 +2460,65 @@ export function createMockApi(now = new Date()) {
           return result
         }
         if (path === '/api/v1/admin/accounts/upstream-billing-probe/settings') return { enabled: false, interval_minutes: 60 }
+        const accountZeroOutputProfile = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/zero-output-profile$/)
+        if (accountZeroOutputProfile) {
+          const accountId = Number(accountZeroOutputProfile[1])
+          const account = data.adminAccounts.find(item => item.id === accountId)
+          if (!account) throw new PreviewError(404, '本地演示账号不存在')
+          const extra = (account.extra || {}) as Record<string, unknown>
+          const configuredRaw = typeof extra.zero_output_client_cancel_policy === 'string'
+            ? extra.zero_output_client_cancel_policy
+            : ''
+          const configuredPolicy = (
+            configuredRaw === 'waive_always' || configuredRaw === 'bill_after_accepted' || configuredRaw === 'bill_always'
+              ? configuredRaw
+              : ''
+          ) as '' | 'waive_always' | 'bill_after_accepted' | 'bill_always'
+          const defaultPolicy = demoZeroOutputSettings.zero_output_client_cancel_default_policy
+          const effectivePolicy = configuredPolicy || defaultPolicy
+          const vendorFingerprint = typeof extra.upstream_vendor_fingerprint === 'string' && extra.upstream_vendor_fingerprint.trim()
+            ? extra.upstream_vendor_fingerprint.trim()
+            : accountId % 2 === 0 ? 'new-api' : 'sub2api'
+          const relayKeepaliveEvents = Array.isArray(extra.relay_keepalive_events)
+            ? extra.relay_keepalive_events.filter((item): item is string => typeof item === 'string')
+            : ['response.relay_ready']
+          const recommendation = vendorFingerprint === 'new-api' ? 'waive_always' : 'bill_after_accepted'
+          return {
+            account_id: accountId,
+            effective_policy: effectivePolicy,
+            configured_policy: configuredPolicy,
+            default_policy: defaultPolicy,
+            vendor_fingerprint: vendorFingerprint,
+            relay_keepalive_events: relayKeepaliveEvents,
+            buckets: [
+              {
+                progress: 'none',
+                phase: 'pre_header_client_cancel',
+                count: 14,
+                total_pre_waive_cost: 0.084215,
+                sample_upstream_request_ids: ['demo-upstream-alpha-001', 'demo-upstream-alpha-002'],
+              },
+              {
+                progress: 'accepted',
+                phase: 'post_header_client_cancel',
+                count: 5,
+                total_pre_waive_cost: 0.06194,
+                sample_upstream_request_ids: ['demo-upstream-beta-003', 'demo-upstream-beta-004'],
+              },
+              {
+                progress: 'delivered',
+                phase: 'stream_truncated',
+                count: 1,
+                total_pre_waive_cost: 0.0195,
+                sample_upstream_request_ids: ['demo-upstream-beta-005'],
+              },
+            ],
+            recommendation,
+            recommendation_reason: recommendation === 'waive_always'
+              ? 'Demo profile: upstream fingerprint new-api returned 0-output responses without upstream billing on pre-delivery cancels.'
+              : 'Demo profile: upstream accepted lifecycle events before client cancel; recommend bill_after_accepted to protect margin.',
+          }
+        }
         const adminAccount = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)$/)
         if (adminAccount) {
           const account = data.adminAccounts.find(item => item.id === Number(adminAccount[1]))
@@ -2612,6 +2678,59 @@ export function createMockApi(now = new Date()) {
             (!query.get('status') || key.status === query.get('status')) &&
             (!query.get('user_id') || key.user_id === Number(query.get('user_id'))) &&
             (!query.get('group_id') || key.group_ids?.includes(Number(query.get('group_id'))))), query)
+        }
+        const usageZeroOutputDiag = path.match(/^\/api\/v1\/admin\/usage\/(\d+)\/zero-output-diagnostic$/)
+        if (usageZeroOutputDiag) {
+          const usageId = Number(usageZeroOutputDiag[1])
+          const matchedRow = data.adminUsage.find(row => row.id === usageId)
+          if (!matchedRow) return { found: false, diagnostic: null }
+          const waived = (matchedRow.actual_cost ?? 0) === 0
+          return {
+            found: true,
+            diagnostic: {
+              id: 70000 + (usageId % 1000),
+              usage_log_id: matchedRow.id,
+              request_id: matchedRow.request_id,
+              client_request_id: matchedRow.client_request_id || 'cli_20261204_session_8801_alpha',
+              account_id: matchedRow.account_id ?? 920001,
+              group_id: matchedRow.group_id ?? 1,
+              model: matchedRow.model,
+              platform: 'openai',
+              phase: waived ? 'pre_header_client_cancel' : 'post_header_client_cancel',
+              request_written: true,
+              upstream_status: 200,
+              upstream_request_id: matchedRow.upstream_request_id || 'demo-upstream-alpha-req-01',
+              upstream_headers: {
+                'x-request-id': matchedRow.upstream_request_id || 'demo-upstream-alpha-req-01',
+                'content-type': 'text/event-stream',
+                authorization: '[redacted]',
+              },
+              upstream_body_snippet: waived
+                ? ': keepalive\nevent: response.relay_ready\ndata: {"type":"response.relay_ready"}\n'
+                : 'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_demo_001"}}\n',
+              body_bytes_total: waived ? 78 : 112,
+              body_truncated: false,
+              sse_event_count: waived ? 1 : 2,
+              last_sse_event_type: waived ? 'response.relay_ready' : 'response.created',
+              response_bytes: waived ? 78 : 112,
+              downstream_bytes: 64,
+              duration_ms: 4280,
+              error_summary: 'context canceled',
+              upstream_progress: waived ? 'none' : 'accepted',
+              vendor_fingerprint: waived ? 'new-api' : 'sub2api',
+              waive_reason: waived ? 'client_cancel_before_accepted' : '',
+              pre_waive_cost: waived ? 0.01482 : matchedRow.total_cost,
+              stop_reason: matchedRow.stop_reason || 'client_disconnect',
+              delivered_content_bytes: 0,
+              raw_usage_json: {
+                input_tokens: matchedRow.input_tokens,
+                output_tokens: 0,
+                cache_read_input_tokens: matchedRow.cache_read_tokens,
+                upstream_relay: waived ? 'demo-upstream-alpha' : 'demo-upstream-beta',
+              },
+              created_at: matchedRow.created_at,
+            },
+          }
         }
         if (path === '/api/v1/admin/usage') return page(sort(filteredAdminUsage(query), query,
           ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at'), query)
@@ -2780,6 +2899,9 @@ export function createMockApi(now = new Date()) {
             client_request_id: 'cli_20261204_session_8801_alpha',
             request_id: 'req_550e8400e29b41d4a716446655448801',
             upstream_request_id: '202612040343110636313488268d9d6hBPJEqUy',
+            duration_ms: 1840,
+            provider_error_code: 'overloaded_error',
+            network_error_type: null,
             message: 'Upstream provider returned 529 overloaded_error',
             error_body: JSON.stringify({ error: { type: 'overloaded_error', message: 'Overloaded' } }),
             upstream_error_message: 'Overloaded',
@@ -2823,7 +2945,10 @@ export function createMockApi(now = new Date()) {
             resolved: false,
             client_request_id: '',
             request_id: 'req_demo_429_8802',
-            upstream_request_id: 'req_019a2f8c7b6d5e4f3a2b1c0d',
+            upstream_request_id: 'demo-upstream-beta-8802',
+            duration_ms: 465,
+            provider_error_code: 'rate_limit_exceeded',
+            network_error_type: null,
             message: 'Rate limit reached for gpt-5 on tokens per min',
             error_body: JSON.stringify({ error: { type: 'rate_limit_error', message: 'Rate limit reached' } }),
             upstream_error_message: 'Rate limit reached for gpt-5',
@@ -2857,6 +2982,9 @@ export function createMockApi(now = new Date()) {
             severity: 'P3',
             status_code: 499,
             upstream_status_code: null,
+            duration_ms: 14250,
+            provider_error_code: null,
+            network_error_type: 'client_canceled',
             platform: 'gemini',
             model: 'gemini-2.5-pro',
             requested_model: 'gemini-2.5-pro',
@@ -3087,12 +3215,21 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/admin/ops/errors' || path === '/api/v1/admin/ops/request-errors' || path === '/api/v1/admin/ops/upstream-errors') {
           const allErrors = buildDemoOpsErrors()
           const qText = (query.get('q') || '').trim().toLowerCase()
-          const filtered = qText
-            ? allErrors.filter((row) =>
-                [row.request_id, row.client_request_id, row.upstream_request_id, row.message, row.model]
-                  .some((field) => String(field || '').toLowerCase().includes(qText))
-              )
-            : allErrors
+          const clientReqFilter = (query.get('client_request_id') || '').trim().toLowerCase()
+          const upstreamReqFilter = (query.get('upstream_request_id') || '').trim().toLowerCase()
+          const filtered = allErrors.filter((row) => {
+            if (clientReqFilter && !String(row.client_request_id || '').toLowerCase().includes(clientReqFilter)) {
+              return false
+            }
+            if (upstreamReqFilter && !String(row.upstream_request_id || '').toLowerCase().includes(upstreamReqFilter)) {
+              return false
+            }
+            if (qText) {
+              return [row.request_id, row.client_request_id, row.upstream_request_id, row.message, row.model]
+                .some((field) => String(field || '').toLowerCase().includes(qText))
+            }
+            return true
+          })
           return page(filtered, query)
         }
         const opsErrorUpstreamMatch = path.match(/^\/api\/v1\/admin\/ops\/request-errors\/(\d+)\/upstream-errors$/)
@@ -4318,7 +4455,23 @@ export function createMockApi(now = new Date()) {
           'wecom_notify_enabled',
         ] as const
         const hasFeatureTogglePatch = featureToggleKeys.some(k => k in body)
-        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        const hasZeroOutputPatch = Object.keys(body).some(k => k.startsWith('zero_output_'))
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (typeof body.zero_output_client_cancel_default_policy === 'string') {
+          const nextPolicy = body.zero_output_client_cancel_default_policy.trim().toLowerCase()
+          if (nextPolicy === 'waive_always' || nextPolicy === 'bill_after_accepted' || nextPolicy === 'bill_always') {
+            demoZeroOutputSettings.zero_output_client_cancel_default_policy = nextPolicy
+          }
+        }
+        if (typeof body.zero_output_cancel_guard_enabled === 'boolean') {
+          demoZeroOutputSettings.zero_output_cancel_guard_enabled = body.zero_output_cancel_guard_enabled
+        }
+        if (typeof body.zero_output_cancel_guard_hourly_threshold === 'number' && Number.isFinite(body.zero_output_cancel_guard_hourly_threshold)) {
+          demoZeroOutputSettings.zero_output_cancel_guard_hourly_threshold = Math.max(1, Math.trunc(body.zero_output_cancel_guard_hourly_threshold))
+        }
+        if (typeof body.zero_output_cancel_guard_ratio_threshold === 'number' && Number.isFinite(body.zero_output_cancel_guard_ratio_threshold)) {
+          demoZeroOutputSettings.zero_output_cancel_guard_ratio_threshold = Math.min(1, Math.max(0, body.zero_output_cancel_guard_ratio_threshold))
+        }
         if ('payment_recharge_center_enabled' in body) {
           if (typeof body.payment_recharge_center_enabled !== 'boolean') throw new PreviewError(422, '页面开关必须是布尔值')
           data.checkoutInfo.recharge_center_enabled = body.payment_recharge_center_enabled

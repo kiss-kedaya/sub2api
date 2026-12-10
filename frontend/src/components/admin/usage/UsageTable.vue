@@ -129,6 +129,49 @@
             >
               {{ t('usage.nativeCompactionV2') }}
             </span>
+            <span
+              v-for="flag in getInlineDiagFlags(row)"
+              :key="flag.key"
+              data-testid="usage-diag-flag-pill"
+              :data-diag-flag="flag.key"
+              class="inline-flex items-center rounded-sm px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+              :class="diagFlagToneClass(flag.tone)"
+            >
+              {{ t(flag.i18nKey) }}
+            </span>
+            <span
+              v-if="getOverflowDiagCount(row) > 0"
+              data-testid="usage-diag-flag-overflow"
+              :title="getOverflowDiagTooltip(row)"
+              class="inline-flex cursor-help items-center rounded-sm bg-elevated px-1.5 py-0.5 text-[10px] font-medium leading-tight text-muted ring-1 ring-inset ring-default"
+            >
+              {{ t('admin.usage.diagFlags.moreFlags', { count: getOverflowDiagCount(row) }) }}
+            </span>
+            <span
+              v-if="hasNotableUpstreamStatus(row)"
+              data-testid="usage-upstream-status-pill"
+              :title="`${t('admin.usage.diagFlags.upstreamStatus')}: HTTP ${row.upstream_status_code}`"
+              class="inline-flex items-center rounded-sm px-1.5 py-0.5 font-mono text-[10px] font-medium leading-tight tabular-nums"
+              :class="upstreamStatusBadgeClass(row.upstream_status_code!)"
+            >
+              HTTP {{ row.upstream_status_code }}
+            </span>
+            <span
+              v-if="hasNotableFailover(row)"
+              data-testid="usage-failover-attempts-pill"
+              :title="`${t('admin.usage.diagFlags.failoverAttempts')}: ${row.failover_attempts}`"
+              class="inline-flex items-center rounded-sm bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-tight tabular-nums text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30"
+            >
+              {{ t('admin.usage.diagFlags.failoverBadge', { count: row.failover_attempts }) }}
+            </span>
+            <span
+              v-if="hasNotableStopReason(row)"
+              data-testid="usage-stop-reason-pill"
+              :title="`${t('admin.usage.diagFlags.stopReason')}: ${row.stop_reason}`"
+              class="inline-flex max-w-[120px] items-center truncate rounded-sm bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium leading-tight text-toned ring-1 ring-inset ring-default"
+            >
+              {{ row.stop_reason }}
+            </span>
           </div>
         </template>
 
@@ -654,6 +697,35 @@
               </span>
             </div>
           </template>
+          <div
+            v-if="tooltipData && hasDiagnosticMetadata(tooltipData)"
+            data-testid="usage-tooltip-diag-metadata"
+            class="space-y-1 border-t border-default pt-1.5"
+          >
+            <div class="text-xs font-semibold text-highlighted">{{ t('admin.usage.diagFlags.sectionTitle') }}</div>
+            <div v-if="tooltipData.upstream_status_code != null && tooltipData.upstream_status_code > 0" class="flex items-center justify-between gap-4">
+              <span class="text-muted">{{ t('admin.usage.diagFlags.upstreamStatus') }}</span>
+              <span class="font-mono font-medium text-highlighted">HTTP {{ tooltipData.upstream_status_code }}</span>
+            </div>
+            <div v-if="tooltipData.stop_reason" class="flex items-center justify-between gap-4">
+              <span class="text-muted">{{ t('admin.usage.diagFlags.stopReason') }}</span>
+              <span class="font-mono font-medium text-highlighted">{{ tooltipData.stop_reason }}</span>
+            </div>
+            <div v-if="tooltipData.failover_attempts != null && tooltipData.failover_attempts > 0" class="flex items-center justify-between gap-4">
+              <span class="text-muted">{{ t('admin.usage.diagFlags.failoverAttempts') }}</span>
+              <span class="font-mono font-medium text-highlighted">{{ tooltipData.failover_attempts }}</span>
+            </div>
+            <div v-if="getUsageDiagFlags(tooltipData).length > 0" class="flex flex-wrap gap-1 pt-0.5">
+              <span
+                v-for="flag in getUsageDiagFlags(tooltipData)"
+                :key="flag.key"
+                class="inline-flex items-center rounded-sm px-1.5 py-0.5 text-[10px] font-medium leading-tight"
+                :class="diagFlagToneClass(flag.tone)"
+              >
+                {{ t(flag.i18nKey) }}
+              </span>
+            </div>
+          </div>
         </div>
         <button
           type="button"
@@ -682,6 +754,12 @@ import {
   type UsageCostParts,
 } from '@/utils/usageServiceTier'
 import { resolveUsageRequestType } from '@/utils/usageRequestType'
+import {
+  DIAG_FLAG,
+  decodeUsageDiagFlags,
+  diagFlagToneClass,
+  type UsageDiagFlagMeta,
+} from '@/utils/zeroOutputBilling'
 import {
   LATENCY_BAR_CLASSES,
   LATENCY_BAR_FROM_CLASSES,
@@ -765,10 +843,61 @@ function isExcludedZeroOutputRow(row: AdminUsageLog): boolean {
   return false
 }
 
+const ZERO_OUTPUT_DIAG_INSPECT_MASK =
+  DIAG_FLAG.ZERO_OUTPUT_WAIVED |
+  DIAG_FLAG.CLIENT_DISCONNECT |
+  DIAG_FLAG.STREAM_TRUNCATED |
+  DIAG_FLAG.POLICY_REFUSAL |
+  DIAG_FLAG.CANCEL_GUARD_TRIGGERED
+
+const getUsageDiagFlags = (row: AdminUsageLog): UsageDiagFlagMeta[] =>
+  decodeUsageDiagFlags(row.diag_flags)
+
+const getInlineDiagFlags = (row: AdminUsageLog): UsageDiagFlagMeta[] =>
+  getUsageDiagFlags(row).slice(0, 3)
+
+const getOverflowDiagCount = (row: AdminUsageLog): number =>
+  Math.max(0, getUsageDiagFlags(row).length - 3)
+
+const getOverflowDiagTooltip = (row: AdminUsageLog): string =>
+  getUsageDiagFlags(row).map((flag) => t(flag.i18nKey)).join(' · ')
+
+const hasNotableUpstreamStatus = (row: AdminUsageLog): boolean =>
+  typeof row.upstream_status_code === 'number' &&
+  row.upstream_status_code > 0 &&
+  row.upstream_status_code !== 200
+
+const upstreamStatusBadgeClass = (code: number): string => {
+  if (code >= 500) {
+    return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30'
+  }
+  if (code >= 400) {
+    return 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30'
+  }
+  return 'bg-elevated text-toned ring-1 ring-inset ring-default'
+}
+
+const hasNotableFailover = (row: AdminUsageLog): boolean =>
+  typeof row.failover_attempts === 'number' && row.failover_attempts > 0
+
+const hasNotableStopReason = (row: AdminUsageLog): boolean =>
+  typeof row.stop_reason === 'string' && row.stop_reason.trim().length > 0
+
+const hasDiagnosticMetadata = (row: AdminUsageLog): boolean =>
+  getUsageDiagFlags(row).length > 0 ||
+  (typeof row.upstream_status_code === 'number' && row.upstream_status_code > 0) ||
+  hasNotableFailover(row) ||
+  hasNotableStopReason(row)
+
 const canInspectZeroOutput = (row: AdminUsageLog): boolean => {
   if (!props.allowZeroOutputDiagnostic || props.observer) return false
   if (row.inflight || !(row.id > 0)) return false
-  if ((row.output_tokens ?? 0) !== 0 || (row.actual_cost ?? 0) <= 0) return false
+  if ((row.output_tokens ?? 0) !== 0) return false
+  const hasDiagnosticSignal =
+    (row.actual_cost ?? 0) > 0 ||
+    ((row.diag_flags ?? 0) & ZERO_OUTPUT_DIAG_INSPECT_MASK) !== 0 ||
+    row.request_type === 'upstream_zero_output'
+  if (!hasDiagnosticSignal) return false
   if (isImageUsage(row) || isIndependentToolUsage(row)) return false
   if (getDisplayBillingMode(row) !== BILLING_MODE_TOKEN) return false
   if ((row.image_count ?? 0) > 0 || (row.image_output_tokens ?? 0) > 0) return false

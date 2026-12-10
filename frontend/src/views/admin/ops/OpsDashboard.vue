@@ -121,7 +121,11 @@
           :group-id="groupId"
           :error-type="errorDetailsType"
           :resume-state="resumeListState"
-          @update:show="showErrorDetails = $event"
+          :initial-client-request-id="errorDetailsClientRequestId"
+          :initial-upstream-request-id="errorDetailsUpstreamRequestId"
+          @update:show="onErrorDetailsShowChange"
+          @update:client-request-id="onErrorDetailsClientRequestIdChange"
+          @update:upstream-request-id="onErrorDetailsUpstreamRequestIdChange"
           @openErrorDetail="openError"
         />
 
@@ -243,6 +247,8 @@ const QUERY_KEYS = {
   // Deep links
   openErrorDetails: 'open_error_details',
   errorType: 'error_type',
+  clientRequestId: 'client_request_id',
+  upstreamRequestId: 'upstream_request_id',
   alertRuleId: 'alert_rule_id',
   openAlertRules: 'open_alert_rules'
 } as const
@@ -336,8 +342,13 @@ const applyRouteQueryToState = () => {
     showAlertRulesCard.value = true
   }
 
+  const queryClientReqId = readQueryString(QUERY_KEYS.clientRequestId).trim()
+  const queryUpstreamReqId = readQueryString(QUERY_KEYS.upstreamRequestId).trim()
+  errorDetailsClientRequestId.value = queryClientReqId
+  errorDetailsUpstreamRequestId.value = queryUpstreamReqId
+
   const openErr = readQueryString(QUERY_KEYS.openErrorDetails)
-  if (openErr === '1' || openErr === 'true') {
+  if (openErr === '1' || openErr === 'true' || queryClientReqId || queryUpstreamReqId) {
     const typ = readQueryString(QUERY_KEYS.errorType)
     errorDetailsType.value = typ === 'upstream' ? 'upstream' : 'request'
     showErrorDetails.value = true
@@ -355,6 +366,12 @@ const buildQueryFromState = () => {
   if (platform.value) next[QUERY_KEYS.platform] = platform.value
   if (typeof groupId.value === 'number' && groupId.value > 0) next[QUERY_KEYS.groupId] = String(groupId.value)
   if (queryMode.value !== 'auto') next[QUERY_KEYS.queryMode] = queryMode.value
+  if (showErrorDetails.value && (errorDetailsClientRequestId.value || errorDetailsUpstreamRequestId.value)) {
+    next[QUERY_KEYS.openErrorDetails] = '1'
+    next[QUERY_KEYS.errorType] = errorDetailsType.value
+    if (errorDetailsClientRequestId.value) next[QUERY_KEYS.clientRequestId] = errorDetailsClientRequestId.value
+    if (errorDetailsUpstreamRequestId.value) next[QUERY_KEYS.upstreamRequestId] = errorDetailsUpstreamRequestId.value
+  }
 
   return next
 }
@@ -402,6 +419,8 @@ const showErrorModal = ref(false)
 const showErrorDetails = ref(false)
 const hasOpenedErrorDetails = ref(false)
 const errorDetailsType = ref<'request' | 'upstream'>('request')
+const errorDetailsClientRequestId = ref('')
+const errorDetailsUpstreamRequestId = ref('')
 
 const showRequestDetails = ref(false)
 const hasOpenedRequestDetails = ref(false)
@@ -588,6 +607,25 @@ function openErrorDetails(kind: 'request' | 'upstream') {
   showRequestDetails.value = false
   showErrorModal.value = false
   showErrorDetails.value = true
+}
+
+function onErrorDetailsShowChange(open: boolean) {
+  showErrorDetails.value = open
+  if (!open && !showErrorModal.value) {
+    errorDetailsClientRequestId.value = ''
+    errorDetailsUpstreamRequestId.value = ''
+    syncQueryToRoute()
+  }
+}
+
+function onErrorDetailsClientRequestIdChange(value: string) {
+  errorDetailsClientRequestId.value = value.trim()
+  syncQueryToRoute()
+}
+
+function onErrorDetailsUpstreamRequestIdChange(value: string) {
+  errorDetailsUpstreamRequestId.value = value.trim()
+  syncQueryToRoute()
 }
 
 function onTimeRangeChange(v: string | number | boolean | null) {

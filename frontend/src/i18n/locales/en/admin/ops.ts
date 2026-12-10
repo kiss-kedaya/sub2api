@@ -313,6 +313,8 @@ export default {
         },
         total: 'Total:',
         searchPlaceholder: 'Search request_id / client_request_id / message',
+        clientRequestIdPlaceholder: 'Client Request ID',
+        upstreamRequestIdPlaceholder: 'Upstream Request ID'
       },
       // Error Detail Modal
       errorDetail: {
@@ -355,6 +357,9 @@ export default {
         phase: 'Phase',
         status: 'Status',
         upstreamStatus: 'Upstream Status',
+        durationMs: 'Duration',
+        providerErrorCode: 'Provider Error Code',
+        networkErrorType: 'Network Error Type',
         message: 'Message',
         rootCause: 'Root Cause',
         diagnosticPayloads: 'Diagnostic Payloads',

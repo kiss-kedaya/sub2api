@@ -108,9 +108,14 @@ vi.mock('vue-i18n', async () => {
   }
 })
 
+const routerPushMock = vi.fn()
+
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     query: routeQuery
+  }),
+  useRouter: () => ({
+    push: routerPushMock
   })
 }))
 

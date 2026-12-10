@@ -867,6 +867,66 @@ export default {
         notFoundNeedKey: '上游已响应（HTTP {status}），未识别到常见请求 ID 响应头；若上游需鉴权，请先填写 API Key 后重试。',
         failed: '自动探测失败，请检查上游地址、网络或代理配置'
       },
+      zeroOutputBilling: {
+        sectionTitle: '0 输出撤单计费与上游识别',
+        policyLabel: '0 输出撤单计费策略',
+        policyHelp: '控制上游尚未产出内容时，用户主动断开或撤单是否免扣，或按已发输入计费。',
+        policyOptions: {
+          inherit: '跟随全局默认',
+          bill_after_accepted: '受理后撤单扣费（bill_after_accepted）',
+          waive_always: '始终免扣（waive_always）',
+          bill_always: '发单即扣（bill_always）'
+        },
+        policyShort: {
+          bill_after_accepted: '受理后扣费',
+          waive_always: '始终免扣',
+          bill_always: '发单即扣'
+        },
+        policyDescriptions: {
+          inherit: '跟随系统设置中的全局默认策略（默认：受理后撤单扣费）。',
+          bill_after_accepted: '纯心跳/未受理撤单免扣且不计上游成本；上游真开流受理后用户主动撤单按已发输入扣费。',
+          waive_always: '未吐出内容前始终免扣并清零上游成本，适用于仅出字才计费的上游（如 New-API 等中转）。',
+          bill_always: '请求发出后用户主动撤单即按已发输入扣费并保留上游成本，适用于接单即扣的上游。'
+        },
+        keepaliveLabel: '自定义中转心跳事件',
+        keepaliveHelp: '逗号或回车添加中转合成心跳 SSE 事件名（自动转小写去重，最多 20 个）；命中这些事件仍判定为未受理（none）。',
+        keepalivePlaceholder: '输入事件名按回车，如 response.relay_ready',
+        keepaliveQuickAdd: '快捷添加：',
+        keepaliveCount: '{count}/{max}',
+        keepaliveRemove: '移除 {event}',
+        vendorFingerprintLabel: '上游厂商指纹（可选）',
+        vendorFingerprintHelp: '标识上游技术栈或覆盖自动识别结果（如 new-api、sub2api、openai-official、anthropic-official）。',
+        vendorFingerprintPlaceholder: '留空自动识别，如 new-api / sub2api',
+        profile: {
+          title: '上游 0 输出行为画像',
+          subtitle: '基于近 {hours} 小时 0 输出诊断样本分析受理阶段并提供策略建议',
+          analyzeButton: '分析近 24h 画像',
+          refreshButton: '刷新画像',
+          loading: '正在分析近 {hours}h 诊断样本...',
+          loadFailed: '加载 0 输出行为画像失败',
+          hours24: '近 24h',
+          hours72: '近 72h',
+          detectedVendor: '识别指纹',
+          vendorUnknown: '未识别',
+          effectivePolicy: '当前生效策略',
+          defaultPolicyHint: '全局默认：{policy}',
+          bucketsTitle: '近 {hours}h 阶段分布',
+          emptyBuckets: '近 {hours} 小时内暂无 0 输出诊断样本。',
+          countUnit: '{count} 次',
+          preWaiveCost: '免前成本 ${cost}',
+          sampleUpstreamIds: '上游对账 ID',
+          idCopied: '已复制上游 ID',
+          recommendationTitle: '推荐策略',
+          applyRecommended: '一键应用推荐策略',
+          appliedFeedback: '已填入上方策略栏，点击保存后生效',
+          progress: {
+            none: '纯心跳 / 未受理 (none)',
+            accepted: '已开流受理 (accepted)',
+            delivered: '已吐出内容 (delivered)',
+            unknown: '未知阶段'
+          }
+        }
+      },
       // OpenAI specific hints
       openai: {
         baseUrlHint: '留空使用官方 OpenAI API',

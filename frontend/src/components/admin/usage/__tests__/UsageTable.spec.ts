@@ -1700,4 +1700,52 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     expect(adminTable.emitted('inspectZeroOutput')).toEqual([[eligible]])
     adminTable.unmount()
   })
+
+  it('renders compact diag_flags pills, upstream status, failover attempts, stop reason, and allows inspecting waived zero-output rows', async () => {
+    const waivedRow = {
+      ...baseImageRow,
+      id: 613074390,
+      model: 'gpt-6.2-sol',
+      billing_mode: 'token',
+      image_count: 0,
+      input_tokens: 1200,
+      output_tokens: 0,
+      actual_cost: 0,
+      total_cost: 0.012,
+      // client_disconnect | zero_output_waived | had_failover | cancel_guard_triggered
+      diag_flags: (1 << 0) | (1 << 1) | (1 << 3) | (1 << 8),
+      upstream_status_code: 502,
+      failover_attempts: 2,
+      stop_reason: 'client_disconnect',
+    }
+    const StreamDataTableStub = {
+      props: ['data'],
+      template: `
+        <div>
+          <div v-for="row in data" :key="row.id">
+            <slot name="cell-stream" :row="row" />
+            <slot name="cell-tokens" :row="row" />
+          </div>
+        </div>
+      `,
+    }
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [waivedRow],
+        loading: false,
+        columns: [],
+        allowZeroOutputDiagnostic: true,
+      },
+      global: { stubs: { DataTable: StreamDataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+
+    expect(wrapper.findAll('[data-testid="usage-diag-flag-pill"]')).toHaveLength(3)
+    expect(wrapper.get('[data-testid="usage-diag-flag-overflow"]').text()).toBe('admin.usage.diagFlags.moreFlags')
+    expect(wrapper.get('[data-testid="usage-upstream-status-pill"]').text()).toContain('HTTP 502')
+    expect(wrapper.get('[data-testid="usage-failover-attempts-pill"]').attributes('title')).toContain('2')
+    expect(wrapper.get('[data-testid="usage-stop-reason-pill"]').text()).toContain('client_disconnect')
+    expect(wrapper.findAll('[data-testid="usage-zero-output-inspect"]')).toHaveLength(1)
+
+    wrapper.unmount()
+  })
 })

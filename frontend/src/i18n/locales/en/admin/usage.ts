@@ -141,6 +141,23 @@ export default {
       canceled: 'Canceled'
     }
   },
+  diagFlags: {
+    sectionTitle: 'Diagnostic Metadata',
+    clientDisconnect: 'Client cancel',
+    zeroOutputWaived: 'Waived',
+    tokensEstimated: 'Est. tokens',
+    hadFailover: 'Failover',
+    streamTruncated: 'Truncated',
+    cacheWarmGuarded: 'Cache guard',
+    upstreamAccepted: 'Accepted',
+    policyRefusal: 'Refusal',
+    cancelGuardTriggered: 'Cancel guard',
+    moreFlags: '+{count}',
+    upstreamStatus: 'Upstream HTTP',
+    failoverAttempts: 'Failover attempts',
+    failoverBadge: 'Retry ×{count}',
+    stopReason: 'Stop reason'
+  },
   zeroOutputDiag: {
     inspectTooltip: 'Inspect zero-output raw upstream diagnostic',
     title: 'Zero-Output Raw Upstream Diagnostic',
@@ -158,6 +175,22 @@ export default {
     bytesSummary: 'Up {up} B / Down {down} B',
     sseEvents: 'SSE Events',
     errorSummary: 'Error Summary',
+    upstreamProgress: 'Upstream Progress',
+    vendorFingerprint: 'Vendor Fingerprint',
+    waiveReason: 'Waive Reason',
+    costComparison: 'Cost Comparison',
+    preWaiveCost: 'Pre-Waive Cost',
+    stopReason: 'Stop Reason',
+    deliveredBytes: 'Delivered Content Bytes',
+    rawUsageJson: 'Raw Usage JSON',
+    expandRawUsage: 'Expand JSON',
+    collapseRawUsage: 'Collapse JSON',
+    viewOpsErrors: 'View Correlated Ops Errors',
+    progress: {
+      none: 'None / Keepalive (none)',
+      accepted: 'Accepted (accepted)',
+      delivered: 'Delivered (delivered)'
+    },
     upstreamHeaders: 'Upstream Response Headers (Redacted)',
     noHeaders: 'No upstream response headers received',
     upstreamBody: 'Raw Upstream Response Body Snippet (Redacted)',

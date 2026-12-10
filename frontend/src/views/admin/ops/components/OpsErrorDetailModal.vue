@@ -146,6 +146,43 @@
           </div>
         </div>
 
+        <div
+          v-if="detail.duration_ms != null && detail.duration_ms >= 0"
+          data-testid="error-detail-duration-ms"
+          class="min-w-0 rounded-xl border border-default bg-muted p-4"
+        >
+          <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.durationMs') }}</div>
+          <div class="mt-1 font-mono text-sm font-medium tabular-nums text-highlighted">
+            {{ formatDurationMs(detail.duration_ms) }}
+          </div>
+        </div>
+
+        <div
+          v-if="detail.provider_error_code"
+          data-testid="error-detail-provider-error-code"
+          class="min-w-0 rounded-xl border border-default bg-muted p-4"
+        >
+          <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.providerErrorCode') }}</div>
+          <div class="mt-1">
+            <span class="inline-flex max-w-full items-center break-all rounded-lg bg-amber-50 px-2 py-0.5 font-mono text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30">
+              {{ detail.provider_error_code }}
+            </span>
+          </div>
+        </div>
+
+        <div
+          v-if="detail.network_error_type"
+          data-testid="error-detail-network-error-type"
+          class="min-w-0 rounded-xl border border-default bg-muted p-4"
+        >
+          <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.networkErrorType') }}</div>
+          <div class="mt-1">
+            <span class="inline-flex items-center rounded-lg bg-rose-50 px-2 py-0.5 font-mono text-xs font-semibold text-rose-700 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30">
+              {{ detail.network_error_type }}
+            </span>
+          </div>
+        </div>
+
         <div class="min-w-0 rounded-xl border border-default bg-muted p-4">
           <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.message') }}</div>
           <div class="mt-1 wrap-anywhere text-sm font-medium text-highlighted" :title="displayMessage">
@@ -473,6 +510,12 @@ const displayMessage = computed(() =>
 
 function formatStatusLabel(code?: number | null): string {
   return formatErrorStatusLabel(code, t)
+}
+
+function formatDurationMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(2)}s`
 }
 
 const failureKind = computed<UpstreamFailureKind>(() => {

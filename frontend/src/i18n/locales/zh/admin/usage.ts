@@ -141,6 +141,23 @@ export default {
       canceled: '已取消'
     }
   },
+  diagFlags: {
+    sectionTitle: '诊断元数据',
+    clientDisconnect: '客户端断连',
+    zeroOutputWaived: '0输出免扣',
+    tokensEstimated: '估算Token',
+    hadFailover: '故障切换',
+    streamTruncated: '流截断',
+    cacheWarmGuarded: '缓存预热拦截',
+    upstreamAccepted: '上游已受理',
+    policyRefusal: '策略拒答',
+    cancelGuardTriggered: '高频撤单拦截',
+    moreFlags: '+{count}',
+    upstreamStatus: '上游状态',
+    failoverAttempts: '故障切换',
+    failoverBadge: '切换×{count}',
+    stopReason: '停止原因'
+  },
   zeroOutputDiag: {
     inspectTooltip: '查看 0 输出上游原始响应诊断',
     title: '0 输出上游原始响应诊断',
@@ -158,6 +175,22 @@ export default {
     bytesSummary: '上游 {up} B / 下游 {down} B',
     sseEvents: 'SSE 事件数',
     errorSummary: '错误摘要',
+    upstreamProgress: '上游受理阶段',
+    vendorFingerprint: '上游厂商指纹',
+    waiveReason: '免扣原因',
+    costComparison: '费用对比',
+    preWaiveCost: '免前原费用',
+    stopReason: '停止原因',
+    deliveredBytes: '已交付内容字节',
+    rawUsageJson: '原始 Usage JSON',
+    expandRawUsage: '展开 JSON',
+    collapseRawUsage: '收起 JSON',
+    viewOpsErrors: '查看关联运维错误',
+    progress: {
+      none: '未受理 / 纯心跳 (none)',
+      accepted: '已开流受理 (accepted)',
+      delivered: '已吐出内容 (delivered)'
+    },
     upstreamHeaders: '上游响应头（已脱敏）',
     noHeaders: '未收到上游响应头',
     upstreamBody: '上游原始响应体片段（已脱敏）',

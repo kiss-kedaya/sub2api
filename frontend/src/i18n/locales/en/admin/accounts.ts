@@ -774,6 +774,66 @@ export default {
         notFoundNeedKey: 'Upstream responded (HTTP {status}), but no known request ID header was found. If the upstream requires auth, enter the API Key and retry.',
         failed: 'Auto-detect failed. Check the upstream URL, network, or proxy settings.'
       },
+      zeroOutputBilling: {
+        sectionTitle: 'Zero-Output Cancel Billing & Recognition',
+        policyLabel: 'Zero-output client cancel policy',
+        policyHelp: 'Controls whether client-canceled requests with 0 output tokens are waived or billed for sent input tokens.',
+        policyOptions: {
+          inherit: 'Inherit global default',
+          bill_after_accepted: 'Bill after accepted (bill_after_accepted)',
+          waive_always: 'Always waive (waive_always)',
+          bill_always: 'Bill always on cancel (bill_always)'
+        },
+        policyShort: {
+          bill_after_accepted: 'Bill accepted',
+          waive_always: 'Always waive',
+          bill_always: 'Bill always'
+        },
+        policyDescriptions: {
+          inherit: 'Follows the global default policy in System Settings (default: bill_after_accepted).',
+          bill_after_accepted: 'Waives pure keepalive/pre-accept cancels (clearing account cost); bills client cancels once upstream starts model lifecycle.',
+          waive_always: 'Always waives before content is delivered and clears account cost; ideal for relays that only bill when output tokens are produced (e.g. New-API).',
+          bill_always: 'Bills client cancel as soon as the request is written upstream and keeps account cost; for upstreams that charge immediately on receipt.'
+        },
+        keepaliveLabel: 'Custom relay keepalive SSE events',
+        keepaliveHelp: 'Press Enter or comma to add synthetic relay keepalive SSE event names (lowercase, deduplicated, max 20). Matching events keep progress at none.',
+        keepalivePlaceholder: 'Type event name & press Enter, e.g. response.relay_ready',
+        keepaliveQuickAdd: 'Quick add:',
+        keepaliveCount: '{count}/{max}',
+        keepaliveRemove: 'Remove {event}',
+        vendorFingerprintLabel: 'Upstream vendor fingerprint (optional)',
+        vendorFingerprintHelp: 'Optional tag to identify the upstream stack or override auto-detection (e.g. new-api, sub2api, openai-official, anthropic-official).',
+        vendorFingerprintPlaceholder: 'Leave empty to auto-detect, e.g. new-api / sub2api',
+        profile: {
+          title: 'Zero-Output Behavior Profile',
+          subtitle: 'Analyzes last {hours}h zero-output samples to classify upstream progress and recommend a policy',
+          analyzeButton: 'Analyze 24h Profile',
+          refreshButton: 'Refresh Profile',
+          loading: 'Analyzing last {hours}h diagnostic samples...',
+          loadFailed: 'Failed to load zero-output behavior profile',
+          hours24: 'Last 24h',
+          hours72: 'Last 72h',
+          detectedVendor: 'Detected vendor',
+          vendorUnknown: 'Unidentified',
+          effectivePolicy: 'Effective policy',
+          defaultPolicyHint: 'Global default: {policy}',
+          bucketsTitle: 'Last {hours}h Progress Breakdown',
+          emptyBuckets: 'No zero-output diagnostic samples in the last {hours}h.',
+          countUnit: '{count} reqs',
+          preWaiveCost: 'Pre-waive ${cost}',
+          sampleUpstreamIds: 'Sample upstream IDs',
+          idCopied: 'Upstream ID copied',
+          recommendationTitle: 'Recommended Policy',
+          applyRecommended: 'Apply Recommended Policy',
+          appliedFeedback: 'Applied to policy field — click Save to persist',
+          progress: {
+            none: 'Keepalive / None (none)',
+            accepted: 'Accepted (accepted)',
+            delivered: 'Delivered (delivered)',
+            unknown: 'Unknown'
+          }
+        }
+      },
       // OpenAI specific hints
       openai: {
         baseUrlHint: 'Leave default for official OpenAI API',

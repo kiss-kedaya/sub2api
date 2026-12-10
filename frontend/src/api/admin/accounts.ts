@@ -33,7 +33,8 @@ import type {
   OllamaCloudUsageSettings,
   OllamaCloudUsageState,
   GrokMediaEligibilityMode,
-  GrokMediaEligibilityState
+  GrokMediaEligibilityState,
+  AccountZeroOutputProfile
 } from '@/types'
 
 /**
@@ -1209,6 +1210,23 @@ export async function refreshOllamaCloudUsage(id: number): Promise<OllamaCloudUs
   return data
 }
 
+/**
+ * Fetch reusable zero-output diagnostic profile and onboarding recommendation for an account.
+ */
+export async function getZeroOutputProfile(
+  id: number,
+  hours: number = 24
+): Promise<AccountZeroOutputProfile> {
+  const { data } = await apiClient.get<AccountZeroOutputProfile>(
+    `/admin/accounts/${id}/zero-output-profile`,
+    {
+      ...SILENT_STEP_UP,
+      params: { hours }
+    }
+  )
+  return data
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,
@@ -1280,7 +1298,8 @@ export const accountsAPI = {
   saveOllamaCloudUsageSession,
   deleteOllamaCloudUsageSession,
   setOllamaCloudUsageAutoRefresh,
-  refreshOllamaCloudUsage
+  refreshOllamaCloudUsage,
+  getZeroOutputProfile
 }
 
 export default accountsAPI

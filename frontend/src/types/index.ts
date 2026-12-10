@@ -1641,6 +1641,30 @@ export interface ModelWhitelistAutoSyncRunResult {
   state?: ModelWhitelistAutoSyncState | null
 }
 
+export type ZeroOutputClientCancelPolicy = '' | 'waive_always' | 'bill_after_accepted' | 'bill_always'
+export type ZeroOutputEffectivePolicy = 'waive_always' | 'bill_after_accepted' | 'bill_always'
+export type ZeroOutputUpstreamProgress = 'none' | 'accepted' | 'delivered'
+
+export interface AccountZeroOutputProfileBucket {
+  progress: ZeroOutputUpstreamProgress | string
+  phase: string
+  count: number
+  total_pre_waive_cost: number
+  sample_upstream_request_ids: string[]
+}
+
+export interface AccountZeroOutputProfile {
+  account_id: number
+  effective_policy: ZeroOutputEffectivePolicy
+  configured_policy: ZeroOutputClientCancelPolicy
+  default_policy: ZeroOutputEffectivePolicy
+  vendor_fingerprint: string
+  relay_keepalive_events: string[]
+  buckets: AccountZeroOutputProfileBucket[]
+  recommendation: string
+  recommendation_reason: string
+}
+
 export interface Account {
   id: number
   name: string
@@ -1675,6 +1699,9 @@ export interface Account {
     upstream_balance_alert_state?: UpstreamBalanceAlertState
     model_whitelist_auto_sync?: ModelWhitelistAutoSyncConfig
     model_whitelist_auto_sync_state?: ModelWhitelistAutoSyncState
+    zero_output_client_cancel_policy?: ZeroOutputClientCancelPolicy
+    relay_keepalive_events?: string[]
+    upstream_vendor_fingerprint?: string
     schedulable_manual_off?: { at?: string; by?: number | null; source?: string }
     codex_reset_credit_snapshot?: {
       available_count?: number
@@ -2299,6 +2326,10 @@ export interface AdminUsageLog extends UsageLog {
   upstream_model_mismatch?: boolean | null
   model_mapping_chain?: string | null
   upstream_request_id?: string | null
+  diag_flags?: number
+  upstream_status_code?: number | null
+  failover_attempts?: number | null
+  stop_reason?: string | null
 
   // 账号计费倍率（仅管理员可见）
   account_rate_multiplier?: number | null
