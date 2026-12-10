@@ -216,7 +216,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		if responseErr == nil {
 			responseErr = streamRes.streamErr
 		}
-		incompleteStream = streamRes.streamErr != nil
+		incompleteStream = streamRes.streamErr != nil && !streamRes.sawTerminal
 	} else {
 		// 非流式响应：有界读取后透传，防止超大上游响应体导致 OOM
 		respBody, err := ReadUpstreamResponseBody(resp.Body, s.upstreamConfig(), c, anthropicTooLargeError)
@@ -377,6 +377,7 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 	// plus the estimates.
 	var meter geminiOutputMeter
 	hasFinalOutput := false
+	sawTerminal := false
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 
 	for {
@@ -400,9 +401,10 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 					return &antigravityStreamResult{
 						usage:                usage,
 						firstTokenMs:         firstTokenMs,
-						nonClientInterrupted: true,
+						nonClientInterrupted: !sawTerminal,
 						outputTokens:         meter.tokens(),
 						hasFinalOutput:       hasFinalOutput && usage.OutputTokens > 0,
+						sawTerminal:          sawTerminal,
 						streamErr:            errAntigravitySSEPanic,
 					}
 				}
@@ -422,7 +424,14 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 			lastDataAt = time.Now()
 
 			line := ev.line
-			if data, ok := extractAnthropicSSEDataLine(line); ok {
+			if strings.HasPrefix(line, "event:") {
+				if anthropicStreamEventIsTerminal(strings.TrimPrefix(line, "event:"), "") {
+					sawTerminal = true
+				}
+			} else if data, ok := extractAnthropicSSEDataLine(line); ok {
+				if anthropicStreamEventIsTerminal("", data) {
+					sawTerminal = true
+				}
 				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(strings.TrimSpace(data)))
 			}
 

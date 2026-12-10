@@ -249,4 +249,48 @@ func TestSSEReaderGoroutinesRecoverPanic(t *testing.T) {
 		var failover *UpstreamFailoverError
 		require.NotErrorAs(t, err, &failover)
 	})
+
+	t.Run("AntigravityGatewayService.ForwardUpstream_PanicAfterMessageStopKeepsCompletedResponseNotIncomplete", func(t *testing.T) {
+		prefix := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_done\",\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":100,\"output_tokens\":0}}}\n\n" +
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		upstream := &ssePanicHTTPUpstreamStub{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(&ssePrefixThenPanicReader{prefix: bytes.NewReader([]byte(prefix))}),
+			},
+		}
+		svc := &AntigravityGatewayService{
+			settingService: &SettingService{cfg: baseCfg},
+			httpUpstream:   upstream,
+		}
+		reqBody := []byte(`{"model":"claude-sonnet-4-5","max_tokens":256,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(reqBody))
+		acct := &Account{
+			ID:       93010,
+			Name:     "ag-upstream-panic-post-stop",
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeUpstream,
+			Credentials: map[string]any{
+				"base_url": "https://upstream.example.com",
+				"api_key":  "test-key",
+			},
+		}
+
+		res, err := svc.ForwardUpstream(context.Background(), c, acct, reqBody)
+		require.ErrorIs(t, err, errAntigravitySSEPanic)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect)
+		require.False(t, res.IncompleteStream, "panic after message_stop must not mark completed response incomplete")
+		require.Equal(t, 100, res.Usage.InputTokens)
+		require.Zero(t, res.Usage.OutputTokens)
+		require.True(t, shouldWaiveZeroOutputUserCharge(zeroOutputBillingWaiveInput{
+			UsageLog:         &UsageLog{InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens},
+			Cost:             &CostBreakdown{TotalCost: 0.01, ActualCost: 0.01},
+			ClientDisconnect: res.ClientDisconnect,
+			IncompleteStream: res.IncompleteStream,
+		}), "completed zero-output response followed by trailing panic must keep PR #1012 waiver")
+	})
 }

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -179,4 +180,99 @@ func TestSelectAlongKeyRoutes_DeepSeekBackupClearsPrimaryProfitGate(t *testing.T
 	handlerCtx := ContextWithSelectionProfitGate(ctx, selection)
 	vetoed, _ = OpenAIProfitControlVeto(handlerCtx, account)
 	require.False(t, vetoed, "deepseek backup must not inherit group 43 profit veto")
+}
+
+func TestSelectAlongKeyRoutes_RefreshesForwardModelAcrossCandidateGroups(t *testing.T) {
+	group1ID := int64(101)
+	group2ID := int64(102)
+	group1 := &Group{ID: group1ID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	group2 := &Group{ID: group2ID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	future := time.Now().Add(10 * time.Minute).Format(time.RFC3339)
+
+	acc1 := Account{
+		ID:          93401,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		GroupIDs:    []int64{group1ID},
+		Credentials: map[string]any{"model_mapping": map[string]any{"model-a": "model-a"}},
+		Extra: map[string]any{
+			"openai_passthrough": true,
+			modelRateLimitsKey: map[string]any{
+				"model-a": map[string]any{"rate_limit_reset_at": future},
+			},
+		},
+	}
+	// Group 2's account has a cooldown ONLY on model-a, and is healthy for model-b.
+	acc2 := Account{
+		ID:          93402,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		GroupIDs:    []int64{group2ID},
+		Credentials: map[string]any{"model_mapping": map[string]any{"model-b": "model-b"}},
+		Extra: map[string]any{
+			"openai_passthrough": true,
+			modelRateLimitsKey: map[string]any{
+				"model-a": map[string]any{"rate_limit_reset_at": future},
+			},
+		},
+	}
+
+	ch1 := &Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{group1ID}}
+	ch2 := &Channel{ID: 2, Status: StatusActive, GroupIDs: []int64{group2ID}}
+	chSvc := &ChannelService{}
+	chSvc.cache.Store(&channelCache{
+		mappingByGroupModel: map[channelModelKey]string{
+			{groupID: group1ID, platform: PlatformOpenAI, model: "alias-x"}: "model-a",
+			{groupID: group2ID, platform: PlatformOpenAI, model: "alias-x"}: "model-b",
+		},
+		channelByGroupID: map[int64]*Channel{
+			group1ID: ch1,
+			group2ID: ch2,
+		},
+		groupPlatform: map[int64]string{
+			group1ID: PlatformOpenAI,
+			group2ID: PlatformOpenAI,
+		},
+		loadedAt: time.Now(),
+	})
+
+	svc := &OpenAIGatewayService{
+		channelService: chSvc,
+		accountRepo: &modelsListAccountRepoStub{
+			byGroup: map[int64][]Account{
+				group1ID: {acc1},
+				group2ID: {acc2},
+			},
+		},
+	}
+	svc.schedulerSnapshot, _ = newSmartRouteCoreSnapshot([]*Group{group1, group2}, &acc1, &acc2)
+	key := &APIKey{User: &User{}, GroupID: &group1ID, Group: group1, RouteGroupIDs: []int64{group1ID, group2ID}}
+
+	// Handler seeds ctx with primary group's mapped model ("model-a") before key-route selection.
+	entryCtx := WithOpenAIForwardModel(context.Background(), "model-a", true)
+	var seenForwardModels []string
+	selection, _, routed, err := svc.selectAlongKeyRoutes(entryCtx, key, []string{PlatformOpenAI}, "alias-x", func(routeCtx context.Context, groupID *int64, _ []string, model string) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		fwd, ok := openAIForwardModelFromContext(routeCtx)
+		require.True(t, ok)
+		require.True(t, fwd.useCompactModelMapping, "compact mapping flag must be preserved")
+		seenForwardModels = append(seenForwardModels, fwd.model)
+		if *groupID == group1ID {
+			require.False(t, acc1.IsSchedulableForModelWithContext(routeCtx, model))
+			return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+		}
+		require.Equal(t, "model-b", model)
+		require.True(t, acc2.IsSchedulableForModelWithContext(routeCtx, model), "group 2 cooldown check must use model-b, not stale model-a from group 1")
+		return &AccountSelectionResult{Account: &acc2, Acquired: true}, OpenAIAccountScheduleDecision{}, nil
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, selection)
+	require.Equal(t, acc2.ID, selection.Account.ID)
+	require.NotNil(t, routed)
+	require.Equal(t, group2ID, *routed.GroupID)
+	require.Equal(t, []string{"model-a", "model-b"}, seenForwardModels)
 }

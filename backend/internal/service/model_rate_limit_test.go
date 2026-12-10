@@ -808,4 +808,58 @@ func TestModelRateLimit_OpenAIUpstreamModelCooldownParity(t *testing.T) {
 		})
 		require.True(t, ok, "compact fallback model gpt-6.2-sol is healthy, got reason=%s", reason)
 	})
+
+	t.Run("copilot sdk compact skips compact mapping and fallback model", func(t *testing.T) {
+		account := &Account{
+			ID:          93306,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"compact_model_mapping": map[string]any{
+					"gpt-6.2-astra": "gpt-6.2-sol",
+				},
+			},
+			Extra: map[string]any{
+				"openai_copilot_sdk":         true,
+				"openai_compact_mode":        OpenAICompactModeForceOn,
+				"openai_responses_supported": true,
+				modelRateLimitsKey: map[string]any{
+					"gpt-6.2-sol": map[string]any{
+						"rate_limit_reset_at": future,
+						"reason":              "upstream_429_rate_limit",
+					},
+				},
+			},
+		}
+
+		scheduler := &defaultOpenAIAccountScheduler{
+			service: &OpenAIGatewayService{
+				cfg: &config.Config{
+					Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-6.2-sol"},
+				},
+			},
+		}
+		compactCtx := WithOpenAIForwardModel(context.Background(), "gpt-6.2-astra", true)
+		require.True(t, account.IsSchedulableForModelWithContext(compactCtx, "gpt-6.2-astra"))
+		ok, reason := scheduler.isAccountRequestCompatibleReason(compactCtx, account, OpenAIAccountScheduleRequest{
+			Platform:       PlatformOpenAI,
+			RequestedModel: "gpt-6.2-astra",
+			RequireCompact: true,
+		})
+		require.True(t, ok, "copilot sdk forwards requested model unchanged and must not be blocked by fallback cooldown, got reason=%s", reason)
+
+		// Cooling the actually forwarded requested model gpt-6.2-astra still blocks Copilot.
+		cooledReq := *account
+		setAccountModelRateLimitSnapshot(&cooledReq, "gpt-6.2-astra", time.Now().Add(10*time.Minute), "upstream_429_rate_limit", time.Now())
+		require.False(t, cooledReq.IsSchedulableForModelWithContext(compactCtx, "gpt-6.2-astra"))
+		okReq, reasonReq := scheduler.isAccountRequestCompatibleReason(compactCtx, &cooledReq, OpenAIAccountScheduleRequest{
+			Platform:       PlatformOpenAI,
+			RequestedModel: "gpt-6.2-astra",
+			RequireCompact: true,
+		})
+		require.False(t, okReq)
+		require.Equal(t, "model_rate_limited", reasonReq)
+	})
 }

@@ -220,6 +220,9 @@ func (s *OpenAIGatewayService) selectAlongKeyRoutes(
 			groupPlatform = []string{group.Platform}
 		}
 		routeCtx := ContextWithAPIKeyRoute(ctx, routed)
+		if fwd, ok := openAIForwardModelFromContext(routeCtx); ok {
+			routeCtx = WithOpenAIForwardModel(routeCtx, candidate.model, fwd.useCompactModelMapping)
+		}
 		selection, decision, err := selectOne(routeCtx, routed.GroupID, groupPlatform, candidate.model)
 		if err == nil {
 			plan.remember(ctx, candidate.sourceGroupID)

@@ -143,6 +143,10 @@ func resolveOpenAIModelRateLimitUpstreamKey(ctx context.Context, a *Account, req
 		// (useCompactModelMapping=true) from native remote compaction v2 (false).
 		useCompact = fwd.useCompactModelMapping
 	}
+	if a.IsCopilotSDKEnabled() {
+		// Copilot forwards the requested model unchanged, so compact mapping and fallback do not apply.
+		useCompact = false
+	}
 	if !useCompact {
 		return canonicalOpenAIAccountSchedulingModel(a, lookupModel)
 	}
