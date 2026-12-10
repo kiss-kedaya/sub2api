@@ -939,6 +939,9 @@ func (r *accountRepository) updateLockedAccount(
 	if sealedCredentials {
 		storedCredentials = SealCredentials(account.Credentials)
 	}
+	if clearCredentialsCipher && IsSealedCredentials(storedCredentials) {
+		return nil, fmt.Errorf("refusing to clear credentials_cipher on sealed account %d while sealing is disabled: %w", account.ID, atrest.ErrSealingDisabled)
+	}
 
 	builder := client.Account.UpdateOneID(account.ID).
 		SetName(account.Name).
@@ -1330,6 +1333,9 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 	// NULL，保证不留下「读路径看不到本次写入」的旧密文。
 	if atrest.Enabled() {
 		return r.updateCredentialsAtRest(ctx, id, credentials)
+	}
+	if IsSealedCredentials(credentials) {
+		return fmt.Errorf("refusing to write sealed credentials projection on account %d while sealing is disabled: %w", id, atrest.ErrSealingDisabled)
 	}
 	payload, err := json.Marshal(normalizeJSONMap(credentials))
 	if err != nil {
@@ -4474,14 +4480,17 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	// JSONB 需要合并而非覆盖，使用 raw SQL 保持旧行为。
 	credentialPlaceholder := ""
 	if len(updates.Credentials) > 0 {
+		if IsSealedCredentials(updates.Credentials) {
+			return 0, fmt.Errorf("refusing to bulk-merge sealed credentials projection while sealing is disabled: %w", atrest.ErrSealingDisabled)
+		}
 		payload, err := json.Marshal(updates.Credentials)
 		if err != nil {
 			return 0, err
 		}
 		credentialPlaceholder = "$" + itoa(idx)
 		setClauses = append(setClauses, "credentials = COALESCE(credentials, '{}'::jsonb) || "+credentialPlaceholder+"::jsonb")
-		// 总开关关闭（默认）的写路径不产生密文：清掉旧密文列，读路径才会
-		// 看到本次写入的明文（封存行读取时密文优先）。
+		// 总开关关闭（默认）的写路径不产生密文：仅清掉未封存行的旧密文列，
+		// 下面 WHERE 同步排除已封存行，严禁对 `_sealed` 行做局部合并并置空密文。
 		setClauses = append(setClauses, "credentials_cipher = NULL")
 		args = append(args, payload)
 		idx++
@@ -4581,6 +4590,11 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	whereClause := " WHERE id = ANY($" + itoa(idx) + ") AND deleted_at IS NULL"
 	args = append(args, pq.Array(ids))
 	idx++
+	if len(updates.Credentials) > 0 {
+		// 仅在 !atrest.Enabled() 时才会走到此处（开启时顶部 bulkMergeCredentialsAtRest 已提前返回）；
+		// 已封存行的明文列缺少敏感键且带 _sealed 标记，局部合并并清密文列会永久丢凭据。
+		whereClause += " AND NOT (COALESCE(credentials, '{}'::jsonb) ? '" + sealedCredentialsMarker + "')"
+	}
 	if adminID, fullPool, scoped := service.AccountOwnerScopeDetail(ctx); scoped && !fullPool {
 		whereClause += " AND created_by = $" + itoa(idx)
 		args = append(args, adminID)
@@ -4627,6 +4641,16 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			defer func() { _ = tx.Rollback() }()
 			ctx = dbent.NewTxContext(ctx, tx)
 			exec = tx.Client()
+		}
+	}
+
+	if len(updates.Credentials) > 0 && (tx != nil || contextTx != nil) {
+		sealedIDs, sealedErr := lockAndFindSealedAccountsInBatch(ctx, exec, ids, updates.ProbeEnabled != nil)
+		if sealedErr != nil {
+			return 0, sealedErr
+		}
+		if len(sealedIDs) > 0 {
+			return 0, fmt.Errorf("refusing to bulk-update credentials on sealed account(s) %v while sealing is disabled: %w", sealedIDs, atrest.ErrSealingDisabled)
 		}
 	}
 

@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // at-rest 加密（2026-11）的关键约定：
@@ -363,6 +364,62 @@ func accountCredentialsWriteState(ctx context.Context, client *dbent.Client, id 
 	return IsSealedCredentials(sealed.Credentials), nil
 }
 
+// isAccountCredentialsSealed 报告账号当前在库明文列是否处于封存投影状态。
+func isAccountCredentialsSealed(ctx context.Context, exec sqlExecutor, id int64) (bool, error) {
+	rows, err := exec.QueryContext(ctx, `
+		SELECT COALESCE(credentials, '{}'::jsonb) ? '`+sealedCredentialsMarker+`'
+		FROM accounts
+		WHERE id = $1 AND deleted_at IS NULL
+	`, id)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return false, rows.Err()
+	}
+	var sealed bool
+	if err := rows.Scan(&sealed); err != nil {
+		return false, err
+	}
+	return sealed, rows.Err()
+}
+
+// lockAndFindSealedAccountsInBatch locks all matching accounts in deterministic
+// id order (FOR UPDATE) and returns the IDs whose credentials column holds a
+// sealed projection (`_sealed`). Used by BulkUpdate when sealing is disabled
+// so sealed rows are rejected BEFORE timer cancellation or UPDATE executes.
+func lockAndFindSealedAccountsInBatch(ctx context.Context, exec sqlExecutor, ids []int64, requireAPIKey bool) ([]int64, error) {
+	query := "SELECT id, (COALESCE(credentials, '{}'::jsonb) ? '" + sealedCredentialsMarker + "') FROM accounts WHERE id = ANY($1) AND deleted_at IS NULL"
+	args := []any{pq.Array(ids)}
+	if adminID, fullPool, scoped := service.AccountOwnerScopeDetail(ctx); scoped && !fullPool {
+		query += " AND created_by = $2"
+		args = append(args, adminID)
+	}
+	if requireAPIKey {
+		query += " AND type = '" + service.AccountTypeAPIKey + "'"
+	}
+	rows, err := exec.QueryContext(ctx, query+" ORDER BY id FOR UPDATE", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var sealedIDs []int64
+	for rows.Next() {
+		var (
+			id     int64
+			sealed bool
+		)
+		if err := rows.Scan(&id, &sealed); err != nil {
+			return nil, err
+		}
+		if sealed {
+			sealedIDs = append(sealedIDs, id)
+		}
+	}
+	return sealedIDs, rows.Err()
+}
+
 // refreshAccountCredentialsCipher 在「只改了 credentials 明文列」的写路径之后，
 // 同事务刷新 credentials_cipher。封存行读取时密文优先：不刷新会让这次结构键
 // 修改在下一次读取时被旧密文覆盖（模型白名单自动同步、jsonb_set 类更新）。
@@ -397,6 +454,9 @@ func refreshAccountCredentialsCipher(ctx context.Context, exec sqlExecutor, id i
 	credentials, err := decodeCredentialsStored(plainJSON, cipher)
 	if err != nil {
 		return err
+	}
+	if IsSealedCredentials(credentials) {
+		return fmt.Errorf("account %d is sealed but credentials_cipher is empty", id)
 	}
 	mutate(credentials)
 	ciphertext, err := credentialsCipherForStorage(credentials)

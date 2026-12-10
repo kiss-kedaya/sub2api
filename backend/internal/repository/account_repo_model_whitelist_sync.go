@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -132,11 +133,14 @@ func (r *accountRepository) UpdateAccountModelMappingCAS(ctx context.Context, ac
 		return false, errors.New("account repository does not support atomic scheduler outbox writes")
 	}
 
-	// 总开关关闭（默认）：本次只写明文，同时清掉旧密文列，避免封存行读取时
-	// 用旧密文覆盖这次 model_mapping 同步。开启时由下面的 refresh 同事务刷新密文。
+	// 总开关关闭（默认）：仅允许对未封存（明文）行做 jsonb_set 并清掉旧密文列。
+	// 对已封存行（credentials ? '_sealed'）严禁清 credentials_cipher：明文列不含
+	// api_key，直接置 NULL 会永久丢失凭据；必须在 WHERE 兜底排除并 fail-closed 报错。
 	cipherColumnClause := ""
+	sealedGuardClause := ""
 	if !atrest.Enabled() {
 		cipherColumnClause = "credentials_cipher = NULL,\n\t\t\t"
+		sealedGuardClause = "\n\t\t\tAND NOT (COALESCE(credentials, '{}'::jsonb) ? '" + sealedCredentialsMarker + "')"
 	}
 	result, err := queryExec.ExecContext(queryCtx, `
 		UPDATE accounts
@@ -145,7 +149,7 @@ func (r *accountRepository) UpdateAccountModelMappingCAS(ctx context.Context, ac
 		WHERE id = $2
 			AND deleted_at IS NULL
 			AND status = 'active'
-			AND type = 'apikey'
+			AND type = 'apikey'`+sealedGuardClause+`
 			AND COALESCE(credentials -> 'model_mapping', '{}'::jsonb) = $3::jsonb
 			AND (
 				(extra -> 'model_whitelist_auto_sync' IS NULL AND $4::jsonb IN ('null'::jsonb, '{}'::jsonb))
@@ -161,6 +165,15 @@ func (r *accountRepository) UpdateAccountModelMappingCAS(ctx context.Context, ac
 		return false, err
 	}
 	if affected == 0 {
+		if !atrest.Enabled() {
+			sealed, checkErr := isAccountCredentialsSealed(queryCtx, queryExec, id)
+			if checkErr != nil {
+				return false, checkErr
+			}
+			if sealed {
+				return false, fmt.Errorf("refusing to update model_mapping on sealed account %d while sealing is disabled: %w", id, atrest.ErrSealingDisabled)
+			}
+		}
 		return false, nil
 	}
 	// at-rest：model_mapping 属于结构键，jsonb_set 会改明文列；封存行的读取

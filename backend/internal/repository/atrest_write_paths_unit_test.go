@@ -7,6 +7,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -56,11 +57,89 @@ func TestBulkUpdateCredentialsClearsCipherByDefault(t *testing.T) {
 	query := normalizeSQLWhitespace(exec.execQueries[0])
 	require.Contains(t, query, "credentials_cipher = NULL",
 		"sealing disabled must clear the stale cipher column")
+	require.Contains(t, query, "AND NOT (COALESCE(credentials, '{}'::jsonb) ? '_sealed')",
+		"sealing disabled must exclude sealed rows before partial JSONB merge + cipher wipe")
 	require.NotContains(t, query, "credentials_cipher = COALESCE",
 		"sealing disabled must not refresh ciphertext")
 	payload, ok := exec.execArgs[0][0].([]byte)
 	require.True(t, ok)
 	require.JSONEq(t, `{"api_key":"sk-new"}`, string(payload))
+}
+
+func TestUpdateCredentialsRefusesSealedProjectionWhenSealingDisabled(t *testing.T) {
+	atrest.Reset()
+	t.Cleanup(atrest.Reset)
+
+	repo := newAccountRepositoryWithSQL(nil, nil, nil)
+	err := repo.UpdateCredentials(context.Background(), 27, map[string]any{
+		"_sealed":      true,
+		"_sealed_keys": []string{"api_key"},
+	})
+	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+}
+
+func TestBulkUpdateRefusesSealedProjectionPatchWhenSealingDisabled(t *testing.T) {
+	atrest.Reset()
+	t.Cleanup(atrest.Reset)
+
+	repo := newAccountRepositoryWithSQL(nil, nil, nil)
+	_, err := repo.BulkUpdate(context.Background(), []int64{27}, service.AccountBulkUpdate{
+		Credentials: map[string]any{"_sealed": true},
+	})
+	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+}
+
+// When sealing is disabled and a BulkUpdate batch mixes credentials with
+// schedulable/timer mutations on any sealed account, BulkUpdate must fail
+// closed and roll back BEFORE cancelling timers or executing UPDATE (so no
+// skipped sealed account can ever lose timers or be reported as successful).
+func TestBulkUpdateCredentialsRejectsSealedAccountsBeforeCancellingTimers(t *testing.T) {
+	configureRepositoryAtRestSealing(t, false)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)SELECT id, ` + regexp.QuoteMeta("(COALESCE(credentials, '{}'::jsonb) ? '_sealed')") + ` FROM accounts WHERE id = ANY\(\$1\) AND deleted_at IS NULL ORDER BY id FOR UPDATE`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "sealed"}).
+			AddRow(int64(27), false).
+			AddRow(int64(34910), true))
+	mock.ExpectRollback()
+
+	repo := newAccountRepositoryWithSQL(client, db, nil)
+	schedulable := false
+	ctx := accounttimer.WithManualIntent(context.Background(), 1)
+	affected, err := repo.BulkUpdate(ctx, []int64{27, 34910}, service.AccountBulkUpdate{
+		Credentials: map[string]any{"model_mapping": map[string]string{"gpt-5": "gpt-5"}},
+		Schedulable: &schedulable,
+	})
+	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+	require.Zero(t, affected)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRefreshAccountCredentialsCipherRefusesEmptyCipherOnSealedRow(t *testing.T) {
+	configureRepositoryAtRest(t)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT credentials, COALESCE(credentials_cipher, '')")).
+		WithArgs(int64(34910)).
+		WillReturnRows(sqlmock.NewRows([]string{"credentials", "credentials_cipher"}).
+			AddRow([]byte(`{"_sealed":true,"_sealed_keys":["api_key"]}`), ""))
+
+	err = refreshAccountCredentialsCipher(context.Background(), db, 34910, func(creds map[string]any) {
+		creds["model_mapping"] = map[string]string{"a": "a"}
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "credentials_cipher is empty")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 // 显式开启 sealing 后仍走原加密路径：明文列双写、封存投影去掉敏感值、
