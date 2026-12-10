@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -12,6 +13,33 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/stretchr/testify/require"
 )
+
+func expectAtomicGapCursorJump(mock sqlmock.Sqlmock, chain string, existingGaps []securityGap, gap securityGap, newCursor uint64, cursorErr error) {
+	mock.ExpectBegin()
+	gapRows := sqlmock.NewRows([]string{"last_signature"})
+	if len(existingGaps) > 0 {
+		raw, _ := json.Marshal(existingGaps)
+		gapRows.AddRow(string(raw))
+	}
+	mock.ExpectQuery(`SELECT last_signature FROM crypto_scan_cursors WHERE chain = \$1 FOR UPDATE`).
+		WithArgs(SecurityGapPrefix + chain).
+		WillReturnRows(gapRows)
+	merged := mergeSecurityGaps(existingGaps, gap)
+	encoded, _ := json.Marshal(merged)
+	maxTo := merged[len(merged)-1].To
+	mock.ExpectExec(`INSERT INTO crypto_scan_cursors .*GREATEST`).
+		WithArgs(SecurityGapPrefix+chain, int64(maxTo), string(encoded)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	cursorExec := mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
+		WithArgs(chain, int64(newCursor))
+	if cursorErr != nil {
+		cursorExec.WillReturnError(cursorErr)
+		mock.ExpectRollback()
+		return
+	}
+	cursorExec.WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+}
 
 func TestWorkerFastForwardsStaleCursorNearHead(t *testing.T) {
 	tr := testTransfer()
@@ -43,17 +71,13 @@ func TestWorkerFastForwardsStaleCursorNearHead(t *testing.T) {
 	mock.ExpectQuery(`SELECT last_block, updated_at FROM crypto_scan_cursors WHERE chain = \$1`).
 		WithArgs("bsc").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block", "updated_at"}).AddRow(int64(oldCursor), staleAt))
-	mock.ExpectQuery(`SELECT last_block FROM crypto_scan_cursors WHERE chain = \$1`).
-		WithArgs(SecurityFloorPrefix + "bsc").
+	mock.ExpectQuery(`SELECT last_signature FROM crypto_scan_cursors WHERE chain = \$1`).
+		WithArgs(SecurityGapPrefix + "bsc").
 		WillReturnError(sql.ErrNoRows)
-	// Security floor MUST be persisted before the fast-forwarded cursor so skipped blocks
-	// can never satisfy securityCovered on this pass or after a restart.
-	mock.ExpectExec(`INSERT INTO crypto_scan_cursors .*GREATEST`).
-		WithArgs(SecurityFloorPrefix+"bsc", int64(bootstrap)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
-		WithArgs("bsc", int64(bootstrap)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM deposit_transactions WHERE chain = \$1 AND status = 'pending'\)`).
+		WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	expectAtomicGapCursorJump(mock, "bsc", nil, securityGap{From: oldCursor + 1, To: bootstrap}, bootstrap, nil)
 	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
 		WithArgs("bsc", int64(confirmed)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -79,15 +103,87 @@ func TestWorkerFastForwardsStaleCursorNearHead(t *testing.T) {
 	}
 	require.NotEmpty(t, securityRanges)
 
-	// Blocks inside the skipped gap (<= bootstrap) must NOT count as security-covered
-	// even after the forward batch advances the cursor to confirmed.
+	// Previously screened blocks (<= oldCursor) retain coverage; blocks inside the
+	// skipped gap (oldCursor+1 .. bootstrap) stay uncovered; blocks after bootstrap are covered.
+	require.True(t, w.securityCovered("bsc", 36_000_000), "previously screened block below oldCursor must keep coverage")
+	require.True(t, w.securityCovered("bsc", oldCursor), "oldCursor itself was previously screened")
+	require.False(t, w.securityCovered("bsc", oldCursor+1), "first skipped block must not be marked security-covered")
 	require.False(t, w.securityCovered("bsc", 38_000_000), "skipped block must not be marked security-covered")
 	require.False(t, w.securityCovered("bsc", bootstrap), "bootstrap boundary itself was not security-scanned")
-	require.True(t, w.securityCovered("bsc", bootstrap+1), "screened block above floor must be covered")
+	require.True(t, w.securityCovered("bsc", bootstrap+1), "screened block above gap must be covered")
 	require.True(t, w.securityCovered("bsc", confirmed), "confirmed block after scan must be covered")
 }
 
-func TestWorkerSecurityFloorPersistsAcrossFirstRunBootstrapAndRestart(t *testing.T) {
+func TestWorkerDoesNotFastForwardWhenPendingDepositsExist(t *testing.T) {
+	tr := testTransfer()
+	tr.BlockNumber = 100_050
+	fixture := newRPCFixture(tr)
+	fixture.head = fmt.Sprintf("0x%x", uint64(500_005))
+	fixture.safe = map[string]any{"number": fmt.Sprintf("0x%x", uint64(500_000))}
+	fixture.finalized = map[string]any{"number": fmt.Sprintf("0x%x", uint64(500_000))}
+
+	w, mock, _ := workerFixture(t, fixture)
+	w.maxRange = 100
+	now := time.Date(2026, 12, 10, 22, 45, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+	w.SetStaleCursorMaxAge(DefaultStaleCursorMaxAge)
+	var fastForwarded []string
+	w.SetOnCursorFastForward(func(chain string) { fastForwarded = append(fastForwarded, chain) })
+
+	const oldCursor uint64 = 100_000
+	mock.ExpectQuery(`SELECT last_block, updated_at FROM crypto_scan_cursors WHERE chain = \$1`).
+		WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block", "updated_at"}).AddRow(int64(oldCursor), now.Add(-35*24*time.Hour)))
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM deposit_transactions WHERE chain = \$1 AND status = 'pending'\)`).
+		WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	// Continues ordinary forward catch-up batches from oldCursor+1 instead of jumping.
+	for batch := uint64(1); batch <= maxScanBatchesPerChain; batch++ {
+		mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
+			WithArgs("bsc", int64(oldCursor+batch*100)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+
+	require.NoError(t, w.scanChain(t.Context(), w.chains[0]))
+	require.Empty(t, fastForwarded, "chain with pending deposits must not fast-forward")
+}
+
+func TestWorkerFastForwardRollsBackGapAtomicallyOnCursorWriteFailure(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.head = fmt.Sprintf("0x%x", uint64(500_005))
+	w, mock, _ := workerFixture(t, fixture)
+	now := time.Date(2026, 12, 10, 22, 45, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+	w.SetStaleCursorMaxAge(DefaultStaleCursorMaxAge)
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, _, _ uint64) error {
+		return nil
+	})
+	var fastForwarded []string
+	w.SetOnCursorFastForward(func(chain string) { fastForwarded = append(fastForwarded, chain) })
+
+	const oldCursor uint64 = 100_000
+	const bootstrap uint64 = 500_000 - evmFirstRunLookback
+	writeErr := errors.New("injected cursor write failure")
+
+	mock.ExpectQuery(`SELECT last_block, updated_at FROM crypto_scan_cursors WHERE chain = \$1`).
+		WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_block", "updated_at"}).AddRow(int64(oldCursor), now.Add(-35*24*time.Hour)))
+	mock.ExpectQuery(`SELECT last_signature FROM crypto_scan_cursors WHERE chain = \$1`).
+		WithArgs(SecurityGapPrefix + "bsc").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM deposit_transactions WHERE chain = \$1 AND status = 'pending'\)`).
+		WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	expectAtomicGapCursorJump(mock, "bsc", nil, securityGap{From: oldCursor + 1, To: bootstrap}, bootstrap, writeErr)
+
+	require.ErrorIs(t, w.scanChain(t.Context(), w.chains[0]), writeErr)
+	require.Empty(t, fastForwarded)
+	// Existing coverage <= oldCursor must remain intact when the jump TX rolled back.
+	require.True(t, w.securityCovered("bsc", 99_000))
+}
+
+func TestWorkerSecurityGapsPersistAcrossFirstRunBootstrapAndRestart(t *testing.T) {
 	tr := testTransfer()
 	tr.BlockNumber = 39_938_000
 	fixture := newRPCFixture(tr)
@@ -109,15 +205,10 @@ func TestWorkerSecurityFloorPersistsAcrossFirstRunBootstrapAndRestart(t *testing
 	mock1.ExpectQuery(`SELECT last_block, updated_at FROM crypto_scan_cursors WHERE chain = \$1`).
 		WithArgs("bsc").
 		WillReturnError(sql.ErrNoRows)
-	mock1.ExpectQuery(`SELECT last_block FROM crypto_scan_cursors WHERE chain = \$1`).
-		WithArgs(SecurityFloorPrefix + "bsc").
+	mock1.ExpectQuery(`SELECT last_signature FROM crypto_scan_cursors WHERE chain = \$1`).
+		WithArgs(SecurityGapPrefix + "bsc").
 		WillReturnError(sql.ErrNoRows)
-	mock1.ExpectExec(`INSERT INTO crypto_scan_cursors .*GREATEST`).
-		WithArgs(SecurityFloorPrefix+"bsc", int64(bootstrap)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock1.ExpectExec(`INSERT INTO crypto_scan_cursors`).
-		WithArgs("bsc", int64(bootstrap)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectAtomicGapCursorJump(mock1, "bsc", nil, securityGap{From: 1, To: bootstrap}, bootstrap, nil)
 	mock1.ExpectExec(`INSERT INTO crypto_scan_cursors`).
 		WithArgs("bsc", int64(confirmed)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -125,19 +216,21 @@ func TestWorkerSecurityFloorPersistsAcrossFirstRunBootstrapAndRestart(t *testing
 	require.False(t, w1.securityCovered("bsc", 38_000_000))
 	require.True(t, w1.securityCovered("bsc", confirmed))
 
-	// Pass 2: brand-new worker instance (simulating restart or subsequent tick) loads the persisted floor.
+	// Pass 2: brand-new worker instance (simulating restart or subsequent tick) loads persisted gaps.
 	w2, mock2, _ := workerFixture(t, fixture)
 	w2.clock = func() time.Time { return now.Add(10 * time.Second) }
 	w2.SetStaleCursorMaxAge(DefaultStaleCursorMaxAge)
 	w2.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, _, _ uint64) error {
 		return nil
 	})
+	rawGaps, err := json.Marshal([]securityGap{{From: 1, To: bootstrap}})
+	require.NoError(t, err)
 	mock2.ExpectQuery(`SELECT last_block, updated_at FROM crypto_scan_cursors WHERE chain = \$1`).
 		WithArgs("bsc").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block", "updated_at"}).AddRow(int64(confirmed), now))
-	mock2.ExpectQuery(`SELECT last_block FROM crypto_scan_cursors WHERE chain = \$1`).
-		WithArgs(SecurityFloorPrefix + "bsc").
-		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(int64(bootstrap)))
+	mock2.ExpectQuery(`SELECT last_signature FROM crypto_scan_cursors WHERE chain = \$1`).
+		WithArgs(SecurityGapPrefix + "bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"last_signature"}).AddRow(string(rawGaps)))
 	require.NoError(t, w2.scanChain(t.Context(), w2.chains[0]))
 	require.False(t, w2.securityCovered("bsc", 38_000_000), "skipped block must remain uncovered across restarts")
 	require.False(t, w2.securityCovered("bsc", bootstrap))
@@ -235,15 +328,13 @@ func TestWorkerManualFromBlockOverridesStaleCursor(t *testing.T) {
 	mock.ExpectQuery(`SELECT last_block, updated_at FROM crypto_scan_cursors WHERE chain = \$1`).
 		WithArgs("bsc").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block", "updated_at"}).AddRow(int64(10_000), now.Add(-35*24*time.Hour)))
-	mock.ExpectQuery(`SELECT last_block FROM crypto_scan_cursors WHERE chain = \$1`).
-		WithArgs(SecurityFloorPrefix + "bsc").
+	mock.ExpectQuery(`SELECT last_signature FROM crypto_scan_cursors WHERE chain = \$1`).
+		WithArgs(SecurityGapPrefix + "bsc").
 		WillReturnError(sql.ErrNoRows)
-	mock.ExpectExec(`INSERT INTO crypto_scan_cursors .*GREATEST`).
-		WithArgs(SecurityFloorPrefix+"bsc", int64(500_000-1)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
-		WithArgs("bsc", int64(500_000-1)).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM deposit_transactions WHERE chain = \$1 AND status = 'pending'\)`).
+		WithArgs("bsc").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	expectAtomicGapCursorJump(mock, "bsc", nil, securityGap{From: 10_001, To: 500_000 - 1}, 500_000-1, nil)
 	mock.ExpectExec(`INSERT INTO crypto_scan_cursors`).
 		WithArgs("bsc", int64(500_100)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -251,6 +342,7 @@ func TestWorkerManualFromBlockOverridesStaleCursor(t *testing.T) {
 	require.NoError(t, w.scanChainFrom(t.Context(), w.chains[0], 500_000))
 	require.Len(t, handler.processed, 1)
 	require.Equal(t, []string{"bsc"}, fastForwarded)
+	require.True(t, w.securityCovered("bsc", 9_000), "previously screened block below oldCursor retains coverage")
 	require.False(t, w.securityCovered("bsc", 250_000), "skipped gap before manual start must remain uncovered")
 	require.True(t, w.securityCovered("bsc", 500_050))
 }

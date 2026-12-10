@@ -39,10 +39,11 @@ func NewlyEnabledScanChains(before, after CryptoConfig) []string {
 	return added
 }
 
-// ResetStaleReenabledCursors deletes stale cursor rows for chains that were
-// just re-enabled after being disabled for at least StaleReenabledCursorAge.
-// Fresh cursors (e.g. brief outages or accidental toggles <72h) are preserved
-// untouched so zero intervening blocks are skipped.
+// ResetStaleReenabledCursors deletes stale deposit-scan cursor rows for chains
+// that were just re-enabled after being disabled for at least
+// StaleReenabledCursorAge, provided the chain has no pending deposits waiting
+// for reconciliation. Fresh cursors (<72h), chains with pending deposits,
+// idle wallet-security cursors, and native explorer cursors are all preserved.
 func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []string) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
@@ -51,7 +52,6 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 		return nil
 	}
 	exactKeys := make([]string, 0, len(chains)*2)
-	likePatterns := make([]string, 0, len(chains))
 	validChains := make([]string, 0, len(chains))
 	seen := make(map[string]struct{}, len(chains))
 	for _, raw := range chains {
@@ -64,13 +64,12 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 		}
 		seen[chain] = struct{}{}
 		validChains = append(validChains, chain)
-		// Only clear inbound deposit cursors (never wallet-security: or
-		// native-txlist:out: hot-wallet outflow cursors, nor security-floor:).
+		// Only clear inbound block-scan cursors (never wallet-security:,
+		// native-txlist:*, or security-gaps:).
 		exactKeys = append(exactKeys,
 			chain,
 			"recent-replay:"+chain,
 		)
-		likePatterns = append(likePatterns, "native-txlist:in:"+chain+":%")
 	}
 	if len(validChains) == 0 {
 		return nil
@@ -84,9 +83,14 @@ func (s *Service) ResetStaleReenabledCursors(ctx context.Context, chains []strin
 	rows, err := s.db.QueryContext(resetCtx,
 		`DELETE FROM crypto_scan_cursors
 		 WHERE updated_at < $1
-		   AND (chain = ANY($2) OR chain LIKE ANY($3))
+		   AND chain = ANY($2)
+		   AND NOT EXISTS (
+		       SELECT 1 FROM deposit_transactions dt
+		       WHERE dt.status = 'pending'
+		         AND (crypto_scan_cursors.chain = dt.chain OR crypto_scan_cursors.chain = 'recent-replay:' || dt.chain)
+		   )
 		 RETURNING chain, last_block, updated_at`,
-		cutoff, pq.Array(exactKeys), pq.Array(likePatterns))
+		cutoff, pq.Array(exactKeys))
 	if err != nil {
 		return fmt.Errorf("reset stale cursors: %w", err)
 	}
