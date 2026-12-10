@@ -754,22 +754,27 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 	if err != nil || apiKey == nil {
 		return apiKey, err
 	}
-	s.filterMainSiteSubsiteOnlyRoutes(ctx, apiKey)
+	if err := s.filterMainSiteSubsiteOnlyRoutes(ctx, apiKey); err != nil {
+		return nil, err
+	}
 	return apiKey, nil
 }
 
 // filterMainSiteSubsiteOnlyRoutes prunes subsite_only groups from a main-site
 // multi-group key at auth-load time (once per cache miss, zero PG hits on cache
 // hit). When the primary group is subsite_only, the first remaining active and
-// allowed candidate is promoted; if zero active allowed candidates remain, the
-// original subsite_only primary stays intact so middleware rejects with GROUP_DISABLED.
-func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, apiKey *APIKey) {
+// allowed candidate is promoted (verifying active subscriptions for subscription
+// candidates); if zero active allowed candidates remain, the original
+// subsite_only primary stays intact so middleware rejects with GROUP_DISABLED.
+// Any transient repository lookup error is returned so loadAuthCacheEntry fails
+// closed without caching a pruned or mis-promoted route list.
+func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, apiKey *APIKey) error {
 	if s == nil || s.groupRepo == nil || apiKey == nil || apiKey.EffectiveSubsiteID() != nil {
-		return
+		return nil
 	}
 	candidateIDs := apiKey.CandidateGroupIDs()
 	if len(candidateIDs) <= 1 {
-		return
+		return nil
 	}
 	loaded := make(map[int64]*Group, len(candidateIDs))
 	if apiKey.Group != nil && apiKey.Group.ID > 0 {
@@ -780,7 +785,10 @@ func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, api
 		g, ok := loaded[gid]
 		if !ok {
 			fetched, err := s.groupRepo.GetByIDLite(ctx, gid)
-			if err == nil && fetched != nil {
+			if err != nil && !errors.Is(err, ErrGroupNotFound) {
+				return fmt.Errorf("load route group %d: %w", gid, err)
+			}
+			if fetched != nil {
 				g = fetched
 				loaded[gid] = g
 			}
@@ -791,7 +799,7 @@ func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, api
 		filteredIDs = append(filteredIDs, gid)
 	}
 	if len(filteredIDs) == len(candidateIDs) {
-		return
+		return nil
 	}
 	primaryWasSubsiteOnly := apiKey.Group != nil && apiKey.Group.IsSubsiteOnly()
 	if primaryWasSubsiteOnly {
@@ -801,10 +809,24 @@ func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, api
 			if g == nil || !g.IsActiveForMainSite() || g.IsSelfOperated() {
 				continue
 			}
-			if apiKey.User != nil && !g.IsSubscriptionType() && !apiKey.User.CanBindGroup(g.ID, g.IsExclusive) {
+			if apiKey.TeamID != nil && *apiKey.TeamID > 0 && (g.IsSubscriptionType() || g.IsSelfOperated()) {
 				continue
 			}
-			if apiKey.TeamID != nil && *apiKey.TeamID > 0 && (g.IsSubscriptionType() || g.IsSelfOperated()) {
+			if g.IsSubscriptionType() {
+				if s.userSubRepo == nil || apiKey.UserID <= 0 {
+					continue
+				}
+				sub, subErr := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, apiKey.UserID, g.ID)
+				if subErr != nil {
+					if errors.Is(subErr, ErrSubscriptionNotFound) {
+						continue
+					}
+					return fmt.Errorf("check route subscription for group %d: %w", g.ID, subErr)
+				}
+				if sub == nil || !sub.IsActive() {
+					continue
+				}
+			} else if apiKey.User != nil && !apiKey.User.CanBindGroup(g.ID, g.IsExclusive) {
 				continue
 			}
 			promoted = g
@@ -814,7 +836,7 @@ func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, api
 			// Zero active allowed non-subsite_only routes remain: keep the
 			// subsite_only primary so auth rejects identically to inactive.
 			apiKey.RouteGroupIDs = nil
-			return
+			return nil
 		}
 		// Move the promoted primary to the head of RouteGroupIDs while preserving order.
 		reordered := make([]int64, 0, len(filteredIDs))
@@ -828,9 +850,10 @@ func (s *APIKeyService) filterMainSiteSubsiteOnlyRoutes(ctx context.Context, api
 		apiKey.GroupID = &promotedID
 		apiKey.Group = promoted
 		apiKey.RouteGroupIDs = persistedRouteGroupIDs(reordered)
-		return
+		return nil
 	}
 	apiKey.RouteGroupIDs = persistedRouteGroupIDs(filteredIDs)
+	return nil
 }
 
 func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry, precomputedKeyHash ...string) (*APIKey, bool, error) {

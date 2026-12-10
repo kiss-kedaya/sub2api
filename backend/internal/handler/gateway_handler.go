@@ -1633,9 +1633,23 @@ func (h *GatewayHandler) groupForModelsList(ctx context.Context, apiKey *service
 	return nil
 }
 
-func (h *GatewayHandler) availableModelsForAPIKey(ctx context.Context, apiKey *service.APIKey, forcedPlatform string) []string {
-	models, _ := h.availableModelsForAPIKeyChecked(ctx, apiKey, forcedPlatform)
-	return models
+func (h *GatewayHandler) isCandidateGroupAuthorizedForListing(ctx context.Context, apiKey *service.APIKey, gid int64, group *service.Group) bool {
+	if group == nil {
+		// Fail closed on unresolved secondary-group policy when a policy source
+		// is wired, so a failed snapshot/repo lookup never authorizes a
+		// subsite_only secondary group.
+		if apiKey != nil && gid != derefGroupID(apiKey.GroupID) && h != nil && h.gatewayService != nil && h.gatewayService.HasGroupPolicySource() {
+			return false
+		}
+		return true
+	}
+	if !group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) && (group.Status != "" || group.SubsiteOnly) {
+		return false
+	}
+	if h != nil && h.apiKeyService != nil && !h.apiKeyService.IsGroupAllowedForSubsiteAPIKey(ctx, apiKey, group) {
+		return false
+	}
+	return true
 }
 
 func (h *GatewayHandler) availableModelsForAPIKeyChecked(ctx context.Context, apiKey *service.APIKey, forcedPlatform string) ([]string, bool) {
@@ -1648,16 +1662,13 @@ func (h *GatewayHandler) availableModelsForAPIKeyChecked(ctx context.Context, ap
 	// 客户端 /v1/models 就什么都拿不到。注入默认值只在"没拿到任何模型"时生效，
 	// 不会覆盖真实映射结果。
 	injectDefaults := true
-	subsiteID := apiKey.EffectiveSubsiteID()
 	var models []string
 	usableCount := 0
 	for _, id := range groupIDs {
 		gid := id
 		group := h.groupForModelsList(ctx, apiKey, gid)
-		if group != nil && !group.IsActiveForSubsiteID(subsiteID) {
-			if group.Status != "" || group.SubsiteOnly {
-				continue
-			}
+		if !h.isCandidateGroupAuthorizedForListing(ctx, apiKey, gid, group) {
+			continue
 		}
 		usableCount++
 		models = mergeModelIDs(models, h.modelsForGroupID(ctx, &gid, group, forcedPlatform, injectDefaults))

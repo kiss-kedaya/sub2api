@@ -65,10 +65,9 @@ func (h *GatewayHandler) selectGeminiStudioAccount(ctx context.Context, apiKey *
 	}
 	var lastErr error
 	sawAntigravity := false
-	subsiteID := apiKey.EffectiveSubsiteID()
 	for _, id := range geminiStudioGroupIDs(apiKey) {
 		gid := id
-		if grp := h.groupForModelsList(ctx, apiKey, gid); grp != nil && !grp.IsActiveForSubsiteID(subsiteID) && (grp.Status != "" || grp.SubsiteOnly) {
+		if grp := h.groupForModelsList(ctx, apiKey, gid); !h.isCandidateGroupAuthorizedForListing(ctx, apiKey, gid, grp) {
 			continue
 		}
 		account, err := h.geminiCompatService.SelectAccountForAIStudioEndpoints(ctx, &gid)
@@ -133,12 +132,11 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 	}
 
 	rawStudioGroupIDs := geminiStudioGroupIDs(apiKey)
-	subsiteID := apiKey.EffectiveSubsiteID()
 	studioGroupIDs := make([]int64, 0, len(rawStudioGroupIDs))
 	perGroupPolicies := make(map[int64]*service.Group, len(rawStudioGroupIDs))
 	for _, groupID := range rawStudioGroupIDs {
 		grp := h.groupForModelsList(c.Request.Context(), apiKey, groupID)
-		if grp != nil && !grp.IsActiveForSubsiteID(subsiteID) && (grp.Status != "" || grp.SubsiteOnly) {
+		if !h.isCandidateGroupAuthorizedForListing(c.Request.Context(), apiKey, groupID, grp) {
 			continue
 		}
 		studioGroupIDs = append(studioGroupIDs, groupID)

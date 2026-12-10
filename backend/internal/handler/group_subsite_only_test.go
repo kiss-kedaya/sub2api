@@ -305,6 +305,42 @@ func TestGatewayModelsBillingKeyInfoAndWSTurnSubsiteOnlyEnforcement(t *testing.T
 			User: &service.User{ID: 2, Status: service.StatusActive, SubsiteID: &subID},
 		}
 		require.Equal(t, []string{"deepseek-special-116"}, callModels(subSingle))
+
+		// Subsite multi-group key [200(allowed), 116(distribution disabled)] -> skips 116's models.
+		subSvcNoDist116 := service.NewSubsiteService(&subsiteOnlyHandlerSubsiteRepo{
+			subsites: map[int64]*service.Subsite{
+				subID: {ID: subID, OwnerUserID: 9001, Status: service.SubsiteStatusActive, MaxMarkupRatio: 3.0},
+			},
+			distGroups: []service.SubsiteDistributableGroup{
+				{ID: gid200, Name: "DS-200", RateMultiplier: 1.0, SubsiteDistributable: true},
+			},
+			groupConfigs: map[int64][]service.SubsiteGroupConfig{
+				subID: {{SubsiteID: subID, GroupID: gid200, Enabled: true, RateMultiplier: 1.1}},
+			},
+		}, &config.Config{}, nil, nil, nil, nil)
+		apiKeySvcWithSubsite := service.NewAPIKeyService(nil, nil, groupRepo, nil, nil, nil, &config.Config{})
+		apiKeySvcWithSubsite.SetSubsiteService(subSvcNoDist116)
+		hWithSubsite := &GatewayHandler{gatewayService: gwSvc, apiKeyService: apiKeySvcWithSubsite}
+		recSubMulti := httptest.NewRecorder()
+		cSubMulti, _ := gin.CreateTestContext(recSubMulti)
+		cSubMulti.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		g116NoDist := *g116
+		g116NoDist.SubsiteDistributable = false
+		groupRepo.byID[gid116] = &g116NoDist
+		cSubMulti.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{
+			ID: 4, UserID: 2, GroupID: &gid200, Group: g200, RouteGroupIDs: []int64{gid200, gid116},
+			User: &service.User{ID: 2, Status: service.StatusActive, SubsiteID: &subID},
+		})
+		hWithSubsite.Models(cSubMulti)
+		require.Equal(t, http.StatusOK, recSubMulti.Code)
+		var subMultiResp gatewayModelsResponseForTest
+		require.NoError(t, json.Unmarshal(recSubMulti.Body.Bytes(), &subMultiResp))
+		require.Len(t, subMultiResp.Data, 1)
+		require.Equal(t, "deepseek-public-200", subMultiResp.Data[0].ID)
+
+		// Unresolved secondary group policy (nil) when a policy source is wired must fail closed.
+		groupRepo.byID[gid116] = g116
+		require.False(t, h.isCandidateGroupAuthorizedForListing(context.Background(), mainMulti, gid116, nil))
 	})
 
 	t.Run("/v1beta/models hides subsite_only group for main-site key", func(t *testing.T) {

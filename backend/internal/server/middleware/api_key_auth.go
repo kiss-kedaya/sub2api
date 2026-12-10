@@ -241,6 +241,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			}
 			c.Set(string(ContextKeyTeamID), *apiKey.TeamID)
 		}
+		if subID := apiKey.EffectiveSubsiteID(); subID != nil && *subID > 0 {
+			ctx = context.WithValue(ctx, ctxkey.CallerSubsiteID, *subID)
+		}
 		c.Request = c.Request.WithContext(ctx)
 		// /v1/sub2api/billing and the key self-service endpoints (key, groups, usage, account): authentication only.
 		keySelfServiceRequest := isKeySelfServicePath(c.Request.URL.Path)

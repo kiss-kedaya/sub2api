@@ -4,21 +4,27 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 )
 
 type subsiteOnlyGroupRepoStub struct {
 	GroupRepository
-	byID   map[int64]*Group
-	active []Group
+	byID    map[int64]*Group
+	errByID map[int64]error
+	active  []Group
 }
 
 func (r *subsiteOnlyGroupRepoStub) GetByID(_ context.Context, id int64) (*Group, error) {
+	if err, ok := r.errByID[id]; ok && err != nil {
+		return nil, err
+	}
 	if g, ok := r.byID[id]; ok && g != nil {
 		cp := *g
 		return &cp, nil
@@ -147,6 +153,14 @@ func (r *subsiteOnlySubsiteRepoStub) ListUserGroupRatesBySubsiteID(_ context.Con
 
 func (r *subsiteOnlySubsiteRepoStub) ListDistributableGroups(_ context.Context) ([]SubsiteDistributableGroup, error) {
 	return append([]SubsiteDistributableGroup(nil), r.distGroups...), nil
+}
+
+type subsiteOnlySubRepoStub struct {
+	UserSubscriptionRepository
+}
+
+func (r *subsiteOnlySubRepoStub) GetActiveByUserIDAndGroupID(_ context.Context, _, _ int64) (*UserSubscription, error) {
+	return nil, ErrSubscriptionNotFound
 }
 
 type subsiteOnlyTeamRepoStub struct {
@@ -690,6 +704,32 @@ func TestGroupSubsiteOnlyAuthCacheAndMultiGroupRouting(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, gid116, *k4.GroupID)
 		require.Equal(t, []int64{gid116, gid200}, k4.CandidateGroupIDs())
+
+		// Transient GetByIDLite failure on a route candidate fails closed (returns error so loadAuthCacheEntry does not cache a pruned list).
+		errGroupRepo := &subsiteOnlyGroupRepoStub{
+			byID:    map[int64]*Group{gid116: g116},
+			errByID: map[int64]error{gid200: errors.New("db timeout")},
+		}
+		errSvc := NewAPIKeyService(keyRepo, nil, errGroupRepo, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard})
+		_, err = errSvc.lookupAPIKeyForAuth(ctx, "main-promote")
+		require.Error(t, err)
+
+		// Promotion skips a subscription group when the user has no active subscription and promotes the healthy standard group B instead.
+		gidSub := int64(250)
+		gSub := &Group{ID: gidSub, Name: "Sub-250", Platform: PlatformDeepseek, Status: StatusActive, SubscriptionType: SubscriptionTypeSubscription, RateMultiplier: 1.0, Hydrated: true}
+		subRouteGroupRepo := &subsiteOnlyGroupRepoStub{byID: map[int64]*Group{gid116: g116, gidSub: gSub, gid200: g200}}
+		subRouteKeyRepo := &subsiteOnlyAPIKeyRepoStub{byKey: map[string]*APIKey{
+			"main-skip-expired-sub": {
+				ID: 9, UserID: 1, Status: StatusActive, GroupID: &gid116, Group: g116,
+				RouteGroupIDs: []int64{gid116, gidSub, gid200},
+				User:          &User{ID: 1, Status: StatusActive, Role: RoleUser},
+			},
+		}}
+		subRouteSvc := NewAPIKeyService(subRouteKeyRepo, nil, subRouteGroupRepo, &subsiteOnlySubRepoStub{}, nil, nil, &config.Config{RunMode: config.RunModeStandard})
+		promotedKey, err := subRouteSvc.lookupAPIKeyForAuth(ctx, "main-skip-expired-sub")
+		require.NoError(t, err)
+		require.NotNil(t, promotedKey.GroupID)
+		require.Equal(t, gid200, *promotedKey.GroupID)
 	})
 
 	t.Run("route helpers, smart-route planner, live route, and ClaudeCode fallback block subsite_only for main-site", func(t *testing.T) {
@@ -750,16 +790,32 @@ func TestGroupSubsiteOnlyAuthCacheAndMultiGroupRouting(t *testing.T) {
 		require.Equal(t, gid116, subPlan.Bound)
 		require.Equal(t, []int64{gid116, gid200}, subPlan.Order)
 
-		// ClaudeCodeOnly non-subsite_only group must NOT silently fall back into a subsite_only group.
+		// ClaudeCodeOnly fallback into a subsite_only group:
+		// - Main-site caller is rejected with ErrClaudeCodeOnly.
+		// - Active subsite caller with B enabled & distributable falls back cleanly to B.
+		// - Subsite caller where B is NOT enabled/distributable (closed subsite) is rejected.
 		gOrigin := &Group{
 			ID: 300, Name: "CC-Main", Platform: PlatformAnthropic, Status: StatusActive,
-			ClaudeCodeOnly: true, FallbackGroupID: &gid116, Hydrated: true,
+			ClaudeCodeOnly: true, FallbackGroupID: &gid116, SubsiteDistributable: true, Hydrated: true,
 		}
 		gwSvc := &GatewayService{
-			groupRepo: &subsiteOnlyGroupRepoStub{byID: map[int64]*Group{300: gOrigin, gid116: g116}},
+			groupRepo:      &subsiteOnlyGroupRepoStub{byID: map[int64]*Group{300: gOrigin, gid116: g116}},
+			subsiteService: newTestSubsiteServiceForSubsiteOnly(subID, 12, gid116),
 		}
 		originID := int64(300)
 		_, _, err := gwSvc.resolveGatewayGroup(ctx, &originID)
+		require.ErrorIs(t, err, ErrClaudeCodeOnly)
+
+		subCtx := context.WithValue(context.WithValue(ctx, ctxkey.CallerSubsiteID, subID), ctxkey.UserID, int64(2))
+		resolvedGroup, resolvedID, err := gwSvc.resolveGatewayGroup(subCtx, &originID)
+		require.NoError(t, err)
+		require.NotNil(t, resolvedGroup)
+		require.NotNil(t, resolvedID)
+		require.Equal(t, gid116, resolvedGroup.ID)
+		require.Equal(t, gid116, *resolvedID)
+
+		closedSubCtx := context.WithValue(context.WithValue(ctx, ctxkey.CallerSubsiteID, int64(12)), ctxkey.UserID, int64(3))
+		_, _, err = gwSvc.resolveGatewayGroup(closedSubCtx, &originID)
 		require.ErrorIs(t, err, ErrClaudeCodeOnly)
 	})
 }

@@ -38,7 +38,14 @@ func (s *GatewayService) resolveAPIKeyRouteCandidate(ctx context.Context, key *A
 	if forcePlatform, ok := ctx.Value(ctxkey.ForcePlatform).(string); ok && forcePlatform != "" {
 		return key, nil
 	}
-	group, resolvedID, err := s.resolveGatewayGroup(ctx, key.GroupID)
+	resolveCtx := ctx
+	if subID := key.EffectiveSubsiteID(); subID != nil && *subID > 0 {
+		resolveCtx = context.WithValue(resolveCtx, ctxkey.CallerSubsiteID, *subID)
+	}
+	if _, hasUserID := resolveCtx.Value(ctxkey.UserID).(int64); !hasUserID && key.UserID > 0 {
+		resolveCtx = context.WithValue(resolveCtx, ctxkey.UserID, key.UserID)
+	}
+	group, resolvedID, err := s.resolveGatewayGroup(resolveCtx, key.GroupID)
 	if err != nil {
 		return nil, err
 	}
