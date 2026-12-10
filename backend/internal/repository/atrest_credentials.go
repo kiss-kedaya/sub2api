@@ -363,6 +363,27 @@ func accountCredentialsWriteState(ctx context.Context, client *dbent.Client, id 
 	return IsSealedCredentials(sealed.Credentials), nil
 }
 
+// isAccountCredentialsSealed 报告账号当前在库明文列是否处于封存投影状态。
+func isAccountCredentialsSealed(ctx context.Context, exec sqlExecutor, id int64) (bool, error) {
+	rows, err := exec.QueryContext(ctx, `
+		SELECT COALESCE(credentials, '{}'::jsonb) ? '`+sealedCredentialsMarker+`'
+		FROM accounts
+		WHERE id = $1 AND deleted_at IS NULL
+	`, id)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return false, rows.Err()
+	}
+	var sealed bool
+	if err := rows.Scan(&sealed); err != nil {
+		return false, err
+	}
+	return sealed, rows.Err()
+}
+
 // refreshAccountCredentialsCipher 在「只改了 credentials 明文列」的写路径之后，
 // 同事务刷新 credentials_cipher。封存行读取时密文优先：不刷新会让这次结构键
 // 修改在下一次读取时被旧密文覆盖（模型白名单自动同步、jsonb_set 类更新）。
@@ -397,6 +418,9 @@ func refreshAccountCredentialsCipher(ctx context.Context, exec sqlExecutor, id i
 	credentials, err := decodeCredentialsStored(plainJSON, cipher)
 	if err != nil {
 		return err
+	}
+	if IsSealedCredentials(credentials) {
+		return fmt.Errorf("account %d is sealed but credentials_cipher is empty", id)
 	}
 	mutate(credentials)
 	ciphertext, err := credentialsCipherForStorage(credentials)

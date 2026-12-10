@@ -56,11 +56,56 @@ func TestBulkUpdateCredentialsClearsCipherByDefault(t *testing.T) {
 	query := normalizeSQLWhitespace(exec.execQueries[0])
 	require.Contains(t, query, "credentials_cipher = NULL",
 		"sealing disabled must clear the stale cipher column")
+	require.Contains(t, query, "AND NOT (COALESCE(credentials, '{}'::jsonb) ? '_sealed')",
+		"sealing disabled must exclude sealed rows before partial JSONB merge + cipher wipe")
 	require.NotContains(t, query, "credentials_cipher = COALESCE",
 		"sealing disabled must not refresh ciphertext")
 	payload, ok := exec.execArgs[0][0].([]byte)
 	require.True(t, ok)
 	require.JSONEq(t, `{"api_key":"sk-new"}`, string(payload))
+}
+
+func TestUpdateCredentialsRefusesSealedProjectionWhenSealingDisabled(t *testing.T) {
+	atrest.Reset()
+	t.Cleanup(atrest.Reset)
+
+	repo := newAccountRepositoryWithSQL(nil, nil, nil)
+	err := repo.UpdateCredentials(context.Background(), 27, map[string]any{
+		"_sealed":      true,
+		"_sealed_keys": []string{"api_key"},
+	})
+	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+}
+
+func TestBulkUpdateRefusesSealedProjectionPatchWhenSealingDisabled(t *testing.T) {
+	atrest.Reset()
+	t.Cleanup(atrest.Reset)
+
+	repo := newAccountRepositoryWithSQL(nil, nil, nil)
+	_, err := repo.BulkUpdate(context.Background(), []int64{27}, service.AccountBulkUpdate{
+		Credentials: map[string]any{"_sealed": true},
+	})
+	require.ErrorIs(t, err, atrest.ErrSealingDisabled)
+}
+
+func TestRefreshAccountCredentialsCipherRefusesEmptyCipherOnSealedRow(t *testing.T) {
+	configureRepositoryAtRest(t)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT credentials, COALESCE(credentials_cipher, '')")).
+		WithArgs(int64(34910)).
+		WillReturnRows(sqlmock.NewRows([]string{"credentials", "credentials_cipher"}).
+			AddRow([]byte(`{"_sealed":true,"_sealed_keys":["api_key"]}`), ""))
+
+	err = refreshAccountCredentialsCipher(context.Background(), db, 34910, func(creds map[string]any) {
+		creds["model_mapping"] = map[string]string{"a": "a"}
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "credentials_cipher is empty")
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 // 显式开启 sealing 后仍走原加密路径：明文列双写、封存投影去掉敏感值、
