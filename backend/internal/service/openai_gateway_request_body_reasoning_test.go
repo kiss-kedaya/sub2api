@@ -354,6 +354,20 @@ func TestFilterOpenAIResponsesNoneReasoningEffortForAccount(t *testing.T) {
 			wantReasoning: false,
 		},
 		{
+			name:          "custom relay preserves none for OpenAI reasoning model o3 and o4-mini",
+			account:       &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example/v1"}},
+			body:          `{"model":"o4-mini","reasoning":{"effort":"none"}}`,
+			wantNested:    true,
+			wantReasoning: true,
+		},
+		{
+			name:          "custom relay preserves none for OpenAI codex reasoning model",
+			account:       &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example/v1"}},
+			body:          `{"model":"codex-auto-review","reasoning":{"effort":"none"}}`,
+			wantNested:    true,
+			wantReasoning: true,
+		},
+		{
 			name:          "custom relay still strips none for non-reasoning gpt-5-chat-latest",
 			account:       &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay.example/v1"}},
 			body:          `{"model":"gpt-5-chat-latest","reasoning":{"effort":"none"}}`,

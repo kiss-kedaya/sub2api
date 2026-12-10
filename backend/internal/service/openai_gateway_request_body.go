@@ -67,25 +67,26 @@ func buildOpenAIResponsesURLForPlatform(platform string, base string) string {
 }
 
 func isOpenAIResponsesReasoningModelPreservingNone(model string) bool {
-	normalized := canonicalizeOpenAIModelAliasSpelling(model)
+	raw := strings.ToLower(strings.TrimSpace(codexProviderQualifiedModelID(model)))
+	if raw == "" || strings.HasPrefix(raw, "gpt-image") || strings.Contains(raw, "-chat") {
+		return false
+	}
+	if strings.HasPrefix(raw, "codex-") {
+		return true
+	}
+	for _, prefix := range []string{"o1", "o3", "o4"} {
+		if raw == prefix || strings.HasPrefix(raw, prefix+"-") {
+			return true
+		}
+	}
+	normalized := canonicalizeOpenAIModelAliasSpelling(raw)
 	if normalized == "" || strings.HasPrefix(normalized, "gpt-image") || strings.Contains(normalized, "-chat") {
 		return false
 	}
 	if isOpenAICodexReasoningGPTModel(normalized) {
 		return true
 	}
-	if normalized == "gpt-6" || strings.HasPrefix(normalized, "gpt-6.") || strings.HasPrefix(normalized, "gpt-6-") {
-		return true
-	}
-	if strings.HasPrefix(normalized, "codex-") {
-		return true
-	}
-	for _, prefix := range []string{"o1", "o3", "o4"} {
-		if normalized == prefix || strings.HasPrefix(normalized, prefix+"-") {
-			return true
-		}
-	}
-	return false
+	return normalized == "gpt-6" || strings.HasPrefix(normalized, "gpt-6.") || strings.HasPrefix(normalized, "gpt-6-")
 }
 
 func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account, requestedModel string) bool {
