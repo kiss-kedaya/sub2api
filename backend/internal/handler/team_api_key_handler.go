@@ -191,7 +191,7 @@ func (h *TeamAPIKeyHandler) Create(c *gin.Context) {
 		return
 	}
 	if err := validateAPIKeyCreateRequest(req); err != nil {
-		response.BadRequest(c, "Invalid request: numeric limits must be finite and non-negative, and expires_in_days must be greater than zero")
+		response.BadRequest(c, "Invalid request: numeric limits must be finite and non-negative, and expires_in_days must be between 1 and 36500")
 		return
 	}
 

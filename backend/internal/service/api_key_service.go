@@ -327,6 +327,10 @@ type UpdateAPIKeyRequest struct {
 	RegenerateKey bool `json:"regenerate_key"`
 }
 
+// MaxAPIKeyExpiresInDays bounds expires_in_days (100 years) so time.Now().AddDate
+// cannot overflow PostgreSQL timestamptz (max year 294276) and cause 500 errors.
+const MaxAPIKeyExpiresInDays = 36500
+
 func validateAPIKeyLimit(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return infraerrors.BadRequest("API_KEY_LIMIT_INVALID", "API key limits must be finite and non-negative")
@@ -343,8 +347,8 @@ func validateCreateAPIKeyRequest(req CreateAPIKeyRequest) error {
 			return err
 		}
 	}
-	if req.ExpiresInDays != nil && *req.ExpiresInDays <= 0 {
-		return infraerrors.BadRequest("API_KEY_EXPIRY_INVALID", "expires_in_days must be greater than zero")
+	if req.ExpiresInDays != nil && (*req.ExpiresInDays <= 0 || *req.ExpiresInDays > MaxAPIKeyExpiresInDays) {
+		return infraerrors.BadRequest("API_KEY_EXPIRY_INVALID", "expires_in_days must be between 1 and 36500")
 	}
 	return nil
 }
