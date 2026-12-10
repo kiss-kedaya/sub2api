@@ -48,12 +48,17 @@ func (r *usageLogRepository) withReadOnlySnapshot(ctx context.Context, fn func(s
 }
 
 const (
-	rollupCoverageColDimension  = "computed_at"
-	rollupCoverageColAPIKey     = "api_key_computed_at"
-	rollupCoverageColAccount    = "account_computed_at"
-	rollupCoverageColAccountDim = "account_dim_computed_at"
-	rollupCoverageColGroupDim   = "group_dim_computed_at"
-	rollupCoverageColSubsite    = "subsite_computed_at"
+	rollupCoverageColDimension     = "computed_at"
+	rollupCoverageColAPIKey        = "api_key_computed_at"
+	rollupCoverageColAPIKeyModel   = "api_key_model_computed_at"
+	rollupCoverageColAccount       = "account_computed_at"
+	rollupCoverageColAccountDaily  = "account_daily_computed_at"
+	rollupCoverageColAccountDim    = "account_dim_computed_at"
+	rollupCoverageColAccountDimExt = "account_dim_ext_computed_at"
+	rollupCoverageColGroupDim      = "group_dim_computed_at"
+	rollupCoverageColSubsite       = "subsite_computed_at"
+
+	defaultRollupMaxMissingHours = 6
 )
 
 func validRollupCoverageColumn(col string) (string, bool) {
@@ -62,10 +67,16 @@ func validRollupCoverageColumn(col string) (string, bool) {
 		return rollupCoverageColDimension, true
 	case rollupCoverageColAPIKey:
 		return rollupCoverageColAPIKey, true
+	case rollupCoverageColAPIKeyModel:
+		return rollupCoverageColAPIKeyModel, true
 	case rollupCoverageColAccount:
 		return rollupCoverageColAccount, true
+	case rollupCoverageColAccountDaily:
+		return rollupCoverageColAccountDaily, true
 	case rollupCoverageColAccountDim:
 		return rollupCoverageColAccountDim, true
+	case rollupCoverageColAccountDimExt:
+		return rollupCoverageColAccountDimExt, true
 	case rollupCoverageColGroupDim:
 		return rollupCoverageColGroupDim, true
 	case rollupCoverageColSubsite:
@@ -137,43 +148,207 @@ func (r *usageLogRepository) SetDashboardRollupStaleness(value time.Duration) {
 // time zone, so a range that does not start on an hour boundary is split in
 // three: [start, from) is the part of the first hour before the next boundary
 // and [cutoff, to) is the open hour. Both are read from usage_logs by the very
-// query the caller runs for a whole range; [from, cutoff) are closed whole
-// hours and come from the rollups.
+// query the caller runs for a whole range; [from, cutoff) minus missingHours
+// are covered closed whole hours read from the rollups, while missingHours are
+// patched from usage_logs via rawRanges/rawRangesForEnd.
 type rollupWindow struct {
 	start, from, cutoff, to time.Time
+	missingHours            []time.Time
 }
 
 type timeRange struct{ start, end time.Time }
 
-// rawRanges are the parts of the window that still come from usage_logs,
-// oldest first. Either may be empty: a start on an hour boundary has no head,
-// a window that ends in a closed hour has no tail.
-func (w rollupWindow) rawRanges() []timeRange {
-	ranges := make([]timeRange, 0, 2)
-	if w.from.After(w.start) {
-		ranges = append(ranges, timeRange{w.start, w.from})
+// hourlyExclusionFilter builds an optional SQL predicate excluding uncovered
+// closed hours inside [w.from, w.cutoff) so stale hourly rows can never be
+// double-counted when missingHours are merged from raw usage_logs.
+func (w rollupWindow) hourlyExclusionFilter(colExpr string, nextArgIdx int) (string, any, bool) {
+	if len(w.missingHours) == 0 {
+		return "", nil, false
 	}
-	if w.to.After(w.cutoff) {
-		ranges = append(ranges, timeRange{w.cutoff, w.to})
+	return fmt.Sprintf(" AND NOT (%s = ANY($%d::timestamptz[]))", colExpr, nextArgIdx), pq.Array(w.missingHours), true
+}
+
+// coveredRanges partitions [w.from, w.cutoff) into contiguous covered sub-ranges
+// strictly excluding every 1-hour hole in w.missingHours.
+func (w rollupWindow) coveredRanges() []timeRange {
+	if !w.cutoff.After(w.from) {
+		return nil
+	}
+	if len(w.missingHours) == 0 {
+		return []timeRange{{start: w.from, end: w.cutoff}}
+	}
+	ranges := make([]timeRange, 0, len(w.missingHours)+1)
+	cursor := w.from
+	for _, hole := range w.missingHours {
+		if hole.Before(w.from) || !hole.Before(w.cutoff) {
+			continue
+		}
+		if hole.After(cursor) {
+			ranges = append(ranges, timeRange{start: cursor, end: hole})
+		}
+		next := hole.Add(time.Hour)
+		if next.After(cursor) {
+			cursor = next
+		}
+	}
+	if w.cutoff.After(cursor) {
+		ranges = append(ranges, timeRange{start: cursor, end: w.cutoff})
 	}
 	return ranges
 }
 
+type dailyDateRange struct {
+	startDate string
+	endDate   string
+}
+
+type coveredDailyHourlyMultiSplit struct {
+	dailyRanges  []dailyDateRange
+	hourlyRanges []timeRange
+}
+
+// coveredDailyHourlySplit promotes ONLY complete, hole-free local calendar days
+// inside w.coveredRanges() to daily rollups and leaves partial days (including
+// covered hours on any day containing a missing hole) on the hourly rollup path.
+func (w rollupWindow) coveredDailyHourlySplit() coveredDailyHourlyMultiSplit {
+	covered := w.coveredRanges()
+	if len(covered) == 0 {
+		return coveredDailyHourlyMultiSplit{}
+	}
+	out := coveredDailyHourlyMultiSplit{
+		dailyRanges:  make([]dailyDateRange, 0, len(covered)),
+		hourlyRanges: make([]timeRange, 0, len(covered)*2),
+	}
+	for _, rg := range covered {
+		part := splitCoveredDailyAndHourly(rg.start, rg.end)
+		if part.hasDaily {
+			out.dailyRanges = append(out.dailyRanges, dailyDateRange{
+				startDate: part.dailyStartDate,
+				endDate:   part.dailyEndDate,
+			})
+		}
+		out.hourlyRanges = append(out.hourlyRanges, part.hourlyRanges...)
+	}
+	return out
+}
+
+func coalesceRawTimeRanges(ranges []timeRange) []timeRange {
+	if len(ranges) <= 1 {
+		return ranges
+	}
+	out := make([]timeRange, 0, len(ranges))
+	cur := ranges[0]
+	for _, next := range ranges[1:] {
+		if !cur.end.IsZero() && next.start.Equal(cur.end) {
+			cur.end = next.end
+			continue
+		}
+		out = append(out, cur)
+		cur = next
+	}
+	out = append(out, cur)
+	return out
+}
+
+// rawRanges are the parts of the window that still come from usage_logs,
+// oldest first: head [start, from), any missing closed hours, and tail [cutoff, to).
+func (w rollupWindow) rawRanges() []timeRange {
+	ranges := make([]timeRange, 0, 2+len(w.missingHours))
+	if w.from.After(w.start) {
+		ranges = append(ranges, timeRange{w.start, w.from})
+	}
+	for _, hole := range w.missingHours {
+		if !hole.Before(w.from) && hole.Before(w.cutoff) {
+			holeEnd := hole.Add(time.Hour)
+			if holeEnd.After(w.cutoff) {
+				holeEnd = w.cutoff
+			}
+			ranges = append(ranges, timeRange{start: hole, end: holeEnd})
+		}
+	}
+	if w.to.After(w.cutoff) {
+		ranges = append(ranges, timeRange{w.cutoff, w.to})
+	}
+	return coalesceRawTimeRanges(ranges)
+}
+
 // rawRangesForEnd returns the raw usage_logs ranges needed to complement
-// [w.from, w.cutoff) for a caller query covering [w.start, queryEnd).
+// [w.from, w.cutoff) \ missingHours for a caller query covering [w.start, queryEnd).
 // A zero queryEnd represents an open-ended tail (created_at >= w.cutoff) so
 // live writes are never clipped.
 func (w rollupWindow) rawRangesForEnd(queryEnd time.Time) []timeRange {
-	ranges := make([]timeRange, 0, 2)
+	ranges := make([]timeRange, 0, 2+len(w.missingHours))
 	if w.from.After(w.start) {
 		ranges = append(ranges, timeRange{start: w.start, end: w.from})
+	}
+	for _, hole := range w.missingHours {
+		if !hole.Before(w.from) && hole.Before(w.cutoff) {
+			holeEnd := hole.Add(time.Hour)
+			if holeEnd.After(w.cutoff) {
+				holeEnd = w.cutoff
+			}
+			ranges = append(ranges, timeRange{start: hole, end: holeEnd})
+		}
 	}
 	if queryEnd.IsZero() {
 		ranges = append(ranges, timeRange{start: w.cutoff})
 	} else if queryEnd.UTC().After(w.cutoff) {
 		ranges = append(ranges, timeRange{start: w.cutoff, end: queryEnd.UTC()})
 	}
-	return ranges
+	return coalesceRawTimeRanges(ranges)
+}
+
+// intersectRollupWindows combines two coverage windows for the same query range
+// (e.g. account hourly + account extended dims) by taking the common covered
+// span and the union of missing hours, failing closed if the union exceeds maxMissing.
+func intersectRollupWindows(a, b rollupWindow, maxMissing int) (rollupWindow, bool) {
+	from := a.from
+	if b.from.After(from) {
+		from = b.from
+	}
+	cutoff := a.cutoff
+	if b.cutoff.Before(cutoff) {
+		cutoff = b.cutoff
+	}
+	if !cutoff.After(from) || isRepeatedLocalHour(from) || isRepeatedLocalHour(cutoff) {
+		return rollupWindow{}, false
+	}
+	seen := make(map[int64]time.Time, len(a.missingHours)+len(b.missingHours))
+	addMissing := func(list []time.Time) {
+		for _, h := range list {
+			if !h.Before(from) && h.Before(cutoff) {
+				seen[h.Unix()] = h.UTC()
+			}
+		}
+	}
+	addMissing(a.missingHours)
+	addMissing(b.missingHours)
+	var missing []time.Time
+	if len(seen) > 0 {
+		if len(seen) > maxMissing {
+			return rollupWindow{}, false
+		}
+		missing = make([]time.Time, 0, len(seen))
+		for _, h := range seen {
+			missing = append(missing, h)
+		}
+		sort.Slice(missing, func(i, j int) bool { return missing[i].Before(missing[j]) })
+	}
+	to := a.to
+	if b.to.Before(to) {
+		to = b.to
+	}
+	out := rollupWindow{
+		start:        a.start,
+		from:         from,
+		cutoff:       cutoff,
+		to:           to,
+		missingHours: missing,
+	}
+	if len(out.coveredRanges()) == 0 {
+		return rollupWindow{}, false
+	}
+	return out, true
 }
 
 type coveredDailyHourlySplit struct {
@@ -381,26 +556,44 @@ func (r *usageLogRepository) computeHourlyRollupBounds(ctx context.Context, star
 
 // getDimensionCoverageWindow validates watermark freshness and proves that every
 // closed local hour in [window.from, window.cutoff) has a non-NULL timestamp in
-// usage_dashboard_hourly_dimension_coverage.<coverageColumn>. It returns false
-// (cleanly falling back to raw usage_logs) when rollups are disabled, the table
-// or coverage column does not yet exist (42P01/42703), coverage is empty, or any
-// hour in the range is missing.
+// usage_dashboard_hourly_dimension_coverage.<coverageColumn> (strict 0-hole
+// contract for callers that read [window.from, window.cutoff) without filtering
+// missingHours). It returns false (cleanly falling back to raw usage_logs) when
+// rollups are disabled, the table or coverage column does not yet exist
+// (42P01/42703), coverage is empty, or any hour in the range is missing.
 func (r *usageLogRepository) getDimensionCoverageWindow(ctx context.Context, start, end time.Time, coverageColumn string) (rollupWindow, bool) {
 	win, ok, _ := r.getDimensionCoverageWindowChecked(ctx, start, end, coverageColumn)
 	return win, ok
 }
 
-// getDimensionCoverageWindowChecked additionally reports txAborted=true when a
-// SQL error (such as 42P01/42703) occurred, so callers running inside a
-// REPEATABLE READ snapshot transaction know not to execute further statements
-// on that transaction before rolling back to the raw fallback.
+// getDimensionCoverageWindowChecked validates watermark freshness and proves
+// strict 0-hole coverage in usage_dashboard_hourly_dimension_coverage.<coverageColumn>,
+// reporting txAborted=true when a SQL error (such as 42P01/42703) occurred inside
+// a REPEATABLE READ snapshot transaction. Callers that do not exclude
+// window.missingHours from their rollup SQL MUST use this strict variant.
 func (r *usageLogRepository) getDimensionCoverageWindowChecked(ctx context.Context, start, end time.Time, coverageColumn string) (rollupWindow, bool, bool) {
+	win, ok, txAborted, _ := r.getDimensionCoverageWindowDetailed(ctx, start, end, coverageColumn, 0)
+	return win, ok, txAborted
+}
+
+// getDimensionCoverageWindowHoleTolerant validates watermark freshness and
+// checks coverage with hole-tolerant partial coverage (up to
+// defaultRollupMaxMissingHours, 6). Missing closed hours are returned in
+// window.missingHours so hole-aware callers exclude them from rollup SQL (via
+// hourlyExclusionFilter / coveredDailyHourlySplit) and merge them via
+// window.rawRangesForEnd instead of discarding hundreds of covered rollup hours.
+func (r *usageLogRepository) getDimensionCoverageWindowHoleTolerant(ctx context.Context, start, end time.Time, coverageColumn string) (rollupWindow, bool, bool) {
+	win, ok, txAborted, _ := r.getDimensionCoverageWindowDetailed(ctx, start, end, coverageColumn, defaultRollupMaxMissingHours)
+	return win, ok, txAborted
+}
+
+func (r *usageLogRepository) getDimensionCoverageWindowDetailed(ctx context.Context, start, end time.Time, coverageColumn string, maxMissing int) (rollupWindow, bool, bool, error) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !end.After(start) {
-		return rollupWindow{}, false, false
+		return rollupWindow{}, false, false, nil
 	}
 	col, ok := validRollupCoverageColumn(coverageColumn)
 	if !ok {
-		return rollupWindow{}, false, false
+		return rollupWindow{}, false, false, nil
 	}
 	now := r.dashboardNow().UTC()
 	effectiveEnd := end.UTC()
@@ -410,11 +603,14 @@ func (r *usageLogRepository) getDimensionCoverageWindowChecked(ctx context.Conte
 	from := ceilLocalHour(start)
 	rollupEnd := floorLocalHour(effectiveEnd)
 	if !rollupEnd.After(from) {
-		return rollupWindow{}, false, false
+		return rollupWindow{}, false, false, nil
 	}
 	var watermark time.Time
 	if err := scanSingleRow(ctx, r.sql, "SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1", nil, &watermark); err != nil {
-		return rollupWindow{}, false, !errors.Is(err, sql.ErrNoRows)
+		if errors.Is(err, sql.ErrNoRows) {
+			return rollupWindow{}, false, false, nil
+		}
+		return rollupWindow{}, false, true, err
 	}
 	watermark = watermark.UTC()
 	staleness := time.Duration(r.rollupStalenessNanos.Load())
@@ -423,51 +619,110 @@ func (r *usageLogRepository) getDimensionCoverageWindowChecked(ctx context.Conte
 	}
 	watermarkHour := floorLocalHour(watermark)
 	if now.Sub(watermark) > staleness && !watermarkHour.Equal(floorLocalHour(now)) {
-		return rollupWindow{}, false, false
+		return rollupWindow{}, false, false, nil
 	}
 	cutoff := watermarkHour
 	if cutoff.After(rollupEnd) {
 		cutoff = rollupEnd
 	}
 	if !cutoff.After(from) {
-		return rollupWindow{}, false, false
+		return rollupWindow{}, false, false, nil
 	}
 
 	var coverageStart time.Time
 	minQuery := fmt.Sprintf("SELECT COALESCE(MIN(bucket_start), TIMESTAMPTZ 'epoch') FROM usage_dashboard_hourly_dimension_coverage WHERE %s IS NOT NULL", col)
 	if err := scanSingleRow(ctx, r.sql, minQuery, nil, &coverageStart); err != nil {
-		return rollupWindow{}, false, !errors.Is(err, sql.ErrNoRows)
+		if errors.Is(err, sql.ErrNoRows) {
+			return rollupWindow{}, false, false, nil
+		}
+		return rollupWindow{}, false, true, err
 	}
 	if coverageStart.Equal(time.Unix(0, 0).UTC()) {
-		return rollupWindow{}, false, false
+		return rollupWindow{}, false, false, nil
 	}
 	coverageHour := ceilLocalHour(coverageStart.UTC())
 	if from.Before(coverageHour) {
 		from = coverageHour
 	}
 	if !cutoff.After(from) || isRepeatedLocalHour(from) || isRepeatedLocalHour(cutoff) {
-		return rollupWindow{}, false, false
+		return rollupWindow{}, false, false, nil
 	}
 
-	completeQuery := fmt.Sprintf(`
-		SELECT NOT EXISTS (
-			SELECT 1
-			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
-			WHERE NOT EXISTS (
+	if maxMissing <= 0 {
+		completeQuery := fmt.Sprintf(`
+			SELECT NOT EXISTS (
 				SELECT 1
-				FROM usage_dashboard_hourly_dimension_coverage c
-				WHERE c.bucket_start = hours.bucket_start
-				  AND c.%s IS NOT NULL
-			)
-		)`, col)
-	var complete bool
-	if err := scanSingleRow(ctx, r.sql, completeQuery, []any{from, cutoff}, &complete); err != nil {
-		return rollupWindow{}, false, !errors.Is(err, sql.ErrNoRows)
+				FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+				WHERE NOT EXISTS (
+					SELECT 1
+					FROM usage_dashboard_hourly_dimension_coverage c
+					WHERE c.bucket_start = hours.bucket_start
+					  AND c.%s IS NOT NULL
+				)
+			)`, col)
+		var complete bool
+		if err := scanSingleRow(ctx, r.sql, completeQuery, []any{from, cutoff}, &complete); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return rollupWindow{}, false, false, nil
+			}
+			return rollupWindow{}, false, true, err
+		}
+		if !complete {
+			return rollupWindow{}, false, false, nil
+		}
+		return rollupWindow{start: start.UTC(), from: from, cutoff: cutoff, to: effectiveEnd}, true, false, nil
 	}
-	if !complete {
-		return rollupWindow{}, false, false
+
+	missingQuery := fmt.Sprintf(`
+		SELECT hours.bucket_start
+		FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+		WHERE NOT EXISTS (
+			SELECT 1
+			FROM usage_dashboard_hourly_dimension_coverage c
+			WHERE c.bucket_start = hours.bucket_start
+			  AND c.%s IS NOT NULL
+		)
+		ORDER BY hours.bucket_start ASC
+		LIMIT $3`, col)
+	rows, err := r.sql.QueryContext(ctx, missingQuery, from, cutoff, maxMissing+1)
+	if err != nil {
+		return rollupWindow{}, false, true, err
 	}
-	return rollupWindow{start: start.UTC(), from: from, cutoff: cutoff, to: effectiveEnd}, true, false
+	var missing []time.Time
+	for rows.Next() {
+		var bucketStart time.Time
+		if scanErr := rows.Scan(&bucketStart); scanErr != nil {
+			_ = rows.Close()
+			return rollupWindow{}, false, true, scanErr
+		}
+		missing = append(missing, bucketStart.UTC())
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return rollupWindow{}, false, true, rowsErr
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return rollupWindow{}, false, true, closeErr
+	}
+	if len(missing) > maxMissing {
+		return rollupWindow{}, false, false, nil
+	}
+	for _, hole := range missing {
+		if isRepeatedLocalHour(hole) || isRepeatedLocalHour(hole.Add(time.Hour)) {
+			return rollupWindow{}, false, false, nil
+		}
+	}
+	win := rollupWindow{
+		start:        start.UTC(),
+		from:         from,
+		cutoff:       cutoff,
+		to:           effectiveEnd,
+		missingHours: missing,
+	}
+	if len(win.coveredRanges()) == 0 {
+		return rollupWindow{}, false, false, nil
+	}
+	return win, true, false, nil
 }
 
 // rollupBoundsForDimension additionally proves that every processed hour in
@@ -894,8 +1149,11 @@ func (r *usageLogRepository) GetUsageTrendWithRollups(ctx context.Context, start
 }
 
 func (r *usageLogRepository) GetModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) ([]ModelStat, bool, error) {
-	if isAccountOnlyUsageRollupEligible(filters) && usagestats.NormalizeModelSource(source) == usagestats.ModelSourceRequested {
-		return r.getAccountModelStatsWithRollups(ctx, startTime, endTime, filters)
+	if isAPIKeyModelRollupEligible(filters, source) {
+		return r.getAPIKeyModelStatsWithRollups(ctx, startTime, endTime, filters)
+	}
+	if isAccountOnlyUsageRollupEligible(filters) {
+		return r.getAccountModelStatsWithRollups(ctx, startTime, endTime, filters, source)
 	}
 	if isGroupOnlyUsageRollupEligible(filters) {
 		return r.getGroupModelStatsWithRollups(ctx, startTime, endTime, filters, source)
@@ -1068,6 +1326,9 @@ func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters Us
 		if isSubsiteSummaryRollupEligible(filters) {
 			return r.getSubsiteSummaryStatsWithRollups(ctx, filters)
 		}
+	}
+	if isAccountSummaryRollupEligible(filters) {
+		return r.getAccountStatsSummaryAndEndpointsWithRollups(ctx, filters)
 	}
 	if isGroupOnlyUsageRollupEligible(filters) {
 		return r.getGroupStatsSummaryAndEndpointsWithRollups(ctx, filters)
@@ -1309,6 +1570,13 @@ func isAPIKeySummaryRollupEligible(filters UsageLogFilters) bool {
 		hasNoExtraUsageRollupFilters(filters)
 }
 
+func isAPIKeyModelRollupEligible(filters UsageLogFilters, source string) bool {
+	return filters.APIKeyID > 0 &&
+		filters.UserSubsiteID == 0 &&
+		usagestats.NormalizeModelSource(source) == usagestats.ModelSourceRequested &&
+		hasNoExtraUsageRollupFilters(filters)
+}
+
 func isAccountOnlyUsageRollupEligible(filters UsageLogFilters) bool {
 	return filters.AccountID > 0 &&
 		filters.UserID == 0 &&
@@ -1469,15 +1737,13 @@ func (r *usageLogRepository) getSubsiteCoverageWindow(ctx context.Context, start
 	if subsiteID <= 0 {
 		return rollupWindow{}, false, nil
 	}
+	// Subsite financial reconciliation uses strict 0-hole MVCC snapshot proof.
 	window, ok, txAborted := r.getDimensionCoverageWindowChecked(ctx, start, end, rollupCoverageColSubsite)
 	if !ok || txAborted {
 		return rollupWindow{}, false, nil
 	}
 	var valid bool
-	err := scanSingleRow(
-		ctx,
-		r.sql,
-		`WITH current_cluster AS (
+	snapshotQuery := `WITH current_cluster AS (
 			SELECT
 				(SELECT system_identifier::text FROM pg_control_system()) AS sys_id,
 				pg_snapshot_xmax(pg_current_snapshot()) AS cur_xmax
@@ -1506,8 +1772,17 @@ func (r *usageLogRepository) getSubsiteCoverageWindow(ctx context.Context, start
 		)
 		FROM usage_dashboard_hourly_dimension_coverage c
 		CROSS JOIN current_cluster cur
-		WHERE c.bucket_start >= $2 AND c.bucket_start < $3`,
-		[]any{subsiteID, window.from, window.cutoff},
+		WHERE c.bucket_start >= $2 AND c.bucket_start < $3`
+	snapshotArgs := []any{subsiteID, window.from, window.cutoff}
+	if excl, exclArg, hasExcl := window.hourlyExclusionFilter("c.bucket_start", len(snapshotArgs)+1); hasExcl {
+		snapshotQuery += excl
+		snapshotArgs = append(snapshotArgs, exclArg)
+	}
+	err := scanSingleRow(
+		ctx,
+		r.sql,
+		snapshotQuery,
+		snapshotArgs,
 		&valid,
 	)
 	if err != nil {
@@ -1543,7 +1818,7 @@ func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Conte
 			return nil
 		}
 
-		const query = `
+		query := `
 			SELECT
 				COALESCE(SUM(total_requests), 0)::bigint,
 				COALESCE(SUM(input_tokens), 0)::bigint,
@@ -1557,10 +1832,15 @@ func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Conte
 			FROM usage_subsite_hourly
 			WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3 AND bucket_start > TIMESTAMPTZ 'epoch'
 		`
+		subsiteArgs := []any{filters.UserSubsiteID, window.from, window.cutoff}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(subsiteArgs)+1); hasExcl {
+			query += excl
+			subsiteArgs = append(subsiteArgs, exclArg)
+		}
 		acc := &UsageStats{TotalAccountCost: ptrFloat64(0)}
 		var totalDurationMs, durationCount int64
 		if err := scanSingleRow(
-			ctx, snap.sql, query, []any{filters.UserSubsiteID, window.from, window.cutoff},
+			ctx, snap.sql, query, subsiteArgs,
 			&acc.TotalRequests,
 			&acc.TotalInputTokens,
 			&acc.TotalOutputTokens,
@@ -1903,7 +2183,7 @@ func (r *usageLogRepository) getAccountSummaryStatsWithRollups(ctx context.Conte
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, start, end, rollupCoverageColAccount)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, start, end, rollupCoverageColAccount)
 		if !ok || txAborted {
 			return nil
 		}
@@ -1926,11 +2206,16 @@ func (r *usageLogRepository) getAccountSummaryStatsWithRollups(ctx context.Conte
 			FROM usage_account_hourly
 			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
 		`, accountCostExpr)
+		accArgs := []any{filters.AccountID, window.from, window.cutoff}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(accArgs)+1); hasExcl {
+			query += excl
+			accArgs = append(accArgs, exclArg)
+		}
 		acc := &UsageStats{}
 		var accountCost float64
 		var totalDurationMs, durationCount int64
 		if err := scanSingleRow(
-			ctx, snap.sql, query, []any{filters.AccountID, window.from, window.cutoff},
+			ctx, snap.sql, query, accArgs,
 			&acc.TotalRequests,
 			&acc.TotalInputTokens,
 			&acc.TotalOutputTokens,
@@ -1985,17 +2270,22 @@ func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColAccount)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColAccount)
 		if !ok || txAborted {
 			return nil
 		}
-		rows, err := snap.sql.QueryContext(ctx, `
+		trendQuery := `
 			SELECT bucket_start, total_requests, input_tokens, output_tokens,
 			       cache_creation_tokens, cache_read_tokens, total_cost, actual_cost
 			FROM usage_account_hourly
-			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
-			ORDER BY bucket_start ASC
-		`, filters.AccountID, window.from, window.cutoff)
+			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3`
+		trendArgs := []any{filters.AccountID, window.from, window.cutoff}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(trendArgs)+1); hasExcl {
+			trendQuery += excl
+			trendArgs = append(trendArgs, exclArg)
+		}
+		trendQuery += "\n\t\t\tORDER BY bucket_start ASC"
+		rows, err := snap.sql.QueryContext(ctx, trendQuery, trendArgs...)
 		if err != nil {
 			if isMissingRelationOrColumnError(err) {
 				return nil
@@ -2065,8 +2355,8 @@ func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context
 	return result, covered, nil
 }
 
-func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) ([]ModelStat, bool, error) {
-	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
+func (r *usageLogRepository) getAPIKeyModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) ([]ModelStat, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) || filters.APIKeyID <= 0 {
 		return nil, false, nil
 	}
 	var (
@@ -2074,11 +2364,159 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColAccountDim)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColAPIKeyModel)
 		if !ok || txAborted {
 			return nil
 		}
-		rows, err := snap.sql.QueryContext(ctx, `
+
+		byModel := make(map[string]ModelStat)
+		merge := func(m ModelStat) {
+			row := byModel[m.Model]
+			row.Model = m.Model
+			row.Requests += m.Requests
+			row.InputTokens += m.InputTokens
+			row.OutputTokens += m.OutputTokens
+			row.CacheCreationTokens += m.CacheCreationTokens
+			row.CacheReadTokens += m.CacheReadTokens
+			row.TotalTokens += m.TotalTokens
+			row.Cost += m.Cost
+			row.ActualCost += m.ActualCost
+			row.AccountCost += m.AccountCost
+			byModel[m.Model] = row
+		}
+		scanRows := func(rows *sql.Rows) error {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var m ModelStat
+				if err := rows.Scan(
+					&m.Model, &m.Requests, &m.InputTokens, &m.OutputTokens,
+					&m.CacheCreationTokens, &m.CacheReadTokens,
+					&m.Cost, &m.ActualCost, &m.AccountCost,
+				); err != nil {
+					return err
+				}
+				m.TotalTokens = m.InputTokens + m.OutputTokens + m.CacheCreationTokens + m.CacheReadTokens
+				if filters.OmitAccountCost {
+					m.AccountCost = 0
+				}
+				merge(m)
+			}
+			return rows.Err()
+		}
+
+		split := window.coveredDailyHourlySplit()
+		for _, dr := range split.dailyRanges {
+			dailyQuery := `
+				SELECT
+					model,
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(account_cost), 0)
+				FROM usage_api_key_model_daily
+				WHERE api_key_id = $1 AND bucket_date >= $2::date AND bucket_date < $3::date`
+			dailyArgs := []any{filters.APIKeyID, dr.startDate, dr.endDate}
+			if filters.UserID > 0 {
+				dailyQuery += " AND user_id = $4"
+				dailyArgs = append(dailyArgs, filters.UserID)
+			}
+			dailyQuery += " GROUP BY model"
+			rows, err := snap.sql.QueryContext(ctx, dailyQuery, dailyArgs...)
+			if err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
+			}
+			if err := scanRows(rows); err != nil {
+				return err
+			}
+		}
+
+		for _, hr := range split.hourlyRanges {
+			hourlyQuery := `
+				SELECT
+					model,
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(account_cost), 0)
+				FROM usage_api_key_model_hourly
+				WHERE api_key_id = $1 AND bucket_start >= $2 AND bucket_start < $3`
+			hourlyArgs := []any{filters.APIKeyID, hr.start, hr.end}
+			if filters.UserID > 0 {
+				hourlyQuery += " AND user_id = $4"
+				hourlyArgs = append(hourlyArgs, filters.UserID)
+			}
+			hourlyQuery += " GROUP BY model"
+			rows, err := snap.sql.QueryContext(ctx, hourlyQuery, hourlyArgs...)
+			if err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
+			}
+			if err := scanRows(rows); err != nil {
+				return err
+			}
+		}
+
+		for _, raw := range window.rawRangesForEnd(endTime) {
+			part, err := snap.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, filters.UserID, filters.APIKeyID, 0, 0, "", nil, nil, nil, usagestats.ModelSourceRequested, "", nil, nil, filters.OmitAccountCost)
+			if err != nil {
+				return err
+			}
+			for _, m := range part {
+				merge(m)
+			}
+		}
+
+		out := make([]ModelStat, 0, len(byModel))
+		for _, m := range byModel {
+			out = append(out, m)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].TotalTokens != out[j].TotalTokens {
+				return out[i].TotalTokens > out[j].TotalTokens
+			}
+			return out[i].Model < out[j].Model
+		})
+		result = out
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return result, covered, nil
+}
+
+func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) ([]ModelStat, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
+		return nil, false, nil
+	}
+	dimType := groupDimTypeForModelSource(source)
+	coverageCol := rollupCoverageColAccountDim
+	if dimType != "model" {
+		coverageCol = rollupCoverageColAccountDimExt
+	}
+	var (
+		result  []ModelStat
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, coverageCol)
+		if !ok || txAborted {
+			return nil
+		}
+		query := `
 			SELECT
 				dimension_key,
 				COALESCE(SUM(total_requests), 0)::bigint,
@@ -2092,9 +2530,14 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 			FROM usage_account_hourly_dimensions
 			WHERE account_id = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = 'model'
-			GROUP BY dimension_key
-		`, filters.AccountID, window.from, window.cutoff)
+			  AND dimension_type = $4`
+		args := []any{filters.AccountID, window.from, window.cutoff, dimType}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(args)+1); hasExcl {
+			query += excl
+			args = append(args, exclArg)
+		}
+		query += "\n\t\t\tGROUP BY dimension_key"
+		rows, err := snap.sql.QueryContext(ctx, query, args...)
 		if err != nil {
 			if isMissingRelationOrColumnError(err) {
 				return nil
@@ -2138,7 +2581,7 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 		}
 
 		for _, raw := range window.rawRangesForEnd(endTime) {
-			part, err := snap.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, 0, 0, filters.AccountID, 0, "", nil, nil, nil, usagestats.ModelSourceRequested, "", nil, nil, filters.OmitAccountCost)
+			part, err := snap.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, 0, 0, filters.AccountID, 0, "", nil, nil, nil, source, "", nil, nil, filters.OmitAccountCost)
 			if err != nil {
 				return err
 			}
@@ -2158,6 +2601,305 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 			return out[i].Model < out[j].Model
 		})
 		result = out
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return result, covered, nil
+}
+
+func (r *usageLogRepository) queryRawDurationSummaryByAccount(ctx context.Context, start, end time.Time, accountID int64) (float64, int64, error) {
+	var total float64
+	var count int64
+	if err := scanSingleRow(
+		ctx,
+		r.sql,
+		"SELECT COALESCE(SUM(duration_ms), 0), COUNT(duration_ms) FROM usage_logs WHERE account_id = $1 AND created_at >= $2 AND created_at < $3",
+		[]any{accountID, start, end},
+		&total,
+		&count,
+	); err != nil {
+		return 0, 0, err
+	}
+	return total, count, nil
+}
+
+func (r *usageLogRepository) getAccountStatsSummaryAndEndpointsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || filters.StartTime == nil || filters.EndTime == nil {
+		return nil, false, nil
+	}
+	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
+	if !end.After(start) {
+		return nil, false, nil
+	}
+	wantTotals := filters.StatsScope != usagestats.StatsScopeEndpoints
+	var dimTypes []string
+	var dimCoverageCol string
+	if filters.StatsScope == usagestats.StatsScopeEndpoints {
+		dimTypes = []string{"inbound_endpoint"}
+		dimCoverageCol = rollupCoverageColAccountDim
+	} else {
+		dimTypes = []string{"inbound_endpoint", "upstream_endpoint", "endpoint_path"}
+		dimCoverageCol = rollupCoverageColAccountDimExt
+	}
+
+	var (
+		stats   *UsageStats
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		dimWin, dimOK, dimAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, start, end, dimCoverageCol)
+		if !dimOK || dimAborted {
+			return nil
+		}
+		window := dimWin
+		if wantTotals {
+			accWin, accOK, accAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, start, end, rollupCoverageColAccount)
+			if !accOK || accAborted {
+				return nil
+			}
+			joint, ok := intersectRollupWindows(accWin, dimWin, defaultRollupMaxMissingHours)
+			if !ok {
+				return nil
+			}
+			window = joint
+		}
+
+		acc := &UsageStats{}
+		var totalDuration float64
+		var durationCount int64
+		if wantTotals {
+			accountCostExpr := "COALESCE(SUM(account_cost), 0)"
+			if filters.OmitAccountCost {
+				accountCostExpr = "0::double precision"
+			}
+			sumQuery := fmt.Sprintf(`
+				SELECT
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					%s,
+					COALESCE(SUM(total_duration_ms), 0)::bigint,
+					COALESCE(SUM(duration_count), 0)::bigint
+				FROM usage_account_hourly
+				WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3`, accountCostExpr)
+			sumArgs := []any{filters.AccountID, window.from, window.cutoff}
+			if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(sumArgs)+1); hasExcl {
+				sumQuery += excl
+				sumArgs = append(sumArgs, exclArg)
+			}
+			var reqs, inTok, outTok, ccTok, crTok, durMs, durCnt int64
+			var cost, actualCost, accountCost float64
+			if err := scanSingleRow(
+				ctx, snap.sql, sumQuery, sumArgs,
+				&reqs, &inTok, &outTok, &ccTok, &crTok,
+				&cost, &actualCost, &accountCost, &durMs, &durCnt,
+			); err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
+			}
+			addUsageMetric(acc, dashboardRollupMetric{
+				Requests:      reqs,
+				InputTokens:   inTok,
+				OutputTokens:  outTok,
+				CacheCreation: ccTok,
+				CacheRead:     crTok,
+				Cost:          cost,
+				ActualCost:    actualCost,
+				AccountCost:   accountCost,
+			})
+			totalDuration += float64(durMs)
+			durationCount += durCnt
+		}
+
+		epQuery := `
+			SELECT
+				dimension_type,
+				dimension_key,
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint,
+				COALESCE(SUM(total_cost), 0),
+				COALESCE(SUM(actual_cost), 0),
+				COALESCE(SUM(account_cost), 0)
+			FROM usage_account_hourly_dimensions
+			WHERE account_id = $1
+			  AND bucket_start >= $2 AND bucket_start < $3
+			  AND dimension_type = ANY($4::text[])`
+		epArgs := []any{filters.AccountID, window.from, window.cutoff, pq.Array(dimTypes)}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(epArgs)+1); hasExcl {
+			epQuery += excl
+			epArgs = append(epArgs, exclArg)
+		}
+		epQuery += "\n\t\t\tGROUP BY dimension_type, dimension_key"
+
+		rows, err := snap.sql.QueryContext(ctx, epQuery, epArgs...)
+		if err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+
+		for rows.Next() {
+			var (
+				dimType, dimKey              string
+				reqs, totalTok               int64
+				cost, actualCost, accountCos float64
+			)
+			if err := rows.Scan(&dimType, &dimKey, &reqs, &totalTok, &cost, &actualCost, &accountCos); err != nil {
+				return err
+			}
+			if filters.OmitAccountCost {
+				accountCos = 0
+			}
+			ep := usagestats.EndpointStat{
+				Endpoint:    dimKey,
+				Requests:    reqs,
+				TotalTokens: totalTok,
+				Cost:        cost,
+				ActualCost:  actualCost,
+				AccountCost: accountCos,
+			}
+			switch dimType {
+			case "inbound_endpoint":
+				acc.Endpoints = append(acc.Endpoints, ep)
+			case "upstream_endpoint":
+				acc.UpstreamEndpoints = append(acc.UpstreamEndpoints, ep)
+			case "endpoint_path":
+				acc.EndpointPaths = append(acc.EndpointPaths, ep)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		acc.Endpoints = consolidateEndpointStats(acc.Endpoints)
+		acc.UpstreamEndpoints = consolidateEndpointStats(acc.UpstreamEndpoints)
+		acc.EndpointPaths = consolidateEndpointStats(acc.EndpointPaths)
+
+		for _, raw := range window.rawRangesForEnd(end) {
+			rawFilters := filters
+			rawStart, rawEnd := raw.start, raw.end
+			rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
+			part, err := snap.getStatsWithFiltersRaw(ctx, rawFilters)
+			if err != nil {
+				return err
+			}
+			if filters.OmitAccountCost && part != nil {
+				part.TotalAccountCost = ptrFloat64(0)
+				for i := range part.Endpoints {
+					part.Endpoints[i].AccountCost = 0
+				}
+				for i := range part.UpstreamEndpoints {
+					part.UpstreamEndpoints[i].AccountCost = 0
+				}
+				for i := range part.EndpointPaths {
+					part.EndpointPaths[i].AccountCost = 0
+				}
+			}
+			mergeUsageStats(acc, part)
+			if wantTotals {
+				rawDur, rawCnt, err := snap.queryRawDurationSummaryByAccount(ctx, rawStart, rawEnd, filters.AccountID)
+				if err != nil {
+					return err
+				}
+				totalDuration += rawDur
+				durationCount += rawCnt
+			}
+		}
+		if durationCount > 0 {
+			acc.AverageDurationMs = totalDuration / float64(durationCount)
+		}
+		sortEndpointStatsForRollup(acc.Endpoints)
+		sortEndpointStatsForRollup(acc.UpstreamEndpoints)
+		sortEndpointStatsForRollup(acc.EndpointPaths)
+		acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
+		if acc.TotalAccountCost == nil {
+			acc.TotalAccountCost = ptrFloat64(0)
+		}
+		stats = acc
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return stats, covered, nil
+}
+
+func (r *usageLogRepository) getAccountEndpointStatsWithRollups(ctx context.Context, startTime, endTime time.Time, accountID int64, endpointColumn string) ([]EndpointStat, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) || accountID <= 0 {
+		return nil, false, nil
+	}
+	if endpointColumn != "inbound_endpoint" && endpointColumn != "upstream_endpoint" {
+		return nil, false, nil
+	}
+	var (
+		result  []EndpointStat
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColAccountDim)
+		if !ok || txAborted {
+			return nil
+		}
+		query := `
+			SELECT
+				dimension_key,
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint,
+				COALESCE(SUM(total_cost), 0),
+				COALESCE(SUM(actual_cost), 0),
+				COALESCE(SUM(account_cost), 0)
+			FROM usage_account_hourly_dimensions
+			WHERE account_id = $1
+			  AND bucket_start >= $2 AND bucket_start < $3
+			  AND dimension_type = $4`
+		args := []any{accountID, window.from, window.cutoff, endpointColumn}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(args)+1); hasExcl {
+			query += excl
+			args = append(args, exclArg)
+		}
+		query += "\n\t\t\tGROUP BY dimension_key"
+		rows, err := snap.sql.QueryContext(ctx, query, args...)
+		if err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+
+		var acc []EndpointStat
+		for rows.Next() {
+			var row EndpointStat
+			if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost, &row.AccountCost); err != nil {
+				return err
+			}
+			acc = append(acc, row)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, raw := range window.rawRangesForEnd(endTime) {
+			part, err := snap.getEndpointStatsByColumnWithFilters(ctx, endpointColumn, raw.start, raw.end, 0, 0, accountID, 0, "", "", nil, nil, nil, "")
+			if err != nil {
+				return err
+			}
+			acc = append(acc, part...)
+		}
+		acc = consolidateEndpointStats(acc)
+		sortEndpointStatsForRollup(acc)
+		if acc == nil {
+			acc = make([]EndpointStat, 0)
+		}
+		result = acc
 		covered = true
 		return nil
 	}); err != nil {
@@ -2218,11 +2960,11 @@ func (r *usageLogRepository) getGroupStatsSummaryAndEndpointsWithRollups(ctx con
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, start, end, rollupCoverageColGroupDim)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, start, end, rollupCoverageColGroupDim)
 		if !ok || txAborted {
 			return nil
 		}
-		rows, err := snap.sql.QueryContext(ctx, `
+		grpStatsQuery := `
 			SELECT
 				dimension_type,
 				dimension_key,
@@ -2239,9 +2981,14 @@ func (r *usageLogRepository) getGroupStatsSummaryAndEndpointsWithRollups(ctx con
 			FROM usage_group_hourly_dimensions
 			WHERE group_id = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = ANY($4::text[])
-			GROUP BY dimension_type, dimension_key
-		`, filters.GroupID, window.from, window.cutoff, pq.Array(dimTypes))
+			  AND dimension_type = ANY($4::text[])`
+		grpStatsArgs := []any{filters.GroupID, window.from, window.cutoff, pq.Array(dimTypes)}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(grpStatsArgs)+1); hasExcl {
+			grpStatsQuery += excl
+			grpStatsArgs = append(grpStatsArgs, exclArg)
+		}
+		grpStatsQuery += "\n\t\t\tGROUP BY dimension_type, dimension_key"
+		rows, err := snap.sql.QueryContext(ctx, grpStatsQuery, grpStatsArgs...)
 		if err != nil {
 			if isMissingRelationOrColumnError(err) {
 				return nil
@@ -2361,19 +3108,24 @@ func (r *usageLogRepository) getGroupUsageTrendWithRollups(ctx context.Context, 
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColGroupDim)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColGroupDim)
 		if !ok || txAborted {
 			return nil
 		}
-		rows, err := snap.sql.QueryContext(ctx, `
+		grpTrendQuery := `
 			SELECT bucket_start, total_requests, input_tokens, output_tokens,
 			       cache_creation_tokens, cache_read_tokens, total_cost, actual_cost
 			FROM usage_group_hourly_dimensions
 			WHERE group_id = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = 'summary'
-			ORDER BY bucket_start ASC
-		`, filters.GroupID, window.from, window.cutoff)
+			  AND dimension_type = 'summary'`
+		grpTrendArgs := []any{filters.GroupID, window.from, window.cutoff}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(grpTrendArgs)+1); hasExcl {
+			grpTrendQuery += excl
+			grpTrendArgs = append(grpTrendArgs, exclArg)
+		}
+		grpTrendQuery += "\n\t\t\tORDER BY bucket_start ASC"
+		rows, err := snap.sql.QueryContext(ctx, grpTrendQuery, grpTrendArgs...)
 		if err != nil {
 			if isMissingRelationOrColumnError(err) {
 				return nil
@@ -2453,11 +3205,11 @@ func (r *usageLogRepository) getGroupModelStatsWithRollups(ctx context.Context, 
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColGroupDim)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColGroupDim)
 		if !ok || txAborted {
 			return nil
 		}
-		rows, err := snap.sql.QueryContext(ctx, `
+		grpModelQuery := `
 			SELECT
 				dimension_key,
 				COALESCE(SUM(total_requests), 0)::bigint,
@@ -2471,9 +3223,14 @@ func (r *usageLogRepository) getGroupModelStatsWithRollups(ctx context.Context, 
 			FROM usage_group_hourly_dimensions
 			WHERE group_id = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = $4
-			GROUP BY dimension_key
-		`, filters.GroupID, window.from, window.cutoff, dimType)
+			  AND dimension_type = $4`
+		grpModelArgs := []any{filters.GroupID, window.from, window.cutoff, dimType}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(grpModelArgs)+1); hasExcl {
+			grpModelQuery += excl
+			grpModelArgs = append(grpModelArgs, exclArg)
+		}
+		grpModelQuery += "\n\t\t\tGROUP BY dimension_key"
+		rows, err := snap.sql.QueryContext(ctx, grpModelQuery, grpModelArgs...)
 		if err != nil {
 			if isMissingRelationOrColumnError(err) {
 				return nil
@@ -2554,7 +3311,7 @@ func (r *usageLogRepository) getSingleGroupStatsWithRollups(ctx context.Context,
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColGroupDim)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColGroupDim)
 		if !ok || txAborted {
 			return nil
 		}
@@ -2562,7 +3319,7 @@ func (r *usageLogRepository) getSingleGroupStatsWithRollups(ctx context.Context,
 			reqs, inTok, outTok, ccTok, crTok int64
 			cost, actualCost, accountCost     float64
 		)
-		if err := scanSingleRow(ctx, snap.sql, `
+		singleGrpQuery := `
 			SELECT
 				COALESCE(SUM(total_requests), 0)::bigint,
 				COALESCE(SUM(input_tokens), 0)::bigint,
@@ -2575,8 +3332,13 @@ func (r *usageLogRepository) getSingleGroupStatsWithRollups(ctx context.Context,
 			FROM usage_group_hourly_dimensions
 			WHERE group_id = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = 'summary'
-		`, []any{filters.GroupID, window.from, window.cutoff},
+			  AND dimension_type = 'summary'`
+		singleGrpArgs := []any{filters.GroupID, window.from, window.cutoff}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(singleGrpArgs)+1); hasExcl {
+			singleGrpQuery += excl
+			singleGrpArgs = append(singleGrpArgs, exclArg)
+		}
+		if err := scanSingleRow(ctx, snap.sql, singleGrpQuery, singleGrpArgs,
 			&reqs, &inTok, &outTok, &ccTok, &crTok,
 			&cost, &actualCost, &accountCost,
 		); err != nil {
@@ -2642,11 +3404,11 @@ func (r *usageLogRepository) getGroupEndpointStatsWithRollups(ctx context.Contex
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColGroupDim)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColGroupDim)
 		if !ok || txAborted {
 			return nil
 		}
-		rows, err := snap.sql.QueryContext(ctx, `
+		grpEpQuery := `
 			SELECT
 				dimension_key,
 				COALESCE(SUM(total_requests), 0)::bigint,
@@ -2657,9 +3419,14 @@ func (r *usageLogRepository) getGroupEndpointStatsWithRollups(ctx context.Contex
 			FROM usage_group_hourly_dimensions
 			WHERE group_id = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = $4
-			GROUP BY dimension_key
-		`, groupID, window.from, window.cutoff, endpointColumn)
+			  AND dimension_type = $4`
+		grpEpArgs := []any{groupID, window.from, window.cutoff, endpointColumn}
+		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(grpEpArgs)+1); hasExcl {
+			grpEpQuery += excl
+			grpEpArgs = append(grpEpArgs, exclArg)
+		}
+		grpEpQuery += "\n\t\t\tGROUP BY dimension_key"
+		rows, err := snap.sql.QueryContext(ctx, grpEpQuery, grpEpArgs...)
 		if err != nil {
 			if isMissingRelationOrColumnError(err) {
 				return nil

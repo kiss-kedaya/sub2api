@@ -432,10 +432,25 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 		tzName := timezone.Name()
 		for _, tsUTC := range hourList {
 			if _, err := db.ExecContext(dashCtx, `
-				DELETE FROM usage_dashboard_hourly_dimension_coverage
-				WHERE bucket_start = date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2
-			`, tsUTC, tzName); err != nil && !isMissingRelationError(err) {
-				logger.LegacyPrintf("repository.usage_log", "late usage dimension coverage invalidation failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, err)
+				INSERT INTO usage_dashboard_hourly_dirty_buckets (bucket_start, dirty_at, reason)
+				VALUES (date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2, clock_timestamp(), 'late_usage_log')
+				ON CONFLICT (bucket_start)
+				DO UPDATE SET
+					dirty_at = GREATEST(usage_dashboard_hourly_dirty_buckets.dirty_at, EXCLUDED.dirty_at),
+					reason = EXCLUDED.reason
+			`, tsUTC, tzName); err != nil {
+				if isMissingRelationError(err) {
+					// Pre-migration-448 rolling-upgrade fallback: preserve legacy
+					// coverage invalidation until usage_dashboard_hourly_dirty_buckets exists.
+					if _, fallbackErr := db.ExecContext(dashCtx, `
+						DELETE FROM usage_dashboard_hourly_dimension_coverage
+						WHERE bucket_start = date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2
+					`, tsUTC, tzName); fallbackErr != nil && !isMissingRelationError(fallbackErr) {
+						logger.LegacyPrintf("repository.usage_log", "late usage dimension coverage invalidation failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, fallbackErr)
+					}
+					continue
+				}
+				logger.LegacyPrintf("repository.usage_log", "late usage dirty bucket mark failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, err)
 			}
 		}
 	}

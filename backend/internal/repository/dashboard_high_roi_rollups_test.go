@@ -30,6 +30,20 @@ func expectCoverageWindowSQL(mock sqlmock.Sqlmock, watermark, coverageStart, fro
 		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(complete))
 }
 
+func expectCheckedCoverageWindowSQL(mock sqlmock.Sqlmock, watermark, coverageStart, from, cutoff time.Time, coverageCol string, missing ...time.Time) {
+	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark`).
+		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(watermark))
+	mock.ExpectQuery(`SELECT COALESCE\(MIN\(bucket_start\), TIMESTAMPTZ 'epoch'\) FROM usage_dashboard_hourly_dimension_coverage WHERE ` + coverageCol + ` IS NOT NULL`).
+		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(coverageStart))
+	rows := sqlmock.NewRows([]string{"bucket_start"})
+	for _, h := range missing {
+		rows.AddRow(h)
+	}
+	mock.ExpectQuery(`(?s)SELECT hours\.bucket_start.*AND c\.`+coverageCol+` IS NOT NULL.*LIMIT \$3`).
+		WithArgs(instant(from), instant(cutoff), defaultRollupMaxMissingHours+1).
+		WillReturnRows(rows)
+}
+
 func TestHighROIMigrationsSchemaAndInvariants(t *testing.T) {
 	for _, tc := range []struct {
 		file     string
@@ -148,19 +162,25 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 15))
-		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // computed_at
-		mock.ExpectExec("x").WithArgs(`{"2026-12-05"}`).WillReturnResult(sqlmock.NewResult(0, 1))                                // lockAPIKeyDailyDates
-		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 3)) // api_key_hourly
-		mock.ExpectExec("x").WithArgs("UTC", instant(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)), instant(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))).WillReturnResult(sqlmock.NewResult(0, 3))
-		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // api_key_computed_at
-		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 2)) // account_hourly
-		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // account_computed_at
-		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 4)) // account_hourly_dimensions
-		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // account_dim_computed_at
-		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 7)) // group_hourly_dimensions
-		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // group_dim_computed_at
-		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))                               // pg_current_snapshot
-		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1)) // subsite_hourly
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // computed_at
+		mock.ExpectExec("x").WithArgs(`{"2026-12-05"}`).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                                                      // lockAPIKeyDailyDates
+		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 3))                                                                                       // api_key_model_hourly
+		mock.ExpectExec("x").WithArgs("UTC", instant(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)), instant(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)), `{"2026-12-05"}`).WillReturnResult(sqlmock.NewResult(0, 3)) // api_key_model_daily
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // api_key_model_computed_at
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 3))                                                                                              // api_key_hourly (from api_key_model_hourly)
+		mock.ExpectExec("x").WithArgs("UTC", instant(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)), instant(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))).WillReturnResult(sqlmock.NewResult(0, 3))                   // api_key_daily
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // api_key_computed_at
+		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 2))                                                                                       // account_hourly
+		mock.ExpectExec("x").WithArgs("UTC", instant(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)), instant(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)), `{"2026-12-05"}`).WillReturnResult(sqlmock.NewResult(0, 2)) // account_daily
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // account_computed_at
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // account_daily_computed_at
+		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 4))                                                                                       // account_hourly_dimensions
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // account_dim_computed_at
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // account_dim_ext_computed_at
+		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 7))                                                                                       // group_hourly_dimensions
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                              // group_dim_computed_at
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))                                                                                                                     // pg_current_snapshot
+		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))                                                                                       // subsite_hourly
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd), "100:100:").WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1)) // daily
 		mock.ExpectCommit()
@@ -207,7 +227,7 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		for range 12 {
+		for range 18 {
 			mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))
@@ -252,12 +272,16 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			{`DELETE FROM usage_dashboard_hourly_users WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_dashboard_hourly_dirty_buckets WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_api_key_model_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_account_hourly_dimensions WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_group_hourly_dimensions WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
+			{`DELETE FROM usage_api_key_model_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
+			{`DELETE FROM usage_account_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
 			{`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`, dailyCutoff},
 			{`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`, dailyCutoff},
 		} {
@@ -300,7 +324,9 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			`DELETE FROM usage_dashboard_hourly_users WHERE bucket_start < \$1`,
 			`DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start < \$1`,
 			`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`,
+			`DELETE FROM usage_dashboard_hourly_dirty_buckets WHERE bucket_start < \$1`,
 			`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`,
+			`DELETE FROM usage_api_key_model_hourly WHERE bucket_start < \$1`,
 			`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`,
 			`DELETE FROM usage_account_hourly_dimensions WHERE bucket_start < \$1`,
 			`DELETE FROM usage_group_hourly_dimensions WHERE bucket_start < \$1`,
@@ -309,6 +335,12 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			mock.ExpectExec(pattern).WithArgs(hourlyCutoff.UTC()).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectExec(`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`).
+			WithArgs("2026-11-10").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_api_key_model_daily WHERE bucket_date < \$1::date`).
+			WithArgs("2026-11-10").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_account_daily WHERE bucket_date < \$1::date`).
 			WithArgs("2026-11-10").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`).
@@ -343,7 +375,7 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 		dailyCutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
-		for range 12 {
+		for range 16 {
 			mock.ExpectExec(`DELETE FROM `).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectCommit()
@@ -536,7 +568,7 @@ func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
 
 		// Live range [Dec 5 00:00, open) inside REPEATABLE READ snapshot: hourly [00:00, 10:00) + raw tail [10:00, open)
 		mock.ExpectBegin()
-		expectCoverageWindowSQL(mock, now, closedFrom, today, todayCutoff, rollupCoverageColAPIKey, true)
+		expectCheckedCoverageWindowSQL(mock, now, closedFrom, today, todayCutoff, rollupCoverageColAPIKey)
 		mock.ExpectQuery(`FROM usage_api_key_hourly`).
 			WithArgs("{7}", instant(today), instant(todayCutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "range_cost", "today_cost"}).AddRow(int64(7), 3.0, 3.0))
@@ -1039,7 +1071,7 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
-		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets \(bucket_start, dirty_at, reason\).*date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -1080,7 +1112,7 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
-		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -1115,7 +1147,7 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
-		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -1168,7 +1200,7 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		// 25s old inside the 10:00 open hour -> must remain untouched (0 queries).
 		openHourRecent := time.Date(2026, 12, 5, 10, 0, 5, 0, time.UTC)
 
-		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets \(bucket_start, dirty_at, reason\).*date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
 			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -1189,7 +1221,7 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"id", "request_id", "api_key_id"}).
 				AddRow(int64(201), "rollover-closed", int64(2)).
 				AddRow(int64(202), "rollover-open", int64(2)))
-		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dirty_buckets`).
 			WithArgs(instant(closedHourRecent), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -1300,7 +1332,10 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`DELETE FROM usage_api_key_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_api_key_daily WHERE`).WithArgs("2026-12-03", "2026-12-05").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_api_key_model_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_api_key_model_daily WHERE`).WithArgs("2026-12-03", "2026-12-05").WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_account_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_account_daily WHERE`).WithArgs("2026-12-03", "2026-12-05").WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_account_hourly_dimensions WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_group_hourly_dimensions WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_subsite_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1309,13 +1344,18 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_daily_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly\b`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		for range 2 {
 			mock.ExpectQuery(`SELECT EXISTS \(`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 			mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
-		// No second advisory lock query before usage_api_key_hourly!
+		// No second advisory lock query before usage_api_key_model_hourly / usage_api_key_hourly!
+		for range 2 {
+			mock.ExpectExec(`INSERT INTO usage_api_key_model_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectExec(`INSERT INTO usage_api_key_model_daily AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_model_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
 		for range 2 {
 			mock.ExpectExec(`INSERT INTO usage_api_key_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
@@ -1324,11 +1364,14 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 		for range 2 {
 			mock.ExpectExec(`INSERT INTO usage_account_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
+		mock.ExpectExec(`INSERT INTO usage_account_daily AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_daily_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
 		for range 2 {
 			mock.ExpectExec(`INSERT INTO usage_account_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 3))
 		}
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_ext_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
 		for range 2 {
 			mock.ExpectExec(`INSERT INTO usage_group_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 7))
 		}
@@ -1403,7 +1446,7 @@ func (c *lateInvalidationTimeoutConn) ExecContext(ctx context.Context, query str
 		c.parent.opsTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 		c.parent.mu.Unlock()
 		return nil, ctx.Err()
-	case strings.Contains(query, "DELETE FROM usage_dashboard_hourly_dimension_coverage"):
+	case strings.Contains(query, "INSERT INTO usage_dashboard_hourly_dirty_buckets"):
 		dl, ok := ctx.Deadline()
 		c.parent.mu.Lock()
 		c.parent.sawDashboardDelete = true
