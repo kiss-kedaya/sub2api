@@ -50,7 +50,7 @@ func TestUpsertDimensionAggregatesPreGroupsBaseMaterializedCTE(t *testing.T) {
 	start := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)
 
-	mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).
+	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(`).
 		WithArgs(start, end).
@@ -128,7 +128,7 @@ func TestUpsertDimensionAggregatesChunksMultiHourRanges(t *testing.T) {
 	start := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
 	end := start.Add(3 * time.Hour)
 
-	mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).
+	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	for i := 0; i < 3; i++ {
 		chunkStart := start.Add(time.Duration(i) * time.Hour)
@@ -266,7 +266,7 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 
 	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).
+	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	for i := 0; i < 3; i++ {
 		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
@@ -287,8 +287,21 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 	for i := 0; i < 3; i++ {
 		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
 		chunkEnd := chunkStart.Add(time.Hour)
-		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_model_hourly AS target`).
 			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_api_key_model_daily AS target`).
+		WithArgs("Asia/Kolkata", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"2026-12-05"}`).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_model_computed_at\)`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	for i := 0; i < 3; i++ {
+		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
+		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+			WithArgs(chunkStart, chunkEnd).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 	}
 	mock.ExpectExec(`(?s)INSERT INTO usage_api_key_daily AS target`).
@@ -304,7 +317,13 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_account_daily AS target`).
+		WithArgs("Asia/Kolkata", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"2026-12-05"}`).
+		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_daily_computed_at\)`).
 		WithArgs(wantHourStart, wantHourEnd).
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	for i := 0; i < 3; i++ {
@@ -315,6 +334,9 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 			WillReturnResult(sqlmock.NewResult(0, 6))
 	}
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_computed_at\)`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_ext_computed_at\)`).
 		WithArgs(wantHourStart, wantHourEnd).
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	for i := 0; i < 3; i++ {
@@ -383,7 +405,7 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		repo := newDashboardAggregationRepositoryWithSQL(db)
 		ctx := context.Background()
 
-		mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`SELECT EXISTS \(`).
 			WithArgs(h04, h05).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
@@ -398,8 +420,17 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		mock.ExpectExec(`(?s)pg_advisory_xact_lock\(hashtext\('usage_api_key_daily:' \|\| d\)\)`).
 			WithArgs(`{"2026-11-01"}`).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_model_hourly AS target`).
 			WithArgs("America/New_York", h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_model_daily AS target`).
+			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"2026-11-01"}`).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_model_computed_at\)`).
+			WithArgs(h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+			WithArgs(h04, h05).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_daily AS target`).
 			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg()).
@@ -410,13 +441,22 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		mock.ExpectExec(`(?s)INSERT INTO usage_account_hourly AS target`).
 			WithArgs("America/New_York", h04, h05).
 			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_account_daily AS target`).
+			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"2026-11-01"}`).
+			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
+			WithArgs(h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_daily_computed_at\)`).
 			WithArgs(h04, h05).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO usage_account_hourly_dimensions AS target`).
 			WithArgs("America/New_York", h04, h05).
 			WillReturnResult(sqlmock.NewResult(0, 4))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_computed_at\)`).
+			WithArgs(h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_ext_computed_at\)`).
 			WithArgs(h04, h05).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`(?s)INSERT INTO usage_group_hourly_dimensions AS target`).
@@ -442,7 +482,7 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		repo := newDashboardAggregationRepositoryWithSQL(db)
 		ctx := context.Background()
 
-		mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`SELECT EXISTS \(`).
 			WithArgs(h05, h07).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
@@ -457,8 +497,17 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		mock.ExpectExec(`(?s)pg_advisory_xact_lock\(hashtext\('usage_api_key_daily:' \|\| d\)\)`).
 			WithArgs(`{"2026-11-01"}`).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_model_hourly AS target`).
 			WithArgs("America/New_York", h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_model_daily AS target`).
+			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"2026-11-01"}`).
+			WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_model_computed_at\)`).
+			WithArgs(h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+			WithArgs(h05, h07).
 			WillReturnResult(sqlmock.NewResult(0, 3))
 		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_daily AS target`).
 			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg()).
@@ -469,13 +518,22 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		mock.ExpectExec(`(?s)INSERT INTO usage_account_hourly AS target`).
 			WithArgs("America/New_York", h05, h07).
 			WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectExec(`(?s)INSERT INTO usage_account_daily AS target`).
+			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"2026-11-01"}`).
+			WillReturnResult(sqlmock.NewResult(0, 3))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
+			WithArgs(h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_daily_computed_at\)`).
 			WithArgs(h05, h07).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`(?s)INSERT INTO usage_account_hourly_dimensions AS target`).
 			WithArgs("America/New_York", h05, h07).
 			WillReturnResult(sqlmock.NewResult(0, 6))
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_computed_at\)`).
+			WithArgs(h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_dim_ext_computed_at\)`).
 			WithArgs(h05, h07).
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`(?s)INSERT INTO usage_group_hourly_dimensions AS target`).

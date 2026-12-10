@@ -427,15 +427,36 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 	}
 
 	if len(hourList) > 0 {
-		dashCtx, cancelDash := context.WithTimeout(baseCtx, invTimeout)
-		defer cancelDash()
 		tzName := timezone.Name()
 		for _, tsUTC := range hourList {
-			if _, err := db.ExecContext(dashCtx, `
+			// 1. Immediately invalidate the affected closed hour's read coverage so no
+			// reader serves stale rollup totals before the 1m dirty healer runs.
+			// Hole-tolerant readers patch only this single missing hour from raw
+			// usage_logs instead of discarding the entire multi-day rollup window.
+			covCtx, cancelCov := context.WithTimeout(baseCtx, invTimeout)
+			_, covErr := db.ExecContext(covCtx, `
 				DELETE FROM usage_dashboard_hourly_dimension_coverage
 				WHERE bucket_start = date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2
-			`, tsUTC, tzName); err != nil && !isMissingRelationError(err) {
-				logger.LegacyPrintf("repository.usage_log", "late usage dimension coverage invalidation failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, err)
+			`, tsUTC, tzName)
+			cancelCov()
+			if covErr != nil && !isMissingRelationError(covErr) {
+				logger.LegacyPrintf("repository.usage_log", "late usage dimension coverage invalidation failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, covErr)
+			}
+
+			// 2. Independently enqueue the closed hour in usage_dashboard_hourly_dirty_buckets
+			// so the 1m dirty healer rebuilds it even when it falls outside the 3h self-heal window.
+			dirtyCtx, cancelDirty := context.WithTimeout(baseCtx, invTimeout)
+			_, dirtyErr := db.ExecContext(dirtyCtx, `
+				INSERT INTO usage_dashboard_hourly_dirty_buckets (bucket_start, dirty_at, reason)
+				VALUES (date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2, clock_timestamp(), 'late_usage_log')
+				ON CONFLICT (bucket_start)
+				DO UPDATE SET
+					dirty_at = GREATEST(usage_dashboard_hourly_dirty_buckets.dirty_at, EXCLUDED.dirty_at),
+					reason = EXCLUDED.reason
+			`, tsUTC, tzName)
+			cancelDirty()
+			if dirtyErr != nil && !isMissingRelationError(dirtyErr) {
+				logger.LegacyPrintf("repository.usage_log", "late usage dirty bucket mark failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, dirtyErr)
 			}
 		}
 	}

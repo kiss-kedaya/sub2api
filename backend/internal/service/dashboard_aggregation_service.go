@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,27 @@ const (
 	// deadline; successful jobs release it immediately.
 	dashboardAggregationGroupUsageLeaderLockKey = "dashboard:aggregation:group-usage:leader"
 	dashboardAggregationGroupUsageLeaderLockTTL = defaultDashboardAggregationBackfillTimeout + time.Minute
+
+	// Dirty-bucket healing runs on every 1m tick after the live watermark advances,
+	// recomputing up to 6 late-arriving closed hours per tick regardless of the 3h
+	// self-heal window.
+	defaultDirtyRollupHealBatchLimit           = 6
+	defaultDirtyRollupHealTimeout              = 2 * time.Minute
+	dashboardAggregationDirtyHealLeaderLockKey = "dashboard:aggregation:dirty-heal:leader"
+	dashboardAggregationDirtyHealLeaderLockTTL = 5 * time.Minute
+
+	// Low-priority incremental historical backfill runs after the live watermark
+	// advances, filling up to 4 uncovered closed hours per tick backward across up
+	// to 35 days (capped by usage_logs / hourly retention) under a sticky leader
+	// lease so 14d/30d history converges automatically without tripping staleness.
+	defaultIncrementalBackfillHoursPerTick     = 4
+	defaultIncrementalBackfillMaxDays          = 35
+	defaultIncrementalBackfillTimeout          = 2 * time.Minute
+	defaultIncrementalBackfillPerHourTimeout   = 30 * time.Second
+	defaultIncrementalBackfillFailureCooldown  = 15 * time.Minute
+	defaultIncrementalBackfillMaxCooldownFetch = 64
+	dashboardAggregationBackfillLeaderLockKey  = "dashboard:aggregation:backfill:leader"
+	dashboardAggregationBackfillLeaderLockTTL  = 5 * time.Minute
 )
 
 var (
@@ -81,6 +103,19 @@ type boundedRetentionCleanupRepository interface {
 	CleanupUsageBillingDedupBounded(ctx context.Context, cutoff time.Time, maxBatches int) (moreRemaining bool, err error)
 }
 
+type routineDashboardAggregationRepository interface {
+	AggregateRangeRoutine(ctx context.Context, start, end time.Time) error
+}
+
+type dirtyBucketHealRepository interface {
+	HealDirtyRollupBuckets(ctx context.Context, limit int, rawRetentionCutoff time.Time) (int, error)
+}
+
+type incrementalRollupBackfillRepository interface {
+	FindUncoveredClosedRollupHours(ctx context.Context, start, end time.Time, limit int) ([]time.Time, error)
+	BackfillMissingClosedHourRollups(ctx context.Context, bucketStart time.Time) error
+}
+
 // DashboardAggregationService 负责定时聚合与回填。
 type DashboardAggregationService struct {
 	repo                         DashboardAggregationRepository
@@ -96,6 +131,14 @@ type DashboardAggregationService struct {
 	lockCache  LeaderLockCache
 	db         *sql.DB
 	instanceID string
+
+	stopped    atomic.Bool
+	stopMu     sync.Mutex
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+
+	backfillFailMu   sync.Mutex
+	backfillFailedAt map[int64]time.Time
 }
 
 // NewDashboardAggregationService 创建聚合服务。
@@ -107,11 +150,15 @@ func NewDashboardAggregationService(repo DashboardAggregationRepository, timingW
 	if setter, ok := repo.(interface{ SetDashboardDimensionRollupsEnabled(bool) }); ok {
 		setter.SetDashboardDimensionRollupsEnabled(aggCfg.DimensionRollupsEnabled)
 	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	return &DashboardAggregationService{
-		repo:        repo,
-		timingWheel: timingWheel,
-		cfg:         aggCfg,
-		instanceID:  uuid.NewString(),
+		repo:             repo,
+		timingWheel:      timingWheel,
+		cfg:              aggCfg,
+		instanceID:       uuid.NewString(),
+		stopCtx:          stopCtx,
+		stopCancel:       stopCancel,
+		backfillFailedAt: make(map[int64]time.Time),
 	}
 }
 
@@ -147,13 +194,43 @@ func (s *DashboardAggregationService) Start() {
 
 	s.timingWheel.ScheduleRecurring("dashboard:aggregation", interval, func() {
 		s.runScheduledAggregation()
-		// 分钟聚合刚释放 running 互斥，紧接着检查自愈（一小时内只会真正执行一次）。
+		// 1. Live watermark has already advanced: heal up to 6 dirty closed hours immediately.
+		s.runDirtyBucketHealSafely()
+		// 2. Bounded low-priority incremental historical backfill (up to 4 uncovered closed hours/tick).
+		s.runIncrementalBackfillSafely()
+		// 3. Hourly 3h trailing safety-belt self-heal.
 		s.runSelfHealSafely()
 	})
 	logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 聚合作业启动 (interval=%v, lookback=%ds)", interval, s.cfg.LookbackSeconds)
 	if !s.cfg.BackfillEnabled {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 回填已禁用，如需补齐保留窗口以外历史数据请手动回填")
 	}
+}
+
+// Stop halts future recovery ticks, cancels in-flight dirty-heal/backfill work,
+// and releases sticky leader leases held by background rollup helpers.
+func (s *DashboardAggregationService) Stop() {
+	if s == nil {
+		return
+	}
+	s.stopped.Store(true)
+	s.stopMu.Lock()
+	if s.stopCancel != nil {
+		s.stopCancel()
+	}
+	s.stopMu.Unlock()
+	releaseStickyLeaderLease(s.lockCache, dashboardAggregationDirtyHealLeaderLockKey, s.instanceID)
+	releaseStickyLeaderLease(s.lockCache, dashboardAggregationBackfillLeaderLockKey, s.instanceID)
+}
+
+func (s *DashboardAggregationService) recoveryParentContext() context.Context {
+	s.stopMu.Lock()
+	ctx := s.stopCtx
+	s.stopMu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
 }
 
 // TriggerBackfill 触发回填（异步）。
@@ -318,7 +395,7 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 		start = now.Add(-lookback)
 	}
 
-	if err := s.aggregateRange(ctx, start, now); err != nil {
+	if err := s.aggregateRangeRoutine(ctx, start, now); err != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 聚合失败: %v", err)
 		return
 	}
@@ -386,27 +463,27 @@ func (s *DashboardAggregationService) syncGroupUsageRollups(ctx context.Context,
 }
 
 // acquireAggregationRun 同时拿下进程内的 running 互斥和跨实例的 leader 锁（与分钟聚合同一把），
-// 缺一就返回 errDashboardAggregationRunning。返回的 release 依次释放两者。
-func (s *DashboardAggregationService) acquireAggregationRun(ctx context.Context) (func(), error) {
+// 缺一就返回 errDashboardAggregationRunning。返回的 release 依次释放两者，redisHeld 标记是否持有 Redis 锁。
+func (s *DashboardAggregationService) acquireAggregationRun(ctx context.Context) (func(), bool, error) {
 	if !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
-		return nil, errDashboardAggregationRunning
+		return nil, false, errDashboardAggregationRunning
 	}
-	releaseLock, ok := tryAcquireSingletonLeaderLock(ctx, s.lockCache, s.db, dashboardAggregationLeaderLockKey, s.instanceID, dashboardAggregationLeaderLockTTL)
+	releaseLock, redisHeld, ok := tryAcquireSingletonLeaderLockDetailed(ctx, s.lockCache, s.db, dashboardAggregationLeaderLockKey, s.instanceID, dashboardAggregationLeaderLockTTL)
 	if !ok {
 		atomic.StoreInt32(&s.running, 0)
-		return nil, errDashboardAggregationRunning
+		return nil, false, errDashboardAggregationRunning
 	}
 	return func() {
 		releaseLock()
 		atomic.StoreInt32(&s.running, 0)
-	}, nil
+	}, redisHeld, nil
 }
 
 // aggregateInBatches 按 backfill_batch_hours 把 [start, end) 切成整点对齐的批次逐批聚合，
 // 每批一个有界语句，批间检查维度汇总的存储预算。启动重算、回填与迟到行自愈共用。
 // 仓储层的 closed-hour gate 会确保维度与高 ROI 预聚合表（api_key/account/subsite）
 // 仅在已关闭整点上写入与自愈，绝不扫描尚未关闭的当前小时。
-func (s *DashboardAggregationService) aggregateInBatches(ctx context.Context, start, end time.Time) error {
+func (s *DashboardAggregationService) aggregateInBatches(ctx context.Context, start, end time.Time, renewRedisLease bool) error {
 	cursor := start.Truncate(time.Hour)
 	batchHours := s.cfg.BackfillBatchHours
 	if batchHours <= 0 {
@@ -418,6 +495,9 @@ func (s *DashboardAggregationService) aggregateInBatches(ctx context.Context, st
 		batchHours = 24 * 365
 	}
 	for cursor.Before(end) {
+		if renewRedisLease && !s.renewStickyLeaderLeaseIfSupported(ctx, dashboardAggregationLeaderLockKey, dashboardAggregationLeaderLockTTL) {
+			return errDashboardAggregationRunning
+		}
 		windowEnd := cursor.Add(time.Duration(batchHours) * time.Hour)
 		if windowEnd.After(end) {
 			windowEnd = end
@@ -431,6 +511,269 @@ func (s *DashboardAggregationService) aggregateInBatches(ctx context.Context, st
 		cursor = windowEnd
 	}
 	return nil
+}
+
+// renewStickyLeaderLeaseIfSupported refreshes an already-acquired leader lock
+// when the configured cache supports TryAcquireOrRenewLeaderLock, preventing
+// multi-batch jobs (up to 30m) from outliving their lease TTL.
+func (s *DashboardAggregationService) renewStickyLeaderLeaseIfSupported(ctx context.Context, key string, ttl time.Duration) bool {
+	if s == nil || s.lockCache == nil {
+		return true
+	}
+	stickyCache, ok := s.lockCache.(StickyLeaderLockCache)
+	if !ok {
+		return true
+	}
+	renewed, err := stickyCache.TryAcquireOrRenewLeaderLock(ctx, key, s.instanceID, ttl)
+	if err != nil {
+		// Transient Redis error: continue under current ownership rather than aborting mid-batch.
+		return true
+	}
+	return renewed
+}
+
+func (s *DashboardAggregationService) runDirtyBucketHealSafely() {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 脏桶自愈 panic（已忽略）: %v", r)
+		}
+	}()
+	s.runDirtyBucketHeal()
+}
+
+func (s *DashboardAggregationService) rawLogsRetentionCutoff(now time.Time) time.Time {
+	if s == nil || s.cfg.Retention.UsageLogsDays <= 0 {
+		return time.Time{}
+	}
+	return now.UTC().AddDate(0, 0, -s.cfg.Retention.UsageLogsDays)
+}
+
+func (s *DashboardAggregationService) runDirtyBucketHeal() {
+	if s == nil || s.repo == nil || !s.cfg.Enabled || !s.cfg.DimensionRollupsEnabled || s.stopped.Load() {
+		return
+	}
+	dirtyRepo, ok := s.repo.(dirtyBucketHealRepository)
+	if !ok {
+		return
+	}
+	if !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
+		return
+	}
+	defer atomic.StoreInt32(&s.running, 0)
+
+	ctx, cancel := context.WithTimeout(s.recoveryParentContext(), defaultDirtyRollupHealTimeout)
+	defer cancel()
+
+	release, _, acquired := tryAcquireStickyLeaderLease(
+		ctx,
+		s.lockCache,
+		s.db,
+		dashboardAggregationDirtyHealLeaderLockKey,
+		s.instanceID,
+		dashboardAggregationDirtyHealLeaderLockTTL,
+	)
+	if !acquired {
+		return
+	}
+	if release != nil {
+		defer release()
+	}
+
+	startedAt := time.Now().UTC()
+	healed, err := dirtyRepo.HealDirtyRollupBuckets(ctx, defaultDirtyRollupHealBatchLimit, s.rawLogsRetentionCutoff(startedAt))
+	if err != nil {
+		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 脏桶自愈失败 (healed=%d): %v", healed, err)
+		return
+	}
+	if healed > 0 {
+		slog.Info("[DashboardAggregation] 脏桶自愈完成",
+			"healed", healed,
+			"duration", time.Since(startedAt).String(),
+		)
+	}
+}
+
+func (s *DashboardAggregationService) runIncrementalBackfillSafely() {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 增量历史回填 panic（已忽略）: %v", r)
+		}
+	}()
+	s.runIncrementalBackfill()
+}
+
+func (s *DashboardAggregationService) incrementalBackfillLookbackDays() int {
+	days := defaultIncrementalBackfillMaxDays
+	if s.cfg.Retention.UsageLogsDays > 0 && s.cfg.Retention.UsageLogsDays < days {
+		days = s.cfg.Retention.UsageLogsDays
+	}
+	if s.cfg.Retention.HourlyDays > 0 && s.cfg.Retention.HourlyDays < days {
+		days = s.cfg.Retention.HourlyDays
+	}
+	if days <= 0 {
+		return 1
+	}
+	return days
+}
+
+func (s *DashboardAggregationService) pruneAndCountBackfillCooldowns(now time.Time) int {
+	s.backfillFailMu.Lock()
+	defer s.backfillFailMu.Unlock()
+	if len(s.backfillFailedAt) == 0 {
+		return 0
+	}
+	for ts, until := range s.backfillFailedAt {
+		if !until.After(now) {
+			delete(s.backfillFailedAt, ts)
+		}
+	}
+	return len(s.backfillFailedAt)
+}
+
+func (s *DashboardAggregationService) isBackfillHourCoolingDown(hour, now time.Time) bool {
+	s.backfillFailMu.Lock()
+	defer s.backfillFailMu.Unlock()
+	if len(s.backfillFailedAt) == 0 {
+		return false
+	}
+	until, ok := s.backfillFailedAt[hour.UTC().Unix()]
+	return ok && until.After(now)
+}
+
+func (s *DashboardAggregationService) markBackfillHourFailed(hour, now time.Time) {
+	s.backfillFailMu.Lock()
+	defer s.backfillFailMu.Unlock()
+	if s.backfillFailedAt == nil {
+		s.backfillFailedAt = make(map[int64]time.Time)
+	}
+	s.backfillFailedAt[hour.UTC().Unix()] = now.Add(defaultIncrementalBackfillFailureCooldown)
+}
+
+func (s *DashboardAggregationService) clearBackfillHourFailure(hour time.Time) {
+	s.backfillFailMu.Lock()
+	defer s.backfillFailMu.Unlock()
+	delete(s.backfillFailedAt, hour.UTC().Unix())
+}
+
+// runIncrementalBackfill backfills up to 4 uncovered closed hours per 1m tick
+// backward across up to 35 days (capped by retention) after the live watermark
+// advances, renewing a sticky leader lease between hours so 14d/30d coverage
+// converges automatically without ever tripping rollup_staleness_seconds.
+func (s *DashboardAggregationService) runIncrementalBackfill() {
+	if s == nil || s.repo == nil || !s.cfg.Enabled || !s.cfg.DimensionRollupsEnabled || s.stopped.Load() {
+		return
+	}
+	bfRepo, ok := s.repo.(incrementalRollupBackfillRepository)
+	if !ok {
+		return
+	}
+	if !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
+		return
+	}
+	defer atomic.StoreInt32(&s.running, 0)
+
+	ctx, cancel := context.WithTimeout(s.recoveryParentContext(), defaultIncrementalBackfillTimeout)
+	defer cancel()
+
+	release, stickyHeld, acquired := tryAcquireStickyLeaderLease(
+		ctx,
+		s.lockCache,
+		s.db,
+		dashboardAggregationBackfillLeaderLockKey,
+		s.instanceID,
+		dashboardAggregationBackfillLeaderLockTTL,
+	)
+	if !acquired {
+		return
+	}
+	if release != nil {
+		defer release()
+	}
+
+	if err := s.ensureDimensionRollupStorageBudget(ctx); err != nil {
+		if errors.Is(err, ErrDashboardRollupStorageBudgetExceeded) {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 增量历史回填已暂停: %v", err)
+		} else {
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 增量历史回填预算检查失败: %v", err)
+		}
+		return
+	}
+
+	now := time.Now().UTC()
+	cooledCount := s.pruneAndCountBackfillCooldowns(now)
+	fetchLimit := defaultIncrementalBackfillHoursPerTick + cooledCount
+	if fetchLimit > defaultIncrementalBackfillHoursPerTick+defaultIncrementalBackfillMaxCooldownFetch {
+		fetchLimit = defaultIncrementalBackfillHoursPerTick + defaultIncrementalBackfillMaxCooldownFetch
+	}
+	start := now.AddDate(0, 0, -s.incrementalBackfillLookbackDays())
+	hours, err := bfRepo.FindUncoveredClosedRollupHours(ctx, start, now, fetchLimit)
+	if err != nil {
+		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 查询待回填闭小时失败: %v", err)
+		return
+	}
+	if len(hours) == 0 {
+		return
+	}
+
+	candidates := make([]time.Time, 0, defaultIncrementalBackfillHoursPerTick)
+	for _, h := range hours {
+		if s.isBackfillHourCoolingDown(h, now) {
+			continue
+		}
+		candidates = append(candidates, h)
+		if len(candidates) >= defaultIncrementalBackfillHoursPerTick {
+			break
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	startedAt := time.Now().UTC()
+	filled := 0
+	var newestFilled, oldestFilled time.Time
+	for i, hour := range candidates {
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		if i > 0 {
+			if stickyHeld && !s.renewStickyLeaderLeaseIfSupported(ctx, dashboardAggregationBackfillLeaderLockKey, dashboardAggregationBackfillLeaderLockTTL) {
+				break
+			}
+			if err := s.ensureDimensionRollupStorageBudget(ctx); err != nil {
+				logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 增量历史回填中途停止: %v", err)
+				break
+			}
+		}
+		hourCtx, cancelHour := context.WithTimeout(ctx, defaultIncrementalBackfillPerHourTimeout)
+		err := bfRepo.BackfillMissingClosedHourRollups(hourCtx, hour)
+		cancelHour()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, ErrDashboardRollupStorageBudgetExceeded) {
+				logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 增量历史回填中止 (hour=%s filled=%d): %v",
+					hour.UTC().Format(time.RFC3339), filled, err)
+				break
+			}
+			s.markBackfillHourFailed(hour, time.Now().UTC())
+			logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 增量历史回填单桶失败并暂缓重试 (hour=%s filled=%d): %v",
+				hour.UTC().Format(time.RFC3339), filled, err)
+			continue
+		}
+		s.clearBackfillHourFailure(hour)
+		if filled == 0 {
+			newestFilled = hour
+		}
+		oldestFilled = hour
+		filled++
+	}
+	if filled > 0 {
+		slog.Info("[DashboardAggregation] 增量历史回填批次完成",
+			"filled", filled,
+			"newest_hour", newestFilled.UTC().Format(time.RFC3339),
+			"oldest_hour", oldestFilled.UTC().Format(time.RFC3339),
+			"duration", time.Since(startedAt).String(),
+		)
+	}
 }
 
 // DashboardAggregationSelfHealRange 返回迟到行自愈在 now 时刻重新聚合的 [start, end)：
@@ -473,7 +816,7 @@ func (s *DashboardAggregationService) runSelfHeal() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), dashboardAggregationSelfHealTimeout)
 	defer cancel()
-	release, err := s.acquireAggregationRun(ctx)
+	release, redisHeld, err := s.acquireAggregationRun(ctx)
 	if err != nil {
 		return
 	}
@@ -481,7 +824,7 @@ func (s *DashboardAggregationService) runSelfHeal() {
 
 	s.lastSelfHeal.Store(now)
 	start, end := DashboardAggregationSelfHealRange(now)
-	if err := s.aggregateInBatches(ctx, start, end); err != nil {
+	if err := s.aggregateInBatches(ctx, start, end, redisHeld); err != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 迟到行自愈失败，下个小时再试 (start=%s end=%s): %v",
 			start.Format(time.RFC3339), end.Format(time.RFC3339), err)
 		return
@@ -491,7 +834,7 @@ func (s *DashboardAggregationService) runSelfHeal() {
 }
 
 func (s *DashboardAggregationService) backfillRange(ctx context.Context, start, end time.Time) error {
-	release, err := s.acquireAggregationRun(ctx)
+	release, redisHeld, err := s.acquireAggregationRun(ctx)
 	if err != nil {
 		return err
 	}
@@ -503,7 +846,7 @@ func (s *DashboardAggregationService) backfillRange(ctx context.Context, start, 
 	if !endUTC.After(startUTC) {
 		return errors.New("回填时间范围无效")
 	}
-	if err := s.aggregateInBatches(ctx, startUTC, endUTC); err != nil {
+	if err := s.aggregateInBatches(ctx, startUTC, endUTC, redisHeld); err != nil {
 		return err
 	}
 
@@ -549,6 +892,19 @@ func (s *DashboardAggregationService) aggregateRange(ctx context.Context, start,
 	}
 	if err := s.repo.EnsureUsageLogsPartitions(ctx, end); err != nil {
 		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 分区检查失败: %v", err)
+	}
+	return s.repo.AggregateRange(ctx, start, end)
+}
+
+func (s *DashboardAggregationService) aggregateRangeRoutine(ctx context.Context, start, end time.Time) error {
+	if !end.After(start) {
+		return nil
+	}
+	if err := s.repo.EnsureUsageLogsPartitions(ctx, end); err != nil {
+		logger.LegacyPrintf("service.dashboard_aggregation", "[DashboardAggregation] 分区检查失败: %v", err)
+	}
+	if routineRepo, ok := s.repo.(routineDashboardAggregationRepository); ok {
+		return routineRepo.AggregateRangeRoutine(ctx, start, end)
 	}
 	return s.repo.AggregateRange(ctx, start, end)
 }

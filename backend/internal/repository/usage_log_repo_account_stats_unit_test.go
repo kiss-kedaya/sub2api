@@ -81,23 +81,30 @@ func TestGetAccountUsageStatsReadsHourlyAndDimensionRollupsWithOpenTailMerge(t *
 	end := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	cutoff := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
-	// 1. History snapshot tx: coverage check under short 800ms probe timeout -> raise to 4500ms -> usage_account_hourly -> raw tail [10:00, end)
+	// 1. History snapshot tx: coverage check on account_daily_computed_at under short 800ms probe timeout
+	//    -> raise to 4500ms -> usage_account_daily [Dec 6, Dec 8) + usage_account_hourly [Dec 8 00:00, 10:00) + raw tail [10:00, end)
+	dec8Start := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-20 * time.Second)))
-	mock.ExpectQuery(`SELECT COALESCE\(MIN\(bucket_start\), TIMESTAMPTZ 'epoch'\) FROM usage_dashboard_hourly_dimension_coverage WHERE account_computed_at IS NOT NULL`).
+	mock.ExpectQuery(`SELECT COALESCE\(MIN\(bucket_start\), TIMESTAMPTZ 'epoch'\) FROM usage_dashboard_hourly_dimension_coverage WHERE account_daily_computed_at IS NOT NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
-	mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimension_coverage c.*account_computed_at IS NOT NULL`).
-		WithArgs(start, cutoff).
-		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectQuery(`(?s)SELECT hours\.bucket_start.*account_daily_computed_at IS NOT NULL.*LIMIT \$3`).
+		WithArgs(start, cutoff, defaultRollupMaxMissingHours+1).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
 	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery(`(?s)FROM usage_account_hourly\s+WHERE account_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3`).
-		WithArgs(int64(7), start, cutoff, "UTC").
+	mock.ExpectQuery(`(?s)FROM usage_account_daily\s+WHERE account_id = \$1 AND bucket_date >= \$2::date AND bucket_date < \$3::date`).
+		WithArgs(int64(7), "2026-12-06", "2026-12-08").
 		WillReturnRows(sqlmock.NewRows([]string{
 			"date", "requests", "tokens", "cost", "actual_cost", "user_cost", "duration_sum", "duration_count",
 		}).
-			AddRow("2026-12-07", int64(10), int64(1000), 1.5, 1.2, 1.8, int64(10000), int64(10)).
+			AddRow("2026-12-07", int64(10), int64(1000), 1.5, 1.2, 1.8, int64(10000), int64(10)))
+	mock.ExpectQuery(`(?s)FROM usage_account_hourly\s+WHERE account_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3`).
+		WithArgs(int64(7), dec8Start, cutoff, "UTC").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"date", "requests", "tokens", "cost", "actual_cost", "user_cost", "duration_sum", "duration_count",
+		}).
 			AddRow("2026-12-08", int64(4), int64(400), 0.6, 0.5, 0.7, int64(2000), int64(2)))
 	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE account_id = \$1 AND created_at >= \$2 AND created_at < \$3`).
 		WithArgs(int64(7), cutoff, end, "UTC").
@@ -114,9 +121,9 @@ func TestGetAccountUsageStatsReadsHourlyAndDimensionRollupsWithOpenTailMerge(t *
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-20 * time.Second)))
 	mock.ExpectQuery(`SELECT COALESCE\(MIN\(bucket_start\), TIMESTAMPTZ 'epoch'\) FROM usage_dashboard_hourly_dimension_coverage WHERE account_dim_computed_at IS NOT NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
-	mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimension_coverage c.*account_dim_computed_at IS NOT NULL`).
-		WithArgs(start, cutoff).
-		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectQuery(`(?s)SELECT hours\.bucket_start.*account_dim_computed_at IS NOT NULL.*LIMIT \$3`).
+		WithArgs(start, cutoff, defaultRollupMaxMissingHours+1).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
 	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)FROM usage_account_hourly_dimensions\s+WHERE account_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3`).
 		WithArgs(int64(7), start, cutoff).
@@ -180,16 +187,24 @@ func TestGetAccountUsageStatsFallsBackCleanlyWhenAccountDimColumnMissing(t *test
 	start := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
-	// History covered by usage_account_hourly
+	// History: account_daily_computed_at missing (42703 pre-453) -> rolls back and falls back to usage_account_hourly
+	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-10 * time.Second)))
+	mock.ExpectQuery(`account_daily_computed_at IS NOT NULL`).
+		WillReturnError(&pq.Error{Code: "42703", Message: "column account_daily_computed_at does not exist"})
+	mock.ExpectRollback()
+
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-10 * time.Second)))
 	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
-	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
-		WithArgs(start, end).
-		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectQuery(`(?s)SELECT hours\.bucket_start.*account_computed_at IS NOT NULL.*LIMIT \$3`).
+		WithArgs(start, end, defaultRollupMaxMissingHours+1).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
 	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`FROM usage_account_hourly`).
 		WithArgs(int64(7), start, end, "UTC").
@@ -245,11 +260,11 @@ func TestAccountFilteredModelTrendAndSummaryUseAccountRollups(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-15 * time.Second)))
 	mock.ExpectQuery(`account_dim_computed_at IS NOT NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
-	mock.ExpectQuery(`account_dim_computed_at IS NOT NULL`).
-		WithArgs(start, end).
-		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
-	mock.ExpectQuery(`(?s)FROM usage_account_hourly_dimensions.*dimension_type = 'model'`).
-		WithArgs(int64(42), start, end).
+	mock.ExpectQuery(`(?s)SELECT hours\.bucket_start.*account_dim_computed_at IS NOT NULL.*LIMIT \$3`).
+		WithArgs(start, end, defaultRollupMaxMissingHours+1).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
+	mock.ExpectQuery(`(?s)FROM usage_account_hourly_dimensions.*dimension_type = \$4`).
+		WithArgs(int64(42), start, end, "model").
 		WillReturnRows(sqlmock.NewRows([]string{
 			"dimension_key", "requests", "input_tokens", "output_tokens",
 			"cache_creation_tokens", "cache_read_tokens", "cost", "actual_cost", "account_cost",
@@ -274,9 +289,9 @@ func TestAccountFilteredModelTrendAndSummaryUseAccountRollups(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-15 * time.Second)))
 	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
-	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
-		WithArgs(start, end).
-		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectQuery(`(?s)SELECT hours\.bucket_start.*account_computed_at IS NOT NULL.*LIMIT \$3`).
+		WithArgs(start, end, defaultRollupMaxMissingHours+1).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
 	mock.ExpectQuery(`(?s)FROM usage_account_hourly\s+WHERE account_id = \$1`).
 		WithArgs(int64(42), start, end).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -301,9 +316,9 @@ func TestAccountFilteredModelTrendAndSummaryUseAccountRollups(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-15 * time.Second)))
 	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
 		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
-	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
-		WithArgs(start, end).
-		WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+	mock.ExpectQuery(`(?s)SELECT hours\.bucket_start.*account_computed_at IS NOT NULL.*LIMIT \$3`).
+		WithArgs(start, end, defaultRollupMaxMissingHours+1).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
 	mock.ExpectQuery(`(?s)FROM usage_account_hourly\s+WHERE account_id = \$1`).
 		WithArgs(int64(42), start, end).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -342,12 +357,12 @@ func TestGetAccountUsageStatsCoverageProbeTimeoutFallsBackToRaw(t *testing.T) {
 	start := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
-	// History coverage probe times out at 800ms -> rolls back snapshot tx without upgrading statement_timeout
+	// History coverage probe times out at 800ms -> rolls back snapshot tx immediately without trying secondary probe
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL statement_timeout = '800ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now.Add(-10 * time.Second)))
-	mock.ExpectQuery(`account_computed_at IS NOT NULL`).
+	mock.ExpectQuery(`account_daily_computed_at IS NOT NULL`).
 		WillReturnError(&pq.Error{Code: "57014", Message: "canceling statement due to statement timeout"})
 	mock.ExpectRollback()
 
