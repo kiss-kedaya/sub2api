@@ -956,4 +956,62 @@ describe('CreateAccountModal step flow', () => {
       expect((wrapper.get(valueSelector).element as HTMLInputElement).value).toBe('100')
     })
   })
+
+  describe('concurrency clearing (#9308), OpenAI default service_tier downgrade (#9367), and optional upstream billing controls (#1040)', () => {
+    it('allows clearing concurrency input and blocks empty submission before accepting replacement', async () => {
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('concurrency test')
+      await advanceToStep(wrapper, 1)
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+      await advanceToStep(wrapper, 2)
+
+      const input = wrapper.get<HTMLInputElement>('[data-testid="account-concurrency-input"]')
+      expect(input.element.value).toBe('10')
+      await input.setValue('')
+      expect(input.element.value).toBe('')
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      expect(createAccountMock).not.toHaveBeenCalled()
+
+      await input.setValue('50')
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      expect(createAccountMock.mock.calls[0]?.[0]?.concurrency).toBe(50)
+      // Default-off optional switches must not leak into payload when untouched
+      expect(createAccountMock.mock.calls[0]?.[0]?.extra?.openai_ignore_default_service_tier_downgrade).toBeUndefined()
+      expect(createAccountMock.mock.calls[0]?.[0]?.extra?.upstream_billing_rate_sync_enabled).toBeUndefined()
+      expect(createAccountMock.mock.calls[0]?.[0]?.extra?.upstream_balance_alert).toBeUndefined()
+    })
+
+    it('submits openai_ignore_default_service_tier_downgrade, upstream_billing_rate_sync_enabled, and upstream_balance_alert when opted in', async () => {
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('relay opt-in')
+      await advanceToStep(wrapper, 1)
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+      await advanceToStep(wrapper, 2)
+
+      await wrapper.get('[data-testid="create-upstream-billing-rate-sync"]').trigger('click')
+      await openAdvancedOptions(wrapper)
+      await wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').trigger('click')
+      await wrapper.get('[data-testid="upstream-balance-alert-enabled"]').trigger('click')
+      await wrapper.get('[data-testid="upstream-balance-alert-threshold"]').setValue('15')
+
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      const payload = createAccountMock.mock.calls[0]?.[0]
+      expect(payload?.upstream_billing_probe_enabled).toBe(true)
+      expect(payload?.extra?.openai_ignore_default_service_tier_downgrade).toBe(true)
+      expect(payload?.extra?.upstream_billing_rate_sync_enabled).toBe(true)
+      expect(payload?.extra?.upstream_balance_alert).toMatchObject({
+        enabled: true,
+        threshold: 15
+      })
+    })
+  })
 })

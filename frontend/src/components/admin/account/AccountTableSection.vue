@@ -532,11 +532,31 @@
               <UBadge v-if="group.issueCount > 0" color="error" variant="subtle" size="sm" class="tabular-nums">
                 {{ t('admin.accounts.upstreamGrouping.issueCount', { count: group.issueCount }) }}
               </UBadge>
+              <UDropdownMenu
+                v-if="!readOnly && selectable && group.accounts.length > 0"
+                :items="getUpstreamGroupActionItems(group)"
+                :content="{ align: 'end' }"
+                :ui="{ content: 'w-44' }"
+                data-test="upstream-group-batch-dropdown"
+              >
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-sliders-horizontal"
+                  trailing-icon="i-lucide-chevron-down"
+                  class="rounded-xl"
+                  data-test="upstream-group-batch-trigger"
+                  :label="t('admin.accounts.upstreamGrouping.groupActions')"
+                  @click.stop
+                />
+              </UDropdownMenu>
               <UButton
                 size="xs"
                 :color="activeUpstreamHostFilter === group.key ? 'primary' : 'neutral'"
                 :variant="activeUpstreamHostFilter === group.key ? 'soft' : 'outline'"
                 :icon="activeUpstreamHostFilter === group.key ? 'i-lucide-filter-x' : 'i-lucide-filter'"
+                class="rounded-xl"
                 data-test="upstream-group-filter"
                 :label="
                   activeUpstreamHostFilter === group.key
@@ -651,6 +671,13 @@ const emit = defineEmits<{
   'toggle-select-all-visible': [checked: boolean]
   'toggle-upstream-host-filter': [hostKey: string]
   'clear-upstream-host-filter': []
+  'upstream-group-batch-action': [
+    payload: {
+      host: string
+      accountIds: number[]
+      action: 'enable' | 'disable' | 'enable_schedulable' | 'disable_schedulable'
+    },
+  ]
   'toggle-schedulable': [account: AccountRow, next: boolean]
   'toggle-status': [account: AccountRow, next: boolean]
   'probe-upstream-billing': [account: AccountRow]
@@ -736,6 +763,44 @@ function toggleCollapseAllUpstreamGroups() {
   for (const group of upstreamGroups.value) {
     collapsedUpstreamGroups.add(group.key)
   }
+}
+
+function getUpstreamGroupActionItems(group: {
+  key: string
+  host: string
+  isDefault: boolean
+  accounts: readonly AccountRow[]
+}) {
+  const host = group.isDefault ? t('admin.accounts.upstreamGrouping.defaultHost') : group.host
+  const accountIds = group.accounts.map((acc) => acc.id)
+  return [
+    [
+      {
+        label: t('admin.accounts.upstreamGrouping.enableAll'),
+        icon: 'i-lucide-circle-check',
+        onSelect: () => emit('upstream-group-batch-action', { host, accountIds, action: 'enable' }),
+      },
+      {
+        label: t('admin.accounts.upstreamGrouping.disableAll'),
+        icon: 'i-lucide-ban',
+        onSelect: () => emit('upstream-group-batch-action', { host, accountIds, action: 'disable' }),
+      },
+    ],
+    [
+      {
+        label: t('admin.accounts.upstreamGrouping.enableSchedulableAll'),
+        icon: 'i-lucide-play',
+        onSelect: () =>
+          emit('upstream-group-batch-action', { host, accountIds, action: 'enable_schedulable' }),
+      },
+      {
+        label: t('admin.accounts.upstreamGrouping.disableSchedulableAll'),
+        icon: 'i-lucide-pause',
+        onSelect: () =>
+          emit('upstream-group-batch-action', { host, accountIds, action: 'disable_schedulable' }),
+      },
+    ],
+  ]
 }
 
 function asAccount(row: AccountRow): Account {

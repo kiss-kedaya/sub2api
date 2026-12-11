@@ -174,6 +174,7 @@
         @toggle-select-all-visible="toggleSelectAllVisible"
         @toggle-upstream-host-filter="handleToggleUpstreamHostFilter"
         @clear-upstream-host-filter="handleClearUpstreamHostFilter"
+        @upstream-group-batch-action="handleUpstreamGroupBatchAction"
         @toggle-schedulable="handleToggleAccountSchedulable"
         @toggle-status="handleToggleAccountStatus"
         @probe-upstream-billing="(acc) => handleProbeUpstreamBilling(acc)"
@@ -1084,16 +1085,57 @@ async function handleFixTestedAccount(accountId: number) {
   }
 }
 
+function patchAccountInPlace(updated: Account) {
+  const idx = accounts.value.findIndex((acc) => acc.id === updated.id)
+  if (idx !== -1) {
+    const existing = accounts.value[idx]
+    const merged: Account = {
+      ...existing,
+      ...updated,
+      groups: updated.groups ?? existing.groups,
+      group_ids: updated.group_ids ?? existing.group_ids,
+    }
+    accounts.value = [
+      ...accounts.value.slice(0, idx),
+      merged,
+      ...accounts.value.slice(idx + 1),
+    ]
+  }
+  if (detailAccount.value?.id === updated.id) {
+    detailAccount.value = {
+      ...detailAccount.value,
+      ...updated,
+      groups: updated.groups ?? detailAccount.value.groups,
+      group_ids: updated.group_ids ?? detailAccount.value.group_ids,
+    }
+  }
+  if (lastCreatedAccount.value?.id === updated.id) {
+    lastCreatedAccount.value = {
+      ...lastCreatedAccount.value,
+      ...updated,
+      groups: updated.groups ?? lastCreatedAccount.value.groups,
+      group_ids: updated.group_ids ?? lastCreatedAccount.value.group_ids,
+    }
+  }
+}
+
 async function handleToggleAccountStatus(account: AccountRow, nextActive: boolean) {
   if (props.readOnly || togglingStatusId.value === account.id) return
   togglingStatusId.value = account.id
   try {
-    await subsiteAdminAPI.toggleSelfOperatedAccountStatus(account.id, {
+    const updatedRaw = await subsiteAdminAPI.toggleSelfOperatedAccountStatus(account.id, {
       status: nextActive ? 'active' : 'disabled',
     })
+    const updated: Account =
+      updatedRaw && typeof updatedRaw === 'object' && 'id' in updatedRaw
+        ? normalizeSubsiteAccountToAccount(updatedRaw)
+        : { ...(account as Account), status: nextActive ? 'active' : 'inactive' }
+    patchAccountInPlace(updated)
+    if (filters.status) {
+      invalidateSelectAll()
+    }
     appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.statusUpdated'))
     emit('accounts-mutated')
-    await loadAccounts()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -1108,12 +1150,16 @@ async function handleToggleAccountSchedulable(account: AccountRow, nextSchedulab
   if (props.readOnly || togglingSchedulableId.value === account.id) return
   togglingSchedulableId.value = account.id
   try {
-    await subsiteAdminAPI.toggleSelfOperatedAccountStatus(account.id, {
+    const updatedRaw = await subsiteAdminAPI.toggleSelfOperatedAccountStatus(account.id, {
       schedulable: nextSchedulable,
     })
+    const updated: Account =
+      updatedRaw && typeof updatedRaw === 'object' && 'id' in updatedRaw
+        ? normalizeSubsiteAccountToAccount(updatedRaw)
+        : { ...(account as Account), schedulable: nextSchedulable }
+    patchAccountInPlace(updated)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.statusUpdated'))
     emit('accounts-mutated')
-    await loadAccounts()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -1150,8 +1196,37 @@ async function handleRecoverAccountState(account: Account) {
       action: 'clear_error',
     })
     notifySubsiteBatchResult(result, appStore, t)
+    const recovered =
+      result.success_ids?.includes(account.id) ||
+      (result.success_count > 0 && !(result.failed_ids ?? []).includes(account.id))
+    if (recovered) {
+      let updated: Account | null = null
+      try {
+        const refreshed = await subsiteAdminAPI.getSelfOperatedAccount(account.id)
+        if (refreshed && typeof refreshed === 'object' && 'id' in refreshed) {
+          updated = normalizeSubsiteAccountToAccount(refreshed)
+        }
+      } catch {
+        // Fallback to local state patch if detail fetch transiently fails
+      }
+      if (!updated) {
+        updated = {
+          ...account,
+          status: account.status === 'error' ? 'active' : account.status,
+          error_message: null,
+          rate_limited_at: null,
+          rate_limit_reset_at: null,
+          overload_until: null,
+          temp_unschedulable_until: null,
+          temp_unschedulable_reason: null,
+        }
+      }
+      patchAccountInPlace(updated)
+      if (filters.status) {
+        invalidateSelectAll()
+      }
+    }
     emit('accounts-mutated')
-    await loadAccounts()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -1205,11 +1280,29 @@ async function confirmDeleteAccount() {
 }
 
 // Batch operations
+function handleUpstreamGroupBatchAction(payload: {
+  host: string
+  accountIds: number[]
+  action: 'enable' | 'disable' | 'enable_schedulable' | 'disable_schedulable'
+}) {
+  if (props.readOnly || payload.accountIds.length === 0) return
+  if (payload.action === 'enable') {
+    requestAccountBatch('enable', undefined, payload.accountIds)
+    return
+  }
+  if (payload.action === 'disable') {
+    requestAccountBatch('disable', undefined, payload.accountIds)
+    return
+  }
+  requestAccountBatch('set_schedulable', payload.action === 'enable_schedulable', payload.accountIds)
+}
+
 function requestAccountBatch(
   action: SubsiteSelfOperatedAccountBatchAction,
   schedulable?: boolean,
+  overrideIds?: number[],
 ) {
-  const ids = [...selectedIds.value]
+  const ids = overrideIds ? [...overrideIds] : [...selectedIds.value]
   const count = ids.length
   if (count === 0 || props.readOnly) return
   if (action === 'enable') {

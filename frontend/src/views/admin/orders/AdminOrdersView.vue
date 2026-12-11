@@ -219,7 +219,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminPaymentAPI } from '@/api/admin/payment'
@@ -251,9 +252,18 @@ interface AuditLog {
 }
 
 const { t } = useI18n()
+const route = useRoute()
 const appStore = useAppStore()
 // 退款/退款确认会改变资金状态：后端要求 step-up 二次验证，这里负责弹码并重试一次。
 const stepUp = useStepUp()
+
+function readRouteSearchQuery(): string {
+  const raw = route?.query?.search
+  if (Array.isArray(raw)) {
+    return typeof raw[0] === 'string' ? raw[0].trim() : ''
+  }
+  return typeof raw === 'string' ? raw.trim() : ''
+}
 
 interface AdminOrdersInitCache {
   items: PaymentOrder[]
@@ -262,12 +272,13 @@ interface AdminOrdersInitCache {
 }
 
 const ORDERS_CACHE_KEY = 'admin:orders:init'
-const cachedOrders = getViewCache<AdminOrdersInitCache>(ORDERS_CACHE_KEY)
+const initialRouteSearch = readRouteSearchQuery()
+const cachedOrders = initialRouteSearch ? null : getViewCache<AdminOrdersInitCache>(ORDERS_CACHE_KEY)
 
 const ordersLoading = ref(false)
 const hasLoadedOnce = ref(Boolean(cachedOrders))
 const orders = ref<PaymentOrder[]>(cachedOrders?.items ?? [])
-const orderSearch = ref('')
+const orderSearch = ref(initialRouteSearch)
 const orderFilters = reactive({ status: '', payment_type: '', order_type: '' })
 const orderPagination = reactive({
   page: 1,
@@ -578,6 +589,17 @@ async function handleQueryRefund(order: PaymentOrder) {
 }
 
 function formatDateTime(dateStr: string): string { return formatOrderDateTime(dateStr) }
+
+watch(
+  () => route?.query?.search,
+  () => {
+    const nextSearch = readRouteSearchQuery()
+    if (nextSearch === orderSearch.value) return
+    orderSearch.value = nextSearch
+    orderPagination.page = 1
+    void loadOrders()
+  },
+)
 
 onMounted(() => void fetchOrders(hasLoadedOnce.value))
 </script>

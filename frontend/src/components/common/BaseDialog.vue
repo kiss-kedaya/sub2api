@@ -8,7 +8,7 @@
       ref="overlayRef"
       class="modal-overlay base-dialog"
       :data-state="show ? 'open' : 'closed'"
-      :style="zIndexStyle"
+      :style="[zIndexStyle, viewportStyle]"
       :aria-hidden="!isTopmost || undefined"
       :inert="!isTopmost || undefined"
       @click.self="handleClose"
@@ -145,6 +145,36 @@ const emit = defineEmits<Emits>()
 
 const { isTopmost, zIndex, open: openLayer, close: closeLayer } = useDialogStack(() => props.zIndex)
 const zIndexStyle = computed(() => ({ zIndex: zIndex.value }))
+
+// Mobile keyboards can shrink and pan the visual viewport without resizing
+// the layout viewport used by fixed elements and vh units.
+const viewportStyle = ref<Record<string, string>>({})
+watch(
+  [() => props.show, mounted],
+  ([isOpen, isMounted], _, onCleanup) => {
+    const viewport = typeof window !== 'undefined' ? window.visualViewport : undefined
+    if (!isOpen || !isMounted || !viewport) {
+      viewportStyle.value = {}
+      return
+    }
+    const updateViewport = () => {
+      viewportStyle.value = {
+        '--dialog-viewport-height': `${viewport.height}px`,
+        '--dialog-viewport-width': `${viewport.width}px`,
+        '--dialog-viewport-top': `${viewport.offsetTop}px`,
+        '--dialog-viewport-left': `${viewport.offsetLeft}px`
+      }
+    }
+    updateViewport()
+    viewport.addEventListener('resize', updateViewport)
+    viewport.addEventListener('scroll', updateViewport)
+    onCleanup(() => {
+      viewport.removeEventListener('resize', updateViewport)
+      viewport.removeEventListener('scroll', updateViewport)
+    })
+  },
+  { immediate: true }
+)
 
 // Nuxt UI overlays (menus, popovers, tooltips) opened from the dialog teleport into the layer
 // instead of <body>: a body-level popover would sit under this z-indexed layer.
@@ -298,6 +328,40 @@ onUnmounted(() => {
   background-color: color-mix(in oklab, var(--ui-bg-elevated) 75%, transparent);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  --dialog-gap: 0.5rem;
+  top: var(--dialog-viewport-top, 0px);
+  left: var(--dialog-viewport-left, 0px);
+  right: auto;
+  bottom: auto;
+  width: var(--dialog-viewport-width, 100%);
+  height: 100vh;
+  height: var(--dialog-viewport-height, 100dvh);
+  padding-top: max(var(--dialog-gap), env(safe-area-inset-top, 0px));
+  padding-bottom: max(var(--dialog-gap), env(safe-area-inset-bottom, 0px));
+  padding-left: max(var(--dialog-gap), env(safe-area-inset-left, 0px));
+  padding-right: max(var(--dialog-gap), env(safe-area-inset-right, 0px));
+}
+
+@media (min-width: 640px) {
+  .base-dialog.modal-overlay {
+    --dialog-gap: 1rem;
+  }
+}
+
+.base-dialog .base-dialog-panel {
+  min-height: 0;
+  max-height: min(95dvh, 100%);
+}
+
+@media (min-width: 640px) {
+  .base-dialog .base-dialog-panel {
+    max-height: min(90dvh, 100%);
+  }
+}
+
+.base-dialog .base-dialog-body {
+  min-height: 0;
+  overscroll-behavior: contain;
 }
 
 /* Motion: Nuxt UI's modal scales the panel in and out; the veil fades along with it. While the

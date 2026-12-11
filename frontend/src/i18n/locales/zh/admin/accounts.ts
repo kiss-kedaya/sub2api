@@ -74,7 +74,19 @@ export default {
         allScopeSummary: '按上游分组 · {groups} 个上游 · 共 {total} 个账号',
         filteredScopeSummary: '已按上游 {host} 跨页筛选 · 共 {total} 个账号',
         selectGroup: '选择该上游下的全部账号',
-        openUpstream: '打开上游站点'
+        openUpstream: '打开上游站点',
+        groupActions: '整组操作',
+        enableAll: '整组启用',
+        disableAll: '整组禁用',
+        enableSchedulableAll: '整组开启调度',
+        disableSchedulableAll: '整组暂停调度',
+        confirmEnableMessage: '确认启用上游「{host}」下的 {count} 个账号吗？',
+        confirmDisableMessage: '确认禁用上游「{host}」下的 {count} 个账号吗？',
+        confirmEnableSchedulableMessage: '确认开启上游「{host}」下 {count} 个账号的调度吗？',
+        confirmDisableSchedulableMessage: '确认暂停上游「{host}」下 {count} 个账号的调度吗？',
+        bulkStatusEnabled: '已启用 {count} 个账号',
+        bulkStatusDisabled: '已禁用 {count} 个账号',
+        bulkStatusPartial: '已更新 {success} 个账号，{failed} 个失败'
       },
       accountDetail: { open: '账号详情', overview: '概览', usage: '用量', schedule: '调度' },
       selectedCount: '已选 {count}',
@@ -156,6 +168,7 @@ export default {
       schedulableRateGuardPauseHintCustom: '上游倍率 {rate}x 超过自定义上限 {threshold}x，已自动停用调度。',
       failedToToggleSchedulable: '切换调度状态失败',
       groupCountTotal: '共 {count} 个分组',
+      groupRateTooltip: '{name} · {rate}x',
       columns: {
         name: '名称',
         id: '账号ID',
@@ -953,6 +966,11 @@ export default {
           '默认关闭：/responses 上的 namespace 工具声明原样转发，这正是 ChatGPT Codex 后端期望的形态。仅当该 OAuth 账号指向不认识 namespace 的兼容上游时才开启——摊平会把工具改名为 namespace__tool，使按 functions.<命名空间>.<工具> 寻址的模型（如 gpt-5.6 多智能体）无法调用。压缩（compact）请求不受该开关影响，始终摊平。',
         longContextBilling: 'API 长上下文计费',
         longContextBillingDesc: '默认关闭。仅当该账号的上游会按模型阈值收取 OpenAI API 长上下文费率时开启。',
+        ignoreDefaultServiceTierDowngrade: '忽略上游 default 档位降级',
+        ignoreDefaultServiceTierDowngradeDesc:
+          '默认关闭。适用于接入自建或第三方 Codex 中转上游（响应体恒回显 service_tier=default）：开启后保留出站的 Fast / Ultrafast 计费档位，不再按 default 降级；显式 flex 降级与“不升档”规则保持不变。直连 OpenAI 官方 API 请保持关闭。',
+        ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
+          '检测到自定义 Base URL：如果该上游后端为第三方或自建 Codex 账号池，建议开启此开关，避免 Fast / Ultrafast 请求被降级按 Standard 计费。',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           '默认关闭。开启后可启用 responses_websockets_v2 协议能力（受网关全局开关与账号类型开关约束）。',

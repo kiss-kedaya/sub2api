@@ -616,11 +616,31 @@
                   <UBadge v-if="group.issueCount > 0" color="error" variant="subtle" size="sm" class="tabular-nums">
                     {{ t('admin.accounts.upstreamGrouping.issueCount', { count: group.issueCount }) }}
                   </UBadge>
+                  <UDropdownMenu
+                    v-if="authStore.isAdmin && !authStore.isAdminObserver && group.accounts.length > 0"
+                    :items="getUpstreamGroupActionItems(group)"
+                    :content="{ align: 'end' }"
+                    :ui="{ content: 'w-44' }"
+                    data-test="upstream-group-batch-dropdown"
+                  >
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      icon="i-lucide-sliders-horizontal"
+                      trailing-icon="i-lucide-chevron-down"
+                      class="rounded-xl"
+                      data-test="upstream-group-batch-trigger"
+                      :label="t('admin.accounts.upstreamGrouping.groupActions')"
+                      @click.stop
+                    />
+                  </UDropdownMenu>
                   <UButton
                     size="xs"
                     :color="activeUpstreamHostFilter === group.key ? 'primary' : 'neutral'"
                     :variant="activeUpstreamHostFilter === group.key ? 'soft' : 'outline'"
                     :icon="activeUpstreamHostFilter === group.key ? 'i-lucide-filter-x' : 'i-lucide-filter'"
+                    class="rounded-xl"
                     data-test="upstream-group-filter"
                     :label="activeUpstreamHostFilter === group.key ? t('admin.accounts.upstreamGrouping.clearFilter') : t('admin.accounts.upstreamGrouping.onlyThisUpstream')"
                     @click.stop="toggleUpstreamHostFilter(group.key)"
@@ -2998,6 +3018,129 @@ const toggleCollapseAllUpstreamGroups = () => {
     collapsedUpstreamGroups.add(group.key)
   }
 }
+
+const updateStatusInList = (accountIds: number[], status: 'active' | 'inactive') => {
+  if (accountIds.length === 0) return
+  invalidateViewCache('admin:accounts')
+  invalidateViewCache('admin:dashboard:init')
+  bumpListMutationEpoch()
+  const idSet = new Set(accountIds)
+  accounts.value = accounts.value.map((account) =>
+    idSet.has(account.id) ? ({ ...account, status } as Account) : account
+  )
+}
+
+type UpstreamGroupBatchAction = 'enable' | 'disable' | 'enable_schedulable' | 'disable_schedulable'
+
+const handleUpstreamGroupBatchAction = async (
+  group: UpstreamAccountGroup<AccountListItem>,
+  action: UpstreamGroupBatchAction
+) => {
+  if (!authStore.isAdmin || authStore.isAdminObserver) return
+  const accountIds = group.accounts.map((acc) => acc.id)
+  if (!accountIds.length) return
+  const host = group.isDefault ? t('admin.accounts.upstreamGrouping.defaultHost') : group.host
+  const count = accountIds.length
+  const confirmKeyMap: Record<UpstreamGroupBatchAction, string> = {
+    enable: 'admin.accounts.upstreamGrouping.confirmEnableMessage',
+    disable: 'admin.accounts.upstreamGrouping.confirmDisableMessage',
+    enable_schedulable: 'admin.accounts.upstreamGrouping.confirmEnableSchedulableMessage',
+    disable_schedulable: 'admin.accounts.upstreamGrouping.confirmDisableSchedulableMessage'
+  }
+  const confirmed = await confirm(t(confirmKeyMap[action], { host, count }))
+  if (!confirmed) return
+
+  const isSchedulableAction = action === 'enable_schedulable' || action === 'disable_schedulable'
+  const updates: Record<string, unknown> = isSchedulableAction
+    ? { schedulable: action === 'enable_schedulable' }
+    : { status: action === 'enable' ? 'active' : 'inactive' }
+
+  try {
+    const result = await adminAPI.accounts.bulkUpdate(accountIds, updates)
+    invalidateViewCache('admin:accounts')
+    invalidateViewCache('admin:dashboard:init')
+    if (isSchedulableAction) {
+      timerRefreshKey.value++
+      void refreshTimerSummariesBatch()
+    }
+    const { successIds, successCount, failedCount, hasIds, hasCounts } =
+      normalizeBulkSchedulableResult(result, accountIds)
+    if (!hasIds && !hasCounts) {
+      appStore.showError(t('admin.accounts.bulkSchedulableResultUnknown'))
+      void load().catch((error) => {
+        console.error('Failed to refresh accounts:', error)
+      })
+      return
+    }
+    if (successIds.length > 0) {
+      if (isSchedulableAction) {
+        updateSchedulableInList(successIds, action === 'enable_schedulable')
+      } else {
+        updateStatusInList(successIds, action === 'enable' ? 'active' : 'inactive')
+      }
+    }
+    if (successCount > 0 && failedCount === 0) {
+      if (isSchedulableAction) {
+        appStore.showSuccess(
+          action === 'enable_schedulable'
+            ? t('admin.accounts.bulkSchedulableEnabled', { count: successCount })
+            : t('admin.accounts.bulkSchedulableDisabled', { count: successCount })
+        )
+      } else {
+        appStore.showSuccess(
+          action === 'enable'
+            ? t('admin.accounts.upstreamGrouping.bulkStatusEnabled', { count: successCount })
+            : t('admin.accounts.upstreamGrouping.bulkStatusDisabled', { count: successCount })
+        )
+      }
+    }
+    if (failedCount > 0) {
+      appStore.showError(
+        isSchedulableAction
+          ? t('admin.accounts.bulkSchedulablePartial', { success: successCount, failed: failedCount })
+          : t('admin.accounts.upstreamGrouping.bulkStatusPartial', { success: successCount, failed: failedCount })
+      )
+    }
+  } catch (error) {
+    console.error('Failed to run upstream group batch action:', error)
+    appStore.showError(t('common.error'))
+  }
+}
+
+const getUpstreamGroupActionItems = (group: UpstreamAccountGroup<AccountListItem>) => [
+  [
+    {
+      label: t('admin.accounts.upstreamGrouping.enableAll'),
+      icon: 'i-lucide-circle-check',
+      onSelect: () => {
+        void handleUpstreamGroupBatchAction(group, 'enable')
+      }
+    },
+    {
+      label: t('admin.accounts.upstreamGrouping.disableAll'),
+      icon: 'i-lucide-ban',
+      onSelect: () => {
+        void handleUpstreamGroupBatchAction(group, 'disable')
+      }
+    }
+  ],
+  [
+    {
+      label: t('admin.accounts.upstreamGrouping.enableSchedulableAll'),
+      icon: 'i-lucide-play',
+      onSelect: () => {
+        void handleUpstreamGroupBatchAction(group, 'enable_schedulable')
+      }
+    },
+    {
+      label: t('admin.accounts.upstreamGrouping.disableSchedulableAll'),
+      icon: 'i-lucide-pause',
+      onSelect: () => {
+        void handleUpstreamGroupBatchAction(group, 'disable_schedulable')
+      }
+    }
+  ]
+]
 
 const handleFiltersUpdate = (newFilters: Record<string, unknown>) => {
   Object.assign(params, newFilters)

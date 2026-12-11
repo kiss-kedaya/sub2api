@@ -293,7 +293,22 @@ function mountTab(extraProps: Record<string, unknown> = {}, extraStubs: Record<s
         UBadge: { template: '<span><slot /></span>' },
         UDropdownMenu: {
           props: ['items'],
-          template: '<div><slot /></div>',
+          template: `
+            <div v-bind="$attrs">
+              <slot />
+              <template v-for="(section, sIdx) in (items || [])" :key="sIdx">
+                <button
+                  v-for="(item, iIdx) in (Array.isArray(section) ? section : [section])"
+                  :key="sIdx + '-' + iIdx"
+                  type="button"
+                  :data-testid="'dropdown-item-' + item.label"
+                  @click="item.onSelect?.()"
+                >
+                  {{ item.label }}
+                </button>
+              </template>
+            </div>
+          `,
         },
         UButton: {
           props: ['label', 'disabled', 'loading'],
@@ -991,5 +1006,247 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
       9202,
       expect.objectContaining({ group_ids: [8101] }),
     )
+  })
+
+  it('updates toggled status, schedulable, and recovered state in place without reloading the full account list', async () => {
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9301,
+          name: 'InPlace Claude',
+          platform: 'anthropic',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 10,
+          priority: 50,
+          group_ids: [8101],
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 9302,
+          name: 'Error OpenAI',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'error',
+          error_message: 'rate limit',
+          schedulable: true,
+          concurrency: 5,
+          priority: 40,
+          group_ids: [8102],
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountTab()
+    await flushPromises()
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenCalledTimes(1)
+
+    // Open detail slideover on 9301 to verify detailAccount stays synced in place
+    await wrapper.get('[data-testid="acct-row-9301"] [data-test="open-account-detail"]').trigger('click')
+    await flushPromises()
+
+    // Toggle status active -> disabled
+    apiMock.toggleSelfOperatedAccountStatus.mockResolvedValueOnce({
+      id: 9301,
+      name: 'InPlace Claude',
+      platform: 'anthropic',
+      type: 'apikey',
+      status: 'disabled',
+      schedulable: true,
+      concurrency: 10,
+      priority: 50,
+      group_ids: [8101],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-02T00:00:00Z',
+    })
+    const statusSwitch = wrapper.get('[data-testid="toggle-account-status-9301"]')
+    await statusSwitch.trigger('click')
+    await flushPromises()
+
+    expect(apiMock.toggleSelfOperatedAccountStatus).toHaveBeenCalledWith(9301, { status: 'disabled' })
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="account-status-indicator-9301"]').text()).toBe('inactive')
+
+    // Toggle schedulable true -> false
+    apiMock.toggleSelfOperatedAccountStatus.mockResolvedValueOnce({
+      id: 9301,
+      name: 'InPlace Claude',
+      platform: 'anthropic',
+      type: 'apikey',
+      status: 'disabled',
+      schedulable: false,
+      concurrency: 10,
+      priority: 50,
+      group_ids: [8101],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-02T00:01:00Z',
+    })
+    const schedSwitch = wrapper.get('[data-testid="toggle-account-schedulable-9301"]')
+    await schedSwitch.trigger('click')
+    await flushPromises()
+
+    expect(apiMock.toggleSelfOperatedAccountStatus).toHaveBeenCalledWith(9301, { schedulable: false })
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenCalledTimes(1)
+    expect(schedSwitch.attributes('aria-checked')).toBe('false')
+
+    // Recover error state on 9302
+    apiMock.batchSelfOperatedAccounts.mockResolvedValueOnce({
+      total: 1,
+      success_count: 1,
+      failed_count: 0,
+      success_ids: [9302],
+      failed_ids: [],
+    })
+    apiMock.getSelfOperatedAccount.mockResolvedValueOnce({
+      id: 9302,
+      name: 'Error OpenAI',
+      platform: 'openai',
+      type: 'apikey',
+      status: 'active',
+      error_message: '',
+      schedulable: true,
+      concurrency: 5,
+      priority: 40,
+      group_ids: [8102],
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-02T00:02:00Z',
+    })
+    await wrapper.get('[data-testid="more-account-9302"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="menu-recover"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.batchSelfOperatedAccounts).toHaveBeenCalledWith({
+      ids: [9302],
+      action: 'clear_error',
+    })
+    expect(apiMock.getSelfOperatedAccount).toHaveBeenCalledWith(9302)
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="account-status-indicator-9302"]').text()).toBe('active')
+  })
+
+  it('supports confirmed upstream-group batch actions and hides them in readOnly mode', async () => {
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9401,
+          name: 'Relay A Key 1',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 10,
+          priority: 50,
+          credentials: { base_url: 'https://relay-a.example.test/v1' },
+          group_ids: [8102],
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+        {
+          id: 9402,
+          name: 'Relay A Key 2',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 10,
+          priority: 50,
+          credentials: { base_url: 'https://relay-a.example.test/v1' },
+          group_ids: [8102],
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    localStorage.clear()
+    // Read-only mode hides group batch dropdown
+    const roWrapper = mountTab({ readOnly: true })
+    await flushPromises()
+    await roWrapper.get('[data-test="account-upstream-group-toggle"]').trigger('click')
+    await flushPromises()
+    expect(roWrapper.find('[data-test="upstream-group-batch-trigger"]').exists()).toBe(false)
+    roWrapper.unmount()
+
+    localStorage.clear()
+    // Writable mode shows group batch dropdown and confirms before batchSelfOperatedAccounts
+    const wrapper = mount(SubsiteSelfOperatedAccountsTab, {
+      attachTo: document.body,
+      props: {
+        groups: sampleGroups,
+        groupsTotal: sampleGroups.length,
+      },
+      global: {
+        stubs: {
+          DataTable: {
+            name: 'DataTable',
+            props: ['columns', 'data', 'loading', 'rowKey', 'serverSideSort'],
+            emits: ['sort'],
+            template: `<div data-testid="datatable-stub"><div v-for="row in data" :key="row.id">{{ row.name }}</div></div>`,
+          },
+          ConfirmDialog: {
+            props: ['show', 'title', 'message'],
+            emits: ['confirm', 'cancel'],
+            template: `
+              <div v-if="show" data-testid="confirm-dialog">
+                <p data-testid="confirm-message">{{ message }}</p>
+                <button type="button" data-testid="confirm-yes" @click="$emit('confirm')">yes</button>
+                <button type="button" data-testid="confirm-no" @click="$emit('cancel')">no</button>
+              </div>
+            `,
+          },
+          Pagination: { template: '<div />' },
+          SearchInput: { template: '<input />' },
+          Select: { template: '<div />' },
+          EmptyState: { template: '<div />' },
+          Icon: { template: '<i />' },
+        },
+      },
+    })
+    await flushPromises()
+    await wrapper.get('[data-test="account-upstream-group-toggle"]').trigger('click')
+    await flushPromises()
+
+    const groupCard = wrapper.get('[data-test="upstream-group-card"]')
+    await groupCard.get('[data-test="upstream-group-batch-trigger"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    const disableItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find((el) => el.textContent?.includes('admin.accounts.upstreamGrouping.disableAll'))
+    expect(disableItem).toBeTruthy()
+    disableItem!.click()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    expect(apiMock.batchSelfOperatedAccounts).not.toHaveBeenCalled()
+
+    apiMock.batchSelfOperatedAccounts.mockResolvedValueOnce({
+      total: 2,
+      success_count: 2,
+      failed_count: 0,
+      success_ids: [9401, 9402],
+      failed_ids: [],
+    })
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.batchSelfOperatedAccounts).toHaveBeenCalledWith({
+      ids: [9401, 9402],
+      action: 'disable',
+      schedulable: undefined,
+    })
+    wrapper.unmount()
+    document.body.innerHTML = ''
   })
 })

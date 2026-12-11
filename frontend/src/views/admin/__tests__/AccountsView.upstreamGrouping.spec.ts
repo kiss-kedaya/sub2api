@@ -130,6 +130,7 @@ const sampleAccounts = [
 ]
 
 const mountView = () => mount(AccountsView, {
+  attachTo: document.body,
   global: {
     stubs: {
       AppLayout: { template: '<div><slot /></div>' },
@@ -166,7 +167,25 @@ const mountView = () => mount(AccountsView, {
       },
       UBadge: { template: '<span><slot /></span>' },
       UIcon: { template: '<i />' },
-      UDropdownMenu: { template: '<div><slot /></div>' },
+      UDropdownMenu: {
+        props: ['items'],
+        template: `
+          <div v-bind="$attrs">
+            <slot />
+            <template v-for="(section, sIdx) in (items || [])" :key="sIdx">
+              <button
+                v-for="(item, iIdx) in (Array.isArray(section) ? section : [section])"
+                :key="sIdx + '-' + iIdx"
+                type="button"
+                :data-test="'dropdown-item-' + item.label"
+                @click="item.onSelect?.()"
+              >
+                {{ item.label }}
+              </button>
+            </template>
+          </div>
+        `
+      },
       UAlert: true,
       UpstreamKindBadge: { props: ['kind'], template: '<span data-test="upstream-kind">{{ kind }}</span>' },
       AccountDetailSlideover: true,
@@ -346,5 +365,63 @@ describe('AccountsView upstream grouping (#942)', () => {
 
     expect(wrapper.get('[data-test="bulk-selected-count"]').text()).toBe('0')
     wrapper.unmount()
+  })
+
+  it('supports confirmed group-level batch disable and schedulable pause actions via adminAPI.accounts.bulkUpdate', async () => {
+    const { adminAPI } = await import('@/api/admin')
+    const bulkUpdateMock = vi.mocked(adminAPI.accounts.bulkUpdate)
+    bulkUpdateMock.mockReset()
+    confirmMock.mockReset()
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-test="account-upstream-group-toggle"]').trigger('click')
+    await flushPromises()
+
+    const firstCard = wrapper.findAll('[data-test="upstream-group-card"]')[0]
+    expect(firstCard.attributes('data-upstream-key')).toBe('relay-a.example.com')
+
+    const clickGroupAction = async (label: string) => {
+      const trigger = firstCard.get('[data-test="upstream-group-batch-trigger"]')
+      await trigger.trigger('keydown', { key: 'Enter' })
+      await flushPromises()
+      const menuItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+        .find((el) => el.textContent?.includes(label))
+      expect(menuItem, `expected menu item "${label}"`).toBeTruthy()
+      menuItem!.click()
+      await flushPromises()
+    }
+
+    // Cancelling confirmation prevents API call
+    confirmMock.mockResolvedValueOnce(false)
+    await clickGroupAction('admin.accounts.upstreamGrouping.disableAll')
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(bulkUpdateMock).not.toHaveBeenCalled()
+
+    // Confirming disable sends bulkUpdate({ status: 'inactive' }) for all IDs in that upstream group
+    confirmMock.mockResolvedValueOnce(true)
+    bulkUpdateMock.mockResolvedValueOnce({
+      success: 2,
+      failed: 0,
+      success_ids: [101, 102],
+      failed_ids: [],
+      results: []
+    })
+    await clickGroupAction('admin.accounts.upstreamGrouping.disableAll')
+    expect(bulkUpdateMock).toHaveBeenCalledWith([101, 102], { status: 'inactive' })
+
+    // Confirming pause scheduling sends bulkUpdate({ schedulable: false })
+    confirmMock.mockResolvedValueOnce(true)
+    bulkUpdateMock.mockResolvedValueOnce({
+      success: 2,
+      failed: 0,
+      success_ids: [101, 102],
+      failed_ids: [],
+      results: []
+    })
+    await clickGroupAction('admin.accounts.upstreamGrouping.disableSchedulableAll')
+    expect(bulkUpdateMock).toHaveBeenCalledWith([101, 102], { schedulable: false })
+    wrapper.unmount()
+    document.body.innerHTML = ''
   })
 })

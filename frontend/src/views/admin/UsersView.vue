@@ -205,8 +205,16 @@
             </div>
           </template>
 
-          <template #cell-username="{ value }">
-            <span class="block max-w-[160px] truncate text-default" :title="value || undefined">{{ value || '-' }}</span>
+          <template #cell-username="{ value, row }">
+            <button
+              type="button"
+              class="inline-flex max-w-[160px] cursor-pointer items-center truncate rounded px-1 py-0.5 text-left text-default transition-colors hover:bg-primary/8 hover:text-primary hover:underline max-md:min-h-9"
+              :title="t('admin.users.viewUsageTip')"
+              :data-testid="`user-usage-link-${row.id}`"
+              @click="handleNavigateToUserUsage(row)"
+            >
+              <span class="truncate">{{ value || '-' }}</span>
+            </button>
           </template>
 
           <template #cell-notes="{ value }">
@@ -298,16 +306,16 @@
 
           <template #cell-balance="{ value, row }">
             <div class="flex items-center gap-1 whitespace-nowrap">
-              <UTooltip :text="t('admin.users.balanceHistoryTip')">
-                <UButton
-                  color="neutral"
-                  variant="link"
-                  size="sm"
-                  class="-mx-2 font-medium tabular-nums text-highlighted"
-                  :label="`$${value.toFixed(2)}`"
-                  @click="handleBalanceHistory(row)"
-                />
-              </UTooltip>
+              <UButton
+                color="neutral"
+                variant="link"
+                size="sm"
+                class="-mx-2 font-medium tabular-nums text-highlighted hover:text-primary max-md:min-h-9"
+                :label="`$${value.toFixed(2)}`"
+                :title="t('admin.users.viewOrdersTip')"
+                :data-testid="`user-orders-link-${row.id}`"
+                @click="handleNavigateToUserOrders(row)"
+              />
               <UButton
                 color="success"
                 variant="soft"
@@ -581,8 +589,10 @@ const idleUsersModalsPrewarm = useIdleModalPrewarm([
   userBalanceModal,
   userAllowedGroupsModal,
 ])
+import { useRouter } from 'vue-router'
 import { useStepUp, isStepUpRequired, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 
+const router = useRouter()
 const appStore = useAppStore()
 // 删号属不可逆敏感操作：后端要求 step-up 二次验证，这里负责弹码并重试一次。
 const stepUp = useStepUp()
@@ -1754,6 +1764,17 @@ const handleWithdraw = (user: AdminUser) => {
 const closeBalanceModal = () => {
   showBalanceModal.value = false
   balanceUser.value = null
+}
+
+const handleNavigateToUserUsage = (user: AdminUser) => {
+  if (!user?.id) return
+  void router?.push({ path: '/admin/usage', query: { user_id: String(user.id) } })
+}
+
+const handleNavigateToUserOrders = (user: AdminUser) => {
+  if (!user?.id) return
+  const search = (user.email || '').trim() || String(user.id)
+  void router?.push({ path: '/admin/orders', query: { search } })
 }
 
 const handleBalanceHistory = (user: AdminUser) => {

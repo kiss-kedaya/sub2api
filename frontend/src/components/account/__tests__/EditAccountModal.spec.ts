@@ -2266,4 +2266,42 @@ describe('EditAccountModal section nav', () => {
     wrapper.unmount()
   })
 
+  it('allows clearing concurrency (#9308) and toggles openai_ignore_default_service_tier_downgrade (#9367) for OpenAI API Key accounts', async () => {
+    const account = buildAccount()
+    account.platform = 'openai'
+    account.type = 'apikey'
+    account.concurrency = 10
+    account.credentials = {
+      ...(account.credentials as Record<string, unknown>),
+      base_url: 'https://codex-relay.example.test/v1'
+    }
+    account.extra = {}
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    await flushPromises()
+
+    // Custom base URL shows the downgrade hint while toggle is off
+    expect(wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-hint"]').exists()).toBe(true)
+
+    const concurrencyInput = wrapper.get<HTMLInputElement>('[data-testid="account-concurrency-input"]')
+    await concurrencyInput.setValue('')
+    expect(concurrencyInput.element.value).toBe('')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).not.toHaveBeenCalled()
+
+    await concurrencyInput.setValue('25')
+    await wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="openai-ignore-default-service-tier-downgrade-hint"]').exists()).toBe(false)
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.concurrency).toBe(25)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai_ignore_default_service_tier_downgrade).toBe(true)
+    wrapper.unmount()
+  })
+
 })

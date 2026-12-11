@@ -683,7 +683,17 @@ onMounted(() => {
   void loadRankingPublicSetting()
 })
 
+const filterByUser = (userId: number) => {
+  if (!Number.isFinite(userId) || userId <= 0) return
+  draftFilters.value.user_id = userId
+  filters.value.user_id = userId
+  activeTab.value = 'usage'
+  pagination.page = 1
+  void loadAll()
+}
+
 defineExpose({
   reload: loadAll,
+  filterByUser,
 })
 </script>

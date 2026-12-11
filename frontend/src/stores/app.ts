@@ -695,6 +695,16 @@ export const useAppStore = defineStore('app', () => {
   }
 
   /**
+   * Trigger a non-blocking background revalidation when running on an injected
+   * window.__APP_CONFIG__ snapshot. Deduplicates against any in-flight request
+   * and respects failure backoff via fetchPublicSettings().
+   */
+  function revalidatePublicSettingsInBackground(): void {
+    if (!publicSettingsNeedsRevalidate.value) return
+    void fetchPublicSettings()
+  }
+
+  /**
    * Clear public settings cache
    */
   function clearPublicSettingsCache(): void {
@@ -826,6 +836,7 @@ export const useAppStore = defineStore('app', () => {
 
     // Public settings actions
     fetchPublicSettings,
+    revalidatePublicSettingsInBackground,
     patchPublicSettings,
     clearPublicSettingsCache,
     initFromInjectedConfig

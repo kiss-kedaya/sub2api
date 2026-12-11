@@ -972,10 +972,12 @@
         <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <UFormField :label="t('admin.accounts.concurrency')">
             <UInput
+              ref="concurrencyInputEl"
               v-model.number="form.concurrency"
+              data-testid="account-concurrency-input"
               type="number"
               min="1"
-              @input="form.concurrency = Math.max(1, form.concurrency || 1)"
+              required
               class="w-full"
             />
           </UFormField>
@@ -2048,6 +2050,30 @@
                 </SettingRow>
               </div>
 
+              <!-- OpenAI API Key 忽略上游 default 档位降级 -->
+              <div v-if="account?.platform === 'openai' && account?.type === 'apikey' && !isSparkShadow">
+                <SettingRow
+                  :label="t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade')"
+                  :hint="t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeDesc')"
+                  :on="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+                >
+                  <template #control>
+                    <Toggle
+                      v-model="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+                      data-testid="openai-ignore-default-service-tier-downgrade-toggle"
+                    />
+                  </template>
+                  <template v-if="showOpenAIIgnoreDefaultServiceTierDowngradeHint" #status>
+                    <p
+                      class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning"
+                      data-testid="openai-ignore-default-service-tier-downgrade-hint"
+                    >
+                      {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeCustomBaseUrlHint') }}
+                    </p>
+                  </template>
+                </SettingRow>
+              </div>
+
               <!-- OpenAI 订阅档位手动覆盖（Plus/Pro/Free），仅 OAuth 非影子账号 -->
               <div v-if="formCaps.allowAdminOAuthQuotas && account?.platform === 'openai' && account?.type === 'oauth' && !isSparkShadow">
                 <SettingRow
@@ -2594,6 +2620,11 @@ import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
 import { allSelectedGroupsEnableLongContextPricing } from '@/components/account/longContextBilling'
+import { ensureSubmittableAccountConcurrency, type ConcurrencyInputLike } from '@/components/account/accountConcurrency'
+import {
+  OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY,
+  isCustomOpenAIBaseUrl
+} from '@/components/account/openaiServiceTierBilling'
 import { VERTEX_LOCATION_OPTIONS } from '@/constants/account'
 import {
   OPENAI_WS_MODE_CTX_POOL,
@@ -3320,6 +3351,15 @@ const openaiPassthroughEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
+const showOpenAIIgnoreDefaultServiceTierDowngradeHint = computed(
+  () =>
+    props.account?.platform === 'openai' &&
+    props.account?.type === 'apikey' &&
+    !openAIIgnoreDefaultServiceTierDowngradeEnabled.value &&
+    isCustomOpenAIBaseUrl(editBaseUrl.value)
+)
+const concurrencyInputEl = ref<ConcurrencyInputLike>(null)
 // OpenAI 订阅档位（Plus / Pro 20x / Pro 5x / Business Standard / Business Premium / Free）手动覆盖值,
 // 存于 credentials.plan_type;'' 表示清空/自动识别
 const editPlanType = ref<string>('')
@@ -3961,6 +4001,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   openaiPassthroughEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   editPlanType.value = ''
   openAICompactMode.value = 'auto'
   openAIResponsesMode.value = 'auto'
@@ -3981,6 +4022,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       newAccount.type === 'oauth' && extra?.openai_responses_flatten_namespaces === true
     const longContextBillingValue = extra?.openai_long_context_billing_enabled
     openAILongContextBillingEnabled.value = longContextBillingValue === true
+    openAIIgnoreDefaultServiceTierDowngradeEnabled.value =
+      newAccount.type === 'apikey' &&
+      extra?.[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] === true
     // plan_type 手动覆盖仅 OAuth 有实际调度语义(IsOpenAIChatGPTSubscription 要求 oauth),故只对 oauth 回填
     editPlanType.value = newAccount.type === 'oauth'
       ? readPlanType(newAccount.credentials as Record<string, unknown> | undefined)
@@ -4929,6 +4973,8 @@ const handleSubmit = async () => {
 		}
 	}
 
+  if (!ensureSubmittableAccountConcurrency(form.concurrency, concurrencyInputEl.value)) return
+
   const updatePayload: Record<string, unknown> = { ...form }
   try {
     // 后端期望 proxy_id: 0 表示清除代理，而不是 null
@@ -5519,6 +5565,11 @@ const handleSubmit = async () => {
           newExtra.images_url_to_b64_json = true
         } else {
           delete newExtra.images_url_to_b64_json
+        }
+        if (openAIIgnoreDefaultServiceTierDowngradeEnabled.value) {
+          newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
+        } else {
+          delete newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
         }
 		}
 		if (autoPause5hThreshold.value != null && autoPause5hThreshold.value > 0) {

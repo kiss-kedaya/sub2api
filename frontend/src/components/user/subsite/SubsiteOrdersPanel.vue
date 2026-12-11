@@ -933,8 +933,19 @@ async function handleRefundRequestSubmit() {
   }
 }
 
+function filterBySearch(search: string) {
+  const trimmed = search.trim()
+  query.search = trimmed
+  query.status = ''
+  query.payment_type = ''
+  query.page = 1
+  orderTableRef.value?.setSearchQuery?.(trimmed)
+  void loadOrders()
+}
+
 defineExpose({
   ensureLoaded,
   refresh,
+  filterBySearch,
 })
 </script>
