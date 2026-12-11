@@ -13,6 +13,31 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] || ch)
 }
 
+function findClosingBoldOutsideCode(src: string): number {
+  let i = 2
+  while (i < src.length) {
+    const ch = src[i]
+    if (ch === '\n') return -1
+    if (ch === '`') {
+      let ticks = 0
+      while (i + ticks < src.length && src[i + ticks] === '`') ticks++
+      const closeIdx = src.indexOf('`'.repeat(ticks), i + ticks)
+      if (closeIdx === -1) return -1
+      i = closeIdx + ticks
+      continue
+    }
+    if (ch === '*' && src[i + 1] === '*') {
+      if (i > 2 && !/\s/.test(src[i - 1])) {
+        return i
+      }
+      i += 2
+      continue
+    }
+    i++
+  }
+  return -1
+}
+
 // CommonMark flanking rules reject `**「中文」**` when adjacent to CJK letters
 // without intervening ASCII spaces (e.g. `绑定在**「混合号池」**分组`).
 // Adding a fallback inline extension handles those CJK-punctuation-bounded bold
@@ -24,9 +49,15 @@ const cjkPunctuationBoldExtension: TokenizerAndRendererExtension = {
     return src.indexOf('**')
   },
   tokenizer(src: string) {
-    const match = /^\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/.exec(src)
-    if (!match) return undefined
-    const inner = match[1]
+    if (!src.startsWith('**') || src.length < 5 || /\s|\*/.test(src[2])) {
+      return undefined
+    }
+    const closeIdx = findClosingBoldOutsideCode(src)
+    if (closeIdx === -1) return undefined
+    const inner = src.slice(2, closeIdx)
+    if (!inner || /\s/.test(inner[0]) || /\s/.test(inner[inner.length - 1])) {
+      return undefined
+    }
     // Only take over when inner starts or ends with CJK/fullwidth punctuation
     // where CommonMark's flanking rule would otherwise leave literal `**`.
     if (!/^[「『（【《“‘《〈〔]|[\u3000-\u303f\uff00-\uffef」』）】》”’〉〕]$/.test(inner)) {
@@ -34,7 +65,7 @@ const cjkPunctuationBoldExtension: TokenizerAndRendererExtension = {
     }
     return {
       type: 'cjkBold',
-      raw: match[0],
+      raw: src.slice(0, closeIdx + 2),
       text: inner,
       tokens: this.lexer.inlineTokens(inner),
     }
@@ -103,7 +134,8 @@ export function renderTicketMarkdown(content: string): string {
 export function stripTicketMarkdownPreview(content: string): string {
   if (!content) return ''
   return content
-    .replace(/```[\w-]*\s*/g, ' ')
+    .replace(/```([^`\r\n]+)```/g, '$1')
+    .replace(/(^|\r?\n)\s*```[\w-]*\r?\n/g, '$1 ')
     .replace(/```/g, ' ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -112,6 +144,8 @@ export function stripTicketMarkdownPreview(content: string): string {
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/(\*\*|__|~~)(.*?)\1/g, '$2')
     .replace(/`([^`]+)`/g, '$1')
+    .replace(/(^|[\s\u4e00-\u9fff])(?:\*\*|~~)(?=[^\s*])/g, '$1')
+    .replace(/(?<=[^\s*])(?:\*\*|~~)(?=$|[\s\u3000-\u303f\uff00-\uffef])/g, '')
     .replace(/\s+/g, ' ')
     .trim()
 }

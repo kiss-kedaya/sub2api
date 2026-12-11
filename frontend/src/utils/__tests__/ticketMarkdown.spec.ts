@@ -52,9 +52,23 @@ describe('ticketMarkdown', () => {
     expect(html).toContain('<pre><code>**「代码块」**\n</code></pre>')
   })
 
-  it('strips Markdown markers for single-line inbox previews', () => {
+  it('does not close CJK bold inside inline code spans', () => {
+    const withStars = renderTicketMarkdown('表达式**「`2**3`」**结果')
+    expect(withStars).toContain('<strong>「<code>2**3</code>」</strong>')
+    const control = renderTicketMarkdown('表达式**「`23`」**结果')
+    expect(control).toContain('<strong>「<code>23</code>」</strong>')
+  })
+
+  it('strips Markdown markers for single-line inbox previews, preserving inline triple-backtick codes and truncated delimiters', () => {
     expect(stripTicketMarkdownPreview('**14:16 原因**：切至 `Claude` [文档](https://example.test)\n- 明细')).toBe(
       '14:16 原因：切至 Claude 文档 明细',
     )
+    expect(stripTicketMarkdownPreview('```ECONNRESET```')).toBe('ECONNRESET')
+    expect(stripTicketMarkdownPreview('```json\n{"error":"timeout"}\n```')).toBe('{"error":"timeout"}')
+    const truncated = '**' + '排查日志说明'.repeat(33)
+    expect(truncated.length).toBe(200)
+    const cleaned = stripTicketMarkdownPreview(truncated)
+    expect(cleaned).not.toContain('**')
+    expect(cleaned.startsWith('排查日志说明')).toBe(true)
   })
 })
