@@ -107,7 +107,7 @@
               size="sm"
               icon="i-lucide-download"
               class="min-h-10 sm:min-h-0"
-              :loading="downloadingId === job.id"
+              :loading="isDownloading(job.id)"
               :label="t('usage.exportTasks.download')"
               :data-testid="`usage-export-task-download-${job.id}`"
               @click="$emit('download', job)"
@@ -142,11 +142,12 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { UsageExportJob, UsageExportStatus } from '@/api/usage'
 
-defineProps<{
+const props = defineProps<{
   show: boolean
   jobs: UsageExportJob[]
   loading: boolean
   downloadingId?: number | null
+  downloadingIds?: number[]
   cancelingId?: number | null
 }>()
 
@@ -158,6 +159,11 @@ defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const isDownloading = (jobId: number): boolean => {
+  if (props.downloadingIds?.includes(jobId)) return true
+  return props.downloadingId === jobId
+}
 
 const statusColor = (status: UsageExportStatus): 'neutral' | 'primary' | 'success' | 'error' | 'warning' => {
   switch (status) {

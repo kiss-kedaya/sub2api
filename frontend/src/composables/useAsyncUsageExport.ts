@@ -63,7 +63,8 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
   const modalOpen = ref(false)
   const creating = ref(false)
   const loadingJobs = ref(false)
-  const downloadingId = ref<number | null>(null)
+  const downloadingIds = ref<number[]>([])
+  const downloadingId = computed<number | null>(() => downloadingIds.value[0] ?? null)
   const cancelingId = ref<number | null>(null)
 
   const activeJobs = computed(() =>
@@ -74,6 +75,8 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
 
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let unmounted = false
+  let stateVersion = 0
+  let inFlightListCount = 0
 
   const stopPolling = () => {
     if (pollTimer !== null) {
@@ -91,20 +94,20 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
     }, POLL_INTERVAL_MS)
   }
 
-  const triggerDownload = async (job: UsageExportJob): Promise<void> => {
-    if (downloadingId.value === job.id) return
-    downloadingId.value = job.id
+  const triggerDownload = async (job: UsageExportJob): Promise<boolean> => {
+    if (downloadingIds.value.includes(job.id)) return false
+    downloadingIds.value = [...downloadingIds.value, job.id]
     try {
       const blob = await adapter.downloadJob(job.id)
       const fallbackName = `usage_export_${job.id}.${job.format}`
       triggerBlobDownload(blob, job.file_name || fallbackName)
+      return true
     } catch (err) {
       console.error('Failed to download usage export:', err)
       adapter.onNotify?.error(adapter.t('usage.exportTasks.downloadFailed'))
+      return false
     } finally {
-      if (downloadingId.value === job.id) {
-        downloadingId.value = null
-      }
+      downloadingIds.value = downloadingIds.value.filter((id) => id !== job.id)
     }
   }
 
@@ -118,12 +121,14 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
       if (job.status === 'completed') {
         pending.delete(job.id)
         changed = true
-        adapter.onNotify?.success(
-          job.truncated
-            ? adapter.t('usage.exportTasks.completedTruncated', { count: job.processed_rows })
-            : adapter.t('usage.exportTasks.completedReady', { count: job.processed_rows })
-        )
-        void triggerDownload(job)
+        void triggerDownload(job).then((ok) => {
+          if (!ok || unmounted) return
+          adapter.onNotify?.success(
+            job.truncated
+              ? adapter.t('usage.exportTasks.completedTruncated', { count: job.processed_rows })
+              : adapter.t('usage.exportTasks.completedReady', { count: job.processed_rows })
+          )
+        })
       } else if (job.status === 'failed' || job.status === 'canceled' || job.status === 'expired') {
         pending.delete(job.id)
         changed = true
@@ -141,9 +146,11 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
     if (!silent) {
       loadingJobs.value = true
     }
+    const reqVersion = ++stateVersion
+    inFlightListCount++
     try {
       const list = await adapter.listJobs(20)
-      if (unmounted) return
+      if (unmounted || reqVersion !== stateVersion) return
       const normalized = Array.isArray(list) ? list : []
       jobs.value = normalized
       reconcileCompletedAutoDownloads(normalized)
@@ -152,7 +159,11 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
       if (!silent) {
         console.error('Failed to list usage export jobs:', err)
       }
+      if (!unmounted && activeCount.value > 0) {
+        schedulePoll()
+      }
     } finally {
+      inFlightListCount = Math.max(0, inFlightListCount - 1)
       if (!silent) {
         loadingJobs.value = false
       }
@@ -164,18 +175,29 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
     creating.value = true
     try {
       const created = await adapter.createJob(payload)
-      if (unmounted) return created
-      // Track so completion auto-downloads even if the user refreshes mid-export.
+      // Persist pending auto-download ID even if the view unmounts while the
+      // create request is in flight, so the next mounted view auto-downloads it.
       const pending = readPendingAutoDownloadIDs(adapter.scopeKey)
       pending.add(created.id)
       writePendingAutoDownloadIDs(adapter.scopeKey, pending)
 
+      if (unmounted) return created
+
+      // Invalidate any earlier in-flight listJobs so a stale empty response
+      // cannot overwrite the newly created job and stop polling.
+      const hadInFlightList = inFlightListCount > 0
+      stateVersion++
       jobs.value = [created, ...jobs.value.filter((j) => j.id !== created.id)].slice(0, 20)
       modalOpen.value = true
       adapter.onNotify?.info(adapter.t('usage.exportTasks.submittedHint'))
-      schedulePoll()
+      if (hadInFlightList) {
+        void refreshJobs(true)
+      } else {
+        schedulePoll()
+      }
       return created
     } catch (err: unknown) {
+      if (unmounted) return null
       const message =
         typeof (err as { message?: unknown })?.message === 'string' &&
         (err as { message: string }).message.trim() !== ''
@@ -193,16 +215,25 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
     cancelingId.value = job.id
     try {
       const updated = await adapter.cancelJob(job.id)
-      jobs.value = jobs.value.map((j) => (j.id === updated.id ? updated : j))
       const pending = readPendingAutoDownloadIDs(adapter.scopeKey)
       if (pending.delete(updated.id)) {
         writePendingAutoDownloadIDs(adapter.scopeKey, pending)
       }
+      if (unmounted) return
+      const hadInFlightList = inFlightListCount > 0
+      stateVersion++
+      jobs.value = jobs.value.map((j) => (j.id === updated.id ? updated : j))
       adapter.onNotify?.info(adapter.t('usage.exportCancelled'))
-      schedulePoll()
+      if (hadInFlightList) {
+        void refreshJobs(true)
+      } else {
+        schedulePoll()
+      }
     } catch (err) {
       console.error('Failed to cancel usage export job:', err)
-      adapter.onNotify?.error(adapter.t('usage.exportTasks.cancelFailed'))
+      if (!unmounted) {
+        adapter.onNotify?.error(adapter.t('usage.exportTasks.cancelFailed'))
+      }
     } finally {
       if (cancelingId.value === job.id) {
         cancelingId.value = null
@@ -230,6 +261,7 @@ export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAda
     creating,
     loadingJobs,
     downloadingId,
+    downloadingIds,
     cancelingId,
     activeCount,
     hasJobs,

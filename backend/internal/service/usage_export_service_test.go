@@ -16,10 +16,12 @@ import (
 )
 
 type memoryUsageExportRepo struct {
-	mu     sync.Mutex
-	nextID int64
-	jobs   map[int64]*UsageExportJob
-	files  map[int64]*UsageExportJobFile
+	mu               sync.Mutex
+	nextID           int64
+	jobs             map[int64]*UsageExportJob
+	files            map[int64]*UsageExportJobFile
+	heartbeatTouches int
+	fileLoadCount    int
 }
 
 func newMemoryUsageExportRepo() *memoryUsageExportRepo {
@@ -52,14 +54,27 @@ func (r *memoryUsageExportRepo) CreateJobWithActiveCap(_ context.Context, job *U
 	return nil
 }
 
-func (r *memoryUsageExportRepo) ListJobsByActor(_ context.Context, scope string, actorUserID int64, limit int) ([]UsageExportJob, error) {
+func (r *memoryUsageExportRepo) ListJobsByActor(_ context.Context, scope string, actorUserID int64, limit int, excludeTeamJobs bool) ([]UsageExportJob, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []UsageExportJob
-	for id := r.nextID; id >= 1 && len(out) < limit; id-- {
-		if j, ok := r.jobs[id]; ok && j.Scope == scope && j.ActorUserID == actorUserID {
-			out = append(out, *j)
+	var active, terminal []UsageExportJob
+	for id := r.nextID; id >= 1; id-- {
+		j, ok := r.jobs[id]
+		if !ok || j.Scope != scope || j.ActorUserID != actorUserID {
+			continue
 		}
+		if excludeTeamJobs && j.Filters.TeamID != nil && *j.Filters.TeamID > 0 {
+			continue
+		}
+		if j.Status == UsageExportStatusPending || j.Status == UsageExportStatusRunning {
+			active = append(active, *j)
+		} else {
+			terminal = append(terminal, *j)
+		}
+	}
+	out := append(active, terminal...)
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }
@@ -82,6 +97,13 @@ func (r *memoryUsageExportRepo) GetJobFileForActor(ctx context.Context, id int64
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if j.Status == UsageExportStatusExpired || (j.ExpiresAt != nil && !j.ExpiresAt.After(time.Now())) {
+		return nil, ErrUsageExportExpired
+	}
+	if j.Status != UsageExportStatusCompleted {
+		return &UsageExportJobFile{Job: *j}, nil
+	}
+	r.fileLoadCount++
 	f, ok := r.files[id]
 	if !ok {
 		return &UsageExportJobFile{Job: *j}, nil
@@ -142,6 +164,20 @@ func (r *memoryUsageExportRepo) UpdateJobProgress(_ context.Context, id int64, p
 	j.ProcessedRows = processedRows
 	j.HeartbeatAt = &now
 	j.UpdatedAt = now
+	return true, nil
+}
+
+func (r *memoryUsageExportRepo) TouchJobHeartbeat(_ context.Context, id int64, workerID string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	j, ok := r.jobs[id]
+	if !ok || j.Status != UsageExportStatusRunning || j.WorkerID != workerID {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	j.HeartbeatAt = &now
+	j.UpdatedAt = now
+	r.heartbeatTouches++
 	return true, nil
 }
 
@@ -216,12 +252,22 @@ func (r *memoryUsageExportRepo) ExpireCompletedJobs(_ context.Context, now time.
 }
 
 type stubUsageExportReader struct {
-	pages   [][]UsageLog
-	calls   int
-	lastFlt usagestats.UsageLogFilters
+	pages      [][]UsageLog
+	calls      int
+	lastFlt    usagestats.UsageLogFilters
+	lastParams pagination.PaginationParams
+	delay      time.Duration
 }
 
-func (s *stubUsageExportReader) ListWithFilters(_ context.Context, _ pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]UsageLog, *pagination.PaginationResult, error) {
+func (s *stubUsageExportReader) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]UsageLog, *pagination.PaginationResult, error) {
+	if s.delay > 0 {
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	s.lastParams = params
 	s.lastFlt = filters
 	idx := s.calls
 	s.calls++
@@ -234,15 +280,44 @@ func (s *stubUsageExportReader) ListWithFilters(_ context.Context, _ pagination.
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
 		createdAt := last.CreatedAt
-		nextCursor = usagestats.EncodeUsageLogCursor(usagestats.UsageLogCursor{
-			SortBy:    "created_at",
-			SortOrder: "desc",
-			CreatedAt: &createdAt,
+		sortBy := params.SortBy
+		if sortBy == "" {
+			sortBy = "created_at"
+		}
+		sortOrder := params.SortOrder
+		if sortOrder == "" {
+			sortOrder = "desc"
+		}
+		cur := usagestats.UsageLogCursor{
+			SortBy:    sortBy,
+			SortOrder: sortOrder,
 			ID:        last.ID,
 			MaxID:     last.ID,
-		})
+		}
+		switch sortBy {
+		case "created_at":
+			cur.CreatedAt = &createdAt
+		case "model":
+			m := last.Model
+			cur.Model = &m
+		}
+		nextCursor = usagestats.EncodeUsageLogCursor(cur)
 	}
 	return rows, &pagination.PaginationResult{HasMore: hasMore, NextCursor: nextCursor}, nil
+}
+
+type stubUsageExportTeamAuth struct {
+	mu      sync.Mutex
+	onlyUID *int64
+	err     error
+	callCnt int
+}
+
+func (a *stubUsageExportTeamAuth) ResolveTeamUsageScope(_ context.Context, _, _ int64) (*int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.callCnt++
+	return a.onlyUID, a.err
 }
 
 func TestUsageExportService_UserCSVAndAdminXLSXEndToEnd(t *testing.T) {
@@ -412,4 +487,146 @@ func TestUsageExportService_ActiveJobCapAndCancel(t *testing.T) {
 		Scope: UsageExportScopeUser, ActorUserID: 7, Format: UsageExportFormatCSV,
 	})
 	require.NoError(t, err)
+}
+
+func TestUsageExportService_WorkersDisabledDoesNotClaimOnCreate(t *testing.T) {
+	repo := newMemoryUsageExportRepo()
+	reader := &stubUsageExportReader{
+		pages: [][]UsageLog{{{ID: 1, UserID: 10, Model: "gpt-6.2-sol", CreatedAt: time.Now().UTC()}}},
+	}
+	// Do NOT call Start() — simulates a replica with SUB2API_DISABLE_BACKGROUND_JOBS=true.
+	svc := NewUsageExportServiceWithReader(repo, reader, nil)
+	defer svc.Stop()
+
+	job, err := svc.CreateJob(context.Background(), CreateUsageExportJobInput{
+		Scope: UsageExportScopeUser, ActorUserID: 10, Format: UsageExportFormatCSV,
+	})
+	require.NoError(t, err)
+	time.Sleep(40 * time.Millisecond)
+
+	stored, err := repo.GetJobByIDForActor(context.Background(), job.ID, UsageExportScopeUser, 10)
+	require.NoError(t, err)
+	require.Equal(t, UsageExportStatusPending, stored.Status, "worker-disabled replica must leave job pending for primary")
+	require.Equal(t, 0, reader.calls)
+}
+
+func TestUsageExportService_TeamPermissionRevalidationBeforeProcessAndDownload(t *testing.T) {
+	repo := newMemoryUsageExportRepo()
+	teamID := int64(77)
+	ts := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	reader := &stubUsageExportReader{
+		pages: [][]UsageLog{
+			{{ID: 10, UserID: 88, Model: "gpt-6.2-sol", CreatedAt: ts}},
+		},
+	}
+	teamAuth := &stubUsageExportTeamAuth{onlyUID: nil} // initially team owner/admin
+	svc := NewUsageExportServiceWithReader(repo, reader, nil)
+	svc.SetTeamAuthorizer(teamAuth)
+	defer svc.Stop()
+
+	// 1. Admin creates team-wide export (UserID=0, TeamID=77) and it completes while authorized.
+	job1, err := svc.CreateJob(context.Background(), CreateUsageExportJobInput{
+		Scope:       UsageExportScopeUser,
+		ActorUserID: 42,
+		Format:      UsageExportFormatCSV,
+		Filters:     UsageExportFilters{TeamID: &teamID, UserID: 0},
+	})
+	require.NoError(t, err)
+	processed, err := svc.ProcessNextPendingForTest(context.Background())
+	require.NoError(t, err)
+	require.True(t, processed)
+
+	// Still admin → download succeeds.
+	file, err := svc.GetDownloadFile(context.Background(), job1.ID, UsageExportScopeUser, 42)
+	require.NoError(t, err)
+	require.NotEmpty(t, file.Data)
+	loadsBeforeDemote := repo.fileLoadCount
+
+	// Demote actor 42 to regular member (onlyUID=&42) → download of team-wide file must be rejected WITHOUT loading payload.
+	uid42 := int64(42)
+	teamAuth.mu.Lock()
+	teamAuth.onlyUID = &uid42
+	teamAuth.mu.Unlock()
+	_, err = svc.GetDownloadFile(context.Background(), job1.ID, UsageExportScopeUser, 42)
+	require.ErrorIs(t, err, ErrUsageExportTeamAccessRevoked)
+	require.Equal(t, loadsBeforeDemote, repo.fileLoadCount, "revoked team export must not load file payload")
+
+	// 2. Queued team-wide export processed AFTER demotion must fail without reading/publishing file.
+	reader.calls = 0
+	job2, err := svc.CreateJob(context.Background(), CreateUsageExportJobInput{
+		Scope:       UsageExportScopeUser,
+		ActorUserID: 42,
+		Format:      UsageExportFormatCSV,
+		Filters:     UsageExportFilters{TeamID: &teamID, UserID: 0},
+	})
+	require.NoError(t, err)
+	processed, err = svc.ProcessNextPendingForTest(context.Background())
+	require.NoError(t, err)
+	require.True(t, processed)
+	require.Equal(t, 0, reader.calls, "worker must abort before querying usage logs after demotion")
+	j2, err := repo.GetJobByIDForActor(context.Background(), job2.ID, UsageExportScopeUser, 42)
+	require.NoError(t, err)
+	require.Equal(t, UsageExportStatusFailed, j2.Status)
+
+	// 3. Regular member's own-rows team export (UserID==ActorUserID) still works while active member,
+	//    and fails once removed from team.
+	reader.calls = 0
+	job3, err := svc.CreateJob(context.Background(), CreateUsageExportJobInput{
+		Scope:       UsageExportScopeUser,
+		ActorUserID: 42,
+		Format:      UsageExportFormatCSV,
+		Filters:     UsageExportFilters{TeamID: &teamID, UserID: 42},
+	})
+	require.NoError(t, err)
+	processed, err = svc.ProcessNextPendingForTest(context.Background())
+	require.NoError(t, err)
+	require.True(t, processed)
+	_, err = svc.GetDownloadFile(context.Background(), job3.ID, UsageExportScopeUser, 42)
+	require.NoError(t, err)
+
+	teamAuth.mu.Lock()
+	teamAuth.err = ErrTeamNotMember
+	teamAuth.mu.Unlock()
+	_, err = svc.GetDownloadFile(context.Background(), job3.ID, UsageExportScopeUser, 42)
+	require.ErrorIs(t, err, ErrTeamNotMember)
+}
+
+func TestUsageExportService_IndependentHeartbeatAndSortOrder(t *testing.T) {
+	repo := newMemoryUsageExportRepo()
+	ts1 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	ts2 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	reader := &stubUsageExportReader{
+		delay: 65 * time.Millisecond,
+		pages: [][]UsageLog{
+			{{ID: 1, UserID: 5, Model: "gpt-6.2-sol", CreatedAt: ts1}},
+			{{ID: 2, UserID: 5, Model: "claude-opus-5-5", CreatedAt: ts2}},
+		},
+	}
+	svc := NewUsageExportServiceWithReader(repo, reader, nil)
+	svc.heartbeatInterval = 20 * time.Millisecond
+	defer svc.Stop()
+
+	job, err := svc.CreateJob(context.Background(), CreateUsageExportJobInput{
+		Scope:       UsageExportScopeUser,
+		ActorUserID: 5,
+		Format:      UsageExportFormatCSV,
+		Filters:     UsageExportFilters{UserID: 5, SortBy: "created_at", SortOrder: "asc"},
+	})
+	require.NoError(t, err)
+
+	processed, err := svc.ProcessNextPendingForTest(context.Background())
+	require.NoError(t, err)
+	require.True(t, processed)
+	require.Equal(t, "created_at", reader.lastParams.SortBy)
+	require.Equal(t, "asc", reader.lastParams.SortOrder)
+
+	repo.mu.Lock()
+	touches := repo.heartbeatTouches
+	repo.mu.Unlock()
+	require.GreaterOrEqual(t, touches, 2, "background heartbeat must renew independently during slow page queries")
+
+	stored, err := repo.GetJobByIDForActor(context.Background(), job.ID, UsageExportScopeUser, 5)
+	require.NoError(t, err)
+	require.Equal(t, UsageExportStatusCompleted, stored.Status)
+	require.Equal(t, int64(2), stored.ProcessedRows)
 }

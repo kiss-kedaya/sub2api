@@ -18,10 +18,11 @@ import (
 func TestCSVWriter_UTF8BOMFormulaNeutralizationAndGzip(t *testing.T) {
 	w, err := NewWriter("csv", 1<<20)
 	require.NoError(t, err)
-	require.NoError(t, w.WriteHeader([]string{"时间", "模型", "费用"}))
+	require.NoError(t, w.WriteHeader([]string{"时间", "模型", "倍率", "费用"}))
 	require.NoError(t, w.WriteRow([]Cell{
 		TextCell("2026-12-11T17:00:00Z"),
 		TextCell("=SUM(A1:A2)"),
+		FloatCell(1.23456, StyleDefault, -1),
 		FloatCell(0.01234567, StyleFixed8, 8),
 	}))
 	out, err := w.Close()
@@ -41,8 +42,8 @@ func TestCSVWriter_UTF8BOMFormulaNeutralizationAndGzip(t *testing.T) {
 	records, err := csv.NewReader(bytes.NewReader(raw[3:])).ReadAll()
 	require.NoError(t, err)
 	require.Len(t, records, 2)
-	require.Equal(t, []string{"时间", "模型", "费用"}, records[0])
-	require.Equal(t, []string{"2026-12-11T17:00:00Z", "'=SUM(A1:A2)", "0.01234567"}, records[1])
+	require.Equal(t, []string{"时间", "模型", "倍率", "费用"}, records[0])
+	require.Equal(t, []string{"2026-12-11T17:00:00Z", "'=SUM(A1:A2)", "1.23456", "0.01234567"}, records[1])
 }
 
 func TestXLSXWriter_ValidOOXMLNumbersChineseAndControlCharStrip(t *testing.T) {
@@ -91,7 +92,9 @@ func TestXLSXWriter_ValidOOXMLNumbersChineseAndControlCharStrip(t *testing.T) {
 
 	sheet := files["xl/worksheets/sheet1.xml"]
 	require.Contains(t, sheet, `<c r="A1" s="3" t="inlineStr"><is><t xml:space="preserve">时间</t></is></c>`)
-	require.Contains(t, sheet, `&apos;+cmd&amp;&lt;test&gt;`)
+	// inlineStr preserves literal text without adding a leading apostrophe.
+	require.Contains(t, sheet, `<t xml:space="preserve">+cmd&amp;&lt;test&gt;</t>`)
+	require.NotContains(t, sheet, `&apos;+cmd`)
 	require.NotContains(t, sheet, "\x00")
 	require.NotContains(t, sheet, "\x07")
 	require.Contains(t, sheet, `<c r="C2"><v>12345</v></c>`)
@@ -124,6 +127,35 @@ func TestWriter_EnforcesMaxBytes(t *testing.T) {
 				_, hitErr = w.Close()
 			}
 			require.ErrorIs(t, hitErr, ErrOutputLimitExceeded)
+		})
+	}
+}
+
+func TestWriter_EnforcesMaxBytesAtClose(t *testing.T) {
+	// Measure final archive size for a 1-row workbook/CSV, then configure a limit
+	// that lets WriteHeader/WriteRow succeed (buffered) while Close crosses the cap.
+	for _, format := range []string{"csv", "xlsx"} {
+		t.Run(format, func(t *testing.T) {
+			probe, err := NewWriter(format, 1<<20)
+			require.NoError(t, err)
+			require.NoError(t, probe.WriteHeader([]string{"col1", "col2"}))
+			require.NoError(t, probe.WriteRow([]Cell{TextCell("alpha-row"), TextCell("beta-row")}))
+			beforeClose := probe.CurrentSize()
+			out, err := probe.Close()
+			require.NoError(t, err)
+			finalSize := int64(len(out.Data))
+			require.Greater(t, finalSize, beforeClose, "finalization must flush buffered archive bytes")
+
+			tightLimit := finalSize - 1
+			if tightLimit < beforeClose {
+				tightLimit = beforeClose
+			}
+			w, err := NewWriter(format, tightLimit)
+			require.NoError(t, err)
+			require.NoError(t, w.WriteHeader([]string{"col1", "col2"}))
+			require.NoError(t, w.WriteRow([]Cell{TextCell("alpha-row"), TextCell("beta-row")}))
+			_, closeErr := w.Close()
+			require.ErrorIs(t, closeErr, ErrOutputLimitExceeded)
 		})
 	}
 }

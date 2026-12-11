@@ -38,6 +38,7 @@ const (
 
 	usageExportWorkerName           = "usage_export_worker"
 	usageExportWorkerInterval       = 3 * time.Second
+	usageExportHeartbeatInterval    = 30 * time.Second
 	usageExportExpirySweepInterval  = 10 * time.Minute
 	usageExportStaleHeartbeatCutoff = 3 * time.Minute
 	usageExportFileTTL              = 24 * time.Hour
@@ -55,13 +56,15 @@ const (
 )
 
 var (
-	ErrUsageExportNotFound           = infraerrors.NotFound("USAGE_EXPORT_NOT_FOUND", "export job not found")
-	ErrUsageExportTaskLimitReached   = infraerrors.Conflict("USAGE_EXPORT_LIMIT_REACHED", "too many export jobs in progress; wait for an existing export to finish or cancel it first")
-	ErrUsageExportInvalidFormat      = infraerrors.BadRequest("USAGE_EXPORT_INVALID_FORMAT", "format must be csv or xlsx")
-	ErrUsageExportNotReady           = infraerrors.Conflict("USAGE_EXPORT_NOT_READY", "export file is not ready for download")
-	ErrUsageExportExpired            = infraerrors.NotFound("USAGE_EXPORT_EXPIRED", "export file has expired; please create a new export")
-	ErrUsageExportCancelNotAllowed   = infraerrors.Conflict("USAGE_EXPORT_CANCEL_NOT_ALLOWED", "only pending or running export jobs can be canceled")
-	ErrUsageExportServiceUnavailable = infraerrors.ServiceUnavailable("USAGE_EXPORT_UNAVAILABLE", "usage export service is temporarily unavailable")
+	ErrUsageExportNotFound                 = infraerrors.NotFound("USAGE_EXPORT_NOT_FOUND", "export job not found")
+	ErrUsageExportTaskLimitReached         = infraerrors.Conflict("USAGE_EXPORT_LIMIT_REACHED", "too many export jobs in progress; wait for an existing export to finish or cancel it first")
+	ErrUsageExportInvalidFormat            = infraerrors.BadRequest("USAGE_EXPORT_INVALID_FORMAT", "format must be csv or xlsx")
+	ErrUsageExportNotReady                 = infraerrors.Conflict("USAGE_EXPORT_NOT_READY", "export file is not ready for download")
+	ErrUsageExportExpired                  = infraerrors.NotFound("USAGE_EXPORT_EXPIRED", "export file has expired; please create a new export")
+	ErrUsageExportCancelNotAllowed         = infraerrors.Conflict("USAGE_EXPORT_CANCEL_NOT_ALLOWED", "only pending or running export jobs can be canceled")
+	ErrUsageExportServiceUnavailable       = infraerrors.ServiceUnavailable("USAGE_EXPORT_UNAVAILABLE", "usage export service is temporarily unavailable")
+	ErrUsageExportPersonalAPIKeyTeamForbid = infraerrors.Forbidden("PERSONAL_API_KEY_FORBIDDEN", "Personal API key cannot access team usage")
+	ErrUsageExportTeamAccessRevoked        = infraerrors.Forbidden("TEAM_EXPORT_ACCESS_REVOKED", "team permission changed; no longer authorized to access this team export")
 )
 
 // UsageExportFilters is the JSON-persisted filter snapshot for an async export job.
@@ -86,6 +89,8 @@ type UsageExportFilters struct {
 	StartDateLabel                 string     `json:"start_date_label,omitempty"`
 	EndDateLabel                   string     `json:"end_date_label,omitempty"`
 	Timezone                       string     `json:"timezone,omitempty"`
+	SortBy                         string     `json:"sort_by,omitempty"`
+	SortOrder                      string     `json:"sort_order,omitempty"`
 }
 
 func (f UsageExportFilters) toUsageLogFilters(scope string) usagestats.UsageLogFilters {
@@ -165,15 +170,26 @@ type CreateUsageExportJobInput struct {
 	Filters     UsageExportFilters
 }
 
+// UsageExportAccessOptions specifies caller credential restrictions on export reads/mutations.
+type UsageExportAccessOptions struct {
+	ForbidTeamJobs bool
+}
+
+// UsageExportTeamAuthorizer revalidates live team membership/role for team-scoped exports.
+type UsageExportTeamAuthorizer interface {
+	ResolveTeamUsageScope(ctx context.Context, teamID, callerUserID int64) (*int64, error)
+}
+
 // UsageExportRepository persists async usage export jobs and their downloadable files.
 type UsageExportRepository interface {
 	CreateJobWithActiveCap(ctx context.Context, job *UsageExportJob, maxActive int) error
-	ListJobsByActor(ctx context.Context, scope string, actorUserID int64, limit int) ([]UsageExportJob, error)
+	ListJobsByActor(ctx context.Context, scope string, actorUserID int64, limit int, excludeTeamJobs bool) ([]UsageExportJob, error)
 	GetJobByIDForActor(ctx context.Context, id int64, scope string, actorUserID int64) (*UsageExportJob, error)
 	GetJobFileForActor(ctx context.Context, id int64, scope string, actorUserID int64) (*UsageExportJobFile, error)
 	CancelJobForActor(ctx context.Context, id int64, scope string, actorUserID int64) (*UsageExportJob, error)
 	ClaimNextPendingJob(ctx context.Context, workerID string) (*UsageExportJob, error)
 	UpdateJobProgress(ctx context.Context, id int64, processedRows int64) (stillRunning bool, err error)
+	TouchJobHeartbeat(ctx context.Context, id int64, workerID string) (stillRunning bool, err error)
 	CompleteJobWithFile(ctx context.Context, id int64, processedRows int64, truncated bool, fileSizeBytes int64, expiresAt time.Time, compressed bool, rawSize int64, sha256Hex string, data []byte) (completed bool, err error)
 	FailJob(ctx context.Context, id int64, errMsg string) error
 	RecoverStaleRunningJobs(ctx context.Context, heartbeatCutoff time.Time, reason string) (int64, error)
@@ -190,23 +206,28 @@ type UsageExportUsageReader interface {
 type UsageExportService struct {
 	repo        UsageExportRepository
 	usageReader UsageExportUsageReader
+	teamAuth    UsageExportTeamAuthorizer
 	timingWheel *TimingWheelService
 	workerID    string
 
-	sem       chan struct{}
-	startOnce sync.Once
-	stopOnce  sync.Once
-	wg        sync.WaitGroup
+	sem            chan struct{}
+	startOnce      sync.Once
+	stopOnce       sync.Once
+	lifecycleMu    sync.Mutex
+	stopping       bool
+	workersEnabled atomic.Bool
+	wg             sync.WaitGroup
 
 	workerCtx    context.Context
 	workerCancel context.CancelFunc
 
-	lastSweepUnix atomic.Int64
-	maxRowsUser   int
-	maxRowsAdmin  int
-	maxFileBytes  int64
-	fileTTL       time.Duration
-	batchSize     int
+	lastSweepUnix     atomic.Int64
+	heartbeatInterval time.Duration
+	maxRowsUser       int
+	maxRowsAdmin      int
+	maxFileBytes      int64
+	fileTTL           time.Duration
+	batchSize         int
 }
 
 // NewUsageExportService constructs a UsageExportService.
@@ -238,27 +259,45 @@ func NewUsageExportServiceWithReader(
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &UsageExportService{
-		repo:         repo,
-		usageReader:  reader,
-		timingWheel:  timingWheel,
-		workerID:     workerID,
-		sem:          make(chan struct{}, usageExportMaxConcurrency),
-		workerCtx:    ctx,
-		workerCancel: cancel,
-		maxRowsUser:  usageExportMaxRowsUser,
-		maxRowsAdmin: usageExportMaxRowsAdmin,
-		maxFileBytes: usageExportMaxFileBytes,
-		fileTTL:      usageExportFileTTL,
-		batchSize:    usageExportBatchSize,
+		repo:              repo,
+		usageReader:       reader,
+		timingWheel:       timingWheel,
+		workerID:          workerID,
+		sem:               make(chan struct{}, usageExportMaxConcurrency),
+		workerCtx:         ctx,
+		workerCancel:      cancel,
+		heartbeatInterval: usageExportHeartbeatInterval,
+		maxRowsUser:       usageExportMaxRowsUser,
+		maxRowsAdmin:      usageExportMaxRowsAdmin,
+		maxFileBytes:      usageExportMaxFileBytes,
+		fileTTL:           usageExportFileTTL,
+		batchSize:         usageExportBatchSize,
 	}
 }
 
-// Start schedules the recurring background export worker on TimingWheelService.
+// SetTeamAuthorizer attaches a live team permission checker used to revalidate
+// team-scoped exports before background generation and file download.
+func (s *UsageExportService) SetTeamAuthorizer(auth UsageExportTeamAuthorizer) {
+	if s != nil {
+		s.teamAuth = auth
+	}
+}
+
+// Start enables local worker dispatch and schedules the recurring export worker on TimingWheelService.
+// Replicas running with SUB2API_DISABLE_BACKGROUND_JOBS never call Start(), keeping CreateJob
+// enabled while leaving queue claiming and file cleanup to the designated primary.
 func (s *UsageExportService) Start() {
 	if s == nil || s.repo == nil || s.usageReader == nil || s.timingWheel == nil {
 		return
 	}
 	s.startOnce.Do(func() {
+		s.lifecycleMu.Lock()
+		if s.stopping {
+			s.lifecycleMu.Unlock()
+			return
+		}
+		s.workersEnabled.Store(true)
+		s.lifecycleMu.Unlock()
 		s.timingWheel.ScheduleRecurring(usageExportWorkerName, usageExportWorkerInterval, s.tick)
 		logger.LegacyPrintf("service.usage_export", "[UsageExport] started (worker_id=%s concurrency=%d)", s.workerID, cap(s.sem))
 	})
@@ -266,17 +305,39 @@ func (s *UsageExportService) Start() {
 
 // Stop cancels in-flight workers and waits cleanly for shutdown.
 func (s *UsageExportService) Stop() {
+	s.StopWithContext(context.Background())
+}
+
+// StopWithContext cancels in-flight workers and waits up to ctx's deadline.
+func (s *UsageExportService) StopWithContext(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.stopOnce.Do(func() {
+		s.workersEnabled.Store(false)
 		if s.timingWheel != nil {
 			s.timingWheel.Cancel(usageExportWorkerName)
 		}
+		s.lifecycleMu.Lock()
+		s.stopping = true
 		if s.workerCancel != nil {
 			s.workerCancel()
 		}
-		s.wg.Wait()
+		s.lifecycleMu.Unlock()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.wg.Wait()
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			logger.LegacyPrintf("service.usage_export", "[UsageExport] shutdown deadline exceeded while waiting for export workers: %v", ctx.Err())
+		}
 	})
 }
 
@@ -304,6 +365,7 @@ func (s *UsageExportService) CreateJob(ctx context.Context, in CreateUsageExport
 	}
 
 	filters := in.Filters
+	filters.SortBy, filters.SortOrder = normalizeUsageExportSort(filters.SortBy, filters.SortOrder)
 	if scope == UsageExportScopeUser {
 		filters.ExcludeUpstreamRequestIDSearch = true
 		filters.AccountID = 0
@@ -336,13 +398,19 @@ func (s *UsageExportService) CreateJob(ctx context.Context, in CreateUsageExport
 
 // ListJobs returns recent export jobs owned by actorUserID within scope.
 func (s *UsageExportService) ListJobs(ctx context.Context, scope string, actorUserID int64, limit int) ([]UsageExportJob, error) {
+	return s.ListJobsWithOptions(ctx, scope, actorUserID, limit, UsageExportAccessOptions{})
+}
+
+// ListJobsWithOptions returns recent export jobs owned by actorUserID within scope,
+// honoring credential restrictions such as excluding team jobs for personal API keys.
+func (s *UsageExportService) ListJobsWithOptions(ctx context.Context, scope string, actorUserID int64, limit int, opts UsageExportAccessOptions) ([]UsageExportJob, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrUsageExportServiceUnavailable
 	}
 	if limit <= 0 || limit > usageExportMaxListLimit {
 		limit = usageExportMaxListLimit
 	}
-	jobs, err := s.repo.ListJobsByActor(ctx, scope, actorUserID, limit)
+	jobs, err := s.repo.ListJobsByActor(ctx, scope, actorUserID, limit, opts.ForbidTeamJobs)
 	if err != nil {
 		return nil, err
 	}
@@ -357,22 +425,59 @@ func (s *UsageExportService) ListJobs(ctx context.Context, scope string, actorUs
 
 // CancelJob cancels a pending or running export job owned by actorUserID.
 func (s *UsageExportService) CancelJob(ctx context.Context, id int64, scope string, actorUserID int64) (*UsageExportJob, error) {
+	return s.CancelJobWithOptions(ctx, id, scope, actorUserID, UsageExportAccessOptions{})
+}
+
+// CancelJobWithOptions cancels a pending or running export job while enforcing caller restrictions.
+func (s *UsageExportService) CancelJobWithOptions(ctx context.Context, id int64, scope string, actorUserID int64, opts UsageExportAccessOptions) (*UsageExportJob, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrUsageExportServiceUnavailable
 	}
 	if id <= 0 {
 		return nil, ErrUsageExportNotFound
+	}
+	if opts.ForbidTeamJobs {
+		job, err := s.repo.GetJobByIDForActor(ctx, id, scope, actorUserID)
+		if err != nil {
+			return nil, err
+		}
+		if isTeamScopedExportJob(job) {
+			return nil, ErrUsageExportPersonalAPIKeyTeamForbid
+		}
 	}
 	return s.repo.CancelJobForActor(ctx, id, scope, actorUserID)
 }
 
 // GetDownloadFile loads a completed, unexpired export file owned by actorUserID.
 func (s *UsageExportService) GetDownloadFile(ctx context.Context, id int64, scope string, actorUserID int64) (*UsageExportJobFile, error) {
+	return s.GetDownloadFileWithOptions(ctx, id, scope, actorUserID, UsageExportAccessOptions{})
+}
+
+// GetDownloadFileWithOptions validates credential restrictions, live team entitlement,
+// status, and expiration before reading the stored export payload.
+func (s *UsageExportService) GetDownloadFileWithOptions(ctx context.Context, id int64, scope string, actorUserID int64, opts UsageExportAccessOptions) (*UsageExportJobFile, error) {
 	if s == nil || s.repo == nil {
 		return nil, ErrUsageExportServiceUnavailable
 	}
 	if id <= 0 {
 		return nil, ErrUsageExportNotFound
+	}
+	job, err := s.repo.GetJobByIDForActor(ctx, id, scope, actorUserID)
+	if err != nil {
+		return nil, err
+	}
+	if opts.ForbidTeamJobs && isTeamScopedExportJob(job) {
+		return nil, ErrUsageExportPersonalAPIKeyTeamForbid
+	}
+	if err := s.authorizeTeamExportScope(ctx, job); err != nil {
+		return nil, err
+	}
+	if job.Status == UsageExportStatusExpired ||
+		(job.ExpiresAt != nil && !job.ExpiresAt.After(time.Now())) {
+		return nil, ErrUsageExportExpired
+	}
+	if job.Status != UsageExportStatusCompleted {
+		return nil, ErrUsageExportNotReady
 	}
 	file, err := s.repo.GetJobFileForActor(ctx, id, scope, actorUserID)
 	if err != nil {
@@ -389,6 +494,41 @@ func (s *UsageExportService) GetDownloadFile(ctx context.Context, id int64, scop
 		return nil, ErrUsageExportExpired
 	}
 	return file, nil
+}
+
+func isTeamScopedExportJob(job *UsageExportJob) bool {
+	return job != nil && job.Filters.TeamID != nil && *job.Filters.TeamID > 0
+}
+
+func (s *UsageExportService) authorizeTeamExportScope(ctx context.Context, job *UsageExportJob) error {
+	if job == nil || job.Scope != UsageExportScopeUser || !isTeamScopedExportJob(job) {
+		return nil
+	}
+	if s.teamAuth == nil {
+		return ErrUsageExportTeamAccessRevoked
+	}
+	onlyUID, err := s.teamAuth.ResolveTeamUsageScope(ctx, *job.Filters.TeamID, job.ActorUserID)
+	if err != nil {
+		return err
+	}
+	if onlyUID != nil && job.Filters.UserID != *onlyUID {
+		return ErrUsageExportTeamAccessRevoked
+	}
+	return nil
+}
+
+func normalizeUsageExportSort(sortBy, sortOrder string) (string, string) {
+	sb := strings.ToLower(strings.TrimSpace(sortBy))
+	switch sb {
+	case "created_at", "model", "id":
+	default:
+		sb = "created_at"
+	}
+	so := strings.ToLower(strings.TrimSpace(sortOrder))
+	if so != "asc" {
+		so = "desc"
+	}
+	return sb, so
 }
 
 func (s *UsageExportService) tick() {
@@ -415,20 +555,29 @@ func (s *UsageExportService) tick() {
 }
 
 func (s *UsageExportService) tryDispatchWorker() {
-	if s == nil || s.workerCtx.Err() != nil {
+	if s == nil || !s.workersEnabled.Load() {
+		return
+	}
+	s.lifecycleMu.Lock()
+	if s.stopping || s.workerCtx.Err() != nil {
+		s.lifecycleMu.Unlock()
 		return
 	}
 	select {
 	case s.sem <- struct{}{}:
 		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
-			defer func() { <-s.sem }()
-			s.drainPendingLoop()
-		}()
 	default:
 		// All worker slots are already busy draining pending jobs.
+		s.lifecycleMu.Unlock()
+		return
 	}
+	s.lifecycleMu.Unlock()
+
+	go func() {
+		defer s.wg.Done()
+		defer func() { <-s.sem }()
+		s.drainPendingLoop()
+	}()
 }
 
 func (s *UsageExportService) drainPendingLoop() {
@@ -464,6 +613,51 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 	runCtx, cancel := context.WithTimeout(s.workerCtx, usageExportJobTimeout)
 	defer cancel()
 
+	var lostOwnership atomic.Bool
+	hbInterval := s.heartbeatInterval
+	if hbInterval <= 0 {
+		hbInterval = usageExportHeartbeatInterval
+	}
+	hbCtx, stopHB := context.WithCancel(runCtx)
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		ticker := time.NewTicker(hbInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				touchCtx, touchCancel := context.WithTimeout(hbCtx, 5*time.Second)
+				stillRunning, err := s.repo.TouchJobHeartbeat(touchCtx, job.ID, s.workerID)
+				touchCancel()
+				if err != nil {
+					if hbCtx.Err() == nil {
+						logger.LegacyPrintf("service.usage_export", "[UsageExport] job=%d heartbeat failed: %v", job.ID, err)
+					}
+					continue
+				}
+				if !stillRunning {
+					lostOwnership.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		stopHB()
+		<-hbDone
+	}()
+
+	if err := s.authorizeTeamExportScope(runCtx, job); err != nil {
+		if runCtx.Err() == nil {
+			s.failJobSafe(job.ID, "Team permission changed; export canceled")
+		}
+		return
+	}
+
 	maxRows := s.maxRowsUser
 	if job.Scope == UsageExportScopeAdmin {
 		maxRows = s.maxRowsAdmin
@@ -487,6 +681,7 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 	}
 
 	loc := resolveExportLocation(job.Filters.Timezone)
+	sortBy, sortOrder := normalizeUsageExportSort(job.Filters.SortBy, job.Filters.SortOrder)
 	filters := job.Filters.toUsageLogFilters(job.Scope)
 	var cursor *usagestats.UsageLogCursor
 	var processed int64
@@ -494,8 +689,14 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 
 	for {
 		if runCtx.Err() != nil {
-			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			if !lostOwnership.Load() && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 				s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
+			}
+			return
+		}
+		if err := s.authorizeTeamExportScope(runCtx, job); err != nil {
+			if runCtx.Err() == nil {
+				s.failJobSafe(job.ID, "Team permission changed; export canceled")
 			}
 			return
 		}
@@ -504,10 +705,17 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 		records, pageRes, err := s.usageReader.ListWithFilters(runCtx, pagination.PaginationParams{
 			Page:      1,
 			PageSize:  batchSize,
-			SortBy:    "created_at",
-			SortOrder: "desc",
+			SortBy:    sortBy,
+			SortOrder: sortOrder,
 		}, filters)
 		if err != nil {
+			if lostOwnership.Load() || s.workerCtx.Err() != nil {
+				return
+			}
+			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+				s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
+				return
+			}
 			logger.LegacyPrintf("service.usage_export", "[UsageExport] job=%d query failed: %v", job.ID, err)
 			s.failJobSafe(job.ID, "Failed to query usage records; please retry")
 			return
@@ -521,8 +729,8 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 			row := formatUsageExportRow(job.Scope, job.Locale, loc, &records[i])
 			if err := writer.WriteRow(row); err != nil {
 				if errors.Is(err, usageexport.ErrOutputLimitExceeded) {
-					truncated = true
-					break
+					s.failJobSafe(job.ID, "Export file exceeds 64MB limit; please narrow the date range or filters")
+					return
 				}
 				logger.LegacyPrintf("service.usage_export", "[UsageExport] job=%d write row failed: %v", job.ID, err)
 				s.failJobSafe(job.ID, "Failed to write export row")
@@ -549,13 +757,26 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 			truncated = true
 			break
 		}
-		nextCursor, parseErr := usagestats.ParseUsageLogCursor(pageRes.NextCursor, "created_at", "desc")
+		nextCursor, parseErr := usagestats.ParseUsageLogCursor(pageRes.NextCursor, sortBy, sortOrder)
 		if parseErr != nil {
 			logger.LegacyPrintf("service.usage_export", "[UsageExport] job=%d cursor parse failed: %v", job.ID, parseErr)
 			s.failJobSafe(job.ID, "Failed to paginate usage records; please retry")
 			return
 		}
 		cursor = nextCursor
+	}
+
+	if runCtx.Err() != nil {
+		if !lostOwnership.Load() && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
+		}
+		return
+	}
+	if err := s.authorizeTeamExportScope(runCtx, job); err != nil {
+		if runCtx.Err() == nil {
+			s.failJobSafe(job.ID, "Team permission changed; export canceled")
+		}
+		return
 	}
 
 	out, err := writer.Close()
@@ -577,7 +798,9 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 	}
 	expiresAt := time.Now().UTC().Add(ttl)
 
-	saveCtx, saveCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Derive saveCtx from runCtx so file publication respects both the job deadline
+	// and server shutdown cancellation while still capping DB commit time at 30s.
+	saveCtx, saveCancel := context.WithTimeout(runCtx, 30*time.Second)
 	defer saveCancel()
 	if _, err := s.repo.CompleteJobWithFile(
 		saveCtx,
@@ -591,13 +814,24 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 		shaHex,
 		out.Data,
 	); err != nil {
+		if lostOwnership.Load() || s.workerCtx.Err() != nil {
+			return
+		}
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
+			return
+		}
 		logger.LegacyPrintf("service.usage_export", "[UsageExport] job=%d save file failed: %v", job.ID, err)
 		s.failJobSafe(job.ID, "Failed to store export file; please retry")
 	}
 }
 
 func (s *UsageExportService) failJobSafe(jobID int64, msg string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if s.workerCtx.Err() != nil {
+		// Server is shutting down; leave stale-heartbeat recovery to mark interrupted jobs.
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.workerCtx, 10*time.Second)
 	defer cancel()
 	if err := s.repo.FailJob(ctx, jobID, msg); err != nil {
 		logger.LegacyPrintf("service.usage_export", "[UsageExport] mark job=%d failed error: %v", jobID, err)
@@ -655,9 +889,9 @@ func sanitizeExportFileName(raw string) string {
 	for _, r := range raw {
 		switch {
 		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-':
-			b.WriteRune(r)
+			_, _ = b.WriteRune(r)
 		case r == ':' || r == ' ' || r == '/':
-			b.WriteByte('-')
+			_ = b.WriteByte('-')
 		}
 	}
 	out := strings.Trim(b.String(), "-_")

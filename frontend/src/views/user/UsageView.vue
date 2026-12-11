@@ -341,7 +341,7 @@
     :show="asyncExport.modalOpen.value"
     :jobs="asyncExport.jobs.value"
     :loading="asyncExport.loadingJobs.value"
-    :downloading-id="asyncExport.downloadingId.value"
+    :downloading-ids="asyncExport.downloadingIds.value"
     :canceling-id="asyncExport.cancelingId.value"
     @close="asyncExport.closeModal"
     @refresh="() => asyncExport.refreshJobs()"
@@ -1252,6 +1252,8 @@ const exportUsage = async (format: 'csv' | 'xlsx') => {
     start_date: listParams.start_date,
     end_date: listParams.end_date,
     timezone: clientTZ || undefined,
+    sort_by: listParams.sort_by,
+    sort_order: listParams.sort_order,
   }
   await asyncExport.startExport(format, payload)
 }

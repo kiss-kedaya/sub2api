@@ -577,8 +577,9 @@ func ProvideUsageCleanupService(repo UsageCleanupRepository, timingWheel *Timing
 }
 
 // ProvideUsageExportService 创建并启动异步使用记录导出服务
-func ProvideUsageExportService(repo UsageExportRepository, usageService *UsageService, timingWheel *TimingWheelService) *UsageExportService {
+func ProvideUsageExportService(repo UsageExportRepository, usageService *UsageService, timingWheel *TimingWheelService, teamService *TeamService) *UsageExportService {
 	svc := NewUsageExportService(repo, usageService, timingWheel)
+	svc.SetTeamAuthorizer(teamService)
 	startBackgroundJob(svc.Start)
 	return svc
 }

@@ -86,21 +86,27 @@ func (r *usageExportRepository) CreateJobWithActiveCap(ctx context.Context, job 
 	return nil
 }
 
-func (r *usageExportRepository) ListJobsByActor(ctx context.Context, scope string, actorUserID int64, limit int) ([]service.UsageExportJob, error) {
+func (r *usageExportRepository) ListJobsByActor(ctx context.Context, scope string, actorUserID int64, limit int, excludeTeamJobs bool) ([]service.UsageExportJob, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrUsageExportServiceUnavailable
 	}
-	rows, err := r.db.QueryContext(ctx, `
+	query := `
 		SELECT id, scope, actor_user_id, subsite_id, format, locale, status,
 		       filters_json, total_rows, processed_rows, truncated,
 		       file_name, content_type, file_size_bytes, COALESCE(error_message, ''),
 		       started_at, finished_at, expires_at, created_at, updated_at
 		  FROM usage_export_jobs
 		 WHERE scope = $1
-		   AND actor_user_id = $2
-		 ORDER BY created_at DESC, id DESC
-		 LIMIT $3
-	`, scope, actorUserID, limit)
+		   AND actor_user_id = $2`
+	if excludeTeamJobs {
+		query += `
+		   AND (filters_json->>'team_id' IS NULL OR filters_json->>'team_id' IN ('', '0'))`
+	}
+	query += `
+		 ORDER BY CASE WHEN status IN ('pending', 'running') THEN 0 ELSE 1 END ASC,
+		          created_at DESC, id DESC
+		 LIMIT $3`
+	rows, err := r.db.QueryContext(ctx, query, scope, actorUserID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list usage export jobs: %w", err)
 	}
@@ -148,6 +154,10 @@ func (r *usageExportRepository) GetJobFileForActor(ctx context.Context, id int64
 	job, err := r.GetJobByIDForActor(ctx, id, scope, actorUserID)
 	if err != nil {
 		return nil, err
+	}
+	if job.Status == service.UsageExportStatusExpired ||
+		(job.ExpiresAt != nil && !job.ExpiresAt.After(time.Now())) {
+		return nil, service.ErrUsageExportExpired
 	}
 	if job.Status != service.UsageExportStatusCompleted {
 		return &service.UsageExportJobFile{Job: *job}, nil
@@ -253,6 +263,28 @@ func (r *usageExportRepository) UpdateJobProgress(ctx context.Context, id int64,
 	`, id, processedRows)
 	if err != nil {
 		return false, fmt.Errorf("update usage export job progress: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
+func (r *usageExportRepository) TouchJobHeartbeat(ctx context.Context, id int64, workerID string) (bool, error) {
+	if r == nil || r.db == nil {
+		return false, service.ErrUsageExportServiceUnavailable
+	}
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE usage_export_jobs
+		   SET heartbeat_at = NOW(),
+		       updated_at = NOW()
+		 WHERE id = $1
+		   AND status = 'running'
+		   AND worker_id = $2
+	`, id, workerID)
+	if err != nil {
+		return false, fmt.Errorf("touch usage export job heartbeat: %w", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {

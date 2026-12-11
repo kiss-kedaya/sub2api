@@ -203,7 +203,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	opsService := service.ProvideOpsService(opsRepository, settingRepository, configConfig, accountRepository, userRepository, concurrencyService, gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, opsSystemLogSink, settingService, authCacheInvalidationWorker, liveBalanceAdjustmentOutboxWorker, usageBalanceSettlementWorker, apiKeyService)
 	teamService := service.ProvideTeamService(teamRepository, billingCacheService, apiKeyAuthCacheInvalidator, settingService, apiKeyService)
 	usageExportRepository := repository.NewUsageExportRepository(db)
-	usageExportService := service.ProvideUsageExportService(usageExportRepository, usageService, timingWheelService)
+	usageExportService := service.ProvideUsageExportService(usageExportRepository, usageService, timingWheelService, teamService)
 	usageHandler := handler.ProvideUsageHandler(usageService, apiKeyService, opsService, settingService, teamService, channelService, usageExportService)
 	invoiceRepository := repository.NewInvoiceRepository(db)
 	encryptionKey, err := payment.ProvideEncryptionKey(configConfig)
@@ -695,7 +695,7 @@ func provideCleanup(
 			}},
 			{"UsageExportService", func() error {
 				if usageExport != nil {
-					usageExport.Stop()
+					usageExport.StopWithContext(ctx)
 				}
 				return nil
 			}},

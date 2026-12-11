@@ -328,6 +328,8 @@ export interface CreateAdminUsageExportRequest {
   start_date?: string
   end_date?: string
   timezone?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 }
 
 export async function createExportJob(payload: CreateAdminUsageExportRequest): Promise<UsageExportJob> {

@@ -306,7 +306,7 @@ func provideCleanup(
 			}},
 			{"UsageExportService", func() error {
 				if usageExport != nil {
-					usageExport.Stop()
+					usageExport.StopWithContext(ctx)
 				}
 				return nil
 			}},

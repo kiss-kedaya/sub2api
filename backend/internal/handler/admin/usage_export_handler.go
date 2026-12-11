@@ -43,6 +43,8 @@ type createAdminUsageExportRequest struct {
 	StartDate             string `json:"start_date"`
 	EndDate               string `json:"end_date"`
 	Timezone              string `json:"timezone"`
+	SortBy                string `json:"sort_by"`
+	SortOrder             string `json:"sort_order"`
 }
 
 func requireAdminExportActor(c *gin.Context) (int64, bool) {
@@ -172,6 +174,8 @@ func (h *UsageHandler) CreateExportJob(c *gin.Context) {
 			StartDateLabel:        startDateStr,
 			EndDateLabel:          endDateStr,
 			Timezone:              userTZ,
+			SortBy:                strings.TrimSpace(req.SortBy),
+			SortOrder:             strings.TrimSpace(req.SortOrder),
 		},
 	})
 	if err != nil {

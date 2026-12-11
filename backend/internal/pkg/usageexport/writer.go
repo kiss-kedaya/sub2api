@@ -68,7 +68,7 @@ func FloatCell(v float64, style CellStyle, csvDecimals int) Cell {
 	}
 	csvText := strconv.FormatFloat(v, 'f', csvDecimals, 64)
 	if csvDecimals < 0 {
-		csvText = strconv.FormatFloat(v, 'g', 4, 64)
+		csvText = strconv.FormatFloat(v, 'f', -1, 64)
 	}
 	return Cell{
 		Number:   v,
@@ -411,8 +411,10 @@ func (w *xlsxExportWriter) WriteRow(cells []Cell) error {
 			continue
 		}
 
-		safeText := SanitizeSpreadsheetCell(c.Text)
-		if safeText == "" && c.Style == StyleDefault {
+		// XLSX inlineStr cells are explicitly typed as strings (not formulas),
+		// so preserve literal text and rely on XML escaping instead of mutating
+		// values like "-prod" with a leading apostrophe.
+		if c.Text == "" && c.Style == StyleDefault {
 			// Skip blank unstyled cells to keep worksheet XML compact.
 			continue
 		}
@@ -436,7 +438,7 @@ func (w *xlsxExportWriter) WriteRow(cells []Cell) error {
 		if _, err := bw.WriteString(`" t="inlineStr"><is><t xml:space="preserve">`); err != nil {
 			return err
 		}
-		if err := writeXMLSanitizedText(bw, safeText); err != nil {
+		if err := writeXMLSanitizedText(bw, c.Text); err != nil {
 			return err
 		}
 		if _, err := bw.WriteString(`</t></is></c>`); err != nil {

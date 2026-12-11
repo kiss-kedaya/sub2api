@@ -42,6 +42,8 @@ type createUserUsageExportRequest struct {
 	StartDate          string `json:"start_date"`
 	EndDate            string `json:"end_date"`
 	Timezone           string `json:"timezone"`
+	SortBy             string `json:"sort_by"`
+	SortOrder          string `json:"sort_order"`
 }
 
 // CreateExportJob POST /api/v1/usage/exports
@@ -215,6 +217,8 @@ func (h *UsageHandler) CreateExportJob(c *gin.Context) {
 			StartDateLabel:                 startDateStr,
 			EndDateLabel:                   endDateStr,
 			Timezone:                       userTZ,
+			SortBy:                         strings.TrimSpace(req.SortBy),
+			SortOrder:                      strings.TrimSpace(req.SortOrder),
 		},
 	})
 	if err != nil {
@@ -241,7 +245,13 @@ func (h *UsageHandler) ListExportJobs(c *gin.Context) {
 			limit = n
 		}
 	}
-	jobs, err := h.exportService.ListJobs(c.Request.Context(), service.UsageExportScopeUser, subject.UserID, limit)
+	jobs, err := h.exportService.ListJobsWithOptions(
+		c.Request.Context(),
+		service.UsageExportScopeUser,
+		subject.UserID,
+		limit,
+		service.UsageExportAccessOptions{ForbidTeamJobs: isPersonalAPIKeyAuth(c)},
+	)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -265,7 +275,13 @@ func (h *UsageHandler) CancelExportJob(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	job, err := h.exportService.CancelJob(c.Request.Context(), jobID, service.UsageExportScopeUser, subject.UserID)
+	job, err := h.exportService.CancelJobWithOptions(
+		c.Request.Context(),
+		jobID,
+		service.UsageExportScopeUser,
+		subject.UserID,
+		service.UsageExportAccessOptions{ForbidTeamJobs: isPersonalAPIKeyAuth(c)},
+	)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -289,7 +305,13 @@ func (h *UsageHandler) DownloadExportJob(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	file, err := h.exportService.GetDownloadFile(c.Request.Context(), jobID, service.UsageExportScopeUser, subject.UserID)
+	file, err := h.exportService.GetDownloadFileWithOptions(
+		c.Request.Context(),
+		jobID,
+		service.UsageExportScopeUser,
+		subject.UserID,
+		service.UsageExportAccessOptions{ForbidTeamJobs: isPersonalAPIKeyAuth(c)},
+	)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

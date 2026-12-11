@@ -508,6 +508,8 @@ export interface CreateUsageExportRequest {
   start_date?: string
   end_date?: string
   timezone?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 }
 
 export async function createExportJob(payload: CreateUsageExportRequest): Promise<UsageExportJob> {

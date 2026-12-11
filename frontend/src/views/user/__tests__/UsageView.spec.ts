@@ -203,12 +203,18 @@ describe('user UsageView', () => {
     getDashboardModels.mockReset()
     getDashboardSnapshotV2.mockReset()
     listMyErrorRequests.mockReset()
+    createExportJob.mockReset()
+    listExportJobs.mockReset()
+    cancelExportJob.mockReset()
+    downloadExportJob.mockReset()
     list.mockReset()
     getAvailable.mockReset()
     showError.mockReset()
     showWarning.mockReset()
     showSuccess.mockReset()
     showInfo.mockReset()
+    window.sessionStorage.removeItem('usage_export_pending_autodl_user')
+    listExportJobs.mockResolvedValue([])
 
     query.mockResolvedValue({ items: [usageLog], total: 1, pages: 1 })
     getStats.mockResolvedValue({
@@ -602,7 +608,10 @@ describe('user UsageView', () => {
       updated_at: '2026-03-08T00:00:02Z',
       expires_at: '2026-03-09T00:00:02Z',
     }
-    listExportJobs.mockResolvedValueOnce([]).mockResolvedValueOnce([completedJob])
+    listExportJobs
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([completedJob])
+      .mockResolvedValueOnce([completedJob])
     createExportJob.mockResolvedValue({ ...completedJob, status: 'pending', processed_rows: 0, file_size_bytes: 0 })
     downloadExportJob.mockResolvedValue(new Blob([new Uint8Array([80, 75, 3, 4])], { type: completedJob.content_type }))
 
@@ -616,6 +625,7 @@ describe('user UsageView', () => {
     })
 
     const wrapper = mountUsageView()
+    let remounted: ReturnType<typeof mountUsageView> | null = null
     await flushPromises()
     try {
       const exportMenu = wrapper.findAllComponents(UDropdownMenu).find((menu) =>
@@ -626,20 +636,32 @@ describe('user UsageView', () => {
       xlsxItem.onSelect()
       await flushPromises()
 
-      expect(createExportJob).toHaveBeenCalledWith(expect.objectContaining({ format: 'xlsx' }))
+      expect(createExportJob).toHaveBeenCalledWith(expect.objectContaining({
+        format: 'xlsx',
+        sort_by: 'created_at',
+        sort_order: 'desc',
+      }))
 
-      // Simulate page refresh/remount while job finished on server: refreshJobs auto-downloads once.
-      await (wrapper.vm as any).asyncExport.refreshJobs(true)
+      // Unmount submitting view and mount a fresh view to prove pending auto-download
+      // survives actual component teardown/page refresh and triggers exactly once.
+      wrapper.unmount()
+      remounted = mountUsageView()
       await flushPromises()
 
+      expect(downloadExportJob).toHaveBeenCalledTimes(1)
       expect(downloadExportJob).toHaveBeenCalledWith(502)
       expect(downloadedName).toBe('usage_2026-03-01_to_2026-03-08.xlsx')
-      expect(showSuccess).toHaveBeenCalled()
+      expect(showSuccess).toHaveBeenCalledTimes(1)
+
+      // Subsequent list refresh containing the same completed job must not re-download.
+      await (remounted.vm as any).asyncExport.refreshJobs(true)
+      await flushPromises()
+      expect(downloadExportJob).toHaveBeenCalledTimes(1)
     } finally {
       window.URL.createObjectURL = originalCreateObjectURL
       window.URL.revokeObjectURL = originalRevokeObjectURL
       clickSpy.mockRestore()
-      wrapper.unmount()
+      remounted?.unmount()
     }
   })
 

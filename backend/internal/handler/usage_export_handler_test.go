@@ -42,10 +42,13 @@ func (r *stubHandlerUsageExportRepo) CreateJobWithActiveCap(_ context.Context, j
 	return nil
 }
 
-func (r *stubHandlerUsageExportRepo) ListJobsByActor(_ context.Context, scope string, actorUserID int64, _ int) ([]service.UsageExportJob, error) {
+func (r *stubHandlerUsageExportRepo) ListJobsByActor(_ context.Context, scope string, actorUserID int64, _ int, excludeTeamJobs bool) ([]service.UsageExportJob, error) {
 	var out []service.UsageExportJob
 	for _, j := range r.jobs {
 		if j.Scope == scope && j.ActorUserID == actorUserID {
+			if excludeTeamJobs && j.Filters.TeamID != nil && *j.Filters.TeamID > 0 {
+				continue
+			}
 			out = append(out, *j)
 		}
 	}
@@ -91,6 +94,9 @@ func (r *stubHandlerUsageExportRepo) ClaimNextPendingJob(_ context.Context, _ st
 func (r *stubHandlerUsageExportRepo) UpdateJobProgress(_ context.Context, _ int64, _ int64) (bool, error) {
 	return true, nil
 }
+func (r *stubHandlerUsageExportRepo) TouchJobHeartbeat(_ context.Context, _ int64, _ string) (bool, error) {
+	return true, nil
+}
 func (r *stubHandlerUsageExportRepo) CompleteJobWithFile(_ context.Context, _ int64, _ int64, _ bool, _ int64, _ time.Time, _ bool, _ int64, _ string, _ []byte) (bool, error) {
 	return true, nil
 }
@@ -123,6 +129,9 @@ func TestUserUsageExportHandler_CreateDownloadAndIDOR(t *testing.T) {
 			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
 		} else if uid == "99" {
 			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 99})
+		}
+		if c.GetHeader("X-Test-Personal-Key") == "1" {
+			c.Set("auth_method", service.AuditAuthMethodUserAPIKey)
 		}
 		c.Next()
 	})
@@ -180,4 +189,55 @@ func TestUserUsageExportHandler_CreateDownloadAndIDOR(t *testing.T) {
 	idorRec := httptest.NewRecorder()
 	router.ServeHTTP(idorRec, idorReq)
 	require.Equal(t, http.StatusNotFound, idorRec.Code)
+
+	// 4. Personal API key (uak_) must NOT list, cancel, or download a JWT-created team export job.
+	teamID := int64(7)
+	repo.jobs[2] = &service.UsageExportJob{
+		ID:          2,
+		Scope:       service.UsageExportScopeUser,
+		ActorUserID: 42,
+		Format:      service.UsageExportFormatCSV,
+		Status:      service.UsageExportStatusCompleted,
+		Filters:     service.UsageExportFilters{TeamID: &teamID, UserID: 0},
+		FileName:    "team_usage.csv",
+		ContentType: "text/csv; charset=utf-8",
+		ExpiresAt:   &exp,
+		CreatedAt:   time.Now().UTC(),
+		UpdatedAt:   time.Now().UTC(),
+	}
+	repo.files[2] = &service.UsageExportJobFile{
+		Job:        *repo.jobs[2],
+		Compressed: true,
+		RawSize:    int64(len(rawCSV)),
+		Data:       gzBuf.Bytes(),
+	}
+
+	uakListReq := httptest.NewRequest(http.MethodGet, "/api/v1/usage/exports", nil)
+	uakListReq.Header.Set("X-Test-UID", "42")
+	uakListReq.Header.Set("X-Test-Personal-Key", "1")
+	uakListRec := httptest.NewRecorder()
+	router.ServeHTTP(uakListRec, uakListReq)
+	require.Equal(t, http.StatusOK, uakListRec.Code)
+	var listResp struct {
+		Data struct {
+			Items []service.UsageExportJob `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(uakListRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Data.Items, 1)
+	require.Equal(t, int64(1), listResp.Data.Items[0].ID, "personal API key list must omit team export jobs")
+
+	uakDlReq := httptest.NewRequest(http.MethodGet, "/api/v1/usage/exports/2/download", nil)
+	uakDlReq.Header.Set("X-Test-UID", "42")
+	uakDlReq.Header.Set("X-Test-Personal-Key", "1")
+	uakDlRec := httptest.NewRecorder()
+	router.ServeHTTP(uakDlRec, uakDlReq)
+	require.Equal(t, http.StatusForbidden, uakDlRec.Code, "personal API key must not download team export jobs")
+
+	uakCancelReq := httptest.NewRequest(http.MethodPost, "/api/v1/usage/exports/2/cancel", nil)
+	uakCancelReq.Header.Set("X-Test-UID", "42")
+	uakCancelReq.Header.Set("X-Test-Personal-Key", "1")
+	uakCancelRec := httptest.NewRecorder()
+	router.ServeHTTP(uakCancelRec, uakCancelReq)
+	require.Equal(t, http.StatusForbidden, uakCancelRec.Code, "personal API key must not cancel team export jobs")
 }
