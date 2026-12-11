@@ -171,7 +171,7 @@ func serveInfiniteCanvasFile(c *gin.Context, staticDir string, fileServer http.H
 	if err != nil {
 		return false
 	}
-	info, err := os.Stat(staticRoot)
+	info, err := os.Stat(staticRoot) //nolint:gosec // G703: staticRoot 仅来自启动环境变量 INFINITE_CANVAS_STATIC_DIR（运维配置），非请求输入
 	if err != nil || !info.IsDir() {
 		return false
 	}
@@ -186,13 +186,13 @@ func serveInfiniteCanvasFile(c *gin.Context, staticDir string, fileServer http.H
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return false
 	}
-	if st, err := os.Stat(full); err == nil && !st.IsDir() {
+	if st, err := os.Stat(full); err == nil && !st.IsDir() { //nolint:gosec // G703: full 已通过 path.Clean 与 filepath.Rel 严格校验位于 staticRoot 目录内
 		fileServer.ServeHTTP(c.Writer, c.Request)
 		c.Abort()
 		return true
 	}
 	index := filepath.Join(staticRoot, "index.html")
-	if _, err := os.Stat(index); err != nil {
+	if _, err := os.Stat(index); err != nil { //nolint:gosec // G703: index 为运维配置目录 staticRoot + 硬编码 index.html
 		return false
 	}
 	c.File(index)

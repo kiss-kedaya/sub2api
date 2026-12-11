@@ -153,7 +153,7 @@ func (m *Manager) sealMasterContext(plaintext []byte, context string) (string, e
 	if err != nil {
 		return "", ErrVaultUnavailable
 	}
-	sealed := aead.Seal(nil, nil, plaintext, []byte(context))
+	sealed := aead.Seal(nil, nil, plaintext, []byte(context)) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
