@@ -181,4 +181,11 @@ func TestSubsiteSelfOperatedAccount_OpenAIIgnoreDefaultServiceTierDowngrade(t *t
 	})
 	require.NoError(t, err)
 	require.NotContains(t, switched.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+
+	// DuplicateOwnerSelfOperatedAccount preserves opt-in on API key and strips on non-API key.
+	dupExtraAPIKey, err := normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(PlatformOpenAI, AccountTypeAPIKey, map[string]any{
+		OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, true, dupExtraAPIKey[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey])
 }

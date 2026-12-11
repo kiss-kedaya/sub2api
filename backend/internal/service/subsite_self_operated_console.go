@@ -1342,6 +1342,10 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 	if err != nil {
 		return nil, err
 	}
+	extra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(source.Platform, source.Type, extra)
+	if err != nil {
+		return nil, err
+	}
 	if err := NormalizeHeaderOverrideCredentials(credentials); err != nil {
 		return nil, err
 	}

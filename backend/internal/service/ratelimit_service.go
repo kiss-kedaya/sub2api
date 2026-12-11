@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -640,7 +641,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		)
 		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
 	case 429:
-		s.handle429(ctx, account, headers, responseBody, firstRequestedModel(requestedModel))
+		s.handle429(ctx, account, headers, responseBody, tempUnschedulableModel(ctx, requestedModel))
 		shouldDisable = false
 	case 529:
 		// Handled after pool/custom-code policy gates above.
@@ -1257,7 +1258,7 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		}
 		return
 	}
-	if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, firstRequestedModel(requestedModel)) {
+	if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, tempUnschedulableModel(ctx, requestedModel)) {
 		return
 	}
 	// 国产供应商（kimi/zhipu/deepseek）的 429 走专用可恢复路径：余额不足 → 临时停调，
@@ -1389,7 +1390,7 @@ func (s *RateLimitService) handleOpenAIAPIKeyModel429(ctx context.Context, accou
 	}
 
 	now := time.Now()
-	resetAt := openAIAPIKeyRateLimitResetAt(headers, now)
+	resetAt := openAIAPIKeyRateLimitResetAt(headers, responseBody, now)
 	if resetAt == nil {
 		cooldown, enabled := s.get429FallbackCooldown(ctx, account)
 		if !enabled || cooldown <= 0 {
@@ -1406,36 +1407,103 @@ func (s *RateLimitService) handleOpenAIAPIKeyModel429(ctx context.Context, accou
 }
 
 func isOpenAIAPIKeyRateLimit429(headers http.Header, responseBody []byte) bool {
-	if headers != nil && (strings.TrimSpace(headers.Get("x-ratelimit-remaining-requests")) != "" || strings.TrimSpace(headers.Get("x-ratelimit-reset-requests")) != "") {
+	var errorType, errorCode string
+	if len(responseBody) > 0 {
+		errorType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.type").String()))
+		errorCode = strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.code").String()))
+		if errorType == "insufficient_quota" || errorCode == "insufficient_quota" ||
+			errorType == "usage_limit_reached" || errorCode == "usage_limit_reached" {
+			return false
+		}
+	}
+	if headers != nil && (strings.TrimSpace(headers.Get("x-ratelimit-remaining-requests")) != "" ||
+		strings.TrimSpace(headers.Get("x-ratelimit-reset-requests")) != "" ||
+		strings.TrimSpace(headers.Get("x-ratelimit-remaining-tokens")) != "" ||
+		strings.TrimSpace(headers.Get("x-ratelimit-reset-tokens")) != "") {
 		return true
 	}
 	if len(responseBody) == 0 {
 		return false
 	}
-	errorType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.type").String()))
-	errorCode := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.code").String()))
-	return errorType == "requests" || errorType == "tokens" ||
-		(errorCode == "rate_limit_exceeded" && errorType != "usage_limit_reached")
+	return errorType == "requests" || errorType == "tokens" || errorCode == "rate_limit_exceeded"
 }
 
-func openAIAPIKeyRateLimitResetAt(headers http.Header, now time.Time) *time.Time {
+const maxOpenAIAPIKeyResetSeconds = float64(365 * 24 * time.Hour / time.Second)
+
+func openAIAPIKeyRateLimitResetAt(headers http.Header, responseBody []byte, now time.Time) *time.Time {
 	if headers == nil {
 		return nil
 	}
-	for _, header := range []string{"x-ratelimit-reset-requests", "Retry-After"} {
-		raw := strings.TrimSpace(headers.Get(header))
-		if raw == "" {
-			continue
+	var errorType string
+	if len(responseBody) > 0 {
+		errorType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.type").String()))
+	}
+	requestsExhausted := openAIHeaderRemainingZero(headers, "x-ratelimit-remaining-requests") || errorType == "requests"
+	tokensExhausted := openAIHeaderRemainingZero(headers, "x-ratelimit-remaining-tokens") || errorType == "tokens"
+
+	switch {
+	case tokensExhausted && !requestsExhausted:
+		for _, header := range []string{"x-ratelimit-reset-tokens", "Retry-After"} {
+			if resetAt := parseOpenAIAPIKeyResetHeader(headers.Get(header), now); resetAt != nil {
+				return resetAt
+			}
 		}
-		if resetAt := parseRetryAfterResetTime(http.Header{"Retry-After": []string{raw}}, now); resetAt != nil && resetAt.After(now) {
-			return resetAt
+		return nil
+	case requestsExhausted && !tokensExhausted:
+		for _, header := range []string{"x-ratelimit-reset-requests", "Retry-After"} {
+			if resetAt := parseOpenAIAPIKeyResetHeader(headers.Get(header), now); resetAt != nil {
+				return resetAt
+			}
 		}
-		if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
-			resetAt := now.Add(time.Duration(seconds * float64(time.Second)))
-			return &resetAt
+		return nil
+	default:
+		reqReset := parseOpenAIAPIKeyResetHeader(headers.Get("x-ratelimit-reset-requests"), now)
+		tokReset := parseOpenAIAPIKeyResetHeader(headers.Get("x-ratelimit-reset-tokens"), now)
+		if reqReset != nil || tokReset != nil {
+			if reqReset == nil {
+				return tokReset
+			}
+			if tokReset == nil || !tokReset.After(*reqReset) {
+				return reqReset
+			}
+			return tokReset
 		}
-		if duration := parseOpenAIAPIKeyResetDuration(raw); duration > 0 {
+		return parseOpenAIAPIKeyResetHeader(headers.Get("Retry-After"), now)
+	}
+}
+
+func openAIHeaderRemainingZero(headers http.Header, name string) bool {
+	if headers == nil {
+		return false
+	}
+	raw := strings.TrimSpace(headers.Get(name))
+	if raw == "" {
+		return false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	return err == nil && n <= 0
+}
+
+func parseOpenAIAPIKeyResetHeader(raw string, now time.Time) *time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	if resetAt := parseRetryAfterResetTime(http.Header{"Retry-After": []string{raw}}, now); resetAt != nil && resetAt.After(now) {
+		return resetAt
+	}
+	if seconds, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds > 0 && seconds <= maxOpenAIAPIKeyResetSeconds {
+		duration := time.Duration(seconds * float64(time.Second))
+		if duration > 0 {
 			resetAt := now.Add(duration)
+			if resetAt.After(now) {
+				return &resetAt
+			}
+		}
+	}
+	if duration := parseOpenAIAPIKeyResetDuration(raw); duration > 0 {
+		resetAt := now.Add(duration)
+		if resetAt.After(now) {
 			return &resetAt
 		}
 	}
@@ -1443,26 +1511,15 @@ func openAIAPIKeyRateLimitResetAt(headers http.Header, now time.Time) *time.Time
 }
 
 func parseOpenAIAPIKeyResetDuration(raw string) time.Duration {
-	parts := strings.Fields(strings.ToLower(strings.TrimSpace(raw)))
-	if len(parts) != 1 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
 		return 0
 	}
-	value := strings.TrimSpace(parts[0])
-	for _, suffix := range []struct {
-		text string
-		unit time.Duration
-	}{
-		{"ms", time.Millisecond}, {"s", time.Second}, {"m", time.Minute}, {"h", time.Hour},
-	} {
-		if strings.HasSuffix(value, suffix.text) {
-			number := strings.TrimSuffix(value, suffix.text)
-			seconds, err := strconv.ParseFloat(number, 64)
-			if err == nil && seconds > 0 {
-				return time.Duration(seconds * float64(suffix.unit))
-			}
-		}
+	duration, err := time.ParseDuration(strings.ToLower(raw))
+	if err != nil || duration <= 0 || duration > time.Duration(maxOpenAIAPIKeyResetSeconds)*time.Second {
+		return 0
 	}
-	return 0
+	return duration
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {
