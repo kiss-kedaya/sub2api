@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   createAccountMock,
+  updateAccountMock,
   probeUpstreamBillingMock,
   syncUpstreamModelsMock,
   showWarningMock,
@@ -12,6 +13,7 @@ const {
   authIsSimpleMode,
 } = vi.hoisted(() => ({
   createAccountMock: vi.fn(),
+  updateAccountMock: vi.fn(),
   probeUpstreamBillingMock: vi.fn(),
   syncUpstreamModelsMock: vi.fn(),
   showWarningMock: vi.fn(),
@@ -40,6 +42,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       create: createAccountMock,
+      update: updateAccountMock,
       probeUpstreamBilling: probeUpstreamBillingMock,
       syncUpstreamModels: syncUpstreamModelsMock,
       checkMixedChannelRisk: vi.fn().mockResolvedValue({ has_risk: false }),
@@ -985,7 +988,27 @@ describe('CreateAccountModal step flow', () => {
       expect(createAccountMock.mock.calls[0]?.[0]?.extra?.upstream_balance_alert).toBeUndefined()
     })
 
-    it('submits openai_ignore_default_service_tier_downgrade, upstream_billing_rate_sync_enabled, and upstream_balance_alert when opted in', async () => {
+    it('submits openai_ignore_default_service_tier_downgrade, upstream_billing_rate_sync_enabled, and upstream_balance_alert when opted in and backfills rate sync before probing on admin create', async () => {
+      const callOrder: string[] = []
+      createAccountMock.mockReset().mockImplementation(async () => {
+        callOrder.push('create')
+        // Admin POST /api/v1/admin/accounts strips extra.upstream_billing_rate_sync_enabled
+        return { id: 88, platform: 'openai', type: 'apikey', extra: {} }
+      })
+      updateAccountMock.mockReset().mockImplementation(async (id: number, updates: Record<string, unknown>) => {
+        callOrder.push('update')
+        return {
+          id,
+          platform: 'openai',
+          type: 'apikey',
+          extra: { upstream_billing_rate_sync_enabled: updates.upstream_billing_rate_sync_enabled === true }
+        }
+      })
+      probeUpstreamBillingMock.mockReset().mockImplementation(async () => {
+        callOrder.push('probe')
+        return {}
+      })
+
       const wrapper = mountModal()
       await selectButtonByText(wrapper, 'OpenAI')
       await selectButtonByText(wrapper, 'API Key')
@@ -1012,6 +1035,74 @@ describe('CreateAccountModal step flow', () => {
         enabled: true,
         threshold: 15
       })
+
+      // Admin backfill: updateAccount called BEFORE probeUpstreamBilling, and never passes rate_multiplier
+      expect(callOrder).toEqual(['create', 'update', 'probe'])
+      expect(updateAccountMock).toHaveBeenCalledWith(88, {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: true
+      })
+      expect('rate_multiplier' in (updateAccountMock.mock.calls[0]?.[1] ?? {})).toBe(false)
+      expect(wrapper.emitted('created')?.[0]?.[0]).toMatchObject({
+        id: 88,
+        extra: { upstream_billing_rate_sync_enabled: true }
+      })
+    })
+
+    it('skips redundant updateAccount when createAccount already returns upstream_billing_rate_sync_enabled=true (subsite flow)', async () => {
+      createAccountMock.mockReset().mockResolvedValue({
+        id: 89,
+        platform: 'openai',
+        type: 'apikey',
+        extra: { upstream_billing_rate_sync_enabled: true }
+      })
+      updateAccountMock.mockReset()
+      probeUpstreamBillingMock.mockReset().mockResolvedValue({})
+
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('subsite opt-in')
+      await advanceToStep(wrapper, 1)
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+      await advanceToStep(wrapper, 2)
+
+      await wrapper.get('[data-testid="create-upstream-billing-rate-sync"]').trigger('click')
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      expect(updateAccountMock).not.toHaveBeenCalled()
+      expect(probeUpstreamBillingMock).toHaveBeenCalledWith(89)
+    })
+
+    it('degrades with warning instead of blocking creation if rate-sync backfill updateAccount fails', async () => {
+      createAccountMock.mockReset().mockResolvedValue({
+        id: 90,
+        platform: 'openai',
+        type: 'apikey',
+        extra: {}
+      })
+      updateAccountMock.mockReset().mockRejectedValue(new Error('boom'))
+      probeUpstreamBillingMock.mockReset().mockResolvedValue({})
+      showWarningMock.mockReset()
+
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('fallback opt-in')
+      await advanceToStep(wrapper, 1)
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+      await advanceToStep(wrapper, 2)
+
+      await wrapper.get('[data-testid="create-upstream-billing-rate-sync"]').trigger('click')
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(updateAccountMock).toHaveBeenCalledTimes(1)
+      expect(showWarningMock).toHaveBeenCalledWith('admin.accounts.upstreamBilling.probeFailed')
+      expect(probeUpstreamBillingMock).toHaveBeenCalledWith(90)
+      expect(wrapper.emitted('created')?.[0]?.[0]).toMatchObject({ id: 90 })
     })
   })
 })

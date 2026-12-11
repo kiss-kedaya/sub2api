@@ -4648,7 +4648,26 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
   const shouldOpenTest = pendingSaveAndTest.value
   try {
     const requestPayload = formCaps.value.allowProxy ? payload : { ...payload, proxy_id: undefined }
-    const account = await activeAdapter.value.createAccount(withAntigravityConfirmFlag(requestPayload))
+    let account = await activeAdapter.value.createAccount(withAntigravityConfirmFlag(requestPayload))
+    if (
+      account &&
+      payload.type === 'apikey' &&
+      upstreamBillingRateSyncEnabled.value &&
+      (account.extra as Record<string, unknown> | undefined)?.upstream_billing_rate_sync_enabled !== true &&
+      typeof activeAdapter.value.updateAccount === 'function'
+    ) {
+      try {
+        const synced = await activeAdapter.value.updateAccount(account.id, {
+          upstream_billing_probe_enabled: true,
+          upstream_billing_rate_sync_enabled: true
+        })
+        if (synced && typeof synced === 'object') {
+          account = synced
+        }
+      } catch {
+        appStore.showWarning(t('admin.accounts.upstreamBilling.probeFailed'))
+      }
+    }
     const modelMapping = payload.credentials.model_mapping
     const hasConcreteMappedTarget = payload.type === 'apikey' &&
       typeof modelMapping === 'object' &&
