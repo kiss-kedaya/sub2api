@@ -537,8 +537,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
-	if deepSeekChatBodyTooLarge(apiKey, "", c.Request.ContentLength) {
-		h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(deepSeekChatBodyLimit))
+	dsBodyLimit := deepSeekChatBodyLimitForConfig(h.cfg)
+	if deepSeekChatBodyTooLargeWithLimit(apiKey, "", c.Request.ContentLength, dsBodyLimit) {
+		h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(dsBodyLimit))
 		return
 	}
 	// Read request body
@@ -559,8 +560,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
-	if int64(len(body)) > deepSeekChatBodyLimit && deepSeekChatBodyTooLarge(apiKey, gjson.GetBytes(body, "model").String(), int64(len(body))) {
-		h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(deepSeekChatBodyLimit))
+	if dsBodyLimit > 0 && int64(len(body)) > dsBodyLimit && deepSeekChatBodyTooLargeWithLimit(apiKey, gjson.GetBytes(body, "model").String(), int64(len(body)), dsBodyLimit) {
+		h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(dsBodyLimit))
 		return
 	}
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
@@ -1528,8 +1529,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
-	if deepSeekChatBodyTooLarge(apiKey, "", c.Request.ContentLength) {
-		h.anthropicErrorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(deepSeekChatBodyLimit))
+	dsBodyLimit := deepSeekChatBodyLimitForConfig(h.cfg)
+	if deepSeekChatBodyTooLargeWithLimit(apiKey, "", c.Request.ContentLength, dsBodyLimit) {
+		h.anthropicErrorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(dsBodyLimit))
 		return
 	}
 	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
@@ -1545,8 +1547,8 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
-	if int64(len(body)) > deepSeekChatBodyLimit && deepSeekChatBodyTooLarge(apiKey, gjson.GetBytes(body, "model").String(), int64(len(body))) {
-		h.anthropicErrorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(deepSeekChatBodyLimit))
+	if dsBodyLimit > 0 && int64(len(body)) > dsBodyLimit && deepSeekChatBodyTooLargeWithLimit(apiKey, gjson.GetBytes(body, "model").String(), int64(len(body)), dsBodyLimit) {
+		h.anthropicErrorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(dsBodyLimit))
 		return
 	}
 

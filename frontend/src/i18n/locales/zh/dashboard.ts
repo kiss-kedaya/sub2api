@@ -1114,6 +1114,10 @@ export default {
       noModels: '该分组暂未配置模型',
       noPricing: '未配置定价',
       peakNote: '高峰时段 {window} 计费倍率 ×{multiplier}',
+      independentRateItemImage: '生图 ×{multiplier}',
+      independentRateItemVideo: '视频 ×{multiplier}',
+      independentRateItemTool: '工具 ×{multiplier}',
+      independentRateNote: '独立计费倍率：{items}（按固定倍率计费，不随分组或个人倍率变动）',
       longContextDisabledNote: '该分组未启用长上下文阶梯计费，超阈值请求仍按基础档计费，官方阶梯仅供参考'
     },
     table: {
