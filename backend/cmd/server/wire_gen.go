@@ -202,7 +202,9 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	usageBalanceSettlementWorker := service.ProvideUsageBalanceSettlementWorker(usageBalanceSettlementRepository, configConfig, balanceNotifyService)
 	opsService := service.ProvideOpsService(opsRepository, settingRepository, configConfig, accountRepository, userRepository, concurrencyService, gatewayService, openAIGatewayService, geminiMessagesCompatService, antigravityGatewayService, opsSystemLogSink, settingService, authCacheInvalidationWorker, liveBalanceAdjustmentOutboxWorker, usageBalanceSettlementWorker, apiKeyService)
 	teamService := service.ProvideTeamService(teamRepository, billingCacheService, apiKeyAuthCacheInvalidator, settingService, apiKeyService)
-	usageHandler := handler.ProvideUsageHandler(usageService, apiKeyService, opsService, settingService, teamService, channelService)
+	usageExportRepository := repository.NewUsageExportRepository(db)
+	usageExportService := service.ProvideUsageExportService(usageExportRepository, usageService, timingWheelService, teamService)
+	usageHandler := handler.ProvideUsageHandler(usageService, apiKeyService, opsService, settingService, teamService, channelService, usageExportService)
 	invoiceRepository := repository.NewInvoiceRepository(db)
 	encryptionKey, err := payment.ProvideEncryptionKey(configConfig)
 	if err != nil {
@@ -358,7 +360,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	excelBPSChannel := service.NewExcelBPSChannel(excelGrantService, stateStore)
 	excelGrantHandler := handler.ProvideExcelGrantHandler(excelGrantService, excelBPSChannel, openAIGatewayService, totpService, userService)
 	admin2FAResetService := service.ProvideAdmin2FAResetService(userRepository, totpService, refreshTokenCache, notificationEmailService, auditLogService)
-	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accountHandler, adminAnnouncementHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, systemHandler, adminSubscriptionHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, pluginHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, channelMonitorHandler, channelMonitorRequestTemplateHandler, contentModerationHandler, promptAdminHandler, paymentHandler, affiliateHandler, complianceHandler, auditLogHandler, groupQualityCheckHandler, subsiteHandler, teamHandler, upstreamBillingProbeService, ollamaCloudUsageService, settingService, claudeResetCreditService, accountOpsHandler, mihomoHandler, credentialGuardHandler, opsAutomationHandler, excelGrantHandler, totpService, userService, admin2FAResetService)
+	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accountHandler, adminAnnouncementHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, systemHandler, adminSubscriptionHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, pluginHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, channelMonitorHandler, channelMonitorRequestTemplateHandler, contentModerationHandler, promptAdminHandler, paymentHandler, affiliateHandler, complianceHandler, auditLogHandler, groupQualityCheckHandler, subsiteHandler, teamHandler, upstreamBillingProbeService, ollamaCloudUsageService, settingService, claudeResetCreditService, accountOpsHandler, mihomoHandler, credentialGuardHandler, opsAutomationHandler, excelGrantHandler, totpService, userService, admin2FAResetService, usageExportService)
 	usageRecordWorkerPool := service.NewUsageRecordWorkerPool(configConfig)
 	userMsgQueueCache := repository.NewUserMsgQueueCache(redisClient)
 	userMessageQueueService := service.ProvideUserMessageQueueService(userMsgQueueCache, rpmCache, configConfig)
@@ -441,7 +443,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	userPlatformQuotaUsageFlusher := service.ProvideUserPlatformQuotaUsageFlusher(configConfig, billingCache, serviceUserPlatformQuotaRepository, timingWheelService)
 	apiKeyDatacenterAutoBlockService := service.ProvideAPIKeyDatacenterAutoBlockService(apiKeyService, leaderLockCache, db)
 	subsiteCommissionThawWorker := service.ProvideSubsiteCommissionThawWorker(subsiteRepository, leaderLockCache, db)
-	v := provideCleanup(handlers, settingService, client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, idempotencyCleanupService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, balancePreauthorizationRecoveryWorker, usageBalanceSettlementWorker, liveBalanceAdjustmentOutboxWorker, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, cryptopayService, channelMonitorRunner, channelMonitorV2Aggregator, vendorStatusService, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, modelWhitelistAutoSyncService, apiKeyDatacenterAutoBlockService, ollamaCloudUsageService, auditLogService, openAIQuotaAutoResetService, promptService, contentModerationService, pluginManager, subsiteService, subsiteCommissionThawWorker)
+	v := provideCleanup(handlers, settingService, client, redisClient, opsMetricsCollector, opsAggregationService, opsAlertEvaluatorService, opsCleanupService, opsScheduledReportService, opsSystemLogSink, opsService, opsIngressRejectAggregator, apiKeyService, authCacheInvalidationWorker, schedulerSnapshotService, tokenRefreshService, accountExpiryService, cnProviderBalanceCheckService, openAICodexVersionSyncService, proxyExpiryService, subscriptionExpiryService, usageCleanupService, usageExportService, idempotencyCleanupService, batchImageCleanupService, batchImageWorkerRuntime, pricingService, emailQueueService, billingCacheService, usageRecordWorkerPool, balancePreauthorizationRecoveryWorker, usageBalanceSettlementWorker, liveBalanceAdjustmentOutboxWorker, subscriptionService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, openAIGatewayService, scheduledTestRunnerService, backupService, paymentOrderExpiryService, cryptopayService, channelMonitorRunner, channelMonitorV2Aggregator, vendorStatusService, userPlatformQuotaUsageFlusher, upstreamBillingProbeService, modelWhitelistAutoSyncService, apiKeyDatacenterAutoBlockService, ollamaCloudUsageService, auditLogService, openAIQuotaAutoResetService, promptService, contentModerationService, pluginManager, subsiteService, subsiteCommissionThawWorker)
 	application := &Application{
 		Server:        httpServer,
 		PromptAudit:   promptService,
@@ -505,6 +507,7 @@ func provideCleanup(
 	proxyExpiry *service.ProxyExpiryService,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	usageCleanup *service.UsageCleanupService,
+	usageExport *service.UsageExportService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
@@ -687,6 +690,12 @@ func provideCleanup(
 			{"UsageCleanupService", func() error {
 				if usageCleanup != nil {
 					usageCleanup.Stop()
+				}
+				return nil
+			}},
+			{"UsageExportService", func() error {
+				if usageExport != nil {
+					usageExport.StopWithContext(ctx)
 				}
 				return nil
 			}},

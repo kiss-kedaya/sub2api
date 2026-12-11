@@ -460,6 +460,82 @@ export async function getDashboardRanking(
   return data
 }
 
+export type UsageExportFormat = 'csv' | 'xlsx'
+
+export type UsageExportStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+  | 'expired'
+
+export interface UsageExportJob {
+  id: number
+  scope: 'user' | 'admin'
+  actor_user_id: number
+  format: UsageExportFormat
+  locale: string
+  status: UsageExportStatus
+  total_rows: number
+  processed_rows: number
+  truncated: boolean
+  file_name: string
+  content_type: string
+  file_size_bytes: number
+  error_message?: string
+  started_at?: string | null
+  finished_at?: string | null
+  expires_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateUsageExportRequest {
+  format: UsageExportFormat
+  locale?: string
+  team_id?: number
+  user_id?: number
+  api_key_id?: number
+  group_id?: number
+  model?: string
+  request_type?: UsageRequestType
+  stream?: boolean
+  native_compaction_v2?: boolean
+  billing_type?: number
+  billing_mode?: string
+  request_id?: string
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+}
+
+export async function createExportJob(payload: CreateUsageExportRequest): Promise<UsageExportJob> {
+  const { data } = await apiClient.post<UsageExportJob>('/usage/exports', payload)
+  return data
+}
+
+export async function listExportJobs(limit: number = 20): Promise<UsageExportJob[]> {
+  const { data } = await apiClient.get<{ items: UsageExportJob[] }>('/usage/exports', {
+    params: { limit }
+  })
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function cancelExportJob(jobId: number): Promise<UsageExportJob> {
+  const { data } = await apiClient.post<UsageExportJob>(`/usage/exports/${jobId}/cancel`)
+  return data
+}
+
+export async function downloadExportJob(jobId: number): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/usage/exports/${jobId}/download`, {
+    responseType: 'blob'
+  })
+  return data
+}
+
 export const usageAPI = {
   list,
   query,
@@ -478,7 +554,12 @@ export const usageAPI = {
   getDashboardApiKeysUsage,
   // Error requests
   listMyErrorRequests,
-  getMyErrorDetail
+  getMyErrorDetail,
+  // Async exports
+  createExportJob,
+  listExportJobs,
+  cancelExportJob,
+  downloadExportJob
 }
 
 export default usageAPI

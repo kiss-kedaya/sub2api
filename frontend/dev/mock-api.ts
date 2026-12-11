@@ -1210,6 +1210,64 @@ export function createMockApi(now = new Date()) {
     },
   ]
   let nextCleanupTaskId = 402
+  let nextUsageExportJobId = 903
+  const demoUsageExportJobs: Array<Record<string, unknown>> = [
+    {
+      id: 902,
+      scope: 'user',
+      actor_user_id: data.user.id,
+      format: 'xlsx',
+      locale: 'zh',
+      status: 'running',
+      total_rows: 0,
+      processed_rows: 3420,
+      truncated: false,
+      file_name: 'usage_2026-12-04_to_2026-12-11.xlsx',
+      content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      file_size_bytes: 0,
+      started_at: new Date(now.getTime() - 12_000).toISOString(),
+      created_at: new Date(now.getTime() - 15_000).toISOString(),
+      updated_at: new Date(now.getTime() - 2_000).toISOString(),
+    },
+    {
+      id: 901,
+      scope: 'user',
+      actor_user_id: data.user.id,
+      format: 'csv',
+      locale: 'zh',
+      status: 'completed',
+      total_rows: 12800,
+      processed_rows: 12800,
+      truncated: false,
+      file_name: 'usage_2026-12-01_to_2026-12-10.csv',
+      content_type: 'text/csv; charset=utf-8',
+      file_size_bytes: 2_384_120,
+      started_at: new Date(now.getTime() - 3600_000).toISOString(),
+      finished_at: new Date(now.getTime() - 3592_000).toISOString(),
+      expires_at: new Date(now.getTime() + 23 * 3600_000).toISOString(),
+      created_at: new Date(now.getTime() - 3600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 3592_000).toISOString(),
+    },
+    {
+      id: 900,
+      scope: 'admin',
+      actor_user_id: 1,
+      format: 'xlsx',
+      locale: 'zh',
+      status: 'completed',
+      total_rows: 48620,
+      processed_rows: 48620,
+      truncated: false,
+      file_name: 'usage_2026-12-04_to_2026-12-11.xlsx',
+      content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      file_size_bytes: 5_421_900,
+      started_at: new Date(now.getTime() - 1800_000).toISOString(),
+      finished_at: new Date(now.getTime() - 1785_000).toISOString(),
+      expires_at: new Date(now.getTime() + 23.5 * 3600_000).toISOString(),
+      created_at: new Date(now.getTime() - 1800_000).toISOString(),
+      updated_at: new Date(now.getTime() - 1785_000).toISOString(),
+    },
+  ]
   const demoTicketAttachmentMeta = new Map<number, Record<string, unknown>>([
     [501, {
       id: 501,
@@ -1386,6 +1444,27 @@ export function createMockApi(now = new Date()) {
     },
     exportSubsiteUsageCsv(query: URLSearchParams) {
       return subsiteMock.exportUsageCsv(query)
+    },
+    downloadUsageExport(id: number, admin = false) {
+      const scope = admin ? 'admin' : 'user'
+      const found = demoUsageExportJobs.find(item => Number(item.id) === id && item.scope === scope)
+      if (!found) {
+        throw new PreviewError(404, '演示导出任务不存在', 'USAGE_EXPORT_NOT_FOUND')
+      }
+      if (found.status !== 'completed') {
+        throw new PreviewError(409, '导出文件尚未生成', 'USAGE_EXPORT_NOT_READY')
+      }
+      const filename = String(found.file_name || `usage_export_${id}.csv`).replace(/[^A-Za-z0-9._-]/g, '_')
+      const contentType = String(found.content_type || 'text/csv; charset=utf-8')
+      const isXlsx = filename.toLowerCase().endsWith('.xlsx') || contentType.includes('spreadsheetml')
+      if (isXlsx) {
+        // Minimal valid OOXML XLSX workbook (1 sheet "Usage", 1 header row + 1 demo row).
+        const demoXlsxBase64 =
+          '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'
+        return { filename, contentType, data: Buffer.from(demoXlsxBase64, 'base64') }
+      }
+      const body = '\uFEFFTime,Model,Input Tokens,Output Tokens,Billed Cost\n2026-12-11T09:00:00Z,gpt-6.2-sol,1200,450,0.01230000\n'
+      return { filename, contentType, data: Buffer.from(body, 'utf8') }
     },
     uploadSubsitePayoutAlipayQR(input: {
       mime: string
@@ -2767,6 +2846,9 @@ export function createMockApi(now = new Date()) {
             .map(key => ({ id: key.id, name: key.name, user_id: key.user_id }))
         }
         if (path === '/api/v1/admin/usage/cleanup-tasks') return page(copy(demoCleanupTasks), query)
+        if (path === '/api/v1/admin/usage/exports') {
+          return { items: copy(demoUsageExportJobs.filter(item => item.scope === 'admin')) }
+        }
         if (path === '/api/v1/admin/usage/traffic/health') {
           const health: TrafficDeliveryHealth = {
             status: 'ok',
@@ -3637,6 +3719,9 @@ export function createMockApi(now = new Date()) {
           return key
         }
         if (path === '/api/v1/usage/errors') return page([], query)
+        if (path === '/api/v1/usage/exports') {
+          return { items: copy(demoUsageExportJobs.filter(item => item.scope === 'user')) }
+        }
         if (path === '/api/v1/usage') {
           const sorted = sort(filteredUsage(query), query,
             ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at')
@@ -4345,6 +4430,45 @@ export function createMockApi(now = new Date()) {
         if (!task) throw new PreviewError(404, '演示清理任务不存在')
         task.status = 'canceled'
         return { id: Number(task.id), status: 'canceled' }
+      }
+      if (method === 'POST' && (path === '/api/v1/usage/exports' || path === '/api/v1/admin/usage/exports')) {
+        const isAdminRoute = path.startsWith('/api/v1/admin/')
+        const format = body.format === 'xlsx' ? 'xlsx' : 'csv'
+        const start = typeof body.start_date === 'string' && body.start_date ? body.start_date : '2026-12-04'
+        const end = typeof body.end_date === 'string' && body.end_date ? body.end_date : '2026-12-11'
+        const ts = new Date().toISOString()
+        const job = {
+          id: nextUsageExportJobId++,
+          scope: isAdminRoute ? 'admin' : 'user',
+          actor_user_id: isAdminRoute ? 1 : data.user.id,
+          format,
+          locale: typeof body.locale === 'string' ? body.locale : 'zh',
+          status: 'completed',
+          total_rows: isAdminRoute ? 1240 : 128,
+          processed_rows: isAdminRoute ? 1240 : 128,
+          truncated: false,
+          file_name: `usage_${start}_to_${end}.${format}`.replace(/:/g, '-'),
+          content_type: format === 'xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'text/csv; charset=utf-8',
+          file_size_bytes: isAdminRoute ? 184_320 : 24_576,
+          started_at: ts,
+          finished_at: ts,
+          expires_at: new Date(Date.now() + 24 * 3600_000).toISOString(),
+          created_at: ts,
+          updated_at: ts,
+        }
+        demoUsageExportJobs.unshift(job)
+        return copy(job)
+      }
+      const cancelExportPath = path.match(/^\/api\/v1\/(admin\/)?usage\/exports\/(\d+)\/cancel$/)
+      if (method === 'POST' && cancelExportPath) {
+        const scope = cancelExportPath[1] ? 'admin' : 'user'
+        const job = demoUsageExportJobs.find(item => Number(item.id) === Number(cancelExportPath[2]) && item.scope === scope)
+        if (!job) throw new PreviewError(404, '演示导出任务不存在', 'USAGE_EXPORT_NOT_FOUND')
+        job.status = 'canceled'
+        job.updated_at = new Date().toISOString()
+        return copy(job)
       }
       if (method === 'POST' && (path === '/api/v1/tickets' || path === '/api/v1/admin/tickets')) {
         const isAdminRoute = path.startsWith('/api/v1/admin/')

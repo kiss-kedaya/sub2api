@@ -509,6 +509,32 @@ export function consolePreviewPlugin(): Plugin {
           res.end(csv)
           return
         }
+        const usageExportDownload = path.match(/^\/api\/v1\/(admin\/)?usage\/exports\/(\d+)\/download$/)
+        if (req.method === 'GET' && usageExportDownload) {
+          try {
+            const isAdmin = Boolean(usageExportDownload[1])
+            const id = Number(usageExportDownload[2])
+            const file = api.downloadUsageExport(id, isAdmin)
+            res.writeHead(200, {
+              'Content-Type': file.contentType,
+              'Content-Disposition': `attachment; filename="${file.filename}"`,
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+            })
+            res.end(file.data)
+          } catch (error) {
+            const status = error instanceof PreviewError ? error.status : 500
+            const payload: Record<string, unknown> = {
+              code: status,
+              message: error instanceof Error ? error.message : 'Download failed',
+            }
+            if (error instanceof PreviewError && error.reason) {
+              payload.reason = error.reason
+            }
+            send(res, status, payload)
+          }
+          return
+        }
         if (req.method === 'POST' && path === '/api/v1/subsite-admin/payout-account/alipay-qr') {
           void (async () => {
             try {
