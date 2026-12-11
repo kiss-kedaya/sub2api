@@ -890,6 +890,12 @@ func isClaudeCodexModel(modelID string) bool {
 	return detected && platform == PlatformAnthropic
 }
 
+func isAnthropicClaudeImageInputModel(modelID string) bool {
+	bare := strings.ToLower(codexProviderQualifiedModelID(modelID))
+	bare = strings.TrimPrefix(bare, "anthropic.")
+	return bare == "claude" || strings.HasPrefix(bare, "claude-") || strings.HasPrefix(bare, "claude.")
+}
+
 func claudeCodexDisplayName(modelID string) string {
 	normalized := strings.ToLower(codexProviderQualifiedModelID(modelID))
 	normalized = strings.TrimPrefix(normalized, "anthropic.")
@@ -1405,7 +1411,7 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 				return stringSliceContains(modalities, "image")
 			}
 		}
-		return isClaudeCodexModel(upstreamModel)
+		return isAnthropicClaudeImageInputModel(upstreamModel)
 	default:
 		return false
 	}

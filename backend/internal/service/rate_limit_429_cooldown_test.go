@@ -111,7 +111,7 @@ func TestHandle429_OpenAIAPIKeyRateLimitUsesModelScope(t *testing.T) {
 	require.Len(t, repo.modelRateLimitCalls, 1)
 	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope)
 	require.Equal(t, openAIAPIKeyRateLimitReason, repo.modelRateLimitCalls[0].reason)
-	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(2*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(2*time.Second)))
+	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(2*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(3*time.Second)))
 }
 
 func TestHandle429_OpenAIAPIKeyRateLimitFallbackCooldownWithoutResetHeader(t *testing.T) {
@@ -132,7 +132,7 @@ func TestHandle429_OpenAIAPIKeyRateLimitFallbackCooldownWithoutResetHeader(t *te
 	require.Len(t, repo.modelRateLimitCalls, 1)
 	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope)
 	require.Equal(t, openAIAPIKeyRateLimitReason, repo.modelRateLimitCalls[0].reason)
-	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(9*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(9*time.Second)))
+	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(9*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(10*time.Second)))
 }
 
 func TestHandle429_OpenAIAPIKeyRateLimitWithoutModelKeepsAccountScope(t *testing.T) {
@@ -190,7 +190,7 @@ func TestHandle429_OpenAIGatewayFastpathUsesContextModelScope(t *testing.T) {
 	require.Len(t, repo.modelRateLimitCalls, 1)
 	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope)
 	require.Equal(t, openAIAPIKeyRateLimitReason, repo.modelRateLimitCalls[0].reason)
-	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(90*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(90*time.Second)))
+	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(90*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(91*time.Second)))
 }
 
 func TestHandle429_OpenAIAPIKeyQuotaExhaustedWithRateLimitHeadersStaysAccountScoped(t *testing.T) {
@@ -240,7 +240,7 @@ func TestHandle429_OpenAIAPIKeyTPMPrefersResetTokensAndParsesCompoundDurations(t
 	require.Zero(t, repo.rateLimitCalls)
 	require.Len(t, repo.modelRateLimitCalls, 1)
 	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope)
-	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(6*time.Minute)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(6*time.Minute)))
+	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(6*time.Minute)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(6*time.Minute+time.Second)))
 }
 
 func TestParseOpenAIAPIKeyResetHeader_CompoundDurationsAndOverflowGuards(t *testing.T) {
@@ -260,9 +260,107 @@ func TestParseOpenAIAPIKeyResetHeader_CompoundDurationsAndOverflowGuards(t *test
 		require.Equal(t, now.Add(tc.want), *got, tc.raw)
 	}
 
-	for _, invalid := range []string{"+Inf", "Inf", "-Inf", "NaN", "1e300", "-5s", "0", "0s", "1s 2s"} {
+	for _, invalid := range []string{"+Inf", "Inf", "-Inf", "NaN", "1e300", "1000000000", "-5s", "0", "0s", "1s 2s"} {
 		require.Nil(t, parseOpenAIAPIKeyResetHeader(invalid, now), "invalid header %q must be ignored", invalid)
 	}
+	httpDate := now.Add(45 * time.Second).UTC().Format(http.TimeFormat)
+	gotDate := parseOpenAIAPIKeyResetHeader(httpDate, now)
+	require.NotNil(t, gotDate)
+	require.Equal(t, now.Add(45*time.Second).UTC(), gotDate.UTC())
+
+	farFutureHTTPDate := now.Add(400 * 24 * time.Hour).UTC().Format(http.TimeFormat)
+	require.Nil(t, parseOpenAIAPIKeyResetHeader(farFutureHTTPDate, now))
+}
+
+func TestHandle429_OpenAIGatewayFastpathDoesNotDoubleMapChainedModelMapping(t *testing.T) {
+	repo := &combined429AccountRepoStub{}
+	rlSvc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	gw := &OpenAIGatewayService{rateLimitService: rlSvc}
+	account := &Account{
+		ID:       53,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{
+				"alias":   "gpt-5.4",
+				"gpt-5.4": "gpt-5.4-mini",
+			},
+		},
+	}
+	headers := http.Header{}
+	headers.Set("x-ratelimit-remaining-requests", "0")
+	headers.Set("x-ratelimit-reset-requests", "5s")
+
+	// Gateway fastpath passes the already-mapped canonical upstream model ("gpt-5.4") via ctx.
+	gw.handleOpenAIAccountUpstreamError(
+		context.Background(),
+		account,
+		http.StatusTooManyRequests,
+		headers,
+		[]byte(`{"error":{"type":"requests","code":"rate_limit_exceeded"}}`),
+		"gpt-5.4",
+	)
+	require.Zero(t, repo.rateLimitCalls)
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.Equal(t, "gpt-5.4", repo.modelRateLimitCalls[0].scope, "canonical model from ctx must not be mapped a second time to gpt-5.4-mini")
+
+	// Direct HandleUpstreamError with the raw requested alias maps once to "gpt-5.4" as well.
+	repoDirect := &combined429AccountRepoStub{}
+	rlDirect := NewRateLimitService(repoDirect, nil, &config.Config{}, nil, nil)
+	rlDirect.HandleUpstreamError(
+		context.Background(),
+		account,
+		http.StatusTooManyRequests,
+		headers,
+		[]byte(`{"error":{"type":"requests","code":"rate_limit_exceeded"}}`),
+		"alias",
+	)
+	require.Len(t, repoDirect.modelRateLimitCalls, 1)
+	require.Equal(t, "gpt-5.4", repoDirect.modelRateLimitCalls[0].scope)
+
+	// Verify scheduler lookup matches the persisted scope.
+	setAccountModelRateLimitSnapshot(account, repo.modelRateLimitCalls[0].scope, repo.modelRateLimitCalls[0].resetAt, openAIAPIKeyRateLimitReason, time.Now())
+	require.True(t, account.isModelRateLimitedWithContext(context.Background(), "alias"))
+}
+
+func TestHandle429_OpenAIAPIKeySubSecondResetCeilsToWholeSecondForRFC3339(t *testing.T) {
+	repo := &combined429AccountRepoStub{}
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	account := &Account{ID: 54, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	headers := http.Header{}
+	headers.Set("x-ratelimit-remaining-requests", "0")
+	headers.Set("x-ratelimit-reset-requests", "100ms")
+
+	before := time.Now()
+	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, []byte(`{"error":{"type":"requests","code":"rate_limit_exceeded"}}`), "gpt-5.4")
+
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	resetAt := repo.modelRateLimitCalls[0].resetAt
+	require.Zero(t, resetAt.Nanosecond(), "resetAt must be rounded up to whole second so RFC3339 storage never truncates into the past")
+	require.True(t, resetAt.After(before), "rounded resetAt %v must remain strictly after %v", resetAt, before)
+	parsed, err := time.Parse(time.RFC3339, resetAt.UTC().Format(time.RFC3339))
+	require.NoError(t, err)
+	require.True(t, parsed.After(before))
+}
+
+func TestHandle429_OpenAIAPIKeyHugeNumericRetryAfterFallsBackToCooldown(t *testing.T) {
+	repo := &combined429AccountRepoStub{}
+	settingRepo := newMockSettingRepo()
+	data, _ := json.Marshal(RateLimit429CooldownSettings{Enabled: true, CooldownSeconds: 7})
+	settingRepo.data[SettingKeyRateLimit429CooldownSettings] = string(data)
+
+	svc := NewRateLimitService(repo, nil, &config.Config{}, nil, nil)
+	svc.SetSettingService(NewSettingService(settingRepo, &config.Config{}))
+	account := &Account{ID: 55, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	headers := http.Header{}
+	headers.Set("Retry-After", "1000000000")
+
+	before := time.Now()
+	svc.HandleUpstreamError(context.Background(), account, http.StatusTooManyRequests, headers, []byte(`{"error":{"type":"requests","code":"rate_limit_exceeded"}}`), "gpt-5.4")
+	after := time.Now()
+
+	require.Len(t, repo.modelRateLimitCalls, 1)
+	require.True(t, !repo.modelRateLimitCalls[0].resetAt.Before(before.Add(7*time.Second)) && !repo.modelRateLimitCalls[0].resetAt.After(after.Add(8*time.Second)))
 }
 
 // Anthropic 无 reset 头的 429（如 Extra usage required）也应走兜底冷却，

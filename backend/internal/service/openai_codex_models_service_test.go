@@ -825,6 +825,18 @@ func TestBuildCodexModelsManifestForGroupUsesAnthropicClaudeImageCapabilities(t 
 			modalities: []any{"text", "image"},
 		},
 		{
+			name: "provider-qualified Anthropic Claude model", platform: PlatformAnthropic,
+			model:      "anthropic/claude-sonnet-4-6",
+			accounts:   []Account{newAccount(11, "anthropic/claude-sonnet-4-6", nil, nil)},
+			modalities: []any{"text", "image"},
+		},
+		{
+			name: "provider-qualified non-Claude third-party model stays text-only", platform: PlatformAnthropic,
+			model:      "anthropic/company-coding-model",
+			accounts:   []Account{newAccount(12, "anthropic/company-coding-model", nil, nil)},
+			modalities: []any{"text"},
+		},
+		{
 			name: "third-party Anthropic-compatible model", platform: PlatformAnthropic,
 			model:      "company-coding-model",
 			accounts:   []Account{newAccount(3, "company-coding-model", nil, nil)},

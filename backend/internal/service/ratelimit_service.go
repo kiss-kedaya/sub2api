@@ -641,7 +641,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		)
 		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
 	case 429:
-		s.handle429(ctx, account, headers, responseBody, tempUnschedulableModel(ctx, requestedModel))
+		s.handle429(ctx, account, headers, responseBody, requestedModel...)
 		shouldDisable = false
 	case 529:
 		// Handled after pool/custom-code policy gates above.
@@ -1258,8 +1258,14 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		}
 		return
 	}
-	if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, tempUnschedulableModel(ctx, requestedModel)) {
-		return
+	if explicitModel := firstRequestedModel(requestedModel); explicitModel != "" {
+		if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, explicitModel, false) {
+			return
+		}
+	} else if ctxModel := tempUnschedulableModel(ctx, nil); ctxModel != "" {
+		if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, ctxModel, true) {
+			return
+		}
 	}
 	// 国产供应商（kimi/zhipu/deepseek）的 429 走专用可恢复路径：余额不足 → 临时停调，
 	// Coding Plan 窗口耗尽 → 冷却到快照重置点。未命中则继续默认 429 逻辑。
@@ -1379,11 +1385,13 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
 }
 
-func (s *RateLimitService) handleOpenAIAPIKeyModel429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel string) bool {
+func (s *RateLimitService) handleOpenAIAPIKeyModel429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel string, modelAlreadyMapped bool) bool {
 	if account == nil || !account.IsOpenAIApiKey() || !isOpenAIAPIKeyRateLimit429(headers, responseBody) {
 		return false
 	}
-	requestedModel = modelRateLimitKeyForUpstreamModelNotFound(ctx, account, requestedModel)
+	if !modelAlreadyMapped {
+		requestedModel = modelRateLimitKeyForUpstreamModelNotFound(ctx, account, requestedModel)
+	}
 	requestedModel = strings.TrimSpace(requestedModel)
 	if requestedModel == "" || s.accountRepo == nil {
 		return false
@@ -1398,6 +1406,12 @@ func (s *RateLimitService) handleOpenAIAPIKeyModel429(ctx context.Context, accou
 		}
 		fallback := now.Add(cooldown)
 		resetAt = &fallback
+	}
+	// account_repo 以 time.RFC3339 秒级落库；对含纳秒余数的短冷却向上取整到整秒，
+	// 防止毫秒级冷却（如 100ms）截断回过去导致刚写入即过期，同时保持蓝绿滚动期间旧版读取兼容。
+	if resetAt.Nanosecond() > 0 {
+		rounded := resetAt.Truncate(time.Second).Add(time.Second)
+		resetAt = &rounded
 	}
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, requestedModel, *resetAt, openAIAPIKeyRateLimitReason); err != nil {
 		slog.Warn("openai_api_key_model_rate_limit_set_failed", "account_id", account.ID, "model", requestedModel, "error", err)
@@ -1489,8 +1503,12 @@ func parseOpenAIAPIKeyResetHeader(raw string, now time.Time) *time.Time {
 	if raw == "" {
 		return nil
 	}
-	if resetAt := parseRetryAfterResetTime(http.Header{"Retry-After": []string{raw}}, now); resetAt != nil && resetAt.After(now) {
-		return resetAt
+	maxResetDuration := time.Duration(maxOpenAIAPIKeyResetSeconds) * time.Second
+	if parsedTime, err := http.ParseTime(raw); err == nil {
+		if parsedTime.After(now) && parsedTime.Sub(now) <= maxResetDuration {
+			return &parsedTime
+		}
+		return nil
 	}
 	if seconds, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds > 0 && seconds <= maxOpenAIAPIKeyResetSeconds {
 		duration := time.Duration(seconds * float64(time.Second))

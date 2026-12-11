@@ -186,7 +186,7 @@ func serveInfiniteCanvasFile(c *gin.Context, staticDir string, fileServer http.H
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return false
 	}
-	if st, err := os.Stat(full); err == nil && !st.IsDir() { //nolint:gosec // G703: full 已通过 path.Clean 与 filepath.Rel 严格校验位于 staticRoot 目录内
+	if st, err := os.Stat(full); err == nil && !st.IsDir() { //nolint:gosec // G703: staticRoot 为运维受信任静态目录，且 full 经 path.Clean 与 filepath.Rel 限定在该目录词法范围内
 		fileServer.ServeHTTP(c.Writer, c.Request)
 		c.Abort()
 		return true
