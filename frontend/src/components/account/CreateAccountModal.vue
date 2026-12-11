@@ -3348,7 +3348,11 @@ const defaultUpstreamBalanceAlertConfig = (): UpstreamBalanceAlertConfig => ({
   cooldown_minutes: 60,
   notify_email: true,
   notify_bark: true,
-  custom_emails: []
+  custom_emails: [],
+  auto_pause_enabled: false,
+  auto_pause_threshold: null,
+  auto_pause_confirm_count: 2,
+  auto_resume_enabled: false
 })
 const upstreamBalanceAlertConfig = ref<UpstreamBalanceAlertConfig>(defaultUpstreamBalanceAlertConfig())
 const concurrencyInputEl = ref<ConcurrencyInputLike>(null)
@@ -5155,6 +5159,22 @@ const applyOptionalUpstreamBillingExtra = (
       appStore.showError(t('admin.accounts.upstreamBalanceAlert.channelRequired'))
       return { ok: false }
     }
+    const autoPauseEnabled = alertCfg.auto_pause_enabled === true
+    if (autoPauseEnabled) {
+      if (
+        alertCfg.auto_pause_threshold == null ||
+        !Number.isFinite(alertCfg.auto_pause_threshold) ||
+        alertCfg.auto_pause_threshold < 0 ||
+        alertCfg.auto_pause_threshold > 10000000
+      ) {
+        appStore.showError(t('admin.accounts.upstreamBalanceAlert.autoPauseThresholdRequired'))
+        return { ok: false }
+      }
+    }
+    const autoPauseConfirmCount =
+      typeof alertCfg.auto_pause_confirm_count === 'number' && Number.isFinite(alertCfg.auto_pause_confirm_count)
+        ? Math.max(1, Math.min(10, Math.round(alertCfg.auto_pause_confirm_count)))
+        : 2
     const payloadAlert: Record<string, unknown> = {
       enabled: true,
       cooldown_minutes:
@@ -5163,7 +5183,17 @@ const applyOptionalUpstreamBillingExtra = (
           : 60,
       notify_email: notifyEmail,
       notify_bark: notifyBark,
-      threshold: alertCfg.threshold
+      threshold: alertCfg.threshold,
+      auto_pause_enabled: autoPauseEnabled,
+      auto_pause_confirm_count: autoPauseConfirmCount,
+      auto_resume_enabled: alertCfg.auto_resume_enabled === true
+    }
+    if (
+      alertCfg.auto_pause_threshold != null &&
+      Number.isFinite(alertCfg.auto_pause_threshold) &&
+      alertCfg.auto_pause_threshold >= 0
+    ) {
+      payloadAlert.auto_pause_threshold = alertCfg.auto_pause_threshold
     }
     if (Array.isArray(alertCfg.custom_emails) && alertCfg.custom_emails.length > 0) {
       payloadAlert.custom_emails = alertCfg.custom_emails

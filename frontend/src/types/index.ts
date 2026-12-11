@@ -1599,6 +1599,10 @@ export interface UpstreamBalanceAlertConfig {
   notify_email?: boolean
   notify_bark?: boolean
   custom_emails?: string[]
+  auto_pause_enabled?: boolean
+  auto_pause_threshold?: number | null
+  auto_pause_confirm_count?: number
+  auto_resume_enabled?: boolean
 }
 
 export interface UpstreamBalanceAlertState {
@@ -1610,6 +1614,17 @@ export interface UpstreamBalanceAlertState {
   observed_at?: string
   last_recovered_at?: string
   last_error?: string
+  consecutive_low_count?: number
+  last_low_observed_at?: string
+  auto_paused_at?: string
+}
+
+export interface UpstreamBalancePause {
+  paused_at?: string
+  threshold?: number
+  balance?: number
+  unit?: string
+  confirm_count?: number
 }
 
 export interface ModelWhitelistAutoSyncSettings {
@@ -1712,6 +1727,7 @@ export interface Account {
     upstream_rate_guard_pause?: UpstreamRateGuardPause
     upstream_balance_alert?: UpstreamBalanceAlertConfig
     upstream_balance_alert_state?: UpstreamBalanceAlertState
+    upstream_balance_pause?: UpstreamBalancePause
     model_whitelist_auto_sync?: ModelWhitelistAutoSyncConfig
     model_whitelist_auto_sync_state?: ModelWhitelistAutoSyncState
     zero_output_client_cancel_policy?: ZeroOutputClientCancelPolicy

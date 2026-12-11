@@ -270,11 +270,32 @@ function mountView() {
   })
 }
 
+const ASYNC_TAB_READY_SELECTORS: Record<string, string> = {
+  'subsiteAdmin.tabs.tickets': '[data-testid="open-create-ticket-btn"]',
+  'subsiteAdmin.tabs.finance':
+    '[data-testid="open-create-redeem-btn"], [data-testid="subsite-panel-orders"], [data-testid="open-create-bonus-redeem-btn"]',
+  'subsiteAdmin.tabs.security': '[data-testid="subsite-panel-security"]',
+  'subsiteAdmin.tabs.affiliate': '[data-testid="subsite-panel-affiliate"]',
+  'subsiteAdmin.tabs.selfOperated': '[data-testid="subsite-panel-self-operated"]',
+  'subsiteAdmin.tabs.usage': '[data-testid="subsite-usage-charts"]',
+}
+
 async function clickTab(wrapper: ReturnType<typeof mountView>, label: string) {
   const tab = wrapper.findAll('[role="tab"]').find((el) => el.text().includes(label))
   expect(tab, `expected tab "${label}" to exist`).toBeTruthy()
   await tab!.trigger('mousedown', { button: 0 })
   await tab!.trigger('click')
+  await flushPromises()
+  const readySelector = ASYNC_TAB_READY_SELECTORS[label]
+  if (readySelector) {
+    await vi.waitFor(
+      async () => {
+        await flushPromises()
+        expect(wrapper.find(readySelector).exists()).toBe(true)
+      },
+      { timeout: 5000 },
+    )
+  }
   await flushPromises()
 }
 
@@ -2311,7 +2332,13 @@ describe('SubsiteAdminView', () => {
 
     await clickTab(wrapper, 'subsiteAdmin.tabs.finance')
     await wrapper.get('[data-testid="finance-subtab-bonusCodes"]').trigger('click')
-    await flushPromises()
+    await vi.waitFor(
+      async () => {
+        await flushPromises()
+        expect(wrapper.find('[data-testid="open-create-bonus-redeem-btn"]').exists()).toBe(true)
+      },
+      { timeout: 5000 },
+    )
     expect(apiMock.listBonusRedeemCodes).toHaveBeenCalledTimes(1)
 
     await wrapper.get('[data-testid="open-create-bonus-redeem-btn"]').trigger('click')
@@ -2944,8 +2971,13 @@ describe('SubsiteAdminView', () => {
     const ordersTabBtn = wrapper.findAll('button').find((b) => b.text().includes('subsiteAdmin.finance.subtabs.orders'))
     expect(ordersTabBtn).toBeTruthy()
     await ordersTabBtn!.trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="subsite-panel-orders"]').exists()).toBe(true)
+    await vi.waitFor(
+      async () => {
+        await flushPromises()
+        expect(wrapper.find('[data-testid="subsite-panel-orders"]').exists()).toBe(true)
+      },
+      { timeout: 5000 },
+    )
     expect(apiMock.listOrders).toHaveBeenCalled()
 
     // Users tab & Manage User modal open SubsiteClawbackDialog
@@ -4002,31 +4034,78 @@ describe('SubsiteAdminView', () => {
 
     // Desktop click username -> switches to Usage tab with user_id=910555
     await wrapper.get('[data-testid="subsite-user-usage-link-910555"]').trigger('click')
-    await flushPromises()
+    await vi.waitFor(
+      async () => {
+        await flushPromises()
+        expect(apiMock.listUsage).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            user_id: 910555,
+          }),
+        )
+      },
+      { timeout: 5000 },
+    )
 
     expect(wrapper.find('[data-testid="subsite-panel-usage"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="subsite-panel-usage"]').isVisible()).toBe(true)
-    expect(apiMock.listUsage).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        user_id: 910555,
-      }),
-    )
 
     // Back to Users tab, click mobile balance -> switches to Finance/Orders filtered by email
     await clickTab(wrapper, 'subsiteAdmin.tabs.users')
     await wrapper.get('[data-testid="mobile-subsite-user-orders-link-910555"]').trigger('click')
-    await flushPromises()
+    await vi.waitFor(
+      async () => {
+        await flushPromises()
+        expect(apiMock.listOrders).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            search: 'jump-user@example.test',
+          }),
+        )
+      },
+      { timeout: 5000 },
+    )
 
     expect(wrapper.get('[data-testid="subsite-panel-finance"]').isVisible()).toBe(true)
     expect(wrapper.find('[data-testid="subsite-panel-orders"]').exists()).toBe(true)
-    expect(apiMock.listOrders).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        search: 'jump-user@example.test',
-      }),
-    )
 
     // Ensure router stayed on local subsite route (no main-site /admin/* navigation)
     expect(wrapper.vm.$route.path).not.toContain('/admin/')
+    wrapper.unmount()
+  })
+
+  it('keeps heavy tabs unmounted on initial overview load while rendering overview charts linked to selectedPeriod', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Heavy panels must NOT mount on initial overview render (#1047)
+    expect(wrapper.find('[data-testid="subsite-panel-usage"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-panel-finance"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-panel-security"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-panel-self-operated"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-panel-affiliate"]').exists()).toBe(false)
+
+    // Overview charts async component loads and links to selectedPeriod (#1043)
+    await vi.waitFor(
+      async () => {
+        await flushPromises()
+        expect(wrapper.find('[data-testid="subsite-overview-charts"]').exists()).toBe(true)
+      },
+      { timeout: 5000 },
+    )
+    expect(apiMock.getUsageTrend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        granularity: 'day',
+      }),
+    )
+    expect(apiMock.getUsageModels).toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="period-today"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.getUsageTrend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        granularity: 'hour',
+      }),
+    )
+
     wrapper.unmount()
   })
 })

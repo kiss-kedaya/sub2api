@@ -299,6 +299,19 @@
               <h4 class="text-sm font-medium text-highlighted">{{ t('admin.channels.form.modelPricing', 'Model Pricing') }}</h4>
               <div class="flex flex-wrap items-center gap-1">
                 <UButton
+                  v-if="adapter.getDomesticPricingBatch"
+                  icon="i-lucide-sparkles"
+                  color="primary"
+                  variant="soft"
+                  size="xs"
+                  class="rounded-xl"
+                  data-testid="fill-domestic-cny-pricing-btn"
+                  :loading="fillingDomesticPricingSectionUids.has(section._uid)"
+                  :disabled="submitting || fillingDomesticPricingSectionUids.has(section._uid)"
+                  :label="fillingDomesticPricingSectionUids.has(section._uid) ? t('admin.channels.form.fillingDomesticOfficialPricing') : t('admin.channels.form.fillDomesticOfficialPricing')"
+                  @click="fillDomesticOfficialPricing(section._uid)"
+                />
+                <UButton
                   v-if="adapter.syncUpstreamTimePricing"
                   icon="i-lucide-clock"
                   color="neutral"
@@ -816,6 +829,7 @@ function addPricingEntry(sectionIdx: number) {
 
 const syncingSectionUids = reactive(new Set<string>())
 const syncingTimePricingSectionUids = reactive(new Set<string>())
+const fillingDomesticPricingSectionUids = reactive(new Set<string>())
 
 const UNICODE_DASH_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g
 
@@ -1135,6 +1149,155 @@ async function syncUpstreamTimePricing(sectionUid: string) {
   } finally {
     if (sessionToken === dialogSessionToken.value) {
       syncingTimePricingSectionUids.delete(sectionUid)
+    }
+  }
+}
+
+function escapeWildcardRegex(segment: string): string {
+  return segment.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function isModelCoveredByPatterns(model: string, patterns: readonly string[]): boolean {
+  const normalizedModel = model.trim().toLowerCase()
+  if (!normalizedModel) return true
+  for (const rawPattern of patterns) {
+    const pattern = rawPattern.trim().toLowerCase()
+    if (!pattern) continue
+    if (pattern === normalizedModel) return true
+    if (pattern.includes('*')) {
+      const regexBody = pattern.split('*').map(escapeWildcardRegex).join('.*')
+      if (new RegExp(`^${regexBody}$`).test(normalizedModel)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+async function fillDomesticOfficialPricing(sectionUid: string) {
+  if (!props.adapter.getDomesticPricingBatch) return
+  const targetSection = form.platforms.find(s => s._uid === sectionUid)
+  if (!targetSection || !targetSection.enabled || fillingDomesticPricingSectionUids.has(sectionUid)) return
+  if (targetSection.group_ids.length === 0) {
+    appStore.showError(t('admin.channels.form.fillDomesticPricingNeedGroup'))
+    return
+  }
+
+  let customRate: number | undefined
+  if (form.domestic_cny_exchange_rate !== '' && form.domestic_cny_exchange_rate !== null) {
+    const parsedRate = Number(form.domestic_cny_exchange_rate)
+    if (!Number.isFinite(parsedRate) || parsedRate <= 0 || parsedRate > 1000) {
+      appStore.showError(t('admin.channels.form.invalidCnyExchangeRate'))
+      return
+    }
+    customRate = parsedRate
+  }
+
+  const sessionToken = dialogSessionToken.value
+  const platform = targetSection.platform
+  const groupIds = Array.from(new Set(targetSection.group_ids))
+  fillingDomesticPricingSectionUids.add(sectionUid)
+  try {
+    const result = await props.adapter.getDomesticPricingBatch({
+      group_ids: groupIds,
+      ...(customRate !== undefined ? { cny_exchange_rate: customRate } : {}),
+    })
+    if (sessionToken !== dialogSessionToken.value || !props.show) return
+    const currentSection = form.platforms.find(
+      s => s._uid === sectionUid && s.platform === platform && s.enabled,
+    )
+    if (!currentSection) return
+
+    const existingPatterns: string[] = []
+    for (const entry of currentSection.model_pricing) {
+      for (const m of entry.models) {
+        if (m.trim()) existingPatterns.push(m.trim())
+      }
+    }
+
+    const addedNormalized = new Set<string>()
+    let addedCount = 0
+    let skippedCount = 0
+    const batchEntries = Array.isArray(result.entries) ? result.entries : []
+    const fallbackRate =
+      typeof result.exchange_rate === 'number' && Number.isFinite(result.exchange_rate) && result.exchange_rate > 0
+        ? result.exchange_rate
+        : (customRate ?? 7.14)
+
+    for (const entry of batchEntries) {
+      const candidateModels =
+        Array.isArray(entry.models) && entry.models.length > 0
+          ? entry.models
+          : entry.source_model
+            ? [entry.source_model]
+            : []
+      const modelsToAdd: string[] = []
+      for (const rawModel of candidateModels) {
+        const modelName = String(rawModel || '').trim()
+        if (!modelName) continue
+        const normKey = modelName.toLowerCase()
+        if (addedNormalized.has(normKey) || isModelCoveredByPatterns(modelName, existingPatterns)) {
+          skippedCount++
+          continue
+        }
+        addedNormalized.add(normKey)
+        modelsToAdd.push(modelName)
+      }
+      if (modelsToAdd.length === 0) continue
+
+      const entryRate =
+        typeof entry.cny_exchange_rate === 'number' && Number.isFinite(entry.cny_exchange_rate) && entry.cny_exchange_rate > 0
+          ? entry.cny_exchange_rate
+          : fallbackRate
+
+      currentSection.model_pricing.push({
+        _uid: createDraftUid('pricing'),
+        models: modelsToAdd,
+        billing_mode: entry.billing_mode || 'token',
+        pricing_currency: 'CNY',
+        cny_exchange_rate: entryRate,
+        input_price: perTokenToMTok(entry.input_price),
+        output_price: perTokenToMTok(entry.output_price),
+        cache_write_price: perTokenToMTok(entry.cache_write_price),
+        cache_write_1h_price: perTokenToMTok(entry.cache_write_1h_price),
+        cache_write_12h_price: perTokenToMTok(entry.cache_write_12h_price),
+        cache_read_price: perTokenToMTok(entry.cache_read_price),
+        fast_multiplier: entry.fast_multiplier ?? null,
+        flex_multiplier: entry.flex_multiplier ?? null,
+        ultrafast_multiplier: entry.ultrafast_multiplier ?? null,
+        max_reasoning_effort_multiplier: entry.max_reasoning_effort_multiplier ?? null,
+        image_input_price: perTokenToMTok(entry.image_input_price),
+        image_output_price: perTokenToMTok(entry.image_output_price),
+        per_request_price: entry.per_request_price ?? null,
+        intervals: apiIntervalsToForm(entry.intervals || []),
+        time_pricing: apiTimePricingToForm(entry.time_pricing),
+        video_pricing: apiVideoPricingToForm(entry.video_pricing),
+      })
+      addedCount += modelsToAdd.length
+    }
+
+    const unmatchedCount = Array.isArray(result.unmatched_models) ? result.unmatched_models.length : 0
+    if (addedCount === 0 && skippedCount === 0 && unmatchedCount === 0) {
+      appStore.showError(t('admin.channels.form.fillDomesticPricingEmpty'))
+      return
+    }
+    appStore.showSuccess(
+      t('admin.channels.form.fillDomesticPricingSummary', {
+        added: addedCount,
+        skipped: skippedCount,
+        unmatched: unmatchedCount,
+      }),
+    )
+  } catch (error) {
+    if (sessionToken !== dialogSessionToken.value || !props.show) return
+    const currentSection = form.platforms.find(
+      s => s._uid === sectionUid && s.platform === platform && s.enabled,
+    )
+    if (!currentSection) return
+    appStore.showError(formatAdapterError(error, t('admin.channels.form.fillDomesticPricingError')))
+  } finally {
+    if (sessionToken === dialogSessionToken.value) {
+      fillingDomesticPricingSectionUids.delete(sectionUid)
     }
   }
 }
@@ -1789,6 +1952,7 @@ function resetForm() {
   dialogSessionToken.value++
   syncingSectionUids.clear()
   syncingTimePricingSectionUids.clear()
+  fillingDomesticPricingSectionUids.clear()
   form.name = ''
   form.description = ''
   form.status = 'active'
@@ -1885,7 +2049,14 @@ function closeDialog() {
 }
 
 async function handleSubmit() {
-  if (submitting.value || props.readOnly || props.groupsLoading || !props.groupsReady || syncingTimePricingSectionUids.size > 0) return
+  if (
+    submitting.value ||
+    props.readOnly ||
+    props.groupsLoading ||
+    !props.groupsReady ||
+    syncingTimePricingSectionUids.size > 0 ||
+    fillingDomesticPricingSectionUids.size > 0
+  ) return
   if (!form.name.trim()) {
     activeTab.value = 'basic'
     appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))

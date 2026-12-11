@@ -16,6 +16,8 @@ import type {
 import type {
   Channel,
   CreateChannelRequest,
+  DomesticPricingBatchRequest,
+  DomesticPricingBatchResult,
   ModelDefaultPricing,
   SyncPricingModelsResult,
   SyncUpstreamTimePricingRequest,
@@ -1529,6 +1531,7 @@ export interface SubsiteSelfOperatedGroup {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  long_context_pricing_enabled?: boolean
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -1567,6 +1570,7 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  long_context_pricing_enabled?: boolean
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -1593,6 +1597,7 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  long_context_pricing_enabled?: boolean
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -1971,6 +1976,16 @@ export async function syncSelfOperatedChannelUpstreamTimePricing(
 ): Promise<SyncUpstreamTimePricingResult> {
   const { data } = await apiClient.post<SyncUpstreamTimePricingResult>(
     '/subsite-admin/self-operated/channels/pricing/sync-upstream-time-pricing',
+    payload,
+  )
+  return data
+}
+
+export async function getSelfOperatedChannelDomesticPricingBatch(
+  payload: DomesticPricingBatchRequest,
+): Promise<DomesticPricingBatchResult> {
+  const { data } = await apiClient.post<DomesticPricingBatchResult>(
+    '/subsite-admin/self-operated/channels/domestic-pricing-batch',
     payload,
   )
   return data
@@ -2738,6 +2753,7 @@ export const subsiteAdminAPI = {
   getSelfOperatedChannelModelPricing,
   syncSelfOperatedChannelPricingModels,
   syncSelfOperatedChannelUpstreamTimePricing,
+  getSelfOperatedChannelDomesticPricingBatch,
   listTickets,
   createTicket,
   getTicket,

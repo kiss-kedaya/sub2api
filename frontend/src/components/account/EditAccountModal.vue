@@ -3051,7 +3051,11 @@ const defaultUpstreamBalanceAlertConfig = (): UpstreamBalanceAlertConfig => ({
   cooldown_minutes: 60,
   notify_email: true,
   notify_bark: true,
-  custom_emails: []
+  custom_emails: [],
+  auto_pause_enabled: false,
+  auto_pause_threshold: null,
+  auto_pause_confirm_count: 2,
+  auto_resume_enabled: false
 })
 const upstreamBalanceAlertConfig = ref<UpstreamBalanceAlertConfig>(defaultUpstreamBalanceAlertConfig())
 const initialHadUpstreamBalanceAlert = ref(false)
@@ -3983,6 +3987,11 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   const rawBalanceAlert = extra?.upstream_balance_alert as Record<string, unknown> | undefined
   initialHadUpstreamBalanceAlert.value = Boolean(rawBalanceAlert && typeof rawBalanceAlert === 'object')
   if (rawBalanceAlert && typeof rawBalanceAlert === 'object') {
+    const rawConfirmCount =
+      typeof rawBalanceAlert.auto_pause_confirm_count === 'number' &&
+      Number.isFinite(rawBalanceAlert.auto_pause_confirm_count)
+        ? Math.max(1, Math.min(10, Math.round(rawBalanceAlert.auto_pause_confirm_count)))
+        : 2
     upstreamBalanceAlertConfig.value = {
       enabled: rawBalanceAlert.enabled === true,
       threshold: typeof rawBalanceAlert.threshold === 'number' && Number.isFinite(rawBalanceAlert.threshold) ? rawBalanceAlert.threshold : null,
@@ -3991,7 +4000,16 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       notify_bark: rawBalanceAlert.notify_bark !== false,
       custom_emails: Array.isArray(rawBalanceAlert.custom_emails)
         ? rawBalanceAlert.custom_emails.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-        : []
+        : [],
+      auto_pause_enabled: rawBalanceAlert.auto_pause_enabled === true,
+      auto_pause_threshold:
+        typeof rawBalanceAlert.auto_pause_threshold === 'number' &&
+        Number.isFinite(rawBalanceAlert.auto_pause_threshold) &&
+        rawBalanceAlert.auto_pause_threshold >= 0
+          ? rawBalanceAlert.auto_pause_threshold
+          : null,
+      auto_pause_confirm_count: rawConfirmCount,
+      auto_resume_enabled: rawBalanceAlert.auto_resume_enabled === true
     }
   } else {
     upstreamBalanceAlertConfig.value = defaultUpstreamBalanceAlertConfig()
@@ -5802,6 +5820,7 @@ const handleSubmit = async () => {
       const alertCfg = upstreamBalanceAlertConfig.value
       const notifyEmail = alertCfg.notify_email !== false
       const notifyBark = alertCfg.notify_bark !== false
+      const autoPauseEnabled = alertCfg.auto_pause_enabled === true
       if (alertCfg.enabled) {
         if (alertCfg.threshold == null || !Number.isFinite(alertCfg.threshold) || alertCfg.threshold < 0 || alertCfg.threshold > 10000000) {
           appStore.showError(t('admin.accounts.upstreamBalanceAlert.thresholdRequired'))
@@ -5811,9 +5830,24 @@ const handleSubmit = async () => {
           appStore.showError(t('admin.accounts.upstreamBalanceAlert.channelRequired'))
           return
         }
+        if (
+          autoPauseEnabled &&
+          (alertCfg.auto_pause_threshold == null ||
+            !Number.isFinite(alertCfg.auto_pause_threshold) ||
+            alertCfg.auto_pause_threshold < 0 ||
+            alertCfg.auto_pause_threshold > 10000000)
+        ) {
+          appStore.showError(t('admin.accounts.upstreamBalanceAlert.autoPauseThresholdRequired'))
+          return
+        }
       }
       const currentExtra = { ...((updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}) }
       delete currentExtra.upstream_balance_alert_state
+      delete currentExtra.upstream_balance_pause
+      const autoPauseConfirmCount =
+        typeof alertCfg.auto_pause_confirm_count === 'number' && Number.isFinite(alertCfg.auto_pause_confirm_count)
+          ? Math.max(1, Math.min(10, Math.round(alertCfg.auto_pause_confirm_count)))
+          : 2
       const payloadAlert: Record<string, unknown> = {
         enabled: alertCfg.enabled,
         cooldown_minutes: typeof alertCfg.cooldown_minutes === 'number' && Number.isFinite(alertCfg.cooldown_minutes)
@@ -5821,9 +5855,19 @@ const handleSubmit = async () => {
           : 60,
         notify_email: notifyEmail,
         notify_bark: notifyBark,
+        auto_pause_enabled: autoPauseEnabled,
+        auto_pause_confirm_count: autoPauseConfirmCount,
+        auto_resume_enabled: alertCfg.auto_resume_enabled === true
       }
       if (alertCfg.threshold != null && Number.isFinite(alertCfg.threshold) && alertCfg.threshold >= 0) {
         payloadAlert.threshold = alertCfg.threshold
+      }
+      if (
+        alertCfg.auto_pause_threshold != null &&
+        Number.isFinite(alertCfg.auto_pause_threshold) &&
+        alertCfg.auto_pause_threshold >= 0
+      ) {
+        payloadAlert.auto_pause_threshold = alertCfg.auto_pause_threshold
       }
       if (Array.isArray(alertCfg.custom_emails) && alertCfg.custom_emails.length > 0) {
         payloadAlert.custom_emails = alertCfg.custom_emails

@@ -32,6 +32,7 @@ export const SUBSITE_ADMIN_ONLY_EXTRA_KEYS: ReadonlySet<string> = new Set([
   'upstream_billing_probe_enabled',
   'upstream_billing_rate_sync_enabled',
   'upstream_balance_alert_state',
+  'upstream_balance_pause',
 ])
 
 const SUBSITE_FORBIDDEN_EXTRA_PREFIXES = [
@@ -90,7 +91,7 @@ export function normalizeSubsiteGroupToGroup(
     daily_limit_usd: raw.daily_limit_usd ?? null,
     weekly_limit_usd: raw.weekly_limit_usd ?? null,
     monthly_limit_usd: raw.monthly_limit_usd ?? null,
-    long_context_pricing_enabled: false,
+    long_context_pricing_enabled: Boolean(raw.long_context_pricing_enabled),
     allow_image_generation: Boolean(raw.allow_image_generation),
     allow_batch_image_generation: Boolean(raw.allow_batch_image_generation),
     image_rate_independent: Boolean(raw.image_rate_independent),

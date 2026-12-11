@@ -45,6 +45,7 @@
     "GET /subsite-admin/usage/export :: src/api/subsiteAdmin.ts#exportUsageCsv",
     "GET /subsite-admin/tickets/${ticketId}/attachments/${attachmentId} :: src/api/subsiteAdmin.ts#fetchTicketAttachmentBlob",
     "GET /subsite-admin/security :: src/api/subsiteAdmin.ts#getSecurityConfig",
+    "POST /subsite-admin/self-operated/channels/domestic-pricing-batch :: src/api/subsiteAdmin.ts#getSelfOperatedChannelDomesticPricingBatch",
     "GET /subsite-admin/users/${userId}/clawback-preview :: src/api/subsiteAdmin.ts#getUserClawbackPreview",
     "POST /subsite-admin/payout-account/alipay-qr :: src/api/subsiteAdmin.ts#if",
     "GET /subsite-admin/users/${id}/api-keys :: src/api/subsiteAdmin.ts#listUserApiKeys",

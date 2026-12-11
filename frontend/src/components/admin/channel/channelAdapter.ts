@@ -2,6 +2,8 @@ import { adminAPI } from '@/api/admin'
 import type {
   Channel,
   CreateChannelRequest,
+  DomesticPricingBatchRequest,
+  DomesticPricingBatchResult,
   ModelDefaultPricing,
   SyncPricingModelsResult,
   SyncUpstreamTimePricingRequest,
@@ -48,6 +50,7 @@ export interface ChannelsAdapter {
   getModelDefaultPricing: (model: string) => Promise<ModelDefaultPricing>
   syncPricingModels: (platform: string) => Promise<SyncPricingModelsResult>
   syncUpstreamTimePricing?: (req: SyncUpstreamTimePricingRequest) => Promise<SyncUpstreamTimePricingResult>
+  getDomesticPricingBatch?: (req: DomesticPricingBatchRequest) => Promise<DomesticPricingBatchResult>
   listGroups: () => Promise<ChannelGroupOption[]>
   searchAccounts?: (
     platform: string,
@@ -76,6 +79,7 @@ export function createAdminChannelsAdapter(): ChannelsAdapter {
     getModelDefaultPricing: (model) => adminAPI.channels.getModelDefaultPricing(model),
     syncPricingModels: (platform) => adminAPI.channels.syncPricingModels(platform),
     syncUpstreamTimePricing: (req) => adminAPI.channels.syncUpstreamTimePricing(req),
+    getDomesticPricingBatch: (req) => adminAPI.channels.getDomesticPricingBatch(req),
     listGroups: async () => {
       const groups = await adminAPI.groups.getAll()
       return groups.map(g => ({

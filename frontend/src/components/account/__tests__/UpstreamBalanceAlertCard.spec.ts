@@ -204,4 +204,72 @@ describe('UpstreamBalanceAlertCard', () => {
     await thresholdEl.setValue('0.001')
     expect(wrapper.emitted('update:config')?.[0]?.[0]).toMatchObject({ threshold: 0.001 })
   })
+
+  it('configures low-balance auto-pause scheduling fields and renders auto-paused banner', async () => {
+    const wrapper = mountCard({
+      config: {
+        enabled: true,
+        threshold: 10,
+        cooldown_minutes: 60,
+        notify_email: true,
+        notify_bark: true,
+        custom_emails: [],
+        auto_pause_enabled: false,
+        auto_pause_threshold: null,
+        auto_pause_confirm_count: 2,
+        auto_resume_enabled: false,
+      },
+      state: {
+        alerting: true,
+        last_balance: 0.5,
+        unit: 'USD',
+        auto_paused_at: '2026-12-11T08:00:00Z',
+      },
+    })
+
+    expect(wrapper.find('[data-testid="upstream-balance-alert-auto-pause-threshold"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-balance-alert-auto-paused-banner"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-pause-enabled"]').trigger('click')
+    expect(wrapper.emitted('update:config')?.[0]?.[0]).toMatchObject({
+      auto_pause_enabled: true,
+      auto_pause_threshold: 10,
+      auto_pause_confirm_count: 2,
+      auto_resume_enabled: false,
+    })
+
+    await wrapper.setProps({
+      config: {
+        enabled: true,
+        threshold: 10,
+        cooldown_minutes: 60,
+        notify_email: true,
+        notify_bark: true,
+        custom_emails: [],
+        auto_pause_enabled: true,
+        auto_pause_threshold: 5,
+        auto_pause_confirm_count: 2,
+        auto_resume_enabled: false,
+      },
+    })
+
+    expect(wrapper.get('[data-test="setting-row"]').attributes('data-summary')).toContain(
+      'admin.accounts.upstreamBalanceAlert.autoPauseSummaryBadge',
+    )
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-pause-threshold"]').setValue('0')
+    expect(wrapper.emitted('update:config')?.[1]?.[0]).toMatchObject({
+      auto_pause_threshold: 0,
+    })
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-pause-confirm-count"]').setValue('4')
+    expect(wrapper.emitted('update:config')?.[2]?.[0]).toMatchObject({
+      auto_pause_confirm_count: 4,
+    })
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-resume-enabled"]').trigger('click')
+    expect(wrapper.emitted('update:config')?.[3]?.[0]).toMatchObject({
+      auto_resume_enabled: true,
+    })
+  })
 })
