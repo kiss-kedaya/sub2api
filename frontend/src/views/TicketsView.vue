@@ -56,7 +56,7 @@
               <button v-for="item in items" :key="item.id" type="button" class="ticket-list-item" :class="{ selected: selectedID === item.id, unread: item.unread_count > 0 }" :aria-current="selectedID === item.id ? 'true' : undefined" @click="select(item.id)">
                 <span class="ticket-item-top"><span class="ticket-number">#{{ item.id }}</span><time :datetime="item.last_message_at" :title="formatDate(item.last_message_at)">{{ shortDate(item.last_message_at) }}</time></span>
                 <span class="ticket-item-subject"><strong>{{ item.subject }}</strong><span v-if="item.unread_count" class="ticket-unread" :aria-label="t('tickets.unread')">{{ item.unread_count > 99 ? '99+' : item.unread_count }}</span></span>
-                <span class="ticket-item-preview">{{ item.last_message_preview }}</span>
+                <span class="ticket-item-preview">{{ formatMessagePreview(item.last_message_preview) }}</span>
                 <span class="ticket-item-bottom"><TicketStatusBadge :status="item.status" /><span class="ticket-item-category">{{ admin ? item.user_name || item.user_email : t(`tickets.categories.${item.category}`) }}</span></span>
               </button>
             </template>
@@ -82,6 +82,35 @@
               </div>
               <div class="ticket-detail-meta"><span>{{ t(`tickets.categories.${detail.ticket.category}`) }}</span><time :datetime="detail.ticket.created_at">{{ formatDate(detail.ticket.created_at) }}</time></div>
               <template v-if="admin && detail.requester">
+              <button
+                type="button"
+                class="ticket-requester-summary-toggle"
+                :aria-expanded="requesterExpanded"
+                data-testid="ticket-requester-toggle"
+                @click="requesterExpanded = !requesterExpanded"
+              >
+                <span class="ticket-requester-summary-main">
+                  <strong>{{ detail.requester.username || detail.ticket.user_name || '#' + detail.requester.id }}</strong>
+                  <span class="ticket-requester-id ticket-requester-summary-extra">#{{ detail.requester.id }}</span>
+                  <span class="ticket-requester-summary-sep" aria-hidden="true">·</span>
+                  <span class="ticket-user-balance">{{ formatCurrency(detail.requester.balance) }}</span>
+                  <template v-if="detail.requester.usage_stats_available">
+                    <span class="ticket-requester-summary-sep ticket-requester-summary-extra" aria-hidden="true">·</span>
+                    <span class="ticket-requester-summary-extra">{{ t('tickets.todayCost') }} <strong class="ticket-user-balance">{{ formatCurrency(detail.requester.today_cost ?? 0) }}</strong></span>
+                  </template>
+                  <template v-if="detail.requester.recharge_stats_available">
+                    <span class="ticket-requester-summary-sep ticket-requester-summary-extra" aria-hidden="true">·</span>
+                    <span class="ticket-requester-summary-extra">{{ t('tickets.recharged14d') }} <strong class="ticket-user-balance">{{ formatCurrency(detail.requester.recharged_14d ?? 0) }}</strong></span>
+                  </template>
+                  <span class="ticket-requester-summary-sep" aria-hidden="true">·</span>
+                  <span>{{ detail.requester.status === 'active' ? t('tickets.active') : detail.requester.status === 'disabled' ? t('tickets.disabled') : detail.requester.status }}</span>
+                </span>
+                <span class="ticket-requester-summary-action">
+                  <span>{{ t(requesterExpanded ? 'tickets.hideDetails' : 'tickets.requesterDetails') }}</span>
+                  <Icon :name="requesterExpanded ? 'chevronUp' : 'chevronDown'" size="xs" />
+                </span>
+              </button>
+              <div class="ticket-requester-panel" :class="{ 'is-expanded': requesterExpanded }">
               <dl class="ticket-requester-stats">
                 <div><dt>{{ t('tickets.todayTokens') }}</dt><dd :title="detail.requester.usage_stats_available ? undefined : t('tickets.statsUnavailable')">{{ detail.requester.usage_stats_available ? formatTokensK(detail.requester.today_tokens ?? 0) : '—' }}</dd></div>
                 <div><dt>{{ t('tickets.todayCost') }}</dt><dd class="ticket-user-balance" :title="detail.requester.usage_stats_available ? undefined : t('tickets.statsUnavailable')">{{ detail.requester.usage_stats_available ? formatCurrency(detail.requester.today_cost ?? 0) : '—' }}</dd></div>
@@ -95,6 +124,7 @@
                 <div class="ticket-requester-email"><dt>{{ t('common.email') }}</dt><dd>{{ detail.requester.email }}</dd></div>
                 <div class="ticket-requester-registered"><dt>{{ t('tickets.registered') }}</dt><dd>{{ shortDate(detail.requester.created_at) }}</dd></div>
               </dl>
+              </div>
               </template>
               <div v-else-if="!admin && detail.ticket.contact" class="ticket-user-contact"><Icon name="userCircle" size="sm" /><span>{{ t('tickets.contact') }}: {{ detail.ticket.contact }}</span></div>
             </header>
@@ -125,7 +155,7 @@
                 @remove="removeDraftImage"
               />
               <label class="sr-only" for="ticket-reply">{{ t('tickets.reply') }}</label>
-              <textarea id="ticket-reply" ref="replyInput" v-model="draft" maxlength="10000" :disabled="mutating" :placeholder="t('tickets.replyPlaceholder')" rows="3" @paste="onReplyPaste"></textarea>
+              <textarea id="ticket-reply" ref="replyInput" v-model="draft" maxlength="10000" :disabled="mutating" :placeholder="t('tickets.replyPlaceholder')" rows="2" @paste="onReplyPaste"></textarea>
               <div class="ticket-composer-actions">
                 <div class="ticket-composer-tools">
                   <button
@@ -329,6 +359,7 @@ import {
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency, formatTokensK } from '@/utils/format'
 import { isComposerSendKey } from '@/utils/ticketComposer'
+import { stripTicketMarkdownPreview } from '@/utils/ticketMarkdown'
 import '@/styles/tickets.css'
 
 const props = defineProps<{ admin: boolean }>()
@@ -509,6 +540,8 @@ const proactiveSending = ref(false)
 const proactiveImages = reactive<PendingTicketImage[]>([])
 let proactiveSearchTimer: number | undefined
 const closeDialogOpen = ref(false)
+const requesterExpanded = ref(false)
+const formatMessagePreview = (preview: string) => stripTicketMarkdownPreview(preview)
 const replyInput = ref<HTMLTextAreaElement | null>(null)
 const replyImagePicker = ref<InstanceType<typeof TicketImagePicker> | null>(null)
 const composerDragging = ref(false)
@@ -567,7 +600,7 @@ watch(revision, async () => {
   await nextTick()
   if (shouldScroll) { await timeline.value?.scrollToBottom(); void markRead() }
 })
-watch(selectedID, () => { closeDialogOpen.value = false; atBottom.value = true; hasNewMessages.value = false; composerDragging.value = false; composerDragDepth = 0 })
+watch(selectedID, () => { closeDialogOpen.value = false; requesterExpanded.value = false; atBottom.value = true; hasNewMessages.value = false; composerDragging.value = false; composerDragDepth = 0 })
 
 function onBottom(bottom: boolean) {
   atBottom.value = bottom

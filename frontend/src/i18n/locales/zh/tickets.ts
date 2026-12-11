@@ -18,6 +18,7 @@ export default {
     subject: '主题', subjectPlaceholder: '简要描述遇到的问题',
     contact: '联系方式', contactPlaceholder: '邮箱 / Telegram / 手机号（选填）', noContact: '未填写',
     balance: '当前余额', accountStatus: '账号状态', registered: '注册时间', userID: '用户 ID',
+    requesterDetails: '用户详情', hideDetails: '收起',
     todayTokens: '今日 Token', todayCost: '今日消费', recharged14d: '近14天充值',
     statsUnavailable: '统计暂不可用，请稍后刷新',
     rechargeStatsHint: '按已支付余额充值订单的额度统计，含待到账；不含卡密和管理员加款。',
