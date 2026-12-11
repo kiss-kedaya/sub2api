@@ -113,6 +113,7 @@ var ProviderSet = wire.NewSet(
 	NewBatchImageRepository,
 	NewIdempotencyRepository,
 	NewUsageCleanupRepository,
+	NewUsageExportRepository,
 	NewDashboardAggregationRepository,
 	NewSettingRepository,
 	NewKeyRotationRiskAckRepository,

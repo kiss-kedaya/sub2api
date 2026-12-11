@@ -210,6 +210,11 @@ func RegisterUserRoutes(
 		usage := authenticated.Group("/usage")
 		usage.GET("/traffic", h.Usage.Traffic)
 		usage.GET("/traffic/keys", h.Usage.TrafficKeys)
+		// 异步导出任务置于 Heavy() 之前，避免用户轮询进度或下载文件时触发重查询限流
+		usage.POST("/exports", h.Usage.CreateExportJob)
+		usage.GET("/exports", h.Usage.ListExportJobs)
+		usage.POST("/exports/:id/cancel", h.Usage.CancelExportJob)
+		usage.GET("/exports/:id/download", h.Usage.DownloadExportJob)
 		usage.Use(panelRateLimiter.Heavy())
 		{
 			usage.GET("", h.Usage.List)

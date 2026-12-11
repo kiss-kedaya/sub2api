@@ -6,6 +6,7 @@
 import { apiClient } from '../client'
 import type { AdminUsageLog, UsageQueryParams, PaginatedResponse, UsageRequestType } from '@/types'
 import type { EndpointStat } from '@/types'
+import type { UsageExportFormat, UsageExportJob } from '../usage'
 
 // ==================== Types ====================
 
@@ -308,6 +309,51 @@ export async function getZeroOutputDiagnostic(
   return data
 }
 
+export interface CreateAdminUsageExportRequest {
+  format: UsageExportFormat
+  locale?: string
+  user_id?: number
+  team_id?: number
+  api_key_id?: number
+  account_id?: number
+  group_id?: number
+  model?: string
+  request_id?: string
+  request_type?: UsageRequestType
+  stream?: boolean
+  native_compaction_v2?: boolean
+  billing_type?: number
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
+  start_date?: string
+  end_date?: string
+  timezone?: string
+}
+
+export async function createExportJob(payload: CreateAdminUsageExportRequest): Promise<UsageExportJob> {
+  const { data } = await apiClient.post<UsageExportJob>('/admin/usage/exports', payload)
+  return data
+}
+
+export async function listExportJobs(limit: number = 20): Promise<UsageExportJob[]> {
+  const { data } = await apiClient.get<{ items: UsageExportJob[] }>('/admin/usage/exports', {
+    params: { limit }
+  })
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function cancelExportJob(jobId: number): Promise<UsageExportJob> {
+  const { data } = await apiClient.post<UsageExportJob>(`/admin/usage/exports/${jobId}/cancel`)
+  return data
+}
+
+export async function downloadExportJob(jobId: number): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/admin/usage/exports/${jobId}/download`, {
+    responseType: 'blob'
+  })
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -317,7 +363,11 @@ export const adminUsageAPI = {
   previewCleanupTask,
   createCleanupTask,
   cancelCleanupTask,
-  getZeroOutputDiagnostic
+  getZeroOutputDiagnostic,
+  createExportJob,
+  listExportJobs,
+  cancelExportJob,
+  downloadExportJob
 }
 
 export default adminUsageAPI

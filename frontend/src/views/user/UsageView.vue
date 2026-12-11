@@ -224,15 +224,34 @@
               </div>
             </Teleport>
           </div>
+          <UButton
+            v-if="activeTab === 'usage'"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-folder-down"
+            class="min-h-11 sm:min-h-0"
+            data-testid="usage-export-tasks-trigger"
+            @click="asyncExport.openModal"
+          >
+            {{ t('usage.exportTasks.menuLabel') }}
+            <UBadge
+              v-if="asyncExport.activeCount.value > 0"
+              color="primary"
+              variant="soft"
+              size="sm"
+              :label="String(asyncExport.activeCount.value)"
+            />
+          </UButton>
           <UDropdownMenu v-if="activeTab === 'usage'" :items="exportMenuItems" :content="{ align: 'end' }">
             <UButton
               icon="i-lucide-download"
               trailing-icon="i-lucide-chevron-down"
               class="min-h-11 sm:min-h-0"
+              :loading="exporting"
               :disabled="exporting"
               data-testid="usage-export-trigger"
             >
-              {{ t(exportWaiting ? 'usage.exportWaiting' : exporting ? 'usage.exporting' : 'common.export') }}
+              {{ t(exporting ? 'usage.exporting' : 'common.export') }}
             </UButton>
           </UDropdownMenu>
         </div>
@@ -318,7 +337,17 @@
       </UCard>
     </div>
   </AppLayout>
-
+  <UsageExportTasksModal
+    :show="asyncExport.modalOpen.value"
+    :jobs="asyncExport.jobs.value"
+    :loading="asyncExport.loadingJobs.value"
+    :downloading-id="asyncExport.downloadingId.value"
+    :canceling-id="asyncExport.cancelingId.value"
+    @close="asyncExport.closeModal"
+    @refresh="() => asyncExport.refreshJobs()"
+    @download="asyncExport.triggerDownload"
+    @cancel="asyncExport.cancelJob"
+  />
 </template>
 
 <script setup lang="ts">
@@ -345,21 +374,21 @@ import EndpointDistributionChart from '@/components/charts/EndpointDistributionC
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
+import UsageExportTasksModal from '@/components/usage/UsageExportTasksModal.vue'
 import type { UserBreakdownParams } from '@/api/admin/dashboard'
+import type { CreateUsageExportRequest } from '@/api/usage'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { useAsyncUsageExport } from '@/composables/useAsyncUsageExport'
 import {
   getViewCache,
   getViewCacheGeneration,
   isViewCacheGenerationCurrent,
   setViewCache,
 } from '@/utils/viewCache'
-import { formatReasoningEffort } from '@/utils/format'
-import { collectUsageForExport, isUsageExportRateLimited, UsageExportChangedError } from '@/utils/usageExport'
 import { isUsageStatsBusyError, usageStatsBusyRetryDelayMs } from '@/utils/usageStatsBusy'
-import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
-import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
+import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import type {
   ApiKey,
   EndpointStat,
@@ -376,7 +405,8 @@ import type { Column } from '@/components/common/types'
 import type { TeamAPIKey } from '@/types/teams'
 import { COMMON_ERROR_STATUS_CODES, formatErrorStatusLabel } from '@/utils/errorBadges'
 
-const { t } = useI18n()
+const i18n = useI18n()
+const { t } = i18n
 const appStore = useAppStore()
 let authStore: ReturnType<typeof useAuthStore> | null = null
 try {
@@ -415,9 +445,22 @@ const chartsLoading = ref(false)
 const modelStatsLoading = ref(false)
 const statsLoading = ref(false)
 const endpointStatsLoading = ref(false)
-const exporting = ref(false)
-const exportWaiting = ref(false)
-let exportController: AbortController | undefined
+const asyncExport = useAsyncUsageExport<CreateUsageExportRequest>({
+  scopeKey: 'user',
+  createJob: (payload) => usageAPI.createExportJob(payload),
+  listJobs: (limit) =>
+    typeof usageAPI.listExportJobs === 'function' ? usageAPI.listExportJobs(limit) : Promise.resolve([]),
+  cancelJob: (jobId) => usageAPI.cancelExportJob(jobId),
+  downloadJob: (jobId) => usageAPI.downloadExportJob(jobId),
+  onNotify: {
+    info: (msg) => appStore.showInfo(msg),
+    success: (msg) => appStore.showSuccess(msg),
+    warning: (msg) => appStore.showWarning(msg),
+    error: (msg) => appStore.showError(msg),
+  },
+  t,
+})
+const exporting = computed(() => asyncExport.creating.value)
 const errorRows = ref<UserErrorRequest[]>([])
 const errorLoading = ref(false)
 const errorPage = ref(1)
@@ -1179,174 +1222,38 @@ const handleIpGeoBatchFailed = () => {
   appStore.showError(t('usage.ipGeo.batchFailed'))
 }
 
-const getRequestTypeExportText = (log: UsageLog): string => {
-  const requestType = resolveUsageRequestType(log)
-  if (requestType === 'cyber') return 'Cyber'
-  if (requestType === 'claude_refusal') return 'Claude policy refusal'
-  if (requestType === 'upstream_zero_output') return 'Upstream zero output'
-  if (requestType === 'live') return 'Live'
-  if (requestType === 'ws_v2') return 'WS'
-  if (requestType === 'stream') return 'Stream'
-  if (requestType === 'sync') return 'Sync'
-  return 'Unknown'
-}
-
-const getDisplayBillingMode = (
-  row: Pick<UsageLog, 'billing_mode' | 'image_count'> | null | undefined
-): string | null | undefined => resolveDisplayBillingMode(row)
-
-const neutralizeSpreadsheetFormula = (value: unknown): string | number => {
-  if (value == null) return ''
-  if (typeof value === 'number') return value
-  const str = String(value)
-  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str
-}
-
-const escapeCSVValue = (value: unknown): string => {
-  if (value == null) return ''
-  const str = String(value)
-  const escaped = str.replace(/"/g, '""')
-  if (/^[=+\-@\t\r]/.test(str)) return `"\'${escaped}"`
-  if (/[,"\n\r]/.test(str)) return `"${escaped}"`
-  return str
-}
-
 const exportUsage = async (format: 'csv' | 'xlsx') => {
   if (exporting.value) return
-  if (pagination.total === 0) {
+  if (pagination.total === 0 && !loading.value) {
     appStore.showWarning(t('usage.noDataToExport'))
     return
   }
-  const controller = new AbortController()
-  exportController = controller
-  exporting.value = true
-  appStore.showInfo(t('usage.preparingExport'))
+  const listParams = buildUsageListParams(1, 20)
+  let clientTZ = ''
   try {
-    const { signal } = controller
-    const exportParams = buildUsageListParams(1, 100)
-    // Only request cursor_mode on page 1 (or when advancing an explicit cursor). If any node in a
-    // mixed-version rollout answers without has_more, drop cursor_mode for subsequent offset pages
-    // so new nodes never reject page>1 + cursor_mode=true with 400 Bad Request.
-    let preferCursorMode = true
-    const allLogs = await collectUsageForExport(
-      async (page, pageSize, cursor) => {
-        const useCursor = cursor !== undefined || (preferCursorMode && page === 1)
-        const res = await usageAPI.query(
-          cursor !== undefined
-            ? { ...exportParams, page: undefined, page_size: pageSize, cursor_mode: true, cursor }
-            : useCursor
-              ? { ...exportParams, page, page_size: pageSize, cursor_mode: true }
-              : { ...exportParams, page, page_size: pageSize },
-          { signal },
-        )
-        if (useCursor && typeof res?.has_more !== 'boolean') {
-          preferCursorMode = false
-        }
-        return res
-      },
-      signal,
-      (waiting) => { exportWaiting.value = waiting },
-    )
-    signal.throwIfAborted()
-    if (allLogs.length === 0) {
-      appStore.showWarning(t('usage.noDataToExport'))
-      return
-    }
-    const headers = [
-      'Time',
-      'API Key Name',
-      'Model',
-      'Reasoning Effort',
-      'Inbound Endpoint',
-      'IP Address',
-      'Type',
-      'Billing Mode',
-      'Input Tokens',
-      'Output Tokens',
-      'Cache Read Tokens',
-      'Cache Creation Tokens',
-      'Rate Multiplier',
-      'Billed Cost',
-      'Original Cost',
-      'First Token (ms)',
-      'Duration (ms)',
-      'X-Request-Id',
-      'X-Client-Request-Id',
-      'Message ID',
-    ]
-    const rawRows = allLogs.map((log) => [
-      log.created_at,
-      log.api_key?.name || '',
-      log.model,
-      formatReasoningEffort(log.reasoning_effort),
-      log.inbound_endpoint || '',
-      log.ip_address || '',
-      getRequestTypeExportText(log),
-      getBillingModeLabel(getDisplayBillingMode(log), t),
-      log.input_tokens,
-      log.output_tokens,
-      log.cache_read_tokens,
-      log.cache_creation_tokens,
-      log.rate_multiplier,
-      log.actual_cost.toFixed(8),
-      log.total_cost.toFixed(8),
-      log.first_token_ms ?? '',
-      log.duration_ms ?? '',
-      log.response_request_id || '',
-      log.client_request_id || '',
-      log.response_msg_id || '',
-    ])
-    const baseFilename = `usage_${exportParams.start_date}_to_${exportParams.end_date}`.replace(/:/g, '-')
-    let blob: Blob
-    let filename: string
-    if (format === 'xlsx') {
-      const XLSX = await import('xlsx')
-      signal.throwIfAborted()
-      const xlsxRows = allLogs.map((log, rowIdx) => {
-        const safeRow: Array<string | number | { t: 'n'; v: number; z: string }> = rawRows[rowIdx].map(neutralizeSpreadsheetFormula)
-        safeRow[13] = { t: 'n', v: log.actual_cost, z: '0.00000000' }
-        safeRow[14] = { t: 'n', v: log.total_cost, z: '0.00000000' }
-        return safeRow
-      })
-      const ws = XLSX.utils.aoa_to_sheet([headers, ...xlsxRows])
-      const wb = XLSX.utils.book_new()
-      XLSX.utils.book_append_sheet(wb, ws, 'Usage')
-      blob = new Blob(
-        [XLSX.write(wb, { bookType: 'xlsx', type: 'array' })],
-        { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
-      )
-      filename = `${baseFilename}.xlsx`
-    } else {
-      const csvRows = rawRows.map((row) => row.map(escapeCSVValue))
-      const csvContent = [
-        headers.map(escapeCSVValue).join(','),
-        ...csvRows.map((row) => row.join(',')),
-      ].join('\n')
-      blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-      filename = `${baseFilename}.csv`
-    }
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    link.click()
-    window.URL.revokeObjectURL(url)
-    appStore.showSuccess(t('usage.exportSuccess'))
-  } catch (error) {
-    if (controller.signal.aborted) return
-    if (isUsageExportRateLimited(error)) {
-      appStore.showError(t('usage.exportRateLimited'))
-    } else if (error instanceof UsageExportChangedError) {
-      appStore.showError(t('usage.exportRecordsChanged'))
-    } else {
-      console.error(`${format.toUpperCase()} Export failed:`, error)
-      appStore.showError(t('usage.exportFailed'))
-    }
-  } finally {
-    exportController = undefined
-    exportWaiting.value = false
-    exporting.value = false
+    clientTZ = Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+  } catch {
+    clientTZ = ''
   }
+  const localeRef = (i18n as { locale?: { value?: string } }).locale
+  const payload: CreateUsageExportRequest = {
+    format,
+    locale: String(localeRef?.value ?? 'zh'),
+    team_id: listParams.team_id ?? undefined,
+    api_key_id: listParams.api_key_id,
+    group_id: listParams.group_id,
+    model: listParams.model,
+    request_type: listParams.request_type,
+    stream: listParams.stream,
+    native_compaction_v2: listParams.native_compaction_v2 ?? undefined,
+    billing_type: listParams.billing_type ?? undefined,
+    billing_mode: listParams.billing_mode ?? undefined,
+    request_id: listParams.request_id,
+    start_date: listParams.start_date,
+    end_date: listParams.end_date,
+    timezone: clientTZ || undefined,
+  }
+  await asyncExport.startExport(format, payload)
 }
 
 const exportToCSV = () => exportUsage('csv')
@@ -1666,11 +1573,11 @@ onMounted(() => {
   loadStats(Boolean(summaryMatched), Boolean(endpointsMatched))
   void loadModelStats(Boolean(modelsMatched))
   void loadChartData(Boolean(chartsMatched))
+  void asyncExport.refreshJobs(true)
 })
 
 onUnmounted(() => {
   clearStatsBusy()
-  exportController?.abort()
   abortController?.abort()
   silentLogsAbortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)

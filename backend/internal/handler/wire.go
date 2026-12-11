@@ -63,6 +63,7 @@ func ProvideAdminHandlers(
 	totpService *service.TotpService,
 	userService *service.UserService,
 	admin2FAReset *service.Admin2FAResetService,
+	usageExportService *service.UsageExportService,
 ) *AdminHandlers {
 	accountHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
 	channelHandler.SetUpstreamBillingProbeService(upstreamBillingProbe)
@@ -72,6 +73,7 @@ func ProvideAdminHandlers(
 	accountHandler.SetStepUpDependencies(totpService, userService, settingService)
 	// 破玻璃重置 2FA：装配在用户 handler 上，路由 POST /users/:id/reset-2fa。
 	userHandler.SetAdmin2FAResetService(admin2FAReset)
+	usageHandler.SetExportService(usageExportService)
 	return &AdminHandlers{
 		DebugDump:              admin.NewDebugDumpHandler(),
 		ExcelGrant:             excelGrant,
@@ -508,7 +510,7 @@ func ProvideSubsiteHandler(
 	return h
 }
 
-// ProvideUsageHandler attaches TeamService and ChannelService to UsageHandler.
+// ProvideUsageHandler attaches TeamService, ChannelService, and UsageExportService to UsageHandler.
 func ProvideUsageHandler(
 	usageService *service.UsageService,
 	apiKeyService *service.APIKeyService,
@@ -516,10 +518,12 @@ func ProvideUsageHandler(
 	settingService *service.SettingService,
 	teamService *service.TeamService,
 	channelService *service.ChannelService,
+	usageExportService *service.UsageExportService,
 ) *UsageHandler {
 	h := NewUsageHandler(usageService, apiKeyService, opsService, settingService)
 	h.SetTeamService(teamService)
 	h.SetChannelService(channelService)
+	h.SetExportService(usageExportService)
 	return h
 }
 

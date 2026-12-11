@@ -961,6 +961,10 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		usage.POST("/cleanup-tasks/preview", h.Admin.Usage.PreviewCleanupTask)
 		usage.POST("/cleanup-tasks", h.Admin.Usage.CreateCleanupTask)
 		usage.POST("/cleanup-tasks/:id/cancel", h.Admin.Usage.CancelCleanupTask)
+		usage.POST("/exports", h.Admin.Usage.CreateExportJob)
+		usage.GET("/exports", h.Admin.Usage.ListExportJobs)
+		usage.POST("/exports/:id/cancel", h.Admin.Usage.CancelExportJob)
+		usage.GET("/exports/:id/download", h.Admin.Usage.DownloadExportJob)
 	}
 }
 

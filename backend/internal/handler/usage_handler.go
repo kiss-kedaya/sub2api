@@ -132,6 +132,7 @@ type UsageHandler struct {
 	settingService    *service.SettingService
 	teamService       *service.TeamService
 	channelService    *service.ChannelService
+	exportService     *service.UsageExportService
 	snapshotV2Cache   *userSnapshotV2Cache
 	snapshotCacheOnce sync.Once
 	rankingCache      *userUsageRankingCache

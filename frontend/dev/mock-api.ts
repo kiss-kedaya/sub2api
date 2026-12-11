@@ -1210,6 +1210,64 @@ export function createMockApi(now = new Date()) {
     },
   ]
   let nextCleanupTaskId = 402
+  let nextUsageExportJobId = 903
+  const demoUsageExportJobs: Array<Record<string, unknown>> = [
+    {
+      id: 902,
+      scope: 'user',
+      actor_user_id: data.user.id,
+      format: 'xlsx',
+      locale: 'zh',
+      status: 'running',
+      total_rows: 0,
+      processed_rows: 3420,
+      truncated: false,
+      file_name: 'usage_2026-12-04_to_2026-12-11.xlsx',
+      content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      file_size_bytes: 0,
+      started_at: new Date(now.getTime() - 12_000).toISOString(),
+      created_at: new Date(now.getTime() - 15_000).toISOString(),
+      updated_at: new Date(now.getTime() - 2_000).toISOString(),
+    },
+    {
+      id: 901,
+      scope: 'user',
+      actor_user_id: data.user.id,
+      format: 'csv',
+      locale: 'zh',
+      status: 'completed',
+      total_rows: 12800,
+      processed_rows: 12800,
+      truncated: false,
+      file_name: 'usage_2026-12-01_to_2026-12-10.csv',
+      content_type: 'text/csv; charset=utf-8',
+      file_size_bytes: 2_384_120,
+      started_at: new Date(now.getTime() - 3600_000).toISOString(),
+      finished_at: new Date(now.getTime() - 3592_000).toISOString(),
+      expires_at: new Date(now.getTime() + 23 * 3600_000).toISOString(),
+      created_at: new Date(now.getTime() - 3600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 3592_000).toISOString(),
+    },
+    {
+      id: 900,
+      scope: 'admin',
+      actor_user_id: 1,
+      format: 'xlsx',
+      locale: 'zh',
+      status: 'completed',
+      total_rows: 48620,
+      processed_rows: 48620,
+      truncated: false,
+      file_name: 'usage_2026-12-04_to_2026-12-11.xlsx',
+      content_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      file_size_bytes: 5_421_900,
+      started_at: new Date(now.getTime() - 1800_000).toISOString(),
+      finished_at: new Date(now.getTime() - 1785_000).toISOString(),
+      expires_at: new Date(now.getTime() + 23.5 * 3600_000).toISOString(),
+      created_at: new Date(now.getTime() - 1800_000).toISOString(),
+      updated_at: new Date(now.getTime() - 1785_000).toISOString(),
+    },
+  ]
   const demoTicketAttachmentMeta = new Map<number, Record<string, unknown>>([
     [501, {
       id: 501,
@@ -1386,6 +1444,20 @@ export function createMockApi(now = new Date()) {
     },
     exportSubsiteUsageCsv(query: URLSearchParams) {
       return subsiteMock.exportUsageCsv(query)
+    },
+    downloadUsageExport(id: number, admin = false) {
+      const scope = admin ? 'admin' : 'user'
+      const found = demoUsageExportJobs.find(item => Number(item.id) === id && item.scope === scope)
+      if (!found) {
+        throw new PreviewError(404, '演示导出任务不存在', 'USAGE_EXPORT_NOT_FOUND')
+      }
+      if (found.status !== 'completed') {
+        throw new PreviewError(409, '导出文件尚未生成', 'USAGE_EXPORT_NOT_READY')
+      }
+      const filename = String(found.file_name || `usage_export_${id}.csv`).replace(/[^A-Za-z0-9._-]/g, '_')
+      const contentType = String(found.content_type || 'text/csv; charset=utf-8')
+      const body = '\uFEFFTime,Model,Input Tokens,Output Tokens,Billed Cost\n2026-12-11T09:00:00Z,gpt-6.2-sol,1200,450,0.01230000\n'
+      return { filename, contentType, data: Buffer.from(body, 'utf8') }
     },
     uploadSubsitePayoutAlipayQR(input: {
       mime: string
@@ -2767,6 +2839,9 @@ export function createMockApi(now = new Date()) {
             .map(key => ({ id: key.id, name: key.name, user_id: key.user_id }))
         }
         if (path === '/api/v1/admin/usage/cleanup-tasks') return page(copy(demoCleanupTasks), query)
+        if (path === '/api/v1/admin/usage/exports') {
+          return { items: copy(demoUsageExportJobs.filter(item => item.scope === 'admin')) }
+        }
         if (path === '/api/v1/admin/usage/traffic/health') {
           const health: TrafficDeliveryHealth = {
             status: 'ok',
@@ -3637,6 +3712,9 @@ export function createMockApi(now = new Date()) {
           return key
         }
         if (path === '/api/v1/usage/errors') return page([], query)
+        if (path === '/api/v1/usage/exports') {
+          return { items: copy(demoUsageExportJobs.filter(item => item.scope === 'user')) }
+        }
         if (path === '/api/v1/usage') {
           const sorted = sort(filteredUsage(query), query,
             ['id', 'created_at', 'model', 'input_tokens', 'output_tokens', 'actual_cost', 'total_cost', 'duration_ms', 'first_token_ms'], 'created_at')
@@ -4345,6 +4423,45 @@ export function createMockApi(now = new Date()) {
         if (!task) throw new PreviewError(404, '演示清理任务不存在')
         task.status = 'canceled'
         return { id: Number(task.id), status: 'canceled' }
+      }
+      if (method === 'POST' && (path === '/api/v1/usage/exports' || path === '/api/v1/admin/usage/exports')) {
+        const isAdminRoute = path.startsWith('/api/v1/admin/')
+        const format = body.format === 'xlsx' ? 'xlsx' : 'csv'
+        const start = typeof body.start_date === 'string' && body.start_date ? body.start_date : '2026-12-04'
+        const end = typeof body.end_date === 'string' && body.end_date ? body.end_date : '2026-12-11'
+        const ts = new Date().toISOString()
+        const job = {
+          id: nextUsageExportJobId++,
+          scope: isAdminRoute ? 'admin' : 'user',
+          actor_user_id: isAdminRoute ? 1 : data.user.id,
+          format,
+          locale: typeof body.locale === 'string' ? body.locale : 'zh',
+          status: 'completed',
+          total_rows: isAdminRoute ? 1240 : 128,
+          processed_rows: isAdminRoute ? 1240 : 128,
+          truncated: false,
+          file_name: `usage_${start}_to_${end}.${format}`.replace(/:/g, '-'),
+          content_type: format === 'xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'text/csv; charset=utf-8',
+          file_size_bytes: isAdminRoute ? 184_320 : 24_576,
+          started_at: ts,
+          finished_at: ts,
+          expires_at: new Date(Date.now() + 24 * 3600_000).toISOString(),
+          created_at: ts,
+          updated_at: ts,
+        }
+        demoUsageExportJobs.unshift(job)
+        return copy(job)
+      }
+      const cancelExportPath = path.match(/^\/api\/v1\/(admin\/)?usage\/exports\/(\d+)\/cancel$/)
+      if (method === 'POST' && cancelExportPath) {
+        const scope = cancelExportPath[1] ? 'admin' : 'user'
+        const job = demoUsageExportJobs.find(item => Number(item.id) === Number(cancelExportPath[2]) && item.scope === scope)
+        if (!job) throw new PreviewError(404, '演示导出任务不存在', 'USAGE_EXPORT_NOT_FOUND')
+        job.status = 'canceled'
+        job.updated_at = new Date().toISOString()
+        return copy(job)
       }
       if (method === 'POST' && (path === '/api/v1/tickets' || path === '/api/v1/admin/tickets')) {
         const isAdminRoute = path.startsWith('/api/v1/admin/')
