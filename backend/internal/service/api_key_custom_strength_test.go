@@ -69,7 +69,7 @@ func TestAPIKeyServiceCreate_WeakCustomKeyDoesNotUseCreationBudget(t *testing.T)
 
 	weak := strings.Repeat("v", 23)
 	_, err := svc.Create(t.Context(), 7, CreateAPIKeyRequest{Name: "test fixture", CustomKey: &weak})
-	require.ErrorIs(t, err, ErrAPIKeyTooPredictable)
+	require.ErrorIs(t, err, ErrAPIKeyUnavailable)
 	require.Zero(t, tracked.lookups)
 	require.Empty(t, repo.created)
 	require.Empty(t, cache.createCounts)

@@ -36,8 +36,8 @@
 ### 开发工具
 
 ```bash
-# golangci-lint（CI 用 v2.13，本地装同一版以免版本差异带来的噪音；scripts/prepush.sh 提示的也是这个版本）
-go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.0
+# golangci-lint（CI 用 v2.14.0，本地装同一版以免版本差异带来的噪音；scripts/prepush.sh 提示的也是这个版本）
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
 # pnpm (前端包管理；Dockerfile 与 package.json 钉的是 9.15.5，CI 用 pnpm 9)
 npm install -g pnpm
@@ -65,7 +65,7 @@ npm install -g pnpm
 
 ### CI 要求
 
-- Go 版本由 `backend/go.mod` 指定；CI 里的版本断言（`go version | grep -q 'go1.26.11'`，在 `backend-ci.yml`、`release.yml`、`security-scan.yml`）、三个 Dockerfile（`Dockerfile`、`backend/Dockerfile`、`deploy/Dockerfile`）的 Go 构建镜像和 README 的 Go 徽章也必须同步更新。当前锁定 **1.26.11**，用于包含 `net/http` 安全修复（GO-2026-6859）。
+- Go 版本由 `backend/go.mod` 指定；CI 里的版本断言（`go version | grep -q 'go1.27.5'`，在 `backend-ci.yml`、`release.yml`、`security-scan.yml`）、三个 Dockerfile（`Dockerfile`、`backend/Dockerfile`、`deploy/Dockerfile`）的 Go 构建镜像和 README 的 Go 徽章也必须同步更新。当前锁定 **1.27.5**，配合 `golang.org/x/net v0.64.0` 修复 `GO-2026-7052` 与 `GO-2026-7037/7038/7039`。
 - 前端使用 `pnpm install --frozen-lockfile`，必须提交 `pnpm-lock.yaml`
 
 ### 本地测试命令
@@ -261,7 +261,7 @@ git add ent/       # 生成的文件也要提交
 - [ ] `python tools/check_sensitive.py --all` 通过（公开仓库，CI 的 `Sensitive Data Check` 会再扫一遍）
 - [ ] `go test -tags=unit ./...` 通过（Windows 上的已知天然失败见 8.4）
 - [ ] `go test -tags=integration ./...` 通过（改了仓储/迁移/SQL 时必跑）
-- [ ] `golangci-lint run ./...` 无新增问题（CI 用 v2.13，以 CI 为准）；懒得全跑就 `bash scripts/prepush.sh`
+- [ ] `golangci-lint run ./...` 无新增问题（CI 用 v2.14.0，以 CI 为准）；懒得全跑就 `bash scripts/prepush.sh`
 - [ ] `pnpm-lock.yaml` 已同步（如果改了 package.json）
 - [ ] 所有 test stub 补全新接口方法（如果改了 interface）
 - [ ] Ent 生成的代码已提交（如果改了 schema）；Wire 生成物已更新（如果改了依赖装配，见第十章）
@@ -498,7 +498,7 @@ Redis 只放可重建的状态：缓存、计数、凭证窗口；账号、用�
 | `test` | 聚合门：上面所有 Go 测试作业都成功才算过；只改前端/文档时它们全部 skipped 也算过 |
 | `frontend` | `make test-frontend` → 运维功能 vitest 清单 → `pnpm run build` → SPA 契约校验（`deploy/spa/`）→ 上传 dist |
 | `build` | 取 `frontend` 的 dist：`go test -tags=embed ./internal/web` → `make build` 产出嵌入式二进制 |
-| `golangci-lint` | `golangci-lint-action`，`version: v2.13`，配置 `backend/.golangci.yml` |
+| `golangci-lint` | `golangci-lint-action`，`version: v2.14.0`，配置 `backend/.golangci.yml` |
 | `deepseek-search-probe` | 只在手动运行或指定分支：编译 opt-in 的真实搜索验证 |
 | `cache-prime`、`cache-gc` | 只在 main 的 push 上跑：预热并保存 Go 编译缓存、清旧缓存；PR 只读缓存、不写 |
 
@@ -579,7 +579,7 @@ go test -tags=unit $pkgs -skip '^(TestTrafficDelivery|TestExportAndPermissions|T
 - **PR 正文**：写清修前 / 修后怎么变、怎么验；加一段 `## 验证`，生成器会摘取前两条。
 - **提交前**：`git config core.hooksPath .githooks` 启用钩子；`python tools/check_sensitive.py`；`bash scripts/prepush.sh`；再按第四章的坑 11 清单过一遍。
 - **并行会话 / 自动化**：只暂存本任务的 hunk（`git add -p`，或 `git apply --cached`），不要 `git add -A`；`.artifacts/` 和会话笔记（`plan.md`、`progress.md`、`findings.md`、`task_plan.md`、`HANDOFF_*.md`）已被 `.gitignore` 挡住，别用 `-f` 加进来。
-- **lint 以 CI 为准**：CI 的 `golangci-lint` 作业固定 `v2.13`，配置在 `backend/.golangci.yml`：errcheck 打开 `check-type-assertions` 并关掉默认排除项（`strings.Builder.WriteString` 之类的返回值也要处理），gofmt 带 `interface{}` → `any` 的改写规则。本地版本不同会漏报，红了按 CI 日志改。
+- **lint 以 CI 为准**：CI 的 `golangci-lint` 作业固定 `v2.14.0`，配置在 `backend/.golangci.yml`：errcheck 打开 `check-type-assertions` 并关掉默认排除项（`strings.Builder.WriteString` 之类的返回值也要处理），gofmt 带 `interface{}` → `any` 的改写规则。本地版本不同会漏报，红了按 CI 日志改。
 - **CLA**：`cla.yml` 只在上游 `Wei-Shaw/sub2api` 仓库生效。
 
 ### 9.2 公开仓库红线

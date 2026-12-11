@@ -342,6 +342,10 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err != nil {
 		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
 	}
+	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra)
+	if err != nil {
+		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
+	}
 	if err := NormalizeHeaderOverrideCredentials(input.Credentials); err != nil {
 		return nil, err
 	}
@@ -426,6 +430,68 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 		if hasCurrent {
 			normalized[openAILongContextBillingEnabledKey] = current
 		}
+	}
+	return normalized, nil
+}
+
+// ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra validates the OpenAI
+// API-key default service_tier downgrade override flag when present.
+func ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform string, extra map[string]any) error {
+	if platform != PlatformOpenAI {
+		return nil
+	}
+	raw, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	if !exists {
+		return nil
+	}
+	if _, ok := raw.(bool); !ok {
+		return infraerrors.BadRequest(
+			"OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_INVALID",
+			"openai_ignore_default_service_tier_downgrade must be a boolean",
+		)
+	}
+	return nil
+}
+
+// ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra validates both
+// the boolean type and account-type eligibility for incremental Extra writes
+// (UpdateAccountExtra and OAuth re-auth).
+func ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(platform, accountType string, extra map[string]any) error {
+	if platform != PlatformOpenAI {
+		return nil
+	}
+	if _, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; !exists {
+		return nil
+	}
+	if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, extra); err != nil {
+		return err
+	}
+	if accountType != AccountTypeAPIKey {
+		return infraerrors.BadRequest(
+			"OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_ACCOUNT_INVALID",
+			"openai_ignore_default_service_tier_downgrade is only supported for OpenAI API-key accounts",
+		)
+	}
+	return nil
+}
+
+func normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, accountType string, extra map[string]any) (map[string]any, error) {
+	if platform != PlatformOpenAI || extra == nil {
+		return extra, nil
+	}
+	raw, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	if !exists {
+		return extra, nil
+	}
+	if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, extra); err != nil {
+		return nil, err
+	}
+	normalized := maps.Clone(extra)
+	enabled, _ := raw.(bool)
+	if accountType == AccountTypeAPIKey && enabled {
+		normalized[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] = true
+	} else {
+		delete(normalized, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
 	}
 	return normalized, nil
 }
@@ -516,6 +582,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	input.Credentials = StripCustomUsageManaged(input.Credentials, CustomUsageCredentialsKey)
 	input.Extra = StripCustomUsageManaged(input.Extra, CustomUsageExtraKey)
 	accountExtra, err := normalizeOpenAILongContextBillingExtra(input.Platform, input.Extra)
+	if err != nil {
+		return nil, err
+	}
+	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra)
 	if err != nil {
 		return nil, err
 	}
@@ -676,6 +746,10 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		effectiveType := account.Type
 		if input.Type != "" {
 			effectiveType = input.Type
+		}
+		normalizedExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(account.Platform, effectiveType, normalizedExtra)
+		if err != nil {
+			return nil, err
 		}
 		normalizedExtra, err = normalizeOpenAIAutoResetCreditExtra(account.Platform, effectiveType, account.IsShadow(), normalizedExtra)
 		if err != nil {
@@ -880,6 +954,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			delete(account.Extra, OllamaCloudUsageSnapshotExtraKey)
 		}
 	}
+	if account.Extra != nil && account.Platform == PlatformOpenAI && account.Type != AccountTypeAPIKey {
+		delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+	}
 	// 只在指针非 nil 时更新 Concurrency（支持设置为 0）
 	if input.Concurrency != nil {
 		account.Concurrency = normalizeAccountConcurrency(account.Platform, account.Type, *input.Concurrency)
@@ -1024,12 +1101,33 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
 	delete(updates, UpstreamRateGuardPauseExtraKey)
 	delete(updates, UpstreamBalanceAlertStateExtraKey)
-	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
+	var loadedAccount *Account
+	loadAccount := func() (*Account, error) {
+		if loadedAccount != nil {
+			return loadedAccount, nil
+		}
 		account, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		loadedAccount = account
+		return loadedAccount, nil
+	}
+	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
+		account, err := loadAccount()
 		if err != nil {
 			return err
 		}
 		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
+			return err
+		}
+	}
+	if _, exists := updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
+		account, err := loadAccount()
+		if err != nil {
+			return err
+		}
+		if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(account.Platform, account.Type, updates); err != nil {
 			return err
 		}
 	}

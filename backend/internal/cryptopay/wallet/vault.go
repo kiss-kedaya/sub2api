@@ -56,7 +56,7 @@ func sealVaultContentsV3(dataKey []byte, contents vaultContents) (string, error)
 		return "", ErrVaultUnavailable
 	}
 	defer clear(plaintext)
-	sealed := aead.Seal(nil, nil, plaintext, []byte(managedVaultPrefixV3))
+	sealed := aead.Seal(nil, nil, plaintext, []byte(managedVaultPrefixV3)) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
 	return managedVaultPrefixV3 + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
@@ -136,7 +136,7 @@ func (m *Manager) sealVaultContents(contents vaultContents) (string, error) {
 		return "", ErrVaultUnavailable
 	}
 	defer clear(plaintext)
-	sealed := m.cipher.Seal(nil, nil, plaintext, []byte(managedVaultPrefix))
+	sealed := m.cipher.Seal(nil, nil, plaintext, []byte(managedVaultPrefix)) //nolint:gosec // G407: m.cipher 由 newSeedCipher 通过 cipher.NewGCMWithRandomNonce 构造，要求传入 nil nonce 并在内部随机生成
 	return managedVaultPrefix + base64.StdEncoding.EncodeToString(sealed), nil
 }
 

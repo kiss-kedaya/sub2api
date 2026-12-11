@@ -39,7 +39,7 @@ func sealStartupTestV2(t *testing.T, masterHex string) string {
 		"hot":     "legal winner thank year wave sausage worth useful legal winner thank yellow",
 	})
 	require.NoError(t, err)
-	return "sub2api-wallet:v2:" + base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, payload, []byte("sub2api-wallet:v2:")))
+	return "sub2api-wallet:v2:" + base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, payload, []byte("sub2api-wallet:v2:"))) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
 }
 
 // sealStartupTestV3 mimics the browser data-key vault format.
@@ -55,7 +55,7 @@ func sealStartupTestV3(t *testing.T, dataKey []byte) string {
 		"security_version": 1,
 	})
 	require.NoError(t, err)
-	return "sub2api-wallet:v3:" + base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, payload, []byte("sub2api-wallet:v3:")))
+	return "sub2api-wallet:v3:" + base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, payload, []byte("sub2api-wallet:v3:"))) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
 }
 
 // startupShardRecord builds the settings JSON with share A sealed exactly like
@@ -72,7 +72,7 @@ func startupShardRecord(t *testing.T, masterHex string, dataKey []byte) string {
 	require.NoError(t, err)
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	require.NoError(t, err)
-	sealedA := base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, []byte(split[0].String()), []byte("sub2api/crypto-wallet/shard-a/v1")))
+	sealedA := base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, []byte(split[0].String()), []byte("sub2api/crypto-wallet/shard-a/v1"))) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
 	commitment := shards.Commitment(dataKey)
 	record, err := json.Marshal(map[string]any{
 		"version":       1,

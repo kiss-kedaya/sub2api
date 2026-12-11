@@ -4,7 +4,7 @@
 
 # Sub2API
 
-[![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8.svg)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8.svg)](https://go.dev/)
 [![Nuxt UI](https://img.shields.io/badge/Nuxt_UI-4-00DC82.svg)](https://ui.nuxt.com/)
 [![Vue](https://img.shields.io/badge/Vue-3.5+-4FC08D.svg)](https://vuejs.org/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15+-336791.svg)](https://www.postgresql.org/)
@@ -53,7 +53,7 @@
 
 | 层 | 技术 |
 |----|------|
-| 后端 | Go 1.26.11、Gin、Ent |
+| 后端 | Go 1.27.5、Gin、Ent |
 | 前端 | Vue 3、@nuxt/ui 4、Vite SPA、TailwindCSS、pnpm |
 | UI 打包 | 完整 SPA 嵌入 Go 二进制（`-tags=embed`） |
 | 数据库 | PostgreSQL 15+ |
@@ -78,7 +78,7 @@ sub2api/
 
 ## 从源码编译
 
-需要 Go 1.26+、Node.js 24.15+（CI 用 24.22）、pnpm 9、PostgreSQL、Redis。
+需要 Go 1.27+、Node.js 24.15+（CI 用 24.22）、pnpm 9、PostgreSQL、Redis。
 
 ```bash
 git clone https://github.com/kiss-kedaya/sub2api.git

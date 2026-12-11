@@ -148,7 +148,7 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 			})
 			require.NoError(t, err)
 			const prefix = "sub2api-wallet:v2:"
-			raw := prefix + base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, plain, []byte(prefix)))
+			raw := prefix + base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, plain, []byte(prefix))) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
 			_, err = client.Setting.Create().SetKey("crypto.signer.vault").SetValue(raw).Save(t.Context())
 			require.NoError(t, err)
 		},

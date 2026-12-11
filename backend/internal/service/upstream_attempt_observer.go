@@ -113,8 +113,24 @@ func refineOKAttempt(platform string, statusCode int, body []byte) attemptOutcom
 	return attemptOK
 }
 
+// isRawCompressedBody 零分配检测响应体前缀是否为未解压的常见压缩流（gzip / zstd）。
+// Go 1.27 起短输入 gzip 可能使用 DEFLATE stored block，原始文本会明文出现在压缩包内；
+// 跳过未解压压缩流可保证「压缩且未解压时保持原判不变」的契约不依赖压缩器启发式。
+func isRawCompressedBody(body []byte) bool {
+	if len(body) >= 2 && body[0] == 0x1f && body[1] == 0x8b {
+		return true
+	}
+	if len(body) >= 4 && body[0] == 0x28 && body[1] == 0xb5 && body[2] == 0x2f && body[3] == 0xfd {
+		return true
+	}
+	return false
+}
+
 // isAnthropicOrganizationDisabledBody 零分配检测响应体前缀是否包含 "organization has been disabled"（不区分大小写）。
 func isAnthropicOrganizationDisabledBody(body []byte) bool {
+	if isRawCompressedBody(body) {
+		return false
+	}
 	return containsFoldASCII(body, anthropicOrgDisabledMarker)
 }
 
@@ -161,6 +177,9 @@ func containsFoldASCII(haystack, lowerNeedle []byte) bool {
 //
 // 响应体读不到、被截断到认不出来、或者经过压缩时保持「失败」：宁可多计一次，也不放过真实的封号/故障。
 func refineFailedAttempt(platform string, statusCode int, body []byte) attemptOutcome {
+	if isRawCompressedBody(body) {
+		return attemptFailed
+	}
 	switch statusCode {
 	case http.StatusForbidden:
 		if (platform == "" || platform == PlatformGrok) && isGrokContentPolicyRejection(statusCode, body) {
