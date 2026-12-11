@@ -90,37 +90,68 @@ func (r *usageExportRepository) ListJobsByActor(ctx context.Context, scope strin
 	if r == nil || r.db == nil {
 		return nil, service.ErrUsageExportServiceUnavailable
 	}
-	query := `
+	teamPredicate := ""
+	if excludeTeamJobs {
+		teamPredicate = `
+		   AND (filters_json->>'team_id' IS NULL OR filters_json->>'team_id' IN ('', '0'))`
+	}
+
+	// Query active jobs first via the active-status index, then fill remaining
+	// slots with recent terminal jobs via (scope, actor_user_id, created_at DESC, id DESC)
+	// so polling never scans or sorts an actor's entire export history.
+	activeQuery := `
 		SELECT id, scope, actor_user_id, subsite_id, format, locale, status,
 		       filters_json, total_rows, processed_rows, truncated,
 		       file_name, content_type, file_size_bytes, COALESCE(error_message, ''),
 		       started_at, finished_at, expires_at, created_at, updated_at
 		  FROM usage_export_jobs
 		 WHERE scope = $1
-		   AND actor_user_id = $2`
-	if excludeTeamJobs {
-		query += `
-		   AND (filters_json->>'team_id' IS NULL OR filters_json->>'team_id' IN ('', '0'))`
-	}
-	query += `
-		 ORDER BY CASE WHEN status IN ('pending', 'running') THEN 0 ELSE 1 END ASC,
-		          created_at DESC, id DESC
+		   AND actor_user_id = $2
+		   AND status IN ('pending', 'running')` + teamPredicate + `
+		 ORDER BY created_at DESC, id DESC
 		 LIMIT $3`
+
+	out := make([]service.UsageExportJob, 0, limit)
+	if err := r.queryJobsInto(ctx, &out, activeQuery, scope, actorUserID, limit); err != nil {
+		return nil, fmt.Errorf("list active usage export jobs: %w", err)
+	}
+	remaining := limit - len(out)
+	if remaining <= 0 {
+		return out, nil
+	}
+
+	terminalQuery := `
+		SELECT id, scope, actor_user_id, subsite_id, format, locale, status,
+		       filters_json, total_rows, processed_rows, truncated,
+		       file_name, content_type, file_size_bytes, COALESCE(error_message, ''),
+		       started_at, finished_at, expires_at, created_at, updated_at
+		  FROM usage_export_jobs
+		 WHERE scope = $1
+		   AND actor_user_id = $2
+		   AND status NOT IN ('pending', 'running')` + teamPredicate + `
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT $3`
+	if err := r.queryJobsInto(ctx, &out, terminalQuery, scope, actorUserID, remaining); err != nil {
+		return nil, fmt.Errorf("list recent usage export jobs: %w", err)
+	}
+	return out, nil
+}
+
+func (r *usageExportRepository) queryJobsInto(ctx context.Context, out *[]service.UsageExportJob, query string, scope string, actorUserID int64, limit int) error {
 	rows, err := r.db.QueryContext(ctx, query, scope, actorUserID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list usage export jobs: %w", err)
+		return err
 	}
 	defer func() { _ = rows.Close() }()
 
-	out := make([]service.UsageExportJob, 0, limit)
 	for rows.Next() {
 		job, scanErr := scanUsageExportJob(rows)
 		if scanErr != nil {
-			return nil, scanErr
+			return scanErr
 		}
-		out = append(out, job)
+		*out = append(*out, job)
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 func (r *usageExportRepository) GetJobByIDForActor(ctx context.Context, id int64, scope string, actorUserID int64) (*service.UsageExportJob, error) {

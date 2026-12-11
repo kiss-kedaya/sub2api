@@ -215,6 +215,7 @@ type UsageExportService struct {
 	stopOnce       sync.Once
 	lifecycleMu    sync.Mutex
 	stopping       bool
+	shutdownCtx    context.Context
 	workersEnabled atomic.Bool
 	wg             sync.WaitGroup
 
@@ -323,6 +324,7 @@ func (s *UsageExportService) StopWithContext(ctx context.Context) {
 		}
 		s.lifecycleMu.Lock()
 		s.stopping = true
+		s.shutdownCtx = ctx
 		if s.workerCancel != nil {
 			s.workerCancel()
 		}
@@ -652,9 +654,7 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 	}()
 
 	if err := s.authorizeTeamExportScope(runCtx, job); err != nil {
-		if runCtx.Err() == nil {
-			s.failJobSafe(job.ID, "Team permission changed; export canceled")
-		}
+		s.handleTeamAuthError(job.ID, runCtx, lostOwnership.Load())
 		return
 	}
 
@@ -689,15 +689,11 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 
 	for {
 		if runCtx.Err() != nil {
-			if !lostOwnership.Load() && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-				s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
-			}
+			s.handleRunInterruption(job.ID, runCtx, lostOwnership.Load())
 			return
 		}
 		if err := s.authorizeTeamExportScope(runCtx, job); err != nil {
-			if runCtx.Err() == nil {
-				s.failJobSafe(job.ID, "Team permission changed; export canceled")
-			}
+			s.handleTeamAuthError(job.ID, runCtx, lostOwnership.Load())
 			return
 		}
 
@@ -709,11 +705,8 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 			SortOrder: sortOrder,
 		}, filters)
 		if err != nil {
-			if lostOwnership.Load() || s.workerCtx.Err() != nil {
-				return
-			}
-			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-				s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
+			if lostOwnership.Load() || runCtx.Err() != nil {
+				s.handleRunInterruption(job.ID, runCtx, lostOwnership.Load())
 				return
 			}
 			logger.LegacyPrintf("service.usage_export", "[UsageExport] job=%d query failed: %v", job.ID, err)
@@ -767,15 +760,11 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 	}
 
 	if runCtx.Err() != nil {
-		if !lostOwnership.Load() && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
-		}
+		s.handleRunInterruption(job.ID, runCtx, lostOwnership.Load())
 		return
 	}
 	if err := s.authorizeTeamExportScope(runCtx, job); err != nil {
-		if runCtx.Err() == nil {
-			s.failJobSafe(job.ID, "Team permission changed; export canceled")
-		}
+		s.handleTeamAuthError(job.ID, runCtx, lostOwnership.Load())
 		return
 	}
 
@@ -814,11 +803,8 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 		shaHex,
 		out.Data,
 	); err != nil {
-		if lostOwnership.Load() || s.workerCtx.Err() != nil {
-			return
-		}
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			s.failJobSafe(job.ID, "Export timed out; please narrow the date range or filters")
+		if lostOwnership.Load() || runCtx.Err() != nil {
+			s.handleRunInterruption(job.ID, runCtx, lostOwnership.Load())
 			return
 		}
 		logger.LegacyPrintf("service.usage_export", "[UsageExport] job=%d save file failed: %v", job.ID, err)
@@ -826,9 +812,49 @@ func (s *UsageExportService) executeJob(job *UsageExportJob) {
 	}
 }
 
+func (s *UsageExportService) handleTeamAuthError(jobID int64, runCtx context.Context, lostOwnership bool) {
+	if lostOwnership || runCtx.Err() != nil {
+		s.handleRunInterruption(jobID, runCtx, lostOwnership)
+		return
+	}
+	s.failJobSafe(jobID, "Team permission changed; export canceled")
+}
+
+func (s *UsageExportService) handleRunInterruption(jobID int64, runCtx context.Context, lostOwnership bool) {
+	if lostOwnership {
+		return
+	}
+	if s.workerCtx.Err() != nil {
+		// Release the actor's active-job slot promptly during graceful shutdown using
+		// the remaining shutdown deadline; stale-heartbeat recovery remains the fallback.
+		s.failJobOnShutdown(jobID, "Export interrupted by server restart; please retry")
+		return
+	}
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		s.failJobSafe(jobID, "Export timed out; please narrow the date range or filters")
+	}
+}
+
+func (s *UsageExportService) failJobOnShutdown(jobID int64, msg string) {
+	s.lifecycleMu.Lock()
+	base := s.shutdownCtx
+	s.lifecycleMu.Unlock()
+	if base == nil {
+		base = context.Background()
+	}
+	if base.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(base, 3*time.Second)
+	defer cancel()
+	if err := s.repo.FailJob(ctx, jobID, msg); err != nil {
+		logger.LegacyPrintf("service.usage_export", "[UsageExport] mark interrupted job=%d failed error: %v", jobID, err)
+	}
+}
+
 func (s *UsageExportService) failJobSafe(jobID int64, msg string) {
 	if s.workerCtx.Err() != nil {
-		// Server is shutting down; leave stale-heartbeat recovery to mark interrupted jobs.
+		s.failJobOnShutdown(jobID, msg)
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.workerCtx, 10*time.Second)

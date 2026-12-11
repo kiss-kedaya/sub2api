@@ -240,4 +240,20 @@ func TestUserUsageExportHandler_CreateDownloadAndIDOR(t *testing.T) {
 	uakCancelRec := httptest.NewRecorder()
 	router.ServeHTTP(uakCancelRec, uakCancelReq)
 	require.Equal(t, http.StatusForbidden, uakCancelRec.Code, "personal API key must not cancel team export jobs")
+
+	// 5. Unbounded substring request_id search without dates must be rejected with 400,
+	//    while exact "=req-123" search without dates remains allowed.
+	badReqID := httptest.NewRequest(http.MethodPost, "/api/v1/usage/exports", bytes.NewBufferString(`{"format":"csv","request_id":"ab"}`))
+	badReqID.Header.Set("Content-Type", "application/json")
+	badReqID.Header.Set("X-Test-UID", "42")
+	badReqIDRec := httptest.NewRecorder()
+	router.ServeHTTP(badReqIDRec, badReqID)
+	require.Equal(t, http.StatusBadRequest, badReqIDRec.Code, "unbounded short substring request_id must be rejected")
+
+	exactReqID := httptest.NewRequest(http.MethodPost, "/api/v1/usage/exports", bytes.NewBufferString(`{"format":"csv","request_id":"=req-exact-123"}`))
+	exactReqID.Header.Set("Content-Type", "application/json")
+	exactReqID.Header.Set("X-Test-UID", "42")
+	exactReqIDRec := httptest.NewRecorder()
+	router.ServeHTTP(exactReqIDRec, exactReqID)
+	require.Equal(t, http.StatusOK, exactReqIDRec.Code, exactReqIDRec.Body.String())
 }

@@ -21,6 +21,7 @@ type memoryUsageExportRepo struct {
 	jobs             map[int64]*UsageExportJob
 	files            map[int64]*UsageExportJobFile
 	heartbeatTouches int
+	onHeartbeat      func()
 	fileLoadCount    int
 }
 
@@ -169,15 +170,20 @@ func (r *memoryUsageExportRepo) UpdateJobProgress(_ context.Context, id int64, p
 
 func (r *memoryUsageExportRepo) TouchJobHeartbeat(_ context.Context, id int64, workerID string) (bool, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	j, ok := r.jobs[id]
 	if !ok || j.Status != UsageExportStatusRunning || j.WorkerID != workerID {
+		r.mu.Unlock()
 		return false, nil
 	}
 	now := time.Now().UTC()
 	j.HeartbeatAt = &now
 	j.UpdatedAt = now
 	r.heartbeatTouches++
+	cb := r.onHeartbeat
+	r.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
 	return true, nil
 }
 
@@ -252,19 +258,17 @@ func (r *memoryUsageExportRepo) ExpireCompletedJobs(_ context.Context, now time.
 }
 
 type stubUsageExportReader struct {
-	pages      [][]UsageLog
-	calls      int
-	lastFlt    usagestats.UsageLogFilters
-	lastParams pagination.PaginationParams
-	delay      time.Duration
+	pages         [][]UsageLog
+	calls         int
+	lastFlt       usagestats.UsageLogFilters
+	lastParams    pagination.PaginationParams
+	beforeFirstPg func(ctx context.Context) error
 }
 
 func (s *stubUsageExportReader) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters usagestats.UsageLogFilters) ([]UsageLog, *pagination.PaginationResult, error) {
-	if s.delay > 0 {
-		select {
-		case <-time.After(s.delay):
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
+	if s.calls == 0 && s.beforeFirstPg != nil {
+		if err := s.beforeFirstPg(ctx); err != nil {
+			return nil, nil, err
 		}
 	}
 	s.lastParams = params
@@ -595,15 +599,33 @@ func TestUsageExportService_IndependentHeartbeatAndSortOrder(t *testing.T) {
 	repo := newMemoryUsageExportRepo()
 	ts1 := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	ts2 := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+	// Explicitly synchronize: block page 1 until the background heartbeat renews
+	// while the query is still in flight, then release page 1.
+	heartbeatObserved := make(chan struct{})
+	var hbOnce sync.Once
+	repo.onHeartbeat = func() {
+		hbOnce.Do(func() { close(heartbeatObserved) })
+	}
+
 	reader := &stubUsageExportReader{
-		delay: 65 * time.Millisecond,
+		beforeFirstPg: func(ctx context.Context) error {
+			select {
+			case <-heartbeatObserved:
+				return nil
+			case <-time.After(2 * time.Second):
+				return context.DeadlineExceeded
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
 		pages: [][]UsageLog{
 			{{ID: 1, UserID: 5, Model: "gpt-6.2-sol", CreatedAt: ts1}},
 			{{ID: 2, UserID: 5, Model: "claude-opus-5-5", CreatedAt: ts2}},
 		},
 	}
 	svc := NewUsageExportServiceWithReader(repo, reader, nil)
-	svc.heartbeatInterval = 20 * time.Millisecond
+	svc.heartbeatInterval = 15 * time.Millisecond
 	defer svc.Stop()
 
 	job, err := svc.CreateJob(context.Background(), CreateUsageExportJobInput{
@@ -623,7 +645,7 @@ func TestUsageExportService_IndependentHeartbeatAndSortOrder(t *testing.T) {
 	repo.mu.Lock()
 	touches := repo.heartbeatTouches
 	repo.mu.Unlock()
-	require.GreaterOrEqual(t, touches, 2, "background heartbeat must renew independently during slow page queries")
+	require.GreaterOrEqual(t, touches, 1, "background heartbeat must renew while page 1 is blocked")
 
 	stored, err := repo.GetJobByIDForActor(context.Background(), job.ID, UsageExportScopeUser, 5)
 	require.NoError(t, err)

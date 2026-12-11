@@ -185,6 +185,12 @@ func (h *UsageHandler) CreateExportJob(c *gin.Context) {
 		return
 	}
 
+	requestID := strings.TrimSpace(req.RequestID)
+	if err := validateUserUsageRequestIDSearch(requestID, startPtr, endPtr); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+
 	var subsiteID *int64
 	if h.apiKeyService != nil && h.apiKeyService.SubsiteService() != nil {
 		if sid, err := h.apiKeyService.SubsiteService().GetUserSubsiteIDCached(c.Request.Context(), subject.UserID); err == nil && sid != nil && *sid > 0 {
@@ -204,7 +210,7 @@ func (h *UsageHandler) CreateExportJob(c *gin.Context) {
 			PersonalOnly:                   teamIDPtr == nil,
 			APIKeyID:                       apiKeyID,
 			GroupID:                        groupID,
-			RequestID:                      strings.TrimSpace(req.RequestID),
+			RequestID:                      requestID,
 			ExcludeUpstreamRequestIDSearch: true,
 			Model:                          strings.TrimSpace(req.Model),
 			RequestType:                    requestType,
