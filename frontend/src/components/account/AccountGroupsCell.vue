@@ -12,9 +12,10 @@
         :name="group.name"
         :platform="group.platform"
         :subscription-type="group.subscription_type"
-        :rate-multiplier="group.rate_multiplier"
+        :rate-multiplier="group.rate_multiplier ?? undefined"
         :show-rate="false"
-        :title="group.name"
+        :title="formatGroupTooltip(group)"
+        :aria-label="formatGroupTooltip(group)"
         :class="isExpandedList ? 'max-w-full' : 'max-w-[138px]'"
         class="h-[22px] text-[11px] leading-4 ring-1 ring-inset ring-default/70"
       />
@@ -52,9 +53,10 @@
                 :name="group.name"
                 :platform="group.platform"
                 :subscription-type="group.subscription_type"
-                :rate-multiplier="group.rate_multiplier"
+                :rate-multiplier="group.rate_multiplier ?? undefined"
                 :show-rate="false"
-                :title="group.name"
+                :title="formatGroupTooltip(group)"
+                :aria-label="formatGroupTooltip(group)"
                 class="h-[22px] text-[11px] leading-4 ring-1 ring-inset ring-default/70"
               />
             </div>
@@ -74,8 +76,10 @@ import type { Group } from '@/types'
 
 export type AccountGroupCellItem = Pick<
   Group,
-  'id' | 'name' | 'platform' | 'subscription_type' | 'rate_multiplier'
->
+  'id' | 'name' | 'platform' | 'subscription_type'
+> & {
+  rate_multiplier?: number | null
+}
 
 interface Props {
   groups: AccountGroupCellItem[] | null | undefined
@@ -105,4 +109,16 @@ const hiddenCount = computed(() => {
   if (!props.groups) return 0
   return Math.max(0, props.groups.length - displayGroups.value.length)
 })
+
+function formatGroupTooltip(group: AccountGroupCellItem): string {
+  const rate = group.rate_multiplier
+  if (typeof rate === 'number' && Number.isFinite(rate)) {
+    const formattedRate = Number(rate.toFixed(6)).toString()
+    return t('admin.accounts.groupRateTooltip', {
+      name: group.name,
+      rate: formattedRate
+    })
+  }
+  return group.name
+}
 </script>

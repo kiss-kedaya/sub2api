@@ -74,7 +74,19 @@ export default {
         allScopeSummary: 'Grouped by upstream · {groups} upstreams · {total} accounts',
         filteredScopeSummary: 'Filtered by upstream {host} across all pages · {total} accounts',
         selectGroup: 'Select all accounts in this upstream group',
-        openUpstream: 'Open upstream site'
+        openUpstream: 'Open upstream site',
+        groupActions: 'Group actions',
+        enableAll: 'Enable all',
+        disableAll: 'Disable all',
+        enableSchedulableAll: 'Enable scheduling',
+        disableSchedulableAll: 'Pause scheduling',
+        confirmEnableMessage: 'Enable all {count} account(s) under upstream "{host}"?',
+        confirmDisableMessage: 'Disable all {count} account(s) under upstream "{host}"?',
+        confirmEnableSchedulableMessage: 'Enable scheduling for all {count} account(s) under upstream "{host}"?',
+        confirmDisableSchedulableMessage: 'Pause scheduling for all {count} account(s) under upstream "{host}"?',
+        bulkStatusEnabled: 'Enabled {count} account(s)',
+        bulkStatusDisabled: 'Disabled {count} account(s)',
+        bulkStatusPartial: 'Updated {success} account(s), {failed} failed'
       },
       accountDetail: { open: 'Account details', overview: 'Overview', usage: 'Usage', schedule: 'Schedule' },
       selectedCount: '{count} selected',
@@ -166,6 +178,7 @@ export default {
       schedulableRateGuardPauseHintCustom: 'Upstream rate {rate}x exceeded custom threshold {threshold}x; scheduling was automatically paused.',
       failedToToggleSchedulable: 'Failed to toggle scheduling status',
       groupCountTotal: '{count} groups total',
+      groupRateTooltip: '{name} · {rate}x',
       platforms: {
         anthropic: 'Anthropic',
         claude: 'Claude',
@@ -861,6 +874,11 @@ export default {
         longContextBilling: 'API long-context pricing',
         longContextBillingDesc:
           'Disabled by default. Enable only when this account\'s upstream charges OpenAI API long-context rates above the model threshold.',
+        ignoreDefaultServiceTierDowngrade: 'Ignore upstream default service tier downgrade',
+        ignoreDefaultServiceTierDowngradeDesc:
+          'Disabled by default. Enable for API-key accounts backed by a self-hosted or third-party Codex relay whose terminal response always echoes service_tier=default: preserves outbound Fast / Ultrafast billing instead of downgrading to default, while keeping explicit flex downgrades and no-promotion rules intact. Keep disabled for the official OpenAI API.',
+        ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
+          'Custom Base URL detected: if this upstream is backed by a self-hosted or third-party Codex pool, enable this option to prevent Fast / Ultrafast requests from being billed as Standard.',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           'Disabled by default. Enable to allow responses_websockets_v2 capability (still gated by global and account-type switches).',

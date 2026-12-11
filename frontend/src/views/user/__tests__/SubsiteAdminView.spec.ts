@@ -3960,4 +3960,73 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('jumps from Users tab username to Usage tab filtered by user_id and balance to Finance/Orders filtered by search without leaking main-site routes', async () => {
+    apiMock.listUsers.mockResolvedValue({
+      items: [
+        {
+          id: 910555,
+          email: 'jump-user@example.test',
+          username: 'jump_alice',
+          status: 'active',
+          balance: 42.5,
+          total_spent: 10,
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.listUsage.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    apiMock.getUsageStats.mockResolvedValue({
+      total_requests: 0,
+      total_input_tokens: 0,
+      total_output_tokens: 0,
+      total_cache_tokens: 0,
+      total_tokens: 0,
+      total_cost: 0,
+      total_actual_cost: 0,
+      average_duration_ms: 0,
+    })
+    apiMock.getUsageTrend.mockResolvedValue({ trend: [] })
+    apiMock.getUsageModels.mockResolvedValue({ models: [] })
+    apiMock.listOrders.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+    expect(wrapper.get('[data-testid="subsite-panel-users"]').isVisible()).toBe(true)
+
+    // Desktop click username -> switches to Usage tab with user_id=910555
+    await wrapper.get('[data-testid="subsite-user-usage-link-910555"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-panel-usage"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="subsite-panel-usage"]').isVisible()).toBe(true)
+    expect(apiMock.listUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        user_id: 910555,
+      }),
+    )
+
+    // Back to Users tab, click mobile balance -> switches to Finance/Orders filtered by email
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+    await wrapper.get('[data-testid="mobile-subsite-user-orders-link-910555"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="subsite-panel-finance"]').isVisible()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-panel-orders"]').exists()).toBe(true)
+    expect(apiMock.listOrders).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        search: 'jump-user@example.test',
+      }),
+    )
+
+    // Ensure router stayed on local subsite route (no main-site /admin/* navigation)
+    expect(wrapper.vm.$route.path).not.toContain('/admin/')
+    wrapper.unmount()
+  })
 })

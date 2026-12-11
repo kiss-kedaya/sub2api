@@ -621,6 +621,8 @@ export default {
     manageBalanceFreezeTitle: '独立余额冻结（不封号）',
     manageBalanceFreezeHint: '保留用户登录与查看账单/工单权限，仅冻结余额与赠金消费（需 2FA 验证）。',
     mobileCardRefundable: '卡密/划转可退',
+    viewUsageTip: '点击查看该用户的用量明细',
+    viewOrdersTip: '点击查看该用户的订单记录',
     mobileCardBonus: '赠金余额',
     mobileCardSpent: '累计消费',
     mobileDisableAction: '封禁/回收',

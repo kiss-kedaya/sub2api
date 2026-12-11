@@ -523,7 +523,19 @@ function statusColor(status: string): StatusColor {
   return 'neutral'
 }
 
+function setSearchQuery(keyword: string) {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+  searchQuery.value = keyword
+  filters.status = ''
+  filters.payment_type = ''
+  filters.order_type = ''
+}
+
 defineExpose({
   resetFilters,
+  setSearchQuery,
 })
 </script>

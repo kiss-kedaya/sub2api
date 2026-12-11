@@ -621,6 +621,8 @@ export default {
     manageBalanceFreezeTitle: 'Independent Balance Freeze',
     manageBalanceFreezeHint: 'Keep login and billing/ticket access active while freezing balance and bonus spending (2FA required).',
     mobileCardRefundable: 'Code/Transfer Refundable',
+    viewUsageTip: 'Click to view usage logs for this user',
+    viewOrdersTip: 'Click to view orders for this user',
     mobileCardBonus: 'Bonus Balance',
     mobileCardSpent: 'Total Spent',
     mobileDisableAction: 'Ban / Reclaim',

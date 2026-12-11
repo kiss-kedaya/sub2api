@@ -1,8 +1,9 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminOrdersView from '../AdminOrdersView.vue'
 
-const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+const { apiMock, showSuccessMock, showErrorMock, mockRoute } = vi.hoisted(() => ({
   apiMock: {
     getOrders: vi.fn(),
     getOrder: vi.fn(),
@@ -14,6 +15,11 @@ const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
+  mockRoute: { query: {} as Record<string, string | string[] | undefined> },
+}))
+
+vi.mock('vue-router', () => ({
+  useRoute: () => mockRoute,
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -122,8 +128,14 @@ function mountView() {
 }
 
 describe('AdminOrdersView (Channel C Approve & Reject)', () => {
+  const reactiveQuery = reactive<Record<string, string | string[] | undefined>>({})
+  mockRoute.query = reactiveQuery
+
   beforeEach(() => {
     vi.clearAllMocks()
+    for (const key of Object.keys(reactiveQuery)) {
+      delete reactiveQuery[key]
+    }
     apiMock.getOrders.mockResolvedValue({
       data: {
         items: sampleOrders,
@@ -190,6 +202,31 @@ describe('AdminOrdersView (Channel C Approve & Reject)', () => {
       deduct_balance: true,
       force: false,
     })
+    wrapper.unmount()
+  })
+
+  it('initializes and watches route.query.search to filter orders', async () => {
+    reactiveQuery.search = 'alice@example.com'
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(apiMock.getOrders).toHaveBeenCalledWith(
+      expect.objectContaining({
+        page: 1,
+        keyword: 'alice@example.com',
+      }),
+    )
+
+    apiMock.getOrders.mockClear()
+    reactiveQuery.search = 'bob@example.com'
+    await flushPromises()
+
+    expect(apiMock.getOrders).toHaveBeenCalledWith(
+      expect.objectContaining({
+        page: 1,
+        keyword: 'bob@example.com',
+      }),
+    )
     wrapper.unmount()
   })
 })

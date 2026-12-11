@@ -806,6 +806,8 @@ export default {
       // Balance History
       balanceHistory: 'Recharge History',
       balanceHistoryTip: 'Click to open recharge history',
+      viewUsageTip: 'Click to view usage logs for this user',
+      viewOrdersTip: 'Click to view orders for this user',
       columnAlwaysVisible: 'This column is always visible',
       // Per-platform usage breakdown (hover tooltip)
       platformBreakdown: 'Per-platform breakdown',

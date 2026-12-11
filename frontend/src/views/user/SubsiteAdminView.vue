@@ -2822,7 +2822,15 @@
                     />
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-1 text-sm font-semibold text-highlighted">
-                        <span class="truncate">{{ row.email }}</span>
+                        <button
+                          type="button"
+                          class="min-w-0 cursor-pointer truncate rounded text-left transition-colors hover:text-primary hover:underline active:opacity-80"
+                          :title="t('subsiteAdmin.users.viewUsageTip')"
+                          :data-testid="`mobile-subsite-user-email-usage-link-${row.id}`"
+                          @click="handleUserJumpToUsage(row)"
+                        >
+                          {{ row.email }}
+                        </button>
                         <button
                           type="button"
                           class="inline-flex shrink-0 items-center rounded p-1 text-muted hover:text-primary"
@@ -2833,7 +2841,15 @@
                         </button>
                       </div>
                       <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-                        <span class="truncate">{{ row.username || '—' }}</span>
+                        <button
+                          type="button"
+                          class="min-h-7 max-w-full cursor-pointer truncate rounded px-0.5 text-left transition-colors hover:text-primary hover:underline active:opacity-80"
+                          :title="t('subsiteAdmin.users.viewUsageTip')"
+                          :data-testid="`mobile-subsite-user-usage-link-${row.id}`"
+                          @click="handleUserJumpToUsage(row)"
+                        >
+                          {{ row.username || '—' }}
+                        </button>
                         <button
                           type="button"
                           class="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted hover:text-primary"
@@ -2857,9 +2873,18 @@
                 <div class="grid grid-cols-2 gap-2.5 rounded-xl bg-elevated/55 p-2.5 text-xs">
                   <div class="min-w-0">
                     <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.columns.balance') }}</p>
-                    <p :class="['mt-0.5 truncate font-mono text-sm font-semibold tabular-nums', row.balance > 0 ? 'text-success' : 'text-highlighted']">
+                    <button
+                      type="button"
+                      :class="[
+                        'mt-0.5 block min-h-8 w-full cursor-pointer truncate rounded text-left font-mono text-sm font-semibold tabular-nums transition-colors hover:text-primary hover:underline active:opacity-80',
+                        row.balance > 0 ? 'text-success' : 'text-highlighted',
+                      ]"
+                      :title="t('subsiteAdmin.users.viewOrdersTip')"
+                      :data-testid="`mobile-subsite-user-orders-link-${row.id}`"
+                      @click="handleUserJumpToOrders(row)"
+                    >
                       {{ formatSubsiteUsd(row.balance, 2) }}
-                    </p>
+                    </button>
                     <p v-if="(row.bonus_balance ?? 0) > 0" class="mt-0.5 truncate text-[10px] tabular-nums text-warning">
                       {{ t('subsiteAdmin.users.mobileCardBonus') }} {{ formatSubsiteUsd(row.bonus_balance ?? 0, 2) }}
                     </p>
@@ -2943,7 +2968,15 @@
                 <template #cell-user="{ row }">
                   <div class="min-w-0 whitespace-normal break-words">
                     <div class="flex flex-wrap items-center gap-1 font-medium text-highlighted wrap-anywhere">
-                      <span>{{ row.email }}</span>
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline"
+                        :title="t('subsiteAdmin.users.viewUsageTip')"
+                        :data-testid="`subsite-user-email-usage-link-${row.id}`"
+                        @click="handleUserJumpToUsage(row)"
+                      >
+                        {{ row.email }}
+                      </button>
                       <button
                         type="button"
                         class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
@@ -2955,7 +2988,15 @@
                       </button>
                     </div>
                     <div class="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted wrap-anywhere">
-                      <span>{{ row.username || '—' }}</span>
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline"
+                        :title="t('subsiteAdmin.users.viewUsageTip')"
+                        :data-testid="`subsite-user-usage-link-${row.id}`"
+                        @click="handleUserJumpToUsage(row)"
+                      >
+                        {{ row.username || '—' }}
+                      </button>
                       <button
                         type="button"
                         class="rounded bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:text-primary"
@@ -2988,9 +3029,18 @@
 
                 <template #cell-balance="{ row }">
                   <div class="space-y-0.5">
-                    <span :class="['amount block', row.balance > 0 ? 'amount-positive' : 'text-highlighted']">
+                    <button
+                      type="button"
+                      :class="[
+                        'amount block cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline',
+                        row.balance > 0 ? 'amount-positive' : 'text-highlighted',
+                      ]"
+                      :title="t('subsiteAdmin.users.viewOrdersTip')"
+                      :data-testid="`subsite-user-orders-link-${row.id}`"
+                      @click="handleUserJumpToOrders(row)"
+                    >
                       {{ formatSubsiteUsd(row.balance) }}
-                    </span>
+                    </button>
                     <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums text-muted">
                       <span v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0" class="text-primary">
                         {{ t('subsiteAdmin.users.mobileCardRefundable') }} {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
@@ -7610,6 +7660,23 @@ async function confirmBatchDisableUserApiKeys() {
   } finally {
     batchRunningUserKeys.value = false
   }
+}
+
+async function handleUserJumpToUsage(user: SubsiteDownstreamUser) {
+  if (!user?.id) return
+  if (!usageTabMounted.value) usageTabMounted.value = true
+  activeTab.value = 'usage'
+  await nextTick()
+  usagePanelRef.value?.filterByUser(user.id)
+}
+
+async function handleUserJumpToOrders(user: SubsiteDownstreamUser) {
+  if (!user?.id) return
+  const searchKey = (user.email || '').trim() || String(user.id)
+  financeSubtab.value = 'orders'
+  activeTab.value = 'finance'
+  await nextTick()
+  ordersPanelRef.value?.filterBySearch(searchKey)
 }
 
 async function handleUsageViewUser(userId: number) {

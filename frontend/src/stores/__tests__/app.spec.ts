@@ -687,4 +687,32 @@ describe('注入配置的 stale-while-revalidate', () => {
     expect(store.isSubsite).toBe(true)
     expect(store.siteName).toBe('ai.partner.test')
   })
+
+  it('revalidatePublicSettingsInBackground 仅在待校准时触发静默回源并收敛状态', async () => {
+    const deferred = createDeferred<PublicSettings>()
+    windowAny.__APP_CONFIG__ = createPublicSettings({ payment_enabled: true, site_name: 'Injected' })
+    vi.mocked(getPublicSettings).mockReturnValueOnce(deferred.promise as never)
+
+    const store = useAppStore()
+    store.initFromInjectedConfig()
+    expect(store.publicSettingsNeedsRevalidate).toBe(true)
+
+    store.revalidatePublicSettingsInBackground()
+    expect(getPublicSettings).toHaveBeenCalledTimes(1)
+
+    // Repeat call while in-flight deduplicates
+    store.revalidatePublicSettingsInBackground()
+    expect(getPublicSettings).toHaveBeenCalledTimes(1)
+
+    deferred.resolve(createPublicSettings({ payment_enabled: true, site_name: 'Revalidated' }))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(store.publicSettingsNeedsRevalidate).toBe(false)
+    expect(store.siteName).toBe('Revalidated')
+
+    // Once revalidated, background helper is a no-op
+    store.revalidatePublicSettingsInBackground()
+    expect(getPublicSettings).toHaveBeenCalledTimes(1)
+  })
 })
