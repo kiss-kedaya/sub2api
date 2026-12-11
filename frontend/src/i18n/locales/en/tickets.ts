@@ -18,6 +18,7 @@ export default {
     subject: 'Subject', subjectPlaceholder: 'Briefly describe the issue',
     contact: 'Contact details', contactPlaceholder: 'Email / Telegram / phone (optional)', noContact: 'Not provided',
     balance: 'Current balance', accountStatus: 'Account status', registered: 'Registered', userID: 'User ID',
+    requesterDetails: 'User details', hideDetails: 'Hide',
     todayTokens: 'Today tokens', todayCost: 'Today spend', recharged14d: 'Recharged 14d',
     statsUnavailable: 'Statistics are temporarily unavailable. Refresh later.',
     rechargeStatsHint: 'Credit amount of paid balance orders, including pending credit. Excludes redeem codes and admin adjustments.',

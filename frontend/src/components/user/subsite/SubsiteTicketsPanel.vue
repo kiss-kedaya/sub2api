@@ -166,11 +166,11 @@
       <LoadingSpinner />
     </div>
     <div v-else-if="activeTicket" class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-default bg-muted/30 p-3">
-        <div class="text-sm text-default">{{ activeTicket.user_email || `#${activeTicket.user_id}` }}</div>
-        <div class="flex items-center gap-2">
-          <span class="text-xs text-muted">{{ t('subsiteAdmin.tickets.statusLabel') }}</span>
-          <div class="w-36">
+      <div class="flex flex-col gap-2.5 rounded-lg border border-default bg-muted/30 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="min-w-0 break-all text-sm text-default">{{ activeTicket.user_email || `#${activeTicket.user_id}` }}</div>
+        <div class="flex items-center justify-between gap-2 sm:justify-end">
+          <span class="shrink-0 text-xs text-muted">{{ t('subsiteAdmin.tickets.statusLabel') }}</span>
+          <div class="w-36 shrink-0">
             <Select
               :model-value="activeTicket.status"
               :options="ticketMutableStatusOptions"
@@ -184,7 +184,7 @@
         </div>
       </div>
 
-      <div class="max-h-72 space-y-3 overflow-y-auto pr-1">
+      <div class="max-h-[52dvh] min-h-48 space-y-3 overflow-y-auto overscroll-contain pr-1">
         <EmptyState
           v-if="!activeTicket.messages?.length"
           icon="i-lucide-messages-square"
@@ -212,12 +212,12 @@
               <span class="tabular-nums">{{ formatSubsiteDateTime(msg.created_at) }}</span>
             </div>
           </div>
-          <p
+          <!-- eslint-disable-next-line vue/no-v-html -- sanitized via renderTicketMarkdown (escaped HTML + DOMPurify) -->
+          <div
             v-if="msg.content && !(msg.attachments?.length && msg.image_only)"
-            class="mt-1.5 whitespace-pre-wrap text-sm text-default wrap-anywhere"
-          >
-            {{ msg.content }}
-          </p>
+            class="ticket-markdown mt-1.5"
+            v-html="renderTicketMarkdown(msg.content)"
+          />
           <div
             v-if="msg.attachments?.length"
             class="mt-2 flex flex-wrap gap-2"
@@ -449,6 +449,7 @@ import {
 import type { TicketAttachment } from '@/api/tickets'
 import type { Column } from '@/components/common/types'
 import '@/styles/tickets.css'
+import { renderTicketMarkdown } from '@/utils/ticketMarkdown'
 import { useAppStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDialogStack } from '@/composables/useDialogStack'

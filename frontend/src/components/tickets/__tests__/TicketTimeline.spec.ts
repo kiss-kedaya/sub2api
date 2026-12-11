@@ -45,6 +45,26 @@ describe('TicketTimeline', () => {
     expect(wrapper.find('img').exists()).toBe(false)
     expect(wrapper.get('[data-message-id="1"]').text()).toContain('<img src=x onerror=alert(1)>')
   })
+  it('renders Markdown formatting safely in replies while blocking XSS and Markdown images', () => {
+    const mdMessages: TicketMessage[] = [
+      {
+        id: 100, ticket_id: 1, author_id: 20, author_role: 'admin', author_name: 'Support', kind: 'reply',
+        content: '1. **原因**：绑在**「Claude 混合号池」**分组\n- 请切换 `0.8x` 分组\n![x](https://evil.example/p.png)',
+        created_at: '2026-09-24T01:10:00Z',
+      },
+    ]
+    const wrapper = mount(TicketTimeline, {
+      props: { messages: mdMessages, admin: false, hasMore: false, loadingOlder: false },
+    })
+    const entry = wrapper.get('[data-message-id="100"]')
+    expect(entry.find('.ticket-markdown').exists()).toBe(true)
+    expect(entry.find('ol').exists()).toBe(true)
+    expect(entry.find('ul').exists()).toBe(true)
+    expect(entry.find('code').text()).toBe('0.8x')
+    expect(entry.findAll('strong').map(el => el.text())).toContain('「Claude 混合号池」')
+    expect(entry.find('img').exists()).toBe(false)
+    expect(entry.text()).not.toContain('**')
+  })
   it('keeps replies and closure history without workflow noise', () => {
     const events: TicketMessage[] = [
       ['assignment_changed', null, 20],

@@ -16,7 +16,7 @@
       :aria-label="t('tickets.imagePreview')"
       @click="emit('preview', { url: objectURL, attachment })"
     >
-      <img :src="objectURL" :alt="attachment.file_name || t('tickets.addImage')" loading="lazy" @error="onImageError" />
+      <img :src="objectURL" :alt="attachment.file_name || t('tickets.addImage')" loading="lazy" @load="emit('loaded')" @error="onImageError" />
     </button>
   </div>
 </template>
@@ -39,6 +39,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   preview: [payload: { url: string; attachment: TicketAttachment }]
+  loaded: []
 }>()
 
 const { t } = useI18n()
