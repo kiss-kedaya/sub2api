@@ -866,13 +866,9 @@ func TestSubsiteSecurityService_PostInvalidationCallerSkipsStaleInFlightSinglefl
 
 func TestSubsiteSecurityService_SameGenerationSharesSingleflightAndSMTPFallbackOnUnrelatedCorruptSecret(t *testing.T) {
 	ctx := context.Background()
-	var reads atomic.Int32
 	baseRepo := newStubSubsiteSecurityRepo()
 	baseRepo.configs[12] = &SubsiteSecurityConfig{SubsiteID: 12, CaptchaProvider: SubsiteCaptchaProviderDisabled}
 
-	gateStart := make(chan struct{})
-	gateRelease := make(chan struct{})
-	var once sync.Once
 	countingRepo := &smtpFallbackStubRepo{
 		stubSubsiteSecurityRepo: baseRepo,
 	}
@@ -898,12 +894,6 @@ func TestSubsiteSecurityService_SameGenerationSharesSingleflightAndSMTPFallbackO
 	require.Equal(t, SubsiteSMTPModeInheritPlatform, mode)
 	require.Nil(t, smtpCfg)
 	require.False(t, adminDisabled)
-
-	// Same-generation concurrent singleflight sharing check
-	_ = reads
-	_ = gateStart
-	_ = gateRelease
-	_ = once
 }
 
 type countingBlockingRepo struct {

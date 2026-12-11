@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -325,12 +326,14 @@ func (s *APIKeyService) CreateTeamAPIKey(ctx context.Context, teamID, callerUser
 	}
 
 	var key string
-	if req.CustomKey != nil && *req.CustomKey != "" {
+	isCustomKey := req.CustomKey != nil && *req.CustomKey != ""
+	if isCustomKey {
 		if err := s.checkAPIKeyRateLimit(ctx, callerUserID); err != nil {
 			return nil, err
 		}
 		if err := s.ValidateCustomKey(*req.CustomKey); err != nil {
-			return nil, err
+			slog.Info("custom_api_key_rejected", "user_id", callerUserID, "team_id", teamID, "reason", "invalid_format", "detail", err)
+			return nil, ErrAPIKeyUnavailable
 		}
 		exists, err := s.apiKeyRepo.ExistsByKey(ctx, *req.CustomKey)
 		if err != nil {
@@ -338,7 +341,8 @@ func (s *APIKeyService) CreateTeamAPIKey(ctx context.Context, teamID, callerUser
 		}
 		if exists {
 			s.incrementAPIKeyErrorCount(ctx, callerUserID)
-			return nil, ErrAPIKeyExists
+			slog.Warn("custom_api_key_rejected", "user_id", callerUserID, "team_id", teamID, "reason", "already_exists")
+			return nil, ErrAPIKeyUnavailable
 		}
 		key = *req.CustomKey
 	} else {
@@ -375,6 +379,11 @@ func (s *APIKeyService) CreateTeamAPIKey(ctx context.Context, teamID, callerUser
 
 	apiKey.EnsureKeyHash()
 	if err := s.apiKeyRepo.Create(ctx, apiKey); err != nil {
+		if isCustomKey && errors.Is(err, ErrAPIKeyExists) {
+			s.incrementAPIKeyErrorCount(ctx, callerUserID)
+			slog.Warn("custom_api_key_rejected", "user_id", callerUserID, "team_id", teamID, "reason", "already_exists")
+			return nil, ErrAPIKeyUnavailable
+		}
 		return nil, fmt.Errorf("create team api key: %w", err)
 	}
 	if err := s.replaceAPIKeyGroupRoutes(ctx, apiKey.ID, routeIDs); err != nil {

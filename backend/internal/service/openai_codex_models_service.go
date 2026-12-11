@@ -1224,7 +1224,7 @@ func groupCodexModelSupportsImageInput(
 		}
 		return false
 	}
-	if platform != PlatformOpenAI && platform != PlatformGrok {
+	if platform != PlatformOpenAI && platform != PlatformGrok && platform != PlatformAnthropic {
 		return false
 	}
 
@@ -1394,6 +1394,18 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		}
 		canonical := xai.ResolveGrokTextResponsesModelID(upstreamModel)
 		return isGrokCodexImageInputModel(canonical)
+	case PlatformAnthropic:
+		// Anthropic platform accounts serve Claude models and, through
+		// Anthropic-compatible hosts, third-party models. Synced upstream
+		// metadata stays authoritative; the model name is only a fallback,
+		// because Claude 3 and later accept image input while a non-Claude
+		// name must keep the text-only default.
+		if metadata, ok := account.GetUpstreamModelMetadata(upstreamModel); ok {
+			if modalities := normalizeCodexInputModalities(metadata.InputModalities); len(modalities) > 0 {
+				return stringSliceContains(modalities, "image")
+			}
+		}
+		return isClaudeCodexModel(upstreamModel)
 	default:
 		return false
 	}

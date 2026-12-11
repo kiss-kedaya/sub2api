@@ -69,7 +69,7 @@ vet_go() {
   ( cd backend && go vet $pkgs && go vet -tags=unit $pkgs && { [ -z "$int_pkgs" ] || go vet -tags=integration $int_pkgs; } )
 }
 lint_go() {
-  command -v golangci-lint >/dev/null || { echo "golangci-lint not found: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.0"; return 1; }
+  command -v golangci-lint >/dev/null || { echo "golangci-lint not found: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0"; return 1; }
   # shellcheck disable=SC2086
   if [ "$full" -eq 1 ]; then ( cd backend && golangci-lint run --timeout=30m $pkgs )
   else ( cd backend && golangci-lint run --enable-only errcheck,ineffassign,depguard --timeout=15m $pkgs ); fi

@@ -195,7 +195,7 @@ jobs:
       - uses: ./.github/actions/go-cache
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.26.11'
+          go version | grep -q 'go1.27.5'
       - name: Unit tests
         working-directory: backend
         run: make test-unit
@@ -210,7 +210,7 @@ jobs:
       - uses: ./.github/actions/go-cache
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.26.11'
+          go version | grep -q 'go1.27.5'
       - name: Integration tests
         working-directory: backend
         run: make test-integration
@@ -228,7 +228,7 @@ jobs:
         run: python3 .github/ci/warm-go.py --workflow .github/workflows/backend-ci.yml --jobs test-race-a --timeout 1500
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.26.11'
+          go version | grep -q 'go1.27.5'
       - name: Wallet security concurrency regression
         working-directory: backend
         run: go test -race -p 1 ./internal/cryptopay/... ./internal/notify/... -count=1
@@ -251,7 +251,7 @@ jobs:
         run: python3 .github/ci/warm-go.py --workflow .github/workflows/backend-ci.yml --jobs test-race-b --timeout 1500
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.26.11'
+          go version | grep -q 'go1.27.5'
       - name: Explicit cache and operations safety regression
         working-directory: backend
         run: |
@@ -282,7 +282,7 @@ jobs:
         run: python3 .github/ci/warm-go.py --workflow .github/workflows/backend-ci.yml --jobs test-race-c --timeout 1500
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.26.11'
+          go version | grep -q 'go1.27.5'
       - name: Codex ticket concurrency regression
         working-directory: backend
         run: go test -race -tags=unit ./internal/service -run 'Test.*CodexTicket' -count=1
@@ -528,11 +528,11 @@ jobs:
       - uses: ./.github/actions/go-cache
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.26.11'
+          go version | grep -q 'go1.27.5'
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.13
+          version: v2.14.0
           args: --timeout=30m
           skip-save-cache: ${{ github.event_name == 'pull_request' }}
           working-directory: backend
