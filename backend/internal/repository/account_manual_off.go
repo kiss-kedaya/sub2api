@@ -12,3 +12,9 @@ const accountManualOffSQL = accounttimer.ManualOffSQL
 // rate guard sees the upstream rate return within threshold or an administrator
 // explicitly resumes scheduling.
 const accountRateGuardPauseSQL = accounttimer.RateGuardPauseSQL
+
+// accountBalancePauseSQL guards every automatic schedulable=TRUE writer in
+// this package: an active upstream low-balance pause is only lifted when balance
+// recovers (with auto_resume_enabled=true), auto-pause is disabled, or an
+// administrator explicitly resumes scheduling.
+const accountBalancePauseSQL = accounttimer.BalancePauseSQL

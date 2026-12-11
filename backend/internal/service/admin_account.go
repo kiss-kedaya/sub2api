@@ -103,8 +103,9 @@ var duplicateAccountDiscardedExtraKeys = map[string]struct{}{
 	LocalQualityModelPausesKey: {}, OAuthAdmissionPauseKey: {}, "local_reasoning_quality_pauses": {}, "ops_automation_ramp": {},
 	// The operator-owned pause marker describes the source's switch history only.
 	accounttimer.ManualOffExtraKey: {},
-	// Rate-guard pause state belongs to live rate observations on the source account.
+	// Rate-guard and low-balance pause state belong to live observations on the source account.
 	accounttimer.RateGuardPauseExtraKey: {},
+	accounttimer.BalancePauseExtraKey:   {},
 	// Balance-alert runtime state belongs to live balance observations on the source account.
 	UpstreamBalanceAlertStateExtraKey: {},
 	// A retry identity belongs to the operation that created one copy, not to later copies.
@@ -514,6 +515,7 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	delete(accountExtra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(accountExtra, OllamaCloudUsageSnapshotExtraKey)
 	delete(accountExtra, UpstreamRateGuardPauseExtraKey)
+	delete(accountExtra, UpstreamBalancePauseExtraKey)
 	accountExtra = prepareCodexFingerprintExtraForCreate(input.Platform, input.Type, accountExtra)
 	account := &Account{
 		Name:        input.Name,
@@ -609,6 +611,7 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateUpstreamRateGuardExtra(accountExtra); err != nil {
 		return nil, err
 	}
+	delete(accountExtra, UpstreamBalancePauseExtraKey)
 	delete(accountExtra, UpstreamBalanceAlertStateExtraKey)
 	if err := ValidateUpstreamBalanceAlertExtra(accountExtra); err != nil {
 		return nil, err
@@ -857,6 +860,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, OllamaCloudUsageAutoRefreshExtraKey)
 		delete(normalizedExtra, OllamaCloudUsageSnapshotExtraKey)
 		delete(normalizedExtra, UpstreamRateGuardPauseExtraKey)
+		delete(normalizedExtra, UpstreamBalancePauseExtraKey)
 		delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		preserveManagedAccountExtra(account, normalizedExtra)
@@ -1074,6 +1078,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, id, timezone.Now())
+	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, id)
 
 	// 重新查询以确保返回完整数据（包括正确的 Proxy 关联对象与最新调度状态）
 	updated, err := s.accountRepo.GetByID(ctx, id)
@@ -1100,6 +1105,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
 	delete(updates, UpstreamRateGuardPauseExtraKey)
+	delete(updates, UpstreamBalancePauseExtraKey)
 	delete(updates, UpstreamBalanceAlertStateExtraKey)
 	var loadedAccount *Account
 	loadAccount := func() (*Account, error) {
@@ -1149,6 +1155,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if _, touchedRateGuard := updates[UpstreamRateGuardExtraKey]; touchedRateGuard {
 		evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, id, timezone.Now())
 	}
+	if _, touchedBalanceAlert := updates[UpstreamBalanceAlertExtraKey]; touchedBalanceAlert {
+		reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, id)
+	}
 	return nil
 }
 
@@ -1171,6 +1180,7 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)
 	delete(input.Extra, UpstreamRateGuardPauseExtraKey)
+	delete(input.Extra, UpstreamBalancePauseExtraKey)
 	delete(input.Extra, UpstreamBalanceAlertStateExtraKey)
 	if err := ValidateModelWhitelistAutoSyncExtra(input.Extra); err != nil {
 		return nil, err
@@ -1444,6 +1454,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		now := timezone.Now()
 		for _, accountID := range result.SuccessIDs {
 			evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, accountID, now)
+		}
+	}
+	_, touchedBalanceAlert := input.Extra[UpstreamBalanceAlertExtraKey]
+	if touchedBalanceAlert || (input.ProbeEnabled != nil && !*input.ProbeEnabled) {
+		for _, accountID := range result.SuccessIDs {
+			reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, accountID)
 		}
 	}
 

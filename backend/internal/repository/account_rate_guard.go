@@ -64,6 +64,7 @@ func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, acc
 			AND (
 				schedulable IS TRUE
 				OR ` + accountRateGuardPauseSQL + `
+				OR ` + accountBalancePauseSQL + `
 				OR (jsonb_typeof(extra->'chanshui_quality_pauses') = 'object' AND extra->'chanshui_quality_pauses' <> '{}'::jsonb)
 				OR (jsonb_typeof(extra->'local_reasoning_quality_pauses') = 'object' AND extra->'local_reasoning_quality_pauses' <> '{}'::jsonb)
 				OR COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token', '') IS NOT NULL, FALSE)
@@ -160,6 +161,7 @@ func (r *accountRepository) ClearUpstreamRateGuardPause(ctx context.Context, acc
 				WHEN $2::boolean IS TRUE
 					AND status = 'active'
 					AND NOT ` + accountManualOffSQL + `
+					AND NOT ` + accountBalancePauseSQL + `
 					AND (extra->'chanshui_quality_pauses' IS NULL OR extra->'chanshui_quality_pauses' = '{}'::jsonb)
 					AND (extra->'local_reasoning_quality_pauses' IS NULL OR extra->'local_reasoning_quality_pauses' = '{}'::jsonb)
 					AND COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token', '') IS NULL, TRUE)

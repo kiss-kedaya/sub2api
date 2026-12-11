@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -144,35 +145,55 @@ func (s *adminServiceImpl) validateSimpleModeGroupAccess(group *Group) error {
 	return nil
 }
 
-func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id int64, platform string) ([]string, error) {
+type groupModelCandidate struct {
+	Model    string
+	Platform string
+}
+
+func collectGroupModelCandidates(
+	ctx context.Context,
+	group *Group,
+	accountRepo AccountRepository,
+	platform string,
+) ([]groupModelCandidate, error) {
 	platform = strings.TrimSpace(platform)
-	if id > 0 {
-		group, err := s.groupRepo.GetByIDLite(ctx, id)
-		if err != nil {
-			return nil, err
-		}
+	var groupID int64
+	if group != nil {
+		groupID = group.ID
 		if platform == "" {
-			platform = group.Platform
+			platform = strings.TrimSpace(group.Platform)
 		}
 	}
 	if platform == "" {
 		platform = PlatformAnthropic
 	}
 
-	candidates := defaultModelsListCandidateIDs(platform)
-	if id <= 0 || s.accountRepo == nil {
+	defaultIDs := defaultModelsListCandidateIDs(platform)
+	candidates := make([]groupModelCandidate, 0, len(defaultIDs))
+	seen := make(map[string]struct{}, len(defaultIDs))
+	for _, model := range defaultIDs {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			continue
+		}
+		if _, ok := seen[model]; ok {
+			continue
+		}
+		seen[model] = struct{}{}
+		candidates = append(candidates, groupModelCandidate{
+			Model:    model,
+			Platform: platform,
+		})
+	}
+	if groupID <= 0 || accountRepo == nil {
 		return candidates, nil
 	}
 
-	accounts, err := s.accountRepo.ListSchedulableByGroupID(ctx, id)
+	accounts, err := accountRepo.ListSchedulableByGroupID(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
 
-	seen := make(map[string]struct{}, len(candidates))
-	for _, model := range candidates {
-		seen[model] = struct{}{}
-	}
 	for _, acc := range accounts {
 		if platform == PlatformComposite {
 			if !isConcreteRequestPlatform(acc.Platform) {
@@ -181,19 +202,51 @@ func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id 
 		} else if acc.Platform != platform {
 			continue
 		}
-		for model := range acc.GetModelMapping() {
+		mapping := acc.GetModelMapping()
+		if len(mapping) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(mapping))
+		for model := range mapping {
 			model = strings.TrimSpace(model)
-			if model == "" {
-				continue
+			if model != "" {
+				keys = append(keys, model)
 			}
+		}
+		sort.Strings(keys)
+		for _, model := range keys {
 			if _, ok := seen[model]; ok {
 				continue
 			}
 			seen[model] = struct{}{}
-			candidates = append(candidates, model)
+			candidates = append(candidates, groupModelCandidate{
+				Model:    model,
+				Platform: acc.Platform,
+			})
 		}
 	}
 	return candidates, nil
+}
+
+func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id int64, platform string) ([]string, error) {
+	platform = strings.TrimSpace(platform)
+	var group *Group
+	if id > 0 {
+		var err error
+		group, err = s.groupRepo.GetByIDLite(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	candidates, err := collectGroupModelCandidates(ctx, group, s.accountRepo, platform)
+	if err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(candidates))
+	for _, item := range candidates {
+		models = append(models, item.Model)
+	}
+	return models, nil
 }
 
 func (s *adminServiceImpl) ListCompositeRoutes(ctx context.Context, groupID int64) ([]CompositeModelRoute, error) {

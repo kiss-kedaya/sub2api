@@ -90,6 +90,7 @@ type SubsiteSelfOperatedGroupCreateInput struct {
 	VideoPrice1080P           *float64
 	VideoModelPrices          map[string]map[string]float64
 	SupportedModelScopes      []string
+	LongContextPricingEnabled *bool
 	AccountIDs                []int64
 }
 
@@ -122,6 +123,7 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	VideoPrice1080PSet        bool
 	VideoModelPrices          map[string]map[string]float64
 	SupportedModelScopes      *[]string
+	LongContextPricingEnabled *bool
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
 	FallbackGroupIDOnInvalidReq *int64
@@ -1139,6 +1141,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 	}
+	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, account.ID)
 	extraGroups := append(prevGroupIDs, nextGroupIDs...)
 	s.notifySelfOperatedAccountChanged(ctx, account, extraGroups...)
 	return s.getOwnedSelfOperatedAccount(ctx, subsite.ID, account.ID)
@@ -1827,6 +1830,10 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 	}
 
 	subID := subsite.ID
+	longContextPricingEnabled := false
+	if input.LongContextPricingEnabled != nil {
+		longContextPricingEnabled = *input.LongContextPricingEnabled
+	}
 	group := &Group{
 		Name:                         name,
 		Description:                  SanitizeSubsitePlainText(input.Description, 500),
@@ -1853,6 +1860,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		VideoPrice1080P:              videoPrice1080P,
 		VideoModelPrices:             videoModelPrices,
 		SupportedModelScopes:         input.SupportedModelScopes,
+		LongContextPricingEnabled:    longContextPricingEnabled,
 		SubsiteDistributable:         false,
 		SubsiteID:                    &subID,
 		SelfOperatedFundingMode:      &fundingMode,
@@ -2019,6 +2027,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	if input.SupportedModelScopes != nil {
 		group.SupportedModelScopes = *input.SupportedModelScopes
+	}
+	if input.LongContextPricingEnabled != nil {
+		group.LongContextPricingEnabled = *input.LongContextPricingEnabled
 	}
 
 	subID := subsite.ID
@@ -2573,6 +2584,7 @@ func stripSelfOperatedManagedExtraKeys(extra map[string]any) {
 	delete(extra, ModelWhitelistAutoSyncExtraKey)
 	delete(extra, ModelWhitelistAutoSyncStateExtraKey)
 	delete(extra, UpstreamBalanceAlertStateExtraKey)
+	delete(extra, UpstreamBalancePauseExtraKey)
 	stripSelfOperatedAdminOnlyExtraKeys(extra)
 }
 

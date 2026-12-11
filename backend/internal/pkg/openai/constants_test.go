@@ -78,3 +78,14 @@ func TestGPT62OfficialMetadataAndInstructions(t *testing.T) {
 		require.NotContains(t, instructions, "based on GPT-5")
 	}
 }
+
+func TestGPT63AstraIdentity(t *testing.T) {
+	require.Contains(t, DefaultModelIDs(), "gpt-6.3-astra")
+	for _, id := range []string{"gpt-6.3-astra", "openai/gpt-6.3-astra-high", "GPT_6.3_ASTRA", "gpt-6.3-astra-openai-compact"} {
+		require.True(t, IsGPT63AstraModelSpelling(id), id)
+		require.Empty(t, GPT62ModelID(id), id)
+	}
+	require.False(t, IsGPT63AstraModelSpelling("gpt-6.3"))
+	require.False(t, IsGPT63AstraModelSpelling("gpt-6.2-astra"))
+	require.Nil(t, CodexOfficialModelMetadata("gpt-6.3-astra"))
+}
