@@ -147,5 +147,40 @@ describe('PlazaGroupSection 高峰配置传递', () => {
     const table = wrapper.findComponent(PlazaModelPricingTable)
     expect(table.props('videoRateIndependent')).toBe(true)
     expect(table.props('videoRateMultiplier')).toBe(0.5)
+    expect(wrapper.text()).toContain('modelPlaza.detail.independentRateNote')
+  })
+
+  it('开启生图独立倍率时在组头展示独立计费说明，关闭时不展示', () => {
+    const offWrapper = mountSection(group({ image_rate_independent: false }))
+    expect(offWrapper.text()).not.toContain('modelPlaza.detail.independentRateNote')
+
+    const onWrapper = mountSection(
+      group({
+        image_rate_independent: true,
+        image_rate_multiplier: 1,
+        user_rate_multiplier: 0.5
+      })
+    )
+    expect(onWrapper.text()).toContain('modelPlaza.detail.independentRateNote')
+  })
+
+  it('非 DeepSeek 分组的 tool_rate_independent 不误触发独立倍率说明', () => {
+    const wrapper = mountSection(
+      group({
+        platform: 'openai',
+        tool_rate_independent: true,
+        tool_rate_multiplier: 1
+      })
+    )
+    expect(wrapper.text()).not.toContain('modelPlaza.detail.independentRateNote')
+
+    const dsWrapper = mountSection(
+      group({
+        platform: 'deepseek',
+        tool_rate_independent: true,
+        tool_rate_multiplier: 1.5
+      })
+    )
+    expect(dsWrapper.text()).toContain('modelPlaza.detail.independentRateNote')
   })
 })

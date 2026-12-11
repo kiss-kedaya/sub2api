@@ -33,6 +33,13 @@
                   <span>·</span>
                   <span>{{ t('admin.users.defaultRate') }}: <span class="font-medium text-default">{{ config.defaultRate }}x</span></span>
                 </p>
+                <p
+                  v-if="independentRateHintFor(config)"
+                  class="mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
+                >
+                  <UIcon name="i-lucide-info" class="size-3.5 shrink-0" />
+                  <span>{{ independentRateHintFor(config) }}</span>
+                </p>
               </div>
               <UFormField :label="t('admin.users.customRate')" orientation="horizontal" class="shrink-0 items-center gap-2">
                 <UInput
@@ -75,6 +82,13 @@
                   <span class="inline-flex items-center gap-1"><PlatformIcon :platform="config.platform" size="xs" />{{ config.platform }}</span>
                   <span>·</span>
                   <span>{{ t('admin.users.defaultRate') }}: <span class="font-medium text-default">{{ config.defaultRate }}x</span></span>
+                </p>
+                <p
+                  v-if="independentRateHintFor(config)"
+                  class="mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
+                >
+                  <UIcon name="i-lucide-info" class="size-3.5 shrink-0" />
+                  <span>{{ independentRateHintFor(config) }}</span>
                 </p>
               </div>
               <UFormField :label="t('admin.users.customRate')" orientation="horizontal" class="shrink-0 items-center gap-2">
@@ -132,6 +146,12 @@ interface GroupRateConfig {
   defaultRate: number
   customRate: number | null
   isSelected: boolean
+  imageRateIndependent: boolean
+  imageRateMultiplier: number
+  videoRateIndependent: boolean
+  videoRateMultiplier: number
+  toolRateIndependent: boolean
+  toolRateMultiplier: number
 }
 
 const props = defineProps<{ show: boolean; user: AdminUser | null }>()
@@ -182,6 +202,12 @@ const load = async () => {
       // 公开分组：未开启限制时恒可用；开启后同样以 allowed_groups 为准
       isSelected:
         g.is_exclusive || restrictPublicGroups.value ? userAllowedGroups.includes(g.id) : true,
+      imageRateIndependent: g.image_rate_independent === true,
+      imageRateMultiplier: g.image_rate_multiplier ?? 1,
+      videoRateIndependent: g.video_rate_independent === true,
+      videoRateMultiplier: g.video_rate_multiplier ?? 1,
+      toolRateIndependent: g.platform === 'deepseek' && g.tool_rate_independent === true,
+      toolRateMultiplier: g.tool_rate_multiplier ?? 1,
     }))
   } catch (error) {
     console.error('Failed to load groups:', error)
@@ -202,6 +228,21 @@ watch(
 
 // Rate inputs hide the number spinners (classes on the Nuxt UI input element)
 const noSpinner = '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none'
+
+const independentRateHintFor = (config: GroupRateConfig): string => {
+  const items: string[] = []
+  if (config.imageRateIndependent) {
+    items.push(t('admin.users.independentRateItemImage', { multiplier: config.imageRateMultiplier }))
+  }
+  if (config.videoRateIndependent) {
+    items.push(t('admin.users.independentRateItemVideo', { multiplier: config.videoRateMultiplier }))
+  }
+  if (config.toolRateIndependent) {
+    items.push(t('admin.users.independentRateItemTool', { multiplier: config.toolRateMultiplier }))
+  }
+  if (items.length === 0) return ''
+  return t('admin.users.independentMediaRateHint', { items: items.join(' · ') })
+}
 
 const toggleExclusiveGroup = (groupId: number) => {
   const config = groupConfigs.value.find((c) => c.groupId === groupId)

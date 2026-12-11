@@ -1372,6 +1372,10 @@ type GatewayConfig struct {
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
+	// DeepSeekChatMaxBodySize limits chat-style DeepSeek requests
+	// (/v1/responses, /v1/chat/completions, /v1/messages); 0 disables the
+	// DeepSeek-specific cap so gateway.max_body_size applies instead.
+	DeepSeekChatMaxBodySize int64 `mapstructure:"deepseek_chat_max_body_size"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
@@ -3289,6 +3293,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
+	viper.SetDefault("gateway.deepseek_chat_max_body_size", int64(128*1024*1024))
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
 	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
@@ -4266,6 +4271,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
+	}
+	if c.Gateway.DeepSeekChatMaxBodySize < 0 {
+		return fmt.Errorf("gateway.deepseek_chat_max_body_size must be non-negative")
 	}
 	if c.Gateway.RequestBodyMemoryBudgetBytes < 0 {
 		return fmt.Errorf("gateway.request_body_memory_budget_bytes must be non-negative")

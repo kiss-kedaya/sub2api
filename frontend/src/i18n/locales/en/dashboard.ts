@@ -1110,6 +1110,10 @@ export default {
       noModels: 'No models configured for this group',
       noPricing: 'Pricing not configured',
       peakNote: 'Peak hours {window}: billing rate ×{multiplier}',
+      independentRateItemImage: 'Image ×{multiplier}',
+      independentRateItemVideo: 'Video ×{multiplier}',
+      independentRateItemTool: 'Tools ×{multiplier}',
+      independentRateNote: 'Independent billing rate: {items} (fixed multiplier; does not inherit group or personal rate)',
       longContextDisabledNote: 'Long-context tier pricing is disabled for this group: requests above the threshold are billed at the base tier; official tiers are for reference only'
     },
     table: {

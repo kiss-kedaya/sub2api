@@ -42,6 +42,13 @@
         {{ peakNote }}
       </p>
       <p
+        v-if="independentMediaRateNote"
+        class="mt-1.5 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
+      >
+        <Icon name="infoCircle" size="xs" class="h-3 w-3 shrink-0" />
+        <span>{{ independentMediaRateNote }}</span>
+      </p>
+      <p
         v-if="longContextNote"
         class="mt-1.5 flex items-center gap-1 text-xs text-muted"
       >
@@ -107,6 +114,37 @@ const peakNote = computed(() => {
     window: peakWindow.value,
     multiplier: props.group.peak_rate_multiplier
   })
+})
+
+/**
+ * 分组启用了生图/视频/DeepSeek工具独立倍率时，在组头明确说明这些计费按独立固定倍率计算，
+ * 不随分组或个人专属倍率变动，避免与顶部倍率徽章产生误解。
+ */
+const independentMediaRateNote = computed(() => {
+  const items: string[] = []
+  if (props.group.image_rate_independent === true) {
+    items.push(
+      t('modelPlaza.detail.independentRateItemImage', {
+        multiplier: props.group.image_rate_multiplier ?? 1
+      })
+    )
+  }
+  if (props.group.video_rate_independent === true) {
+    items.push(
+      t('modelPlaza.detail.independentRateItemVideo', {
+        multiplier: props.group.video_rate_multiplier ?? 1
+      })
+    )
+  }
+  if (props.group.platform === 'deepseek' && props.group.tool_rate_independent === true) {
+    items.push(
+      t('modelPlaza.detail.independentRateItemTool', {
+        multiplier: props.group.tool_rate_multiplier ?? 1
+      })
+    )
+  }
+  if (items.length === 0) return ''
+  return t('modelPlaza.detail.independentRateNote', { items: items.join(' · ') })
 })
 
 /**

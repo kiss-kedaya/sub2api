@@ -2228,6 +2228,11 @@ func TestValidateConfigErrors(t *testing.T) {
 			wantErr: "gateway.max_body_size",
 		},
 		{
+			name:    "gateway deepseek chat max body size negative",
+			mutate:  func(c *Config) { c.Gateway.DeepSeekChatMaxBodySize = -1 },
+			wantErr: "gateway.deepseek_chat_max_body_size",
+		},
+		{
 			name:    "gateway text body exceeds media body",
 			mutate:  func(c *Config) { c.Gateway.TextMaxBodySize = c.Gateway.MaxBodySize + 1 },
 			wantErr: "gateway.text_max_body_size",

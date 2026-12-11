@@ -25,9 +25,10 @@ const (
 	requestBodyReadMaxInitCap = 1 << 20
 	requestBodyReadChunkSize  = 64 << 10
 	jsonUTF8BOMLen            = 3
-	// maxDecompressedBodySize limits the decompressed request body to 64 MB
-	// to prevent decompression bomb attacks.
-	maxDecompressedBodySize  = 64 << 20
+	// maxDecompressedBodySize limits the decompressed request body to 128 MB
+	// to prevent decompression bomb attacks while accommodating long-context
+	// compressed payloads (e.g. zstd/gzip coding sessions up to 128 MB).
+	maxDecompressedBodySize  = 128 << 20
 	maxRequestZstdWindowSize = 8 << 20
 )
 
