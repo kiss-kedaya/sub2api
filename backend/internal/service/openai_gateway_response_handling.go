@@ -889,7 +889,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			eventInProgress = false
 		}
 	}
-	sendErrorEvent := func(reason string) {
+	emitErrorEvent := func(reason, message string, named bool) {
 		if errorEventSent || clientDisconnected || failureDelivered {
 			return
 		}
@@ -899,7 +899,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if clientDisconnected {
 			return
 		}
-		payload := `{"type":"error","sequence_number":0,"error":{"type":"upstream_error","message":` + strconv.Quote(reason) + `,"code":` + strconv.Quote(reason) + `}}`
+		payload := `{"type":"error","sequence_number":0,"error":{"type":"upstream_error","message":` + strconv.Quote(message) + `,"code":` + strconv.Quote(reason) + `}}`
 		if err := commitBuffered(); err != nil {
 			onClientDisconnect()
 			return
@@ -911,13 +911,20 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			stagedSawCompleted = false
 			stagedSawFailed = false
 		}
-		if _, err := writePendingString("data: " + payload + "\n\n"); err != nil {
+		frame := "data: " + payload + "\n\n"
+		if named {
+			frame = "event: error\n" + frame
+		}
+		if _, err := writePendingString(frame); err != nil {
 			onClientDisconnect()
 			return
 		}
 		if err := commitBuffered(); err != nil {
 			onClientDisconnect()
 			return
+		}
+		if named {
+			MarkResponseCommitted(c)
 		}
 		commitDirectEventOutcome(false, true, false, true)
 		if !clientOutputStarted {
@@ -926,6 +933,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		flusher.Flush()
 		clientOutputStarted = true
 		lastDownstreamWriteAt = time.Now()
+	}
+	sendErrorEvent := func(reason string) {
+		emitErrorEvent(reason, reason, false)
 	}
 
 	needModelReplace := originalModel != mappedModel
@@ -950,6 +960,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	var streamSearchSeen map[string]struct{}
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
 	terminalSnapshotOutputTokens := 0
+	invalidDelta := false
 	resultWithUsage := func() *openaiStreamingResult {
 		applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
 		nonBillable := nonBillableUpstreamError || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
@@ -960,7 +971,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// No terminal frame means no real usage can arrive. Keep a lower-bound
 			// estimate of what the upstream already produced so it is not free.
 			incompleteOutputTokens = max(streamOutputMeter.Tokens(), estimateIncompleteStreamOutputTokens(streamOutputAccumulator))
-		} else if !nonBillable && usage != nil && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+		} else if !nonBillable && !invalidDelta && usage != nil && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
 			// Upstream reached a terminal frame (e.g. response.incomplete or
 			// response.completed with inline output snapshot) with output_tokens=0
 			// despite delivering real non-whitespace output.
@@ -1019,6 +1030,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}
 	finalizeStream := func() (*openaiStreamingResult, error) {
 		observeClientCancellation()
+		if invalidDelta {
+			return resultWithUsage(), errInvalidResponsesDelta
+		}
 		if codexFailureTerminal && sawBareError && !sawResponseFailed {
 			// The synthesized failure is a separate SSE event, even at EOF.
 			terminateOpenEvent()
@@ -1868,6 +1882,100 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	}(scanBuf, lineRing)
 	defer close(done)
 
+	var event responsesEvent
+	dispatch := func(queueDrained bool) {
+		defer event.reset()
+		data, valid := event.payload()
+		if invalidDelta {
+			if strings.TrimSpace(data) == "[DONE]" {
+				sawTerminalEvent = true
+			} else if valid && gjson.Valid(data) {
+				kind := effectiveOpenAISSEEventType([]byte(data), event.name)
+				if openAIStreamEventTypeIsTerminal(kind) {
+					s.parseSSEUsageBytesWithType([]byte(data), kind, usage)
+					sawTerminalEvent = true
+				}
+			}
+			return
+		}
+		if !valid {
+			invalidDelta = true
+			stopFirstOutputTimer()
+			firstOutputScanGuard.Store(false)
+			emitErrorEvent("invalid_upstream_delta", "Invalid upstream Responses delta", true)
+			return
+		}
+		for _, line := range event.lines {
+			processSSELine([]byte(line), queueDrained)
+			if streamEarlyErr != nil {
+				return
+			}
+		}
+	}
+	consume := func(ev scanEvent, queueDrained bool) {
+		isBlank := len(ev.line) == 0
+		if !stageFirstOutput {
+			processSSELine(ev.line, queueDrained)
+			if ev.ringEndPos != 0 {
+				ringConsumed.Store(ev.ringEndPos)
+			}
+			if ev.needAck {
+				markEventProcessed()
+			}
+			return
+		}
+		if !isBlank {
+			// Enforce first-output staging byte cap while buffering a single SSE
+			// event so an unterminated or oversized pre-output event triggers
+			// safe failover instead of bypassing firstOutputStage.limit.
+			if firstOutputStage != nil && !firstOutputStage.closed {
+				buffered := firstOutputStage.size + event.bytes
+				incoming := int64(len(ev.line)) + 1
+				if buffered+incoming > firstOutputStage.limit {
+					event.reset()
+					handlePendingWriteError(fmt.Errorf("%w: buffered=%d incoming=%d limit=%d", errOpenAIFirstOutputStageLimit, buffered, incoming, firstOutputStage.limit))
+					if ev.ringEndPos != 0 {
+						ringConsumed.Store(ev.ringEndPos)
+					}
+					if ev.needAck {
+						markEventProcessed()
+					}
+					return
+				}
+			}
+			event.add(string(ev.line))
+		} else {
+			dispatch(queueDrained)
+		}
+		// Release the ring slot and scanner before a potentially blocking downstream flush.
+		if ev.ringEndPos != 0 {
+			ringConsumed.Store(ev.ringEndPos)
+		}
+		if ev.needAck {
+			markEventProcessed()
+		}
+		if isBlank && !invalidDelta && streamEarlyErr == nil {
+			processSSELine(nil, queueDrained)
+		}
+	}
+	finish := func(scanErr error) (*openaiStreamingResult, error) {
+		// Preserve legacy EOF handling for ordinary streams, but never bill a
+		// pending terminal after a rejected delta without its SSE delimiter.
+		if !invalidDelta && len(event.lines) > 0 && !errors.Is(scanErr, bufio.ErrTooLong) && !errors.Is(scanErr, errOpenAIFirstOutputScannerLimit) {
+			dispatch(true)
+		}
+		if invalidDelta {
+			return finalizeStream()
+		}
+		if streamEarlyErr != nil {
+			return resultWithUsage(), streamEarlyErr
+		}
+		if result, err, done := handleScanErr(scanErr); done {
+			return result, err
+		}
+		return finalizeStream()
+	}
+
 	for {
 		select {
 		case <-clientCancelCh:
@@ -1876,7 +1984,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 
 		case <-drainCh:
 			_ = resp.Body.Close()
-			if sawTerminalEvent {
+			if sawTerminalEvent || invalidDelta {
 				return finalizeStream()
 			}
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect timeout")
@@ -1885,28 +1993,27 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// An upstream event and cancellation can become ready together.
 			// Observe cancellation before classifying a replayable failure.
 			observeClientCancellation()
-			if !ok {
-				return finalizeStream()
+			if !ok || ev.err != nil {
+				if ev.ringEndPos != 0 {
+					ringConsumed.Store(ev.ringEndPos)
+				}
+				if ev.needAck {
+					markEventProcessed()
+				}
+				return finish(ev.err)
 			}
-			if result, err, done := handleScanErr(ev.err); done {
-				return result, err
-			}
-			processSSELine(ev.line, len(events) == 0)
-			if ev.ringEndPos != 0 {
-				ringConsumed.Store(ev.ringEndPos)
-			}
+			consume(ev, len(events) == 0)
 			if streamEarlyErr != nil {
 				return resultWithUsage(), streamEarlyErr
 			}
 			// Terminal event already carries final usage. Do not hold the slot
 			// or skip billing while the upstream keeps the body open.
 			if sawTerminalEvent && terminalEventType != "error" && len(ev.line) == 0 {
-				reportDirectTerminalOnce()
+				if !invalidDelta {
+					reportDirectTerminalOnce()
+				}
 				_ = resp.Body.Close()
 				return finalizeStream()
-			}
-			if ev.needAck {
-				markEventProcessed()
 			}
 
 		case <-intervalCh:
@@ -1923,7 +2030,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				intervalTimer.Reset(remaining)
 				continue
 			}
-			if codexFailureTerminal && sawBareError && !sawResponseFailed {
+			if invalidDelta || (codexFailureTerminal && sawBareError && !sawResponseFailed) {
 				_ = resp.Body.Close()
 				return finalizeStream()
 			}
@@ -1980,7 +2087,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			)
 
 		case <-keepaliveCh:
-			if clientDisconnected || failureDelivered {
+			if clientDisconnected || failureDelivered || invalidDelta || len(event.lines) > 0 {
 				continue
 			}
 			if eventInProgress {

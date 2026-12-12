@@ -1570,7 +1570,19 @@ func (a *Account) IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() bool {
 		return false
 	}
 	enabled, ok := a.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey].(bool)
-	return ok && enabled
+	if !ok || !enabled {
+		return false
+	}
+	return isCustomOpenAITierEndpoint(a.GetOpenAIBaseURL())
+}
+
+func isCustomOpenAITierEndpoint(baseURL string) bool {
+	endpoint, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+		return false
+	}
+	host := strings.TrimSuffix(endpoint.Hostname(), ".")
+	return host != "" && !strings.EqualFold(host, "api.openai.com")
 }
 
 // IgnoresOpenAIDefaultServiceTierDowngrade reports whether terminal "default"

@@ -27,12 +27,24 @@ func TestAccount_IgnoresOpenAIDefaultServiceTierDowngrade(t *testing.T) {
 	require.False(t, apiKeyDefault.IgnoresOpenAIDefaultServiceTierDowngrade())
 
 	apiKeyEnabled := &Account{
-		Platform: PlatformOpenAI,
-		Type:     AccountTypeAPIKey,
-		Extra:    map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://relay.example/v1"},
+		Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 	}
 	require.True(t, apiKeyEnabled.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled())
 	require.True(t, apiKeyEnabled.IgnoresOpenAIDefaultServiceTierDowngrade())
+
+	for _, baseURL := range []string{"", "https://api.openai.com", "https://API.OPENAI.COM.:443/v1", "not a url", "ftp://relay.example"} {
+		official := &Account{
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"base_url": baseURL},
+			Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+		}
+		require.False(t, official.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled(), baseURL)
+		require.False(t, official.IgnoresOpenAIDefaultServiceTierDowngrade(), baseURL)
+	}
 
 	apiKeyNonBool := &Account{
 		Platform: PlatformOpenAI,
@@ -104,14 +116,56 @@ func TestOpenAIIgnoreDefaultServiceTierDowngrade_ValidationAndNormalization(t *t
 		require.True(t, settings.ignoreDefaultServiceTierDowngrade)
 
 		_, err = validateBulkOpenAISettingsTargets(input, settings, map[int64]*Account{
-			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
 			2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
 		})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "OpenAI API-key")
 
 		_, err = validateBulkOpenAISettingsTargets(input, settings, map[int64]*Account{
-			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
+			2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://two.example"}},
+		})
+		require.NoError(t, err)
+
+		// Mixed custom + official endpoints must be rejected when enabling.
+		_, err = validateBulkOpenAISettingsTargets(input, settings, map[int64]*Account{
+			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
+			2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		})
+		require.Error(t, err)
+
+		// Moving to official endpoint while enabling must be rejected.
+		moveOfficial := &BulkUpdateAccountsInput{
+			AccountIDs:  []int64{1, 2},
+			Credentials: map[string]any{"base_url": "https://API.OPENAI.COM.:443/v1"},
+			Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+		}
+		_, err = validateBulkOpenAISettingsTargets(moveOfficial, settings, map[int64]*Account{
+			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
+			2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		})
+		require.Error(t, err)
+
+		// Moving to custom relay while enabling is allowed.
+		moveRelay := &BulkUpdateAccountsInput{
+			AccountIDs:  []int64{1, 2},
+			Credentials: map[string]any{"base_url": "https://relay.example/v1"},
+			Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+		}
+		_, err = validateBulkOpenAISettingsTargets(moveRelay, settings, map[int64]*Account{
+			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
+			2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+		})
+		require.NoError(t, err)
+
+		// Disabling on mixed endpoints is allowed.
+		disableMixed := &BulkUpdateAccountsInput{
+			AccountIDs: []int64{1, 2},
+			Extra:      map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: false},
+		}
+		_, err = validateBulkOpenAISettingsTargets(disableMixed, settings, map[int64]*Account{
+			1: {ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://one.example"}},
 			2: {ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
 		})
 		require.NoError(t, err)
@@ -149,18 +203,47 @@ func TestSubsiteSelfOperatedAccount_OpenAIIgnoreDefaultServiceTierDowngrade(t *t
 	require.Error(t, err)
 	require.Equal(t, "OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_INVALID", infraerrors.Reason(err))
 
-	// Valid opt-in on OpenAI API key is persisted.
-	created, err := consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 102, SubsiteSelfOperatedAccountCreateInput{
-		Name:        "RelayKey",
+	// Official / missing base_url with opt-in enabled must fail with 400.
+	_, err = consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 102, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "OfficialKey",
 		Platform:    PlatformOpenAI,
 		Type:        AccountTypeAPIKey,
 		Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
 		Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
 	})
+	require.Error(t, err)
+	require.Equal(t, "OPENAI_TIER_CUSTOM_ENDPOINT_REQUIRED", infraerrors.Reason(err))
+
+	// Valid opt-in on OpenAI API key with custom base_url is persisted.
+	created, err := consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 102, SubsiteSelfOperatedAccountCreateInput{
+		Name:        "RelayKey",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://relay.example/v1"},
+		Extra:       map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+	})
 	require.NoError(t, err)
 	require.True(t, created.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled())
 
-	// Turning it off via false removes the key.
+	// Changing base_url without explicit Extra clears the flag.
+	moved, err := consoleSvc.UpdateOwnerSelfOperatedAccount(context.Background(), subsite, created.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://api.openai.com/v1"},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, moved.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+
+	// Re-pointing to relay does not silently restore the cleared flag.
+	backToRelay, err := consoleSvc.UpdateOwnerSelfOperatedAccount(context.Background(), subsite, created.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://relay.example/v1"},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, backToRelay.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+
+	// Turning it on then off via false removes the key.
+	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(context.Background(), subsite, created.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Extra: map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true},
+	})
+	require.NoError(t, err)
 	updated, err := consoleSvc.UpdateOwnerSelfOperatedAccount(context.Background(), subsite, created.ID, SubsiteSelfOperatedAccountUpdateInput{
 		Extra: map[string]any{OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: false},
 	})
@@ -188,4 +271,48 @@ func TestSubsiteSelfOperatedAccount_OpenAIIgnoreDefaultServiceTierDowngrade(t *t
 	})
 	require.NoError(t, err)
 	require.Equal(t, true, dupExtraAPIKey[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey])
+}
+
+func TestServiceTierBillingAddressChange(t *testing.T) {
+	const key = OpenAIIgnoreDefaultServiceTierDowngradeExtraKey
+	repo := newM2ProbeConsoleAccountRepo()
+	acc := &Account{
+		ID:          1,
+		Name:        "relay",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://relay.example/v1"},
+		Extra:       map[string]any{key: true},
+	}
+	repo.accounts[1] = acc
+	svc := &adminServiceImpl{accountRepo: repo}
+	ctx := context.Background()
+
+	// Create rejects official/missing base_url when opt-in is true.
+	_, err := buildAccountForCreate(&CreateAccountInput{
+		Name:        "official",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://api.openai.com/v1"},
+	}, map[string]any{key: true})
+	require.Error(t, err)
+	require.Equal(t, "OPENAI_TIER_CUSTOM_ENDPOINT_REQUIRED", infraerrors.Reason(err))
+
+	// UpdateAccount switching base_url to official clears the flag.
+	updated, err := svc.UpdateAccount(ctx, 1, &UpdateAccountInput{
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://api.openai.com"},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, updated.Extra, key)
+
+	// UpdateAccountExtra rejects enabling on official endpoint.
+	require.Error(t, svc.UpdateAccountExtra(ctx, 1, map[string]any{key: true}))
+
+	// Moving back to a relay keeps the flag cleared unless explicitly re-enabled.
+	updated, err = svc.UpdateAccount(ctx, 1, &UpdateAccountInput{
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://relay.example/v1"},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, updated.Extra, key)
+	require.Equal(t, "default", ResolveOpenAIServiceTierBilling(updated, "priority", "default").Billing)
 }

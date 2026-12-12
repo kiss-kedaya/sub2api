@@ -2056,12 +2056,14 @@
                 <SettingRow
                   :label="t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade')"
                   :hint="t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeDesc')"
-                  :on="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+                  :on="ignoreDefaultTierDowngrade"
                 >
                   <template #control>
                     <Toggle
-                      v-model="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+                      :model-value="ignoreDefaultTierDowngrade"
+                      :disabled="!isCustomOpenAIBaseUrl(editBaseUrl)"
                       data-testid="openai-ignore-default-service-tier-downgrade-toggle"
+                      @update:model-value="openAIIgnoreDefaultServiceTierDowngradeEnabled = $event"
                     />
                   </template>
                   <template v-if="showOpenAIIgnoreDefaultServiceTierDowngradeHint" #status>
@@ -3362,11 +3364,17 @@ const openaiPassthroughEnabled = ref(false)
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
 const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
+watch(editBaseUrl, () => {
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
+}, { flush: 'sync' })
+const ignoreDefaultTierDowngrade = computed<boolean>(() =>
+  isCustomOpenAIBaseUrl(editBaseUrl.value) && openAIIgnoreDefaultServiceTierDowngradeEnabled.value
+)
 const showOpenAIIgnoreDefaultServiceTierDowngradeHint = computed(
   () =>
     props.account?.platform === 'openai' &&
     props.account?.type === 'apikey' &&
-    !openAIIgnoreDefaultServiceTierDowngradeEnabled.value &&
+    !ignoreDefaultTierDowngrade.value &&
     isCustomOpenAIBaseUrl(editBaseUrl.value)
 )
 const concurrencyInputEl = ref<ConcurrencyInputLike>(null)
@@ -4046,9 +4054,6 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       newAccount.type === 'oauth' && extra?.openai_responses_flatten_namespaces === true
     const longContextBillingValue = extra?.openai_long_context_billing_enabled
     openAILongContextBillingEnabled.value = longContextBillingValue === true
-    openAIIgnoreDefaultServiceTierDowngradeEnabled.value =
-      newAccount.type === 'apikey' &&
-      extra?.[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] === true
     // plan_type 手动覆盖仅 OAuth 有实际调度语义(IsOpenAIChatGPTSubscription 要求 oauth),故只对 oauth 回填
     editPlanType.value = newAccount.type === 'oauth'
       ? readPlanType(newAccount.credentials as Record<string, unknown> | undefined)
@@ -4398,6 +4403,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     selectedErrorCodes.value = []
   }
   editApiKey.value = ''
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value =
+    newAccount.platform === 'openai' && newAccount.type === 'apikey' &&
+    isCustomOpenAIBaseUrl(editBaseUrl.value) && extra?.[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] === true
 }
 
 async function loadTLSProfiles() {
@@ -5590,7 +5598,7 @@ const handleSubmit = async () => {
         } else {
           delete newExtra.images_url_to_b64_json
         }
-        if (openAIIgnoreDefaultServiceTierDowngradeEnabled.value) {
+        if (ignoreDefaultTierDowngrade.value) {
           newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
         } else {
           delete newExtra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]

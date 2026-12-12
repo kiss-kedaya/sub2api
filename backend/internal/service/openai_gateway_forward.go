@@ -1577,6 +1577,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			return forwardResult
 		}
+		var deliveryErr error
 		if reqStream {
 			streamCtx := ctx
 			if isExplicitOpenAICompactContext(c) && !compactModelFallbackRetried {
@@ -1596,7 +1597,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				clientDisconnect = streamResult.clientDisconnect
 				incompleteStream = streamResult.incompleteStream
 			}
-			if err != nil {
+			if errors.Is(err, errInvalidResponsesDelta) {
+				// A non-nil result triggers billing even on delivery failure.
+				if streamResult == nil || !openAIUsageHasTokens(streamResult.usage) {
+					return nil, err
+				}
+				deliveryErr = err
+			} else if err != nil {
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {
 					if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 						c, account, requestedModel, body, http.StatusBadRequest, signal.message, signal.payload, compactModelFallbackRetried,
@@ -1656,7 +1663,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				applyIncompleteOpenAIStreamUsageWithCap(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
 				return preserveOpenAIStreamingResultOnError(buildForwardResult(), err)
 			}
-			if !nonBillableUpstreamError && usage != nil {
+			if deliveryErr == nil && !nonBillableUpstreamError && usage != nil {
 				reqMaxOut := requestedMaxOutputTokens
 				if reqMaxOut <= 0 && len(body) > 0 {
 					reqMaxOut = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
@@ -1722,12 +1729,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			imageOutputSizes = nonStreamResult.imageOutputSizes
 			searchCount = nonStreamResult.searchCount
 			nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
-			if !nonBillableUpstreamError && usage != nil {
+			if deliveryErr == nil && !nonBillableUpstreamError && usage != nil {
 				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
 				fillDeliveredOpenAIOutputAndZeroInputUsage(usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 			}
 		}
-		s.bindHTTPResponseAccount(ctx, c, account, responseID)
+		if deliveryErr == nil {
+			s.bindHTTPResponseAccount(ctx, c, account, responseID)
+		}
 
 		// Extract and save Codex usage snapshot from response headers (for OAuth accounts).
 		// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
@@ -1739,7 +1748,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			notifyOpenAIAutoReset(*account.ParentAccountID)
 		}
 
-		return buildForwardResult(), nil
+		return buildForwardResult(), deliveryErr
 	}
 }
 

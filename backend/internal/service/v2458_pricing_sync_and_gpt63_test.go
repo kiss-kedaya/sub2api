@@ -987,3 +987,50 @@ func TestIssue1055_WildcardAccountMappingsSkippedAndPartialFailureInvalidatesCac
 	require.Equal(t, []string{"glm-5.3"}, ch61.ModelPricing[0].Models)
 	require.InDelta(t, 8.0e-6, *ch61.ModelPricing[0].InputPrice, 1e-12)
 }
+
+func TestGPT63RelayManifestTemplate(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	legacy := openai.CodexBaseInstructionsForModel("gpt-5.5")
+	official := openai.CodexBaseInstructionsForModel(model)
+	require.NotEqual(t, legacy, official)
+
+	for _, tc := range []struct{ name, slug, target, input, want string }{
+		{"旧模板", model, model, legacy, official},
+		{"公开别名", "public", model, legacy, official},
+		{"别名缺少模板", "public", model, "", official},
+		{"保留自定义模板", model, model, legacy + " 自定义", legacy + " 自定义"},
+		{"其他型号", "gpt-5.5", "gpt-5.5", legacy, legacy},
+		{"映射到旧型号", model, "gpt-5.5", legacy, legacy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Credentials: map[string]any{
+					"base_url":      "https://relay.example/v1",
+					"model_mapping": map[string]any{tc.slug: tc.target},
+				},
+			}
+			messages := map[string]any{"custom": true}
+			if tc.input != "" {
+				messages["instructions_template"] = tc.input
+			}
+			body, err := json.Marshal(map[string]any{"models": []any{map[string]any{"slug": tc.slug, "model_messages": messages}}})
+			require.NoError(t, err)
+			response := &OpenAIModelsResponse{Body: body}
+			require.NoError(t, (&OpenAIGatewayService{}).CompleteAPIKeyCodexModelsManifestForClient(response, account))
+
+			var decoded struct {
+				Models []map[string]any `json:"models"`
+			}
+			require.NoError(t, json.Unmarshal(response.Body, &decoded))
+			require.Len(t, decoded.Models, 1)
+			entry := decoded.Models[0]
+			require.Equal(t, tc.slug, entry["slug"])
+			got := entry["model_messages"].(map[string]any)
+			require.Equal(t, true, got["custom"])
+			require.Equal(t, tc.want, got["instructions_template"], "清单模板不符")
+			require.Equal(t, CodexModelsManifestETag(response.Body), response.ETag)
+		})
+	}
+}
