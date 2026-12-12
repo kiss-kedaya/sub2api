@@ -269,6 +269,7 @@ type publicSettingsCacheKey struct {
 	injectionVersion   uint64
 	subsiteSecToken    string
 	handlerVersion     string
+	codexClientVersion string
 	tzName             string
 	tzOffsetSec        int
 }
@@ -329,17 +330,19 @@ func buildPublicSettingsCacheKey(
 	injectionVersion uint64,
 	subsiteSecToken string,
 	handlerVersion string,
+	codexClientVersion string,
 	now time.Time,
 ) publicSettingsCacheKey {
 	_, tzOffsetSec := now.In(timezone.Location()).Zone()
 	key := publicSettingsCacheKey{
-		tenantKey:        "main",
-		repoVersion:      repoVersion,
-		injectionVersion: injectionVersion,
-		subsiteSecToken:  subsiteSecToken,
-		handlerVersion:   handlerVersion,
-		tzName:           timezone.Name(),
-		tzOffsetSec:      tzOffsetSec,
+		tenantKey:          "main",
+		repoVersion:        repoVersion,
+		injectionVersion:   injectionVersion,
+		subsiteSecToken:    subsiteSecToken,
+		handlerVersion:     handlerVersion,
+		codexClientVersion: codexClientVersion,
+		tzName:             timezone.Name(),
+		tzOffsetSec:        tzOffsetSec,
 	}
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		key.tenantKey = "subsite:" + strconv.FormatInt(tenant.ID, 10)
@@ -377,6 +380,7 @@ func (k publicSettingsCacheKey) flightKey() string {
 		strconv.FormatUint(k.injectionVersion, 10),
 		k.subsiteSecToken,
 		k.handlerVersion,
+		k.codexClientVersion,
 		k.tzName,
 		strconv.Itoa(k.tzOffsetSec),
 		k.tenantSiteName,
@@ -450,7 +454,8 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 	injectionVersion := h.settingService.SettingsInjectionVersion()
 	if cacheable && ttl > 0 {
 		now := h.clock()
-		key := buildPublicSettingsCacheKey(ctx, repoVersion, injectionVersion, subsiteSecToken, h.version, now)
+		codexClientVersion := service.CodexCanonicalClientVersion()
+		key := buildPublicSettingsCacheKey(ctx, repoVersion, injectionVersion, subsiteSecToken, h.version, codexClientVersion, now)
 		if snap, ok := h.getCachedPublicSnapshot(key, now); ok {
 			c.Header("Cache-Control", "public, max-age=30")
 			writePrecompressedJSONSnapshot(c, snap)
@@ -470,7 +475,8 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 			if !degraded {
 				afterVer, afterSec, afterCacheable := h.settingService.PublicSettingsCacheToken(loadCtx)
 				afterInjVer := h.settingService.SettingsInjectionVersion()
-				if afterCacheable && afterVer == repoVersion && afterInjVer == injectionVersion && afterSec == subsiteSecToken {
+				afterCodexVer := service.CodexCanonicalClientVersion()
+				if afterCacheable && afterVer == repoVersion && afterInjVer == injectionVersion && afterSec == subsiteSecToken && afterCodexVer == codexClientVersion {
 					h.setCachedPublicSnapshot(key, snap, h.clock(), ttl)
 				}
 			}
@@ -587,6 +593,7 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 		InvoiceEnabled:                      settings.InvoiceEnabled,
 		CryptoEnabled:                       settings.CryptoEnabled,
 		Version:                             version,
+		CodexClientVersion:                  service.CodexCanonicalClientVersion(),
 		ServerTimezone:                      timezone.Name(),
 		ServerUTCOffset:                     timezone.UTCOffset(),
 		BalanceLowNotifyEnabled:             settings.BalanceLowNotifyEnabled,

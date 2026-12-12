@@ -4242,6 +4242,7 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 	ids []int64,
 	patch map[string]any,
 	requireAPIKey bool,
+	resetOpenAITier bool,
 	customUsageExpected *service.AccountCustomUsageExpected,
 ) (int64, error) {
 	if len(patch) == 0 {
@@ -4379,6 +4380,16 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 				delete(extra, service.UpstreamBillingProbeExtraKey)
 				delete(extra, service.UpstreamBillingUserIDExtraKey)
 			}
+			if resetOpenAITier && row.platform == service.PlatformOpenAI {
+				oldBaseURL, oldOK := row.credentials["base_url"].(string)
+				newBaseURL, newOK := next["base_url"].(string)
+				if oldOK != newOK || oldBaseURL != newBaseURL {
+					if _, exists := extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
+						extraChanged = true
+						delete(extra, service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+					}
+				}
+			}
 		}
 		plainJSON, sealedJSON, cipherValue, err := credentialsStorageParams(next)
 		if err != nil {
@@ -4442,9 +4453,12 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	if atrest.Enabled() && len(updates.Credentials) > 0 {
 		credentialsPatch := updates.Credentials
 		customUsageExpected := updates.CustomUsageExpected
+		_, changesBaseURL := credentialsPatch["base_url"]
+		_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+		resetOpenAITier := changesBaseURL && !explicitTier
 		updates.Credentials = nil
 		updates.CustomUsageExpected = nil
-		affected, err := r.bulkMergeCredentialsAtRest(ctx, ids, credentialsPatch, updates.ProbeEnabled != nil, customUsageExpected)
+		affected, err := r.bulkMergeCredentialsAtRest(ctx, ids, credentialsPatch, updates.ProbeEnabled != nil, resetOpenAITier, customUsageExpected)
 		if err != nil {
 			return 0, err
 		}
@@ -4590,8 +4604,14 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 	}
 
-	if len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(apiKeyCredentialIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || manualSchedulingOverride || manualSchedulingIntent {
+	_, changesBaseURL := updates.Credentials["base_url"]
+	_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	resetTier := changesBaseURL && !explicitTier
+	if resetTier || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(apiKeyCredentialIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || manualSchedulingOverride || manualSchedulingIntent {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
+		if resetTier {
+			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
+		}
 		if len(updates.Extra) > 0 {
 			patchExtra := copyJSONMap(updates.Extra)
 			delete(patchExtra, "local_reasoning_quality_pauses")

@@ -2574,7 +2574,16 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			continue
 		}
 
+		capabilityModel := slug
+		if account != nil {
+			capabilityModel = account.GetMappedModel(slug)
+		}
 		descriptor := newConfiguredCodexModelDescriptor(slug)
+		// 别名按实际目标补齐模板，避免将 GPT-5.5 的默认提示词发给 Astra。
+		astra := openai.GPT63ModelID(capabilityModel) != ""
+		if capabilityModel != slug && (astra || openai.GPT63ModelID(slug) != "") {
+			descriptor.ModelMessages.InstructionsTemplate = openai.CodexBaseInstructionsForModel(capabilityModel)
+		}
 		descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
 		if accountCodexModelSupportsImageInput(account, slug) {
 			descriptor.InputModalities = []string{"text", "image"}
@@ -2592,10 +2601,6 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			return nil, fmt.Errorf("decode default model %q: %w", slug, err)
 		}
 
-		capabilityModel := slug
-		if account != nil {
-			capabilityModel = account.GetMappedModel(slug)
-		}
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
 		modelChanged := applyCodexToolCapabilities(model, capabilities, false)
 		if repairGPT62 {
@@ -2610,6 +2615,11 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			modelChanged = repaired || modelChanged
 		}
 		if completeDescriptor {
+			if astra {
+				if err := clearLegacyAstraTemplate(model); err != nil {
+					return nil, fmt.Errorf("更新 %q 的旧版提示词失败: %w", slug, err)
+				}
+			}
 			merged, err := mergeMissingCodexModelFields(model, defaults)
 			if err != nil {
 				return nil, fmt.Errorf("complete model %q: %w", slug, err)
@@ -2655,6 +2665,28 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		return nil, fmt.Errorf("encode JSON object: %w", err)
 	}
 	return completed, nil
+}
+
+// 只移除空模板或与旧默认值完全一致的模板，交给清单补全逻辑填入官方内容。
+func clearLegacyAstraTemplate(model map[string]json.RawMessage) error {
+	var messages map[string]json.RawMessage
+	if json.Unmarshal(model["model_messages"], &messages) != nil || messages == nil {
+		return nil
+	}
+	var template string
+	if json.Unmarshal(messages["instructions_template"], &template) != nil {
+		return nil
+	}
+	if template != "" && template != openai.CodexBaseInstructionsForModel("gpt-5.5") {
+		return nil
+	}
+	delete(messages, "instructions_template")
+	encoded, err := json.Marshal(messages)
+	if err != nil {
+		return err
+	}
+	model["model_messages"] = encoded
+	return nil
 }
 
 func mergeMissingCodexModelFields(current, defaults map[string]json.RawMessage) (bool, error) {

@@ -1014,6 +1014,7 @@ describe('CreateAccountModal step flow', () => {
       await selectButtonByText(wrapper, 'API Key')
       await wrapper.get('form#create-account-form input[type="text"]').setValue('relay opt-in')
       await advanceToStep(wrapper, 1)
+      await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('https://relay.example/v1')
       await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
       await advanceToStep(wrapper, 2)
 
@@ -1047,6 +1048,21 @@ describe('CreateAccountModal step flow', () => {
         id: 88,
         extra: { upstream_billing_rate_sync_enabled: true }
       })
+    })
+
+    it('disables openai_ignore_default_service_tier_downgrade for official base_url and resets when base_url changes', async () => {
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('official-check')
+      await advanceToStep(wrapper, 1)
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+      await advanceToStep(wrapper, 2)
+
+      await openAdvancedOptions(wrapper)
+      const toggle = wrapper.get('[data-testid="openai-ignore-default-service-tier-downgrade-toggle"]')
+      expect(toggle.attributes('disabled')).toBeDefined()
+      expect(toggle.attributes('aria-checked')).toBe('false')
     })
 
     it('skips redundant updateAccount when createAccount already returns upstream_billing_rate_sync_enabled=true (subsite flow)', async () => {

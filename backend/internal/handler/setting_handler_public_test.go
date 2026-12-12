@@ -234,6 +234,26 @@ func TestSettingHandler_GetPublicSettings_ExposesWeChatOAuthModeCapabilities(t *
 	require.True(t, resp.Data.WeChatOAuthMPEnabled)
 }
 
+func TestSettingHandler_PublicCodexVersionMatchesGateway(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := NewSettingHandler(service.NewSettingService(&settingHandlerPublicRepoStub{}, &config.Config{}), "test-version")
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	h.GetPublicSettings(c)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var resp struct {
+		Data struct {
+			Version      string `json:"version"`
+			CodexVersion string `json:"codex_client_version"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+	require.Equal(t, "test-version", resp.Data.Version)
+	require.NotEmpty(t, resp.Data.CodexVersion)
+	require.Equal(t, service.CodexCanonicalClientVersion(), resp.Data.CodexVersion)
+}
+
 // A login page that remounts on every redirect must not be able to re-download the
 // public settings payload (100 KB+) once per mount: an uncached, rate-limited
 // response turned into thousands of requests per second. The endpoint is public and

@@ -750,6 +750,11 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err != nil {
 			return nil, err
 		}
+		if strings.TrimSpace(input.Platform) == PlatformOpenAI && strings.TrimSpace(input.Type) == AccountTypeAPIKey && extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+			if err := validateOpenAITierEndpoint(creds); err != nil {
+				return nil, err
+			}
+		}
 		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
 			return nil, err
 		}
@@ -924,6 +929,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	// Credential-Origin Binding: if base_url / api_base_urls / Extra["custom_base_url"]
 	// origin changed (including enabling custom_base_url), never retain previously stored
 	// secrets unless explicitly re-supplied in incomingCreds.
+	previousTierEndpoint := account.GetCredential("base_url")
 	originsChanged := selfOperatedCredOriginsChanged(account.Credentials, incomingCreds) ||
 		selfOperatedExtraOriginsChanged(account.Extra, clonedExtra)
 	if originsChanged && hasSelfOperatedSensitiveCred(account.Credentials) && !hasSelfOperatedSensitiveCred(incomingCreds) {
@@ -1054,8 +1060,15 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			resetUpstreamBalanceAlertStatePreservingCooldown(account.Extra)
 		}
 	}
-	if account.Extra != nil && account.Platform == PlatformOpenAI && account.Type != AccountTypeAPIKey {
-		delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+	if account.Platform == PlatformOpenAI && account.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+		if account.Type != AccountTypeAPIKey || (input.Extra == nil && previousTierEndpoint != account.GetCredential("base_url")) {
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		} else if err := validateOpenAITierEndpoint(account.Credentials); err != nil {
+			if input.Extra != nil {
+				return nil, err
+			}
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		}
 	}
 	if input.Concurrency != nil {
 		account.Concurrency = *input.Concurrency
@@ -1348,6 +1361,11 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 	extra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(source.Platform, source.Type, extra)
 	if err != nil {
 		return nil, err
+	}
+	if source.Platform == PlatformOpenAI && extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+		if source.Type != AccountTypeAPIKey || validateOpenAITierEndpoint(credentials) != nil {
+			delete(extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		}
 	}
 	if err := NormalizeHeaderOverrideCredentials(credentials); err != nil {
 		return nil, err

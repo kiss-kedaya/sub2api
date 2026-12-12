@@ -2389,12 +2389,14 @@
                 <SettingRow
                   :label="t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade')"
                   :hint="t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeDesc')"
-                  :on="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+                  :on="ignoreDefaultTierDowngrade"
                 >
                   <template #control>
                     <Toggle
-                      v-model="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+                      :model-value="ignoreDefaultTierDowngrade"
+                      :disabled="!isCustomOpenAIBaseUrl(apiKeyBaseUrl)"
                       data-testid="openai-ignore-default-service-tier-downgrade-toggle"
+                      @update:model-value="openAIIgnoreDefaultServiceTierDowngradeEnabled = $event"
                     />
                   </template>
                   <template v-if="showOpenAIIgnoreDefaultServiceTierDowngradeHint" #status>
@@ -3716,11 +3718,17 @@ const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
 const openAILongContextBillingTouched = ref(false)
 const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
+watch(apiKeyBaseUrl, () => {
+  openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
+}, { flush: 'sync' })
+const ignoreDefaultTierDowngrade = computed<boolean>(() =>
+  isCustomOpenAIBaseUrl(apiKeyBaseUrl.value) && openAIIgnoreDefaultServiceTierDowngradeEnabled.value
+)
 const showOpenAIIgnoreDefaultServiceTierDowngradeHint = computed(
   () =>
     form.platform === 'openai' &&
     accountCategory.value === 'apikey' &&
-    !openAIIgnoreDefaultServiceTierDowngradeEnabled.value &&
+    !ignoreDefaultTierDowngrade.value &&
     isCustomOpenAIBaseUrl(apiKeyBaseUrl.value)
 )
 const openAICompactMode = ref<OpenAICompactMode>('auto')
@@ -4948,7 +4956,7 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   } else {
     delete extra.images_url_to_b64_json
   }
-  if (accountCategory.value === 'apikey' && openAIIgnoreDefaultServiceTierDowngradeEnabled.value) {
+  if (accountCategory.value === 'apikey' && ignoreDefaultTierDowngrade.value) {
     extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] = true
   } else {
     delete extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY]
