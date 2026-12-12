@@ -269,6 +269,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 
 	return &ForwardResult{
 		Model:                         originalModel,
+		UpstreamModel:                 originalModel,
 		ResponseMsgID:                 observedUpstreamResponseMessageID(c),
 		UpstreamResponseModel:         observedUpstreamResponseModel(c),
 		UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),

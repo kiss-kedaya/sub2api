@@ -17,8 +17,69 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
+
+const (
+	openAIPersistentRequestContextKey      = "openai_persistent_request"
+	openAIExtendedResponseStickyContextKey = "openai_extended_response_sticky_ttl"
+	openAIPersistentResponseStickyTTL      = 25 * time.Hour
+)
+
+func isOpenAIPersistentExperimentalField(top BodyTop) bool {
+	p := top.Get("reasoning.experimental.persistent")
+	return p.Exists() && p.Type != gjson.Null
+}
+
+// isOpenAIPersistentRequest reports whether an OpenAI Responses request uses
+// Persistent Mode: either direct Responses API reasoning.experimental.persistent
+// or Codex CLI's GPT-6.3 wire encoding reasoning.effort == "disabled".
+func isOpenAIPersistentRequest(body []byte, model string) bool {
+	if len(body) == 0 {
+		return false
+	}
+	if p := gjson.GetBytes(body, "reasoning.experimental.persistent"); p.Exists() && p.Type != gjson.Null {
+		return true
+	}
+	targetModel := strings.TrimSpace(model)
+	if targetModel == "" {
+		targetModel = strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	}
+	if openai.GPT63ModelID(targetModel) != "" {
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String()), "disabled") {
+			return true
+		}
+	}
+	return false
+}
+
+func markOpenAIPersistentContext(c *gin.Context, body []byte, model string) bool {
+	persistent := isOpenAIPersistentRequest(body, model)
+	if c != nil {
+		extendedSticky := persistent || (len(body) > 0 && gjson.GetBytes(body, "background").Bool())
+		c.Set(openAIPersistentRequestContextKey, persistent)
+		c.Set(openAIExtendedResponseStickyContextKey, extendedSticky)
+	}
+	return persistent
+}
+
+func isOpenAIPersistentRequestContext(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.Get(openAIPersistentRequestContextKey)
+	return ok && v == true
+}
+
+func hasOpenAIExtendedResponseStickyContext(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.Get(openAIExtendedResponseStickyContextKey)
+	return ok && v == true
+}
 
 const (
 	openAIFirstOutputStageMemoryLimit        = 512 * 1024
@@ -290,7 +351,7 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	}
 	seconds := s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds
 	switch strings.ToLower(strings.TrimSpace(reasoningEffort)) {
-	case "high", "xhigh", "max":
+	case "high", "xhigh", "max", "persistent":
 		if override := s.cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds; override > 0 {
 			seconds = override
 		}

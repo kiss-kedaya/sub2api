@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -25,7 +26,7 @@ const (
 	ReasoningEffortMappingDeny = "deny"
 )
 
-var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max", "persistent"}
 var anthropicReasoningEffortValues = []string{"low", "medium", "high", "xhigh", "max"}
 var reasoningEffortSeparatorReplacer = strings.NewReplacer("-", "", "_", "", " ", "")
 
@@ -132,6 +133,8 @@ func NormalizeMaxReasoningEffort(raw string) string {
 		return "xhigh"
 	case "max":
 		return "max"
+	case "persistent":
+		return "persistent"
 	default:
 		return ""
 	}
@@ -228,6 +231,8 @@ func reasoningEffortRank(raw string) (int, bool) {
 		return 5, true
 	case "max":
 		return 6, true
+	case "persistent":
+		return 7, true
 	default:
 		return 0, false
 	}
@@ -361,6 +366,9 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 				"reasoning effort mapping %d source: reasoning effort policy is only supported for platforms %q and %q",
 				i+1, PlatformOpenAI, PlatformComposite,
 			)
+		}
+		if to == "persistent" {
+			return nil, fmt.Errorf("reasoning effort mapping %d target: %q cannot be used as a mapping target", i+1, to)
 		}
 		if to != ReasoningEffortMappingDeny {
 			if _, err := normalizeMaxReasoningEffortForPlatform(platform, to); err != nil {
@@ -511,6 +519,44 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 	requestModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	result := body
 	changed := false
+
+	// Direct Responses Persistent Mode uses reasoning.experimental.persistent
+	// with reasoning.effort omitted. Evaluate it as canonical "persistent" so
+	// group max_reasoning_effort / deny / mapping policies cannot be bypassed,
+	// while never injecting reasoning.effort into an active persistent request.
+	if persistentField := gjson.GetBytes(result, "reasoning.experimental.persistent"); persistentField.Exists() && persistentField.Type != gjson.Null {
+		effective, mapped := mapReasoningEffort("persistent", mappings, requestModel)
+		if mapped && isReasoningEffortMappingDeny(effective) {
+			return body, false, &ReasoningEffortMappingDeniedError{Requested: "persistent"}
+		}
+		if currentRank, recognized := reasoningEffortRank(effective); recognized {
+			effective = NormalizeMaxReasoningEffort(effective)
+			if hasMax && currentRank > maxRank {
+				if deny {
+					return body, false, &ReasoningEffortOverLimitError{Requested: effective, Max: canonicalMax}
+				}
+				effective = canonicalMax
+			}
+		}
+		if effective != "" && effective != "persistent" {
+			updated, err := sjson.DeleteBytes(result, "reasoning.experimental.persistent")
+			if err == nil {
+				result = updated
+				if exp := gjson.GetBytes(result, "reasoning.experimental"); exp.Exists() && exp.IsObject() && len(exp.Map()) == 0 {
+					if pruned, delErr := sjson.DeleteBytes(result, "reasoning.experimental"); delErr == nil {
+						result = pruned
+					}
+				}
+				if withEffort, setErr := sjson.SetBytes(result, "reasoning.effort", effective); setErr == nil {
+					result = withEffort
+					changed = true
+				}
+			}
+		}
+		return result, changed, nil
+	}
+
+	isGPT63 := openai.GPT63ModelID(requestModel) != ""
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
 		field := gjson.GetBytes(result, path)
 		if !field.Exists() || field.Type != gjson.String {
@@ -521,11 +567,20 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 			continue
 		}
 
-		effective, mapped := mapReasoningEffort(original, mappings, requestModel)
+		// Codex CLI Persistent Mode encodes "persistent" as reasoning.effort="disabled"
+		// on GPT-6.3 models. Evaluate policies under canonical "persistent", and
+		// keep the wire value "disabled" intact when persistent remains allowed.
+		wirePersistentDisabled := path == "reasoning.effort" && isGPT63 && strings.EqualFold(original, "disabled")
+		lookupSource := original
+		if wirePersistentDisabled {
+			lookupSource = "persistent"
+		}
+
+		effective, mapped := mapReasoningEffort(lookupSource, mappings, requestModel)
 		if mapped && isReasoningEffortMappingDeny(effective) {
-			requested := normalizeReasoningEffortMappingSource(original)
+			requested := normalizeReasoningEffortMappingSource(lookupSource)
 			if requested == "" {
-				requested = original
+				requested = lookupSource
 			}
 			return body, false, &ReasoningEffortMappingDeniedError{Requested: requested}
 		}
@@ -537,6 +592,12 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 				}
 				effective = canonicalMax
 			}
+		}
+		// "persistent" is never a valid scalar reasoning.effort wire value
+		// (OpenAI expects either reasoning.experimental.persistent or Codex CLI's
+		// reasoning.effort="disabled" on GPT-6.3). Never emit "persistent" here.
+		if effective == "persistent" {
+			continue
 		}
 		if effective == original {
 			continue

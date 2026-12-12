@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const (
@@ -263,22 +264,40 @@ type openAIWSToolCallReplayCollector struct {
 	seen     map[string]struct{}
 	allItems []json.RawMessage
 	allSeen  map[string]struct{}
+	hasVideo bool
+}
+
+func (c *openAIWSToolCallReplayCollector) observeItem(item gjson.Result) {
+	// Video replay requires the entire output in order, including encrypted
+	// reasoning. A client read can omit execution in the response, but the
+	// replayed input must specify it. Only patch our copy of the item.
+	typ := strings.TrimSpace(item.Get("type").String())
+	if isCodexVideoCallItemType(typ) {
+		c.hasVideo = true
+		if typ == "video_read_call" && item.Get("execution").Type == gjson.Null &&
+			item.Get("video_id").String() != "" && item.Get("file_id").String() == "" {
+			if raw, err := sjson.Set(item.Raw, "execution", "client"); err == nil {
+				item = gjson.Parse(raw)
+			}
+		}
+	}
+	c.addAllItem(item)
+	if !c.hasVideo {
+		c.addItem(item)
+	}
 }
 
 func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) {
 	switch strings.TrimSpace(eventType) {
 	case "response.output_item.done":
-		item := gjson.GetBytes(message, "item")
-		c.addAllItem(item)
-		c.addItem(item)
+		c.observeItem(gjson.GetBytes(message, "item"))
 	case "response.completed", "response.done":
 		output := gjson.GetBytes(message, "response.output")
 		if !output.IsArray() {
 			return
 		}
 		for _, item := range output.Array() {
-			c.addAllItem(item)
-			c.addItem(item)
+			c.observeItem(item)
 		}
 	}
 }
@@ -286,6 +305,9 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 // Items/AllItems 返回浅拷贝头数组；正文由 collector 独立分配且此后不可变，
 // 调用方按 replay 所有权不变式共享持有。
 func (c *openAIWSToolCallReplayCollector) Items() []json.RawMessage {
+	if c.hasVideo {
+		return c.AllItems()
+	}
 	return slices.Clone(c.items)
 }
 

@@ -471,9 +471,14 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
+	persistentStream := strings.EqualFold(strings.TrimSpace(reasoningEffort), "persistent") || isOpenAIPersistentRequestContext(c)
 	firstOutputTimeout := time.Duration(0)
 	if account != nil && account.Platform == PlatformOpenAI {
-		firstOutputTimeout = s.openAIFirstOutputTimeout(reasoningEffort)
+		effectiveEffort := reasoningEffort
+		if persistentStream && strings.TrimSpace(effectiveEffort) == "" {
+			effectiveEffort = "persistent"
+		}
+		firstOutputTimeout = s.openAIFirstOutputTimeout(effectiveEffort)
 	}
 	guardFirstOutput := firstOutputTimeout > 0
 	stageFirstOutput := account != nil && account.Platform == PlatformOpenAI
@@ -606,7 +611,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
 
 	streamInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
+	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 && !persistentStream {
 		streamInterval = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
 	}
 	// Grok: always enforce an upstream-read idle so hung SSE bodies fail over
@@ -2882,6 +2887,14 @@ func (s *OpenAIGatewayService) DrainAsyncResponseBindings(ctx context.Context) {
 	}
 }
 
+func (s *OpenAIGatewayService) openAIResponseStickyTTLForContext(c *gin.Context) time.Duration {
+	ttl := s.openAIWSResponseStickyTTL()
+	if hasOpenAIExtendedResponseStickyContext(c) && ttl < openAIPersistentResponseStickyTTL {
+		return openAIPersistentResponseStickyTTL
+	}
+	return ttl
+}
+
 func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *gin.Context, account *Account, responseID string) {
 	if s == nil || account == nil || account.ID <= 0 {
 		return
@@ -2904,7 +2917,7 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 	}
 
 	groupID := getOpenAIGroupIDFromContext(c)
-	ttl := s.openAIWSResponseStickyTTL()
+	ttl := s.openAIResponseStickyTTLForContext(c)
 	var ownerUserID, ownerAPIKeyID int64
 	if c != nil {
 		if rawOwner, ok := c.Get(openAIHTTPResponseOwnerContextKey); ok {
@@ -2937,7 +2950,7 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 	defer cancel()
 	logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, store.BindResponseAccount(bindCtx, groupID, responseID, account.ID, ttl))
 	if ownerUserID > 0 && ownerAPIKeyID > 0 {
-		if err := s.BindOpenAIHTTPResponseOwner(bindCtx, groupID, responseID, ownerUserID, ownerAPIKeyID); err != nil {
+		if err := store.BindHTTPResponseOwner(bindCtx, groupID, responseID, ownerUserID, ownerAPIKeyID, ttl); err != nil {
 			logger.L().Warn(
 				"openai.http_bind_response_owner_failed",
 				zap.Int64("group_id", groupID),

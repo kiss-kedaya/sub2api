@@ -2768,11 +2768,27 @@ func extractOpenAIReasoningEffortFromBody(c *gin.Context, body []byte, modelCand
 		reasoningEffort = strings.TrimSpace(top.Get("reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
+		if strings.EqualFold(reasoningEffort, "disabled") {
+			for _, candidate := range modelCandidates {
+				if openai.GPT63ModelID(candidate) != "" {
+					persistent := "persistent"
+					return &persistent
+				}
+			}
+			if openai.GPT63ModelID(top.Get("model").String()) != "" {
+				persistent := "persistent"
+				return &persistent
+			}
+		}
 		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
 		if normalized == "" {
 			return nil
 		}
 		return &normalized
+	}
+	if isOpenAIPersistentExperimentalField(top) {
+		persistent := "persistent"
+		return &persistent
 	}
 
 	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
@@ -2796,8 +2812,14 @@ func explicitRequestedReasoningEffortFromBody(c *gin.Context, body []byte) strin
 			continue
 		}
 		if raw := strings.TrimSpace(top.Get(probe.path).String()); raw != "" {
+			if probe.path == "reasoning.effort" && strings.EqualFold(raw, "disabled") && openai.GPT63ModelID(top.Get("model").String()) != "" {
+				return "persistent"
+			}
 			return raw
 		}
+	}
+	if (hasEscape || bytes.Contains(body, []byte(`"persistent"`))) && isOpenAIPersistentExperimentalField(top) {
+		return "persistent"
 	}
 	return ""
 }
@@ -3730,7 +3752,14 @@ func normalizeOpenAIReasoningEffort(raw string) string {
 }
 
 func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "max") && supportsOpenAIReasoningEffortMax(model) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "persistent") {
+		return "persistent"
+	}
+	if strings.EqualFold(trimmed, "disabled") && openai.GPT63ModelID(model) != "" {
+		return "persistent"
+	}
+	if strings.EqualFold(trimmed, "max") && supportsOpenAIReasoningEffortMax(model) {
 		return "max"
 	}
 	return normalizeOpenAIReasoningEffort(raw)

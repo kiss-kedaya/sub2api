@@ -1234,12 +1234,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	originalBody = nil
 	reqBody = nil
 
+	persistentReq := markOpenAIPersistentContext(c, body, firstNonEmpty(upstreamModel, billingModel, originalModel))
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(c, body, upstreamModel, billingModel, originalModel)
 	// 国产模型默认 effort 补充：此处 reqModel 已被 mapping 重写为 billingModel。
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
 	reasoningEffortValue := ""
 	if reasoningEffort != nil {
 		reasoningEffortValue = *reasoningEffort
+	}
+	if persistentReq && reasoningEffortValue == "" {
+		reasoningEffortValue = "persistent"
 	}
 	firstOutputTimeout := time.Duration(0)
 	if reqStream && account.Platform == PlatformOpenAI {

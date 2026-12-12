@@ -871,17 +871,27 @@ const (
 	OpenAISIWCSearchIncompleteReason = GatewayFailureReason("openai_siwc_search_incomplete")
 )
 
+// openAIResponsesFeatureUnsupportedMessage is the client-visible explanation
+// when a Responses-only feature lands on a Chat-Completions-only account.
+func openAIResponsesFeatureUnsupportedMessage(upstreamModel, feature string) string {
+	feature = strings.TrimSpace(feature)
+	if feature == "" {
+		feature = "tool calls"
+	}
+	return fmt.Sprintf("%s requires Responses for %s; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel), feature)
+}
+
 // openAIResponsesToolsUnsupportedMessage is the client-visible explanation for
 // a Sol/Terra tool request that landed on a Chat-Completions-only account.
 func openAIResponsesToolsUnsupportedMessage(upstreamModel string) string {
-	return fmt.Sprintf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
+	return openAIResponsesFeatureUnsupportedMessage(upstreamModel, "tool calls")
 }
 
-// newOpenAIResponsesToolsUnsupportedFailoverError builds the request-scoped
+// newOpenAIResponsesFeatureUnsupportedFailoverError builds the request-scoped
 // failover error used instead of a committed 400 when a managed gateway may
 // still select a Responses-capable account. No upstream call has happened yet,
 // so the error is never attributed to account health.
-func newOpenAIResponsesToolsUnsupportedFailoverError(upstreamModel string) *UpstreamFailoverError {
+func newOpenAIResponsesFeatureUnsupportedFailoverError(upstreamModel, feature string) *UpstreamFailoverError {
 	return &UpstreamFailoverError{
 		StatusCode:               http.StatusBadRequest,
 		Stage:                    GatewayFailureStageRequestCompatibility,
@@ -889,9 +899,15 @@ func newOpenAIResponsesToolsUnsupportedFailoverError(upstreamModel string) *Upst
 		Reason:                   OpenAIResponsesToolsUnsupportedReason,
 		NextAccountAction:        NextAccountRetry,
 		ClientStatusCode:         http.StatusBadRequest,
-		ClientMessage:            openAIResponsesToolsUnsupportedMessage(upstreamModel),
+		ClientMessage:            openAIResponsesFeatureUnsupportedMessage(upstreamModel, feature),
 		LocalSkipWithoutUpstream: true,
 	}
+}
+
+// newOpenAIResponsesToolsUnsupportedFailoverError builds the request-scoped
+// failover error for Sol/Terra tool calls on Chat-only accounts.
+func newOpenAIResponsesToolsUnsupportedFailoverError(upstreamModel string) *UpstreamFailoverError {
+	return newOpenAIResponsesFeatureUnsupportedFailoverError(upstreamModel, "tool calls")
 }
 
 // isOpenAIUpstreamAccessStateError recognizes provider-side credential state

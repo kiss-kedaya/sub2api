@@ -205,13 +205,16 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 
 func (s *OpenAIGatewayService) buildOpenAIWSCreatePayload(reqBody map[string]any, account *Account) map[string]any {
 	// OpenAI WS Mode 协议：response.create 字段与 HTTP /responses 基本一致。
-	// 保留 stream 字段（与 Codex CLI 一致），仅移除 background。
+	// 保留 stream 字段（与 Codex CLI 一致）；仅对 Codex OAuth 协议剥离 background，
+	// API Key WS v2 保留 background 以支持 Persistent Mode。
 	payload := make(map[string]any, len(reqBody)+1)
 	for k, v := range reqBody {
 		payload[k] = v
 	}
 
-	delete(payload, "background")
+	if account != nil && account.UsesOpenAICodexProtocol() {
+		delete(payload, "background")
+	}
 	if _, exists := payload["stream"]; !exists {
 		payload["stream"] = true
 	}
@@ -237,7 +240,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSCreatePayloadRaw(reqBody []byte, acc
 		return nil, errors.New("openai websocket payload must be a JSON object")
 	}
 
-	if gjson.GetBytes(payload, "background").Exists() {
+	if account != nil && account.UsesOpenAICodexProtocol() && gjson.GetBytes(payload, "background").Exists() {
 		updated, err := sjson.DeleteBytes(payload, "background")
 		if err != nil {
 			return nil, err

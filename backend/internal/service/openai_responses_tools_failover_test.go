@@ -113,6 +113,93 @@ func TestResponsesTerraToolsCapabilityFailover(t *testing.T) {
 	require.Empty(t, upstream.requests)
 }
 
+func TestResponsesVideoHistoryRequiresResponsesEvenWithoutTools(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, item := range []string{
+		`{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip"}]}`,
+		`{"role":"user","content":[{"type":"input_video","file_id":"file_vid_123"}]}`,
+		`{"type":"video_read_call_output","call_id":"call_read","output":"unavailable"}`,
+		`{"type":"video_metadata_call","call_id":"call_meta","video_id":"clip"}`,
+	} {
+		body := `{"model":"gpt-4o","input":[` + item + `]}`
+		c, rec := newSolToolsFallbackContext("/v1/responses", body)
+		upstream := &httpUpstreamRecorder{}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, forceChatResponsesFallbackAccount(), []byte(body))
+		require.ErrorContains(t, err, "requires Responses for video input")
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Empty(t, upstream.requests)
+	}
+	require.False(t, hasResponsesVideoInput(nil, []byte(`[{"role":"user","content":[{"type":"input_text","text":"input_video_reference"}]}]`)))
+}
+
+func TestResponsesAudioAndPersistentFeaturesRequireResponsesFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name        string
+		body        string
+		wantFeature string
+	}{
+		{
+			name:        "audio_file_id",
+			body:        `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_audio","file_id":"file_audio_1"}]}]}`,
+			wantFeature: "audio input",
+		},
+		{
+			name:        "audio_non_data_url",
+			body:        `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_audio","audio_url":"https://example.com/clip.wav"}]}]}`,
+			wantFeature: "audio input",
+		},
+		{
+			name:        "clock_tool",
+			body:        `{"model":"gpt-4o","tools":[{"type":"clock"}],"input":"hello"}`,
+			wantFeature: "persistent mode",
+		},
+		{
+			name:        "background_true",
+			body:        `{"model":"gpt-4o","background":true,"input":"hello"}`,
+			wantFeature: "persistent mode",
+		},
+		{
+			name:        "reasoning_experimental_persistent",
+			body:        `{"model":"gpt-4o","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"input":"hello"}`,
+			wantFeature: "persistent mode",
+		},
+		{
+			name:        "configuration_update_item",
+			body:        `{"model":"gpt-4o","input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`,
+			wantFeature: "persistent mode",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/failover", func(t *testing.T) {
+			c, rec := newSolToolsFallbackContext("/v1/responses", tc.body)
+			upstream := &httpUpstreamRecorder{}
+			svc := &OpenAIGatewayService{
+				cfg: rawChatCompletionsTestConfig(), accountRepo: &accountRepoStub{}, httpUpstream: upstream,
+			}
+			_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, forceChatResponsesFallbackAccount(), []byte(tc.body))
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.Equal(t, OpenAIResponsesToolsUnsupportedReason, failover.Reason)
+			require.Contains(t, failover.ClientMessage, "requires Responses for "+tc.wantFeature)
+			require.False(t, c.Writer.Written())
+			require.Empty(t, rec.Body.String())
+			require.Empty(t, upstream.requests)
+		})
+		t.Run(tc.name+"/direct_400", func(t *testing.T) {
+			c, rec := newSolToolsFallbackContext("/v1/responses", tc.body)
+			upstream := &httpUpstreamRecorder{}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, forceChatResponsesFallbackAccount(), []byte(tc.body))
+			require.ErrorContains(t, err, "requires Responses for "+tc.wantFeature)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Empty(t, upstream.requests)
+		})
+	}
+}
+
 // Without a selector there is no account to switch to, so the original direct
 // 400 stays byte-for-byte intact.
 func TestResponsesSolToolsWithoutSelectorStillReturns400(t *testing.T) {

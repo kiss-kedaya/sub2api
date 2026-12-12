@@ -5881,7 +5881,8 @@
     "supported_modalities": [
       "text",
       "image",
-      "audio"
+      "audio",
+      "video"
     ],
     "supported_output_modalities": [
       "text"
