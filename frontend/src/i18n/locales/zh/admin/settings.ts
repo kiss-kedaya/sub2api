@@ -3,6 +3,28 @@ export default {
       search: {
         emailOAuth: '邮箱快捷登录',
       },
+      advancedEngineering: {
+        expand: '展开',
+        collapse: '收起',
+        warning: '仅工程排障修改，误改可能引发计费/调度异常',
+        securityTitle: '高级工程参数 / 风险区（其他 OAuth 映射）',
+        securityDescription:
+          '现网未启用的 4 家第三方登录（LinuxDo / 微信 / 钉钉 / OIDC）高级映射配置，默认收起以减少误操作；保存时自动保留原值。',
+        securityBadge: '4 项未启用 OAuth',
+        gatewayTitle: '高级工程参数 / 风险区（Advanced Engineering）',
+        gatewayDescription:
+          '包含生产红线计费保护、OpenAI 10 维实验调度权重、底层协议指纹注入及请求整流/Beta 策略，默认收起以防误点；保存时自动保留原值。',
+        gatewayBadge: '高风险工程区',
+        redlineBillingTitle: '生产红线与计费保护',
+        redlineBillingDescription:
+          '预扣费开关、0 输出客户端撤单策略与 Codex 透支保护，生产环境默认锁死，严禁随意改动。',
+        experimentalSchedulerTitle: 'OpenAI 实验调度策略与 10 维微观权重',
+        experimentalSchedulerDescription:
+          '实验性加权调度器开关及 10 维评分权重覆盖，默认关闭。',
+        protocolFingerprintTitle: '底层协议指纹、Header 与 Prompt 注入',
+        protocolFingerprintDescription:
+          '指纹统一、元数据透传、CCH 签名、系统提示词注入、缓存改写、UA 版本及 Codex 指纹规则。',
+      },
       keyRotationRiskAck: {
         title: '密钥轮换风险确认（继续充值）',
         description:

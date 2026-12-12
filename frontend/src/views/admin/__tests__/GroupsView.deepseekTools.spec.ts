@@ -228,4 +228,58 @@ describe('GroupsView DeepSeek tool pricing', () => {
     expect(wrapper.find('input[data-testid="edit-tool-rate-multiplier"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="edit-deepseek-tool-preview"]').text()).toContain('0.000075')
   })
+
+  it('preserves require_privacy_set and require_oauth_only when closing and reopening a deepseek group modal', async () => {
+    mocks.list.mockResolvedValueOnce({
+      items: [
+        makeGroup({
+          id: 120,
+          name: 'DeepSeek Privacy Group',
+          platform: 'deepseek',
+          require_privacy_set: true,
+          require_oauth_only: true,
+        }),
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    mocks.update.mockResolvedValueOnce(
+      makeGroup({
+        id: 120,
+        name: 'DeepSeek Privacy Group',
+        platform: 'deepseek',
+        require_privacy_set: true,
+        require_oauth_only: true,
+      }),
+    )
+
+    const wrapper = await render()
+    // First open sets editForm.platform to 'deepseek'
+    await openEdit(wrapper, 120)
+
+    // Close the edit dialog (triggers closeEditModal)
+    const cancelBtn = wrapper
+      .findAll('button')
+      .find(button => button.text() === 'common.cancel')
+    expect(cancelBtn).toBeDefined()
+    await cancelBtn!.trigger('click')
+    await flushPromises()
+
+    // Reopen the same-platform deepseek group and save without changing platform
+    await openEdit(wrapper, 120)
+    await wrapper.get('#edit-group-form').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.showError).not.toHaveBeenCalled()
+    expect(mocks.update).toHaveBeenCalledWith(
+      120,
+      expect.objectContaining({
+        platform: 'deepseek',
+        require_privacy_set: true,
+        require_oauth_only: true,
+      }),
+    )
+  })
 })

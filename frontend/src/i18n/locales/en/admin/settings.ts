@@ -3,6 +3,29 @@ export default {
       search: {
         emailOAuth: 'Email OAuth sign-in',
       },
+      advancedEngineering: {
+        expand: 'Expand',
+        collapse: 'Collapse',
+        warning:
+          'Engineering troubleshooting only. Misconfiguration may cause billing or scheduling incidents.',
+        securityTitle: 'Advanced Engineering / Risk Zone (Additional OAuth Mappings)',
+        securityDescription:
+          'Advanced mapping settings for 4 unused third-party OAuth providers (LinuxDo / WeChat / DingTalk / OIDC). Collapsed by default to prevent accidental changes; existing values are preserved on save.',
+        securityBadge: '4 Unused OAuth',
+        gatewayTitle: 'Advanced Engineering / Risk Zone',
+        gatewayDescription:
+          'Production redline billing guards, OpenAI 10-dimension experimental scheduler weights, low-level protocol fingerprint injection, and request rectifier / beta policies. Collapsed by default; existing values are preserved on save.',
+        gatewayBadge: 'High-Risk Zone',
+        redlineBillingTitle: 'Production Redline & Billing Guards',
+        redlineBillingDescription:
+          'Balance preauthorization, inflight reservation, zero-output cancel guards, and Codex overdraft controls. Locked in production by default.',
+        experimentalSchedulerTitle: 'OpenAI Experimental Scheduler & 10-Dim Weights',
+        experimentalSchedulerDescription:
+          'Experimental weighted scheduler toggle and 10-dimension scoring weight overrides (disabled by default).',
+        protocolFingerprintTitle: 'Low-Level Protocol Fingerprint, Header & Prompt Injection',
+        protocolFingerprintDescription:
+          'Fingerprint unification, metadata passthrough, CCH signing, system prompt injection, cache control rewrites, UA versions, and Codex fingerprint rules.',
+      },
       keyRotationRiskAck: {
         title: 'Key-rotation risk acknowledgement (continue recharging)',
         description:

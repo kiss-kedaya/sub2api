@@ -2924,7 +2924,11 @@ const closeEditModal = () => {
   editingGroup.value = null;
   Object.assign(
     editForm,
-    createDefaultGroupForm({ status: "active", default_mapped_model: "" }),
+    createDefaultGroupForm({
+      status: "active",
+      default_mapped_model: "",
+      platform: editForm.platform,
+    }),
   );
   editGroupDialogRef.value?.resetReasoningEffortPolicyValidation();
   editModelRoutingRules.value = [];

@@ -1061,122 +1061,6 @@
               <!-- Provider fields - Only show when enabled -->
             </SettingPanel>
           </SettingsSection>
-          <!-- LinuxDo Connect OAuth 登录 -->
-          <SettingsSection
-            id="settings-linuxdo"
-            :title="t('admin.settings.linuxdo.title')"
-            :description="t('admin.settings.linuxdo.description')"
-          >
-            <template #actions>
-              <span class="inline-flex size-9 items-center justify-center rounded-lg bg-elevated" aria-hidden="true">
-                <svg class="size-5" viewBox="0 0 16 16">
-                  <path fill="#EFEFEF" d="m7.44,0s.09,0,.13,0c.09,0,.19,0,.28,0,.14,0,.29,0,.43,0,.09,0,.18,0,.27,0q.12,0,.25,0t.26.08c.15.03.29.06.44.08,1.97.38,3.78,1.47,4.95,3.11.04.06.09.12.13.18.67.96,1.15,2.11,1.3,3.28q0,.19.09.26c0,.15,0,.29,0,.44,0,.04,0,.09,0,.13,0,.09,0,.19,0,.28,0,.14,0,.29,0,.43,0,.09,0,.18,0,.27,0,.08,0,.17,0,.25q0,.19-.08.26c-.03.15-.06.29-.08.44-.38,1.97-1.47,3.78-3.11,4.95-.06.04-.12.09-.18.13-.96.67-2.11,1.15-3.28,1.3q-.19,0-.26.09c-.15,0-.29,0-.44,0-.04,0-.09,0-.13,0-.09,0-.19,0-.28,0-.14,0-.29,0-.43,0-.09,0-.18,0-.27,0-.08,0-.17,0-.25,0q-.19,0-.26-.08c-.15-.03-.29-.06-.44-.08-1.97-.38-3.78-1.47-4.95-3.11q-.07-.09-.13-.18c-.67-.96-1.15-2.11-1.3-3.28q0-.19-.09-.26c0-.15,0-.29,0-.44,0-.04,0-.09,0-.13,0-.09,0-.19,0-.28,0-.14,0-.29,0-.43,0-.09,0-.18,0-.27,0-.08,0-.17,0-.25q0-.19.08-.26c.03-.15.06-.29.08-.44.38-1.97,1.47-3.78,3.11-4.95.06-.04.12-.09.18-.13C4.42.73,5.57.26,6.74.1,7,.07,7.15,0,7.44,0Z" />
-                  <path fill="#FEB005" d="m1.27,11.33h13.45c-.94,1.89-2.51,3.21-4.51,3.88-1.99.59-3.96.37-5.8-.57-1.25-.7-2.67-1.9-3.14-3.3Z" />
-                  <path fill="#1D1D1F" d="m12.54,1.99c.87.7,1.82,1.59,2.18,2.68H1.27c.87-1.74,2.33-3.13,4.2-3.78,2.44-.79,5-.47,7.07,1.1Z" />
-                </svg>
-              </span>
-            </template>
-            <SettingPanel hide-summary>
-              <SettingGroup>
-                <SettingRow
-                  :label="t('admin.settings.linuxdo.enable')"
-                  :hint="t('admin.settings.linuxdo.enableHint')"
-                  :on="form.linuxdo_connect_enabled">
-                  <template #control>
-                    <Toggle v-model="form.linuxdo_connect_enabled" />
-                  </template>
-                  <template #fields>
-                    <template v-if="form.linuxdo_connect_enabled">
-                      <SettingGroup>
-                        <SettingRow
-                          wide-control
-                          :label="t('admin.settings.linuxdo.clientId')"
-                          :hint="t('admin.settings.linuxdo.clientIdHint')"
-                          :on="true"
-                          :in-summary="false"
-                        >
-                          <template #control>
-                            <UInput
-                              v-model="form.linuxdo_connect_client_id"
-                              type="text"
-                              :placeholder="
-                                t('admin.settings.linuxdo.clientIdPlaceholder')
-                              "
-                              class="w-full font-mono"
-                            />
-                          </template>
-                        </SettingRow>
-                        <SettingRow
-                          wide-control
-                          :label="t('admin.settings.linuxdo.clientSecret')"
-                          :hint="form.linuxdo_connect_client_secret_configured
-                            ? t(
-                                'admin.settings.linuxdo.clientSecretConfiguredHint',
-                              )
-                            : t('admin.settings.linuxdo.clientSecretHint')"
-                          :on="true"
-                          :in-summary="false"
-                        >
-                          <template #control>
-                            <UInput
-                              v-model="form.linuxdo_connect_client_secret"
-                              type="password"
-                              :placeholder="
-                                form.linuxdo_connect_client_secret_configured
-                                  ? t(
-                                      'admin.settings.linuxdo.clientSecretConfiguredPlaceholder',
-                                    )
-                                  : t('admin.settings.linuxdo.clientSecretPlaceholder')
-                              "
-                              class="w-full font-mono"
-                            />
-                          </template>
-                        </SettingRow>
-                        <SettingRow
-                          wide-control
-                          :label="t('admin.settings.linuxdo.redirectUrl')"
-                          :hint="t('admin.settings.linuxdo.redirectUrlHint')"
-                          :on="true"
-                          :in-summary="false"
-                        >
-                          <template #control>
-                            <UInput
-                              v-model="form.linuxdo_connect_redirect_url"
-                              type="url"
-                              :placeholder="
-                                t('admin.settings.linuxdo.redirectUrlPlaceholder')
-                              "
-                              class="w-full font-mono"
-                            />
-                          </template>
-                          <template #fields>
-                            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
-                              <UButton
-                                @click="setAndCopyLinuxdoRedirectUrl"
-                                color="neutral"
-                                variant="outline"
-                                size="sm"
-                                class="w-fit"
-                              >
-                                {{ t("admin.settings.linuxdo.quickSetCopy") }}
-                              </UButton>
-                              <code
-                                v-if="linuxdoRedirectUrlSuggestion"
-                                class="select-all wrap-anywhere rounded-sm bg-elevated px-2 py-1 font-mono text-xs text-toned"
-                              >
-                                {{ linuxdoRedirectUrlSuggestion }}
-                              </code>
-                            </div>
-                          </template>
-                        </SettingRow>
-                      </SettingGroup>
-                    </template>
-                  </template>
-                </SettingRow>
-              </SettingGroup>
-            </SettingPanel>
-          </SettingsSection>
-
           <!-- GitHub / Google 邮箱快捷登录 -->
           <SettingsSection
             id="settings-email-oauth"
@@ -1430,6 +1314,133 @@
                   </div>
                 </div>
               </div>
+            </SettingPanel>
+          </SettingsSection>
+
+          <!-- 高级工程参数 / 风险区（现网未启用的 4 家 OAuth 高级映射，默认收起） -->
+          <AdvancedEngineeringPanel
+            id="settings-security-advanced-engineering"
+            v-model:open="securityAdvancedEngineeringOpen"
+            :title="t('admin.settings.advancedEngineering.securityTitle')"
+            :description="t('admin.settings.advancedEngineering.securityDescription')"
+            :warning="t('admin.settings.advancedEngineering.warning')"
+            :badge="t('admin.settings.advancedEngineering.securityBadge')"
+            toggle-test-id="security-advanced-engineering-toggle"
+            content-test-id="security-advanced-engineering-content"
+          >
+          <!-- LinuxDo Connect OAuth 登录 -->
+          <SettingsSection
+            id="settings-linuxdo"
+            :title="t('admin.settings.linuxdo.title')"
+            :description="t('admin.settings.linuxdo.description')"
+          >
+            <template #actions>
+              <span class="inline-flex size-9 items-center justify-center rounded-lg bg-elevated" aria-hidden="true">
+                <svg class="size-5" viewBox="0 0 16 16">
+                  <path fill="#EFEFEF" d="m7.44,0s.09,0,.13,0c.09,0,.19,0,.28,0,.14,0,.29,0,.43,0,.09,0,.18,0,.27,0q.12,0,.25,0t.26.08c.15.03.29.06.44.08,1.97.38,3.78,1.47,4.95,3.11.04.06.09.12.13.18.67.96,1.15,2.11,1.3,3.28q0,.19.09.26c0,.15,0,.29,0,.44,0,.04,0,.09,0,.13,0,.09,0,.19,0,.28,0,.14,0,.29,0,.43,0,.09,0,.18,0,.27,0,.08,0,.17,0,.25q0,.19-.08.26c-.03.15-.06.29-.08.44-.38,1.97-1.47,3.78-3.11,4.95-.06.04-.12.09-.18.13-.96.67-2.11,1.15-3.28,1.3q-.19,0-.26.09c-.15,0-.29,0-.44,0-.04,0-.09,0-.13,0-.09,0-.19,0-.28,0-.14,0-.29,0-.43,0-.09,0-.18,0-.27,0-.08,0-.17,0-.25,0q-.19,0-.26-.08c-.15-.03-.29-.06-.44-.08-1.97-.38-3.78-1.47-4.95-3.11q-.07-.09-.13-.18c-.67-.96-1.15-2.11-1.3-3.28q0-.19-.09-.26c0-.15,0-.29,0-.44,0-.04,0-.09,0-.13,0-.09,0-.19,0-.28,0-.14,0-.29,0-.43,0-.09,0-.18,0-.27,0-.08,0-.17,0-.25q0-.19.08-.26c.03-.15.06-.29.08-.44.38-1.97,1.47-3.78,3.11-4.95.06-.04.12-.09.18-.13C4.42.73,5.57.26,6.74.1,7,.07,7.15,0,7.44,0Z" />
+                  <path fill="#FEB005" d="m1.27,11.33h13.45c-.94,1.89-2.51,3.21-4.51,3.88-1.99.59-3.96.37-5.8-.57-1.25-.7-2.67-1.9-3.14-3.3Z" />
+                  <path fill="#1D1D1F" d="m12.54,1.99c.87.7,1.82,1.59,2.18,2.68H1.27c.87-1.74,2.33-3.13,4.2-3.78,2.44-.79,5-.47,7.07,1.1Z" />
+                </svg>
+              </span>
+            </template>
+            <SettingPanel hide-summary>
+              <SettingGroup>
+                <SettingRow
+                  :label="t('admin.settings.linuxdo.enable')"
+                  :hint="t('admin.settings.linuxdo.enableHint')"
+                  :on="form.linuxdo_connect_enabled">
+                  <template #control>
+                    <Toggle v-model="form.linuxdo_connect_enabled" />
+                  </template>
+                  <template #fields>
+                    <template v-if="form.linuxdo_connect_enabled">
+                      <SettingGroup>
+                        <SettingRow
+                          wide-control
+                          :label="t('admin.settings.linuxdo.clientId')"
+                          :hint="t('admin.settings.linuxdo.clientIdHint')"
+                          :on="true"
+                          :in-summary="false"
+                        >
+                          <template #control>
+                            <UInput
+                              v-model="form.linuxdo_connect_client_id"
+                              type="text"
+                              :placeholder="
+                                t('admin.settings.linuxdo.clientIdPlaceholder')
+                              "
+                              class="w-full font-mono"
+                            />
+                          </template>
+                        </SettingRow>
+                        <SettingRow
+                          wide-control
+                          :label="t('admin.settings.linuxdo.clientSecret')"
+                          :hint="form.linuxdo_connect_client_secret_configured
+                            ? t(
+                                'admin.settings.linuxdo.clientSecretConfiguredHint',
+                              )
+                            : t('admin.settings.linuxdo.clientSecretHint')"
+                          :on="true"
+                          :in-summary="false"
+                        >
+                          <template #control>
+                            <UInput
+                              v-model="form.linuxdo_connect_client_secret"
+                              type="password"
+                              :placeholder="
+                                form.linuxdo_connect_client_secret_configured
+                                  ? t(
+                                      'admin.settings.linuxdo.clientSecretConfiguredPlaceholder',
+                                    )
+                                  : t('admin.settings.linuxdo.clientSecretPlaceholder')
+                              "
+                              class="w-full font-mono"
+                            />
+                          </template>
+                        </SettingRow>
+                        <SettingRow
+                          wide-control
+                          :label="t('admin.settings.linuxdo.redirectUrl')"
+                          :hint="t('admin.settings.linuxdo.redirectUrlHint')"
+                          :on="true"
+                          :in-summary="false"
+                        >
+                          <template #control>
+                            <UInput
+                              v-model="form.linuxdo_connect_redirect_url"
+                              type="url"
+                              :placeholder="
+                                t('admin.settings.linuxdo.redirectUrlPlaceholder')
+                              "
+                              class="w-full font-mono"
+                            />
+                          </template>
+                          <template #fields>
+                            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+                              <UButton
+                                @click="setAndCopyLinuxdoRedirectUrl"
+                                color="neutral"
+                                variant="outline"
+                                size="sm"
+                                class="w-fit"
+                              >
+                                {{ t("admin.settings.linuxdo.quickSetCopy") }}
+                              </UButton>
+                              <code
+                                v-if="linuxdoRedirectUrlSuggestion"
+                                class="select-all wrap-anywhere rounded-sm bg-elevated px-2 py-1 font-mono text-xs text-toned"
+                              >
+                                {{ linuxdoRedirectUrlSuggestion }}
+                              </code>
+                            </div>
+                          </template>
+                        </SettingRow>
+                      </SettingGroup>
+                    </template>
+                  </template>
+                </SettingRow>
+              </SettingGroup>
             </SettingPanel>
           </SettingsSection>
 
@@ -2364,6 +2375,7 @@
               </SettingGroup>
             </SettingPanel>
           </SettingsSection>
+          </AdvancedEngineeringPanel>
         </div>
         <!-- /Tab: Security -->
 
@@ -2558,326 +2570,6 @@
             </SettingPanel>
           </SettingsSection>
 
-          <!-- Request Rectifier Settings -->
-          <SettingsSection
-            :title="t('admin.settings.rectifier.title')"
-            :description="t('admin.settings.rectifier.description')"
-            :loading="rectifierLoading"
-          >
-            <template #actions>
-              <UButton
-                :loading="rectifierSaving"
-                @click="saveRectifierSettings"
-                :disabled="rectifierSaving"
-              >
-                {{ rectifierSaving ? t("common.saving") : t("common.save") }}
-              </UButton>
-            </template>
-            <SettingPanel>
-              <!-- Loading State -->
-              <!-- Master Toggle -->
-              <SettingGroup flush>
-                <SettingRow
-                  :label="t('admin.settings.rectifier.enabled')"
-                  :hint="t('admin.settings.rectifier.enabledHint')"
-                  :on="rectifierForm.enabled">
-                  <template #control>
-                    <Toggle v-model="rectifierForm.enabled" />
-                  </template>
-                </SettingRow>
-                <!-- Anthropic thinking rewrite: default off = verbatim passthrough.
-                     Kept outside the master-switch block so it stays visible and
-                     independently controllable. -->
-                <SettingRow
-                  :label="t('admin.settings.rectifier.anthropicThinkingRewrite')"
-                  :hint="t('admin.settings.rectifier.anthropicThinkingRewriteHint')"
-                  :on="rectifierForm.anthropic_thinking_rewrite_enabled">
-                  <template #control>
-                    <Toggle
-                      v-model="rectifierForm.anthropic_thinking_rewrite_enabled"
-                      data-testid="rectifier-anthropic-thinking-rewrite" />
-                  </template>
-                </SettingRow>
-                <!-- Sub-toggles (only show when master is enabled) -->
-                <template v-if="rectifierForm.enabled">
-                  <!-- Thinking Signature Rectifier -->
-                  <SettingRow
-                    :label="t('admin.settings.rectifier.thinkingSignature')"
-                    :hint="t('admin.settings.rectifier.thinkingSignatureHint')"
-                    :on="rectifierForm.thinking_signature_enabled">
-                    <template #control>
-                      <Toggle v-model="rectifierForm.thinking_signature_enabled" />
-                    </template>
-                  </SettingRow>
-                  <!-- Thinking Budget Rectifier -->
-                  <SettingRow
-                    :label="t('admin.settings.rectifier.thinkingBudget')"
-                    :hint="t('admin.settings.rectifier.thinkingBudgetHint')"
-                    :on="rectifierForm.thinking_budget_enabled">
-                    <template #control>
-                      <Toggle v-model="rectifierForm.thinking_budget_enabled" />
-                    </template>
-                  </SettingRow>
-                  <!-- API Key Signature Rectifier -->
-                  <SettingRow
-                    :label="t('admin.settings.rectifier.apikeySignature')"
-                    :hint="t('admin.settings.rectifier.apikeySignatureHint')"
-                    :on="rectifierForm.apikey_signature_enabled"
-                    :summary="rectifierForm.apikey_signature_patterns.filter(Boolean).join(', ')">
-                    <template #control>
-                      <Toggle v-model="rectifierForm.apikey_signature_enabled" />
-                    </template>
-                    <template #fields>
-                      <UFormField
-                        v-if="rectifierForm.apikey_signature_enabled"
-                        :label="t('admin.settings.rectifier.apikeyPatterns')"
-                        :description="t('admin.settings.rectifier.apikeyPatternsHint')"
-                        :ui="{ container: 'grid gap-2 w-full' }"
-                      >
-                        <div
-                          v-for="(
-                            _, index
-                          ) in rectifierForm.apikey_signature_patterns"
-                          :key="index"
-                          class="flex items-center gap-2"
-                        >
-                          <UInput
-                            v-model="rectifierForm.apikey_signature_patterns[index]"
-                            type="text"
-                            :placeholder="
-                              t('admin.settings.rectifier.apikeyPatternPlaceholder')
-                            "
-                            size="sm"
-                            class="min-w-0 flex-1 font-mono"
-                          />
-                          <UButton
-                            icon="i-lucide-x"
-                            square
-                            @click="
-                              rectifierForm.apikey_signature_patterns.splice(
-                                index,
-                                1,
-                              )
-                            "
-                            color="error"
-                            variant="ghost"
-                            size="xs"
-                            class="shrink-0"
-                          />
-                        </div>
-                        <UButton
-                          @click="rectifierForm.apikey_signature_patterns.push('')"
-                          icon="i-lucide-plus"
-                          color="neutral"
-                          variant="outline"
-                          size="xs"
-                          class="w-fit"
-                        >
-                          {{ t("admin.settings.rectifier.addPattern") }}
-                        </UButton>
-                      </UFormField>
-                    </template>
-                  </SettingRow>
-                </template>
-              </SettingGroup>
-              <!-- Save Button -->
-            </SettingPanel>
-          </SettingsSection>
-          <!-- Beta Policy Settings -->
-          <SettingsSection
-            :title="t('admin.settings.betaPolicy.title')"
-            :description="t('admin.settings.betaPolicy.description')"
-            :loading="betaPolicyLoading"
-          >
-            <template #actions>
-              <UButton
-                :loading="betaPolicySaving"
-                @click="saveBetaPolicySettings"
-                :disabled="betaPolicySaving"
-              >
-                {{ betaPolicySaving ? t("common.saving") : t("common.save") }}
-              </UButton>
-            </template>
-            <!-- Loading State -->
-            <!-- Rule Rows: one row per Beta token; the action is the row's control, everything else unfolds. -->
-            <SettingPanel hide-summary>
-              <SettingGroup flush>
-                <!-- Shown only while the list below renders no row (only-child ignores the v-for comment nodes). -->
-                <p class="hidden rounded-lg border border-dashed border-default px-4 py-6 text-center text-sm text-muted only:block">
-                  {{ t("admin.settings.betaPolicy.empty") }}
-                </p>
-                <SettingRow
-                  v-for="rule in betaPolicyForm.rules"
-                  :key="rule.beta_token"
-                  :label="getBetaDisplayName(rule.beta_token)"
-                  :on="rule.action !== 'pass'"
-                  :in-summary="false"
-                  persistent-summary
-                  :summary="[
-                    betaPolicyScopeOptions.find((o) => o.value === rule.scope)?.label,
-                    (rule.model_whitelist || []).some((p) => p.trim() !== '') ? `${t('admin.settings.betaPolicy.modelWhitelist')} ${(rule.model_whitelist || []).filter((p) => p.trim() !== '').length}` : '',
-                  ].filter(Boolean).join(' · ')"
-                >
-                  <template #title>
-                    <span class="min-w-0 truncate">{{ getBetaDisplayName(rule.beta_token) }}</span>
-                    <!-- The raw token, when the name above is a friendlier alias of it. -->
-                    <span
-                      :class="getBetaDisplayName(rule.beta_token) === rule.beta_token ? 'hidden' : 'hidden sm:inline'"
-                      class="truncate rounded-sm bg-elevated px-1.5 font-mono text-[11px] leading-5 font-normal text-muted"
-                    >{{ rule.beta_token }}</span>
-                  </template>
-                  <template #control>
-                    <Select
-                      :modelValue="rule.action"
-                      @update:modelValue="rule.action = $event as any"
-                      :options="betaPolicyActionOptions"
-                      :aria-label="t('admin.settings.betaPolicy.action')"
-                      class="w-40 sm:w-48"
-                    />
-                  </template>
-                  <template #fields>
-                    <div class="grid gap-4 sm:grid-cols-2">
-                      <!-- Scope -->
-                      <UFormField :label="t('admin.settings.betaPolicy.scope')">
-                        <Select
-                          :modelValue="rule.scope"
-                          @update:modelValue="rule.scope = $event as any"
-                          :options="betaPolicyScopeOptions"
-                          class="w-full"
-                        />
-                      </UFormField>
-
-                      <!-- Error Message (only when action=block) -->
-                      <UFormField
-                        v-if="rule.action === 'block'"
-                        :label="t('admin.settings.betaPolicy.errorMessage')"
-                        :description="t('admin.settings.betaPolicy.errorMessageHint')"
-                      >
-                        <UInput
-                          v-model="rule.error_message"
-                          type="text"
-                          :placeholder="
-                            t('admin.settings.betaPolicy.errorMessagePlaceholder')
-                          "
-                          class="w-full"
-                        />
-                      </UFormField>
-                    </div>
-
-                    <!-- Quick Presets (only for tokens with presets) -->
-                    <UFormField
-                      v-if="betaPresets[rule.beta_token]?.length"
-                      :label="t('admin.settings.betaPolicy.quickPresets')"
-                    >
-                      <div class="flex flex-wrap gap-2">
-                        <UButton
-                          v-for="preset in betaPresets[rule.beta_token]"
-                          :key="preset.label"
-                          @click="applyBetaPreset(rule, preset)"
-                          :title="preset.description"
-                          color="neutral"
-                          variant="outline"
-                          size="sm"
-                        >
-                          {{ preset.label }}
-                        </UButton>
-                      </div>
-                    </UFormField>
-
-                    <!-- Model Whitelist -->
-                    <UFormField
-                      :label="t('admin.settings.betaPolicy.modelWhitelist')"
-                      :description="t('admin.settings.betaPolicy.modelWhitelistHint')"
-                      :ui="{ container: 'grid gap-1.5 w-full' }"
-                    >
-                      <div
-                        v-for="(_, index) in rule.model_whitelist || []"
-                        :key="index"
-                        class="flex items-center gap-2"
-                      >
-                        <UInput
-                          v-model="rule.model_whitelist![index]"
-                          type="text"
-                          :placeholder="
-                            t('admin.settings.betaPolicy.modelPatternPlaceholder')
-                          "
-                          size="sm"
-                          class="min-w-0 flex-1 font-mono"
-                        />
-                        <UButton
-                          icon="i-lucide-x"
-                          square
-                          @click="rule.model_whitelist!.splice(index, 1)"
-                          color="error"
-                          variant="ghost"
-                          size="xs"
-                          class="shrink-0"
-                        />
-                      </div>
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <UButton
-                          icon="i-lucide-plus"
-                          @click="
-                            if (!rule.model_whitelist) rule.model_whitelist = [];
-                            rule.model_whitelist.push('');
-                          "
-                          color="neutral"
-                          variant="outline"
-                          size="xs"
-                        >
-                          {{ t("admin.settings.betaPolicy.addModelPattern") }}
-                        </UButton>
-                        <span class="ms-2 text-xs text-dimmed">{{ t("admin.settings.betaPolicy.commonPatterns") }}:</span>
-                        <UButton
-                          v-for="pattern in commonModelPatterns"
-                          :key="pattern"
-                          @click="addQuickPattern(rule, pattern)"
-                          color="neutral"
-                          variant="soft"
-                          size="xs"
-                          class="font-mono"
-                        >
-                          {{ pattern }}
-                        </UButton>
-                      </div>
-                    </UFormField>
-
-                    <!-- Fallback Action (only when model_whitelist is non-empty) -->
-                    <UFormField
-                      v-if="
-                        rule.model_whitelist && rule.model_whitelist.length > 0
-                      "
-                      :label="t('admin.settings.betaPolicy.fallbackAction')"
-                      :description="t('admin.settings.betaPolicy.fallbackActionHint')"
-                    >
-                      <Select
-                        :modelValue="rule.fallback_action || 'pass'"
-                        @update:modelValue="rule.fallback_action = $event as any"
-                        :options="betaPolicyActionOptions"
-                        class="w-full sm:w-56"
-                      />
-                      <div v-if="rule.fallback_action === 'block'" class="mt-2">
-                        <UInput
-                          v-model="rule.fallback_error_message"
-                          type="text"
-                          :placeholder="
-                            t(
-                              'admin.settings.betaPolicy.fallbackErrorMessagePlaceholder',
-                            )
-                          "
-                          class="w-full"
-                        />
-                        <p class="mt-1 text-xs text-dimmed">
-                          {{ t("admin.settings.betaPolicy.errorMessageHint") }}
-                        </p>
-                      </div>
-                    </UFormField>
-                  </template>
-                </SettingRow>
-              </SettingGroup>
-            </SettingPanel>
-            <!-- Save Button -->
-          </SettingsSection>
           <!-- OpenAI Fast/Flex Policy Settings -->
           <SettingsSection
             :title="t('admin.settings.openaiFastPolicy.title')"
@@ -3180,31 +2872,6 @@
             <SettingPanel>
               <SettingGroup flush>
                 <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.codexOverdraftTitle')"
-                  :hint="t('admin.settings.gatewayForwarding.codexOverdraftDescription')"
-                  :on="form.codex_quota_overdraft_enabled">
-                  <template #control>
-                    <Toggle v-model="form.codex_quota_overdraft_enabled" data-testid="codex-quota-overdraft-toggle" />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.codexOverdraftBusinessInjection')"
-                  :on="form.codex_quota_overdraft_business_injection_enabled">
-                  <template #control>
-                    <Toggle
-                      v-model="form.codex_quota_overdraft_business_injection_enabled"
-                      :disabled="!form.codex_quota_overdraft_enabled"
-                      data-testid="codex-quota-overdraft-business-toggle"
-                    />
-                  </template>
-                  <template #status>
-                    <p class="flex items-start gap-1.5 pb-2.5 text-xs text-warning">
-                      <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
-                      <span>{{ t("admin.settings.gatewayForwarding.codexOverdraftBusinessInjectionHint") }}</span>
-                    </p>
-                  </template>
-                </SettingRow>
-                <SettingRow
                   :label="t('admin.settings.gatewayForwarding.codexTicketEnabled')"
                   :hint="t('admin.settings.gatewayForwarding.codexTicketEnabledDesc')"
                   :on="form.openai_codex_ticket_enabled">
@@ -3274,145 +2941,6 @@
                       "
                       class="w-40 font-mono"
                     />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.codexFingerprintSignals')"
-                  :hint="t('admin.settings.gatewayForwarding.codexFingerprintSignalsDesc')"
-                  :on="true"
-                  :in-summary="false"
-                  persistent-summary
-                  :summary="t('common.settingsSummary.itemCount', { count: (codexFingerprintRows).length })">
-                  <template #fields>
-                    <div
-                      v-for="(row, i) in codexFingerprintRows"
-                      :key="`codex-fp-${i}`"
-                      class="flex flex-wrap items-center gap-2 sm:flex-nowrap"
-                    >
-                      <Select
-                        v-model="row.type"
-                        :options="[{ value: 'header_exact', label: t('admin.settings.gatewayForwarding.codexFpTypeHeaderExact') }, { value: 'header_prefix', label: t('admin.settings.gatewayForwarding.codexFpTypeHeaderPrefix') }, { value: 'body_path', label: t('admin.settings.gatewayForwarding.codexFpTypeBodyPath') }]"
-                        class="w-32"
-                      />
-                      <UInput
-                        v-model="row.match"
-                        type="text"
-                        :placeholder="t('admin.settings.gatewayForwarding.codexFpMatchPlaceholder')"
-                        class="min-w-0 flex-1 basis-40 font-mono"
-                      />
-                      <label class="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-toned">
-                        <Toggle v-model="row.required" />
-                        {{ t('admin.settings.gatewayForwarding.codexFpRequired') }}
-                      </label>
-                      <UButton
-                        @click="removeCodexFingerprintRow(i)"
-                        color="error"
-                        variant="soft"
-                        size="sm"
-                        class="shrink-0"
-                      >
-                        {{ t("admin.settings.gatewayForwarding.codexRemoveRow") }}
-                      </UButton>
-                    </div>
-                    <UButton @click="addCodexFingerprintRow" color="neutral" variant="outline" size="sm" class="w-fit">
-                      {{ t("admin.settings.gatewayForwarding.codexAddRow") }}
-                    </UButton>
-                    <p v-if="codexFingerprintNoRequired" class="text-xs text-warning">
-                      {{ t("admin.settings.gatewayForwarding.codexFingerprintNoRequiredWarn") }}
-                    </p>
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.codexAllowAppServer')"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.codexAllowAppServerDesc',
-                        )"
-                  :on="form.codex_cli_only_allow_app_server_clients">
-                  <template #control>
-                    <Toggle v-model="form.codex_cli_only_allow_app_server_clients" />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.codexBlacklist')"
-                  :hint="t('admin.settings.gatewayForwarding.codexBlacklistDesc')"
-                  :on="true"
-                  :in-summary="false"
-                  persistent-summary
-                  :summary="t('common.settingsSummary.itemCount', { count: (codexBlacklistRows).length })">
-                  <template #fields>
-                    <div v-for="(row, i) in codexBlacklistRows" :key="`codex-bl-${i}`" class="flex flex-wrap gap-2 sm:flex-nowrap">
-                      <UInput
-                        v-model="row.originator"
-                        type="text"
-                        :placeholder="
-                          t(
-                            'admin.settings.gatewayForwarding.codexOriginatorPlaceholder',
-                          )
-                        "
-                        class="min-w-0 basis-full font-mono sm:basis-1/3"
-                      />
-                      <UInput
-                        v-model="row.uaContains"
-                        type="text"
-                        :placeholder="
-                          t(
-                            'admin.settings.gatewayForwarding.codexUaContainsPlaceholder',
-                          )
-                        "
-                        class="min-w-0 flex-1 basis-40 font-mono"
-                      />
-                      <UButton @click="removeCodexBlacklistRow(i)" color="error" variant="soft" size="sm" class="shrink-0">
-                        {{ t("admin.settings.gatewayForwarding.codexRemoveRow") }}
-                      </UButton>
-                    </div>
-                    <UButton @click="addCodexBlacklistRow" color="neutral" variant="outline" size="sm" class="w-fit">
-                      {{ t("admin.settings.gatewayForwarding.codexAddRow") }}
-                    </UButton>
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.codexWhitelist')"
-                  :hint="t('admin.settings.gatewayForwarding.codexWhitelistDesc')"
-                  :on="true"
-                  :in-summary="false"
-                  persistent-summary
-                  :summary="t('common.settingsSummary.itemCount', { count: (codexWhitelistRows).length })">
-                  <template #fields>
-                    <div v-for="(row, i) in codexWhitelistRows" :key="`codex-wl-${i}`" class="flex flex-wrap gap-2 sm:flex-nowrap">
-                      <UInput
-                        v-model="row.originator"
-                        type="text"
-                        :placeholder="
-                          t(
-                            'admin.settings.gatewayForwarding.codexOriginatorPlaceholder',
-                          )
-                        "
-                        class="min-w-0 basis-full font-mono sm:basis-1/3"
-                      />
-                      <UInput
-                        v-model="row.uaContains"
-                        type="text"
-                        :placeholder="
-                          t(
-                            'admin.settings.gatewayForwarding.codexUaContainsPlaceholder',
-                          )
-                        "
-                        class="min-w-0 flex-1 basis-40 font-mono"
-                      />
-                      <label
-                        class="flex shrink-0 cursor-pointer items-center gap-2 text-xs text-toned"
-                        :title="t('admin.settings.gatewayForwarding.codexWhitelistSkipFingerprintTooltip')"
-                      >
-                        <Toggle :model-value="row.skipEngineFingerprint ?? false" @update:model-value="row.skipEngineFingerprint = $event" />
-                        {{ t('admin.settings.gatewayForwarding.codexWhitelistSkipFingerprint') }}
-                      </label>
-                      <UButton @click="removeCodexWhitelistRow(i)" color="error" variant="soft" size="sm" class="shrink-0">
-                        {{ t("admin.settings.gatewayForwarding.codexRemoveRow") }}
-                      </UButton>
-                    </div>
-                    <UButton @click="addCodexWhitelistRow" color="neutral" variant="outline" size="sm" class="w-fit">
-                      {{ t("admin.settings.gatewayForwarding.codexAddRow") }}
-                    </UButton>
                   </template>
                 </SettingRow>
               </SettingGroup>
@@ -3710,79 +3238,6 @@
                     </div>
                   </template>
                 </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.openaiExperimentalScheduler.title')"
-                  :hint="t('admin.settings.openaiExperimentalScheduler.description')"
-                  :on="form.openai_advanced_scheduler_enabled">
-                  <template #control>
-                    <Toggle v-model="form.openai_advanced_scheduler_enabled" data-testid="openai-advanced-scheduler-toggle" />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  v-if="form.openai_advanced_scheduler_enabled"
-                  :label="t('admin.settings.openaiExperimentalScheduler.stickyWeightedTitle')"
-                  :hint="t('admin.settings.openaiExperimentalScheduler.stickyWeightedDescription')"
-                  :on="form.openai_advanced_scheduler_sticky_weighted_enabled">
-                  <template #control>
-                    <Toggle v-model="form.openai_advanced_scheduler_sticky_weighted_enabled" />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  v-if="form.openai_advanced_scheduler_enabled"
-                  :label="t('admin.settings.openaiExperimentalScheduler.subscriptionPriorityTitle')"
-                  :hint="t('admin.settings.openaiExperimentalScheduler.subscriptionPriorityDescription')"
-                  :on="form.openai_advanced_scheduler_subscription_priority_enabled">
-                  <template #control>
-                    <Toggle v-model="form.openai_advanced_scheduler_subscription_priority_enabled" />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  v-if="form.openai_advanced_scheduler_enabled"
-                  :label="t('admin.settings.openaiExperimentalScheduler.oauthRateTitle')"
-                  :hint="t('admin.settings.openaiExperimentalScheduler.oauthRateWeightedDescription')"
-                  :on="true"
-                  :in-summary="false">
-                  <template #control>
-                    <div class="relative w-full shrink-0 sm:w-32">
-                      <UInput
-                        id="openai-oauth-scheduling-rate-multiplier"
-                        v-model.number="form.openai_oauth_scheduling_rate_multiplier"
-                        data-testid="openai-oauth-scheduling-rate-multiplier"
-                        min="0"
-                        required
-                        step="0.01"
-                        type="number"
-                        class="w-full"
-                      />
-                      <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-dimmed">x</span>
-                    </div>
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  v-if="form.openai_advanced_scheduler_enabled"
-                  :label="t('admin.settings.openaiExperimentalScheduler.weightsTitle')"
-                  :hint="t('admin.settings.openaiExperimentalScheduler.weightsDescription')"
-                  :on="true"
-                  :in-summary="false"
-                  persistent-summary
-                  :summary="t('common.settingsSummary.itemCount', { count: (openAIAdvancedSchedulerWeightFields).length })">
-                  <template #fields>
-                    <div class="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 xl:grid-cols-5">
-                      <label v-for="field in openAIAdvancedSchedulerWeightFields" :key="field.key" class="grid min-w-0 gap-1">
-                        <span class="truncate text-xs font-medium text-toned" :title="field.label">
-                          {{ field.label }}
-                        </span>
-                        <UInput
-                          v-model="form[field.key]"
-                          inputmode="decimal"
-                          :placeholder="field.placeholder"
-                          type="text"
-                          class="w-full font-mono"
-                        />
-                      </label>
-                    </div>
-                  </template>
-                </SettingRow>
               </SettingGroup>
             </SettingPanel>
           </SettingsSection>
@@ -3859,476 +3314,6 @@
                       :options="[{ value: 'semantic', label: t('admin.settings.gatewayForwarding.openaiTTFTModeSemantic') }, { value: 'visible', label: t('admin.settings.gatewayForwarding.openaiTTFTModeVisible') }]"
                       class="w-40 sm:w-48"
                     />
-                  </template>
-                </SettingRow>
-                <!-- Fingerprint Unification -->
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.fingerprintUnification',
-                        )"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.fingerprintUnificationHint',
-                        )"
-                  :on="form.enable_fingerprint_unification">
-                  <template #control>
-                    <Toggle v-model="form.enable_fingerprint_unification" />
-                  </template>
-                </SettingRow>
-                <!-- Metadata Passthrough -->
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.metadataPassthrough')"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.metadataPassthroughHint',
-                        )"
-                  :on="form.enable_metadata_passthrough">
-                  <template #control>
-                    <Toggle v-model="form.enable_metadata_passthrough" />
-                  </template>
-                </SettingRow>
-                <!-- CCH Signing -->
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.cchSigning')"
-                  :hint="t('admin.settings.gatewayForwarding.cchSigningHint')"
-                  :on="form.enable_cch_signing">
-                  <template #control>
-                    <Toggle v-model="form.enable_cch_signing" />
-                  </template>
-                </SettingRow>
-                <!-- Claude OAuth System Prompt Injection -->
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.claudeOAuthSystemPromptInjection',
-                        )"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.claudeOAuthSystemPromptInjectionHint',
-                        )"
-                  :on="form.enable_claude_oauth_system_prompt_injection">
-                  <template #control>
-                    <Toggle v-model="form.enable_claude_oauth_system_prompt_injection" />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t(
-                        'admin.settings.gatewayForwarding.claudeOAuthSystemPromptBlocks',
-                      )"
-                  :hint="t(
-                        'admin.settings.gatewayForwarding.claudeOAuthSystemPromptBlocksHint',
-                      )"
-                  :on="true"
-                  :in-summary="false"
-                  persistent-summary
-                  :summary="t('common.settingsSummary.itemCount', { count: (claudeOAuthSystemPromptBlocks).length })">
-                  <template #fields>
-                    <div class="space-y-3">
-                      <div
-                        v-for="(block, index) in claudeOAuthSystemPromptBlocks"
-                        :key="block.id"
-                        class="border-t border-default pt-4 first:border-t-0 first:pt-0"
-                      >
-                        <div
-                          :class="[
-                            'flex min-h-10 flex-wrap items-center justify-between gap-3',
-                            block.expanded && 'mb-1',
-                          ]"
-                        >
-                          <div class="min-w-0">
-                            <div class="text-[13px] font-medium leading-5 text-highlighted">
-                              {{ t( "admin.settings.gatewayForwarding.systemBlockTitle", { index: index + 1 }, ) }}
-                            </div>
-                            <div class="mt-0.5 text-xs leading-[18px] text-muted">
-                              {{ getClaudeOAuthPresetLabel(block.preset) }}
-                            </div>
-                          </div>
-                          <div class="flex items-center gap-2">
-                            <UButton
-                              :title="
-                                block.expanded
-                                  ? t(
-                                      'admin.settings.gatewayForwarding.systemBlockHide',
-                                    )
-                                  : t(
-                                      'admin.settings.gatewayForwarding.systemBlockShow',
-                                    )
-                              "
-                              :aria-label="
-                                block.expanded
-                                  ? t(
-                                      'admin.settings.gatewayForwarding.systemBlockHide',
-                                    )
-                                  : t(
-                                      'admin.settings.gatewayForwarding.systemBlockShow',
-                                    )
-                              "
-                              @click="toggleClaudeOAuthSystemPromptBlock(index)"
-                              color="neutral"
-                              variant="outline"
-                              size="sm"
-                            >
-                              <UIcon :name="block.expanded ? 'i-lucide-eye-off' : 'i-lucide-eye'" class="size-3 shrink-0" />
-                            </UButton>
-                            <UButton
-                              icon="i-lucide-arrow-up"
-                              square
-                              :disabled="index === 0"
-                              @click="moveClaudeOAuthSystemPromptBlock(index, -1)"
-                              color="neutral"
-                              variant="outline"
-                              size="sm"
-                            />
-                            <UButton
-                              icon="i-lucide-arrow-down"
-                              square
-                              :disabled="
-                                index === claudeOAuthSystemPromptBlocks.length - 1
-                              "
-                              @click="moveClaudeOAuthSystemPromptBlock(index, 1)"
-                              color="neutral"
-                              variant="outline"
-                              size="sm"
-                            />
-                            <Toggle v-model="block.enabled" />
-                            <UButton
-                              icon="i-lucide-trash-2"
-                              square
-                              @click="removeClaudeOAuthSystemPromptBlock(index)"
-                              color="error"
-                              variant="soft"
-                              size="sm"
-                            />
-                          </div>
-                        </div>
-
-                        <div v-show="block.expanded">
-                          <!-- One Dense line per block field: name, current value inline, control on the
-                               right, the long text under the line. -->
-                          <SettingGroup flush>
-                            <SettingRow
-                              :label="t('admin.settings.gatewayForwarding.systemBlockPreset')"
-                              :summary="getClaudeOAuthPresetLabel(block.preset)"
-                              :on="true"
-                              :in-summary="false"
-                              persistent-summary
-                            >
-                              <template #control>
-                                <Select
-                                  v-model="block.preset"
-                                  :options="claudeOAuthSystemPromptPresetOptions"
-                                  :disabled="saving || loadFailed"
-                                  :aria-label="t('admin.settings.gatewayForwarding.systemBlockPreset')"
-                                  class="w-40"
-                                  @change="(value) => applyClaudeOAuthSystemPromptPreset(index, value)"
-                                />
-                              </template>
-                            </SettingRow>
-                            <SettingRow
-                              :label="t('admin.settings.gatewayForwarding.systemBlockType')"
-                              :summary="getClaudeOAuthBlockTypeLabel(block.type)"
-                              :on="true"
-                              :in-summary="false"
-                              persistent-summary
-                            >
-                              <template #control>
-                                <Select
-                                  v-model="block.type"
-                                  :options="claudeOAuthSystemPromptBlockTypeOptions"
-                                  :disabled="saving || loadFailed"
-                                  :aria-label="t('admin.settings.gatewayForwarding.systemBlockType')"
-                                  class="w-40"
-                                />
-                              </template>
-                            </SettingRow>
-                            <SettingRow
-                              :label="t('admin.settings.gatewayForwarding.systemBlockText')"
-                              :summary="block.text.trim() ? t('common.settingsSummary.configured') : t('common.settingsSummary.notSet')"
-                              :on="true"
-                              :in-summary="false"
-                              persistent-summary
-                            >
-                              <template #fields>
-                                <UTextarea
-                                  v-model="block.text"
-                                  :rows="6"
-                                  :disabled="saving || loadFailed"
-                                  @input="markClaudeOAuthSystemPromptBlockCustom(block)"
-                                  class="w-full font-mono"
-                                />
-                              </template>
-                            </SettingRow>
-                            <SettingRow
-                              :label="t('admin.settings.gatewayForwarding.systemBlockCacheControl')"
-                              :on="block.cacheControlEnabled"
-                              :in-summary="false"
-                            >
-                              <template #control>
-                                <Toggle v-model="block.cacheControlEnabled" />
-                              </template>
-                            </SettingRow>
-                            <SettingRow
-                              v-if="block.cacheControlEnabled"
-                              :label="t('admin.settings.gatewayForwarding.systemBlockCacheTTL')"
-                              :on="true"
-                              :in-summary="false"
-                            >
-                              <template #control>
-                                <Select
-                                  v-model="block.cacheControlTTL"
-                                  :options="claudeOAuthSystemPromptCacheTTLOptions"
-                                  :disabled="saving || loadFailed"
-                                  :aria-label="t('admin.settings.gatewayForwarding.systemBlockCacheTTL')"
-                                  class="w-32"
-                                />
-                              </template>
-                            </SettingRow>
-                          </SettingGroup>
-                        </div>
-                      </div>
-                    </div>
-                    <div class="mt-3 flex flex-wrap gap-2">
-                      <UButton
-                        icon="i-lucide-plus"
-                        @click="addClaudeOAuthSystemPromptBlock"
-                        color="neutral"
-                        variant="outline"
-                        size="sm"
-                      >
-                        {{ t("admin.settings.gatewayForwarding.addSystemBlock") }}
-                      </UButton>
-                      <UButton
-                        icon="i-lucide-refresh-cw"
-                        @click="resetClaudeOAuthSystemPromptBlocks"
-                        color="neutral"
-                        variant="outline"
-                        size="sm"
-                      >
-                        {{ t("admin.settings.gatewayForwarding.resetSystemBlocks") }}
-                      </UButton>
-                    </div>
-                  </template>
-                </SettingRow>
-                <!-- Anthropic Cache TTL 1h Injection -->
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.anthropicCacheTTL1hInjection',
-                        )"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.anthropicCacheTTL1hInjectionHint',
-                        )"
-                  :on="form.enable_anthropic_cache_ttl_1h_injection">
-                  <template #control>
-                    <Toggle v-model="form.enable_anthropic_cache_ttl_1h_injection" />
-                  </template>
-                </SettingRow>
-                <!-- 预扣费系统运行时开关：两套互相独立的提前占钱机制，默认都关 -->
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.balancePreauthorizationEnabled',
-                        )"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.balancePreauthorizationEnabledHint',
-                        )"
-                  :on="form.billing_balance_preauthorization_enabled">
-                  <template #control>
-                    <Toggle v-model="form.billing_balance_preauthorization_enabled" />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.inflightReservationEnabled',
-                        )"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.inflightReservationEnabledHint',
-                        )"
-                  :on="form.billing_inflight_reservation_enabled">
-                  <template #control>
-                    <Toggle v-model="form.billing_inflight_reservation_enabled" />
-                  </template>
-                </SettingRow>
-                <!-- 0 输出客户端撤单全局默认策略与高频撤单守卫 -->
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelDefaultPolicy')"
-                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelDefaultPolicyHint')"
-                  :on="true"
-                  :in-summary="false">
-                  <template #control>
-                    <div
-                      class="w-full max-w-xs"
-                      data-testid="zero-output-default-policy-select"
-                    >
-                      <Select
-                        :model-value="form.zero_output_client_cancel_default_policy"
-                        :options="zeroOutputDefaultPolicyOptions"
-                        :searchable="false"
-                        @update:model-value="form.zero_output_client_cancel_default_policy = normalizeZeroOutputEffectivePolicy($event)"
-                      />
-                    </div>
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardEnabled')"
-                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardEnabledHint')"
-                  :on="form.zero_output_cancel_guard_enabled">
-                  <template #control>
-                    <Toggle
-                      v-model="form.zero_output_cancel_guard_enabled"
-                      data-testid="zero-output-cancel-guard-enabled"
-                    />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardHourlyThreshold')"
-                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardHourlyThresholdHint')"
-                  :on="form.zero_output_cancel_guard_enabled"
-                  :in-summary="false">
-                  <template #control>
-                    <UInput
-                      v-model.number="form.zero_output_cancel_guard_hourly_threshold"
-                      type="number"
-                      min="1"
-                      max="100000"
-                      step="1"
-                      data-testid="zero-output-cancel-guard-hourly-threshold"
-                      class="max-w-xs tabular-nums"
-                    />
-                  </template>
-                </SettingRow>
-                <SettingRow
-                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardRatioThreshold')"
-                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardRatioThresholdHint')"
-                  :on="form.zero_output_cancel_guard_enabled"
-                  :in-summary="false">
-                  <template #control>
-                    <div class="flex max-w-xs items-center gap-2">
-                      <UInput
-                        v-model.number="form.zero_output_cancel_guard_ratio_threshold"
-                        type="number"
-                        min="0.05"
-                        max="1"
-                        step="0.05"
-                        data-testid="zero-output-cancel-guard-ratio-threshold"
-                        class="min-w-0 flex-1 tabular-nums"
-                      />
-                      <span
-                        data-testid="zero-output-cancel-guard-ratio-percent"
-                        class="shrink-0 rounded-lg border border-default bg-elevated px-2 py-1 font-mono text-xs font-semibold tabular-nums text-highlighted"
-                      >
-                        {{ Math.round(Math.min(1, Math.max(0, Number(form.zero_output_cancel_guard_ratio_threshold) || 0)) * 100) }}%
-                      </span>
-                    </div>
-                  </template>
-                </SettingRow>
-                <!-- messages cache_control 改写 -->
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.rewriteMessageCacheControl',
-                        )"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.rewriteMessageCacheControlHint',
-                        )"
-                  :on="form.rewrite_message_cache_control">
-                  <template #control>
-                    <Toggle v-model="form.rewrite_message_cache_control" />
-                  </template>
-                </SettingRow>
-                <!-- 客户端 dateline 归一化（仅 Anthropic OAuth/SetupToken） -->
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.clientDatelineNormalization',
-                        )"
-                  :hint="t(
-                          'admin.settings.gatewayForwarding.clientDatelineNormalizationHint',
-                        )"
-                  :on="form.enable_client_dateline_normalization">
-                  <template #control>
-                    <Toggle v-model="form.enable_client_dateline_normalization" />
-                  </template>
-                </SettingRow>
-                <!-- Antigravity UA 版本 -->
-                <SettingRow
-                  :label="t(
-                        'admin.settings.gatewayForwarding.antigravityUserAgentVersion',
-                      )"
-                  :hint="t(
-                        'admin.settings.gatewayForwarding.antigravityUserAgentVersionHint',
-                      )"
-                  :on="true"
-                  :in-summary="false">
-                  <template #control>
-                    <UInput
-                      v-model="form.antigravity_user_agent_version"
-                      type="text"
-                      :placeholder="
-                        t(
-                          'admin.settings.gatewayForwarding.antigravityUserAgentVersionPlaceholder',
-                        )
-                      "
-                      class="max-w-xs font-mono"
-                    />
-                  </template>
-                </SettingRow>
-                <!-- OpenAI Codex UA -->
-                <SettingRow
-                  wide-control
-                  :label="t(
-                        'admin.settings.gatewayForwarding.openaiCodexUserAgent',
-                      )"
-                  :hint="t(
-                        'admin.settings.gatewayForwarding.openaiCodexUserAgentHint',
-                      )"
-                  :on="true"
-                  :in-summary="false">
-                  <template #control>
-                    <UInput
-                      v-model="form.openai_codex_user_agent"
-                      type="text"
-                      :placeholder="
-                        t(
-                          'admin.settings.gatewayForwarding.openaiCodexUserAgentPlaceholder',
-                        )
-                      "
-                      class="w-full font-mono"
-                    />
-                  </template>
-                </SettingRow>
-                <!-- Codex 客户端版本号 -->
-                <SettingRow
-                  wide-control
-                  :label="t(
-                        'admin.settings.gatewayForwarding.openaiCodexClientVersion',
-                      )"
-                  :hint="t(
-                        'admin.settings.gatewayForwarding.openaiCodexClientVersionHint',
-                      )"
-                  :on="true"
-                  :in-summary="false">
-                  <template #control>
-                    <UInput
-                      v-model="form.openai_codex_client_version"
-                      type="text"
-                      :placeholder="
-                        t(
-                          'admin.settings.gatewayForwarding.openaiCodexClientVersionPlaceholder',
-                        )
-                      "
-                      class="w-full font-mono"
-                    />
-                  </template>
-                </SettingRow>
-                <!-- Codex 版本号自动同步 -->
-                <SettingRow
-                  :label="t(
-                          'admin.settings.gatewayForwarding.openaiCodexVersionAutoSync',
-                        )"
-                  :on="form.openai_codex_version_auto_sync_enabled">
-                  <template #hint>
-                    <span class="block">
-                      {{ t( "admin.settings.gatewayForwarding.openaiCodexVersionAutoSyncHint", ) }}
-                    </span>
-                    <span v-if="codexSyncedVersionLabel" class="block mt-1">
-                      {{ codexSyncedVersionLabel }}
-                    </span>
-                  </template>
-                  <template #control>
-                    <Toggle v-model="form.openai_codex_version_auto_sync_enabled" />
                   </template>
                 </SettingRow>
               </SettingGroup>
@@ -4667,6 +3652,1090 @@
             </SettingGroup>
           </SettingPanel>
         </SettingsSection>
+
+          <!-- 高级工程参数 / 风险区（默认收起，防误点炸站） -->
+          <AdvancedEngineeringPanel
+            id="settings-gateway-advanced-engineering"
+            v-model:open="gatewayAdvancedEngineeringOpen"
+            :title="t('admin.settings.advancedEngineering.gatewayTitle')"
+            :description="t('admin.settings.advancedEngineering.gatewayDescription')"
+            :warning="t('admin.settings.advancedEngineering.warning')"
+            :badge="t('admin.settings.advancedEngineering.gatewayBadge')"
+            toggle-test-id="gateway-advanced-engineering-toggle"
+            content-test-id="gateway-advanced-engineering-content"
+          >
+            <!-- 生产红线与计费保护 -->
+            <SettingsSection
+              id="settings-gateway-redline-billing"
+              :title="t('admin.settings.advancedEngineering.redlineBillingTitle')"
+              :description="t('admin.settings.advancedEngineering.redlineBillingDescription')"
+            >
+              <SettingPanel>
+                <SettingGroup flush>
+                <!-- 预扣费系统运行时开关：两套互相独立的提前占钱机制，默认都关 -->
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.balancePreauthorizationEnabled',
+                        )"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.balancePreauthorizationEnabledHint',
+                        )"
+                  :on="form.billing_balance_preauthorization_enabled">
+                  <template #control>
+                    <Toggle v-model="form.billing_balance_preauthorization_enabled" />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.inflightReservationEnabled',
+                        )"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.inflightReservationEnabledHint',
+                        )"
+                  :on="form.billing_inflight_reservation_enabled">
+                  <template #control>
+                    <Toggle v-model="form.billing_inflight_reservation_enabled" />
+                  </template>
+                </SettingRow>
+                <!-- 0 输出客户端撤单全局默认策略与高频撤单守卫 -->
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelDefaultPolicy')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelDefaultPolicyHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <div
+                      class="w-full max-w-xs"
+                      data-testid="zero-output-default-policy-select"
+                    >
+                      <Select
+                        :model-value="form.zero_output_client_cancel_default_policy"
+                        :options="zeroOutputDefaultPolicyOptions"
+                        :searchable="false"
+                        @update:model-value="form.zero_output_client_cancel_default_policy = normalizeZeroOutputEffectivePolicy($event)"
+                      />
+                    </div>
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardEnabled')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardEnabledHint')"
+                  :on="form.zero_output_cancel_guard_enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="form.zero_output_cancel_guard_enabled"
+                      data-testid="zero-output-cancel-guard-enabled"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardHourlyThreshold')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardHourlyThresholdHint')"
+                  :on="form.zero_output_cancel_guard_enabled"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model.number="form.zero_output_cancel_guard_hourly_threshold"
+                      type="number"
+                      min="1"
+                      max="100000"
+                      step="1"
+                      data-testid="zero-output-cancel-guard-hourly-threshold"
+                      class="max-w-xs tabular-nums"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardRatioThreshold')"
+                  :hint="t('admin.settings.gatewayForwarding.zeroOutputCancelGuardRatioThresholdHint')"
+                  :on="form.zero_output_cancel_guard_enabled"
+                  :in-summary="false">
+                  <template #control>
+                    <div class="flex max-w-xs items-center gap-2">
+                      <UInput
+                        v-model.number="form.zero_output_cancel_guard_ratio_threshold"
+                        type="number"
+                        min="0.05"
+                        max="1"
+                        step="0.05"
+                        data-testid="zero-output-cancel-guard-ratio-threshold"
+                        class="min-w-0 flex-1 tabular-nums"
+                      />
+                      <span
+                        data-testid="zero-output-cancel-guard-ratio-percent"
+                        class="shrink-0 rounded-lg border border-default bg-elevated px-2 py-1 font-mono text-xs font-semibold tabular-nums text-highlighted"
+                      >
+                        {{ Math.round(Math.min(1, Math.max(0, Number(form.zero_output_cancel_guard_ratio_threshold) || 0)) * 100) }}%
+                      </span>
+                    </div>
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.codexOverdraftTitle')"
+                  :hint="t('admin.settings.gatewayForwarding.codexOverdraftDescription')"
+                  :on="form.codex_quota_overdraft_enabled">
+                  <template #control>
+                    <Toggle v-model="form.codex_quota_overdraft_enabled" data-testid="codex-quota-overdraft-toggle" />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.codexOverdraftBusinessInjection')"
+                  :on="form.codex_quota_overdraft_business_injection_enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="form.codex_quota_overdraft_business_injection_enabled"
+                      :disabled="!form.codex_quota_overdraft_enabled"
+                      data-testid="codex-quota-overdraft-business-toggle"
+                    />
+                  </template>
+                  <template #status>
+                    <p class="flex items-start gap-1.5 pb-2.5 text-xs text-warning">
+                      <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
+                      <span>{{ t("admin.settings.gatewayForwarding.codexOverdraftBusinessInjectionHint") }}</span>
+                    </p>
+                  </template>
+                </SettingRow>
+                </SettingGroup>
+              </SettingPanel>
+            </SettingsSection>
+
+            <!-- OpenAI 实验调度策略与 10 维微观权重 -->
+            <SettingsSection
+              id="settings-gateway-experimental-scheduler"
+              :title="t('admin.settings.advancedEngineering.experimentalSchedulerTitle')"
+              :description="t('admin.settings.advancedEngineering.experimentalSchedulerDescription')"
+            >
+              <SettingPanel>
+                <SettingGroup flush>
+                <SettingRow
+                  :label="t('admin.settings.openaiExperimentalScheduler.title')"
+                  :hint="t('admin.settings.openaiExperimentalScheduler.description')"
+                  :on="form.openai_advanced_scheduler_enabled">
+                  <template #control>
+                    <Toggle v-model="form.openai_advanced_scheduler_enabled" data-testid="openai-advanced-scheduler-toggle" />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.openai_advanced_scheduler_enabled"
+                  :label="t('admin.settings.openaiExperimentalScheduler.stickyWeightedTitle')"
+                  :hint="t('admin.settings.openaiExperimentalScheduler.stickyWeightedDescription')"
+                  :on="form.openai_advanced_scheduler_sticky_weighted_enabled">
+                  <template #control>
+                    <Toggle v-model="form.openai_advanced_scheduler_sticky_weighted_enabled" />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.openai_advanced_scheduler_enabled"
+                  :label="t('admin.settings.openaiExperimentalScheduler.subscriptionPriorityTitle')"
+                  :hint="t('admin.settings.openaiExperimentalScheduler.subscriptionPriorityDescription')"
+                  :on="form.openai_advanced_scheduler_subscription_priority_enabled">
+                  <template #control>
+                    <Toggle v-model="form.openai_advanced_scheduler_subscription_priority_enabled" />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.openai_advanced_scheduler_enabled"
+                  :label="t('admin.settings.openaiExperimentalScheduler.oauthRateTitle')"
+                  :hint="t('admin.settings.openaiExperimentalScheduler.oauthRateWeightedDescription')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <div class="relative w-full shrink-0 sm:w-32">
+                      <UInput
+                        id="openai-oauth-scheduling-rate-multiplier"
+                        v-model.number="form.openai_oauth_scheduling_rate_multiplier"
+                        data-testid="openai-oauth-scheduling-rate-multiplier"
+                        min="0"
+                        required
+                        step="0.01"
+                        type="number"
+                        class="w-full"
+                      />
+                      <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-dimmed">x</span>
+                    </div>
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.openai_advanced_scheduler_enabled"
+                  :label="t('admin.settings.openaiExperimentalScheduler.weightsTitle')"
+                  :hint="t('admin.settings.openaiExperimentalScheduler.weightsDescription')"
+                  :on="true"
+                  :in-summary="false"
+                  persistent-summary
+                  :summary="t('common.settingsSummary.itemCount', { count: (openAIAdvancedSchedulerWeightFields).length })">
+                  <template #fields>
+                    <div class="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 xl:grid-cols-5">
+                      <label v-for="field in openAIAdvancedSchedulerWeightFields" :key="field.key" class="grid min-w-0 gap-1">
+                        <span class="truncate text-xs font-medium text-toned" :title="field.label">
+                          {{ field.label }}
+                        </span>
+                        <UInput
+                          v-model="form[field.key]"
+                          inputmode="decimal"
+                          :placeholder="field.placeholder"
+                          type="text"
+                          class="w-full font-mono"
+                        />
+                      </label>
+                    </div>
+                  </template>
+                </SettingRow>
+                </SettingGroup>
+              </SettingPanel>
+            </SettingsSection>
+
+            <!-- 底层协议指纹、Header 与 Prompt 注入 -->
+            <SettingsSection
+              id="settings-gateway-protocol-fingerprint"
+              :title="t('admin.settings.advancedEngineering.protocolFingerprintTitle')"
+              :description="t('admin.settings.advancedEngineering.protocolFingerprintDescription')"
+            >
+              <SettingPanel>
+                <SettingGroup flush>
+                <!-- Fingerprint Unification -->
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.fingerprintUnification',
+                        )"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.fingerprintUnificationHint',
+                        )"
+                  :on="form.enable_fingerprint_unification">
+                  <template #control>
+                    <Toggle v-model="form.enable_fingerprint_unification" />
+                  </template>
+                </SettingRow>
+                <!-- Metadata Passthrough -->
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.metadataPassthrough')"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.metadataPassthroughHint',
+                        )"
+                  :on="form.enable_metadata_passthrough">
+                  <template #control>
+                    <Toggle v-model="form.enable_metadata_passthrough" />
+                  </template>
+                </SettingRow>
+                <!-- CCH Signing -->
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.cchSigning')"
+                  :hint="t('admin.settings.gatewayForwarding.cchSigningHint')"
+                  :on="form.enable_cch_signing">
+                  <template #control>
+                    <Toggle v-model="form.enable_cch_signing" />
+                  </template>
+                </SettingRow>
+                <!-- Claude OAuth System Prompt Injection -->
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.claudeOAuthSystemPromptInjection',
+                        )"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.claudeOAuthSystemPromptInjectionHint',
+                        )"
+                  :on="form.enable_claude_oauth_system_prompt_injection">
+                  <template #control>
+                    <Toggle v-model="form.enable_claude_oauth_system_prompt_injection" />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t(
+                        'admin.settings.gatewayForwarding.claudeOAuthSystemPromptBlocks',
+                      )"
+                  :hint="t(
+                        'admin.settings.gatewayForwarding.claudeOAuthSystemPromptBlocksHint',
+                      )"
+                  :on="true"
+                  :in-summary="false"
+                  persistent-summary
+                  :summary="t('common.settingsSummary.itemCount', { count: (claudeOAuthSystemPromptBlocks).length })">
+                  <template #fields>
+                    <div class="space-y-3">
+                      <div
+                        v-for="(block, index) in claudeOAuthSystemPromptBlocks"
+                        :key="block.id"
+                        class="border-t border-default pt-4 first:border-t-0 first:pt-0"
+                      >
+                        <div
+                          :class="[
+                            'flex min-h-10 flex-wrap items-center justify-between gap-3',
+                            block.expanded && 'mb-1',
+                          ]"
+                        >
+                          <div class="min-w-0">
+                            <div class="text-[13px] font-medium leading-5 text-highlighted">
+                              {{ t( "admin.settings.gatewayForwarding.systemBlockTitle", { index: index + 1 }, ) }}
+                            </div>
+                            <div class="mt-0.5 text-xs leading-[18px] text-muted">
+                              {{ getClaudeOAuthPresetLabel(block.preset) }}
+                            </div>
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <UButton
+                              :title="
+                                block.expanded
+                                  ? t(
+                                      'admin.settings.gatewayForwarding.systemBlockHide',
+                                    )
+                                  : t(
+                                      'admin.settings.gatewayForwarding.systemBlockShow',
+                                    )
+                              "
+                              :aria-label="
+                                block.expanded
+                                  ? t(
+                                      'admin.settings.gatewayForwarding.systemBlockHide',
+                                    )
+                                  : t(
+                                      'admin.settings.gatewayForwarding.systemBlockShow',
+                                    )
+                              "
+                              @click="toggleClaudeOAuthSystemPromptBlock(index)"
+                              color="neutral"
+                              variant="outline"
+                              size="sm"
+                            >
+                              <UIcon :name="block.expanded ? 'i-lucide-eye-off' : 'i-lucide-eye'" class="size-3 shrink-0" />
+                            </UButton>
+                            <UButton
+                              icon="i-lucide-arrow-up"
+                              square
+                              :disabled="index === 0"
+                              @click="moveClaudeOAuthSystemPromptBlock(index, -1)"
+                              color="neutral"
+                              variant="outline"
+                              size="sm"
+                            />
+                            <UButton
+                              icon="i-lucide-arrow-down"
+                              square
+                              :disabled="
+                                index === claudeOAuthSystemPromptBlocks.length - 1
+                              "
+                              @click="moveClaudeOAuthSystemPromptBlock(index, 1)"
+                              color="neutral"
+                              variant="outline"
+                              size="sm"
+                            />
+                            <Toggle v-model="block.enabled" />
+                            <UButton
+                              icon="i-lucide-trash-2"
+                              square
+                              @click="removeClaudeOAuthSystemPromptBlock(index)"
+                              color="error"
+                              variant="soft"
+                              size="sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div v-show="block.expanded">
+                          <!-- One Dense line per block field: name, current value inline, control on the
+                               right, the long text under the line. -->
+                          <SettingGroup flush>
+                            <SettingRow
+                              :label="t('admin.settings.gatewayForwarding.systemBlockPreset')"
+                              :summary="getClaudeOAuthPresetLabel(block.preset)"
+                              :on="true"
+                              :in-summary="false"
+                              persistent-summary
+                            >
+                              <template #control>
+                                <Select
+                                  v-model="block.preset"
+                                  :options="claudeOAuthSystemPromptPresetOptions"
+                                  :disabled="saving || loadFailed"
+                                  :aria-label="t('admin.settings.gatewayForwarding.systemBlockPreset')"
+                                  class="w-40"
+                                  @change="(value) => applyClaudeOAuthSystemPromptPreset(index, value)"
+                                />
+                              </template>
+                            </SettingRow>
+                            <SettingRow
+                              :label="t('admin.settings.gatewayForwarding.systemBlockType')"
+                              :summary="getClaudeOAuthBlockTypeLabel(block.type)"
+                              :on="true"
+                              :in-summary="false"
+                              persistent-summary
+                            >
+                              <template #control>
+                                <Select
+                                  v-model="block.type"
+                                  :options="claudeOAuthSystemPromptBlockTypeOptions"
+                                  :disabled="saving || loadFailed"
+                                  :aria-label="t('admin.settings.gatewayForwarding.systemBlockType')"
+                                  class="w-40"
+                                />
+                              </template>
+                            </SettingRow>
+                            <SettingRow
+                              :label="t('admin.settings.gatewayForwarding.systemBlockText')"
+                              :summary="block.text.trim() ? t('common.settingsSummary.configured') : t('common.settingsSummary.notSet')"
+                              :on="true"
+                              :in-summary="false"
+                              persistent-summary
+                            >
+                              <template #fields>
+                                <UTextarea
+                                  v-model="block.text"
+                                  :rows="6"
+                                  :disabled="saving || loadFailed"
+                                  @input="markClaudeOAuthSystemPromptBlockCustom(block)"
+                                  class="w-full font-mono"
+                                />
+                              </template>
+                            </SettingRow>
+                            <SettingRow
+                              :label="t('admin.settings.gatewayForwarding.systemBlockCacheControl')"
+                              :on="block.cacheControlEnabled"
+                              :in-summary="false"
+                            >
+                              <template #control>
+                                <Toggle v-model="block.cacheControlEnabled" />
+                              </template>
+                            </SettingRow>
+                            <SettingRow
+                              v-if="block.cacheControlEnabled"
+                              :label="t('admin.settings.gatewayForwarding.systemBlockCacheTTL')"
+                              :on="true"
+                              :in-summary="false"
+                            >
+                              <template #control>
+                                <Select
+                                  v-model="block.cacheControlTTL"
+                                  :options="claudeOAuthSystemPromptCacheTTLOptions"
+                                  :disabled="saving || loadFailed"
+                                  :aria-label="t('admin.settings.gatewayForwarding.systemBlockCacheTTL')"
+                                  class="w-32"
+                                />
+                              </template>
+                            </SettingRow>
+                          </SettingGroup>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="mt-3 flex flex-wrap gap-2">
+                      <UButton
+                        icon="i-lucide-plus"
+                        @click="addClaudeOAuthSystemPromptBlock"
+                        color="neutral"
+                        variant="outline"
+                        size="sm"
+                      >
+                        {{ t("admin.settings.gatewayForwarding.addSystemBlock") }}
+                      </UButton>
+                      <UButton
+                        icon="i-lucide-refresh-cw"
+                        @click="resetClaudeOAuthSystemPromptBlocks"
+                        color="neutral"
+                        variant="outline"
+                        size="sm"
+                      >
+                        {{ t("admin.settings.gatewayForwarding.resetSystemBlocks") }}
+                      </UButton>
+                    </div>
+                  </template>
+                </SettingRow>
+                <!-- Anthropic Cache TTL 1h Injection -->
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.anthropicCacheTTL1hInjection',
+                        )"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.anthropicCacheTTL1hInjectionHint',
+                        )"
+                  :on="form.enable_anthropic_cache_ttl_1h_injection">
+                  <template #control>
+                    <Toggle v-model="form.enable_anthropic_cache_ttl_1h_injection" />
+                  </template>
+                </SettingRow>
+                <!-- messages cache_control 改写 -->
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.rewriteMessageCacheControl',
+                        )"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.rewriteMessageCacheControlHint',
+                        )"
+                  :on="form.rewrite_message_cache_control">
+                  <template #control>
+                    <Toggle v-model="form.rewrite_message_cache_control" />
+                  </template>
+                </SettingRow>
+                <!-- 客户端 dateline 归一化（仅 Anthropic OAuth/SetupToken） -->
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.clientDatelineNormalization',
+                        )"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.clientDatelineNormalizationHint',
+                        )"
+                  :on="form.enable_client_dateline_normalization">
+                  <template #control>
+                    <Toggle v-model="form.enable_client_dateline_normalization" />
+                  </template>
+                </SettingRow>
+                <!-- Antigravity UA 版本 -->
+                <SettingRow
+                  :label="t(
+                        'admin.settings.gatewayForwarding.antigravityUserAgentVersion',
+                      )"
+                  :hint="t(
+                        'admin.settings.gatewayForwarding.antigravityUserAgentVersionHint',
+                      )"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model="form.antigravity_user_agent_version"
+                      type="text"
+                      :placeholder="
+                        t(
+                          'admin.settings.gatewayForwarding.antigravityUserAgentVersionPlaceholder',
+                        )
+                      "
+                      class="max-w-xs font-mono"
+                    />
+                  </template>
+                </SettingRow>
+                <!-- OpenAI Codex UA -->
+                <SettingRow
+                  wide-control
+                  :label="t(
+                        'admin.settings.gatewayForwarding.openaiCodexUserAgent',
+                      )"
+                  :hint="t(
+                        'admin.settings.gatewayForwarding.openaiCodexUserAgentHint',
+                      )"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model="form.openai_codex_user_agent"
+                      type="text"
+                      :placeholder="
+                        t(
+                          'admin.settings.gatewayForwarding.openaiCodexUserAgentPlaceholder',
+                        )
+                      "
+                      class="w-full font-mono"
+                    />
+                  </template>
+                </SettingRow>
+                <!-- Codex 客户端版本号 -->
+                <SettingRow
+                  wide-control
+                  :label="t(
+                        'admin.settings.gatewayForwarding.openaiCodexClientVersion',
+                      )"
+                  :hint="t(
+                        'admin.settings.gatewayForwarding.openaiCodexClientVersionHint',
+                      )"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      v-model="form.openai_codex_client_version"
+                      type="text"
+                      :placeholder="
+                        t(
+                          'admin.settings.gatewayForwarding.openaiCodexClientVersionPlaceholder',
+                        )
+                      "
+                      class="w-full font-mono"
+                    />
+                  </template>
+                </SettingRow>
+                <!-- Codex 版本号自动同步 -->
+                <SettingRow
+                  :label="t(
+                          'admin.settings.gatewayForwarding.openaiCodexVersionAutoSync',
+                        )"
+                  :on="form.openai_codex_version_auto_sync_enabled">
+                  <template #hint>
+                    <span class="block">
+                      {{ t( "admin.settings.gatewayForwarding.openaiCodexVersionAutoSyncHint", ) }}
+                    </span>
+                    <span v-if="codexSyncedVersionLabel" class="block mt-1">
+                      {{ codexSyncedVersionLabel }}
+                    </span>
+                  </template>
+                  <template #control>
+                    <Toggle v-model="form.openai_codex_version_auto_sync_enabled" />
+                  </template>
+                </SettingRow>
+                </SettingGroup>
+                <SettingGroup
+                  :title="t('admin.settings.gatewayForwarding.codexClientRestrictionTitle')"
+                  :description="t('admin.settings.gatewayForwarding.codexHardeningDesc')"
+                >
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.codexFingerprintSignals')"
+                  :hint="t('admin.settings.gatewayForwarding.codexFingerprintSignalsDesc')"
+                  :on="true"
+                  :in-summary="false"
+                  persistent-summary
+                  :summary="t('common.settingsSummary.itemCount', { count: (codexFingerprintRows).length })">
+                  <template #fields>
+                    <div
+                      v-for="(row, i) in codexFingerprintRows"
+                      :key="`codex-fp-${i}`"
+                      class="flex flex-wrap items-center gap-2 sm:flex-nowrap"
+                    >
+                      <Select
+                        v-model="row.type"
+                        :options="[{ value: 'header_exact', label: t('admin.settings.gatewayForwarding.codexFpTypeHeaderExact') }, { value: 'header_prefix', label: t('admin.settings.gatewayForwarding.codexFpTypeHeaderPrefix') }, { value: 'body_path', label: t('admin.settings.gatewayForwarding.codexFpTypeBodyPath') }]"
+                        class="w-32"
+                      />
+                      <UInput
+                        v-model="row.match"
+                        type="text"
+                        :placeholder="t('admin.settings.gatewayForwarding.codexFpMatchPlaceholder')"
+                        class="min-w-0 flex-1 basis-40 font-mono"
+                      />
+                      <label class="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-toned">
+                        <Toggle v-model="row.required" />
+                        {{ t('admin.settings.gatewayForwarding.codexFpRequired') }}
+                      </label>
+                      <UButton
+                        @click="removeCodexFingerprintRow(i)"
+                        color="error"
+                        variant="soft"
+                        size="sm"
+                        class="shrink-0"
+                      >
+                        {{ t("admin.settings.gatewayForwarding.codexRemoveRow") }}
+                      </UButton>
+                    </div>
+                    <UButton @click="addCodexFingerprintRow" color="neutral" variant="outline" size="sm" class="w-fit">
+                      {{ t("admin.settings.gatewayForwarding.codexAddRow") }}
+                    </UButton>
+                    <p v-if="codexFingerprintNoRequired" class="text-xs text-warning">
+                      {{ t("admin.settings.gatewayForwarding.codexFingerprintNoRequiredWarn") }}
+                    </p>
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.codexAllowAppServer')"
+                  :hint="t(
+                          'admin.settings.gatewayForwarding.codexAllowAppServerDesc',
+                        )"
+                  :on="form.codex_cli_only_allow_app_server_clients">
+                  <template #control>
+                    <Toggle v-model="form.codex_cli_only_allow_app_server_clients" />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.codexBlacklist')"
+                  :hint="t('admin.settings.gatewayForwarding.codexBlacklistDesc')"
+                  :on="true"
+                  :in-summary="false"
+                  persistent-summary
+                  :summary="t('common.settingsSummary.itemCount', { count: (codexBlacklistRows).length })">
+                  <template #fields>
+                    <div v-for="(row, i) in codexBlacklistRows" :key="`codex-bl-${i}`" class="flex flex-wrap gap-2 sm:flex-nowrap">
+                      <UInput
+                        v-model="row.originator"
+                        type="text"
+                        :placeholder="
+                          t(
+                            'admin.settings.gatewayForwarding.codexOriginatorPlaceholder',
+                          )
+                        "
+                        class="min-w-0 basis-full font-mono sm:basis-1/3"
+                      />
+                      <UInput
+                        v-model="row.uaContains"
+                        type="text"
+                        :placeholder="
+                          t(
+                            'admin.settings.gatewayForwarding.codexUaContainsPlaceholder',
+                          )
+                        "
+                        class="min-w-0 flex-1 basis-40 font-mono"
+                      />
+                      <UButton @click="removeCodexBlacklistRow(i)" color="error" variant="soft" size="sm" class="shrink-0">
+                        {{ t("admin.settings.gatewayForwarding.codexRemoveRow") }}
+                      </UButton>
+                    </div>
+                    <UButton @click="addCodexBlacklistRow" color="neutral" variant="outline" size="sm" class="w-fit">
+                      {{ t("admin.settings.gatewayForwarding.codexAddRow") }}
+                    </UButton>
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.gatewayForwarding.codexWhitelist')"
+                  :hint="t('admin.settings.gatewayForwarding.codexWhitelistDesc')"
+                  :on="true"
+                  :in-summary="false"
+                  persistent-summary
+                  :summary="t('common.settingsSummary.itemCount', { count: (codexWhitelistRows).length })">
+                  <template #fields>
+                    <div v-for="(row, i) in codexWhitelistRows" :key="`codex-wl-${i}`" class="flex flex-wrap gap-2 sm:flex-nowrap">
+                      <UInput
+                        v-model="row.originator"
+                        type="text"
+                        :placeholder="
+                          t(
+                            'admin.settings.gatewayForwarding.codexOriginatorPlaceholder',
+                          )
+                        "
+                        class="min-w-0 basis-full font-mono sm:basis-1/3"
+                      />
+                      <UInput
+                        v-model="row.uaContains"
+                        type="text"
+                        :placeholder="
+                          t(
+                            'admin.settings.gatewayForwarding.codexUaContainsPlaceholder',
+                          )
+                        "
+                        class="min-w-0 flex-1 basis-40 font-mono"
+                      />
+                      <label
+                        class="flex shrink-0 cursor-pointer items-center gap-2 text-xs text-toned"
+                        :title="t('admin.settings.gatewayForwarding.codexWhitelistSkipFingerprintTooltip')"
+                      >
+                        <Toggle :model-value="row.skipEngineFingerprint ?? false" @update:model-value="row.skipEngineFingerprint = $event" />
+                        {{ t('admin.settings.gatewayForwarding.codexWhitelistSkipFingerprint') }}
+                      </label>
+                      <UButton @click="removeCodexWhitelistRow(i)" color="error" variant="soft" size="sm" class="shrink-0">
+                        {{ t("admin.settings.gatewayForwarding.codexRemoveRow") }}
+                      </UButton>
+                    </div>
+                    <UButton @click="addCodexWhitelistRow" color="neutral" variant="outline" size="sm" class="w-fit">
+                      {{ t("admin.settings.gatewayForwarding.codexAddRow") }}
+                    </UButton>
+                  </template>
+                </SettingRow>
+                </SettingGroup>
+              </SettingPanel>
+            </SettingsSection>
+
+          <!-- Request Rectifier Settings -->
+          <SettingsSection
+            id="settings-gateway-rectifier"
+            :title="t('admin.settings.rectifier.title')"
+            :description="t('admin.settings.rectifier.description')"
+            :loading="rectifierLoading"
+          >
+            <template #actions>
+              <UButton
+                :loading="rectifierSaving"
+                @click="saveRectifierSettings"
+                :disabled="rectifierSaving"
+              >
+                {{ rectifierSaving ? t("common.saving") : t("common.save") }}
+              </UButton>
+            </template>
+            <SettingPanel>
+              <!-- Loading State -->
+              <!-- Master Toggle -->
+              <SettingGroup flush>
+                <SettingRow
+                  :label="t('admin.settings.rectifier.enabled')"
+                  :hint="t('admin.settings.rectifier.enabledHint')"
+                  :on="rectifierForm.enabled">
+                  <template #control>
+                    <Toggle v-model="rectifierForm.enabled" />
+                  </template>
+                </SettingRow>
+                <!-- Anthropic thinking rewrite: default off = verbatim passthrough.
+                     Kept outside the master-switch block so it stays visible and
+                     independently controllable. -->
+                <SettingRow
+                  :label="t('admin.settings.rectifier.anthropicThinkingRewrite')"
+                  :hint="t('admin.settings.rectifier.anthropicThinkingRewriteHint')"
+                  :on="rectifierForm.anthropic_thinking_rewrite_enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="rectifierForm.anthropic_thinking_rewrite_enabled"
+                      data-testid="rectifier-anthropic-thinking-rewrite" />
+                  </template>
+                </SettingRow>
+                <!-- Sub-toggles (only show when master is enabled) -->
+                <template v-if="rectifierForm.enabled">
+                  <!-- Thinking Signature Rectifier -->
+                  <SettingRow
+                    :label="t('admin.settings.rectifier.thinkingSignature')"
+                    :hint="t('admin.settings.rectifier.thinkingSignatureHint')"
+                    :on="rectifierForm.thinking_signature_enabled">
+                    <template #control>
+                      <Toggle v-model="rectifierForm.thinking_signature_enabled" />
+                    </template>
+                  </SettingRow>
+                  <!-- Thinking Budget Rectifier -->
+                  <SettingRow
+                    :label="t('admin.settings.rectifier.thinkingBudget')"
+                    :hint="t('admin.settings.rectifier.thinkingBudgetHint')"
+                    :on="rectifierForm.thinking_budget_enabled">
+                    <template #control>
+                      <Toggle v-model="rectifierForm.thinking_budget_enabled" />
+                    </template>
+                  </SettingRow>
+                  <!-- API Key Signature Rectifier -->
+                  <SettingRow
+                    :label="t('admin.settings.rectifier.apikeySignature')"
+                    :hint="t('admin.settings.rectifier.apikeySignatureHint')"
+                    :on="rectifierForm.apikey_signature_enabled"
+                    :summary="rectifierForm.apikey_signature_patterns.filter(Boolean).join(', ')">
+                    <template #control>
+                      <Toggle v-model="rectifierForm.apikey_signature_enabled" />
+                    </template>
+                    <template #fields>
+                      <UFormField
+                        v-if="rectifierForm.apikey_signature_enabled"
+                        :label="t('admin.settings.rectifier.apikeyPatterns')"
+                        :description="t('admin.settings.rectifier.apikeyPatternsHint')"
+                        :ui="{ container: 'grid gap-2 w-full' }"
+                      >
+                        <div
+                          v-for="(
+                            _, index
+                          ) in rectifierForm.apikey_signature_patterns"
+                          :key="index"
+                          class="flex items-center gap-2"
+                        >
+                          <UInput
+                            v-model="rectifierForm.apikey_signature_patterns[index]"
+                            type="text"
+                            :placeholder="
+                              t('admin.settings.rectifier.apikeyPatternPlaceholder')
+                            "
+                            size="sm"
+                            class="min-w-0 flex-1 font-mono"
+                          />
+                          <UButton
+                            icon="i-lucide-x"
+                            square
+                            @click="
+                              rectifierForm.apikey_signature_patterns.splice(
+                                index,
+                                1,
+                              )
+                            "
+                            color="error"
+                            variant="ghost"
+                            size="xs"
+                            class="shrink-0"
+                          />
+                        </div>
+                        <UButton
+                          @click="rectifierForm.apikey_signature_patterns.push('')"
+                          icon="i-lucide-plus"
+                          color="neutral"
+                          variant="outline"
+                          size="xs"
+                          class="w-fit"
+                        >
+                          {{ t("admin.settings.rectifier.addPattern") }}
+                        </UButton>
+                      </UFormField>
+                    </template>
+                  </SettingRow>
+                </template>
+              </SettingGroup>
+              <!-- Save Button -->
+            </SettingPanel>
+          </SettingsSection>
+
+          <!-- Beta Policy Settings -->
+          <SettingsSection
+            id="settings-gateway-beta-policy"
+            :title="t('admin.settings.betaPolicy.title')"
+            :description="t('admin.settings.betaPolicy.description')"
+            :loading="betaPolicyLoading"
+          >
+            <template #actions>
+              <UButton
+                :loading="betaPolicySaving"
+                @click="saveBetaPolicySettings"
+                :disabled="betaPolicySaving"
+              >
+                {{ betaPolicySaving ? t("common.saving") : t("common.save") }}
+              </UButton>
+            </template>
+            <!-- Loading State -->
+            <!-- Rule Rows: one row per Beta token; the action is the row's control, everything else unfolds. -->
+            <SettingPanel hide-summary>
+              <SettingGroup flush>
+                <!-- Shown only while the list below renders no row (only-child ignores the v-for comment nodes). -->
+                <p class="hidden rounded-lg border border-dashed border-default px-4 py-6 text-center text-sm text-muted only:block">
+                  {{ t("admin.settings.betaPolicy.empty") }}
+                </p>
+                <SettingRow
+                  v-for="rule in betaPolicyForm.rules"
+                  :key="rule.beta_token"
+                  :label="getBetaDisplayName(rule.beta_token)"
+                  :on="rule.action !== 'pass'"
+                  :in-summary="false"
+                  persistent-summary
+                  :summary="[
+                    betaPolicyScopeOptions.find((o) => o.value === rule.scope)?.label,
+                    (rule.model_whitelist || []).some((p) => p.trim() !== '') ? `${t('admin.settings.betaPolicy.modelWhitelist')} ${(rule.model_whitelist || []).filter((p) => p.trim() !== '').length}` : '',
+                  ].filter(Boolean).join(' · ')"
+                >
+                  <template #title>
+                    <span class="min-w-0 truncate">{{ getBetaDisplayName(rule.beta_token) }}</span>
+                    <!-- The raw token, when the name above is a friendlier alias of it. -->
+                    <span
+                      :class="getBetaDisplayName(rule.beta_token) === rule.beta_token ? 'hidden' : 'hidden sm:inline'"
+                      class="truncate rounded-sm bg-elevated px-1.5 font-mono text-[11px] leading-5 font-normal text-muted"
+                    >{{ rule.beta_token }}</span>
+                  </template>
+                  <template #control>
+                    <Select
+                      :modelValue="rule.action"
+                      @update:modelValue="rule.action = $event as any"
+                      :options="betaPolicyActionOptions"
+                      :aria-label="t('admin.settings.betaPolicy.action')"
+                      class="w-40 sm:w-48"
+                    />
+                  </template>
+                  <template #fields>
+                    <div class="grid gap-4 sm:grid-cols-2">
+                      <!-- Scope -->
+                      <UFormField :label="t('admin.settings.betaPolicy.scope')">
+                        <Select
+                          :modelValue="rule.scope"
+                          @update:modelValue="rule.scope = $event as any"
+                          :options="betaPolicyScopeOptions"
+                          class="w-full"
+                        />
+                      </UFormField>
+
+                      <!-- Error Message (only when action=block) -->
+                      <UFormField
+                        v-if="rule.action === 'block'"
+                        :label="t('admin.settings.betaPolicy.errorMessage')"
+                        :description="t('admin.settings.betaPolicy.errorMessageHint')"
+                      >
+                        <UInput
+                          v-model="rule.error_message"
+                          type="text"
+                          :placeholder="
+                            t('admin.settings.betaPolicy.errorMessagePlaceholder')
+                          "
+                          class="w-full"
+                        />
+                      </UFormField>
+                    </div>
+
+                    <!-- Quick Presets (only for tokens with presets) -->
+                    <UFormField
+                      v-if="betaPresets[rule.beta_token]?.length"
+                      :label="t('admin.settings.betaPolicy.quickPresets')"
+                    >
+                      <div class="flex flex-wrap gap-2">
+                        <UButton
+                          v-for="preset in betaPresets[rule.beta_token]"
+                          :key="preset.label"
+                          @click="applyBetaPreset(rule, preset)"
+                          :title="preset.description"
+                          color="neutral"
+                          variant="outline"
+                          size="sm"
+                        >
+                          {{ preset.label }}
+                        </UButton>
+                      </div>
+                    </UFormField>
+
+                    <!-- Model Whitelist -->
+                    <UFormField
+                      :label="t('admin.settings.betaPolicy.modelWhitelist')"
+                      :description="t('admin.settings.betaPolicy.modelWhitelistHint')"
+                      :ui="{ container: 'grid gap-1.5 w-full' }"
+                    >
+                      <div
+                        v-for="(_, index) in rule.model_whitelist || []"
+                        :key="index"
+                        class="flex items-center gap-2"
+                      >
+                        <UInput
+                          v-model="rule.model_whitelist![index]"
+                          type="text"
+                          :placeholder="
+                            t('admin.settings.betaPolicy.modelPatternPlaceholder')
+                          "
+                          size="sm"
+                          class="min-w-0 flex-1 font-mono"
+                        />
+                        <UButton
+                          icon="i-lucide-x"
+                          square
+                          @click="rule.model_whitelist!.splice(index, 1)"
+                          color="error"
+                          variant="ghost"
+                          size="xs"
+                          class="shrink-0"
+                        />
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <UButton
+                          icon="i-lucide-plus"
+                          @click="
+                            if (!rule.model_whitelist) rule.model_whitelist = [];
+                            rule.model_whitelist.push('');
+                          "
+                          color="neutral"
+                          variant="outline"
+                          size="xs"
+                        >
+                          {{ t("admin.settings.betaPolicy.addModelPattern") }}
+                        </UButton>
+                        <span class="ms-2 text-xs text-dimmed">{{ t("admin.settings.betaPolicy.commonPatterns") }}:</span>
+                        <UButton
+                          v-for="pattern in commonModelPatterns"
+                          :key="pattern"
+                          @click="addQuickPattern(rule, pattern)"
+                          color="neutral"
+                          variant="soft"
+                          size="xs"
+                          class="font-mono"
+                        >
+                          {{ pattern }}
+                        </UButton>
+                      </div>
+                    </UFormField>
+
+                    <!-- Fallback Action (only when model_whitelist is non-empty) -->
+                    <UFormField
+                      v-if="
+                        rule.model_whitelist && rule.model_whitelist.length > 0
+                      "
+                      :label="t('admin.settings.betaPolicy.fallbackAction')"
+                      :description="t('admin.settings.betaPolicy.fallbackActionHint')"
+                    >
+                      <Select
+                        :modelValue="rule.fallback_action || 'pass'"
+                        @update:modelValue="rule.fallback_action = $event as any"
+                        :options="betaPolicyActionOptions"
+                        class="w-full sm:w-56"
+                      />
+                      <div v-if="rule.fallback_action === 'block'" class="mt-2">
+                        <UInput
+                          v-model="rule.fallback_error_message"
+                          type="text"
+                          :placeholder="
+                            t(
+                              'admin.settings.betaPolicy.fallbackErrorMessagePlaceholder',
+                            )
+                          "
+                          class="w-full"
+                        />
+                        <p class="mt-1 text-xs text-dimmed">
+                          {{ t("admin.settings.betaPolicy.errorMessageHint") }}
+                        </p>
+                      </div>
+                    </UFormField>
+                  </template>
+                </SettingRow>
+              </SettingGroup>
+            </SettingPanel>
+            <!-- Save Button -->
+          </SettingsSection>
+          </AdvancedEngineeringPanel>
         </div>
         <!-- /Tab: Gateway -->
 
@@ -7400,6 +7469,7 @@ import BackupSettings from "@/views/admin/BackupView.vue";
 import ThemeCustomizer from "@/components/admin/theme/ThemeCustomizer.vue";
 import AdminPageHeader from "@/components/admin/page/AdminPageHeader.vue";
 import SettingsSection from "@/views/admin/settings/SettingsSection.vue";
+import AdvancedEngineeringPanel from "@/views/admin/settings/AdvancedEngineeringPanel.vue";
 import GitHubMark from "@/components/auth/GitHubMark.vue";
 import GoogleMark from "@/components/auth/GoogleMark.vue";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
@@ -7486,6 +7556,23 @@ type SettingsTab =
   | "email"
   | "backup";
 const activeTab = ref<SettingsTab>("general");
+const securityAdvancedEngineeringOpen = ref(false);
+const gatewayAdvancedEngineeringOpen = ref(false);
+const SECURITY_ADVANCED_SECTION_IDS = new Set([
+  "settings-security-advanced-engineering",
+  "settings-linuxdo",
+  "settings-wechat",
+  "settings-dingtalk",
+  "settings-oidc",
+]);
+const GATEWAY_ADVANCED_SECTION_IDS = new Set([
+  "settings-gateway-advanced-engineering",
+  "settings-gateway-redline-billing",
+  "settings-gateway-experimental-scheduler",
+  "settings-gateway-protocol-fingerprint",
+  "settings-gateway-rectifier",
+  "settings-gateway-beta-policy",
+]);
 const visitedTabs = reactive(new Set<SettingsTab>([activeTab.value]));
 watch(
   activeTab,
@@ -7544,6 +7631,12 @@ function applySettingsDeepLink(): void {
     activeTab.value = tab as SettingsTab;
   }
   if (!section) return;
+  if (SECURITY_ADVANCED_SECTION_IDS.has(section)) {
+    securityAdvancedEngineeringOpen.value = true;
+  }
+  if (GATEWAY_ADVANCED_SECTION_IDS.has(section)) {
+    gatewayAdvancedEngineeringOpen.value = true;
+  }
   void nextTick(() => {
     const target = document.getElementById(section);
     if (!target) return;
