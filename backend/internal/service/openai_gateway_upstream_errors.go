@@ -1248,7 +1248,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		clientUpstreamMsg = rawUpstreamMsg
 	}
 	if clientFailure {
-		if isOpenAIDeterministicClientError(resp.StatusCode) {
+		if isOpenAIDeterministicClientError(resp.StatusCode) && !IsUpstreamFinancialError(resp.StatusCode, body) {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
 		// xAI reports an oversized prompt as a flat invalid-argument body that the
@@ -1461,7 +1461,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	switch {
 	case resp.StatusCode == 400:
 		errType = "invalid_request_error"
-		MarkOpsRequestScopedError(c, errType)
+		if !IsUpstreamFinancialError(resp.StatusCode, body) {
+			MarkOpsRequestScopedError(c, errType)
+		}
 	case resp.StatusCode == 404:
 		errType = "not_found_error"
 	case resp.StatusCode == 429:

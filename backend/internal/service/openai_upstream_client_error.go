@@ -310,6 +310,8 @@ func isOpenAIStreamNonClientProviderCode(lowerCode string) bool {
 		"model_not_available",
 		"unsupported_model",
 		"model_not_supported",
+		"subscription_sharing_unsupported_capability",
+		"siwc_search_incomplete",
 		"authentication_error",
 		"permission_error",
 		"permission_denied",
@@ -385,6 +387,9 @@ func hasOpenAIStreamTransientRetryMarker(combinedLower string) bool {
 // shedding, rate/billing/quota limits, model availability errors, and
 // credential/access errors take precedence and return false.
 func isOpenAIStreamDeterministicClientError(payload []byte, message string) bool {
+	if IsUpstreamFinancialError(0, payload) || IsUpstreamFinancialError(0, []byte(message)) {
+		return false
+	}
 	if explicitStatus, ok := openAIStreamExplicitErrorStatus(payload); ok && explicitStatus != http.StatusBadRequest {
 		return false
 	}

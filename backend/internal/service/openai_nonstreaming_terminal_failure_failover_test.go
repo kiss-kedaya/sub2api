@@ -402,6 +402,36 @@ func TestIsOpenAIStreamDeterministicClientError_GuardsProviderAndTransientErrors
 			want:    false,
 		},
 		{
+			name:    "financial_insufficient_balance_with_invalid_request_type_stays_non_client",
+			payload: `{"type":"error","error":{"type":"invalid_request_error","code":"insufficient_balance","message":"Your credit balance is too low"}}`,
+			msg:     "Your credit balance is too low",
+			want:    false,
+		},
+		{
+			name:    "financial_400901_with_status_400_stays_non_client",
+			payload: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"400901","message":"当前余额不足，请充值"}}`,
+			msg:     "当前余额不足，请充值",
+			want:    false,
+		},
+		{
+			name:    "financial_message_only_with_invalid_request_type_stays_non_client",
+			payload: `{"type":"response.failed","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the API"}}`,
+			msg:     "Your credit balance is too low to access the API",
+			want:    false,
+		},
+		{
+			name:    "siwc_unsupported_capability_with_invalid_request_type_stays_non_client",
+			payload: `{"type":"response.failed","error":{"type":"invalid_request_error","code":"subscription_sharing_unsupported_capability","message":"This account does not support this capability"}}`,
+			msg:     "This account does not support this capability",
+			want:    false,
+		},
+		{
+			name:    "siwc_search_incomplete_with_invalid_request_type_stays_non_client",
+			payload: `{"type":"response.failed","error":{"type":"invalid_request_error","code":"siwc_search_incomplete","message":"Search did not complete"}}`,
+			msg:     "Search did not complete",
+			want:    false,
+		},
+		{
 			name:    "json_object_validation_is_client_error",
 			payload: `{"type":"error","error":{"type":"invalid_request_error","message":"Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."}}`,
 			msg:     "Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'.",
@@ -634,4 +664,107 @@ func TestOpenAICompatNonStreaming_DeterministicClientFailedResponseReturns400(t 
 			})
 		}
 	}
+}
+
+func TestWriteOpenAINonStreamingProtocolError_GuardsFinancialErrorMaskedAsInvalidRequest(t *testing.T) {
+	cases := []struct {
+		name    string
+		payload string
+		msg     string
+	}{
+		{
+			name:    "credit_balance_too_low",
+			payload: `{"type":"error","error":{"type":"invalid_request_error","code":"insufficient_balance","message":"Your credit balance is too low"}}`,
+			msg:     "Your credit balance is too low",
+		},
+		{
+			name:    "cn_balance_insufficient_400901",
+			payload: `{"type":"error","status":400,"error":{"type":"invalid_request_error","code":"400901","message":"当前余额不足，请充值"}}`,
+			msg:     "当前余额不足，请充值",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newNonStreamingFailoverContext(t)
+			svc := newNonStreamingFailoverService()
+
+			err := svc.writeOpenAINonStreamingProtocolError(
+				newNonStreamingSSEResponse(),
+				c,
+				newNonStreamingFailoverAccount(),
+				[]byte(tc.payload),
+				tc.msg,
+			)
+			require.Error(t, err)
+			require.False(t, IsOpsRequestScopedError(c), "upstream financial errors must not be attributed as request-scoped client errors")
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+			require.Contains(t, rec.Body.String(), UpstreamUnavailableMessage)
+			require.NotContains(t, rec.Body.String(), "credit balance")
+			require.NotContains(t, rec.Body.String(), "余额不足")
+		})
+	}
+}
+
+func TestOpenAIHTTP400FinancialError_IsNotMarkedRequestScoped(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	financialBody := []byte(`{"error":{"type":"invalid_request_error","code":"400901","message":"当前余额不足"}}`)
+
+	t.Run("handleErrorResponse", func(t *testing.T) {
+		c, rec := newNonStreamingFailoverContext(t)
+		svc := newNonStreamingFailoverService()
+		resp := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(string(financialBody))),
+		}
+		_, err := svc.handleErrorResponse(c.Request.Context(), resp, c, newNonStreamingFailoverAccount(), []byte(`{"model":"gpt-5.4"}`))
+		require.Error(t, err)
+		require.False(t, IsOpsRequestScopedError(c))
+		require.NotContains(t, rec.Body.String(), "余额不足")
+	})
+
+	t.Run("handleCompatErrorResponse", func(t *testing.T) {
+		c, rec := newNonStreamingFailoverContext(t)
+		svc := newNonStreamingFailoverService()
+		resp := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(string(financialBody))),
+		}
+		_, err := svc.handleCompatErrorResponse(resp, c, newNonStreamingFailoverAccount(), writeChatCompletionsError, "gpt-5.4")
+		require.Error(t, err)
+		require.False(t, IsOpsRequestScopedError(c))
+		require.NotContains(t, rec.Body.String(), "余额不足")
+	})
+
+	t.Run("ForwardEmbeddings", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		reqBody := []byte(`{"model":"text-embedding-3-small","input":"hello"}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(string(reqBody)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(string(financialBody))),
+			}},
+		}
+		account := &Account{
+			ID:       31,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"api_key":  "test-key-must-not-leak",
+				"base_url": "https://api.openai.com/v1",
+			},
+		}
+		_, err := svc.ForwardEmbeddings(c.Request.Context(), c, account, reqBody, "")
+		require.Error(t, err)
+		require.False(t, IsOpsRequestScopedError(c))
+		require.NotContains(t, rec.Body.String(), "余额不足")
+	})
 }

@@ -3801,6 +3801,10 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 	// The service owns this terminal body; the handler must not append another one.
 	MarkResponseCommitted(c)
 
+	// Guard against leaking upstream financial/balance wording before any client write branch.
+	defer GuardUpstreamFinancialError(c, http.StatusBadGateway, payload)()
+	defer GuardUpstreamFinancialError(c, http.StatusBadGateway, []byte(message))()
+
 	if account != nil {
 		ctx := context.Background()
 		if c != nil && c.Request != nil {
@@ -3843,7 +3847,6 @@ func (s *OpenAIGatewayService) writeOpenAINonStreamingProtocolError(resp *http.R
 		return fmt.Errorf("non-streaming openai protocol error: %s", clientMsg)
 	}
 
-	defer GuardUpstreamFinancialError(c, http.StatusBadGateway, []byte(message))()
 	message = sanitizeOpenAIPassthroughClientErrorText(account, message)
 	if message == "" {
 		message = "Upstream returned an invalid non-streaming response"
