@@ -74,7 +74,7 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 	parsed, err := url.Parse(baseURL)
 	official := err == nil && (strings.EqualFold(parsed.Hostname(), "api.openai.com") ||
 		(account.IsOpenAIOAuth() && strings.EqualFold(parsed.Hostname(), "chatgpt.com")))
-	if account.IsOpenAI() && (isOpenAIGPT6AstraModel(modelID) || openai.IsGPT61SolModelSpelling(modelID) || openai.IsGPT61TerraModelSpelling(modelID) || openai.GPT62ModelID(modelID) != "") && official {
+	if account.IsOpenAI() && (isOpenAIGPT6AstraModel(modelID) || openai.IsGPT61SolModelSpelling(modelID) || openai.IsGPT61TerraModelSpelling(modelID) || openai.GPT62ModelID(modelID) != "" || openai.GPT63ModelID(modelID) != "") && official {
 		defaults := map[string]json.RawMessage{
 			"supports_search_tool":  json.RawMessage("true"),
 			"apply_patch_tool_type": json.RawMessage(`"freeform"`),
@@ -90,7 +90,9 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 	}
 	if account.IsOpenAIApiKey() {
 		target := modelID
-		if base62 := openai.GPT62ModelID(target); base62 != "" {
+		if base63 := openai.GPT63ModelID(target); base63 != "" {
+			target = base63
+		} else if base62 := openai.GPT62ModelID(target); base62 != "" {
 			target = base62
 		} else if isOpenAIGPT6AstraModel(target) {
 			target = "gpt-6-astra"
@@ -589,6 +591,8 @@ func configuredCodexReasoningLevelDescription(level string) string {
 		return "Maximum reasoning depth for complex tasks"
 	case "ultra":
 		return "Maximum reasoning with automatic task delegation"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	default:
 		return "Reasoning effort supported by the upstream model"
 	}

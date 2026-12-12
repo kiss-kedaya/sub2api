@@ -11,6 +11,9 @@ import (
 )
 
 var codexModelMap = map[string]string{
+	"gpt-6.3-astra":        "gpt-6.3-astra",
+	"gpt-6.2-sol":          "gpt-6.2-sol",
+	"gpt-6.2-astra":        "gpt-6.2-astra",
 	"gpt-6.1-terra":        "gpt-6.1-terra",
 	"gpt-6.1-sol":          "gpt-6.1-sol",
 	"gpt-6-sol":            "gpt-6-sol",
@@ -64,6 +67,9 @@ var codexVersionModelPrefixes = []struct {
 	prefix string
 	target string
 }{
+	{prefix: "gpt-6.3-astra", target: "gpt-6.3-astra"},
+	{prefix: "gpt-6.2-sol", target: "gpt-6.2-sol"},
+	{prefix: "gpt-6.2-astra", target: "gpt-6.2-astra"},
 	{prefix: "gpt-6.1-terra", target: "gpt-6.1-terra"},
 	{prefix: "gpt-6.1-sol", target: "gpt-6.1-sol"},
 	{prefix: "gpt-6-sol", target: "gpt-6-sol"},
@@ -1270,6 +1276,9 @@ func normalizeOpenAIResponsesImageOnlyModel(reqBody map[string]any) bool {
 
 func normalizeOpenAIModelForUpstream(account *Account, model string) string {
 	if account == nil || account.UsesOpenAICodexProtocol() {
+		if openai.GPT63ModelID(model) != "" {
+			return NormalizeOpenAICompatRequestedModel(model)
+		}
 		return normalizeCodexModel(model)
 	}
 	return strings.TrimSpace(model)
@@ -1783,7 +1792,7 @@ func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []an
 			}
 		}
 
-		if !isCodexToolCallItemType(typ) {
+		if !isCodexToolCallItemType(typ) && !isCodexVerbatimCallIDItemType(typ) {
 			ensureCopy()
 			delete(newItem, "call_id")
 		}
@@ -1829,6 +1838,18 @@ func isCodexToolCallItemType(typ string) bool {
 		"mcp_tool_call_output",
 		"custom_tool_call_output",
 		"tool_search_output":
+		return true
+	default:
+		return false
+	}
+}
+
+// isCodexVerbatimCallIDItemType matches client-executed video_read items. The
+// upstream pairs the call and its output by the original call_id, so it is kept
+// as is: neither stripped nor rewritten to the fc_ prefix.
+func isCodexVerbatimCallIDItemType(typ string) bool {
+	switch typ {
+	case "video_read_call", "video_read_call_output":
 		return true
 	default:
 		return false

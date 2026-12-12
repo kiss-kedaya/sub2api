@@ -40,6 +40,9 @@ const (
 	// modelWhitelistMetadataRefreshTimeout bounds the post-apply metadata refresh
 	// so a slow models.dev catalogue never holds the whitelist runner.
 	modelWhitelistMetadataRefreshTimeout = 25 * time.Second
+	// modelWhitelistChannelPricingSyncTimeout bounds the best-effort post-apply
+	// channel pricing append hook so it can never block whitelist synchronization.
+	modelWhitelistChannelPricingSyncTimeout = 15 * time.Second
 )
 
 // ErrModelWhitelistAutoSyncUnavailable is returned when the runner has no
@@ -160,9 +163,10 @@ func (s *SettingService) SetModelWhitelistAutoSyncSettings(ctx context.Context, 
 // ModelWhitelistAutoSyncService runs the periodic, strictly serial
 // "fetch upstream models and replace model_mapping" job.
 type ModelWhitelistAutoSyncService struct {
-	accountRepo        AccountRepository
-	accountTestService modelWhitelistFetcher
-	settingService     *SettingService
+	accountRepo          AccountRepository
+	accountTestService   modelWhitelistFetcher
+	settingService       *SettingService
+	channelPricingSyncer modelWhitelistChannelPricingSyncer
 
 	parentCtx    context.Context
 	parentCancel context.CancelFunc
@@ -200,6 +204,10 @@ type modelWhitelistFetcher interface {
 // implements it; the optional assertion keeps lightweight test fakes working.
 type modelWhitelistMetadataRefresher interface {
 	RefreshUpstreamModelMetadata(context.Context, *Account, []string) (UpstreamModelMetadataRefreshResult, error)
+}
+
+type modelWhitelistChannelPricingSyncer interface {
+	SyncGroupModelsToChannelPricing(ctx context.Context, groupID int64) (int, error)
 }
 
 type modelWhitelistAutoSyncDueLister interface {
@@ -260,6 +268,15 @@ func (s *ModelWhitelistAutoSyncService) UpdateSettings(ctx context.Context, sett
 	return s.settingService.SetModelWhitelistAutoSyncSettings(ctx, settings)
 }
 
+// SetChannelService wires ChannelService for best-effort auto-appending newly
+// discovered models to opt-in channel pricing after whitelist updates.
+func (s *ModelWhitelistAutoSyncService) SetChannelService(channelService modelWhitelistChannelPricingSyncer) {
+	if s == nil {
+		return
+	}
+	s.channelPricingSyncer = channelService
+}
+
 // ProvideModelWhitelistAutoSyncService is the wire provider; it starts the
 // process-wide runner the same way the upstream billing probe does.
 func ProvideModelWhitelistAutoSyncService(
@@ -268,10 +285,12 @@ func ProvideModelWhitelistAutoSyncService(
 	settingService *SettingService,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	channelService *ChannelService,
 ) *ModelWhitelistAutoSyncService {
 	svc := NewModelWhitelistAutoSyncService(accountRepo, accountTestService)
 	svc.SetSettingService(settingService)
 	svc.SetLeaderLock(lockCache, db)
+	svc.SetChannelService(channelService)
 	startBackgroundJob(svc.Start)
 	return svc
 }
@@ -629,7 +648,76 @@ func (s *ModelWhitelistAutoSyncService) syncAccountWithDefault(ctx context.Conte
 		logger.LegacyPrintf("service.model_whitelist_auto_sync", "account_id=%d state_write_failed: %v", account.ID, err)
 	}
 	s.refreshMetadataAfterWhitelistSync(ctx, current, models)
+	if hasNewWhitelistModels(baseline, next) {
+		s.syncChannelPricingAfterWhitelistSync(ctx, current)
+	}
 	return result, nil
+}
+
+func hasNewWhitelistModels(baseline, next map[string]string) bool {
+	if len(next) == 0 {
+		return false
+	}
+	if len(baseline) == 0 {
+		return true
+	}
+	baseLower := make(map[string]struct{}, len(baseline))
+	for model := range baseline {
+		baseLower[strings.ToLower(strings.TrimSpace(model))] = struct{}{}
+	}
+	for model := range next {
+		if _, exists := baseLower[strings.ToLower(strings.TrimSpace(model))]; !exists {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *ModelWhitelistAutoSyncService) syncChannelPricingAfterWhitelistSync(ctx context.Context, account *Account) {
+	if s == nil || s.channelPricingSyncer == nil || account == nil {
+		return
+	}
+	seen := make(map[int64]struct{}, len(account.GroupIDs)+len(account.AccountGroups))
+	groupIDs := make([]int64, 0, len(account.GroupIDs)+len(account.AccountGroups))
+	for _, gid := range account.GroupIDs {
+		if gid <= 0 {
+			continue
+		}
+		if _, dup := seen[gid]; dup {
+			continue
+		}
+		seen[gid] = struct{}{}
+		groupIDs = append(groupIDs, gid)
+	}
+	for _, ag := range account.AccountGroups {
+		if ag.GroupID <= 0 {
+			continue
+		}
+		if _, dup := seen[ag.GroupID]; dup {
+			continue
+		}
+		seen[ag.GroupID] = struct{}{}
+		groupIDs = append(groupIDs, ag.GroupID)
+	}
+	if len(groupIDs) == 0 {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, modelWhitelistChannelPricingSyncTimeout)
+	defer cancel()
+	for _, gid := range groupIDs {
+		added, err := s.channelPricingSyncer.SyncGroupModelsToChannelPricing(syncCtx, gid)
+		if err != nil {
+			logger.LegacyPrintf("service.model_whitelist_auto_sync",
+				"account_id=%d group_id=%d channel_pricing_sync_failed: %s",
+				account.ID, gid, safeModelWhitelistError(err))
+			continue
+		}
+		if added > 0 {
+			logger.LegacyPrintf("service.model_whitelist_auto_sync",
+				"account_id=%d group_id=%d channel_pricing_synced added=%d",
+				account.ID, gid, added)
+		}
+	}
 }
 
 // refreshMetadataAfterWhitelistSync keeps extra.upstream_model_metadata in step
