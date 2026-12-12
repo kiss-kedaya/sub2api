@@ -109,11 +109,13 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
 
+	if schedulerSnapshotOnlyFromContext(ctx) {
+		return diagnoseModelAvailabilityFromSchedulerSnapshot(s.schedulerSnapshot, ctx, groupID, requestedModel, platform, func(acc *Account) bool {
+			return s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel)
+		})
+	}
 	if s.accountRepo == nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
-	}
-	if schedulerSnapshotOnlyFromContext(ctx) {
-		return diagnoseModelAvailabilityFromSchedulerSnapshot(s.schedulerSnapshot, ctx, groupID, requestedModel, platform)
 	}
 
 	useMixed := platform == PlatformAnthropic || platform == PlatformGemini
@@ -169,6 +171,7 @@ func diagnoseModelAvailabilityFromSchedulerSnapshot(
 	groupID *int64,
 	requestedModel string,
 	platform string,
+	supports func(*Account) bool,
 ) ModelAvailabilityDiagnosis {
 	if snapshot == nil {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
@@ -177,7 +180,12 @@ func diagnoseModelAvailabilityFromSchedulerSnapshot(
 	if requestedModel == "" || strings.TrimSpace(platform) == "" {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
-	accounts, _, err := snapshot.listSchedulableAccountsSnapshotReadOnly(ctx, groupID, platform, false)
+	// Read the persistently configured pool (active + schedulable=true) from the
+	// snapshot without dropping transiently cooling/rate-limited/overloaded
+	// accounts. Filtering by IsSchedulable() here would misclassify a temporary
+	// circuit-breaker or rate-limit window on the sole supporting account as a
+	// permanent 404 model_not_found.
+	accounts, _, err := snapshot.listConfiguredPoolAccountsSnapshotReadOnly(ctx, groupID, platform, false)
 	if err != nil {
 		// Cache not ready or snapshot miss stays on 503. A 404 here would be
 		// a false "model missing" while the real pool is still warming up.
@@ -192,7 +200,13 @@ func diagnoseModelAvailabilityFromSchedulerSnapshot(
 		}
 		eligible = append(eligible, accounts[i])
 		diag.HasAccountsInPool = true
-		if accounts[i].IsModelSupported(requestedModel) {
+		supported := false
+		if supports != nil {
+			supported = supports(&accounts[i])
+		} else {
+			supported = accounts[i].IsModelSupported(requestedModel)
+		}
+		if supported {
 			diag.HasModelSupport = true
 			return diag
 		}

@@ -390,11 +390,19 @@ func (s *SchedulerSnapshotService) requestFreshnessEnabled() bool {
 	return s.cfg.Gateway.Scheduling.RequestFreshnessEnabled
 }
 
+type snapshotMaterializeMode uint8
+
+const (
+	snapshotMaterializeSchedulableClone snapshotMaterializeMode = iota
+	snapshotMaterializeSchedulableReadOnly
+	snapshotMaterializeConfiguredPoolReadOnly
+)
+
 // ListSchedulableAccounts returns a published scheduler snapshot when
 // available and retains the legacy database fallback for explicit callers
 // (startup/recovery and compatibility paths).
 func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, true, false)
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, true, snapshotMaterializeSchedulableClone)
 }
 
 // ListSchedulableAccountsSnapshot is the normal request-path API.  It is
@@ -402,11 +410,17 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 // caller instead of implicitly scanning PostgreSQL.  The explicit
 // ListSchedulableAccounts method remains available for cold-start/recovery.
 func (s *SchedulerSnapshotService) ListSchedulableAccountsSnapshot(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, false)
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, snapshotMaterializeSchedulableClone)
 }
 
-func (s *SchedulerSnapshotService) listSchedulableAccountsSnapshotReadOnly(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, true)
+// listConfiguredPoolAccountsSnapshotReadOnly returns read-only shallow views of
+// every persistently configured pool account (active + schedulable=true) stored
+// in the snapshot, deliberately retaining accounts under transient runtime
+// blocks (temp_unschedulable, rate limit, overload, expiry, quota). Used by
+// model-availability diagnosis so transient capacity outages stay 503/429
+// instead of flipping into bogus 404 model_not_found errors.
+func (s *SchedulerSnapshotService) listConfiguredPoolAccountsSnapshotReadOnly(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, snapshotMaterializeConfiguredPoolReadOnly)
 }
 
 // listSchedulableAccountsForRequest selects the strict snapshot path for a
@@ -419,7 +433,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsSnapshotReadOnly(ctx c
 // Credentials/Extra maps and preserves the pre-warmed atomic modelMappingCache
 // across all candidates.
 func (s *SchedulerSnapshotService) listSchedulableAccountsForRequest(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, !schedulerSnapshotOnlyFromContext(ctx), true)
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, !schedulerSnapshotOnlyFromContext(ctx), snapshotMaterializeSchedulableReadOnly)
 }
 
 // listSchedulableAccountsBatchForRequest resolves multiple platform buckets for
@@ -559,7 +573,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	return out
 }
 
-func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool, allowDBFallback bool, readOnly bool) ([]Account, bool, error) {
+func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool, allowDBFallback bool, materializeMode snapshotMaterializeMode) ([]Account, bool, error) {
 	useMixed := (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform
 	mode := s.resolveMode(platform, hasForcePlatform)
 	bucket := s.bucketFor(groupID, platform, mode)
@@ -567,9 +581,14 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 		return nil, useMixed, err
 	}
 
-	materialize := derefAccounts
-	if readOnly {
+	var materialize func([]*Account) []Account
+	switch materializeMode {
+	case snapshotMaterializeConfiguredPoolReadOnly:
+		materialize = derefConfiguredPoolAccountsReadOnly
+	case snapshotMaterializeSchedulableReadOnly:
 		materialize = derefAccountsReadOnly
+	default:
+		materialize = derefAccounts
 	}
 
 	if s.cache != nil {
@@ -641,7 +660,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 		return nil, useMixed, ErrSchedulerCacheNotReady
 	}
 
-	return s.listSchedulableAccountsFallback(ctx, bucket, useMixed, readOnly)
+	return s.listSchedulableAccountsFallback(ctx, bucket, useMixed, materializeMode != snapshotMaterializeSchedulableClone)
 }
 
 func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool, readOnly bool) ([]Account, bool, error) {
@@ -2875,6 +2894,24 @@ func derefAccountsReadOnly(accounts []*Account) []Account {
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
 		if account == nil || !account.IsSchedulable() {
+			continue
+		}
+		out = append(out, *account)
+	}
+	return out
+}
+
+// derefConfiguredPoolAccountsReadOnly returns shallow value copies of every
+// persistently eligible pool account (active + schedulable=true) without
+// filtering transient runtime blocks (rate limit, overload, temp_unschedulable,
+// expiry, quota, or runtime pauses). Mirrors ListModelAvailabilityCandidates.
+func derefConfiguredPoolAccountsReadOnly(accounts []*Account) []Account {
+	if len(accounts) == 0 {
+		return []Account{}
+	}
+	out := make([]Account, 0, len(accounts))
+	for _, account := range accounts {
+		if account == nil || !account.IsActive() || !account.Schedulable {
 			continue
 		}
 		out = append(out, *account)
