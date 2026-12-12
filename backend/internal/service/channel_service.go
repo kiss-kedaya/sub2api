@@ -2686,11 +2686,7 @@ func (s *ChannelService) PreviewDomesticOfficialPricingBatch(
 		return nil, err
 	}
 
-	type candidateKey struct {
-		platform string
-		lower    string
-	}
-	seenModels := make(map[candidateKey]struct{})
+	seenModels := make(map[string]struct{})
 	candidates := make([]groupModelCandidate, 0)
 	for _, gid := range dedupGroupIDs {
 		grp, err := s.groupRepo.GetByIDLite(ctx, gid)
@@ -2705,14 +2701,14 @@ func (s *ChannelService) PreviewDomesticOfficialPricingBatch(
 			return nil, err
 		}
 		for _, item := range groupCandidates {
-			ck := candidateKey{platform: item.Platform, lower: strings.ToLower(strings.TrimSpace(item.Model))}
-			if ck.lower == "" {
+			key := strings.ToLower(strings.TrimSpace(item.Model))
+			if key == "" {
 				continue
 			}
-			if _, dup := seenModels[ck]; dup {
+			if _, dup := seenModels[key]; dup {
 				continue
 			}
-			seenModels[ck] = struct{}{}
+			seenModels[key] = struct{}{}
 			candidates = append(candidates, item)
 		}
 	}

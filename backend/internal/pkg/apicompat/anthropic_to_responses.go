@@ -81,7 +81,7 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToRes
 	// Anthropic levels map 1:1 to OpenAI: low->low, medium->medium, high->high, max->xhigh.
 	effort := anthropicReasoningEffort(req)
 	mappedEffort := mapAnthropicEffortToResponses(effort)
-	if (openai.GPT63ModelID(req.Model) != "" || openai.GPT62ModelID(req.Model) != "" || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) && req.OutputConfig != nil && req.OutputConfig.Effort == "max" && effort != "none" {
+	if (openai.GPT63ModelID(req.Model) != "" || openai.GPT62ModelID(req.Model) != "") && req.OutputConfig != nil && req.OutputConfig.Effort == "max" && effort != "none" {
 		mappedEffort = "max"
 	}
 	out.Reasoning = &ResponsesReasoning{

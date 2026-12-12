@@ -35,6 +35,10 @@ type stubDomesticBatchAccountRepo struct {
 	byGroup map[int64][]service.Account
 }
 
+func (r *stubDomesticBatchAccountRepo) ListByGroup(_ context.Context, groupID int64) ([]service.Account, error) {
+	return r.byGroup[groupID], nil
+}
+
 func (r *stubDomesticBatchAccountRepo) ListSchedulableByGroupID(_ context.Context, groupID int64) ([]service.Account, error) {
 	return r.byGroup[groupID], nil
 }
@@ -58,6 +62,7 @@ func TestChannelDomesticPricingBatch_AdminAndSubsiteIsolation(t *testing.T) {
 				{
 					ID:       10,
 					Platform: service.PlatformDeepseek,
+					Status:   service.StatusActive,
 					Credentials: map[string]any{
 						"model_mapping": map[string]any{
 							"deepseek-chat":     "deepseek-chat",
@@ -70,6 +75,7 @@ func TestChannelDomesticPricingBatch_AdminAndSubsiteIsolation(t *testing.T) {
 				{
 					ID:       11,
 					Platform: service.PlatformOpenAI,
+					Status:   service.StatusActive,
 					Credentials: map[string]any{
 						"model_mapping": map[string]any{
 							"qwen3-max":     "qwen3-max",
@@ -82,6 +88,7 @@ func TestChannelDomesticPricingBatch_AdminAndSubsiteIsolation(t *testing.T) {
 				{
 					ID:        12,
 					Platform:  service.PlatformDeepseek,
+					Status:    service.StatusActive,
 					SubsiteID: &subA,
 					Credentials: map[string]any{
 						"model_mapping": map[string]any{
@@ -158,6 +165,11 @@ func TestChannelDomesticPricingBatch_AdminAndSubsiteIsolation(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
 		require.InDelta(t, service.DefaultDomesticCNYExchangeRate, envelope.Data.ExchangeRate, 1e-9)
+		for _, entry := range envelope.Data.Entries {
+			if entry.PricingCurrency == service.PricingCurrencyCNY {
+				require.Nil(t, entry.CNYExchangeRate, "omitted request rate must leave CNY entry rate nil to inherit channel rate")
+			}
+		}
 
 		badReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/channels/domestic-pricing-batch",
 			bytes.NewBufferString(`{"group_ids":[1],"cny_exchange_rate":-1}`))
