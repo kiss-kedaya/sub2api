@@ -883,3 +883,107 @@ func TestIssue1055_WhitelistAutoSyncHookBestEffort(t *testing.T) {
 	})
 	require.Equal(t, []int64{10, 20}, syncer.calls)
 }
+
+type v2458AuthCacheInvalidatorStub struct {
+	APIKeyAuthCacheInvalidator
+	mu       sync.Mutex
+	groupIDs []int64
+}
+
+func (f *v2458AuthCacheInvalidatorStub) InvalidateAuthCacheByGroupID(ctx context.Context, groupID int64) {
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.groupIDs = append(f.groupIDs, groupID)
+}
+
+func TestIssue1055_WildcardAccountMappingsSkippedAndPartialFailureInvalidatesCache(t *testing.T) {
+	ctx := context.Background()
+	chRepo := newV2458ChannelRepoStub()
+	chRepo.groupPlatforms[601] = PlatformZhipu
+	chRepo.addChannel(&Channel{
+		ID:             61,
+		Name:           "zhipu-wildcard-guard",
+		Status:         StatusActive,
+		GroupIDs:       []int64{601},
+		FeaturesConfig: map[string]any{featureKeyAutoSyncGroupModelsPricing: true},
+	})
+
+	grpRepo := &groupRepoStubForAdmin{
+		getByIDByID: map[int64]*Group{
+			601: {ID: 601, Platform: PlatformZhipu},
+		},
+	}
+	accRepo := &v2458AccountRepoStub{
+		byGroup: map[int64][]Account{
+			601: {
+				{
+					ID:       6011,
+					Platform: PlatformZhipu,
+					Status:   StatusActive,
+					Credentials: map[string]any{
+						"model_mapping": map[string]any{
+							"glm-*":         "glm-*",
+							"*":             "*",
+							"glm-5.3":       "glm-5.3",
+							"glm-5.3-flash": "glm-5.3-flash",
+						},
+					},
+					Extra: map[string]any{
+						UpstreamModelMetadataExtraKey: map[string]any{
+							"models": map[string]any{
+								"glm-*": map[string]any{},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	authInvalidator := &v2458AuthCacheInvalidatorStub{}
+	svc := NewChannelService(chRepo, grpRepo, authInvalidator, nil, nil)
+	svc.SetAccountRepository(accRepo)
+
+	// 1. Direct defensive guard on buildOfficialModelPricingEntry rejects wildcard candidates.
+	_, _, matchedWild := svc.buildOfficialModelPricingEntry(groupModelCandidate{Model: "glm-*", Platform: PlatformZhipu}, nil, false)
+	require.False(t, matchedWild)
+
+	// 2. PreviewDomesticOfficialPricingBatch never produces wildcard drafts (only concrete models).
+	preview, err := svc.PreviewDomesticOfficialPricingBatch(ctx, nil, []int64{601}, nil)
+	require.NoError(t, err)
+	for _, entry := range preview.Entries {
+		require.NotContains(t, entry.SourceModel, "*")
+		for _, m := range entry.Pricing.Models {
+			require.NotContains(t, m, "*")
+		}
+	}
+	require.Equal(t, 2, preview.MatchedCount)
+
+	// 3. Partial write failure (2nd CreateModelPricing fails after 1st succeeds) still invalidates
+	// channel cache and auth cache (using context.WithoutCancel), and never writes wildcard "glm-*".
+	callNum := 0
+	chRepo.createPricingHook = func(p *ChannelModelPricing) error {
+		callNum++
+		if callNum == 2 {
+			return errors.New("simulated db write error on second entry")
+		}
+		return nil
+	}
+	invalidated := 0
+	svc.OnCacheInvalidate(func() { invalidated++ })
+
+	added, syncErr := svc.SyncGroupModelsToChannelPricing(ctx, 601)
+	require.Error(t, syncErr)
+	require.Equal(t, 1, added)
+	require.Equal(t, 1, invalidated, "channel cache must invalidate even on partial write failure")
+	require.Equal(t, []int64{601}, authInvalidator.groupIDs, "auth cache must invalidate even on partial write failure")
+
+	ch61, err := chRepo.GetByID(ctx, 61)
+	require.NoError(t, err)
+	require.Len(t, ch61.ModelPricing, 1)
+	require.Equal(t, []string{"glm-5.3"}, ch61.ModelPricing[0].Models)
+	require.InDelta(t, 8.0e-6, *ch61.ModelPricing[0].InputPrice, 1e-12)
+}

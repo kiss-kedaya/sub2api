@@ -2553,6 +2553,9 @@ func (s *ChannelService) buildOfficialModelPricingEntry(
 	customCNYRate *float64,
 	includeDomesticTimePricing bool,
 ) (ChannelModelPricing, string, bool) {
+	if strings.TrimSpace(candidate.Model) == "" || strings.Contains(candidate.Model, "*") {
+		return ChannelModelPricing{}, "", false
+	}
 	if spec, ok := LookupDomesticOfficialPricing(candidate.Model); ok && spec != nil {
 		billingMode := spec.BillingMode
 		if billingMode == "" {
@@ -2907,6 +2910,13 @@ func (s *ChannelService) SyncGroupModelsToChannelPricing(ctx context.Context, gr
 	}
 
 	added := 0
+	defer func() {
+		if added > 0 {
+			s.invalidateCache()
+			s.invalidateAuthCacheForGroups(context.WithoutCancel(ctx), ch.GroupIDs)
+		}
+	}()
+
 	for _, candidate := range candidates {
 		entryPricing, _, ok := s.buildOfficialModelPricingEntry(candidate, nil, ch.DomesticOfficialPeakEnabled)
 		if !ok {
@@ -2916,20 +2926,19 @@ func (s *ChannelService) SyncGroupModelsToChannelPricing(ctx context.Context, gr
 			continue
 		}
 		entryPricing.ChannelID = ch.ID
-		trial := append(existing, entryPricing)
+		trial := make([]ChannelModelPricing, len(existing)+1)
+		copy(trial, existing)
+		trial[len(existing)] = entryPricing.Clone()
 		if err := validatePricingEntries(trial); err != nil {
 			continue
 		}
-		if err := s.repo.CreateModelPricing(ctx, &entryPricing); err != nil {
+		normalized := trial[len(existing)]
+		if err := s.repo.CreateModelPricing(ctx, &normalized); err != nil {
 			return added, fmt.Errorf("append channel %d pricing for model %s: %w", ch.ID, candidate.Model, err)
 		}
-		existing = append(existing, entryPricing)
+		existing = append(existing, normalized)
 		added++
 	}
 
-	if added > 0 {
-		s.invalidateCache()
-		s.invalidateAuthCacheForGroups(ctx, ch.GroupIDs)
-	}
 	return added, nil
 }

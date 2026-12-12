@@ -228,7 +228,7 @@ func collectActiveGroupAccountModelCandidates(
 		keySet := make(map[string]string)
 		addAccountModel := func(raw string) {
 			model := strings.TrimSpace(raw)
-			if model == "" {
+			if model == "" || strings.Contains(model, "*") {
 				return
 			}
 			lower := strings.ToLower(model)
