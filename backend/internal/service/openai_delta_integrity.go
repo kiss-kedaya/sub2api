@@ -22,10 +22,12 @@ type responsesEvent struct {
 	lines []string
 	data  []string
 	name  string
+	bytes int64
 }
 
 func (e *responsesEvent) add(line string) {
 	e.lines = append(e.lines, line)
+	e.bytes += int64(len(line)) + 1
 	switch {
 	case line == "event":
 		e.name = ""
@@ -44,6 +46,7 @@ func (e *responsesEvent) reset() {
 	e.lines = e.lines[:0]
 	e.data = e.data[:0]
 	e.name = ""
+	e.bytes = 0
 }
 
 func isResponsesDelta(name string) bool {

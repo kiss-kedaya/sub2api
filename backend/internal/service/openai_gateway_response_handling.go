@@ -1907,6 +1907,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		for _, line := range event.lines {
 			processSSELine([]byte(line), queueDrained)
+			if streamEarlyErr != nil {
+				return
+			}
 		}
 	}
 	consume := func(ev scanEvent, queueDrained bool) {
@@ -1922,6 +1925,24 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			return
 		}
 		if !isBlank {
+			// Enforce first-output staging byte cap while buffering a single SSE
+			// event so an unterminated or oversized pre-output event triggers
+			// safe failover instead of bypassing firstOutputStage.limit.
+			if firstOutputStage != nil && !firstOutputStage.closed {
+				buffered := firstOutputStage.size + event.bytes
+				incoming := int64(len(ev.line)) + 1
+				if buffered+incoming > firstOutputStage.limit {
+					event.reset()
+					handlePendingWriteError(fmt.Errorf("%w: buffered=%d incoming=%d limit=%d", errOpenAIFirstOutputStageLimit, buffered, incoming, firstOutputStage.limit))
+					if ev.ringEndPos != 0 {
+						ringConsumed.Store(ev.ringEndPos)
+					}
+					if ev.needAck {
+						markEventProcessed()
+					}
+					return
+				}
+			}
 			event.add(string(ev.line))
 		} else {
 			dispatch(queueDrained)
@@ -1933,7 +1954,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if ev.needAck {
 			markEventProcessed()
 		}
-		if isBlank && !invalidDelta {
+		if isBlank && !invalidDelta && streamEarlyErr == nil {
 			processSSELine(nil, queueDrained)
 		}
 	}
