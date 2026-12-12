@@ -242,10 +242,15 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 				return nil, err
 			}
 			if old != nil && strings.TrimSpace(old.SecretAccessKey) != "" {
-				if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
-					return nil, ErrS3SecretRequiredOnEndpointChange
+				// Disabling the feature with a blank payload clears stored credentials
+				// instead of inheriting them or blocking the toggle-off request.
+				clearingDisabled := !in.Enabled && in.Endpoint == "" && in.AccessKeyID == "" && in.Bucket == ""
+				if !clearingDisabled {
+					if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
+						return nil, ErrS3SecretRequiredOnEndpointChange
+					}
+					in.SecretAccessKey = old.SecretAccessKey
 				}
-				in.SecretAccessKey = old.SecretAccessKey
 			}
 		} else {
 			// 拒绝用自动生成的临时密钥加密：重启后密文无法解密（#4524）。

@@ -1221,7 +1221,6 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	// what was observed plus the estimates (gemini_family_incomplete_usage.go).
 	clientGone := false
 	balanceAborted := false
-	partialOnError := false
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
@@ -1243,18 +1242,15 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		streamRes, err := s.handleStreamingResponse(c, resp, startTime, originalModel)
 		popRelease()
 		if err != nil {
-			// Read failures without delivered content and locally synthesized failures
-			// keep their existing nil result behavior; observed provider errors,
-			// balance hold aborts, and mid-stream read errors after content delivery
-			// preserve partial usage for settlement.
+			// Read failures and locally synthesized failures keep their existing nil
+			// result behavior; only an observed provider error or balance hold abort
+			// preserves partial usage for settlement.
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
-			isPartialOnError := streamRes != nil && streamRes.partialOnError && !streamRes.nonBillableUpstreamError
-			if !isBalanceAbort && !isPartialOnError && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
 			responseErr = err
 			balanceAborted = isBalanceAbort
-			partialOnError = isPartialOnError
 			usage = &ClaudeUsage{}
 			if streamRes != nil {
 				if streamRes.usage != nil {
@@ -1356,18 +1352,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			event = "gemini_usage.balance_abort_estimated"
 		}
 		applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAnthropic, originalModel)
-	} else if partialOnError && !nonBillableUpstreamError {
-		if usage == nil {
-			usage = &ClaudeUsage{}
-		}
-		// Attached client hit an upstream mid-stream read error after content was
-		// delivered: bill observed usage and metered output without fabricating
-		// client-disconnect input estimates.
-		applyIncompleteGeminiOutputOnlyWithCapForProtocol("gemini_usage.upstream_read_error_output_estimated", account, mappedModel, usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAnthropic, originalModel)
 	}
 
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	if clientGone || balanceAborted || partialOnError {
+	if clientGone || balanceAborted {
 		// The model-name floor of one image only holds for a request that ran to the end.
 		imageCount = observedGeminiImageOutputs(c)
 	}
@@ -2521,7 +2509,6 @@ type geminiStreamResult struct {
 	incompleteStream         bool
 	policyRefusalBilled      bool
 	balanceAborted           bool
-	partialOnError           bool
 }
 
 // geminiWriteTracker remembers a failed client write, so a handler that writes through
@@ -2709,19 +2696,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			if nonBillableUpstreamError {
 				return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, s.writeGeminiMessagesSignalError(c, errorSignal, true)
 			}
-			readErrNorm := normalizeNonClientCancelError(readErr)
-			if meter.tokens() > 0 || usage.OutputTokens > 0 {
-				return &geminiStreamResult{
-					usage:               &usage,
-					firstTokenMs:        firstTokenMs,
-					outputTokens:        meter.tokens(),
-					hasFinalOutput:      finishReason != "" && usage.OutputTokens > 0,
-					incompleteStream:    true,
-					policyRefusalBilled: policyRefusalBilled,
-					partialOnError:      true,
-				}, fmt.Errorf("stream read error: %w", readErrNorm)
-			}
-			return nil, fmt.Errorf("stream read error: %w", readErrNorm)
+			return nil, fmt.Errorf("stream read error: %w", normalizeNonClientCancelError(readErr))
 		}
 
 		trimmed := strings.TrimRight(line, "\r\n")

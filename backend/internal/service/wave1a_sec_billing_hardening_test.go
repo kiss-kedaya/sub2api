@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -190,54 +188,11 @@ func TestImageStorageSettings_S3CredentialOriginBinding(t *testing.T) {
 		SecretAccessKey: "img-secret-b",
 	})
 	require.NoError(t, err)
-}
 
-func TestGeminiMessagesForward_UpstreamReadErrorPreservesPartialBilling(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	reqBody := []byte(`{"model":"gemini-2.5-pro","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"write a detailed reply"}]}`)
-	target := "/v1/messages"
-
-	t.Run("mid-stream read error after delivered text without usageMetadata bills metered output without fabricating input", func(t *testing.T) {
-		sse := `data: {"candidates":[{"content":{"parts":[{"text":"Hello from Gemini streaming response before connection reset."}],"role":"model"}}]}` + "\n\n"
-		svc := newGeminiGoneService(&geminiStreamErrUpstream{sse: sse, err: io.ErrUnexpectedEOF})
-		c, rec := newGeminiStreamReadErrTestCtx(target, reqBody)
-		account := geminiGoneAPIKeyAccount()
-
-		res, err := svc.Forward(context.Background(), c, account, reqBody)
-		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-		require.NotNil(t, res, "mid-stream read error after delivered content must preserve partial result for billing")
-		require.True(t, res.IncompleteStream)
-		require.False(t, res.ClientDisconnect)
-		require.False(t, res.NonBillableUpstreamError)
-		require.Greater(t, res.Usage.OutputTokens, 0, "metered output must be preserved for incomplete-stream billing")
-		require.Zero(t, res.Usage.InputTokens, "attached client upstream read error must not fabricate client-disconnect input estimate")
-		require.Contains(t, rec.Body.String(), "Hello from Gemini")
-	})
-
-	t.Run("mid-stream read error after delivered text with usageMetadata preserves reported input and output", func(t *testing.T) {
-		sse := `data: {"candidates":[{"content":{"parts":[{"text":"Partial answer"}],"role":"model"}}],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":12,"totalTokenCount":92}}` + "\n\n"
-		svc := newGeminiGoneService(&geminiStreamErrUpstream{sse: sse, err: io.ErrUnexpectedEOF})
-		c, _ := newGeminiStreamReadErrTestCtx(target, reqBody)
-		account := geminiGoneAPIKeyAccount()
-
-		res, err := svc.Forward(context.Background(), c, account, reqBody)
-		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-		require.NotNil(t, res)
-		require.True(t, res.IncompleteStream)
-		require.False(t, res.ClientDisconnect)
-		require.Equal(t, 80, res.Usage.InputTokens)
-		require.GreaterOrEqual(t, res.Usage.OutputTokens, 12)
-	})
-
-	t.Run("read error before any output stays unbilled", func(t *testing.T) {
-		svc := newGeminiGoneService(&geminiStreamErrUpstream{sse: "", err: io.ErrUnexpectedEOF})
-		c, _ := newGeminiStreamReadErrTestCtx(target, reqBody)
-		account := geminiGoneAPIKeyAccount()
-
-		res, err := svc.Forward(context.Background(), c, account, reqBody)
-		require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-		require.Nil(t, res)
-	})
+	// Disabling with an empty payload succeeds and clears the stored secret rather than inheriting it.
+	_, err = svc.Update(ctx, ImageStorageSettings{Enabled: false})
+	require.NoError(t, err)
+	require.False(t, svc.SecretConfigured(ctx))
 }
 
 type wave1AAuthCacheSpy struct {
