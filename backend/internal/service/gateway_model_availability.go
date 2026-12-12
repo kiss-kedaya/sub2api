@@ -111,7 +111,7 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 
 	if schedulerSnapshotOnlyFromContext(ctx) {
 		return diagnoseModelAvailabilityFromSchedulerSnapshot(s.schedulerSnapshot, ctx, groupID, requestedModel, platform, func(acc *Account) bool {
-			return s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel)
+			return s.isModelConfiguredByAccountWithContext(ctx, acc, requestedModel)
 		})
 	}
 	if s.accountRepo == nil {
@@ -153,7 +153,7 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 				continue
 			}
 			diag.HasAccountsInPool = true
-			if s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel) {
+			if s.isModelConfiguredByAccountWithContext(ctx, &accounts[i], requestedModel) {
 				diag.HasModelSupport = true
 				return diag, true
 			}
@@ -204,7 +204,7 @@ func diagnoseModelAvailabilityFromSchedulerSnapshot(
 		if supports != nil {
 			supported = supports(&accounts[i])
 		} else {
-			supported = accounts[i].IsModelSupported(requestedModel)
+			supported = accounts[i].isModelConfigured(requestedModel)
 		}
 		if supported {
 			diag.HasModelSupport = true

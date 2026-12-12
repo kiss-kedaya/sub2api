@@ -61,11 +61,10 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		diag := ModelAvailabilityDiagnosis{}
 		for i := range accounts {
 			diag.HasAccountsInPool = true
-			// Mirrors the per-candidate filter used during account selection
-			// (openai_account_scheduler.isAccountRequestCompatible): empty
-			// model_mapping accepts everything; otherwise the explicit / wildcard
-			// mapping must match.
-			if accounts[i].IsModelSupported(requestedModel) {
+			// Mirrors the persistent configuration check (empty model_mapping accepts
+			// everything; otherwise the explicit / wildcard mapping must match) while
+			// ignoring transient runtime model pauses.
+			if accounts[i].isModelConfigured(requestedModel) {
 				diag.HasModelSupport = true
 				return diag, true
 			}

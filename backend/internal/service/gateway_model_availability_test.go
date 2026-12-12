@@ -451,5 +451,75 @@ func TestGatewayDiagnoseModelAvailability_SnapshotOnlyRetainsCoolingAndHonorsCon
 	thinkingCtx := WithSchedulerSnapshotOnly(context.WithValue(context.Background(), ctxkey.ThinkingEnabled, true))
 	thinkingDiag := svc.DiagnoseModelAvailabilityForPlatform(thinkingCtx, &antigravityGroup, "claude-sonnet-4-5", PlatformAnthropic)
 	require.True(t, thinkingDiag.HasAccountsInPool)
-	require.False(t, thinkingDiag.HasModelSupport, "snapshot-only diagnosis must honor isModelSupportedByAccountWithContext for thinking mode")
+	require.False(t, thinkingDiag.HasModelSupport, "snapshot-only diagnosis must honor isModelConfiguredByAccountWithContext for thinking mode")
+}
+
+func TestDiagnoseModelAvailability_SnapshotOnlyIgnoresRuntimeModelPause(t *testing.T) {
+	cooldownUntil := time.Now().Add(time.Minute)
+
+	// OpenAI: sole supporting account has both a global local_reasoning_model_pauses
+	// entry for gpt-6.3-astra and an active cooldown. Scheduling must reject it
+	// via IsModelSupported, while diagnosis must still report HasModelSupport=true
+	// so the gateway emits 503 instead of 404 model_not_found.
+	openAIGroup := int64(43)
+	pausedOpenAI := &Account{
+		ID:                     34749,
+		Platform:               PlatformOpenAI,
+		Status:                 StatusActive,
+		Schedulable:            true,
+		TempUnschedulableUntil: &cooldownUntil,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{"gpt-6.3-astra": "gpt-6.3-astra"},
+		},
+		Extra: map[string]any{
+			LocalQualityModelPausesKey: map[string]any{
+				"plan-1": map[string]any{
+					"model":    "gpt-6.3-astra",
+					"group_id": float64(0),
+				},
+			},
+		},
+	}
+	require.False(t, pausedOpenAI.IsModelSupported("gpt-6.3-astra"), "scheduling must remain pause-aware")
+	require.True(t, pausedOpenAI.isModelConfigured("gpt-6.3-astra"), "configured support check must ignore runtime model pauses")
+
+	anthropicGroup := int64(53)
+	pausedAnthropic := &Account{
+		ID:                     34750,
+		Platform:               PlatformAnthropic,
+		Status:                 StatusActive,
+		Schedulable:            true,
+		TempUnschedulableUntil: &cooldownUntil,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{"claude-opus-4-6": "claude-opus-4-6"},
+		},
+		Extra: map[string]any{
+			LocalQualityModelPausesKey: map[string]any{
+				"plan-2": map[string]any{
+					"model":    "claude-opus-4-6",
+					"group_id": float64(0),
+				},
+			},
+		},
+	}
+	require.False(t, pausedAnthropic.IsModelSupported("claude-opus-4-6"), "Anthropic scheduling must remain pause-aware")
+
+	cache := &bucketSnapshotCacheStub{
+		snapshots: map[SchedulerBucket][]*Account{
+			{GroupID: openAIGroup, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}:      {pausedOpenAI},
+			{GroupID: anthropicGroup, Platform: PlatformAnthropic, Mode: SchedulerModeMixed}: {pausedAnthropic},
+		},
+	}
+	snapshot := NewSchedulerSnapshotService(cache, nil, nil, nil, &config.Config{RunMode: config.RunModeStandard})
+	ctx := WithSchedulerSnapshotOnly(context.Background())
+
+	openAISvc := &OpenAIGatewayService{cfg: testConfig(), schedulerSnapshot: snapshot}
+	openAIDiag := openAISvc.DiagnoseModelAvailabilityForPlatform(ctx, &openAIGroup, "gpt-6.3-astra", PlatformOpenAI)
+	require.True(t, openAIDiag.HasAccountsInPool)
+	require.True(t, openAIDiag.HasModelSupport, "OpenAI diagnosis must not turn runtime model pauses into 404")
+
+	gatewaySvc := &GatewayService{cfg: testConfig(), schedulerSnapshot: snapshot}
+	anthropicDiag := gatewaySvc.DiagnoseModelAvailabilityForPlatform(ctx, &anthropicGroup, "claude-opus-4-6", PlatformAnthropic)
+	require.True(t, anthropicDiag.HasAccountsInPool)
+	require.True(t, anthropicDiag.HasModelSupport, "Anthropic diagnosis must not turn runtime model pauses into 404")
 }
