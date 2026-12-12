@@ -95,10 +95,38 @@
           </template>
 
           <template #cell-pricing_count="{ row }">
-            <UBadge color="neutral" variant="subtle" class="tabular-nums">
-              {{ (row.model_pricing || []).length }}
-              {{ t('admin.channels.pricingUnit', 'pricing rules') }}
-            </UBadge>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <UBadge
+                v-if="row.domestic_default_pricing_enabled && (row.model_pricing || []).length === 0"
+                color="primary"
+                variant="subtle"
+                data-testid="channel-pricing-domestic-default-badge"
+              >
+                {{ t('admin.channels.domesticDefaultActiveBadge') }}
+              </UBadge>
+              <template v-else>
+                <UBadge color="neutral" variant="subtle" class="tabular-nums">
+                  {{ (row.model_pricing || []).length }}
+                  {{ t('admin.channels.pricingUnit', 'pricing rules') }}
+                </UBadge>
+                <UBadge
+                  v-if="row.domestic_default_pricing_enabled"
+                  color="primary"
+                  variant="subtle"
+                  data-testid="channel-pricing-domestic-fallback-badge"
+                >
+                  {{ t('admin.channels.domesticDefaultFallbackBadge') }}
+                </UBadge>
+              </template>
+              <UBadge
+                v-if="row.restrict_models && (row.model_pricing || []).length === 0 && !row.domestic_default_pricing_enabled"
+                color="warning"
+                variant="subtle"
+                data-testid="channel-pricing-restrict-empty-badge"
+              >
+                {{ t('admin.channels.restrictModelsEmptyBadge') }}
+              </UBadge>
+            </div>
           </template>
 
           <template #cell-created_at="{ value }">
@@ -282,10 +310,38 @@
         </template>
 
         <template #cell-pricing_count="{ row }">
-          <UBadge color="neutral" variant="subtle" class="tabular-nums">
-            {{ (row.model_pricing || []).length }}
-            {{ t('admin.channels.pricingUnit', 'pricing rules') }}
-          </UBadge>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <UBadge
+              v-if="row.domestic_default_pricing_enabled && (row.model_pricing || []).length === 0"
+              color="primary"
+              variant="subtle"
+              data-testid="channel-pricing-domestic-default-badge"
+            >
+              {{ t('admin.channels.domesticDefaultActiveBadge') }}
+            </UBadge>
+            <template v-else>
+              <UBadge color="neutral" variant="subtle" class="tabular-nums">
+                {{ (row.model_pricing || []).length }}
+                {{ t('admin.channels.pricingUnit', 'pricing rules') }}
+              </UBadge>
+              <UBadge
+                v-if="row.domestic_default_pricing_enabled"
+                color="primary"
+                variant="subtle"
+                data-testid="channel-pricing-domestic-fallback-badge"
+              >
+                {{ t('admin.channels.domesticDefaultFallbackBadge') }}
+              </UBadge>
+            </template>
+            <UBadge
+              v-if="row.restrict_models && (row.model_pricing || []).length === 0 && !row.domestic_default_pricing_enabled"
+              color="warning"
+              variant="subtle"
+              data-testid="channel-pricing-restrict-empty-badge"
+            >
+              {{ t('admin.channels.restrictModelsEmptyBadge') }}
+            </UBadge>
+          </div>
         </template>
 
         <template #cell-created_at="{ value }">

@@ -67,6 +67,7 @@ function mountPanel(adapter: ChannelsAdapter) {
                   :checked="(selectedKeys || []).includes(row.id)"
                   @change="$emit('update:selectedKeys', ($event.target.checked ? [...(selectedKeys || []), row.id] : (selectedKeys || []).filter((id) => id !== row.id)))"
                 />
+                <slot name="cell-pricing_count" :row="row" />
                 <slot name="cell-actions" :row="row" />
               </div>
             </div>
@@ -203,6 +204,49 @@ describe('ChannelManagementPanel group loading guard', () => {
     await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
     await flushPromises()
     expect(batchChannels).toHaveBeenCalledWith([1], 'disable')
+    wrapper.unmount()
+  })
+
+  it('renders domestic default active badge and restrict-empty warning badge in pricing column', async () => {
+    const channels: Channel[] = [
+      {
+        ...sampleChannel,
+        id: 10,
+        name: 'DeepSeek Default',
+        domestic_default_pricing_enabled: true,
+        restrict_models: true,
+        model_pricing: [],
+      },
+      {
+        ...sampleChannel,
+        id: 11,
+        name: 'Misconfigured Restricted',
+        domestic_default_pricing_enabled: false,
+        restrict_models: true,
+        model_pricing: [],
+      },
+    ]
+    const adapter: ChannelsAdapter = {
+      listChannels: vi.fn().mockResolvedValue({ items: channels, total: 2 }),
+      getChannelById: vi.fn(),
+      createChannel: vi.fn(),
+      updateChannel: vi.fn(),
+      deleteChannel: vi.fn(),
+      getModelDefaultPricing: vi.fn(),
+      syncPricingModels: vi.fn(),
+      listGroups: vi.fn().mockResolvedValue([]),
+    }
+
+    const wrapper = mountPanel(adapter)
+    await flushPromises()
+
+    const row10 = wrapper.get('[data-testid="channel-row-10"]')
+    expect(row10.find('[data-testid="channel-pricing-domestic-default-badge"]').exists()).toBe(true)
+    expect(row10.find('[data-testid="channel-pricing-restrict-empty-badge"]').exists()).toBe(false)
+
+    const row11 = wrapper.get('[data-testid="channel-row-11"]')
+    expect(row11.find('[data-testid="channel-pricing-domestic-default-badge"]').exists()).toBe(false)
+    expect(row11.find('[data-testid="channel-pricing-restrict-empty-badge"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

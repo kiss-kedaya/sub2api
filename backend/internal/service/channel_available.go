@@ -112,7 +112,7 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 		ch.normalizeBillingModelSource()
 
 		supported := ch.SupportedModels()
-		fillGlobalPricingFallback(s.pricingService, supported)
+		fillChannelGlobalPricingFallback(ch, s.pricingService, supported)
 
 		out = append(out, AvailableChannel{
 			ID:                 ch.ID,
@@ -142,10 +142,23 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 // 当 pricingService 为 nil（测试场景），跳过价格回落，但仍补充内置模型倍率。
 // 可用渠道与模型广场共用。
 func fillGlobalPricingFallback(pricingService *PricingService, models []SupportedModel) {
+	fillChannelGlobalPricingFallback(nil, pricingService, models)
+}
+
+// fillChannelGlobalPricingFallback 在全局 LiteLLM 回落前优先尊重渠道的国产默认官方价配置，
+// 确保开启 DomesticDefaultPricingEnabled 的渠道在「可用渠道」与「模型广场」展示人民币官方折算价。
+func fillChannelGlobalPricingFallback(ch *Channel, pricingService *PricingService, models []SupportedModel) {
 	for i := range models {
-		if pricingService != nil && pricingNeedsFallback(models[i].Pricing) {
-			if lp := pricingService.GetModelPricing(models[i].Name); lp != nil {
-				models[i].Pricing = synthesizePricingFromLiteLLM(lp, models[i].Pricing)
+		if pricingNeedsFallback(models[i].Pricing) {
+			if ch != nil && ch.DomesticDefaultPricingEnabled {
+				if fallback := BuildChannelModelPricingFromDomesticDefault(ch, models[i].Platform, models[i].Name); fallback != nil {
+					models[i].Pricing = fallback
+				}
+			}
+			if pricingService != nil && pricingNeedsFallback(models[i].Pricing) {
+				if lp := pricingService.GetModelPricing(models[i].Name); lp != nil {
+					models[i].Pricing = synthesizePricingFromLiteLLM(lp, models[i].Pricing)
+				}
 			}
 		}
 		models[i].Pricing = withDefaultMaxReasoningEffortMultiplier(models[i].Pricing, models[i].Name)
