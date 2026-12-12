@@ -22,68 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 1. H-1: Channel Monitor V1 DisplayName spoofing IDOR blocked & legitimate DisplayName overlaid.
-func TestSubsiteSecurity_H1_ChannelMonitorV1BlocksDisplayNameSpoofingIDOR(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	monitors := []*service.ChannelMonitor{
-		{ID: 1, Name: "public-monitor", Provider: service.MonitorProviderOpenAI, PrimaryModel: "gpt-5", GroupName: "public-group", Enabled: true},
-		{ID: 2, Name: "vip-monitor", Provider: service.MonitorProviderOpenAI, PrimaryModel: "gpt-5", GroupName: "vip-exclusive", Enabled: true},
-	}
-
-	// Attacker subsite owner renamed allowed "public-group" with DisplayName="vip-exclusive"!
-	// OverlaySubsiteGroupForUser sets Name="vip-exclusive", OriginalName="public-group".
-	authorizer := &channelMonitorV2GroupAuthorizerStub{
-		groups: []service.Group{
-			{ID: 10, Name: "vip-exclusive", OriginalName: "public-group"},
-		},
-	}
-	h := newTestChannelMonitorUserHandler(monitors, authorizer)
-
-	// List MUST return ONLY monitor 1 (authorized by OriginalName="public-group"),
-	// overlaid with DisplayName="vip-exclusive", and MUST NOT include monitor 2!
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/channel-monitors", nil)
-	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
-	c.Set(string(middleware.ContextKeyUserRole), "user")
-	h.List(c)
-	require.Equal(t, http.StatusOK, rec.Code)
-
-	var listResp struct {
-		Data struct {
-			Items []struct {
-				ID        int64  `json:"id"`
-				GroupName string `json:"group_name"`
-			} `json:"items"`
-		} `json:"data"`
-	}
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &listResp))
-	require.Len(t, listResp.Data.Items, 1)
-	require.Equal(t, int64(1), listResp.Data.Items[0].ID)
-	require.Equal(t, "vip-exclusive", listResp.Data.Items[0].GroupName)
-
-	// Direct GetStatus on monitor 2 ("vip-exclusive") MUST be denied (404)!
-	recDeny := httptest.NewRecorder()
-	cDeny, _ := gin.CreateTestContext(recDeny)
-	cDeny.Request = httptest.NewRequest(http.MethodGet, "/api/v1/channel-monitors/2/status", nil)
-	cDeny.Params = gin.Params{{Key: "id", Value: "2"}}
-	cDeny.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
-	cDeny.Set(string(middleware.ContextKeyUserRole), "user")
-	h.GetStatus(cDeny)
-	require.Equal(t, http.StatusNotFound, recDeny.Code)
-
-	// GetStatus on monitor 1 succeeds and overlays DisplayName.
-	recAllow := httptest.NewRecorder()
-	cAllow, _ := gin.CreateTestContext(recAllow)
-	cAllow.Request = httptest.NewRequest(http.MethodGet, "/api/v1/channel-monitors/1/status", nil)
-	cAllow.Params = gin.Params{{Key: "id", Value: "1"}}
-	cAllow.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
-	cAllow.Set(string(middleware.ContextKeyUserRole), "user")
-	h.GetStatus(cAllow)
-	require.Equal(t, http.StatusOK, recAllow.Code)
-	require.Contains(t, recAllow.Body.String(), `"group_name":"vip-exclusive"`)
-}
-
 // 2. N-13: Channel Monitor V2 Dimensions & Matrix overlay subsite DisplayName.
 func TestSubsiteSecurity_N13_ChannelMonitorV2OverlaysSubsiteDisplayName(t *testing.T) {
 	gid := int64(10)

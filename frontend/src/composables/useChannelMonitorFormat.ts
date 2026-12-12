@@ -1,17 +1,14 @@
 /**
- * Shared formatting helpers for channel monitor views (admin + user).
+ * Shared formatting helpers for channel monitor views (V2/V3).
  *
  * Centralises:
- *  - status / provider label + badge class lookups
- *  - latency / availability / percent number formatting
- *  - dashboard-style helpers (HSL for availability, provider gradient, relative time)
+ *  - provider label + badge class + gradient lookups
+ *  - latency / percent / relative time formatting
  *
- * i18n keys live under `monitorCommon.*` so admin and user views share the
- * same translation source.
+ * i18n keys live under `monitorCommon.*`.
  */
 
 import { useI18n } from 'vue-i18n'
-import type { CheckMode, MonitorStatus, Provider } from '@/api/admin/channelMonitor'
 import {
   PROVIDER_OPENAI,
   PROVIDER_ANTHROPIC,
@@ -23,13 +20,7 @@ import {
   PROVIDER_DEEPSEEK,
   PROVIDER_MINIMAX,
   PROVIDERS,
-  STATUS_OPERATIONAL,
-  STATUS_DEGRADED,
-  STATUS_FAILED,
-  STATUS_ERROR,
-  CHECK_MODE_PROBE,
-  CHECK_MODE_QUOTA,
-  CHECK_MODE_QUOTA_PROBE,
+  type Provider,
 } from '@/constants/channelMonitor'
 import { GROUP_PLATFORM_OPTIONS } from '@/constants/platforms'
 
@@ -45,60 +36,14 @@ const HSL_HUE_PER_PERCENT = 1.2
 const HSL_SATURATION = 72
 const HSL_LIGHTNESS = 42
 
-export interface AvailabilityRow {
-  primary_status: MonitorStatus | ''
-  availability_7d: number | null | undefined
-}
-
 export function useChannelMonitorFormat() {
   const { t } = useI18n()
-
-  function statusLabel(s: MonitorStatus | ''): string {
-    if (!s) return t('monitorCommon.status.unknown')
-    return t(`monitorCommon.status.${s}`)
-  }
-
-  function statusBadgeClass(s: MonitorStatus | ''): string {
-    switch (s) {
-      case STATUS_OPERATIONAL:
-        return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-      case STATUS_DEGRADED:
-        return 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-      case STATUS_FAILED:
-        return 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300'
-      case STATUS_ERROR:
-      default:
-        return NEUTRAL_BADGE
-    }
-  }
 
   function providerLabel(p: Provider | string): string {
     if (PROVIDERS.includes(p as Provider)) {
       return t(`monitorCommon.providers.${p}`)
     }
     return PLATFORM_FALLBACK_LABELS[p] || p || '-'
-  }
-
-  function checkModeLabel(m: CheckMode | string): string {
-    if (m === 'probe' || m === 'quota' || m === 'quota_probe') {
-      return t(`monitorCommon.checkMode.${m}`)
-    }
-    return m || '-'
-  }
-
-  /**
-   * Display label for a monitor's primary model. Pure-quota monitors carry the
-   * literal placeholder "quota" (the probe target is an account, not a model),
-   * which must not leak into the UI as a fake model name — render the
-   * localized mode label instead. quota_probe keeps a real model name.
-   */
-  const QUOTA_MODEL_PLACEHOLDER = 'quota'
-
-  function formatMonitorModel(model: string): string {
-    if (model === QUOTA_MODEL_PLACEHOLDER) {
-      return t('monitorCommon.checkMode.quota')
-    }
-    return model
   }
 
   function providerBadgeClass(p: Provider | string): string {
@@ -111,8 +56,6 @@ export function useChannelMonitorFormat() {
         return 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
       case PROVIDER_GROK:
         return 'bg-zinc-100 text-zinc-700 dark:bg-zinc-500/15 dark:text-zinc-300'
-      // 配色与 utils/platformColors.ts 的平台色对齐：antigravity=purple /
-      // kimi=pink / zhipu=indigo / deepseek=teal。
       case PROVIDER_ANTIGRAVITY:
         return 'bg-purple-100 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300'
       case PROVIDER_KIMI:
@@ -128,72 +71,6 @@ export function useChannelMonitorFormat() {
     }
   }
 
-  /**
-   * Tailwind class for the check-mode badge shown next to the provider badge
-   * in the admin monitor list. Quota-bearing modes = blue (数据源是账号配额),
-   * plain probe = neutral grey.
-   */
-  function checkModeBadgeClass(m: CheckMode | string): string {
-    switch (m) {
-      case CHECK_MODE_QUOTA:
-      case CHECK_MODE_QUOTA_PROBE:
-        return 'bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
-      case CHECK_MODE_PROBE:
-      default:
-        return NEUTRAL_BADGE
-    }
-  }
-
-  /**
-   * Tailwind class for a provider radio-button-style picker (active/inactive state).
-   * Reuses the same emerald/orange/sky palette as providerBadgeClass to keep
-   * visual semantics consistent across badges and pickers.
-   */
-  function providerPickerClass(p: Provider | string, active: boolean): string {
-    switch (p) {
-      case PROVIDER_OPENAI:
-        return active
-          ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-400'
-          : 'border-default bg-default text-muted hover:border-emerald-300 hover:text-emerald-700 dark:hover:border-emerald-500/50'
-      case PROVIDER_ANTHROPIC:
-        return active
-          ? 'border-orange-500 bg-orange-50 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-400'
-          : 'border-default bg-default text-muted hover:border-orange-300 hover:text-orange-700 dark:hover:border-orange-500/50'
-      case PROVIDER_GEMINI:
-        return active
-          ? 'border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-400'
-          : 'border-default bg-default text-muted hover:border-sky-300 hover:text-sky-700 dark:hover:border-sky-500/50'
-      case PROVIDER_GROK:
-        return active
-          ? 'border-zinc-500 bg-zinc-50 text-zinc-800 dark:bg-zinc-500/15 dark:text-zinc-200 dark:border-zinc-400'
-          : 'border-default bg-default text-muted hover:border-zinc-400 hover:text-zinc-800 dark:hover:border-zinc-500/50'
-      case PROVIDER_ANTIGRAVITY:
-        return active
-          ? 'border-purple-500 bg-purple-50 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300 dark:border-purple-400'
-          : 'border-default bg-default text-muted hover:border-purple-300 hover:text-purple-700 dark:hover:border-purple-500/50'
-      case PROVIDER_KIMI:
-        return active
-          ? 'border-pink-500 bg-pink-50 text-pink-700 dark:bg-pink-500/15 dark:text-pink-300 dark:border-pink-400'
-          : 'border-default bg-default text-muted hover:border-pink-300 hover:text-pink-700 dark:hover:border-pink-500/50'
-      case PROVIDER_ZHIPU:
-        return active
-          ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400'
-          : 'border-default bg-default text-muted hover:border-indigo-300 hover:text-indigo-700 dark:hover:border-indigo-500/50'
-      case PROVIDER_DEEPSEEK:
-        return active
-          ? 'border-teal-500 bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300 dark:border-teal-400'
-          : 'border-default bg-default text-muted hover:border-teal-300 hover:text-teal-700 dark:hover:border-teal-500/50'
-      case PROVIDER_MINIMAX:
-        return active
-          ? 'border-rose-500 bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-400'
-          : 'border-default bg-default text-muted hover:border-rose-300 hover:text-rose-700 dark:hover:border-rose-500/50'
-      default:
-        return active
-          ? 'border-accented bg-muted text-highlighted'
-          : 'border-default bg-default text-muted hover:border-accented'
-    }
-  }
-
   function formatLatency(ms: number | null | undefined): string {
     if (ms == null) return t('monitorCommon.latencyEmpty')
     return String(Math.round(ms))
@@ -202,11 +79,6 @@ export function useChannelMonitorFormat() {
   function formatPercent(v: number | null | undefined): string {
     if (v == null || Number.isNaN(v)) return '-'
     return `${v.toFixed(2)}%`
-  }
-
-  function formatAvailability(row: AvailabilityRow): string {
-    if (!row.primary_status) return '-'
-    return formatPercent(row.availability_7d)
   }
 
   function formatRelativeTime(iso: string | null | undefined): string {
@@ -224,17 +96,10 @@ export function useChannelMonitorFormat() {
   }
 
   return {
-    statusLabel,
-    statusBadgeClass,
     providerLabel,
-    checkModeLabel,
-    formatMonitorModel,
     providerBadgeClass,
-    checkModeBadgeClass,
-    providerPickerClass,
     formatLatency,
     formatPercent,
-    formatAvailability,
     formatRelativeTime,
   }
 }

@@ -63,19 +63,6 @@ func newChannelMonitorRouteSettings(enabled bool) *service.SettingService {
 	}, &config.Config{})
 }
 
-func newChannelMonitorModeSettings(enabled bool, mode string) *service.SettingService {
-	enabledVal := "false"
-	if enabled {
-		enabledVal = "true"
-	}
-	return service.NewSettingService(&channelMonitorRouteSettingRepoStub{
-		values: map[string]string{
-			service.SettingKeyChannelMonitorEnabled: enabledVal,
-			service.SettingKeyChannelMonitorMode:    mode,
-		},
-	}, &config.Config{})
-}
-
 func TestChannelMonitorAdminFeatureGuard(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -136,19 +123,13 @@ func TestChannelMonitorModeV2Guard(t *testing.T) {
 		},
 		{
 			name:       "feature off blocks",
-			svc:        newChannelMonitorModeSettings(false, service.ChannelMonitorModeV2),
+			svc:        newChannelMonitorRouteSettings(false),
 			wantStatus: http.StatusForbidden,
 			wantCode:   "CHANNEL_MONITOR_DISABLED",
 		},
 		{
-			name:       "mode v1 blocks with mode mismatch",
-			svc:        newChannelMonitorModeSettings(true, service.ChannelMonitorModeV1),
-			wantStatus: http.StatusForbidden,
-			wantCode:   "CHANNEL_MONITOR_MODE_MISMATCH",
-		},
-		{
-			name:       "mode v2 allows",
-			svc:        newChannelMonitorModeSettings(true, service.ChannelMonitorModeV2),
+			name:       "feature on allows",
+			svc:        newChannelMonitorRouteSettings(true),
 			wantStatus: http.StatusOK,
 		},
 	}

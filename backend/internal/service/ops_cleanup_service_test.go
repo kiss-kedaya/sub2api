@@ -70,29 +70,6 @@ type fakeErr string
 
 func (e fakeErr) Error() string { return string(e) }
 
-type opsCleanupChannelMonitorRepoStub struct {
-	ChannelMonitorRepository
-	watermarkCalls    int
-	deleteHistCalls   int
-	deleteRollupCalls int
-}
-
-func (s *opsCleanupChannelMonitorRepoStub) LoadAggregationWatermark(context.Context) (*time.Time, error) {
-	s.watermarkCalls++
-	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
-	return &yesterday, nil
-}
-
-func (s *opsCleanupChannelMonitorRepoStub) DeleteHistoryBefore(context.Context, time.Time) (int64, error) {
-	s.deleteHistCalls++
-	return 0, nil
-}
-
-func (s *opsCleanupChannelMonitorRepoStub) DeleteRollupsBefore(context.Context, time.Time) (int64, error) {
-	s.deleteRollupCalls++
-	return 0, nil
-}
-
 func TestOpsCleanupDeleteBatchSQL_UsesCTIDAndSafeBatchBounds(t *testing.T) {
 	if opsCleanupBatchSize < 1000 || opsCleanupBatchSize > 2000 {
 		t.Fatalf("opsCleanupBatchSize = %d, want within [1000, 2000]", opsCleanupBatchSize)
@@ -126,7 +103,7 @@ func TestOpsCleanupDeleteBatchSQL_UsesCTIDAndSafeBatchBounds(t *testing.T) {
 	}
 }
 
-func TestOpsCleanupRunOnce_TableFailureDoesNotSkipRemainingTablesOrChannelMonitor(t *testing.T) {
+func TestOpsCleanupRunOnce_TableFailureDoesNotSkipRemainingTables(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock.New: %v", err)
@@ -205,11 +182,9 @@ func TestOpsCleanupRunOnce_TableFailureDoesNotSkipRemainingTablesOrChannelMonito
 		WithArgs(sqlmock.AnyArg(), opsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
-	cmRepo := &opsCleanupChannelMonitorRepoStub{}
 	svc := &OpsCleanupService{
-		db:                db,
-		cfg:               &config.Config{},
-		channelMonitorSvc: &ChannelMonitorService{repo: cmRepo},
+		db:  db,
+		cfg: &config.Config{},
 		effective: opsCleanupEffectiveConfig{
 			OpsCleanupConfig: config.OpsCleanupConfig{
 				Enabled:                    true,
@@ -246,9 +221,6 @@ func TestOpsCleanupRunOnce_TableFailureDoesNotSkipRemainingTablesOrChannelMonito
 		t.Fatalf("counts = %+v, want %+v", counts, wantCounts)
 	}
 
-	if cmRepo.watermarkCalls != 1 || cmRepo.deleteHistCalls != 1 || cmRepo.deleteRollupCalls != 1 {
-		t.Fatalf("channelMonitorSvc.RunDailyMaintenance was not executed fully: %+v", cmRepo)
-	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet sqlmock expectations: %v", err)
 	}
@@ -306,7 +278,7 @@ func TestDeleteOldRowsByCTID_RespectsBatchTimeoutAndMissingRelation(t *testing.T
 		}
 	})
 
-	t.Run("backlogged table hits per-table timeout without starving later tables or channel monitor", func(t *testing.T) {
+	t.Run("backlogged table hits per-table timeout without starving later tables", func(t *testing.T) {
 		prevTableTimeout := opsCleanupTableTimeout
 		prevBatchTimeout := opsCleanupBatchTimeout
 		opsCleanupTableTimeout = 40 * time.Millisecond
@@ -351,11 +323,9 @@ func TestDeleteOldRowsByCTID_RespectsBatchTimeoutAndMissingRelation(t *testing.T
 				WillReturnResult(sqlmock.NewResult(0, 0))
 		}
 
-		cmRepo := &opsCleanupChannelMonitorRepoStub{}
 		svc := &OpsCleanupService{
-			db:                db,
-			cfg:               &config.Config{},
-			channelMonitorSvc: &ChannelMonitorService{repo: cmRepo},
+			db:  db,
+			cfg: &config.Config{},
 			effective: opsCleanupEffectiveConfig{
 				OpsCleanupConfig: config.OpsCleanupConfig{
 					Enabled:                    true,
@@ -377,9 +347,6 @@ func TestDeleteOldRowsByCTID_RespectsBatchTimeoutAndMissingRelation(t *testing.T
 		}
 		if counts.errorLogs != 1000 || counts.ingressRejects != 1 || counts.dailyPreagg != 1 {
 			t.Fatalf("unexpected counts after table timeout: %+v", counts)
-		}
-		if cmRepo.watermarkCalls != 1 || cmRepo.deleteHistCalls != 1 || cmRepo.deleteRollupCalls != 1 {
-			t.Fatalf("channelMonitorSvc.RunDailyMaintenance was starved: %+v", cmRepo)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("unmet expectations: %v", err)

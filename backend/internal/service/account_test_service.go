@@ -193,7 +193,6 @@ type AccountTestService struct {
 	modelMetadataRegistryAt          time.Time
 	modelMetadataRegistryLastAttempt time.Time
 	modelMetadataRegistryFetchOnce   singleflight.Group
-	pluginManager                    *PluginManager
 	openaiGatewayService             *OpenAIGatewayService
 	agentIdentityTaskMu              sync.Mutex
 	agentIdentityWS                  agentIdentityWSConnectionInvalidator
@@ -206,12 +205,6 @@ type AccountTestService struct {
 func (s *AccountTestService) SetSettingService(settingService *SettingService) {
 	if s != nil {
 		s.settingService = settingService
-	}
-}
-
-func (s *AccountTestService) SetPluginManager(pluginManager *PluginManager) {
-	if s != nil {
-		s.pluginManager = pluginManager
 	}
 }
 

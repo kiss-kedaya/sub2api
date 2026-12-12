@@ -239,14 +239,6 @@ func sensitiveStepUpRoutes() []stepUpRouteCase {
 		{http.MethodPost, "/api/v1/admin/prompt-audit/endpoints/probe", "admin"},
 		{http.MethodDelete, "/api/v1/admin/prompt-audit/events/1", "admin"},
 		{http.MethodPost, "/api/v1/admin/prompt-audit/events/delete-by-filter", "admin"},
-		{http.MethodPost, "/api/v1/admin/channel-monitors", "admin"},
-		{http.MethodPut, "/api/v1/admin/channel-monitors/1", "admin"},
-		{http.MethodDelete, "/api/v1/admin/channel-monitors/1", "admin"},
-		{http.MethodPost, "/api/v1/admin/channel-monitors/1/run", "admin"},
-		{http.MethodPost, "/api/v1/admin/channel-monitor-templates", "admin"},
-		{http.MethodPut, "/api/v1/admin/channel-monitor-templates/1", "admin"},
-		{http.MethodDelete, "/api/v1/admin/channel-monitor-templates/1", "admin"},
-		{http.MethodPost, "/api/v1/admin/channel-monitor-templates/1/apply", "admin"},
 		{http.MethodPost, "/api/v1/admin/channels", "admin"},
 		{http.MethodPut, "/api/v1/admin/channels/1", "admin"},
 		{http.MethodDelete, "/api/v1/admin/channels/1", "admin"},
@@ -270,7 +262,6 @@ func readOnlyStepUpRoutes() []stepUpRouteCase {
 		// 分组倍率列表只是读取当前配置（不是改价），不得被门控误伤。
 		{http.MethodGet, "/api/v1/admin/groups/1/rate-multipliers", "admin"},
 		{http.MethodGet, "/api/v1/admin/tickets", "admin"},
-		{http.MethodGet, "/api/v1/admin/channel-monitors", "admin"},
 		{http.MethodGet, "/api/v1/admin/audit-logs", "admin"},
 		// 资源列表已明确脱敏（不返回秘密），不要求 step-up；写操作仍要求。
 		{http.MethodGet, "/api/v1/admin/accounts", "admin"},
@@ -296,7 +287,6 @@ func readOnlyStepUpRoutes() []stepUpRouteCase {
 		{http.MethodGet, "/api/v1/admin/settings", "admin"},
 		{http.MethodGet, "/api/v1/admin/crypto/config", "admin"},
 		{http.MethodGet, "/api/v1/admin/payment/orders", "payment"},
-		{http.MethodGet, "/api/v1/admin/plugins", "admin"},
 		{http.MethodGet, "/api/v1/admin/request-captures", "admin"},
 		{http.MethodGet, "/api/v1/admin/debug-dumps", "admin"},
 		// 卡密读模型已硬化为掩码：列表/详情/统计只读且不再要求 TOTP，

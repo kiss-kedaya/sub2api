@@ -510,7 +510,6 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"PUT /api/v1/admin/account-ops/config":                       {},
 	"PUT /api/v1/admin/account-ops/notification-settings":        {},
 	"PUT /api/v1/admin/account-ops/webhooks/:id":                 {},
-	"POST /api/v1/admin/system/mihomo":                           {},
 	"PUT /api/v1/admin/crypto/config":                            {},
 	"POST /api/v1/admin/crypto/rpc/test":                         {},
 	"POST /api/v1/admin/crypto/rpc/auto-pick":                    {},

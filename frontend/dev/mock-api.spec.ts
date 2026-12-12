@@ -5,7 +5,6 @@ import { createMockApi, PreviewError } from './mock-api'
 import type { AccountListItem, AdminGroup, AdminUsageLog, AdminUser, ApiKey, DashboardStats, PaginatedResponse, UsageLog } from '../src/types'
 import type { UserDashboardStats } from '../src/api/usage'
 import type { MonitorMatrixResponse } from '../src/api/channelMonitorV2'
-import type { UserMonitorListResponse } from '../src/api/channelMonitor'
 import type { UserAvailableChannel } from '../src/api/channels'
 import type { CheckoutInfoResponse, CreateOrderResult, PaymentOrder } from '../src/types/payment'
 import type { KeyRotationGateStatus } from '../src/api/keyRotationGate'
@@ -263,29 +262,18 @@ describe('local demo API contracts', () => {
     expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=true&inflight_only=true'))).toThrow('cursor cannot be combined with inflight_only')
   })
 
-  it('enables preview navigation, defaults monitor to V3 and keeps V1 switching local', () => {
+  it('enables preview navigation with V2/V3 monitor enabled', () => {
     const api = createMockApi(date)
     expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({
       channel_monitor_enabled: true,
-      channel_monitor_mode: 'v2',
       available_channels_enabled: true,
       payment_enabled: true,
       affiliate_enabled: true,
     })
-    expect(api.handle('PUT', '/api/v1/settings/public', query(), { channel_monitor_mode: 'v1' })).toMatchObject({ channel_monitor_mode: 'v1' })
-    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ channel_monitor_mode: 'v1' })
-    expect(() => api.handle('PUT', '/api/v1/settings/public', query(), { channel_monitor_mode: 'v3' })).toThrow('v1 或 v2')
-    api.handle('PUT', '/api/v1/settings/public', query(), { channel_monitor_mode: 'v2' })
   })
 
-  it('supplies realistic V1 and V2/V3 monitor states with filterable matrix data', () => {
+  it('supplies realistic V2/V3 monitor states with filterable matrix data', () => {
     const api = createMockApi(date)
-    const v1 = api.handle('GET', '/api/v1/channel-monitors', query()) as UserMonitorListResponse
-    expect(v1.items).toHaveLength(5)
-    expect(new Set(v1.items.map(item => item.primary_status))).toEqual(new Set(['operational', 'degraded', 'failed', 'error']))
-    expect(v1.items.every(item => item.name.includes('本地预览'))).toBe(true)
-    expect(api.handle('GET', `/api/v1/channel-monitors/${v1.items[0].id}/status`, query())).toMatchObject({ id: v1.items[0].id })
-
     const matrix = api.handle('GET', '/api/v1/channel-monitor-v2/matrix', query('range=90m&group_by=platform_group')) as MonitorMatrixResponse
     expect(matrix.items).toHaveLength(5)
     expect(matrix.items.map(item => item.health.overall)).toEqual(['healthy', 'healthy', 'warning', 'critical', 'unknown'])
@@ -471,16 +459,12 @@ describe('local demo API contracts', () => {
 
       // Remaining admin mount reads
       expect(api.handle('GET', '/api/v1/admin/excel-grants', query())).toEqual({ items: [] })
-      expect(api.handle('GET', '/api/v1/admin/system/mihomo', query())).toMatchObject({
-        installed: false, running: false, busy: false, supported: false, phase: 'idle', nodes: 0,
-      })
       expect(api.handle('GET', '/api/v1/admin/usage/connections', query('page=2&page_size=20'))).toEqual({
         items: [], has_more: false, page: 2, page_size: 20, retention_days: 7,
       })
       expect(api.handle('GET', '/api/v1/admin/affiliates/invites', query())).toMatchObject({ items: [], total: 0 })
       expect(api.handle('GET', '/api/v1/admin/affiliates/rebates', query())).toMatchObject({ items: [], total: 0 })
       expect(api.handle('GET', '/api/v1/admin/affiliates/transfers', query())).toMatchObject({ items: [], total: 0 })
-      expect(api.handle('GET', '/api/v1/admin/channel-monitors', query())).toMatchObject({ items: [], total: 0 })
 
       expect(fetchSpy).not.toHaveBeenCalled()
     } finally {
@@ -638,7 +622,7 @@ describe('local custom usage fixtures', () => {
     ])
   })
 
-  it('serves payment dashboard, plugins, traffic, security, prompt-audit, ip-risk, ip-audit and pending oauth exchange fixtures', () => {
+  it('serves payment dashboard, traffic, security, prompt-audit, ip-risk, ip-audit and pending oauth exchange fixtures', () => {
     const api = createMockApi(date)
 
     expect(api.handle('GET', '/api/v1/admin/payment/dashboard', query('days=7'))).toMatchObject({
@@ -649,11 +633,6 @@ describe('local custom usage fixtures', () => {
       payment_methods: expect.any(Array),
       top_users: expect.any(Object),
     })
-
-    const plugins = api.handle('GET', '/api/v1/admin/plugins', query()) as Array<{ compatibility: { status: string }; bindings: unknown[] }>
-    expect(Array.isArray(plugins)).toBe(true)
-    expect(plugins[0]?.compatibility?.status).toBe('compatible')
-    expect(Array.isArray(plugins[0]?.bindings)).toBe(true)
 
     expect(api.handle('GET', '/api/v1/usage/traffic', query('period=month'))).toMatchObject({
       requests: expect.any(Number),

@@ -14,7 +14,6 @@ type AdminHandlers struct {
 	AccountOps             *admin.AccountOpsHandler
 	UpstreamMonitor        *admin.UpstreamMonitorHandler
 	UpstreamChannel        *admin.UpstreamChannelHandler
-	Mihomo                 *admin.MihomoHandler
 	IPRisk                 *admin.IPRiskHandler
 	RequestCapture         *admin.RequestCaptureHandler
 	Dashboard              *admin.DashboardHandler
@@ -41,14 +40,11 @@ type AdminHandlers struct {
 	Usage                  *admin.UsageHandler
 	UserAttribute          *admin.UserAttributeHandler
 	ErrorPassthrough       *admin.ErrorPassthroughHandler
-	TLSFingerprintProfile  *admin.TLSFingerprintProfileHandler
-	Plugin                 *admin.PluginHandler
-	APIKey                 *admin.AdminAPIKeyHandler
-	ScheduledTest          *admin.ScheduledTestHandler
-	Channel                *admin.ChannelHandler
-	ChannelMonitor         *admin.ChannelMonitorHandler
-	ChannelMonitorTemplate *admin.ChannelMonitorRequestTemplateHandler
-	ContentModeration      *admin.ContentModerationHandler
+	TLSFingerprintProfile *admin.TLSFingerprintProfileHandler
+	APIKey                *admin.AdminAPIKeyHandler
+	ScheduledTest         *admin.ScheduledTestHandler
+	Channel               *admin.ChannelHandler
+	ContentModeration     *admin.ContentModerationHandler
 	PromptAudit            *securityaudit.PromptAdminHandler
 	Payment                *admin.PaymentHandler
 	Affiliate              *admin.AffiliateHandler
@@ -69,7 +65,6 @@ type Handlers struct {
 	Subscription      *SubscriptionHandler
 	Announcement      *AnnouncementHandler
 	Ticket            *TicketHandler
-	ChannelMonitor    *ChannelMonitorUserHandler
 	ChannelMonitorV2  *ChannelMonitorV2Handler
 	VendorStatus      *VendorStatusHandler
 	GroupWatch        *GroupWatchHandler

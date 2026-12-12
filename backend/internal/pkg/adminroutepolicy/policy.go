@@ -73,13 +73,11 @@ const (
 	ReasonPaymentSecrets        Reason = "payment_provider_keys_and_finance"
 	ReasonBackupSecrets         Reason = "backup_artifacts_and_s3_credentials"
 	ReasonCapturedTraffic       Reason = "captured_traffic_write_operations"
-	ReasonPluginCode            Reason = "plugin_install_and_config_writes"
 	ReasonDebugDumps            Reason = "debug_dump_payloads"
 	ReasonZeroOutputDiagnostics Reason = "zero_output_upstream_diagnostics"
 	ReasonAccountOpsSecrets     Reason = "account_ops_webhook_and_channel_writes"
 	ReasonCredentialGuard       Reason = "credential_guard_writes_and_relogin"
 	ReasonExcelGrantSecrets     Reason = "excel_grant_authorization_writes"
-	ReasonMihomoConfig          Reason = "mihomo_proxy_config_writes"
 	ReasonUserAPIKeys           Reason = "user_api_key_material"
 	ReasonRevenueOperations     Reason = "money_moving_operation"
 	ReasonDataManagementWrite   Reason = "backup_source_and_s3_writes"
@@ -92,7 +90,6 @@ const (
 	ReasonAccountSecurityReset Reason = "account_security_factor_reset"
 	ReasonModerationWrite      Reason = "content_moderation_config_and_credentials_writes"
 	ReasonPromptAuditWrite     Reason = "prompt_audit_config_and_credentials_writes"
-	ReasonChannelMonitorWrite  Reason = "channel_monitor_config_and_credentials_writes"
 	ReasonChannelPricingWrite  Reason = "channel_pricing_and_operations_writes"
 	ReasonSecurityPenaltyWrite Reason = "security_penalty_policy_and_release_writes"
 	ReasonSubsiteAdminWrite    Reason = "subsite_lifecycle_pricing_and_domain_writes"
@@ -129,13 +126,11 @@ const (
 	ReasonPaymentReadsReadOnly     Reason = "payment_reads_expose_no_provider_secret"
 	ReasonBackupReadsMetadataOnly  Reason = "backup_reads_expose_job_metadata_only"
 	ReasonCaptureReadsHandlerGate  Reason = "capture_reads_use_dedicated_sensitive_access_gate"
-	ReasonPluginReadsMetadataOnly  Reason = "plugin_reads_expose_install_metadata_only"
 	ReasonChannelPricingConfig     Reason = "channel_pricing_config_no_credentials"
 	ReasonUpstreamMonitorTelemetry Reason = "upstream_monitor_telemetry_no_credentials"
 	ReasonPromptAuditNoCredential  Reason = "prompt_audit_content_has_no_credential_secret"
 	ReasonCryptoDedicatedGate      Reason = "crypto_wallet_has_dedicated_totp_risk_gate"
 	ReasonOpsReadOnlyConfig        Reason = "ops_read_only_runtime_config"
-	ReasonMihomoReadsRedacted      Reason = "mihomo_reads_redact_proxy_credentials"
 	ReasonProxyReadsRedacted       Reason = "proxy_reads_redact_passwords"
 	ReasonChannelReadsRedacted     Reason = "channel_reads_redact_upstream_keys"
 	ReasonAccountUsageAggregate    Reason = "read_only_account_usage_aggregate"
@@ -207,12 +202,10 @@ const (
 	ResourcePayments          Resource = "payments"
 	ResourceBackups           Resource = "backups"
 	ResourceCapturedTraffic   Resource = "captured_traffic"
-	ResourcePlugins           Resource = "plugins"
 	ResourceDebugDumps        Resource = "debug_dumps"
 	ResourceAccountOps        Resource = "account_ops"
 	ResourceCredentialGuard   Resource = "credential_guard"
 	ResourceExcelGrants       Resource = "excel_grants"
-	ResourceMihomo            Resource = "mihomo"
 	ResourceUserAPIKeys       Resource = "user_api_keys"
 	ResourceRevenueOperations Resource = "revenue_operations"
 	// ResourceAccountSecurity 覆盖「降低目标账号安全强度」的管理动作：
@@ -220,7 +213,6 @@ const (
 	ResourceAccountSecurity   Resource = "account_security"
 	ResourceModeration        Resource = "content_moderation"
 	ResourcePromptAudit       Resource = "prompt_audit"
-	ResourceChannelMonitors   Resource = "channel_monitors"
 	ResourceSecurityPenalties Resource = "security_penalties"
 	ResourceSubsites          Resource = "subsites"
 	ResourceTeams             Resource = "teams"
@@ -316,8 +308,6 @@ var stepUpExact = []exactRule{
 	// 备份下载与 S3 凭证读取
 	{method: "GET", path: "/api/v1/admin/backups/:id/download-url", res: Resolved{ClassStepUpRequired, ReasonBackupSecrets, ResourceBackups, "exact:backups.download"}},
 	{method: "GET", path: "/api/v1/admin/backups/s3-config", res: Resolved{ClassStepUpRequired, ReasonBackupSecrets, ResourceBackups, "exact:backups.s3-config"}},
-	// 插件解密配置读取（可能含上游 API Key 等凭据原文）
-	{method: "GET", path: "/api/v1/admin/plugins/:id/config", res: Resolved{ClassStepUpRequired, ReasonPluginCode, ResourcePlugins, "exact:plugins.config"}},
 	// 上游失败 dump 正文
 	{method: "GET", path: "/api/v1/admin/debug-dumps/:name", res: Resolved{ClassStepUpRequired, ReasonDebugDumps, ResourceDebugDumps, "exact:debug-dumps.payload"}},
 	// 零输出计费请求的上游原始响应诊断（可能包含部分上游响应体，仅超管 step-up 可读）
@@ -526,18 +516,14 @@ var sensitiveMutatingResources = []prefixRule{
 	{prefix: "/api/v1/admin/data-management", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonDataManagementWrite, ResourceBackups, "mutating:data-management"}},
 	{prefix: "/api/v1/admin/backups", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonBackupSecrets, ResourceBackups, "mutating:backups"}},
 	{prefix: "/api/v1/admin/request-captures", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonCapturedTraffic, ResourceCapturedTraffic, "mutating:request-captures"}},
-	{prefix: "/api/v1/admin/plugins", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonPluginCode, ResourcePlugins, "mutating:plugins"}},
 	{prefix: "/api/v1/admin/account-ops", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonAccountOpsSecrets, ResourceAccountOps, "mutating:account-ops"}},
 	{prefix: "/api/v1/admin/credential-guard", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonCredentialGuard, ResourceCredentialGuard, "mutating:credential-guard"}},
 	{prefix: "/api/v1/admin/excel-grants", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonExcelGrantSecrets, ResourceExcelGrants, "mutating:excel-grants"}},
-	{prefix: "/api/v1/admin/system/mihomo", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonMihomoConfig, ResourceMihomo, "mutating:system.mihomo"}},
-	// 风控审计 / 提示词审计 / 渠道监控与模板 / 渠道定价运维 / 安全处罚写操作：
+	// 风控审计 / 提示词审计 / 渠道定价运维 / 安全处罚写操作：
 	// 这些入口持有外部审计/探测 API Key 或控制计费渠道与风控处罚策略，必须要求 step-up 2FA；
 	// 只读 GET 仍走各自 secretFreeFamilies，不打断页面首屏加载。
 	{prefix: "/api/v1/admin/risk-control", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonModerationWrite, ResourceModeration, "mutating:risk-control"}},
 	{prefix: "/api/v1/admin/prompt-audit", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonPromptAuditWrite, ResourcePromptAudit, "mutating:prompt-audit"}},
-	{prefix: "/api/v1/admin/channel-monitors", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonChannelMonitorWrite, ResourceChannelMonitors, "mutating:channel-monitors"}},
-	{prefix: "/api/v1/admin/channel-monitor-templates", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonChannelMonitorWrite, ResourceChannelMonitors, "mutating:channel-monitor-templates"}},
 	{prefix: "/api/v1/admin/channels", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonChannelPricingWrite, ResourceChannels, "mutating:channels"}},
 	{prefix: "/api/v1/admin/security-penalties", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSecurityPenaltyWrite, ResourceSecurityPenalties, "mutating:security-penalties"}},
 	{prefix: "/api/v1/admin/subsites", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSubsiteAdminWrite, ResourceSubsites, "mutating:subsites"}},
@@ -562,8 +548,6 @@ var secretFreeFamilies = []prefixRule{
 	{prefix: "/api/v1/admin/tickets", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonSupportTickets, ResourceNone, "free:tickets"}},
 	{prefix: "/api/v1/admin/audit-logs", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonAuditTrail, ResourceNone, "free:audit-logs"}},
 	{prefix: "/api/v1/admin/risk-control", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonModerationConfig, ResourceNone, "free:risk-control"}},
-	{prefix: "/api/v1/admin/channel-monitors", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonChannelMonitorConfig, ResourceNone, "free:channel-monitors"}},
-	{prefix: "/api/v1/admin/channel-monitor-templates", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonChannelMonitorConfig, ResourceNone, "free:channel-monitor-templates"}},
 	{prefix: "/api/v1/admin/channel-monitor-v2", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonChannelMonitorConfig, ResourceNone, "free:channel-monitor-v2"}},
 	{prefix: "/api/v1/admin/scheduled-test-plans", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonTestPlanning, ResourceNone, "free:scheduled-test-plans"}},
 	{prefix: "/api/v1/admin/quality-check", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonQualityCheckResults, ResourceNone, "free:quality-check"}},
@@ -595,12 +579,10 @@ var secretFreeFamilies = []prefixRule{
 	{prefix: "/api/v1/admin/data-management", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonBackupReadsMetadataOnly, ResourceNone, "free:data-management"}},
 	{prefix: "/api/v1/admin/backups", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonBackupReadsMetadataOnly, ResourceNone, "free:backups"}},
 	{prefix: "/api/v1/admin/request-captures", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonCaptureReadsHandlerGate, ResourceNone, "free:request-captures"}},
-	{prefix: "/api/v1/admin/plugins", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonPluginReadsMetadataOnly, ResourceNone, "free:plugins"}},
 	{prefix: "/api/v1/admin/account-ops", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonOpsReadOnlyConfig, ResourceNone, "free:account-ops"}},
 	{prefix: "/api/v1/admin/credential-guard", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonCredentialGuard, ResourceNone, "free:credential-guard"}},
 	{prefix: "/api/v1/admin/excel-grants", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonExcelGrantSecrets, ResourceNone, "free:excel-grants"}},
 	{prefix: "/api/v1/admin/debug-dumps", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonDebugDumps, ResourceNone, "free:debug-dumps"}},
-	{prefix: "/api/v1/admin/system/mihomo", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonMihomoReadsRedacted, ResourceNone, "free:system.mihomo"}},
 	{prefix: "/api/v1/admin/subsites", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonSubsiteAdminRead, ResourceNone, "free:subsites"}},
 	{prefix: "/api/v1/admin/teams", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonTeamAdministration, ResourceNone, "free:teams"}},
 }
@@ -618,7 +600,6 @@ var stepUpReadRuleJustifications = map[string]string{
 	"exact:accounts.export":              "GET streams every upstream credential in plaintext",
 	"exact:backups.download":             "GET mints a download URL for a full database backup",
 	"exact:backups.s3-config":            "GET returns the S3 object-storage credentials",
-	"exact:plugins.config":               "GET decrypts and returns raw plugin configuration JSON which may contain secrets",
 	"exact:debug-dumps.payload":          "GET returns captured request/response bodies",
 	"exact:usage.zero-output-diagnostic": "GET returns captured raw upstream response headers and body snippets for zero-output requests",
 	"exact:proxies.data":                 "GET exports proxy username/password in plaintext",

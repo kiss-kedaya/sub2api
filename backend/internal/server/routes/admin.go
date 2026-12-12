@@ -24,9 +24,6 @@ func RegisterAdminRoutes(
 	panelRateLimiter *middleware.PanelRateLimiter,
 	adminAuthProbes ...*service.AdminAuthProbeMonitor,
 ) {
-	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源；仅主站可访问，分站域名一律中性 404。
-	v1.GET("/plugin-ui/:token/*path", middleware.NewMainSiteOnlyMiddleware(), h.Admin.Plugin.ServeUIAsset)
-
 	admin := v1.Group("/admin")
 	// 主站门禁必须挂在探测监视器与 adminAuth 之前：分站域名经 Caddy Edge 绕过主站 WAF，
 	// 严禁在分站 Host 上暴露管理面或因扫描污染 AdminAuthProbeMonitor 告警。
@@ -61,7 +58,6 @@ func RegisterAdminRoutes(
 	}
 	registerAdminTicketRoutes(admin, h.Ticket)
 	registerAccountOperationsRoutes(admin, h)
-	registerMihomoRoutes(admin, h)
 	if h.Admin.IPRisk != nil {
 		risk := admin.Group("/settings/ip-risk")
 		risk.GET("", h.Admin.IPRisk.GetIPRisk)
@@ -220,9 +216,6 @@ func RegisterAdminRoutes(
 		// TLS 指纹模板管理
 		registerTLSFingerprintProfileRoutes(admin, h)
 
-		// 本地进程插件管理
-		registerPluginRoutes(admin, h, stepUpAuth)
-
 		// API Key 管理
 		registerAdminAPIKeyRoutes(admin, h)
 
@@ -236,7 +229,6 @@ func RegisterAdminRoutes(
 		registerChannelRoutes(admin, h)
 
 		// 渠道监控
-		registerChannelMonitorRoutes(admin, h, settingService)
 		registerChannelMonitorV2Routes(admin, h, settingService)
 
 		// 风控中心
@@ -1025,23 +1017,6 @@ func registerTLSFingerprintProfileRoutes(admin *gin.RouterGroup, h *handler.Hand
 	}
 }
 
-func registerPluginRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
-	plugins := admin.Group("/plugins")
-	{
-		plugins.GET("", h.Admin.Plugin.List)
-		plugins.GET("/:id", h.Admin.Plugin.Get)
-		plugins.POST("/upload", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Upload)
-		plugins.POST("/:id/enable", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Enable)
-		plugins.POST("/:id/disable", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Disable)
-		plugins.DELETE("/:id", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Delete)
-		// 解密后的插件配置 JSON 可能包含上游密钥等敏感配置，与 S3 配置读取同级要求 step-up 2FA。
-		plugins.GET("/:id/config", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.GetConfig)
-		plugins.PUT("/:id/config", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.SaveConfig)
-		plugins.POST("/:id/test", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Test)
-		plugins.POST("/:id/ui-session", h.Admin.Plugin.CreateUISession)
-	}
-}
-
 func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	channels := admin.Group("/channels")
 	{
@@ -1058,34 +1033,6 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		channels.POST("/:id/duplicate", h.Admin.Channel.Duplicate)
 		channels.PUT("/:id", h.Admin.Channel.Update)
 		channels.DELETE("/:id", h.Admin.Channel.Delete)
-	}
-}
-
-func registerChannelMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers, settingService *service.SettingService) {
-	guard := channelMonitorAdminFeatureGuard(settingService)
-	monitors := admin.Group("/channel-monitors")
-	monitors.Use(guard)
-	{
-		monitors.GET("", h.Admin.ChannelMonitor.List)
-		monitors.POST("", h.Admin.ChannelMonitor.Create)
-		monitors.GET("/:id", h.Admin.ChannelMonitor.Get)
-		monitors.POST("/:id/duplicate", h.Admin.ChannelMonitor.Duplicate)
-		monitors.PUT("/:id", h.Admin.ChannelMonitor.Update)
-		monitors.DELETE("/:id", h.Admin.ChannelMonitor.Delete)
-		monitors.POST("/:id/run", h.Admin.ChannelMonitor.Run)
-		monitors.GET("/:id/history", h.Admin.ChannelMonitor.History)
-	}
-
-	templates := admin.Group("/channel-monitor-templates")
-	templates.Use(guard)
-	{
-		templates.GET("", h.Admin.ChannelMonitorTemplate.List)
-		templates.POST("", h.Admin.ChannelMonitorTemplate.Create)
-		templates.GET("/:id", h.Admin.ChannelMonitorTemplate.Get)
-		templates.PUT("/:id", h.Admin.ChannelMonitorTemplate.Update)
-		templates.DELETE("/:id", h.Admin.ChannelMonitorTemplate.Delete)
-		templates.GET("/:id/monitors", h.Admin.ChannelMonitorTemplate.AssociatedMonitors)
-		templates.POST("/:id/apply", h.Admin.ChannelMonitorTemplate.Apply)
 	}
 }
 
@@ -1222,22 +1169,11 @@ func channelMonitorAdminFeatureGuard(settingService *service.SettingService) gin
 	}
 }
 
-// channelMonitorModeV2Guard requires feature enabled and channel_monitor_mode=v2.
+// channelMonitorModeV2Guard requires channel monitor feature enabled.
 func channelMonitorModeV2Guard(settingService *service.SettingService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if settingService == nil {
+		if settingService == nil || !settingService.GetChannelMonitorRuntime(c.Request.Context()).PassiveAggregationAllowed() {
 			response.ErrorFrom(c, service.ErrChannelMonitorDisabled)
-			c.Abort()
-			return
-		}
-		rt := settingService.GetChannelMonitorRuntime(c.Request.Context())
-		if !rt.Enabled {
-			response.ErrorFrom(c, service.ErrChannelMonitorDisabled)
-			c.Abort()
-			return
-		}
-		if !rt.PassiveAggregationAllowed() {
-			response.ErrorFrom(c, service.ErrChannelMonitorModeMismatch)
 			c.Abort()
 			return
 		}

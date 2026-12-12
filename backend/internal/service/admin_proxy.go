@@ -208,6 +208,17 @@ func (s *adminServiceImpl) GetProxyAccounts(ctx context.Context, proxyID int64) 
 	return s.proxyRepo.ListAccountSummariesByProxyID(ctx, proxyID)
 }
 
+func (s *adminServiceImpl) GetProxyLatency(ctx context.Context, proxyID int64) (*ProxyLatencyInfo, error) {
+	if s.proxyLatencyCache == nil {
+		return nil, nil
+	}
+	latencies, err := s.proxyLatencyCache.GetProxyLatencies(ctx, []int64{proxyID})
+	if err != nil {
+		return nil, err
+	}
+	return latencies[proxyID], nil
+}
+
 func (s *adminServiceImpl) CheckProxyExists(ctx context.Context, host string, port int, username, password string) (bool, error) {
 	return s.proxyRepo.ExistsByHostPortAuth(ctx, host, port, username, password)
 }

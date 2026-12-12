@@ -29,9 +29,7 @@ func codexTicketResponse() *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader("data: {}\n\n"))}
 }
 
-func TestCodexTicketProbeBypassesPluginDuringWiring(t *testing.T) {
-	manager := &PluginManager{}
-	manager.route.Store(&pluginRoute{pluginID: 1, rolloutPercent: 100, unavailable: "plugin must not handle synthetic probes"})
+func TestCodexTicketProbeUsesDedicatedHarvestTransport(t *testing.T) {
 	var calls atomic.Int64
 	upstream := &codexTicketFuncUpstream{do: func(req *http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -41,30 +39,13 @@ func TestCodexTicketProbeBypassesPluginDuringWiring(t *testing.T) {
 		return codexTicketResponse(), nil
 	}}
 	svc := ticketTestService(t, config.OpenAICodexTicketConfig{Enabled: true}, upstream)
-	svc.SetPluginManager(manager)
 	account := ticketTestAccount(41)
-	// This binding rejects ordinary traffic; harvesting still uses the dedicated transport.
-	request, _ := http.NewRequest(http.MethodPost, "https://example.com", nil)
-	_, err := svc.doOpenAIUpstream(request, "", account)
-	require.Error(t, err)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		<-start
-		for i := 0; i < 200; i++ {
-			svc.SetPluginManager(manager)
-		}
-	}()
-	close(start)
 	for i := 0; i < 20; i++ {
 		state, status, err := svc.fireOpenAICodexTicketProbe(context.Background(), account, "test-token", "gpt-6-astra", "http://proxy.example.com:8080", time.Second)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, status)
 		require.Len(t, state, 292)
 	}
-	wg.Wait()
 	require.Equal(t, int64(20), calls.Load())
 }
 

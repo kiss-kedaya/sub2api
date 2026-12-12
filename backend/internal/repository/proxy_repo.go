@@ -677,7 +677,7 @@ func (r *proxyRepository) CountAccountsByProxyID(ctx context.Context, proxyID in
 
 func (r *proxyRepository) ListAccountSummariesByProxyID(ctx context.Context, proxyID int64) ([]service.ProxyAccountSummary, error) {
 	rows, err := r.sql.QueryContext(ctx, `
-		SELECT id, name, platform, type, notes
+		SELECT id, name, platform, type, status, notes
 		FROM accounts
 		WHERE proxy_id = $1 AND deleted_at IS NULL
 		ORDER BY id DESC
@@ -694,9 +694,10 @@ func (r *proxyRepository) ListAccountSummariesByProxyID(ctx context.Context, pro
 			name     string
 			platform string
 			accType  string
+			status   string
 			notes    sql.NullString
 		)
-		if err := rows.Scan(&id, &name, &platform, &accType, &notes); err != nil {
+		if err := rows.Scan(&id, &name, &platform, &accType, &status, &notes); err != nil {
 			return nil, err
 		}
 		var notesPtr *string
@@ -708,6 +709,7 @@ func (r *proxyRepository) ListAccountSummariesByProxyID(ctx context.Context, pro
 			Name:     name,
 			Platform: platform,
 			Type:     accType,
+			Status:   status,
 			Notes:    notesPtr,
 		})
 	}

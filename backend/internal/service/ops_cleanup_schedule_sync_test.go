@@ -45,7 +45,7 @@ func newTestOpsCleanupServiceForSync(t *testing.T, repo *runtimeSettingRepoStub,
 			Cleanup: base,
 		},
 	}
-	svc := NewOpsCleanupService(&opsCleanupOpsRepoStub{}, db, nil, cfg, nil, repo)
+	svc := NewOpsCleanupService(&opsCleanupOpsRepoStub{}, db, nil, cfg, repo)
 	svc.syncInterval = 20 * time.Millisecond
 	return svc, mock
 }

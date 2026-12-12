@@ -56,7 +56,6 @@ func stepUpMatrixDump(t *testing.T) []stepUpMatrixRow {
 			UpstreamMonitor: &adminhandler.UpstreamMonitorHandler{},
 			PromptAudit:     &securityaudit.PromptAdminHandler{},
 			AccountOps:      &adminhandler.AccountOpsHandler{},
-			Mihomo:          &adminhandler.MihomoHandler{},
 			Serverless:      &adminhandler.ServerlessHandler{},
 			ExcelGrant:      &adminhandler.ExcelGrantHandler{},
 			OpsAutomation:   &adminhandler.OpsAutomationHandler{},

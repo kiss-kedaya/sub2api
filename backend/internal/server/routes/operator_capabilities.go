@@ -56,19 +56,3 @@ func registerAccountOperationsRoutes(admin *gin.RouterGroup, h *handler.Handlers
 	r.PUT("/rules/:id", v.SaveRule)
 	r.DELETE("/rules/:id", v.DeleteRule)
 }
-
-func registerMihomoRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
-	if h.Admin.Mihomo == nil {
-		return
-	}
-	v := h.Admin.Mihomo
-	r := admin.Group("/system/mihomo")
-	r.GET("", v.GetMihomo)
-	r.POST("", v.ManageMihomo)
-	r.PUT("/download-mode", v.SetMihomoDownloadMode)
-	r.PUT("/exposure", v.SetMihomoExposure)
-	r.POST("/nodes/:name/test", v.TestMihomoNode)
-	r.POST("/nodes/:name/quality-check", v.CheckMihomoNodeQuality)
-	r.POST("/nodes/static-proxies", v.AddMihomoNodesAsStaticProxies)
-	r.POST("/nodes/static-proxies/remove", v.RemoveMihomoNodesAsStaticProxies)
-}

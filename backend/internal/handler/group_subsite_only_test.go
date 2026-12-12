@@ -500,24 +500,11 @@ func TestChannelMonitorV1AndV2HideSubsiteOnlyFromMainSiteUsers(t *testing.T) {
 	apiKeySvc := service.NewAPIKeyService(nil, userRepo, groupRepo, &wlPlazaUserSubRepoStub{}, &wlPlazaUserGroupRateRepoStub{}, nil, &config.Config{})
 	apiKeySvc.SetSubsiteService(subSvc)
 
-	// V1 Channel Monitor: main-site user only sees DS-200; subsite user sees DS-116 and DS-200.
-	monitors := []*service.ChannelMonitor{
-		{ID: 1, Name: "mon-116", Provider: service.MonitorProviderOpenAI, PrimaryModel: "deepseek-chat", GroupName: "DS-116", Enabled: true},
-		{ID: 2, Name: "mon-200", Provider: service.MonitorProviderOpenAI, PrimaryModel: "deepseek-chat", GroupName: "DS-200", Enabled: true},
-	}
-	v1 := newTestChannelMonitorUserHandler(monitors, apiKeySvc)
-
-	recMain := httptest.NewRecorder()
-	cMain, _ := gin.CreateTestContext(recMain)
-	cMain.Request = httptest.NewRequest(http.MethodGet, "/api/v1/channel-monitors", nil)
+	// V2 Channel Monitor scopeFilter: main-site user AllowedGroupIDs excludes 116; subsite user includes 116.
+	cMain, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cMain.Request = httptest.NewRequest(http.MethodGet, "/api/v1/channel-monitor-v2/snapshot", nil)
 	cMain.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
 	cMain.Set(string(middleware.ContextKeyUserRole), service.RoleUser)
-	v1.List(cMain)
-	require.Equal(t, http.StatusOK, recMain.Code)
-	require.NotContains(t, recMain.Body.String(), "DS-116")
-	require.Contains(t, recMain.Body.String(), "DS-200")
-
-	// V2 Channel Monitor scopeFilter: main-site user AllowedGroupIDs excludes 116; subsite user includes 116.
 	v2 := &ChannelMonitorV2Handler{apiKeyService: apiKeySvc}
 	filterMain := service.ChannelMonitorV2Filter{GroupIDs: []int64{gid116, gid200}}
 	require.True(t, v2.scopeFilter(cMain, &filterMain, false))

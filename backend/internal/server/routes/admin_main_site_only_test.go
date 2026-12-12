@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAdminAndPluginUIRoutesBlockActiveSubsiteBeforeAuth(t *testing.T) {
+func TestAdminRoutesBlockActiveSubsiteBeforeAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var adminAuthCalls int
@@ -37,9 +37,7 @@ func TestAdminAndPluginUIRoutesBlockActiveSubsiteBeforeAuth(t *testing.T) {
 	})
 	v1 := r.Group("/api/v1")
 	h := &handler.Handlers{
-		Admin: &handler.AdminHandlers{
-			Plugin: &adminhandler.PluginHandler{},
-		},
+		Admin: &handler.AdminHandlers{},
 	}
 	RegisterAdminRoutes(v1, h, countingAdminAuth, noopAudit, noopStepUp, stepUpRouteSettings(map[string]string{}), nil)
 	RegisterPaymentRoutes(
@@ -57,9 +55,7 @@ func TestAdminAndPluginUIRoutesBlockActiveSubsiteBeforeAuth(t *testing.T) {
 	}
 	for _, target := range []string{
 		"/api/v1/admin/users",
-		"/api/v1/admin/plugins/1/config",
 		"/api/v1/admin/payment/providers",
-		"/api/v1/plugin-ui/tok/index.html",
 	} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
@@ -74,14 +70,4 @@ func TestAdminAndPluginUIRoutesBlockActiveSubsiteBeforeAuth(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/users", nil))
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 	require.Equal(t, 1, adminAuthCalls)
-}
-
-func TestPluginConfigReadEnforcesStepUp(t *testing.T) {
-	var gated []string
-	router := buildFullAdminRouteTree(t, stepUpRecordingProbe(&gated))
-
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/plugins/1/config", nil))
-	require.Contains(t, gated, "/api/v1/admin/plugins/1/config",
-		"GET /api/v1/admin/plugins/:id/config returns decrypted secrets and must enforce step-up")
 }

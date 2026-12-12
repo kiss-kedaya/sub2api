@@ -86,27 +86,19 @@ func TestChannelMonitorV2AggregatorShouldAggregateWhenMainSiteConfigDisabled(t *
 	aggEnabled := NewChannelMonitorV2Aggregator(
 		disabledMainRepo,
 		nil,
-		channelMonitorRuntimeStub{rt: ChannelMonitorRuntime{Enabled: true, Mode: ChannelMonitorModeV2}},
+		channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{Enabled: true}},
 	)
 	allowed, interval := aggEnabled.shouldAggregate(context.Background())
 	require.True(t, allowed)
 	require.Equal(t, 45*time.Second, interval)
 
-	// Runtime monitoring disabled or mode != v2: aggregation stays off.
+	// Runtime monitoring disabled: aggregation stays off.
 	aggDisabled := NewChannelMonitorV2Aggregator(
 		disabledMainRepo,
 		nil,
-		channelMonitorRuntimeStub{rt: ChannelMonitorRuntime{Enabled: false, Mode: ChannelMonitorModeV2}},
+		channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{Enabled: false}},
 	)
 	allowed, _ = aggDisabled.shouldAggregate(context.Background())
-	require.False(t, allowed)
-
-	aggV1 := NewChannelMonitorV2Aggregator(
-		disabledMainRepo,
-		nil,
-		channelMonitorRuntimeStub{rt: ChannelMonitorRuntime{Enabled: true, Mode: ChannelMonitorModeV1}},
-	)
-	allowed, _ = aggV1.shouldAggregate(context.Background())
 	require.False(t, allowed)
 }
 

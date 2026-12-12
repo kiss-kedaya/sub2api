@@ -161,56 +161,6 @@ func TestSubsiteWhiteLabel_AvailableChannelsEmptyOnSubsite(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"data":[]`)
 }
 
-func TestSubsiteWhiteLabel_ChannelMonitorV1SanitizesNameAndProvider(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	monitors := []*service.ChannelMonitor{
-		{
-			ID:           1,
-			Name:         "MainBrand-Internal-Claude-Pool",
-			Provider:     "MainBrandCustomVendor",
-			PrimaryModel: "claude-sonnet-4-6",
-			GroupName:    "platform-claude",
-			Enabled:      true,
-		},
-	}
-	authorizer := &channelMonitorV2GroupAuthorizerStub{
-		groups: []service.Group{
-			{ID: 10, Name: "Partner Claude", OriginalName: "platform-claude"},
-		},
-	}
-	h := newTestChannelMonitorUserHandler(monitors, authorizer)
-
-	// List
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/channel-monitors", nil)
-	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), activeSubsiteTenantForWLTest()))
-	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
-	c.Set(string(middleware2.ContextKeyUserRole), "user")
-	h.List(c)
-
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.NotContains(t, rec.Body.String(), "MainBrand-Internal-Claude-Pool")
-	require.NotContains(t, rec.Body.String(), "MainBrandCustomVendor")
-	require.Contains(t, rec.Body.String(), `"name":"Partner Claude"`)
-	require.Contains(t, rec.Body.String(), `"group_name":"Partner Claude"`)
-
-	// GetStatus
-	recDetail := httptest.NewRecorder()
-	cDetail, _ := gin.CreateTestContext(recDetail)
-	reqDetail := httptest.NewRequest(http.MethodGet, "/api/v1/channel-monitors/1/status", nil)
-	cDetail.Request = reqDetail.WithContext(service.WithSubsiteTenant(reqDetail.Context(), activeSubsiteTenantForWLTest()))
-	cDetail.Params = gin.Params{{Key: "id", Value: "1"}}
-	cDetail.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
-	cDetail.Set(string(middleware2.ContextKeyUserRole), "user")
-	h.GetStatus(cDetail)
-
-	require.Equal(t, http.StatusOK, recDetail.Code)
-	require.NotContains(t, recDetail.Body.String(), "MainBrand-Internal-Claude-Pool")
-	require.NotContains(t, recDetail.Body.String(), "MainBrandCustomVendor")
-	require.Contains(t, recDetail.Body.String(), `"name":"Partner Claude"`)
-}
-
 func TestSubsiteWhiteLabel_TeamSanitizersStripSubsiteID(t *testing.T) {
 	sid := int64(77)
 	summary := &service.TeamSummary{ID: 1, Name: "Alpha", SubsiteID: &sid}

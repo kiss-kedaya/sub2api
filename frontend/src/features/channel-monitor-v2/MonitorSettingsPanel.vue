@@ -139,7 +139,7 @@ import { useI18n } from 'vue-i18n'
 import SettingRow from '@/components/common/SettingRow.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { getChannelMonitorMode, isChannelMonitorV2Mode } from '@/utils/featureFlags'
+import { isChannelMonitorV2Mode } from '@/utils/featureFlags'
 import {
   getConfig,
   updateConfig,
@@ -175,9 +175,7 @@ const systemModeLabel = computed(() => {
   if (!appStore.cachedPublicSettings?.channel_monitor_enabled) {
     return t('channelMonitorV2.settings.modeClosed')
   }
-  return getChannelMonitorMode() === 'v1'
-    ? t('channelMonitorV2.settings.modeV1')
-    : t('channelMonitorV2.settings.modeV2')
+  return t('channelMonitorV2.settings.modeV2')
 })
 const defaultThresholds = {
   minimum_sample: 50,
