@@ -329,3 +329,94 @@ func TestForwardAlphaSearch_SIWCFailoverAndAntiSpoofing(t *testing.T) {
 		require.Zero(t, repo.setErrorCalls)
 	})
 }
+
+type closeTrackingReadCloser struct {
+	io.Reader
+	closed int
+}
+
+func (c *closeTrackingReadCloser) Close() error {
+	c.closed++
+	return nil
+}
+
+func TestForwardAlphaSearch_ClosesOriginalBodyOnSIWCFailover(t *testing.T) {
+	searchReqBody := []byte(`{"id":"search-session","model":"gpt-6.3-astra","commands":{"search_query":[{"q":"latest news"}]}}`)
+	cases := []struct {
+		name    string
+		account *Account
+	}{
+		{
+			name: "direct_search",
+			account: &Account{
+				ID:       101,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Credentials: map[string]any{
+					"api_key":  "test-key",
+					"base_url": "https://relay.example",
+				},
+			},
+		},
+		{
+			name: "pat_responses_fallback",
+			account: &Account{
+				ID:       102,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeOAuth,
+				Credentials: map[string]any{
+					"access_token":       "at-test-token",
+					"auth_mode":          OpenAIAuthModePersonalAccessToken,
+					"chatgpt_account_id": "chatgpt-account",
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/alpha/search", bytes.NewReader(searchReqBody))
+
+			origBody := &closeTrackingReadCloser{Reader: strings.NewReader(siwcSearchIncomplete424)}
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusFailedDependency,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       origBody,
+			}}
+			repo := &alphaSearchAccountStateRepo{}
+			cfg := &config.Config{}
+			svc := &OpenAIGatewayService{
+				cfg:              cfg,
+				httpUpstream:     upstream,
+				accountRepo:      repo,
+				rateLimitService: NewRateLimitService(repo, nil, cfg, nil, nil),
+			}
+
+			res, err := svc.ForwardAlphaSearch(context.Background(), c, tc.account, searchReqBody)
+			require.Nil(t, res)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Equal(t, 1, origBody.closed, "original upstream response body must be closed even after NopCloser replacement")
+		})
+	}
+}
+
+func TestNormalizeOpenAISIWCClientErrorBody(t *testing.T) {
+	// Standard envelope passes through untouched.
+	standard := []byte(siwcAgentMessage400Body)
+	require.Equal(t, standard, NormalizeOpenAISIWCClientErrorBody(standard, "subscription_sharing_unsupported_capability", "invalid_request_error"))
+
+	// response.error envelope is normalized cleanly.
+	wrapped := []byte(`{"response":{"error":{"code":"subscription_sharing_unsupported_capability","type":"invalid_request_error","param":"input","message":"SIWC response envelope"}}}`)
+	normalized := NormalizeOpenAISIWCClientErrorBody(wrapped, "subscription_sharing_unsupported_capability", "invalid_request_error")
+	require.JSONEq(t, `{"error":{"code":"subscription_sharing_unsupported_capability","type":"invalid_request_error","param":"input","message":"SIWC response envelope"}}`, string(normalized))
+	require.Equal(t, "SIWC response envelope", ExtractOpenAISIWCUpstreamErrorMessage(wrapped))
+
+	// detail envelope is normalized cleanly.
+	detail := []byte(`{"detail":{"code":"siwc_search_incomplete","message":"SIWC detail envelope"}}`)
+	normalizedDetail := NormalizeOpenAISIWCClientErrorBody(detail, "siwc_search_incomplete", "upstream_error")
+	require.JSONEq(t, `{"error":{"code":"siwc_search_incomplete","type":"upstream_error","message":"SIWC detail envelope"}}`, string(normalizedDetail))
+}

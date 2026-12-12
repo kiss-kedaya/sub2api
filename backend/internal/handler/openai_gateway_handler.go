@@ -2222,7 +2222,7 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 	if failoverErr != nil && failoverErr.Reason == service.OpenAISubscriptionSharingUnsupportedCapabilityReason {
 		message := strings.TrimSpace(failoverErr.ClientMessage)
 		if message == "" {
-			message = service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody))
+			message = service.SanitizeUpstreamErrorMessage(service.ExtractOpenAISIWCUpstreamErrorMessage(failoverErr.ResponseBody))
 		}
 		if message == "" {
 			message = "Request capability is not supported by upstream account"
@@ -2234,7 +2234,7 @@ func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, 
 	if failoverErr != nil && failoverErr.Reason == service.OpenAISIWCSearchIncompleteReason {
 		message := strings.TrimSpace(failoverErr.ClientMessage)
 		if message == "" {
-			message = service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody))
+			message = service.SanitizeUpstreamErrorMessage(service.ExtractOpenAISIWCUpstreamErrorMessage(failoverErr.ResponseBody))
 		}
 		if message == "" {
 			message = "Upstream search request did not complete"
@@ -4903,11 +4903,15 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	if failoverErr.Reason == service.OpenAISubscriptionSharingUnsupportedCapabilityReason {
 		upstreamMsg := strings.TrimSpace(failoverErr.ClientMessage)
 		if upstreamMsg == "" {
-			upstreamMsg = service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody))
+			upstreamMsg = service.SanitizeUpstreamErrorMessage(service.ExtractOpenAISIWCUpstreamErrorMessage(failoverErr.ResponseBody))
 		}
 		service.SetOpsUpstreamError(c, failoverErr.StatusCode, upstreamMsg, "")
+		if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+			streamStarted = true
+		}
 		if !streamStarted {
-			service.WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, failoverErr.ResponseBody, upstreamMsg)
+			normalizedBody := service.NormalizeOpenAISIWCClientErrorBody(failoverErr.ResponseBody, "subscription_sharing_unsupported_capability", "invalid_request_error")
+			service.WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, normalizedBody, upstreamMsg)
 			return
 		}
 		h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "subscription_sharing_unsupported_capability", upstreamMsg, streamStarted, false)
@@ -4916,11 +4920,15 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	if failoverErr.Reason == service.OpenAISIWCSearchIncompleteReason {
 		upstreamMsg := strings.TrimSpace(failoverErr.ClientMessage)
 		if upstreamMsg == "" {
-			upstreamMsg = service.SanitizeUpstreamErrorMessage(service.ExtractUpstreamErrorMessage(failoverErr.ResponseBody))
+			upstreamMsg = service.SanitizeUpstreamErrorMessage(service.ExtractOpenAISIWCUpstreamErrorMessage(failoverErr.ResponseBody))
 		}
 		service.SetOpsUpstreamError(c, failoverErr.StatusCode, upstreamMsg, "")
+		if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+			streamStarted = true
+		}
 		if !streamStarted {
-			service.WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, failoverErr.ResponseBody, upstreamMsg)
+			normalizedBody := service.NormalizeOpenAISIWCClientErrorBody(failoverErr.ResponseBody, "siwc_search_incomplete", "upstream_error")
+			service.WriteOpenAIUpstreamClientError(c, failoverErr.StatusCode, normalizedBody, upstreamMsg)
 			return
 		}
 		h.handleStreamingAwareErrorWithCode(c, http.StatusFailedDependency, "upstream_error", "siwc_search_incomplete", upstreamMsg, streamStarted, false)

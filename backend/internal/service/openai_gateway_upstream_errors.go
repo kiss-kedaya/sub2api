@@ -608,6 +608,72 @@ func isOpenAISIWCSearchIncompleteError(statusCode int, body []byte) bool {
 		openAIStructuredUpstreamErrorCodeMatches(body, "siwc_search_incomplete")
 }
 
+func openAISIWCFirstJSONString(body []byte, paths ...string) string {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return ""
+	}
+	for _, path := range paths {
+		value := gjson.GetBytes(body, path)
+		if value.Type == gjson.String {
+			if trimmed := strings.TrimSpace(value.Str); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+// ExtractOpenAISIWCUpstreamErrorMessage extracts an error message from any
+// envelope accepted by the SIWC classifier (error, response.error, detail, or
+// top-level message).
+func ExtractOpenAISIWCUpstreamErrorMessage(body []byte) string {
+	if msg := openAISIWCFirstJSONString(body, "error.message", "response.error.message", "detail.message", "message"); msg != "" {
+		return msg
+	}
+	return strings.TrimSpace(extractUpstreamErrorMessage(body))
+}
+
+// NormalizeOpenAISIWCClientErrorBody normalizes accepted SIWC envelopes
+// (response.error.*, detail.*, top-level code/message) into the standard
+// {"error":{...}} shape so WriteOpenAIUpstreamClientError preserves code,
+// type, param, and message cleanly while leaving standard error envelopes as-is.
+func NormalizeOpenAISIWCClientErrorBody(body []byte, fallbackCode, fallbackType string) []byte {
+	if len(body) > 0 && gjson.ValidBytes(body) {
+		if codeVal := gjson.GetBytes(body, "error.code"); codeVal.Type == gjson.String && strings.TrimSpace(codeVal.Str) != "" {
+			return body
+		}
+	}
+	code := openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code")
+	if code == "" {
+		code = strings.TrimSpace(fallbackCode)
+	}
+	errType := openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")
+	if errType == "" {
+		errType = strings.TrimSpace(fallbackType)
+	}
+	message := ExtractOpenAISIWCUpstreamErrorMessage(body)
+	param := openAISIWCFirstJSONString(body, "error.param", "response.error.param", "detail.param", "param")
+
+	errObj := map[string]any{}
+	if errType != "" {
+		errObj["type"] = errType
+	}
+	if code != "" {
+		errObj["code"] = code
+	}
+	if message != "" {
+		errObj["message"] = message
+	}
+	if param != "" {
+		errObj["param"] = param
+	}
+	normalized, err := json.Marshal(map[string]any{"error": errObj})
+	if err != nil {
+		return body
+	}
+	return normalized
+}
+
 func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstreamBody []byte) bool {
 	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
 }
@@ -694,7 +760,11 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.Reason = OpenAISubscriptionSharingUnsupportedCapabilityReason
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadRequest
-		failoverErr.ClientMessage = sanitizeUpstreamErrorMessage(strings.TrimSpace(upstreamMsg))
+		msg := strings.TrimSpace(upstreamMsg)
+		if msg == "" {
+			msg = ExtractOpenAISIWCUpstreamErrorMessage(responseBody)
+		}
+		failoverErr.ClientMessage = sanitizeUpstreamErrorMessage(msg)
 	} else if isOpenAISIWCSearchIncompleteError(statusCode, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
@@ -703,7 +773,11 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.Reason = OpenAISIWCSearchIncompleteReason
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusFailedDependency
-		failoverErr.ClientMessage = sanitizeUpstreamErrorMessage(strings.TrimSpace(upstreamMsg))
+		msg := strings.TrimSpace(upstreamMsg)
+		if msg == "" {
+			msg = ExtractOpenAISIWCUpstreamErrorMessage(responseBody)
+		}
+		failoverErr.ClientMessage = sanitizeUpstreamErrorMessage(msg)
 	} else if requestScopedCapacity {
 		// Preserve the provider's actionable overload message and actual HTTP
 		// status after gateway retries are exhausted instead of synthesizing a

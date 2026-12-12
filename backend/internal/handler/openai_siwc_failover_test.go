@@ -284,3 +284,25 @@ func TestAlphaSearchSIWCSearchIncompleteSwitchesAccountAndExhausts(t *testing.T)
 		require.Empty(t, repo.rateLimitedAccountIDs())
 	})
 }
+
+func TestHandleFailoverExhausted_SIWCResponseEnvelopePreserved(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	wrappedBody := []byte(`{"response":{"error":{"code":"subscription_sharing_unsupported_capability","type":"invalid_request_error","param":"input","message":"SIWC wrapped envelope"}}}`)
+	c, rec := newAstraProFailoverContext(t, `{"model":"gpt-6.3-astra","stream":false,"input":"hello"}`)
+	h := &OpenAIGatewayHandler{}
+
+	h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode:       http.StatusBadRequest,
+		ResponseBody:     wrappedBody,
+		Stage:            service.GatewayFailureStageRequestCompatibility,
+		Scope:            service.GatewayFailureScopeRequest,
+		Reason:           service.OpenAISubscriptionSharingUnsupportedCapabilityReason,
+		ClientStatusCode: http.StatusBadRequest,
+	}, false)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+	require.Equal(t, "subscription_sharing_unsupported_capability", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+	require.Equal(t, "input", gjson.GetBytes(rec.Body.Bytes(), "error.param").String())
+	require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "SIWC wrapped envelope")
+}
