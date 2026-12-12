@@ -296,7 +296,13 @@ export default {
         syncUpstreamTimePricingNoModelMatch: '上游峰谷规则未匹配到当前已添加的模型',
         syncUpstreamTimePricingSuccess: '已同步 {count} 条峰谷定价规则（保存后生效）',
         syncUpstreamTimePricingSuccessWithHost: '已从 {host} 同步 {count} 条峰谷定价规则（保存后生效）',
-        syncUpstreamTimePricingError: '同步上游峰谷定价失败'
+        syncUpstreamTimePricingError: '同步上游峰谷定价失败',
+        fillDomesticOfficialPricing: '按官方人民币补齐国产模型',
+        fillingDomesticOfficialPricing: '补齐中...',
+        fillDomesticPricingNeedGroup: '请先选择至少一个关联分组后再补齐国产模型定价',
+        fillDomesticPricingEmpty: '所选关联分组下暂无可补齐的国产候选模型',
+        fillDomesticPricingSummary: '已补齐 {added} 个、跳过已有 {skipped} 个、未匹配 {unmatched} 个（请核对后手动保存）',
+        fillDomesticPricingError: '获取国产模型官方人民币定价失败'
       }
     },
 

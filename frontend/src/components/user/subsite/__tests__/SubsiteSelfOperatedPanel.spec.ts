@@ -893,6 +893,101 @@ describe('SubsiteSelfOperatedPanel', () => {
       expect.objectContaining({
         name: 'DecimalRateGroup',
         rate_multiplier: 0.09,
+        long_context_pricing_enabled: false,
+      }),
+    )
+
+    wrapper.unmount()
+  })
+
+  it('toggles long_context_pricing_enabled on create and hydrates it on edit', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8301,
+      name: 'LongCtxGroup',
+      platform: 'anthropic',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      long_context_pricing_enabled: true,
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-12-11T00:00:00Z',
+      updated_at: '2026-12-11T00:00:00Z',
+    })
+    apiMock.updateSelfOperatedGroup.mockResolvedValue({
+      id: 8101,
+      name: 'Self Claude',
+      platform: 'anthropic',
+      rate_multiplier: 1.5,
+      is_exclusive: false,
+      status: 'active',
+      long_context_pricing_enabled: false,
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 1,
+      active_account_count: 1,
+      created_at: '2026-12-11T00:00:00Z',
+      updated_at: '2026-12-11T00:00:00Z',
+    })
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8101,
+          name: 'Self Claude',
+          platform: 'anthropic',
+          rate_multiplier: 1.5,
+          is_exclusive: false,
+          status: 'active',
+          long_context_pricing_enabled: true,
+          self_operated_funding_mode: 'bonus_only',
+          account_count: 1,
+          active_account_count: 1,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Create with checkbox checked -> submits long_context_pricing_enabled: true
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    const checkboxBtn = wrapper.get('[data-testid="self-operated-group-long-context-checkbox"]')
+    expect(checkboxBtn.attributes('aria-checked')).toBe('false')
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('LongCtxGroup')
+    await checkboxBtn.trigger('click')
+    await flushPromises()
+    expect(checkboxBtn.attributes('aria-checked')).toBe('true')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'LongCtxGroup',
+        long_context_pricing_enabled: true,
+      }),
+    )
+
+    // Edit existing group with long_context_pricing_enabled=true -> hydrated as checked, unchecking submits false
+    await wrapper.get('[data-testid="edit-self-operated-group-8101"]').trigger('click')
+    await flushPromises()
+    const editCheckboxBtn = wrapper.get('[data-testid="self-operated-group-long-context-checkbox"]')
+    expect(editCheckboxBtn.attributes('aria-checked')).toBe('true')
+    await editCheckboxBtn.trigger('click')
+    await flushPromises()
+    expect(editCheckboxBtn.attributes('aria-checked')).toBe('false')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSelfOperatedGroup).toHaveBeenCalledWith(
+      8101,
+      expect.objectContaining({
+        long_context_pricing_enabled: false,
       }),
     )
 

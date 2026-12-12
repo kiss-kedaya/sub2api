@@ -793,4 +793,141 @@ describe('ChannelFormDialog regressions', () => {
     expect(byModel.get('qwen-conflict-1')).toBeNull()
     wrapper.unmount()
   })
+
+  it('fills domestic official CNY pricing append-only without overwriting exact or wildcard rules', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const getDomesticPricingBatch = vi.fn().mockResolvedValue({
+      exchange_rate: 7.2,
+      matched_count: 3,
+      unmatched_models: ['custom-local-model'],
+      entries: [
+        {
+          platform: 'anthropic',
+          models: ['deepseek-chat'],
+          source_model: 'deepseek-chat',
+          matched_provider: 'deepseek',
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          cny_exchange_rate: 7.2,
+          input_price: 2e-6,
+          output_price: 8e-6,
+          cache_write_price: null,
+          cache_read_price: 0.2e-6,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+        {
+          platform: 'anthropic',
+          models: ['qwen3-max'],
+          source_model: 'qwen3-max',
+          matched_provider: 'qwen',
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          cny_exchange_rate: 7.2,
+          input_price: 4e-6,
+          output_price: 16e-6,
+          cache_write_price: null,
+          cache_read_price: null,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+        {
+          platform: 'anthropic',
+          models: ['glm-4.5'],
+          source_model: 'glm-4.5',
+          matched_provider: 'zhipu',
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          cny_exchange_rate: 7.2,
+          input_price: 3e-6,
+          output_price: 12e-6,
+          cache_write_price: null,
+          cache_read_price: null,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+      ],
+    })
+    const adapter = createAdapter({ updateChannel, getDomesticPricingBatch })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['deepseek-*', 'glm-4.5'],
+            billing_mode: 'token',
+            pricing_currency: 'USD',
+            cny_exchange_rate: null,
+            input_price: 1e-6,
+            output_price: 5e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="fill-domestic-cny-pricing-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(getDomesticPricingBatch).toHaveBeenCalledWith({ group_ids: [11] })
+    expect(showSuccess).toHaveBeenCalledWith('admin.channels.form.fillDomesticPricingSummary')
+
+    // Manual submit should keep existing USD wildcard/exact entry untouched and append only qwen3-max as CNY
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.model_pricing).toHaveLength(2)
+    expect(payload.model_pricing?.[0]).toMatchObject({
+      models: ['deepseek-*', 'glm-4.5'],
+      pricing_currency: 'USD',
+      input_price: 1e-6,
+      output_price: 5e-6,
+    })
+    expect(payload.model_pricing?.[1]).toMatchObject({
+      models: ['qwen3-max'],
+      pricing_currency: 'CNY',
+      cny_exchange_rate: 7.2,
+      input_price: 4e-6,
+      output_price: 16e-6,
+    })
+    wrapper.unmount()
+  })
+
+  it('requires at least one selected group before filling domestic official CNY pricing', async () => {
+    const getDomesticPricingBatch = vi.fn()
+    const adapter = createAdapter({ getDomesticPricingBatch })
+    const { wrapper } = mountDialog({
+      channel: makeChannel({ group_ids: [], model_pricing: [], model_mapping: { anthropic: {} } }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="fill-domestic-cny-pricing-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(getDomesticPricingBatch).not.toHaveBeenCalled()
+    expect(showError).toHaveBeenCalledWith('admin.channels.form.fillDomesticPricingNeedGroup')
+    wrapper.unmount()
+  })
 })

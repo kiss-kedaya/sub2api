@@ -296,7 +296,13 @@ export default {
          syncUpstreamTimePricingNoModelMatch: 'Upstream peak schedules did not match any configured models',
          syncUpstreamTimePricingSuccess: 'Synced {count} peak/valley schedule(s) (save to apply)',
          syncUpstreamTimePricingSuccessWithHost: 'Synced {count} peak/valley schedule(s) from {host} (save to apply)',
-         syncUpstreamTimePricingError: 'Failed to sync upstream peak pricing'
+         syncUpstreamTimePricingError: 'Failed to sync upstream peak pricing',
+         fillDomesticOfficialPricing: 'Fill Domestic Models (CNY)',
+         fillingDomesticOfficialPricing: 'Filling...',
+         fillDomesticPricingNeedGroup: 'Select at least one group before filling domestic official CNY pricing',
+         fillDomesticPricingEmpty: 'No candidate domestic models found in selected groups',
+         fillDomesticPricingSummary: 'Added {added}, skipped existing {skipped}, unmatched {unmatched} (review and save manually)',
+         fillDomesticPricingError: 'Failed to load official CNY pricing for domestic models'
        }
      },
 

@@ -508,6 +508,11 @@
               </div>
             </div>
           </div>
+
+          <SubsiteOverviewCharts
+            ref="overviewChartsRef"
+            :period="selectedPeriod"
+          />
         </section>
 
         <!-- ==================== TAB 2: DOMAINS & HTTPS ==================== -->
@@ -2011,6 +2016,7 @@
           </div>
 
           <SubsiteAnnouncementsPanel
+            v-if="mountedTabs.brand"
             ref="announcementsPanelRef"
             :read-only="isSubsiteReadOnly"
           />
@@ -2683,7 +2689,7 @@
         </section>
 
         <!-- ==================== TAB 4B: SELF-OPERATED ACCOUNTS & GROUPS ==================== -->
-        <section v-show="activeTab === 'selfOperated'">
+        <section v-if="mountedTabs.selfOperated" v-show="activeTab === 'selfOperated'">
           <SubsiteSelfOperatedPanel
             ref="selfOperatedPanelRef"
             :read-only="isSubsiteReadOnly"
@@ -2691,7 +2697,7 @@
         </section>
 
         <!-- ==================== TAB 4C: CUSTOM INVITE REBATE ==================== -->
-        <section v-show="activeTab === 'affiliate'">
+        <section v-if="mountedTabs.affiliate" v-show="activeTab === 'affiliate'">
           <SubsiteAffiliatePanel
             ref="affiliatePanelRef"
             :read-only="isSubsiteReadOnly"
@@ -3152,7 +3158,7 @@
 
         <!-- ==================== TAB 5B: USAGE LOGS & EXPORT ==================== -->
         <section
-          v-if="usageTabMounted"
+          v-if="mountedTabs.usage"
           v-show="activeTab === 'usage'"
           class="space-y-4"
           data-testid="subsite-panel-usage"
@@ -3165,6 +3171,7 @@
 
         <!-- ==================== TAB 6: TICKETS ==================== -->
         <SubsiteTicketsPanel
+          v-if="mountedTabs.tickets"
           ref="ticketsPanelRef"
           :visible="activeTab === 'tickets'"
           :read-only="isSubsiteReadOnly"
@@ -3172,7 +3179,7 @@
         />
 
         <!-- ==================== TAB 7: REDEEM CODES, BALANCE TRANSFER, LEDGER, ORDERS, AUDIT ==================== -->
-        <section v-show="activeTab === 'finance'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-finance">
+        <section v-if="mountedTabs.finance" v-show="activeTab === 'finance'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-finance">
           <div class="-mx-1 flex flex-nowrap gap-2 overflow-x-auto px-1 pb-0.5 pr-6 [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:[mask-image:none]">
             <UButton
               v-for="sub in financeSubtabs"
@@ -3402,6 +3409,7 @@
 
         <!-- ==================== TAB 8: SECURITY ISOLATION (CAPTCHA / OAUTH / SMTP) ==================== -->
         <SubsiteSecurityPanel
+          v-if="mountedTabs.security"
           v-show="activeTab === 'security'"
           ref="securityPanelRef"
         />
@@ -4458,7 +4466,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMediaQuery } from '@vueuse/core'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -4466,13 +4474,55 @@ import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { NAVBAR_ACTIONS_QUERY } from '@/components/layout/dashboardFrame'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
-import SubsiteAffiliatePanel from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
-import SubsiteAnnouncementsPanel from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
-import SubsiteBonusCodesPanel from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
 import type { SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
+import type SubsiteAffiliatePanelType from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
+import type SubsiteAnnouncementsPanelType from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
+import type SubsiteBonusCodesPanelType from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
+import type SubsiteOrdersPanelType from '@/components/user/subsite/SubsiteOrdersPanel.vue'
+import type SubsiteOverviewChartsType from '@/components/user/subsite/SubsiteOverviewCharts.vue'
+import type SubsiteRedeemCodesPanelType from '@/components/user/subsite/SubsiteRedeemCodesPanel.vue'
+import type SubsiteSecurityPanelType from '@/components/user/subsite/SubsiteSecurityPanel.vue'
+import type SubsiteSelfOperatedPanelType from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
+import type SubsiteTicketsPanelType from '@/components/user/subsite/SubsiteTicketsPanel.vue'
+import type SubsiteUsagePanelType from '@/components/user/subsite/SubsiteUsagePanel.vue'
+import type SubsiteWithdrawalsPanelType from '@/components/user/subsite/SubsiteWithdrawalsPanel.vue'
 import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const SubsiteOverviewCharts = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteOverviewCharts.vue'),
+)
+const SubsiteAffiliatePanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteAffiliatePanel.vue'),
+)
+const SubsiteAnnouncementsPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteAnnouncementsPanel.vue'),
+)
+const SubsiteBonusCodesPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteBonusCodesPanel.vue'),
+)
+const SubsiteOrdersPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteOrdersPanel.vue'),
+)
+const SubsiteRedeemCodesPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteRedeemCodesPanel.vue'),
+)
+const SubsiteSecurityPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteSecurityPanel.vue'),
+)
+const SubsiteSelfOperatedPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteSelfOperatedPanel.vue'),
+)
+const SubsiteTicketsPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteTicketsPanel.vue'),
+)
+const SubsiteUsagePanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteUsagePanel.vue'),
+)
+const SubsiteWithdrawalsPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteWithdrawalsPanel.vue'),
+)
 
 const subsiteClawbackDialog = defineAsyncModal(
   () => import('@/components/user/subsite/SubsiteClawbackDialog.vue'),
@@ -4496,14 +4546,7 @@ const idleSubsiteUserModalsPrewarm = useIdleModalPrewarm([
 ])
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
 import SubsiteDomainTroubleshootCard from '@/components/user/subsite/SubsiteDomainTroubleshootCard.vue'
-import SubsiteOrdersPanel from '@/components/user/subsite/SubsiteOrdersPanel.vue'
-import SubsiteRedeemCodesPanel from '@/components/user/subsite/SubsiteRedeemCodesPanel.vue'
-import SubsiteSecurityPanel from '@/components/user/subsite/SubsiteSecurityPanel.vue'
-import SubsiteSelfOperatedPanel from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
-import SubsiteTicketsPanel from '@/components/user/subsite/SubsiteTicketsPanel.vue'
-import SubsiteUsagePanel from '@/components/user/subsite/SubsiteUsagePanel.vue'
 import SubsiteUserFundingBreakdownCell from '@/components/user/subsite/SubsiteUserFundingBreakdownCell.vue'
-import SubsiteWithdrawalsPanel from '@/components/user/subsite/SubsiteWithdrawalsPanel.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -4529,7 +4572,6 @@ import {
 import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
-import { marked } from 'marked'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import {
   subsiteAdminAPI,
@@ -4662,17 +4704,35 @@ const isSubsiteReadOnly = computed(() => {
   const st = overview.value?.subsite?.status
   return st === 'suspended' || st === 'closed'
 })
-const announcementsPanelRef = ref<InstanceType<typeof SubsiteAnnouncementsPanel> | null>(null)
-const selfOperatedPanelRef = ref<InstanceType<typeof SubsiteSelfOperatedPanel> | null>(null)
-const affiliatePanelRef = ref<InstanceType<typeof SubsiteAffiliatePanel> | null>(null)
-const ticketsPanelRef = ref<InstanceType<typeof SubsiteTicketsPanel> | null>(null)
-const redeemCodesPanelRef = ref<InstanceType<typeof SubsiteRedeemCodesPanel> | null>(null)
-const withdrawalsPanelRef = ref<InstanceType<typeof SubsiteWithdrawalsPanel> | null>(null)
-const bonusCodesPanelRef = ref<InstanceType<typeof SubsiteBonusCodesPanel> | null>(null)
-const ordersPanelRef = ref<InstanceType<typeof SubsiteOrdersPanel> | null>(null)
-const usagePanelRef = ref<InstanceType<typeof SubsiteUsagePanel> | null>(null)
-const securityPanelRef = ref<InstanceType<typeof SubsiteSecurityPanel> | null>(null)
-const usageTabMounted = ref(false)
+const overviewChartsRef = ref<InstanceType<typeof SubsiteOverviewChartsType> | null>(null)
+const announcementsPanelRef = ref<InstanceType<typeof SubsiteAnnouncementsPanelType> | null>(null)
+const selfOperatedPanelRef = ref<InstanceType<typeof SubsiteSelfOperatedPanelType> | null>(null)
+const affiliatePanelRef = ref<InstanceType<typeof SubsiteAffiliatePanelType> | null>(null)
+const ticketsPanelRef = ref<InstanceType<typeof SubsiteTicketsPanelType> | null>(null)
+const redeemCodesPanelRef = ref<InstanceType<typeof SubsiteRedeemCodesPanelType> | null>(null)
+const withdrawalsPanelRef = ref<InstanceType<typeof SubsiteWithdrawalsPanelType> | null>(null)
+const bonusCodesPanelRef = ref<InstanceType<typeof SubsiteBonusCodesPanelType> | null>(null)
+const ordersPanelRef = ref<InstanceType<typeof SubsiteOrdersPanelType> | null>(null)
+const usagePanelRef = ref<InstanceType<typeof SubsiteUsagePanelType> | null>(null)
+const securityPanelRef = ref<InstanceType<typeof SubsiteSecurityPanelType> | null>(null)
+const mountedTabs = reactive<Record<MainTab, boolean>>({
+  overview: true,
+  domains: false,
+  brand: false,
+  pricing: false,
+  selfOperated: false,
+  affiliate: false,
+  users: false,
+  usage: false,
+  tickets: false,
+  finance: false,
+  security: false,
+})
+const pendingUsageFilterUserId = ref<number | null>(null)
+const pendingOrdersSearch = ref<string | null>(null)
+const pendingRedeemCodesReload = ref(false)
+const pendingAnnouncementsLoadMode = ref<'ensure' | 'force' | null>(null)
+const pendingTicketCreateDraft = ref<{ subject: string; content: string } | null>(null)
 const selectedPeriod = ref<PeriodKey>('d7')
 
 function selectMobileSection(tab: MainTab) {
@@ -5024,7 +5084,7 @@ function openDomainTroubleshootTicket(dom: SubsiteDomain) {
   const errText = formatSubsiteDomainCertError(dom, t) || verifyFailureMessages[dom.id] || '—'
   const checkRes = cnameCheckResults[dom.id]
   const dnsCheckText = checkRes ? cnameCheckResultTitle(checkRes) : '—'
-  ticketsPanelRef.value?.openCreateDialog({
+  const draft = {
     subject: t('subsiteAdmin.domains.troubleshoot.supportTicketSubject', {
       domain: dom.domain,
     }),
@@ -5037,7 +5097,13 @@ function openDomainTroubleshootTicket(dom: SubsiteDomain) {
       provider: t(`subsiteAdmin.domains.providers.${wizardProvider.value}`),
       dnsCheck: dnsCheckText,
     }),
-  })
+  }
+  mountedTabs.tickets = true
+  if (typeof ticketsPanelRef.value?.openCreateDialog === 'function') {
+    ticketsPanelRef.value.openCreateDialog(draft)
+  } else {
+    pendingTicketCreateDraft.value = draft
+  }
 }
 
 const dnsProviderOptions = computed(() => [
@@ -5630,11 +5696,37 @@ const brandForm = reactive<SubsiteBrandConfig>({
 
 const brandPlazaDescCharCount = computed(() => Array.from(brandForm.model_plaza_description || '').length)
 const brandPlazaDescIsCustom = computed(() => (brandForm.model_plaza_description || '').trim().length > 0)
-const brandPlazaDescPreviewHtml = computed(() => {
+const brandPlazaDescPreviewHtml = ref('')
+let markedParser: ((src: string) => string) | null = null
+let markedLoadSeq = 0
+
+async function updateBrandPlazaDescPreview() {
   const md = (brandForm.model_plaza_description || '').trim()
-  if (!md) return ''
-  return sanitizeMarkdownHtml(marked.parse(md) as string, { forbidExternalImages: true })
-})
+  if (!md) {
+    markedLoadSeq++
+    brandPlazaDescPreviewHtml.value = ''
+    return
+  }
+  if (brandPlazaDescMode.value !== 'preview') return
+  const seq = ++markedLoadSeq
+  if (!markedParser) {
+    const mod = await import('marked')
+    markedParser = (src: string) => mod.marked.parse(src) as string
+  }
+  if (seq !== markedLoadSeq) return
+  const latestMd = (brandForm.model_plaza_description || '').trim()
+  brandPlazaDescPreviewHtml.value = latestMd
+    ? sanitizeMarkdownHtml(markedParser(latestMd), { forbidExternalImages: true })
+    : ''
+}
+
+watch(
+  [() => brandPlazaDescMode.value, () => brandForm.model_plaza_description],
+  () => {
+    void updateBrandPlazaDescPreview()
+  },
+  { immediate: true },
+)
 
 const brandLogoError = computed(() => {
   const raw = brandForm.logo_url.trim()
@@ -5673,7 +5765,13 @@ async function loadBrand() {
 
 async function loadAnnouncementsPanel(force = false) {
   const panel = announcementsPanelRef.value
-  if (!panel) return
+  if (!panel || typeof panel.ensureLoaded !== 'function' || typeof panel.reload !== 'function') {
+    pendingAnnouncementsLoadMode.value = force
+      ? 'force'
+      : (pendingAnnouncementsLoadMode.value ?? 'ensure')
+    return
+  }
+  pendingAnnouncementsLoadMode.value = null
   const ok = force ? await panel.reload() : await panel.ensureLoaded()
   if (ok) {
     announcementsLoaded.value = true
@@ -7455,14 +7553,32 @@ function handleAuditPageSizeChange(pageSize: number) {
 }
 
 async function switchFinanceSubtab(next: FinanceSubtab): Promise<void> {
+  mountedTabs.finance = true
   financeSubtab.value = next
+  if (next !== 'orders') {
+    pendingOrdersSearch.value = null
+  }
   await nextTick()
-  if (next === 'codesAndTransfer') await redeemCodesPanelRef.value?.reload()
-  else if (next === 'withdrawals') await withdrawalsPanelRef.value?.ensureLoaded()
-  else if (next === 'bonusCodes') await bonusCodesPanelRef.value?.ensureLoaded()
-  else if (next === 'ledger') await loadLedger()
-  else if (next === 'orders') await ordersPanelRef.value?.ensureLoaded()
-  else if (next === 'audit') await loadAuditLogs()
+  if (next === 'codesAndTransfer') {
+    if (typeof redeemCodesPanelRef.value?.reload === 'function') {
+      pendingRedeemCodesReload.value = false
+      await redeemCodesPanelRef.value.reload()
+    } else {
+      pendingRedeemCodesReload.value = true
+    }
+  } else if (next === 'withdrawals') {
+    await withdrawalsPanelRef.value?.ensureLoaded()
+  } else if (next === 'bonusCodes') {
+    await bonusCodesPanelRef.value?.ensureLoaded()
+  } else if (next === 'ledger') {
+    await loadLedger()
+  } else if (next === 'orders') {
+    if (pendingOrdersSearch.value === null) {
+      await ordersPanelRef.value?.ensureLoaded()
+    }
+  } else if (next === 'audit') {
+    await loadAuditLogs()
+  }
 }
 
 // ==================== Batch Selections & Usage Drilldown ====================
@@ -7664,19 +7780,28 @@ async function confirmBatchDisableUserApiKeys() {
 
 async function handleUserJumpToUsage(user: SubsiteDownstreamUser) {
   if (!user?.id) return
-  if (!usageTabMounted.value) usageTabMounted.value = true
+  mountedTabs.usage = true
   activeTab.value = 'usage'
+  pendingUsageFilterUserId.value = user.id
   await nextTick()
-  usagePanelRef.value?.filterByUser(user.id)
+  if (typeof usagePanelRef.value?.filterByUser === 'function' && pendingUsageFilterUserId.value === user.id) {
+    pendingUsageFilterUserId.value = null
+    usagePanelRef.value.filterByUser(user.id)
+  }
 }
 
 async function handleUserJumpToOrders(user: SubsiteDownstreamUser) {
   if (!user?.id) return
   const searchKey = (user.email || '').trim() || String(user.id)
+  mountedTabs.finance = true
   financeSubtab.value = 'orders'
   activeTab.value = 'finance'
+  pendingOrdersSearch.value = searchKey
   await nextTick()
-  ordersPanelRef.value?.filterBySearch(searchKey)
+  if (typeof ordersPanelRef.value?.filterBySearch === 'function' && pendingOrdersSearch.value === searchKey) {
+    pendingOrdersSearch.value = null
+    ordersPanelRef.value.filterBySearch(searchKey)
+  }
 }
 
 async function handleUsageViewUser(userId: number) {
@@ -7730,8 +7855,9 @@ async function loadOverview() {
 async function refreshActiveTab() {
   refreshingCurrentTab.value = true
   try {
-    if (activeTab.value === 'overview') await loadOverview()
-    else if (activeTab.value === 'domains') await loadDomains()
+    if (activeTab.value === 'overview') {
+      await Promise.all([loadOverview(), overviewChartsRef.value?.refresh()])
+    } else if (activeTab.value === 'domains') await loadDomains()
     else if (activeTab.value === 'brand') await loadBrandAndAnnouncements({ force: true })
     else if (activeTab.value === 'pricing') await loadGroups()
     else if (activeTab.value === 'selfOperated') await selfOperatedPanelRef.value?.refresh()
@@ -7756,7 +7882,73 @@ function copyValue(value: string) {
   void copyToClipboard(value)
 }
 
+watch(usagePanelRef, (panel) => {
+  if (!panel || typeof panel.filterByUser !== 'function') return
+  if (pendingUsageFilterUserId.value != null) {
+    const uid = pendingUsageFilterUserId.value
+    pendingUsageFilterUserId.value = null
+    panel.filterByUser(uid)
+  }
+})
+
+watch(ordersPanelRef, (panel) => {
+  if (!panel || typeof panel.filterBySearch !== 'function') return
+  if (pendingOrdersSearch.value !== null) {
+    const searchKey = pendingOrdersSearch.value
+    pendingOrdersSearch.value = null
+    panel.filterBySearch(searchKey)
+  }
+})
+
+watch(redeemCodesPanelRef, (panel) => {
+  if (!panel || typeof panel.reload !== 'function') return
+  if (pendingRedeemCodesReload.value && activeTab.value === 'finance' && financeSubtab.value === 'codesAndTransfer') {
+    pendingRedeemCodesReload.value = false
+    void panel.reload()
+  }
+})
+
+watch(announcementsPanelRef, (panel) => {
+  if (!panel || typeof panel.ensureLoaded !== 'function') return
+  const mode = pendingAnnouncementsLoadMode.value
+  if (mode) {
+    pendingAnnouncementsLoadMode.value = null
+    void loadAnnouncementsPanel(mode === 'force')
+  }
+})
+
+watch(selfOperatedPanelRef, (panel) => {
+  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'selfOperated') {
+    void panel.ensureLoaded()
+  }
+})
+
+watch(affiliatePanelRef, (panel) => {
+  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'affiliate') {
+    void panel.ensureLoaded()
+  }
+})
+
+watch(securityPanelRef, (panel) => {
+  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'security') {
+    void panel.ensureLoaded()
+  }
+})
+
+watch(ticketsPanelRef, (panel) => {
+  if (!panel) return
+  if (pendingTicketCreateDraft.value && typeof panel.openCreateDialog === 'function') {
+    const draft = pendingTicketCreateDraft.value
+    pendingTicketCreateDraft.value = null
+    panel.openCreateDialog(draft)
+  }
+  if (activeTab.value === 'tickets' && typeof panel.ensureLoaded === 'function') {
+    void panel.ensureLoaded()
+  }
+})
+
 watch(activeTab, (tab) => {
+  mountedTabs[tab] = true
   void nextTick(() => {
     const activeEl = tabsScrollRef.value?.querySelector?.<HTMLElement>('[role="tab"][aria-selected="true"]')
     activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'center', block: 'nearest' })
@@ -7769,7 +7961,7 @@ watch(activeTab, (tab) => {
   else if (tab === 'affiliate') void affiliatePanelRef.value?.ensureLoaded()
   else if (tab === 'users' && !usersLoaded.value) void loadUsers()
   else if (tab === 'usage') {
-    if (!usageTabMounted.value) usageTabMounted.value = true
+    mountedTabs.usage = true
   }
   else if (tab === 'tickets') void ticketsPanelRef.value?.ensureLoaded()
   else if (tab === 'finance') void switchFinanceSubtab(financeSubtab.value)

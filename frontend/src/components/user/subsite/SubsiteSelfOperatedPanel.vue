@@ -474,6 +474,24 @@
           </UFormField>
         </div>
 
+        <div class="rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
+          <UCheckbox
+            v-model="groupForm.long_context_pricing_enabled"
+            data-testid="self-operated-group-long-context-checkbox"
+          >
+            <template #label>
+              <span>
+                <span class="block text-sm font-medium text-default">
+                  {{ t('subsiteAdmin.selfOperated.groups.longContextPricingLabel') }}
+                </span>
+                <span class="block text-xs text-muted">
+                  {{ t('subsiteAdmin.selfOperated.groups.longContextPricingHint') }}
+                </span>
+              </span>
+            </template>
+          </UCheckbox>
+        </div>
+
         <SubsiteGroupMediaPricingSection
           v-model="groupForm.media_pricing"
           :platform="groupForm.platform"
@@ -779,6 +797,7 @@ const subsiteChannelsAdapter: ChannelsAdapter = {
   getModelDefaultPricing: (model) => subsiteAdminAPI.getSelfOperatedChannelModelPricing(model),
   syncPricingModels: (platform) => subsiteAdminAPI.syncSelfOperatedChannelPricingModels(platform),
   syncUpstreamTimePricing: (req) => subsiteAdminAPI.syncSelfOperatedChannelUpstreamTimePricing(req),
+  getDomesticPricingBatch: (req) => subsiteAdminAPI.getSelfOperatedChannelDomesticPricingBatch(req),
   listGroups: async () => {
     const items = await fetchPaginatedItems(
       (page, pageSize) => subsiteAdminAPI.listSelfOperatedGroups({ page, page_size: pageSize }),
@@ -919,6 +938,7 @@ const groupForm = reactive({
   daily_limit_usd: '',
   weekly_limit_usd: '',
   monthly_limit_usd: '',
+  long_context_pricing_enabled: false,
   media_pricing: createEmptyGroupMediaPricing(),
 })
 
@@ -1240,6 +1260,7 @@ function openCreateGroupDialog() {
   groupForm.daily_limit_usd = ''
   groupForm.weekly_limit_usd = ''
   groupForm.monthly_limit_usd = ''
+  groupForm.long_context_pricing_enabled = false
   groupForm.media_pricing = createEmptyGroupMediaPricing('anthropic')
   groupDialogOpen.value = true
 }
@@ -1255,6 +1276,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
   groupForm.weekly_limit_usd = group.weekly_limit_usd != null ? String(group.weekly_limit_usd) : ''
   groupForm.monthly_limit_usd = group.monthly_limit_usd != null ? String(group.monthly_limit_usd) : ''
+  groupForm.long_context_pricing_enabled = Boolean(group.long_context_pricing_enabled)
   groupForm.media_pricing = groupToMediaPricingForm(group)
   groupDialogOpen.value = true
 }
@@ -1318,6 +1340,7 @@ async function handleSaveGroup() {
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
+        long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
         ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.saveSuccess'))
@@ -1332,6 +1355,7 @@ async function handleSaveGroup() {
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
+        long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
         ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.createSuccess'))

@@ -295,6 +295,36 @@ export async function syncUpstreamTimePricing(
   return data
 }
 
+export interface DomesticPricingBatchRequest {
+  group_ids: number[]
+  cny_exchange_rate?: number
+}
+
+export interface DomesticPricingBatchEntry extends ChannelModelPricing {
+  source_model?: string
+  matched_provider?: string
+}
+
+export interface DomesticPricingBatchResult {
+  exchange_rate: number
+  matched_count: number
+  unmatched_models: string[]
+  entries: DomesticPricingBatchEntry[]
+}
+
+/**
+ * Resolve official CNY pricing drafts for domestic models belonging to selected groups (read-only)
+ */
+export async function getDomesticPricingBatch(
+  req: DomesticPricingBatchRequest
+): Promise<DomesticPricingBatchResult> {
+  const { data } = await apiClient.post<DomesticPricingBatchResult>(
+    '/admin/channels/domestic-pricing-batch',
+    req
+  )
+  return data
+}
+
 const channelsAPI = {
   list,
   getById,
@@ -304,6 +334,7 @@ const channelsAPI = {
   remove,
   getModelDefaultPricing,
   syncPricingModels,
-  syncUpstreamTimePricing
+  syncUpstreamTimePricing,
+  getDomesticPricingBatch
 }
 export default channelsAPI

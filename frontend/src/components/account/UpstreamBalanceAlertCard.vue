@@ -172,9 +172,103 @@
               </UBadge>
             </div>
           </div>
+
+          <div
+            class="space-y-3 rounded-xl border border-default bg-default/40 p-3"
+            data-testid="upstream-balance-alert-auto-pause-section"
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0 space-y-0.5">
+                <p class="text-xs font-medium text-default">
+                  {{ t(`${i18nPrefix}.autoPauseTitle`) }}
+                </p>
+                <p class="text-[11px] leading-relaxed text-muted">
+                  {{ t(`${i18nPrefix}.autoPauseHint`) }}
+                </p>
+              </div>
+              <Toggle
+                :model-value="autoPauseEnabled"
+                :disabled="disabled"
+                data-testid="upstream-balance-alert-auto-pause-enabled"
+                :aria-label="t(`${i18nPrefix}.autoPauseTitle`)"
+                @update:model-value="handleAutoPauseEnabledChange(Boolean($event))"
+              />
+            </div>
+
+            <div v-if="autoPauseEnabled" class="space-y-3 pt-1">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-muted">
+                    {{ t(`${i18nPrefix}.autoPauseThresholdLabel`) }}
+                  </label>
+                  <UInput
+                    v-model="autoPauseThresholdInput"
+                    type="number"
+                    min="0"
+                    max="10000000"
+                    step="any"
+                    :disabled="disabled"
+                    :placeholder="t(`${i18nPrefix}.autoPauseThresholdPlaceholder`)"
+                    data-testid="upstream-balance-alert-auto-pause-threshold"
+                    class="w-full"
+                    :ui="{ base: 'h-10' }"
+                  />
+                  <p class="mt-1 text-[11px] text-muted">
+                    {{ t(`${i18nPrefix}.autoPauseThresholdHint`) }}
+                  </p>
+                </div>
+
+                <div>
+                  <label class="mb-1 block text-xs font-medium text-muted">
+                    {{ t(`${i18nPrefix}.autoPauseConfirmCountLabel`) }}
+                  </label>
+                  <Select
+                    :model-value="String(effectiveAutoPauseConfirmCount)"
+                    :options="confirmCountOptions"
+                    :disabled="disabled"
+                    :searchable="false"
+                    data-testid="upstream-balance-alert-auto-pause-confirm-count"
+                    @update:model-value="handleAutoPauseConfirmCountChange"
+                  />
+                  <p class="mt-1 text-[11px] text-muted">
+                    {{ t(`${i18nPrefix}.autoPauseConfirmCountHint`) }}
+                  </p>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-default/60 px-3 py-2">
+                <div class="min-w-0">
+                  <p class="text-xs font-medium text-default">
+                    {{ t(`${i18nPrefix}.autoResumeLabel`) }}
+                  </p>
+                  <p class="text-[11px] text-muted">
+                    {{ t(`${i18nPrefix}.autoResumeHint`) }}
+                  </p>
+                </div>
+                <Toggle
+                  :model-value="autoResumeEnabled"
+                  :disabled="disabled"
+                  data-testid="upstream-balance-alert-auto-resume-enabled"
+                  :aria-label="t(`${i18nPrefix}.autoResumeLabel`)"
+                  @update:model-value="updateField('auto_resume_enabled', Boolean($event))"
+                />
+              </div>
+            </div>
+          </div>
         </div>
       </template>
     </SettingRow>
+
+    <UAlert
+      v-if="pause"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-pause-circle"
+      class="mt-2"
+      data-testid="upstream-balance-alert-auto-paused-banner"
+      :title="t(`${i18nPrefix}.autoPausedBannerTitle`)"
+      :description="autoPausedDescription"
+    />
 
     <UAlert
       v-if="state?.alerting"
@@ -210,23 +304,28 @@ import { formatDateTime } from '@/utils/format'
 import type {
   UpstreamBalanceAlertConfig,
   UpstreamBalanceAlertState,
+  UpstreamBalancePause,
 } from '@/types'
 
 const MAX_CUSTOM_EMAILS = 5
 const DEFAULT_COOLDOWN_MINUTES = 60
+const DEFAULT_AUTO_PAUSE_CONFIRM_COUNT = 2
 const COOLDOWN_PRESETS = [15, 30, 60, 180, 360, 720, 1440] as const
+const AUTO_PAUSE_CONFIRM_COUNTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const
 const SIMPLE_EMAIL_PATTERN = /^[^\s@\\<>]+@[^\s@\\<>]+\.[^\s@\\<>]+$/
 
 const props = withDefaults(
   defineProps<{
     config: UpstreamBalanceAlertConfig
     state?: UpstreamBalanceAlertState | null
+    pause?: UpstreamBalancePause | null
     unit?: string | null
     disabled?: boolean
     i18nPrefix?: string
   }>(),
   {
     state: null,
+    pause: null,
     unit: null,
     disabled: false,
     i18nPrefix: 'admin.accounts.upstreamBalanceAlert',
@@ -243,8 +342,26 @@ const emailError = ref('')
 
 const notifyEmailEnabled = computed(() => props.config.notify_email !== false)
 const notifyBarkEnabled = computed(() => props.config.notify_bark !== false)
+const autoPauseEnabled = computed(() => props.config.auto_pause_enabled === true)
+const autoResumeEnabled = computed(() => props.config.auto_resume_enabled === true)
 const customEmails = computed(() =>
   Array.isArray(props.config.custom_emails) ? props.config.custom_emails : [],
+)
+
+const effectiveAutoPauseConfirmCount = computed(() => {
+  const raw = props.config.auto_pause_confirm_count
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const rounded = Math.round(raw)
+    if (rounded >= 1 && rounded <= 10) return rounded
+  }
+  return DEFAULT_AUTO_PAUSE_CONFIRM_COUNT
+})
+
+const confirmCountOptions = computed(() =>
+  AUTO_PAUSE_CONFIRM_COUNTS.map((count) => ({
+    value: String(count),
+    label: t(`${props.i18nPrefix}.autoPauseConfirmCountOption`, { count }),
+  })),
 )
 
 const effectiveCooldownMinutes = computed(() => {
@@ -298,7 +415,31 @@ const summaryText = computed(() => {
     parts.push(`< ${formatAmount(props.config.threshold, effectiveUnit.value)}`)
   }
   parts.push(formatCooldownLabel(effectiveCooldownMinutes.value))
+  if (autoPauseEnabled.value) {
+    parts.push(t(`${props.i18nPrefix}.autoPauseSummaryBadge`))
+  }
   return parts.join(' · ')
+})
+
+const autoPausedDescription = computed(() => {
+  if (!props.pause) return ''
+  const pauseUnit =
+    typeof props.pause.unit === 'string' && props.pause.unit.trim()
+      ? props.pause.unit.trim()
+      : effectiveUnit.value
+  const rawThreshold =
+    props.pause.threshold != null && Number.isFinite(props.pause.threshold)
+      ? props.pause.threshold
+      : props.config.auto_pause_threshold
+  const thresholdStr =
+    rawThreshold != null && Number.isFinite(rawThreshold)
+      ? formatAmount(rawThreshold, pauseUnit)
+      : '-'
+  const timeStr = props.pause.at ? formatDateTime(props.pause.at) : '-'
+  return t(`${props.i18nPrefix}.autoPausedBannerDesc`, {
+    threshold: thresholdStr,
+    time: timeStr,
+  })
 })
 
 const alertingDescription = computed(() => {
@@ -341,6 +482,7 @@ const handleEnabledChange = (enabled: boolean) => {
     notify_email: notifyEmailEnabled.value,
     notify_bark: notifyBarkEnabled.value,
     custom_emails: [...customEmails.value],
+    ...(!enabled ? { auto_pause_enabled: false } : {}),
   })
 }
 
@@ -350,6 +492,43 @@ const handleCooldownChange = (value: string | number | boolean | null) => {
     updateField('cooldown_minutes', Math.min(10080, Math.round(parsed)))
   }
 }
+
+const handleAutoPauseEnabledChange = (enabled: boolean) => {
+  const nextThreshold =
+    props.config.auto_pause_threshold != null && Number.isFinite(props.config.auto_pause_threshold)
+      ? props.config.auto_pause_threshold
+      : enabled && props.config.threshold != null && Number.isFinite(props.config.threshold)
+        ? props.config.threshold
+        : null
+  emit('update:config', {
+    ...props.config,
+    auto_pause_enabled: enabled,
+    auto_pause_threshold: nextThreshold,
+    auto_pause_confirm_count: effectiveAutoPauseConfirmCount.value,
+    auto_resume_enabled: autoResumeEnabled.value,
+  })
+}
+
+const handleAutoPauseConfirmCountChange = (value: string | number | boolean | null) => {
+  const parsed = Number(value)
+  if (Number.isFinite(parsed)) {
+    const clamped = Math.max(1, Math.min(10, Math.round(parsed)))
+    updateField('auto_pause_confirm_count', clamped)
+  }
+}
+
+const autoPauseThresholdInput = computed<string>({
+  get: () =>
+    props.config.auto_pause_threshold == null ? '' : String(props.config.auto_pause_threshold),
+  set: (value: string) => {
+    if (value === '' || value === null || value === undefined) {
+      updateField('auto_pause_threshold', null)
+      return
+    }
+    const parsed = Number(value)
+    updateField('auto_pause_threshold', Number.isFinite(parsed) ? parsed : null)
+  },
+})
 
 const thresholdInput = computed<string>({
   get: () => (props.config.threshold == null ? '' : String(props.config.threshold)),

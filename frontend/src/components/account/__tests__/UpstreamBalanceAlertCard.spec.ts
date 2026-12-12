@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import UpstreamBalanceAlertCard from '../UpstreamBalanceAlertCard.vue'
-import type { UpstreamBalanceAlertConfig, UpstreamBalanceAlertState } from '@/types'
+import type {
+  UpstreamBalanceAlertConfig,
+  UpstreamBalanceAlertState,
+  UpstreamBalancePause,
+} from '@/types'
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
@@ -69,6 +73,7 @@ const AlertStub = defineComponent({
 function mountCard(props: {
   config: UpstreamBalanceAlertConfig
   state?: UpstreamBalanceAlertState | null
+  pause?: UpstreamBalancePause | null
   unit?: string | null
   disabled?: boolean
   i18nPrefix?: string
@@ -203,5 +208,97 @@ describe('UpstreamBalanceAlertCard', () => {
 
     await thresholdEl.setValue('0.001')
     expect(wrapper.emitted('update:config')?.[0]?.[0]).toMatchObject({ threshold: 0.001 })
+  })
+
+  it('configures low-balance auto-pause scheduling fields, clears auto_pause_enabled on top-level disable, and bases banner on live pause prop', async () => {
+    const wrapper = mountCard({
+      config: {
+        enabled: true,
+        threshold: 10,
+        cooldown_minutes: 60,
+        notify_email: true,
+        notify_bark: true,
+        custom_emails: [],
+        auto_pause_enabled: false,
+        auto_pause_threshold: null,
+        auto_pause_confirm_count: 2,
+        auto_resume_enabled: false,
+      },
+      state: {
+        alerting: true,
+        last_balance: 0.5,
+        unit: 'USD',
+        auto_paused_at: '2026-12-11T08:00:00Z',
+      },
+      pause: null,
+    })
+
+    // Historical state.auto_paused_at alone must NOT show auto-paused banner once live pause marker is cleared
+    expect(wrapper.find('[data-testid="upstream-balance-alert-auto-pause-threshold"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="upstream-balance-alert-auto-paused-banner"]').exists()).toBe(false)
+
+    // Live pause prop drives the auto-paused banner with pause.threshold and pause.at
+    await wrapper.setProps({
+      pause: {
+        at: '2026-12-11T08:05:00Z',
+        reason: 'low_balance',
+        balance: 0.5,
+        unit: 'USD',
+        threshold: 2.5,
+        consecutive_low_count: 2,
+        observed_at: '2026-12-11T08:04:00Z',
+      },
+    })
+    const pausedBanner = wrapper.get('[data-testid="upstream-balance-alert-auto-paused-banner"]')
+    expect(pausedBanner.text()).toContain('$2.5')
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-pause-enabled"]').trigger('click')
+    expect(wrapper.emitted('update:config')?.[0]?.[0]).toMatchObject({
+      auto_pause_enabled: true,
+      auto_pause_threshold: 10,
+      auto_pause_confirm_count: 2,
+      auto_resume_enabled: false,
+    })
+
+    await wrapper.setProps({
+      config: {
+        enabled: true,
+        threshold: 10,
+        cooldown_minutes: 60,
+        notify_email: true,
+        notify_bark: true,
+        custom_emails: [],
+        auto_pause_enabled: true,
+        auto_pause_threshold: 5,
+        auto_pause_confirm_count: 2,
+        auto_resume_enabled: false,
+      },
+    })
+
+    expect(wrapper.get('[data-test="setting-row"]').attributes('data-summary')).toContain(
+      'admin.accounts.upstreamBalanceAlert.autoPauseSummaryBadge',
+    )
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-pause-threshold"]').setValue('0')
+    expect(wrapper.emitted('update:config')?.[1]?.[0]).toMatchObject({
+      auto_pause_threshold: 0,
+    })
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-pause-confirm-count"]').setValue('4')
+    expect(wrapper.emitted('update:config')?.[2]?.[0]).toMatchObject({
+      auto_pause_confirm_count: 4,
+    })
+
+    await wrapper.get('[data-testid="upstream-balance-alert-auto-resume-enabled"]').trigger('click')
+    expect(wrapper.emitted('update:config')?.[3]?.[0]).toMatchObject({
+      auto_resume_enabled: true,
+    })
+
+    // Turning off top-level alert toggle must force auto_pause_enabled=false
+    await wrapper.get('[data-testid="upstream-balance-alert-enabled"]').trigger('click')
+    expect(wrapper.emitted('update:config')?.[4]?.[0]).toMatchObject({
+      enabled: false,
+      auto_pause_enabled: false,
+    })
   })
 })
