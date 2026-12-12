@@ -1027,4 +1027,40 @@ describe('UsageFilters — custom fetchers and scoped visibility props', () => {
 
     wrapper.unmount()
   })
+
+  it('renders compact single-line group options with icons and omits group descriptions', async () => {
+    window.innerWidth = 1440
+    mockGroupsList.mockResolvedValueOnce({
+      items: [
+        {
+          id: 1,
+          name: 'Claude Pool',
+          platform: 'anthropic',
+          description: '96% cache\nMust use Claude Code',
+        },
+        {
+          id: 2,
+          name: 'DeepSeek Official',
+          platform: 'deepseek',
+          description: 'Full quota',
+        },
+      ],
+      total: 2,
+    })
+
+    const wrapper = mountFiltersExpanded()
+    await flushPromises()
+
+    const groupField = fieldByLabel(wrapper, 'Group')
+    const select = groupField.findComponent(SelectStub)
+    expect(select.props('options')).toEqual([
+      { value: null, label: 'All Groups', icon: 'i-lucide-layers' },
+      { value: 1, label: 'Claude Pool', platformIcon: 'anthropic' },
+      { value: 2, label: 'DeepSeek Official', platformIcon: 'deepseek' },
+    ])
+    expect(groupField.text()).not.toContain('96% cache')
+    expect(groupField.text()).not.toContain('Full quota')
+
+    wrapper.unmount()
+  })
 })
