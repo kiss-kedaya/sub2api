@@ -24,6 +24,16 @@ on:
         required: false
         type: boolean
         default: false
+      ghcr_only:
+        description: 'Build and push multi-arch GHCR images only without modifying GitHub Release assets or syncing VERSION'
+        required: false
+        type: boolean
+        default: false
+      push_latest:
+        description: 'Update :latest, :<major>.<minor>, and :<major> tags on GHCR (auto-skipped for prereleases; set false when backfilling older tags)'
+        required: false
+        type: boolean
+        default: true
 
 # 环境变量：合并 workflow_dispatch 输入和 repository variable
 # tag push 触发时读取 vars.SIMPLE_RELEASE，workflow_dispatch 时使用输入参数
@@ -184,7 +194,7 @@ jobs:
           retention-days: 1
 
   release:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref_name, 'v')) || (github.event_name == 'create' && github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')) }}
+    if: ${{ github.event.inputs.ghcr_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref_name, 'v')) || (github.event_name == 'create' && github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v'))) }}
     needs: [resolve_release_ref, update-version, build-frontend]
     permissions:
       # GoReleaser creates the GitHub release and publishes GHCR images.
@@ -321,7 +331,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Login to GitHub Container Registry
-        if: ${{ env.PUBLISH_GHCR == 'true' }}
+        if: ${{ env.PUBLISH_GHCR == 'true' && steps.scope.outputs.buildx == 'true' }}
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
@@ -496,7 +506,7 @@ jobs:
 
   sync-version-file:
     needs: [resolve_release_ref, release]
-    if: ${{ needs.release.result == 'success' && needs.resolve_release_ref.result == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref_name, 'v')) || (github.event_name == 'create' && github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v'))) }}
+    if: ${{ github.event.inputs.ghcr_only != 'true' && needs.release.result == 'success' && needs.resolve_release_ref.result == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref_name, 'v')) || (github.event_name == 'create' && github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v'))) }}
     permissions:
       # This maintenance job commits the released VERSION to the default branch.
       contents: write
@@ -531,3 +541,185 @@ jobs:
           git add backend/cmd/server/VERSION
           git commit -m "chore: sync VERSION to ${VERSION} [skip ci]"
           git push origin "HEAD:${DEFAULT_BRANCH}"
+
+  # Asynchronously publish multi-arch (linux/amd64 + linux/arm64) GHCR images
+  # after the fast amd64 GitHub Release finishes, or standalone via
+  # workflow_dispatch (ghcr_only=true) to backfill historical tags without
+  # modifying GitHub Release assets or syncing VERSION.
+  publish-ghcr:
+    needs: [resolve_release_ref, update-version, build-frontend, release]
+    if: >-
+      ${{ always() && !cancelled() &&
+      needs.resolve_release_ref.result == 'success' &&
+      needs.update-version.result == 'success' &&
+      needs.build-frontend.result == 'success' &&
+      (github.event.inputs.ghcr_only == 'true' ||
+      (needs.release.result == 'success' &&
+      vars.PUBLISH_GHCR == 'true' &&
+      github.event.inputs.all_platforms != 'true' &&
+      vars.RELEASE_ALL_PLATFORMS != 'true' &&
+      github.event.inputs.simple_release != 'true' &&
+      vars.SIMPLE_RELEASE != 'true')) }}
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.resolve_release_ref.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Download VERSION artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: version-file
+          path: backend/cmd/server/
+
+      - name: Download frontend artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: backend/internal/web/dist/
+
+      - name: Setup Node.js for manifest check
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.22'
+
+      - name: Verify embedded frontend matches the release commit
+        run: >-
+          node frontend/scripts/build-manifest.mjs verify
+          --dir backend/internal/web/dist
+          --mode spa
+          --expect-commit ${{ needs.resolve_release_ref.outputs.commit_sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache-dependency-path: backend/go.sum
+
+      - name: Build Linux binaries (amd64 and arm64)
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve_release_ref.outputs.release_tag }}
+          COMMIT_SHA: ${{ needs.resolve_release_ref.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT_SHA} -X main.Date=${BUILD_DATE} -X main.BuildType=release"
+
+          mkdir -p build
+          for arch in amd64 arm64; do
+            echo "Building linux/${arch} binary (version=${VERSION}, commit=${COMMIT_SHA})..."
+            (
+              cd backend
+              CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build \
+                -tags=embed \
+                -trimpath \
+                -ldflags="${LDFLAGS}" \
+                -o "../build/sub2api-linux-${arch}" \
+                ./cmd/server
+            )
+          done
+          ls -lh build/sub2api-linux-amd64 build/sub2api-linux-arm64
+          file build/sub2api-linux-amd64 build/sub2api-linux-arm64
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Set lowercase owner for GHCR
+        id: lowercase
+        shell: bash
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          printf 'owner=%s\n' "$owner" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ steps.lowercase.outputs.owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch GHCR images
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve_release_ref.outputs.release_tag }}
+          COMMIT_SHA: ${{ needs.resolve_release_ref.outputs.commit_sha }}
+          OWNER_LOWER: ${{ steps.lowercase.outputs.owner }}
+          REPOSITORY: ${{ github.repository }}
+          PUSH_LATEST: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_latest != 'false' }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
+            echo "::error::Unsupported version format for GHCR Docker tags: ${VERSION}"
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PRERELEASE="${BASH_REMATCH[4]:-}"
+
+          IMAGE="ghcr.io/${OWNER_LOWER}/sub2api"
+
+          for arch in amd64 arm64; do
+            cp "build/sub2api-linux-${arch}" ./sub2api
+            chmod +x ./sub2api
+            docker buildx build \
+              --platform "linux/${arch}" \
+              --file Dockerfile.goreleaser \
+              --provenance=false \
+              --label "org.opencontainers.image.version=${VERSION}" \
+              --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
+              --label "org.opencontainers.image.source=https://github.com/${REPOSITORY}" \
+              --tag "${IMAGE}:${VERSION}-${arch}" \
+              --push \
+              .
+          done
+          rm -f ./sub2api
+
+          TAG_ARGS=(-t "${IMAGE}:${VERSION}")
+          PUBLISHED_TAGS=("${IMAGE}:${VERSION}")
+          if [[ -z "$PRERELEASE" && "$PUSH_LATEST" != "false" ]]; then
+            TAG_ARGS+=(
+              -t "${IMAGE}:${MAJOR}.${MINOR}"
+              -t "${IMAGE}:${MAJOR}"
+              -t "${IMAGE}:latest"
+            )
+            PUBLISHED_TAGS+=(
+              "${IMAGE}:${MAJOR}.${MINOR}"
+              "${IMAGE}:${MAJOR}"
+              "${IMAGE}:latest"
+            )
+          else
+            echo "Skipping floating tags (${MAJOR}.${MINOR}, ${MAJOR}, latest): prerelease='${PRERELEASE}', push_latest='${PUSH_LATEST}'"
+          fi
+
+          docker buildx imagetools create \
+            "${TAG_ARGS[@]}" \
+            "${IMAGE}:${VERSION}-amd64" \
+            "${IMAGE}:${VERSION}-arm64"
+
+          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+
+          {
+            echo "### GHCR Multi-Arch Image Published"
+            echo ""
+            for tag in "${PUBLISHED_TAGS[@]}"; do
+              echo "- \`${tag}\`"
+            done
+            echo "- \`${IMAGE}:${VERSION}-amd64\`"
+            echo "- \`${IMAGE}:${VERSION}-arm64\`"
+          } >> "$GITHUB_STEP_SUMMARY"
