@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MonitorQualityEvent } from '@/api/channelMonitorV2'
 import ChannelMonitorV3QualityHistory from '../ChannelMonitorV3QualityHistory.vue'
 import { getQualityArtwork, getQualityEvents } from '@/api/channelMonitorV2'
+import { clearViewCache } from '@/utils/viewCache'
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
@@ -85,6 +86,7 @@ describe('ChannelMonitorV3QualityHistory', () => {
   })
   beforeEach(() => {
     vi.clearAllMocks()
+    clearViewCache()
   })
 
   it('does not fetch or render when detection is disabled', async () => {
@@ -244,5 +246,29 @@ describe('ChannelMonitorV3QualityHistory', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('monitorCommon.qualityArtworkFailed')
     expect(wrapper.find('[data-testid="quality-history-artwork"]').exists()).toBe(false)
+  })
+
+  it('reuses fresh viewCache entries across remounts and dedupes concurrent in-flight fetches', async () => {
+    let resolveInflight!: (value: MonitorQualityEvent[]) => void
+    mockedEvents.mockImplementationOnce(
+      () => new Promise<MonitorQualityEvent[]>((resolve) => { resolveInflight = resolve }),
+    )
+
+    const w1 = mountHistory({ groupId: 99 })
+    const w2 = mountHistory({ groupId: 99 })
+    expect(mockedEvents).toHaveBeenCalledTimes(1)
+
+    resolveInflight([event(7, 'success')])
+    await flushPromises()
+    expect(w1.find('[data-testid="quality-history-chip-7"]').exists()).toBe(true)
+    expect(w2.find('[data-testid="quality-history-chip-7"]').exists()).toBe(true)
+    w1.unmount()
+    w2.unmount()
+
+    const w3 = mountHistory({ groupId: 99 })
+    await flushPromises()
+    expect(mockedEvents).toHaveBeenCalledTimes(1)
+    expect(w3.find('[data-testid="quality-history-chip-7"]').exists()).toBe(true)
+    w3.unmount()
   })
 })

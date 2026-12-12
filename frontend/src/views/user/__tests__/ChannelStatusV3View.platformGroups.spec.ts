@@ -243,4 +243,45 @@ describe('ChannelStatusV3View platform grouping', () => {
     expect(wrapper.get('[data-testid="channel-status-platform-kimi"]').find('[data-testid="card-13"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="channel-status-platform-zhipu"]').find('[data-testid="card-13"]').text()).toBe('GLM')
   })
+
+  it('isolates the 1s countdown timer to the header without passing ticking countdown props to cards', async () => {
+    vi.useFakeTimers()
+    let cardRenderCount = 0
+    const wrapper = mount(ChannelStatusV3View, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          Icon: true,
+          EmptyState: true,
+          ChannelMonitorV3Card: defineComponent({
+            name: 'ChannelMonitorV3Card',
+            props: ['row', 'anchorBucketStart', 'bucketSeconds', 'countdownSeconds'],
+            setup: (props) => () => {
+              cardRenderCount += 1
+              return h('div', { 'data-testid': `card-${props.row.group_id}` }, props.row.group_name)
+            },
+          }),
+        },
+      },
+    })
+    try {
+      await flushPromises()
+      const cards = wrapper.findAllComponents({ name: 'ChannelMonitorV3Card' })
+      expect(cards).toHaveLength(3)
+      for (const card of cards) {
+        expect(card.props('countdownSeconds')).toBeUndefined()
+      }
+      expect(wrapper.get('[data-testid="channel-status-countdown"]').attributes('data-seconds')).toBe('60')
+
+      const rendersBeforeTick = cardRenderCount
+      await vi.advanceTimersByTimeAsync(3000)
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="channel-status-countdown"]').attributes('data-seconds')).toBe('57')
+      expect(cardRenderCount).toBe(rendersBeforeTick)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
 })

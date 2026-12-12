@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CC_SWITCH_APPS,
+  CC_SWITCH_MODEL_SUGGESTIONS,
   CLAUDE_CC_SWITCH_MODEL,
+  DEEPSEEK_CC_SWITCH_MODEL,
   GEMINI_CC_SWITCH_MODEL,
   GROK_CC_SWITCH_MODEL,
+  KIMI_CC_SWITCH_MODEL,
+  MINIMAX_CC_SWITCH_MODEL,
   OPENAI_CC_SWITCH_CODEX_MODEL,
   buildCcSwitchImportDeeplink,
   ccSwitchProviderDeeplinkSupported,
+  defaultCcSwitchApp,
+  defaultCcSwitchModel,
   fetchCcSwitchModels,
   normalizeCcSwitchBaseUrl,
   parseCcSwitchModelsList,
@@ -76,15 +82,28 @@ describe('ccswitchImport utils', () => {
   })
 
   it('defaults OpenAI CC Switch imports to the current Codex model', () => {
-    expect(OPENAI_CC_SWITCH_CODEX_MODEL).toBe('gpt-5.6-sol')
+    expect(OPENAI_CC_SWITCH_CODEX_MODEL).toBe('gpt-6.2-sol')
+    expect(OPENAI_CC_SWITCH_CODEX_MODEL).toBe(CC_SWITCH_MODEL_SUGGESTIONS.codex[0])
   })
 
   it('defaults Grok Build imports to the current Grok model', () => {
-    expect(GROK_CC_SWITCH_MODEL).toBe('grok-4.6')
+    expect(GROK_CC_SWITCH_MODEL).toBe('grok-4.7')
+    expect(GROK_CC_SWITCH_MODEL).toBe(CC_SWITCH_MODEL_SUGGESTIONS.grokbuild[0])
   })
 
-  it('defaults Claude Code imports to Sonnet 4.6', () => {
-    expect(CLAUDE_CC_SWITCH_MODEL).toBe('claude-sonnet-4-6')
+  it('defaults Claude Code imports to the current Claude model', () => {
+    expect(CLAUDE_CC_SWITCH_MODEL).toBe('claude-sonnet-5-5')
+    expect(CLAUDE_CC_SWITCH_MODEL).toBe(CC_SWITCH_MODEL_SUGGESTIONS.claude[0])
+  })
+
+  it.each([
+    ['kimi', 'kimi', KIMI_CC_SWITCH_MODEL],
+    ['deepseek', 'dsh', DEEPSEEK_CC_SWITCH_MODEL],
+    ['minimax', 'mcode', MINIMAX_CC_SWITCH_MODEL]
+  ] as const)('maps platform %s to default app %s and its platform-specific model', (platform, expectedApp, expectedModel) => {
+    expect(defaultCcSwitchApp(platform)).toBe(expectedApp)
+    expect(defaultCcSwitchModel(expectedApp)).toBe(expectedModel)
+    expect(expectedModel).toBe(CC_SWITCH_MODEL_SUGGESTIONS[expectedApp][0])
   })
 
   const baseInput = {
@@ -299,9 +318,9 @@ describe('ccswitchImport utils', () => {
   })
 
   it.each([
-    ['mcode', OPENAI_CC_SWITCH_CODEX_MODEL],
-    ['kimi', OPENAI_CC_SWITCH_CODEX_MODEL],
-    ['dsh', OPENAI_CC_SWITCH_CODEX_MODEL],
+    ['mcode', MINIMAX_CC_SWITCH_MODEL],
+    ['kimi', KIMI_CC_SWITCH_MODEL],
+    ['dsh', DEEPSEEK_CC_SWITCH_MODEL],
     ['agy', GEMINI_CC_SWITCH_MODEL],
     ['omp', OPENAI_CC_SWITCH_CODEX_MODEL]
   ] as const)('imports the v4 app=%s with its default model', (app, model) => {

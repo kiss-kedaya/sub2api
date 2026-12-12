@@ -211,6 +211,7 @@ export type CcsUsageMetric = 'cost' | 'requests' | 'tokens' | 'hitRate'
 export interface CcsEditorDraft {
   mode: 'add' | 'edit'
   appId: string
+  isSiteProvider?: boolean
   originalName?: string
   name: string
   endpoint: string

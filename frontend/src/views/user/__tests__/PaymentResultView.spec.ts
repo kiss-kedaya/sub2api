@@ -61,6 +61,7 @@ vi.mock('@/api/payment', () => ({
 import PaymentResultView from '../PaymentResultView.vue'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
+import { clearViewCache, getViewCache, setViewCache } from '@/utils/viewCache'
 
 const orderFactory = (status: string) => ({
   id: 42,
@@ -111,6 +112,7 @@ describe('PaymentResultView', () => {
     authState.isAuthenticated = true
     window.localStorage.clear()
     window.sessionStorage.clear()
+    clearViewCache()
   })
 
   afterEach(() => {
@@ -967,5 +969,68 @@ describe('PaymentResultView', () => {
     } finally {
       setItemSpy.mockRestore()
     }
+  })
+
+  it('refreshes user balance and invalidates dashboard and billing view caches when order first transitions to PAID', async () => {
+    vi.useFakeTimers()
+    setViewCache('user:dashboard', { stale: true })
+    setViewCache('user:billing', { stale: true })
+    routeState.query = {
+      resume_token: 'resume-paid-transition',
+    }
+    resolveOrderPublicByResumeToken
+      .mockResolvedValueOnce({ data: orderFactory('PENDING') })
+      .mockResolvedValueOnce({ data: orderFactory('PAID') })
+
+    const wrapper = mount(PaymentResultView, {
+      global: { stubs: { OrderStatusBadge: true } },
+    })
+
+    await flushPromises()
+    expect(refreshUser).not.toHaveBeenCalled()
+    expect(getViewCache('user:dashboard')).toEqual({ stale: true })
+    expect(getViewCache('user:billing')).toEqual({ stale: true })
+
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+
+    expect(refreshUser).toHaveBeenCalledTimes(1)
+    expect(refreshUser).toHaveBeenCalledWith({ force: true })
+    expect(getViewCache('user:dashboard')).toBeUndefined()
+    expect(getViewCache('user:billing')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('does not restart the status refresh timer when unmounted while an in-flight refresh is pending', async () => {
+    vi.useFakeTimers()
+    let resolveInflight!: (value: { data: ReturnType<typeof orderFactory> }) => void
+    routeState.query = {
+      resume_token: 'resume-unmount-guard',
+    }
+    resolveOrderPublicByResumeToken
+      .mockResolvedValueOnce({ data: orderFactory('PENDING') })
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ data: ReturnType<typeof orderFactory> }>((resolve) => {
+            resolveInflight = resolve
+          }),
+      )
+
+    const wrapper = mount(PaymentResultView, {
+      global: { stubs: { OrderStatusBadge: true } },
+    })
+    await flushPromises()
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(2)
+
+    wrapper.unmount()
+    resolveInflight({ data: orderFactory('PENDING') })
+    await flushPromises()
+
+    await vi.advanceTimersByTimeAsync(10000)
+    await flushPromises()
+    expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(2)
   })
 })

@@ -2,7 +2,7 @@
   <div class="channel-signal-timeline mt-4 border-t border-default pt-3">
     <div class="channel-signal-timeline__legend mb-2 flex justify-between text-[10px] font-semibold uppercase tracking-widest text-dimmed">
       <span>{{ t('monitorCommon.history60pts', { n: length }) }}</span>
-      <span class="tabular-nums">{{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}</span>
+      <span v-if="typeof countdownSeconds === 'number'" class="tabular-nums">{{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}</span>
     </div>
 
     <div ref="barsRef" class="v3-timeline-bars" @mouseleave="handleBarsMouseLeave">
@@ -71,7 +71,7 @@ import { formatMonitorMs, formatMonitorPercent, monitorBarClass } from '@/featur
 
 const props = withDefaults(defineProps<{
   buckets?: MonitorMatrixBucket[]
-  countdownSeconds: number
+  countdownSeconds?: number
   length?: number
   anchorBucketStart?: string
   bucketSeconds?: number

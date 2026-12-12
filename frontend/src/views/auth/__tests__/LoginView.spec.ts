@@ -2,9 +2,19 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginView from '@/views/auth/LoginView.vue'
 
-const { getPublicSettingsMock, pushMock, currentRouteQuery } = vi.hoisted(() => ({
+const {
+  getPublicSettingsMock,
+  pushMock,
+  showWarningMock,
+  buildOAuthLoginStartURLMock,
+  startOAuthLoginMock,
+  currentRouteQuery
+} = vi.hoisted(() => ({
   getPublicSettingsMock: vi.fn(),
   pushMock: vi.fn(),
+  showWarningMock: vi.fn(),
+  buildOAuthLoginStartURLMock: vi.fn(),
+  startOAuthLoginMock: vi.fn(),
   currentRouteQuery: { value: {} as Record<string, string> }
 }))
 
@@ -58,16 +68,16 @@ vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showError: vi.fn(),
     showSuccess: vi.fn(),
-    showWarning: vi.fn()
+    showWarning: showWarningMock
   })
 }))
 
 vi.mock('@/api/auth', () => ({
-  buildOAuthLoginStartURL: vi.fn(),
+  buildOAuthLoginStartURL: (...args: unknown[]) => buildOAuthLoginStartURLMock(...args),
   getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args),
   isTotp2FARequired: vi.fn(() => false),
   isWeChatWebOAuthEnabled: vi.fn(() => false),
-  startOAuthLogin: vi.fn()
+  startOAuthLogin: (...args: unknown[]) => startOAuthLoginMock(...args)
 }))
 
 function mountLogin() {
@@ -76,14 +86,27 @@ function mountLogin() {
       stubs: {
         AuthLayout: { template: '<div><slot /><slot name="footer" /></div>' },
         DingTalkOAuthSection: true,
-        EmailOAuthButtons: true,
+        EmailOAuthButtons: {
+          name: 'EmailOAuthButtons',
+          props: ['disabled', 'githubEnabled', 'googleEnabled'],
+          emits: ['start'],
+          template: '<button type="button" data-testid="oauth-stub-btn" @click="$emit(\'start\', { provider: \'github\' })">OAuth</button>'
+        },
         Icon: true,
         LinuxDoOAuthSection: true,
-        LoginAgreementPrompt: true,
+        LoginAgreementPrompt: {
+          name: 'LoginAgreementPrompt',
+          props: ['visible', 'accepted', 'mode'],
+          template: '<div data-testid="agreement-prompt" :data-visible="String(Boolean(visible))" />'
+        },
         OidcOAuthSection: true,
         RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' },
         TotpFactorPane: true,
-        TurnstileWidget: true,
+        TurnstileWidget: {
+          name: 'TurnstileWidget',
+          emits: ['verify', 'expire', 'error'],
+          template: '<div data-testid="turnstile-stub" />'
+        },
         WechatOAuthSection: true,
         transition: false
       }
@@ -95,6 +118,9 @@ describe('LoginView registration entry', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
     pushMock.mockReset()
+    showWarningMock.mockReset()
+    buildOAuthLoginStartURLMock.mockReset()
+    startOAuthLoginMock.mockReset()
     currentRouteQuery.value = {}
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
@@ -151,5 +177,53 @@ describe('LoginView autofill contract', () => {
     const password = wrapper.get('#password')
     expect(password.attributes('name')).toBe('password')
     expect(password.attributes('autocomplete')).toBe('current-password')
+  })
+
+  it('renders inline email, password, and turnstile validation errors and clears them on input', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      turnstile_enabled: true,
+      turnstile_site_key: 'site-key'
+    })
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="login-email-error"]').text()).toContain('auth.emailRequired')
+    expect(wrapper.get('[data-testid="login-password-error"]').text()).toContain('auth.passwordRequired')
+    expect(wrapper.get('[data-testid="login-turnstile-error"]').text()).toContain('auth.completeVerification')
+
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret')
+    expect(wrapper.find('[data-testid="login-email-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="login-password-error"]').exists()).toBe(false)
+
+    wrapper.findComponent({ name: 'TurnstileWidget' }).vm.$emit('error')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="login-turnstile-error"]').text()).toContain('auth.turnstileFailed')
+    wrapper.unmount()
+  })
+
+  it('blocks handleOAuthStart behind agreementGateActive and opens the agreement modal when unaccepted', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      ...publicSettings,
+      github_oauth_enabled: true,
+      login_agreement_enabled: true,
+      login_agreement_mode: 'modal',
+      login_agreement_documents: [{ id: 'terms', title: 'Terms', content_md: '# Terms' }]
+    })
+    const wrapper = mountLogin()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="oauth-stub-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(showWarningMock).toHaveBeenCalledWith('legal.loginAgreementPrompt.loginRequiredWarning')
+    expect(wrapper.get('[data-testid="agreement-prompt"]').attributes('data-visible')).toBe('true')
+    expect(buildOAuthLoginStartURLMock).not.toHaveBeenCalled()
+    expect(startOAuthLoginMock).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

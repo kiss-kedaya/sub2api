@@ -126,6 +126,7 @@ async function mountGuide(props: {
       },
     },
   })
+  await vi.dynamicImportSettled()
   await flushPromises()
   return { wrapper, router, pinia }
 }

@@ -111,6 +111,7 @@ import { paymentAPI } from '@/api/payment'
 import type { PublicOrderResult, PublicOrderVerifyResult } from '@/api/payment'
 import type { OrderStatus, PaymentOrder } from '@/types/payment'
 import { formatPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
+import { invalidateViewCache } from '@/utils/viewCache'
 import { normalizePaymentMethodForDisplay, paymentMethodI18nKey } from './paymentUx'
 
 const i18n = useI18n()
@@ -135,6 +136,7 @@ interface ReturnInfo {
 const returnInfo = ref<ReturnInfo | null>(null)
 
 const SUCCESS_STATUSES = new Set(['COMPLETED', 'PAID', 'RECHARGING'])
+const SETTLED_REFRESH_STATUSES = new Set(['PAID', 'COMPLETED'])
 const PENDING_STATUSES = new Set(['PENDING', 'CREATED', 'WAITING', 'PROCESSING'])
 const STATUS_REFRESH_INTERVAL_MS = 2000
 const STATUS_REFRESH_MAX_ATTEMPTS = 15
@@ -142,6 +144,7 @@ const PAYMENT_RESULT_RESUME_STORAGE_PREFIX = 'payment.result.resume_token:'
 
 let statusRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let userBalanceRefreshStarted = false
+let disposed = false
 const refreshAttempts = ref(0)
 
 /** 充值金额 = pay_amount / (1 + fee_rate/100)，fee_rate=0 时等于 pay_amount */
@@ -204,14 +207,20 @@ function setResolvedOrder(nextOrder: ResolvedOrder | null): void {
 }
 
 function refreshUserBalanceForSuccessfulOrder(nextOrder: ResolvedOrder | null): void {
-  if (!authStore.isAuthenticated || !nextOrder || userBalanceRefreshStarted || normalizeOrderStatus(nextOrder.status) !== 'COMPLETED') {
-    return
-  }
-  if ('order_type' in nextOrder && nextOrder.order_type !== 'balance') {
+  if (
+    !nextOrder ||
+    userBalanceRefreshStarted ||
+    !SETTLED_REFRESH_STATUSES.has(normalizeOrderStatus(nextOrder.status))
+  ) {
     return
   }
 
   userBalanceRefreshStarted = true
+  invalidateViewCache('user:dashboard')
+  invalidateViewCache('user:billing')
+  if (!authStore.isAuthenticated) {
+    return
+  }
   void authStore.refreshUser({ force: true }).catch(() => {
     // The order result remains authoritative even if refreshing profile data fails.
   })
@@ -433,19 +442,21 @@ function clearRecoverySnapshotForTerminalStatus(status: string | null | undefine
 
 function scheduleStatusRefresh(refreshOrder: (() => Promise<ResolvedOrder | null>) | null): void {
   clearStatusRefreshTimer()
-  if (!refreshOrder || !isPending.value || refreshAttempts.value >= STATUS_REFRESH_MAX_ATTEMPTS) {
+  if (disposed || !refreshOrder || !isPending.value || refreshAttempts.value >= STATUS_REFRESH_MAX_ATTEMPTS) {
     return
   }
 
   statusRefreshTimer = setTimeout(async () => {
+    if (disposed) return
     refreshAttempts.value += 1
     const refreshedOrder = await refreshOrder()
+    if (disposed) return
     if (refreshedOrder) {
       setResolvedOrder(refreshedOrder)
       clearRecoverySnapshotForTerminalStatus(refreshedOrder.status)
     }
 
-    if (isPendingStatus(order.value?.status)) {
+    if (!disposed && isPendingStatus(order.value?.status)) {
       scheduleStatusRefresh(refreshOrder)
     }
   }, STATUS_REFRESH_INTERVAL_MS)
@@ -572,6 +583,11 @@ onMounted(async () => {
     return null
   }
 
+  if (disposed) {
+    loading.value = false
+    return
+  }
+
   if (isPendingStatus(order.value?.status)) {
     scheduleStatusRefresh(refreshOrder)
   } else if (order.value) {
@@ -583,6 +599,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   clearStatusRefreshTimer()
 })
 </script>
