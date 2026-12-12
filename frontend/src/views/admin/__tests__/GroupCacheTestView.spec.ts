@@ -13,7 +13,7 @@ vi.mock('@/api/admin/groups', () => ({ getAll: mocks.groups, getModelAllowlistCa
 vi.mock('@/api/keys', () => ({ list: mocks.keys, getById: mocks.getKey }))
 vi.mock('@/api/groupCacheTest', () => ({ executeCacheRun: mocks.execute, reconcileCacheBills: mocks.reconcile }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
-vi.mock('file-saver', () => ({ saveAs: mocks.saveAs }))
+vi.mock('@/utils/downloadBlob', () => ({ downloadBlob: mocks.saveAs }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),

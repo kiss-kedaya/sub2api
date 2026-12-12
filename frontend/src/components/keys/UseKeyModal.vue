@@ -351,7 +351,7 @@
 import { ref, computed, h, nextTick, onBeforeUnmount, watch, type Component } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { saveAs } from 'file-saver'
+import { downloadBlob } from '@/utils/downloadBlob'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -1116,7 +1116,7 @@ async function loadCodexModelManifest() {
 
 function downloadCodexModelManifest() {
   if (!codexModelManifestContent.value) return
-  saveAs(
+  downloadBlob(
     new Blob([codexModelManifestContent.value], { type: 'application/json;charset=utf-8' }),
     'codex-models.json'
   )

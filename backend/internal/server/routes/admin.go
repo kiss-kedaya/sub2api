@@ -100,49 +100,50 @@ func RegisterAdminRoutes(
 		capture.GET("/:task/requests/:record/export", h.Admin.RequestCapture.Export)
 	}
 
-	if h.Admin.UpstreamMonitor != nil {
-		monitor := admin.Group("/upstream-monitor")
-		monitor.GET("/overview", h.Admin.UpstreamMonitor.Overview)
-		monitor.GET("/accounts", h.Admin.UpstreamMonitor.Accounts)
-		monitor.GET("/accounts/:id/history", h.Admin.UpstreamMonitor.AccountHistory)
-		monitor.GET("/rate-changes", h.Admin.UpstreamMonitor.RateChanges)
-		monitor.GET("/trend", h.Admin.UpstreamMonitor.Trend)
-		monitor.GET("/alerts", h.Admin.UpstreamMonitor.Alerts)
-		monitor.POST("/alerts/:id/ack", h.Admin.UpstreamMonitor.AckAlert)
-		monitor.GET("/alert-rules", h.Admin.UpstreamMonitor.ListAlertRules)
-		monitor.PUT("/alert-rules", h.Admin.UpstreamMonitor.SaveAlertRule)
-		monitor.DELETE("/alert-rules/:id", h.Admin.UpstreamMonitor.DeleteAlertRule)
-		monitor.GET("/export", h.Admin.UpstreamMonitor.Export)
-		monitor.POST("/sample", h.Admin.UpstreamMonitor.Sample)
-	}
+	if h.Admin.UpstreamMonitor != nil || h.Admin.UpstreamChannel != nil {
+		upstreamMonitor := admin.Group("/upstream-monitor")
+		if h.Admin.UpstreamMonitor != nil {
+			upstreamMonitor.GET("/overview", h.Admin.UpstreamMonitor.Overview)
+			upstreamMonitor.GET("/accounts", h.Admin.UpstreamMonitor.Accounts)
+			upstreamMonitor.GET("/accounts/:id/history", h.Admin.UpstreamMonitor.AccountHistory)
+			upstreamMonitor.GET("/rate-changes", h.Admin.UpstreamMonitor.RateChanges)
+			upstreamMonitor.GET("/trend", h.Admin.UpstreamMonitor.Trend)
+			upstreamMonitor.GET("/alerts", h.Admin.UpstreamMonitor.Alerts)
+			upstreamMonitor.POST("/alerts/:id/ack", h.Admin.UpstreamMonitor.AckAlert)
+			upstreamMonitor.GET("/alert-rules", h.Admin.UpstreamMonitor.ListAlertRules)
+			upstreamMonitor.PUT("/alert-rules", h.Admin.UpstreamMonitor.SaveAlertRule)
+			upstreamMonitor.DELETE("/alert-rules/:id", h.Admin.UpstreamMonitor.DeleteAlertRule)
+			upstreamMonitor.GET("/export", h.Admin.UpstreamMonitor.Export)
+			upstreamMonitor.POST("/sample", h.Admin.UpstreamMonitor.Sample)
+		}
 
-	if h.Admin.UpstreamChannel != nil {
-		channel := admin.Group("/upstream-monitor")
-		channel.GET("/channels", h.Admin.UpstreamChannel.List)
-		// 渠道凭证/中转站点配置：创建与改写等于写入或替换上游访问凭据，
-		// 与"账号导出/API Key 明文回读"同级，要求 step-up 2FA（机器凭据一律 403）。
-		channel.POST("/channels", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Create)
-		channel.GET("/channels/:id", h.Admin.UpstreamChannel.Get)
-		channel.PUT("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Update)
-		channel.DELETE("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Delete)
-		channel.POST("/channels/:id/login", h.Admin.UpstreamChannel.Login)
-		channel.GET("/channels/:id/balance", h.Admin.UpstreamChannel.Balance)
-		channel.GET("/announcements", h.Admin.UpstreamChannel.Announcements)
-		channel.POST("/channels/:id/announcements/sync", h.Admin.UpstreamChannel.SyncAnnouncements)
-		channel.GET("/channels/:id/api-keys", h.Admin.UpstreamChannel.APIKeys)
-		channel.GET("/channels/:id/api-key-groups", h.Admin.UpstreamChannel.APIKeyGroups)
-		// 上游子密钥的创建/修改/删除可直接产出可用的上游调用凭据：要求 step-up 2FA。
-		channel.POST("/channels/:id/api-keys", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateAPIKey)
-		channel.PUT("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.UpdateAPIKey)
-		channel.DELETE("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.DeleteAPIKey)
-		channel.POST("/channels/:id/api-keys/:key_id/reveal", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.RevealAPIKey)
-		channel.GET("/channels/:id/recharge", h.Admin.UpstreamChannel.RechargeInfo)
-		// 上游账户充值/兑换码/订阅采购会直接消耗或新增上游额度（资金操作）：要求 step-up 2FA。
-		channel.POST("/channels/:id/recharge", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateRecharge)
-		channel.POST("/channels/:id/redeem", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Redeem)
-		channel.GET("/channels/:id/subscriptions", h.Admin.UpstreamChannel.SubscriptionInfo)
-		channel.GET("/channels/:id/subscriptions/usage", h.Admin.UpstreamChannel.SubscriptionUsage)
-		channel.POST("/channels/:id/subscriptions", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateSubscription)
+		if h.Admin.UpstreamChannel != nil {
+			upstreamMonitor.GET("/channels", h.Admin.UpstreamChannel.List)
+			// 渠道凭证/中转站点配置：创建与改写等于写入或替换上游访问凭据，
+			// 与"账号导出/API Key 明文回读"同级，要求 step-up 2FA（机器凭据一律 403）。
+			upstreamMonitor.POST("/channels", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Create)
+			upstreamMonitor.GET("/channels/:id", h.Admin.UpstreamChannel.Get)
+			upstreamMonitor.PUT("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Update)
+			upstreamMonitor.DELETE("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Delete)
+			upstreamMonitor.POST("/channels/:id/login", h.Admin.UpstreamChannel.Login)
+			upstreamMonitor.GET("/channels/:id/balance", h.Admin.UpstreamChannel.Balance)
+			upstreamMonitor.GET("/announcements", h.Admin.UpstreamChannel.Announcements)
+			upstreamMonitor.POST("/channels/:id/announcements/sync", h.Admin.UpstreamChannel.SyncAnnouncements)
+			upstreamMonitor.GET("/channels/:id/api-keys", h.Admin.UpstreamChannel.APIKeys)
+			upstreamMonitor.GET("/channels/:id/api-key-groups", h.Admin.UpstreamChannel.APIKeyGroups)
+			// 上游子密钥的创建/修改/删除可直接产出可用的上游调用凭据：要求 step-up 2FA。
+			upstreamMonitor.POST("/channels/:id/api-keys", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateAPIKey)
+			upstreamMonitor.PUT("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.UpdateAPIKey)
+			upstreamMonitor.DELETE("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.DeleteAPIKey)
+			upstreamMonitor.POST("/channels/:id/api-keys/:key_id/reveal", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.RevealAPIKey)
+			upstreamMonitor.GET("/channels/:id/recharge", h.Admin.UpstreamChannel.RechargeInfo)
+			// 上游账户充值/兑换码/订阅采购会直接消耗或新增上游额度（资金操作）：要求 step-up 2FA。
+			upstreamMonitor.POST("/channels/:id/recharge", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateRecharge)
+			upstreamMonitor.POST("/channels/:id/redeem", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Redeem)
+			upstreamMonitor.GET("/channels/:id/subscriptions", h.Admin.UpstreamChannel.SubscriptionInfo)
+			upstreamMonitor.GET("/channels/:id/subscriptions/usage", h.Admin.UpstreamChannel.SubscriptionUsage)
+			upstreamMonitor.POST("/channels/:id/subscriptions", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateSubscription)
+		}
 	}
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)

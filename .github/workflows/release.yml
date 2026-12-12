@@ -421,6 +421,15 @@ jobs:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME || 'skip' }}
           PUSH_LATEST: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_latest != 'false' }}
 
+      - name: Upload linux/amd64 binary artifact for GHCR
+        if: ${{ steps.scope.outputs.config == '.goreleaser.amd64.yaml' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-linux-amd64
+          path: dist/sub2api_linux_amd64_v1/sub2api
+          retention-days: 1
+          if-no-files-found: error
+
       # Update DockerHub description
       - name: Update DockerHub description
         if: ${{ env.SIMPLE_RELEASE != 'true' && steps.dockerhub.outputs.configured == 'true' }}
@@ -604,11 +613,19 @@ jobs:
           check-latest: false
           cache-dependency-path: backend/go.sum
 
-      - name: Build Linux binaries (amd64 and arm64)
+      - name: Download linux/amd64 binary artifact
+        if: ${{ github.event.inputs.ghcr_only != 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: binary-linux-amd64
+          path: build/
+
+      - name: Build Linux binaries (reuse amd64 artifact or build both on ghcr_only)
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.resolve_release_ref.outputs.release_tag }}
           COMMIT_SHA: ${{ needs.resolve_release_ref.outputs.commit_sha }}
+          GHCR_ONLY: ${{ github.event.inputs.ghcr_only == 'true' }}
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
@@ -616,7 +633,17 @@ jobs:
           LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT_SHA} -X main.Date=${BUILD_DATE} -X main.BuildType=release"
 
           mkdir -p build
-          for arch in amd64 arm64; do
+          if [[ "${GHCR_ONLY}" != "true" ]]; then
+            mv build/sub2api build/sub2api-linux-amd64
+            chmod +x build/sub2api-linux-amd64
+            ARCHES=(arm64)
+            echo "Reusing GoReleaser linux/amd64 binary artifact; building linux/arm64 only..."
+          else
+            ARCHES=(amd64 arm64)
+            echo "ghcr_only=true; building both linux/amd64 and linux/arm64..."
+          fi
+
+          for arch in "${ARCHES[@]}"; do
             echo "Building linux/${arch} binary (version=${VERSION}, commit=${COMMIT_SHA})..."
             (
               cd backend

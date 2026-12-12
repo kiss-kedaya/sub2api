@@ -389,7 +389,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { saveAs } from 'file-saver'
+import { downloadBlob } from '@/utils/downloadBlob'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import AdminOrderTable from '@/components/admin/payment/AdminOrderTable.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -787,7 +787,7 @@ async function handleExportCsv() {
     )
 
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-    saveAs(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `subsite_orders_${stamp}.csv`)
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `subsite_orders_${stamp}.csv`)
     appStore.showSuccess(t('subsiteAdmin.finance.ordersExportSuccess'))
   } catch (error) {
     if (isStepUpCancelled(error)) return
