@@ -494,6 +494,47 @@ func writeCompatUpstreamStreamError(c *gin.Context, protocol, model string, sour
 	return fmt.Errorf("upstream response failed: %s", sanitizeUpstreamErrorMessage(rawMessage))
 }
 
+func (s *OpenAIGatewayService) writeCompatPendingBareError(
+	c *gin.Context,
+	account *Account,
+	protocol string,
+	model string,
+	clientOutputStarted bool,
+	source []byte,
+) error {
+	rawMessage := extractOpenAISSEErrorMessageRaw(source)
+	if isOpenAIStreamDeterministicClientError(source, rawMessage) {
+		clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, rawMessage)
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+		setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
+		MarkResponseCommitted(c)
+		if !clientOutputStarted && c != nil && c.Writer != nil && !c.Writer.Written() {
+			switch protocol {
+			case "messages":
+				writeAnthropicError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
+			case "chat":
+				writeChatCompletionsError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
+			}
+			return fmt.Errorf("upstream response failed: %s", clientMsg)
+		}
+		if c != nil && c.Writer != nil {
+			wire := buildOpenAIResponseFailedSSEForContext(c, "", model, source, clientMsg)
+			switch protocol {
+			case "messages":
+				wire = buildAnthropicStreamErrorSSE(openAIUpstreamClientErrorFallbackType, clientMsg)
+			case "chat":
+				wire = buildChatStreamErrorSSE(openAIUpstreamClientErrorFallbackType, clientMsg)
+			}
+			c.Writer.Header().Set("Content-Type", "text/event-stream")
+			if _, err := fmt.Fprint(c.Writer, wire); err == nil {
+				c.Writer.Flush()
+			}
+		}
+		return fmt.Errorf("upstream response failed: %s", clientMsg)
+	}
+	return writeCompatUpstreamStreamError(c, protocol, model, source)
+}
+
 // logCCStreamMissingDoneSentinel 记录"上游未发 [DONE] 哨兵即结束"的 debug 日志。
 func logCCStreamMissingDoneSentinel(logPrefix, requestID string) {
 	logger.L().Debug(logPrefix+": upstream stream ended without done sentinel",
