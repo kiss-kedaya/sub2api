@@ -343,8 +343,34 @@ func IsDomesticPlatform(platform string) bool {
 	}
 }
 
+// domesticVendorMatchesPlatform reports whether a domestic catalog vendor is valid
+// for a group's platform. Concrete domestic platforms only match their own vendor;
+// generic/aggregator platforms (openai, anthropic, composite, empty) allow any
+// domestic vendor; unrelated concrete platforms (gemini, antigravity, grok) do not.
+func domesticVendorMatchesPlatform(vendor, platform string) bool {
+	v := strings.ToLower(strings.TrimSpace(vendor))
+	p := strings.ToLower(strings.TrimSpace(platform))
+	if v == "" {
+		return false
+	}
+	switch p {
+	case PlatformDeepseek:
+		return v == PlatformDeepseek
+	case PlatformZhipu:
+		return v == PlatformZhipu
+	case PlatformKimi:
+		return v == PlatformKimi
+	case PlatformMiniMax:
+		return v == PlatformMiniMax
+	case PlatformOpenAI, PlatformAnthropic, PlatformComposite, "":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeDomesticModelName(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
+	m := strings.ToLower(NormalizeModelNameDashes(strings.TrimSpace(model)))
 	if m == "" {
 		return ""
 	}
@@ -365,7 +391,7 @@ func LookupDomesticOfficialTimePricing(model, platform string) *ChannelTimePrici
 	p := strings.ToLower(strings.TrimSpace(platform))
 
 	switch {
-	case strings.HasPrefix(m, "deepseek-") || (m == "" && p == PlatformDeepseek):
+	case strings.HasPrefix(m, "deepseek-") || strings.Contains(m, "/deepseek-") || (m == "" && p == PlatformDeepseek):
 		return officialDeepSeekTimePricing()
 	case strings.HasPrefix(m, "glm-") || strings.HasPrefix(m, "chatglm") || (m == "" && p == PlatformZhipu):
 		return officialZhipuTimePricing()
@@ -387,7 +413,8 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 
 	switch {
 	// ---- DeepSeek ----
-	case strings.HasPrefix(m, "deepseek-v4.1-flash") ||
+	case strings.Contains(m, "deepseek-v4.1-flash") ||
+		strings.Contains(m, "deepseek-v4-1-flash") ||
 		strings.Contains(m, "deepseek-v4-pro-0813") ||
 		strings.Contains(m, "deepseek-v4-flash-0731") ||
 		strings.Contains(m, "deepseek-v4-flash-vision"):
@@ -430,7 +457,7 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 			CacheReadPrice:      domesticFloatPtr(0.2e-6), // ¥0.2 / MTok
 			OfficialTimePricing: officialDeepSeekTimePricing(),
 		}, true
-	case strings.HasPrefix(m, "deepseek-"):
+	case strings.HasPrefix(m, "deepseek-") || strings.Contains(m, "/deepseek-"):
 		// deepseek-v4-flash and remaining deepseek-* variants
 		return &DomesticOfficialPricingSpec{
 			Vendor:              "deepseek",
@@ -850,7 +877,7 @@ func BuildChannelModelPricingFromDomesticDefault(ch *Channel, platform, model st
 		return nil
 	}
 	spec, ok := LookupDomesticOfficialPricing(model)
-	if !ok || spec == nil {
+	if !ok || spec == nil || !domesticVendorMatchesPlatform(spec.Vendor, platform) {
 		return nil
 	}
 	entry := &ChannelModelPricing{

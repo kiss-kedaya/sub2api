@@ -50,12 +50,60 @@
             <Select v-model="form.status" :options="statusEditOptions" />
           </UFormField>
 
-          <UCheckbox
-            v-model="form.restrict_models"
-            :label="t('admin.channels.form.restrictModels', 'Restrict Models')"
-            :description="t('admin.channels.form.restrictModelsHint', 'When enabled, only models in the pricing list are allowed. Others will be rejected.')"
-            :ui="{ description: 'text-xs' }"
-          />
+          <div class="space-y-2.5">
+            <UCheckbox
+              v-model="form.restrict_models"
+              data-testid="channel-restrict-models-checkbox"
+              :label="t('admin.channels.form.restrictModels', 'Restrict Models')"
+              :description="t('admin.channels.form.restrictModelsHint', 'When enabled, only models in the pricing list are allowed. Others will be rejected.')"
+              :ui="{ description: 'text-xs' }"
+            />
+
+            <div
+              v-if="showRestrictModelsWarning"
+              data-testid="channel-restrict-models-warning"
+              class="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-default sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div class="flex min-w-0 items-start gap-2">
+                <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
+                <p class="leading-relaxed">
+                  {{ restrictModelsWarningMessage }}
+                </p>
+              </div>
+              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                <UButton
+                  v-if="restrictEmptyBlockedSections.length > 0"
+                  size="xs"
+                  color="warning"
+                  variant="subtle"
+                  class="rounded-xl"
+                  data-testid="channel-goto-empty-pricing-tab-btn"
+                  :label="t('admin.channels.form.gotoPlatformPricingAction')"
+                  @click="() => { activeTab = restrictEmptyBlockedSections[0].platform }"
+                />
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  class="rounded-xl"
+                  data-testid="channel-disable-restrict-models-btn"
+                  :label="t('admin.channels.form.disableRestrictModelsAction')"
+                  @click="() => { form.restrict_models = false }"
+                />
+              </div>
+            </div>
+
+            <div
+              v-if="showRestrictModelsDomesticInfo"
+              data-testid="channel-restrict-models-domestic-info"
+              class="flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs text-default"
+            >
+              <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-primary" />
+              <p class="leading-relaxed">
+                {{ restrictModelsDomesticInfoMessage }}
+              </p>
+            </div>
+          </div>
 
           <UCheckbox
             v-if="allowPlatformFeatureToggles"
@@ -354,9 +402,138 @@
                 <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addPricingEntry(sIdx)" />
               </div>
             </div>
-            <p v-if="section.model_pricing.length === 0" class="text-xs text-muted">
-              {{ t('admin.channels.form.noPricingRules', 'No pricing rules yet. Click "Add" to create one.') }}
-            </p>
+            <div
+              v-if="section.model_pricing.length === 0"
+              data-testid="channel-pricing-empty-card"
+              class="space-y-2.5 rounded-xl border p-3.5 text-xs"
+              :class="
+                isSectionCoveredByDomesticDefault(section)
+                  ? 'border-primary/25 bg-primary/5'
+                  : form.restrict_models
+                    ? 'border-warning/40 bg-warning/10'
+                    : 'border-dashed border-default bg-elevated/30'
+              "
+            >
+              <template v-if="isSectionCoveredByDomesticDefault(section)">
+                <div class="flex items-start gap-2">
+                  <UIcon name="i-lucide-sparkles" class="mt-0.5 size-4 shrink-0 text-primary" />
+                  <div class="min-w-0 space-y-1">
+                    <p class="font-medium text-highlighted">
+                      {{ t('admin.channels.form.domesticDefaultPricingActiveTitle') }}
+                    </p>
+                    <p class="leading-relaxed text-muted">
+                      {{ t('admin.channels.form.domesticDefaultPricingActiveDesc') }}
+                    </p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 pl-6">
+                  <UButton
+                    v-if="adapter.getDomesticPricingBatch"
+                    icon="i-lucide-sparkles"
+                    color="primary"
+                    variant="soft"
+                    size="xs"
+                    class="rounded-xl"
+                    data-testid="empty-fill-domestic-pricing-btn"
+                    :loading="fillingDomesticPricingSectionUids.has(section._uid)"
+                    :disabled="submitting || section.group_ids.length === 0 || fillingDomesticPricingSectionUids.has(section._uid)"
+                    :label="fillingDomesticPricingSectionUids.has(section._uid) ? t('admin.channels.form.fillingDomesticOfficialPricing') : t('admin.channels.form.fillDomesticOfficialPricing')"
+                    @click="() => fillDomesticOfficialPricing(section._uid)"
+                  />
+                  <UButton
+                    icon="i-lucide-plus"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                    class="rounded-xl"
+                    :label="t('admin.channels.form.addPricingRule')"
+                    @click="() => addPricingEntry(sIdx)"
+                  />
+                  <span v-if="adapter.getDomesticPricingBatch && section.group_ids.length === 0" class="text-muted">
+                    {{ t('admin.channels.form.selectGroupFirstHint') }}
+                  </span>
+                </div>
+              </template>
+
+              <template v-else-if="form.restrict_models">
+                <div class="flex items-start gap-2">
+                  <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
+                  <div class="min-w-0 space-y-1">
+                    <p class="font-medium text-highlighted">
+                      {{ t('admin.channels.form.restrictEmptyPricingCardTitle') }}
+                    </p>
+                    <p class="leading-relaxed text-muted">
+                      {{ t('admin.channels.form.restrictEmptyPricingCardDesc') }}
+                    </p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 pl-6">
+                  <UButton
+                    v-if="adapter.getDomesticPricingBatch"
+                    icon="i-lucide-sparkles"
+                    color="primary"
+                    variant="soft"
+                    size="xs"
+                    class="rounded-xl"
+                    data-testid="empty-fill-domestic-pricing-btn"
+                    :loading="fillingDomesticPricingSectionUids.has(section._uid)"
+                    :disabled="submitting || section.group_ids.length === 0 || fillingDomesticPricingSectionUids.has(section._uid)"
+                    :label="fillingDomesticPricingSectionUids.has(section._uid) ? t('admin.channels.form.fillingDomesticOfficialPricing') : t('admin.channels.form.fillDomesticOfficialPricing')"
+                    @click="() => fillDomesticOfficialPricing(section._uid)"
+                  />
+                  <UButton
+                    icon="i-lucide-plus"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                    class="rounded-xl"
+                    :label="t('admin.channels.form.addPricingRule')"
+                    @click="() => addPricingEntry(sIdx)"
+                  />
+                  <UButton
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    class="rounded-xl"
+                    data-testid="empty-disable-restrict-models-btn"
+                    :label="t('admin.channels.form.disableRestrictModelsAction')"
+                    @click="() => { form.restrict_models = false }"
+                  />
+                </div>
+              </template>
+
+              <template v-else>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-muted">
+                    {{ t('admin.channels.form.noPricingRules', 'No pricing rules yet. Click "Add" to create one.') }}
+                  </p>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <UButton
+                      v-if="adapter.getDomesticPricingBatch && section.group_ids.length > 0"
+                      icon="i-lucide-sparkles"
+                      color="primary"
+                      variant="soft"
+                      size="xs"
+                      class="rounded-xl"
+                      data-testid="empty-fill-domestic-pricing-btn"
+                      :loading="fillingDomesticPricingSectionUids.has(section._uid)"
+                      :disabled="submitting || fillingDomesticPricingSectionUids.has(section._uid)"
+                      :label="fillingDomesticPricingSectionUids.has(section._uid) ? t('admin.channels.form.fillingDomesticOfficialPricing') : t('admin.channels.form.fillDomesticOfficialPricing')"
+                      @click="() => fillDomesticOfficialPricing(section._uid)"
+                    />
+                    <UButton
+                      icon="i-lucide-plus"
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                      class="rounded-xl"
+                      :label="t('admin.channels.form.addPricingRule')"
+                      @click="() => addPricingEntry(sIdx)"
+                    />
+                  </div>
+                </div>
+              </template>
+            </div>
             <div v-else class="space-y-2">
               <PricingEntryCard
                 v-for="entry in section.model_pricing"
@@ -729,6 +906,56 @@ const showDomesticExchangeRateInput = computed(() =>
 )
 
 const activePlatforms = computed(() => form.platforms.filter(s => s.enabled).map(s => s.platform))
+const enabledPlatformSections = computed(() => form.platforms.filter(s => s.enabled))
+
+function isSectionCoveredByDomesticDefault(section: PlatformSection): boolean {
+  return form.domestic_default_pricing_enabled && isDomesticChannelPlatform(section.platform)
+}
+
+const restrictEmptyBlockedSections = computed(() => {
+  if (!form.restrict_models) return []
+  return enabledPlatformSections.value.filter(
+    section => section.model_pricing.length === 0 && !isSectionCoveredByDomesticDefault(section),
+  )
+})
+
+const restrictEmptyDomesticFallbackSections = computed(() => {
+  if (!form.restrict_models || !form.domestic_default_pricing_enabled) return []
+  return enabledPlatformSections.value.filter(
+    section => section.model_pricing.length === 0 && isDomesticChannelPlatform(section.platform),
+  )
+})
+
+const hasAnyExplicitPricingRule = computed(() =>
+  enabledPlatformSections.value.some(section => section.model_pricing.length > 0),
+)
+
+const showRestrictModelsWarning = computed(() => {
+  if (!form.restrict_models) return false
+  if (!form.domestic_default_pricing_enabled && !hasAnyExplicitPricingRule.value) return true
+  return restrictEmptyBlockedSections.value.length > 0
+})
+
+const restrictModelsWarningMessage = computed(() => {
+  if (!form.domestic_default_pricing_enabled && !hasAnyExplicitPricingRule.value) {
+    return t('admin.channels.form.restrictModelsEmptyPricingWarning')
+  }
+  const platforms = restrictEmptyBlockedSections.value
+    .map(s => t('admin.groups.platforms.' + s.platform, s.platform))
+    .join(', ')
+  return t('admin.channels.form.restrictModelsEmptyPlatformWarning', { platforms })
+})
+
+const showRestrictModelsDomesticInfo = computed(() =>
+  form.restrict_models && restrictEmptyDomesticFallbackSections.value.length > 0,
+)
+
+const restrictModelsDomesticInfoMessage = computed(() => {
+  const platforms = restrictEmptyDomesticFallbackSections.value
+    .map(s => t('admin.groups.platforms.' + s.platform, s.platform))
+    .join(', ')
+  return t('admin.channels.form.restrictModelsDomesticFallbackHint', { platforms })
+})
 
 const dialogTabs = computed<(TabsItem & { platform?: GroupPlatform })[]>(() => [
   { label: t('admin.channels.form.basicSettings'), value: 'basic' },
@@ -2112,6 +2339,17 @@ async function handleSubmit() {
         return
       }
     }
+  }
+
+  if (
+    form.restrict_models &&
+    form.status !== 'disabled' &&
+    !form.domestic_default_pricing_enabled &&
+    !hasAnyExplicitPricingRule.value
+  ) {
+    appStore.showError(t('admin.channels.form.restrictModelsEmptyPricingError'))
+    activeTab.value = enabledPlatformSections.value[0]?.platform ?? 'basic'
+    return
   }
 
   for (const section of form.platforms.filter(s => s.enabled)) {

@@ -508,7 +508,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 		}
 		ch.normalizeBillingModelSource()
 		supported := ch.SupportedModels()
-		fillGlobalPricingFallback(s.pricingService, supported)
+		fillChannelGlobalPricingFallback(ch, s.pricingService, supported)
 
 		for _, gid := range ch.GroupIDs {
 			pg, ok := byGroup[gid]

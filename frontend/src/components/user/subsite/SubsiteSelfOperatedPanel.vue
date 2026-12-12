@@ -500,10 +500,18 @@
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
           <div class="min-w-0 flex-1 space-y-0.5">
             <p class="text-xs font-medium text-highlighted">
-              {{ t('subsiteAdmin.selfOperated.groups.timePricingHintTitle') }}
+              {{
+                isDomesticChannelPlatform(groupForm.platform)
+                  ? t('subsiteAdmin.selfOperated.groups.domesticPricingHintTitle')
+                  : t('subsiteAdmin.selfOperated.groups.timePricingHintTitle')
+              }}
             </p>
             <p class="text-xs text-muted">
-              {{ t('subsiteAdmin.selfOperated.groups.timePricingHintDesc') }}
+              {{
+                isDomesticChannelPlatform(groupForm.platform)
+                  ? t('subsiteAdmin.selfOperated.groups.domesticPricingHintDesc')
+                  : t('subsiteAdmin.selfOperated.groups.timePricingHintDesc')
+              }}
             </p>
           </div>
           <UButton
@@ -726,6 +734,7 @@ import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import ChannelManagementPanel from '@/components/admin/channel/ChannelManagementPanel.vue'
 import type { ChannelsAdapter } from '@/components/admin/channel/channelAdapter'
+import { isDomesticChannelPlatform } from '@/components/admin/channel/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'

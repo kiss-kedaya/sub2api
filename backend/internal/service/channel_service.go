@@ -194,6 +194,7 @@ type channelCache struct {
 	// 热路径查找
 	pricingByGroupModel     map[channelModelKey]*ChannelModelPricing            // (groupID, platform, model) → 定价
 	wildcardByGroupPlatform map[channelGroupPlatformKey][]*wildcardPricingEntry // (groupID, platform) → 通配符定价（按配置顺序，先匹配先使用）
+	hasExplicitPricingByGP  map[channelGroupPlatformKey]bool                    // (groupID, platform) → 是否配置了显式定价条目
 	mappingByGroupModel     map[channelModelKey]string                          // (groupID, platform, model) → 映射目标
 	wildcardMappingByGP     map[channelGroupPlatformKey][]*wildcardMappingEntry // (groupID, platform) → 通配符映射（按配置顺序，先匹配先使用）
 	channelByGroupID        map[int64]*Channel                                  // groupID → 渠道
@@ -417,6 +418,7 @@ func newEmptyChannelCache() *channelCache {
 	return &channelCache{
 		pricingByGroupModel:     make(map[channelModelKey]*ChannelModelPricing),
 		wildcardByGroupPlatform: make(map[channelGroupPlatformKey][]*wildcardPricingEntry),
+		hasExplicitPricingByGP:  make(map[channelGroupPlatformKey]bool),
 		mappingByGroupModel:     make(map[channelModelKey]string),
 		wildcardMappingByGP:     make(map[channelGroupPlatformKey][]*wildcardMappingEntry),
 		channelByGroupID:        make(map[int64]*Channel),
@@ -438,6 +440,10 @@ func expandPricingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 		pricingPlatform := pricing.Platform
 		gpKey := channelGroupPlatformKey{groupID: gid, platform: pricingPlatform}
 		for _, model := range pricing.Models {
+			if strings.TrimSpace(model) == "" {
+				continue
+			}
+			cache.hasExplicitPricingByGP[gpKey] = true
 			if strings.HasSuffix(model, "*") {
 				prefix := normalizeChannelPricingModelName(strings.TrimSuffix(model, "*"))
 				cache.wildcardByGroupPlatform[gpKey] = append(cache.wildcardByGroupPlatform[gpKey], &wildcardPricingEntry{
@@ -1057,8 +1063,22 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 	return result
 }
 
+func hasExplicitPricingAcrossPlatforms(cache *channelCache, groupID int64, platform string) bool {
+	if cache == nil {
+		return false
+	}
+	for _, p := range matchingPlatforms(platform) {
+		if cache.hasExplicitPricingByGP[channelGroupPlatformKey{groupID: groupID, platform: p}] {
+			return true
+		}
+	}
+	return false
+}
+
 // checkRestricted 基于已查找的渠道信息检查模型是否被限制。
-// 只在本平台的定价列表中查找。
+// 优先在本平台的显式定价列表中查找；若渠道启用了国产默认官方价且该平台未配置任何显式定价条目，
+// 则自动放行命中国产官方定价目录且厂商匹配当前平台的模型，避免开启默认价又勾选限制模型时全量 503。
+// 一旦该平台配置了显式定价条目，仍严格按显式定价列表放行。
 func checkRestricted(lk *channelLookup, groupID int64, model string) bool {
 	if !lk.channel.RestrictModels {
 		return false
@@ -1067,6 +1087,11 @@ func checkRestricted(lk *channelLookup, groupID int64, model string) bool {
 	// 使用与查找定价相同的跨平台逻辑
 	if lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower) != nil {
 		return false
+	}
+	if lk.channel.DomesticDefaultPricingEnabled && !hasExplicitPricingAcrossPlatforms(lk.cache, groupID, lk.platform) {
+		if spec, ok := LookupDomesticOfficialPricing(model); ok && spec != nil && domesticVendorMatchesPlatform(spec.Vendor, lk.platform) {
+			return false
+		}
 	}
 	return true
 }
@@ -1108,6 +1133,33 @@ func validateChannelConfig(pricing []ChannelModelPricing, mapping map[string]map
 		return err
 	}
 	return validateNoConflictingMappings(mapping)
+}
+
+func hasAnyConfiguredModelPricing(pricing []ChannelModelPricing) bool {
+	for i := range pricing {
+		for _, m := range pricing[i].Models {
+			if strings.TrimSpace(m) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateChannelRestrictionConfig rejects active channels that enable RestrictModels
+// with zero explicit ModelPricing rules and DomesticDefaultPricingEnabled disabled,
+// because such a channel would unconditionally reject 100% of requests with 503.
+func validateChannelRestrictionConfig(ch *Channel) error {
+	if ch == nil || ch.Status == StatusDisabled || !ch.RestrictModels {
+		return nil
+	}
+	if !hasAnyConfiguredModelPricing(ch.ModelPricing) && !ch.DomesticDefaultPricingEnabled {
+		return infraerrors.BadRequest(
+			"CHANNEL_RESTRICT_MODELS_EMPTY_PRICING",
+			"restrict_models requires at least one model_pricing rule or domestic_default_pricing_enabled",
+		)
+	}
+	return nil
 }
 
 // validatePricingEntries 校验定价条目（冲突检测 + 区间校验 + 计费模式校验 + 币种/视频定价校验），
@@ -1478,6 +1530,9 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
+		return nil, err
+	}
 	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
@@ -1532,6 +1587,9 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	}
 
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
 		return nil, err
 	}
 	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
@@ -2009,6 +2067,9 @@ func (s *ChannelService) CreateForSubsite(ctx context.Context, subsiteID int64, 
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
+		return nil, err
+	}
 	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
@@ -2046,6 +2107,9 @@ func (s *ChannelService) UpdateForSubsite(ctx context.Context, subsiteID, id int
 	channel.SubsiteID = &subID
 
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
 		return nil, err
 	}
 	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)

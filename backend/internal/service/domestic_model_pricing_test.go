@@ -540,3 +540,202 @@ func TestValidateAccountStatsPricingRules_RejectsCNYAndVideoPricing(t *testing.T
 		}},
 	}}))
 }
+
+func TestLookupDomesticOfficialPricing_DeepSeekHyphenAndPrefixedVariants(t *testing.T) {
+	for _, model := range []string{
+		"deepseek-v4.1-flash",
+		"deepseek-v4-1-flash",
+		"deepseek-v4-1-flash-1017",
+		"workbuddy/deepseek-v4.1-flash",
+		"deepseek\u2011v4.1\u2011flash",
+	} {
+		spec, ok := LookupDomesticOfficialPricing(model)
+		require.True(t, ok, "expected domestic spec for %q", model)
+		require.Equal(t, PlatformDeepseek, spec.Vendor)
+		require.NotNil(t, spec.InputPrice)
+		require.InDelta(t, 2.0e-6, *spec.InputPrice, 1e-12, "model=%q", model)
+		require.NotNil(t, spec.OutputPrice)
+		require.InDelta(t, 8.0e-6, *spec.OutputPrice, 1e-12, "model=%q", model)
+		require.NotNil(t, LookupDomesticOfficialTimePricing(model, PlatformDeepseek), "time pricing for %q", model)
+	}
+
+	proSpec, ok := LookupDomesticOfficialPricing("workbuddy/deepseek-v4-pro")
+	require.True(t, ok)
+	require.Equal(t, PlatformDeepseek, proSpec.Vendor)
+	require.InDelta(t, 4.5e-6, *proSpec.InputPrice, 1e-12)
+	require.NotNil(t, LookupDomesticOfficialTimePricing("workbuddy/deepseek-v4-pro", PlatformDeepseek))
+}
+
+func TestCheckRestricted_DomesticDefaultPricingFallback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("domestic default enabled + empty explicit pricing allows matching vendor models only", func(t *testing.T) {
+		rate := 1.0
+		_, cs, _, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            201,
+			Name:                          "ds-default-restricted",
+			RestrictModels:                true,
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rate,
+		}, PlatformDeepseek)
+
+		for _, allowed := range []string{
+			"deepseek-v4.1-flash",
+			"deepseek-v4-1-flash",
+			"deepseek-v4.1-flash-1017",
+			"deepseek-v4-pro",
+			"workbuddy/deepseek-v4.1-flash",
+		} {
+			require.False(t, cs.IsModelRestricted(ctx, gid, allowed), "expected %q allowed", allowed)
+			p := cs.GetChannelModelPricing(ctx, gid, allowed)
+			require.NotNil(t, p, "expected domestic fallback pricing for %q", allowed)
+		}
+
+		// Cross-vendor domestic and foreign models remain restricted on a DeepSeek group.
+		for _, blocked := range []string{"glm-5", "kimi-k2.5", "gpt-5", "claude-sonnet-4"} {
+			require.True(t, cs.IsModelRestricted(ctx, gid, blocked), "expected %q restricted", blocked)
+			require.Nil(t, cs.GetChannelModelPricing(ctx, gid, blocked), "expected nil pricing for %q on deepseek group", blocked)
+		}
+	})
+
+	t.Run("explicit pricing rules preserve strict allowlist even when domestic default is enabled", func(t *testing.T) {
+		inPrice := 2.0e-6
+		outPrice := 8.0e-6
+		_, cs, _, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            202,
+			Name:                          "ds-explicit-allowlist",
+			RestrictModels:                true,
+			DomesticDefaultPricingEnabled: true,
+			ModelPricing: []ChannelModelPricing{{
+				Platform:        PlatformDeepseek,
+				Models:          []string{"deepseek-v4.1-flash"},
+				BillingMode:     BillingModeToken,
+				PricingCurrency: PricingCurrencyCNY,
+				InputPrice:      &inPrice,
+				OutputPrice:     &outPrice,
+			}},
+		}, PlatformDeepseek)
+
+		require.False(t, cs.IsModelRestricted(ctx, gid, "deepseek-v4.1-flash"))
+		require.True(t, cs.IsModelRestricted(ctx, gid, "deepseek-v4-pro"))
+	})
+
+	t.Run("unrelated foreign platform is not opened by domestic default pricing", func(t *testing.T) {
+		_, cs, _, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            203,
+			Name:                          "gemini-restricted",
+			RestrictModels:                true,
+			DomesticDefaultPricingEnabled: true,
+		}, PlatformGemini)
+
+		require.True(t, cs.IsModelRestricted(ctx, gid, "deepseek-v4.1-flash"))
+		require.Nil(t, cs.GetChannelModelPricing(ctx, gid, "deepseek-v4.1-flash"))
+	})
+
+	t.Run("domestic default disabled with empty pricing stays restricted", func(t *testing.T) {
+		_, cs, _, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            204,
+			Name:                          "ds-no-default",
+			RestrictModels:                true,
+			DomesticDefaultPricingEnabled: false,
+		}, PlatformDeepseek)
+
+		require.True(t, cs.IsModelRestricted(ctx, gid, "deepseek-v4.1-flash"))
+	})
+}
+
+func TestValidateChannelRestrictionConfig(t *testing.T) {
+	ctx := context.Background()
+
+	// Rejects active channel with RestrictModels=true, empty ModelPricing, DomesticDefaultPricingEnabled=false.
+	repo := &mockChannelRepository{
+		createFn: func(_ context.Context, ch *Channel) error {
+			ch.ID = 10
+			return nil
+		},
+		getByIDFn: func(_ context.Context, id int64) (*Channel, error) {
+			return &Channel{
+				ID:             id,
+				Name:           "legacy-ch",
+				Status:         StatusActive,
+				RestrictModels: true,
+			}, nil
+		},
+	}
+	svc := newTestChannelService(repo)
+
+	_, err := svc.Create(ctx, &CreateChannelInput{
+		Name:                          "dead-channel",
+		RestrictModels:                true,
+		DomesticDefaultPricingEnabled: false,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "CHANNEL_RESTRICT_MODELS_EMPTY_PRICING")
+
+	// Allows active channel with RestrictModels=true when DomesticDefaultPricingEnabled=true.
+	repo.getByIDFn = func(_ context.Context, id int64) (*Channel, error) {
+		return &Channel{
+			ID:                            id,
+			Name:                          "domestic-ok",
+			Status:                        StatusActive,
+			RestrictModels:                true,
+			DomesticDefaultPricingEnabled: true,
+		}, nil
+	}
+	created, err := svc.Create(ctx, &CreateChannelInput{
+		Name:                          "domestic-ok",
+		RestrictModels:                true,
+		DomesticDefaultPricingEnabled: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, created)
+
+	// Allows disabling an existing misconfigured channel without blocking cleanup.
+	repo.getByIDFn = func(_ context.Context, id int64) (*Channel, error) {
+		return &Channel{
+			ID:                            id,
+			Name:                          "legacy-broken",
+			Status:                        StatusActive,
+			RestrictModels:                true,
+			DomesticDefaultPricingEnabled: false,
+		}, nil
+	}
+	_, err = svc.Update(ctx, 10, &UpdateChannelInput{
+		Status: StatusDisabled,
+	})
+	require.NoError(t, err)
+
+	// Rejects activating a channel that still has RestrictModels=true without pricing or domestic defaults.
+	repo.getByIDFn = func(_ context.Context, id int64) (*Channel, error) {
+		return &Channel{
+			ID:                            id,
+			Name:                          "legacy-disabled",
+			Status:                        StatusDisabled,
+			RestrictModels:                true,
+			DomesticDefaultPricingEnabled: false,
+		}, nil
+	}
+	_, err = svc.Update(ctx, 10, &UpdateChannelInput{
+		Status: StatusActive,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "CHANNEL_RESTRICT_MODELS_EMPTY_PRICING")
+}
+
+func TestFillChannelGlobalPricingFallback_PrefersDomesticDefault(t *testing.T) {
+	rate := 1.0
+	ch := &Channel{
+		ID:                            301,
+		DomesticDefaultPricingEnabled: true,
+		DomesticCNYExchangeRate:       &rate,
+		DomesticOfficialPeakEnabled:   true,
+	}
+	models := []SupportedModel{
+		{Name: "deepseek-v4.1-flash", Platform: PlatformDeepseek},
+	}
+	fillChannelGlobalPricingFallback(ch, nil, models)
+	require.NotNil(t, models[0].Pricing)
+	require.NotNil(t, models[0].Pricing.InputPrice)
+	require.InDelta(t, 2.0e-6, *models[0].Pricing.InputPrice, 1e-12)
+	require.NotNil(t, models[0].Pricing.TimePricing)
+}

@@ -1204,4 +1204,105 @@ describe('ChannelFormDialog regressions', () => {
     expect(payload.features_config).toEqual({ auto_sync_group_models_pricing: false })
     subsiteWrapper.unmount()
   })
+
+  it('guards against saving active restrict_models with empty pricing when domestic default is off, and guides domestic default channels', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const getDomesticPricingBatch = vi.fn().mockResolvedValue({
+      exchange_rate: 7.14,
+      matched_count: 1,
+      unmatched_models: [],
+      entries: [
+        {
+          platform: 'deepseek',
+          models: ['deepseek-v4.1-flash'],
+          source_model: 'deepseek-v4.1-flash',
+          matched_provider: 'deepseek',
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          cny_exchange_rate: null,
+          input_price: 2e-6,
+          output_price: 8e-6,
+          cache_write_price: null,
+          cache_read_price: 4e-8,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+      ],
+    })
+    const dsGroups: ChannelGroupOption[] = [
+      { id: 41, name: 'DeepSeek Self', platform: 'deepseek', rate_multiplier: 0.15, account_count: 1 },
+    ]
+    const adapter = createAdapter({ updateChannel, getDomesticPricingBatch })
+
+    // 1. Active channel with restrict_models=true, domestic_default_pricing_enabled=false, model_pricing=[]
+    // must show warning and block submit until fixed or restrict_models turned off.
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        id: 50,
+        name: 'DS Broken',
+        status: 'active',
+        group_ids: [41],
+        restrict_models: true,
+        domestic_default_pricing_enabled: false,
+        model_pricing: [],
+      }),
+      groups: dsGroups,
+      adapter,
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="channel-restrict-models-warning"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="channel-restrict-models-domestic-info"]').exists()).toBe(false)
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('admin.channels.form.restrictModelsEmptyPricingError')
+    expect(updateChannel).not.toHaveBeenCalled()
+
+    // Turning off restrict_models via quick action clears warning and allows save.
+    showError.mockClear()
+    await wrapper.get('[data-testid="channel-disable-restrict-models-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="channel-restrict-models-warning"]').exists()).toBe(false)
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    expect((updateChannel.mock.calls[0][1] as UpdateChannelRequest).restrict_models).toBe(false)
+    wrapper.unmount()
+
+    // 2. Active DeepSeek channel with domestic_default_pricing_enabled=true + restrict_models=true + empty pricing
+    // shows calm domestic info banner, guided empty-state card, and allows saving without blocking.
+    updateChannel.mockClear()
+    showError.mockClear()
+    const { wrapper: domesticWrapper } = mountDialog({
+      channel: makeChannel({
+        id: 51,
+        name: 'DS Default OK',
+        status: 'active',
+        group_ids: [41],
+        restrict_models: true,
+        domestic_default_pricing_enabled: true,
+        model_pricing: [],
+      }),
+      groups: dsGroups,
+      adapter,
+    })
+    await flushPromises()
+
+    expect(domesticWrapper.find('[data-testid="channel-restrict-models-warning"]').exists()).toBe(false)
+    expect(domesticWrapper.find('[data-testid="channel-restrict-models-domestic-info"]').exists()).toBe(true)
+    expect(domesticWrapper.find('[data-testid="channel-pricing-empty-card"]').exists()).toBe(true)
+    expect(domesticWrapper.find('[data-testid="empty-fill-domestic-pricing-btn"]').exists()).toBe(true)
+
+    await domesticWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    expect((updateChannel.mock.calls[0][1] as UpdateChannelRequest).domestic_default_pricing_enabled).toBe(true)
+    domesticWrapper.unmount()
+  })
 })
