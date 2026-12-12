@@ -193,4 +193,47 @@ func TestLockAndMergeAccountProbeExtra_BalancePauseCredentialRotationAndResumeGu
 		expAcc := &service.Account{ID: 2, Status: service.StatusActive, AutoPauseOnExpired: true, ExpiresAt: &expired}
 		require.False(t, accountCanResumeAfterBalancePauseClear(expAcc, map[string]any{}, now))
 	})
+
+	t.Run("updateLockedAccount_with_PreserveSchedulable_sets_schedulable_true_when_rotation_clears_balance_pause", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, nil, nil)
+
+		creds := map[string]any{"api_key": "test-rotated-key-new"}
+		mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+			WithArgs(int64(45), service.PlatformAnthropic, service.AccountTypeAPIKey, mustCredentialsCASParam(t, creds), nil).
+			WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
+				AddRow(false, false, true, []byte(`true`), nil, []byte(`{"status":"ok"}`), nil, nil, nil, pauseExtraJSON, nil, false, ""))
+
+		// Verify ent UPDATE explicitly includes "schedulable" = true even under WithPreservedSchedulable(ctx).
+		mock.ExpectBegin()
+		mock.ExpectExec(`(?s)UPDATE "accounts" SET .*"schedulable" = \$\d+.*WHERE "id" = \$\d+`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)SELECT .* FROM "accounts" WHERE "id" = \$1`).
+			WithArgs(int64(45)).
+			WillReturnError(sqlmock.ErrCancelled)
+		mock.ExpectRollback()
+
+		account := &service.Account{
+			ID:          45,
+			Name:        "rotated-account",
+			Platform:    service.PlatformAnthropic,
+			Type:        service.AccountTypeAPIKey,
+			Status:      service.StatusActive,
+			Schedulable: false,
+			Credentials: creds,
+			Extra: map[string]any{
+				"custom_base_url":                    "https://relay-a.example.com/v1",
+				service.UpstreamBalanceAlertExtraKey: alertCfg,
+			},
+		}
+		ctx := accounttimer.WithPreservedSchedulable(context.Background())
+		_, err = repo.updateLockedAccount(ctx, client, account, nil, nil, nil)
+		require.ErrorIs(t, err, sqlmock.ErrCancelled)
+		require.NotContains(t, account.Extra, accounttimer.BalancePauseExtraKey)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

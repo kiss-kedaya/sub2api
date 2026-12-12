@@ -902,7 +902,8 @@ func (r *accountRepository) updateLockedAccount(
 	}
 
 	schedulable := account.Schedulable
-	if balancePauseCleared && !schedulable && accounttimer.ManualActor(ctx) == 0 && accountCanResumeAfterBalancePauseClear(account, extra, time.Now().UTC()) {
+	balancePauseResumed := balancePauseCleared && accounttimer.ManualActor(ctx) == 0 && accountCanResumeAfterBalancePauseClear(account, extra, time.Now().UTC())
+	if balancePauseResumed {
 		schedulable = true
 	}
 	if service.HasLocalReasoningPause(account) {
@@ -963,8 +964,10 @@ func (r *accountRepository) updateLockedAccount(
 	} else if clearCredentialsCipher {
 		builder.ClearCredentialsCipher()
 	}
-	// Ordinary settings saves must not replay a stale scheduling toggle.
-	if !accounttimer.PreserveSchedulable(ctx) || account.Status == service.StatusError {
+	// Ordinary settings saves must not replay a stale scheduling toggle, except
+	// when clearing a stale low-balance pause on credential/origin/probe change
+	// and all other pause guards pass.
+	if !accounttimer.PreserveSchedulable(ctx) || account.Status == service.StatusError || (balancePauseResumed && schedulable) {
 		builder.SetSchedulable(schedulable)
 	}
 
