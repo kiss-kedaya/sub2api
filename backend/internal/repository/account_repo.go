@@ -891,7 +891,7 @@ func (r *accountRepository) updateLockedAccount(
 	explicitRateSyncEnabled *bool,
 	explicitRateMultiplier *float64,
 ) (*dbent.Account, error) {
-	extra, err := lockAndMergeAccountProbeExtra(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled)
+	extra, balancePauseCleared, err := lockAndMergeAccountProbeExtraDetailed(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -902,6 +902,9 @@ func (r *accountRepository) updateLockedAccount(
 	}
 
 	schedulable := account.Schedulable
+	if balancePauseCleared && !schedulable && accounttimer.ManualActor(ctx) == 0 && accountCanResumeAfterBalancePauseClear(account, extra, time.Now().UTC()) {
+		schedulable = true
+	}
 	if service.HasLocalReasoningPause(account) {
 		schedulable = false
 	}
@@ -909,8 +912,8 @@ func (r *accountRepository) updateLockedAccount(
 		schedulable = false
 	}
 	// Full-row writers (CRS sync, service updates) carry whatever schedulable
-	// they loaded; an operator-owned or rate-guard pause stays authoritative over them.
-	if accounttimer.HasManualOff(extra) || accounttimer.HasRateGuardPause(extra) {
+	// they loaded; operator-owned, rate-guard, or low-balance pauses stay authoritative over them.
+	if accounttimer.HasManualOff(extra) || accounttimer.HasRateGuardPause(extra) || accounttimer.HasBalancePause(extra) {
 		schedulable = false
 	}
 
@@ -1037,9 +1040,50 @@ func lockAndMergeAccountProbeExtra(
 	explicitProbeEnabled *bool,
 	explicitRateSyncEnabled *bool,
 ) (map[string]any, error) {
+	extra, _, err := lockAndMergeAccountProbeExtraDetailed(ctx, client, account, explicitProbeEnabled, explicitRateSyncEnabled)
+	return extra, err
+}
+
+func accountCanResumeAfterBalancePauseClear(account *service.Account, extra map[string]any, now time.Time) bool {
+	if account == nil || account.Status != service.StatusActive {
+		return false
+	}
+	if accounttimer.HasManualOff(extra) || accounttimer.HasRateGuardPause(extra) || accounttimer.HasBalancePause(extra) {
+		return false
+	}
+	if service.HasLocalReasoningPause(account) {
+		return false
+	}
+	if m, ok := extra["chanshui_quality_pauses"].(map[string]any); ok && len(m) > 0 {
+		return false
+	}
+	if m, ok := extra["local_reasoning_quality_pauses"].(map[string]any); ok && len(m) > 0 {
+		return false
+	}
+	if m, ok := extra[service.OAuthAdmissionPauseKey].(map[string]any); ok {
+		if token, ok := m["token"].(string); ok && strings.TrimSpace(token) != "" {
+			return false
+		}
+	}
+	if strings.HasPrefix(strings.TrimSpace(account.TempUnschedulableReason), "scheduled_quality_check:") && account.TempUnschedulableUntil == nil {
+		return false
+	}
+	if account.AutoPauseOnExpired && account.ExpiresAt != nil && !account.ExpiresAt.After(now) {
+		return false
+	}
+	return true
+}
+
+func lockAndMergeAccountProbeExtraDetailed(
+	ctx context.Context,
+	client *dbent.Client,
+	account *service.Account,
+	explicitProbeEnabled *bool,
+	explicitRateSyncEnabled *bool,
+) (map[string]any, bool, error) {
 	credentials, err := credentialsCASParam(account.Credentials)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var proxyID any
 	if account.ProxyID != nil {
@@ -1085,14 +1129,14 @@ func lockAndMergeAccountProbeExtra(
 		FOR NO KEY UPDATE
 	`, account.ID, account.Platform, account.Type, credentials, proxyID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return nil, service.ErrAccountNotFound
+		return nil, false, service.ErrAccountNotFound
 	}
 
 	var (
@@ -1125,10 +1169,10 @@ func lockAndMergeAccountProbeExtra(
 		&currentSealedCredentials,
 		&currentCredentialsCipher,
 	); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	// extra 理论上恒为 JSON 对象，但历史数据若存成非对象（数组/标量），在此硬失败
@@ -1161,19 +1205,19 @@ func lockAndMergeAccountProbeExtra(
 		// 恢复，否则任何一次普通账号编辑都会把托管用量密钥静默清空。
 		decrypted, decErr := decryptCredentialsCipher(currentCredentialsCipher)
 		if decErr != nil {
-			return nil, decErr
+			return nil, false, decErr
 		}
 		if secret, ok := decrypted[service.CustomUsageCredentialsKey]; ok && secret != nil {
 			raw, marshalErr := json.Marshal(secret)
 			if marshalErr != nil {
-				return nil, marshalErr
+				return nil, false, marshalErr
 			}
 			currentCustomUsageSecrets = raw
 		}
 	}
 	managedSecrets, _, err := decodeAccountExtraJSON(currentCustomUsageSecrets)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	account.Credentials = copyJSONMap(normalizeJSONMap(account.Credentials))
 	delete(account.Credentials, service.CustomUsageCredentialsKey)
@@ -1195,7 +1239,7 @@ func lockAndMergeAccountProbeExtra(
 	probeEnabledPresent := false
 	if probeAccount {
 		if enabled, ok, err := decodeAccountExtraJSON(currentEnabled); err != nil {
-			return nil, err
+			return nil, false, err
 		} else if value, isBool := enabled.(bool); ok && isBool {
 			probeEnabled = value
 			probeEnabledPresent = true
@@ -1209,7 +1253,7 @@ func lockAndMergeAccountProbeExtra(
 	rateSyncEnabledPresent := false
 	if probeAccount {
 		if enabled, ok, err := decodeAccountExtraJSON(currentRateSyncEnabled); err != nil {
-			return nil, err
+			return nil, false, err
 		} else if value, isBool := enabled.(bool); ok && isBool {
 			rateSyncEnabled = value
 			rateSyncEnabledPresent = true
@@ -1240,10 +1284,18 @@ func lockAndMergeAccountProbeExtra(
 	extraOriginsUnchanged := !service.UpstreamExtraOriginsChanged(currentExtra, extra)
 	if identityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
 		if snapshot, ok, err := decodeAccountExtraJSON(currentSnapshot); err != nil {
-			return nil, err
+			return nil, false, err
 		} else if ok {
 			extra[service.UpstreamBillingProbeExtraKey] = snapshot
 		}
+	}
+	// Rotating credentials/origin or disabling billing probe invalidates any
+	// stale low-balance pause recorded for the previous key/endpoint so a
+	// funded replacement key is not left permanently paused.
+	balancePauseCleared := false
+	if accounttimer.HasBalancePause(currentExtra) && (!identityUnchanged || !extraOriginsUnchanged || !probeAccount || probeExplicitlyDisabled) {
+		delete(extra, accounttimer.BalancePauseExtraKey)
+		balancePauseCleared = true
 	}
 	delete(extra, service.UpstreamBalanceAlertStateExtraKey)
 	if probeAccount && !probeExplicitlyDisabled {
@@ -1274,20 +1326,20 @@ func lockAndMergeAccountProbeExtra(
 			service.OllamaCloudUsageAutoRefreshExtraKey: currentOllamaAutoRefresh,
 		} {
 			if value, ok, err := decodeAccountExtraJSON(raw); err != nil {
-				return nil, err
+				return nil, false, err
 			} else if ok {
 				extra[key] = value
 			}
 		}
 		if ollamaProxyIdentityUnchanged {
 			if snapshot, ok, err := decodeAccountExtraJSON(currentOllamaSnapshot); err != nil {
-				return nil, err
+				return nil, false, err
 			} else if ok {
 				extra[service.OllamaCloudUsageSnapshotExtraKey] = snapshot
 			}
 		}
 	}
-	return extra, nil
+	return extra, balancePauseCleared, nil
 }
 
 func decodeAccountExtraJSON(raw []byte) (any, bool, error) {
@@ -4519,6 +4571,22 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			"credentials -> 'base_url' IS DISTINCT FROM "+credentialPlaceholder+"::jsonb -> 'base_url'")
 	}
 
+	if len(apiKeyCredentialIdentityChanges) > 0 {
+		cond := "(type = 'apikey' AND (" + joinClauses(apiKeyCredentialIdentityChanges, " OR ") + "))"
+		if updates.Schedulable == nil {
+			setClauses = append(setClauses, "schedulable = CASE WHEN "+cond+" AND "+accounttimer.BalancePauseSQL+
+				" AND status = 'active'"+
+				" AND NOT "+accounttimer.ManualOffSQL+
+				" AND NOT "+accounttimer.RateGuardPauseSQL+
+				" AND (extra->'chanshui_quality_pauses' IS NULL OR extra->'chanshui_quality_pauses' = '{}'::jsonb)"+
+				" AND (extra->'local_reasoning_quality_pauses' IS NULL OR extra->'local_reasoning_quality_pauses' = '{}'::jsonb)"+
+				" AND COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token', '') IS NULL, TRUE)"+
+				" AND NOT (COALESCE(temp_unschedulable_reason, '') LIKE 'scheduled_quality_check:%' AND temp_unschedulable_until IS NULL)"+
+				" AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at > NOW())"+
+				" THEN TRUE ELSE schedulable END")
+		}
+	}
+
 	if len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(apiKeyCredentialIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed || manualSchedulingOverride || manualSchedulingIntent {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
 		if len(updates.Extra) > 0 {
@@ -4548,7 +4616,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(apiKeyCredentialIdentityChanges) > 0 {
 			cond := "(type = 'apikey' AND (" + joinClauses(apiKeyCredentialIdentityChanges, " OR ") + "))"
-			extraExpression = "CASE WHEN " + cond + " THEN (" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_user_id' - 'upstream_balance_alert_state' ELSE " + extraExpression + " END"
+			extraExpression = "CASE WHEN " + cond + " THEN (" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_user_id' - 'upstream_balance_alert_state' - '" + accounttimer.BalancePauseExtraKey + "' ELSE " + extraExpression + " END"
 		}
 		eligibleAccount := "platform IN (" + ollamaCloudUsagePlatformsSQL + ") AND type = 'apikey'"
 		groupIdentityChanged := ""

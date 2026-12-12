@@ -185,6 +185,7 @@ func managedAccountExtraKeysPreservedOnUpdate() []string {
 		UpstreamRateGuardPauseExtraKey,
 		UpstreamBalanceAlertExtraKey,
 		UpstreamBalanceAlertStateExtraKey,
+		UpstreamBalancePauseExtraKey,
 	}
 }
 
@@ -195,6 +196,7 @@ func preserveManagedAccountExtra(account *Account, normalizedExtra map[string]an
 		return
 	}
 	delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
+	delete(normalizedExtra, UpstreamBalancePauseExtraKey)
 	for _, key := range managedAccountExtraKeysPreservedOnUpdate() {
 		// Explicitly supplied administrator configs are intentional updates.
 		// Preserve runtime snapshots and server-owned pause markers, while
@@ -205,10 +207,10 @@ func preserveManagedAccountExtra(account *Account, normalizedExtra map[string]an
 			}
 		}
 		if key == UpstreamBalanceAlertStateExtraKey {
-			// Only preserve runtime alert state while the effective config stays enabled;
-			// disabling or clearing upstream_balance_alert resets alerting state cleanly.
+			// Only preserve runtime alert state while either alert notifications
+			// or low-balance auto-pause stay enabled; disabling both resets state cleanly.
 			cfg, ok := UpstreamBalanceAlertConfigFromExtra(normalizedExtra)
-			if !ok || !cfg.Enabled {
+			if !ok || (!cfg.Enabled && !cfg.AutoPauseEnabled) {
 				continue
 			}
 		}

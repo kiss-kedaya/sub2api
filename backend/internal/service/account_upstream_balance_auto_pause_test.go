@@ -141,6 +141,51 @@ func TestValidateUpstreamBalanceAlertExtra_AutoPauseFields(t *testing.T) {
 		require.NotContains(t, extra, UpstreamBalancePauseExtraKey)
 		require.NotContains(t, extra, UpstreamBalanceAlertStateExtraKey)
 	})
+
+	t.Run("preserveManagedAccountExtra_keeps_pause_and_auto_pause_state", func(t *testing.T) {
+		existing := &Account{
+			Extra: map[string]any{
+				UpstreamBalancePauseExtraKey: map[string]any{
+					"reason":    UpstreamBalancePauseReasonLowBalance,
+					"balance":   0.5,
+					"threshold": 1.0,
+				},
+				UpstreamBalanceAlertStateExtraKey: map[string]any{
+					"alerting":              false,
+					"consecutive_low_count": 1,
+					"last_low_observed_at":  "2026-12-11T00:01:00Z",
+				},
+			},
+		}
+		incoming := map[string]any{
+			UpstreamBalanceAlertExtraKey: map[string]any{
+				"enabled":                  false,
+				"auto_pause_enabled":       true,
+				"auto_pause_threshold":     1.0,
+				"auto_pause_confirm_count": 2,
+			},
+			UpstreamBalancePauseExtraKey: map[string]any{
+				"reason": "forged_by_client",
+			},
+		}
+		preserveManagedAccountExtra(existing, incoming)
+		pause := UpstreamBalancePauseFromExtra(incoming)
+		require.NotNil(t, pause)
+		require.Equal(t, UpstreamBalancePauseReasonLowBalance, pause.Reason, "server-owned pause marker must win over client forgery")
+		state := UpstreamBalanceAlertStateFromExtra(incoming)
+		require.NotNil(t, state, "auto_pause_enabled=true must retain alert state even when enabled=false")
+		require.Equal(t, 1, state.ConsecutiveLowCount)
+
+		// When both enabled and auto_pause_enabled are false, alert state is cleared.
+		disabledIncoming := map[string]any{
+			UpstreamBalanceAlertExtraKey: map[string]any{
+				"enabled":            false,
+				"auto_pause_enabled": false,
+			},
+		}
+		preserveManagedAccountExtra(existing, disabledIncoming)
+		require.NotContains(t, disabledIncoming, UpstreamBalanceAlertStateExtraKey)
+	})
 }
 
 func TestUpstreamBalanceAutoPause_GuardrailsAndLifecycle(t *testing.T) {
