@@ -5,8 +5,7 @@ version: 1
 # 仍然出现」的高危/严重项校验是否有豁免、以及豁免是否过期。
 # 因此**漏洞已经消失的条目会被静默忽略**——这类陈旧条目要及时删掉，
 # 否则会给人「我们在跟踪」的假象。
-# SheetJS now uses the fixed official 0.20.3 tarball with lockfile integrity.
-# The unused icon dependency and its vulnerable transitive tree were removed.
+# The unused xlsx and icon dependencies and their transitive trees were removed.
 # vue-i18n 11 carries the GHSA-83rm-6c8r-g728 fix, so its exemptions were removed
 # with the 9.x -> 11.x upgrade instead of being extended.
 exceptions:

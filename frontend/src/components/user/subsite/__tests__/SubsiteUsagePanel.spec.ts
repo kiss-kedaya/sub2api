@@ -34,8 +34,8 @@ const {
   listUsageGroupsMock: vi.fn(),
 }))
 
-vi.mock('file-saver', () => ({
-  saveAs: (...args: unknown[]) => saveAsMock(...args),
+vi.mock('@/utils/downloadBlob', () => ({
+  downloadBlob: (...args: unknown[]) => saveAsMock(...args),
 }))
 
 vi.mock('vue-i18n', async (importOriginal) => {

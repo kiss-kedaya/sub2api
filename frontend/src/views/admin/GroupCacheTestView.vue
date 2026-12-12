@@ -89,7 +89,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { saveAs } from 'file-saver'
+import { downloadBlob } from '@/utils/downloadBlob'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -245,7 +245,7 @@ async function refreshBills() {
   finally { if (alive) { busy.value = false; reconciling.value = false; stopping.value = false } }
 }
 function download() {
-  if (selected.value) saveAs(new Blob([exportCacheRun(selected.value)], { type: 'application/json' }), 'group-cache-test-' + selected.value.id + '.json')
+  if (selected.value) downloadBlob(new Blob([exportCacheRun(selected.value)], { type: 'application/json' }), 'group-cache-test-' + selected.value.id + '.json')
 }
 function clearHistory() { history.value = []; selected.value = null; if (auth.user) storageError.value = !saveCacheHistory(auth.user.id, []) }
 watch(() => auth.user?.id, () => {

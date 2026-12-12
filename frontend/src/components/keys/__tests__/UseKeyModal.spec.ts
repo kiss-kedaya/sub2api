@@ -28,8 +28,8 @@ vi.mock('@/composables/useClipboard', () => ({
   })
 }))
 
-vi.mock('file-saver', () => ({
-  saveAs: saveAsMock
+vi.mock('@/utils/downloadBlob', () => ({
+  downloadBlob: saveAsMock
 }))
 
 import UseKeyModal from '../UseKeyModal.vue'
