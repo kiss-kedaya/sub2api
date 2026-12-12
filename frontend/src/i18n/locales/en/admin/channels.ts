@@ -297,12 +297,14 @@ export default {
          syncUpstreamTimePricingSuccess: 'Synced {count} peak/valley schedule(s) (save to apply)',
          syncUpstreamTimePricingSuccessWithHost: 'Synced {count} peak/valley schedule(s) from {host} (save to apply)',
          syncUpstreamTimePricingError: 'Failed to sync upstream peak pricing',
-         fillDomesticOfficialPricing: 'Fill Domestic Models (CNY)',
+         autoSyncGroupModelsPricing: 'Auto-Sync New Group Models to Pricing',
+         autoSyncGroupModelsPricingHint: 'When enabled, newly discovered models from any active account in bound groups are automatically appended with exact official pricing (CNY for domestic, USD for non-domestic). Existing manual or wildcard rules are never overwritten, and unknown models are skipped.',
+         fillDomesticOfficialPricing: 'Fill Group Official Pricing',
          fillingDomesticOfficialPricing: 'Filling...',
-         fillDomesticPricingNeedGroup: 'Select at least one group before filling domestic official CNY pricing',
-         fillDomesticPricingEmpty: 'No candidate domestic models found in selected groups',
+         fillDomesticPricingNeedGroup: 'Select at least one group before filling official model pricing',
+         fillDomesticPricingEmpty: 'No candidate models with official pricing found in selected groups',
          fillDomesticPricingSummary: 'Added {added}, skipped existing {skipped}, unmatched {unmatched} (review and save manually)',
-         fillDomesticPricingError: 'Failed to load official CNY pricing for domestic models'
+         fillDomesticPricingError: 'Failed to load official model pricing for selected groups'
        }
      },
 
