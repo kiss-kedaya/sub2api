@@ -493,8 +493,7 @@ func (s *OpsService) prepareErrorLogInput(ctx context.Context, entry *OpsInsertE
 	if entry.ErrorType == "" {
 		entry.ErrorType = "api_error"
 	}
-	entry.ErrorMessage = strings.TrimSpace(entry.ErrorMessage)
-	if entry.StatusCode == 499 && entry.ErrorMessage == "" {
+	if entry.StatusCode == 499 && strings.TrimSpace(entry.ErrorMessage) == "" {
 		entry.ErrorMessage = "client canceled"
 	}
 

@@ -623,9 +623,9 @@ gateway:
     error_rate: 0.95
     min_requests: 20
     cooldown_seconds: 60
-    # 可选：同一账号在窗口内连续再次熔断时，冷却时间按 2 倍递增（上限 max_cooldown_seconds）。默认关闭。
-    backoff_enabled: false
-    max_cooldown_seconds: 300
+    # 同一账号在窗口内连续再次熔断时，冷却时间按 2 倍递增（最多 2^4 倍并封顶 max_cooldown_seconds）。默认开启（封顶 15 分钟）。
+    backoff_enabled: true
+    max_cooldown_seconds: 900
     # 安全阀：同一平台参与统计的账号（含本账号、含 1 分钟内已被熔断的）不少于 valve_min_accounts，
     # 并且没有任何一个健康账号（仍在接流量、样本数达标、自己不满足熔断条件、最近 2 个桶里至少有一次成功）时，
     # 视为本机/网络问题而不是上游问题，不再继续熔断（并打 ERROR 日志）。

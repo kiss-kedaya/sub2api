@@ -162,13 +162,13 @@ func TestOpsServiceRecordError_DefaultsEmpty499MessageToClientCanceled(t *testin
 	err := svc.RecordErrorBatch(context.Background(), []*OpsInsertErrorLogInput{
 		{StatusCode: 499, ErrorPhase: "gateway", ErrorMessage: "   "},
 		{StatusCode: 499, ErrorPhase: "gateway", ErrorMessage: "client closed before first token"},
-		{StatusCode: 502, ErrorPhase: "upstream", ErrorMessage: ""},
+		{StatusCode: 502, ErrorPhase: "upstream", ErrorMessage: "  preserve whitespace  "},
 	})
 	require.NoError(t, err)
 	require.Len(t, captured, 3)
 	require.Equal(t, "client canceled", captured[0].ErrorMessage)
 	require.Equal(t, "client closed before first token", captured[1].ErrorMessage)
-	require.Equal(t, "", captured[2].ErrorMessage)
+	require.Equal(t, "  preserve whitespace  ", captured[2].ErrorMessage)
 }
 
 func strPtr(v string) *string {

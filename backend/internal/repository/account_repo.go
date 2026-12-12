@@ -4419,10 +4419,14 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 			}
 			if apiKeyIdentityChanged {
 				hadBalancePause := accounttimer.HasBalancePause(extra)
+				preservedAlertState := service.PreserveUpstreamBalanceAlertCooldownOnlyState(extra)
 				extraChanged = true
 				delete(extra, service.UpstreamBillingProbeExtraKey)
 				delete(extra, service.UpstreamBillingUserIDExtraKey)
 				delete(extra, service.UpstreamBalanceAlertStateExtraKey)
+				if preservedAlertState != nil {
+					extra[service.UpstreamBalanceAlertStateExtraKey] = preservedAlertState
+				}
 				delete(extra, accounttimer.BalancePauseExtraKey)
 				if allowBalancePauseResume && hadBalancePause {
 					candidate := &service.Account{
@@ -4514,7 +4518,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		_, changesBaseURL := credentialsPatch["base_url"]
 		_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 		resetOpenAITier := changesBaseURL && !explicitTier
-		allowBalancePauseResume := updates.Schedulable == nil
+		allowBalancePauseResume := updates.Schedulable == nil && (updates.Status == nil || *updates.Status == service.StatusActive)
 		updates.Credentials = nil
 		updates.CustomUsageExpected = nil
 		affected, err := r.bulkMergeCredentialsAtRest(ctx, ids, credentialsPatch, updates.ProbeEnabled != nil, resetOpenAITier, allowBalancePauseResume, customUsageExpected)

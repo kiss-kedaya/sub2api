@@ -1563,6 +1563,9 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 		}
 	}
 	if result.TTFT == "critical" && result.Overall == "healthy" {
+		if overall > channelMonitorV2TTFTP95WarningOverallCap {
+			overall = channelMonitorV2TTFTP95WarningOverallCap
+		}
 		result.Overall = "warning"
 	}
 	// 缓存率低于 30% 时，这个分组实际已经不可用：即使请求都成功，

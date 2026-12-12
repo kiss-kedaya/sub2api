@@ -732,6 +732,8 @@ func TestChannelMonitorV2HealthScoringBlindSpots(t *testing.T) {
 		})
 		require.Equal(t, "critical", health.TTFT)
 		require.Equal(t, "warning", health.Overall)
+		require.NotNil(t, health.Score)
+		require.LessOrEqual(t, *health.Score, channelMonitorV2TTFTP95WarningOverallCap)
 	})
 
 	t.Run("p95_exact_histogram_bucket_boundaries_30s_and_60s", func(t *testing.T) {
