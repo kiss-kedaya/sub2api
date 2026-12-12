@@ -18,11 +18,40 @@ func TestResolveUsageBillingRequestID_ForcedWebSearchBeatsClientID(t *testing.T)
 	require.Equal(t, "web_search:uuid-1", got)
 }
 
-func TestResolveUsageBillingRequestID_ClientWinsOverPlainUpstream(t *testing.T) {
+func TestResolveUsageBillingRequestID_IgnoresClientRequestID(t *testing.T) {
 	t.Parallel()
-	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "client-shared-id")
-	got := resolveUsageBillingRequestID(ctx, "resp_abc")
-	require.Equal(t, "client:client-shared-id", got)
+
+	// When a server-generated local RequestID is present, it wins over plain upstreamRequestID
+	// and never uses the client-controlled ClientRequestID as the billing dedup key.
+	ctxWithLocal := context.WithValue(context.Background(), ctxkey.ClientRequestID, "client-shared-id")
+	ctxWithLocal = context.WithValue(ctxWithLocal, ctxkey.RequestID, "srv-req-1")
+	require.Equal(t, "local:srv-req-1", resolveUsageBillingRequestID(ctxWithLocal, "resp_abc"))
+
+	// Without a local RequestID, plain upstreamRequestID wins over ClientRequestID.
+	ctxClientOnly := context.WithValue(context.Background(), ctxkey.ClientRequestID, "client-shared-id")
+	require.Equal(t, "resp_abc", resolveUsageBillingRequestID(ctxClientOnly, "resp_abc"))
+
+	// With only ClientRequestID and no local/upstream ID, a fresh generated ID is used.
+	generated := resolveUsageBillingRequestID(ctxClientOnly, "")
+	require.True(t, strings.HasPrefix(generated, "generated:"))
+	require.NotEqual(t, "client:client-shared-id", generated)
+
+	// usage_logs.client_request_id is still preserved separately for traceability.
+	preserved := resolveUsageClientRequestID(ctxWithLocal)
+	require.NotNil(t, preserved)
+	require.Equal(t, "client-shared-id", *preserved)
+}
+
+func TestResolveUsageBillingPayloadFingerprint_IgnoresClientRequestID(t *testing.T) {
+	t.Parallel()
+
+	ctxClientOnly := context.WithValue(context.Background(), ctxkey.ClientRequestID, "client-shared-id")
+	require.Equal(t, "", resolveUsageBillingPayloadFingerprint(ctxClientOnly, ""))
+	require.Equal(t, "sha256:payload", resolveUsageBillingPayloadFingerprint(ctxClientOnly, "sha256:payload"))
+
+	ctxWithLocal := context.WithValue(ctxClientOnly, ctxkey.RequestID, "srv-req-2")
+	require.Equal(t, "local:srv-req-2", resolveUsageBillingPayloadFingerprint(ctxWithLocal, ""))
+	require.Equal(t, "sha256:payload", resolveUsageBillingPayloadFingerprint(ctxWithLocal, "sha256:payload"))
 }
 
 func TestIsForcedUsageBillingRequestID(t *testing.T) {

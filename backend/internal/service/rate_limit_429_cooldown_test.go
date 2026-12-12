@@ -260,13 +260,21 @@ func TestParseOpenAIAPIKeyResetHeader_CompoundDurationsAndOverflowGuards(t *test
 		require.Equal(t, now.Add(tc.want), *got, tc.raw)
 	}
 
-	for _, invalid := range []string{"+Inf", "Inf", "-Inf", "NaN", "1e300", "1000000000", "-5s", "0", "0s", "1s 2s"} {
+	for _, invalid := range []string{"+Inf", "Inf", "-Inf", "NaN", "1e300", "1000000000", "86401", "24h1s", "720h", "-5s", "0", "0s", "1s 2s"} {
 		require.Nil(t, parseOpenAIAPIKeyResetHeader(invalid, now), "invalid header %q must be ignored", invalid)
 	}
+	// Exact 24h cap is accepted; anything above 24h (duration, seconds, or HTTP date) is rejected.
+	got24h := parseOpenAIAPIKeyResetHeader("24h", now)
+	require.NotNil(t, got24h)
+	require.Equal(t, now.Add(24*time.Hour), *got24h)
+
 	httpDate := now.Add(45 * time.Second).UTC().Format(http.TimeFormat)
 	gotDate := parseOpenAIAPIKeyResetHeader(httpDate, now)
 	require.NotNil(t, gotDate)
 	require.Equal(t, now.Add(45*time.Second).UTC(), gotDate.UTC())
+
+	beyondCapHTTPDate := now.Add(25 * time.Hour).UTC().Format(http.TimeFormat)
+	require.Nil(t, parseOpenAIAPIKeyResetHeader(beyondCapHTTPDate, now))
 
 	farFutureHTTPDate := now.Add(400 * 24 * time.Hour).UTC().Format(http.TimeFormat)
 	require.Nil(t, parseOpenAIAPIKeyResetHeader(farFutureHTTPDate, now))

@@ -157,6 +157,18 @@ func TestSubsiteDriftBlockedWebhookAcksWithSuccess(t *testing.T) {
 	}
 }
 
+func TestWebhookOrderProcessingConflictDowngradedToWarn(t *testing.T) {
+	conflictErr := infraerrors.Conflict("CONFLICT", "order is being processed")
+	require.True(t, isWebhookOrderProcessingConflictError(conflictErr))
+	require.True(t, isWebhookOrderProcessingConflictError(fmt.Errorf("confirm payment: %w", conflictErr)))
+
+	// Other conflicts and errors must still be treated as full ERRORs.
+	require.False(t, isWebhookOrderProcessingConflictError(nil))
+	require.False(t, isWebhookOrderProcessingConflictError(errors.New("order is being processed")))
+	require.False(t, isWebhookOrderProcessingConflictError(infraerrors.Conflict("CONFLICT", "order status changed while acquiring fulfillment lease")))
+	require.False(t, isWebhookOrderProcessingConflictError(infraerrors.InternalServer("INTERNAL", "db timeout")))
+}
+
 func TestWebhookConstants(t *testing.T) {
 	t.Run("maxWebhookBodySize is 1MB", func(t *testing.T) {
 		assert.Equal(t, int64(1<<20), int64(maxWebhookBodySize))

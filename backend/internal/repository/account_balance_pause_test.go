@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql/driver"
+	"encoding/json"
 	"regexp"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -236,4 +239,178 @@ func TestLockAndMergeAccountProbeExtra_BalancePauseCredentialRotationAndResumeGu
 		require.NotContains(t, account.Extra, accounttimer.BalancePauseExtraKey)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestBulkUpdateAtRest_ClearsBalancePauseAndResumesSchedulable(t *testing.T) {
+	configureRepositoryAtRest(t)
+
+	oldCreds := map[string]any{
+		"api_key":  "test-old-balance-key",
+		"base_url": "https://relay-a.example.com/v1",
+	}
+	_, sealedJSON, cipherVal, err := credentialsStorageParams(oldCreds)
+	require.NoError(t, err)
+	cipherStr, ok := cipherVal.(string)
+	require.True(t, ok)
+	require.True(t, atrest.IsEncrypted(cipherStr))
+
+	selectCols := []string{
+		"id", "credentials", "credentials_cipher", "sealed",
+		"platform", "type", "extra",
+		"status", "temp_unschedulable_reason", "temp_unschedulable_until",
+		"auto_pause_on_expired", "expires_at",
+	}
+
+	t.Run("resumes_schedulable_when_balance_pause_was_only_guard", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, nil, nil)
+
+		extraJSON, err := json.Marshal(map[string]any{
+			accounttimer.BalancePauseExtraKey: map[string]any{"reason": "low_balance"},
+			service.UpstreamBalanceAlertStateExtraKey: map[string]any{
+				"alerting":              true,
+				"consecutive_low_count": 2,
+				"last_notified_at":      "2026-12-11T00:00:00Z",
+			},
+			service.UpstreamBillingProbeExtraKey: map[string]any{"status": "ok"},
+			"keep_key":                           "keep_val",
+		})
+		require.NoError(t, err)
+
+		var capturedExtra []byte
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT id, credentials, COALESCE\(credentials_cipher, ''\), \(credentials \? '_sealed'\).*FROM accounts WHERE id = ANY\(\$1\).*FOR UPDATE`).
+			WillReturnRows(sqlmock.NewRows(selectCols).
+				AddRow(int64(77), []byte(sealedJSON), cipherStr, true, service.PlatformOpenAI, service.AccountTypeAPIKey, extraJSON, service.StatusActive, "", nil, false, nil))
+		mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb,\s+credentials_cipher = COALESCE\(\$2, credentials_cipher\),\s+extra = CASE WHEN \$3::boolean THEN \$4::jsonb ELSE extra END,\s+schedulable = CASE WHEN \$5::boolean THEN TRUE ELSE schedulable END,\s+updated_at = NOW\(\)\s+WHERE id = \$6 AND deleted_at IS NULL`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), true, captureBytesArg{dst: &capturedExtra}, true, int64(77)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO scheduler_outbox`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		affected, err := repo.BulkUpdate(context.Background(), []int64{77}, service.AccountBulkUpdate{
+			Credentials: map[string]any{"api_key": "test-new-balance-key"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), affected)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		var extra map[string]any
+		require.NoError(t, json.Unmarshal(capturedExtra, &extra))
+		require.NotContains(t, extra, accounttimer.BalancePauseExtraKey)
+		require.NotContains(t, extra, service.UpstreamBillingProbeExtraKey)
+		alertState, ok := extra[service.UpstreamBalanceAlertStateExtraKey].(map[string]any)
+		require.True(t, ok, "cooldown-only alert state must preserve last_notified_at")
+		require.Equal(t, "2026-12-11T00:00:00Z", alertState["last_notified_at"])
+		require.Equal(t, false, alertState["alerting"])
+		require.NotContains(t, alertState, "consecutive_low_count")
+		require.Equal(t, "keep_val", extra["keep_key"])
+	})
+
+	t.Run("does_not_resume_schedulable_when_bulk_update_sets_non_active_status", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, nil, nil)
+
+		extraJSON, err := json.Marshal(map[string]any{
+			accounttimer.BalancePauseExtraKey:         map[string]any{"reason": "low_balance"},
+			service.UpstreamBalanceAlertStateExtraKey: map[string]any{"alerting": true},
+		})
+		require.NoError(t, err)
+
+		// Stage 1: at-rest credential merge must NOT resume schedulable when updates.Status is non-active.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT id, credentials, COALESCE\(credentials_cipher, ''\), \(credentials \? '_sealed'\).*FROM accounts WHERE id = ANY\(\$1\).*FOR UPDATE`).
+			WillReturnRows(sqlmock.NewRows(selectCols).
+				AddRow(int64(79), []byte(sealedJSON), cipherStr, true, service.PlatformOpenAI, service.AccountTypeAPIKey, extraJSON, service.StatusActive, "", nil, false, nil))
+		mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb,.*schedulable = CASE WHEN \$5::boolean THEN TRUE ELSE schedulable END`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), true, sqlmock.AnyArg(), false, int64(79)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO scheduler_outbox`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		// Stage 2: remaining BulkUpdate applies status = 'disabled'.
+		mock.ExpectBegin()
+		mock.ExpectExec(`(?s)UPDATE accounts SET status = \$1, updated_at = NOW\(\) WHERE id = ANY\(\$2\) AND deleted_at IS NULL`).
+			WithArgs(service.StatusDisabled, sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO scheduler_outbox`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		disabled := service.StatusDisabled
+		affected, err := repo.BulkUpdate(context.Background(), []int64{79}, service.AccountBulkUpdate{
+			Credentials: map[string]any{"api_key": "test-new-balance-key"},
+			Status:      &disabled,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), affected)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("strips_balance_pause_but_keeps_paused_when_manual_off_present", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, nil, nil)
+
+		extraJSON, err := json.Marshal(map[string]any{
+			accounttimer.BalancePauseExtraKey:         map[string]any{"reason": "low_balance"},
+			service.UpstreamBalanceAlertStateExtraKey: map[string]any{"alerting": true},
+			accounttimer.ManualOffExtraKey:            map[string]any{"source": "manual"},
+		})
+		require.NoError(t, err)
+
+		var capturedExtra []byte
+		mock.ExpectBegin()
+		mock.ExpectQuery(`(?s)SELECT id, credentials, COALESCE\(credentials_cipher, ''\), \(credentials \? '_sealed'\).*FROM accounts WHERE id = ANY\(\$1\).*FOR UPDATE`).
+			WillReturnRows(sqlmock.NewRows(selectCols).
+				AddRow(int64(78), []byte(sealedJSON), cipherStr, true, service.PlatformOpenAI, service.AccountTypeAPIKey, extraJSON, service.StatusActive, "", nil, false, nil))
+		mock.ExpectExec(`(?s)UPDATE accounts\s+SET credentials = \$1::jsonb,.*schedulable = CASE WHEN \$5::boolean THEN TRUE ELSE schedulable END`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), true, captureBytesArg{dst: &capturedExtra}, false, int64(78)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO scheduler_outbox`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		affected, err := repo.BulkUpdate(context.Background(), []int64{78}, service.AccountBulkUpdate{
+			Credentials: map[string]any{"api_key": "test-new-balance-key"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), affected)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		var extra map[string]any
+		require.NoError(t, json.Unmarshal(capturedExtra, &extra))
+		require.NotContains(t, extra, accounttimer.BalancePauseExtraKey)
+		require.NotContains(t, extra, service.UpstreamBalanceAlertStateExtraKey)
+		require.Contains(t, extra, accounttimer.ManualOffExtraKey)
+	})
+}
+
+type captureBytesArg struct {
+	dst *[]byte
+}
+
+func (c captureBytesArg) Match(v driver.Value) bool {
+	if b, ok := v.([]byte); ok {
+		*c.dst = append([]byte(nil), b...)
+		return true
+	}
+	if s, ok := v.(string); ok {
+		*c.dst = []byte(s)
+		return true
+	}
+	return false
 }

@@ -45,14 +45,28 @@ func (c *circuitClock) Advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
+type circuitLogEntry struct {
+	level string
+	msg   string
+}
+
 type circuitLogRecorder struct {
-	mu     sync.Mutex
-	events []string
+	mu      sync.Mutex
+	events  []string
+	entries []circuitLogEntry
+}
+
+func (r *circuitLogRecorder) Info(msg string, _ ...zap.Field) {
+	r.mu.Lock()
+	r.events = append(r.events, msg)
+	r.entries = append(r.entries, circuitLogEntry{level: "INFO", msg: msg})
+	r.mu.Unlock()
 }
 
 func (r *circuitLogRecorder) Error(msg string, _ ...zap.Field) {
 	r.mu.Lock()
 	r.events = append(r.events, msg)
+	r.entries = append(r.entries, circuitLogEntry{level: "ERROR", msg: msg})
 	r.mu.Unlock()
 }
 
@@ -62,6 +76,18 @@ func (r *circuitLogRecorder) count(event string) int {
 	n := 0
 	for _, e := range r.events {
 		if e == event {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *circuitLogRecorder) countAtLevel(level, event string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, e := range r.entries {
+		if e.level == level && e.msg == event {
 			n++
 		}
 	}
@@ -360,12 +386,14 @@ func TestCircuitBreakerRecoveryAndFreshWindow(t *testing.T) {
 	h.feed(1, "anthropic", 502, 1)
 	require.Equal(t, 1, h.store.tripCount(), "stale pre-trip samples must not re-trip the account immediately")
 	require.Equal(t, 1, h.logs.count("account_circuit_breaker.recovered"))
+	require.Equal(t, 1, h.logs.countAtLevel("INFO", "account_circuit_breaker.recovered"))
+	require.Equal(t, 0, h.logs.countAtLevel("ERROR", "account_circuit_breaker.recovered"))
 	h.feed(1, "anthropic", 502, 18) // 累计 19 个新样本
 	require.Equal(t, 1, h.store.tripCount())
 	h.feed(1, "anthropic", 502, 1) // 第 20 个新样本，且仍 100% 失败
 	require.Equal(t, 2, h.store.tripCount(), "re-trips once a fresh window of failing attempts accumulates")
-	// 再次熔断的冷却时间仍是 60 秒（默认不做指数退避）
-	require.Equal(t, 60*time.Second, h.store.trips[1].Cooldown)
+	// 再次熔断的冷却时间按默认指数退避翻倍为 120 秒
+	require.Equal(t, 120*time.Second, h.store.trips[1].Cooldown)
 }
 
 func TestCircuitBreakerRecoveredAccountThatSucceedsStaysClosed(t *testing.T) {
@@ -409,9 +437,11 @@ func TestCircuitBreakerWindowSlides(t *testing.T) {
 	})
 }
 
-func TestCircuitBreakerBackoffIsOptIn(t *testing.T) {
+func TestCircuitBreakerBackoff(t *testing.T) {
 	t.Run("disabled: always the base cooldown", func(t *testing.T) {
-		h := newCircuitHarness(t, nil)
+		h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+			s.BackoffEnabled = false
+		})
 		for i := 0; i < 4; i++ {
 			h.feed(1, "anthropic", 502, 20)
 			h.clock.Advance(61 * time.Second)
@@ -421,7 +451,29 @@ func TestCircuitBreakerBackoffIsOptIn(t *testing.T) {
 			require.Equal(t, 60*time.Second, trip.Cooldown)
 		}
 	})
-	t.Run("enabled: doubles on consecutive trips, capped, resets after a quiet window", func(t *testing.T) {
+	t.Run("default_enabled: doubles on consecutive trips up to 15m cap, resets after quiet window", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		var got []time.Duration
+		for i := 0; i < 6; i++ {
+			h.feed(1, "anthropic", 502, 20)
+			got = append(got, h.store.trips[len(h.store.trips)-1].Cooldown)
+			h.clock.Advance(got[len(got)-1] + time.Second)
+		}
+		require.Equal(t, []time.Duration{
+			60 * time.Second,
+			120 * time.Second,
+			240 * time.Second,
+			480 * time.Second,
+			900 * time.Second,
+			900 * time.Second,
+		}, got)
+
+		// 安静一个完整窗口之后再熔断：回到基础冷却
+		h.clock.Advance(10 * time.Minute)
+		h.feed(1, "anthropic", 502, 20)
+		require.Equal(t, 60*time.Second, h.store.trips[len(h.store.trips)-1].Cooldown)
+	})
+	t.Run("enabled_custom_cap: respects custom max cooldown and caps shift at 2^4", func(t *testing.T) {
 		h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
 			s.BackoffEnabled = true
 			s.MaxCooldown = 300 * time.Second
@@ -434,10 +486,26 @@ func TestCircuitBreakerBackoffIsOptIn(t *testing.T) {
 		}
 		require.Equal(t, []time.Duration{60 * time.Second, 120 * time.Second, 240 * time.Second, 300 * time.Second, 300 * time.Second}, got)
 
-		// 安静一个完整窗口之后再熔断：回到基础冷却
-		h.clock.Advance(10 * time.Minute)
-		h.feed(1, "anthropic", 502, 20)
-		require.Equal(t, 60*time.Second, h.store.trips[len(h.store.trips)-1].Cooldown)
+		// Even with a very large MaxCooldown, shift is capped at 2^4 (16x base).
+		hCap := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+			s.BackoffEnabled = true
+			s.Cooldown = 60 * time.Second
+			s.MaxCooldown = time.Hour
+		})
+		var gotCap []time.Duration
+		for i := 0; i < 6; i++ {
+			hCap.feed(1, "anthropic", 502, 20)
+			gotCap = append(gotCap, hCap.store.trips[len(hCap.store.trips)-1].Cooldown)
+			hCap.clock.Advance(gotCap[len(gotCap)-1] + time.Second)
+		}
+		require.Equal(t, []time.Duration{
+			60 * time.Second,
+			120 * time.Second,
+			240 * time.Second,
+			480 * time.Second,
+			960 * time.Second,
+			960 * time.Second,
+		}, gotCap)
 	})
 }
 
@@ -829,7 +897,10 @@ func TestCircuitBreakerSweepKeepsStatesThatAreStillInUse(t *testing.T) {
 // ---- 日志限频 -----------------------------------------------------------------
 
 func TestCircuitBreakerLogsAreRateLimitedPerAccount(t *testing.T) {
-	h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) { s.Cooldown = 5 * time.Second })
+	h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+		s.Cooldown = 5 * time.Second
+		s.BackoffEnabled = false
+	})
 	for i := 0; i < 6; i++ { // 6 次熔断/恢复，总共不到 1 分钟
 		h.feed(1, "anthropic", 502, 20)
 		h.clock.Advance(6 * time.Second)
@@ -977,7 +1048,8 @@ func TestAccountCircuitBreakerSettingsFromConfig(t *testing.T) {
 		require.Equal(t, 0.95, d.ErrorRate)
 		require.Equal(t, 20, d.MinRequests)
 		require.Equal(t, 60*time.Second, d.Cooldown)
-		require.False(t, d.BackoffEnabled)
+		require.True(t, d.BackoffEnabled)
+		require.Equal(t, 900*time.Second, d.MaxCooldown)
 		require.Equal(t, 3, d.ValveMinAccounts)
 		require.Equal(t, 100, d.FastTripMinRequests)
 	})

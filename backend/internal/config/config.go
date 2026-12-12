@@ -1604,8 +1604,8 @@ type AccountCircuitBreakerConfig struct {
 	MinRequests int `mapstructure:"min_requests"`
 	// CooldownSeconds 熔断后临时不可调度的秒数。
 	CooldownSeconds int `mapstructure:"cooldown_seconds"`
-	// BackoffEnabled 打开后，同一账号在窗口内连续再次熔断时冷却时间按 2 倍递增，
-	// 上限 MaxCooldownSeconds。默认关闭（每次都是 CooldownSeconds）。
+	// BackoffEnabled 打开后，同一账号在窗口内连续再次熔断时冷却时间按 2 倍递增
+	// （最多 2^4 倍并封顶 MaxCooldownSeconds）。默认开启（MaxCooldownSeconds=900s / 15m）。
 	BackoffEnabled     bool `mapstructure:"backoff_enabled"`
 	MaxCooldownSeconds int  `mapstructure:"max_cooldown_seconds"`
 	// ValveMinAccounts 是安全阀的参与账号门槛：同一平台参与统计的账号（含本账号、含 1 分钟内已被熔断的）
@@ -3180,8 +3180,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.account_circuit_breaker.error_rate", 0.95)
 	viper.SetDefault("gateway.account_circuit_breaker.min_requests", 20)
 	viper.SetDefault("gateway.account_circuit_breaker.cooldown_seconds", 60)
-	viper.SetDefault("gateway.account_circuit_breaker.backoff_enabled", false)
-	viper.SetDefault("gateway.account_circuit_breaker.max_cooldown_seconds", 300)
+	viper.SetDefault("gateway.account_circuit_breaker.backoff_enabled", true)
+	viper.SetDefault("gateway.account_circuit_breaker.max_cooldown_seconds", 900)
 	viper.SetDefault("gateway.account_circuit_breaker.valve_min_accounts", 3)
 	viper.SetDefault("gateway.account_circuit_breaker.fast_trip_min_requests", 100)
 	viper.SetDefault("gateway.retry_guard.max_attempts", 30)

@@ -1442,7 +1442,7 @@ func isOpenAIAPIKeyRateLimit429(headers http.Header, responseBody []byte) bool {
 	return errorType == "requests" || errorType == "tokens" || errorCode == "rate_limit_exceeded"
 }
 
-const maxOpenAIAPIKeyResetSeconds = float64(365 * 24 * time.Hour / time.Second)
+const maxOpenAIAPIKeyResetSeconds = float64(24 * time.Hour / time.Second)
 
 func openAIAPIKeyRateLimitResetAt(headers http.Header, responseBody []byte, now time.Time) *time.Time {
 	if headers == nil {
