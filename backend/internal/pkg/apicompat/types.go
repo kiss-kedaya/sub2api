@@ -445,6 +445,7 @@ type ResponsesRequest struct {
 	Tools              []ResponsesTool        `json:"tools,omitempty"`
 	Include            []string               `json:"include,omitempty"`
 	Store              *bool                  `json:"store,omitempty"`
+	Background         *bool                  `json:"background,omitempty"`
 	ParallelToolCalls  *bool                  `json:"parallel_tool_calls,omitempty"`
 	Reasoning          *ResponsesReasoning    `json:"reasoning,omitempty"`
 	Text               *ResponsesText         `json:"text,omitempty"`
@@ -458,8 +459,10 @@ type ResponsesRequest struct {
 
 // ResponsesReasoning configures reasoning effort in the Responses API.
 type ResponsesReasoning struct {
-	Effort  string `json:"effort"`            // "low" | "medium" | "high" | "xhigh"
-	Summary string `json:"summary,omitempty"` // "auto" | "concise" | "detailed"
+	Effort       string          `json:"effort,omitempty"`       // "low" | "medium" | "high" | "xhigh" | "max" | "disabled"
+	Summary      string          `json:"summary,omitempty"`      // "auto" | "concise" | "detailed"
+	Experimental json.RawMessage `json:"experimental,omitempty"` // e.g. {"persistent":{"deadline":"24h"}}
+	Context      string          `json:"context,omitempty"`
 }
 
 // ResponsesText configures text output options in the Responses API.
@@ -554,26 +557,30 @@ func (i ResponsesInputItem) MarshalJSON() ([]byte, error) {
 type ResponsesContentPart struct {
 	CacheControl          *AnthropicCacheControl `json:"cache_control,omitempty"`
 	PromptCacheBreakpoint json.RawMessage        `json:"prompt_cache_breakpoint,omitempty"`
-	Type                  string                 `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_video" | "input_file"
+	Type                  string                 `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_video" | "input_video_reference" | "input_audio" | "input_file"
 	Text                  string                 `json:"text,omitempty"`
 	Refusal               string                 `json:"refusal,omitempty"`
 	ImageURL              string                 `json:"image_url,omitempty"` // data URI or HTTP(S) URL for input_image
 	VideoURL              string                 `json:"video_url,omitempty"` // data URI or HTTP(S) URL for input_video
+	AudioURL              string                 `json:"audio_url,omitempty"` // data URI or HTTP(S) URL for input_audio
+	Execution             string                 `json:"execution,omitempty"` // "server" | "client" for input_video_reference
+	VideoID               string                 `json:"video_id,omitempty"`  // client-side video handle for input_video_reference
 
-	// input_file fields.
+	// input_file / media file reference fields.
 	Filename string `json:"filename,omitempty"`
 	FileData string `json:"file_data,omitempty"` // data URI
 	FileID   string `json:"file_id,omitempty"`
 }
 
-// UnmarshalJSON accepts both string and {"url": "..."} forms of image_url/video_url so
-// multimodal input_image/input_video parts from OpenAI-compatible SDKs are never dropped.
+// UnmarshalJSON accepts both string and {"url": "..."} forms of image_url/video_url/audio_url so
+// multimodal input_image/input_video/input_audio parts from OpenAI-compatible SDKs are never dropped.
 func (p *ResponsesContentPart) UnmarshalJSON(data []byte) error {
 	type alias ResponsesContentPart
 	var wire struct {
 		*alias
 		ImageURL json.RawMessage `json:"image_url,omitempty"`
 		VideoURL json.RawMessage `json:"video_url,omitempty"`
+		AudioURL json.RawMessage `json:"audio_url,omitempty"`
 	}
 	*p = ResponsesContentPart{}
 	wire.alias = (*alias)(p)
@@ -582,6 +589,7 @@ func (p *ResponsesContentPart) UnmarshalJSON(data []byte) error {
 	}
 	p.ImageURL = parseResponsesMediaURL(wire.ImageURL)
 	p.VideoURL = parseResponsesMediaURL(wire.VideoURL)
+	p.AudioURL = parseResponsesMediaURL(wire.AudioURL)
 	return nil
 }
 
@@ -1102,11 +1110,20 @@ type ChatMessage struct {
 type ChatContentPart struct {
 	CacheControl          *AnthropicCacheControl `json:"cache_control,omitempty"`
 	PromptCacheBreakpoint json.RawMessage        `json:"prompt_cache_breakpoint,omitempty"`
-	Type                  string                 `json:"type"` // "text" | "image_url" | "video_url" | "file"
+	Type                  string                 `json:"type"` // "text" | "image_url" | "video_url" | "input_audio" | "audio_url" | "file"
 	Text                  string                 `json:"text,omitempty"`
 	ImageURL              *ChatImageURL          `json:"image_url,omitempty"`
 	VideoURL              *ChatVideoURL          `json:"video_url,omitempty"`
+	InputAudio            *ChatInputAudio        `json:"input_audio,omitempty"`
+	AudioURL              *ChatVideoURL          `json:"audio_url,omitempty"`
+	FileID                string                 `json:"file_id,omitempty"`
 	File                  *ChatFile              `json:"file,omitempty"`
+}
+
+// ChatInputAudio contains base64-encoded audio data and its format for Chat Completions input_audio parts.
+type ChatInputAudio struct {
+	Data   string `json:"data"`
+	Format string `json:"format"`
 }
 
 // ChatImageURL contains the URL for an image content part.

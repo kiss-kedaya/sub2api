@@ -15,8 +15,124 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
+
+// A model mapping can hide the original model's Responses requirement. Chat
+// Completions has no equivalent for video references, file_id videos, or their
+// replay items.
+func hasResponsesVideoInput(tools []apicompat.ResponsesTool, input json.RawMessage) bool {
+	for _, tool := range tools {
+		if strings.TrimSpace(tool.Type) == "video_read" {
+			return true
+		}
+	}
+	items := parseRawJSONView(input)
+	if !items.IsArray() {
+		return false
+	}
+	found := false
+	items.ForEach(func(_, item gjson.Result) bool {
+		typ := strings.TrimSpace(item.Get("type").String())
+		if isCodexVideoCallItemType(typ) || typ == "input_video_reference" ||
+			(typ == "input_video" && strings.TrimSpace(item.Get("file_id").String()) != "") {
+			found = true
+			return false
+		}
+		if content := item.Get("content"); content.IsArray() {
+			content.ForEach(func(_, part gjson.Result) bool {
+				pt := strings.TrimSpace(part.Get("type").String())
+				if pt == "input_video_reference" ||
+					(pt == "input_video" && strings.TrimSpace(part.Get("file_id").String()) != "") {
+					found = true
+					return false
+				}
+				return true
+			})
+		}
+		return !found
+	})
+	return found
+}
+
+func isResponsesAudioPartChatIncompatible(part gjson.Result) bool {
+	if strings.TrimSpace(part.Get("type").String()) != "input_audio" {
+		return false
+	}
+	if strings.TrimSpace(part.Get("file_id").String()) != "" {
+		return true
+	}
+	audioURLField := part.Get("audio_url")
+	if !audioURLField.Exists() {
+		return false
+	}
+	audioURL := strings.TrimSpace(audioURLField.String())
+	if audioURLField.IsObject() {
+		audioURL = strings.TrimSpace(audioURLField.Get("url").String())
+	}
+	if audioURL == "" {
+		return false
+	}
+	_, _, ok := apicompat.ParseAudioDataURI(audioURL)
+	return !ok
+}
+
+func hasResponsesUnsupportedAudioInput(input json.RawMessage) bool {
+	items := parseRawJSONView(input)
+	if !items.IsArray() {
+		return false
+	}
+	found := false
+	items.ForEach(func(_, item gjson.Result) bool {
+		if isResponsesAudioPartChatIncompatible(item) {
+			found = true
+			return false
+		}
+		if content := item.Get("content"); content.IsArray() {
+			content.ForEach(func(_, part gjson.Result) bool {
+				if isResponsesAudioPartChatIncompatible(part) {
+					found = true
+					return false
+				}
+				return true
+			})
+		}
+		return !found
+	})
+	return found
+}
+
+func hasResponsesPersistentOrClockInput(tools []apicompat.ResponsesTool, req *apicompat.ResponsesRequest, body []byte) bool {
+	for _, tool := range tools {
+		if strings.TrimSpace(tool.Type) == "clock" {
+			return true
+		}
+	}
+	if req != nil && req.Background != nil && *req.Background {
+		return true
+	}
+	if p := gjson.GetBytes(body, "reasoning.experimental.persistent"); p.Exists() && p.Type != gjson.Null {
+		return true
+	}
+	if req != nil {
+		items := parseRawJSONView(req.Input)
+		if items.IsArray() {
+			found := false
+			items.ForEach(func(_, item gjson.Result) bool {
+				if strings.TrimSpace(item.Get("type").String()) == "configuration_update" {
+					found = true
+					return false
+				}
+				return true
+			})
+			if found {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // forwardResponsesViaRawChatCompletions serves /v1/responses clients through an
 // upstream that only supports /v1/chat/completions.
@@ -71,11 +187,22 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		writeKimiMediaValidationError(c, kimiMediaEndpointResponses, err)
 		return nil, err
 	}
-	if openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0 {
+	unsupportedFeature := ""
+	switch {
+	case hasResponsesVideoInput(effectiveTools, responsesReq.Input):
+		unsupportedFeature = "video input"
+	case hasResponsesUnsupportedAudioInput(responsesReq.Input):
+		unsupportedFeature = "audio input"
+	case hasResponsesPersistentOrClockInput(effectiveTools, &responsesReq, body):
+		unsupportedFeature = "persistent mode"
+	case openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0:
+		unsupportedFeature = "tool calls"
+	}
+	if unsupportedFeature != "" {
 		if s.accountRepo != nil {
-			return nil, newOpenAIResponsesToolsUnsupportedFailoverError(upstreamModel)
+			return nil, newOpenAIResponsesFeatureUnsupportedFailoverError(upstreamModel, unsupportedFeature)
 		}
-		err := fmt.Errorf("%s", openAIResponsesToolsUnsupportedMessage(upstreamModel))
+		err := fmt.Errorf("%s", openAIResponsesFeatureUnsupportedMessage(upstreamModel, unsupportedFeature))
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}

@@ -20,7 +20,7 @@ func TestBuildOpenAIWSCreatePayloadRaw_PreservesLargeValuesAndEnvelopeSemantics(
 	updated, err := svc.buildOpenAIWSCreatePayloadRaw(raw, account)
 	require.NoError(t, err)
 	require.Equal(t, false, gjson.GetBytes(updated, "stream").Bool())
-	require.False(t, gjson.GetBytes(updated, "background").Exists())
+	require.True(t, gjson.GetBytes(updated, "background").Bool(), "API key WS v2 must preserve background")
 	require.Equal(t, "response.create", gjson.GetBytes(updated, "type").String())
 	require.Equal(t, "keep exact", gjson.GetBytes(updated, "input.0.text").String())
 	require.Equal(t, "9007199254740993", gjson.GetBytes(updated, "opaque.n").String())
@@ -30,9 +30,10 @@ func TestBuildOpenAIWSCreatePayloadRaw_OAuthForcesStoreFalse(t *testing.T) {
 	svc := &OpenAIGatewayService{}
 	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 
-	updated, err := svc.buildOpenAIWSCreatePayloadRaw([]byte(`{"model":"gpt-5.1","store":true}`), account)
+	updated, err := svc.buildOpenAIWSCreatePayloadRaw([]byte(`{"model":"gpt-5.1","store":true,"background":true}`), account)
 	require.NoError(t, err)
 	require.False(t, gjson.GetBytes(updated, "store").Bool())
+	require.False(t, gjson.GetBytes(updated, "background").Exists(), "Codex OAuth WS must strip background")
 	require.True(t, gjson.GetBytes(updated, "stream").Bool())
 }
 

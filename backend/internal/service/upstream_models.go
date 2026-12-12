@@ -2638,7 +2638,9 @@ func normalizeCodexInputModalities(modalities []string) []string {
 	normalized := make([]string, 0, len(modalities))
 	for _, modality := range modalities {
 		modality = strings.ToLower(strings.TrimSpace(modality))
-		if modality != "text" && modality != "image" {
+		switch modality {
+		case "text", "image", "audio", "video":
+		default:
 			continue
 		}
 		if _, exists := seen[modality]; exists {

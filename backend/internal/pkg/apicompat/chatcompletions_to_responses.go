@@ -505,12 +505,45 @@ func convertChatContentPartsToResponses(parts []ChatContentPart, anthropic bool)
 				})
 			}
 		case "video_url", "input_video":
+			videoURL := ""
 			if p.VideoURL != nil && p.VideoURL.URL != "" && !isEmptyBase64DataURI(p.VideoURL.URL) {
+				videoURL = p.VideoURL.URL
+			}
+			fileID := strings.TrimSpace(p.FileID)
+			if videoURL != "" || fileID != "" {
 				responseParts = append(responseParts, ResponsesContentPart{
 					CacheControl:          cacheControlForAnthropic(p.CacheControl, anthropic),
 					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
 					Type:                  "input_video",
-					VideoURL:              p.VideoURL.URL,
+					VideoURL:              videoURL,
+					FileID:                fileID,
+				})
+			}
+		case "input_audio", "audio_url":
+			audioURL := ""
+			if p.InputAudio != nil {
+				rawData := strings.TrimSpace(p.InputAudio.Data)
+				if rawData != "" {
+					if strings.HasPrefix(strings.ToLower(rawData), "data:") {
+						if !isEmptyBase64DataURI(rawData) {
+							audioURL = rawData
+						}
+					} else {
+						audioURL = "data:" + audioFormatToMIME(p.InputAudio.Format) + ";base64," + rawData
+					}
+				}
+			}
+			if audioURL == "" && p.AudioURL != nil && p.AudioURL.URL != "" && !isEmptyBase64DataURI(p.AudioURL.URL) {
+				audioURL = p.AudioURL.URL
+			}
+			fileID := strings.TrimSpace(p.FileID)
+			if audioURL != "" || fileID != "" {
+				responseParts = append(responseParts, ResponsesContentPart{
+					CacheControl:          cacheControlForAnthropic(p.CacheControl, anthropic),
+					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
+					Type:                  "input_audio",
+					AudioURL:              audioURL,
+					FileID:                fileID,
 				})
 			}
 		case "file":
