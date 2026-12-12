@@ -493,6 +493,9 @@ func (s *OpsService) prepareErrorLogInput(ctx context.Context, entry *OpsInsertE
 	if entry.ErrorType == "" {
 		entry.ErrorType = "api_error"
 	}
+	if entry.StatusCode == 499 && strings.TrimSpace(entry.ErrorMessage) == "" {
+		entry.ErrorMessage = "client canceled"
+	}
 
 	// Credential acquisition is a gateway/account-auth stage, not an inference
 	// HTTP attempt. Enforce that ownership at the persistence boundary so an

@@ -25,8 +25,8 @@ func TestAccountCircuitBreakerAndRetryGuardDefaults(t *testing.T) {
 	require.Equal(t, 0.95, cb.ErrorRate)
 	require.Equal(t, 20, cb.MinRequests)
 	require.Equal(t, 60, cb.CooldownSeconds)
-	require.False(t, cb.BackoffEnabled, "exponential cooldown is opt-in")
-	require.Equal(t, 300, cb.MaxCooldownSeconds)
+	require.True(t, cb.BackoffEnabled, "exponential cooldown backoff is enabled by default")
+	require.Equal(t, 900, cb.MaxCooldownSeconds)
 	require.Equal(t, 3, cb.ValveMinAccounts)
 	require.Equal(t, 100, cb.FastTripMinRequests)
 

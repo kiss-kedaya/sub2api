@@ -1494,12 +1494,12 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 				band = healthBand(float64(*p95), float64(thresholds.WarningTTFTMs), float64(thresholds.CriticalTTFTMs))
 			}
 			if p95 != nil {
-				if *p95 > channelMonitorV2TTFTP95CriticalMs {
+				if *p95 >= channelMonitorV2TTFTP95CriticalMs {
 					if s > channelMonitorV2TTFTP95CriticalTTFTScoreCap {
 						s = channelMonitorV2TTFTP95CriticalTTFTScoreCap
 					}
 					band = "critical"
-				} else if *p95 > channelMonitorV2TTFTP95WarningMs {
+				} else if *p95 >= channelMonitorV2TTFTP95WarningMs {
 					if s > channelMonitorV2TTFTP95WarningTTFTScoreCap {
 						s = channelMonitorV2TTFTP95WarningTTFTScoreCap
 					}
@@ -1513,17 +1513,21 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 			parts = append(parts, scored{score: s, weight: thresholds.TTFTWeight, band: result.TTFT})
 		}
 	}
+	cacheScoringEnabled := thresholds.WarningCacheRate > 0 || thresholds.CriticalCacheRate > 0
 	// Cache: need a meaningful denominator; higher rate is better.
 	if metrics.CacheRateDenominator >= result.MinimumSample {
 		s := cacheRateScore(metrics.CacheRate)
-		if thresholds.WarningCacheRate <= 0 && thresholds.CriticalCacheRate <= 0 {
-			// A zero/zero cache threshold means "do not penalize cache misses".
+		if !cacheScoringEnabled {
+			// A zero/zero cache threshold means "do not score cache": keep display
+			// fields neutral without inflating the weighted denominator with a free 100.
 			s = 100
 		}
 		result.CacheScore = &s
 		// Invert for healthBand (lower is worse): use (1 - rate) against warning/critical floors.
 		result.Cache = cacheRateBand(metrics.CacheRate, thresholds.WarningCacheRate, thresholds.CriticalCacheRate)
-		parts = append(parts, scored{score: s, weight: thresholds.CacheWeight, band: result.Cache})
+		if cacheScoringEnabled {
+			parts = append(parts, scored{score: s, weight: thresholds.CacheWeight, band: result.Cache})
+		}
 	}
 
 	if len(parts) == 0 {
@@ -1541,14 +1545,15 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 	result.Score = &overall
 	result.Overall = scoreBand(overall)
 	// Hard P95 TTFT degradation caps: prevent routes with severe tail latency
-	// (>30s warning, >60s critical) from appearing green/healthy despite low P50.
+	// (>=30s warning, >=60s critical, matching histogram upper bounds) from
+	// appearing green/healthy despite low P50.
 	if metrics.TTFT.SampleCount >= result.MinimumSample && metrics.TTFT.P95Ms != nil {
-		if *metrics.TTFT.P95Ms > channelMonitorV2TTFTP95CriticalMs {
+		if *metrics.TTFT.P95Ms >= channelMonitorV2TTFTP95CriticalMs {
 			if overall > channelMonitorV2TTFTP95CriticalOverallCap {
 				overall = channelMonitorV2TTFTP95CriticalOverallCap
 			}
 			result.Overall = "critical"
-		} else if *metrics.TTFT.P95Ms > channelMonitorV2TTFTP95WarningMs {
+		} else if *metrics.TTFT.P95Ms >= channelMonitorV2TTFTP95WarningMs {
 			if overall > channelMonitorV2TTFTP95WarningOverallCap {
 				overall = channelMonitorV2TTFTP95WarningOverallCap
 			}
@@ -1557,9 +1562,14 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 			}
 		}
 	}
+	if result.TTFT == "critical" && result.Overall == "healthy" {
+		if overall > channelMonitorV2TTFTP95WarningOverallCap {
+			overall = channelMonitorV2TTFTP95WarningOverallCap
+		}
+		result.Overall = "warning"
+	}
 	// 缓存率低于 30% 时，这个分组实际已经不可用：即使请求都成功，
 	// 也把整体状态压成 critical，让卡片直接显示红色。
-	cacheScoringEnabled := thresholds.WarningCacheRate > 0 || thresholds.CriticalCacheRate > 0
 	if cacheScoringEnabled && metrics.CacheRateDenominator >= result.MinimumSample && metrics.CacheRate < 0.30 {
 		result.Overall = "critical"
 		result.Cache = "critical"

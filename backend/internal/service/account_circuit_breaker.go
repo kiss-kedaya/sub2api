@@ -104,8 +104,8 @@ func DefaultAccountCircuitBreakerSettings() AccountCircuitBreakerSettings {
 		ErrorRate:           0.95,
 		MinRequests:         20,
 		Cooldown:            60 * time.Second,
-		BackoffEnabled:      false,
-		MaxCooldown:         300 * time.Second,
+		BackoffEnabled:      true,
+		MaxCooldown:         900 * time.Second,
 		ValveMinAccounts:    3,
 		FastTripMinRequests: 100,
 	}
@@ -256,12 +256,17 @@ type circuitStats struct {
 	recoveries, recoveryRefreshed, recoveryRefreshFailed      atomic.Int64
 }
 
-// circuitLogger 只需要 Error 级别；测试里替换成记录器。
+// circuitLogger 记录断路器日志（Info / Error）；测试里替换成记录器。
 type circuitLogger interface {
+	Info(msg string, fields ...zap.Field)
 	Error(msg string, fields ...zap.Field)
 }
 
 type zapCircuitLogger struct{}
+
+func (zapCircuitLogger) Info(msg string, fields ...zap.Field) {
+	logger.L().With(zap.String("component", "service.account_circuit_breaker")).Info(msg, fields...)
+}
 
 func (zapCircuitLogger) Error(msg string, fields ...zap.Field) {
 	logger.L().With(zap.String("component", "service.account_circuit_breaker")).Error(msg, fields...)
@@ -859,8 +864,8 @@ func (b *AccountCircuitBreaker) trip(st *accountCircuitState, nowN int64, epoch 
 	b.persistTrip(st, trip)
 }
 
-// nextCooldown 计算本次冷却时长。只有开启 backoff 时才对「窗口内连续再次熔断」按 2 倍递增（上限 maxCooldown）。
-// 调用方持有 st.tripMu。
+// nextCooldown 计算本次冷却时长。开启 backoff 时对「窗口内连续再次熔断」按 2 倍递增
+// （最多 2^4 倍并封顶 maxCooldown，不低于基础 cooldown）。调用方持有 st.tripMu。
 func (b *AccountCircuitBreaker) nextCooldown(st *accountCircuitState, nowN int64) time.Duration {
 	if st.trips > 0 && nowN-st.lastUntilNs <= b.windowNanos {
 		st.trips++
@@ -869,11 +874,15 @@ func (b *AccountCircuitBreaker) nextCooldown(st *accountCircuitState, nowN int64
 	}
 	cooldown := b.cooldown
 	if b.backoff {
-		for i := 1; i < st.trips && cooldown < b.maxCooldown; i++ {
+		shifts := min(st.trips-1, 4)
+		for i := 0; i < shifts && cooldown < b.maxCooldown; i++ {
 			cooldown *= 2
 		}
 		if cooldown > b.maxCooldown {
 			cooldown = b.maxCooldown
+		}
+		if cooldown < b.cooldown {
+			cooldown = b.cooldown
 		}
 	}
 	st.lastUntilNs = nowN + int64(cooldown)
@@ -985,7 +994,7 @@ func (b *AccountCircuitBreaker) recoverState(st *accountCircuitState, open, nowN
 	b.stats.recoveries.Add(1)
 	if last := st.lastRecoverLog.Load(); last == 0 || nowN-last >= int64(circuitLogThrottle) {
 		st.lastRecoverLog.Store(nowN)
-		b.log.Error("account_circuit_breaker.recovered",
+		b.log.Info("account_circuit_breaker.recovered",
 			zap.Int64("account_id", st.id),
 			zap.String("account_name", st.accountName()),
 			zap.String("platform", st.platformName()),

@@ -4243,6 +4243,7 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 	patch map[string]any,
 	requireAPIKey bool,
 	resetOpenAITier bool,
+	allowBalancePauseResume bool,
 	customUsageExpected *service.AccountCustomUsageExpected,
 ) (int64, error) {
 	if len(patch) == 0 {
@@ -4278,7 +4279,9 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 	}
 	rows, err := client.QueryContext(ctx, `
 		SELECT id, credentials, COALESCE(credentials_cipher, ''), (credentials ? '_sealed'),
-			platform, type, COALESCE(extra, '{}'::jsonb)
+			platform, type, COALESCE(extra, '{}'::jsonb),
+			status, COALESCE(temp_unschedulable_reason, ''), temp_unschedulable_until,
+			COALESCE(auto_pause_on_expired, FALSE), expires_at
 		FROM accounts`+where+`
 		ORDER BY id
 		FOR UPDATE
@@ -4287,26 +4290,39 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 		return 0, err
 	}
 	type restCredentialRow struct {
-		id          int64
-		credentials map[string]any
-		cipher      string
-		sealed      bool
-		platform    string
-		accountType string
-		extra       map[string]any
+		id                 int64
+		credentials        map[string]any
+		cipher             string
+		sealed             bool
+		platform           string
+		accountType        string
+		extra              map[string]any
+		status             string
+		tempUnschedReason  string
+		tempUnschedUntil   *time.Time
+		autoPauseOnExpired bool
+		expiresAt          *time.Time
 	}
 	loaded := make([]restCredentialRow, 0, len(ids))
 	for rows.Next() {
 		var (
-			id          int64
-			plainJSON   []byte
-			cipher      string
-			sealed      bool
-			platform    string
-			accountType string
-			extraJSON   []byte
+			id                 int64
+			plainJSON          []byte
+			cipher             string
+			sealed             bool
+			platform           string
+			accountType        string
+			extraJSON          []byte
+			status             string
+			tempUnschedReason  string
+			tempUnschedUntil   sql.NullTime
+			autoPauseOnExpired bool
+			expiresAt          sql.NullTime
 		)
-		if err := rows.Scan(&id, &plainJSON, &cipher, &sealed, &platform, &accountType, &extraJSON); err != nil {
+		if err := rows.Scan(
+			&id, &plainJSON, &cipher, &sealed, &platform, &accountType, &extraJSON,
+			&status, &tempUnschedReason, &tempUnschedUntil, &autoPauseOnExpired, &expiresAt,
+		); err != nil {
 			_ = rows.Close()
 			return 0, err
 		}
@@ -4320,14 +4336,28 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 		if extra == nil {
 			extra = map[string]any{}
 		}
+		var tempUntilPtr, expiresAtPtr *time.Time
+		if tempUnschedUntil.Valid {
+			t := tempUnschedUntil.Time
+			tempUntilPtr = &t
+		}
+		if expiresAt.Valid {
+			t := expiresAt.Time
+			expiresAtPtr = &t
+		}
 		loaded = append(loaded, restCredentialRow{
-			id:          id,
-			credentials: credentials,
-			cipher:      cipher,
-			sealed:      sealed,
-			platform:    platform,
-			accountType: accountType,
-			extra:       extra,
+			id:                 id,
+			credentials:        credentials,
+			cipher:             cipher,
+			sealed:             sealed,
+			platform:           platform,
+			accountType:        accountType,
+			extra:              extra,
+			status:             status,
+			tempUnschedReason:  tempUnschedReason,
+			tempUnschedUntil:   tempUntilPtr,
+			autoPauseOnExpired: autoPauseOnExpired,
+			expiresAt:          expiresAtPtr,
 		})
 	}
 	rowErr := rows.Err()
@@ -4348,6 +4378,9 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 		}
 	}
 
+	_, hasPatchAPIKey := patch["api_key"]
+	_, hasPatchBaseURL := patch["base_url"]
+	nowUTC := time.Now().UTC()
 	changedIDs := make([]int64, 0, len(loaded))
 	for _, row := range loaded {
 		next := copyJSONMap(row.credentials)
@@ -4356,8 +4389,12 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 		}
 		var extra map[string]any
 		extraChanged := false
+		resumeSchedulable := false
 		if !credentialsJSONEqual(row.credentials, next) {
 			extra = row.extra
+			apiKeyIdentityChanged := row.accountType == service.AccountTypeAPIKey &&
+				((hasPatchAPIKey && !jsonSubvalueEqual(row.credentials["api_key"], next["api_key"])) ||
+					(hasPatchBaseURL && !jsonSubvalueEqual(row.credentials["base_url"], next["base_url"])))
 			if row.accountType == service.AccountTypeAPIKey && service.IsOllamaCloudUsagePlatform(row.platform) {
 				oldKey, _ := row.credentials["api_key"].(string)
 				newKey, _ := next["api_key"].(string)
@@ -4379,6 +4416,30 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 				extraChanged = true
 				delete(extra, service.UpstreamBillingProbeExtraKey)
 				delete(extra, service.UpstreamBillingUserIDExtraKey)
+			}
+			if apiKeyIdentityChanged {
+				hadBalancePause := accounttimer.HasBalancePause(extra)
+				preservedAlertState := service.PreserveUpstreamBalanceAlertCooldownOnlyState(extra)
+				extraChanged = true
+				delete(extra, service.UpstreamBillingProbeExtraKey)
+				delete(extra, service.UpstreamBillingUserIDExtraKey)
+				delete(extra, service.UpstreamBalanceAlertStateExtraKey)
+				if preservedAlertState != nil {
+					extra[service.UpstreamBalanceAlertStateExtraKey] = preservedAlertState
+				}
+				delete(extra, accounttimer.BalancePauseExtraKey)
+				if allowBalancePauseResume && hadBalancePause {
+					candidate := &service.Account{
+						ID:                      row.id,
+						Status:                  row.status,
+						Extra:                   extra,
+						TempUnschedulableReason: row.tempUnschedReason,
+						TempUnschedulableUntil:  row.tempUnschedUntil,
+						AutoPauseOnExpired:      row.autoPauseOnExpired,
+						ExpiresAt:               row.expiresAt,
+					}
+					resumeSchedulable = accountCanResumeAfterBalancePauseClear(candidate, extra, nowUTC)
+				}
 			}
 			if resetOpenAITier && row.platform == service.PlatformOpenAI {
 				oldBaseURL, oldOK := row.credentials["base_url"].(string)
@@ -4411,9 +4472,10 @@ func (r *accountRepository) bulkMergeCredentialsAtRest(
 			SET credentials = $1::jsonb,
 				credentials_cipher = COALESCE($2, credentials_cipher),
 				extra = CASE WHEN $3::boolean THEN $4::jsonb ELSE extra END,
+				schedulable = CASE WHEN $5::boolean THEN TRUE ELSE schedulable END,
 				updated_at = NOW()
-			WHERE id = $5 AND deleted_at IS NULL
-		`, storedJSON, cipherValue, extraChanged, extraJSON, row.id)
+			WHERE id = $6 AND deleted_at IS NULL
+		`, storedJSON, cipherValue, extraChanged, extraJSON, resumeSchedulable, row.id)
 		if err != nil {
 			return 0, err
 		}
@@ -4456,9 +4518,10 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		_, changesBaseURL := credentialsPatch["base_url"]
 		_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 		resetOpenAITier := changesBaseURL && !explicitTier
+		allowBalancePauseResume := updates.Schedulable == nil && (updates.Status == nil || *updates.Status == service.StatusActive)
 		updates.Credentials = nil
 		updates.CustomUsageExpected = nil
-		affected, err := r.bulkMergeCredentialsAtRest(ctx, ids, credentialsPatch, updates.ProbeEnabled != nil, resetOpenAITier, customUsageExpected)
+		affected, err := r.bulkMergeCredentialsAtRest(ctx, ids, credentialsPatch, updates.ProbeEnabled != nil, resetOpenAITier, allowBalancePauseResume, customUsageExpected)
 		if err != nil {
 			return 0, err
 		}
