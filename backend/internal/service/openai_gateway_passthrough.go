@@ -1175,6 +1175,11 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, statusCode, responseBody) {
 		return false
 	}
+	if (account == nil || account.Platform != PlatformGrok) &&
+		(isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, responseBody) ||
+			isOpenAISIWCSearchIncompleteError(statusCode, responseBody)) {
+		return true
+	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
 		return true
 	}
