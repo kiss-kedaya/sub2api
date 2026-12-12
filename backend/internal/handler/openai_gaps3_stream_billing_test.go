@@ -37,7 +37,7 @@ func TestOpenAIGaps3StreamHandlerBilling(t *testing.T) {
 			for _, mode := range []string{"failure", "empty_success", "answer_success", "disconnect"} {
 				t.Run(fmt.Sprintf("%s/%s/%s", protocol, route, mode), func(t *testing.T) {
 					groupID := int64(4001)
-					account := service.Account{ID: 9910, Name: "synthetic-stream", Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, GroupIDs: []int64{groupID}, Credentials: map[string]any{"api_key": "synthetic", "base_url": "https://example.invalid", "api_protocol": protocol}}
+					account := service.Account{ID: 9910, Name: "synthetic-stream", Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, GroupIDs: []int64{groupID}, Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://example.invalid", "api_protocol": protocol}}
 					cfg := &config.Config{RunMode: config.RunModeStandard}
 					cfg.Default.RateMultiplier = 1
 					cfg.Gateway.MaxAccountSwitches = 1

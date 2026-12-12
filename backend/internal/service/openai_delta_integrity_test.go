@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -112,4 +114,175 @@ func TestOpenAIDeltaIntegrity(t *testing.T) {
 			}
 		})
 	}
+}
+
+type trackingCloseReader struct {
+	r      io.Reader
+	closed atomic.Bool
+}
+
+func (t *trackingCloseReader) Read(p []byte) (int, error) {
+	return t.r.Read(p)
+}
+
+func (t *trackingCloseReader) Close() error {
+	t.closed.Store(true)
+	return nil
+}
+
+func TestOpenAIResponsesPostOutputEventBounds(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const firstDelta = `data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+
+	t.Run("oversized_bytes_after_first_output_aborts_without_oom", func(t *testing.T) {
+		var sb strings.Builder
+		_, _ = sb.WriteString(firstDelta)
+		// Several moderate lines without blank line delimiter exceed configured MaxLineSize (4096).
+		chunk := "data: " + strings.Repeat("a", 500) + "\n"
+		for i := 0; i < 20; i++ {
+			_, _ = sb.WriteString(chunk)
+		}
+		bodyReader := &trackingCloseReader{r: strings.NewReader(sb.String())}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"Content-Type": []string{"text/event-stream"},
+				"x-request-id": []string{"req_post_output_bytes"},
+			},
+			Body: bodyReader,
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		reqBody := []byte(`{"model":"gpt-5.4","stream":true,"input":"hello"}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{
+				Gateway: config.GatewayConfig{
+					MaxLineSize: 4096,
+				},
+			},
+			httpUpstream:  &deltaIntegrityUpstreamStub{resp: resp},
+			toolCorrector: NewCodexToolCorrector(),
+		}
+		account := &Account{
+			ID:       102,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key-must-not-leak",
+				"base_url": "https://api.openai.com/v1",
+			},
+		}
+
+		result, err := svc.Forward(c.Request.Context(), c, account, reqBody)
+		require.ErrorIs(t, err, bufio.ErrTooLong)
+		require.True(t, bodyReader.closed.Load(), "upstream body must be closed on post-output event byte overflow")
+		require.True(t, IsResponseCommitted(c))
+		require.NotNil(t, result)
+		got := rec.Body.String()
+		require.Contains(t, got, `"delta":"hello"`)
+		require.Contains(t, got, `"code":"response_too_large"`)
+		require.Equal(t, 1, strings.Count(got, "event: error\n"))
+	})
+
+	t.Run("excessive_lines_after_first_output_aborts_without_oom", func(t *testing.T) {
+		var sb strings.Builder
+		_, _ = sb.WriteString(firstDelta)
+		// Exceed openAIResponsesEventMaxLines (4096) with tiny comment lines and no blank delimiter.
+		for i := 0; i < openAIResponsesEventMaxLines+32; i++ {
+			_, _ = sb.WriteString(": p\n")
+		}
+		bodyReader := &trackingCloseReader{r: strings.NewReader(sb.String())}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"Content-Type": []string{"text/event-stream"},
+				"x-request-id": []string{"req_post_output_lines"},
+			},
+			Body: bodyReader,
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		reqBody := []byte(`{"model":"gpt-5.4","stream":true,"input":"hello"}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{
+				Gateway: config.GatewayConfig{
+					MaxLineSize: defaultMaxLineSize,
+				},
+			},
+			httpUpstream:  &deltaIntegrityUpstreamStub{resp: resp},
+			toolCorrector: NewCodexToolCorrector(),
+		}
+		account := &Account{
+			ID:       103,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key-must-not-leak",
+				"base_url": "https://api.openai.com/v1",
+			},
+		}
+
+		result, err := svc.Forward(c.Request.Context(), c, account, reqBody)
+		require.ErrorIs(t, err, bufio.ErrTooLong)
+		require.True(t, bodyReader.closed.Load(), "upstream body must be closed on post-output event line overflow")
+		require.True(t, IsResponseCommitted(c))
+		require.NotNil(t, result)
+		got := rec.Body.String()
+		require.Contains(t, got, `"delta":"hello"`)
+		require.Contains(t, got, `"code":"response_too_large"`)
+		require.Equal(t, 1, strings.Count(got, "event: error\n"))
+	})
+
+	t.Run("excessive_lines_after_invalid_delta_keeps_invalid_delta_error", func(t *testing.T) {
+		var sb strings.Builder
+		_, _ = sb.WriteString(firstDelta)
+		_, _ = sb.WriteString(`data: {"type":"response.output_text.delta","delta":"private` + "\n\n")
+		for i := 0; i < openAIResponsesEventMaxLines+32; i++ {
+			_, _ = sb.WriteString(": p\n")
+		}
+		bodyReader := &trackingCloseReader{r: strings.NewReader(sb.String())}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"Content-Type": []string{"text/event-stream"},
+				"x-request-id": []string{"req_post_invalid_delta_lines"},
+			},
+			Body: bodyReader,
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		reqBody := []byte(`{"model":"gpt-5.4","stream":true,"input":"hello"}`)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{
+				Gateway: config.GatewayConfig{
+					MaxLineSize: defaultMaxLineSize,
+				},
+			},
+			httpUpstream:  &deltaIntegrityUpstreamStub{resp: resp},
+			toolCorrector: NewCodexToolCorrector(),
+		}
+		account := &Account{
+			ID:       104,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key-must-not-leak",
+				"base_url": "https://api.openai.com/v1",
+			},
+		}
+
+		_, err := svc.Forward(c.Request.Context(), c, account, reqBody)
+		require.ErrorIs(t, err, errInvalidResponsesDelta)
+		require.True(t, IsOpenAIInvalidResponsesDeltaError(err))
+		require.True(t, bodyReader.closed.Load())
+		got := rec.Body.String()
+		require.NotContains(t, got, "private")
+		require.Equal(t, 1, strings.Count(got, "event: error\n"))
+	})
 }

@@ -111,10 +111,29 @@ func writeOpenAICompactSSEFailure(c *gin.Context, statusCode int, errorBody []by
 // 不被识别，会退化为 "stream closed before response.completed" 盲重连）。
 // 同时标记流内错误，保证挂在 200 流上的失败仍进入 ops 错误看板。
 func writeOpenAICompactSSEFailureMessage(c *gin.Context, statusCode int, errType, message string) {
+	writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, errType, errType, message, false)
+}
+
+func writeOpenAICompactSSERequestScopedFailureEvent(c *gin.Context, statusCode int, opsErrType, code, message string) {
+	writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, opsErrType, code, message, true)
+}
+
+func writeOpenAICompactSSEFailureEventWithOptions(c *gin.Context, statusCode int, opsErrType, code, message string, requestScoped bool) {
 	if c == nil {
 		return
 	}
-	MarkOpsStreamError(c, errType, sanitizeUpstreamErrorMessage(message), statusCode)
+	sanitizedOpsMsg := sanitizeUpstreamErrorMessage(message)
+	if requestScoped {
+		MarkOpsStreamErrorValue(c, OpsStreamError{
+			ErrType:        opsErrType,
+			Code:           code,
+			Message:        sanitizedOpsMsg,
+			IntendedStatus: statusCode,
+			RequestScoped:  true,
+		})
+	} else {
+		MarkOpsStreamError(c, opsErrType, sanitizedOpsMsg, statusCode)
+	}
 	payload, err := json.Marshal(map[string]any{
 		"type":            "response.failed",
 		"sequence_number": 0,
@@ -127,7 +146,7 @@ func writeOpenAICompactSSEFailureMessage(c *gin.Context, statusCode int, errType
 			"status":     "failed",
 			"output":     []any{},
 			"error": map[string]any{
-				"code":    sanitizeClientUpstreamErrorMessageForContext(c, errType),
+				"code":    sanitizeClientUpstreamErrorMessageForContext(c, code),
 				"message": sanitizeClientUpstreamErrorMessageForContext(c, message),
 			},
 		},

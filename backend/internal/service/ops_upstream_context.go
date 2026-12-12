@@ -21,6 +21,9 @@ const (
 	OpsUpstreamErrorDetailKey  = "ops_upstream_error_detail"
 	OpsUpstreamErrorsKey       = "ops_upstream_errors"
 	OpsUpstreamModelKey        = "ops_upstream_model"
+	OpsLocalErrorTypeKey       = "ops_local_error_type"
+	OpsLocalErrorCodeKey       = "ops_local_error_code"
+	OpsRequestScopedErrorKey   = "ops_request_scoped_error"
 
 	// Optional stage latencies (milliseconds) for troubleshooting and alerting.
 	OpsAuthLatencyMsKey      = "ops_auth_latency_ms"
@@ -99,6 +102,68 @@ func ClearOpsUpstreamModel(c *gin.Context) {
 		return
 	}
 	c.Set(OpsUpstreamModelKey, "")
+}
+
+// SetOpsLocalErrorType records a gateway-determined error type/code for Ops
+// attribution. Passing empty errType and code clears the local error markers
+// and request-scoped error flag (e.g. when selecting a new account attempt).
+func SetOpsLocalErrorType(c *gin.Context, errType, code string) {
+	if c == nil {
+		return
+	}
+	errType = strings.TrimSpace(errType)
+	code = strings.TrimSpace(code)
+	c.Set(OpsLocalErrorTypeKey, errType)
+	c.Set(OpsLocalErrorCodeKey, code)
+	if errType == "" && code == "" {
+		c.Set(OpsRequestScopedErrorKey, false)
+	}
+}
+
+// OpsLocalErrorType returns the gateway-determined error type and code recorded
+// on the request context, if any.
+func OpsLocalErrorType(c *gin.Context) (string, string) {
+	if c == nil {
+		return "", ""
+	}
+	errType, _ := c.Get(OpsLocalErrorTypeKey)
+	code, _ := c.Get(OpsLocalErrorCodeKey)
+	t, _ := errType.(string)
+	cd, _ := code.(string)
+	return strings.TrimSpace(t), strings.TrimSpace(cd)
+}
+
+// MarkOpsRequestScopedError marks the current failure as a deterministic
+// client/request-scoped error so account health scoring and Ops attribution
+// do not blame the selected upstream account or prior failover attempts.
+func MarkOpsRequestScopedError(c *gin.Context, errType string) {
+	if c == nil {
+		return
+	}
+	c.Set(OpsRequestScopedErrorKey, true)
+	if t := strings.TrimSpace(errType); t != "" {
+		c.Set(OpsLocalErrorTypeKey, t)
+	}
+}
+
+// IsOpsRequestScopedError reports whether the current request failure has been
+// marked as request-scoped (either via MarkOpsRequestScopedError or a
+// RequestScoped OpsStreamError).
+func IsOpsRequestScopedError(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	if v, ok := c.Get(OpsRequestScopedErrorKey); ok {
+		if marked, ok := v.(bool); ok && marked {
+			return true
+		}
+	}
+	if value, ok := c.Get(OpsStreamErrorKey); ok {
+		if record, ok := value.(OpsStreamError); ok && record.RequestScoped {
+			return true
+		}
+	}
+	return false
 }
 
 // ClearOpsUpstreamStatusCode resets attempt-scoped upstream HTTP status

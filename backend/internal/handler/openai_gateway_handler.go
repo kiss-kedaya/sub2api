@@ -5226,6 +5226,7 @@ func (h *OpenAIGatewayHandler) ensureForwardErrorResponse(c *gin.Context, stream
 // the sticky-escape loop that produced the failure.
 func openAIForwardFailureCountsAsAccountFailure(c *gin.Context, err error) bool {
 	return err != nil &&
+		!service.IsOpsRequestScopedError(c) &&
 		!service.IsGinClientContextErrorMatch(c, err) &&
 		!service.IsOpenAIInvalidEncryptedContentError(err) &&
 		!service.IsKimiMediaValidationError(err) &&

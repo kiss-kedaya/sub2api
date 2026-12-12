@@ -476,7 +476,7 @@ func TestOpenAIStreams_NonClientCancelZeroOutputUnbilled(t *testing.T) {
 		}
 		liveGin, _ := gin.CreateTestContext(httptest.NewRecorder())
 		liveGin.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-		_, _, _, _, liveErr := svc.readOpenAICompatBufferedTerminal(&http.Response{
+		_, _, _, _, _, _, liveErr := svc.readOpenAICompatBufferedTerminal(&http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 			Body:       &timeoutErrReader{err: context.Canceled},
@@ -490,7 +490,7 @@ func TestOpenAIStreams_NonClientCancelZeroOutputUnbilled(t *testing.T) {
 		cancel()
 		canceledGin, _ := gin.CreateTestContext(httptest.NewRecorder())
 		canceledGin.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(canceledCtx)
-		_, _, _, _, goneErr := svc.readOpenAICompatBufferedTerminal(&http.Response{
+		_, _, _, _, _, _, goneErr := svc.readOpenAICompatBufferedTerminal(&http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 			Body:       &timeoutErrReader{err: context.Canceled},

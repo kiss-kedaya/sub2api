@@ -178,7 +178,7 @@ func TestDSHostedBufferedGapsForwardRetainsFinalFailureUsage(t *testing.T) {
 			account.Credentials["base_url"] = "https://example.invalid"
 			result, err := newOpenAIPartialUsageService(upstream).Forward(c.Request.Context(), c, account, body)
 			require.Error(t, err)
-			require.Contains(t, err.Error(), "upstream response failed:")
+			require.Contains(t, err.Error(), "non-streaming openai protocol error:")
 			require.True(t, IsResponseCommitted(c))
 			require.NotNil(t, result)
 			require.Equal(t, OpenAIUsage{InputTokens: 20, OutputTokens: 3}, result.Usage)
@@ -246,7 +246,7 @@ func TestDSHostedBufferedGapsOrdinaryAndPassthroughSettlement(t *testing.T) {
 				if tc.wantErr {
 					require.Error(t, err)
 					require.True(t, IsResponseCommitted(c), recorder.Body.String())
-					require.Contains(t, err.Error(), "upstream response failed:")
+					require.Contains(t, err.Error(), "non-streaming openai protocol error:")
 				} else {
 					require.NoError(t, err)
 				}
