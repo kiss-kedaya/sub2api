@@ -151,6 +151,24 @@
             </UFormField>
           </div>
 
+          <!-- Auto-sync new models discovered in bound groups into channel pricing (opt-in) -->
+          <div
+            class="rounded-xl border border-default bg-elevated/40 p-4"
+            data-testid="channel-auto-sync-pricing-card"
+          >
+            <UFormField
+              :label="t('admin.channels.form.autoSyncGroupModelsPricing')"
+              :description="t('admin.channels.form.autoSyncGroupModelsPricingHint')"
+              orientation="horizontal"
+              :ui="toggleFieldUi"
+            >
+              <USwitch
+                v-model="form.auto_sync_group_models_pricing"
+                data-testid="channel-auto-sync-group-models-pricing-toggle"
+              />
+            </UFormField>
+          </div>
+
           <template v-if="allowAccountStatsRules">
             <USeparator />
 
@@ -553,6 +571,7 @@ import type {
   ChannelModelPricing,
   ChannelTimePricing,
   CreateChannelRequest,
+  PricingCurrency,
   UpdateChannelRequest,
 } from '@/api/admin/channels'
 import type { GroupPlatform } from '@/types'
@@ -693,6 +712,7 @@ const form = reactive({
   domestic_default_pricing_enabled: false,
   domestic_cny_exchange_rate: '',
   domestic_official_peak_enabled: false,
+  auto_sync_group_models_pricing: false,
 })
 
 const domesticDefaultsTouched = ref(false)
@@ -1158,10 +1178,10 @@ function escapeWildcardRegex(segment: string): string {
 }
 
 function isModelCoveredByPatterns(model: string, patterns: readonly string[]): boolean {
-  const normalizedModel = model.trim().toLowerCase()
+  const normalizedModel = normalizeModelNameDashes(model).toLowerCase()
   if (!normalizedModel) return true
   for (const rawPattern of patterns) {
-    const pattern = rawPattern.trim().toLowerCase()
+    const pattern = normalizeModelNameDashes(rawPattern).toLowerCase()
     if (!pattern) continue
     if (pattern === normalizedModel) return true
     if (pattern.includes('*')) {
@@ -1219,12 +1239,13 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
     let addedCount = 0
     let skippedCount = 0
     const batchEntries = Array.isArray(result.entries) ? result.entries : []
-    const fallbackRate =
-      typeof result.exchange_rate === 'number' && Number.isFinite(result.exchange_rate) && result.exchange_rate > 0
-        ? result.exchange_rate
-        : (customRate ?? 7.14)
+    const currentPlatform = currentSection.platform.trim().toLowerCase()
 
     for (const entry of batchEntries) {
+      const entryPlatform = typeof entry.platform === 'string' ? entry.platform.trim().toLowerCase() : ''
+      if (entryPlatform && entryPlatform !== currentPlatform) {
+        continue
+      }
       const candidateModels =
         Array.isArray(entry.models) && entry.models.length > 0
           ? entry.models
@@ -1235,7 +1256,7 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
       for (const rawModel of candidateModels) {
         const modelName = String(rawModel || '').trim()
         if (!modelName) continue
-        const normKey = modelName.toLowerCase()
+        const normKey = normalizeModelNameDashes(modelName).toLowerCase()
         if (addedNormalized.has(normKey) || isModelCoveredByPatterns(modelName, existingPatterns)) {
           skippedCount++
           continue
@@ -1245,16 +1266,20 @@ async function fillDomesticOfficialPricing(sectionUid: string) {
       }
       if (modelsToAdd.length === 0) continue
 
+      const entryCurrency: PricingCurrency = entry.pricing_currency === 'CNY' ? 'CNY' : 'USD'
       const entryRate =
-        typeof entry.cny_exchange_rate === 'number' && Number.isFinite(entry.cny_exchange_rate) && entry.cny_exchange_rate > 0
+        entryCurrency === 'CNY' &&
+        typeof entry.cny_exchange_rate === 'number' &&
+        Number.isFinite(entry.cny_exchange_rate) &&
+        entry.cny_exchange_rate > 0
           ? entry.cny_exchange_rate
-          : fallbackRate
+          : null
 
       currentSection.model_pricing.push({
         _uid: createDraftUid('pricing'),
         models: modelsToAdd,
         billing_mode: entry.billing_mode || 'token',
-        pricing_currency: 'CNY',
+        pricing_currency: entryCurrency,
         cny_exchange_rate: entryRate,
         input_price: perTokenToMTok(entry.input_price),
         output_price: perTokenToMTok(entry.output_price),
@@ -1770,6 +1795,8 @@ function formToAPI(): {
     delete featuresConfig.expose_response_model
   }
 
+  featuresConfig.auto_sync_group_models_pricing = !!form.auto_sync_group_models_pricing
+
   return { group_ids: uniqueGroupIds, model_pricing, model_mapping, features_config: featuresConfig }
 }
 
@@ -1964,6 +1991,7 @@ function resetForm() {
   form.domestic_default_pricing_enabled = false
   form.domestic_cny_exchange_rate = ''
   form.domestic_official_peak_enabled = false
+  form.auto_sync_group_models_pricing = false
   domesticDefaultsTouched.value = false
   activeTab.value = 'basic'
   ruleAccountSearchRunner.clearAll()
@@ -1985,6 +2013,7 @@ async function initFormFromChannel(channel: Channel | null) {
   form.domestic_default_pricing_enabled = channel.domestic_default_pricing_enabled === true
   form.domestic_cny_exchange_rate = channel.domestic_cny_exchange_rate != null ? String(channel.domestic_cny_exchange_rate) : ''
   form.domestic_official_peak_enabled = channel.domestic_official_peak_enabled === true
+  form.auto_sync_group_models_pricing = Boolean(channel.features_config?.auto_sync_group_models_pricing)
   domesticDefaultsTouched.value = true
   form.platforms = apiToForm(channel)
   if (allowAccountStatsRules.value) {

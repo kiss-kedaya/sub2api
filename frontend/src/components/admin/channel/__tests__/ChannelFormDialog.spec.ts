@@ -930,4 +930,278 @@ describe('ChannelFormDialog regressions', () => {
     expect(showError).toHaveBeenCalledWith('admin.channels.form.fillDomesticPricingNeedGroup')
     wrapper.unmount()
   })
+
+  it('preserves null cny_exchange_rate for CNY inheritance and supports mixed CNY + USD official batch entries', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const getDomesticPricingBatch = vi.fn().mockResolvedValue({
+      exchange_rate: 7.14,
+      matched_count: 2,
+      unmatched_models: [],
+      entries: [
+        {
+          platform: 'anthropic',
+          models: ['glm-5.3'],
+          source_model: 'glm-5.3',
+          matched_provider: 'zhipu',
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          cny_exchange_rate: null,
+          input_price: 8e-6,
+          output_price: 28e-6,
+          cache_write_price: null,
+          cache_read_price: 2e-6,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+        {
+          platform: 'anthropic',
+          models: ['claude-opus-4-6'],
+          source_model: 'claude-opus-4-6',
+          matched_provider: 'anthropic',
+          billing_mode: 'token',
+          pricing_currency: 'USD',
+          cny_exchange_rate: null,
+          input_price: 5e-6,
+          output_price: 25e-6,
+          cache_write_price: 6.25e-6,
+          cache_write_1h_price: 10e-6,
+          cache_read_price: 0.5e-6,
+          max_reasoning_effort_multiplier: 1.5,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+      ],
+    })
+    const adapter = createAdapter({ updateChannel, getDomesticPricingBatch })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        domestic_cny_exchange_rate: null,
+        model_pricing: [],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="fill-domestic-cny-pricing-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(getDomesticPricingBatch).toHaveBeenCalledWith({ group_ids: [11] })
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.model_pricing).toHaveLength(2)
+    expect(payload.model_pricing?.[0]).toMatchObject({
+      models: ['glm-5.3'],
+      pricing_currency: 'CNY',
+      cny_exchange_rate: null,
+      input_price: 8e-6,
+      output_price: 28e-6,
+      cache_read_price: 2e-6,
+    })
+    expect(payload.model_pricing?.[1]).toMatchObject({
+      models: ['claude-opus-4-6'],
+      pricing_currency: 'USD',
+      cny_exchange_rate: null,
+      input_price: 5e-6,
+      output_price: 25e-6,
+      cache_write_price: 6.25e-6,
+      cache_write_1h_price: 10e-6,
+      cache_read_price: 0.5e-6,
+      max_reasoning_effort_multiplier: 1.5,
+    })
+    wrapper.unmount()
+  })
+
+  it('filters batch official pricing entries by current section platform on composite channels', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const getDomesticPricingBatch = vi.fn().mockResolvedValue({
+      exchange_rate: 7.14,
+      matched_count: 3,
+      unmatched_models: [],
+      entries: [
+        {
+          platform: 'openai',
+          models: ['gpt-6.3-astra'],
+          source_model: 'gpt-6.3-astra',
+          matched_provider: 'openai',
+          billing_mode: 'token',
+          pricing_currency: 'USD',
+          cny_exchange_rate: null,
+          input_price: 2.5e-6,
+          output_price: 15e-6,
+          cache_write_price: null,
+          cache_read_price: 0.25e-6,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+        {
+          platform: 'anthropic',
+          models: ['claude-sonnet-4-6'],
+          source_model: 'claude-sonnet-4-6',
+          matched_provider: 'anthropic',
+          billing_mode: 'token',
+          pricing_currency: 'USD',
+          cny_exchange_rate: null,
+          input_price: 3e-6,
+          output_price: 15e-6,
+          cache_write_price: null,
+          cache_read_price: null,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+        {
+          platform: 'deepseek',
+          models: ['deepseek-v4-pro'],
+          source_model: 'deepseek-v4-pro',
+          matched_provider: 'deepseek',
+          billing_mode: 'token',
+          pricing_currency: 'CNY',
+          cny_exchange_rate: null,
+          input_price: 4.5e-6,
+          output_price: 13.5e-6,
+          cache_write_price: null,
+          cache_read_price: null,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: null,
+        },
+      ],
+    })
+    const compositeGroups: ChannelGroupOption[] = [
+      { id: 33, name: 'Composite Pool', platform: 'composite', rate_multiplier: 1, account_count: 5 },
+    ]
+    const adapter = createAdapter({ updateChannel, getDomesticPricingBatch, allowCompositeGroups: true })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [33],
+        model_pricing: [],
+      }),
+      groups: compositeGroups,
+      adapter,
+    })
+    await flushPromises()
+
+    // Composite group hydrates platform sections in platformOrder: ['anthropic', 'openai', ...]
+    // Index 1 corresponds to the 'openai' platform tab's batch fill button.
+    const fillButtons = wrapper.findAll('[data-testid="fill-domestic-cny-pricing-btn"]')
+    expect(fillButtons.length).toBeGreaterThanOrEqual(2)
+    await fillButtons[1].trigger('click')
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.model_pricing).toHaveLength(1)
+    expect(payload.model_pricing?.[0]).toMatchObject({
+      platform: 'openai',
+      models: ['gpt-6.3-astra'],
+      pricing_currency: 'USD',
+      cny_exchange_rate: null,
+    })
+    wrapper.unmount()
+  })
+
+  it('defaults auto_sync_group_models_pricing to false and round-trips on main and subsite channels without clobbering other features_config keys', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+
+    // 1. Main site: defaults false, toggles ON, preserves existing features_config keys
+    const mainAdapter = createAdapter({ updateChannel, allowPlatformFeatureToggles: true })
+    const { wrapper: mainWrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        features_config: { custom_flag: 'keep-me' },
+      }),
+      adapter: mainAdapter,
+    })
+    await flushPromises()
+
+    const mainToggle = mainWrapper.get('[data-testid="channel-auto-sync-group-models-pricing-toggle"]')
+    expect(mainToggle.attributes('aria-checked')).toBe('false')
+
+    await mainWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    let payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.features_config?.auto_sync_group_models_pricing).toBe(false)
+    expect(payload.features_config?.custom_flag).toBe('keep-me')
+
+    await mainToggle.trigger('click')
+    await flushPromises()
+    expect(mainToggle.attributes('aria-checked')).toBe('true')
+
+    await mainWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    payload = updateChannel.mock.calls[1][1] as UpdateChannelRequest
+    expect(payload.features_config?.auto_sync_group_models_pricing).toBe(true)
+    expect(payload.features_config?.custom_flag).toBe('keep-me')
+    mainWrapper.unmount()
+
+    // 2. Subsite self-operated (allowPlatformFeatureToggles: false): handles null features_config and toggles ON/OFF
+    updateChannel.mockClear()
+    const subsiteAdapter = createAdapter({
+      updateChannel,
+      allowCompositeGroups: false,
+      allowPlatformFeatureToggles: false,
+    })
+    const { wrapper: subsiteWrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        features_config: null,
+      }),
+      adapter: subsiteAdapter,
+    })
+    await flushPromises()
+
+    const subsiteToggle = subsiteWrapper.get('[data-testid="channel-auto-sync-group-models-pricing-toggle"]')
+    expect(subsiteToggle.attributes('aria-checked')).toBe('false')
+
+    await subsiteToggle.trigger('click')
+    await flushPromises()
+    expect(subsiteToggle.attributes('aria-checked')).toBe('true')
+
+    await subsiteWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.features_config).toEqual({ auto_sync_group_models_pricing: true })
+    expect('expose_response_model' in (payload.features_config ?? {})).toBe(false)
+
+    // Reopen hydrated with true, then toggle OFF -> explicitly persists false
+    await subsiteWrapper.setProps({
+      channel: makeChannel({
+        group_ids: [11],
+        features_config: { auto_sync_group_models_pricing: true },
+      }),
+    })
+    await flushPromises()
+    expect(subsiteWrapper.get('[data-testid="channel-auto-sync-group-models-pricing-toggle"]').attributes('aria-checked')).toBe('true')
+
+    await subsiteWrapper.get('[data-testid="channel-auto-sync-group-models-pricing-toggle"]').trigger('click')
+    await flushPromises()
+    await subsiteWrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    payload = updateChannel.mock.calls[1][1] as UpdateChannelRequest
+    expect(payload.features_config).toEqual({ auto_sync_group_models_pricing: false })
+    subsiteWrapper.unmount()
+  })
 })

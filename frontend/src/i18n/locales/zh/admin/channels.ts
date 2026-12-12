@@ -297,12 +297,14 @@ export default {
         syncUpstreamTimePricingSuccess: '已同步 {count} 条峰谷定价规则（保存后生效）',
         syncUpstreamTimePricingSuccessWithHost: '已从 {host} 同步 {count} 条峰谷定价规则（保存后生效）',
         syncUpstreamTimePricingError: '同步上游峰谷定价失败',
-        fillDomesticOfficialPricing: '按官方人民币补齐国产模型',
+        autoSyncGroupModelsPricing: '自动同步分组新模型定价',
+        autoSyncGroupModelsPricingHint: '开启后，当关联分组内任意活跃上游账号自动同步发现新模型时，将按精确官方价（国产 CNY / 非国产 USD）自动追加未配置的模型定价；绝不覆盖已有手工或通配符规则，未知模型自动跳过。',
+        fillDomesticOfficialPricing: '按分组模型补齐官方价',
         fillingDomesticOfficialPricing: '补齐中...',
-        fillDomesticPricingNeedGroup: '请先选择至少一个关联分组后再补齐国产模型定价',
-        fillDomesticPricingEmpty: '所选关联分组下暂无可补齐的国产候选模型',
+        fillDomesticPricingNeedGroup: '请先选择至少一个关联分组后再补齐官方模型定价',
+        fillDomesticPricingEmpty: '所选关联分组下暂无可补齐的官方价候选模型',
         fillDomesticPricingSummary: '已补齐 {added} 个、跳过已有 {skipped} 个、未匹配 {unmatched} 个（请核对后手动保存）',
-        fillDomesticPricingError: '获取国产模型官方人民币定价失败'
+        fillDomesticPricingError: '获取分组模型官方定价失败'
       }
     },
 

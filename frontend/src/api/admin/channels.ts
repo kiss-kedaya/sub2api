@@ -97,7 +97,7 @@ export interface Channel {
   status: ChannelStatus
   billing_model_source: BillingModelSource
   restrict_models: boolean
-  features_config?: Record<string, unknown>
+  features_config?: Record<string, unknown> | null
   group_ids: number[]
   model_pricing: ChannelModelPricing[]
   model_mapping: Record<string, Record<string, string>> // platform → {src→dst}
@@ -313,7 +313,8 @@ export interface DomesticPricingBatchResult {
 }
 
 /**
- * Resolve official CNY pricing drafts for domestic models belonging to selected groups (read-only)
+ * Resolve official pricing drafts (CNY for domestic models, exact USD for non-domestic models)
+ * belonging to selected groups (read-only)
  */
 export async function getDomesticPricingBatch(
   req: DomesticPricingBatchRequest
