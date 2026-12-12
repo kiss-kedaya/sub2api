@@ -100,11 +100,9 @@ describe('channel-monitor-v2 design system structure', () => {
     expect(src).toMatch(/max-h-\[min\(40vh/)
   })
 
-  it('admin ChannelMonitorView keeps its two modes under the shared page header', () => {
+  it('admin ChannelMonitorView renders MonitorSettingsPanel under the shared page header', () => {
     const src = read('views/admin/ChannelMonitorView.vue')
     expect(src).toContain('<AdminPageHeader')
-    expect(src).toContain('<UButton')
-    expect(src).toContain(':aria-pressed=')
     expect(src).toContain('MonitorSettingsPanel')
   })
 
