@@ -23,7 +23,7 @@ type AnthropicToResponsesOptions struct {
 }
 
 func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToResponsesOptions) (*ResponsesRequest, error) {
-	if err := openai.ValidateGPT61SolReasoningEffort(req.Model, anthropicReasoningEffort(req)); err != nil {
+	if err := openai.ValidateGPT61ReasoningEffort(req.Model, anthropicReasoningEffort(req)); err != nil {
 		return nil, err
 	}
 	var input []ResponsesInputItem
@@ -80,11 +80,12 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, opts *AnthropicToRes
 	// 其余情况只看 output_config.effort，默认 medium。
 	// Anthropic levels map 1:1 to OpenAI: low->low, medium->medium, high->high, max->xhigh.
 	effort := anthropicReasoningEffort(req)
-	if (openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) && req.OutputConfig != nil && req.OutputConfig.Effort == "max" && effort != "none" {
-		effort = "max"
+	mappedEffort := mapAnthropicEffortToResponses(effort)
+	if (openai.GPT63ModelID(req.Model) != "" || openai.GPT62ModelID(req.Model) != "") && req.OutputConfig != nil && req.OutputConfig.Effort == "max" && effort != "none" {
+		mappedEffort = "max"
 	}
 	out.Reasoning = &ResponsesReasoning{
-		Effort: mapAnthropicEffortToResponses(effort),
+		Effort: mappedEffort,
 	}
 	if opts != nil && opts.PreserveThinkingContent && effort == "max" {
 		// DeepSeek max is not OpenAI xhigh (which DeepSeek maps to high).
@@ -591,7 +592,12 @@ func boolPtr(v bool) *bool {
 // "Unsupported parameter: temperature" if these fields are present.
 func isReasoningModel(model string) bool {
 	major, ok := openAIModelGeneration(model)
-	return ok && major >= 5
+	return (ok && major >= 5) ||
+		openai.IsGPT6SolOrLunaModelSpelling(model) ||
+		openai.IsGPT61SolModelSpelling(model) ||
+		openai.IsGPT61TerraModelSpelling(model) ||
+		openai.GPT62ModelID(model) != "" ||
+		openai.GPT63ModelID(model) != ""
 }
 
 // openAIModelGeneration 从 "gpt-N[.M][-suffix]" 里取代数 N。

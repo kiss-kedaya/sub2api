@@ -387,6 +387,19 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 
 	switch {
 	// ---- DeepSeek ----
+	case strings.HasPrefix(m, "deepseek-v4.1-flash") ||
+		strings.Contains(m, "deepseek-v4-pro-0813") ||
+		strings.Contains(m, "deepseek-v4-flash-0731") ||
+		strings.Contains(m, "deepseek-v4-flash-vision"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "deepseek",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(2.0e-6),  // ¥2.0 / MTok
+			OutputPrice:         domesticFloatPtr(8.0e-6),  // ¥8.0 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.04e-6), // ¥0.04 / MTok
+			OfficialTimePricing: officialDeepSeekTimePricing(),
+		}, true
 	case strings.Contains(m, "deepseek-v4-pro"):
 		return &DomesticOfficialPricingSpec{
 			Vendor:              "deepseek",
@@ -462,14 +475,47 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 				{TierLabel: "2K", PerRequestPrice: domesticFloatPtr(0.12), SortOrder: 1},
 			},
 		}, true
+	case strings.HasPrefix(m, "glm-5.3-flashx"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "zhipu",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(2.0e-6), // ¥2.0 / MTok
+			OutputPrice:         domesticFloatPtr(7.0e-6), // ¥7.0 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.5e-6), // ¥0.5 / MTok
+			OfficialTimePricing: officialZhipuTimePricing(),
+		}, true
+	case strings.HasPrefix(m, "glm-5.3-flash"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "zhipu",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(0.8e-6),  // ¥0.8 / MTok
+			OutputPrice:         domesticFloatPtr(2.8e-6),  // ¥2.8 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.23e-6), // ¥0.23 / MTok
+			OfficialTimePricing: officialZhipuTimePricing(),
+		}, true
+	case strings.HasPrefix(m, "glm-5.1") ||
+		strings.HasPrefix(m, "glm-5.2") ||
+		strings.HasPrefix(m, "glm-5.3") ||
+		strings.HasPrefix(m, "glm-5.4"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "zhipu",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(8.0e-6),  // ¥8.0 / MTok
+			OutputPrice:         domesticFloatPtr(28.0e-6), // ¥28.0 / MTok
+			CacheReadPrice:      domesticFloatPtr(2.0e-6),  // ¥2.0 / MTok
+			OfficialTimePricing: officialZhipuTimePricing(),
+		}, true
 	case strings.HasPrefix(m, "glm-5"):
 		return &DomesticOfficialPricingSpec{
 			Vendor:              "zhipu",
 			BillingMode:         BillingModeToken,
 			Currency:            PricingCurrencyCNY,
-			InputPrice:          domesticFloatPtr(4.0e-6),  // ¥4 / MTok
-			OutputPrice:         domesticFloatPtr(16.0e-6), // ¥16 / MTok
-			CacheReadPrice:      domesticFloatPtr(0.8e-6),  // ¥0.8 / MTok
+			InputPrice:          domesticFloatPtr(4.0e-6),  // ¥4.0 / MTok
+			OutputPrice:         domesticFloatPtr(18.0e-6), // ¥18.0 / MTok
+			CacheReadPrice:      domesticFloatPtr(1.0e-6),  // ¥1.0 / MTok
 			OfficialTimePricing: officialZhipuTimePricing(),
 		}, true
 	case strings.Contains(m, "glm-4-flash") || strings.Contains(m, "glm-4.5-air") || strings.Contains(m, "glm-4-air"):
@@ -494,14 +540,51 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 		}, true
 
 	// ---- Kimi / Moonshot (月之暗面) ----
+	// Note: k3.1-pro* is USD-priced and intentionally omitted from the CNY catalog.
+	case strings.HasPrefix(m, "kimi-k3"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "kimi",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(20.0e-6),  // ¥20.0 / MTok
+			OutputPrice:    domesticFloatPtr(100.0e-6), // ¥100.0 / MTok
+			CacheReadPrice: domesticFloatPtr(2.0e-6),   // ¥2.0 / MTok
+		}, true
+	case strings.HasPrefix(m, "kimi-k2.7-code"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "kimi",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(6.5e-6),  // ¥6.5 / MTok
+			OutputPrice:    domesticFloatPtr(27.0e-6), // ¥27.0 / MTok
+			CacheReadPrice: domesticFloatPtr(1.3e-6),  // ¥1.3 / MTok
+		}, true
+	case strings.HasPrefix(m, "kimi-k2.6") || strings.HasPrefix(m, "kimi-for-coding"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "kimi",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(6.5e-6),  // ¥6.5 / MTok
+			OutputPrice:    domesticFloatPtr(27.0e-6), // ¥27.0 / MTok
+			CacheReadPrice: domesticFloatPtr(1.1e-6),  // ¥1.1 / MTok
+		}, true
+	case strings.HasPrefix(m, "kimi-k2.5"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "kimi",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(4.0e-6),  // ¥4.0 / MTok
+			OutputPrice:    domesticFloatPtr(21.0e-6), // ¥21.0 / MTok
+			CacheReadPrice: domesticFloatPtr(0.7e-6),  // ¥0.7 / MTok
+		}, true
 	case strings.HasPrefix(m, "kimi-"):
 		return &DomesticOfficialPricingSpec{
 			Vendor:         "kimi",
 			BillingMode:    BillingModeToken,
 			Currency:       PricingCurrencyCNY,
-			InputPrice:     domesticFloatPtr(4.0e-6),  // ¥4 / MTok
-			OutputPrice:    domesticFloatPtr(16.0e-6), // ¥16 / MTok
-			CacheReadPrice: domesticFloatPtr(0.7e-6),  // ¥0.7 / MTok
+			InputPrice:     domesticFloatPtr(4.0e-6),  // ¥4.0 / MTok
+			OutputPrice:    domesticFloatPtr(16.0e-6), // ¥16.0 / MTok
+			CacheReadPrice: domesticFloatPtr(1.0e-6),  // ¥1.0 / MTok
 		}, true
 	case strings.HasPrefix(m, "moonshot-v1"):
 		return &DomesticOfficialPricingSpec{
@@ -536,7 +619,34 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 				},
 			},
 		}, true
+	case strings.HasPrefix(m, "minimax-m4"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "minimax",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(5.0e-6),  // ¥5.0 / MTok
+			OutputPrice:    domesticFloatPtr(20.0e-6), // ¥20.0 / MTok
+			CacheReadPrice: domesticFloatPtr(0.30e-6), // ¥0.30 / MTok
+		}, true
+	case strings.HasPrefix(m, "minimax-m3.1-flash"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "minimax",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(1.0e-6),  // ¥1.0 / MTok
+			OutputPrice:    domesticFloatPtr(4.0e-6),  // ¥4.0 / MTok
+			CacheReadPrice: domesticFloatPtr(0.10e-6), // ¥0.10 / MTok
+		}, true
 	case strings.HasPrefix(m, "minimax-m3"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "minimax",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(4.2e-6),  // ¥4.2 / MTok
+			OutputPrice:    domesticFloatPtr(16.8e-6), // ¥16.8 / MTok
+			CacheReadPrice: domesticFloatPtr(0.84e-6), // ¥0.84 / MTok
+		}, true
+	case strings.HasPrefix(m, "minimax-m2.7-highspeed"):
 		return &DomesticOfficialPricingSpec{
 			Vendor:         "minimax",
 			BillingMode:    BillingModeToken,

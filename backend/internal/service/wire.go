@@ -1483,10 +1483,12 @@ func ProvideChannelService(
 	accountRepo AccountRepository,
 	authCacheInvalidator APIKeyAuthCacheInvalidator,
 	pricingService *PricingService,
+	billingService *BillingService,
 	cachePubSub ChannelCachePubSub,
 ) *ChannelService {
 	svc := NewChannelService(repo, groupRepo, authCacheInvalidator, pricingService, cachePubSub)
 	svc.SetAccountRepository(accountRepo)
+	svc.SetBillingService(billingService)
 	return svc
 }
 

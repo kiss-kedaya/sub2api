@@ -236,7 +236,7 @@ func TestDomesticDefaultPricing_OptInIsolationAndOverrides(t *testing.T) {
 			DomesticOfficialPeakEnabled:   true,
 		}, PlatformZhipu)
 
-		tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000} // base ¥4 + ¥16 = ¥20
+		tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000} // base ¥4 + ¥18 = ¥22
 		night := time.Date(2026, 12, 7, 3, 0, 0, 0, shanghai)
 		afternoon := time.Date(2026, 12, 7, 15, 0, 0, 0, shanghai)
 
@@ -245,14 +245,14 @@ func TestDomesticDefaultPricing_OptInIsolationAndOverrides(t *testing.T) {
 			RateMultiplier: 1.0, PricingAt: night, Resolver: resolver,
 		})
 		require.NoError(t, err)
-		require.InDelta(t, 10.0, nightCost.TotalCost, 1e-9)
+		require.InDelta(t, 11.0, nightCost.TotalCost, 1e-9)
 
 		afternoonCost, err := bs.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: "glm-5", GroupID: &gid, Tokens: tokens,
 			RateMultiplier: 1.0, PricingAt: afternoon, Resolver: resolver,
 		})
 		require.NoError(t, err)
-		require.InDelta(t, 24.0, afternoonCost.TotalCost, 1e-9)
+		require.InDelta(t, 26.4, afternoonCost.TotalCost, 1e-9)
 	})
 }
 

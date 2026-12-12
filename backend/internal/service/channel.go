@@ -381,6 +381,11 @@ func (c *Channel) IsBedrockCCCompatEnabled(platform string) bool {
 // regular users see the final upstream response model in their usage records.
 const featureKeyExposeResponseModel = "expose_response_model"
 
+// featureKeyAutoSyncGroupModelsPricing is the opt-in Channel.FeaturesConfig key
+// that enables automatic pure-append pricing sync when active accounts in bound
+// groups discover new models. Defaults to false.
+const featureKeyAutoSyncGroupModelsPricing = "auto_sync_group_models_pricing"
+
 // IsResponseModelExposed 返回该渠道是否允许普通用户在使用记录中看到实际响应模型。
 // 默认关闭；仅暴露请求模型与最终响应模型，不暴露中间映射链。
 func (c *Channel) IsResponseModelExposed() bool {
@@ -389,6 +394,85 @@ func (c *Channel) IsResponseModelExposed() bool {
 	}
 	enabled, ok := c.FeaturesConfig[featureKeyExposeResponseModel].(bool)
 	return ok && enabled
+}
+
+// IsAutoSyncGroupModelsPricingEnabled reports whether new models discovered on
+// active accounts in bound groups should be automatically appended to channel
+// pricing. Defaults to false (opt-in).
+func (c *Channel) IsAutoSyncGroupModelsPricingEnabled() bool {
+	if c == nil || c.FeaturesConfig == nil {
+		return false
+	}
+	enabled, ok := c.FeaturesConfig[featureKeyAutoSyncGroupModelsPricing].(bool)
+	return ok && enabled
+}
+
+// SanitizeSubsiteFeaturesConfig projects ONLY the single subsite-permitted key
+// (auto_sync_group_models_pricing) for subsite channel reads and creation.
+// Main-site privileged keys (web_search_emulation, bedrock_cc_compat,
+// expose_response_model, etc.) are strictly stripped.
+func SanitizeSubsiteFeaturesConfig(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	enabled, ok := src[featureKeyAutoSyncGroupModelsPricing].(bool)
+	if !ok || !enabled {
+		return nil
+	}
+	return map[string]any{
+		featureKeyAutoSyncGroupModelsPricing: true,
+	}
+}
+
+// ExtractSubsiteFeaturesConfigPatch extracts a single-key whitelist patch from
+// an incoming subsite update payload, preserving explicit false so a subsite
+// owner can disable auto_sync_group_models_pricing while dropping all other keys.
+func ExtractSubsiteFeaturesConfigPatch(raw map[string]any) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	enabled, ok := raw[featureKeyAutoSyncGroupModelsPricing].(bool)
+	if !ok {
+		return map[string]any{}
+	}
+	return map[string]any{
+		featureKeyAutoSyncGroupModelsPricing: enabled,
+	}
+}
+
+// mergeSubsiteFeaturesConfig merges ONLY the whitelisted subsite key
+// (auto_sync_group_models_pricing) into existing features_config, guaranteeing
+// a subsite mutation can never write, overwrite, or erase main-site keys.
+func mergeSubsiteFeaturesConfig(existing, incoming map[string]any) map[string]any {
+	var out map[string]any
+	if len(existing) > 0 {
+		out = deepCopyFeaturesConfig(existing)
+	}
+	if incoming == nil {
+		return out
+	}
+	raw, exists := incoming[featureKeyAutoSyncGroupModelsPricing]
+	if !exists {
+		return out
+	}
+	enabled, ok := raw.(bool)
+	if !ok {
+		return out
+	}
+	if enabled {
+		if out == nil {
+			out = make(map[string]any, 1)
+		}
+		out[featureKeyAutoSyncGroupModelsPricing] = true
+		return out
+	}
+	if out != nil {
+		delete(out, featureKeyAutoSyncGroupModelsPricing)
+		if len(out) == 0 {
+			return nil
+		}
+	}
+	return out
 }
 
 // deepCopyFeaturesConfig creates a deep copy of FeaturesConfig to prevent cache pollution.
@@ -677,7 +761,7 @@ func (c *Channel) SupportedModels() []SupportedModel {
 		result = append(result, SupportedModel{
 			Name:     displayName,
 			Platform: platform,
-			Pricing:  pricing,
+			Pricing:  ConvertChannelPricingToBalanceUnits(pricing, c.DomesticCNYExchangeRate),
 		})
 	}
 

@@ -81,11 +81,29 @@ func TestGPT62OfficialMetadataAndInstructions(t *testing.T) {
 
 func TestGPT63AstraIdentity(t *testing.T) {
 	require.Contains(t, DefaultModelIDs(), "gpt-6.3-astra")
-	for _, id := range []string{"gpt-6.3-astra", "openai/gpt-6.3-astra-high", "GPT_6.3_ASTRA", "gpt-6.3-astra-openai-compact"} {
+	for _, id := range []string{"gpt-6.3-astra", "gpt-6.3-astra-2026-12-11", "openai/gpt-6.3-astra-2026-12-11", "openai/gpt-6.3-astra-max", "GPT_6.3_ASTRA", "gpt-6.3-astra-openai-compact"} {
+		require.Equal(t, "gpt-6.3-astra", GPT63ModelID(id), id)
 		require.True(t, IsGPT63AstraModelSpelling(id), id)
 		require.Empty(t, GPT62ModelID(id), id)
+		require.True(t, RequiresResponsesForToolCalls(id), id)
 	}
-	require.False(t, IsGPT63AstraModelSpelling("gpt-6.3"))
-	require.False(t, IsGPT63AstraModelSpelling("gpt-6.2-astra"))
-	require.Nil(t, CodexOfficialModelMetadata("gpt-6.3-astra"))
+	for _, id := range []string{"gpt-6.3", "gpt-6.3-foo", "gpt-6.3-astra-preview", "gpt-6.3-astra-ultra", "gpt-6.3-astra-persistent", "gpt-6.3-astra-2026", "gpt-6.2-astra"} {
+		require.Empty(t, GPT63ModelID(id), id)
+		require.False(t, IsGPT63AstraModelSpelling(id), id)
+	}
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		require.NoError(t, ValidateGPT61ReasoningEffort("gpt-6.3-astra", effort))
+		require.NoError(t, ValidateGPT61ReasoningEffort("gpt-6.3-astra-2026-12-11", effort))
+	}
+	for _, effort := range []string{"none", "minimal"} {
+		err := ValidateGPT61ReasoningEffort("gpt-6.3-astra", effort)
+		require.ErrorContains(t, err, "use low, medium, high, xhigh or max")
+		require.NotContains(t, err.Error(), "ultra")
+		require.NotContains(t, err.Error(), "persistent")
+		require.ErrorContains(t, ValidateGPT61ReasoningEffort("gpt-6.3-astra-2026-12-11", effort), "use low, medium, high, xhigh or max")
+	}
+	require.NotEmpty(t, CodexOfficialModelMetadata("gpt-6.3-astra"))
+	require.NotEmpty(t, CodexOfficialModelMetadata("gpt-6.3-astra-2026-12-11"))
+	require.Contains(t, CodexBaseInstructionsForModel("gpt-6.3-astra"), "based on GPT-6")
+	require.Equal(t, CodexBaseInstructionsForModel("gpt-6.3-astra"), CodexBaseInstructionsForModel("gpt-6.3-astra-2026-12-11"))
 }

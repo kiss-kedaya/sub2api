@@ -1683,6 +1683,92 @@ func (s *BillingService) HasIdentifiedTokenPricing(model string) bool {
 	return ok && pricing != nil
 }
 
+// hasPositiveExactModelPricing reports whether pricing carries at least one
+// positive token/image rate so auto-sync and batch official-pricing previews
+// never emit zero-cost placeholder rows.
+func hasPositiveExactModelPricing(p *ModelPricing) bool {
+	if p == nil {
+		return false
+	}
+	return p.InputPricePerToken > 0 ||
+		p.OutputPricePerToken > 0 ||
+		p.CacheCreationPricePerToken > 0 ||
+		p.CacheReadPricePerToken > 0 ||
+		p.ImageInputPricePerToken > 0 ||
+		p.ImageOutputPricePerToken > 0
+}
+
+func (s *BillingService) modelPricingFromLiteLLM(model string, litellmPricing *LiteLLMModelPricing) *ModelPricing {
+	price5m := litellmPricing.CacheCreationInputTokenCost
+	price1h := litellmPricing.CacheCreationInputTokenCostAbove1hr
+	enableBreakdown := price1h > 0 && price1h > price5m
+	return s.applyModelSpecificPricingPolicy(model, &ModelPricing{
+		priceOverrides:                     litellmPricing.priceOverrides,
+		InputPricePerToken:                 litellmPricing.InputCostPerToken,
+		InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
+		OutputPricePerToken:                litellmPricing.OutputCostPerToken,
+		OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
+		CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "" || openai.GPT63ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
+		CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
+		CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
+		CacheReadPricePerToken:             litellmPricing.CacheReadInputTokenCost,
+		CacheReadPricePerTokenPriority:     litellmPricing.CacheReadInputTokenCostPriority,
+		CacheCreation5mPrice:               price5m,
+		CacheCreation1hPrice:               price1h,
+		SupportsCacheBreakdown:             enableBreakdown,
+		LongContextInputThreshold:          litellmPricing.LongContextInputTokenThreshold,
+		// xAI 的长上下文阈值语义为"达到即进高档"（LiteLLM 同口径），其余提供商为严格大于。
+		LongContextThresholdInclusive: strings.EqualFold(litellmPricing.LiteLLMProvider, "xai"),
+		LongContextInputMultiplier:    litellmPricing.LongContextInputCostMultiplier,
+		LongContextOutputMultiplier:   litellmPricing.LongContextOutputCostMultiplier,
+		ImageInputPricePerToken:       litellmPricing.InputCostPerImageToken,
+		ImageCacheReadPricePerToken:   litellmPricing.CacheReadInputImageTokenCost,
+		ImageOutputPricePerToken:      litellmPricing.OutputCostPerImageToken,
+	})
+}
+
+// GetModelPricingExact resolves official USD pricing ONLY from exact/identified
+// pricing entries (PricingService.GetIdentifiedModelPricing or an exact key in
+// fallbackPrices), strictly rejecting fuzzy family substring guesses and empty/
+// zero-rate rows.
+func (s *BillingService) GetModelPricingExact(model string) (*ModelPricing, error) {
+	pricing, _, ok := s.getModelPricingExactWithProvider(model)
+	if !ok {
+		return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, strings.TrimSpace(model))
+	}
+	return pricing, nil
+}
+
+func (s *BillingService) getModelPricingExactWithProvider(model string) (*ModelPricing, string, bool) {
+	if s == nil {
+		return nil, "", false
+	}
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	if normalized == "" {
+		return nil, "", false
+	}
+	if s.pricingService != nil {
+		if litellmPricing := s.pricingService.GetIdentifiedModelPricing(normalized); litellmPricing != nil && !litellmPricing.TokenPricingAbsent {
+			resolved := s.modelPricingFromLiteLLM(normalized, litellmPricing)
+			if hasPositiveExactModelPricing(resolved) {
+				provider := strings.ToLower(strings.TrimSpace(litellmPricing.LiteLLMProvider))
+				if provider == "" {
+					provider = "official_usd"
+				}
+				return resolved, provider, true
+			}
+		}
+	}
+	if exactFallback, ok := s.fallbackPrices[normalized]; ok && exactFallback != nil {
+		cloned := *exactFallback
+		resolved := s.applyModelSpecificPricingPolicy(normalized, &cloned)
+		if hasPositiveExactModelPricing(resolved) {
+			return resolved, "official_usd", true
+		}
+	}
+	return nil, "", false
+}
+
 // GetModelPricing 获取模型价格配置
 func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 	// 标准化模型名称（转小写）
@@ -1712,7 +1798,7 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
 				OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
-				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model)) && litellmPricing.CacheCreationInputTokenCostExplicit,
+				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "" || openai.GPT63ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
 				CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
 				CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
 				CacheReadPricePerToken:             litellmPricing.CacheReadInputTokenCost,
@@ -2311,7 +2397,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	normalized := normalizeKnownOpenAICodexModel(model)
 	// GPT-6.2 的型号归一化由 normalizeKnownOpenAICodexModel 统一处理；这里再取一次
 	// 基础 id，供 Fast 倍率与 Ultra Fast 判定使用（对 effort/compact 变体也成立）。
-	isGPT63Astra := openai.IsGPT63AstraModelSpelling(model)
+	isGPT63Astra := openai.GPT63ModelID(model) != ""
 	gpt62Base := openai.GPT62ModelID(model)
 	if isGPT63Astra {
 		normalized = "gpt-6.3-astra"

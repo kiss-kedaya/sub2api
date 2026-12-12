@@ -44,7 +44,7 @@ func (h *SubsiteAdminHandler) ListSelfOperatedChannels(c *gin.Context) {
 
 	out := make([]*admin.ChannelResponse, 0, len(channels))
 	for i := range channels {
-		out = append(out, admin.ChannelToResponse(&channels[i]))
+		out = append(out, subsiteChannelToResponse(&channels[i]))
 	}
 	var total int64
 	if pag != nil {
@@ -72,7 +72,7 @@ func (h *SubsiteAdminHandler) GetSelfOperatedChannel(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, admin.ChannelToResponse(ch))
+	response.Success(c, subsiteChannelToResponse(ch))
 }
 
 // CreateSelfOperatedChannel POST /api/v1/subsite-admin/self-operated/channels
@@ -114,7 +114,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedChannel(c *gin.Context) {
 		BillingModelSource:            req.BillingModelSource,
 		RestrictModels:                req.RestrictModels,
 		Features:                      service.SanitizeSubsitePlainText(req.Features, 500),
-		FeaturesConfig:                nil,
+		FeaturesConfig:                service.SanitizeSubsiteFeaturesConfig(req.FeaturesConfig),
 		ApplyPricingToAccountStats:    req.ApplyPricingToAccountStats,
 		AccountStatsPricingRules:      statsRules,
 		DomesticDefaultPricingEnabled: req.DomesticDefaultPricingEnabled,
@@ -129,7 +129,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedChannel(c *gin.Context) {
 		"name":      ch.Name,
 		"group_ids": ch.GroupIDs,
 	}, ip.GetClientIP(c))
-	response.Success(c, admin.ChannelToResponse(ch))
+	response.Success(c, subsiteChannelToResponse(ch))
 }
 
 // UpdateSelfOperatedChannel PUT /api/v1/subsite-admin/self-operated/channels/:id
@@ -159,7 +159,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedChannel(c *gin.Context) {
 		ModelMapping:                  req.ModelMapping,
 		BillingModelSource:            req.BillingModelSource,
 		RestrictModels:                req.RestrictModels,
-		FeaturesConfig:                nil,
+		FeaturesConfig:                service.ExtractSubsiteFeaturesConfigPatch(req.FeaturesConfig),
 		ApplyPricingToAccountStats:    req.ApplyPricingToAccountStats,
 		DomesticDefaultPricingEnabled: req.DomesticDefaultPricingEnabled,
 		DomesticCNYExchangeRate:       req.DomesticCNYExchangeRate.Value,
@@ -196,7 +196,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedChannel(c *gin.Context) {
 		"status":    ch.Status,
 		"group_ids": ch.GroupIDs,
 	}, ip.GetClientIP(c))
-	response.Success(c, admin.ChannelToResponse(ch))
+	response.Success(c, subsiteChannelToResponse(ch))
 }
 
 // DeleteSelfOperatedChannel DELETE /api/v1/subsite-admin/self-operated/channels/:id
@@ -251,7 +251,7 @@ func (h *SubsiteAdminHandler) DuplicateSelfOperatedChannel(c *gin.Context) {
 		"new_id":    dup.ID,
 		"name":      dup.Name,
 	}, ip.GetClientIP(c))
-	response.Success(c, admin.ChannelToResponse(dup))
+	response.Success(c, subsiteChannelToResponse(dup))
 }
 
 // BatchSelfOperatedChannels POST /api/v1/subsite-admin/self-operated/channels/batch
@@ -325,6 +325,14 @@ func (h *SubsiteAdminHandler) DomesticPricingBatchSelfOperatedChannel(c *gin.Con
 	}
 	subID := subsite.ID
 	admin.RespondChannelDomesticPricingBatch(c, h.channelSvc, &subID)
+}
+
+func subsiteChannelToResponse(ch *service.Channel) *admin.ChannelResponse {
+	resp := admin.ChannelToResponse(ch)
+	if resp != nil {
+		resp.FeaturesConfig = service.SanitizeSubsiteFeaturesConfig(ch.FeaturesConfig)
+	}
+	return resp
 }
 
 func parseSubsiteChannelStatsRules(c *gin.Context, reqs []admin.AccountStatsPricingRuleRequest) ([]service.AccountStatsPricingRule, bool) {
