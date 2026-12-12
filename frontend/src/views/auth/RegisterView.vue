@@ -74,11 +74,22 @@
               required
               autocomplete="username"
               :disabled="registrationFieldsDisabled"
+              :aria-invalid="Boolean(errors.email) || undefined"
               class="input"
               :class="{ 'input-error': errors.email }"
               :placeholder="t('auth.emailPlaceholder')"
+              @input="errors.email = ''"
             />
           </div>
+          <p
+            v-if="errors.email"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="register-email-error"
+          >
+            <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+            <span>{{ errors.email }}</span>
+          </p>
         </div>
 
         <!-- Password Input -->
@@ -95,9 +106,11 @@
               required
               autocomplete="new-password"
               :disabled="registrationFieldsDisabled"
+              :aria-invalid="Boolean(errors.password) || undefined"
               class="input pr-10"
               :class="{ 'input-error': errors.password }"
               :placeholder="t('auth.createPasswordPlaceholder')"
+              @input="errors.password = ''"
             />
             <button
               type="button"
@@ -111,7 +124,16 @@
               <Icon v-else name="eye" size="md" />
             </button>
           </div>
-          <p class="input-hint">
+          <p
+            v-if="errors.password"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="register-password-error"
+          >
+            <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+            <span>{{ errors.password }}</span>
+          </p>
+          <p v-else class="input-hint">
             {{ t('auth.passwordHint') }}
           </p>
         </div>
@@ -159,6 +181,15 @@
               </span>
             </div>
           </transition>
+          <p
+            v-if="errors.invitation_code || (invitationValidation.invalid && invitationValidation.message)"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="register-invitation-error"
+          >
+            <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+            <span>{{ errors.invitation_code || invitationValidation.message }}</span>
+          </p>
         </div>
 
         <!-- Affiliate Invitation Code Input (Optional) -->
@@ -222,6 +253,15 @@
               </span>
             </div>
           </transition>
+          <p
+            v-if="promoValidation.invalid && promoValidation.message"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="register-promo-error"
+          >
+            <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+            <span>{{ promoValidation.message }}</span>
+          </p>
         </div>
 
         </div>
@@ -253,6 +293,15 @@
             @expire="onTurnstileExpire"
             @error="onTurnstileError"
           />
+          <p
+            v-if="errors.turnstile"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="register-turnstile-error"
+          >
+            <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+            <span>{{ errors.turnstile }}</span>
+          </p>
         </div>
 
         <!-- Agreement confirmation: sentence + document links + checkbox.

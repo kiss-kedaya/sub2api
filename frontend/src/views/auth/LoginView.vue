@@ -47,11 +47,22 @@
                 autocomplete="username"
                 :disabled="inputsLocked"
                 :readonly="isLoading || passkeyLoading"
+                :aria-invalid="Boolean(errors.email) || undefined"
                 class="input"
                 :class="{ 'input-error': errors.email }"
                 :placeholder="t('auth.emailPlaceholder')"
+                @input="errors.email = ''"
               />
             </div>
+            <p
+              v-if="errors.email"
+              role="alert"
+              class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+              data-testid="login-email-error"
+            >
+              <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+              <span>{{ errors.email }}</span>
+            </p>
           </div>
 
           <!-- Password Input -->
@@ -70,9 +81,11 @@
                 autocomplete="current-password"
                 :disabled="inputsLocked"
                 :readonly="isLoading || passkeyLoading"
+                :aria-invalid="Boolean(errors.password) || undefined"
                 class="input pr-10"
                 :class="{ 'input-error': errors.password }"
                 :placeholder="t('auth.passwordPlaceholder')"
+                @input="errors.password = ''"
               />
               <button
                 type="button"
@@ -86,12 +99,21 @@
                 <Icon v-else name="eye" size="md" />
               </button>
             </div>
-            <div class="mt-1 flex items-center justify-between">
-              <span></span>
+            <div class="mt-1.5 flex items-start justify-between gap-2">
+              <p
+                v-if="errors.password"
+                role="alert"
+                class="flex items-center gap-1.5 text-xs text-error"
+                data-testid="login-password-error"
+              >
+                <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+                <span>{{ errors.password }}</span>
+              </p>
+              <span v-else></span>
               <router-link
                 v-if="passwordResetEnabled && !backendModeEnabled"
                 to="/forgot-password"
-                class="rounded-sm text-sm font-medium text-primary transition-colors hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                class="shrink-0 rounded-sm text-sm font-medium text-primary transition-colors hover:text-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 {{ t('auth.forgotPassword') }}
               </router-link>
@@ -115,6 +137,15 @@
               @expire="onTurnstileExpire"
               @error="onTurnstileError"
             />
+            <p
+              v-if="errors.turnstile"
+              role="alert"
+              class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+              data-testid="login-turnstile-error"
+            >
+              <Icon name="exclamationCircle" size="xs" class="shrink-0" />
+              <span>{{ errors.turnstile }}</span>
+            </p>
           </div>
 
           <!-- Submit Button -->
@@ -945,6 +976,13 @@ function activeSubsiteBroker(): SubsiteOAuthBrokerContext | undefined {
 }
 
 async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
+  if (agreementGateActive.value) {
+    appStore.showWarning(t('legal.loginAgreementPrompt.loginRequiredWarning'))
+    if (loginAgreementMode.value !== 'checkbox') {
+      showAgreementModal.value = true
+    }
+    return
+  }
   if (authActionDisabled.value) return
   const broker = activeSubsiteBroker()
 

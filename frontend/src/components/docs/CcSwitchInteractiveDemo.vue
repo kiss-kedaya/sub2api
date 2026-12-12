@@ -225,6 +225,7 @@ import {
   getAppDefaultModel,
   resolveDemoSiteName,
 } from './ccswitch/ccswitchDemoData'
+import { SVG_SITE_GATEWAY } from './ccswitch/ccswitchIcons'
 import CcSwitchAppsPane from './ccswitch/CcSwitchAppsPane.vue'
 import CcSwitchExtraPanes from './ccswitch/CcSwitchExtraPanes.vue'
 import CcSwitchLucideIcon from './ccswitch/CcSwitchLucideIcon.vue'
@@ -488,7 +489,8 @@ function openAddEditor() {
   editorDraft.value = {
     mode: 'add',
     appId,
-    name: resolvedSiteName.value,
+    isSiteProvider: false,
+    name: '',
     endpoint: getAppDefaultEndpoint(appId, props.origin),
     apiKey: props.maskedKeyPreview || 'demo-••••-8a9f',
     model: getAppDefaultModel(appId),
@@ -500,6 +502,7 @@ function openEditEditor(provider: CcsProviderItem) {
   editorDraft.value = {
     mode: 'edit',
     appId,
+    isSiteProvider: Boolean(provider.isSiteProvider),
     originalName: provider.name,
     name: provider.name,
     endpoint: provider.subtitle,
@@ -513,9 +516,12 @@ function saveEditorDraft() {
   if (!d) return
   const app = CC_SWITCH_APP_MAP[d.appId]
   if (!app) return
-  const cleanName = d.name.trim() || resolvedSiteName.value
-  const isSite = d.mode === 'add' || cleanName === resolvedSiteName.value
-  if (isSite) {
+  const currentSiteName = customSiteProviders.value[d.appId]?.name ?? resolvedSiteName.value
+  const isSiteEdit =
+    d.mode === 'edit' && (Boolean(d.isSiteProvider) || d.originalName === currentSiteName)
+  const cleanName = d.name.trim() || (isSiteEdit ? resolvedSiteName.value : '')
+  if (!cleanName) return
+  if (isSiteEdit) {
     customSiteProviders.value = {
       ...customSiteProviders.value,
       [d.appId]: createSiteProvider(
@@ -529,19 +535,41 @@ function saveEditorDraft() {
     }
   } else {
     const existing = customEditedProviders.value[d.appId] ?? [...app.providers]
-    customEditedProviders.value = {
-      ...customEditedProviders.value,
-      [d.appId]: existing.map((p) =>
-        p.name === d.originalName
-          ? {
-              ...p,
-              name: cleanName,
-              subtitle: d.endpoint.trim(),
-              modelBadge: d.model.trim() || p.modelBadge,
-              maskedKeyPreview: d.apiKey.trim() || p.maskedKeyPreview,
-            }
-          : p,
-      ),
+    if (d.mode === 'add') {
+      const nextItem: CcsProviderItem = {
+        id: `custom-${d.appId}-${Date.now()}-${existing.length}`,
+        iconSvg: SVG_SITE_GATEWAY,
+        iconBg: 'bg-slate-500/15',
+        iconColor: 'currentColor',
+        name: cleanName,
+        subtitle: d.endpoint.trim(),
+        modelBadge: d.model.trim() || getAppDefaultModel(d.appId),
+        maskedKeyPreview: d.apiKey.trim() || props.maskedKeyPreview || 'demo-••••-8a9f',
+      }
+      const duplicateIdx = existing.findIndex((p) => p.name === cleanName)
+      const nextList =
+        duplicateIdx >= 0
+          ? existing.map((p, idx) => (idx === duplicateIdx ? { ...p, ...nextItem, id: p.id } : p))
+          : [...existing, nextItem]
+      customEditedProviders.value = {
+        ...customEditedProviders.value,
+        [d.appId]: nextList,
+      }
+    } else {
+      customEditedProviders.value = {
+        ...customEditedProviders.value,
+        [d.appId]: existing.map((p) =>
+          p.name === d.originalName
+            ? {
+                ...p,
+                name: cleanName,
+                subtitle: d.endpoint.trim(),
+                modelBadge: d.model.trim() || p.modelBadge,
+                maskedKeyPreview: d.apiKey.trim() || p.maskedKeyPreview,
+              }
+            : p,
+        ),
+      }
     }
   }
   showToast({ text: fmt(msg.value.window.editor.savedToast, { name: cleanName }) })

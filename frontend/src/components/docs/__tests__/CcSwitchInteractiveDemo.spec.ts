@@ -147,4 +147,32 @@ describe('CcSwitchInteractiveDemo (1:1 ccswitch.io workbench)', () => {
     expect(wrapper.text().toLowerCase()).not.toContain('kedaya')
     wrapper.unmount()
   })
+
+  it('adds a custom provider without overwriting the built-in site provider', async () => {
+    const wrapper = mount(CcSwitchInteractiveDemo, {
+      props: {
+        origin: 'https://gateway.example.test',
+        siteName: 'kedaya.ai',
+        activeStep: 3,
+      },
+    })
+
+    expect(wrapper.text()).toContain('kedaya.ai')
+    await wrapper.get('[data-testid="demo-add-provider-btn"]').trigger('click')
+    await flushPromises()
+
+    const form = wrapper.get('form')
+    const inputs = form.findAll('input')
+    await inputs[0].setValue('Custom Relay')
+    await inputs[1].setValue('https://custom.relay.test')
+    await inputs[3].setValue('claude-sonnet-5-5')
+    await form.trigger('submit')
+    await flushPromises()
+
+    const paneText = wrapper.get('[data-testid="ccs-demo-provider-pane"]').text()
+    expect(paneText).toContain('kedaya.ai')
+    expect(paneText).toContain('Custom Relay')
+    expect(paneText).toContain('https://custom.relay.test')
+    wrapper.unmount()
+  })
 })

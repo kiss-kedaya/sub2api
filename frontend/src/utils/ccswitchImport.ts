@@ -10,10 +10,13 @@ import {
   stripControlChars,
 } from '@/utils/magpieImport'
 
-export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-5.6-sol'
-export const GROK_CC_SWITCH_MODEL = 'grok-4.6'
-export const CLAUDE_CC_SWITCH_MODEL = 'claude-sonnet-4-6'
+export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.2-sol'
+export const GROK_CC_SWITCH_MODEL = 'grok-4.7'
+export const CLAUDE_CC_SWITCH_MODEL = 'claude-sonnet-5-5'
 export const GEMINI_CC_SWITCH_MODEL = 'gemini-4-neon'
+export const MINIMAX_CC_SWITCH_MODEL = 'MiniMax-M4'
+export const KIMI_CC_SWITCH_MODEL = 'kimi-k3.1-pro'
+export const DEEPSEEK_CC_SWITCH_MODEL = 'deepseek-v4.1-flash'
 
 export type CcSwitchClientType = 'claude' | 'gemini'
 
@@ -178,6 +181,12 @@ export function defaultCcSwitchApp(
       return 'gemini'
     case 'grok':
       return 'grokbuild'
+    case 'kimi':
+      return 'kimi'
+    case 'deepseek':
+      return 'dsh'
+    case 'minimax':
+      return 'mcode'
     default:
       return 'claude'
   }
@@ -189,18 +198,19 @@ export function defaultCcSwitchModel(app: CcSwitchApp): string {
     case 'claude-desktop':
       return CLAUDE_CC_SWITCH_MODEL
     case 'codex':
+    case 'omp':
       return OPENAI_CC_SWITCH_CODEX_MODEL
     case 'gemini':
+    case 'agy':
       return GEMINI_CC_SWITCH_MODEL
     case 'grokbuild':
       return GROK_CC_SWITCH_MODEL
-    case 'agy':
-      return GEMINI_CC_SWITCH_MODEL
     case 'mcode':
+      return MINIMAX_CC_SWITCH_MODEL
     case 'kimi':
+      return KIMI_CC_SWITCH_MODEL
     case 'dsh':
-    case 'omp':
-      return OPENAI_CC_SWITCH_CODEX_MODEL
+      return DEEPSEEK_CC_SWITCH_MODEL
     default:
       return CLAUDE_CC_SWITCH_MODEL
   }

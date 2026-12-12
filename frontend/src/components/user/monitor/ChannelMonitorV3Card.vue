@@ -70,7 +70,7 @@ import ChannelMonitorV3QualityHistory from './ChannelMonitorV3QualityHistory.vue
 
 const props = withDefaults(defineProps<{
   row: MonitorMatrixRow
-  countdownSeconds: number
+  countdownSeconds?: number
   timelineLength: number
   anchorBucketStart?: string
   bucketSeconds?: number

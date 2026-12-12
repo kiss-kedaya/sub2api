@@ -2291,14 +2291,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import AgentMobileProtocolMatrix from '@/components/docs/AgentMobileProtocolMatrix.vue'
-import CcSwitchInteractiveDemo from '@/components/docs/CcSwitchInteractiveDemo.vue'
 import DocsApiKeyBar from '@/components/docs/DocsApiKeyBar.vue'
+
+const CcSwitchInteractiveDemo = defineAsyncComponent(
+  () => import('@/components/docs/CcSwitchInteractiveDemo.vue'),
+)
 import { useClipboard } from '@/composables/useClipboard'
 import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'

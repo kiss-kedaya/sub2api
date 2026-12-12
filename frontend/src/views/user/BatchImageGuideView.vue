@@ -1051,6 +1051,11 @@ const promptPopover = reactive({
   style: {} as Record<string, string>,
 })
 let modelRequestSeq = 0
+let batchJobsRequestSeq = 0
+let detailJobRequestSeq = 0
+let itemsRequestSeq = 0
+let previewHydrateSeq = 0
+let activeApiKeyDebounceTimer: ReturnType<typeof setTimeout> | null = null
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let previewCacheDBPromise: Promise<IDBDatabase | null> | null = null
 let previewCacheCleanupTimer: ReturnType<typeof setInterval> | null = null
@@ -1212,9 +1217,12 @@ const parsedItems = computed<BatchImageSubmitItem[]>(() => {
 })
 
 function referenceImageLimitForModel(model: string) {
-  const normalized = String(model || '').toLowerCase()
+  const normalized = String(model || '').trim().toLowerCase()
+  if (!normalized) return 0
   if (normalized.includes('pro-image')) return 14
   if (normalized.includes('flash-image')) return 3
+  if (normalized.includes('gemini-4') && normalized.includes('image')) return 14
+  if (normalized.includes('imagen')) return 4
   return 0
 }
 
@@ -1419,21 +1427,21 @@ async function loadApiKeys() {
 }
 
 async function loadAvailableModels() {
-  const key = selectedApiKey.value
   const requestID = ++modelRequestSeq
   modelLoadError.value = ''
   availableBatchImageModels.value = []
   form.model = ''
-  if (!key) return
-  if (!activeApiKey.value) {
-    // 没有明文时只提示，不发明文为空的请求。
+  if (!selectedApiKey.value) return
+  const key = withPlaintext(selectedApiKey.value, { silent: true })
+  if (!key) {
+    // 没有明文或明文与当前选择的 Key 不匹配时只提示，不发无效请求。
     modelLoadError.value = batchImageText('pasteKeyRequired')
     return
   }
 
   loadingModels.value = true
   try {
-    const result = await listBatchImageModels(activeApiKey.value)
+    const result = await listBatchImageModels(key.key)
     if (requestID !== modelRequestSeq) return
     const seen = new Set<string>()
     availableBatchImageModels.value = (result.data || [])
@@ -1735,11 +1743,16 @@ function copyPromptPopover() {
 }
 
 async function loadBatchJobs() {
-  const key = withPlaintext(filteredApiKeys.value[0] || selectedApiKey.value)
+  const requestID = ++batchJobsRequestSeq
+  const candidateKey = filters.apiKeyId
+    ? filteredApiKeys.value[0]
+    : (matchedManualApiKey.value || filteredApiKeys.value[0] || selectedApiKey.value)
+  const key = withPlaintext(candidateKey, { silent: true })
   if (!key) {
-    // 没粘贴明文时不发请求，页头提示已经说明原因。
+    // 没粘贴明文或所选 Key 与当前明文不匹配时不发请求，页头提示已经说明原因。
     batchJobs.value = []
     pagination.has_more = false
+    loadingJobs.value = false
     return
   }
   loadingJobs.value = true
@@ -1747,6 +1760,7 @@ async function loadBatchJobs() {
   try {
     const options = listOptions()
     const result = await listBatchImageJobs(key.key, options)
+    if (requestID !== batchJobsRequestSeq) return
     batchJobs.value = applyChildCounts((result.data || [])
       .map(job => toJobRow(job, key))
       .sort((a, b) => b.created_at - a.created_at)
@@ -1754,9 +1768,12 @@ async function loadBatchJobs() {
     pagination.has_more = Boolean(result.has_more)
     selectedJobIds.value = new Set([...selectedJobIds.value].filter(id => visibleBatchJobs.value.some(job => job.id === id)))
   } catch (error: any) {
+    if (requestID !== batchJobsRequestSeq) return
     appStore.showError(batchImageErrorMessage(error, batchImageText('loadJobsFailed')))
   } finally {
-    loadingJobs.value = false
+    if (requestID === batchJobsRequestSeq) {
+      loadingJobs.value = false
+    }
   }
 }
 
@@ -1813,11 +1830,16 @@ function resetCreateDraft() {
 }
 
 function closeDetail() {
+  stopPolling()
+  detailJobRequestSeq += 1
+  itemsRequestSeq += 1
   closePromptPopover()
   currentJob.value = null
   selectedBatchId.value = ''
   selectedBatchApiKeyId.value = 0
   items.value = []
+  loadingItems.value = false
+  refreshing.value = false
   clearItemPreviews()
 }
 
@@ -1825,22 +1847,69 @@ function closeDetail() {
 // 所以明文由用户手动粘贴，只存在页面内存（manualApiKey）里。
 type ApiKeyWithPlaintext = ApiKey & { key: string }
 
-const withPlaintext = (key: ApiKey | null | undefined): ApiKeyWithPlaintext | null => {
+function hasKeyFingerprint(key: ApiKey | null | undefined): boolean {
+  if (!key) return false
+  return Boolean((key.key_prefix || '').trim() || (key.key_masked || '').trim())
+}
+
+function matchesPlaintextApiKey(key: ApiKey, secret: string): boolean {
+  const trimmed = secret.trim()
+  if (!trimmed) return false
+  const prefix = (key.key_prefix || '').trim()
+  if (prefix && !trimmed.startsWith(prefix)) return false
+  const masked = (key.key_masked || '').trim()
+  if (masked) {
+    const starMatch = masked.match(/^([^*]*)\*+([^*]*)$/)
+    if (starMatch) {
+      const [, maskPrefix, maskSuffix] = starMatch
+      if (maskPrefix && !trimmed.startsWith(maskPrefix)) return false
+      if (maskSuffix && !trimmed.endsWith(maskSuffix)) return false
+    }
+  }
+  return true
+}
+
+const matchedManualApiKey = computed<ApiKey | null>(() => {
+  const secret = activeApiKey.value
+  if (!secret) return null
+  const fingerprinted = geminiApiKeys.value.filter(hasKeyFingerprint)
+  if (!fingerprinted.length) return null
+  return fingerprinted.find(key => matchesPlaintextApiKey(key, secret)) || null
+})
+
+const withPlaintext = (
+  key: ApiKey | null | undefined,
+  options: { silent?: boolean } = {},
+): ApiKeyWithPlaintext | null => {
   if (!key) return null
   const secret = activeApiKey.value
   if (!secret) {
-    appStore.showError(batchImageText('pasteKeyRequired'))
+    if (!options.silent) {
+      appStore.showError(batchImageText('pasteKeyRequired'))
+    }
+    return null
+  }
+  if (hasKeyFingerprint(key) && !matchesPlaintextApiKey(key, secret)) {
+    if (!options.silent) {
+      appStore.showError(batchImageText('pasteKeyRequired'))
+    }
+    return null
+  }
+  if (matchedManualApiKey.value && matchedManualApiKey.value.id !== key.id) {
+    if (!options.silent) {
+      appStore.showError(batchImageText('pasteKeyRequired'))
+    }
     return null
   }
   return { ...key, key: secret }
 }
 
-function keyForSelectedBatch(): ApiKeyWithPlaintext | null {
+function keyForSelectedBatch(silent = false): ApiKeyWithPlaintext | null {
   if (selectedBatchApiKeyId.value) {
     const key = geminiApiKeys.value.find(item => item.id === selectedBatchApiKeyId.value)
-    if (key) return withPlaintext(key)
+    if (key) return withPlaintext(key, { silent })
   }
-  return withPlaintext(selectedApiKey.value)
+  return withPlaintext(selectedApiKey.value, { silent })
 }
 
 function requireApiKey(): ApiKeyWithPlaintext | null {
@@ -1910,21 +1979,25 @@ async function submitJob() {
 }
 
 async function refreshSelected(silent = false) {
-  if (!selectedBatchId.value) return
-  const key = keyForSelectedBatch() || requireApiKey()
+  const batchId = selectedBatchId.value
+  if (!batchId) return
+  const key = keyForSelectedBatch(silent) || (silent ? null : requireApiKey())
   if (!key) return
+  const requestSeq = ++detailJobRequestSeq
   if (!silent) refreshing.value = true
   try {
-    const job = await getBatchImageJob(key.key, selectedBatchId.value)
+    const job = await getBatchImageJob(key.key, batchId)
+    if (requestSeq !== detailJobRequestSeq || selectedBatchId.value !== batchId) return
     currentJob.value = job
     upsertJob(job)
     if (TERMINAL_STATUSES.has(job.status)) stopPolling()
   } catch (error: any) {
+    if (requestSeq !== detailJobRequestSeq || selectedBatchId.value !== batchId) return
     if (!silent) {
       appStore.showError(batchImageErrorMessage(error, batchImageText('refreshFailed')))
     }
   } finally {
-    if (!silent) refreshing.value = false
+    if (!silent && requestSeq === detailJobRequestSeq) refreshing.value = false
   }
 }
 
@@ -1936,6 +2009,10 @@ async function refreshDetail() {
 }
 
 function selectJob(batchId: string) {
+  stopPolling()
+  detailJobRequestSeq += 1
+  itemsRequestSeq += 1
+  clearItemPreviews()
   const row = batchJobs.value.find(job => job.id === batchId)
   if (row?.api_key_id && geminiApiKeys.value.some(key => key.id === row.api_key_id)) {
     form.apiKeyId = row.api_key_id
@@ -2301,17 +2378,33 @@ async function getCachedPreviewBlob(cacheKey: string): Promise<Blob | null> {
   return record.blob
 }
 
-async function hydrateCachedItemPreviews(detailItems: BatchImageDetailItem[]) {
+async function hydrateCachedItemPreviews(
+  detailItems: BatchImageDetailItem[],
+  expectedBatchId?: string,
+  expectedItemsSeq?: number,
+) {
   const previewableItems = detailItems.filter(item => canLoadItemPreview(item))
   if (!previewableItems.length || !previewCacheSupported()) return
+  const hydrateSeq = ++previewHydrateSeq
+  const targetBatchId = expectedBatchId ?? (selectedBatchId.value || currentJob.value?.id || '')
 
   await Promise.all(previewableItems.map(async (item) => {
-    const batchId = item.batch_id || selectedBatchId.value || currentJob.value?.id || ''
+    const batchId = item.batch_id || targetBatchId
     const previewKey = itemPreviewKey(item)
     if (!batchId || itemPreviewUrls[previewKey] || previewErrorIds.value.has(previewKey)) return
     const cached = await getCachedPreviewBlob(previewCacheKey(batchId, item.custom_id, 0)).catch(() => null)
-    if (!cached || itemPreviewUrls[previewKey]) return
-    itemPreviewUrls[previewKey] = URL.createObjectURL(cached)
+    if (!cached) return
+    const isStale =
+      hydrateSeq !== previewHydrateSeq ||
+      (expectedItemsSeq !== undefined && expectedItemsSeq !== itemsRequestSeq) ||
+      (targetBatchId !== '' && selectedBatchId.value !== targetBatchId && currentJob.value?.id !== targetBatchId)
+    if (isStale || itemPreviewUrls[previewKey]) return
+    const url = URL.createObjectURL(cached)
+    if (hydrateSeq !== previewHydrateSeq || itemPreviewUrls[previewKey]) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    itemPreviewUrls[previewKey] = url
   }))
 }
 
@@ -2443,6 +2536,7 @@ async function loadItems() {
   if (!batchId) return
   const key = keyForSelectedBatch() || requireApiKey()
   if (!key) return
+  const requestSeq = ++itemsRequestSeq
   loadingItems.value = true
   try {
     clearItemPreviews()
@@ -2455,13 +2549,19 @@ async function loadItems() {
         source_task_name: detailSourceName(job, batchId),
       }))
     }))
+    if (requestSeq !== itemsRequestSeq || (selectedBatchId.value && selectedBatchId.value !== batchId)) {
+      return
+    }
     const detailItems = results.flat()
     items.value = detailItems
-    void hydrateCachedItemPreviews(detailItems)
+    void hydrateCachedItemPreviews(detailItems, batchId, requestSeq)
   } catch (error: any) {
+    if (requestSeq !== itemsRequestSeq) return
     appStore.showError(batchImageErrorMessage(error, batchImageText('loadItemsFailed')))
   } finally {
-    loadingItems.value = false
+    if (requestSeq === itemsRequestSeq) {
+      loadingItems.value = false
+    }
   }
 }
 
@@ -2485,6 +2585,8 @@ async function loadItemPreview(item: BatchImageItem) {
   if (!batchId || !canLoadItemPreview(item) || (itemPreviewUrls[previewKey] && !previewErrorIds.value.has(previewKey))) return
   const key = keyForSelectedBatch() || requireApiKey()
   if (!key) return
+  const hydrateSeq = previewHydrateSeq
+  const targetBatchId = selectedBatchId.value || currentJob.value?.id || ''
   const cacheKey = previewCacheKey(batchId, item.custom_id, 0)
   previewLoadingIds.value = new Set([...previewLoadingIds.value, previewKey])
   try {
@@ -2493,18 +2595,37 @@ async function loadItemPreview(item: BatchImageItem) {
       URL.revokeObjectURL(itemPreviewUrls[previewKey])
       delete itemPreviewUrls[previewKey]
     }
+    const isStale = () =>
+      hydrateSeq !== previewHydrateSeq ||
+      (targetBatchId !== '' && selectedBatchId.value !== targetBatchId && currentJob.value?.id !== targetBatchId)
     const cached = await getCachedPreviewBlob(cacheKey)
+    if (isStale()) return
     if (cached) {
-      itemPreviewUrls[previewKey] = URL.createObjectURL(cached)
+      const url = URL.createObjectURL(cached)
+      if (isStale()) {
+        URL.revokeObjectURL(url)
+        return
+      }
+      if (itemPreviewUrls[previewKey]) URL.revokeObjectURL(itemPreviewUrls[previewKey])
+      itemPreviewUrls[previewKey] = url
       return
     }
     const blob = await getBatchImageItemContent(key.key, batchId, item.custom_id, 0)
+    if (isStale()) return
     const thumbnail = await createThumbnailBlob(blob).catch(() => blob)
-    itemPreviewUrls[previewKey] = URL.createObjectURL(thumbnail)
+    if (isStale()) return
+    const url = URL.createObjectURL(thumbnail)
+    if (isStale()) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    if (itemPreviewUrls[previewKey]) URL.revokeObjectURL(itemPreviewUrls[previewKey])
+    itemPreviewUrls[previewKey] = url
     if (thumbnail !== blob || thumbnail.size <= 1024 * 1024) {
       void putCachedPreviewBlob(cacheKey, thumbnail)
     }
   } catch (error: any) {
+    if (hydrateSeq !== previewHydrateSeq) return
     previewErrorIds.value = new Set([...previewErrorIds.value, previewKey])
     appStore.showError(batchImageErrorMessage(error, batchImageText('loadPreviewFailed')))
   } finally {
@@ -2533,6 +2654,7 @@ function handlePreviewError(customID: string) {
 }
 
 function clearItemPreviews() {
+  previewHydrateSeq += 1
   closePromptPopover()
   for (const url of Object.values(itemPreviewUrls)) {
     if (url) URL.revokeObjectURL(url)
@@ -2872,16 +2994,26 @@ watch(
   },
 )
 
-// 粘贴/清空临时明文后刷新依赖网关的列表。
+// 粘贴/清空临时明文后防抖刷新依赖网关的列表，避免逐字输入触发双请求风暴。
 watch(activeApiKey, (value) => {
+  if (activeApiKeyDebounceTimer) {
+    clearTimeout(activeApiKeyDebounceTimer)
+    activeApiKeyDebounceTimer = null
+  }
   if (!value) {
+    batchJobsRequestSeq += 1
+    modelRequestSeq += 1
     availableBatchImageModels.value = []
     batchJobs.value = []
     pagination.has_more = false
     return
   }
-  void loadAvailableModels()
-  void loadBatchJobs()
+  activeApiKeyDebounceTimer = setTimeout(() => {
+    activeApiKeyDebounceTimer = null
+    if (!activeApiKey.value) return
+    void loadAvailableModels()
+    void loadBatchJobs()
+  }, 350)
 })
 
 watch(
@@ -2900,6 +3032,14 @@ watch(
 
 onBeforeUnmount(() => {
   stopPolling()
+  detailJobRequestSeq += 1
+  itemsRequestSeq += 1
+  batchJobsRequestSeq += 1
+  modelRequestSeq += 1
+  if (activeApiKeyDebounceTimer) {
+    clearTimeout(activeApiKeyDebounceTimer)
+    activeApiKeyDebounceTimer = null
+  }
   if (previewCacheCleanupTimer) {
     clearInterval(previewCacheCleanupTimer)
     previewCacheCleanupTimer = null

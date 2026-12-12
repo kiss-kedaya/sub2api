@@ -11,6 +11,7 @@ const {
   listBatchImageModels,
   getBatchImageJob,
   fetchPublicSettings,
+  showErrorMock,
 } = vi.hoisted(() => ({
   listKeys: vi.fn(),
   listBatchImageJobs: vi.fn(),
@@ -18,6 +19,7 @@ const {
   listBatchImageModels: vi.fn(),
   getBatchImageJob: vi.fn(),
   fetchPublicSettings: vi.fn(),
+  showErrorMock: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -41,7 +43,7 @@ vi.mock('@/api/batchImage', () => ({
 
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
-    showError: vi.fn(),
+    showError: showErrorMock,
     showSuccess: vi.fn(),
     showWarning: vi.fn(),
     fetchPublicSettings,
@@ -296,6 +298,164 @@ describe('BatchImageGuideView viewport clamping & mobile targets', () => {
     expect(height - bottomPx).toBeLessThanOrEqual(height - 16)
     expect(height - bottomPx - renderedHeight).toBeGreaterThanOrEqual(16)
 
+    wrapper.unmount()
+  })
+
+  it('does not show an error toast on initial mount when no plaintext key is pasted', async () => {
+    const wrapper = await mountView()
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(listBatchImageJobs).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('debounces activeApiKey changes by 350ms to avoid per-keystroke request storms', async () => {
+    vi.useFakeTimers()
+    const wrapper = await mountView()
+    const vm = wrapper.vm as unknown as { manualApiKey: string }
+    try {
+      vm.manualApiKey = 'demo-a'
+      await nextTick()
+      vi.advanceTimersByTime(150)
+      vm.manualApiKey = 'demo-ab'
+      await nextTick()
+      vi.advanceTimersByTime(150)
+      vm.manualApiKey = 'demo-abc'
+      await nextTick()
+
+      expect(listBatchImageModels).not.toHaveBeenCalled()
+      expect(listBatchImageJobs).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(350)
+      await flushPromises()
+
+      expect(listBatchImageModels).toHaveBeenCalledTimes(1)
+      expect(listBatchImageJobs).toHaveBeenCalledTimes(1)
+      expect(listBatchImageJobs).toHaveBeenCalledWith('demo-abc', expect.any(Object))
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not reuse another key plaintext when switching the multi-key filter dropdown', async () => {
+    listKeys.mockResolvedValueOnce({
+      items: [
+        {
+          id: 1,
+          name: 'Key A',
+          key_prefix: 'demo-aaa',
+          key_masked: 'demo-aaa****1111',
+          status: 'active',
+          group: { platform: 'gemini', allow_batch_image_generation: true, name: 'Gemini' },
+        },
+        {
+          id: 2,
+          name: 'Key B',
+          key_prefix: 'demo-bbb',
+          key_masked: 'demo-bbb****2222',
+          status: 'active',
+          group: { platform: 'gemini', allow_batch_image_generation: true, name: 'Gemini' },
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+      pages: 1,
+    })
+
+    const wrapper = await mountView()
+    const vm = wrapper.vm as unknown as {
+      manualApiKey: string
+      filters: { apiKeyId: string }
+      batchJobs: Array<{ id: string; api_key_name: string }>
+      loadBatchJobs: () => Promise<void>
+    }
+
+    vm.manualApiKey = 'demo-aaa-secret-1111'
+    await vm.loadBatchJobs()
+    expect(listBatchImageJobs).toHaveBeenCalledTimes(1)
+    expect(vm.batchJobs[0]?.api_key_name).toBe('Key A')
+
+    listBatchImageJobs.mockClear()
+    vm.filters.apiKeyId = '2'
+    await vm.loadBatchJobs()
+    expect(listBatchImageJobs).not.toHaveBeenCalled()
+    expect(vm.batchJobs).toEqual([])
+    expect(showErrorMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('guards refreshSelected and loadItems against stale responses and revokes preview URLs on closeDetail', async () => {
+    let resolveJob1!: (value: typeof sampleJob) => void
+    let resolveItems1!: (value: { data: Array<Record<string, unknown>> }) => void
+    getBatchImageJob
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveJob1 = resolve }))
+      .mockResolvedValueOnce({ ...sampleJob, id: 'batch-2', task_name: 'Batch Two' })
+    listBatchImageItems
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveItems1 = resolve }))
+      .mockResolvedValueOnce({
+        data: [{ id: 'item-2', custom_id: 'p2', prompt_preview: 'Two', status: 'completed', output_count: 1, images: [] }],
+      })
+
+    const originalRevoke = URL.revokeObjectURL
+    const revokeSpy = vi.fn()
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeSpy })
+    try {
+      const wrapper = await mountView()
+      const vm = wrapper.vm as unknown as {
+        manualApiKey: string
+        batchJobs: Array<typeof sampleJob & { api_key_id: number; api_key_name: string; child_count: number }>
+        currentJob: typeof sampleJob | null
+        items: Array<{ custom_id: string }>
+        itemPreviewUrls: Record<string, string>
+        selectJob: (id: string) => void
+        closeDetail: () => void
+      }
+
+      vm.manualApiKey = 'demo-plaintext'
+      vm.batchJobs = [
+        { ...sampleJob, id: 'batch-1', task_name: 'Batch One', api_key_id: 1, api_key_name: 'Gemini Key', child_count: 0 },
+        { ...sampleJob, id: 'batch-2', task_name: 'Batch Two', api_key_id: 1, api_key_name: 'Gemini Key', child_count: 0 },
+      ]
+
+      vm.selectJob('batch-1')
+      vm.selectJob('batch-2')
+      await flushPromises()
+
+      expect(vm.currentJob?.id).toBe('batch-2')
+      expect(vm.items.map(i => i.custom_id)).toEqual(['p2'])
+
+      resolveJob1({ ...sampleJob, id: 'batch-1', task_name: 'Stale Batch One' })
+      resolveItems1({
+        data: [{ id: 'item-1', custom_id: 'p1', prompt_preview: 'Stale', status: 'completed', output_count: 1, images: [] }],
+      })
+      await flushPromises()
+
+      expect(vm.currentJob?.id).toBe('batch-2')
+      expect(vm.items.map(i => i.custom_id)).toEqual(['p2'])
+
+      vm.itemPreviewUrls['batch-2:p2'] = 'blob:preview-2'
+      vm.closeDetail()
+      expect(revokeSpy).toHaveBeenCalledWith('blob:preview-2')
+      expect(vm.currentJob).toBeNull()
+      wrapper.unmount()
+    } finally {
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: originalRevoke })
+    }
+  })
+
+  it('recognizes Gemini 4 image and Imagen models in referenceImageLimitForModel', async () => {
+    const wrapper = await mountView()
+    const vm = wrapper.vm as unknown as {
+      referenceImageLimitForModel: (model: string) => number
+    }
+
+    expect(vm.referenceImageLimitForModel('gemini-3-pro-image')).toBe(14)
+    expect(vm.referenceImageLimitForModel('gemini-2.5-flash-image')).toBe(3)
+    expect(vm.referenceImageLimitForModel('gemini-4-image')).toBe(14)
+    expect(vm.referenceImageLimitForModel('gemini-4-neon-image-preview')).toBe(14)
+    expect(vm.referenceImageLimitForModel('imagen-4')).toBe(4)
+    expect(vm.referenceImageLimitForModel('gemini-2.5-pro')).toBe(0)
     wrapper.unmount()
   })
 })
