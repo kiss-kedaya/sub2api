@@ -58,12 +58,9 @@ func isOpenAIPersistentRequest(body []byte, model string) bool {
 func markOpenAIPersistentContext(c *gin.Context, body []byte, model string) bool {
 	persistent := isOpenAIPersistentRequest(body, model)
 	if c != nil {
-		if persistent {
-			c.Set(openAIPersistentRequestContextKey, true)
-			c.Set(openAIExtendedResponseStickyContextKey, true)
-		} else if len(body) > 0 && gjson.GetBytes(body, "background").Bool() {
-			c.Set(openAIExtendedResponseStickyContextKey, true)
-		}
+		extendedSticky := persistent || (len(body) > 0 && gjson.GetBytes(body, "background").Bool())
+		c.Set(openAIPersistentRequestContextKey, persistent)
+		c.Set(openAIExtendedResponseStickyContextKey, extendedSticky)
 	}
 	return persistent
 }

@@ -367,6 +367,9 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 				i+1, PlatformOpenAI, PlatformComposite,
 			)
 		}
+		if to == "persistent" {
+			return nil, fmt.Errorf("reasoning effort mapping %d target: %q cannot be used as a mapping target", i+1, to)
+		}
 		if to != ReasoningEffortMappingDeny {
 			if _, err := normalizeMaxReasoningEffortForPlatform(platform, to); err != nil {
 				return nil, fmt.Errorf("reasoning effort mapping %d target: %w", i+1, err)
@@ -590,7 +593,10 @@ func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []Reason
 				effective = canonicalMax
 			}
 		}
-		if wirePersistentDisabled && effective == "persistent" {
+		// "persistent" is never a valid scalar reasoning.effort wire value
+		// (OpenAI expects either reasoning.experimental.persistent or Codex CLI's
+		// reasoning.effort="disabled" on GPT-6.3). Never emit "persistent" here.
+		if effective == "persistent" {
 			continue
 		}
 		if effective == original {

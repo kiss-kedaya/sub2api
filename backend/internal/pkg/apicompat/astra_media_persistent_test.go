@@ -95,6 +95,16 @@ func TestChatToResponsesInputAudioAndVideoFileID(t *testing.T) {
 		require.Equal(t, "input_video", respParts[3].Type)
 		require.Equal(t, "file_video_7", respParts[3].FileID)
 	})
+	t.Run("empty base64 audio data URIs including parameterized MIME are dropped", func(t *testing.T) {
+		raw := `[
+			{"type":"input_audio","input_audio":{"data":"data:audio/ogg;codecs=opus;base64,","format":"ogg"}},
+			{"type":"input_audio","audio_url":"DATA:audio/wav;base64,   "}
+		]`
+		var chatParts []ChatContentPart
+		require.NoError(t, json.Unmarshal([]byte(raw), &chatParts))
+		respParts := convertChatContentPartsToResponses(chatParts, false)
+		require.Empty(t, respParts)
+	})
 }
 
 func TestResponsesToChatInputAudioRoundTrip(t *testing.T) {

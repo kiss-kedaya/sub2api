@@ -563,19 +563,20 @@ func convertChatContentPartsToResponses(parts []ChatContentPart, anthropic bool)
 }
 
 func isEmptyBase64DataURI(raw string) bool {
-	if !strings.HasPrefix(raw, "data:") {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("data:;base64,") || !strings.EqualFold(trimmed[:5], "data:") {
 		return false
 	}
-	rest := strings.TrimPrefix(raw, "data:")
-	semicolonIdx := strings.Index(rest, ";")
-	if semicolonIdx < 0 {
+	rest := trimmed[5:]
+	commaIdx := strings.IndexByte(rest, ',')
+	if commaIdx < 0 {
 		return false
 	}
-	rest = rest[semicolonIdx+1:]
-	if !strings.HasPrefix(rest, "base64,") {
+	meta := strings.ToLower(rest[:commaIdx])
+	if !strings.HasSuffix(meta, ";base64") {
 		return false
 	}
-	return strings.TrimSpace(strings.TrimPrefix(rest, "base64,")) == ""
+	return strings.TrimSpace(rest[commaIdx+1:]) == ""
 }
 
 func flattenChatContentParts(parts []ChatContentPart) string {

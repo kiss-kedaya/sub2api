@@ -126,10 +126,16 @@ func TestOpenAIResponseStickyTTLForPersistentAndBackground(t *testing.T) {
 		markOpenAIPersistentContext(c, []byte(`{"model":"gpt-6.3-astra","background":true,"input":"hi"}`), "gpt-6.3-astra")
 		require.Equal(t, 25*time.Hour, svc.openAIResponseStickyTTLForContext(c))
 	})
-	t.Run("reasoning.experimental.persistent extends to 25h", func(t *testing.T) {
+	t.Run("reasoning.experimental.persistent extends to 25h and resets on non-persistent retry", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		markOpenAIPersistentContext(c, []byte(`{"model":"gpt-6.3-astra","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`), "gpt-6.3-astra")
 		require.Equal(t, 25*time.Hour, svc.openAIResponseStickyTTLForContext(c))
+		require.True(t, isOpenAIPersistentRequestContext(c))
+
+		// Simulate failover to a non-GPT-6.3 account on the same gin.Context.
+		markOpenAIPersistentContext(c, []byte(`{"model":"gpt-5.4","reasoning":{"effort":"disabled"}}`), "gpt-5.4")
+		require.False(t, isOpenAIPersistentRequestContext(c))
+		require.Equal(t, time.Hour, svc.openAIResponseStickyTTLForContext(c))
 	})
 }
 
@@ -212,6 +218,24 @@ func TestReasoningEffortPolicyAndTelemetryForPersistentMode(t *testing.T) {
 		var denied2 *ReasoningEffortMappingDeniedError
 		require.ErrorAs(t, err2, &denied2)
 		require.Equal(t, "persistent", denied2.Requested)
+	})
+
+	t.Run("mapping target persistent is rejected and never emitted on wire", func(t *testing.T) {
+		_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{
+			{From: "high", To: "persistent"},
+		})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "cannot be used as a mapping target")
+
+		// Even if a legacy persisted mapping somehow reached ApplyReasoningEffortPolicy,
+		// it must never emit invalid reasoning.effort="persistent" on the wire.
+		highBody := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"high"},"input":"hi"}`)
+		out, changed, err := ApplyReasoningEffortPolicy(highBody, "", []ReasoningEffortMapping{
+			{From: "high", To: "persistent"},
+		}, "")
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.Equal(t, "high", gjson.GetBytes(out, "reasoning.effort").String())
 	})
 }
 
