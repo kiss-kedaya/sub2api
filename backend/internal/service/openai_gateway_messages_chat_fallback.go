@@ -327,10 +327,15 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			if err != nil {
 				continue
 			}
+			sealingTerminal := aEvt.Type == "message_stop" && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 			writeStreamHeaders()
 			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 				clientDisconnected = true
-				watch.Disconnect()
+				if sealingTerminal {
+					watch.AbortTerminalDelivery()
+				} else {
+					watch.Disconnect()
+				}
 				break
 			}
 		}
@@ -411,10 +416,15 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			if err != nil {
 				continue
 			}
+			sealingTerminal := aEvt.Type == "message_stop" && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 			writeStreamHeaders()
 			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 				clientDisconnected = true
-				watch.Disconnect()
+				if sealingTerminal {
+					watch.AbortTerminalDelivery()
+				} else {
+					watch.Disconnect()
+				}
 				break
 			}
 		}

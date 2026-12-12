@@ -734,8 +734,15 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	}
 
 	if !clientDisconnected {
-		fmt.Fprint(c.Writer, "data: [DONE]\n\n") //nolint:errcheck
-		c.Writer.Flush()
+		sealingDone := !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
+		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
+			clientDisconnected = true
+			if sealingDone {
+				watch.AbortTerminalDelivery()
+			}
+		} else {
+			c.Writer.Flush()
+		}
 	}
 
 	return resultWithUsage(), nil
