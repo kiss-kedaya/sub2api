@@ -187,8 +187,11 @@ func isElevatedControversial(category string) bool {
 	return category == "jailbreak" || category == "pii" || category == "suicide_and_self_harm"
 }
 
+const maxGuardCachedClients = 64
+
 type OpenAICompatibleScanner struct {
-	clients sync.Map
+	clientsMu sync.RWMutex
+	clients   map[string]*http.Client
 }
 
 func NewOpenAICompatibleScanner() *OpenAICompatibleScanner { return &OpenAICompatibleScanner{} }
@@ -257,26 +260,45 @@ func (s *OpenAICompatibleScanner) Scan(ctx context.Context, endpoint ActiveEndpo
 }
 
 func (s *OpenAICompatibleScanner) clientFor(endpoint ActiveEndpoint) (*http.Client, error) {
-	key := fmt.Sprintf("%s|%s|%d", endpoint.ID, endpoint.BaseURL, endpoint.TimeoutMS)
-	if cached, ok := s.clients.Load(key); ok {
-		client, valid := cached.(*http.Client)
-		if !valid {
-			s.clients.Delete(key)
-			return nil, errors.New("prompt guard client cache invalid")
-		}
-		return client, nil
+	key := fmt.Sprintf("%s|%s|%d|%t", endpoint.ID, endpoint.BaseURL, endpoint.TimeoutMS, endpoint.AllowPrivateEndpoints)
+	s.clientsMu.RLock()
+	if cached, ok := s.clients[key]; ok {
+		s.clientsMu.RUnlock()
+		return cached, nil
 	}
+	s.clientsMu.RUnlock()
+
 	client, err := NewSecureHTTPClient(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	actual, _ := s.clients.LoadOrStore(key, client)
-	actualClient, ok := actual.(*http.Client)
-	if !ok {
-		s.clients.Delete(key)
-		return nil, errors.New("prompt guard client cache invalid")
+
+	s.clientsMu.Lock()
+	if existing, ok := s.clients[key]; ok {
+		s.clientsMu.Unlock()
+		client.CloseIdleConnections()
+		return existing, nil
 	}
-	return actualClient, nil
+	if s.clients == nil {
+		s.clients = make(map[string]*http.Client)
+	}
+	var evicted []*http.Client
+	if len(s.clients) >= maxGuardCachedClients {
+		evicted = make([]*http.Client, 0, len(s.clients))
+		for k, c := range s.clients {
+			if c != nil {
+				evicted = append(evicted, c)
+			}
+			delete(s.clients, k)
+		}
+	}
+	s.clients[key] = client
+	s.clientsMu.Unlock()
+
+	for _, c := range evicted {
+		c.CloseIdleConnections()
+	}
+	return client, nil
 }
 
 func extractOpenAIContent(body []byte) (string, error) {

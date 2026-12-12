@@ -36,6 +36,7 @@ func (s *AuthService) ApplyProviderDefaultSettingsOnFirstBind(
 						return err
 					}
 					syncCommittedLiveBalanceAdjustment(s.billingCacheService, userID, eventID, balanceDelta)
+					s.invalidateAuthCacheForUser(commitCtx, userID)
 					return nil
 				})
 			})
@@ -59,6 +60,7 @@ func (s *AuthService) ApplyProviderDefaultSettingsOnFirstBind(
 	}
 	if balanceDelta != 0 {
 		syncCommittedLiveBalanceAdjustment(s.billingCacheService, userID, eventID, balanceDelta)
+		s.invalidateAuthCacheForUser(ctx, userID)
 	}
 	return nil
 }

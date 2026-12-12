@@ -1167,6 +1167,13 @@ func (r *failOnceUpdateBalanceUserRepo) UpdateBalance(ctx context.Context, id in
 	return r.transactionalBalanceUserRepo.UpdateBalance(ctx, id, delta)
 }
 
+func (r *failOnceUpdateBalanceUserRepo) AdjustBalance(ctx context.Context, id int64, delta float64) (BalanceChange, error) {
+	if r.failUpdateBalance && delta > 0 {
+		return BalanceChange{}, errors.New("simulated rollback db failure")
+	}
+	return r.transactionalBalanceUserRepo.AdjustBalance(ctx, id, delta)
+}
+
 func (r *failOnceUpdateBalanceUserRepo) DeductAvailableBalance(ctx context.Context, id int64, amount float64) (float64, error) {
 	u, err := r.client.User.Get(ctx, id)
 	if err != nil {

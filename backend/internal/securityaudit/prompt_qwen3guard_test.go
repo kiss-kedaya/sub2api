@@ -2,9 +2,11 @@ package securityaudit
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -143,4 +145,57 @@ func TestIssueSummariesAreDeterministicRedactedDerivedDTOs(t *testing.T) {
 		require.NotEmpty(t, summary.Code)
 		require.NotEmpty(t, summary.EvidenceHash)
 	}
+}
+
+func TestOpenAICompatibleScanner_ClientCacheSeparatesAllowPrivateAndBoundsSize(t *testing.T) {
+	scanner := NewOpenAICompatibleScanner()
+
+	// 1. Private-allowed endpoint creates and caches a client.
+	privateEP := ActiveEndpoint{
+		ID:                    "guard-1",
+		BaseURL:               "http://127.0.0.1:18080",
+		TimeoutMS:             1500,
+		AllowPrivateEndpoints: true,
+	}
+	privateClient, err := scanner.clientFor(privateEP)
+	require.NoError(t, err)
+	require.NotNil(t, privateClient)
+
+	// 2. Flipping AllowPrivateEndpoints to false for the SAME ID/BaseURL/Timeout
+	//    must NOT hit the cached private client; it must reject the loopback literal.
+	publicOnlyEP := privateEP
+	publicOnlyEP.AllowPrivateEndpoints = false
+	_, err = scanner.clientFor(publicOnlyEP)
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+
+	// 3. Same public URL with AllowPrivateEndpoints true vs false must yield distinct clients.
+	pubAllowPriv := ActiveEndpoint{
+		ID:                    "guard-pub",
+		BaseURL:               "https://guard.example.com",
+		TimeoutMS:             1500,
+		AllowPrivateEndpoints: true,
+	}
+	pubDenyPriv := pubAllowPriv
+	pubDenyPriv.AllowPrivateEndpoints = false
+	c1, err := scanner.clientFor(pubAllowPriv)
+	require.NoError(t, err)
+	c2, err := scanner.clientFor(pubDenyPriv)
+	require.NoError(t, err)
+	require.NotSame(t, c1, c2)
+
+	// 4. Cache size stays bounded by maxGuardCachedClients even under many distinct endpoints.
+	for i := 0; i < maxGuardCachedClients+16; i++ {
+		ep := ActiveEndpoint{
+			ID:                    fmt.Sprintf("guard-cap-%d", i),
+			BaseURL:               fmt.Sprintf("https://guard-%d.example.com", i),
+			TimeoutMS:             1500,
+			AllowPrivateEndpoints: false,
+		}
+		_, err := scanner.clientFor(ep)
+		require.NoError(t, err)
+	}
+	scanner.clientsMu.RLock()
+	cacheLen := len(scanner.clients)
+	scanner.clientsMu.RUnlock()
+	require.LessOrEqual(t, cacheLen, maxGuardCachedClients)
 }

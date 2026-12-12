@@ -237,8 +237,20 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 			in.Endpoint = normalized
 		}
 		if in.SecretAccessKey == "" {
-			if old, err := s.load(ctx); err == nil && old != nil {
-				in.SecretAccessKey = old.SecretAccessKey
+			old, err := s.load(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if old != nil && strings.TrimSpace(old.SecretAccessKey) != "" {
+				// Disabling the feature with a blank payload clears stored credentials
+				// instead of inheriting them or blocking the toggle-off request.
+				clearingDisabled := !in.Enabled && in.Endpoint == "" && in.AccessKeyID == "" && in.Bucket == ""
+				if !clearingDisabled {
+					if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
+						return nil, ErrS3SecretRequiredOnEndpointChange
+					}
+					in.SecretAccessKey = old.SecretAccessKey
+				}
 			}
 		} else {
 			// 拒绝用自动生成的临时密钥加密：重启后密文无法解密（#4524）。
@@ -271,9 +283,22 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 // 与 Update 一样支持留空 SecretAccessKey 表示沿用已保存的值。
 func (s *ImageStorageSettingService) TestConnection(ctx context.Context, in ImageStorageSettings) error {
 	normalizeImageStorageSettings(&in)
+	if !in.ReuseBackupS3 && in.Endpoint != "" {
+		normalized, err := validateAdminOutboundTarget(ctx, in.Endpoint)
+		if err != nil {
+			return err
+		}
+		in.Endpoint = normalized
+	}
 	if !in.ReuseBackupS3 && in.SecretAccessKey == "" {
 		old, err := s.load(ctx)
-		if err == nil && old != nil {
+		if err != nil {
+			return err
+		}
+		if old != nil && strings.TrimSpace(old.SecretAccessKey) != "" {
+			if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
+				return ErrS3SecretRequiredOnEndpointChange
+			}
 			in.SecretAccessKey = old.SecretAccessKey
 		}
 	}

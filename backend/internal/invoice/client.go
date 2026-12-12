@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -261,17 +260,6 @@ func NewClient() *Client {
 	return newClientWithPolicy(urlvalidator.OutboundPolicy{
 		AllowPrivate:      false,
 		AllowInsecureHTTP: false,
-	})
-}
-
-// NewClientForTest constructs a client that allows loopback test servers (unit tests only).
-func NewClientForTest() *Client {
-	if !testing.Testing() {
-		panic("invoice.NewClientForTest called outside tests")
-	}
-	return newClientWithPolicy(urlvalidator.OutboundPolicy{
-		AllowPrivate:      true,
-		AllowInsecureHTTP: true,
 	})
 }
 
