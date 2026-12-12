@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ import (
 // a bounded interval.
 const settingCacheTTL = 30 * time.Second
 const settingQueryTimeout = 30 * time.Second
+const settingKeyCacheMaxEntries = 4096
+const settingPruneMaxBatch = 1000
 
 type settingCacheEntry struct {
 	setting   *service.Setting // nil when found is false (negative cache)
@@ -44,6 +47,7 @@ type settingRepository struct {
 	keyCache   map[string]settingCacheEntry
 	allCache   *settingAllCacheEntry
 	version    atomic.Uint64
+	keyVersion atomic.Uint64
 	loadSingle singleflight.Group
 }
 
@@ -51,6 +55,7 @@ var (
 	_ service.AtomicSettingRepository     = (*settingRepository)(nil)
 	_ service.SettingCacheInvalidator     = (*settingRepository)(nil)
 	_ service.SettingCacheVersionProvider = (*settingRepository)(nil)
+	_ service.SettingPrefixPruner         = (*settingRepository)(nil)
 )
 
 func NewSettingRepository(client *ent.Client) service.SettingRepository {
@@ -86,11 +91,14 @@ func (r *settingRepository) peekKeyCache(key string) (settingCacheEntry, bool) {
 func (r *settingRepository) storeKeyCacheIfVersion(key string, entry settingCacheEntry, version uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.version.Load() != version {
+	if r.keyVersion.Load() != version {
 		return
 	}
 	if r.keyCache == nil {
 		r.keyCache = make(map[string]settingCacheEntry)
+	}
+	if len(r.keyCache) >= settingKeyCacheMaxEntries {
+		r.pruneKeyCacheLocked(time.Now().UnixNano())
 	}
 	r.keyCache[key] = entry
 }
@@ -101,14 +109,36 @@ func (r *settingRepository) storeMultipleKeyCacheIfVersion(entries map[string]se
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.version.Load() != version {
+	if r.keyVersion.Load() != version {
 		return
 	}
 	if r.keyCache == nil {
 		r.keyCache = make(map[string]settingCacheEntry, len(entries))
 	}
+	if len(r.keyCache)+len(entries) >= settingKeyCacheMaxEntries {
+		r.pruneKeyCacheLocked(time.Now().UnixNano())
+	}
 	for key, entry := range entries {
 		r.keyCache[key] = entry
+	}
+}
+
+// pruneKeyCacheLocked evicts expired entries first, then high-cardinality
+// non-config runtime entries if the cache is still at capacity, so hot system
+// configuration keys remain resident without unbounded map growth.
+func (r *settingRepository) pruneKeyCacheLocked(nowNano int64) {
+	for k, v := range r.keyCache {
+		if nowNano >= v.expiresAt {
+			delete(r.keyCache, k)
+		}
+	}
+	if len(r.keyCache) < settingKeyCacheMaxEntries {
+		return
+	}
+	for k := range r.keyCache {
+		if service.IsNonConfigSettingKey(k) {
+			delete(r.keyCache, k)
+		}
 	}
 }
 
@@ -125,34 +155,42 @@ func (r *settingRepository) cacheVersion() uint64 {
 	return r.version.Load()
 }
 
+func (r *settingRepository) keyCacheVersion() uint64 {
+	return r.keyVersion.Load()
+}
+
 func (r *settingRepository) invalidateKeyCache(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.version.Add(1)
+	r.keyVersion.Add(1)
 	delete(r.keyCache, key)
+	if !service.IsNonConfigSettingKey(key) {
+		r.version.Add(1)
+		r.allCache = nil
+	}
 }
 
-func (r *settingRepository) invalidateAllCache() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.version.Add(1)
-	r.allCache = nil
-}
-
-// InvalidateKeys invalidates the cached entries for the specified keys and clears
-// the GetAll cache while bumping the cache version so concurrent singleflight reads
-// cannot repopulate stale values after an out-of-band transactional write.
+// InvalidateKeys invalidates the cached entries for the specified keys.
+// High-cardinality runtime ledger keys (excluded from GetAll) only clear their
+// per-key cache entry without thrashing the GetAll cache or public snapshot version.
 func (r *settingRepository) InvalidateKeys(keys ...string) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.version.Add(1)
+	r.keyVersion.Add(1)
+	affectsConfig := len(keys) == 0
 	for _, key := range keys {
 		delete(r.keyCache, key)
+		if !service.IsNonConfigSettingKey(key) {
+			affectsConfig = true
+		}
 	}
-	r.allCache = nil
+	if affectsConfig {
+		r.version.Add(1)
+		r.allCache = nil
+	}
 }
 
 // InvalidateAll clears all cached setting entries (both per-key and GetAll) and
@@ -166,6 +204,7 @@ func (r *settingRepository) InvalidateAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.version.Add(1)
+	r.keyVersion.Add(1)
 	clear(r.keyCache)
 	r.allCache = nil
 }
@@ -217,7 +256,7 @@ func (r *settingRepository) Get(ctx context.Context, key string) (*service.Setti
 		return &value, nil
 	}
 
-	flightVersion := r.cacheVersion()
+	flightVersion := r.keyCacheVersion()
 	flightKey := "setting:" + key + ":" + strconv.FormatUint(flightVersion, 10)
 	resultCh := r.loadSingle.DoChan(flightKey, func() (any, error) {
 		if entry, ok := r.peekKeyCache(key); ok {
@@ -282,7 +321,6 @@ func (r *settingRepository) Set(ctx context.Context, key, value string) error {
 		Exec(ctx)
 	if err == nil {
 		r.invalidateKeyCache(key)
-		r.invalidateAllCache()
 	}
 	return err
 }
@@ -305,7 +343,6 @@ func (r *settingRepository) CompareAndSwapValue(ctx context.Context, key string,
 		}
 		if !found {
 			r.invalidateKeyCache(key)
-			r.invalidateAllCache()
 			return false, nil
 		}
 		current, decErr := decodeSettingValue(key, raw)
@@ -314,7 +351,6 @@ func (r *settingRepository) CompareAndSwapValue(ctx context.Context, key string,
 		}
 		if current != *expected {
 			r.invalidateKeyCache(key)
-			r.invalidateAllCache()
 			return false, nil
 		}
 		count, updateErr := r.client.Setting.Update().
@@ -324,7 +360,6 @@ func (r *settingRepository) CompareAndSwapValue(ctx context.Context, key string,
 			return false, updateErr
 		}
 		r.invalidateKeyCache(key)
-		r.invalidateAllCache()
 		return count == 1, nil
 	}
 	if expected == nil {
@@ -332,7 +367,6 @@ func (r *settingRepository) CompareAndSwapValue(ctx context.Context, key string,
 			OnConflictColumns(setting.FieldKey).DoNothing().ID(ctx)
 		if errors.Is(err, sql.ErrNoRows) {
 			r.invalidateKeyCache(key)
-			r.invalidateAllCache()
 			return false, nil
 		}
 		if err != nil {
@@ -346,12 +380,10 @@ func (r *settingRepository) CompareAndSwapValue(ctx context.Context, key string,
 		}
 		if count != 1 {
 			r.invalidateKeyCache(key)
-			r.invalidateAllCache()
 			return false, nil
 		}
 	}
 	r.invalidateKeyCache(key)
-	r.invalidateAllCache()
 	return true, nil
 }
 
@@ -390,7 +422,7 @@ func (r *settingRepository) GetMultiple(ctx context.Context, keys []string) (map
 	// different order still share one in-flight query.
 	flightKeys := append([]string(nil), missing...)
 	sort.Strings(flightKeys)
-	flightVersion := r.cacheVersion()
+	flightVersion := r.keyCacheVersion()
 	flightKey := "setting-multi:" + strconv.FormatUint(flightVersion, 10) + ":" + strings.Join(flightKeys, "\x00")
 	resultCh := r.loadSingle.DoChan(flightKey, func() (any, error) {
 		remaining := make([]string, 0, len(missing))
@@ -557,10 +589,10 @@ func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, erro
 	return cloneSettingValues(values), nil
 }
 
-// recordKeyPrefixPredicates 把「按记录存储的 settings 键」前缀转成 ent 谓词。
-// 前缀清单的唯一来源在 service.NotificationEmailRecordKeyPrefixes。
+// recordKeyPrefixPredicates 把「按记录存储的运行态台账/outbox settings 键」前缀转成 ent 谓词。
+// 前缀清单的唯一来源在 service.NonConfigSettingKeyPrefixes。
 func recordKeyPrefixPredicates() []predicate.Setting {
-	prefixes := service.NotificationEmailRecordKeyPrefixes()
+	prefixes := service.NonConfigSettingKeyPrefixes()
 	preds := make([]predicate.Setting, 0, len(prefixes))
 	for _, prefix := range prefixes {
 		if strings.TrimSpace(prefix) == "" {
@@ -583,7 +615,52 @@ func (r *settingRepository) Delete(ctx context.Context, key string) error {
 	_, err := r.client.Setting.Delete().Where(setting.KeyEQ(key)).Exec(ctx)
 	if err == nil {
 		r.invalidateKeyCache(key)
-		r.invalidateAllCache()
 	}
 	return err
+}
+
+// PruneExpiredByKeyPrefix deletes up to limit expired rows under a non-config
+// runtime ledger prefix whose updated_at is strictly older than olderThan.
+// System configuration prefixes are rejected to prevent accidental data loss.
+func (r *settingRepository) PruneExpiredByKeyPrefix(ctx context.Context, prefix string, olderThan time.Time, limit int) (int64, error) {
+	if r == nil || r.client == nil {
+		return 0, nil
+	}
+	if !service.IsNonConfigSettingKey(prefix) {
+		return 0, fmt.Errorf("refusing to prune non-ledger setting prefix %q", prefix)
+	}
+	if limit <= 0 {
+		return 0, nil
+	}
+	if limit > settingPruneMaxBatch {
+		limit = settingPruneMaxBatch
+	}
+	rows, err := r.client.Setting.Query().
+		Where(setting.KeyHasPrefix(prefix), setting.UpdatedAtLT(olderThan)).
+		Order(ent.Asc(setting.FieldUpdatedAt), ent.Asc(setting.FieldID)).
+		Limit(limit).
+		Select(setting.FieldID, setting.FieldKey).
+		All(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	ids := make([]int64, 0, len(rows))
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		keys = append(keys, row.Key)
+	}
+	deleted, err := r.client.Setting.Delete().
+		Where(setting.IDIn(ids...), setting.UpdatedAtLT(olderThan)).
+		Exec(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if deleted > 0 {
+		r.InvalidateKeys(keys...)
+	}
+	return int64(deleted), nil
 }

@@ -101,22 +101,14 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 	requireColumn(t, tx, "usage_logs", "video_duration_seconds", "integer", 0, true)
 	requireColumn(t, tx, "usage_logs", "upstream_response_model", "character varying", 200, true)
 	requireColumn(t, tx, "usage_logs", "upstream_model_mismatch", "boolean", 0, true)
-	requireIndex(t, tx, "usage_logs", usageLogsUpstreamModelMismatchIndex)
-
-	var mismatchIndexDef string
-	require.NoError(t, tx.QueryRowContext(context.Background(), `
-SELECT pg_get_indexdef(i.indexrelid)
-FROM pg_class idx
-JOIN pg_index i ON i.indexrelid = idx.oid
-JOIN pg_class tbl ON tbl.oid = i.indrelid
-JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
-WHERE ns.nspname = 'public'
-  AND tbl.relname = 'usage_logs'
-  AND idx.relname = $1
-`, usageLogsUpstreamModelMismatchIndex).Scan(&mismatchIndexDef))
-	require.Contains(t, mismatchIndexDef, "created_at DESC")
-	require.Contains(t, mismatchIndexDef, "id DESC")
-	require.Contains(t, mismatchIndexDef, "WHERE (upstream_model_mismatch IS TRUE)")
+	// Migration 468 drops the unused mismatch index and redundant single-column account_id index,
+	// while preserving the composite account_id+created_at index.
+	requireIndexAbsent(t, tx, "usage_logs", usageLogsUpstreamModelMismatchIndex)
+	requireIndexAbsent(t, tx, "usage_logs", "idx_usage_logs_account_id")
+	requireIndex(t, tx, "usage_logs", usageLogsAccountCreatedIndex)
+	// Migration 469 drops the unused user_traffic_events client_request_id index while preserving cursor indexes.
+	requireIndexAbsent(t, tx, "user_traffic_events", "idx_user_traffic_events_client_request_id")
+	requireIndex(t, tx, "user_traffic_events", "user_traffic_events_key_cursor_idx")
 	requireConstraintDefinitionContains(
 		t,
 		tx,

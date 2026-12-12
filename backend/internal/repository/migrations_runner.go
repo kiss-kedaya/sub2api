@@ -972,8 +972,13 @@ func validateMigrationExecutionMode(name, content string) (bool, error) {
 		}
 
 		if strings.Contains(normalizedStmt, "CONCURRENTLY") {
-			isCreateIndex := strings.Contains(normalizedStmt, "CREATE") && strings.Contains(normalizedStmt, "INDEX")
-			isDropIndex := strings.Contains(normalizedStmt, "DROP") && strings.Contains(normalizedStmt, "INDEX")
+			fields := strings.Fields(normalizedStmt)
+			verb := ""
+			if len(fields) > 0 {
+				verb = fields[0]
+			}
+			isCreateIndex := verb == "CREATE" && strings.Contains(normalizedStmt, "INDEX")
+			isDropIndex := verb == "DROP" && strings.Contains(normalizedStmt, "INDEX")
 			if !isCreateIndex && !isDropIndex {
 				return false, errors.New("*_notx.sql currently only supports CREATE/DROP INDEX CONCURRENTLY statements")
 			}
