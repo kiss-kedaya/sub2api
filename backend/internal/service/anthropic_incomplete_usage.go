@@ -568,6 +568,14 @@ func (u *anthropicUpstreamCall) departedClient(err error) bool {
 	return false
 }
 
+// drainEnded reports whether non-stream disconnect drain was active and the
+// upstream call context itself was canceled (e.g., drain.Timeout expired or
+// API key slot lease was lost). Callers return (nil, err) directly without
+// recording a synthetic ops upstream transport fault or triggering failover.
+func (u *anthropicUpstreamCall) drainEnded() bool {
+	return u != nil && u.drain != nil && u.ctx != nil && u.ctx.Err() != nil
+}
+
 func (u *anthropicUpstreamCall) close() {
 	for _, stop := range u.stops {
 		stop()

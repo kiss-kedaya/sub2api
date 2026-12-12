@@ -129,6 +129,9 @@ func (s *GatewayService) forwardBedrock(
 			}
 			return gone, newAnthropicClientGoneError(anthropicGoneRequest, err)
 		}
+		if upstream.drainEnded() {
+			return nil, err
+		}
 		if !isClientContextEnded(ctx, c) {
 			return nil, normalizeNonClientCancelError(err)
 		}
@@ -199,6 +202,9 @@ func (s *GatewayService) forwardBedrock(
 			// 上游已受理，客户端在最终 JSON 读完前离开：没有 usage 可读，输入按估算计费。
 			if upstream.departedClient(err) {
 				return anthropicClientGoneResult(account, body, reqModel, mappedModel, false, startTime, resp), newAnthropicClientGoneError(anthropicGoneRequest, err)
+			}
+			if upstream.drainEnded() {
+				return nil, err
 			}
 			return nil, normalizeAnthropicNonStreamingReadError(c, resp, err)
 		}

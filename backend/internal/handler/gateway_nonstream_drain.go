@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -120,7 +121,7 @@ func (t *nonStreamDrainTracker) logUnbilled(c *gin.Context) {
 	}
 	var reason string
 	var status int
-	if t.drain.TimedOut() && opsUpstreamStatusCode(c) == 0 {
+	if t.drain.TimedOut() && opsUpstreamStatusCode(c) < http.StatusBadRequest {
 		reason, status = "drain_timeout", 0
 	} else {
 		reason, status = classifyNonStreamUnbilled(c, t.err, waited, t.drain.Timeout)

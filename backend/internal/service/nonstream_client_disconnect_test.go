@@ -2,15 +2,18 @@ package service
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -340,4 +343,185 @@ func TestNonStreamDisconnectDrain_ZeroOutputWaivePolicyInteraction(t *testing.T)
 		require.True(t, decision.WaiveUser, "upstream 0-output response must still be protected by zero-output guard")
 		require.Equal(t, "upstream_zero_output", decision.WaiveReason)
 	})
+}
+
+func TestNonStreamDisconnectDrain_TimeoutDoesNotPolluteOpsOrFailover(t *testing.T) {
+	t.Run("client deadline plus drain timeout returns non-failover error with zero ops errors", func(t *testing.T) {
+		upstream := newBlockingAnthropicUpstream(t)
+		// Client expires with DeadlineExceeded while drain cancels with context.Canceled;
+		// upstream.drainEnded() must bypass handleAnthropicUpstreamTransportError completely.
+		clientCtx, cancelClient := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancelClient()
+		drainCtx, drain := WithNonStreamDisconnectDrain(clientCtx, 150*time.Millisecond)
+		defer drain.Stop()
+
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(drainCtx)
+
+		svc := &GatewayService{
+			cfg:              &config.Config{},
+			httpUpstream:     upstream.httpUpstream(t),
+			rateLimitService: &RateLimitService{},
+		}
+		body := []byte(`{"model":"claude-3-5-sonnet-latest","stream":false,"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}]}`)
+		result, err := svc.forwardAnthropicAPIKeyPassthroughWithInput(drainCtx, c, newAnthropicAPIKeyAccountForTest(), anthropicPassthroughForwardInput{
+			Body:          body,
+			RequestModel:  "claude-3-5-sonnet-latest",
+			OriginalModel: "claude-3-5-sonnet-latest",
+			RequestStream: false,
+			StartTime:     time.Now(),
+		})
+		require.Error(t, err)
+		require.Nil(t, result)
+		require.True(t, drain.TimedOut())
+		var failoverErr *UpstreamFailoverError
+		require.False(t, errors.As(err, &failoverErr), "drain timeout must never return UpstreamFailoverError")
+		_, hasOpsErr := c.Get(OpsUpstreamErrorsKey)
+		require.False(t, hasOpsErr, "drain timeout must not pollute ops_error_logs")
+	})
+}
+
+func TestNonStreamDisconnectDrain_BufferedSSENoFabricatedBilling(t *testing.T) {
+	const (
+		partialSSE = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_buf\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-3-5-sonnet-latest\",\"content\":[],\"usage\":{\"input_tokens\":120,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n"
+		finalSSE   = "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":34}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	)
+
+	svc := &GatewayService{cfg: &config.Config{}}
+	estimate := anthropicEstimateSource{
+		account: &Account{ID: 99, Platform: PlatformAnthropic, Type: AccountTypeAPIKey},
+		model:   "claude-3-5-sonnet-latest",
+		body:    []byte(`{"model":"claude-3-5-sonnet-latest","messages":[{"role":"user","content":"long prompt text for estimation"}]}`),
+	}
+
+	type runner struct {
+		name string
+		run  func(c *gin.Context, resp *http.Response) (*ForwardResult, error)
+	}
+	runners := []runner{
+		{
+			name: "chat_completions",
+			run: func(c *gin.Context, resp *http.Response) (*ForwardResult, error) {
+				return svc.handleCCBufferedFromAnthropic(resp, c, "claude-3-5-sonnet-latest", "claude-3-5-sonnet-latest", nil, time.Now(), estimate)
+			},
+		},
+		{
+			name: "responses",
+			run: func(c *gin.Context, resp *http.Response) (*ForwardResult, error) {
+				return svc.handleResponsesBufferedStreamingResponse(resp, c, "claude-3-5-sonnet-latest", "claude-3-5-sonnet-latest", nil, time.Now(), apicompat.ResponsesClientToolMapping{}, estimate)
+			},
+		},
+	}
+
+	for _, r := range runners {
+		t.Run(r.name+"/drain_timeout_zero_bytes_unbilled", func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			clientCtx, cancelClient := context.WithCancel(context.Background())
+			defer cancelClient()
+			drainCtx, drain := WithNonStreamDisconnectDrain(clientCtx, 120*time.Millisecond)
+			defer drain.Stop()
+
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/test", nil).WithContext(drainCtx)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"x-request-id": []string{"rid-zero"}}, Body: pr}
+
+			done := make(chan forwardOutcome, 1)
+			go func() {
+				res, err := r.run(c, resp)
+				done <- forwardOutcome{result: res, err: err}
+			}()
+
+			cancelClient()
+			out := waitOutcome(t, done)
+			require.ErrorIs(t, out.err, context.DeadlineExceeded)
+			require.Nil(t, out.result, "must not fabricate estimated ForwardResult on drain timeout")
+			require.True(t, drain.TimedOut())
+		})
+
+		t.Run(r.name+"/drain_timeout_partial_before_message_stop_unbilled", func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			clientCtx, cancelClient := context.WithCancel(context.Background())
+			defer cancelClient()
+			drainCtx, drain := WithNonStreamDisconnectDrain(clientCtx, 120*time.Millisecond)
+			defer drain.Stop()
+
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/test", nil).WithContext(drainCtx)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"x-request-id": []string{"rid-partial"}}, Body: pr}
+
+			done := make(chan forwardOutcome, 1)
+			go func() {
+				res, err := r.run(c, resp)
+				done <- forwardOutcome{result: res, err: err}
+			}()
+
+			_, err := io.WriteString(pw, partialSSE)
+			require.NoError(t, err)
+			cancelClient()
+			out := waitOutcome(t, done)
+			require.ErrorIs(t, out.err, context.DeadlineExceeded)
+			require.Nil(t, out.result, "must not fabricate estimated ForwardResult when drain times out pre-message_stop")
+			require.True(t, drain.TimedOut())
+		})
+
+		t.Run(r.name+"/upstream_empty_eof_after_disconnect_unbilled", func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			clientCtx, cancelClient := context.WithCancel(context.Background())
+			defer cancelClient()
+			drainCtx, drain := WithNonStreamDisconnectDrain(clientCtx, 5*time.Second)
+			defer drain.Stop()
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/test", nil).WithContext(drainCtx)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"x-request-id": []string{"rid-eof"}}, Body: io.NopCloser(strings.NewReader(""))}
+
+			cancelClient()
+			require.Eventually(t, func() bool { _, ok := drain.DisconnectedAt(); return ok }, time.Second, 5*time.Millisecond)
+			res, err := r.run(c, resp)
+			require.Error(t, err)
+			require.Nil(t, res, "upstream 0-byte EOF after client disconnect must stay unbilled")
+			require.False(t, drain.TimedOut())
+		})
+
+		t.Run(r.name+"/completes_after_disconnect_bills_real_usage", func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			clientCtx, cancelClient := context.WithCancel(context.Background())
+			defer cancelClient()
+			drainCtx, drain := WithNonStreamDisconnectDrain(clientCtx, 5*time.Second)
+			defer drain.Stop()
+
+			pr, pw := io.Pipe()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/test", nil).WithContext(drainCtx)
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"x-request-id": []string{"rid-ok"}}, Body: pr}
+
+			done := make(chan forwardOutcome, 1)
+			go func() {
+				res, err := r.run(c, resp)
+				done <- forwardOutcome{result: res, err: err}
+			}()
+
+			_, err := io.WriteString(pw, partialSSE)
+			require.NoError(t, err)
+			cancelClient()
+			require.Eventually(t, func() bool { _, ok := drain.DisconnectedAt(); return ok }, time.Second, 5*time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
+			_, err = io.WriteString(pw, finalSSE)
+			require.NoError(t, err)
+			require.NoError(t, pw.Close())
+
+			out := waitOutcome(t, done)
+			require.NoError(t, out.err)
+			require.NotNil(t, out.result)
+			require.False(t, out.result.ClientDisconnect)
+			require.Equal(t, 120, out.result.Usage.InputTokens)
+			require.Equal(t, 34, out.result.Usage.OutputTokens)
+		})
+	}
 }
