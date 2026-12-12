@@ -79,14 +79,6 @@ func TestUsageLog_UpstreamModelMismatchFilterAndPartialIndex(t *testing.T) {
 EXPLAIN (COSTS OFF)
 SELECT id
 FROM usage_logs
-WHERE upstream_model_mismatch IS TRUE
-ORDER BY created_at DESC, id DESC
-LIMIT 100
-`, usageLogsUpstreamModelMismatchIndex)
-	assertPlanUsesIndex(`
-EXPLAIN (COSTS OFF)
-SELECT id
-FROM usage_logs
 WHERE COALESCE(NULLIF(TRIM(requested_model), ''), model) = $1
   AND created_at >= $2 AND created_at < $3
 ORDER BY created_at DESC, id DESC

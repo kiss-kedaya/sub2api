@@ -2,6 +2,9 @@ package repository
 
 import (
 	"context"
+	"database/sql/driver"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -9,6 +12,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 
 	"entgo.io/ent/dialect"
@@ -312,4 +316,227 @@ func TestSettingRepositoryInvalidateAllClearsKeyAndAllCacheAndBumpsVersion(t *te
 	require.NoError(t, err)
 	require.Equal(t, "Remote Updated Name", allAfter["site_name"])
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSettingRepositoryGetAllExcludesAllNonConfigRuntimePrefixes(t *testing.T) {
+	repo, mock := newSettingRepositorySQLMock(t)
+	prefixes := service.NonConfigSettingKeyPrefixes()
+	expectedArgs := make([]driver.Value, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix) + "%"
+		expectedArgs = append(expectedArgs, escaped)
+	}
+	mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
+		WithArgs(expectedArgs...).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
+			AddRow(1, "site_name", "Sub2API", time.Unix(10, 0)))
+
+	got, err := repo.GetAll(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"site_name": "Sub2API"}, got)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSettingRepositoryNonConfigWritesDoNotThrashAllCacheOrVersion(t *testing.T) {
+	repo, mock := newSettingRepositorySQLMock(t)
+	ctx := context.Background()
+
+	// Warm GetAll cache and one non-config runtime key in keyCache.
+	mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
+			AddRow(1, "site_name", "Main Site", time.Unix(10, 0)))
+	allBefore, err := repo.GetAll(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Main Site", allBefore["site_name"])
+	vBefore := repo.CacheVersion()
+
+	deliveryKey := "notification_email_delivery:v2:abc123"
+	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+		WithArgs(deliveryKey).
+		WillReturnRows(settingRows(2, deliveryKey, "2026-12-01T00:00:00Z"))
+	gotBefore, err := repo.GetValue(ctx, deliveryKey)
+	require.NoError(t, err)
+	require.Equal(t, "2026-12-01T00:00:00Z", gotBefore)
+
+	// Writing a runtime ledger key must NOT invalidate allCache or bump CacheVersion.
+	mock.ExpectQuery(`INSERT INTO "settings"`).
+		WithArgs(deliveryKey, "2026-12-12T00:00:00Z", sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(2))
+	require.NoError(t, repo.Set(ctx, deliveryKey, "2026-12-12T00:00:00Z"))
+	require.Equal(t, vBefore, repo.CacheVersion(), "non-config Set must not bump CacheVersion")
+
+	// GetAll must still serve from allCache (no second SELECT expected).
+	allCached, err := repo.GetAll(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Main Site", allCached["site_name"])
+
+	// Reading the updated runtime key must see the invalidated keyCache and hit DB.
+	mock.ExpectQuery(`SELECT .* FROM "settings"`).
+		WithArgs(deliveryKey).
+		WillReturnRows(settingRows(2, deliveryKey, "2026-12-12T00:00:00Z"))
+	gotAfter, err := repo.GetValue(ctx, deliveryKey)
+	require.NoError(t, err)
+	require.Equal(t, "2026-12-12T00:00:00Z", gotAfter)
+
+	// Deleting a runtime ledger key also keeps allCache and CacheVersion intact.
+	mock.ExpectExec(`DELETE FROM "settings"`).
+		WithArgs(deliveryKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, repo.Delete(ctx, deliveryKey))
+	require.Equal(t, vBefore, repo.CacheVersion(), "non-config Delete must not bump CacheVersion")
+
+	// InvalidateKeys with only runtime ledger keys keeps allCache and CacheVersion intact.
+	repo.InvalidateKeys(deliveryKey, "notification_email_locale:user:42", "crypto.sweep.alert.v1.deadbeef")
+	require.Equal(t, vBefore, repo.CacheVersion())
+
+	// Writing a real config key MUST invalidate allCache and bump CacheVersion.
+	mock.ExpectQuery(`INSERT INTO "settings"`).
+		WithArgs("site_name", "Updated Site", sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	require.NoError(t, repo.Set(ctx, "site_name", "Updated Site"))
+	require.Greater(t, repo.CacheVersion(), vBefore)
+
+	mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
+			AddRow(1, "site_name", "Updated Site", time.Unix(20, 0)))
+	allAfter, err := repo.GetAll(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Updated Site", allAfter["site_name"])
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSettingRepositoryPruneExpiredByKeyPrefix(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("rejects config prefixes", func(t *testing.T) {
+		repo, mock := newSettingRepositorySQLMock(t)
+		deleted, err := repo.PruneExpiredByKeyPrefix(ctx, "smtp_", time.Now(), 100)
+		require.Error(t, err)
+		require.Zero(t, deleted)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("deletes bounded expired ledger rows without invalidating allCache", func(t *testing.T) {
+		repo, mock := newSettingRepositorySQLMock(t)
+		cutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+
+		// Warm allCache first.
+		mock.ExpectQuery(`SELECT .* FROM "settings" WHERE NOT \(`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "key", "value", "updated_at"}).
+				AddRow(1, "site_name", "Main Site", time.Unix(10, 0)))
+		_, err := repo.GetAll(ctx)
+		require.NoError(t, err)
+		vBefore := repo.CacheVersion()
+
+		// Seed a cached delivery entry to verify it gets evicted on prune.
+		k1 := "notification_email_delivery:v2:old1"
+		k2 := "notification_email_delivery:v2:old2"
+		repo.storeKeyCacheIfVersion(k1, settingCacheEntry{
+			setting:   &service.Setting{ID: 10, Key: k1, Value: "2026-08-01T00:00:00Z"},
+			found:     true,
+			expiresAt: time.Now().Add(time.Minute).UnixNano(),
+		}, repo.keyCacheVersion())
+
+		mock.ExpectQuery(`SELECT "settings"\."id", "settings"\."key" FROM "settings" WHERE "settings"\."key" LIKE \$1 AND "settings"\."updated_at" < \$2 ORDER BY "settings"\."updated_at" ASC, "settings"\."id" ASC LIMIT 250`).
+			WithArgs(`notification\_email\_delivery:%`, cutoff).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "key"}).
+				AddRow(10, k1).
+				AddRow(11, k2))
+		mock.ExpectExec(`DELETE FROM "settings" WHERE "settings"\."id" IN \(\$1, \$2\) AND "settings"\."updated_at" < \$3`).
+			WithArgs(int64(10), int64(11), cutoff).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+
+		deleted, err := repo.PruneExpiredByKeyPrefix(ctx, "notification_email_delivery:", cutoff, 250)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), deleted)
+		require.Equal(t, vBefore, repo.CacheVersion(), "ledger pruning must not bump config CacheVersion")
+
+		// Cached delivery entry must have been evicted while allCache stays warm.
+		_, hit := repo.peekKeyCache(k1)
+		require.False(t, hit)
+		allStillCached, err := repo.GetAll(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "Main Site", allStillCached["site_name"])
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestSettingRepositoryKeyCacheBoundsHighCardinalityEntries(t *testing.T) {
+	repo, _ := newSettingRepositorySQLMock(t)
+	now := time.Now()
+	future := now.Add(time.Minute).UnixNano()
+	past := now.Add(-time.Minute).UnixNano()
+
+	repo.mu.Lock()
+	repo.keyCache["site_name"] = settingCacheEntry{
+		setting:   &service.Setting{Key: "site_name", Value: "KeepMe"},
+		found:     true,
+		expiresAt: future,
+	}
+	repo.keyCache["expired_key"] = settingCacheEntry{
+		setting:   &service.Setting{Key: "expired_key", Value: "Old"},
+		found:     true,
+		expiresAt: past,
+	}
+	for i := 0; i < settingKeyCacheMaxEntries; i++ {
+		k := fmt.Sprintf("notification_email_delivery:v2:%d", i)
+		repo.keyCache[k] = settingCacheEntry{
+			setting:   &service.Setting{Key: k, Value: "ts"},
+			found:     true,
+			expiresAt: future,
+		}
+	}
+	repo.mu.Unlock()
+
+	repo.storeKeyCacheIfVersion("smtp_host", settingCacheEntry{
+		setting:   &service.Setting{Key: "smtp_host", Value: "mail.example.com"},
+		found:     true,
+		expiresAt: future,
+	}, repo.keyCacheVersion())
+
+	repo.mu.RLock()
+	defer repo.mu.RUnlock()
+	require.Less(t, len(repo.keyCache), settingKeyCacheMaxEntries)
+	require.Contains(t, repo.keyCache, "site_name")
+	require.Contains(t, repo.keyCache, "smtp_host")
+	require.NotContains(t, repo.keyCache, "expired_key")
+}
+
+func TestMigrations468And469PassRunnerValidation(t *testing.T) {
+	cases := []struct {
+		file  string
+		stmts []string
+	}{
+		{
+			file: "468_drop_dead_and_redundant_usage_logs_indexes_notx.sql",
+			stmts: []string{
+				"DROP INDEX CONCURRENTLY IF EXISTS idx_usage_logs_upstream_model_mismatch_created_at",
+				"DROP INDEX CONCURRENTLY IF EXISTS idx_usage_logs_account_id",
+			},
+		},
+		{
+			file: "469_drop_unused_user_traffic_client_request_id_index_notx.sql",
+			stmts: []string{
+				"DROP INDEX CONCURRENTLY IF EXISTS idx_user_traffic_events_client_request_id",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			raw, err := migrations.FS.ReadFile(tc.file)
+			require.NoError(t, err)
+			nonTx, err := validateMigrationExecutionMode(tc.file, string(raw))
+			require.NoError(t, err)
+			require.True(t, nonTx)
+
+			var got []string
+			for _, stmt := range splitSQLStatements(string(raw)) {
+				if cleaned := strings.TrimSpace(stripSQLLineComment(stmt)); cleaned != "" {
+					got = append(got, cleaned)
+				}
+			}
+			require.Equal(t, tc.stmts, got)
+		})
+	}
 }

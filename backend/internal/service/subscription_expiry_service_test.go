@@ -235,3 +235,25 @@ func TestSubscriptionExpiryService_SMTPConfigReadErrorSkipsReminderScan(t *testi
 
 	require.Zero(t, repo.listCalls)
 }
+
+func TestSubscriptionExpiryService_PruneExpiredNotificationDeliveriesThrottlesHourly(t *testing.T) {
+	ctx := context.Background()
+	settingRepo := newPrunableNotificationEmailSettingRepo()
+	notifSvc := NewNotificationEmailService(settingRepo, nil)
+
+	svc := NewSubscriptionExpiryService(&subscriptionExpiryRepoStub{}, time.Minute)
+	svc.SetSettingRepository(settingRepo)
+	svc.SetNotificationEmailService(notifSvc)
+
+	t0 := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	svc.pruneExpiredNotificationDeliveries(ctx, t0)
+	require.Len(t, settingRepo.pruneCalls, 1)
+
+	// Within the 1-hour interval, subsequent ticks skip pruning.
+	svc.pruneExpiredNotificationDeliveries(ctx, t0.Add(30*time.Minute))
+	require.Len(t, settingRepo.pruneCalls, 1)
+
+	// Once the interval elapses, pruning runs again.
+	svc.pruneExpiredNotificationDeliveries(ctx, t0.Add(notificationEmailDeliveryPruneInterval))
+	require.Len(t, settingRepo.pruneCalls, 2)
+}

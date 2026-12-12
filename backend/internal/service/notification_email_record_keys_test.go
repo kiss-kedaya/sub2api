@@ -48,3 +48,38 @@ func TestNotificationEmailRecordKeyPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestNonConfigSettingKeyPrefixes(t *testing.T) {
+	t.Parallel()
+
+	prefixes := NonConfigSettingKeyPrefixes()
+	require.NotEmpty(t, prefixes)
+
+	for _, prefix := range prefixes {
+		require.NotEmpty(t, strings.TrimSpace(prefix))
+		require.True(t, strings.HasSuffix(prefix, ":") || strings.HasSuffix(prefix, "."),
+			"non-config prefix %q must end with a namespace separator", prefix)
+		require.True(t, IsNonConfigSettingKey(prefix+"sample"))
+	}
+
+	joined := strings.Join(prefixes, "|")
+	require.Contains(t, joined, notificationEmailDeliveryKeyPrefix)
+	require.Contains(t, joined, notificationEmailLocaleUserKeyPrefix)
+	require.Contains(t, joined, notificationEmailLocaleEmailKeyPrefix)
+	require.Contains(t, joined, notificationEmailPreferenceKeyPrefix)
+	require.Contains(t, joined, cryptoSweepAlertKeyPrefix)
+	require.Contains(t, joined, ticketReplyEmailKeyPrefix)
+
+	for _, cfgKey := range []string{
+		"site_name",
+		"smtp_host",
+		"notification_email_unsubscribe_secret",
+		"notification_email_template:balance.low:zh",
+		"crypto.signer.vault",
+		"crypto.sweep.enabled",
+		"ticket_min_balance",
+	} {
+		require.False(t, IsNonConfigSettingKey(cfgKey),
+			"config key %q must not be classified as non-config runtime record", cfgKey)
+	}
+}
