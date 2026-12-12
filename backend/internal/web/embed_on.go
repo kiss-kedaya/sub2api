@@ -64,6 +64,7 @@ type MainSiteURLsProvider interface {
 type FrontendServer struct {
 	distFS      fs.FS
 	fileServer  http.Handler
+	staticCache *embeddedStaticAssetCache
 	baseHTML    []byte
 	cache       *HTMLCache
 	settings    PublicSettingsProvider
@@ -111,6 +112,7 @@ func NewFrontendServer(settingsProvider PublicSettingsProvider) (*FrontendServer
 	return &FrontendServer{
 		distFS:      distFS,
 		fileServer:  http.FileServer(http.FS(distFS)),
+		staticCache: newEmbeddedStaticAssetCache(distFS),
 		baseHTML:    baseHTML,
 		cache:       cache,
 		settings:    settingsProvider,
@@ -204,7 +206,13 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		// Serve static files normally (hashed assets get long-lived cache headers)
+		// Serve static files with in-memory gzip & ETag/304 caching
+		// (hashed assets also receive long-lived immutable Cache-Control headers;
+		// index.html is handled earlier by serveIndexHTML and never enters staticCache).
+		if s.staticCache != nil && s.staticCache.ServeHTTP(c.Writer, c.Request, cleanPath) {
+			c.Abort()
+			return
+		}
 		applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
 		s.fileServer.ServeHTTP(c.Writer, c.Request)
 		c.Abort()

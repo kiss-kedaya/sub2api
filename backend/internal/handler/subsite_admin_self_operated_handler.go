@@ -426,6 +426,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice1080P           *float64                      `json:"video_price_1080p"`
 		VideoModelPrices          map[string]map[string]float64 `json:"video_model_prices"`
 		SupportedModelScopes      []string                      `json:"supported_model_scopes"`
+		LongContextPricingEnabled *bool                         `json:"long_context_pricing_enabled"`
 		AccountIDs                []int64                       `json:"account_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -458,6 +459,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice1080P:           req.VideoPrice1080P,
 		VideoModelPrices:          req.VideoModelPrices,
 		SupportedModelScopes:      req.SupportedModelScopes,
+		LongContextPricingEnabled: req.LongContextPricingEnabled,
 		AccountIDs:                req.AccountIDs,
 	})
 	if err != nil {
@@ -506,6 +508,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice1080P             optionalNullableFloat64       `json:"video_price_1080p"`
 		VideoModelPrices            map[string]map[string]float64 `json:"video_model_prices"`
 		SupportedModelScopes        *[]string                     `json:"supported_model_scopes"`
+		LongContextPricingEnabled   *bool                         `json:"long_context_pricing_enabled"`
 		FallbackGroupID             *int64                        `json:"fallback_group_id"`
 		FallbackGroupIDOnInvalidReq *int64                        `json:"fallback_group_id_on_invalid_request"`
 		ModelRouting                map[string][]int64            `json:"model_routing"`
@@ -554,6 +557,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice1080PSet:          req.VideoPrice1080P.Set,
 		VideoModelPrices:            req.VideoModelPrices,
 		SupportedModelScopes:        req.SupportedModelScopes,
+		LongContextPricingEnabled:   req.LongContextPricingEnabled,
 		FallbackGroupID:             req.FallbackGroupID,
 		FallbackGroupIDOnInvalidReq: req.FallbackGroupIDOnInvalidReq,
 		ModelRouting:                req.ModelRouting,

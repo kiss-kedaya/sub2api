@@ -34,3 +34,27 @@ func TestManualSwitchOpenClearsRateGuardPauseMarker(t *testing.T) {
 		t.Fatalf("manual open must clear rate-guard pause marker: %s", manualSwitchExtraSQL)
 	}
 }
+
+func TestBalancePauseHelpersAndRecurringGuard(t *testing.T) {
+	if !strings.Contains(BalancePauseSQL, "extra->'upstream_balance_pause'") {
+		t.Fatalf("predicate must read the balance-pause marker key: %s", BalancePauseSQL)
+	}
+	if got := BalancePauseClearExpr("extra"); got != "(COALESCE(extra, '{}'::jsonb) - 'upstream_balance_pause')" {
+		t.Fatalf("unexpected clear expr: %s", got)
+	}
+	if HasBalancePause(nil) || HasBalancePause(map[string]any{}) || HasBalancePause(map[string]any{BalancePauseExtraKey: true}) {
+		t.Fatal("only an object marker counts as a balance pause")
+	}
+	if !HasBalancePause(map[string]any{BalancePauseExtraKey: map[string]any{"reason": "low_balance"}}) {
+		t.Fatal("object balance pause marker must be detected")
+	}
+	if !strings.Contains(recurringOpenUpdateSQL, "AND NOT "+BalancePauseSQL) {
+		t.Fatalf("recurring open must skip low-balance pauses: %s", recurringOpenUpdateSQL)
+	}
+	if !strings.Contains(manualSwitchExtraSQL, "- 'upstream_balance_pause'") {
+		t.Fatalf("manual open must clear balance pause marker: %s", manualSwitchExtraSQL)
+	}
+	if !strings.Contains(timerManualOffExtraSQL, "- 'upstream_balance_pause'") {
+		t.Fatalf("timer open must clear balance pause marker: %s", timerManualOffExtraSQL)
+	}
+}

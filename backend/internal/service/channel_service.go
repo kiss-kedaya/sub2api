@@ -2429,3 +2429,151 @@ type UpdateChannelInput struct {
 	DomesticCNYExchangeRateSet    bool
 	DomesticOfficialPeakEnabled   *bool
 }
+
+// DomesticOfficialPricingBatchEntry represents one official CNY pricing draft
+// generated for a candidate model discovered on associated channel groups.
+type DomesticOfficialPricingBatchEntry struct {
+	Pricing         ChannelModelPricing
+	SourceModel     string
+	MatchedProvider string
+}
+
+// DomesticOfficialPricingBatchResult is the read-only preview payload returned
+// when batch-generating official domestic CNY pricing entries for channel groups.
+type DomesticOfficialPricingBatchResult struct {
+	ExchangeRate    float64
+	MatchedCount    int
+	UnmatchedModels []string
+	Entries         []DomesticOfficialPricingBatchEntry
+}
+
+func resolveDomesticPricingBatchPlatform(candidatePlatform, vendor string) string {
+	p := strings.TrimSpace(candidatePlatform)
+	if p != "" && p != PlatformComposite {
+		return p
+	}
+	switch strings.ToLower(strings.TrimSpace(vendor)) {
+	case "deepseek":
+		return PlatformDeepseek
+	case "zhipu":
+		return PlatformZhipu
+	case "kimi":
+		return PlatformKimi
+	case "minimax":
+		return PlatformMiniMax
+	default:
+		return PlatformOpenAI
+	}
+}
+
+// PreviewDomesticOfficialPricingBatch aggregates candidate models from groupIDs
+// (reusing the same candidate discovery as GetGroupModelsListCandidates) and
+// resolves official CNY pricing drafts via LookupDomesticOfficialPricing without
+// mutating any database state. When subsiteID is non-nil, every group ID must
+// belong to that subsite (fail-closed tenant isolation).
+func (s *ChannelService) PreviewDomesticOfficialPricingBatch(
+	ctx context.Context,
+	subsiteID *int64,
+	groupIDs []int64,
+	cnyExchangeRate *float64,
+) (*DomesticOfficialPricingBatchResult, error) {
+	if s == nil || s.groupRepo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if err := ValidateCNYExchangeRate("cny_exchange_rate", cnyExchangeRate); err != nil {
+		return nil, err
+	}
+	exchangeRate := EffectiveCNYExchangeRate(cnyExchangeRate, nil)
+
+	dedupGroupIDs := make([]int64, 0, len(groupIDs))
+	seenGroups := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			return nil, infraerrors.BadRequest("INVALID_REQUEST", "group_ids must contain positive integers")
+		}
+		if _, dup := seenGroups[gid]; dup {
+			continue
+		}
+		seenGroups[gid] = struct{}{}
+		dedupGroupIDs = append(dedupGroupIDs, gid)
+	}
+	if len(dedupGroupIDs) == 0 || len(dedupGroupIDs) > 50 {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "group_ids is required (1-50)")
+	}
+
+	if err := s.validateChannelTenantBindings(ctx, subsiteID, dedupGroupIDs, nil); err != nil {
+		return nil, err
+	}
+
+	seenModels := make(map[string]struct{})
+	candidates := make([]groupModelCandidate, 0)
+	for _, gid := range dedupGroupIDs {
+		grp, err := s.groupRepo.GetByIDLite(ctx, gid)
+		if err != nil {
+			if errors.Is(err, ErrGroupNotFound) && subsiteID != nil {
+				return nil, ErrSubsiteSelfOperatedIsolation
+			}
+			return nil, err
+		}
+		groupCandidates, err := collectGroupModelCandidates(ctx, grp, s.accountRepo, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range groupCandidates {
+			if _, dup := seenModels[item.Model]; dup {
+				continue
+			}
+			seenModels[item.Model] = struct{}{}
+			candidates = append(candidates, item)
+		}
+	}
+
+	entries := make([]DomesticOfficialPricingBatchEntry, 0)
+	unmatched := make([]string, 0)
+	for _, candidate := range candidates {
+		spec, ok := LookupDomesticOfficialPricing(candidate.Model)
+		if !ok || spec == nil {
+			unmatched = append(unmatched, candidate.Model)
+			continue
+		}
+		billingMode := spec.BillingMode
+		if billingMode == "" {
+			billingMode = BillingModeToken
+		}
+		rateCopy := exchangeRate
+		entryPricing := ChannelModelPricing{
+			Platform:         resolveDomesticPricingBatchPlatform(candidate.Platform, spec.Vendor),
+			Models:           []string{candidate.Model},
+			BillingMode:      billingMode,
+			PricingCurrency:  PricingCurrencyCNY,
+			CNYExchangeRate:  &rateCopy,
+			InputPrice:       clonePricingFloat64(spec.InputPrice),
+			OutputPrice:      clonePricingFloat64(spec.OutputPrice),
+			CacheWritePrice:  clonePricingFloat64(spec.CacheWritePrice),
+			CacheReadPrice:   clonePricingFloat64(spec.CacheReadPrice),
+			ImageInputPrice:  clonePricingFloat64(spec.ImageInputPrice),
+			ImageOutputPrice: clonePricingFloat64(spec.ImageOutputPrice),
+			PerRequestPrice:  clonePricingFloat64(spec.PerRequestPrice),
+			TimePricing:      cloneChannelTimePricing(spec.OfficialTimePricing),
+			VideoPricing:     spec.VideoPricing.Clone(),
+		}
+		if len(spec.Intervals) > 0 {
+			entryPricing.Intervals = make([]PricingInterval, len(spec.Intervals))
+			for i := range spec.Intervals {
+				entryPricing.Intervals[i] = clonePricingInterval(spec.Intervals[i])
+			}
+		}
+		entries = append(entries, DomesticOfficialPricingBatchEntry{
+			Pricing:         entryPricing,
+			SourceModel:     candidate.Model,
+			MatchedProvider: spec.Vendor,
+		})
+	}
+
+	return &DomesticOfficialPricingBatchResult{
+		ExchangeRate:    exchangeRate,
+		MatchedCount:    len(entries),
+		UnmatchedModels: unmatched,
+		Entries:         entries,
+	}, nil
+}

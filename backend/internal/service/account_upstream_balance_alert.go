@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -27,9 +28,19 @@ const (
 	// in accounts.extra and is never writable directly by clients.
 	UpstreamBalanceAlertStateExtraKey = "upstream_balance_alert_state"
 
+	// UpstreamBalancePauseExtraKey is the server-owned runtime marker recorded when
+	// consecutive confirmed low-balance probes automatically pause scheduling (#1040).
+	UpstreamBalancePauseExtraKey = accounttimer.BalancePauseExtraKey
+
+	// UpstreamBalancePauseReasonLowBalance identifies a low-balance auto-pause marker.
+	UpstreamBalancePauseReasonLowBalance = "low_balance"
+
 	upstreamBalanceAlertDefaultCooldownMinutes            = 60
 	upstreamBalanceAlertMinCooldownMinutes                = 5
 	upstreamBalanceAlertMaxCooldownMinutes                = 10080
+	upstreamBalanceAlertDefaultAutoPauseConfirmCount      = 2
+	upstreamBalanceAlertMinAutoPauseConfirmCount          = 1
+	upstreamBalanceAlertMaxAutoPauseConfirmCount          = 10
 	upstreamBalanceAlertMaxThreshold                      = 10000000.0
 	upstreamBalanceAlertPrecision                         = 10000.0
 	upstreamBalanceAlertMaxCustomEmails                   = 5
@@ -56,6 +67,10 @@ var (
 		"UPSTREAM_BALANCE_ALERT_THRESHOLD_REQUIRED",
 		"threshold is required when upstream_balance_alert is enabled",
 	)
+	errUpstreamBalanceAutoPauseThresholdRequired = infraerrors.BadRequest(
+		"UPSTREAM_BALANCE_AUTO_PAUSE_THRESHOLD_REQUIRED",
+		"auto_pause_threshold is required when auto_pause_enabled is true",
+	)
 	errUpstreamBalanceAlertChannelRequired = infraerrors.BadRequest(
 		"UPSTREAM_BALANCE_ALERT_CHANNEL_REQUIRED",
 		"at least one notification channel (notify_email or notify_bark) must be enabled",
@@ -75,27 +90,115 @@ var (
 )
 
 // UpstreamBalanceAlertConfig is the operator/subsite-owner per-account low-balance
-// alert configuration persisted in accounts.extra.upstream_balance_alert.
+// alert and optional auto-pause configuration persisted in accounts.extra.upstream_balance_alert.
 type UpstreamBalanceAlertConfig struct {
-	Enabled         bool     `json:"enabled"`
-	Threshold       *float64 `json:"threshold,omitempty"`
-	CooldownMinutes int      `json:"cooldown_minutes"`
-	NotifyEmail     bool     `json:"notify_email"`
-	NotifyBark      bool     `json:"notify_bark"`
-	CustomEmails    []string `json:"custom_emails,omitempty"`
+	Enabled               bool     `json:"enabled"`
+	Threshold             *float64 `json:"threshold,omitempty"`
+	CooldownMinutes       int      `json:"cooldown_minutes"`
+	NotifyEmail           bool     `json:"notify_email"`
+	NotifyBark            bool     `json:"notify_bark"`
+	CustomEmails          []string `json:"custom_emails,omitempty"`
+	AutoPauseEnabled      bool     `json:"auto_pause_enabled"`
+	AutoPauseThreshold    *float64 `json:"auto_pause_threshold,omitempty"`
+	AutoPauseConfirmCount int      `json:"auto_pause_confirm_count"`
+	AutoResumeEnabled     bool     `json:"auto_resume_enabled"`
 }
 
 // UpstreamBalanceAlertState is the server-owned runtime alert state persisted in
 // accounts.extra.upstream_balance_alert_state.
 type UpstreamBalanceAlertState struct {
-	Alerting        bool     `json:"alerting"`
-	RecoveryPending bool     `json:"recovery_pending,omitempty"`
-	LastNotifiedAt  string   `json:"last_notified_at,omitempty"`
-	LastBalance     *float64 `json:"last_balance,omitempty"`
-	Unit            string   `json:"unit,omitempty"`
-	ObservedAt      string   `json:"observed_at,omitempty"`
-	LastRecoveredAt string   `json:"last_recovered_at,omitempty"`
-	LastError       string   `json:"last_error,omitempty"`
+	Alerting            bool     `json:"alerting"`
+	RecoveryPending     bool     `json:"recovery_pending,omitempty"`
+	LastNotifiedAt      string   `json:"last_notified_at,omitempty"`
+	LastBalance         *float64 `json:"last_balance,omitempty"`
+	Unit                string   `json:"unit,omitempty"`
+	ObservedAt          string   `json:"observed_at,omitempty"`
+	LastRecoveredAt     string   `json:"last_recovered_at,omitempty"`
+	LastError           string   `json:"last_error,omitempty"`
+	ConsecutiveLowCount int      `json:"consecutive_low_count,omitempty"`
+	LastLowObservedAt   string   `json:"last_low_observed_at,omitempty"`
+	AutoPausedAt        string   `json:"auto_paused_at,omitempty"`
+}
+
+// UpstreamBalancePause is the server-owned runtime scheduling pause marker persisted
+// in accounts.extra.upstream_balance_pause when consecutive low-balance probes
+// automatically stop scheduling an active account (#1040).
+type UpstreamBalancePause struct {
+	At                  string  `json:"at,omitempty"`
+	Reason              string  `json:"reason"`
+	Balance             float64 `json:"balance"`
+	Unit                string  `json:"unit,omitempty"`
+	Threshold           float64 `json:"threshold"`
+	ConsecutiveLowCount int     `json:"consecutive_low_count,omitempty"`
+	ObservedAt          string  `json:"observed_at,omitempty"`
+}
+
+func (p *UpstreamBalancePause) toExtraMap() map[string]any {
+	if p == nil {
+		return nil
+	}
+	out := map[string]any{
+		"reason":    p.Reason,
+		"balance":   roundUpstreamBalanceAlertValue(p.Balance),
+		"threshold": roundUpstreamBalanceAlertValue(p.Threshold),
+	}
+	if strings.TrimSpace(p.At) != "" {
+		out["at"] = strings.TrimSpace(p.At)
+	}
+	if strings.TrimSpace(p.Unit) != "" {
+		out["unit"] = strings.TrimSpace(p.Unit)
+	}
+	if p.ConsecutiveLowCount > 0 {
+		out["consecutive_low_count"] = p.ConsecutiveLowCount
+	}
+	if strings.TrimSpace(p.ObservedAt) != "" {
+		out["observed_at"] = strings.TrimSpace(p.ObservedAt)
+	}
+	return out
+}
+
+// UpstreamBalancePauseFromExtra decodes the server-owned low-balance pause marker if present.
+func UpstreamBalancePauseFromExtra(extra map[string]any) *UpstreamBalancePause {
+	if extra == nil {
+		return nil
+	}
+	raw, ok := extra[UpstreamBalancePauseExtraKey].(map[string]any)
+	if !ok {
+		return nil
+	}
+	pause := &UpstreamBalancePause{}
+	pause.At, _ = raw["at"].(string)
+	pause.Reason, _ = raw["reason"].(string)
+	pause.Unit, _ = raw["unit"].(string)
+	pause.ObservedAt, _ = raw["observed_at"].(string)
+	if v, ok := balanceAlertFloat(raw["balance"]); ok {
+		pause.Balance = roundUpstreamBalanceAlertValue(v)
+	}
+	if v, ok := balanceAlertFloat(raw["threshold"]); ok {
+		pause.Threshold = roundUpstreamBalanceAlertValue(v)
+	}
+	if v, ok := balanceAlertInt(raw["consecutive_low_count"]); ok && v > 0 {
+		pause.ConsecutiveLowCount = v
+	}
+	return pause
+}
+
+type upstreamBalancePauseRepository interface {
+	ApplyUpstreamBalancePause(ctx context.Context, account *Account, pause map[string]any, expectedUpdatedAt time.Time) (bool, error)
+	ClearUpstreamBalancePause(ctx context.Context, accountID int64, autoResume bool, expectedUpdatedAt time.Time) (bool, error)
+}
+
+func clampUpstreamBalanceAutoPauseConfirmCount(count int) int {
+	if count <= 0 {
+		return upstreamBalanceAlertDefaultAutoPauseConfirmCount
+	}
+	if count < upstreamBalanceAlertMinAutoPauseConfirmCount {
+		return upstreamBalanceAlertMinAutoPauseConfirmCount
+	}
+	if count > upstreamBalanceAlertMaxAutoPauseConfirmCount {
+		return upstreamBalanceAlertMaxAutoPauseConfirmCount
+	}
+	return count
 }
 
 // balanceNotifyCooldownChecker optionally inspects whether a cooldown key is already
@@ -264,6 +367,15 @@ func (s *UpstreamBalanceAlertState) toExtraMap() map[string]any {
 	if errMsg := sanitizeUpstreamBalanceAlertError(s.LastError); errMsg != "" {
 		out["last_error"] = errMsg
 	}
+	if s.ConsecutiveLowCount > 0 {
+		out["consecutive_low_count"] = s.ConsecutiveLowCount
+	}
+	if strings.TrimSpace(s.LastLowObservedAt) != "" {
+		out["last_low_observed_at"] = strings.TrimSpace(s.LastLowObservedAt)
+	}
+	if strings.TrimSpace(s.AutoPausedAt) != "" {
+		out["auto_paused_at"] = strings.TrimSpace(s.AutoPausedAt)
+	}
 	return out
 }
 
@@ -343,10 +455,13 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 	}
 	if raw == nil {
 		extra[UpstreamBalanceAlertExtraKey] = map[string]any{
-			"enabled":          false,
-			"cooldown_minutes": upstreamBalanceAlertDefaultCooldownMinutes,
-			"notify_email":     true,
-			"notify_bark":      true,
+			"enabled":                  false,
+			"cooldown_minutes":         upstreamBalanceAlertDefaultCooldownMinutes,
+			"notify_email":             true,
+			"notify_bark":              true,
+			"auto_pause_enabled":       false,
+			"auto_pause_confirm_count": upstreamBalanceAlertDefaultAutoPauseConfirmCount,
+			"auto_resume_enabled":      false,
 		}
 		return nil
 	}
@@ -436,6 +551,43 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 		}
 	}
 
+	autoPauseEnabled := false
+	if value, present := config["auto_pause_enabled"]; present && value != nil {
+		flag, isBool := value.(bool)
+		if !isBool {
+			return errUpstreamBalanceAlertInvalid
+		}
+		autoPauseEnabled = flag
+	}
+
+	var autoPauseThreshold *float64
+	if value, present := config["auto_pause_threshold"]; present && value != nil {
+		parsed, valid := balanceAlertFloat(value)
+		if !valid || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > upstreamBalanceAlertMaxThreshold {
+			return errUpstreamBalanceAlertInvalid
+		}
+		rounded := roundUpstreamBalanceAlertValue(parsed)
+		autoPauseThreshold = &rounded
+	}
+
+	autoPauseConfirmCount := upstreamBalanceAlertDefaultAutoPauseConfirmCount
+	if value, present := config["auto_pause_confirm_count"]; present && value != nil {
+		parsed, valid := balanceAlertInt(value)
+		if !valid || parsed < upstreamBalanceAlertMinAutoPauseConfirmCount || parsed > upstreamBalanceAlertMaxAutoPauseConfirmCount {
+			return errUpstreamBalanceAlertInvalid
+		}
+		autoPauseConfirmCount = parsed
+	}
+
+	autoResumeEnabled := false
+	if value, present := config["auto_resume_enabled"]; present && value != nil {
+		flag, isBool := value.(bool)
+		if !isBool {
+			return errUpstreamBalanceAlertInvalid
+		}
+		autoResumeEnabled = flag
+	}
+
 	if enabled {
 		if threshold == nil {
 			return errUpstreamBalanceAlertThresholdRequired
@@ -444,15 +596,24 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 			return errUpstreamBalanceAlertChannelRequired
 		}
 	}
+	if autoPauseEnabled && autoPauseThreshold == nil {
+		return errUpstreamBalanceAutoPauseThresholdRequired
+	}
 
 	normalized := map[string]any{
-		"enabled":          enabled,
-		"cooldown_minutes": cooldownMinutes,
-		"notify_email":     notifyEmail,
-		"notify_bark":      notifyBark,
+		"enabled":                  enabled,
+		"cooldown_minutes":         cooldownMinutes,
+		"notify_email":             notifyEmail,
+		"notify_bark":              notifyBark,
+		"auto_pause_enabled":       autoPauseEnabled,
+		"auto_pause_confirm_count": autoPauseConfirmCount,
+		"auto_resume_enabled":      autoResumeEnabled,
 	}
 	if threshold != nil {
 		normalized["threshold"] = *threshold
+	}
+	if autoPauseThreshold != nil {
+		normalized["auto_pause_threshold"] = *autoPauseThreshold
 	}
 	if len(customEmails) > 0 {
 		normalized["custom_emails"] = customEmails
@@ -465,9 +626,10 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 // ok=false means the account has no valid alert config (treated as disabled).
 func UpstreamBalanceAlertConfigFromExtra(extra map[string]any) (UpstreamBalanceAlertConfig, bool) {
 	cfg := UpstreamBalanceAlertConfig{
-		CooldownMinutes: upstreamBalanceAlertDefaultCooldownMinutes,
-		NotifyEmail:     true,
-		NotifyBark:      true,
+		CooldownMinutes:       upstreamBalanceAlertDefaultCooldownMinutes,
+		NotifyEmail:           true,
+		NotifyBark:            true,
+		AutoPauseConfirmCount: upstreamBalanceAlertDefaultAutoPauseConfirmCount,
 	}
 	if extra == nil {
 		return cfg, false
@@ -528,11 +690,28 @@ func UpstreamBalanceAlertConfigFromExtra(extra map[string]any) (UpstreamBalanceA
 			}
 		}
 	}
+	if value, isBool := config["auto_pause_enabled"].(bool); isBool {
+		cfg.AutoPauseEnabled = value
+	}
+	if value, present := config["auto_pause_threshold"]; present && value != nil {
+		if parsed, valid := balanceAlertFloat(value); valid && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed >= 0 && parsed <= upstreamBalanceAlertMaxThreshold {
+			rounded := roundUpstreamBalanceAlertValue(parsed)
+			cfg.AutoPauseThreshold = &rounded
+		}
+	}
+	if value, present := config["auto_pause_confirm_count"]; present && value != nil {
+		if parsed, valid := balanceAlertInt(value); valid && parsed >= upstreamBalanceAlertMinAutoPauseConfirmCount && parsed <= upstreamBalanceAlertMaxAutoPauseConfirmCount {
+			cfg.AutoPauseConfirmCount = parsed
+		}
+	}
+	if value, isBool := config["auto_resume_enabled"].(bool); isBool {
+		cfg.AutoResumeEnabled = value
+	}
 	return cfg, true
 }
 
 // UpstreamBalanceAlertExplicitlyDisabled reports whether an extra patch explicitly
-// disables or clears upstream_balance_alert.
+// disables or clears both upstream_balance_alert notifications and auto-pause.
 func UpstreamBalanceAlertExplicitlyDisabled(extra map[string]any) bool {
 	if extra == nil {
 		return false
@@ -545,7 +724,7 @@ func UpstreamBalanceAlertExplicitlyDisabled(extra map[string]any) bool {
 		return true
 	}
 	cfg, ok := UpstreamBalanceAlertConfigFromExtra(extra)
-	return ok && !cfg.Enabled
+	return ok && !cfg.Enabled && !cfg.AutoPauseEnabled
 }
 
 // UpstreamBalanceAlertStateFromExtra decodes the server-owned alert runtime state if present.
@@ -571,6 +750,13 @@ func UpstreamBalanceAlertStateFromExtra(extra map[string]any) *UpstreamBalanceAl
 			state.LastBalance = &rounded
 		}
 	}
+	if value, present := raw["consecutive_low_count"]; present && value != nil {
+		if parsed, valid := balanceAlertInt(value); valid && parsed > 0 {
+			state.ConsecutiveLowCount = parsed
+		}
+	}
+	state.LastLowObservedAt, _ = raw["last_low_observed_at"].(string)
+	state.AutoPausedAt, _ = raw["auto_paused_at"].(string)
 	return state
 }
 
@@ -851,6 +1037,59 @@ func upstreamBalanceAlertSubsiteRecipientLeaseKey(subsiteID int64, normalizedEma
 	return upstreamBalanceAlertSubsiteRecipientLeaseKeyPrefix + strconv.FormatInt(subsiteID, 10) + ":" + rcptHash
 }
 
+func sameUpstreamBalancePause(prev *UpstreamBalancePause, balance float64, unit string, threshold float64) bool {
+	if prev == nil {
+		return false
+	}
+	return prev.Reason == UpstreamBalancePauseReasonLowBalance &&
+		roundUpstreamBalanceAlertValue(prev.Balance) == roundUpstreamBalanceAlertValue(balance) &&
+		strings.TrimSpace(prev.Unit) == strings.TrimSpace(unit) &&
+		roundUpstreamBalanceAlertValue(prev.Threshold) == roundUpstreamBalanceAlertValue(threshold)
+}
+
+// reconcileAccountUpstreamBalancePauseOnConfigChange releases an active
+// upstream_balance_pause marker when an operator disables auto-pause or billing
+// probing on the account (still respecting manual-off, rate-guard, quality, and
+// expiry pauses in SQL).
+func reconcileAccountUpstreamBalancePauseOnConfigChange(
+	ctx context.Context,
+	accountRepo AccountRepository,
+	accountID int64,
+) {
+	if accountRepo == nil || accountID <= 0 {
+		return
+	}
+	pauseRepo, ok := accountRepo.(upstreamBalancePauseRepository)
+	if !ok {
+		return
+	}
+	account, err := accountRepo.GetByID(ctx, accountID)
+	if err != nil || account == nil {
+		return
+	}
+	if UpstreamBalancePauseFromExtra(account.Extra) == nil {
+		return
+	}
+	cfg, hasConfig := UpstreamBalanceAlertConfigFromExtra(account.Extra)
+	probeDisabled := false
+	if account.Extra != nil {
+		if enabled, ok := account.Extra[UpstreamBillingProbeEnabledExtraKey].(bool); ok && !enabled {
+			probeDisabled = true
+		}
+	}
+	if hasConfig && cfg.AutoPauseEnabled && cfg.AutoPauseThreshold != nil && isUpstreamBillingProbeAccount(account) && !probeDisabled {
+		return
+	}
+	changed, err := pauseRepo.ClearUpstreamBalancePause(ctx, account.ID, true, account.UpdatedAt)
+	if err != nil {
+		slog.Warn("upstream_balance_auto_pause_clear_failed", "account_id", account.ID, "error", err)
+		return
+	}
+	if changed {
+		slog.Info("upstream_balance_auto_pause_cleared_on_config_change", "account_id", account.ID)
+	}
+}
+
 func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 	ctx context.Context,
 	account *Account,
@@ -861,11 +1100,17 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		return
 	}
 	cfg, hasConfig := UpstreamBalanceAlertConfigFromExtra(account.Extra)
-	if !hasConfig || !cfg.Enabled {
+	existingPause := UpstreamBalancePauseFromExtra(account.Extra)
+	if (!hasConfig || (!cfg.Enabled && !cfg.AutoPauseEnabled)) && existingPause == nil {
 		return
 	}
 	balance, unit, ok := extractUpstreamBalanceAlertSample(account, snapshot, now)
 	if !ok {
+		// Network errors, 429s, parse errors, stale/unsupported/unlimited samples
+		// must NEVER increment consecutive_low_count or trigger auto-pause.
+		if existingPause != nil && (!hasConfig || !cfg.AutoPauseEnabled || cfg.AutoPauseThreshold == nil) {
+			reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, account.ID)
+		}
 		return
 	}
 
@@ -877,20 +1122,24 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		state = &UpstreamBalanceAlertState{}
 	}
 
-	trigger := shouldTriggerUpstreamBalanceAlert(cfg, balance)
-	recover := !trigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
-	if !trigger && !recover {
+	alertTrigger := cfg.Enabled && shouldTriggerUpstreamBalanceAlert(cfg, balance)
+	alertRecover := cfg.Enabled && !alertTrigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
+	autoPauseActive := cfg.AutoPauseEnabled && cfg.AutoPauseThreshold != nil
+	needsAutoPauseEval := autoPauseActive || existingPause != nil || state.ConsecutiveLowCount > 0 || state.LastLowObservedAt != "" || state.AutoPausedAt != ""
+
+	if !alertTrigger && !alertRecover && !needsAutoPauseEval {
 		return
 	}
 
 	cooldown := time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
-	// Fast-path skip only when already alerting (with no pending recovery) inside persisted cooldown.
-	if trigger && state.Alerting && !state.RecoveryPending && isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) {
+	// Fast-path skip only when auto-pause evaluation is not needed and alert is
+	// already alerting inside persisted cooldown.
+	if !needsAutoPauseEval && alertTrigger && state.Alerting && !state.RecoveryPending && isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) {
 		return
 	}
 
-	// Reload fresh account state right before delivery so a concurrent config disable
-	// or credential/origin swap cannot send a stale alert or clobber newer state.
+	// Reload fresh account state right before delivery/pause so a concurrent config
+	// disable or credential/origin swap cannot act on a stale snapshot.
 	evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertDeliveryTimeout)
 	defer cancel()
 
@@ -911,10 +1160,12 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			return
 		}
 		freshCfg, freshHasCfg := UpstreamBalanceAlertConfigFromExtra(fresh.Extra)
-		if !freshHasCfg || !freshCfg.Enabled {
+		freshPause := UpstreamBalancePauseFromExtra(fresh.Extra)
+		if (!freshHasCfg || (!freshCfg.Enabled && !freshCfg.AutoPauseEnabled)) && freshPause == nil {
 			return
 		}
 		cfg = freshCfg
+		existingPause = freshPause
 		currentAccount = fresh
 		freshState := UpstreamBalanceAlertStateFromExtra(fresh.Extra)
 		if freshState == nil {
@@ -929,21 +1180,137 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		if freshSnap := decodeUpstreamBillingProbeSnapshot(fresh.Extra); freshSnap != nil && freshSnap.Balance != nil && freshSnap.Balance.ReceivedAt != nil && freshSnap.Balance.ReceivedAt.After(observedAtTime) {
 			return
 		}
-		trigger = shouldTriggerUpstreamBalanceAlert(cfg, balance)
-		recover = !trigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
-		if !trigger && !recover {
+		cooldown = time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
+	}
+
+	nextState := *state
+	stateDirty := false
+	autoPausedNow := false
+	autoResumedNow := false
+
+	// Evaluate low-balance auto-pause / auto-resume with consecutive distinct-sample confirmation.
+	if cfg.AutoPauseEnabled && cfg.AutoPauseThreshold != nil {
+		pauseThreshold := *cfg.AutoPauseThreshold
+		if balance <= pauseThreshold {
+			prevLowAt, prevErr := parseUpstreamBalanceAlertTime(nextState.LastLowObservedAt)
+			if prevErr != nil || observedAtTime.After(prevLowAt) {
+				nextState.ConsecutiveLowCount++
+				nextState.LastLowObservedAt = observedAt
+				stateDirty = true
+			}
+			confirmCount := clampUpstreamBalanceAutoPauseConfirmCount(cfg.AutoPauseConfirmCount)
+			if nextState.ConsecutiveLowCount >= confirmCount {
+				if !accounttimer.HasManualOff(currentAccount.Extra) &&
+					(currentAccount.Schedulable || hasAutomatedPauseOwnershipForRateGuard(currentAccount.Extra)) {
+					if pauseRepo, ok := s.accountRepo.(upstreamBalancePauseRepository); ok {
+						if currentAccount.Schedulable || existingPause == nil || !sameUpstreamBalancePause(existingPause, roundedBalance, unit, pauseThreshold) {
+							pauseMap := (&UpstreamBalancePause{
+								At:                  now.UTC().Format(time.RFC3339),
+								Reason:              UpstreamBalancePauseReasonLowBalance,
+								Balance:             roundedBalance,
+								Unit:                unit,
+								Threshold:           pauseThreshold,
+								ConsecutiveLowCount: nextState.ConsecutiveLowCount,
+								ObservedAt:          observedAt,
+							}).toExtraMap()
+							changed, err := pauseRepo.ApplyUpstreamBalancePause(evalCtx, currentAccount, pauseMap, currentAccount.UpdatedAt)
+							if err != nil {
+								slog.Warn("upstream_balance_auto_pause_failed",
+									"account_id", currentAccount.ID, "error", err)
+							} else if changed {
+								wasPaused := existingPause != nil && !currentAccount.Schedulable
+								if !wasPaused {
+									autoPausedNow = true
+									nextState.AutoPausedAt = now.UTC().Format(time.RFC3339)
+									stateDirty = true
+								}
+								slog.Warn("upstream_balance_auto_paused",
+									"account_id", currentAccount.ID,
+									"balance", roundedBalance,
+									"unit", unit,
+									"threshold", pauseThreshold,
+									"consecutive_low_count", nextState.ConsecutiveLowCount,
+									"observed_at", observedAt,
+								)
+							}
+						}
+					}
+				}
+			}
+		} else {
+			if nextState.ConsecutiveLowCount > 0 || nextState.LastLowObservedAt != "" {
+				nextState.ConsecutiveLowCount = 0
+				nextState.LastLowObservedAt = ""
+				stateDirty = true
+			}
+			if existingPause != nil && cfg.AutoResumeEnabled {
+				if pauseRepo, ok := s.accountRepo.(upstreamBalancePauseRepository); ok {
+					changed, err := pauseRepo.ClearUpstreamBalancePause(evalCtx, currentAccount.ID, true, currentAccount.UpdatedAt)
+					if err != nil {
+						slog.Warn("upstream_balance_auto_resume_failed",
+							"account_id", currentAccount.ID, "error", err)
+					} else if changed {
+						autoResumedNow = true
+						nextState.AutoPausedAt = ""
+						stateDirty = true
+						slog.Info("upstream_balance_auto_resumed",
+							"account_id", currentAccount.ID,
+							"balance", roundedBalance,
+							"unit", unit,
+							"threshold", pauseThreshold,
+							"observed_at", observedAt,
+						)
+					}
+				}
+			}
+		}
+	} else {
+		if existingPause != nil {
+			if pauseRepo, ok := s.accountRepo.(upstreamBalancePauseRepository); ok {
+				changed, err := pauseRepo.ClearUpstreamBalancePause(evalCtx, currentAccount.ID, true, currentAccount.UpdatedAt)
+				if err != nil {
+					slog.Warn("upstream_balance_auto_pause_clear_failed",
+						"account_id", currentAccount.ID, "error", err)
+				} else if changed {
+					slog.Info("upstream_balance_auto_pause_cleared_disabled", "account_id", currentAccount.ID)
+				}
+			}
+		}
+		if nextState.ConsecutiveLowCount > 0 || nextState.LastLowObservedAt != "" || nextState.AutoPausedAt != "" {
+			nextState.ConsecutiveLowCount = 0
+			nextState.LastLowObservedAt = ""
+			nextState.AutoPausedAt = ""
+			stateDirty = true
+		}
+	}
+
+	persistDirtyState := func() {
+		if !stateDirty {
 			return
 		}
-		cooldown = time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
+		balCopy := roundedBalance
+		nextState.LastBalance = &balCopy
+		nextState.Unit = unit
+		nextState.ObservedAt = observedAt
+		if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+			slog.Warn("upstream_balance_alert_state_persist_failed",
+				"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+		}
+	}
+
+	trigger := cfg.Enabled && (shouldTriggerUpstreamBalanceAlert(cfg, balance) || autoPausedNow)
+	recover := cfg.Enabled && !trigger && (shouldRecoverUpstreamBalanceAlert(cfg, &nextState, balance) || (autoResumedNow && (nextState.Alerting || nextState.RecoveryPending)))
+	if !trigger && !recover {
+		persistDirtyState()
+		return
 	}
 
 	if trigger {
 		cdKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertCooldownKeyPrefix, currentAccount.ID)
-		suppressed := isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) ||
+		suppressed := isWithinUpstreamBalanceAlertCooldown(&nextState, now, cooldown) ||
 			s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID)
 		if suppressed {
-			if !state.Alerting || state.RecoveryPending {
-				nextState := *state
+			if !nextState.Alerting || nextState.RecoveryPending || stateDirty {
 				balCopy := roundedBalance
 				nextState.Alerting = true
 				nextState.RecoveryPending = false
@@ -960,14 +1327,17 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 
 		audience, allowed := s.resolveUpstreamBalanceAlertAudience(evalCtx, currentAccount, cfg)
 		if !allowed || audience == nil {
+			persistDirtyState()
 			return
 		}
 
 		leaseKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID)
 		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, leaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
+			persistDirtyState()
 			return
 		}
 		if s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID) {
+			persistDirtyState()
 			return
 		}
 
@@ -976,7 +1346,6 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			s.commitUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID, cooldown)
 		}
 
-		nextState := *state
 		balCopy := roundedBalance
 		nextState.LastBalance = &balCopy
 		nextState.Unit = unit
@@ -1002,16 +1371,16 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 	if recover {
 		audience, allowed := s.resolveUpstreamBalanceAlertAudience(evalCtx, currentAccount, cfg)
 		if !allowed || audience == nil {
+			persistDirtyState()
 			return
 		}
 
 		recKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertRecoveryKeyPrefix, currentAccount.ID)
-		if episode := strings.TrimSpace(state.LastNotifiedAt); episode != "" {
+		if episode := strings.TrimSpace(nextState.LastNotifiedAt); episode != "" {
 			recKey += ":" + episode
 		}
 		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
-			if state.Alerting || state.RecoveryPending {
-				nextState := *state
+			if nextState.Alerting || nextState.RecoveryPending || stateDirty {
 				balCopy := roundedBalance
 				nextState.Alerting = false
 				nextState.RecoveryPending = false
@@ -1031,9 +1400,11 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 
 		recLeaseKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID) + ":rec"
 		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, recLeaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
+			persistDirtyState()
 			return
 		}
 		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
+			persistDirtyState()
 			return
 		}
 
@@ -1042,7 +1413,6 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			s.commitUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID, upstreamBalanceAlertRecoveryDedupeTTL)
 		}
 
-		nextState := *state
 		balCopy := roundedBalance
 		nextState.LastBalance = &balCopy
 		nextState.Unit = unit

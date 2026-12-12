@@ -317,6 +317,16 @@ func (h *SubsiteAdminHandler) SyncSelfOperatedChannelUpstreamTimePricing(c *gin.
 	admin.RespondChannelSyncUpstreamTimePricing(c, probeSvc, &subID)
 }
 
+// DomesticPricingBatchSelfOperatedChannel POST /api/v1/subsite-admin/self-operated/channels/domestic-pricing-batch
+func (h *SubsiteAdminHandler) DomesticPricingBatchSelfOperatedChannel(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	subID := subsite.ID
+	admin.RespondChannelDomesticPricingBatch(c, h.channelSvc, &subID)
+}
+
 func parseSubsiteChannelStatsRules(c *gin.Context, reqs []admin.AccountStatsPricingRuleRequest) ([]service.AccountStatsPricingRule, bool) {
 	rules, err := admin.ParseAccountStatsPricingRules(reqs, func(name string) string {
 		return service.SanitizeSubsitePlainText(name, 100)

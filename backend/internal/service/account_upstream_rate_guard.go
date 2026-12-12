@@ -446,6 +446,9 @@ func hasAutomatedPauseOwnershipForRateGuard(extra map[string]any) bool {
 	if accounttimer.HasRateGuardPause(extra) {
 		return true
 	}
+	if accounttimer.HasBalancePause(extra) {
+		return true
+	}
 	if m, ok := extra["chanshui_quality_pauses"].(map[string]any); ok && len(m) > 0 {
 		return true
 	}

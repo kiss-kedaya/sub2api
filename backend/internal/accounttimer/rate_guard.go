@@ -32,3 +32,32 @@ func HasRateGuardPause(extra map[string]any) bool {
 	_, ok := extra[RateGuardPauseExtraKey].(map[string]any)
 	return ok
 }
+
+// BalancePauseExtraKey marks an automatic scheduling pause recorded when an
+// account's upstream balance stayed at or below auto_pause_threshold for
+// consecutive confirmed probes (#1040).
+//
+// Like RateGuardPauseExtraKey, it keeps status='active' (setting only
+// schedulable=false) so background billing probes continue to observe balance
+// recovery while preventing unrelated auto-recovery paths from reopening it.
+const BalancePauseExtraKey = "upstream_balance_pause"
+
+// BalancePauseSQL is a boolean SQL predicate over the unqualified
+// accounts.extra column reporting whether the row is paused by low balance.
+const BalancePauseSQL = "COALESCE(jsonb_typeof(extra->'" + BalancePauseExtraKey + "')='object', FALSE)"
+
+// BalancePauseClearExpr removes the balance-pause marker from an
+// accounts.extra expression.
+func BalancePauseClearExpr(extraExpr string) string {
+	return "(COALESCE(" + extraExpr + ", '{}'::jsonb) - '" + BalancePauseExtraKey + "')"
+}
+
+// HasBalancePause reports whether a decoded accounts.extra map carries an
+// active upstream low-balance pause marker.
+func HasBalancePause(extra map[string]any) bool {
+	if extra == nil {
+		return false
+	}
+	_, ok := extra[BalancePauseExtraKey].(map[string]any)
+	return ok
+}

@@ -63,7 +63,7 @@ func TestAutomaticReenableRespectsManualOffMarker(t *testing.T) {
 		require.NoError(t, repo.SetSchedulable(ctx, 2, true))
 		require.NotEmpty(t, exec.execQueries)
 		q := normalizeSQLWhitespace(exec.execQueries[0])
-		require.Contains(t, q, "OR "+accounttimer.ManualOffSQL+" THEN FALSE ELSE $1 END", "scoped=%v", scoped)
+		require.Contains(t, q, "OR "+accounttimer.ManualOffSQL+" OR "+accounttimer.BalancePauseSQL+" THEN FALSE ELSE $1 END", "scoped=%v", scoped)
 		require.NotContains(t, q, "'{schedulable_manual_off}'", "automatic writers never stamp the marker")
 		require.NotContains(t, q, "- 'schedulable_manual_off'", "automatic writers never clear the marker")
 	}
