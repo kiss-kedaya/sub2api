@@ -419,6 +419,7 @@ jobs:
           GITHUB_REPO_OWNER_LOWER: ${{ steps.lowercase.outputs.owner }}
           GITHUB_REPO_NAME: ${{ github.event.repository.name }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME || 'skip' }}
+          PUSH_LATEST: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_latest != 'false' }}
 
       # Update DockerHub description
       - name: Update DockerHub description
@@ -664,13 +665,16 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
-          if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
+          if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?(\+([0-9A-Za-z.+-]+))?$ ]]; then
             echo "::error::Unsupported version format for GHCR Docker tags: ${VERSION}"
             exit 1
           fi
           MAJOR="${BASH_REMATCH[1]}"
           MINOR="${BASH_REMATCH[2]}"
-          PRERELEASE="${BASH_REMATCH[4]:-}"
+          PRERELEASE="${BASH_REMATCH[5]:-}"
+          # Docker tags disallow '+'; sanitize semver build metadata while
+          # preserving the original VERSION in binary ldflags and OCI labels.
+          IMAGE_TAG="${VERSION//+/-}"
 
           IMAGE="ghcr.io/${OWNER_LOWER}/sub2api"
 
@@ -684,14 +688,14 @@ jobs:
               --label "org.opencontainers.image.version=${VERSION}" \
               --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
               --label "org.opencontainers.image.source=https://github.com/${REPOSITORY}" \
-              --tag "${IMAGE}:${VERSION}-${arch}" \
+              --tag "${IMAGE}:${IMAGE_TAG}-${arch}" \
               --push \
               .
           done
           rm -f ./sub2api
 
-          TAG_ARGS=(-t "${IMAGE}:${VERSION}")
-          PUBLISHED_TAGS=("${IMAGE}:${VERSION}")
+          TAG_ARGS=(-t "${IMAGE}:${IMAGE_TAG}")
+          PUBLISHED_TAGS=("${IMAGE}:${IMAGE_TAG}")
           if [[ -z "$PRERELEASE" && "$PUSH_LATEST" != "false" ]]; then
             TAG_ARGS+=(
               -t "${IMAGE}:${MAJOR}.${MINOR}"
@@ -709,10 +713,10 @@ jobs:
 
           docker buildx imagetools create \
             "${TAG_ARGS[@]}" \
-            "${IMAGE}:${VERSION}-amd64" \
-            "${IMAGE}:${VERSION}-arm64"
+            "${IMAGE}:${IMAGE_TAG}-amd64" \
+            "${IMAGE}:${IMAGE_TAG}-arm64"
 
-          docker buildx imagetools inspect "${IMAGE}:${VERSION}"
+          docker buildx imagetools inspect "${IMAGE}:${IMAGE_TAG}"
 
           {
             echo "### GHCR Multi-Arch Image Published"
@@ -720,6 +724,6 @@ jobs:
             for tag in "${PUBLISHED_TAGS[@]}"; do
               echo "- \`${tag}\`"
             done
-            echo "- \`${IMAGE}:${VERSION}-amd64\`"
-            echo "- \`${IMAGE}:${VERSION}-arm64\`"
+            echo "- \`${IMAGE}:${IMAGE_TAG}-amd64\`"
+            echo "- \`${IMAGE}:${IMAGE_TAG}-arm64\`"
           } >> "$GITHUB_STEP_SUMMARY"
