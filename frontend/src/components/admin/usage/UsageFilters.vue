@@ -474,20 +474,8 @@
               :label="t('admin.usage.group')"
               class="min-w-0"
             >
-              <!-- 分组菜单复用 GroupOptionItem（平台徽章 + 描述），和其它页面的分组选择器一致 -->
-              <Select v-bind="field('group_id')" :options="groupOptions" :placeholder="allLabel(groupOptions)" searchable @change="emitQuery">
-                <template v-if="groupOptionMeta.size" #option="{ option, selected }">
-                  <GroupOptionItem
-                    v-if="groupMetaOf(option)"
-                    :name="String(option?.label ?? '')"
-                    :platform="groupMetaOf(option)!.platform"
-                    :subscription-type="groupMetaOf(option)!.subscriptionType ?? 'standard'"
-                    :description="groupMetaOf(option)!.description ?? null"
-                    :selected="selected"
-                  />
-                  <span v-else class="truncate text-sm">{{ option?.label }}</span>
-                </template>
-              </Select>
+              <!-- 分组菜单对齐用户使用记录页：紧凑单行（平台图标 + 分组名），不展示分组描述文字 -->
+              <Select v-bind="field('group_id')" :options="groupOptions" :placeholder="allLabel(groupOptions)" searchable @change="emitQuery" />
             </UFormField>
           </div>
           <slot name="after-advanced" />
@@ -586,10 +574,9 @@ import { adminAPI } from '@/api/admin'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
-import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import { COMMON_ERROR_STATUS_CODES, formatErrorStatusLabel } from '@/utils/errorBadges'
 import type { SimpleApiKey } from '@/api/admin/usage'
-import type { GroupPlatform, SubscriptionType } from '@/types'
+import type { GroupPlatform } from '@/types'
 
 type ModelValue = Record<string, any>
 
@@ -610,7 +597,7 @@ interface SimpleGroupItem {
   id: number
   name: string
   platform?: string
-  subscription_type?: SubscriptionType | null
+  subscription_type?: string | null
   description?: string | null
 }
 
@@ -859,16 +846,9 @@ const modelOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allModels') },
   ...(props.modelOptions ?? []).map((m) => ({ value: m, label: m })),
 ])
-const groupOptions = ref<SelectOption[]>([{ value: null, label: t('admin.usage.allGroups') }])
-// 分组菜单里复用 GroupOptionItem（平台徽章 + 描述），只在拿到分组元数据时渲染
-interface GroupOptionMeta {
-  platform: GroupPlatform
-  subscriptionType: SubscriptionType | null
-  description: string | null
-}
-const groupOptionMeta = ref(new Map<number, GroupOptionMeta>())
-const groupMetaOf = (option: SelectOption | null | undefined): GroupOptionMeta | null =>
-  typeof option?.value === 'number' ? groupOptionMeta.value.get(option.value) ?? null : null
+const groupOptions = ref<SelectOption[]>([
+  { value: null, label: t('admin.usage.allGroups'), icon: 'i-lucide-layers' }
+])
 
 const requestTypeOptions = ref<SelectOption[]>([
   { value: null, label: t('admin.usage.allTypes'), icon: 'i-lucide-layers' },
@@ -1153,17 +1133,14 @@ onMounted(async () => {
       : await fetchPaginatedItems(
           (page, size) => adminAPI.groups.list(page, size), 1000, 1000
         )
-    groupOptions.value.push(...groups.map((g) => ({ value: g.id, label: g.name })))
+    groupOptions.value.push(
+      ...groups.map((g) => ({
+        value: g.id,
+        label: g.name,
+        platformIcon: (g as { platform?: GroupPlatform }).platform,
+      }))
+    )
     emit('groups-loaded', groups.map((g) => ({ id: g.id, name: g.name })))
-    const meta = new Map<number, GroupOptionMeta>()
-    for (const group of groups) {
-      meta.set(group.id, {
-        platform: (group as { platform?: GroupPlatform }).platform ?? 'anthropic',
-        subscriptionType: (group as { subscription_type?: SubscriptionType }).subscription_type ?? null,
-        description: (group as { description?: string | null }).description ?? null,
-      })
-    }
-    groupOptionMeta.value = meta
   } catch {
     // 分组选项加载失败不影响页面继续使用
   }
