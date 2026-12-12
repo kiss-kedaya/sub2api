@@ -790,7 +790,7 @@ func (r *prunableNotificationEmailSettingRepo) PruneExpiredByKeyPrefix(_ context
 	r.notificationEmailMemorySettingRepo.mu.Lock()
 	defer r.notificationEmailMemorySettingRepo.mu.Unlock()
 	var deleted int64
-	for key := range r.notificationEmailMemorySettingRepo.values {
+	for key := range r.values {
 		if int(deleted) >= limit {
 			break
 		}
@@ -798,7 +798,7 @@ func (r *prunableNotificationEmailSettingRepo) PruneExpiredByKeyPrefix(_ context
 			continue
 		}
 		if ts, ok := r.updatedAt[key]; ok && ts.Before(olderThan) {
-			delete(r.notificationEmailMemorySettingRepo.values, key)
+			delete(r.values, key)
 			delete(r.updatedAt, key)
 			deleted++
 		}
