@@ -9,10 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -342,5 +345,233 @@ func TestCompatClientWatch(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		_, isWrapped := resp.Body.(*compatWatchedBody)
 		require.False(t, isWrapped, "the original response is not modified")
+	})
+
+	t.Run("BeginTerminalDelivery seals post-terminal client close and preserves EOF grace", func(t *testing.T) {
+		origGrace := compatPostTerminalEOFDrainGrace
+		compatPostTerminalEOFDrainGrace = 40 * time.Millisecond
+		t.Cleanup(func() { compatPostTerminalEOFDrainGrace = origGrace })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		c := compatTestContext(t)
+		c.Request = c.Request.WithContext(ctx)
+		body := &compatCountingCloser{}
+		watch := newCompatClientWatch(c, body)
+		defer watch.Stop()
+
+		require.True(t, watch.BeginTerminalDelivery(false))
+		require.True(t, watch.TerminalDelivered())
+		cancel()
+
+		// Client closed right after terminal frame: Gone() must stay false and
+		// body must NOT close immediately (allowing healthy upstreams to deliver EOF).
+		time.Sleep(10 * time.Millisecond)
+		require.False(t, watch.Gone())
+		require.Zero(t, body.closed.Load())
+
+		// If the upstream hangs past the grace window, body closes cleanly without
+		// flipping Gone() to true.
+		require.Eventually(t, func() bool { return body.closed.Load() == 1 }, 500*time.Millisecond, 5*time.Millisecond)
+		require.False(t, watch.Gone())
+	})
+
+	t.Run("BeginTerminalDelivery rejects already-departed client and AbortTerminalDelivery reverts failed write", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		c := compatTestContext(t)
+		c.Request = c.Request.WithContext(ctx)
+		body := &compatCountingCloser{}
+		watch := newCompatClientWatch(c, body)
+		defer watch.Stop()
+		require.False(t, watch.BeginTerminalDelivery(false))
+		require.True(t, watch.Gone())
+
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		c2 := compatTestContext(t)
+		c2.Request = c2.Request.WithContext(ctx2)
+		body2 := &compatCountingCloser{}
+		watch2 := newCompatClientWatch(c2, body2)
+		defer watch2.Stop()
+		require.True(t, watch2.BeginTerminalDelivery(false))
+		watch2.AbortTerminalDelivery()
+		require.False(t, watch2.TerminalDelivered())
+		require.True(t, watch2.Gone())
+		require.Equal(t, int32(1), body2.closed.Load())
+	})
+}
+
+// postTerminalTriggerWriter simulates a normal HTTP/2 client that closes its
+// stream the instant it receives the terminal SSE marker (e.g. data: [DONE] or
+// message_stop) and rejects any subsequent trailing writes.
+type postTerminalTriggerWriter struct {
+	gin.ResponseWriter
+	mu               sync.Mutex
+	buf              strings.Builder
+	triggerSubstring string
+	failAfterTrigger bool
+	failOnTrigger    bool
+	triggered        bool
+	onTrigger        func()
+}
+
+func (w *postTerminalTriggerWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	if w.triggered && w.failAfterTrigger {
+		w.mu.Unlock()
+		return 0, errors.New("broken pipe after terminal frame")
+	}
+	w.buf.Write(p)
+	hit := !w.triggered && w.triggerSubstring != "" && strings.Contains(w.buf.String(), w.triggerSubstring)
+	if hit && w.failOnTrigger {
+		w.triggered = true
+		cb := w.onTrigger
+		w.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+		return 0, errors.New("broken pipe on terminal frame")
+	}
+	w.mu.Unlock()
+
+	n, err := w.ResponseWriter.Write(p)
+	if hit && err == nil {
+		w.mu.Lock()
+		w.triggered = true
+		cb := w.onTrigger
+		w.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+	}
+	return n, err
+}
+
+func (w *postTerminalTriggerWriter) WriteString(s string) (int, error) {
+	return w.Write([]byte(s))
+}
+
+func (w *postTerminalTriggerWriter) Flush() {
+	w.ResponseWriter.Flush()
+}
+
+func TestPostTerminalClientClose_AnthropicCompatPaths(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("native_anthropic_stream_client_closes_immediately_after_message_stop", func(t *testing.T) {
+		origGrace := compatPostTerminalEOFDrainGrace
+		compatPostTerminalEOFDrainGrace = 50 * time.Millisecond
+		t.Cleanup(func() { compatPostTerminalEOFDrainGrace = origGrace })
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		closedAfterStop := make(chan struct{}, 1)
+		c.Writer = &postTerminalTriggerWriter{
+			ResponseWriter:   c.Writer,
+			triggerSubstring: `"message_stop"`,
+			failAfterTrigger: true,
+			onTrigger: func() {
+				cancel()
+				select {
+				case closedAfterStop <- struct{}{}:
+				default:
+				}
+			},
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(reqCtx)
+
+		pr, pw := io.Pipe()
+		defer func() { _ = pr.Close() }()
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_anth_post_stop"}},
+			Body:       pr,
+		}
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{
+				Gateway: config.GatewayConfig{
+					StreamDataIntervalTimeout: 5,
+				},
+			},
+		}
+		acct := &Account{ID: 71, Platform: PlatformDeepseek}
+
+		go func() {
+			_, _ = io.WriteString(pw, strings.Join([]string{
+				`event: message_start`,
+				`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"deepseek-chat","usage":{"input_tokens":50,"output_tokens":1}}}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":0}`,
+				``,
+				`event: message_delta`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}`,
+				``,
+				`event: message_stop`,
+				`data: {"type":"message_stop"}`,
+				``,
+			}, "\n")+"\n")
+			select {
+			case <-closedAfterStop:
+			case <-time.After(time.Second):
+			}
+			time.Sleep(15 * time.Millisecond)
+			_ = pw.Close()
+		}()
+
+		res, err := svc.handleNativeAnthropicStreamingResponse(reqCtx, resp, c, acct, "deepseek-chat", "deepseek-chat", "deepseek-chat", nil, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect, "post-message_stop client close must not be flagged as ClientDisconnect")
+		require.False(t, res.IncompleteStream)
+		require.Equal(t, 50, res.Usage.InputTokens)
+		require.Equal(t, 12, res.Usage.OutputTokens)
+	})
+
+	t.Run("messages_chat_fallback_client_closes_immediately_after_message_stop", func(t *testing.T) {
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Writer = &postTerminalTriggerWriter{
+			ResponseWriter:   c.Writer,
+			triggerSubstring: `"message_stop"`,
+			failAfterTrigger: true,
+			onTrigger:        cancel,
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(reqCtx)
+
+		streamBody := strings.Join([]string{
+			`data: {"id":"chatcmpl_fb","object":"chat.completion.chunk","model":"deepseek-chat","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":"stop"}]}`,
+			``,
+			`data: {"id":"chatcmpl_fb","object":"chat.completion.chunk","model":"deepseek-chat","choices":[],"usage":{"prompt_tokens":33,"completion_tokens":7,"total_tokens":40}}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}, "\n") + "\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_fb_post_stop"}},
+			Body:       io.NopCloser(strings.NewReader(streamBody)),
+		}
+		svc := &OpenAIGatewayService{cfg: &config.Config{}}
+
+		res, err := svc.streamChatCompletionsAsAnthropic(c, resp, "deepseek-chat", "deepseek-chat", "deepseek-chat", nil, nil, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect, "post-message_stop client close must not be flagged as ClientDisconnect")
+		require.False(t, res.IncompleteStream)
+		require.Equal(t, 33, res.Usage.InputTokens)
+		require.Equal(t, 7, res.Usage.OutputTokens)
 	})
 }

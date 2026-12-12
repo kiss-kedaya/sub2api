@@ -762,9 +762,15 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 				}
 				commitStreamHeaders()
 				eventType := gjson.GetBytes(restored, "type").String()
+				isTerminal := eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete"
+				sealingTerminal := isTerminal && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
 					clientDisconnected = true
-					watch.Disconnect()
+					if sealingTerminal {
+						watch.AbortTerminalDelivery()
+					} else {
+						watch.Disconnect()
+					}
 					return
 				}
 			}
@@ -898,8 +904,13 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicForAcc
 				}
 				commitStreamHeaders()
 				eventType := gjson.GetBytes(restored, "type").String()
+				isTerminal := eventType == "response.completed" || eventType == "response.done" || eventType == "response.incomplete"
+				sealingTerminal := isTerminal && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
 					clientDisconnected = true
+					if sealingTerminal {
+						watch.AbortTerminalDelivery()
+					}
 					break
 				}
 				wrote = true

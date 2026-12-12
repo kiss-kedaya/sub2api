@@ -1412,3 +1412,232 @@ func TestForwardAsRawChatCompletions_RepeatedToolCallIDAccountScoping(t *testing
 		})
 	}
 }
+
+func TestStreamRawChatCompletions_PostDoneClientCloseClassification(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	makeDeepSeekAccount := func() *Account {
+		return &Account{
+			ID:          99,
+			Name:        "deepseek-official",
+			Platform:    PlatformDeepseek,
+			Type:        AccountTypeAPIKey,
+			Concurrency: 1,
+			Credentials: map[string]any{
+				"api_key":  "test-key-must-not-leak",
+				"base_url": "https://api.deepseek.com",
+			},
+		}
+	}
+
+	t.Run("client_closes_immediately_after_done_before_upstream_eof_keeps_clean_completion_and_reuses_eof", func(t *testing.T) {
+		origGrace := compatPostTerminalEOFDrainGrace
+		compatPostTerminalEOFDrainGrace = 100 * time.Millisecond
+		t.Cleanup(func() { compatPostTerminalEOFDrainGrace = origGrace })
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		doneWritten := make(chan struct{}, 1)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Writer = &postTerminalTriggerWriter{
+			ResponseWriter:   c.Writer,
+			triggerSubstring: "data: [DONE]",
+			failAfterTrigger: true,
+			onTrigger: func() {
+				cancel()
+				select {
+				case doneWritten <- struct{}{}:
+				default:
+				}
+			},
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(reqCtx)
+
+		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_post_done_eof"}},
+			Body:       pr,
+		}
+		cfg := rawChatCompletionsTestConfig()
+		cfg.Gateway.StreamDataIntervalTimeout = 5
+		svc := &OpenAIGatewayService{cfg: cfg}
+
+		trailingWriteErr := make(chan error, 1)
+		go func() {
+			_, _ = io.WriteString(pw, strings.Join([]string{
+				`data: {"id":"chatcmpl_ds1","object":"chat.completion.chunk","model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}`,
+				``,
+				`data: {"id":"chatcmpl_ds1","object":"chat.completion.chunk","model":"deepseek-flash","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165}}`,
+				``,
+				`data: [DONE]`,
+			}, "\n")+"\n")
+			select {
+			case <-doneWritten:
+			case <-time.After(time.Second):
+			}
+			// Simulate realistic upstream trailing blank line + EOF arriving 15ms
+			// after the HTTP/2 client already closed upon parsing data: [DONE].
+			time.Sleep(15 * time.Millisecond)
+			_, err := io.WriteString(pw, "\n")
+			trailingWriteErr <- err
+			_ = pw.Close()
+		}()
+
+		res, err := svc.streamRawChatCompletions(c, resp, makeDeepSeekAccount(), "deepseek-v4.1-flash", "deepseek-v4.1-flash", "deepseek-flash", nil, nil, time.Now(), 0)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect, "post-[DONE] client close must not be flagged as ClientDisconnect")
+		require.False(t, res.IncompleteStream, "post-[DONE] client close must not be flagged as IncompleteStream")
+		require.Equal(t, 120, res.Usage.InputTokens)
+		require.Equal(t, 45, res.Usage.OutputTokens)
+		require.NoError(t, <-trailingWriteErr, "upstream body must stay open briefly so trailing EOF arrives cleanly for keep-alive reuse")
+	})
+
+	t.Run("client_closes_after_done_with_hanging_upstream_exits_promptly_without_disconnect", func(t *testing.T) {
+		origGrace := compatPostTerminalEOFDrainGrace
+		compatPostTerminalEOFDrainGrace = 30 * time.Millisecond
+		t.Cleanup(func() { compatPostTerminalEOFDrainGrace = origGrace })
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Writer = &postTerminalTriggerWriter{
+			ResponseWriter:   c.Writer,
+			triggerSubstring: "data: [DONE]",
+			failAfterTrigger: true,
+			onTrigger:        cancel,
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(reqCtx)
+
+		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_post_done_hang"}},
+			Body:       pr,
+		}
+		cfg := rawChatCompletionsTestConfig()
+		cfg.Gateway.StreamDataIntervalTimeout = 5
+		svc := &OpenAIGatewayService{cfg: cfg}
+
+		go func() {
+			_, _ = io.WriteString(pw, strings.Join([]string{
+				`data: {"id":"chatcmpl_ds2","object":"chat.completion.chunk","model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`,
+				``,
+				`data: {"id":"chatcmpl_ds2","object":"chat.completion.chunk","model":"deepseek-flash","choices":[],"usage":{"prompt_tokens":80,"completion_tokens":20,"total_tokens":100}}`,
+				``,
+				`data: [DONE]`,
+				``,
+			}, "\n")+"\n")
+			// Intentionally never close pw (hanging upstream socket).
+		}()
+
+		start := time.Now()
+		res, err := svc.streamRawChatCompletions(c, resp, makeDeepSeekAccount(), "deepseek-v4.1-flash", "deepseek-v4.1-flash", "deepseek-flash", nil, nil, start, 0)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Less(t, time.Since(start), 2*time.Second, "hanging upstream after post-[DONE] client close must exit on short drain grace")
+		require.False(t, res.ClientDisconnect)
+		require.False(t, res.IncompleteStream)
+		require.Equal(t, 80, res.Usage.InputTokens)
+		require.Equal(t, 20, res.Usage.OutputTokens)
+	})
+
+	t.Run("client_closes_before_done_remains_flagged_as_disconnect", func(t *testing.T) {
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		firstDeltaSent := make(chan struct{}, 1)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Writer = &postTerminalTriggerWriter{
+			ResponseWriter:   c.Writer,
+			triggerSubstring: `"partial"`,
+			failAfterTrigger: true,
+			onTrigger: func() {
+				cancel()
+				select {
+				case firstDeltaSent <- struct{}{}:
+				default:
+				}
+			},
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(reqCtx)
+
+		pr, pw := io.Pipe()
+		t.Cleanup(func() {
+			_ = pw.Close()
+			_ = pr.Close()
+		})
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_pre_done_cancel"}},
+			Body:       pr,
+		}
+		cfg := rawChatCompletionsTestConfig()
+		cfg.Gateway.StreamDataIntervalTimeout = 5
+		svc := &OpenAIGatewayService{cfg: cfg}
+
+		go func() {
+			_, _ = io.WriteString(pw, `data: {"id":"chatcmpl_ds3","object":"chat.completion.chunk","model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"partial"}}]}`+"\n\n")
+			select {
+			case <-firstDeltaSent:
+			case <-time.After(time.Second):
+			}
+			// Keep pipe open until watch closes it on real client disconnect.
+		}()
+
+		res, err := svc.streamRawChatCompletions(c, resp, makeDeepSeekAccount(), "deepseek-v4.1-flash", "deepseek-v4.1-flash", "deepseek-flash", nil, nil, time.Now(), 0)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.ClientDisconnect, "genuine mid-stream disconnect before [DONE] must still set ClientDisconnect")
+		require.True(t, res.IncompleteStream)
+	})
+
+	t.Run("write_error_on_done_line_itself_remains_flagged_as_disconnect", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Writer = &postTerminalTriggerWriter{
+			ResponseWriter:   c.Writer,
+			triggerSubstring: "data: [DONE]",
+			failOnTrigger:    true,
+			failAfterTrigger: true,
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+		streamBody := strings.Join([]string{
+			`data: {"id":"chatcmpl_ds4","object":"chat.completion.chunk","model":"deepseek-flash","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`,
+			``,
+			`data: {"id":"chatcmpl_ds4","object":"chat.completion.chunk","model":"deepseek-flash","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}, "\n") + "\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_done_write_err"}},
+			Body:       io.NopCloser(strings.NewReader(streamBody)),
+		}
+		cfg := rawChatCompletionsTestConfig()
+		cfg.Gateway.StreamDataIntervalTimeout = 5
+		svc := &OpenAIGatewayService{cfg: cfg}
+
+		res, err := svc.streamRawChatCompletions(c, resp, makeDeepSeekAccount(), "deepseek-v4.1-flash", "deepseek-v4.1-flash", "deepseek-flash", nil, nil, time.Now(), 0)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.ClientDisconnect, "broken pipe while writing [DONE] itself means terminal frame was not delivered")
+		require.True(t, res.IncompleteStream)
+	})
+}

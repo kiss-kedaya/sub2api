@@ -534,6 +534,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	var firstContentChunkMs *int
 	policyRefusal := false
 	clientDisconnected := false
+	doneDeliveredToClient := false
+	clientClosedAfterDone := false
 	clientOutputStarted := false
 	nonBillableUpstreamError := false
 	upstreamErrorPending := false
@@ -634,9 +636,13 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		eventBufOutcome = rawCCLineOutcome{}
 		eventBufHasData = false
 		resetEventDataAccumulator()
-		if eventInProgress && !clientDisconnected && clientOutputStarted {
+		if eventInProgress && !clientDisconnected && !clientClosedAfterDone && clientOutputStarted {
 			if werr := writeSingleLine(""); werr != nil {
-				markGone()
+				if doneDeliveredToClient {
+					clientClosedAfterDone = true
+				} else {
+					markGone()
+				}
 			} else {
 				eventInProgress = false
 				c.Writer.Flush()
@@ -707,7 +713,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	}
 
 	writeLine := func(line string, outcome rawCCLineOutcome, bufferLine bool) {
-		if clientDisconnected {
+		if clientDisconnected || clientClosedAfterDone {
 			return
 		}
 		if !clientOutputStarted && ((!rawCCOutputReady && !rawCCTerminalReady) || !refusalDetector.ShouldReleaseClientOutput()) {
@@ -743,6 +749,10 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			if werr != nil {
 				eventBufOutcome = rawCCLineOutcome{}
 				eventBufHasData = false
+				if doneDeliveredToClient {
+					clientClosedAfterDone = true
+					return
+				}
 				markGone()
 				logger.L().Debug("openai chat_completions raw: client disconnected, upstream closed",
 					zap.Error(werr),
@@ -808,6 +818,10 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			}
 		}
 		if werr != nil {
+			if doneDeliveredToClient {
+				clientClosedAfterDone = true
+				return
+			}
 			markGone()
 			logger.L().Debug("openai chat_completions raw: client disconnected, upstream closed",
 				zap.Error(werr),
@@ -861,7 +875,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			Stream:                        true,
 			Duration:                      dur,
 			FirstTokenMs:                  ttft,
-			ClientDisconnect:              clientDisconnected || watch.Gone(),
+			ClientDisconnect:              !doneDeliveredToClient && (clientDisconnected || watch.Gone()),
 			NonBillableUpstreamError:      nonBillable,
 			PolicyRefusalBilled:           policyRefusal || usage.Refusal,
 		}
@@ -893,6 +907,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		observedBytes := 0
 		var lineOutcome rawCCLineOutcome
 		bufferLine := false
+		isDoneLine := false
 		if lineView == "" {
 			if isGrokAccount && eventDataLines > 1 && !eventDataOverflowed && len(eventDataBuf) > 0 {
 				if refusalErr := grokModerationRefusalProtocolError(account, eventDataBuf); refusalErr != nil {
@@ -954,6 +969,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			}
 			completeDataLine := false
 			if trimmedPayload == "[DONE]" {
+				isDoneLine = true
 				completeDataLine = true
 				terminal.ObserveDataLine(trimmedPayload)
 				if !refusalDetector.IsSilentRefusal() {
@@ -1073,7 +1089,16 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 
 		wasEventInProgress := eventInProgress
+		willBufferPending := !clientOutputStarted && ((!rawCCOutputReady && !rawCCTerminalReady) || !refusalDetector.ShouldReleaseClientOutput())
+		sealingDone := isDoneLine && !doneDeliveredToClient && !willBufferPending && !clientClosedAfterDone && watch.BeginTerminalDelivery(clientDisconnected)
 		writeLine(outLine, lineOutcome, bufferLine)
+		if sealingDone {
+			if clientDisconnected || eventOverflowErr != nil {
+				watch.AbortTerminalDelivery()
+			} else if clientOutputStarted {
+				doneDeliveredToClient = true
+			}
+		}
 		if eventOverflowErr != nil {
 			_ = resp.Body.Close()
 			return true
@@ -1087,7 +1112,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 					upstreamErrorDelivered = true
 				}
 			}
-			if !clientDisconnected && clientOutputStarted && (queueDrained || !firstEventFlushed || terminal.sawDone) {
+			if !clientDisconnected && !clientClosedAfterDone && clientOutputStarted && (queueDrained || !firstEventFlushed || terminal.sawDone) {
 				c.Writer.Flush()
 				firstEventFlushed = true
 				unflushedOutput = false
@@ -1102,7 +1127,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		// line, flush for [DONE], blank-line-less consecutive data: lines, or any
 		// unflushed completed/data output once the channel queue is drained so
 		// events never stall inside the 4 KiB HTTP writer buffer.
-		if !clientDisconnected && clientOutputStarted {
+		if !clientDisconnected && !clientClosedAfterDone && clientOutputStarted {
 			if len(eventBuf) == 0 && (terminal.sawDone || (wasEventInProgress && strings.HasPrefix(outLine, "data:") && (queueDrained || !firstEventFlushed))) {
 				c.Writer.Flush()
 				firstEventFlushed = true
@@ -1251,6 +1276,14 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 			case <-clientCancelCh:
 				clientCancelCh = nil
+				if doneDeliveredToClient {
+					clientClosedAfterDone = true
+					if graceTimer == nil {
+						graceTimer = time.NewTimer(compatPostTerminalEOFDrainGrace)
+						graceCh = graceTimer.C
+					}
+					continue
+				}
 				markGone()
 				if graceTimer == nil {
 					graceTimer = time.NewTimer(compatClientGoneGrace)
@@ -1277,7 +1310,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 						break drainGrace
 					}
 				}
-				scanErr = context.Canceled
+				if !doneDeliveredToClient {
+					scanErr = context.Canceled
+				}
 				break scanLoop
 
 			case <-intervalCh:
@@ -1293,19 +1328,29 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 						if refusalDetector.IsSilentRefusal() {
 							return nil, newOpenAISilentRefusalFailoverError(c, account, requestID)
 						}
+						sealingDone := terminal.sawDone && !doneDeliveredToClient && watch.BeginTerminalDelivery(clientDisconnected)
 						if flushPendingLinesIfNeeded() {
+							if sealingDone {
+								doneDeliveredToClient = true
+							}
 							c.Writer.Flush()
 							unflushedOutput = false
+						} else if sealingDone {
+							watch.AbortTerminalDelivery()
 						}
 					}
-					if eventInProgress && !clientDisconnected && clientOutputStarted {
+					if eventInProgress && !clientDisconnected && !clientClosedAfterDone && clientOutputStarted {
 						if werr := writeSingleLine(""); werr != nil {
-							markGone()
+							if doneDeliveredToClient {
+								clientClosedAfterDone = true
+							} else {
+								markGone()
+							}
 						} else {
 							eventInProgress = false
 						}
 					}
-					if !clientDisconnected && clientOutputStarted {
+					if !clientDisconnected && !clientClosedAfterDone && clientOutputStarted {
 						c.Writer.Flush()
 						unflushedOutput = false
 					}
@@ -1339,7 +1384,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				return finishIncomplete(timeoutErr, false), newOpenAIUpstreamStreamReadError(timeoutErr)
 
 			case <-keepaliveCh:
-				if clientDisconnected {
+				if clientDisconnected || clientClosedAfterDone || doneDeliveredToClient {
 					keepaliveCh = nil
 					continue
 				}
@@ -1367,7 +1412,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			}
 		}
 	}
-	if unflushedOutput && !clientDisconnected && clientOutputStarted {
+	if unflushedOutput && !clientDisconnected && !clientClosedAfterDone && clientOutputStarted {
 		c.Writer.Flush()
 		unflushedOutput = false
 	}
@@ -1403,7 +1448,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		return finishIncomplete(eventOverflowErr, false), newOpenAIUpstreamStreamReadError(eventOverflowErr)
 	}
 
-	clientGone := clientDisconnected || watch.Gone()
+	clientGone := !doneDeliveredToClient && (clientDisconnected || watch.Gone())
 	if errors.Is(scanErr, errOpenAIUpstreamWaitLimit) && !clientGone {
 		// Finish the event already handed to the client (and drop any incomplete
 		// buffered lines). A forwarded provider error is now complete and does not
@@ -1430,7 +1475,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		return resultWithUsage(), openAIStreamSilenceError(scanErr)
 	}
-	if scanErr != nil && !clientGone && !isGinClientContextErrorMatch(c, scanErr) && !errors.Is(scanErr, context.DeadlineExceeded) {
+	if scanErr != nil && !doneDeliveredToClient && !clientGone && !isGinClientContextErrorMatch(c, scanErr) && !errors.Is(scanErr, context.DeadlineExceeded) {
 		logger.L().Warn("openai chat_completions raw: stream read error",
 			zap.Error(scanErr),
 			zap.String("request_id", requestID),
@@ -1440,8 +1485,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	// upstream is closed and the stream is billed with what it produced. A transport
 	// timeout or upstream cancel that did not cancel the request context is an upstream
 	// failure and must not be silently treated as a client abort.
-	clientAborted := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()) ||
-		isGinClientContextErrorMatch(c, scanErr)
+	clientAborted := !doneDeliveredToClient && (isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()) ||
+		isGinClientContextErrorMatch(c, scanErr))
 	if clientAborted {
 		return finishIncomplete(scanErr, true), nil
 	}
@@ -1449,7 +1494,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	if errors.Is(scanErr, errOpenAISSEPanic) {
 		discardOrClosePartialEvent()
 		if terminal.Terminated() {
-			if !clientDisconnected && clientOutputStarted {
+			if !clientDisconnected && !clientClosedAfterDone && clientOutputStarted {
 				c.Writer.Flush()
 			}
 			return resultWithUsage(), nil
@@ -1490,12 +1535,16 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			return nil, newOpenAISilentRefusalFailoverError(c, account, requestID)
 		}
 		if len(pendingLines) > 0 {
+			sealingDone := terminal.sawDone && !doneDeliveredToClient && watch.BeginTerminalDelivery(clientDisconnected)
 			enableDirectOutcome()
 			writeStreamHeaders()
 			directHeadersWritten = true
 			for _, pending := range pendingLines {
 				if werr := writeSingleLine(pending.line); werr != nil {
 					clientDisconnected = true
+					if sealingDone {
+						watch.AbortTerminalDelivery()
+					}
 					logger.L().Debug("openai chat_completions raw: client disconnected during final flush",
 						zap.Error(werr),
 						zap.String("request_id", requestID),
@@ -1505,6 +1554,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				commitDirectOutcome(pending.outcome)
 			}
 			if !clientDisconnected {
+				if sealingDone {
+					doneDeliveredToClient = true
+				}
 				c.Writer.Flush()
 				clientOutputStarted = true
 			}

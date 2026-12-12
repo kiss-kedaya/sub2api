@@ -968,12 +968,23 @@ func (e *compatClientGoneError) asReadError() error {
 // nobody will read, and what was produced so far is billed from an estimate
 // (applyCompatIncompleteUsage). Frames the scanner already queued are still processed,
 // so a terminal frame that had arrived keeps its real usage.
+// compatPostTerminalEOFDrainGrace bounds how long a compat client watcher keeps
+// the upstream body open after the terminal SSE frame has been delivered to a
+// live client and the client closes its connection. Healthy upstreams send EOF
+// within a few milliseconds (preserving HTTP keep-alive reuse), while slow or
+// hanging upstreams are closed promptly once the grace window elapses without
+// marking the completed request as a client disconnect.
+var compatPostTerminalEOFDrainGrace = 100 * time.Millisecond
+
 type compatClientWatch struct {
-	ctx      context.Context
-	body     io.Closer
-	gone     atomic.Bool
-	stop     chan struct{}
-	stopOnce sync.Once
+	ctx               context.Context
+	body              io.Closer
+	mu                sync.Mutex
+	gone              atomic.Bool
+	terminalDelivered atomic.Bool
+	bodyClosed        atomic.Bool
+	stop              chan struct{}
+	stopOnce          sync.Once
 }
 
 // newCompatClientWatch starts watching c's request context. A request without a
@@ -994,8 +1005,27 @@ func newCompatClientWatch(c *gin.Context, body io.Closer) *compatClientWatch {
 			// body and the watch no longer touches it.
 			select {
 			case <-w.stop:
+				return
 			default:
-				w.Disconnect()
+			}
+			w.mu.Lock()
+			if !w.terminalDelivered.Load() {
+				w.gone.Store(true)
+				w.mu.Unlock()
+				w.closeBodyOnce()
+				return
+			}
+			w.mu.Unlock()
+			// Terminal SSE frame was already written/flushed to a live client.
+			// Keep resp.Body open briefly so healthy upstreams send trailing EOF
+			// and recycle keep-alive connections, then close it so synchronous
+			// readers cannot hang on an open socket — without marking gone.
+			timer := time.NewTimer(compatPostTerminalEOFDrainGrace)
+			defer timer.Stop()
+			select {
+			case <-w.stop:
+			case <-timer.C:
+				w.closeBodyOnce()
 			}
 		case <-w.stop:
 		}
@@ -1003,21 +1033,77 @@ func newCompatClientWatch(c *gin.Context, body io.Closer) *compatClientWatch {
 	return w
 }
 
-// Disconnect marks the client gone and closes the upstream body. It is idempotent and
-// safe to call while another goroutine is blocked reading the body.
-func (w *compatClientWatch) Disconnect() {
-	if w == nil || w.gone.Swap(true) {
+func (w *compatClientWatch) closeBodyOnce() {
+	if w == nil || w.body == nil || w.bodyClosed.Swap(true) {
 		return
 	}
-	if w.body != nil {
-		_ = w.body.Close()
-	}
+	_ = w.body.Close()
 }
 
-// Gone reports whether the client left, either through Disconnect or because its
-// request context ended.
-func (w *compatClientWatch) Gone() bool {
+// Disconnect marks the client gone and closes the upstream body. It is idempotent and
+// safe to call while another goroutine is blocked reading the body. Once
+// BeginTerminalDelivery has succeeded, Disconnect becomes a no-op so post-terminal
+// client closes cannot tear down the upstream prematurely or flip Gone().
+func (w *compatClientWatch) Disconnect() {
 	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.terminalDelivered.Load() || w.gone.Load() {
+		w.mu.Unlock()
+		return
+	}
+	w.gone.Store(true)
+	w.mu.Unlock()
+	w.closeBodyOnce()
+}
+
+// BeginTerminalDelivery atomically checks whether the client is still connected
+// right before writing the terminal SSE frame (such as data: [DONE] or
+// message_stop). Returning true seals the watch so an immediate HTTP/2 client
+// close after receiving the terminal frame neither closes resp.Body prematurely
+// nor marks the completed request as a client disconnect. If the terminal write
+// itself fails, callers must invoke AbortTerminalDelivery().
+func (w *compatClientWatch) BeginTerminalDelivery(clientDisconnected bool) bool {
+	if clientDisconnected {
+		return false
+	}
+	if w == nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.gone.Load() || (w.ctx != nil && w.ctx.Err() != nil) {
+		return false
+	}
+	w.terminalDelivered.Store(true)
+	return true
+}
+
+// AbortTerminalDelivery reverts BeginTerminalDelivery when writing the terminal
+// frame to the client fails, recording a genuine client disconnect and closing
+// the upstream body.
+func (w *compatClientWatch) AbortTerminalDelivery() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.terminalDelivered.Store(false)
+	w.gone.Store(true)
+	w.mu.Unlock()
+	w.closeBodyOnce()
+}
+
+// TerminalDelivered reports whether BeginTerminalDelivery succeeded and was not
+// aborted.
+func (w *compatClientWatch) TerminalDelivered() bool {
+	return w != nil && w.terminalDelivered.Load()
+}
+
+// Gone reports whether the client left before terminal delivery, either through
+// Disconnect or because its request context ended.
+func (w *compatClientWatch) Gone() bool {
+	if w == nil || w.terminalDelivered.Load() {
 		return false
 	}
 	return w.gone.Load() || (w.ctx != nil && w.ctx.Err() != nil)
@@ -1842,9 +1928,13 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					)
 					continue
 				}
+				sealingTerminal := evt.Type == "message_stop" && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 				writeStreamHeaders()
 				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 					clientDisconnected = true
+					if sealingTerminal {
+						watch.AbortTerminalDelivery()
+					}
 					logger.L().Info("openai messages stream: client disconnected, continuing to drain upstream for billing",
 						zap.String("request_id", requestID),
 					)
@@ -1907,9 +1997,13 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				if err != nil {
 					continue
 				}
+				sealingTerminal := evt.Type == "message_stop" && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 				writeStreamHeaders()
 				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 					clientDisconnected = true
+					if sealingTerminal {
+						watch.AbortTerminalDelivery()
+					}
 					logger.L().Info("openai messages stream: client disconnected during final flush",
 						zap.String("request_id", requestID),
 					)

@@ -479,6 +479,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	clientDisconnected := false
+	terminalDeliveredToClient := false
+	clientClosedAfterTerminal := false
 	sawTerminalEvent, sawError := false, false
 	pendingTerminalHeader := false
 	pendingTerminalHasData := false
@@ -671,9 +673,13 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		eventBuf = eventBuf[:0]
 		pendingTerminalHeader = false
 		pendingTerminalHasData = false
-		if inPartialEvent && !clientDisconnected {
+		if inPartialEvent && !clientDisconnected && !clientClosedAfterTerminal {
 			if _, err := io.WriteString(w, "\n"); err != nil {
-				markGone()
+				if terminalDeliveredToClient {
+					clientClosedAfterTerminal = true
+				} else {
+					markGone()
+				}
 			}
 			inPartialEvent = false
 		}
@@ -716,7 +722,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					return finishIncomplete(fmt.Errorf("stream usage incomplete: missing terminal event"))
 				}
 				discardOrClosePartialEvent()
-				if !clientDisconnected {
+				if !clientDisconnected && !clientClosedAfterTerminal {
 					flusher.Flush()
 				}
 				return buildResult(), nil
@@ -728,7 +734,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				}
 				if sawTerminalEvent {
 					discardOrClosePartialEvent()
-					if !clientDisconnected {
+					if !clientDisconnected && !clientClosedAfterTerminal {
 						flusher.Flush()
 					}
 					return buildResult(), nil
@@ -895,7 +901,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				}
 			}
 
-			if !clientDisconnected {
+			if !clientDisconnected && !clientClosedAfterTerminal {
 				if line == "" {
 					if awaitingKimiSynthHeaders() && len(eventBuf)+1 <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, '\n')
@@ -903,6 +909,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						resetKeepaliveTimer()
 						continue
 					}
+					sealingTerminal := sawTerminalEvent && !terminalDeliveredToClient && watch.BeginTerminalDelivery(clientDisconnected)
 					commitStreamOutput()
 					var writeErr error
 					if len(eventBuf) > 0 {
@@ -917,9 +924,19 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						_, writeErr = io.WriteString(w, "\n")
 					}
 					if writeErr != nil {
-						markGone()
-						logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
+						if terminalDeliveredToClient {
+							clientClosedAfterTerminal = true
+						} else {
+							if sealingTerminal {
+								watch.AbortTerminalDelivery()
+							}
+							markGone()
+							logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
+						}
 					} else {
+						if sealingTerminal {
+							terminalDeliveredToClient = true
+						}
 						flusher.Flush()
 						lastDataAt = time.Now()
 						resetKeepaliveTimer()
@@ -943,7 +960,9 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						out = append(out, '\n')
 					}
 					var writeErr error
-					if !inPartialEvent && (!completeDataLine || awaitingKimiSynthHeaders()) && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
+					willBuffer := !inPartialEvent && (!completeDataLine || awaitingKimiSynthHeaders()) && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap
+					sealingTerminal := !willBuffer && sawTerminalEvent && !terminalDeliveredToClient && watch.BeginTerminalDelivery(clientDisconnected)
+					if willBuffer {
 						eventBuf = append(eventBuf, out...)
 					} else if len(eventBuf) > 0 && len(eventBuf)+len(out) <= anthropicSSEEventBufferCap {
 						commitStreamOutput()
@@ -976,8 +995,17 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 						writeBuf = nil
 					}
 					if writeErr != nil {
-						markGone()
-						logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
+						if terminalDeliveredToClient {
+							clientClosedAfterTerminal = true
+						} else {
+							if sealingTerminal {
+								watch.AbortTerminalDelivery()
+							}
+							markGone()
+							logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, upstream closed: account=%d", account.ID)
+						}
+					} else if sealingTerminal {
+						terminalDeliveredToClient = true
 					}
 				}
 			}
@@ -1006,9 +1034,21 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 
 		case <-clientCancelCh:
 			clientCancelCh = nil
+			if terminalDeliveredToClient {
+				clientClosedAfterTerminal = true
+				if graceTimer == nil {
+					graceTimer = time.NewTimer(compatPostTerminalEOFDrainGrace)
+					graceCh = graceTimer.C
+				}
+				continue
+			}
 			markGone()
 
 		case <-graceCh:
+			if terminalDeliveredToClient {
+				_ = resp.Body.Close()
+				return buildResult(), nil
+			}
 			discardOrClosePartialEvent()
 			return finishIncomplete(fmt.Errorf("stream usage incomplete after disconnect"))
 
@@ -1018,6 +1058,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				continue
 			}
 			discardOrClosePartialEvent()
+			if terminalDeliveredToClient {
+				_ = resp.Body.Close()
+				return buildResult(), nil
+			}
 			if clientDisconnected || watch.Gone() {
 				return finishIncomplete(fmt.Errorf("stream usage incomplete after timeout"))
 			}
@@ -1028,7 +1072,8 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 			return finishIncomplete(fmt.Errorf("stream data interval timeout"))
 
 		case <-keepaliveCh:
-			if clientDisconnected {
+			if clientDisconnected || clientClosedAfterTerminal || terminalDeliveredToClient {
+				keepaliveCh = nil
 				continue
 			}
 			if inPartialEvent || len(eventBuf) > 0 {

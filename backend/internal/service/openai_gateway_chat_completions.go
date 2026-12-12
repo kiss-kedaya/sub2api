@@ -1269,9 +1269,13 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		}
 		// Send [DONE] sentinel
 		if !clientDisconnected {
+			sealingDone := !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 			writeStreamHeaders()
 			if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
 				clientDisconnected = true
+				if sealingDone {
+					watch.AbortTerminalDelivery()
+				}
 				logger.L().Info("openai chat_completions stream: client disconnected during done flush",
 					zap.String("request_id", requestID),
 				)
