@@ -9,6 +9,21 @@ import (
 
 var errInvalidResponsesDelta = errors.New("invalid upstream Responses delta")
 
+const (
+	// openAIResponsesEventMaxBytes caps a single buffered OpenAI Responses SSE
+	// event after first-output commit (matching the OpenAI scanner token cap) so
+	// an unterminated or oversized multi-line event cannot OOM or starve keepalive.
+	openAIResponsesEventMaxBytes = int64(sseScannerTokenMaxOpenAI)
+	openAIResponsesEventMaxLines = 4096
+)
+
+func resolveOpenAIResponsesEventMaxBytes(maxLineSize int) int64 {
+	if maxLineSize > 0 && int64(maxLineSize) < openAIResponsesEventMaxBytes {
+		return int64(maxLineSize)
+	}
+	return openAIResponsesEventMaxBytes
+}
+
 // IsOpenAIInvalidResponsesDeltaError reports whether err indicates an upstream
 // OpenAI Responses delta frame was truncated or malformed and already rejected
 // with an SSE error event.
@@ -23,6 +38,16 @@ type responsesEvent struct {
 	data  []string
 	name  string
 	bytes int64
+}
+
+func (e *responsesEvent) wouldExceed(incomingBytes, maxBytes int64, maxLines int) bool {
+	if maxLines > 0 && len(e.lines) >= maxLines {
+		return true
+	}
+	if maxBytes > 0 && e.bytes+incomingBytes > maxBytes {
+		return true
+	}
+	return false
 }
 
 func (e *responsesEvent) add(line string) {

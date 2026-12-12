@@ -407,6 +407,8 @@ func safeProtocolPath(value string) bool {
 		// 完全看不懂报错（曾把 thinking.type.enabled 打码成 [redacted]）。
 		"thinking.type.enabled", "thinking.type.adaptive", "thinking.type.disabled", "thinking.type",
 		"thinking.budget_tokens", "output_config.effort", "output_config.format",
+		// OpenAI Responses 官方参数路径（structured outputs），避免将 text.format 误判为域名。
+		"text.format", "text.format.type", "text.format.name", "text.format.schema", "text.verbosity",
 		"temperature", "max_tokens", "top_p", "top_k", "stop_sequences",
 		"tool_choice.type", "tool_choice.name", "content.type",
 		"messages.content", "messages.role", "system.content", "metadata.user_id",
