@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -483,13 +484,57 @@ type grokVideoLocalBinding struct {
 	ExpiresAt time.Time
 }
 
+const (
+	grokVideoLocalBindingsMaxEntries = 8192
+	grokVideoAccountsByIDMaxEntries  = 4096
+)
+
 var (
-	grokVideoLocalBindings sync.Map
-	grokVideoAccountsByID  sync.Map
+	grokVideoLocalBindings        sync.Map
+	grokVideoAccountsByID         sync.Map
+	grokVideoLocalBindingsOps     atomic.Uint64
+	grokVideoAccountsByIDOps      atomic.Uint64
+	grokVideoLocalBindingsPruneMu sync.Mutex
+	grokVideoAccountsByIDPruneMu  sync.Mutex
 )
 
 func grokVideoLocalBindingKey(groupID, userID, apiKeyID int64, requestID string) string {
 	return fmt.Sprintf("%d:%d:%d:%s", groupID, userID, apiKeyID, strings.TrimSpace(requestID))
+}
+
+func pruneGrokVideoLocalBindings(now time.Time) {
+	if !grokVideoLocalBindingsPruneMu.TryLock() {
+		return
+	}
+	defer grokVideoLocalBindingsPruneMu.Unlock()
+	kept := 0
+	grokVideoLocalBindings.Range(func(k, v any) bool {
+		entry, ok := v.(grokVideoLocalBinding)
+		if !ok || now.After(entry.ExpiresAt) || entry.AccountID <= 0 {
+			grokVideoLocalBindings.Delete(k)
+			return true
+		}
+		kept++
+		if kept > grokVideoLocalBindingsMaxEntries {
+			grokVideoLocalBindings.Delete(k)
+		}
+		return true
+	})
+}
+
+func pruneGrokVideoAccountsByID() {
+	if !grokVideoAccountsByIDPruneMu.TryLock() {
+		return
+	}
+	defer grokVideoAccountsByIDPruneMu.Unlock()
+	kept := 0
+	grokVideoAccountsByID.Range(func(k, _ any) bool {
+		kept++
+		if kept > grokVideoAccountsByIDMaxEntries {
+			grokVideoAccountsByID.Delete(k)
+		}
+		return true
+	})
 }
 
 func rememberGrokVideoAccount(groupID, userID, apiKeyID int64, requestID string, account *Account, ttl time.Duration) {
@@ -499,12 +544,19 @@ func rememberGrokVideoAccount(groupID, userID, apiKeyID int64, requestID string,
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
+	now := time.Now()
 	grokVideoLocalBindings.Store(grokVideoLocalBindingKey(groupID, userID, apiKeyID, requestID), grokVideoLocalBinding{
 		AccountID: account.ID,
 		Account:   account,
-		ExpiresAt: time.Now().Add(ttl),
+		ExpiresAt: now.Add(ttl),
 	})
+	if grokVideoLocalBindingsOps.Add(1)&511 == 0 {
+		pruneGrokVideoLocalBindings(now)
+	}
 	grokVideoAccountsByID.Store(account.ID, account)
+	if grokVideoAccountsByIDOps.Add(1)&511 == 0 {
+		pruneGrokVideoAccountsByID()
+	}
 }
 
 func recallGrokVideoAccountID(groupID, userID, apiKeyID int64, requestID string) int64 {

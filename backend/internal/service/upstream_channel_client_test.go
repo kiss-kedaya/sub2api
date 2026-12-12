@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -306,4 +307,28 @@ func TestUpstreamChannelClientRejectsUnsafePayURL(t *testing.T) {
 		require.Empty(t, launch.PayURL)
 		require.Equal(t, "weixin://wxpay/bizpayurl?pr=safe123", launch.QRCode)
 	})
+}
+
+func TestUpstreamChannelClientPoolsAndBoundsTransports(t *testing.T) {
+	client := NewUpstreamChannelClient()
+
+	hc1, err := client.httpClient("http://127.0.0.1:8080")
+	require.NoError(t, err)
+	hc2, err := client.httpClient("http://127.0.0.1:8080")
+	require.NoError(t, err)
+	require.Same(t, hc1.Transport, hc2.Transport, "identical (proxyURL, allowPrivate) must reuse Transport")
+
+	client.SetPrivateTargetsAllowed(true)
+	hc3, err := client.httpClient("http://127.0.0.1:8080")
+	require.NoError(t, err)
+	require.NotSame(t, hc1.Transport, hc3.Transport, "allowPrivateTargets change must use distinct Transport")
+
+	for i := 0; i < upstreamChannelMaxCachedTransports+20; i++ {
+		_, err := client.httpClient(fmt.Sprintf("http://127.0.0.1:%d", 10000+i))
+		require.NoError(t, err)
+	}
+	client.transportMu.Lock()
+	cached := len(client.transports)
+	client.transportMu.Unlock()
+	require.LessOrEqual(t, cached, upstreamChannelMaxCachedTransports)
 }

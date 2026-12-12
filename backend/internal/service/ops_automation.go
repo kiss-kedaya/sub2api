@@ -70,21 +70,35 @@ type automationRankEntry struct {
 	signals map[int64]AutomationRankSignal
 	expires time.Time
 }
+
+const (
+	localReasoningIdleProbeInterval  = 10 * time.Minute
+	opsAutomationActivePruneInterval = 5 * time.Minute
+)
+
+type localReasoningPlanScheduleChecker interface {
+	NextLocalPlanDueAt(ctx context.Context) (time.Time, bool, error)
+}
+
 type OpsAutomationService struct {
-	settings     SettingRepository
-	groups       GroupRepository
-	repo         OpsAutomationRepository
-	tester       *AccountTestService
-	judge        *LocalQualityJudge
-	config       atomic.Value
-	blocked      atomic.Bool
-	outcomes     chan AutomationOutcome
-	rankRequests chan AutomationRankQuery
-	mu           sync.Mutex
-	ranks        map[string]automationRankEntry
-	rankPending  map[string]bool
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
+	settings             SettingRepository
+	groups               GroupRepository
+	repo                 OpsAutomationRepository
+	tester               *AccountTestService
+	judge                *LocalQualityJudge
+	config               atomic.Value
+	blocked              atomic.Bool
+	localPlanIdleUntil   atomic.Int64
+	hasEnabledLocalPlans atomic.Bool
+	lastPruneAt          atomic.Int64
+	idlePrunedOnce       atomic.Bool
+	outcomes             chan AutomationOutcome
+	rankRequests         chan AutomationRankQuery
+	mu                   sync.Mutex
+	ranks                map[string]automationRankEntry
+	rankPending          map[string]bool
+	cancel               context.CancelFunc
+	wg                   sync.WaitGroup
 }
 
 func NewOpsAutomationService(settings SettingRepository, groups GroupRepository, repo OpsAutomationRepository, tester *AccountTestService) *OpsAutomationService {
@@ -230,17 +244,50 @@ func (s *OpsAutomationService) start(shared bool) {
 				case <-ctx.Done():
 					return
 				case <-tick.C:
-					if cleaner, ok := s.repo.(interface{ PruneAutomationHistory(context.Context) error }); ok {
-						q, stop := context.WithTimeout(ctx, 3*time.Second)
-						_ = cleaner.PruneAutomationHistory(q)
-						stop()
-					}
+					s.maybePruneAutomationHistory(ctx, time.Now())
 					s.runDueLocal(ctx)
 					s.runOAuthAdmission(ctx)
 				}
 			}
 		}()
 	}
+}
+
+func (s *OpsAutomationService) maybePruneAutomationHistory(ctx context.Context, now time.Time) bool {
+	if s == nil || s.repo == nil {
+		return false
+	}
+	cleaner, ok := s.repo.(interface{ PruneAutomationHistory(context.Context) error })
+	if !ok {
+		return false
+	}
+	c, _ := s.config.Load().(OpsAutomationConfig)
+	active := c.Ramp.Enabled || c.Ranking.Enabled || c.OAuthFallback.Enabled || s.hasEnabledLocalPlans.Load()
+	if !active {
+		if s.idlePrunedOnce.Load() {
+			return false
+		}
+		q, stop := context.WithTimeout(ctx, 3*time.Second)
+		err := cleaner.PruneAutomationHistory(q)
+		stop()
+		if err == nil {
+			s.idlePrunedOnce.Store(true)
+			s.lastPruneAt.Store(now.UnixNano())
+		}
+		return true
+	}
+	s.idlePrunedOnce.Store(false)
+	last := s.lastPruneAt.Load()
+	if last > 0 && now.Sub(time.Unix(0, last)) < opsAutomationActivePruneInterval {
+		return false
+	}
+	q, stop := context.WithTimeout(ctx, 3*time.Second)
+	err := cleaner.PruneAutomationHistory(q)
+	stop()
+	if err == nil {
+		s.lastPruneAt.Store(now.UnixNano())
+	}
+	return true
 }
 func (s *OpsAutomationService) Stop() {
 	s.mu.Lock()

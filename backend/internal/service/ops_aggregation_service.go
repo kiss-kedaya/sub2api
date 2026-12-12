@@ -37,6 +37,12 @@ const (
 	opsAggHourlyChunk = 24 * time.Hour
 	opsAggDailyChunk  = 7 * 24 * time.Hour
 
+	// Bounded per-tick budget for interior gap self-healing in ops_traffic_metrics_1m.
+	// Keeps each 30s minute-aggregation tick predictable while healing holes that
+	// would otherwise force GetBillingAnomalySnapshot onto raw usage_logs scans.
+	opsAggMinuteGapMaxRanges      = 8
+	opsAggMinuteGapBackfillBudget = 60 * time.Minute
+
 	// Delay around boundaries (e.g. 10:00..10:05) to avoid aggregating buckets
 	// that may still receive late inserts.
 	opsAggMinuteSafeLag = 10 * time.Second
@@ -60,6 +66,17 @@ const (
 	opsAggHourlyLeaderLockTTL = 35 * time.Minute
 	opsAggDailyLeaderLockTTL  = 3 * time.Hour
 )
+
+// OpsMinuteBucketRange represents a half-open [Start, End) minute-aligned gap
+// in ops_traffic_metrics_1m.
+type OpsMinuteBucketRange struct {
+	Start time.Time
+	End   time.Time
+}
+
+type opsMinuteGapFinder interface {
+	FindMissingMinuteBucketRanges(ctx context.Context, start, end time.Time, maxRanges int) ([]OpsMinuteBucketRange, error)
+}
 
 // OpsAggregationService periodically backfills ops_metrics_hourly / ops_metrics_daily
 // for stable long-window dashboard queries.
@@ -240,7 +257,8 @@ func (s *OpsAggregationService) aggregateMinute() {
 	runAt := startedAt
 
 	end := startedAt.Add(-opsAggMinuteSafeLag).Truncate(time.Minute)
-	start := end.Add(-opsAggMinuteBackfillWindow)
+	windowStart := end.Add(-opsAggMinuteBackfillWindow)
+	start := windowStart
 
 	{
 		ctxMax, cancelMax := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
@@ -280,6 +298,11 @@ func (s *OpsAggregationService) aggregateMinute() {
 		completedEnd = chunkEnd
 	}
 
+	var healedMinutes int64
+	if aggErr == nil && windowStart.Before(start) {
+		healedMinutes, aggErr = s.healMinuteGaps(ctx, windowStart, start)
+	}
+
 	finishedAt := s.nowUTC()
 	durationMs := finishedAt.Sub(startedAt).Milliseconds()
 	dur := durationMs
@@ -302,7 +325,11 @@ func (s *OpsAggregationService) aggregateMinute() {
 	successAt := finishedAt
 	hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer hbCancel()
-	result := truncateString(fmt.Sprintf("window=%s..%s", start.Format(time.RFC3339), completedEnd.Format(time.RFC3339)), 2048)
+	resultSummary := fmt.Sprintf("window=%s..%s", start.Format(time.RFC3339), completedEnd.Format(time.RFC3339))
+	if healedMinutes > 0 {
+		resultSummary = fmt.Sprintf("%s gap_healed_m=%d", resultSummary, healedMinutes)
+	}
+	result := truncateString(resultSummary, 2048)
 	_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
 		JobName:        opsAggMinuteJobName,
 		LastRunAt:      &runAt,
@@ -310,6 +337,73 @@ func (s *OpsAggregationService) aggregateMinute() {
 		LastDurationMs: &dur,
 		LastResult:     &result,
 	})
+}
+
+// healMinuteGaps probes [windowStart, probeEnd) for interior gaps in
+// ops_traffic_metrics_1m and backfills them newest-first within a bounded
+// per-tick minute budget so invalidated/missed buckets self-heal without
+// spiking database load.
+func (s *OpsAggregationService) healMinuteGaps(ctx context.Context, windowStart, probeEnd time.Time) (int64, error) {
+	gapFinder, ok := s.opsRepo.(opsMinuteGapFinder)
+	if !ok || !windowStart.Before(probeEnd) || s.isStopped() {
+		return 0, nil
+	}
+	ctxGap, cancelGap := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
+	gaps, err := gapFinder.FindMissingMinuteBucketRanges(ctxGap, windowStart, probeEnd, opsAggMinuteGapMaxRanges)
+	cancelGap()
+	if err != nil {
+		logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][minute] gap probe failed: %v", err)
+		return 0, nil
+	}
+	if len(gaps) == 0 {
+		return 0, nil
+	}
+
+	remaining := opsAggMinuteGapBackfillBudget
+	var healedMinutes int64
+	for _, gap := range gaps {
+		if remaining <= 0 || s.isStopped() {
+			break
+		}
+		gapStart := gap.Start.UTC().Truncate(time.Minute)
+		gapEnd := gap.End.UTC().Truncate(time.Minute)
+		if gapStart.Before(windowStart) {
+			gapStart = windowStart
+		}
+		if gapEnd.After(probeEnd) {
+			gapEnd = probeEnd
+		}
+		if !gapStart.Before(gapEnd) {
+			continue
+		}
+		// Backfill newest minutes of the gap first so recent billing/dashboard
+		// windows recover rollup coverage on the first tick.
+		for cursorEnd := gapEnd; cursorEnd.After(gapStart) && remaining > 0; {
+			if s.isStopped() {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return healedMinutes, err
+			}
+			step := opsAggMinuteChunk
+			if remaining < step {
+				step = remaining
+			}
+			chunkStart := cursorEnd.Add(-step)
+			if chunkStart.Before(gapStart) {
+				chunkStart = gapStart
+			}
+			if err := s.opsRepo.UpsertMinuteTrafficMetrics(ctx, chunkStart, cursorEnd); err != nil {
+				logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][minute] gap backfill failed (%s..%s): %v", chunkStart.Format(time.RFC3339), cursorEnd.Format(time.RFC3339), err)
+				return healedMinutes, err
+			}
+			span := cursorEnd.Sub(chunkStart)
+			remaining -= span
+			healedMinutes += int64(span / time.Minute)
+			cursorEnd = chunkStart
+		}
+	}
+	return healedMinutes, nil
 }
 
 func (s *OpsAggregationService) hourlyLoop() {

@@ -418,6 +418,8 @@ type APIKeyService struct {
 	userAuthMinEpoch          sync.Map // userID(int64) -> *atomic.Int64
 	userInvalidationSeq       atomic.Int64
 	lastUsedTouchL1           sync.Map // keyID -> nextAllowedAt(time.Time)
+	lastUsedTouchL1Ops        atomic.Uint64
+	lastUsedTouchL1Mu         sync.Mutex
 	lastUsedTouchSF           singleflight.Group
 	// lastUsedScheduler is installed by the production wiring after the shared
 	// DeferredService is constructed. Keeping it optional preserves the
@@ -2000,6 +2002,35 @@ func (s *APIKeyService) ValidateKey(ctx context.Context, key string) (*APIKey, *
 	return apiKey, user, nil
 }
 
+const apiKeyLastUsedTouchL1MaxEntries = 32768
+
+func (s *APIKeyService) storeLastUsedTouchL1(keyID int64, nextAllowedAt, now time.Time) {
+	s.lastUsedTouchL1.Store(keyID, nextAllowedAt)
+	if s.lastUsedTouchL1Ops.Add(1)&1023 == 0 {
+		s.pruneLastUsedTouchL1(now)
+	}
+}
+
+func (s *APIKeyService) pruneLastUsedTouchL1(now time.Time) {
+	if !s.lastUsedTouchL1Mu.TryLock() {
+		return
+	}
+	defer s.lastUsedTouchL1Mu.Unlock()
+	kept := 0
+	s.lastUsedTouchL1.Range(func(k, v any) bool {
+		exp, ok := v.(time.Time)
+		if !ok || !now.Before(exp) {
+			s.lastUsedTouchL1.Delete(k)
+			return true
+		}
+		kept++
+		if kept > apiKeyLastUsedTouchL1MaxEntries {
+			s.lastUsedTouchL1.Delete(k)
+		}
+		return true
+	})
+}
+
 // TouchLastUsed 通过防抖更新 api_keys.last_used_at，减少高频写放大。
 // 该操作为尽力而为，不应阻塞主请求链路。
 func (s *APIKeyService) TouchLastUsed(ctx context.Context, keyID int64) error {
@@ -2024,7 +2055,7 @@ func (s *APIKeyService) TouchLastUsed(ctx context.Context, keyID int64) error {
 					return nil, nil
 				}
 			}
-			s.lastUsedTouchL1.Store(keyID, latest.Add(apiKeyLastUsedMinTouch))
+			s.storeLastUsedTouchL1(keyID, latest.Add(apiKeyLastUsedMinTouch), latest)
 			s.lastUsedScheduler(keyID)
 			return nil, nil
 		})
@@ -2040,10 +2071,10 @@ func (s *APIKeyService) TouchLastUsed(ctx context.Context, keyID int64) error {
 		}
 
 		if err := s.apiKeyRepo.UpdateLastUsed(ctx, keyID, latest); err != nil {
-			s.lastUsedTouchL1.Store(keyID, latest.Add(apiKeyLastUsedFailBackoff))
+			s.storeLastUsedTouchL1(keyID, latest.Add(apiKeyLastUsedFailBackoff), latest)
 			return nil, fmt.Errorf("touch api key last used: %w", err)
 		}
-		s.lastUsedTouchL1.Store(keyID, latest.Add(apiKeyLastUsedMinTouch))
+		s.storeLastUsedTouchL1(keyID, latest.Add(apiKeyLastUsedMinTouch), latest)
 		return nil, nil
 	})
 	return err

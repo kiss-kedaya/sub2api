@@ -593,3 +593,37 @@ func TestRequestCloneOwnsMutableInputs(t *testing.T) {
 	require.Equal(t, int64(7), *req.GroupID)
 	require.False(t, reflect.ValueOf(req.Body).Pointer() == reflect.ValueOf(clone.Body).Pointer())
 }
+
+type reclaimCountingRepo struct {
+	*fakeJobRepository
+	reclaimCalls int
+}
+
+func (r *reclaimCountingRepo) ReclaimStale(ctx context.Context, stagingBefore, processingBefore time.Time, limit int) (int64, error) {
+	r.reclaimCalls++
+	return r.fakeJobRepository.ReclaimStale(ctx, stagingBefore, processingBefore, limit)
+}
+
+func TestPromptWorkerReclaimerSkipsWhenDisabledOrBlockingMode(t *testing.T) {
+	repo := &reclaimCountingRepo{fakeJobRepository: &fakeJobRepository{}}
+	cfg := asyncConfig()
+	cfg.Enabled = false
+	store := &fakeConfigStore{cfg: cfg, active: true}
+	runner := NewRunner(store, repo, &fakePayloadStore{}, PromptScannerFunc(func(context.Context, ActiveEndpoint, string, []string) (*NormalizedResult, error) {
+		return integrationResult(EventPass), nil
+	}), NewAtomicMetrics())
+
+	require.False(t, runner.reclaimOnce(context.Background()))
+	require.Zero(t, repo.reclaimCalls, "disabled prompt audit must not scan prompt_audit_jobs")
+
+	cfg.Enabled = true
+	cfg.BlockingEnabled = true
+	store.cfg = cfg
+	require.False(t, runner.reclaimOnce(context.Background()))
+	require.Zero(t, repo.reclaimCalls, "blocking-only prompt audit must not scan prompt_audit_jobs")
+
+	cfg.BlockingEnabled = false
+	store.cfg = cfg
+	require.True(t, runner.reclaimOnce(context.Background()))
+	require.Equal(t, 1, repo.reclaimCalls, "async prompt audit must reclaim stale jobs normally")
+}

@@ -110,6 +110,17 @@ func (r *opsAutomationRepository) ClaimLocalPlan(ctx context.Context, id int64) 
 	}
 	return p, err
 }
+
+func (r *opsAutomationRepository) NextLocalPlanDueAt(ctx context.Context) (time.Time, bool, error) {
+	var nextRun sql.NullTime
+	if err := r.db.QueryRowContext(ctx, `SELECT MIN(p.next_run_at) FROM local_reasoning_plans p JOIN accounts a ON a.id=p.account_id WHERE p.enabled AND a.deleted_at IS NULL AND a.status='active'`).Scan(&nextRun); err != nil {
+		return time.Time{}, false, err
+	}
+	if !nextRun.Valid {
+		return time.Time{}, false, nil
+	}
+	return nextRun.Time.UTC(), true, nil
+}
 func (r *opsAutomationRepository) CompleteLocalPlan(ctx context.Context, p *service.LocalReasoningPlan, result service.LocalReasoningResult) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

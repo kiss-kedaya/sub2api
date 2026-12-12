@@ -227,3 +227,24 @@ func TestSecurityPenaltyOnlyExplicitEnforcementReplacesLegacyLoginBan(t *testing
 		})
 	}
 }
+
+func TestSecurityPenaltyContextCleanupGatedWhenDisabledAndThrottledWhenEnabled(t *testing.T) {
+	disabledCfg := DefaultSecurityPenaltyConfig()
+	disabledCfg.Enabled = false
+	disabledCfg.RiskControlEnabled = false
+	sOff, mOff := penaltyTestService(t, disabledCfg)
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	require.False(t, sOff.cleanupExpiredRequestContext(context.Background(), now))
+	require.NoError(t, mOff.ExpectationsWereMet(), "disabled security penalty must not query security_penalty_request_context")
+
+	enabledCfg := penaltyTestConfig()
+	sOn, mOn := penaltyTestService(t, enabledCfg)
+	mOn.ExpectExec("DELETE FROM security_penalty_request_context").WillReturnResult(sqlmock.NewResult(0, 0))
+	require.True(t, sOn.cleanupExpiredRequestContext(context.Background(), now))
+	// Within throttle interval -> no second DB query.
+	require.False(t, sOn.cleanupExpiredRequestContext(context.Background(), now.Add(30*time.Second)))
+	// After interval -> runs again.
+	mOn.ExpectExec("DELETE FROM security_penalty_request_context").WillReturnResult(sqlmock.NewResult(0, 0))
+	require.True(t, sOn.cleanupExpiredRequestContext(context.Background(), now.Add(securityPenaltyContextCleanupInterval+time.Second)))
+	require.NoError(t, mOn.ExpectationsWereMet())
+}
