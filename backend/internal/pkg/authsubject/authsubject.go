@@ -32,7 +32,6 @@ import (
 	"io"
 	"strings"
 	"sync/atomic"
-	"testing"
 )
 
 const (
@@ -60,20 +59,7 @@ const (
 	SealedPrefix = "enc:sub:v1:"
 )
 
-// testInstallationKey 只用于 go test：正式运行必须由
-// ConfigureAuthSubjectHashKey/ConfigureInstallationKey 注入持久安装密钥，
-// 未配置时 KeyedHash 会 panic（fail-closed），不会静默使用弱常量。
-const testInstallationKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-
 var installationKey atomic.Pointer[[32]byte]
-
-func init() {
-	if testing.Testing() {
-		if err := ConfigureInstallationKey(testInstallationKey); err != nil {
-			panic("authsubject: configure test installation key: " + err.Error())
-		}
-	}
-}
 
 // ConfigureInstallationKey 注入安装密钥（64 位 hex，AES-256 的同一把 key）。
 // 启动阶段在密钥 bootstrap 之后调用一次；重复配置同一把 key 是幂等的。

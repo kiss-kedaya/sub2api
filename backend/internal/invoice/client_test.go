@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -94,7 +95,10 @@ func TestClientEndpointsAndNoBodyRules(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClientForTest()
+	client := newClientWithPolicy(urlvalidator.OutboundPolicy{
+		AllowPrivate:      true,
+		AllowInsecureHTTP: true,
+	})
 	ctx := context.Background()
 
 	opts, err := client.GetOptions(ctx, srv.URL, testKey)

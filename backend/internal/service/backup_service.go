@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -105,6 +106,14 @@ var (
 	ErrRestoreInProgress     = infraerrors.Conflict("RESTORE_IN_PROGRESS", "a restore is already in progress")
 	ErrBackupRecordsCorrupt  = infraerrors.InternalServer("BACKUP_RECORDS_CORRUPT", "backup records data is corrupted")
 	ErrBackupS3ConfigCorrupt = infraerrors.InternalServer("BACKUP_S3_CONFIG_CORRUPT", "backup S3 config data is corrupted")
+
+	// ErrS3SecretRequiredOnEndpointChange is returned when an operator changes the
+	// S3 endpoint origin without explicitly providing a new SecretAccessKey,
+	// preventing stored credentials from being silently forwarded to another host.
+	ErrS3SecretRequiredOnEndpointChange = infraerrors.BadRequest(
+		"S3_SECRET_REQUIRED_ON_ENDPOINT_CHANGE",
+		"changing S3 endpoint requires explicitly providing secret_access_key",
+	)
 
 	// ErrBackupRestoreUnsupported is returned for snapshots that the in-app
 	// restore must never replay: a partial (critical) snapshot lacks the data of
@@ -1158,6 +1167,21 @@ func (s *BackupService) GetS3Config(ctx context.Context) (*BackupS3Config, error
 	return cfg, nil
 }
 
+func s3EndpointOrigin(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return strings.ToLower(trimmed)
+	}
+	if origin := urlvalidator.CanonicalOrigin(parsed); origin != "" {
+		return origin
+	}
+	return strings.ToLower(trimmed)
+}
+
 func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) (*BackupS3Config, error) {
 	// 与 TestS3Connection 保持同一出站安全口径：保存前校验 endpoint，
 	// 避免绕过测试入口直接持久化内网/回环/元数据地址。
@@ -1171,10 +1195,18 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 		cfg.Endpoint = ""
 	}
 
-	// 如果没提供 secret，保留原有值
+	cfg.SecretAccessKey = strings.TrimSpace(cfg.SecretAccessKey)
+	// Credential-origin binding: only inherit previously stored secret when the
+	// S3 endpoint origin has NOT changed. Reject origin changes without an explicit secret.
 	if cfg.SecretAccessKey == "" {
-		old, _ := s.loadS3Config(ctx)
-		if old != nil {
+		old, loadErr := s.loadS3Config(ctx)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		if old != nil && strings.TrimSpace(old.SecretAccessKey) != "" {
+			if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(cfg.Endpoint) {
+				return nil, ErrS3SecretRequiredOnEndpointChange
+			}
 			cfg.SecretAccessKey = old.SecretAccessKey
 		}
 	}
@@ -1222,12 +1254,21 @@ func (s *BackupService) TestS3Connection(ctx context.Context, cfg BackupS3Config
 			return err
 		}
 		cfg.Endpoint = normalized
+	} else {
+		cfg.Endpoint = ""
 	}
 
-	// 如果没提供 secret，用已保存的
+	cfg.SecretAccessKey = strings.TrimSpace(cfg.SecretAccessKey)
+	// Credential-origin binding: refuse to forward stored secret to a different S3 endpoint origin.
 	if cfg.SecretAccessKey == "" {
-		old, _ := s.loadS3Config(ctx)
-		if old != nil {
+		old, loadErr := s.loadS3Config(ctx)
+		if loadErr != nil {
+			return loadErr
+		}
+		if old != nil && strings.TrimSpace(old.SecretAccessKey) != "" {
+			if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(cfg.Endpoint) {
+				return ErrS3SecretRequiredOnEndpointChange
+			}
 			cfg.SecretAccessKey = old.SecretAccessKey
 		}
 	}

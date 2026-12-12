@@ -133,6 +133,7 @@ type AuthService struct {
 	defaultSubAssigner    DefaultSubscriptionAssigner
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	billingCacheService   *BillingCacheService
+	authCacheInvalidator  APIKeyAuthCacheInvalidator
 	personalAPIKeyRevoker PersonalAPIKeyRevoker
 	loginTwoFactorPolicy  LoginTwoFactorPolicy
 	subsiteService        *SubsiteService
@@ -220,6 +221,37 @@ func (s *AuthService) SetAliyunCaptchaService(aliyunCaptchaService *AliyunCaptch
 
 func (s *AuthService) SetBillingCacheService(billingCacheService *BillingCacheService) {
 	s.billingCacheService = billingCacheService
+}
+
+func (s *AuthService) SetAuthCacheInvalidator(invalidator APIKeyAuthCacheInvalidator) {
+	if s == nil {
+		return
+	}
+	s.authCacheInvalidator = invalidator
+}
+
+func (s *AuthService) invalidateAuthCacheForUser(ctx context.Context, userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	var invalidator APIKeyAuthCacheInvalidator
+	switch {
+	case s.authCacheInvalidator != nil:
+		invalidator = s.authCacheInvalidator
+	case s.affiliateService != nil && s.affiliateService.authCacheInvalidator != nil:
+		invalidator = s.affiliateService.authCacheInvalidator
+	case s.promoService != nil && s.promoService.authCacheInvalidator != nil:
+		invalidator = s.promoService.authCacheInvalidator
+	}
+	if invalidator == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveBalanceAdjustmentTimeout)
+	defer cancel()
+	invalidator.InvalidateAuthCacheByUserID(cacheCtx, userID)
 }
 
 func (s *AuthService) SetPersonalAPIKeyRevoker(revoker PersonalAPIKeyRevoker) {

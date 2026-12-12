@@ -6815,14 +6815,15 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 		balRaw            string
 		frozenRaw         string
 		totalRechargedRaw string
+		balanceDisabled   bool
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text
+		`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text, balance_disabled
 		   FROM users
 		  WHERE id = $1 AND deleted_at IS NULL
 		  FOR UPDATE`,
 		input.UserID,
-	).Scan(&uid, &userStatus, &userSubsiteID, &balRaw, &frozenRaw, &totalRechargedRaw)
+	).Scan(&uid, &userStatus, &userSubsiteID, &balRaw, &frozenRaw, &totalRechargedRaw, &balanceDisabled)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrUserNotFound
@@ -6883,6 +6884,9 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 		return nil, service.ErrSubsiteApplyTermsChanged
 	}
 	if qualType == service.SubsiteQualificationBalanceFee && feeDec.IsPositive() {
+		if balanceDisabled {
+			return nil, service.ErrBalanceDisabled
+		}
 		_ = frozenRaw
 		unsettledPersonal, uErr := sumUnsettledPersonalSettlementsQuery(ctx, tx, input.UserID)
 		if uErr != nil {
@@ -6896,7 +6900,7 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 			return nil, service.ErrSubsiteInsufficientBalance
 		}
 		res, updErr := tx.ExecContext(ctx,
-			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND balance >= $1`,
+			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND balance_disabled = FALSE AND balance >= $1`,
 			feeDec.StringFixed(8), input.UserID,
 		)
 		if updErr != nil {

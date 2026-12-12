@@ -1172,6 +1172,9 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 				newLiveBalanceAdjustmentEventID("payment-refund-deduct"),
 				-p.BalanceToDeduct,
 			)
+			if p.BalanceToDeduct > 0 {
+				s.invalidateRefundAuthCache(ctx, p.Order.UserID)
+			}
 		}
 	}
 	if p.DeductionType == payment.DeductionTypeSubscription && ((p.SubDaysToDeduct > 0 && p.SubscriptionID > 0) || (hasMarker && (marker.SubDaysDeducted > 0 || marker.SubscriptionRevoked))) {
@@ -1449,6 +1452,7 @@ func (s *PaymentService) finalizePendingRefundSuccessWithDeduction(ctx context.C
 			newLiveBalanceAdjustmentEventID("payment-refund-final-deduct"),
 			-p.BalanceToDeduct,
 		)
+		s.invalidateRefundAuthCache(ctx, p.Order.UserID)
 	}
 	return result, nil
 }
@@ -1628,6 +1632,7 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 			newLiveBalanceAdjustmentEventID("payment-refund-failed-release"),
 			plan.BalanceToDeduct,
 		)
+		s.invalidateRefundAuthCache(ctx, o.UserID)
 	}
 	return &RefundResult{Success: false, Warning: "gateway refund failed: " + psErrMsg(gErr)}, nil
 }
@@ -2219,6 +2224,7 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 			newLiveBalanceAdjustmentEventID("payment-refund-rollback"),
 			balToRestore,
 		)
+		s.invalidateRefundAuthCache(ctx, p.Order.UserID)
 	}
 	if p.DeductionType == payment.DeductionTypeSubscription && p.SubscriptionID > 0 && (p.SubscriptionRevoked || subDaysToRestore > 0) {
 		var rollbackErr error
@@ -2331,7 +2337,7 @@ func (s *PaymentService) restoreRefundBalanceWithAudit(ctx context.Context, p *R
 		}
 		return errors.Join(fmt.Errorf("write refund balance rollback source: %w", err), rollbackErr)
 	}
-	if err := s.userRepo.UpdateBalance(txCtx, p.Order.UserID, p.BalanceToDeduct); err != nil {
+	if _, err := s.userRepo.AdjustBalance(txCtx, p.Order.UserID, p.BalanceToDeduct); err != nil {
 		return fmt.Errorf("restore refund balance: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -2365,6 +2371,17 @@ func (s *PaymentService) liveBalanceBillingCache() *BillingCacheService {
 		return nil
 	}
 	return s.redeemService.billingCacheService
+}
+
+func (s *PaymentService) invalidateRefundAuthCache(ctx context.Context, userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	if invalidator := s.provisionalRevokeAuthCacheInvalidator(); invalidator != nil {
+		cacheCtx, cacheCancel := detachPaymentMoneyContext(ctx, liveBalanceAdjustmentTimeout)
+		invalidator.InvalidateAuthCacheByUserID(cacheCtx, userID)
+		cacheCancel()
+	}
 }
 
 // preserveSubsiteDriftFailedReason ensures refund-failure status transitions never
