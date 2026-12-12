@@ -1009,6 +1009,15 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 	if HasLocalReasoningModelPause(a, nil, requestedModel) {
 		return false
 	}
+	return a.isModelConfigured(requestedModel)
+}
+
+// isModelConfigured reports whether the account's persistent configuration
+// (passthrough mode, platform family rules, and model_mapping) admits the
+// requested model, deliberately ignoring transient runtime model pauses such
+// as local_reasoning_model_pauses. Used by model-availability diagnosis so a
+// temporary quality-guard pause yields 503 instead of 404 model_not_found.
+func (a *Account) isModelConfigured(requestedModel string) bool {
 	// 透传模式仅替换认证、模型语义完全交由上游决定，因此放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被

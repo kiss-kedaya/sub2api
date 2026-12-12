@@ -3193,6 +3193,22 @@ func summarizeSelectionFailureStats(stats selectionFailureStats) string {
 // isModelSupportedByAccountWithContext 根据账户平台检查模型支持（带 context）
 // 对于 Antigravity 平台，会先获取映射后的最终模型名（包括 thinking 后缀）再检查支持
 func (s *GatewayService) isModelSupportedByAccountWithContext(ctx context.Context, account *Account, requestedModel string) bool {
+	return s.isModelSupportedByAccountWithContextAndChecker(ctx, account, requestedModel, (*Account).IsModelSupported)
+}
+
+// isModelConfiguredByAccountWithContext checks persistent model configuration
+// with full context/platform/thinking semantics while ignoring transient
+// runtime model pauses (used by model-availability diagnosis).
+func (s *GatewayService) isModelConfiguredByAccountWithContext(ctx context.Context, account *Account, requestedModel string) bool {
+	return s.isModelSupportedByAccountWithContextAndChecker(ctx, account, requestedModel, (*Account).isModelConfigured)
+}
+
+func (s *GatewayService) isModelSupportedByAccountWithContextAndChecker(
+	ctx context.Context,
+	account *Account,
+	requestedModel string,
+	checkModel func(*Account, string) bool,
+) bool {
 	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !explicitModelMappingClaims(*account, publicModel) {
 			return false
@@ -3213,15 +3229,23 @@ func (s *GatewayService) isModelSupportedByAccountWithContext(ctx context.Contex
 			if finalModel == mapped {
 				return true // thinking 后缀未改变模型名，映射已通过
 			}
-			return account.IsModelSupported(finalModel)
+			return checkModel(account, finalModel)
 		}
 		return true
 	}
-	return s.isModelSupportedByAccount(account, requestedModel)
+	return s.isModelSupportedByAccountWithChecker(account, requestedModel, checkModel)
 }
 
 // isModelSupportedByAccount 根据账户平台检查模型支持（无 context，用于非 Antigravity 平台）
 func (s *GatewayService) isModelSupportedByAccount(account *Account, requestedModel string) bool {
+	return s.isModelSupportedByAccountWithChecker(account, requestedModel, (*Account).IsModelSupported)
+}
+
+func (s *GatewayService) isModelSupportedByAccountWithChecker(
+	account *Account,
+	requestedModel string,
+	checkModel func(*Account, string) bool,
+) bool {
 	if account.Platform == PlatformAntigravity {
 		if strings.TrimSpace(requestedModel) == "" {
 			return true
@@ -3238,11 +3262,11 @@ func (s *GatewayService) isModelSupportedByAccount(account *Account, requestedMo
 	}
 	// OAuth/SetupToken 账号使用 Anthropic 标准映射（短ID → 长ID）
 	if account.Platform == PlatformAnthropic && account.Type != AccountTypeAPIKey {
-		if account.IsModelSupported(requestedModel) {
+		if checkModel(account, requestedModel) {
 			return true
 		}
 		requestedModel = normalizeRequestedModelForAccountLookup(*account, requestedModel)
 	}
 	// 其他平台使用账户的模型支持检查
-	return account.IsModelSupported(requestedModel)
+	return checkModel(account, requestedModel)
 }
