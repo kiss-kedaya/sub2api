@@ -367,6 +367,19 @@ type anthropicClientWatch struct {
 }
 
 func newAnthropicClientWatch(ctx context.Context, c *gin.Context, closer io.Closer) *anthropicClientWatch {
+	if drain := nonStreamDisconnectDrainFromContexts(ctx, c); drain != nil {
+		watchParent := ctx
+		if c != nil && c.Request != nil && c.Request.Context() != nil {
+			watchParent = c.Request.Context()
+		}
+		drainCtx, _ := drain.detachUpstreamContext(watchParent)
+		w := &anthropicClientWatch{closer: closer, contexts: []context.Context{drainCtx}}
+		w.stops = append(w.stops, context.AfterFunc(drainCtx, w.markGone))
+		if drainCtx.Err() != nil {
+			w.markGone()
+		}
+		return w
+	}
 	w := &anthropicClientWatch{closer: closer, contexts: anthropicClientContexts(ctx, c)}
 	for _, clientCtx := range w.contexts {
 		w.stops = append(w.stops, context.AfterFunc(clientCtx, w.markGone))
@@ -440,9 +453,21 @@ type anthropicUpstreamCall struct {
 	stops       []func() bool
 	current     atomic.Pointer[anthropicAttempt]
 	clientCause atomic.Pointer[error]
+	drain       *NonStreamDisconnectDrain
 }
 
 func newAnthropicUpstreamCall(ctx context.Context, c *gin.Context, stream bool) *anthropicUpstreamCall {
+	if drain := nonStreamDisconnectDrainFromContexts(ctx, c); drain != nil {
+		base, release := drain.detachUpstreamContext(ctx)
+		callCtx, cancel := context.WithCancel(base)
+		return &anthropicUpstreamCall{
+			ctx:     callCtx,
+			cancel:  cancel,
+			release: release,
+			clients: anthropicClientContexts(ctx, c),
+			drain:   drain,
+		}
+	}
 	base, release := detachStreamUpstreamContext(ctx, stream)
 	callCtx, cancel := context.WithCancel(base)
 	call := &anthropicUpstreamCall{ctx: callCtx, cancel: cancel, release: release, clients: anthropicClientContexts(ctx, c)}
@@ -505,7 +530,13 @@ func (u *anthropicUpstreamCall) clientGone() bool {
 
 // departedClient reports whether err is the departed client's doing: its context
 // ended and the upstream call failed with that cancellation, not with a fault.
+// When non-stream disconnect drain is active, client cancellation does not abort
+// the upstream call directly; if the drain window later expires, return false so
+// the caller records an unbilled drain_timeout instead of estimating input usage.
 func (u *anthropicUpstreamCall) departedClient(err error) bool {
+	if u != nil && u.drain != nil {
+		return false
+	}
 	if err == nil || !u.clientGone() {
 		return false
 	}
