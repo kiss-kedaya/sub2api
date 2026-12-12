@@ -285,7 +285,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
 			recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 			markFailoverBudgetExhausted(lastFailoverErr)
-			if failoverErr.Reason != service.OpenAIAlphaSearchRejectedReason {
+			if failoverErr.Reason != service.OpenAIAlphaSearchRejectedReason && failoverErr.ShouldReportAccountScheduleFailure() {
 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), false, nil, err)
 			}
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
@@ -313,7 +313,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 				continue
 			}
 		}
-		if failoverErr.Reason != service.OpenAIAlphaSearchRejectedReason {
+		if failoverErr.Reason != service.OpenAIAlphaSearchRejectedReason && failoverErr.ShouldReportAccountScheduleFailure() {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, requestedModel, false, result), false, nil, err)
 		}
 		h.gatewayService.RecordOpenAIAccountSwitch()

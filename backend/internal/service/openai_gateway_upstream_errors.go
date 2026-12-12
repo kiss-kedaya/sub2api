@@ -511,6 +511,14 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
+	if isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, upstreamBody) ||
+		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) {
+		// Mirror UpstreamFailureModelMissing: bare single-account callers
+		// without an account repository keep the direct upstream error, while
+		// managed gateway instances rotate to a non-SIWC account without
+		// penalizing the healthy subscription-sharing account.
+		return s != nil && s.accountRepo != nil && (account == nil || account.Platform != PlatformGrok)
+	}
 	if isOpenAIDeterministicClientErrorMessage(upstreamMsg, upstreamBody) {
 		return false
 	}
@@ -569,6 +577,36 @@ func IsOpenAICompatibleModelNotFound400(respBody []byte) bool {
 const OpenAIRequestBodyTooLargeClientMessage = "Request payload is too large"
 
 const openAIRequestBodyTooLargeReason = GatewayFailureReason("openai_request_body_too_large")
+
+func openAIStructuredUpstreamErrorCodeMatches(body []byte, expected string) bool {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	for _, path := range []string{"error.code", "response.error.code", "detail.code", "code"} {
+		value := gjson.GetBytes(body, path)
+		if value.Type == gjson.String && strings.EqualFold(strings.TrimSpace(value.Str), expected) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body []byte) bool {
+	return statusCode == http.StatusBadRequest &&
+		openAIStructuredUpstreamErrorCodeMatches(body, "subscription_sharing_unsupported_capability")
+}
+
+// IsOpenAISubscriptionSharingUnsupportedCapabilityError reports whether an
+// OpenAI upstream 400 is a structured subscription-sharing (SIWC) capability
+// rejection eligible for account failover.
+func IsOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body []byte) bool {
+	return isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, body)
+}
+
+func isOpenAISIWCSearchIncompleteError(statusCode int, body []byte) bool {
+	return statusCode == http.StatusFailedDependency &&
+		openAIStructuredUpstreamErrorCodeMatches(body, "siwc_search_incomplete")
+}
 
 func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstreamBody []byte) bool {
 	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
@@ -648,6 +686,24 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
+	} else if isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode, responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageRequestCompatibility
+		failoverErr.Scope = GatewayFailureScopeRequest
+		failoverErr.Reason = OpenAISubscriptionSharingUnsupportedCapabilityReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadRequest
+		failoverErr.ClientMessage = sanitizeUpstreamErrorMessage(strings.TrimSpace(upstreamMsg))
+	} else if isOpenAISIWCSearchIncompleteError(statusCode, responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageRequestCompatibility
+		failoverErr.Scope = GatewayFailureScopeRequest
+		failoverErr.Reason = OpenAISIWCSearchIncompleteReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusFailedDependency
+		failoverErr.ClientMessage = sanitizeUpstreamErrorMessage(strings.TrimSpace(upstreamMsg))
 	} else if requestScopedCapacity {
 		// Preserve the provider's actionable overload message and actual HTTP
 		// status after gateway retries are exhausted instead of synthesizing a
@@ -730,6 +786,15 @@ const (
 	// A managed gateway can retry on a Responses-capable account; the mismatch is
 	// local and must not count against the selected account's health.
 	OpenAIResponsesToolsUnsupportedReason = GatewayFailureReason("openai_responses_tools_unsupported")
+	// OpenAISubscriptionSharingUnsupportedCapabilityReason marks an OpenAI
+	// subscription-sharing (SIWC) upstream account rejecting a request feature
+	// (such as agent_message routing or non-text/image/file inputs) that a
+	// standard API-key account can serve without penalizing the SIWC account.
+	OpenAISubscriptionSharingUnsupportedCapabilityReason = GatewayFailureReason("openai_subscription_sharing_unsupported_capability")
+	// OpenAISIWCSearchIncompleteReason marks an OpenAI SIWC upstream returning
+	// HTTP 424 siwc_search_incomplete so a managed gateway can fail over to a
+	// non-SIWC account without replaying on the same account or cooling it down.
+	OpenAISIWCSearchIncompleteReason = GatewayFailureReason("openai_siwc_search_incomplete")
 )
 
 // openAIResponsesToolsUnsupportedMessage is the client-visible explanation for
