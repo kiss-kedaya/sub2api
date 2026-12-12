@@ -136,11 +136,11 @@ func TestOpenAIResponsesPostOutputEventBounds(t *testing.T) {
 
 	t.Run("oversized_bytes_after_first_output_aborts_without_oom", func(t *testing.T) {
 		var sb strings.Builder
-		sb.WriteString(firstDelta)
+		_, _ = sb.WriteString(firstDelta)
 		// Several moderate lines without blank line delimiter exceed configured MaxLineSize (4096).
 		chunk := "data: " + strings.Repeat("a", 500) + "\n"
 		for i := 0; i < 20; i++ {
-			sb.WriteString(chunk)
+			_, _ = sb.WriteString(chunk)
 		}
 		bodyReader := &trackingCloseReader{r: strings.NewReader(sb.String())}
 		resp := &http.Response{
@@ -188,10 +188,10 @@ func TestOpenAIResponsesPostOutputEventBounds(t *testing.T) {
 
 	t.Run("excessive_lines_after_first_output_aborts_without_oom", func(t *testing.T) {
 		var sb strings.Builder
-		sb.WriteString(firstDelta)
+		_, _ = sb.WriteString(firstDelta)
 		// Exceed openAIResponsesEventMaxLines (4096) with tiny comment lines and no blank delimiter.
 		for i := 0; i < openAIResponsesEventMaxLines+32; i++ {
-			sb.WriteString(": p\n")
+			_, _ = sb.WriteString(": p\n")
 		}
 		bodyReader := &trackingCloseReader{r: strings.NewReader(sb.String())}
 		resp := &http.Response{
@@ -239,10 +239,10 @@ func TestOpenAIResponsesPostOutputEventBounds(t *testing.T) {
 
 	t.Run("excessive_lines_after_invalid_delta_keeps_invalid_delta_error", func(t *testing.T) {
 		var sb strings.Builder
-		sb.WriteString(firstDelta)
-		sb.WriteString(`data: {"type":"response.output_text.delta","delta":"private` + "\n\n")
+		_, _ = sb.WriteString(firstDelta)
+		_, _ = sb.WriteString(`data: {"type":"response.output_text.delta","delta":"private` + "\n\n")
 		for i := 0; i < openAIResponsesEventMaxLines+32; i++ {
-			sb.WriteString(": p\n")
+			_, _ = sb.WriteString(": p\n")
 		}
 		bodyReader := &trackingCloseReader{r: strings.NewReader(sb.String())}
 		resp := &http.Response{
