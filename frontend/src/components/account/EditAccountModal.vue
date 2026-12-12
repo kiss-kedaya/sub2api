@@ -2028,6 +2028,7 @@
                 v-if="account?.type === 'apikey'"
                 v-model:config="upstreamBalanceAlertConfig"
                 :state="upstreamBalanceAlertState"
+                :pause="upstreamBalancePause"
                 :unit="upstreamBalanceAlertUnit"
               />
 
@@ -2543,7 +2544,8 @@ import type {
   UpstreamRateGuardConfig,
   UpstreamRateGuardPause,
   UpstreamBalanceAlertConfig,
-  UpstreamBalanceAlertState
+  UpstreamBalanceAlertState,
+  UpstreamBalancePause
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ApiKeyFieldActions from '@/components/account/ApiKeyFieldActions.vue'
@@ -3062,6 +3064,10 @@ const initialHadUpstreamBalanceAlert = ref(false)
 const upstreamBalanceAlertState = computed<UpstreamBalanceAlertState | null>(() => {
   const raw = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_balance_alert_state
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamBalanceAlertState) : null
+})
+const upstreamBalancePause = computed<UpstreamBalancePause | null>(() => {
+  const raw = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_balance_pause
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamBalancePause) : null
 })
 const upstreamBalanceAlertUnit = computed<string | undefined>(() => {
   const probe = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_billing_probe as
@@ -5820,7 +5826,7 @@ const handleSubmit = async () => {
       const alertCfg = upstreamBalanceAlertConfig.value
       const notifyEmail = alertCfg.notify_email !== false
       const notifyBark = alertCfg.notify_bark !== false
-      const autoPauseEnabled = alertCfg.auto_pause_enabled === true
+      const autoPauseEnabled = alertCfg.enabled && alertCfg.auto_pause_enabled === true
       if (alertCfg.enabled) {
         if (alertCfg.threshold == null || !Number.isFinite(alertCfg.threshold) || alertCfg.threshold < 0 || alertCfg.threshold > 10000000) {
           appStore.showError(t('admin.accounts.upstreamBalanceAlert.thresholdRequired'))

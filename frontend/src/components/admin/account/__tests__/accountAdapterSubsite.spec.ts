@@ -707,7 +707,7 @@ describe('accountAdapter capabilities, cache & subsite zero-adminAPI invariants'
   it('strips server-managed upstream_balance_pause key and preserves group long_context_pricing_enabled', () => {
     expect(SUBSITE_ADMIN_ONLY_EXTRA_KEYS.has('upstream_balance_pause')).toBe(true)
     const sanitized = sanitizeSubsiteAccountExtra({
-      upstream_balance_pause: { paused_at: '2026-12-11T00:00:00Z' },
+      upstream_balance_pause: { at: '2026-12-11T00:00:00Z', reason: 'low_balance', threshold: 1 },
       upstream_balance_alert_state: { alerting: true },
       upstream_balance_alert: {
         enabled: true,

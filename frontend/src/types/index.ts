@@ -1620,11 +1620,13 @@ export interface UpstreamBalanceAlertState {
 }
 
 export interface UpstreamBalancePause {
-  paused_at?: string
-  threshold?: number
-  balance?: number
+  at?: string
+  reason?: string
+  balance?: number | null
   unit?: string
-  confirm_count?: number
+  threshold?: number | null
+  consecutive_low_count?: number
+  observed_at?: string
 }
 
 export interface ModelWhitelistAutoSyncSettings {

@@ -2218,14 +2218,19 @@ describe('EditAccountModal section nav', () => {
         last_notified_at: '2026-12-06T10:00:00Z'
       },
       upstream_balance_pause: {
-        paused_at: '2026-12-06T10:05:00Z',
+        at: '2026-12-06T10:05:00Z',
+        reason: 'low_balance',
         threshold: 2,
-        balance: 1.5
+        balance: 1.5,
+        unit: 'USD',
+        consecutive_low_count: 2,
+        observed_at: '2026-12-06T10:04:00Z'
       }
     }
     const wrapper = mountModal(account)
     await flushPromises()
     expect(wrapper.find('[data-testid="upstream-balance-alert-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="upstream-balance-alert-auto-paused-banner"]').exists()).toBe(true)
 
     await wrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
@@ -2280,6 +2285,46 @@ describe('EditAccountModal section nav', () => {
       notify_bark: true,
       auto_pause_enabled: true,
       auto_pause_threshold: 2,
+      auto_pause_confirm_count: 3,
+      auto_resume_enabled: true
+    })
+    wrapper.unmount()
+  })
+
+  it('forces auto_pause_enabled=false on submit when top-level upstream_balance_alert is turned off', async () => {
+    updateAccountMock.mockReset().mockResolvedValue(buildAccount())
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const account = buildAccount()
+    account.extra = {
+      upstream_balance_alert: {
+        enabled: true,
+        threshold: 20,
+        cooldown_minutes: 60,
+        notify_email: true,
+        notify_bark: true,
+        auto_pause_enabled: true,
+        auto_pause_threshold: null,
+        auto_pause_confirm_count: 3,
+        auto_resume_enabled: true
+      }
+    }
+    const wrapper = mountModal(account)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="upstream-balance-alert-enabled"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.upstream_balance_alert).toEqual({
+      enabled: false,
+      threshold: 20,
+      cooldown_minutes: 60,
+      notify_email: true,
+      notify_bark: true,
+      auto_pause_enabled: false,
       auto_pause_confirm_count: 3,
       auto_resume_enabled: true
     })

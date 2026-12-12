@@ -260,7 +260,7 @@
     </SettingRow>
 
     <UAlert
-      v-if="state?.auto_paused_at"
+      v-if="pause"
       color="warning"
       variant="subtle"
       icon="i-lucide-pause-circle"
@@ -304,6 +304,7 @@ import { formatDateTime } from '@/utils/format'
 import type {
   UpstreamBalanceAlertConfig,
   UpstreamBalanceAlertState,
+  UpstreamBalancePause,
 } from '@/types'
 
 const MAX_CUSTOM_EMAILS = 5
@@ -317,12 +318,14 @@ const props = withDefaults(
   defineProps<{
     config: UpstreamBalanceAlertConfig
     state?: UpstreamBalanceAlertState | null
+    pause?: UpstreamBalancePause | null
     unit?: string | null
     disabled?: boolean
     i18nPrefix?: string
   }>(),
   {
     state: null,
+    pause: null,
     unit: null,
     disabled: false,
     i18nPrefix: 'admin.accounts.upstreamBalanceAlert',
@@ -419,12 +422,20 @@ const summaryText = computed(() => {
 })
 
 const autoPausedDescription = computed(() => {
-  if (!props.state?.auto_paused_at) return ''
+  if (!props.pause) return ''
+  const pauseUnit =
+    typeof props.pause.unit === 'string' && props.pause.unit.trim()
+      ? props.pause.unit.trim()
+      : effectiveUnit.value
+  const rawThreshold =
+    props.pause.threshold != null && Number.isFinite(props.pause.threshold)
+      ? props.pause.threshold
+      : props.config.auto_pause_threshold
   const thresholdStr =
-    props.config.auto_pause_threshold != null && Number.isFinite(props.config.auto_pause_threshold)
-      ? formatAmount(props.config.auto_pause_threshold, effectiveUnit.value)
+    rawThreshold != null && Number.isFinite(rawThreshold)
+      ? formatAmount(rawThreshold, pauseUnit)
       : '-'
-  const timeStr = formatDateTime(props.state.auto_paused_at)
+  const timeStr = props.pause.at ? formatDateTime(props.pause.at) : '-'
   return t(`${props.i18nPrefix}.autoPausedBannerDesc`, {
     threshold: thresholdStr,
     time: timeStr,
@@ -471,6 +482,7 @@ const handleEnabledChange = (enabled: boolean) => {
     notify_email: notifyEmailEnabled.value,
     notify_bark: notifyBarkEnabled.value,
     custom_emails: [...customEmails.value],
+    ...(!enabled ? { auto_pause_enabled: false } : {}),
   })
 }
 
