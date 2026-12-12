@@ -174,6 +174,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 				}
 				return gone, newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
+			if upstream.drainEnded() {
+				return nil, err
+			}
 			// A transport failure has no upstream HTTP status. Return a typed
 			// failover error so the request handler can try the next account in
 			// the same group instead of committing an immediate 502 here.
@@ -396,6 +399,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			// 上游已受理，客户端在最终 JSON 读完前离开：没有 usage 可读，输入按估算计费。
 			if upstream.departedClient(err) {
 				return anthropicClientGoneResult(account, sentBody, input.OriginalModel, input.RequestModel, false, input.StartTime, resp), newAnthropicClientGoneError(anthropicGoneRequest, err)
+			}
+			if upstream.drainEnded() {
+				return nil, err
 			}
 			return nil, normalizeAnthropicNonStreamingReadError(c, resp, err)
 		}

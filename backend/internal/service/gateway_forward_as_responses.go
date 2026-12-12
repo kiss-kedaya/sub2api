@@ -222,6 +222,9 @@ func (s *GatewayService) ForwardAsResponses(
 				}
 				return gone, newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
+			if upstream.drainEnded() {
+				return nil, err
+			}
 			transportEvent := OpsUpstreamErrorEvent{
 				UpstreamURL: safeUpstreamURL(upstreamReq.URL.String()),
 			}
@@ -638,9 +641,17 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	}
 
 	scanErr := scanner.Err()
-	// The client left before the answer was complete: the upstream was closed, there
-	// is nobody to write to, and no usage will ever arrive. Bill what was produced.
-	if !sawStop && isGinClientStreamDisconnect(c, false, clientWatch.isGone()) {
+	if drain := nonStreamDisconnectDrainFromContexts(context.Background(), c); drain != nil {
+		if !sawStop && clientWatch.isGone() {
+			if drain.TimedOut() {
+				return nil, context.DeadlineExceeded
+			}
+			return nil, context.Canceled
+		}
+		// Non-stream drain is active and neither drain timeout nor lease-loss closed
+		// the upstream body: skip the client-disconnect branch so upstream EOF/errors
+		// fall through to the normal unbilled path instead of fabricating usage.
+	} else if !sawStop && isGinClientStreamDisconnect(c, false, clientWatch.isGone()) {
 		clientWatch.markGone()
 		estimate.fill(&usage, progress, requestID, true, scanErr)
 		responseMsgID := ""

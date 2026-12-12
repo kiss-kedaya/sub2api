@@ -1270,6 +1270,10 @@ func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Cont
 		return context.Background(), func() {}
 	}
 	if !stream {
+		// 非流式默认随客户端取消；入口显式开启后台等待时改为解绑，保留 API Key 租约取消语义并用专属上限。
+		if drain := NonStreamDisconnectDrainFromContext(ctx); drain != nil {
+			return drain.detachUpstreamContext(ctx)
+		}
 		return ctx, func() {}
 	}
 	return detachAPIKeyUpstreamContext(ctx)
