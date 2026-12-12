@@ -462,3 +462,102 @@ func TestOpsAggregationService_HourlySkipsSealedHourAfterLateArrivalGrace(t *tes
 	require.Equal(t, time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC), calls[2].start)
 	require.Equal(t, time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC), calls[2].end)
 }
+
+type gapAwareOpsRepoStub struct {
+	*opsRepoMock
+	findGapsFn func(ctx context.Context, start, end time.Time, maxRanges int) ([]OpsMinuteBucketRange, error)
+}
+
+func (r *gapAwareOpsRepoStub) FindMissingMinuteBucketRanges(
+	ctx context.Context,
+	start, end time.Time,
+	maxRanges int,
+) ([]OpsMinuteBucketRange, error) {
+	if r.findGapsFn != nil {
+		return r.findGapsFn(ctx, start, end, maxRanges)
+	}
+	return nil, nil
+}
+
+func TestOpsAggregationService_MinuteHealsInteriorGapsWithinBudget(t *testing.T) {
+	t.Parallel()
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	fixedNow := time.Date(2026, 12, 6, 12, 0, 20, 0, time.UTC)
+	latest := time.Date(2026, 12, 6, 11, 59, 0, 0, time.UTC)
+
+	var (
+		calls      []minuteChunkCall
+		heartbeats []*OpsUpsertJobHeartbeatInput
+		probeStart time.Time
+		probeEnd   time.Time
+	)
+	// Two gaps: a recent 20m gap [11:20, 11:40) and a huge older 2h gap [08:00, 10:00).
+	// Total missing = 140m, but per-tick budget is 60m -> must heal newest 20m + newest 40m of older gap.
+	repo := &gapAwareOpsRepoStub{
+		opsRepoMock: &opsRepoMock{
+			GetLatestMinuteBucketStartFn: func(context.Context) (time.Time, bool, error) {
+				return latest, true, nil
+			},
+			UpsertMinuteTrafficMetricsFn: func(_ context.Context, start, end time.Time) error {
+				calls = append(calls, minuteChunkCall{start: start, end: end})
+				return nil
+			},
+			UpsertJobHeartbeatFn: func(_ context.Context, input *OpsUpsertJobHeartbeatInput) error {
+				heartbeats = append(heartbeats, input)
+				return nil
+			},
+		},
+		findGapsFn: func(_ context.Context, start, end time.Time, maxRanges int) ([]OpsMinuteBucketRange, error) {
+			probeStart, probeEnd = start, end
+			require.Equal(t, opsAggMinuteGapMaxRanges, maxRanges)
+			return []OpsMinuteBucketRange{
+				{Start: time.Date(2026, 12, 6, 11, 20, 0, 0, time.UTC), End: time.Date(2026, 12, 6, 11, 40, 0, 0, time.UTC)},
+				{Start: time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)},
+			}, nil
+		},
+	}
+
+	svc := NewOpsAggregationService(repo, nil, nil, rdb, newMinuteTestConfig())
+	svc.nowFunc = func() time.Time { return fixedNow }
+	svc.aggregateMinute()
+
+	require.Equal(t, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC), probeStart)
+	require.Equal(t, time.Date(2026, 12, 6, 11, 56, 0, 0, time.UTC), probeEnd)
+
+	// Call 0: normal tail [11:56, 12:00).
+	// Calls 1..2: gap 1 newest-first -> [11:25, 11:40) (15m), [11:20, 11:25) (5m).
+	// Calls 3..5: gap 2 newest-first within remaining 40m budget -> [09:45, 10:00) (15m), [09:30, 09:45) (15m), [09:20, 09:30) (10m).
+	require.Len(t, calls, 6)
+	require.Equal(t, minuteChunkCall{
+		start: time.Date(2026, 12, 6, 11, 56, 0, 0, time.UTC),
+		end:   time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC),
+	}, calls[0])
+	require.Equal(t, minuteChunkCall{
+		start: time.Date(2026, 12, 6, 11, 25, 0, 0, time.UTC),
+		end:   time.Date(2026, 12, 6, 11, 40, 0, 0, time.UTC),
+	}, calls[1])
+	require.Equal(t, minuteChunkCall{
+		start: time.Date(2026, 12, 6, 11, 20, 0, 0, time.UTC),
+		end:   time.Date(2026, 12, 6, 11, 25, 0, 0, time.UTC),
+	}, calls[2])
+	require.Equal(t, minuteChunkCall{
+		start: time.Date(2026, 12, 6, 9, 45, 0, 0, time.UTC),
+		end:   time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC),
+	}, calls[3])
+	require.Equal(t, minuteChunkCall{
+		start: time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC),
+		end:   time.Date(2026, 12, 6, 9, 45, 0, 0, time.UTC),
+	}, calls[4])
+	require.Equal(t, minuteChunkCall{
+		start: time.Date(2026, 12, 6, 9, 20, 0, 0, time.UTC),
+		end:   time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC),
+	}, calls[5])
+
+	require.Len(t, heartbeats, 1)
+	require.NotNil(t, heartbeats[0].LastResult)
+	require.Contains(t, *heartbeats[0].LastResult, "gap_healed_m=60")
+}

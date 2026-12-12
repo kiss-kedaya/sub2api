@@ -158,3 +158,39 @@ func TestAPIKeyService_TouchLastUsed_ConcurrentFirstTouchDeduplicated(t *testing
 	defer repo.mu.Unlock()
 	require.Equal(t, 1, repo.calls, "并发首次 touch 只应写库一次")
 }
+
+func TestBoundedSyncMapsPruneExpiredAndExcessEntries(t *testing.T) {
+	now := time.Now()
+
+	apiSvc := &APIKeyService{}
+	apiSvc.lastUsedTouchL1.Store(int64(1), now.Add(-time.Minute))
+	apiSvc.lastUsedTouchL1.Store(int64(2), now.Add(time.Minute))
+	apiSvc.pruneLastUsedTouchL1(now)
+	_, expiredExists := apiSvc.lastUsedTouchL1.Load(int64(1))
+	_, freshExists := apiSvc.lastUsedTouchL1.Load(int64(2))
+	require.False(t, expiredExists)
+	require.True(t, freshExists)
+
+	userSvc := &UserService{}
+	userSvc.lastActiveTouchL1.Store(int64(10), now.Add(-time.Minute))
+	userSvc.lastActiveTouchL1.Store(int64(11), now.Add(time.Minute))
+	userSvc.pruneLastActiveTouchL1(now)
+	_, userExpired := userSvc.lastActiveTouchL1.Load(int64(10))
+	_, userFresh := userSvc.lastActiveTouchL1.Load(int64(11))
+	require.False(t, userExpired)
+	require.True(t, userFresh)
+
+	expiredKey := grokVideoLocalBindingKey(1, 2, 3, "expired-req")
+	freshKey := grokVideoLocalBindingKey(1, 2, 3, "fresh-req")
+	grokVideoLocalBindings.Store(expiredKey, grokVideoLocalBinding{AccountID: 1, ExpiresAt: now.Add(-time.Minute)})
+	grokVideoLocalBindings.Store(freshKey, grokVideoLocalBinding{AccountID: 2, ExpiresAt: now.Add(time.Minute)})
+	t.Cleanup(func() {
+		grokVideoLocalBindings.Delete(expiredKey)
+		grokVideoLocalBindings.Delete(freshKey)
+	})
+	pruneGrokVideoLocalBindings(now)
+	_, grokExpired := grokVideoLocalBindings.Load(expiredKey)
+	_, grokFresh := grokVideoLocalBindings.Load(freshKey)
+	require.False(t, grokExpired)
+	require.True(t, grokFresh)
+}

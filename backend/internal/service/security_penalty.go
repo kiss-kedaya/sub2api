@@ -116,15 +116,18 @@ type SecurityPenaltyAdmission struct {
 	TargetGroupID *int64
 }
 
+const securityPenaltyContextCleanupInterval = time.Minute
+
 type SecurityPenaltyService struct {
-	db        *sql.DB
-	settings  SettingRepository
-	mu        sync.Mutex
-	cached    SecurityPenaltyConfig
-	expires   time.Time
-	lifecycle sync.Mutex
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	db                   *sql.DB
+	settings             SettingRepository
+	mu                   sync.Mutex
+	cached               SecurityPenaltyConfig
+	expires              time.Time
+	lastContextCleanupAt time.Time
+	lifecycle            sync.Mutex
+	cancel               context.CancelFunc
+	wg                   sync.WaitGroup
 }
 
 func NewSecurityPenaltyService(db *sql.DB, settings SettingRepository) *SecurityPenaltyService {
@@ -176,13 +179,37 @@ func (s *SecurityPenaltyService) Start() error {
 				return
 			case <-ticker.C:
 				_ = refresh()
-				bounded, stop := context.WithTimeout(ctx, 2*time.Second)
-				_, _ = s.db.ExecContext(bounded, `DELETE FROM security_penalty_request_context WHERE (user_id,request_id) IN (SELECT user_id,request_id FROM security_penalty_request_context WHERE expires_at<NOW() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`)
-				stop()
+				s.cleanupExpiredRequestContext(ctx, time.Now())
 			}
 		}
 	}()
 	return initialErr
+}
+
+// cleanupExpiredRequestContext prunes expired security_penalty_request_context
+// rows only when security penalty is enabled and at most once per cleanup
+// interval, avoiding empty-table seq_scan storms every 5 seconds when disabled.
+func (s *SecurityPenaltyService) cleanupExpiredRequestContext(ctx context.Context, now time.Time) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	s.mu.Lock()
+	cfg := s.cached
+	if !cfg.Enabled || !cfg.RiskControlEnabled {
+		s.mu.Unlock()
+		return false
+	}
+	if !s.lastContextCleanupAt.IsZero() && now.Sub(s.lastContextCleanupAt) < securityPenaltyContextCleanupInterval {
+		s.mu.Unlock()
+		return false
+	}
+	s.lastContextCleanupAt = now
+	s.mu.Unlock()
+
+	bounded, stop := context.WithTimeout(ctx, 2*time.Second)
+	_, _ = s.db.ExecContext(bounded, `DELETE FROM security_penalty_request_context WHERE (user_id,request_id) IN (SELECT user_id,request_id FROM security_penalty_request_context WHERE expires_at<NOW() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)`)
+	stop()
+	return true
 }
 func (s *SecurityPenaltyService) Stop() {
 	if s == nil {

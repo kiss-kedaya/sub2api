@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -459,6 +460,8 @@ type BalanceNotifyNoEmailCacheInvalidator interface {
 	InvalidateUserNoEmailCache(userID int64)
 }
 
+const userLastActiveTouchL1MaxEntries = 16384
+
 // UserService 用户服务
 type UserService struct {
 	userRepo                UserRepository
@@ -467,8 +470,37 @@ type UserService struct {
 	billingCache            BillingCache
 	noEmailCacheInvalidator BalanceNotifyNoEmailCacheInvalidator
 	lastActiveTouchL1       sync.Map
+	lastActiveTouchL1Ops    atomic.Uint64
+	lastActiveTouchL1Mu     sync.Mutex
 	lastActiveTouchSF       singleflight.Group
 	asyncLastActiveTouch    gatewayAsyncWritePool
+}
+
+func (s *UserService) storeLastActiveTouchL1(userID int64, nextAllowedAt, now time.Time) {
+	s.lastActiveTouchL1.Store(userID, nextAllowedAt)
+	if s.lastActiveTouchL1Ops.Add(1)&1023 == 0 {
+		s.pruneLastActiveTouchL1(now)
+	}
+}
+
+func (s *UserService) pruneLastActiveTouchL1(now time.Time) {
+	if !s.lastActiveTouchL1Mu.TryLock() {
+		return
+	}
+	defer s.lastActiveTouchL1Mu.Unlock()
+	kept := 0
+	s.lastActiveTouchL1.Range(func(k, v any) bool {
+		exp, ok := v.(time.Time)
+		if !ok || !now.Before(exp) {
+			s.lastActiveTouchL1.Delete(k)
+			return true
+		}
+		kept++
+		if kept > userLastActiveTouchL1MaxEntries {
+			s.lastActiveTouchL1.Delete(k)
+		}
+		return true
+	})
 }
 
 // SetBalanceNotifyNoEmailCacheInvalidator attaches the negative email-recipient
@@ -1429,10 +1461,10 @@ func (s *UserService) TouchLastActiveForUser(ctx context.Context, user *User) {
 				return nil, nil
 			}
 			if err := s.userRepo.UpdateUserLastActiveAt(writeCtx, userID, latest); err != nil {
-				s.lastActiveTouchL1.Store(userID, latest.Add(userLastActiveFailBackoff))
+				s.storeLastActiveTouchL1(userID, latest.Add(userLastActiveFailBackoff), latest)
 				return nil, fmt.Errorf("touch user last active: %w", err)
 			}
-			s.lastActiveTouchL1.Store(userID, latest.Add(userLastActiveMinTouch))
+			s.storeLastActiveTouchL1(userID, latest.Add(userLastActiveMinTouch), latest)
 			return nil, nil
 		})
 		if err != nil {

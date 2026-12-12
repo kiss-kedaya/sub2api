@@ -272,10 +272,12 @@ func TestTrackUsageInflightCancellationStopsRefresh(t *testing.T) {
 		t.Fatal("tracker writer missing")
 	}
 	cancel()
-	select {
-	case <-writer.state.done:
-	case <-time.After(time.Second):
-		t.Fatal("cancelled request left the refresh worker running")
+	deadline := time.Now().Add(time.Second)
+	for !writer.state.closedFlag.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("cancelled request left the refresh worker running")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -480,14 +482,11 @@ func (s *legacyOnlyUsageInflightStore) ListAll(context.Context) ([]service.Usage
 	return nil, nil
 }
 
-func waitForSweeperIdle(t *testing.T, sw *usageInflightSweeper, timeout time.Duration) {
+func waitForSweeperIdle(t *testing.T, sw interface{ isIdle() bool }, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		sw.mu.Lock()
-		idle := !sw.running && sw.activeCount == 0 && len(sw.heap) == 0 && sw.pendingDeleteCountLocked() == 0
-		sw.mu.Unlock()
-		if idle {
+		if sw.isIdle() {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -985,4 +984,61 @@ func TestUsageInflightSweeperRetriesFailedDeletesAndDoesNotStarveSaves(t *testin
 			t.Fatalf("expected save to interleave immediately after first delete batch without starvation, got order=%v", order)
 		}
 	})
+}
+
+func TestUsageInflightNoteAtomicFastPathAndShardedPool(t *testing.T) {
+	pool := newUsageInflightSweeperPool()
+	shardsSeen := make(map[*usageInflightSweeper]struct{})
+	for i := 0; i < 64; i++ {
+		sw := pool.shardFor(int64(i+1), fmt.Sprintf("req-%d", i))
+		if sw == nil {
+			t.Fatal("nil shard returned")
+		}
+		shardsSeen[sw] = struct{}{}
+	}
+	if len(shardsSeen) < 8 {
+		t.Fatalf("expected requests to spread across 16 shards, only hit %d", len(shardsSeen))
+	}
+
+	// Verify concurrent lock-free note() chunks + snapshotLocked() are race-free
+	// and preserve first-token timestamp and total output bytes.
+	state := &usageInflightWriteState{
+		snap: service.UsageInflightSnapshot{StartedAt: time.Now().Add(-5 * time.Millisecond)},
+	}
+	hdr := http.Header{"Content-Type": []string{"text/event-stream"}}
+	state.note(16, hdr, true) // padding sets stream flag without recording first token or bytes
+	state.mu.Lock()
+	snap0 := state.snapshotLocked()
+	state.mu.Unlock()
+	if !snap0.Stream || snap0.FirstTokenMs != nil || snap0.OutputTokens != 0 {
+		t.Fatalf("unexpected padding snapshot: %+v", snap0)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			state.note(8, hdr, false)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			state.mu.Lock()
+			_ = state.snapshotLocked()
+			state.mu.Unlock()
+		}
+	}()
+	wg.Wait()
+
+	state.mu.Lock()
+	finalSnap := state.snapshotLocked()
+	state.mu.Unlock()
+	if finalSnap.FirstTokenMs == nil {
+		t.Fatal("expected first token ms to be recorded")
+	}
+	if finalSnap.OutputTokens != 1000 {
+		t.Fatalf("expected 500*8/4 = 1000 output tokens, got %d", finalSnap.OutputTokens)
+	}
 }

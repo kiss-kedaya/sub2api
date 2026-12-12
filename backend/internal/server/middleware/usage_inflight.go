@@ -90,15 +90,14 @@ func trackUsageInflight(c *gin.Context) func() {
 		userID:      userID,
 		requestID:   requestID,
 		snap:        snap,
-		done:        make(chan struct{}),
 		nextFlushAt: now.Add(usageInflightInitialDelay),
 	}
 	c.Writer = &usageInflightWriter{ResponseWriter: c.Writer, state: state}
 
-	// 即使未配置 store 也必须挂 writer 与 AfterFunc，确保取消时关闭 state.done。
 	if service.HasUsageInflightStore() && reqCtx.Err() == nil {
-		state.sweeper = defaultUsageInflightSweeper
-		defaultUsageInflightSweeper.register(state, state.nextFlushAt)
+		sw := defaultUsageInflightSweeper.shardFor(userID, requestID)
+		state.sweeper = sw
+		sw.register(state, state.nextFlushAt)
 	}
 
 	// closeState 无条件先拿 state.mu.Lock() 再置 closed=true; ginCtx=nil，
@@ -108,12 +107,12 @@ func trackUsageInflight(c *gin.Context) func() {
 		state.mu.Lock()
 		alreadyClosed := state.closed
 		state.closed = true
+		state.closedFlag.Store(true)
 		state.ginCtx = nil
 		persisted := state.persisted
 		sweeper := state.sweeper
 		key := service.UsageInflightKey{UserID: state.userID, RequestID: state.requestID}
 		state.mu.Unlock()
-		state.doneOnce.Do(func() { close(state.done) })
 		if alreadyClosed {
 			return
 		}
@@ -199,21 +198,22 @@ func usageInflightInputTokens(c *gin.Context) int {
 }
 
 type usageInflightWriteState struct {
-	ginCtx      *gin.Context
-	requestCtx  context.Context
-	userID      int64
-	requestID   string
-	snap        service.UsageInflightSnapshot
-	bytes       int
-	first       *int
-	done        chan struct{}
-	doneOnce    sync.Once
-	closed      bool
-	persisted   bool
-	dirty       bool
-	nextFlushAt time.Time
-	sweeper     *usageInflightSweeper
-	mu          sync.Mutex
+	ginCtx        *gin.Context
+	requestCtx    context.Context
+	userID        int64
+	requestID     string
+	snap          service.UsageInflightSnapshot
+	bytes         atomic.Int64
+	firstRecorded atomic.Bool
+	closedFlag    atomic.Bool
+	streamFlag    atomic.Bool
+	first         *int
+	closed        bool
+	persisted     bool
+	dirty         bool
+	nextFlushAt   time.Time
+	sweeper       *usageInflightSweeper
+	mu            sync.Mutex
 
 	// Sweeper-owned scheduling metadata (protected exclusively by sweeper.mu).
 	// heapPos is 1-based: 0 means not currently in sweeper.heap, pos >= 1 means
@@ -231,36 +231,39 @@ type usageInflightWriteState struct {
 // 它由心跳 goroutine 写出，所以这里不读 header；它也不是上游的输出，不记首字、
 // 不计字节。否则上游一个字没回的请求会显示成「首字 10 秒、每秒 0.3 个 token」。
 func (s *usageInflightWriteState) note(n int, header http.Header, padding bool) {
-	if s == nil || n <= 0 {
-		return
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	if s == nil || n <= 0 || s.closedFlag.Load() {
 		return
 	}
 	if padding {
-		s.snap.Stream = true
+		s.streamFlag.Store(true)
+		return
+	}
+	s.bytes.Add(int64(n))
+	if s.firstRecorded.Load() {
+		return
+	}
+
+	// Slow path: first non-padding write only (at most once per request).
+	s.mu.Lock()
+	if s.closed || s.first != nil {
 		s.mu.Unlock()
 		return
 	}
-	now := time.Now()
-	wakeSweeper := false
-	if s.first == nil {
-		ms := int(now.Sub(s.snap.StartedAt).Milliseconds())
-		if ms < 0 {
-			ms = 0
-		}
-		s.first = &ms
-		if s.persisted {
-			s.dirty = true
-			wakeSweeper = true
-		}
-		if strings.Contains(strings.ToLower(header.Get("Content-Type")), "text/event-stream") {
-			s.snap.Stream = true
-		}
+	ms := int(time.Since(s.snap.StartedAt).Milliseconds())
+	if ms < 0 {
+		ms = 0
 	}
-	s.bytes += n
+	s.first = &ms
+	s.firstRecorded.Store(true)
+	wakeSweeper := false
+	if s.persisted {
+		s.dirty = true
+		wakeSweeper = true
+	}
+	if strings.Contains(strings.ToLower(header.Get("Content-Type")), "text/event-stream") {
+		s.snap.Stream = true
+		s.streamFlag.Store(true)
+	}
 	sweeper := s.sweeper
 	s.mu.Unlock()
 	if wakeSweeper && sweeper != nil {
@@ -270,8 +273,11 @@ func (s *usageInflightWriteState) note(n int, header http.Header, padding bool) 
 
 func (s *usageInflightWriteState) snapshotLocked() service.UsageInflightSnapshot {
 	snap := s.snap
-	snap.OutputTokens = s.bytes / 4
+	snap.OutputTokens = int(s.bytes.Load() / 4)
 	snap.FirstTokenMs = s.first
+	if s.streamFlag.Load() {
+		snap.Stream = true
+	}
 	ctx := s.requestCtx
 	if s.ginCtx != nil {
 		if value, ok := s.ginCtx.Get(service.UsageInflightRequestContextKey); ok {
@@ -347,12 +353,59 @@ type usageInflightSweeper struct {
 	lastDropWarnAt  atomic.Int64
 }
 
-var defaultUsageInflightSweeper = newUsageInflightSweeper()
+const usageInflightSweeperShards = 16
+
+type usageInflightSweeperPool struct {
+	shards [usageInflightSweeperShards]*usageInflightSweeper
+}
+
+func newUsageInflightSweeperPool() *usageInflightSweeperPool {
+	p := &usageInflightSweeperPool{}
+	for i := range p.shards {
+		p.shards[i] = newUsageInflightSweeper()
+	}
+	return p
+}
+
+func (p *usageInflightSweeperPool) shardFor(userID int64, requestID string) *usageInflightSweeper {
+	// Mix userID and requestID with FNV-1a without allocating.
+	h := uint64(14695981039346656037) ^ uint64(userID)
+	h *= 1099511628211
+	for i := 0; i < len(requestID); i++ {
+		h ^= uint64(requestID[i])
+		h *= 1099511628211
+	}
+	return p.shards[h&(usageInflightSweeperShards-1)]
+}
+
+func (p *usageInflightSweeperPool) isIdle() bool {
+	if p == nil {
+		return true
+	}
+	for _, sw := range p.shards {
+		if !sw.isIdle() {
+			return false
+		}
+	}
+	return true
+}
+
+var defaultUsageInflightSweeper = newUsageInflightSweeperPool()
 
 func newUsageInflightSweeper() *usageInflightSweeper {
 	return &usageInflightSweeper{
 		wakeCh: make(chan struct{}, 1),
 	}
+}
+
+func (sw *usageInflightSweeper) isIdle() bool {
+	if sw == nil {
+		return true
+	}
+	sw.mu.Lock()
+	idle := !sw.running && sw.activeCount == 0 && len(sw.heap) == 0 && sw.pendingDeleteCountLocked() == 0
+	sw.mu.Unlock()
+	return idle
 }
 
 func usageInflightHeapBefore(a, b *usageInflightWriteState) bool {

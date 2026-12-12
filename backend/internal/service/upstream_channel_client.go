@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,9 +25,10 @@ import (
 // upstream site. It is deliberately transport-only: no database, no settings,
 // no goroutines. The service layer owns sessions, encryption and scheduling.
 const (
-	upstreamChannelRequestTimeout = 30 * time.Second
-	upstreamChannelMaxBodyBytes   = 4 << 20
-	upstreamChannelErrorMaxLen    = 400
+	upstreamChannelRequestTimeout      = 30 * time.Second
+	upstreamChannelMaxBodyBytes        = 4 << 20
+	upstreamChannelErrorMaxLen         = 400
+	upstreamChannelMaxCachedTransports = 64
 )
 
 // ErrUpstreamChannelRequires2FA is returned when the upstream account still
@@ -249,6 +251,11 @@ type UpstreamRedeemResult struct {
 	ValidityDays   *int     `json:"validity_days,omitempty"`
 }
 
+type upstreamChannelTransportKey struct {
+	proxyURL            string
+	allowPrivateTargets bool
+}
+
 // UpstreamChannelClient is the HTTP adapter.
 type UpstreamChannelClient struct {
 	now func() time.Time
@@ -260,6 +267,9 @@ type UpstreamChannelClient struct {
 	// host name that passes the pre-request check cannot rebind to a private
 	// address between check and dial.
 	allowPrivateTargets atomic.Bool
+
+	transportMu sync.Mutex
+	transports  map[upstreamChannelTransportKey]*http.Transport
 }
 
 // NewUpstreamChannelClient builds a client.
@@ -290,25 +300,57 @@ func (c *UpstreamChannelClient) clock() time.Time {
 }
 
 func (c *UpstreamChannelClient) httpClient(proxyURL string) (*http.Client, error) {
-	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       60 * time.Second,
-	}
-	if !c.allowPrivateTargets.Load() {
-		// 连接前按解析后的 IP 校验；代理模式下目的地由代理解析，无法在本地
-		// 校验，因此只在直连时启用。
-		transport.DialContext = urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
-	}
-	if proxy := strings.TrimSpace(proxyURL); proxy != "" {
-		parsed, err := url.Parse(proxy)
+	proxy := strings.TrimSpace(proxyURL)
+	var parsedProxy *url.URL
+	if proxy != "" {
+		var err error
+		parsedProxy, err = url.Parse(proxy)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy url: %w", err)
 		}
-		transport.Proxy = http.ProxyURL(parsed)
 	}
+	allowPrivate := c.allowPrivateTargets.Load()
+	key := upstreamChannelTransportKey{
+		proxyURL:            proxy,
+		allowPrivateTargets: allowPrivate,
+	}
+
+	var evicted *http.Transport
+	c.transportMu.Lock()
+	transport, ok := c.transports[key]
+	if !ok {
+		transport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 20 * time.Second,
+			MaxIdleConnsPerHost:   4,
+			IdleConnTimeout:       60 * time.Second,
+		}
+		if !allowPrivate {
+			// 连接前按解析后的 IP 校验；代理模式下目的地由代理解析，无法在本地
+			// 校验，因此只在直连时启用。
+			transport.DialContext = urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{})
+		}
+		if parsedProxy != nil {
+			transport.Proxy = http.ProxyURL(parsedProxy)
+		}
+		if c.transports == nil {
+			c.transports = make(map[upstreamChannelTransportKey]*http.Transport, 8)
+		}
+		if len(c.transports) >= upstreamChannelMaxCachedTransports {
+			for evictKey, evictTransport := range c.transports {
+				delete(c.transports, evictKey)
+				evicted = evictTransport
+				break
+			}
+		}
+		c.transports[key] = transport
+	}
+	c.transportMu.Unlock()
+	if evicted != nil {
+		evicted.CloseIdleConnections()
+	}
+
 	return &http.Client{
 		Timeout:   upstreamChannelRequestTimeout,
 		Transport: transport,

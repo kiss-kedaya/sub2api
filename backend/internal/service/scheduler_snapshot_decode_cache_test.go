@@ -151,7 +151,7 @@ func (r *snapshotFallbackProbeRepo) ListSchedulableUngroupedByPlatform(context.C
 }
 
 func TestSchedulerSnapshotFallbackSingleflightPerBucket(t *testing.T) {
-	cache := &decodeCacheProbe{hit: false, getBarrier: make(chan struct{})}
+	cache := &decodeCacheProbe{hit: false}
 	repo := &snapshotFallbackProbeRepo{started: make(chan struct{}, 2), release: make(chan struct{})}
 	svc := NewSchedulerSnapshotService(cache, nil, repo, nil, nil)
 
@@ -224,7 +224,7 @@ func TestSchedulerSnapshotFallbackRechecksCacheBeforeLimiter(t *testing.T) {
 }
 
 func TestSchedulerSnapshotFallbackSingleflightDoesNotShareMutableAccountMaps(t *testing.T) {
-	cache := &decodeCacheProbe{hit: false, getBarrier: make(chan struct{})}
+	cache := &decodeCacheProbe{hit: false}
 	repo := &snapshotFallbackProbeRepoWithMaps{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
@@ -281,4 +281,196 @@ func (r *snapshotFallbackProbeRepoWithMaps) ListSchedulableUngroupedByPlatform(c
 		Credentials: map[string]any{"nested": map[string]any{"token": "original"}},
 		Extra:       map[string]any{"limits": map[string]any{"remaining": float64(3)}},
 	}}, nil
+}
+
+type blockingDecodeCacheProbe struct {
+	SchedulerCache
+	mu            sync.Mutex
+	snapshotCalls int
+	started       chan struct{}
+	release       chan struct{}
+	once          sync.Once
+	accounts      []*Account
+}
+
+func (c *blockingDecodeCacheProbe) GetSnapshot(context.Context, SchedulerBucket) ([]*Account, bool, error) {
+	c.mu.Lock()
+	c.snapshotCalls++
+	c.mu.Unlock()
+	c.once.Do(func() { close(c.started) })
+	<-c.release
+	return c.accounts, true, nil
+}
+
+func TestSchedulerSnapshotDecodeSingleflightCoalescesConcurrentMisses(t *testing.T) {
+	cache := &blockingDecodeCacheProbe{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		accounts: []*Account{{
+			ID:          101,
+			Platform:    PlatformOpenAI,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{"nested": map[string]any{"token": "original"}},
+			Extra:       map[string]any{"limits": map[string]any{"remaining": float64(5)}},
+		}},
+	}
+	svc := NewSchedulerSnapshotService(cache, nil, nil, nil, nil)
+
+	const callers = 24
+	type result struct {
+		accounts []Account
+		err      error
+	}
+	results := make(chan result, callers)
+	for i := range callers {
+		readOnly := i%2 == 0
+		go func() {
+			var (
+				accounts []Account
+				err      error
+			)
+			if readOnly {
+				accounts, _, err = svc.listSchedulableAccountsForRequest(context.Background(), nil, PlatformOpenAI, false)
+			} else {
+				accounts, _, err = svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
+			}
+			results <- result{accounts: accounts, err: err}
+		}()
+	}
+
+	select {
+	case <-cache.started:
+	case <-time.After(time.Second):
+		t.Fatal("GetSnapshot did not start")
+	}
+	// Let peer goroutines attach to the in-flight decodeSingleflight.
+	time.Sleep(20 * time.Millisecond)
+	close(cache.release)
+
+	cloneResults := make([][]Account, 0, callers/2)
+	for range callers {
+		res := <-results
+		require.NoError(t, res.err)
+		require.Len(t, res.accounts, 1)
+		require.Equal(t, int64(101), res.accounts[0].ID)
+		cloneResults = append(cloneResults, res.accounts)
+	}
+
+	cache.mu.Lock()
+	calls := cache.snapshotCalls
+	cache.mu.Unlock()
+	require.Equal(t, 1, calls, "concurrent misses on the same bucket must coalesce into 1 GetSnapshot + decode")
+
+	// Verify mutable map isolation for cloned callers.
+	clonedA, _, err := svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
+	require.NoError(t, err)
+	clonedA[0].Credentials["nested"].(map[string]any)["token"] = "mutated"
+	clonedB, _, err := svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
+	require.NoError(t, err)
+	require.Equal(t, "original", clonedB[0].Credentials["nested"].(map[string]any)["token"])
+}
+
+type targetedEventAccountRepo struct {
+	AccountRepository
+	accounts map[int64]*Account
+}
+
+func (r *targetedEventAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	if acc, ok := r.accounts[id]; ok {
+		cp := *acc
+		return &cp, nil
+	}
+	return nil, ErrAccountNotFound
+}
+
+type targetedEventCache struct {
+	SchedulerCache
+	mu       sync.Mutex
+	accounts map[int64]*Account
+}
+
+func (c *targetedEventCache) SetAccount(_ context.Context, account *Account) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accounts == nil {
+		c.accounts = make(map[int64]*Account)
+	}
+	cp := *account
+	c.accounts[account.ID] = &cp
+	return nil
+}
+
+func (c *targetedEventCache) DeleteAccount(_ context.Context, accountID int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.accounts, accountID)
+	return nil
+}
+
+func (c *targetedEventCache) CaptureBucketWriteToken(_ context.Context, bucket SchedulerBucket) (SchedulerBucketWriteToken, error) {
+	return SchedulerBucketWriteToken{Bucket: bucket, Epoch: 1}, nil
+}
+
+func (c *targetedEventCache) TryLockBucket(context.Context, SchedulerBucket, time.Duration) (bool, error) {
+	// Skip rebuild body so test observes pre-rebuild targeted invalidation state cleanly.
+	return false, nil
+}
+
+func TestSchedulerSnapshotHandleAccountEventTargetedInvalidation(t *testing.T) {
+	acc1 := &Account{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true, GroupIDs: []int64{7}}
+	repo := &targetedEventAccountRepo{accounts: map[int64]*Account{1: acc1}}
+	cache := &targetedEventCache{}
+	svc := NewSchedulerSnapshotService(cache, nil, repo, nil, nil)
+	svc.EnableAccountSnapshotLocalCache(time.Minute)
+
+	exp := time.Now().Add(time.Minute)
+	bAffectedOld := SchedulerBucket{GroupID: 5, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}
+	bAffectedNew := SchedulerBucket{GroupID: 7, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}
+	bAffectedZero := SchedulerBucket{GroupID: 0, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}
+	bOtherGroup := SchedulerBucket{GroupID: 9, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}
+	bOtherPlatform := SchedulerBucket{GroupID: 5, Platform: PlatformAnthropic, Mode: SchedulerModeMixed}
+
+	for _, b := range []SchedulerBucket{bAffectedOld, bAffectedNew, bAffectedZero, bOtherGroup, bOtherPlatform} {
+		svc.decodeCache.Store(b, &schedulerSnapshotDecodeCacheEntry{
+			accounts: []*Account{{ID: 999, Platform: b.Platform, Status: StatusActive, Schedulable: true}},
+			exp:      exp,
+		})
+	}
+	svc.accountSnapshotCache.Store(int64(1), &schedulerAccountSnapshotCacheEntry{account: Account{ID: 1}, exp: exp})
+	svc.accountSnapshotCache.Store(int64(2), &schedulerAccountSnapshotCacheEntry{account: Account{ID: 2}, exp: exp})
+
+	// Account 1 moved from group 5 (in payload) to group 7 (in DB).
+	id := int64(1)
+	err := svc.handleAccountEvent(context.Background(), &id, map[string]any{"group_ids": []any{int64(5)}}, make(map[batchSeenKey]struct{}))
+	require.NoError(t, err)
+
+	_, okOld := svc.decodeCache.Load(bAffectedOld)
+	_, okNew := svc.decodeCache.Load(bAffectedNew)
+	_, okZero := svc.decodeCache.Load(bAffectedZero)
+	_, okOtherGroup := svc.decodeCache.Load(bOtherGroup)
+	_, okOtherPlatform := svc.decodeCache.Load(bOtherPlatform)
+
+	require.False(t, okOld, "old group bucket for affected platform must be invalidated")
+	require.False(t, okNew, "new group bucket for affected platform must be invalidated")
+	require.False(t, okZero, "wildcard group=0 bucket for affected platform must be invalidated")
+	require.True(t, okOtherGroup, "unrelated group bucket must stay cached")
+	require.True(t, okOtherPlatform, "unrelated platform bucket must stay cached")
+
+	_, okAcc1 := svc.accountSnapshotCache.Load(int64(1))
+	_, okAcc2 := svc.accountSnapshotCache.Load(int64(2))
+	require.False(t, okAcc1, "affected account L1 snapshot must be evicted")
+	require.True(t, okAcc2, "unrelated account L1 snapshot must stay cached")
+
+	// Missing account with no group_ids hint must fall back to clearing decodeCache
+	// buckets while still keeping unrelated account L1 entries intact.
+	missingID := int64(404)
+	err = svc.handleAccountEvent(context.Background(), &missingID, nil, make(map[batchSeenKey]struct{}))
+	require.NoError(t, err)
+	_, okOtherGroup = svc.decodeCache.Load(bOtherGroup)
+	_, okOtherPlatform = svc.decodeCache.Load(bOtherPlatform)
+	_, okAcc2 = svc.accountSnapshotCache.Load(int64(2))
+	require.False(t, okOtherGroup)
+	require.False(t, okOtherPlatform)
+	require.True(t, okAcc2)
 }

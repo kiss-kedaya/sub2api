@@ -56,7 +56,15 @@ func (s *OpsAutomationService) SaveLocalPlan(ctx context.Context, p LocalReasoni
 			return nil, errors.New("target group unavailable")
 		}
 	}
-	return s.repo.SaveLocalPlan(ctx, p)
+	saved, err := s.repo.SaveLocalPlan(ctx, p)
+	if err == nil && saved != nil {
+		// Wake local reasoning poller immediately when a plan is created/updated.
+		s.localPlanIdleUntil.Store(0)
+		if saved.Enabled {
+			s.hasEnabledLocalPlans.Store(true)
+		}
+	}
+	return saved, err
 }
 func (s *OpsAutomationService) LocalOwnership(ctx context.Context, id int64, fence string, restore, remove bool) (*LocalReasoningOwnership, error) {
 	return s.repo.LocalOwnership(ctx, id, fence, restore, remove)
@@ -65,6 +73,7 @@ func (s *OpsAutomationService) RunLocalPlan(ctx context.Context, id int64) error
 	if id <= 0 {
 		return errors.New("plan ID is required")
 	}
+	s.localPlanIdleUntil.Store(0)
 	p, err := s.repo.ClaimLocalPlan(ctx, id)
 	if err != nil {
 		return err
@@ -75,15 +84,56 @@ func (s *OpsAutomationService) RunLocalPlan(ctx context.Context, id int64) error
 	return s.runLocalPlan(ctx, p)
 }
 func (s *OpsAutomationService) runDueLocal(ctx context.Context) {
+	if s == nil || s.repo == nil {
+		return
+	}
+	now := time.Now()
+	if until := s.localPlanIdleUntil.Load(); until > 0 && now.UnixNano() < until {
+		return
+	}
+	ranAny := false
 	for n := 0; n < 2; n++ {
 		query, stop := context.WithTimeout(ctx, 3*time.Second)
 		p, err := s.repo.ClaimLocalPlan(query, 0)
 		stop()
-		if err != nil || p == nil {
+		if err != nil {
 			return
 		}
+		if p == nil {
+			if !ranAny {
+				s.scheduleLocalPlanBackoff(ctx, now)
+			}
+			return
+		}
+		ranAny = true
+		s.hasEnabledLocalPlans.Store(true)
+		s.localPlanIdleUntil.Store(0)
 		_ = s.runLocalPlan(ctx, p)
 	}
+}
+
+func (s *OpsAutomationService) scheduleLocalPlanBackoff(ctx context.Context, now time.Time) {
+	checker, ok := s.repo.(localReasoningPlanScheduleChecker)
+	if !ok {
+		return
+	}
+	query, stop := context.WithTimeout(ctx, 2*time.Second)
+	nextDue, hasEnabled, err := checker.NextLocalPlanDueAt(query)
+	stop()
+	if err != nil {
+		return
+	}
+	s.hasEnabledLocalPlans.Store(hasEnabled)
+	nextProbe := now.Add(localReasoningIdleProbeInterval)
+	if hasEnabled && !nextDue.IsZero() && nextDue.Before(nextProbe) {
+		if nextDue.After(now) {
+			nextProbe = nextDue
+		} else {
+			s.localPlanIdleUntil.Store(0)
+			return
+		}
+	}
+	s.localPlanIdleUntil.Store(nextProbe.UnixNano())
 }
 func (s *OpsAutomationService) runLocalPlan(ctx context.Context, p *LocalReasoningPlan) error {
 	q, err := localreasoning.Generate(nil)

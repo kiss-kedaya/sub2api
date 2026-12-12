@@ -94,7 +94,7 @@ func (r *Runner) worker(ctx context.Context, workerID int) {
 		case <-ticker.C:
 			r.runtime.heartbeatNS.Store(r.clock.Now().UnixNano())
 			cfg, ok := r.config.Active()
-			if !ok || !cfg.RiskControlEnabled || !cfg.Enabled || workerID >= cfg.WorkerCount {
+			if !ok || !cfg.RiskControlEnabled || !cfg.Enabled || cfg.EffectiveMode() != ModeAsync || workerID >= cfg.WorkerCount {
 				continue
 			}
 			for {
@@ -266,17 +266,29 @@ func (r *Runner) reclaimer(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := r.clock.Now()
-			count, err := r.repo.ReclaimStale(ctx, now.Add(-2*time.Minute), now.Add(-90*time.Second), 100)
-			if err != nil {
-				r.setLastError("reclaim_failed", err.Error())
-				continue
-			}
-			if count > 0 {
-				LogWarn(EventProcessingReclaimed, map[string]any{"reclaimed_total": count, "status": "reclaimed"})
-			}
+			r.reclaimOnce(ctx)
 		}
 	}
+}
+
+func (r *Runner) reclaimOnce(ctx context.Context) bool {
+	if r == nil || r.config == nil || r.repo == nil {
+		return false
+	}
+	cfg, ok := r.config.Active()
+	if !ok || !cfg.RiskControlEnabled || !cfg.Enabled || cfg.EffectiveMode() != ModeAsync {
+		return false
+	}
+	now := r.clock.Now()
+	count, err := r.repo.ReclaimStale(ctx, now.Add(-2*time.Minute), now.Add(-90*time.Second), 100)
+	if err != nil {
+		r.setLastError("reclaim_failed", err.Error())
+		return true
+	}
+	if count > 0 {
+		LogWarn(EventProcessingReclaimed, map[string]any{"reclaimed_total": count, "status": "reclaimed"})
+	}
+	return true
 }
 
 func (r *Runner) Snapshot() (active, processed, failed int64, heartbeat, lastProcessed *time.Time, code, message string) {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
@@ -33,7 +34,39 @@ type reqClientOptions struct {
 // 1. 相同配置（代理+超时+模拟设置）复用同一客户端
 // 2. 复用底层连接池，减少 TLS 握手开销
 // 3. LoadOrStore 保证并发安全，避免重复创建
-var sharedReqClients sync.Map
+const maxSharedReqClients = 128
+
+var (
+	sharedReqClients        sync.Map
+	sharedReqClientsOps     atomic.Uint64
+	sharedReqClientsPruneMu sync.Mutex
+)
+
+func pruneSharedReqClients(keepKey string) {
+	if !sharedReqClientsPruneMu.TryLock() {
+		return
+	}
+	defer sharedReqClientsPruneMu.Unlock()
+	kept := 0
+	var evicted []*req.Client
+	sharedReqClients.Range(func(k, v any) bool {
+		if ks, ok := k.(string); ok && ks == keepKey {
+			kept++
+			return true
+		}
+		kept++
+		if kept > maxSharedReqClients {
+			sharedReqClients.Delete(k)
+			if c, ok := v.(*req.Client); ok && c != nil {
+				evicted = append(evicted, c)
+			}
+		}
+		return true
+	})
+	for _, c := range evicted {
+		c.GetClient().CloseIdleConnections()
+	}
+}
 
 // getSharedReqClient 获取共享的 req 客户端实例
 // 性能优化：相同配置复用同一客户端，避免重复创建
@@ -66,7 +99,10 @@ func getSharedReqClient(opts reqClientOptions) (*req.Client, error) {
 	}
 	client = instrumentReqClient(client)
 
-	actual, _ := sharedReqClients.LoadOrStore(key, client)
+	actual, loaded := sharedReqClients.LoadOrStore(key, client)
+	if !loaded && sharedReqClientsOps.Add(1)&31 == 0 {
+		pruneSharedReqClients(key)
+	}
 	if c, ok := actual.(*req.Client); ok {
 		return c, nil
 	}

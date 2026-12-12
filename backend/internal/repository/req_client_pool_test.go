@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -148,4 +149,24 @@ func TestGetSharedReqClient_ImpersonateUsesFirefoxFingerprint(t *testing.T) {
 	// chatgpt.com 的 Cloudflare 会质询 req 内置的 Chrome/120 伪装，必须保持 Firefox 指纹。
 	require.Contains(t, client.Headers.Get("User-Agent"), "Firefox/")
 	require.NotContains(t, client.Headers.Get("User-Agent"), "Chrome/")
+}
+
+func TestSharedReqClientsBoundedEviction(t *testing.T) {
+	sharedReqClients = sync.Map{}
+	t.Cleanup(func() { sharedReqClients = sync.Map{} })
+
+	for i := 0; i < maxSharedReqClients+64; i++ {
+		_, err := getSharedReqClient(reqClientOptions{
+			ProxyURL: fmt.Sprintf("http://proxy.local:%d", 20000+i),
+			Timeout:  5 * time.Second,
+		})
+		require.NoError(t, err)
+	}
+	pruneSharedReqClients("")
+	count := 0
+	sharedReqClients.Range(func(_, _ any) bool {
+		count++
+		return true
+	})
+	require.LessOrEqual(t, count, maxSharedReqClients)
 }
