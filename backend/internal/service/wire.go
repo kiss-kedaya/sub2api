@@ -440,7 +440,6 @@ func ProvideAccountTestService(
 	tlsFPProfileService *TLSFingerprintProfileService,
 	openAIGatewayService *OpenAIGatewayService,
 	settingService *SettingService,
-	pluginManager *PluginManager,
 ) *AccountTestService {
 	service := NewAccountTestService(
 		accountRepo,
@@ -458,7 +457,6 @@ func ProvideAccountTestService(
 	if openAIGatewayService != nil {
 		service.SetCodexQuotaOverdraftCoordinator(openAIGatewayService.codexQuotaOverdraftCoordinator(tlsFPProfileService))
 	}
-	service.SetPluginManager(pluginManager)
 	return service
 }
 
@@ -790,8 +788,6 @@ func ProvideOpsAlertEvaluatorService(
 }
 
 // ProvideOpsCleanupService creates and starts OpsCleanupService (cron scheduled).
-// channelMonitorSvc 让维护任务（聚合 + 历史/聚合软删）跟随 ops 清理 cron 一起跑，
-// 共享 leader lock + heartbeat。
 // settingRepo 让 cleanup service 自己读 ops_advanced_settings.data_retention 覆盖 cfg；
 // opsService 用来反向注入 cleanup hook，以便 UI 改清理设置时能 Reload cron。
 func ProvideOpsCleanupService(
@@ -799,11 +795,10 @@ func ProvideOpsCleanupService(
 	db *sql.DB,
 	redisClient *redis.Client,
 	cfg *config.Config,
-	channelMonitorSvc *ChannelMonitorService,
 	settingRepo SettingRepository,
 	opsService *OpsService,
 ) *OpsCleanupService {
-	svc := NewOpsCleanupService(opsRepo, db, redisClient, cfg, channelMonitorSvc, settingRepo)
+	svc := NewOpsCleanupService(opsRepo, db, redisClient, cfg, settingRepo)
 	startBackgroundJob(svc.Start)
 	if opsService != nil {
 		opsService.SetCleanupReloader(svc)
@@ -1208,7 +1203,6 @@ var ProviderSet = wire.NewSet(
 	ProvideOpsAutomationService,
 	ProvideCredentialGuardService,
 	ProvideAccountOpsService,
-	NewMihomoProxyService,
 	// Core services
 	ProvideAuthService,
 	NewPasskeyService,
@@ -1333,7 +1327,6 @@ var ProviderSet = wire.NewSet(
 	ProvideAdmin2FAResetService,
 	NewErrorPassthroughService,
 	NewTLSFingerprintProfileService,
-	NewPluginManager,
 	NewDigestSessionStore,
 	ProvideIdempotencyCoordinator,
 	ProvideSystemOperationLockService,
@@ -1354,13 +1347,9 @@ var ProviderSet = wire.NewSet(
 	ProvidePaymentService,
 	ProvideAPIKeyDatacenterAutoBlockService,
 	ProvideBalanceNotifyService,
-	ProvideChannelMonitorService,
-	ProvideChannelMonitorRunner,
-	NewChannelMonitorQuotaFetcher,
 	ProvideChannelMonitorV2Service,
 	ProvideGroupWatchService,
 	ProvideChannelMonitorV2Aggregator,
-	NewChannelMonitorRequestTemplateService,
 	ProvideVendorStatusService,
 	ProvideUserPlatformQuotaUsageFlusher,
 	NewUserPersonalAPIKeyService,
@@ -1595,42 +1584,6 @@ func ProvidePaymentOrderExpiryService(paymentSvc *PaymentService, lockCache Lead
 	svc.SetLeaderLock(lockCache, db)
 	startBackgroundJob(svc.Start)
 	return svc
-}
-
-// ProvideChannelMonitorService 创建渠道监控服务（CRUD + RunCheck + 用户视图聚合）。
-// 加密器复用 wire 中已注入的 SecretEncryptor（AES-256-GCM）。
-// settingService gates RunCheck via channel_monitor_enabled + channel_monitor_mode.
-func ProvideChannelMonitorService(
-	repo ChannelMonitorRepository,
-	encryptor SecretEncryptor,
-	settingService *SettingService,
-) *ChannelMonitorService {
-	svc := NewChannelMonitorService(repo, encryptor)
-	svc.SetRuntimeReader(settingService)
-	return svc
-}
-
-// ProvideChannelMonitorRunner 创建并启动渠道监控调度器。
-// 通过 SetScheduler 注入回 service 后再 Start，确保启动时加载所有 enabled monitor，
-// 后续 CRUD 也能即时同步任务表。Runner.Stop 由 cleanup function 调用。
-// settingService 用于 runner 每次 fire 读取功能开关。
-// quotaFetcher（账号侧用量聚合）也在此注入：accountUsage/CN 服务在 wire 图中
-// 晚于 channelMonitorService 构造，走 setter 注入避免调整既有构造顺序。
-func ProvideChannelMonitorRunner(
-	svc *ChannelMonitorService,
-	settingService *SettingService,
-	quotaFetcher *ChannelMonitorQuotaFetcher,
-) *ChannelMonitorRunner {
-	r := NewChannelMonitorRunner(svc, settingService)
-	if svc != nil {
-		// Ensure runtime reader is set even if ProvideChannelMonitorService
-		// was constructed without settings (tests / alternate providers).
-		svc.SetRuntimeReader(settingService)
-		svc.SetScheduler(r)
-		svc.SetQuotaFetcher(quotaFetcher)
-	}
-	startBackgroundJob(r.Start)
-	return r
 }
 
 // ProvideChannelMonitorV2Service wires settings for user-facing privacy flags

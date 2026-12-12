@@ -528,3 +528,106 @@ func TestBuildAutoBanAdminAlertEmailBody_ContainsAllRequiredFields(t *testing.T)
 		require.True(t, strings.Contains(body, want), "管理员告警正文缺少 %q:\n%s", want, body)
 	}
 }
+
+type autobanAdminAPIKeyRepoStub struct {
+	APIKeyRepository
+	keys    map[int64]*APIKey
+	updated []*APIKey
+	fields  []APIKeyUpdateFields
+}
+
+func (r *autobanAdminAPIKeyRepoStub) GetByID(_ context.Context, id int64) (*APIKey, error) {
+	k, ok := r.keys[id]
+	if !ok {
+		return nil, ErrAPIKeyNotFound
+	}
+	cp := *k
+	return &cp, nil
+}
+
+func (r *autobanAdminAPIKeyRepoStub) Update(_ context.Context, key *APIKey, fields APIKeyUpdateFields) error {
+	cp := *key
+	r.keys[key.ID] = &cp
+	r.updated = append(r.updated, &cp)
+	r.fields = append(r.fields, fields)
+	return nil
+}
+
+type autobanAdminInvalidatorStub struct {
+	userIDs     []int64
+	invalidKeys []*APIKey
+}
+
+func (s *autobanAdminInvalidatorStub) InvalidateAuthCacheByKey(context.Context, string)    {}
+func (s *autobanAdminInvalidatorStub) InvalidateAuthCacheByHash(context.Context, string)   {}
+func (s *autobanAdminInvalidatorStub) InvalidateAuthCacheByGroupID(context.Context, int64) {}
+func (s *autobanAdminInvalidatorStub) InvalidateAuthCacheByUserID(_ context.Context, userID int64) {
+	s.userIDs = append(s.userIDs, userID)
+}
+func (s *autobanAdminInvalidatorStub) InvalidateAuthCacheForAPIKey(_ context.Context, apiKey *APIKey) {
+	if apiKey != nil {
+		cp := *apiKey
+		s.invalidKeys = append(s.invalidKeys, &cp)
+	}
+}
+
+func TestApplyFlaggedAccountSideEffects_AdminDisablesTriggeringAPIKeyWithAuditAndCacheInvalidation(t *testing.T) {
+	adminID := int64(9001)
+	keyID := int64(3001)
+	repo := &contentModerationTestRepo{}
+	seedFlaggedLogs(repo, adminID, 10)
+	userRepo := &autobanTestUserRepo{contentModerationTestUserRepo: contentModerationTestUserRepo{
+		user: &User{ID: adminID, Email: "admin@example.com", Status: StatusActive, Role: RoleAdmin},
+	}}
+	apiKeyRepo := &autobanAdminAPIKeyRepoStub{
+		keys: map[int64]*APIKey{
+			keyID: {ID: keyID, UserID: adminID, Name: "leaked-admin-key", KeyHash: "hash-leaked-admin-key", Status: StatusActive},
+		},
+	}
+	invalidator := &autobanAdminInvalidatorStub{}
+	auditSvc := NewAuditLogService(nil, nil)
+	t.Cleanup(auditSvc.Stop)
+
+	svc := NewContentModerationService(nil, repo, nil, nil, userRepo, nil, invalidator, nil)
+	svc.SetAPIKeyRepository(apiKeyRepo)
+	svc.SetAuditLogService(auditSvc)
+
+	cfg := defaultContentModerationConfig()
+	cfg.Enabled = true
+	cfg.AutoBanEnabled = true
+	cfg.BanThreshold = 10
+
+	log := &ContentModerationLog{
+		Flagged:         true,
+		UserID:          &adminID,
+		APIKeyID:        &keyID,
+		Action:          "block",
+		HighestCategory: "sexual",
+		Model:           "gpt-5",
+		Endpoint:        "/v1/responses",
+	}
+
+	banned := svc.applyFlaggedAccountSideEffects(context.Background(), cfg, log)
+
+	require.False(t, banned, "admin user account must not be banned")
+	require.Empty(t, userRepo.updated, "admin user row must remain untouched")
+	require.Empty(t, invalidator.userIDs, "should not invalidate all admin keys by user ID")
+
+	require.Len(t, apiKeyRepo.updated, 1, "triggering admin API key must be disabled")
+	require.Equal(t, keyID, apiKeyRepo.updated[0].ID)
+	require.Equal(t, StatusDisabled, apiKeyRepo.updated[0].Status)
+	require.Equal(t, APIKeyUpdateFields{Status: true}, apiKeyRepo.fields[0])
+
+	require.Len(t, invalidator.invalidKeys, 1, "disabled API key auth cache must be invalidated")
+	require.Equal(t, keyID, invalidator.invalidKeys[0].ID)
+
+	select {
+	case entry := <-auditSvc.queue:
+		require.Equal(t, "content_moderation.admin_api_key_disabled", entry.Action)
+		require.NotNil(t, entry.ActorUserID)
+		require.Equal(t, adminID, *entry.ActorUserID)
+		require.Equal(t, keyID, entry.Extra["api_key_id"])
+	default:
+		t.Fatal("expected audit log entry for disabled admin API key")
+	}
+}

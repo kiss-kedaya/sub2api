@@ -26,7 +26,6 @@ import type {
   MonitorModelRow,
   MonitorSnapshot,
 } from '../src/api/channelMonitorV2'
-import type { UserMonitorDetail, UserMonitorView } from '../src/api/channelMonitor'
 import type { UserAvailableChannel } from '../src/api/channels'
 import type { RedeemHistoryItem } from '../src/api/redeem'
 import type {
@@ -584,43 +583,6 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     metrics: makeMetric(entry.count, entry.error, entry.ttft, entry.cache),
     health: makeHealth(entry.state, entry.score),
   }))
-  const monitorViews: UserMonitorView[] = monitorCases.map((entry, index) => ({
-    id: 7001 + index,
-    name: `${entry.group?.name ?? entry.platform} · ${PREVIEW_LABEL}`,
-    provider: entry.platform,
-    group_name: entry.group?.name ?? '',
-    primary_model: entry.model,
-    primary_status: entry.state === 'healthy' ? 'operational' : entry.state === 'warning' ? 'degraded' : entry.state === 'unknown' ? 'error' : 'failed',
-    primary_latency_ms: entry.ttft,
-    primary_ping_latency_ms: entry.ttft == null ? null : Math.max(35, Math.round(entry.ttft * 0.16)),
-    availability_7d: entry.state === 'healthy' ? 99.92 - index * 0.08 : entry.state === 'warning' ? 96.4 : entry.state === 'critical' ? 71.8 : 0,
-    extra_models: [{ model: `${entry.model}-mini`, status: entry.state === 'healthy' ? 'operational' : 'degraded', latency_ms: entry.ttft == null ? null : Math.round(entry.ttft * 0.72) }],
-    timeline: Array.from({ length: 30 }, (_, point) => ({
-      status: entry.state === 'healthy' ? 'operational' : entry.state === 'warning' ? 'degraded' : entry.state === 'unknown' ? 'error' : point > 22 ? 'failed' : 'degraded',
-      latency_ms: entry.ttft == null ? null : entry.ttft + (point % 4) * 40,
-      ping_latency_ms: entry.ttft == null ? null : Math.round(entry.ttft * 0.16),
-      checked_at: at(-(29 - point) * 60 * 60_000),
-    })),
-    latest_quota: index === 0 ? {
-      source: 'usage', success: true, plan_level: 'demo', fetched_at: at(-60_000),
-      tiers: [{ window: '5h', used_percent: 42, reset_at: at(2 * 60 * 60_000) }, { window: '7d', used_percent: 68, reset_at: at(4 * DAY) }],
-    } : null,
-  }))
-  const monitorDetails: Record<number, UserMonitorDetail> = Object.fromEntries(monitorViews.map(item => [item.id, {
-    id: item.id,
-    name: item.name,
-    provider: item.provider,
-    group_name: item.group_name,
-    models: [item.primary_model, ...item.extra_models.map(model => model.model)].map((model, index) => ({
-      model,
-      latest_status: index === 0 ? item.primary_status : item.extra_models[index - 1].status,
-      latest_latency_ms: index === 0 ? item.primary_latency_ms : item.extra_models[index - 1].latency_ms,
-      availability_7d: Math.max(0, item.availability_7d - index * 0.4),
-      availability_15d: Math.max(0, item.availability_7d - index * 0.5 - 0.2),
-      availability_30d: Math.max(0, item.availability_7d - index * 0.6 - 0.5),
-      avg_latency_7d_ms: item.primary_latency_ms,
-    })),
-  }]))
 
   const tokenPricing = (input: number, output: number) => ({
     billing_mode: 'token' as const,
@@ -912,8 +874,6 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     monitorDimensions,
     monitorMatrixRows,
     monitorModels,
-    monitorViews,
-    monitorDetails,
     availableChannels,
     modelPlaza,
     paymentPlans,
@@ -939,10 +899,9 @@ export const settings: PublicSettings = {
   wechat_oauth_enabled: false, oidc_oauth_enabled: false, oidc_oauth_provider_name: '',
   github_oauth_enabled: false, google_oauth_enabled: false, backend_mode_enabled: false,
   version: PREVIEW_LABEL, balance_low_notify_enabled: false, account_quota_notify_enabled: false,
-  balance_low_notify_threshold: 20, channel_monitor_enabled: true, channel_monitor_mode: 'v2',
-  channel_monitor_default_interval_seconds: 60, channel_monitor_show_quota: true,
+  balance_low_notify_threshold: 20, channel_monitor_enabled: true,
   available_channels_enabled: true,
-  model_plaza_enabled: true, model_plaza_require_auth: false, plugin_management_enabled: false,
+  model_plaza_enabled: true, model_plaza_require_auth: false,
   service_quota_enabled: false, affiliate_enabled: true, allow_user_view_error_requests: true,
   subsite_enabled: true,
   subsite_self_apply_enabled: true,

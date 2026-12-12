@@ -52,6 +52,8 @@ func newSecuritySecretTestClient(t *testing.T) *dbent.Client {
 	require.NoError(t, err)
 	_, err = db.Exec(`CREATE TABLE sub2api_plugin_installations (id INTEGER PRIMARY KEY, config_encrypted TEXT NOT NULL DEFAULT '')`)
 	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE channel_monitors (id INTEGER PRIMARY KEY, api_key_encrypted TEXT NOT NULL DEFAULT '')`)
+	require.NoError(t, err)
 	_, err = db.Exec(`CREATE TABLE user_notification_channels (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, channel_type TEXT NOT NULL, webhook_url_encrypted TEXT NOT NULL DEFAULT '', secret_encrypted TEXT NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL DEFAULT FALSE)`)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
@@ -92,9 +94,7 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 			require.NoError(t, err)
 		},
 		"channel_monitor": func(t *testing.T, client *dbent.Client, _, encrypted string) {
-			_, err := client.ChannelMonitor.Create().SetName("fixture").SetProvider("openai").SetCreatedBy(1).
-				SetEndpoint("https://example.test").SetPrimaryModel("fixture-model").SetEnabled(false).
-				SetIntervalSeconds(60).SetAPIKeyEncrypted(encrypted).Save(t.Context())
+			_, err := client.ExecContext(t.Context(), `INSERT INTO channel_monitors (id, api_key_encrypted) VALUES (1, $1)`, encrypted)
 			require.NoError(t, err)
 		},
 		"plugin": func(t *testing.T, client *dbent.Client, _, encrypted string) {

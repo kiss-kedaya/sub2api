@@ -2068,36 +2068,25 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 		req = req.WithContext(reqCtxWithProfile)
 		resp, err = s.httpUpstream.Do(req, request.proxyURL, request.accountID, request.accountConcurrency)
 	} else {
-		handled := false
-		if s.pluginManager != nil {
-			oauthCtx := reqCtx
-			if isSelfOperated {
-				oauthCtx = WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(oauthCtx))
-				req = req.WithContext(oauthCtx)
-			}
-			resp, handled, err = s.pluginManager.RoundTripOpenAIOAuth(oauthCtx, req, request.proxyURL, request.credentialAccount)
+		opts := httpclient.Options{
+			ProxyURL:              request.proxyURL,
+			Timeout:               codexModelsManifestRequestTimeout,
+			ResponseHeaderTimeout: 10 * time.Second,
 		}
-		if !handled {
-			opts := httpclient.Options{
-				ProxyURL:              request.proxyURL,
-				Timeout:               codexModelsManifestRequestTimeout,
-				ResponseHeaderTimeout: 10 * time.Second,
-			}
-			if isSelfOperated {
-				opts.ValidateResolvedIP = true
-				opts.AllowPrivateHosts = false
-			}
-			client, clientErr := httpclient.GetClient(opts)
-			if clientErr != nil {
-				return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_PROXY_INVALID", "invalid proxy configuration: %v", clientErr)
-			}
-			if isSelfOperated {
-				cloned := *client
-				cloned.CheckRedirect = disallowOpenAIWSRedirects
-				client = &cloned
-			}
-			resp, err = client.Do(req)
+		if isSelfOperated {
+			opts.ValidateResolvedIP = true
+			opts.AllowPrivateHosts = false
 		}
+		client, clientErr := httpclient.GetClient(opts)
+		if clientErr != nil {
+			return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_PROXY_INVALID", "invalid proxy configuration: %v", clientErr)
+		}
+		if isSelfOperated {
+			cloned := *client
+			cloned.CheckRedirect = disallowOpenAIWSRedirects
+			client = &cloned
+		}
+		resp, err = client.Do(req)
 	}
 	if err != nil {
 		return nil, &codexModelsManifestUpstreamError{

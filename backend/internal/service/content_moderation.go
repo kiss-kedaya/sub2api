@@ -545,8 +545,10 @@ type ContentModerationService struct {
 	hashCache            ContentModerationHashCache
 	groupRepo            GroupRepository
 	userRepo             UserRepository
+	apiKeyRepo           APIKeyRepository
 	proxyRepo            ProxyRepository
 	authCacheInvalidator APIKeyAuthCacheInvalidator
+	auditLog             *AuditLogService
 	emailService         *EmailService
 	opsService           *OpsService
 	// adminNotifier 自动封禁时的管理员通知出口；nil 表示用默认实现
@@ -2478,7 +2480,7 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 		}
 		if user.IsAdmin() {
 			slog.Warn("content_moderation.autoban_skipped_admin", "user_id", *log.UserID, "role", user.Role, "count", count, "threshold", cfg.BanThreshold)
-			// TODO: Disable the triggering API key instead when API key mutation is available here.
+			s.disableTriggeringAdminAPIKey(ctx, cfg, log, user, count)
 			return false
 		}
 		if user.Status != StatusDisabled {
@@ -2498,6 +2500,84 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 		log.AutoBanned = true
 	}
 	return autoBanJustApplied
+}
+
+// SetAPIKeyRepository injects the API key repository so admin auto-ban thresholds
+// can immediately disable a leaked triggering admin API key without locking out the admin user.
+func (s *ContentModerationService) SetAPIKeyRepository(repo APIKeyRepository) {
+	if s != nil {
+		s.apiKeyRepo = repo
+	}
+}
+
+// SetAuditLogService injects the audit log service for recording security actions
+// such as disabling a leaked admin API key upon content moderation threshold breach.
+func (s *ContentModerationService) SetAuditLogService(auditLog *AuditLogService) {
+	if s != nil {
+		s.auditLog = auditLog
+	}
+}
+
+func (s *ContentModerationService) disableTriggeringAdminAPIKey(
+	ctx context.Context,
+	cfg *ContentModerationConfig,
+	log *ContentModerationLog,
+	user *User,
+	count int,
+) {
+	if s == nil || log == nil || user == nil || log.APIKeyID == nil || *log.APIKeyID <= 0 || s.apiKeyRepo == nil {
+		return
+	}
+	apiKey, err := s.apiKeyRepo.GetByID(ctx, *log.APIKeyID)
+	if err != nil {
+		slog.Warn("content_moderation.admin_apikey_get_failed", "user_id", user.ID, "api_key_id", *log.APIKeyID, "error", err)
+		return
+	}
+	if apiKey == nil || apiKey.UserID != user.ID {
+		slog.Warn("content_moderation.admin_apikey_owner_mismatch", "user_id", user.ID, "api_key_id", *log.APIKeyID)
+		return
+	}
+	if apiKey.Status == StatusDisabled {
+		return
+	}
+	apiKey.Status = StatusDisabled
+	if err := s.apiKeyRepo.Update(ctx, apiKey, APIKeyUpdateFields{Status: true}); err != nil {
+		slog.Warn("content_moderation.admin_apikey_disable_failed", "user_id", user.ID, "api_key_id", apiKey.ID, "error", err)
+		return
+	}
+	if s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheForAPIKey(ctx, apiKey)
+	}
+	slog.Warn("content_moderation.autoban_admin_apikey_disabled",
+		"user_id", user.ID,
+		"api_key_id", apiKey.ID,
+		"api_key_name", apiKey.Name,
+		"count", count,
+		"threshold", cfg.BanThreshold,
+		"category", log.HighestCategory,
+	)
+	if s.auditLog != nil {
+		actorID := user.ID
+		s.auditLog.Record(&AuditLog{
+			ActorUserID: &actorID,
+			ActorEmail:  user.Email,
+			ActorRole:   user.Role,
+			AuthMethod:  "system",
+			Action:      "content_moderation.admin_api_key_disabled",
+			Method:      "INTERNAL",
+			Path:        log.Endpoint,
+			StatusCode:  http.StatusForbidden,
+			Extra: map[string]any{
+				"api_key_id":      apiKey.ID,
+				"api_key_name":    apiKey.Name,
+				"violation_count": count,
+				"ban_threshold":   cfg.BanThreshold,
+				"category":        log.HighestCategory,
+				"model":           log.Model,
+				"reason":          "admin_account_preserved_triggering_api_key_disabled",
+			},
+		})
+	}
 }
 
 const (

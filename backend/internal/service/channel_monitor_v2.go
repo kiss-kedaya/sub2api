@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"golang.org/x/sync/singleflight"
 )
@@ -20,11 +21,16 @@ const (
 )
 
 var (
+	ErrChannelMonitorDisabled         = infraerrors.Forbidden("CHANNEL_MONITOR_DISABLED", "channel monitor feature is disabled")
 	ErrChannelMonitorV2InvalidRange   = errors.New("invalid channel monitor v2 range")
 	ErrChannelMonitorV2InvalidGroupBy = errors.New("invalid channel monitor v2 group_by")
 	ErrChannelMonitorV2InvalidConfig  = errors.New("invalid channel monitor v2 config")
 	ErrChannelMonitorV2ConfigConflict = errors.New("channel monitor v2 config was modified")
 )
+
+type channelMonitorRuntimeReader interface {
+	GetChannelMonitorRuntime(ctx context.Context) ChannelMonitorRuntime
+}
 
 type ChannelMonitorV2GroupBy string
 

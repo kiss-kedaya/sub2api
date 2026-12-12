@@ -117,7 +117,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // backupSvc
 		nil, // paymentOrderExpiry
 		nil, // cryptoService
-		nil, // channelMonitorRunner
 		nil, // channelMonitorV2Aggregator
 		nil, // vendorStatusService
 		nil, // quotaFlusher
@@ -129,7 +128,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		nil, // openAIAutoReset
 		nil, // promptAudit
 		nil, // contentModeration
-		nil, // pluginManager
 		nil, // subsiteService
 		nil, // subsiteThawWorker
 	)

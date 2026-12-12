@@ -389,7 +389,6 @@ const flagTeams = makeSidebarFlag(FeatureFlags.teams)
 const flagSubsite = makeSidebarFlag(FeatureFlags.subsite)
 const flagAITools = makeSidebarFlag(FeatureFlags.aiTools)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
-const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagInvoice = () => !isTenantIsolated.value && isFeatureFlagEnabled(FeatureFlags.invoice)
@@ -681,7 +680,6 @@ const adminOpsSubPanelItems = computed<NavItem[]>(() => {
   }
   const infra = finalizeNav([
     { path: '/admin/proxies', label: t('nav.proxies'), icon: 'i-lucide-server' },
-    { path: '/admin/plugins', label: t('nav.plugins'), icon: 'i-lucide-box', featureFlag: flagPluginManagement },
   ])
   if (infra.length > 0) {
     items.push({ path: '#ops-infra', label: t('nav.adminSubPanelOpsInfra'), section: true }, ...infra)
@@ -765,7 +763,6 @@ function buildSimpleAdminNavItems(): NavItem[] {
     },
     { path: '/admin/groups', label: t('nav.groups'), icon: 'i-lucide-folder' },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-lucide-globe' },
-    { path: '/admin/plugins', label: t('nav.plugins'), icon: 'i-lucide-box', featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-lucide-megaphone' },
     { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: 'i-lucide-message-circle' },
     { path: '/admin/proxies', label: t('nav.proxies'), icon: 'i-lucide-server' },

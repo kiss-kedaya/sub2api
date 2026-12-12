@@ -289,9 +289,6 @@ Pass the Personal API Key via either ` + "`Authorization: Bearer <uak_key>`" + `
    - ` + "`GET {{ORIGIN}}/api/v1/channel-monitor-v2/snapshot?range=90m`" + ` — overall availability & latency snapshot.
    - ` + "`GET {{ORIGIN}}/api/v1/channel-monitor-v2/dimensions?range=90m`" + ` — monitored platforms, groups, and models.
    - ` + "`GET {{ORIGIN}}/api/v1/channel-monitor-v2/quality-events?group_id=<id>&limit=20`" + ` — recent quality/degradation probe verdicts for a group.
-2. **Fallback (Monitor V1, if V2 returns 404/disabled)**:
-   - ` + "`GET {{ORIGIN}}/api/v1/channel-monitors`" + ` — monitor list with ` + "`primary_status`" + `, ` + "`primary_latency_ms`" + `, ` + "`availability_7d`" + `.
-   - ` + "`GET {{ORIGIN}}/api/v1/channel-monitors/<id>/status`" + ` — detailed per-model latency and 7d/15d/30d availability.
 
 ### Inference API Keys & Usage (requires ` + "`uak_...`" + `)
 - ` + "`GET {{ORIGIN}}/api/v1/keys?page=1&page_size=20`" + ` — list existing inference keys (masked prefixes, bound groups, quotas, status).

@@ -312,15 +312,15 @@ func TestChannelMonitorV2KnownPlatformsCoversAllConcreteAndMonitorPlatforms(t *t
 		require.Contains(t, seen, p, "schedulerSnapshotPlatforms member %q missing from ChannelMonitorV2KnownPlatforms", p)
 	}
 	for _, p := range []string{
-		MonitorProviderOpenAI,
-		MonitorProviderAnthropic,
-		MonitorProviderGemini,
-		MonitorProviderGrok,
-		MonitorProviderAntigravity,
-		MonitorProviderKimi,
-		MonitorProviderZhipu,
-		MonitorProviderDeepseek,
-		MonitorProviderMiniMax,
+		PlatformOpenAI,
+		PlatformAnthropic,
+		PlatformGemini,
+		PlatformGrok,
+		PlatformAntigravity,
+		PlatformKimi,
+		PlatformZhipu,
+		PlatformDeepseek,
+		PlatformMiniMax,
 		PlatformKiro,
 	} {
 		require.Contains(t, seen, p, "monitor platform %q missing from ChannelMonitorV2KnownPlatforms", p)

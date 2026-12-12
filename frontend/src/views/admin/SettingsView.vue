@@ -5842,85 +5842,19 @@
               </SettingRow>
               <template v-if="form.channel_monitor_enabled">
                 <SettingRow
-                  :label="t('admin.settings.features.channelMonitor.mode')"
-                  :on="true"
-                  :in-summary="false"
-                  persistent-summary
-                  :summary="t('common.settingsSummary.configured')">
-                  <template #hint>
-                    <span class="block">
-                      {{
-                        form.channel_monitor_mode === 'v1'
-                          ? t('admin.settings.features.channelMonitor.modeV1Hint')
-                          : t('admin.settings.features.channelMonitor.modeV2Hint')
-                      }}
-                    </span>
-                    <span class="block mt-1">
-                      {{ t('admin.settings.features.channelMonitor.modeHint') }}
-                    </span>
-                  </template>
-                  <template #fields>
-                    <div class="mt-1.5 inline-flex w-full max-w-md rounded-lg bg-elevated p-1">
-                      <UButton
-                        @click="form.channel_monitor_mode = 'v2'"
-                        color="neutral"
-                        :variant="form.channel_monitor_mode === 'v2' ? 'outline' : 'ghost'"
-                        class="flex-1 justify-center"
-                      >
-                        {{ t('admin.settings.features.channelMonitor.modeV2') }}
-                      </UButton>
-                      <UButton
-                        @click="form.channel_monitor_mode = 'v1'"
-                        color="neutral"
-                        :variant="form.channel_monitor_mode === 'v1' ? 'outline' : 'ghost'"
-                        class="flex-1 justify-center"
-                      >
-                        {{ t('admin.settings.features.channelMonitor.modeV1') }}
-                      </UButton>
-                    </div>
+                  :label="t('admin.settings.features.channelMonitor.hideThroughput')"
+                  :hint="t('admin.settings.features.channelMonitor.hideThroughputHint')"
+                  :on="form.channel_monitor_hide_throughput">
+                  <template #control>
+                    <Toggle v-model="form.channel_monitor_hide_throughput" />
                   </template>
                 </SettingRow>
                 <SettingRow
-                  v-if="form.channel_monitor_mode === 'v1'"
-                  :label="t('admin.settings.features.channelMonitor.defaultInterval')"
-                  :hint="t('admin.settings.features.channelMonitor.defaultIntervalHint')"
-                  :on="true"
-                  :in-summary="false">
+                  :label="t('admin.settings.features.channelMonitor.hideUserRanking')"
+                  :hint="t('admin.settings.features.channelMonitor.hideUserRankingHint')"
+                  :on="form.channel_monitor_hide_user_ranking">
                   <template #control>
-                    <UInput
-                      v-model.number="form.channel_monitor_default_interval_seconds"
-                      type="number"
-                      min="15"
-                      max="3600"
-                      class="w-32"
-                    />
-                  </template>
-                </SettingRow>
-                <template v-if="form.channel_monitor_mode === 'v2'">
-                  <SettingRow
-                    :label="t('admin.settings.features.channelMonitor.hideThroughput')"
-                    :hint="t('admin.settings.features.channelMonitor.hideThroughputHint')"
-                    :on="form.channel_monitor_hide_throughput">
-                    <template #control>
-                      <Toggle v-model="form.channel_monitor_hide_throughput" />
-                    </template>
-                  </SettingRow>
-                  <SettingRow
-                    :label="t('admin.settings.features.channelMonitor.hideUserRanking')"
-                    :hint="t('admin.settings.features.channelMonitor.hideUserRankingHint')"
-                    :on="form.channel_monitor_hide_user_ranking">
-                    <template #control>
-                      <Toggle v-model="form.channel_monitor_hide_user_ranking" />
-                    </template>
-                  </SettingRow>
-                </template>
-                <SettingRow
-                  v-if="form.channel_monitor_mode === 'v1'"
-                  :label="t('admin.settings.features.channelMonitor.showQuota')"
-                  :hint="t('admin.settings.features.channelMonitor.showQuotaHint')"
-                  :on="form.channel_monitor_show_quota">
-                  <template #control>
-                    <Toggle v-model="form.channel_monitor_show_quota" />
+                    <Toggle v-model="form.channel_monitor_hide_user_ranking" />
                   </template>
                 </SettingRow>
               </template>
@@ -6124,24 +6058,6 @@
                 :summary="form.model_plaza_description ? t('common.settingsSummary.configured') : t('common.settingsSummary.notSet')">
                 <template #fields>
                   <UTextarea v-model="form.model_plaza_description" :rows="6" class="w-full font-mono" />
-                </template>
-              </SettingRow>
-            </SettingGroup>
-          </SettingPanel>
-        </SettingsSection>
-
-        <SettingsSection
-          :title="t('admin.settings.features.pluginManagement.title')"
-          :description="t('admin.settings.features.pluginManagement.description')"
-        >
-          <SettingPanel hide-summary>
-            <SettingGroup>
-              <SettingRow
-                :label="t('admin.settings.features.pluginManagement.enabled')"
-                :hint="t('admin.settings.features.pluginManagement.enabledHint')"
-                :on="form.plugin_management_enabled">
-                <template #control>
-                  <Toggle v-model="form.plugin_management_enabled" />
                 </template>
               </SettingRow>
             </SettingGroup>
@@ -8329,7 +8245,6 @@ type SettingsForm = Omit<
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   channel_monitor_hide_throughput: boolean;
-  channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
   payment_recharge_center_enabled: boolean;
   invoice_enabled: boolean;
@@ -8701,10 +8616,7 @@ const form = reactive<SettingsForm>({
   account_quota_notify_emails: [] as NotifyEmailEntry[],
   // Channel Monitor feature switch
   channel_monitor_enabled: true,
-  channel_monitor_mode: 'v1' as 'v1' | 'v2',
-  channel_monitor_default_interval_seconds: 60,
   channel_monitor_hide_throughput: false,
-  channel_monitor_show_quota: false,
   channel_monitor_hide_user_ranking: false,
   // Available Channels feature switch
   available_channels_enabled: false,
@@ -8712,8 +8624,6 @@ const form = reactive<SettingsForm>({
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
   model_plaza_description: '',
-  // Plugin management menu visibility; plugin runtime is unaffected.
-  plugin_management_enabled: false,
   // Affiliate (邀请返利) feature switch
   affiliate_enabled: false,
   // Teams collaboration feature switch
@@ -9825,13 +9735,8 @@ function applySettingsToForm(rawSettings: SystemSettings) {
     : defaultFingerprintSignalRows();
   form.login_agreement_mode =
     settings.login_agreement_mode === "checkbox" ? "checkbox" : "modal";
-  form.channel_monitor_mode =
-    settings.channel_monitor_mode === "v2" ? "v2" : "v1";
   form.channel_monitor_hide_throughput = Boolean(
     settings.channel_monitor_hide_throughput
-  );
-  form.channel_monitor_show_quota = Boolean(
-    settings.channel_monitor_show_quota
   );
   form.channel_monitor_hide_user_ranking = Boolean(
     settings.channel_monitor_hide_user_ranking
@@ -10482,11 +10387,7 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       ).filter((e) => e.email.trim() !== ""),
       // Channel Monitor feature switch
       channel_monitor_enabled: form.channel_monitor_enabled,
-      channel_monitor_mode: form.channel_monitor_mode === 'v1' ? 'v1' : 'v2',
-      channel_monitor_default_interval_seconds:
-        Number(form.channel_monitor_default_interval_seconds) || 60,
       channel_monitor_hide_throughput: Boolean(form.channel_monitor_hide_throughput),
-      channel_monitor_show_quota: Boolean(form.channel_monitor_show_quota),
       channel_monitor_hide_user_ranking: Boolean(form.channel_monitor_hide_user_ranking),
       // Available Channels feature switch
       available_channels_enabled: form.available_channels_enabled,
@@ -10494,7 +10395,6 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,
       model_plaza_description: form.model_plaza_description,
-      plugin_management_enabled: form.plugin_management_enabled,
       // Affiliate (邀请返利) feature switch
       affiliate_enabled: form.affiliate_enabled,
       teams_enabled: form.teams_enabled,

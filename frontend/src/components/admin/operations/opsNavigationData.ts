@@ -63,11 +63,6 @@ export const operationsAreas: OperationsArea[] = [
   {
     id: 'network', labelKey: 'opsCenter.areas.network', descriptionKey: 'opsCenter.descriptions.network', icon: 'i-lucide-globe',
     items: [
-      { path: '/admin/mihomo', name: 'AdminMihomo', labelKey: 'opsCenter.pages.proxies', children: [
-        { path: '/admin/mihomo/nodes', name: 'AdminMihomoNodes', labelKey: 'opsCenter.pages.proxyNodes' },
-        { path: '/admin/mihomo/dynamic', name: 'AdminMihomoDynamic', labelKey: 'opsCenter.pages.dynamicProxies' },
-        { path: '/admin/mihomo/kernel', name: 'AdminMihomoKernel', labelKey: 'opsCenter.pages.proxyKernel' },
-      ] },
       { path: '/admin/serverless', name: 'AdminServerless', labelKey: 'serverless.title' },
     ],
   },

@@ -19,13 +19,17 @@ func ProvideContentModerationWithPenalties(
 	hashCache ContentModerationHashCache,
 	groups GroupRepository,
 	users UserRepository,
+	apiKeys APIKeyRepository,
 	proxies ProxyRepository,
 	invalidator APIKeyAuthCacheInvalidator,
 	email *EmailService,
 	penalties *SecurityPenaltyService,
 	opsService *OpsService,
+	auditLog *AuditLogService,
 ) *ContentModerationService {
 	svc := NewContentModerationService(settings, repo, hashCache, groups, users, proxies, invalidator, email)
+	svc.SetAPIKeyRepository(apiKeys)
+	svc.SetAuditLogService(auditLog)
 	svc.SetSecurityPenalties(penalties)
 	// 自动封禁管理员通知优先复用 ops 告警收件人，见 notifyAdminsAutoBan。
 	svc.SetOpsService(opsService)

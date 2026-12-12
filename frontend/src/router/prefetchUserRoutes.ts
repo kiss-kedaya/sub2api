@@ -31,7 +31,6 @@ import { keysAPI } from '@/api/keys'
 import userGroupsAPI from '@/api/groups'
 import userChannelsAPI from '@/api/channels'
 import * as channelMonitorV2API from '@/api/channelMonitorV2'
-import { list as listChannelMonitorV1 } from '@/api/channelMonitor'
 import { groupWatchAPI } from '@/api/groupWatch'
 import subscriptionsAPI from '@/api/subscriptions'
 import userAPI from '@/api/user'
@@ -40,7 +39,6 @@ import { teamsAPI } from '@/api/teams'
 import {
   FeatureFlags,
   isChannelMonitorRouteEnabled,
-  isChannelMonitorV1Mode,
   isFeatureFlagEnabled,
 } from '@/utils/featureFlags'
 import { formatDateLocalInput } from '@/utils/format'
@@ -142,14 +140,6 @@ async function prefetchChannelStatusData(): Promise<void> {
   const stores = getStores()
   if (!stores) return
   if (!isChannelMonitorRouteEnabled()) return
-
-  if (isChannelMonitorV1Mode()) {
-    await prefetchViewCache('user:monitor:v1:list', async () => {
-      const res = await listChannelMonitorV1()
-      return res.items || []
-    })
-    return
-  }
 
   const defaultFilter: channelMonitorV2API.MonitorFilter = {
     range: '90m',

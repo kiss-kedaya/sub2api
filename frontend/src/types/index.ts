@@ -330,19 +330,13 @@ export interface PublicSettings {
   balance_low_notify_threshold: number
   balance_low_notify_recharge_url?: string
   channel_monitor_enabled: boolean
-  /** Exclusive mode: v1 active probes or v2 passive aggregation. Default v2. */
-  channel_monitor_mode?: 'v1' | 'v2'
-  channel_monitor_default_interval_seconds: number
   /** When true, user monitor hides RPM/TPM so scale cannot be reverse-estimated. */
   channel_monitor_hide_throughput?: boolean
-  /** When true, user monitor shows account quota/balance snapshots (default off). */
-  channel_monitor_show_quota?: boolean
   /** When true, user monitor hides the user ranking tab and /users payload. */
   channel_monitor_hide_user_ranking?: boolean
   available_channels_enabled: boolean
   model_plaza_enabled: boolean
   model_plaza_require_auth: boolean
-  plugin_management_enabled: boolean
   /** Removed from the public API; retained only for old injected configs. */
   service_quota_enabled?: boolean
   affiliate_enabled: boolean

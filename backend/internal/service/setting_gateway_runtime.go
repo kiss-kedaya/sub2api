@@ -547,19 +547,31 @@ func (s *SettingService) GetOpenAICodexTicketEnabled(ctx context.Context, fallba
 	if ctx.Err() != nil {
 		return false
 	}
-	if cached, _ := s.openAICodexTicketEnabledCache.Load().(*cachedOpenAICodexTicketEnabled); cached != nil && time.Now().UnixNano() < cached.expiresAt {
-		return cached.value
+	for attempt := 0; attempt < 2; attempt++ {
+		if cached, _ := s.openAICodexTicketEnabledCache.Load().(*cachedOpenAICodexTicketEnabled); cached != nil && time.Now().UnixNano() < cached.expiresAt {
+			return cached.value
+		}
+		resultCh := s.openAICodexTicketEnabledSF.DoChan(SettingKeyOpenAICodexTicketEnabled, func() (any, error) {
+			val, err := s.loadOpenAICodexTicketEnabled(ctx, fallback, false)
+			if err != nil && ctx.Err() != nil {
+				s.openAICodexTicketEnabledSF.Forget(SettingKeyOpenAICodexTicketEnabled)
+			}
+			return val, err
+		})
+		select {
+		case <-ctx.Done():
+			return false
+		case result := <-resultCh:
+			if result.Err != nil && ctx.Err() == nil && (errors.Is(result.Err, context.Canceled) || errors.Is(result.Err, context.DeadlineExceeded)) {
+				// Another caller's canceled/expired flight finished while we waited;
+				// retry once with our own healthy context.
+				continue
+			}
+			enabled, _ := result.Val.(bool)
+			return result.Err == nil && enabled
+		}
 	}
-	resultCh := s.openAICodexTicketEnabledSF.DoChan(SettingKeyOpenAICodexTicketEnabled, func() (any, error) {
-		return s.loadOpenAICodexTicketEnabled(ctx, fallback, false)
-	})
-	select {
-	case <-ctx.Done():
-		return false
-	case result := <-resultCh:
-		enabled, _ := result.Val.(bool)
-		return result.Err == nil && enabled
-	}
+	return false
 }
 
 func (s *SettingService) loadOpenAICodexTicketEnabled(ctx context.Context, fallback, force bool) (bool, error) {

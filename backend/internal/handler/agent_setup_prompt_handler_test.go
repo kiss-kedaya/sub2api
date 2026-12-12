@@ -115,7 +115,6 @@ func TestAgentSetupPromptHandler_MainSiteRendering(t *testing.T) {
 	require.Contains(t, body, "https://api.aurora.example/api/v1/channels/available")
 	require.Contains(t, body, "https://api.aurora.example/api/v1/model-plaza")
 	require.Contains(t, body, "https://api.aurora.example/api/v1/channel-monitor-v2/matrix?range=90m&group_by=platform_group")
-	require.Contains(t, body, "https://api.aurora.example/api/v1/channel-monitors")
 	require.Contains(t, body, "https://api.aurora.example/api/v1/keys")
 	require.Contains(t, body, "https://api.aurora.example/api/v1/usage/stats?period=today&scope=summary")
 	require.Contains(t, body, "POST https://api.aurora.example/v1/messages")

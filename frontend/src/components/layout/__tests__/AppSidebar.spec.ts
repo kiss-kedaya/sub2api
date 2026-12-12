@@ -756,7 +756,6 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
       model_plaza_enabled: true,
       subsite_enabled: true,
       subsite_self_apply_enabled: false,
-      plugin_management_enabled: true,
       affiliate_enabled: true,
       risk_control_enabled: true,
       invoice_enabled: true,
@@ -833,7 +832,6 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(mainMenu.find('[data-to="/admin/account-ops"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/channels/pricing"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/proxies"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-to="/admin/plugins"]').exists()).toBe(true)
 
     // 2. Commerce accordion
     await mainMenu.get('[data-value="/admin/commerce"]').trigger('click')
@@ -937,12 +935,11 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     wrapper.unmount()
   })
 
-  it('respects feature flags inside Admin collapsible modules (plugins, payment, affiliate, riskControl)', async () => {
+  it('respects feature flags inside Admin collapsible modules (payment, affiliate, riskControl)', async () => {
     sidebarAppState.cachedPublicSettings = {
       model_plaza_enabled: true,
       subsite_enabled: true,
       subsite_self_apply_enabled: false,
-      plugin_management_enabled: false,
       affiliate_enabled: false,
       risk_control_enabled: false,
       custom_menu_items: [],
@@ -954,7 +951,6 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
 
     await mainMenu.get('[data-value="/admin/ops-center"]').trigger('click')
     await flushPromises()
-    expect(mainMenu.find('[data-to="/admin/plugins"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/admin/proxies"]').exists()).toBe(true)
 
     await mainMenu.get('[data-value="/admin/commerce"]').trigger('click')

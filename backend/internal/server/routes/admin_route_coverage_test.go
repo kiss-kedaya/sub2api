@@ -39,7 +39,6 @@ func buildFullAdminRouteTree(t *testing.T, stepUp middleware.StepUpAuthMiddlewar
 			RequestCapture:  &adminhandler.RequestCaptureHandler{},
 			UpstreamMonitor: &adminhandler.UpstreamMonitorHandler{},
 			AccountOps:      &adminhandler.AccountOpsHandler{},
-			Mihomo:          &adminhandler.MihomoHandler{},
 			Serverless:      &adminhandler.ServerlessHandler{},
 			ExcelGrant:      &adminhandler.ExcelGrantHandler{},
 			OpsAutomation:   &adminhandler.OpsAutomationHandler{},

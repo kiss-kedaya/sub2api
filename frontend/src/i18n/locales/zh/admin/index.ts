@@ -6,7 +6,6 @@ import ops from './ops'
 import settings from './settings'
 import audit from './audit'
 import promptAudit from './promptAudit'
-import plugins from './plugins'
 import crypto from './crypto'
 import subsites from './subsites'
 import teams from './teams'
@@ -21,7 +20,6 @@ const messages = {
   ...settings,
   ...audit,
   ...promptAudit,
-  ...plugins,
   ...crypto,
   ...subsites,
   ...teams,

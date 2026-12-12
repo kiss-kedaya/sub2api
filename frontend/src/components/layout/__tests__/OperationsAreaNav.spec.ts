@@ -28,7 +28,7 @@ describe('shared operations navigation', () => {
       expect(record?.path, page.name).toBe(page.path)
       expect(record?.meta?.titleKey).toBe(page.labelKey)
     }
-    expect(getOperationsPages(operationsAreas)).toHaveLength(24)
+    expect(getOperationsPages(operationsAreas)).toHaveLength(20)
   })
 
   it('keeps old bookmarked routes reachable with their query and hash intact', async () => {
@@ -118,9 +118,6 @@ describe('area tabs', () => {
     ['/admin/channels/monitor', 'channels', '/admin/channels/monitor'],
     ['/admin/model-comparison', 'channels', '/admin/model-comparison'],
     ['/admin/ops', 'diagnostics', '/admin/ops'],
-    ['/admin/mihomo/nodes', 'network', '/admin/mihomo'],
-    ['/admin/mihomo/dynamic', 'network', '/admin/mihomo'],
-    ['/admin/mihomo/kernel', 'network', '/admin/mihomo'],
     ['/admin/serverless', 'network', '/admin/serverless'],
   ])('highlights %s in its expected workspace', async (path, area, active) => {
     const { wrapper } = await render(path)

@@ -512,7 +512,6 @@ type OpenAIGatewayService struct {
 	authCacheInvalidator    atomic.Pointer[APIKeyAuthCacheInvalidator]
 	userGroupRateResolver   *userGroupRateResolver
 	httpUpstream            HTTPUpstream
-	pluginManager           *PluginManager
 	deferredService         *DeferredService
 	openAITokenProvider     *OpenAITokenProvider
 	grokTokenProvider       *GrokTokenProvider

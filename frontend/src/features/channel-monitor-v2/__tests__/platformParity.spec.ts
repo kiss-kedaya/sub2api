@@ -16,14 +16,13 @@ const srcRoot = resolve(__dirname, '../../..')
 const readSrc = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8')
 
 describe('channel monitor platform parity guard', () => {
-  it('covers every monitor Provider in i18n, badges, gradients, icons, bell tones, and V1 tints', () => {
+  it('covers every monitor Provider in i18n, badges, gradients, icons, and bell tones', () => {
     const { providerBadgeClass } = useChannelMonitorFormat()
     const neutralBadge = providerBadgeClass('__unknown_platform__')
     const defaultGradient = providerGradient('__unknown_platform__')
 
     const bellSource = readSrc('components/user/monitor/GroupWatchBellButton.vue')
     const iconSource = readSrc('components/user/monitor/ProviderIcon.vue')
-    const cardSource = readSrc('components/user/monitor/MonitorCard.vue')
 
     const zhProviders = zhDashboard.monitorCommon.providers as Record<string, string>
     const enProviders = enDashboard.monitorCommon.providers as Record<string, string>
@@ -36,7 +35,6 @@ describe('channel monitor platform parity guard', () => {
       expect(iconSource, `ProviderIcon.vue entry for ${provider}`).toMatch(new RegExp(`\\b${provider}:\\s*\\{`))
       expect(bellSource, `GroupWatchBellButton.vue KNOWN_PLATFORMS for ${provider}`).toContain(`'${provider}'`)
       expect(bellSource, `GroupWatchBellButton.vue tone class for ${provider}`).toContain(`.is-tone-${provider}`)
-      expect(cardSource, `MonitorCard.vue PROVIDER_TINT for ${provider}`).toMatch(new RegExp(`\\b${provider}:\\s*'`))
     }
   })
 

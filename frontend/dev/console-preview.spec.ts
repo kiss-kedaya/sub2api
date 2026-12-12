@@ -117,7 +117,6 @@ describe('preview server isolation', () => {
   it('serves all added user-page contracts without outbound requests or gateway URLs', async () => {
     const getData = async (path: string) => JSON.parse((await http(path)).text).data
     const endpoints = [
-      '/api/v1/channel-monitors',
       '/api/v1/channel-monitor-v2/snapshot?range=90m',
       '/api/v1/channel-monitor-v2/matrix?range=90m&group_by=platform_group',
       '/api/v1/channels/available',
@@ -132,7 +131,7 @@ describe('preview server isolation', () => {
     for (const endpoint of endpoints) {
       expect((await http(endpoint)).status, endpoint).toBe(200)
     }
-    expect((await getData('/api/v1/channel-monitors')).items).toHaveLength(5)
+    expect((await getData('/api/v1/channel-monitor-v2/matrix?range=90m&group_by=platform_group')).items).toHaveLength(5)
     expect(await getData('/api/v1/payment/checkout-info')).toMatchObject({ recharge_center_enabled: false, methods: { epusdt: { currency: 'CNY' } } })
 
     const createResponse = await http('/api/v1/payment/orders', 'POST', { 'Content-Type': 'application/json' }, JSON.stringify({ amount: 20, payment_type: 'epusdt', order_type: 'balance' }))

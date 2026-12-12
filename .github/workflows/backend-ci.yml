@@ -255,7 +255,6 @@ jobs:
       - name: Explicit cache and operations safety regression
         working-directory: backend
         run: |
-          go test -race -p 1 ./internal/mihomo -count=1
           go test -race -p 1 -tags=unit ./internal/service ./internal/handler ./internal/handler/admin ./internal/repository ./cmd/server -run '^Test(GeminiCached|GeminiExplicit|GeminiCache|FixedCharge|AccountOps|ChannelOperations|CredentialGuard|ManagedProxy|ManagedAccount|APIKeyQueue|APIKeySlot|APIKeyAdmission|LiveLease|ProvideCleanup)' -count=1
       - name: Provider and automation regression
         working-directory: backend

@@ -2,7 +2,6 @@ import type { RouteRecordRaw } from 'vue-router'
 import { getOperationsPages, operationsAreas } from '@/components/admin/operations/opsNavigationData'
 
 // Sys areas: sub-pages are sibling routes sharing one view (meta.section picks the sub-page).
-const mihomoView = () => import('@/views/admin/MihomoView.vue')
 const requestCaptureView = () => import('@/views/admin/RequestCaptureView.vue')
 const cryptoView = () => import('@/views/admin/CryptoView.vue')
 const riskControlView = () => import('@/views/admin/RiskControlView.vue')
@@ -30,10 +29,6 @@ export const routes: RouteRecordRaw[] = [
   {path:'/admin/account-ops/rules',name:'AdminAccountOpsRules',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'rules'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'}},
   {path:'/admin/account-ops/records',name:'AdminAccountOpsRecords',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'records'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'}},
   {path:'/admin/channel-operations',name:'AdminChannelOperations',component:()=>import('@/views/admin/ChannelOperationsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'渠道运维'}},
-  {path:'/admin/mihomo',name:'AdminMihomo',component:mihomoView,beforeEnter:tabRedirect({nodes:'AdminMihomoNodes',dynamic:'AdminMihomoDynamic',kernel:'AdminMihomoKernel'}),meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'subscriptions'}},
-  {path:'/admin/mihomo/nodes',name:'AdminMihomoNodes',component:mihomoView,meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'nodes'}},
-  {path:'/admin/mihomo/dynamic',name:'AdminMihomoDynamic',component:mihomoView,meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'dynamic'}},
-  {path:'/admin/mihomo/kernel',name:'AdminMihomoKernel',component:mihomoView,meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'kernel'}},
   {path:'/admin/group-cache-tests',name:'AdminGroupCacheTests',component:()=>import('@/views/admin/GroupCacheTestView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'分组缓存测试'}},
   {path:'/admin/request-captures',name:'AdminRequestCaptures',component:requestCaptureView,beforeEnter:tabRedirect({settings:'AdminRequestCaptureSettings',small:'AdminSmallRequestRetention'}),meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'tasks'}},
   {path:'/admin/request-captures/small',name:'AdminSmallRequestRetention',component:requestCaptureView,meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'small'}},
@@ -762,18 +757,6 @@ export const routes: RouteRecordRaw[] = [
       requiresAdmin: true,
       title: 'Upstream Monitor',
       titleKey: 'nav.upstreamMonitor'
-    }
-  },
-  {
-    path: '/admin/plugins',
-    name: 'AdminPlugins',
-    component: () => import('@/views/admin/PluginsView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: true,
-      title: 'Plugin Management',
-      titleKey: 'admin.plugins.title',
-      descriptionKey: 'admin.plugins.description'
     }
   },
   {

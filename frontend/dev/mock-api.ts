@@ -14,7 +14,6 @@ import type { MonitorMatrixGroupBy, MonitorMatrixRow } from '../src/api/channelM
 import { VENDOR_STATUS_CATALOG, type VendorStatusSnapshot } from '../src/api/vendorStatusCatalog'
 import { parsePositiveSearchId } from '../src/utils/searchId'
 import type { DashboardStats as PaymentDashboardStats, PaymentOrder } from '../src/types/payment'
-import type { PluginInstallation } from '../src/api/admin/plugins'
 import type { TrafficDeliveryHealth, TrafficPeriod, TrafficReport } from '../src/api/traffic'
 import type { PenaltyConfig, PenaltyEvent, PenaltySummary } from '../src/api/securityPenalties'
 import type { PromptAuditConfig, PromptAuditRuntime } from '../src/features/prompt-audit/types'
@@ -1943,67 +1942,6 @@ export function createMockApi(now = new Date()) {
           if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
           return copy(found)
         }
-        if (path === '/api/v1/admin/plugins') {
-          const plugins: PluginInstallation[] = [
-            {
-              id: 1,
-              plugin_key: 'demo.openai.outbound',
-              name: 'OpenAI Outbound Preview Transport',
-              version: '1.0.0',
-              description: '本地预览占位插件（未启用，仅用于展示插件列表与兼容性结构）',
-              author: 'sub2api-preview',
-              manifest: {
-                schema_version: 1,
-                id: 'demo.openai.outbound',
-                name: 'OpenAI Outbound Preview Transport',
-                version: '1.0.0',
-                requires: {
-                  sub2api: '>=2.0.0',
-                  recommended_sub2api_version: '2.3.0',
-                  plugin_protocol: 1,
-                  transport_api: 1,
-                  ui_bridge: 1,
-                },
-                capabilities: [
-                  { id: 'openai.oauth.outbound_transport.v1', platform: 'openai', account_type: 'oauth' },
-                ],
-                ui: { entrypoint: 'ui/index.html' },
-              },
-              binary_sha256: '0'.repeat(64),
-              signature_status: 'trusted',
-              state: 'disabled',
-              last_error: '',
-              installed_at: data.now,
-              updated_at: data.now,
-              bindings: [
-                {
-                  id: 1,
-                  plugin_id: 1,
-                  capability: 'openai.oauth.outbound_transport.v1',
-                  platform: 'openai',
-                  account_type: 'oauth',
-                  enabled: false,
-                  rollout_percent: 100,
-                },
-              ],
-              compatibility: {
-                compatible: true,
-                tested: true,
-                status: 'compatible',
-                message: '',
-                current_sub2api_version: '2.3.0',
-                required_sub2api_version: '>=2.0.0',
-                recommended_sub2api_version: '2.3.0',
-                plugin_protocol: 1,
-                transport_api: 1,
-                ui_bridge: 1,
-              },
-              runtime_healthy: false,
-              runtime_message: '',
-            },
-          ]
-          return plugins
-        }
         if (path === '/api/v1/admin/security-penalties/config') {
           const cfg: PenaltyConfig = {
             enabled: false,
@@ -2128,22 +2066,7 @@ export function createMockApi(now = new Date()) {
           current_version: 'local-preview', latest_version: 'local-preview', has_update: false,
           cached: true, build_type: 'source',
         }
-        if (path === '/api/v1/admin/system/mihomo') return {
-          installed: false,
-          running: false,
-          busy: false,
-          supported: false,
-          phase: 'idle',
-          nodes: 0,
-          subscriptions: 0,
-          subscription_items: [],
-          dynamic_proxies: 0,
-          endpoint: '',
-          node_states: [],
-          country_codes: [],
-        }
         if (path === '/api/v1/admin/excel-grants') return { items: [] as ExcelGrantRecord[] }
-        if (path === '/api/v1/admin/channel-monitors') return page([], query)
         if (path === '/api/v1/admin/usage/connections') {
           return {
             items: [] as ConnectionTrace[],
@@ -3369,7 +3292,6 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/groups/rates') return {}
         if (path === '/api/v1/user/platform-quotas') return { platform_quotas: [] }
         if (['/api/v1/announcements', '/api/v1/user/custom-endpoints'].includes(path)) return []
-        if (path === '/api/v1/channel-monitors') return { items: data.monitorViews }
         if (path === '/api/v1/vendor-status') {
           const checkedAt = now.toISOString()
           const vendors = VENDOR_STATUS_CATALOG.map((item) => {
@@ -3405,12 +3327,6 @@ export function createMockApi(now = new Date()) {
             vendors,
           }
           return snapshot
-        }
-        const monitorDetail = path.match(/^\/api\/v1\/channel-monitors\/(\d+)\/status$/)
-        if (monitorDetail) {
-          const detail = data.monitorDetails[Number(monitorDetail[1])]
-          if (!detail) throw new PreviewError(404, '本地演示监控项不存在')
-          return detail
         }
         if (path === '/api/v1/channel-monitor-v2/dimensions') return data.monitorDimensions
         if (path === '/api/v1/channel-monitor-v2/snapshot') {
@@ -4659,11 +4575,6 @@ export function createMockApi(now = new Date()) {
           return { ...body, id, account_id: 1, last_run_at: null, next_run_at: data.now, created_at: data.now, updated_at: data.now }
         }
         if (method === 'DELETE') { scheduledPlanOverrides.set(Number(planWrite[1]), { id: Number(planWrite[1]), deleted: true }); return { message: 'deleted' } }
-      }
-      if (method === 'PUT' && path === '/api/v1/settings/public') {
-        if (body.channel_monitor_mode !== 'v1' && body.channel_monitor_mode !== 'v2') throw new PreviewError(422, '本地预览仅支持 v1 或 v2 监控模式')
-        settings.channel_monitor_mode = body.channel_monitor_mode
-        return settings
       }
       if (method === 'PUT' && path === '/api/v1/user') {
         if ('username' in body) {
