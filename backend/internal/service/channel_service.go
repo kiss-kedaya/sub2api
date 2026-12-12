@@ -2340,7 +2340,13 @@ func (s *ChannelService) BatchForSubsite(ctx context.Context, subsiteID int64, r
 		var opErr error
 		switch act {
 		case "enable":
-			opErr = scoped.UpdateStatusForScope(ctx, cid, &subID, StatusActive)
+			candidate := *ch
+			candidate.Status = StatusActive
+			if err := validateChannelRestrictionConfig(&candidate); err != nil {
+				opErr = err
+			} else {
+				opErr = scoped.UpdateStatusForScope(ctx, cid, &subID, StatusActive)
+			}
 		case "disable":
 			opErr = scoped.UpdateStatusForScope(ctx, cid, &subID, StatusDisabled)
 		case "delete":
@@ -2750,7 +2756,11 @@ func (s *ChannelService) PreviewDomesticOfficialPricingBatch(
 		return nil, err
 	}
 
-	seenModels := make(map[string]struct{})
+	type candidateKey struct {
+		platform string
+		lower    string
+	}
+	seenModels := make(map[candidateKey]struct{})
 	candidates := make([]groupModelCandidate, 0)
 	for _, gid := range dedupGroupIDs {
 		grp, err := s.groupRepo.GetByIDLite(ctx, gid)
@@ -2765,14 +2775,17 @@ func (s *ChannelService) PreviewDomesticOfficialPricingBatch(
 			return nil, err
 		}
 		for _, item := range groupCandidates {
-			key := strings.ToLower(strings.TrimSpace(item.Model))
-			if key == "" {
+			ck := candidateKey{
+				platform: strings.TrimSpace(item.Platform),
+				lower:    strings.ToLower(strings.TrimSpace(item.Model)),
+			}
+			if ck.lower == "" {
 				continue
 			}
-			if _, dup := seenModels[key]; dup {
+			if _, dup := seenModels[ck]; dup {
 				continue
 			}
-			seenModels[key] = struct{}{}
+			seenModels[ck] = struct{}{}
 			candidates = append(candidates, item)
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -607,6 +608,62 @@ func TestIssue1055And1056_BatchPreviewHybridAndExchangeRateInheritance(t *testin
 	}
 }
 
+func TestPreviewDomesticOfficialPricingBatch_PreservesSameModelAcrossPlatforms(t *testing.T) {
+	ctx := context.Background()
+	chRepo := newV2458ChannelRepoStub()
+	grpRepo := &groupRepoStubForAdmin{
+		getByIDByID: map[int64]*Group{
+			101: {ID: 101, Platform: PlatformDeepseek},
+			102: {ID: 102, Platform: PlatformOpenAI},
+		},
+	}
+	accRepo := &v2458AccountRepoStub{
+		byGroup: map[int64][]Account{
+			101: {
+				{
+					ID:          1,
+					Platform:    PlatformDeepseek,
+					Status:      StatusActive,
+					Schedulable: true,
+					Credentials: map[string]any{
+						"model_mapping": map[string]any{
+							"deepseek-chat": "deepseek-chat",
+							"DEEPSEEK-CHAT": "deepseek-chat",
+						},
+					},
+				},
+			},
+			102: {
+				{
+					ID:          2,
+					Platform:    PlatformOpenAI,
+					Status:      StatusActive,
+					Schedulable: true,
+					Credentials: map[string]any{
+						"model_mapping": map[string]any{
+							"deepseek-chat": "deepseek-chat",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	svc := NewChannelService(chRepo, grpRepo, nil, nil, nil)
+	svc.SetAccountRepository(accRepo)
+
+	res, err := svc.PreviewDomesticOfficialPricingBatch(ctx, nil, []int64{101, 102}, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, res.MatchedCount, "same model on distinct platforms must both be preserved, while same-platform case duplicates are deduplicated")
+
+	platforms := make([]string, 0, len(res.Entries))
+	for _, entry := range res.Entries {
+		require.Equal(t, "deepseek-chat", strings.ToLower(entry.SourceModel))
+		platforms = append(platforms, entry.Pricing.Platform)
+	}
+	require.ElementsMatch(t, []string{PlatformDeepseek, PlatformOpenAI}, platforms)
+}
+
 func TestIssue1055_SubsiteFeaturesConfigWhitelistIsolation(t *testing.T) {
 	ctx := context.Background()
 	subID := int64(7)
@@ -677,13 +734,13 @@ func TestIssue1055_SyncGroupModelsToChannelPricing(t *testing.T) {
 
 	// Channel 1: active + opt-in enabled, has manual pricing for glm-5.3 and wildcard deepseek-v4-pro*
 	chRepo.addChannel(&Channel{
-		ID:                            1,
-		SubsiteID:                     &subID,
-		Name:                          "auto-sync-on",
-		Status:                        StatusActive,
-		GroupIDs:                      []int64{501},
-		DomesticOfficialPeakEnabled:   false,
-		FeaturesConfig:                map[string]any{featureKeyAutoSyncGroupModelsPricing: true},
+		ID:                          1,
+		SubsiteID:                   &subID,
+		Name:                        "auto-sync-on",
+		Status:                      StatusActive,
+		GroupIDs:                    []int64{501},
+		DomesticOfficialPeakEnabled: false,
+		FeaturesConfig:              map[string]any{featureKeyAutoSyncGroupModelsPricing: true},
 		ModelPricing: []ChannelModelPricing{
 			{
 				ID:              10,

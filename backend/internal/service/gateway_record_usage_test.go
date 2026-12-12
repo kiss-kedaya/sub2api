@@ -582,13 +582,13 @@ func TestGatewayServiceRecordUsage_UsesFallbackRequestIDForUsageLog(t *testing.T
 	require.Equal(t, "local:gateway-local-fallback", usageRepo.lastLog.RequestID)
 }
 
-func TestGatewayServiceRecordUsage_PrefersClientRequestIDOverUpstreamRequestID(t *testing.T) {
+func TestGatewayServiceRecordUsage_UsesLocalRequestIDAndPreservesClientRequestID(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{}
 	billingRepo := &openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}
 	svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
 
 	ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "client-stable-123")
-	ctx = context.WithValue(ctx, ctxkey.RequestID, "req-local-ignored")
+	ctx = context.WithValue(ctx, ctxkey.RequestID, "req-local-server-1")
 	err := svc.RecordUsage(ctx, &RecordUsageInput{
 		Result: &ForwardResult{
 			RequestID: "upstream-volatile-456",
@@ -606,9 +606,86 @@ func TestGatewayServiceRecordUsage_PrefersClientRequestIDOverUpstreamRequestID(t
 
 	require.NoError(t, err)
 	require.NotNil(t, billingRepo.lastCmd)
-	require.Equal(t, "client:client-stable-123", billingRepo.lastCmd.RequestID)
+	require.Equal(t, "local:req-local-server-1", billingRepo.lastCmd.RequestID)
 	require.NotNil(t, usageRepo.lastLog)
-	require.Equal(t, "client:client-stable-123", usageRepo.lastLog.RequestID)
+	require.Equal(t, "local:req-local-server-1", usageRepo.lastLog.RequestID)
+	require.NotNil(t, usageRepo.lastLog.ClientRequestID)
+	require.Equal(t, "client-stable-123", *usageRepo.lastLog.ClientRequestID)
+}
+
+type dedupConflictCheckBillingRepoStub struct {
+	UsageBillingRepository
+	seen map[string]string // request_id -> fingerprint
+	cmds []*UsageBillingCommand
+}
+
+func (s *dedupConflictCheckBillingRepoStub) Apply(_ context.Context, cmd *UsageBillingCommand) (*UsageBillingApplyResult, error) {
+	if s.seen == nil {
+		s.seen = make(map[string]string)
+	}
+	cmd.Normalize()
+	if prevFP, exists := s.seen[cmd.RequestID]; exists {
+		if prevFP != cmd.RequestFingerprint {
+			return nil, ErrUsageBillingRequestConflict
+		}
+		return &UsageBillingApplyResult{Applied: false}, nil
+	}
+	s.seen[cmd.RequestID] = cmd.RequestFingerprint
+	clone := *cmd
+	s.cmds = append(s.cmds, &clone)
+	return &UsageBillingApplyResult{Applied: true}, nil
+}
+
+func TestGatewayServiceRecordUsage_ReusedClientRequestIDAfterZeroCostAttemptStillBillsRetry(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{}
+	billingRepo := &dedupConflictCheckBillingRepoStub{}
+	svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+
+	sharedClientID := "client-reused-retry-uuid"
+
+	// Attempt 1: $0 policy refusal / empty-output response with server request ID #1.
+	ctx1 := context.WithValue(context.Background(), ctxkey.ClientRequestID, sharedClientID)
+	ctx1 = context.WithValue(ctx1, ctxkey.RequestID, "srv-attempt-1")
+	err := svc.RecordUsage(ctx1, &RecordUsageInput{
+		Result: &ForwardResult{
+			RequestID: "upstream-attempt-1",
+			Usage:     ClaudeUsage{InputTokens: 0, OutputTokens: 0},
+			Model:     "claude-sonnet-4",
+			Duration:  100 * time.Millisecond,
+		},
+		APIKey:  &APIKey{ID: 508},
+		User:    &User{ID: 608},
+		Account: &Account{ID: 708},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, usageRepo.lastLog)
+	require.NotNil(t, usageRepo.lastLog.ClientRequestID)
+	require.Equal(t, sharedClientID, *usageRepo.lastLog.ClientRequestID)
+
+	// Attempt 2: client retries with the exact same X-Client-Request-Id and succeeds with real token usage.
+	ctx2 := context.WithValue(context.Background(), ctxkey.ClientRequestID, sharedClientID)
+	ctx2 = context.WithValue(ctx2, ctxkey.RequestID, "srv-attempt-2")
+	err = svc.RecordUsage(ctx2, &RecordUsageInput{
+		Result: &ForwardResult{
+			RequestID: "upstream-attempt-2",
+			Usage:     ClaudeUsage{InputTokens: 1200, OutputTokens: 450},
+			Model:     "claude-sonnet-4",
+			Duration:  time.Second,
+		},
+		APIKey:  &APIKey{ID: 508},
+		User:    &User{ID: 608},
+		Account: &Account{ID: 708},
+	})
+	require.NoError(t, err)
+	require.Len(t, billingRepo.cmds, 2)
+	require.Equal(t, "local:srv-attempt-1", billingRepo.cmds[0].RequestID)
+	require.Equal(t, "local:srv-attempt-2", billingRepo.cmds[1].RequestID)
+	require.Greater(t, billingRepo.cmds[1].BalanceCost, 0.0)
+	require.NotNil(t, usageRepo.lastLog)
+	require.Equal(t, "local:srv-attempt-2", usageRepo.lastLog.RequestID)
+	require.NotNil(t, usageRepo.lastLog.ClientRequestID)
+	require.Equal(t, sharedClientID, *usageRepo.lastLog.ClientRequestID)
+	require.Greater(t, usageRepo.lastLog.ActualCost, 0.0)
 }
 
 func TestGatewayServiceRecordUsage_GeneratesRequestIDWhenAllSourcesMissing(t *testing.T) {

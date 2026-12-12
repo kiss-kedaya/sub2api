@@ -147,6 +147,30 @@ func TestOpsServiceRecordErrorPersistsExplicitAccountAuthStatusZero(t *testing.T
 	require.Contains(t, *captured.UpstreamErrorsJSON, `"stage":"account_auth"`)
 }
 
+func TestOpsServiceRecordError_DefaultsEmpty499MessageToClientCanceled(t *testing.T) {
+	t.Parallel()
+
+	var captured []*OpsInsertErrorLogInput
+	repo := &opsRepoMock{
+		BatchInsertErrorLogsFn: func(_ context.Context, inputs []*OpsInsertErrorLogInput) (int64, error) {
+			captured = append(captured, inputs...)
+			return int64(len(inputs)), nil
+		},
+	}
+	svc := NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	err := svc.RecordErrorBatch(context.Background(), []*OpsInsertErrorLogInput{
+		{StatusCode: 499, ErrorPhase: "gateway", ErrorMessage: "   "},
+		{StatusCode: 499, ErrorPhase: "gateway", ErrorMessage: "client closed before first token"},
+		{StatusCode: 502, ErrorPhase: "upstream", ErrorMessage: ""},
+	})
+	require.NoError(t, err)
+	require.Len(t, captured, 3)
+	require.Equal(t, "client canceled", captured[0].ErrorMessage)
+	require.Equal(t, "client closed before first token", captured[1].ErrorMessage)
+	require.Equal(t, "", captured[2].ErrorMessage)
+}
+
 func strPtr(v string) *string {
 	return &v
 }
