@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"sort"
 	"strings"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/urljoin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/util/sliceutil"
 )
 
 const (
@@ -2739,19 +2739,5 @@ func grokUpstreamModelEntryID(entry upstreamModelEntry) string {
 }
 
 func dedupeAndSortModelIDs(models []string) []string {
-	seen := make(map[string]struct{}, len(models))
-	result := make([]string, 0, len(models))
-	for _, model := range models {
-		model = strings.TrimSpace(model)
-		if model == "" {
-			continue
-		}
-		if _, exists := seen[model]; exists {
-			continue
-		}
-		seen[model] = struct{}{}
-		result = append(result, model)
-	}
-	sort.Strings(result)
-	return result
+	return sliceutil.SortedUniqueTrimmedStrings(models)
 }

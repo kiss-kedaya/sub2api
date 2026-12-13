@@ -115,47 +115,8 @@ func defaultExplorerHTTPClient() *http.Client {
 	}
 }
 
-func containsControlOrBackslash(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if b < 0x20 || b == 0x7f || b == '\\' {
-			return true
-		}
-	}
-	return false
-}
-
-func isNonCanonicalIPv4Host(host string) bool {
-	if host == "" {
-		return false
-	}
-	parts := strings.Split(host, ".")
-	if len(parts) < 1 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		if _, err := strconv.ParseUint(part, 0, 64); err == nil {
-			continue
-		}
-		allDigits := true
-		for i := 0; i < len(part); i++ {
-			if part[i] < '0' || part[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if !allDigits {
-			return false
-		}
-	}
-	return true
-}
-
 func isPublicExplorerRoot(root string) bool {
-	if containsControlOrBackslash(root) {
+	if urlvalidator.HasControlOrBackslash(root) {
 		return false
 	}
 	validated, err := urlvalidator.ValidateHTTPURL(root, true, urlvalidator.ValidationOptions{})
@@ -174,7 +135,7 @@ func isPublicExplorerRoot(root string) bool {
 		if !urlvalidator.IsPublicResolvedIP(ip) {
 			return false
 		}
-	} else if isNonCanonicalIPv4Host(host) {
+	} else if urlvalidator.IsNonCanonicalIPv4Host(host) {
 		return false
 	}
 	return true
@@ -191,7 +152,7 @@ func NewClient(cfg Config) (*Client, error) {
 		if root == "" {
 			continue
 		}
-		if containsControlOrBackslash(root) {
+		if urlvalidator.HasControlOrBackslash(root) {
 			return nil, fmt.Errorf("explorer: invalid endpoint for chain %q", chain)
 		}
 		parsed, err := url.Parse(root)

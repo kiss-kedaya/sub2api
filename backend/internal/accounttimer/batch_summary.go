@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strconv"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/sliceutil"
 	"github.com/lib/pq"
 )
 
@@ -75,26 +75,6 @@ FROM account_schedulable_recurring
 WHERE account_id = ANY($1) AND enabled = TRUE
 ORDER BY account_id, kind, action`
 
-func normalizeAccountIDs(raw []int64) []int64 {
-	if len(raw) == 0 {
-		return nil
-	}
-	seen := make(map[int64]struct{}, len(raw))
-	out := make([]int64, 0, len(raw))
-	for _, id := range raw {
-		if id <= 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
-}
-
 // BatchSummary returns compact pending/recurring timer summaries for up to
 // MaxBatchSummaryAccountIDs accounts in a single SQL query.
 func (s *Store) BatchSummary(ctx context.Context, accountIDs []int64) (BatchSummaryResult, error) {
@@ -105,7 +85,7 @@ func (s *Store) BatchSummary(ctx context.Context, accountIDs []int64) (BatchSumm
 	if len(accountIDs) > MaxBatchSummaryAccountIDs {
 		return out, invalid("request")
 	}
-	ids := normalizeAccountIDs(accountIDs)
+	ids := sliceutil.SortedUniquePositiveInt64s(accountIDs)
 	if len(ids) == 0 {
 		return out, nil
 	}

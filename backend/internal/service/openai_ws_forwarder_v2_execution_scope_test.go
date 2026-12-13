@@ -8,10 +8,45 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	coderws "github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 )
+
+type openAITestWSServerConn struct {
+	conn *coderws.Conn
+}
+
+func acceptOpenAITestWS(w http.ResponseWriter, r *http.Request, respHeader http.Header) (*openAITestWSServerConn, error) {
+	for k, vals := range respHeader {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return nil, err
+	}
+	conn.SetReadLimit(16 * 1024 * 1024)
+	return &openAITestWSServerConn{conn: conn}, nil
+}
+
+func (c *openAITestWSServerConn) ReadJSON(v any) error {
+	return wsjson.Read(context.Background(), c.conn, v)
+}
+
+func (c *openAITestWSServerConn) WriteJSON(v any) error {
+	return wsjson.Write(context.Background(), c.conn, v)
+}
+
+func (c *openAITestWSServerConn) CloseWithStatus(code coderws.StatusCode, reason string) error {
+	return c.conn.Close(code, reason)
+}
+
+func (c *openAITestWSServerConn) Close() error {
+	return c.conn.CloseNow()
+}
 
 // 场景：codex 子智能体经 HTTP 入站、网关内部走 WS 池转发时，与父线程共用 session_id 头。
 // turn state 必须落在执行作用域键下，而不是按 session_id 算出的会话哈希下，
@@ -19,11 +54,10 @@ import (
 func TestOpenAIGatewayService_Forward_WSv2_TurnStateBoundToExecutionScope(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		respHeader := http.Header{}
 		respHeader.Set("x-codex-turn-state", "turn-state-from-upstream")
-		conn, err := upgrader.Upgrade(w, r, respHeader)
+		conn, err := acceptOpenAITestWS(w, r, respHeader)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return

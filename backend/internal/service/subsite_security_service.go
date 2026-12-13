@@ -1668,10 +1668,8 @@ func validateSubsiteSMTPHost(rawHost string) (string, error) {
 	if strings.ContainsAny(host, " \t:/?#@*[]%") {
 		return "", ErrSubsiteSMTPHostInvalid
 	}
-	if looksLikeNonCanonicalIPv4(host) {
-		if _, err := netip.ParseAddr(host); err != nil {
-			return "", ErrSubsiteSMTPHostInvalid
-		}
+	if urlvalidator.IsNonCanonicalIPv4Host(host) {
+		return "", ErrSubsiteSMTPHostInvalid
 	}
 	if !smtpAllowPrivateTargets.Load() {
 		if urlvalidator.IsBlockedHost(host) {

@@ -17,7 +17,6 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -841,41 +840,9 @@ func rpcEndpointKey(endpoint string) string {
 // local httptest feeds; production always stays false.
 var allowPrivateNativePriceForTest atomic.Bool
 
-func isNonCanonicalIPv4Host(host string) bool {
-	if host == "" {
-		return false
-	}
-	parts := strings.Split(host, ".")
-	if len(parts) < 1 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		if _, err := strconv.ParseUint(part, 0, 64); err == nil {
-			continue
-		}
-		allDigits := true
-		for i := 0; i < len(part); i++ {
-			if part[i] < '0' || part[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if !allDigits {
-			return false
-		}
-	}
-	return true
-}
-
 func validPublicOutboundURL(endpoint string, allowPrivate bool) bool {
-	for i := 0; i < len(endpoint); i++ {
-		b := endpoint[i]
-		if b < 0x20 || b == 0x7f || b == '\\' {
-			return false
-		}
+	if urlvalidator.HasControlOrBackslash(endpoint) {
+		return false
 	}
 	trimmed := strings.Trim(endpoint, " ")
 	if trimmed == "" {
@@ -900,7 +867,7 @@ func validPublicOutboundURL(endpoint string, allowPrivate bool) bool {
 			if !urlvalidator.IsPublicResolvedIP(ip) {
 				return false
 			}
-		} else if isNonCanonicalIPv4Host(host) {
+		} else if urlvalidator.IsNonCanonicalIPv4Host(host) {
 			return false
 		}
 	}

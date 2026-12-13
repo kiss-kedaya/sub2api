@@ -1,13 +1,18 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -219,5 +224,198 @@ func TestOpsWSPerIPLimitCannotBeBypassedBySpoofingLeftmostXFF(t *testing.T) {
 		r.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "spoofed left-most IP %s must not bypass per-IP WS limit", spoofedLeft)
 		require.Contains(t, rec.Body.String(), "too many connections")
+	}
+}
+
+func TestOpsWS_QPSWSHandler_OriginSubprotocolAndRealtimeDisabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("cross-origin and forged X-Forwarded-Host rejected with 403", func(t *testing.T) {
+		cfg := &config.Config{Ops: config.OpsConfig{Enabled: true}}
+		h := &OpsHandler{opsService: service.NewOpsService(nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)}
+		r := gin.New()
+		r.GET("/api/v1/admin/ops/ws/qps", h.QPSWSHandler)
+		srv := httptest.NewServer(r)
+		defer srv.Close()
+		t.Cleanup(func() {
+			qpsWSCache.Stop()
+			cancelQPSWSIdleStop()
+		})
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/admin/ops/ws/qps"
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		hdr := http.Header{}
+		hdr.Set("Origin", "https://evil.example")
+		hdr.Set("X-Forwarded-Host", "evil.example")
+		conn, resp, err := coderws.Dial(ctx, wsURL, &coderws.DialOptions{
+			HTTPHeader:   hdr,
+			Subprotocols: []string{"sub2api-admin", "jwt.secret-token"},
+		})
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
+		require.Error(t, err)
+		require.NotNil(t, resp)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	})
+
+	t.Run("strict policy rejects missing Origin with 403", func(t *testing.T) {
+		prev := opsWSProxyConfig
+		opsWSProxyConfig = OpsWSProxyConfig{
+			TrustProxy:   true,
+			OriginPolicy: OriginPolicyStrict,
+		}
+		t.Cleanup(func() {
+			opsWSProxyConfig = prev
+			qpsWSCache.Stop()
+			cancelQPSWSIdleStop()
+		})
+
+		cfg := &config.Config{Ops: config.OpsConfig{Enabled: true}}
+		h := &OpsHandler{opsService: service.NewOpsService(nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)}
+		r := gin.New()
+		r.GET("/api/v1/admin/ops/ws/qps", h.QPSWSHandler)
+		srv := httptest.NewServer(r)
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/admin/ops/ws/qps"
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		conn, resp, err := coderws.Dial(ctx, wsURL, &coderws.DialOptions{
+			Subprotocols: []string{"sub2api-admin"},
+		})
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
+		require.Error(t, err)
+		require.NotNil(t, resp)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	})
+
+	t.Run("same-origin upgrade negotiates sub2api-admin without echoing jwt token", func(t *testing.T) {
+		cfg := &config.Config{Ops: config.OpsConfig{Enabled: true}}
+		h := &OpsHandler{opsService: service.NewOpsService(nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)}
+		r := gin.New()
+		r.GET("/api/v1/admin/ops/ws/qps", h.QPSWSHandler)
+		srv := httptest.NewServer(r)
+		defer srv.Close()
+		t.Cleanup(func() {
+			qpsWSCache.Stop()
+			cancelQPSWSIdleStop()
+		})
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/admin/ops/ws/qps"
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		hdr := http.Header{}
+		hdr.Set("Origin", srv.URL)
+		conn, resp, err := coderws.Dial(ctx, wsURL, &coderws.DialOptions{
+			HTTPHeader:   hdr,
+			Subprotocols: []string{"sub2api-admin", "jwt.must-not-echo"},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.Equal(t, "sub2api-admin", resp.Header.Get("Sec-WebSocket-Protocol"))
+		require.Equal(t, "sub2api-admin", conn.Subprotocol())
+		require.NoError(t, conn.Close(coderws.StatusNormalClosure, "done"))
+	})
+
+	t.Run("realtime disabled upgrades and closes deterministically with 4001", func(t *testing.T) {
+		cfg := &config.Config{Ops: config.OpsConfig{Enabled: false}}
+		h := &OpsHandler{opsService: service.NewOpsService(nil, nil, cfg, nil, nil, nil, nil, nil, nil, nil, nil)}
+		r := gin.New()
+		r.GET("/api/v1/admin/ops/ws/qps", h.QPSWSHandler)
+		srv := httptest.NewServer(r)
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/admin/ops/ws/qps"
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		hdr := http.Header{}
+		hdr.Set("Origin", srv.URL)
+		conn, _, err := coderws.Dial(ctx, wsURL, &coderws.DialOptions{
+			HTTPHeader:   hdr,
+			Subprotocols: []string{"sub2api-admin"},
+		})
+		require.NoError(t, err)
+		defer func() { _ = conn.CloseNow() }()
+
+		_, _, readErr := conn.Read(ctx)
+		require.Error(t, readErr)
+		require.Equal(t, opsWSCloseRealtimeDisabled, coderws.CloseStatus(readErr))
+	})
+}
+
+func TestOpsWS_HandleQPSWebSocket_PushPingAndGracefulShutdown(t *testing.T) {
+	prevPayload := qpsWSCache.getPayload()
+	qpsWSCache.payload.Store([]byte(`{"type":"qps_update","data":{"qps":12.5}}`))
+	t.Cleanup(func() {
+		if prevPayload != nil {
+			qpsWSCache.payload.Store(prevPayload)
+		} else {
+			qpsWSCache.payload.Store([]byte(nil))
+		}
+	})
+
+	serverCtx, serverCancel := context.WithCancel(context.Background())
+	defer serverCancel()
+	handlerDone := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Errorf("accept failed: %v", err)
+			return
+		}
+		defer func() {
+			_ = conn.CloseNow()
+			close(handlerDone)
+		}()
+		handleQPSWebSocketWithIntervals(serverCtx, conn, 15*time.Millisecond, 25*time.Millisecond, 500*time.Millisecond, time.Second)
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	dialCtx, dialCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer dialCancel()
+
+	var pingReceived atomic.Int32
+	clientConn, _, err := coderws.Dial(dialCtx, wsURL, &coderws.DialOptions{
+		OnPingReceived: func(_ context.Context, _ []byte) bool {
+			pingReceived.Add(1)
+			return true
+		},
+	})
+	require.NoError(t, err)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	// Read a couple of pushed QPS payloads while allowing at least one heartbeat Ping/Pong round-trip.
+	for i := 0; i < 3; i++ {
+		msgType, data, readErr := clientConn.Read(dialCtx)
+		require.NoError(t, readErr)
+		require.Equal(t, coderws.MessageText, msgType)
+		require.Contains(t, string(data), `"qps_update"`)
+	}
+	require.GreaterOrEqual(t, pingReceived.Load(), int32(1), "expected heartbeat ping frame from server")
+
+	// Trigger graceful server shutdown and confirm client receives clean StatusNormalClosure.
+	serverCancel()
+	for {
+		_, _, readErr := clientConn.Read(dialCtx)
+		if readErr != nil {
+			require.Equal(t, coderws.StatusNormalClosure, coderws.CloseStatus(readErr))
+			break
+		}
+	}
+
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleQPSWebSocket did not exit promptly after context cancel")
 	}
 }

@@ -127,3 +127,81 @@ func TestValidateHTTPURL_RejectsControlCharsBackslashAndNonCanonicalIPs(t *testi
 		}
 	}
 }
+
+func TestIsNonCanonicalIPv4Host(t *testing.T) {
+	for _, host := range []string{
+		"127.1",
+		"10.1.2",
+		"2130706433",
+		"0x7f000001",
+		"0xa9fea9fe",
+		"0X7F.0.0.1",
+		"0177.0.0.1",
+		"127.00.00.01",
+		"0b1111111.0.0.1",
+		"0o177.0.0.1",
+		"127.0.0.1.",
+		"8.8.8.8.",
+		" 127.1 ",
+	} {
+		if !IsNonCanonicalIPv4Host(host) {
+			t.Fatalf("expected IsNonCanonicalIPv4Host(%q) == true", host)
+		}
+	}
+	for _, host := range []string{
+		"",
+		"   ",
+		".",
+		"8.8.8.8",
+		"127.0.0.1",
+		"::1",
+		"2606:4700:4700::1111",
+		"example.com",
+		"127.example.com",
+		"1.2.3.4.5",
+		"127..1",
+		"0x",
+	} {
+		if IsNonCanonicalIPv4Host(host) {
+			t.Fatalf("expected IsNonCanonicalIPv4Host(%q) == false", host)
+		}
+	}
+}
+
+func TestNormalizePublicDomain(t *testing.T) {
+	got, err := NormalizePublicDomain("  API.Sub-Site.Example.COM. ")
+	if err != nil || got != "api.sub-site.example.com" {
+		t.Fatalf("unexpected result: (%q, %v)", got, err)
+	}
+	idn, err := NormalizePublicDomain("测试.example.com")
+	if err != nil || idn == "" || idn == "测试.example.com" {
+		t.Fatalf("expected punycode IDN, got (%q, %v)", idn, err)
+	}
+	for _, bad := range []string{
+		"",
+		"localhost",
+		"foo.localhost",
+		"api.internal",
+		"app.local",
+		"*.example.com",
+		"https://sub.example.com",
+		"sub.example.com:443",
+		"sub.example.com/path",
+		"sub.example.com\r\n",
+		"sub\\example.com",
+		"127.0.0.1",
+		"8.8.8.8",
+		"::1",
+		"127.1",
+		"2130706433",
+		"0x7f000001",
+		"0177.0.0.1",
+		"0xa9fea9fe",
+		"-bad.example.com",
+		"bad-.example.com",
+	} {
+		if _, err := NormalizePublicDomain(bad); err == nil {
+			t.Fatalf("expected NormalizePublicDomain(%q) to fail", bad)
+		}
+	}
+}

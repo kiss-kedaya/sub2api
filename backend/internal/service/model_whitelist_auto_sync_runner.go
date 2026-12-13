@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/util/sliceutil"
 	"github.com/google/uuid"
 )
 
@@ -941,21 +941,7 @@ func modelWhitelistBaselineMapping(account *Account) (map[string]string, bool, e
 }
 
 func normalizeModelIDs(input []string) []string {
-	seen := make(map[string]struct{}, len(input))
-	models := make([]string, 0, len(input))
-	for _, model := range input {
-		model = strings.TrimSpace(model)
-		if model == "" {
-			continue
-		}
-		if _, exists := seen[model]; exists {
-			continue
-		}
-		seen[model] = struct{}{}
-		models = append(models, model)
-	}
-	sort.Strings(models)
-	return models
+	return sliceutil.SortedUniqueTrimmedStrings(input)
 }
 
 func effectiveModelWhitelistInterval(interval time.Duration, failures int) time.Duration {

@@ -391,50 +391,11 @@ type okxC2CResponse struct {
 	} `json:"data"`
 }
 
-func containsControlOrBackslash(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if b < 0x20 || b == 0x7f || b == '\\' {
-			return true
-		}
-	}
-	return false
-}
-
-func isNonCanonicalIPv4Host(host string) bool {
-	if host == "" {
-		return false
-	}
-	parts := strings.Split(host, ".")
-	if len(parts) < 1 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		if _, err := strconv.ParseUint(part, 0, 64); err == nil {
-			continue
-		}
-		allDigits := true
-		for i := 0; i < len(part); i++ {
-			if part[i] < '0' || part[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if !allDigits {
-			return false
-		}
-	}
-	return true
-}
-
 // NormalizeURL rejects control characters and backslashes, trims surrounding
 // whitespace (including Unicode spaces), validates the resulting public HTTPS
 // URL, and returns the exact normalized string to store and request.
 func NormalizeURL(raw string) (string, error) {
-	if containsControlOrBackslash(raw) {
+	if urlvalidator.HasControlOrBackslash(raw) {
 		return "", fmt.Errorf("okx c2c price url contains invalid characters")
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -450,7 +411,7 @@ func NormalizeURL(raw string) (string, error) {
 // ValidateURL checks whether raw is a safe public HTTPS URL (or loopback HTTP
 // under SetAllowPrivateForTest) suitable for fetching OKX C2C rates.
 func ValidateURL(raw string) error {
-	if containsControlOrBackslash(raw) {
+	if urlvalidator.HasControlOrBackslash(raw) {
 		return fmt.Errorf("okx c2c price url contains invalid characters")
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -480,7 +441,7 @@ func ValidateURL(raw string) error {
 			if !urlvalidator.IsPublicResolvedIP(ip) {
 				return urlvalidator.ErrOutboundTargetNotAllowed
 			}
-		} else if isNonCanonicalIPv4Host(host) {
+		} else if urlvalidator.IsNonCanonicalIPv4Host(host) {
 			return urlvalidator.ErrOutboundTargetNotAllowed
 		}
 	}

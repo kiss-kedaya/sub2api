@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -255,45 +254,6 @@ type tickerResponse struct {
 	Price  string `json:"price"`
 }
 
-func containsControlOrBackslash(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if b < 0x20 || b == 0x7f || b == '\\' {
-			return true
-		}
-	}
-	return false
-}
-
-func isNonCanonicalIPv4Host(host string) bool {
-	if host == "" {
-		return false
-	}
-	parts := strings.Split(host, ".")
-	if len(parts) < 1 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		if _, err := strconv.ParseUint(part, 0, 64); err == nil {
-			continue
-		}
-		allDigits := true
-		for i := 0; i < len(part); i++ {
-			if part[i] < '0' || part[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if !allDigits {
-			return false
-		}
-	}
-	return true
-}
-
 func (p *Provider) fetch(ctx context.Context, symbol string) (Quote, error) {
 	endpoint, err := p.endpoint(symbol)
 	if err != nil {
@@ -304,7 +264,7 @@ func (p *Provider) fetch(ctx context.Context, symbol string) (Quote, error) {
 		if !allowPrivate {
 			if parsed, parseErr := url.Parse(endpoint); parseErr == nil {
 				host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(parsed.Hostname())), ".")
-				if _, ipErr := netip.ParseAddr(host); ipErr != nil && isNonCanonicalIPv4Host(host) {
+				if _, ipErr := netip.ParseAddr(host); ipErr != nil && urlvalidator.IsNonCanonicalIPv4Host(host) {
 					return Quote{}, urlvalidator.ErrOutboundTargetNotAllowed
 				}
 			}
@@ -364,7 +324,7 @@ func (p *Provider) fetch(ctx context.Context, symbol string) (Quote, error) {
 // otherwise the symbol is added as Binance's symbol query parameter, which is
 // what mirrors of the public endpoint expect.
 func (p *Provider) endpoint(symbol string) (string, error) {
-	if containsControlOrBackslash(p.baseURL) {
+	if urlvalidator.HasControlOrBackslash(p.baseURL) {
 		return "", fmt.Errorf("price url contains invalid characters")
 	}
 	if strings.Contains(p.baseURL, "{symbol}") {
