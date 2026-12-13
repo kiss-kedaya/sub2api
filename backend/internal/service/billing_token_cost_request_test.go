@@ -105,6 +105,88 @@ func TestCalculateTokenCostForRequest_ChannelIntervalsOverrideCatalogLadder(t *t
 	require.False(t, got.LongContextBillingApplied)
 }
 
+// 渠道配置高上下文加价区间（例如 OpenAI >272k 2x/1.5x）时，
+// 超阈值触发实际加价必须同步置位 LongContextBillingApplied；低于阈值、关闭开关、0 倍率或降价区间均不置位。
+func TestCalculateTokenCostForRequest_ChannelIntervalSurchargeSetsLongContextApplied(t *testing.T) {
+	bs, resolver := newTokenCostTestEnv(t, PlatformOpenAI, []ChannelModelPricing{{
+		Platform:       PlatformOpenAI,
+		Models:         []string{"gpt-6.2-astra"},
+		BillingMode:    BillingModeToken,
+		InputPrice:     testPtrFloat64(8e-6),
+		OutputPrice:    testPtrFloat64(40e-6),
+		CacheReadPrice: testPtrFloat64(0.4e-6),
+		Intervals: []PricingInterval{{
+			MinTokens:           272000,
+			InputMultiplier:     testPtrFloat64(2.0),
+			OutputMultiplier:    testPtrFloat64(1.5),
+			CacheReadMultiplier: testPtrFloat64(2.0),
+		}},
+	}}, nil)
+
+	overTokens := UsageTokens{InputTokens: 4042, OutputTokens: 101, CacheReadTokens: 536838}
+	underTokens := UsageTokens{InputTokens: 4042, OutputTokens: 101, CacheReadTokens: 100000}
+
+	enabledGroup := &Group{ID: 100, Platform: PlatformOpenAI, LongContextPricingEnabled: true}
+	enabledGID := enabledGroup.ID
+	enabledResolved := resolver.Resolve(context.Background(), PricingInput{Model: "gpt-6.2-astra", GroupID: &enabledGID, Group: enabledGroup})
+	require.Equal(t, PricingSourceChannel, enabledResolved.Source)
+
+	overCost, err := bs.CalculateTokenCostForRequest(TokenCostRequest{
+		Ctx: context.Background(), Model: "gpt-6.2-astra", Group: enabledGroup, Tokens: overTokens, RateMultiplier: 0.11,
+		Resolver: resolver, Resolved: enabledResolved,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 4042*16e-6, overCost.InputCost, 1e-9)
+	require.InDelta(t, 101*60e-6, overCost.OutputCost, 1e-9)
+	require.InDelta(t, 536838*0.8e-6, overCost.CacheReadCost, 1e-9)
+	require.True(t, overCost.LongContextBillingApplied)
+
+	underCost, err := bs.CalculateTokenCostForRequest(TokenCostRequest{
+		Ctx: context.Background(), Model: "gpt-6.2-astra", Group: enabledGroup, Tokens: underTokens, RateMultiplier: 0.11,
+		Resolver: resolver, Resolved: enabledResolved,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 4042*8e-6, underCost.InputCost, 1e-9)
+	require.False(t, underCost.LongContextBillingApplied)
+
+	zeroMultCost, err := bs.CalculateTokenCostForRequest(TokenCostRequest{
+		Ctx: context.Background(), Model: "gpt-6.2-astra", Group: enabledGroup, Tokens: overTokens, RateMultiplier: 0,
+		Resolver: resolver, Resolved: enabledResolved,
+	})
+	require.NoError(t, err)
+	require.Zero(t, zeroMultCost.ActualCost)
+	require.False(t, zeroMultCost.LongContextBillingApplied)
+
+	disabledGroup := &Group{ID: 100, Platform: PlatformOpenAI, LongContextPricingEnabled: false}
+	disabledGID := disabledGroup.ID
+	disabledResolved := resolver.Resolve(context.Background(), PricingInput{Model: "gpt-6.2-astra", GroupID: &disabledGID, Group: disabledGroup})
+	require.Equal(t, PricingSourceChannel, disabledResolved.Source)
+	disabledCost, err := bs.CalculateTokenCostForRequest(TokenCostRequest{
+		Ctx: context.Background(), Model: "gpt-6.2-astra", Group: disabledGroup, Tokens: overTokens, RateMultiplier: 0.11,
+		Resolver: resolver, Resolved: disabledResolved,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 4042*8e-6, disabledCost.InputCost, 1e-9)
+	require.False(t, disabledCost.LongContextBillingApplied)
+
+	// 渠道高上下文区间为降价折扣时，不误标 LongContextBillingApplied。
+	bsDisc, resolverDisc := newTokenCostTestEnv(t, PlatformOpenAI, []ChannelModelPricing{{
+		Platform:    PlatformOpenAI,
+		Models:      []string{"gpt-6.2-astra"},
+		BillingMode: BillingModeToken,
+		InputPrice:  testPtrFloat64(8e-6),
+		Intervals:   []PricingInterval{{MinTokens: 272000, InputMultiplier: testPtrFloat64(0.5)}},
+	}}, nil)
+	discResolved := resolverDisc.Resolve(context.Background(), PricingInput{Model: "gpt-6.2-astra", GroupID: &enabledGID, Group: enabledGroup})
+	require.Equal(t, PricingSourceChannel, discResolved.Source)
+	discCost, err := bsDisc.CalculateTokenCostForRequest(TokenCostRequest{
+		Ctx: context.Background(), Model: "gpt-6.2-astra", Group: enabledGroup, Tokens: overTokens, RateMultiplier: 1,
+		Resolver: resolverDisc, Resolved: discResolved,
+	})
+	require.NoError(t, err)
+	require.False(t, discCost.LongContextBillingApplied)
+}
+
 // 目录阶梯跟随分组长上下文开关；开启时为整单换档（输入 ×2、输出 ×1.5）。
 func TestCalculateTokenCostForRequest_CatalogLadderFollowsGroupToggle(t *testing.T) {
 	bs, resolver := newTokenCostTestEnv(t, PlatformGemini, nil, geminiLadderCatalogStub(t))
