@@ -43,6 +43,62 @@ func (r *teamRepository) UpsertTeamUsageDaily(ctx context.Context, delta service
 	return nil
 }
 
+const adminTeamSelectColumns = `t.id, t.name, t.description, t.owner_user_id, t.subsite_id, t.status,
+	t.balance::double precision, t.frozen_balance::double precision,
+	t.max_members, t.max_api_keys, t.allow_member_key_creation,
+	t.daily_limit_usd::double precision, t.daily_usage_usd::double precision, t.daily_window_start,
+	t.monthly_limit_usd::double precision, t.monthly_usage_usd::double precision, t.monthly_window_start,
+	t.created_at, t.updated_at, t.deleted_at,
+	COALESCE(u.username, ''), COALESCE(u.email, ''),
+	(SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id AND tm.status = 'active' AND tm.deleted_at IS NULL),
+	(SELECT COUNT(*) FROM api_keys ak WHERE ak.team_id = t.id AND ak.deleted_at IS NULL)`
+
+func scanAdminTeamRow(scanner interface{ Scan(...any) error }) (service.Team, string, string, int64, int64, error) {
+	var (
+		team                        service.Team
+		subsiteID                   sql.NullInt64
+		dailyLimit, monthlyLimit    sql.NullFloat64
+		dailyWin, monthlyWin, delAt sql.NullTime
+		ownerUsername, ownerEmail   string
+		memberCount, apiKeyCount    int64
+	)
+	if err := scanner.Scan(
+		&team.ID, &team.Name, &team.Description, &team.OwnerUserID, &subsiteID, &team.Status,
+		&team.Balance, &team.FrozenBalance, &team.MaxMembers, &team.MaxAPIKeys, &team.AllowMemberKeyCreation,
+		&dailyLimit, &team.DailyUsageUSD, &dailyWin,
+		&monthlyLimit, &team.MonthlyUsageUSD, &monthlyWin,
+		&team.CreatedAt, &team.UpdatedAt, &delAt,
+		&ownerUsername, &ownerEmail, &memberCount, &apiKeyCount,
+	); err != nil {
+		return team, "", "", 0, 0, err
+	}
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		team.SubsiteID = &v
+	}
+	if dailyLimit.Valid {
+		v := dailyLimit.Float64
+		team.DailyLimitUSD = &v
+	}
+	if dailyWin.Valid {
+		tm := dailyWin.Time
+		team.DailyWindowStart = &tm
+	}
+	if monthlyLimit.Valid {
+		v := monthlyLimit.Float64
+		team.MonthlyLimitUSD = &v
+	}
+	if monthlyWin.Valid {
+		tm := monthlyWin.Time
+		team.MonthlyWindowStart = &tm
+	}
+	if delAt.Valid {
+		tm := delAt.Time
+		team.DeletedAt = &tm
+	}
+	return team, ownerUsername, ownerEmail, memberCount, apiKeyCount, nil
+}
+
 func (r *teamRepository) AdminListTeams(ctx context.Context, filters service.TeamAdminListFilters) ([]service.TeamAdminListItem, *pagination.PaginationResult, error) {
 	if r == nil || r.db == nil {
 		return []service.TeamAdminListItem{}, &pagination.PaginationResult{}, nil
@@ -101,15 +157,7 @@ func (r *teamRepository) AdminListTeams(ctx context.Context, filters service.Tea
 
 	limitArg := addArg(pageSize)
 	offsetArg := addArg(offset)
-	query := `SELECT t.id, t.name, t.description, t.owner_user_id, t.subsite_id, t.status,
-	        t.balance::double precision, t.frozen_balance::double precision,
-	        t.max_members, t.max_api_keys, t.allow_member_key_creation,
-	        t.daily_limit_usd::double precision, t.daily_usage_usd::double precision, t.daily_window_start,
-	        t.monthly_limit_usd::double precision, t.monthly_usage_usd::double precision, t.monthly_window_start,
-	        t.created_at, t.updated_at, t.deleted_at,
-	        COALESCE(u.username, ''), COALESCE(u.email, ''),
-	        (SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id AND tm.status = 'active' AND tm.deleted_at IS NULL),
-	        (SELECT COUNT(*) FROM api_keys ak WHERE ak.team_id = t.id AND ak.deleted_at IS NULL)
+	query := `SELECT ` + adminTeamSelectColumns + `
 	   FROM teams t
 	   LEFT JOIN users u ON u.id = t.owner_user_id ` +
 		whereClause +
@@ -123,45 +171,17 @@ func (r *teamRepository) AdminListTeams(ctx context.Context, filters service.Tea
 
 	items := make([]service.TeamAdminListItem, 0, pageSize)
 	for rows.Next() {
-		var item service.TeamAdminListItem
-		var subsiteID sql.NullInt64
-		var dailyLimit, monthlyLimit sql.NullFloat64
-		var dailyWin, monthlyWin, deletedAt sql.NullTime
-		if err := rows.Scan(
-			&item.ID, &item.Name, &item.Description, &item.OwnerUserID, &subsiteID, &item.Status,
-			&item.Balance, &item.FrozenBalance, &item.MaxMembers, &item.MaxAPIKeys, &item.AllowMemberKeyCreation,
-			&dailyLimit, &item.DailyUsageUSD, &dailyWin,
-			&monthlyLimit, &item.MonthlyUsageUSD, &monthlyWin,
-			&item.CreatedAt, &item.UpdatedAt, &deletedAt,
-			&item.OwnerUsername, &item.OwnerEmail, &item.MemberCount, &item.APIKeyCount,
-		); err != nil {
+		team, ownerUsername, ownerEmail, memberCount, apiKeyCount, err := scanAdminTeamRow(rows)
+		if err != nil {
 			return nil, nil, fmt.Errorf("scan admin team row: %w", err)
 		}
-		if subsiteID.Valid {
-			v := subsiteID.Int64
-			item.SubsiteID = &v
-		}
-		if dailyLimit.Valid {
-			v := dailyLimit.Float64
-			item.DailyLimitUSD = &v
-		}
-		if dailyWin.Valid {
-			tm := dailyWin.Time
-			item.DailyWindowStart = &tm
-		}
-		if monthlyLimit.Valid {
-			v := monthlyLimit.Float64
-			item.MonthlyLimitUSD = &v
-		}
-		if monthlyWin.Valid {
-			tm := monthlyWin.Time
-			item.MonthlyWindowStart = &tm
-		}
-		if deletedAt.Valid {
-			tm := deletedAt.Time
-			item.DeletedAt = &tm
-		}
-		items = append(items, item)
+		items = append(items, service.TeamAdminListItem{
+			Team:          team,
+			OwnerUsername: ownerUsername,
+			OwnerEmail:    ownerEmail,
+			MemberCount:   memberCount,
+			APIKeyCount:   apiKeyCount,
+		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("iterate admin teams: %w", err)
@@ -183,156 +203,36 @@ func (r *teamRepository) AdminGetTeamDetail(ctx context.Context, teamID int64) (
 	if r == nil || r.db == nil || teamID <= 0 {
 		return nil, service.ErrTeamNotFound
 	}
-	var team service.Team
-	var subsiteID sql.NullInt64
-	var dailyLimit, monthlyLimit sql.NullFloat64
-	var dailyWin, monthlyWin, deletedAt sql.NullTime
-	var detail service.TeamAdminDetail
-
-	err := r.db.QueryRowContext(ctx,
-		`SELECT t.id, t.name, t.description, t.owner_user_id, t.subsite_id, t.status,
-		        t.balance::double precision, t.frozen_balance::double precision,
-		        t.max_members, t.max_api_keys, t.allow_member_key_creation,
-		        t.daily_limit_usd::double precision, t.daily_usage_usd::double precision, t.daily_window_start,
-		        t.monthly_limit_usd::double precision, t.monthly_usage_usd::double precision, t.monthly_window_start,
-		        t.created_at, t.updated_at, t.deleted_at,
-		        COALESCE(u.username, ''), COALESCE(u.email, ''),
-		        (SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id AND tm.status = 'active' AND tm.deleted_at IS NULL),
-		        (SELECT COUNT(*) FROM api_keys ak WHERE ak.team_id = t.id AND ak.deleted_at IS NULL)
+	team, ownerUsername, ownerEmail, memberCount, apiKeyCount, err := scanAdminTeamRow(r.db.QueryRowContext(ctx,
+		`SELECT `+adminTeamSelectColumns+`
 		   FROM teams t
 		   LEFT JOIN users u ON u.id = t.owner_user_id
 		  WHERE t.id = $1 AND t.deleted_at IS NULL`,
 		teamID,
-	).Scan(
-		&team.ID, &team.Name, &team.Description, &team.OwnerUserID, &subsiteID, &team.Status,
-		&team.Balance, &team.FrozenBalance, &team.MaxMembers, &team.MaxAPIKeys, &team.AllowMemberKeyCreation,
-		&dailyLimit, &team.DailyUsageUSD, &dailyWin,
-		&monthlyLimit, &team.MonthlyUsageUSD, &monthlyWin,
-		&team.CreatedAt, &team.UpdatedAt, &deletedAt,
-		&detail.OwnerUsername, &detail.OwnerEmail, &detail.MemberCount, &detail.APIKeyCount,
-	)
+	))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrTeamNotFound
 		}
 		return nil, fmt.Errorf("get admin team detail: %w", err)
 	}
-	if subsiteID.Valid {
-		v := subsiteID.Int64
-		team.SubsiteID = &v
-	}
-	if dailyLimit.Valid {
-		v := dailyLimit.Float64
-		team.DailyLimitUSD = &v
-	}
-	if dailyWin.Valid {
-		tm := dailyWin.Time
-		team.DailyWindowStart = &tm
-	}
-	if monthlyLimit.Valid {
-		v := monthlyLimit.Float64
-		team.MonthlyLimitUSD = &v
-	}
-	if monthlyWin.Valid {
-		tm := monthlyWin.Time
-		team.MonthlyWindowStart = &tm
-	}
-	if deletedAt.Valid {
-		tm := deletedAt.Time
-		team.DeletedAt = &tm
-	}
 
 	members, err := r.ListMembers(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
-	detail.Team = &team
-	detail.Members = members
-	return &detail, nil
+	return &service.TeamAdminDetail{
+		Team:          &team,
+		OwnerUsername: ownerUsername,
+		OwnerEmail:    ownerEmail,
+		MemberCount:   memberCount,
+		APIKeyCount:   apiKeyCount,
+		Members:       members,
+	}, nil
 }
 
 func (r *teamRepository) AdminUpdateTeamAtomic(ctx context.Context, teamID int64, input service.TeamUpdateInput) (*service.Team, bool, error) {
-	if r == nil || r.db == nil {
-		return nil, false, errors.New("team repository unavailable")
-	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, false, fmt.Errorf("begin admin update team tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	existing, err := scanTeamRow(tx.QueryRowContext(ctx,
-		`SELECT `+teamSelectColumns+` FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-		teamID,
-	))
-	if err != nil {
-		if errors.Is(err, service.ErrTeamNotFound) {
-			return nil, false, service.ErrTeamNotFound
-		}
-		return nil, false, fmt.Errorf("lock team for admin update: %w", err)
-	}
-
-	name := existing.Name
-	if input.Name != nil {
-		name = *input.Name
-	}
-	desc := existing.Description
-	if input.Description != nil {
-		desc = *input.Description
-	}
-	maxMembers := existing.MaxMembers
-	if input.MaxMembers != nil {
-		maxMembers = *input.MaxMembers
-	}
-	maxAPIKeys := existing.MaxAPIKeys
-	if input.MaxAPIKeys != nil {
-		maxAPIKeys = *input.MaxAPIKeys
-	}
-	allowMemberKeys := existing.AllowMemberKeyCreation
-	if input.AllowMemberKeyCreation != nil {
-		allowMemberKeys = *input.AllowMemberKeyCreation
-	}
-	status := existing.Status
-	statusChanged := false
-	if input.Status != nil && *input.Status != existing.Status {
-		status = *input.Status
-		statusChanged = true
-	}
-
-	var dailyLimitArg any
-	if input.DailyLimitUSD != nil {
-		dailyLimitArg = teamTrunc8(*input.DailyLimitUSD).StringFixed(8)
-	}
-
-	var monthlyLimitArg any
-	if input.MonthlyLimitUSD != nil {
-		monthlyLimitArg = teamTrunc8(*input.MonthlyLimitUSD).StringFixed(8)
-	}
-
-	updated, err := scanTeamRow(tx.QueryRowContext(ctx,
-		`UPDATE teams
-		    SET name = $1,
-		        description = $2,
-		        max_members = $3,
-		        max_api_keys = $4,
-		        allow_member_key_creation = $5,
-		        daily_limit_usd = CASE WHEN $10 THEN NULL WHEN $6::numeric IS NOT NULL THEN $6::numeric ELSE daily_limit_usd END,
-		        monthly_limit_usd = CASE WHEN $11 THEN NULL WHEN $7::numeric IS NOT NULL THEN $7::numeric ELSE monthly_limit_usd END,
-		        status = $8,
-		        updated_at = NOW()
-		  WHERE id = $9 AND deleted_at IS NULL
-		  RETURNING `+teamSelectColumns,
-		name, desc, maxMembers, maxAPIKeys, allowMemberKeys,
-		dailyLimitArg, monthlyLimitArg, status, teamID, input.ClearDailyLimit, input.ClearMonthlyLimit,
-	))
-	if err != nil {
-		return nil, false, fmt.Errorf("admin update team row: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, false, fmt.Errorf("commit admin update team: %w", err)
-	}
-	return updated, statusChanged, nil
+	return r.updateTeamAtomicCore(ctx, teamID, input, "admin update team", nil)
 }
 
 func (r *teamRepository) AdminSetTeamStatusAtomic(ctx context.Context, teamID int64, status string) (*service.Team, bool, error) {
@@ -483,66 +383,23 @@ func (r *teamRepository) AdminRemoveMemberAtomic(
 	teamID, targetUserID int64,
 	deactivateHook service.TeamTxHook,
 ) error {
-	if r == nil || r.db == nil {
-		return errors.New("team repository unavailable")
-	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin admin remove member tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var lockedTeamID int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-		teamID,
-	).Scan(&lockedTeamID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return service.ErrTeamNotFound
+	return r.removeMemberAtomicCore(ctx, teamID, targetUserID, deactivateHook, "admin remove member", func(tx *sql.Tx) (int64, error) {
+		var targetID int64
+		var targetRole string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT id, role FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			teamID, targetUserID,
+		).Scan(&targetID, &targetRole); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, service.ErrTeamNotMember
+			}
+			return 0, fmt.Errorf("lock target member for admin remove: %w", err)
 		}
-		return fmt.Errorf("lock team for admin remove member: %w", err)
-	}
-
-	var targetID int64
-	var targetRole string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id, role FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		teamID, targetUserID,
-	).Scan(&targetID, &targetRole); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return service.ErrTeamNotMember
+		if targetRole == service.TeamRoleOwner {
+			return 0, service.ErrTeamOwnerCannotLeave
 		}
-		return fmt.Errorf("lock target member for admin remove: %w", err)
-	}
-	if targetRole == service.TeamRoleOwner {
-		return service.ErrTeamOwnerCannotLeave
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE team_members
-		    SET status = $1,
-		        deleted_at = NOW(),
-		        updated_at = NOW()
-		  WHERE id = $2 AND deleted_at IS NULL`,
-		service.TeamMemberStatusRemoved, targetID,
-	); err != nil {
-		return fmt.Errorf("admin soft remove team member: %w", err)
-	}
-
-	if err := revokePendingInvitationsByInviterTx(ctx, tx, teamID, targetUserID); err != nil {
-		return err
-	}
-
-	if deactivateHook != nil {
-		if err := deactivateHook(ctx, tx); err != nil {
-			return fmt.Errorf("admin remove member hook: %w", err)
-		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit admin remove member: %w", err)
-	}
-	return nil
+		return targetID, nil
+	})
 }
 
 func (r *teamRepository) AdminDissolveTeamAtomic(
@@ -551,147 +408,10 @@ func (r *teamRepository) AdminDissolveTeamAtomic(
 	refID string,
 	txHook service.TeamTxHook,
 ) (*service.TeamDissolveResult, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("team repository unavailable")
-	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin admin dissolve team tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, teamBalanceWithdrawLockKey(teamID)); err != nil {
-		return nil, fmt.Errorf("lock team admin dissolution settlement gate: %w", err)
-	}
-
-	var ownerUserID int64
-	var balRaw, frozenRaw string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT owner_user_id, balance::text, frozen_balance::text
-		   FROM teams
-		  WHERE id = $1 AND deleted_at IS NULL
-		  FOR UPDATE`,
-		teamID,
-	).Scan(&ownerUserID, &balRaw, &frozenRaw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, service.ErrTeamNotFound
-		}
-		return nil, fmt.Errorf("lock team for admin dissolve: %w", err)
-	}
-
-	frozenDec := teamTrunc8(teamParseDecimal(frozenRaw))
-	if !frozenDec.IsZero() {
-		return nil, service.ErrTeamFrozenBalanceNonZero
-	}
-	if err := ensureNoUnsettledTeamBillingTx(ctx, tx, teamID); err != nil {
-		return nil, err
-	}
-
-	balDec := teamTrunc8(teamParseDecimal(balRaw))
-	if balDec.IsNegative() {
-		return nil, service.ErrTeamNegativeBalance
-	}
-	var ownerBalFloat, refundedFloat float64
-
-	if balDec.IsPositive() {
-		var lockedUID int64
-		if err := tx.QueryRowContext(ctx,
-			`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-			ownerUserID,
-		).Scan(&lockedUID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, service.ErrUserNotFound
-			}
-			return nil, fmt.Errorf("lock owner user for admin dissolve refund: %w", err)
-		}
-
-		var newOwnerBalRaw string
-		if err := tx.QueryRowContext(ctx,
-			`UPDATE users
-			    SET balance = balance + $1,
-			        updated_at = NOW()
-			  WHERE id = $2 AND deleted_at IS NULL
-			  RETURNING balance::text`,
-			balDec.StringFixed(8), ownerUserID,
-		).Scan(&newOwnerBalRaw); err != nil {
-			return nil, fmt.Errorf("refund team balance to owner on admin dissolve: %w", err)
-		}
-		ownerBalFloat, _ = teamTrunc8(teamParseDecimal(newOwnerBalRaw)).Float64()
-		refundedFloat, _ = balDec.Float64()
-
-		negAmt := balDec.Neg().StringFixed(8)
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO team_wallet_ledger (
-				team_id, actor_user_id, action, amount, team_balance_after, user_balance_after, ref_id, note
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			teamID, ownerUserID, service.TeamWalletActionWithdraw,
-			negAmt, "0.00000000", teamTrunc8(teamParseDecimal(newOwnerBalRaw)).StringFixed(8),
-			refID, "admin team dissolved refund",
-		); err != nil {
-			return nil, fmt.Errorf("insert admin dissolve refund ledger: %w", err)
-		}
-	} else {
-		var curOwnerBalRaw string
-		if err := tx.QueryRowContext(ctx,
-			`SELECT balance::text FROM users WHERE id = $1 AND deleted_at IS NULL`,
-			ownerUserID,
-		).Scan(&curOwnerBalRaw); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, service.ErrUserNotFound
-			}
-			return nil, fmt.Errorf("load owner balance for admin dissolve: %w", err)
-		}
-		ownerBalFloat, _ = teamTrunc8(teamParseDecimal(curOwnerBalRaw)).Float64()
-	}
-
-	if txHook != nil {
-		if err := txHook(ctx, tx); err != nil {
-			return nil, fmt.Errorf("admin dissolve tx hook: %w", err)
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE teams
-		    SET status = $1,
-		        balance = 0,
-		        deleted_at = NOW(),
-		        updated_at = NOW()
-		  WHERE id = $2 AND deleted_at IS NULL`,
-		service.TeamStatusDisabled, teamID,
-	); err != nil {
-		return nil, fmt.Errorf("admin soft delete team: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE team_members
-		    SET status = $1,
-		        deleted_at = NOW(),
-		        updated_at = NOW()
-		  WHERE team_id = $2 AND deleted_at IS NULL`,
-		service.TeamMemberStatusRemoved, teamID,
-	); err != nil {
-		return nil, fmt.Errorf("admin remove team members on dissolve: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE team_invitations
-		    SET status = $1,
-		        updated_at = NOW()
-		  WHERE team_id = $2 AND status = $3`,
-		service.TeamInviteStatusRevoked, teamID, service.TeamInviteStatusPending,
-	); err != nil {
-		return nil, fmt.Errorf("admin revoke invitations on dissolve: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit admin dissolve team: %w", err)
-	}
-	return &service.TeamDissolveResult{
-		TeamID:         teamID,
-		OwnerUserID:    ownerUserID,
-		RefundedAmount: refundedFloat,
-		OwnerBalance:   ownerBalFloat,
-	}, nil
+	return r.dissolveTeamAtomicCore(ctx, teamID, refID, txHook, teamDissolveOptions{
+		ledgerNote: "admin team dissolved refund",
+		opLabel:    "admin dissolve team",
+	})
 }
 
 func (r *teamRepository) ListUserTeamMemberships(ctx context.Context, userID int64) ([]service.UserTeamMembershipItem, error) {

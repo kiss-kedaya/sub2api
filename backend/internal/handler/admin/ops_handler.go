@@ -17,22 +17,101 @@ type OpsHandler struct {
 	opsService *service.OpsService
 }
 
-// GetErrorLogByID returns ops error log detail.
-// GET /api/v1/admin/ops/errors/:id
-func (h *OpsHandler) GetErrorLogByID(c *gin.Context) {
+func (h *OpsHandler) requireOpsMonitoring(c *gin.Context) bool {
 	if h.opsService == nil {
 		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
-		return
+		return false
 	}
 	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
 		response.ErrorFrom(c, err)
+		return false
+	}
+	return true
+}
+
+func parseOpsPositiveInt64PathID(c *gin.Context, param, invalidMsg string) (int64, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(c.Param(param)), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, invalidMsg)
+		return 0, false
+	}
+	return id, true
+}
+
+func parseOpsPositiveInt64Query(c *gin.Context, name string) (*int64, bool) {
+	v := strings.TrimSpace(c.Query(name))
+	if v == "" {
+		return nil, true
+	}
+	id, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid "+name)
+		return nil, false
+	}
+	return &id, true
+}
+
+func parseOpsNonNegativeIntQuery(c *gin.Context, name string) (*int, bool) {
+	v := strings.TrimSpace(c.Query(name))
+	if v == "" {
+		return nil, true
+	}
+	parsed, err := strconv.Atoi(v)
+	if err != nil || parsed < 0 {
+		response.BadRequest(c, "Invalid "+name)
+		return nil, false
+	}
+	return &parsed, true
+}
+
+func parseOpsResolvedQuery(c *gin.Context) (*bool, bool) {
+	v := strings.TrimSpace(c.Query("resolved"))
+	if v == "" {
+		return nil, true
+	}
+	switch strings.ToLower(v) {
+	case "1", "true", "yes":
+		b := true
+		return &b, true
+	case "0", "false", "no":
+		b := false
+		return &b, true
+	default:
+		response.BadRequest(c, "Invalid resolved")
+		return nil, false
+	}
+}
+
+func parseOpsStatusCodesQuery(c *gin.Context) ([]int, bool) {
+	statusCodesStr := strings.TrimSpace(c.Query("status_codes"))
+	if statusCodesStr == "" {
+		return nil, true
+	}
+	parts := strings.Split(statusCodesStr, ",")
+	out := make([]int, 0, len(parts))
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			response.BadRequest(c, "Invalid status_codes")
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
+}
+
+// GetErrorLogByID returns ops error log detail.
+// GET /api/v1/admin/ops/errors/:id
+func (h *OpsHandler) GetErrorLogByID(c *gin.Context) {
+	if !h.requireOpsMonitoring(c) {
 		return
 	}
-
-	idStr := strings.TrimSpace(c.Param("id"))
-	id, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil || id <= 0 {
-		response.BadRequest(c, "Invalid error id")
+	id, ok := parseOpsPositiveInt64PathID(c, "id", "Invalid error id")
+	if !ok {
 		return
 	}
 
@@ -72,7 +151,6 @@ func NewOpsHandler(opsService *service.OpsService) *OpsHandler {
 	return &OpsHandler{opsService: opsService}
 }
 
-// GetErrorLogs lists ops error logs.
 // applyOpsErrorSortParams reads sort_by/sort_order query params into the filter.
 // Column whitelist and order normalization live in the repository; unknown
 // values degrade to the default (created_at DESC), mirroring the usage list.
@@ -80,14 +158,14 @@ func applyOpsErrorSortParams(c *gin.Context, filter *service.OpsErrorLogFilter) 
 	filter.SetSort(c.Query("sort_by"), c.Query("sort_order"))
 }
 
-// GET /api/v1/admin/ops/errors
-func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
-	if h.opsService == nil {
-		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
-		return
-	}
-	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
+type opsErrorListOptions struct {
+	includeRequestFields bool
+	includeUserAndKeyIDs bool
+	upstreamOnly         bool
+}
+
+func (h *OpsHandler) listOpsErrorLogs(c *gin.Context, opts opsErrorListOptions) {
+	if !h.requireOpsMonitoring(c) {
 		return
 	}
 
@@ -104,105 +182,85 @@ func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
 	}
 
 	filter := &service.OpsErrorLogFilter{Page: page, PageSize: pageSize}
-
 	if !startTime.IsZero() {
 		filter.StartTime = &startTime
 	}
 	if !endTime.IsZero() {
 		filter.EndTime = &endTime
 	}
+
 	filter.View = parseOpsViewParam(c)
-	filter.Phase = strings.TrimSpace(c.Query("phase"))
-	filter.Owner = strings.TrimSpace(c.Query("error_owner"))
 	filter.Source = strings.TrimSpace(c.Query("error_source"))
 	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
 	filter.ClientRequestID = strings.TrimSpace(c.Query("client_request_id"))
 	filter.UpstreamRequestID = strings.TrimSpace(c.Query("upstream_request_id"))
 	filter.Query = strings.TrimSpace(c.Query("q"))
-	filter.UserQuery = strings.TrimSpace(c.Query("user_query"))
-	// Model 过滤：admin 走精确匹配（ModelFuzzy 默认 false，保持管理端语义）。
-	// buildOpsErrorLogsWhere 以 COALESCE(requested_model, model) 比对。
-	filter.Model = strings.TrimSpace(c.Query("model"))
 
-	// 请求错误语义:client-visible status>=400 守卫恒生效（未设
-	// IncludeRecoveredUpstream 时 phase=upstream 不再绕过守卫），故
-	// phase=upstream 作为普通过滤条件保留——此前这里清空该值，导致
-	// 错误类型下拉选「上游」等于不过滤。
+	if opts.upstreamOnly {
+		filter.ErrorPhasesAny = []string{"upstream", "account_auth"}
+		// Provider-health list includes recovered inference and credential rows.
+		filter.IncludeRecoveredUpstream = true
+		filter.Owner = "provider"
+	} else if opts.includeRequestFields {
+		filter.Phase = strings.TrimSpace(c.Query("phase"))
+		filter.Owner = strings.TrimSpace(c.Query("error_owner"))
+		filter.UserQuery = strings.TrimSpace(c.Query("user_query"))
+		// Model 过滤：admin 走精确匹配（ModelFuzzy 默认 false，保持管理端语义）。
+		// buildOpsErrorLogsWhere 以 COALESCE(requested_model, model) 比对。
+		filter.Model = strings.TrimSpace(c.Query("model"))
 
-	// 分类(用户侧粗分类码)→ phase/type ANY 条件,与用户端 /usage/errors 同一映射;
-	// 未知分类返回空切片 = 不过滤。与 phase 参数可同时设置(AND 语义)。
-	if cat := strings.TrimSpace(c.Query("category")); cat != "" {
-		phases, types := service.CategoryToFilter(cat)
-		filter.ErrorPhasesAny = phases
-		filter.ErrorTypesAny = types
+		// 请求错误语义:client-visible status>=400 守卫恒生效（未设
+		// IncludeRecoveredUpstream 时 phase=upstream 不再绕过守卫），故
+		// phase=upstream 作为普通过滤条件保留。
+		// 分类(用户侧粗分类码)→ phase/type ANY 条件,与用户端 /usage/errors 同一映射;
+		// 未知分类返回空切片 = 不过滤。与 phase 参数可同时设置(AND 语义)。
+		if cat := strings.TrimSpace(c.Query("category")); cat != "" {
+			phases, types := service.CategoryToFilter(cat)
+			filter.ErrorPhasesAny = phases
+			filter.ErrorTypesAny = types
+		}
 	}
 
 	if platform := strings.TrimSpace(c.Query("platform")); platform != "" {
 		filter.Platform = platform
 	}
-	if v := strings.TrimSpace(c.Query("group_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid group_id")
-			return
-		}
-		filter.GroupID = &id
+	groupID, ok := parseOpsPositiveInt64Query(c, "group_id")
+	if !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("account_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid account_id")
+	filter.GroupID = groupID
+
+	accountID, ok := parseOpsPositiveInt64Query(c, "account_id")
+	if !ok {
+		return
+	}
+	filter.AccountID = accountID
+
+	if opts.includeUserAndKeyIDs {
+		userID, ok := parseOpsPositiveInt64Query(c, "user_id")
+		if !ok {
 			return
 		}
-		filter.AccountID = &id
+		filter.UserID = userID
+
+		apiKeyID, ok := parseOpsPositiveInt64Query(c, "api_key_id")
+		if !ok {
+			return
+		}
+		filter.APIKeyID = apiKeyID
 	}
 
-	if v := strings.TrimSpace(c.Query("user_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid user_id")
-			return
-		}
-		filter.UserID = &id
+	resolved, ok := parseOpsResolvedQuery(c)
+	if !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("api_key_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid api_key_id")
-			return
-		}
-		filter.APIKeyID = &id
+	filter.Resolved = resolved
+
+	statusCodes, ok := parseOpsStatusCodesQuery(c)
+	if !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("resolved")); v != "" {
-		switch strings.ToLower(v) {
-		case "1", "true", "yes":
-			b := true
-			filter.Resolved = &b
-		case "0", "false", "no":
-			b := false
-			filter.Resolved = &b
-		default:
-			response.BadRequest(c, "Invalid resolved")
-			return
-		}
-	}
-	if statusCodesStr := strings.TrimSpace(c.Query("status_codes")); statusCodesStr != "" {
-		parts := strings.Split(statusCodesStr, ",")
-		out := make([]int, 0, len(parts))
-		for _, part := range parts {
-			p := strings.TrimSpace(part)
-			if p == "" {
-				continue
-			}
-			n, err := strconv.Atoi(p)
-			if err != nil || n < 0 {
-				response.BadRequest(c, "Invalid status_codes")
-				return
-			}
-			out = append(out, n)
-		}
-		filter.StatusCodes = out
-	}
+	filter.StatusCodes = statusCodes
 
 	applyOpsErrorSortParams(c, filter)
 
@@ -214,120 +272,21 @@ func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
 	response.Paginated(c, result.Errors, int64(result.Total), result.Page, result.PageSize)
 }
 
+// GetErrorLogs lists ops error logs.
+// GET /api/v1/admin/ops/errors
+func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
+	h.listOpsErrorLogs(c, opsErrorListOptions{
+		includeRequestFields: true,
+		includeUserAndKeyIDs: true,
+	})
+}
+
 // ListRequestErrors lists client-visible request errors.
 // GET /api/v1/admin/ops/request-errors
 func (h *OpsHandler) ListRequestErrors(c *gin.Context) {
-	if h.opsService == nil {
-		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
-		return
-	}
-	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	page, pageSize := response.ParsePagination(c)
-	if pageSize > 500 {
-		pageSize = 500
-	}
-	startTime, endTime, err := parseOpsTimeRange(c, "1h")
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
-	}
-
-	filter := &service.OpsErrorLogFilter{Page: page, PageSize: pageSize}
-	if !startTime.IsZero() {
-		filter.StartTime = &startTime
-	}
-	if !endTime.IsZero() {
-		filter.EndTime = &endTime
-	}
-	filter.View = parseOpsViewParam(c)
-	filter.Phase = strings.TrimSpace(c.Query("phase"))
-	filter.Owner = strings.TrimSpace(c.Query("error_owner"))
-	filter.Source = strings.TrimSpace(c.Query("error_source"))
-	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
-	filter.ClientRequestID = strings.TrimSpace(c.Query("client_request_id"))
-	filter.UpstreamRequestID = strings.TrimSpace(c.Query("upstream_request_id"))
-	filter.Query = strings.TrimSpace(c.Query("q"))
-	filter.UserQuery = strings.TrimSpace(c.Query("user_query"))
-	// Model 过滤：admin 走精确匹配（ModelFuzzy 默认 false，保持管理端语义）。
-	// buildOpsErrorLogsWhere 以 COALESCE(requested_model, model) 比对。
-	filter.Model = strings.TrimSpace(c.Query("model"))
-
-	// 请求错误语义:client-visible status>=400 守卫恒生效（未设
-	// IncludeRecoveredUpstream 时 phase=upstream 不再绕过守卫），故
-	// phase=upstream 作为普通过滤条件保留——此前这里清空该值，导致
-	// 错误类型下拉选「上游」等于不过滤。
-
-	// 分类(用户侧粗分类码)→ phase/type ANY 条件,与用户端 /usage/errors 同一映射;
-	// 未知分类返回空切片 = 不过滤。与 phase 参数可同时设置(AND 语义)。
-	if cat := strings.TrimSpace(c.Query("category")); cat != "" {
-		phases, types := service.CategoryToFilter(cat)
-		filter.ErrorPhasesAny = phases
-		filter.ErrorTypesAny = types
-	}
-
-	if platform := strings.TrimSpace(c.Query("platform")); platform != "" {
-		filter.Platform = platform
-	}
-	if v := strings.TrimSpace(c.Query("group_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid group_id")
-			return
-		}
-		filter.GroupID = &id
-	}
-	if v := strings.TrimSpace(c.Query("account_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid account_id")
-			return
-		}
-		filter.AccountID = &id
-	}
-
-	if v := strings.TrimSpace(c.Query("resolved")); v != "" {
-		switch strings.ToLower(v) {
-		case "1", "true", "yes":
-			b := true
-			filter.Resolved = &b
-		case "0", "false", "no":
-			b := false
-			filter.Resolved = &b
-		default:
-			response.BadRequest(c, "Invalid resolved")
-			return
-		}
-	}
-	if statusCodesStr := strings.TrimSpace(c.Query("status_codes")); statusCodesStr != "" {
-		parts := strings.Split(statusCodesStr, ",")
-		out := make([]int, 0, len(parts))
-		for _, part := range parts {
-			p := strings.TrimSpace(part)
-			if p == "" {
-				continue
-			}
-			n, err := strconv.Atoi(p)
-			if err != nil || n < 0 {
-				response.BadRequest(c, "Invalid status_codes")
-				return
-			}
-			out = append(out, n)
-		}
-		filter.StatusCodes = out
-	}
-
-	applyOpsErrorSortParams(c, filter)
-
-	result, err := h.opsService.GetErrorLogs(c.Request.Context(), filter)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	response.Paginated(c, result.Errors, int64(result.Total), result.Page, result.PageSize)
+	h.listOpsErrorLogs(c, opsErrorListOptions{
+		includeRequestFields: true,
+	})
 }
 
 // GetRequestError returns request error detail.
@@ -340,19 +299,11 @@ func (h *OpsHandler) GetRequestError(c *gin.Context) {
 // ListRequestErrorUpstreamErrors lists upstream error logs correlated to a request error.
 // GET /api/v1/admin/ops/request-errors/:id/upstream-errors
 func (h *OpsHandler) ListRequestErrorUpstreamErrors(c *gin.Context) {
-	if h.opsService == nil {
-		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
+	if !h.requireOpsMonitoring(c) {
 		return
 	}
-	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	idStr := strings.TrimSpace(c.Param("id"))
-	id, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil || id <= 0 {
-		response.BadRequest(c, "Invalid error id")
+	id, ok := parseOpsPositiveInt64PathID(c, "id", "Invalid error id")
+	if !ok {
 		return
 	}
 
@@ -448,103 +399,9 @@ func (h *OpsHandler) ResolveRequestError(c *gin.Context) {
 // ListUpstreamErrors lists independent upstream errors.
 // GET /api/v1/admin/ops/upstream-errors
 func (h *OpsHandler) ListUpstreamErrors(c *gin.Context) {
-	if h.opsService == nil {
-		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
-		return
-	}
-	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-
-	page, pageSize := response.ParsePagination(c)
-	if pageSize > 500 {
-		pageSize = 500
-	}
-	startTime, endTime, err := parseOpsTimeRange(c, "1h")
-	if err != nil {
-		response.BadRequest(c, err.Error())
-		return
-	}
-
-	filter := &service.OpsErrorLogFilter{Page: page, PageSize: pageSize}
-	if !startTime.IsZero() {
-		filter.StartTime = &startTime
-	}
-	if !endTime.IsZero() {
-		filter.EndTime = &endTime
-	}
-
-	filter.View = parseOpsViewParam(c)
-	filter.ErrorPhasesAny = []string{"upstream", "account_auth"}
-	// Provider-health list includes recovered inference and credential rows.
-	filter.IncludeRecoveredUpstream = true
-	filter.Owner = "provider"
-	filter.Source = strings.TrimSpace(c.Query("error_source"))
-	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
-	filter.ClientRequestID = strings.TrimSpace(c.Query("client_request_id"))
-	filter.UpstreamRequestID = strings.TrimSpace(c.Query("upstream_request_id"))
-	filter.Query = strings.TrimSpace(c.Query("q"))
-
-	if platform := strings.TrimSpace(c.Query("platform")); platform != "" {
-		filter.Platform = platform
-	}
-	if v := strings.TrimSpace(c.Query("group_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid group_id")
-			return
-		}
-		filter.GroupID = &id
-	}
-	if v := strings.TrimSpace(c.Query("account_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid account_id")
-			return
-		}
-		filter.AccountID = &id
-	}
-
-	if v := strings.TrimSpace(c.Query("resolved")); v != "" {
-		switch strings.ToLower(v) {
-		case "1", "true", "yes":
-			b := true
-			filter.Resolved = &b
-		case "0", "false", "no":
-			b := false
-			filter.Resolved = &b
-		default:
-			response.BadRequest(c, "Invalid resolved")
-			return
-		}
-	}
-	if statusCodesStr := strings.TrimSpace(c.Query("status_codes")); statusCodesStr != "" {
-		parts := strings.Split(statusCodesStr, ",")
-		out := make([]int, 0, len(parts))
-		for _, part := range parts {
-			p := strings.TrimSpace(part)
-			if p == "" {
-				continue
-			}
-			n, err := strconv.Atoi(p)
-			if err != nil || n < 0 {
-				response.BadRequest(c, "Invalid status_codes")
-				return
-			}
-			out = append(out, n)
-		}
-		filter.StatusCodes = out
-	}
-
-	applyOpsErrorSortParams(c, filter)
-
-	result, err := h.opsService.GetErrorLogs(c.Request.Context(), filter)
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	response.Paginated(c, result.Errors, int64(result.Total), result.Page, result.PageSize)
+	h.listOpsErrorLogs(c, opsErrorListOptions{
+		upstreamOnly: true,
+	})
 }
 
 // GetUpstreamError returns upstream error detail.
@@ -564,12 +421,7 @@ func (h *OpsHandler) ResolveUpstreamError(c *gin.Context) {
 // ListRequestDetails returns a request-level list (success + error) for drill-down.
 // GET /api/v1/admin/ops/requests
 func (h *OpsHandler) ListRequestDetails(c *gin.Context) {
-	if h.opsService == nil {
-		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
-		return
-	}
-	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
+	if !h.requireOpsMonitoring(c) {
 		return
 	}
 
@@ -589,63 +441,32 @@ func (h *OpsHandler) ListRequestDetails(c *gin.Context) {
 		PageSize:  pageSize,
 		StartTime: &startTime,
 		EndTime:   &endTime,
+		Kind:      strings.TrimSpace(c.Query("kind")),
+		Platform:  strings.TrimSpace(c.Query("platform")),
+		Model:     strings.TrimSpace(c.Query("model")),
+		RequestID: strings.TrimSpace(c.Query("request_id")),
+		Query:     strings.TrimSpace(c.Query("q")),
+		Sort:      strings.TrimSpace(c.Query("sort")),
 	}
 
-	filter.Kind = strings.TrimSpace(c.Query("kind"))
-	filter.Platform = strings.TrimSpace(c.Query("platform"))
-	filter.Model = strings.TrimSpace(c.Query("model"))
-	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
-	filter.Query = strings.TrimSpace(c.Query("q"))
-	filter.Sort = strings.TrimSpace(c.Query("sort"))
-
-	if v := strings.TrimSpace(c.Query("user_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid user_id")
-			return
-		}
-		filter.UserID = &id
+	var ok bool
+	if filter.UserID, ok = parseOpsPositiveInt64Query(c, "user_id"); !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("api_key_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid api_key_id")
-			return
-		}
-		filter.APIKeyID = &id
+	if filter.APIKeyID, ok = parseOpsPositiveInt64Query(c, "api_key_id"); !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("account_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid account_id")
-			return
-		}
-		filter.AccountID = &id
+	if filter.AccountID, ok = parseOpsPositiveInt64Query(c, "account_id"); !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("group_id")); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			response.BadRequest(c, "Invalid group_id")
-			return
-		}
-		filter.GroupID = &id
+	if filter.GroupID, ok = parseOpsPositiveInt64Query(c, "group_id"); !ok {
+		return
 	}
-
-	if v := strings.TrimSpace(c.Query("min_duration_ms")); v != "" {
-		parsed, err := strconv.Atoi(v)
-		if err != nil || parsed < 0 {
-			response.BadRequest(c, "Invalid min_duration_ms")
-			return
-		}
-		filter.MinDurationMs = &parsed
+	if filter.MinDurationMs, ok = parseOpsNonNegativeIntQuery(c, "min_duration_ms"); !ok {
+		return
 	}
-	if v := strings.TrimSpace(c.Query("max_duration_ms")); v != "" {
-		parsed, err := strconv.Atoi(v)
-		if err != nil || parsed < 0 {
-			response.BadRequest(c, "Invalid max_duration_ms")
-			return
-		}
-		filter.MaxDurationMs = &parsed
+	if filter.MaxDurationMs, ok = parseOpsNonNegativeIntQuery(c, "max_duration_ms"); !ok {
+		return
 	}
 
 	out, err := h.opsService.ListRequestDetails(c.Request.Context(), filter)
@@ -669,12 +490,7 @@ type opsResolveRequest struct {
 // UpdateErrorResolution allows manual resolve/unresolve.
 // PUT /api/v1/admin/ops/errors/:id/resolve
 func (h *OpsHandler) UpdateErrorResolution(c *gin.Context) {
-	if h.opsService == nil {
-		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
-		return
-	}
-	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
-		response.ErrorFrom(c, err)
+	if !h.requireOpsMonitoring(c) {
 		return
 	}
 
@@ -684,10 +500,8 @@ func (h *OpsHandler) UpdateErrorResolution(c *gin.Context) {
 		return
 	}
 
-	idStr := strings.TrimSpace(c.Param("id"))
-	id, err := strconv.ParseInt(idStr, 10, 64)
-	if err != nil || id <= 0 {
-		response.BadRequest(c, "Invalid error id")
+	id, ok := parseOpsPositiveInt64PathID(c, "id", "Invalid error id")
+	if !ok {
 		return
 	}
 

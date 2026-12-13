@@ -287,8 +287,145 @@ func (r *usageLogRepository) getUserSpendingRankingRaw(ctx context.Context, star
 	}, nil
 }
 
+func usageStatsCacheTimeKeys(apiKeyID int64, start, end time.Time) (string, string) {
+	if apiKeyID == 0 {
+		bucket := usageStatsCacheTimeBucket(start, end)
+		return formatUsageStatsCacheTime(start, bucket), formatUsageStatsCacheTime(end, bucket)
+	}
+	return start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339)
+}
+
+func (r *usageLogRepository) queryTrendDataPoints(ctx context.Context, query string, args ...any) (results []TrendDataPoint, err error) {
+	rows, err := r.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		// 保持主错误优先；仅在无错误时回传 Close 失败。
+		// 同时清空返回值，避免误用不完整结果。
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+			results = nil
+		}
+	}()
+	results, err = scanTrendRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+type usageTeamQueryFilterParams struct {
+	tableAlias            string // "" or "ul"
+	resolveSubsiteStrict  bool   // true = resolveSubsiteUsageUserIDsForRollupEdge, false = resolveSubsiteUsageUserIDs
+	userSubsiteID         int64
+	teamID                *int64
+	personalOnly          bool
+	userID                int64
+	apiKeyID              int64
+	accountID             int64
+	groupID               int64
+	model                 string
+	modelSource           string
+	explicitModelExpr     string // if non-empty, use "AND <expr> = $N" instead of appendUsageLogModelQueryFilter
+	requestType           *int16
+	stream                *bool
+	billingType           *int8
+	billingMode           string
+	upstreamModelMismatch *bool
+	nativeCompactionV2    *bool
+}
+
+func (r *usageLogRepository) appendUsageLogTeamFilterConditions(
+	ctx context.Context,
+	query string,
+	args []any,
+	p usageTeamQueryFilterParams,
+) (string, []any, bool, error) {
+	col := func(name string) string {
+		if p.tableAlias == "" {
+			return name
+		}
+		return p.tableAlias + "." + name
+	}
+
+	if p.userSubsiteID > 0 {
+		var (
+			subsiteUserIDs []int64
+			hasBoundAt     bool
+		)
+		if p.userID == 0 {
+			if p.resolveSubsiteStrict {
+				ids, isEmpty, useList, boundAt, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, p.userSubsiteID)
+				if subsiteErr != nil {
+					return "", nil, false, subsiteErr
+				}
+				if useList {
+					if isEmpty {
+						return "", nil, true, nil
+					}
+					subsiteUserIDs = ids
+					hasBoundAt = boundAt
+				}
+			} else if ids, isEmpty, useList, boundAt := r.resolveSubsiteUsageUserIDs(ctx, p.userSubsiteID); useList {
+				if isEmpty {
+					return "", nil, true, nil
+				}
+				subsiteUserIDs = ids
+				hasBoundAt = boundAt
+			}
+		}
+		var subConds []string
+		subConds, args = appendSubsiteUsageUserCondition(nil, args, p.tableAlias, p.userSubsiteID, p.userID, subsiteUserIDs, hasBoundAt)
+		for _, cond := range subConds {
+			query += " AND " + cond
+		}
+	}
+	if p.teamID != nil && *p.teamID > 0 {
+		query += fmt.Sprintf(" AND %s = $%d", col("team_id"), len(args)+1)
+		args = append(args, *p.teamID)
+	} else if p.personalOnly {
+		query += fmt.Sprintf(" AND %s IS NULL", col("team_id"))
+	}
+	if p.userID > 0 {
+		query += fmt.Sprintf(" AND %s = $%d", col("user_id"), len(args)+1)
+		args = append(args, p.userID)
+	}
+	if p.apiKeyID > 0 {
+		query += fmt.Sprintf(" AND %s = $%d", col("api_key_id"), len(args)+1)
+		args = append(args, p.apiKeyID)
+	}
+	if p.accountID > 0 {
+		query += fmt.Sprintf(" AND %s = $%d", col("account_id"), len(args)+1)
+		args = append(args, p.accountID)
+	}
+	if p.groupID > 0 {
+		query += fmt.Sprintf(" AND %s = $%d", col("group_id"), len(args)+1)
+		args = append(args, p.groupID)
+	}
+	if p.explicitModelExpr != "" {
+		if strings.TrimSpace(p.model) != "" {
+			query += fmt.Sprintf(" AND %s = $%d", p.explicitModelExpr, len(args)+1)
+			args = append(args, p.model)
+		}
+	} else {
+		query, args = appendUsageLogModelQueryFilter(query, args, p.model, p.modelSource)
+	}
+	query, args = appendRequestTypeOrStreamQueryFilter(query, args, p.requestType, p.stream)
+	query, args = appendNativeCompactionV2QueryFilter(query, args, p.nativeCompactionV2, p.tableAlias)
+	if p.billingType != nil {
+		query += fmt.Sprintf(" AND %s = $%d", col("billing_type"), len(args)+1)
+		args = append(args, int16(*p.billingType))
+	}
+	query, args = appendUsageLogBillingModeQueryFilter(query, args, p.billingMode, p.tableAlias)
+	if p.upstreamModelMismatch != nil {
+		query += " AND " + upstreamModelMismatchCondition(col("upstream_model_mismatch"), *p.upstreamModelMismatch)
+	}
+	return query, args, false, nil
+}
+
 // GetUserUsageTrendByUserID 获取指定用户的使用趋势
-func (r *usageLogRepository) GetUserUsageTrendByUserID(ctx context.Context, userID int64, startTime, endTime time.Time, granularity string) (results []TrendDataPoint, err error) {
+func (r *usageLogRepository) GetUserUsageTrendByUserID(ctx context.Context, userID int64, startTime, endTime time.Time, granularity string) ([]TrendDataPoint, error) {
 	if r.rollupReadEnabled.Load() {
 		if trend, covered, rollupErr := r.GetUsageTrendWithRollups(ctx, startTime, endTime, granularity, UsageLogFilters{UserID: userID}); rollupErr == nil && covered {
 			return trend, nil
@@ -313,24 +450,7 @@ func (r *usageLogRepository) GetUserUsageTrendByUserID(ctx context.Context, user
 		ORDER BY date ASC
 	`, dateFormat)
 
-	rows, err := r.sql.QueryContext(ctx, query, userID, startTime, endTime)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		// 保持主错误优先；仅在无错误时回传 Close 失败。
-		// 同时清空返回值，避免误用不完整结果。
-		if closeErr := rows.Close(); closeErr != nil && err == nil {
-			err = closeErr
-			results = nil
-		}
-	}()
-
-	results, err = scanTrendRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return r.queryTrendDataPoints(ctx, query, userID, startTime, endTime)
 }
 
 // GetUserModelStats 获取指定用户的模型统计
@@ -351,13 +471,7 @@ func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, start
 
 func (r *usageLogRepository) getUsageTrendWithFiltersSplitMode(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, parallel bool) (results []TrendDataPoint, err error) {
 	trend := func(taskCtx context.Context, start, end time.Time, ttl time.Duration) ([]TrendDataPoint, error) {
-		startKey := start.UTC().Format(time.RFC3339)
-		endKey := end.UTC().Format(time.RFC3339)
-		if apiKeyID == 0 {
-			bucket := usageStatsCacheTimeBucket(start, end)
-			startKey = formatUsageStatsCacheTime(start, bucket)
-			endKey = formatUsageStatsCacheTime(end, bucket)
-		}
+		startKey, endKey := usageStatsCacheTimeKeys(apiKeyID, start, end)
 		return loadUsageStatsCached(r.statsCache, taskCtx, usageStatsCacheKey{
 			Query: "usage_trend_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			// The day labels are cut in the database session's time zone, so it is part of what was asked.
@@ -527,7 +641,7 @@ func (r *usageLogRepository) getUsageTrendWithTeamFilters(ctx context.Context, s
 	return r.getUsageTrendRawWithTeamFilters(ctx, startTime, endTime, granularity, userSubsiteID, teamID, personalOnly, userID, apiKeyID, accountID, groupID, model, modelSource, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2)
 }
 
-func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userSubsiteID int64, teamID *int64, personalOnly bool, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []TrendDataPoint, err error) {
+func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userSubsiteID int64, teamID *int64, personalOnly bool, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) ([]TrendDataPoint, error) {
 	dateFormat := safeDateFormat(granularity)
 
 	query := fmt.Sprintf(`
@@ -545,84 +659,33 @@ func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context
 		WHERE created_at >= $1 AND created_at < $2
 	`, dateFormat)
 
-	args := []any{startTime, endTime}
-	if userSubsiteID > 0 {
-		var (
-			subsiteUserIDs []int64
-			hasBoundAt     bool
-		)
-		if userID == 0 {
-			ids, isEmpty, useList, boundAt, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
-			if subsiteErr != nil {
-				return nil, subsiteErr
-			}
-			if useList {
-				if isEmpty {
-					return []TrendDataPoint{}, nil
-				}
-				subsiteUserIDs = ids
-				hasBoundAt = boundAt
-			}
-		}
-		var subConds []string
-		subConds, args = appendSubsiteUsageUserCondition(nil, args, "", userSubsiteID, userID, subsiteUserIDs, hasBoundAt)
-		for _, cond := range subConds {
-			query += " AND " + cond
-		}
+	query, args, empty, err := r.appendUsageLogTeamFilterConditions(ctx, query, []any{startTime, endTime}, usageTeamQueryFilterParams{
+		resolveSubsiteStrict:  true,
+		userSubsiteID:         userSubsiteID,
+		teamID:                teamID,
+		personalOnly:          personalOnly,
+		userID:                userID,
+		apiKeyID:              apiKeyID,
+		accountID:             accountID,
+		groupID:               groupID,
+		model:                 model,
+		modelSource:           modelSource,
+		requestType:           requestType,
+		stream:                stream,
+		billingType:           billingType,
+		billingMode:           billingMode,
+		upstreamModelMismatch: upstreamModelMismatch,
+		nativeCompactionV2:    nativeCompactionV2,
+	})
+	if err != nil {
+		return nil, err
 	}
-	if teamID != nil && *teamID > 0 {
-		query += fmt.Sprintf(" AND team_id = $%d", len(args)+1)
-		args = append(args, *teamID)
-	} else if personalOnly {
-		query += " AND team_id IS NULL"
-	}
-	if userID > 0 {
-		query += fmt.Sprintf(" AND user_id = $%d", len(args)+1)
-		args = append(args, userID)
-	}
-	if apiKeyID > 0 {
-		query += fmt.Sprintf(" AND api_key_id = $%d", len(args)+1)
-		args = append(args, apiKeyID)
-	}
-	if accountID > 0 {
-		query += fmt.Sprintf(" AND account_id = $%d", len(args)+1)
-		args = append(args, accountID)
-	}
-	if groupID > 0 {
-		query += fmt.Sprintf(" AND group_id = $%d", len(args)+1)
-		args = append(args, groupID)
-	}
-	query, args = appendUsageLogModelQueryFilter(query, args, model, modelSource)
-	query, args = appendRequestTypeOrStreamQueryFilter(query, args, requestType, stream)
-	query, args = appendNativeCompactionV2QueryFilter(query, args, nativeCompactionV2, "")
-	if billingType != nil {
-		query += fmt.Sprintf(" AND billing_type = $%d", len(args)+1)
-		args = append(args, int16(*billingType))
-	}
-	query, args = appendUsageLogBillingModeQueryFilter(query, args, billingMode, "")
-	if upstreamModelMismatch != nil {
-		query += " AND " + upstreamModelMismatchCondition("upstream_model_mismatch", *upstreamModelMismatch)
+	if empty {
+		return []TrendDataPoint{}, nil
 	}
 	query += " GROUP BY date ORDER BY date ASC"
 
-	rows, err := r.sql.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		// 保持主错误优先；仅在无错误时回传 Close 失败。
-		// 同时清空返回值，避免误用不完整结果。
-		if closeErr := rows.Close(); closeErr != nil && err == nil {
-			err = closeErr
-			results = nil
-		}
-	}()
-
-	results, err = scanTrendRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return r.queryTrendDataPoints(ctx, query, args...)
 }
 
 func shouldUsePreaggregatedTrend(granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) bool {
@@ -656,64 +719,41 @@ func wholeUsageTrendBuckets(start, end time.Time, granularity string) bool {
 	return end.After(start)
 }
 
-func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, startTime, endTime time.Time, granularity string) (results []TrendDataPoint, err error) {
+func (r *usageLogRepository) getUsageTrendFromAggregates(ctx context.Context, startTime, endTime time.Time, granularity string) ([]TrendDataPoint, error) {
 	dateFormat := safeDateFormat(granularity)
-	query := ""
-	args := []any{startTime, endTime}
-
+	var dateExpr, tableName, rangePred, orderCol string
 	switch granularity {
 	case "hour":
-		query = fmt.Sprintf(`
-			SELECT
-				TO_CHAR(bucket_start, '%s') as date,
-				total_requests as requests,
-				input_tokens,
-				output_tokens,
-				cache_creation_tokens,
-				cache_read_tokens,
-				(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) as total_tokens,
-				total_cost as cost,
-				actual_cost
-			FROM usage_dashboard_hourly
-			WHERE bucket_start >= $1 AND bucket_start < $2
-			ORDER BY bucket_start ASC
-		`, dateFormat)
+		dateExpr = "bucket_start"
+		tableName = "usage_dashboard_hourly"
+		rangePred = "bucket_start >= $1 AND bucket_start < $2"
+		orderCol = "bucket_start"
 	case "day":
-		query = fmt.Sprintf(`
-			SELECT
-				TO_CHAR(bucket_date::timestamp, '%s') as date,
-				total_requests as requests,
-				input_tokens,
-				output_tokens,
-				cache_creation_tokens,
-				cache_read_tokens,
-				(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) as total_tokens,
-				total_cost as cost,
-				actual_cost
-			FROM usage_dashboard_daily
-			WHERE bucket_date >= $1::date AND bucket_date < $2::date
-			ORDER BY bucket_date ASC
-		`, dateFormat)
+		dateExpr = "bucket_date::timestamp"
+		tableName = "usage_dashboard_daily"
+		rangePred = "bucket_date >= $1::date AND bucket_date < $2::date"
+		orderCol = "bucket_date"
 	default:
 		return nil, nil
 	}
 
-	rows, err := r.sql.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil && err == nil {
-			err = closeErr
-			results = nil
-		}
-	}()
+	query := fmt.Sprintf(`
+		SELECT
+			TO_CHAR(%s, '%s') as date,
+			total_requests as requests,
+			input_tokens,
+			output_tokens,
+			cache_creation_tokens,
+			cache_read_tokens,
+			(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) as total_tokens,
+			total_cost as cost,
+			actual_cost
+		FROM %s
+		WHERE %s
+		ORDER BY %s ASC
+	`, dateExpr, dateFormat, tableName, rangePred, orderCol)
 
-	results, err = scanTrendRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return r.queryTrendDataPoints(ctx, query, startTime, endTime)
 }
 
 // GetModelStatsWithFilters returns model statistics with optional filters
@@ -733,13 +773,7 @@ func (r *usageLogRepository) GetModelStatsWithFilters(ctx context.Context, start
 // cache TTL or quarter hour. The parts are added up by model name (mergeModelStats). Everything else is read whole.
 func (r *usageLogRepository) GetModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8, source string) (results []ModelStat, err error) {
 	return readKeyWindow(ctx, r, apiKeyID, startTime, endTime, keyAggregateTTL(apiKeyID, startTime, endTime), func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
-		startKey := p.start.UTC().Format(time.RFC3339)
-		endKey := p.end.UTC().Format(time.RFC3339)
-		if apiKeyID == 0 {
-			bucket := usageStatsCacheTimeBucket(p.start, p.end)
-			startKey = formatUsageStatsCacheTime(p.start, bucket)
-			endKey = formatUsageStatsCacheTime(p.end, bucket)
-		}
+		startKey, endKey := usageStatsCacheTimeKeys(apiKeyID, p.start, p.end)
 		return loadUsageStatsCached(r.statsCache, partCtx, usageStatsCacheKey{
 			Query: "model_stats_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			ModelSource: usagestats.NormalizeModelSource(source),
@@ -839,66 +873,29 @@ func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, s
 		WHERE created_at >= $1 AND created_at < $2
 	`, modelExpr, accountCostExpr)
 
-	args := []any{startTime, endTime}
-	if userSubsiteID > 0 {
-		var (
-			subsiteUserIDs []int64
-			hasBoundAt     bool
-		)
-		if userID == 0 {
-			ids, isEmpty, useList, boundAt, subsiteErr := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, userSubsiteID)
-			if subsiteErr != nil {
-				return nil, subsiteErr
-			}
-			if useList {
-				if isEmpty {
-					return []ModelStat{}, nil
-				}
-				subsiteUserIDs = ids
-				hasBoundAt = boundAt
-			}
-		}
-		var subConds []string
-		subConds, args = appendSubsiteUsageUserCondition(nil, args, "", userSubsiteID, userID, subsiteUserIDs, hasBoundAt)
-		for _, cond := range subConds {
-			query += " AND " + cond
-		}
+	query, args, empty, err := r.appendUsageLogTeamFilterConditions(ctx, query, []any{startTime, endTime}, usageTeamQueryFilterParams{
+		resolveSubsiteStrict:  true,
+		userSubsiteID:         userSubsiteID,
+		teamID:                teamID,
+		personalOnly:          personalOnly,
+		userID:                userID,
+		apiKeyID:              apiKeyID,
+		accountID:             accountID,
+		groupID:               groupID,
+		model:                 model,
+		explicitModelExpr:     modelExpr,
+		requestType:           requestType,
+		stream:                stream,
+		billingType:           billingType,
+		billingMode:           billingMode,
+		upstreamModelMismatch: upstreamModelMismatch,
+		nativeCompactionV2:    nativeCompactionV2,
+	})
+	if err != nil {
+		return nil, err
 	}
-	if teamID != nil && *teamID > 0 {
-		query += fmt.Sprintf(" AND team_id = $%d", len(args)+1)
-		args = append(args, *teamID)
-	} else if personalOnly {
-		query += " AND team_id IS NULL"
-	}
-	if userID > 0 {
-		query += fmt.Sprintf(" AND user_id = $%d", len(args)+1)
-		args = append(args, userID)
-	}
-	if apiKeyID > 0 {
-		query += fmt.Sprintf(" AND api_key_id = $%d", len(args)+1)
-		args = append(args, apiKeyID)
-	}
-	if accountID > 0 {
-		query += fmt.Sprintf(" AND account_id = $%d", len(args)+1)
-		args = append(args, accountID)
-	}
-	if groupID > 0 {
-		query += fmt.Sprintf(" AND group_id = $%d", len(args)+1)
-		args = append(args, groupID)
-	}
-	if strings.TrimSpace(model) != "" {
-		query += fmt.Sprintf(" AND %s = $%d", modelExpr, len(args)+1)
-		args = append(args, model)
-	}
-	query, args = appendRequestTypeOrStreamQueryFilter(query, args, requestType, stream)
-	query, args = appendNativeCompactionV2QueryFilter(query, args, nativeCompactionV2, "")
-	if billingType != nil {
-		query += fmt.Sprintf(" AND billing_type = $%d", len(args)+1)
-		args = append(args, int16(*billingType))
-	}
-	query, args = appendUsageLogBillingModeQueryFilter(query, args, billingMode, "")
-	if upstreamModelMismatch != nil {
-		query += " AND " + upstreamModelMismatchCondition("upstream_model_mismatch", *upstreamModelMismatch)
+	if empty {
+		return []ModelStat{}, nil
 	}
 	query += fmt.Sprintf(" GROUP BY %s ORDER BY total_tokens DESC", modelExpr)
 
@@ -982,63 +979,29 @@ func (r *usageLogRepository) getGroupStatsWithTeamFilters(ctx context.Context, s
 		WHERE ul.created_at >= $1 AND ul.created_at < $2
 	`
 
-	args := []any{startTime, endTime}
-	if userSubsiteID > 0 {
-		var (
-			subsiteUserIDs []int64
-			hasBoundAt     bool
-		)
-		if userID == 0 {
-			if ids, isEmpty, useList, boundAt := r.resolveSubsiteUsageUserIDs(ctx, userSubsiteID); useList {
-				if isEmpty {
-					return []usagestats.GroupStat{}, nil
-				}
-				subsiteUserIDs = ids
-				hasBoundAt = boundAt
-			}
-		}
-		var subConds []string
-		subConds, args = appendSubsiteUsageUserCondition(nil, args, "ul", userSubsiteID, userID, subsiteUserIDs, hasBoundAt)
-		for _, cond := range subConds {
-			query += " AND " + cond
-		}
+	query, args, empty, err := r.appendUsageLogTeamFilterConditions(ctx, query, []any{startTime, endTime}, usageTeamQueryFilterParams{
+		tableAlias:            "ul",
+		userSubsiteID:         userSubsiteID,
+		teamID:                teamID,
+		personalOnly:          personalOnly,
+		userID:                userID,
+		apiKeyID:              apiKeyID,
+		accountID:             accountID,
+		groupID:               groupID,
+		model:                 model,
+		explicitModelExpr:     resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul"),
+		requestType:           requestType,
+		stream:                stream,
+		billingType:           billingType,
+		billingMode:           billingMode,
+		upstreamModelMismatch: upstreamModelMismatch,
+		nativeCompactionV2:    nativeCompactionV2,
+	})
+	if err != nil {
+		return nil, err
 	}
-	if teamID != nil && *teamID > 0 {
-		query += fmt.Sprintf(" AND ul.team_id = $%d", len(args)+1)
-		args = append(args, *teamID)
-	} else if personalOnly {
-		query += " AND ul.team_id IS NULL"
-	}
-	if userID > 0 {
-		query += fmt.Sprintf(" AND ul.user_id = $%d", len(args)+1)
-		args = append(args, userID)
-	}
-	if apiKeyID > 0 {
-		query += fmt.Sprintf(" AND ul.api_key_id = $%d", len(args)+1)
-		args = append(args, apiKeyID)
-	}
-	if accountID > 0 {
-		query += fmt.Sprintf(" AND ul.account_id = $%d", len(args)+1)
-		args = append(args, accountID)
-	}
-	if groupID > 0 {
-		query += fmt.Sprintf(" AND ul.group_id = $%d", len(args)+1)
-		args = append(args, groupID)
-	}
-	if strings.TrimSpace(model) != "" {
-		modelExpr := resolveModelDimensionExpressionWithAlias(usagestats.ModelSourceRequested, "ul")
-		query += fmt.Sprintf(" AND %s = $%d", modelExpr, len(args)+1)
-		args = append(args, model)
-	}
-	query, args = appendRequestTypeOrStreamQueryFilter(query, args, requestType, stream)
-	query, args = appendNativeCompactionV2QueryFilter(query, args, nativeCompactionV2, "ul")
-	if billingType != nil {
-		query += fmt.Sprintf(" AND ul.billing_type = $%d", len(args)+1)
-		args = append(args, int16(*billingType))
-	}
-	query, args = appendUsageLogBillingModeQueryFilter(query, args, billingMode, "ul")
-	if upstreamModelMismatch != nil {
-		query += " AND " + upstreamModelMismatchCondition("ul.upstream_model_mismatch", *upstreamModelMismatch)
+	if empty {
+		return []usagestats.GroupStat{}, nil
 	}
 	query += " GROUP BY ul.group_id, g.name ORDER BY total_tokens DESC"
 
