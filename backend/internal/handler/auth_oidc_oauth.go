@@ -20,7 +20,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
@@ -571,18 +570,18 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteOIDCUser(
 		return nil, infraerrors.ServiceUnavailable("PENDING_AUTH_NOT_READY", "pending auth service is not ready")
 	}
 
-	records, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("oidc"),
-			authidentity.ProviderKeyEQ(legacyProviderKey),
-			service.AuthIdentitySubjectLookupPredicate("oidc", subject),
-		).
-		All(ctx)
+	records, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
+		ctx,
+		client,
+		"oidc",
+		[]string{legacyProviderKey},
+		service.NewAuthIdentitySubjectMatch("oidc", subject),
+	)
 	if err != nil {
 		return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect legacy oidc identity ownership").WithCause(err)
 	}
 
-	var candidateRecord *dbent.AuthIdentity
+	var candidateRecord *service.AuthIdentity
 	var candidateUser *dbent.User
 	for _, record := range records {
 		if record == nil || record.UserID <= 0 {
@@ -614,14 +613,14 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteOIDCUser(
 		return nil, service.ErrUserNotActive
 	}
 
-	if _, updErr := client.AuthIdentity.Update().
-		Where(
-			authidentity.IDEQ(candidateRecord.ID),
-			authidentity.UserIDEQ(candidateUser.ID),
-			authidentity.ProviderKeyEQ(legacyProviderKey),
-		).
-		SetProviderKey(scopedKey).
-		Save(ctx); updErr != nil {
+	if _, updErr := service.UpdateAuthIdentityProviderKeyIfMatches(
+		ctx,
+		client,
+		candidateRecord.ID,
+		candidateUser.ID,
+		[]string{legacyProviderKey},
+		scopedKey,
+	); updErr != nil {
 		if migratedUser, retryErr := h.findOAuthIdentityUser(ctx, service.PendingAuthIdentityKey{
 			ProviderType:    "oidc",
 			ProviderKey:     scopedKey,

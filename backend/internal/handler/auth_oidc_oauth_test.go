@@ -15,9 +15,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
-	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -307,13 +304,13 @@ func TestOIDCOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t *t
 		SetStatus(service.StatusActive).
 		Save(ctx)
 	require.NoError(t, err)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(existingUser.ID).
-		SetProviderType("oidc").
-		SetProviderKey(cfg.IssuerURL).
-		SetProviderSubject("oidc-subject-login").
-		SetMetadata(map[string]any{"username": "legacy-user"}).
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          existingUser.ID,
+		ProviderType:    "oidc",
+		ProviderKey:     cfg.IssuerURL,
+		ProviderSubject: testStrPtr("oidc-subject-login"),
+		Metadata:        map[string]any{"username": "legacy-user"},
+	})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -335,9 +332,7 @@ func TestOIDCOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t *t
 	sessionCookie := findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName)
 	require.NotNil(t, sessionCookie)
 
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.NotNil(t, session.TargetUserID)
@@ -375,12 +370,12 @@ func TestOIDCOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 		SetStatus(service.StatusDisabled).
 		Save(ctx)
 	require.NoError(t, err)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(existingUser.ID).
-		SetProviderType("oidc").
-		SetProviderKey(cfg.IssuerURL).
-		SetProviderSubject("oidc-disabled-subject").
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          existingUser.ID,
+		ProviderType:    "oidc",
+		ProviderKey:     cfg.IssuerURL,
+		ProviderSubject: testStrPtr("oidc-disabled-subject"),
+	})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -400,7 +395,7 @@ func TestOIDCOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 	require.Nil(t, findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName))
 	assertOAuthRedirectError(t, recorder.Header().Get("Location"), "session_error", "USER_NOT_ACTIVE")
 
-	count, err := client.PendingAuthSession.Query().Count(ctx)
+	count, err := testCountPendingAuthSessions(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
@@ -448,9 +443,7 @@ func TestOIDCOAuthCallbackCreatesBindPendingSessionForCompatEmailUser(t *testing
 	sessionCookie := findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName)
 	require.NotNil(t, sessionCookie)
 
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.NotNil(t, session.TargetUserID)
@@ -512,7 +505,7 @@ func TestOIDCOAuthCallbackAllowsCompatEmailBindWhenUpstreamEmailIsUnverified(t *
 	require.Equal(t, "/auth/oidc/callback#error=email_not_verified&error_message=email+is+not+verified", recorder.Header().Get("Location"))
 	require.Nil(t, findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName))
 
-	count, err := client.PendingAuthSession.Query().Count(ctx)
+	count, err := testCountPendingAuthSessions(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
@@ -551,9 +544,7 @@ func TestOIDCOAuthCallbackCreatesChoicePendingSessionWhenSignupRequiresInvite(t 
 	require.NotNil(t, sessionCookie)
 
 	ctx := context.Background()
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.Nil(t, session.TargetUserID)
@@ -609,9 +600,7 @@ func TestOIDCOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.T) 
 	sessionCookie := findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName)
 	require.NotNil(t, sessionCookie)
 
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentBindCurrentUser, session.Intent)
 	require.NotNil(t, session.TargetUserID)
@@ -633,22 +622,22 @@ func TestCompleteOIDCOAuthRegistrationAppliesPendingAdoptionDecision(t *testing.
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("oidc-complete-session").
-		SetIntent("login").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example.com").
-		SetProviderSubject("oidc-subject-1").
-		SetResolvedEmail("93a310f4c1944c5bbd2e246df1f76485@oidc-connect.invalid").
-		SetBrowserSessionKey("oidc-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "oidc-complete-session",
+		Intent:            "login",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example.com",
+		ProviderSubject:   testStrPtr("oidc-subject-1"),
+		ResolvedEmail:     "93a310f4c1944c5bbd2e246df1f76485@oidc-connect.invalid",
+		BrowserSessionKey: "oidc-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username":               "oidc_user",
 			"issuer":                 "https://issuer.example.com",
 			"suggested_display_name": "OIDC Display",
 			"suggested_avatar_url":   "https://cdn.example/oidc.png",
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	_, err = service.NewAuthPendingIdentityService(client).UpsertAdoptionDecision(ctx, service.PendingIdentityAdoptionDecisionInput{
@@ -678,30 +667,20 @@ func TestCompleteOIDCOAuthRegistrationAppliesPendingAdoptionDecision(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, "OIDC Display", userEntity.Username)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("oidc"),
-			authidentity.ProviderKeyEQ("https://issuer.example.com"),
-			authidentity.ProviderSubjectEQ("oidc-subject-1"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "oidc", "https://issuer.example.com", service.AuthSubjectMatch{Plaintext: "oidc-subject-1"})
 	require.NoError(t, err)
 	require.Equal(t, userEntity.ID, identity.UserID)
 	require.Equal(t, "OIDC Display", identity.Metadata["display_name"])
 	require.Equal(t, "https://cdn.example/oidc.png", identity.Metadata["avatar_url"])
 
-	decision, err := client.IdentityAdoptionDecision.Query().
-		Where(identityadoptiondecision.PendingAuthSessionIDEQ(session.ID)).
-		Only(ctx)
+	decision, err := service.GetIdentityAdoptionDecisionBySessionID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, decision.IdentityID)
 	require.Equal(t, identity.ID, *decision.IdentityID)
 	require.True(t, decision.AdoptDisplayName)
 	require.True(t, decision.AdoptAvatar)
 
-	consumed, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.IDEQ(session.ID)).
-		Only(ctx)
+	consumed, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, consumed.ConsumedAt)
 }
@@ -719,25 +698,25 @@ func TestCompleteOIDCOAuthRegistrationRejectsAdoptExistingUserSession(t *testing
 		Save(ctx)
 	require.NoError(t, err)
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("oidc-complete-invalid-session").
-		SetIntent("adopt_existing_user_by_email").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example.com").
-		SetProviderSubject("oidc-invalid-subject-1").
-		SetTargetUserID(existingUser.ID).
-		SetResolvedEmail(existingUser.Email).
-		SetBrowserSessionKey("oidc-invalid-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "oidc-complete-invalid-session",
+		Intent:            "adopt_existing_user_by_email",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example.com",
+		ProviderSubject:   testStrPtr("oidc-invalid-subject-1"),
+		TargetUserID:      testInt64Ptr(existingUser.ID),
+		ResolvedEmail:     existingUser.Email,
+		BrowserSessionKey: "oidc-invalid-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username": "oidc_user",
-		}).
-		SetLocalFlowState(map[string]any{
+		},
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey: map[string]any{
 				"step": "bind_login_required",
 			},
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -753,7 +732,7 @@ func TestCompleteOIDCOAuthRegistrationRejectsAdoptExistingUserSession(t *testing
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 
-	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.Nil(t, storedSession.ConsumedAt)
 }
@@ -762,19 +741,19 @@ func TestCompleteOIDCOAuthRegistrationReturnsPendingSessionWhenChoiceStillRequir
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("oidc-complete-choice-session").
-		SetIntent("login").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example.com").
-		SetProviderSubject("oidc-choice-subject-1").
-		SetResolvedEmail("oidc-choice-subject-1@oidc-connect.invalid").
-		SetBrowserSessionKey("oidc-choice-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "oidc-complete-choice-session",
+		Intent:            "login",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example.com",
+		ProviderSubject:   testStrPtr("oidc-choice-subject-1"),
+		ResolvedEmail:     "oidc-choice-subject-1@oidc-connect.invalid",
+		BrowserSessionKey: "oidc-choice-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username": "oidc_user",
 			"issuer":   "https://issuer.example.com",
-		}).
-		SetLocalFlowState(map[string]any{
+		},
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey: map[string]any{
 				"step":                  oauthPendingChoiceStep,
 				"redirect":              "/dashboard",
@@ -782,9 +761,9 @@ func TestCompleteOIDCOAuthRegistrationReturnsPendingSessionWhenChoiceStillRequir
 				"resolved_email":        "fresh@example.com",
 				"force_email_on_signup": true,
 			},
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -809,7 +788,7 @@ func TestCompleteOIDCOAuthRegistrationReturnsPendingSessionWhenChoiceStillRequir
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
-	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.Nil(t, storedSession.ConsumedAt)
 }
@@ -818,22 +797,22 @@ func TestCompleteOIDCOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *testi
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("oidc-complete-no-adoption-session").
-		SetIntent("login").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example.com").
-		SetProviderSubject("oidc-subject-no-adoption").
-		SetResolvedEmail("8c9f12b2a2e14b1db9efc08b27e0ef5c@oidc-connect.invalid").
-		SetBrowserSessionKey("oidc-browser-no-adoption").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "oidc-complete-no-adoption-session",
+		Intent:            "login",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example.com",
+		ProviderSubject:   testStrPtr("oidc-subject-no-adoption"),
+		ResolvedEmail:     "8c9f12b2a2e14b1db9efc08b27e0ef5c@oidc-connect.invalid",
+		BrowserSessionKey: "oidc-browser-no-adoption",
+		UpstreamIdentityClaims: map[string]any{
 			"username":               "oidc_user",
 			"issuer":                 "https://issuer.example.com",
 			"suggested_display_name": "OIDC Legacy",
 			"suggested_avatar_url":   "https://cdn.example/oidc-legacy.png",
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -858,19 +837,11 @@ func TestCompleteOIDCOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *testi
 	require.NoError(t, err)
 	require.Equal(t, "oidc_user", userEntity.Username)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("oidc"),
-			authidentity.ProviderKeyEQ("https://issuer.example.com"),
-			authidentity.ProviderSubjectEQ("oidc-subject-no-adoption"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "oidc", "https://issuer.example.com", service.AuthSubjectMatch{Plaintext: "oidc-subject-no-adoption"})
 	require.NoError(t, err)
 	require.Equal(t, userEntity.ID, identity.UserID)
 
-	decision, err := client.IdentityAdoptionDecision.Query().
-		Where(identityadoptiondecision.PendingAuthSessionIDEQ(session.ID)).
-		Only(ctx)
+	decision, err := service.GetIdentityAdoptionDecisionBySessionID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, decision.IdentityID)
 	require.Equal(t, identity.ID, *decision.IdentityID)
@@ -891,28 +862,28 @@ func TestCompleteOIDCOAuthRegistrationRejectsIdentityOwnershipConflictBeforeUser
 		Save(ctx)
 	require.NoError(t, err)
 
-	_, err = client.AuthIdentity.Create().
-		SetUserID(existingOwner.ID).
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example.com").
-		SetProviderSubject("oidc-conflict-subject").
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          existingOwner.ID,
+		ProviderType:    "oidc",
+		ProviderKey:     "https://issuer.example.com",
+		ProviderSubject: testStrPtr("oidc-conflict-subject"),
+	})
 	require.NoError(t, err)
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("oidc-complete-conflict-session").
-		SetIntent("login").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example.com").
-		SetProviderSubject("oidc-conflict-subject").
-		SetResolvedEmail("f6f5f1f16f9248ccb11e0d633963b290@oidc-connect.invalid").
-		SetBrowserSessionKey("oidc-conflict-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "oidc-complete-conflict-session",
+		Intent:            "login",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example.com",
+		ProviderSubject:   testStrPtr("oidc-conflict-subject"),
+		ResolvedEmail:     "f6f5f1f16f9248ccb11e0d633963b290@oidc-connect.invalid",
+		BrowserSessionKey: "oidc-conflict-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username": "oidc_user",
 			"issuer":   "https://issuer.example.com",
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -936,7 +907,7 @@ func TestCompleteOIDCOAuthRegistrationRejectsIdentityOwnershipConflictBeforeUser
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
-	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.Nil(t, storedSession.ConsumedAt)
 }
@@ -981,17 +952,13 @@ func TestTryOIDCVerifiedEmailFastPathCreatesUserAndIdentity(t *testing.T) {
 	require.Equal(t, "fastpath_user", user.Username)
 	require.Equal(t, "oidc", user.SignupSource)
 
-	identityRecord, err := client.AuthIdentity.Query().Where(
-		authidentity.ProviderTypeEQ("oidc"),
-		authidentity.ProviderKeyEQ("https://issuer.example.com"),
-		authidentity.ProviderSubjectEQ("fast-path-subject"),
-		authidentity.UserIDEQ(user.ID),
-	).Only(ctx)
+	identityRecord, err := service.GetAuthIdentityByProviderSubject(ctx, client, "oidc", "https://issuer.example.com", service.AuthSubjectMatch{Plaintext: "fast-path-subject"})
 	require.NoError(t, err)
+	require.Equal(t, user.ID, identityRecord.UserID)
 	require.NotContains(t, identityRecord.Metadata, "email")
 	require.Equal(t, true, identityRecord.Metadata["email_verified"])
 
-	pendingCount, err := client.PendingAuthSession.Query().Count(ctx)
+	pendingCount, err := testCountPendingAuthSessions(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, pendingCount)
 }
@@ -1040,19 +1007,15 @@ func TestOIDCOAuthCallbackVerifiedEmailFastPathIssuesTokenWithoutPendingSession(
 	require.Equal(t, "oidc_fast_callback", user.Username)
 	require.Equal(t, "oidc", user.SignupSource)
 
-	identity, err := client.AuthIdentity.Query().Where(
-		authidentity.ProviderTypeEQ("oidc"),
-		authidentity.ProviderKeyEQ(cfg.IssuerURL),
-		authidentity.ProviderSubjectEQ("oidc-fast-callback-subject"),
-		authidentity.UserIDEQ(user.ID),
-	).Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "oidc", cfg.IssuerURL, service.AuthSubjectMatch{Plaintext: "oidc-fast-callback-subject"})
 	require.NoError(t, err)
+	require.Equal(t, user.ID, identity.UserID)
 	require.NotContains(t, identity.Metadata, "email")
 	require.Equal(t, true, identity.Metadata["email_verified"])
 	require.Equal(t, "OIDC Fast Callback", identity.Metadata["suggested_display_name"])
 	require.NotContains(t, identity.Metadata, "synthetic_email")
 
-	pendingCount, err := client.PendingAuthSession.Query().Count(ctx)
+	pendingCount, err := testCountPendingAuthSessions(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, pendingCount)
 }
@@ -1094,12 +1057,10 @@ func TestOIDCOAuthCallbackVerifiedEmailFastPathBackendModeBlocksBeforeUserCreati
 	userCount, err := client.User.Query().Where(dbuser.EmailEQ("oidc-backend-mode@example.com")).Count(ctx)
 	require.NoError(t, err)
 	require.Zero(t, userCount)
-	identityCount, err := client.AuthIdentity.Query().
-		Where(authidentity.ProviderSubjectEQ("oidc-fast-backend-mode-subject")).
-		Count(ctx)
+	identityCount, err := testCountAuthIdentitiesWhere(ctx, client, "provider_subject = $1", "oidc-fast-backend-mode-subject")
 	require.NoError(t, err)
 	require.Zero(t, identityCount)
-	pendingCount, err := client.PendingAuthSession.Query().Count(ctx)
+	pendingCount, err := testCountPendingAuthSessions(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, pendingCount)
 }

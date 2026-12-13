@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -20,16 +19,16 @@ func TestLogoutClearsOAuthStateCookiesAndConsumesPendingSession(t *testing.T) {
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("logout-pending-session-token").
-		SetIntent("login").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example").
-		SetProviderSubject("logout-subject-123").
-		SetBrowserSessionKey("logout-browser-session-key").
-		SetResolvedEmail("logout@example.com").
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "logout-pending-session-token",
+		Intent:            "login",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example",
+		ProviderSubject:   testStrPtr("logout-subject-123"),
+		BrowserSessionKey: "logout-browser-session-key",
+		ResolvedEmail:     "logout@example.com",
+		ExpiresAt:         time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -64,9 +63,7 @@ func TestLogoutClearsOAuthStateCookiesAndConsumesPendingSession(t *testing.T) {
 		require.True(t, cookie.HttpOnly, name)
 	}
 
-	storedSession, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.IDEQ(session.ID)).
-		Only(ctx)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, storedSession.ConsumedAt)
 	// 只清理请求实际携带的 7 个 OAuth Cookie，不附带其余未携带的 OAuth/2FA 清理头。

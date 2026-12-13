@@ -12,20 +12,8 @@ type APIKey func(*sql.Selector)
 // Account is the predicate function for account builders.
 type Account func(*sql.Selector)
 
-// AuthIdentity is the predicate function for authidentity builders.
-type AuthIdentity func(*sql.Selector)
-
-// AuthIdentityChannel is the predicate function for authidentitychannel builders.
-type AuthIdentityChannel func(*sql.Selector)
-
 // Group is the predicate function for group builders.
 type Group func(*sql.Selector)
-
-// IdentityAdoptionDecision is the predicate function for identityadoptiondecision builders.
-type IdentityAdoptionDecision func(*sql.Selector)
-
-// PendingAuthSession is the predicate function for pendingauthsession builders.
-type PendingAuthSession func(*sql.Selector)
 
 // User is the predicate function for user builders.
 type User func(*sql.Selector)

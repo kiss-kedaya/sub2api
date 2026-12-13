@@ -13,7 +13,6 @@ import (
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -160,6 +159,7 @@ func newEntTestClientForOAuthStageC(t *testing.T) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, EnsureAuthIdentitySQLiteTables(context.Background(), db))
 	return client
 }
 
@@ -189,13 +189,7 @@ func TestEmailOAuthAuto_StageCSubjectHashLookupAndNoPlaintextEmailMetadata(t *te
 		DisplayName:     "Stage C",
 	}))
 
-	row, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("github"),
-			authidentity.ProviderKeyEQ("github"),
-			AuthIdentitySubjectLookupPredicate("github", "gh-subject-123"),
-		).
-		Only(ctx)
+	row, err := GetAuthIdentityByProviderSubject(ctx, client, "github", "github", NewAuthIdentitySubjectMatch("github", "gh-subject-123"))
 	require.NoError(t, err)
 	require.NotContains(t, row.Metadata, "email", "plaintext email must not be written to auth_identities.metadata")
 	require.Equal(t, true, row.Metadata["email_verified"])
@@ -210,17 +204,17 @@ func TestEmailOAuthAuto_StageCSubjectHashLookupAndNoPlaintextEmailMetadata(t *te
 		EmailVerified:   true,
 		Username:        "stagec-updated",
 	}))
-	row, err = client.AuthIdentity.Get(ctx, row.ID)
+	row, err = GetAuthIdentityByID(ctx, client, row.ID)
 	require.NoError(t, err)
 	require.NotContains(t, row.Metadata, "email")
 	require.Equal(t, "stagec-updated", row.Metadata["username"])
 
 	// 2) lookupOAuthIdentityBoundEmail must resolve rows scrubbed to hash-only (provider_subject = NULL)
-	// via AuthIdentitySubjectLookupPredicate rather than ProviderSubjectEQ.
-	_, err = client.AuthIdentity.UpdateOneID(row.ID).
-		ClearProviderSubject().
-		SetMetadata(map[string]any{"email": "Legacy-Bound@Example.COM"}).
-		Save(ctx)
+	// via NewAuthIdentitySubjectMatch rather than plaintext-only lookup.
+	_, err = client.ExecContext(ctx,
+		`UPDATE auth_identities SET provider_subject = NULL, metadata = $1 WHERE id = $2`,
+		`{"email":"Legacy-Bound@Example.COM"}`, row.ID,
+	)
 	require.NoError(t, err)
 
 	got := svc.lookupOAuthIdentityBoundEmail(ctx, "github", "github", "gh-subject-123")

@@ -13,8 +13,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
+	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -661,9 +660,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 				response.ErrorFrom(c, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "account already belongs to another user or tenant"))
 				return
 			}
-			hasIdentity, idErr := client.AuthIdentity.Query().
-				Where(authidentity.UserIDEQ(existingEmailUser.ID)).
-				Exist(regCtx)
+			hasIdentity, idErr := service.HasAuthIdentityForUser(regCtx, client, existingEmailUser.ID)
 			if idErr != nil {
 				response.ErrorFrom(c, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect user auth identities").WithCause(idErr))
 				return
@@ -698,9 +695,7 @@ func (h *AuthHandler) CompleteWeChatOAuthRegistration(c *gin.Context) {
 		if !createdNewUser || user == nil || user.ID <= 0 || h.authService == nil {
 			return
 		}
-		hasIdentity, idErr := client.AuthIdentity.Query().
-			Where(authidentity.UserIDEQ(user.ID)).
-			Exist(c.Request.Context())
+		hasIdentity, idErr := service.HasAuthIdentityForUser(c.Request.Context(), client, user.ID)
 		if idErr != nil || hasIdentity {
 			return
 		}
@@ -944,13 +939,13 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 	}
 
 	providerKeys := wechatCompatibleProviderKeys(providerKey)
-	identities, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("wechat"),
-			authidentity.ProviderKeyIn(providerKeys...),
-			service.AuthIdentitySubjectLookupPredicate("wechat", providerSubject),
-		).
-		All(ctx)
+	identities, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
+		ctx,
+		client,
+		"wechat",
+		providerKeys,
+		service.NewAuthIdentitySubjectMatch("wechat", providerSubject),
+	)
 	if err != nil {
 		return infraerrors.InternalServer("WECHAT_BIND_LOOKUP_FAILED", "failed to inspect wechat identity ownership").WithCause(err)
 	}
@@ -970,19 +965,22 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 	checkLegacySameTenant := isScopedSubsite && h.isSubsiteOAuthInheritPlatform(ctx, subsiteID, service.SubsiteOAuthProviderWeChat)
 	legacyKeys := []string{wechatOAuthProviderKey, wechatOAuthLegacyProviderKey}
 	if checkLegacySameTenant {
-		legacyIdentities, err := client.AuthIdentity.Query().
-			Where(
-				authidentity.ProviderTypeEQ("wechat"),
-				authidentity.ProviderKeyIn(legacyKeys...),
-				service.AuthIdentitySubjectLookupPredicate("wechat", providerSubject),
-			).
-			WithUser().
-			All(ctx)
+		legacyIdentities, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
+			ctx,
+			client,
+			"wechat",
+			legacyKeys,
+			service.NewAuthIdentitySubjectMatch("wechat", providerSubject),
+		)
 		if err != nil {
 			return infraerrors.InternalServer("WECHAT_BIND_LOOKUP_FAILED", "failed to inspect legacy wechat identity ownership").WithCause(err)
 		}
+		legacyUsersByID, userErr := loadEntUsersForAuthIdentities(ctx, client, legacyIdentities)
+		if userErr != nil {
+			return infraerrors.InternalServer("WECHAT_BIND_LOOKUP_FAILED", "failed to load legacy wechat identity users").WithCause(userErr)
+		}
 		for _, identity := range legacyIdentities {
-			if identity == nil || identity.UserID == userID || !isSubsiteTenantWeChatUser(subsiteID, identity.Edges.User) {
+			if identity == nil || identity.UserID == userID || !isSubsiteTenantWeChatUser(subsiteID, legacyUsersByID[identity.UserID]) {
 				continue
 			}
 			activeOwner, lookupErr := findActiveUserByID(ctx, client, identity.UserID)
@@ -1001,22 +999,21 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 		return nil
 	}
 
-	channels, err := client.AuthIdentityChannel.Query().
-		Where(
-			authidentitychannel.ProviderTypeEQ("wechat"),
-			authidentitychannel.ProviderKeyIn(providerKeys...),
-			authidentitychannel.ChannelEQ(strings.TrimSpace(cfg.mode)),
-			authidentitychannel.ChannelAppIDEQ(channelAppID),
-			service.AuthChannelSubjectLookupPredicate("wechat", channelSubject),
-		).
-		WithIdentity().
-		All(ctx)
+	channels, err := service.ListAuthIdentityChannelsWithIdentity(
+		ctx,
+		client,
+		"wechat",
+		providerKeys,
+		strings.TrimSpace(cfg.mode),
+		channelAppID,
+		service.NewAuthChannelSubjectMatch("wechat", channelSubject),
+	)
 	if err != nil {
 		return infraerrors.InternalServer("WECHAT_BIND_CHANNEL_LOOKUP_FAILED", "failed to inspect wechat identity channel ownership").WithCause(err)
 	}
 	for _, channel := range channels {
-		if channel != nil && channel.Edges.Identity != nil && channel.Edges.Identity.UserID != userID {
-			activeOwner, lookupErr := findActiveUserByID(ctx, client, channel.Edges.Identity.UserID)
+		if channel != nil && channel.Identity != nil && channel.Identity.UserID != userID {
+			activeOwner, lookupErr := findActiveUserByID(ctx, client, channel.Identity.UserID)
 			if lookupErr != nil {
 				return lookupErr
 			}
@@ -1027,27 +1024,28 @@ func (h *AuthHandler) ensureWeChatBindOwnership(
 	}
 
 	if checkLegacySameTenant {
-		legacyChannels, err := client.AuthIdentityChannel.Query().
-			Where(
-				authidentitychannel.ProviderTypeEQ("wechat"),
-				authidentitychannel.ProviderKeyIn(legacyKeys...),
-				authidentitychannel.ChannelEQ(strings.TrimSpace(cfg.mode)),
-				authidentitychannel.ChannelAppIDEQ(channelAppID),
-				service.AuthChannelSubjectLookupPredicate("wechat", channelSubject),
-			).
-			WithIdentity(func(q *dbent.AuthIdentityQuery) {
-				q.WithUser()
-			}).
-			All(ctx)
+		legacyChannels, err := service.ListAuthIdentityChannelsWithIdentity(
+			ctx,
+			client,
+			"wechat",
+			legacyKeys,
+			strings.TrimSpace(cfg.mode),
+			channelAppID,
+			service.NewAuthChannelSubjectMatch("wechat", channelSubject),
+		)
 		if err != nil {
 			return infraerrors.InternalServer("WECHAT_BIND_CHANNEL_LOOKUP_FAILED", "failed to inspect legacy wechat identity channel ownership").WithCause(err)
 		}
+		legacyChanUsersByID, userErr := loadEntUsersForAuthChannels(ctx, client, legacyChannels)
+		if userErr != nil {
+			return infraerrors.InternalServer("WECHAT_BIND_CHANNEL_LOOKUP_FAILED", "failed to load legacy wechat channel users").WithCause(userErr)
+		}
 		for _, channel := range legacyChannels {
-			if channel == nil || channel.Edges.Identity == nil || channel.Edges.Identity.UserID == userID ||
-				!isSubsiteTenantWeChatUser(subsiteID, channel.Edges.Identity.Edges.User) {
+			if channel == nil || channel.Identity == nil || channel.Identity.UserID == userID ||
+				!isSubsiteTenantWeChatUser(subsiteID, legacyChanUsersByID[channel.Identity.UserID]) {
 				continue
 			}
-			activeOwner, lookupErr := findActiveUserByID(ctx, client, channel.Edges.Identity.UserID)
+			activeOwner, lookupErr := findActiveUserByID(ctx, client, channel.Identity.UserID)
 			if lookupErr != nil {
 				return lookupErr
 			}
@@ -1074,18 +1072,21 @@ func (h *AuthHandler) findWeChatUserByLegacyOpenID(
 	providerSubject := strings.TrimSpace(identity.ProviderSubject)
 	providerKeys := wechatCompatibleProviderKeys(identity.ProviderKey)
 	if providerSubject != "" {
-		records, err := client.AuthIdentity.Query().
-			Where(
-				authidentity.ProviderTypeEQ(providerType),
-				authidentity.ProviderKeyIn(providerKeys...),
-				service.AuthIdentitySubjectLookupPredicate(providerType, providerSubject),
-			).
-			WithUser().
-			All(ctx)
+		records, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
+			ctx,
+			client,
+			providerType,
+			providerKeys,
+			service.NewAuthIdentitySubjectMatch(providerType, providerSubject),
+		)
 		if err != nil {
 			return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect auth identity ownership").WithCause(err)
 		}
-		if user, err := singleWeChatIdentityUser(records); err != nil || user != nil {
+		usersByID, userErr := loadEntUsersForAuthIdentities(ctx, client, records)
+		if userErr != nil {
+			return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to load auth identity users").WithCause(userErr)
+		}
+		if user, err := singleWeChatIdentityUser(records, usersByID); err != nil || user != nil {
 			if err != nil || user == nil {
 				return user, err
 			}
@@ -1097,22 +1098,23 @@ func (h *AuthHandler) findWeChatUserByLegacyOpenID(
 	channel := strings.TrimSpace(cfg.mode)
 	channelAppID := strings.TrimSpace(cfg.appID)
 	if openid != "" && channel != "" && channelAppID != "" {
-		records, err := client.AuthIdentityChannel.Query().
-			Where(
-				authidentitychannel.ProviderTypeEQ(providerType),
-				authidentitychannel.ProviderKeyIn(providerKeys...),
-				authidentitychannel.ChannelEQ(channel),
-				authidentitychannel.ChannelAppIDEQ(channelAppID),
-				service.AuthChannelSubjectLookupPredicate(providerType, openid),
-			).
-			WithIdentity(func(q *dbent.AuthIdentityQuery) {
-				q.WithUser()
-			}).
-			All(ctx)
+		records, err := service.ListAuthIdentityChannelsWithIdentity(
+			ctx,
+			client,
+			providerType,
+			providerKeys,
+			channel,
+			channelAppID,
+			service.NewAuthChannelSubjectMatch(providerType, openid),
+		)
 		if err != nil {
 			return nil, infraerrors.InternalServer("AUTH_IDENTITY_CHANNEL_LOOKUP_FAILED", "failed to inspect auth identity channel ownership").WithCause(err)
 		}
-		if user, err := singleWeChatChannelUser(records); err != nil || user != nil {
+		usersByID, userErr := loadEntUsersForAuthChannels(ctx, client, records)
+		if userErr != nil {
+			return nil, infraerrors.InternalServer("AUTH_IDENTITY_CHANNEL_LOOKUP_FAILED", "failed to load auth identity channel users").WithCause(userErr)
+		}
+		if user, err := singleWeChatChannelUser(records, usersByID); err != nil || user != nil {
 			if err != nil || user == nil {
 				return user, err
 			}
@@ -1124,18 +1126,21 @@ func (h *AuthHandler) findWeChatUserByLegacyOpenID(
 		return nil, nil
 	}
 
-	records, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ(providerType),
-			authidentity.ProviderKeyIn(providerKeys...),
-			service.AuthIdentitySubjectLookupPredicate(providerType, openid),
-		).
-		WithUser().
-		All(ctx)
+	records, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
+		ctx,
+		client,
+		providerType,
+		providerKeys,
+		service.NewAuthIdentitySubjectMatch(providerType, openid),
+	)
 	if err != nil {
 		return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect auth identity ownership").WithCause(err)
 	}
-	user, err := singleWeChatIdentityUser(records)
+	usersByID, userErr := loadEntUsersForAuthIdentities(ctx, client, records)
+	if userErr != nil {
+		return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to load auth identity users").WithCause(userErr)
+	}
+	user, err := singleWeChatIdentityUser(records, usersByID)
 	if err != nil || user == nil {
 		return user, err
 	}
@@ -1170,62 +1175,69 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteWeChatUser(
 	providerSubject = strings.TrimSpace(providerSubject)
 	openid = strings.TrimSpace(openid)
 
-	var matchedIdentity *dbent.AuthIdentity
+	var matchedIdentity *service.AuthIdentity
 	var matchedUser *dbent.User
 
 	if providerSubject != "" {
-		records, err := client.AuthIdentity.Query().
-			Where(
-				authidentity.ProviderTypeEQ("wechat"),
-				authidentity.ProviderKeyIn(legacyKeys...),
-				service.AuthIdentitySubjectLookupPredicate("wechat", providerSubject),
-			).
-			WithUser().
-			All(ctx)
+		records, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
+			ctx,
+			client,
+			"wechat",
+			legacyKeys,
+			service.NewAuthIdentitySubjectMatch("wechat", providerSubject),
+		)
 		if err != nil {
 			return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect legacy wechat identity ownership").WithCause(err)
 		}
-		matchedIdentity, matchedUser, err = selectSubsiteTenantWeChatIdentity(subsiteTenant.ID, records)
+		usersByID, userErr := loadEntUsersForAuthIdentities(ctx, client, records)
+		if userErr != nil {
+			return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to load legacy wechat identity users").WithCause(userErr)
+		}
+		matchedIdentity, matchedUser, err = selectSubsiteTenantWeChatIdentity(subsiteTenant.ID, records, usersByID)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	if matchedIdentity == nil && openid != "" && strings.TrimSpace(cfg.mode) != "" && strings.TrimSpace(cfg.appID) != "" {
-		channelRecords, err := client.AuthIdentityChannel.Query().
-			Where(
-				authidentitychannel.ProviderTypeEQ("wechat"),
-				authidentitychannel.ProviderKeyIn(legacyKeys...),
-				authidentitychannel.ChannelEQ(strings.TrimSpace(cfg.mode)),
-				authidentitychannel.ChannelAppIDEQ(strings.TrimSpace(cfg.appID)),
-				service.AuthChannelSubjectLookupPredicate("wechat", openid),
-			).
-			WithIdentity(func(q *dbent.AuthIdentityQuery) {
-				q.WithUser()
-			}).
-			All(ctx)
+		channelRecords, err := service.ListAuthIdentityChannelsWithIdentity(
+			ctx,
+			client,
+			"wechat",
+			legacyKeys,
+			strings.TrimSpace(cfg.mode),
+			strings.TrimSpace(cfg.appID),
+			service.NewAuthChannelSubjectMatch("wechat", openid),
+		)
 		if err != nil {
 			return nil, infraerrors.InternalServer("AUTH_IDENTITY_CHANNEL_LOOKUP_FAILED", "failed to inspect legacy wechat channel ownership").WithCause(err)
 		}
-		matchedIdentity, matchedUser, err = selectSubsiteTenantWeChatChannel(subsiteTenant.ID, channelRecords)
+		usersByID, userErr := loadEntUsersForAuthChannels(ctx, client, channelRecords)
+		if userErr != nil {
+			return nil, infraerrors.InternalServer("AUTH_IDENTITY_CHANNEL_LOOKUP_FAILED", "failed to load legacy wechat channel users").WithCause(userErr)
+		}
+		matchedIdentity, matchedUser, err = selectSubsiteTenantWeChatChannel(subsiteTenant.ID, channelRecords, usersByID)
 		if err != nil {
 			return nil, err
 		}
 	}
 
 	if matchedIdentity == nil && openid != "" {
-		records, err := client.AuthIdentity.Query().
-			Where(
-				authidentity.ProviderTypeEQ("wechat"),
-				authidentity.ProviderKeyIn(legacyKeys...),
-				service.AuthIdentitySubjectLookupPredicate("wechat", openid),
-			).
-			WithUser().
-			All(ctx)
+		records, err := service.ListAuthIdentitiesByProviderKeysAndSubject(
+			ctx,
+			client,
+			"wechat",
+			legacyKeys,
+			service.NewAuthIdentitySubjectMatch("wechat", openid),
+		)
 		if err != nil {
 			return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to inspect legacy wechat identity ownership").WithCause(err)
 		}
-		matchedIdentity, matchedUser, err = selectSubsiteTenantWeChatIdentity(subsiteTenant.ID, records)
+		usersByID, userErr := loadEntUsersForAuthIdentities(ctx, client, records)
+		if userErr != nil {
+			return nil, infraerrors.InternalServer("AUTH_IDENTITY_LOOKUP_FAILED", "failed to load legacy wechat identity users").WithCause(userErr)
+		}
+		matchedIdentity, matchedUser, err = selectSubsiteTenantWeChatIdentity(subsiteTenant.ID, records, usersByID)
 		if err != nil {
 			return nil, err
 		}
@@ -1244,25 +1256,12 @@ func (h *AuthHandler) findAndMigrateLegacySubsiteWeChatUser(
 	}
 	defer func() { _ = tx.Rollback() }()
 	txCtx := dbent.NewTxContext(ctx, tx)
+	txClient := tx.Client()
 
-	if _, err := tx.Client().AuthIdentity.Update().
-		Where(
-			authidentity.IDEQ(matchedIdentity.ID),
-			authidentity.UserIDEQ(matchedUser.ID),
-			authidentity.ProviderKeyIn(legacyKeys...),
-		).
-		SetProviderKey(scopedKey).
-		Save(txCtx); err != nil {
+	if _, err := service.UpdateAuthIdentityProviderKeyIfMatches(txCtx, txClient, matchedIdentity.ID, matchedUser.ID, legacyKeys, scopedKey); err != nil {
 		return h.retryMigratedSubsiteWeChatLookup(ctx, subsiteTenant.ID, scopedKey, providerSubject, cfg, openid, matchedUser.ID, err)
 	}
-	if _, err := tx.Client().AuthIdentityChannel.Update().
-		Where(
-			authidentitychannel.IdentityIDEQ(matchedIdentity.ID),
-			authidentitychannel.ProviderTypeEQ("wechat"),
-			authidentitychannel.ProviderKeyIn(legacyKeys...),
-		).
-		SetProviderKey(scopedKey).
-		Save(txCtx); err != nil {
+	if _, err := service.UpdateAuthIdentityChannelsProviderKeyForIdentity(txCtx, txClient, matchedIdentity.ID, "wechat", legacyKeys, scopedKey); err != nil {
 		return h.retryMigratedSubsiteWeChatLookup(ctx, subsiteTenant.ID, scopedKey, providerSubject, cfg, openid, matchedUser.ID, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1297,6 +1296,64 @@ func (h *AuthHandler) retryMigratedSubsiteWeChatLookup(
 	return nil, infraerrors.InternalServer("AUTH_IDENTITY_MIGRATION_FAILED", "failed to migrate legacy wechat identity").WithCause(origErr)
 }
 
+func loadEntUsersByIDs(ctx context.Context, client *dbent.Client, userIDs []int64) (map[int64]*dbent.User, error) {
+	if client == nil || len(userIDs) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, len(userIDs))
+	dedup := make([]int64, 0, len(userIDs))
+	for _, id := range userIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		dedup = append(dedup, id)
+	}
+	if len(dedup) == 0 {
+		return nil, nil
+	}
+	users, err := client.User.Query().Where(dbuser.IDIn(dedup...)).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]*dbent.User, len(users))
+	for _, u := range users {
+		if u != nil {
+			byID[u.ID] = u
+		}
+	}
+	return byID, nil
+}
+
+func loadEntUsersForAuthIdentities(ctx context.Context, client *dbent.Client, records []*service.AuthIdentity) (map[int64]*dbent.User, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(records))
+	for _, r := range records {
+		if r != nil && r.UserID > 0 {
+			ids = append(ids, r.UserID)
+		}
+	}
+	return loadEntUsersByIDs(ctx, client, ids)
+}
+
+func loadEntUsersForAuthChannels(ctx context.Context, client *dbent.Client, records []*service.AuthIdentityChannel) (map[int64]*dbent.User, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(records))
+	for _, r := range records {
+		if r != nil && r.Identity != nil && r.Identity.UserID > 0 {
+			ids = append(ids, r.Identity.UserID)
+		}
+	}
+	return loadEntUsersByIDs(ctx, client, ids)
+}
+
 func isSubsiteTenantWeChatUser(subsiteID int64, user *dbent.User) bool {
 	if user == nil || subsiteID <= 0 || user.SubsiteID == nil || *user.SubsiteID != subsiteID {
 		return false
@@ -1304,44 +1361,46 @@ func isSubsiteTenantWeChatUser(subsiteID int64, user *dbent.User) bool {
 	return !strings.EqualFold(strings.TrimSpace(user.Role), service.RoleAdmin)
 }
 
-func selectSubsiteTenantWeChatIdentity(subsiteID int64, records []*dbent.AuthIdentity) (*dbent.AuthIdentity, *dbent.User, error) {
-	var matchedIdentity *dbent.AuthIdentity
+func selectSubsiteTenantWeChatIdentity(subsiteID int64, records []*service.AuthIdentity, usersByID map[int64]*dbent.User) (*service.AuthIdentity, *dbent.User, error) {
+	var matchedIdentity *service.AuthIdentity
 	var matchedUser *dbent.User
 	for _, record := range records {
-		if record == nil || record.Edges.User == nil {
+		if record == nil {
 			continue
 		}
-		if !isSubsiteTenantWeChatUser(subsiteID, record.Edges.User) {
+		user := usersByID[record.UserID]
+		if user == nil || !isSubsiteTenantWeChatUser(subsiteID, user) {
 			continue
 		}
 		if matchedUser == nil {
 			matchedIdentity = record
-			matchedUser = record.Edges.User
+			matchedUser = user
 			continue
 		}
-		if matchedUser.ID != record.Edges.User.ID {
+		if matchedUser.ID != user.ID {
 			return nil, nil, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "auth identity already belongs to another user")
 		}
 	}
 	return matchedIdentity, matchedUser, nil
 }
 
-func selectSubsiteTenantWeChatChannel(subsiteID int64, records []*dbent.AuthIdentityChannel) (*dbent.AuthIdentity, *dbent.User, error) {
-	var matchedIdentity *dbent.AuthIdentity
+func selectSubsiteTenantWeChatChannel(subsiteID int64, records []*service.AuthIdentityChannel, usersByID map[int64]*dbent.User) (*service.AuthIdentity, *dbent.User, error) {
+	var matchedIdentity *service.AuthIdentity
 	var matchedUser *dbent.User
 	for _, record := range records {
-		if record == nil || record.Edges.Identity == nil || record.Edges.Identity.Edges.User == nil {
+		if record == nil || record.Identity == nil {
 			continue
 		}
-		if !isSubsiteTenantWeChatUser(subsiteID, record.Edges.Identity.Edges.User) {
+		user := usersByID[record.Identity.UserID]
+		if user == nil || !isSubsiteTenantWeChatUser(subsiteID, user) {
 			continue
 		}
 		if matchedUser == nil {
-			matchedIdentity = record.Edges.Identity
-			matchedUser = record.Edges.Identity.Edges.User
+			matchedIdentity = record.Identity
+			matchedUser = user
 			continue
 		}
-		if matchedUser.ID != record.Edges.Identity.Edges.User.ID {
+		if matchedUser.ID != user.ID {
 			return nil, nil, infraerrors.Conflict("AUTH_IDENTITY_CHANNEL_OWNERSHIP_CONFLICT", "auth identity channel already belongs to another user")
 		}
 	}
@@ -1376,34 +1435,42 @@ func parseWeChatSubsiteProviderKey(providerKey string) (int64, bool) {
 	return id, true
 }
 
-func singleWeChatIdentityUser(records []*dbent.AuthIdentity) (*dbent.User, error) {
+func singleWeChatIdentityUser(records []*service.AuthIdentity, usersByID map[int64]*dbent.User) (*dbent.User, error) {
 	var resolved *dbent.User
 	for _, record := range records {
-		if record == nil || record.Edges.User == nil {
+		if record == nil {
+			continue
+		}
+		user := usersByID[record.UserID]
+		if user == nil {
 			continue
 		}
 		if resolved == nil {
-			resolved = record.Edges.User
+			resolved = user
 			continue
 		}
-		if resolved.ID != record.Edges.User.ID {
+		if resolved.ID != user.ID {
 			return nil, infraerrors.Conflict("AUTH_IDENTITY_OWNERSHIP_CONFLICT", "auth identity already belongs to another user")
 		}
 	}
 	return resolved, nil
 }
 
-func singleWeChatChannelUser(records []*dbent.AuthIdentityChannel) (*dbent.User, error) {
+func singleWeChatChannelUser(records []*service.AuthIdentityChannel, usersByID map[int64]*dbent.User) (*dbent.User, error) {
 	var resolved *dbent.User
 	for _, record := range records {
-		if record == nil || record.Edges.Identity == nil || record.Edges.Identity.Edges.User == nil {
+		if record == nil || record.Identity == nil {
+			continue
+		}
+		user := usersByID[record.Identity.UserID]
+		if user == nil {
 			continue
 		}
 		if resolved == nil {
-			resolved = record.Edges.Identity.Edges.User
+			resolved = user
 			continue
 		}
-		if resolved.ID != record.Edges.Identity.Edges.User.ID {
+		if resolved.ID != user.ID {
 			return nil, infraerrors.Conflict("AUTH_IDENTITY_CHANNEL_OWNERSHIP_CONFLICT", "auth identity channel already belongs to another user")
 		}
 	}
@@ -1428,7 +1495,7 @@ func (h *AuthHandler) ensureWeChatRuntimeIdentityBinding(
 	defer func() { _ = tx.Rollback() }()
 
 	subjectPlaintext, subjectHash, subjectPrefix := pendingSessionSubjectFields(identity.ProviderType, identity.ProviderSubject)
-	_, err = ensurePendingOAuthIdentityForUser(dbent.NewTxContext(ctx, tx), tx, &dbent.PendingAuthSession{
+	_, err = ensurePendingOAuthIdentityForUser(dbent.NewTxContext(ctx, tx), tx, &service.PendingAuthSession{
 		ProviderType:           strings.TrimSpace(identity.ProviderType),
 		ProviderKey:            strings.TrimSpace(identity.ProviderKey),
 		ProviderSubject:        subjectPlaintext,
@@ -1845,7 +1912,7 @@ func isWeChatSyntheticEmail(email string) bool {
 	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(email)), service.WeChatConnectSyntheticEmailDomain)
 }
 
-func scopeWeChatSyntheticEmailForRegistration(ctx context.Context, session *dbent.PendingAuthSession, email string) (string, bool) {
+func scopeWeChatSyntheticEmailForRegistration(ctx context.Context, session *service.PendingAuthSession, email string) (string, bool) {
 	trimmed := strings.TrimSpace(email)
 	if !isWeChatSyntheticEmail(trimmed) {
 		return trimmed, true

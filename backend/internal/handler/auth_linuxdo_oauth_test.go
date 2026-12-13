@@ -12,9 +12,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
-	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -296,13 +293,7 @@ func TestLinuxDoOAuthCallbackAllowsMissingVerifierWhenPKCEDisabled(t *testing.T)
 	require.Contains(t, location, "access_token=")
 	requireCookieCleared(t, recorder, oauthPendingSessionCookieName)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("linuxdo"),
-			authidentity.ProviderKeyEQ("linuxdo"),
-			authidentity.ProviderSubjectEQ("compat-subject"),
-		).
-		Only(context.Background())
+	identity, err := service.GetAuthIdentityByProviderSubject(context.Background(), client, "linuxdo", "linuxdo", service.AuthSubjectMatch{Plaintext: "compat-subject"})
 	require.NoError(t, err)
 	require.Positive(t, identity.UserID)
 }
@@ -423,13 +414,13 @@ func TestLinuxDoOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t
 		SetStatus(service.StatusActive).
 		Save(ctx)
 	require.NoError(t, err)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(existingUser.ID).
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("321").
-		SetMetadata(map[string]any{"username": "legacy-user"}).
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          existingUser.ID,
+		ProviderType:    "linuxdo",
+		ProviderKey:     "linuxdo",
+		ProviderSubject: testStrPtr("321"),
+		Metadata:        map[string]any{"username": "legacy-user"},
+	})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -450,9 +441,7 @@ func TestLinuxDoOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t
 	sessionCookie := findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName)
 	require.NotNil(t, sessionCookie)
 
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.NotNil(t, session.TargetUserID)
@@ -509,12 +498,12 @@ func TestLinuxDoOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 		SetStatus(service.StatusDisabled).
 		Save(ctx)
 	require.NoError(t, err)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(existingUser.ID).
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("654").
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          existingUser.ID,
+		ProviderType:    "linuxdo",
+		ProviderKey:     "linuxdo",
+		ProviderSubject: testStrPtr("654"),
+	})
 	require.NoError(t, err)
 
 	recorder := httptest.NewRecorder()
@@ -533,7 +522,7 @@ func TestLinuxDoOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 	require.Nil(t, findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName))
 	assertOAuthRedirectError(t, recorder.Header().Get("Location"), "session_error", "USER_NOT_ACTIVE")
 
-	count, err := client.PendingAuthSession.Query().Count(ctx)
+	count, err := testCountPendingAuthSessions(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
@@ -596,9 +585,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCompatEmailUser(t *test
 	sessionCookie := findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName)
 	require.NotNil(t, sessionCookie)
 
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.NotNil(t, session.TargetUserID)
@@ -667,9 +654,7 @@ func TestLinuxDoOAuthCallbackCreatesChoicePendingSessionWhenSignupRequiresInvite
 	require.NotNil(t, sessionCookie)
 
 	ctx := context.Background()
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.Nil(t, session.TargetUserID)
@@ -729,9 +714,7 @@ func TestLinuxDoOAuthCallbackEmailVerificationCompletesWithBoundEmail(t *testing
 	require.NotNil(t, sessionCookie)
 
 	ctx := context.Background()
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentLogin, session.Intent)
 	require.Nil(t, session.TargetUserID)
@@ -768,17 +751,11 @@ func TestLinuxDoOAuthCallbackEmailVerificationCompletesWithBoundEmail(t *testing
 	require.NoError(t, err)
 	require.Equal(t, "linuxdo", userEntity.SignupSource)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("linuxdo"),
-			authidentity.ProviderKeyEQ("linuxdo"),
-			authidentity.ProviderSubjectEQ("email-verify-123"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "linuxdo", "linuxdo", service.AuthSubjectMatch{Plaintext: "email-verify-123"})
 	require.NoError(t, err)
 	require.Equal(t, userEntity.ID, identity.UserID)
 
-	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, storedSession.ConsumedAt)
 }
@@ -843,18 +820,12 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	require.Equal(t, "linuxdo_direct", userEntity.Username)
 	require.Equal(t, "linuxdo", userEntity.SignupSource)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("linuxdo"),
-			authidentity.ProviderKeyEQ("linuxdo"),
-			authidentity.ProviderSubjectEQ("direct-123"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "linuxdo", "linuxdo", service.AuthSubjectMatch{Plaintext: "direct-123"})
 	require.NoError(t, err)
 	require.Equal(t, userEntity.ID, identity.UserID)
 	require.Equal(t, "https://cdn.example/direct.png", identity.Metadata["suggested_avatar_url"])
 
-	sessionCount, err := client.PendingAuthSession.Query().Count(ctx)
+	sessionCount, err := testCountPendingAuthSessions(ctx, client)
 	require.NoError(t, err)
 	require.Zero(t, sessionCount)
 }
@@ -918,9 +889,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.
 	sessionCookie := findCookie(recorder.Result().Cookies(), oauthPendingSessionCookieName)
 	require.NotNil(t, sessionCookie)
 
-	session, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
-		Only(ctx)
+	session, err := service.GetPendingAuthSessionByToken(ctx, client, decodeCookieValueForTest(t, sessionCookie.Value))
 	require.NoError(t, err)
 	require.Equal(t, oauthIntentBindCurrentUser, session.Intent)
 	require.NotNil(t, session.TargetUserID)
@@ -942,21 +911,21 @@ func TestCompleteLinuxDoOAuthRegistrationAppliesPendingAdoptionDecision(t *testi
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("linuxdo-complete-session").
-		SetIntent("login").
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("linuxdo-subject-1").
-		SetResolvedEmail("linuxdo-subject-1@linuxdo-connect.invalid").
-		SetBrowserSessionKey("linuxdo-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "linuxdo-complete-session",
+		Intent:            "login",
+		ProviderType:      "linuxdo",
+		ProviderKey:       "linuxdo",
+		ProviderSubject:   testStrPtr("linuxdo-subject-1"),
+		ResolvedEmail:     "linuxdo-subject-1@linuxdo-connect.invalid",
+		BrowserSessionKey: "linuxdo-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username":               "linuxdo_user",
 			"suggested_display_name": "LinuxDo Display",
 			"suggested_avatar_url":   "https://cdn.example/linuxdo.png",
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	_, err = service.NewAuthPendingIdentityService(client).UpsertAdoptionDecision(ctx, service.PendingIdentityAdoptionDecisionInput{
@@ -986,30 +955,20 @@ func TestCompleteLinuxDoOAuthRegistrationAppliesPendingAdoptionDecision(t *testi
 	require.NoError(t, err)
 	require.Equal(t, "LinuxDo Display", userEntity.Username)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("linuxdo"),
-			authidentity.ProviderKeyEQ("linuxdo"),
-			authidentity.ProviderSubjectEQ("linuxdo-subject-1"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "linuxdo", "linuxdo", service.AuthSubjectMatch{Plaintext: "linuxdo-subject-1"})
 	require.NoError(t, err)
 	require.Equal(t, userEntity.ID, identity.UserID)
 	require.Equal(t, "LinuxDo Display", identity.Metadata["display_name"])
 	require.Equal(t, "https://cdn.example/linuxdo.png", identity.Metadata["avatar_url"])
 
-	decision, err := client.IdentityAdoptionDecision.Query().
-		Where(identityadoptiondecision.PendingAuthSessionIDEQ(session.ID)).
-		Only(ctx)
+	decision, err := service.GetIdentityAdoptionDecisionBySessionID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, decision.IdentityID)
 	require.Equal(t, identity.ID, *decision.IdentityID)
 	require.True(t, decision.AdoptDisplayName)
 	require.True(t, decision.AdoptAvatar)
 
-	consumed, err := client.PendingAuthSession.Query().
-		Where(pendingauthsession.IDEQ(session.ID)).
-		Only(ctx)
+	consumed, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, consumed.ConsumedAt)
 }
@@ -1027,25 +986,25 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsAdoptExistingUserSession(t *test
 		Save(ctx)
 	require.NoError(t, err)
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("linuxdo-complete-invalid-session").
-		SetIntent("adopt_existing_user_by_email").
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("linuxdo-invalid-subject-1").
-		SetTargetUserID(existingUser.ID).
-		SetResolvedEmail(existingUser.Email).
-		SetBrowserSessionKey("linuxdo-invalid-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "linuxdo-complete-invalid-session",
+		Intent:            "adopt_existing_user_by_email",
+		ProviderType:      "linuxdo",
+		ProviderKey:       "linuxdo",
+		ProviderSubject:   testStrPtr("linuxdo-invalid-subject-1"),
+		TargetUserID:      testInt64Ptr(existingUser.ID),
+		ResolvedEmail:     existingUser.Email,
+		BrowserSessionKey: "linuxdo-invalid-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username": "linuxdo_user",
-		}).
-		SetLocalFlowState(map[string]any{
+		},
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey: map[string]any{
 				"step": "bind_login_required",
 			},
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -1061,7 +1020,7 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsAdoptExistingUserSession(t *test
 
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 
-	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.Nil(t, storedSession.ConsumedAt)
 }
@@ -1070,18 +1029,18 @@ func TestCompleteLinuxDoOAuthRegistrationReturnsPendingSessionWhenChoiceStillReq
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("linuxdo-complete-choice-session").
-		SetIntent("login").
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("linuxdo-choice-subject-1").
-		SetResolvedEmail("linuxdo-choice-subject-1@linuxdo-connect.invalid").
-		SetBrowserSessionKey("linuxdo-choice-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "linuxdo-complete-choice-session",
+		Intent:            "login",
+		ProviderType:      "linuxdo",
+		ProviderKey:       "linuxdo",
+		ProviderSubject:   testStrPtr("linuxdo-choice-subject-1"),
+		ResolvedEmail:     "linuxdo-choice-subject-1@linuxdo-connect.invalid",
+		BrowserSessionKey: "linuxdo-choice-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username": "linuxdo_user",
-		}).
-		SetLocalFlowState(map[string]any{
+		},
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey: map[string]any{
 				"step":                  oauthPendingChoiceStep,
 				"redirect":              "/dashboard",
@@ -1089,9 +1048,9 @@ func TestCompleteLinuxDoOAuthRegistrationReturnsPendingSessionWhenChoiceStillReq
 				"resolved_email":        "fresh@example.com",
 				"force_email_on_signup": true,
 			},
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -1116,7 +1075,7 @@ func TestCompleteLinuxDoOAuthRegistrationReturnsPendingSessionWhenChoiceStillReq
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
-	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.Nil(t, storedSession.ConsumedAt)
 }
@@ -1125,21 +1084,21 @@ func TestCompleteLinuxDoOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *te
 	handler, client := newOAuthPendingFlowTestHandler(t, false)
 	ctx := context.Background()
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("linuxdo-complete-no-adoption-session").
-		SetIntent("login").
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("linuxdo-subject-no-adoption").
-		SetResolvedEmail("linuxdo-subject-no-adoption@linuxdo-connect.invalid").
-		SetBrowserSessionKey("linuxdo-browser-no-adoption").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "linuxdo-complete-no-adoption-session",
+		Intent:            "login",
+		ProviderType:      "linuxdo",
+		ProviderKey:       "linuxdo",
+		ProviderSubject:   testStrPtr("linuxdo-subject-no-adoption"),
+		ResolvedEmail:     "linuxdo-subject-no-adoption@linuxdo-connect.invalid",
+		BrowserSessionKey: "linuxdo-browser-no-adoption",
+		UpstreamIdentityClaims: map[string]any{
 			"username":               "linuxdo_user",
 			"suggested_display_name": "LinuxDo Legacy",
 			"suggested_avatar_url":   "https://cdn.example/linuxdo-legacy.png",
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -1164,19 +1123,11 @@ func TestCompleteLinuxDoOAuthRegistrationBindsIdentityWithoutAdoptionFlags(t *te
 	require.NoError(t, err)
 	require.Equal(t, "linuxdo_user", userEntity.Username)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("linuxdo"),
-			authidentity.ProviderKeyEQ("linuxdo"),
-			authidentity.ProviderSubjectEQ("linuxdo-subject-no-adoption"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "linuxdo", "linuxdo", service.AuthSubjectMatch{Plaintext: "linuxdo-subject-no-adoption"})
 	require.NoError(t, err)
 	require.Equal(t, userEntity.ID, identity.UserID)
 
-	decision, err := client.IdentityAdoptionDecision.Query().
-		Where(identityadoptiondecision.PendingAuthSessionIDEQ(session.ID)).
-		Only(ctx)
+	decision, err := service.GetIdentityAdoptionDecisionBySessionID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, decision.IdentityID)
 	require.Equal(t, identity.ID, *decision.IdentityID)
@@ -1197,27 +1148,27 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsIdentityOwnershipConflictBeforeU
 		Save(ctx)
 	require.NoError(t, err)
 
-	_, err = client.AuthIdentity.Create().
-		SetUserID(existingOwner.ID).
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("linuxdo-conflict-subject").
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          existingOwner.ID,
+		ProviderType:    "linuxdo",
+		ProviderKey:     "linuxdo",
+		ProviderSubject: testStrPtr("linuxdo-conflict-subject"),
+	})
 	require.NoError(t, err)
 
-	session, err := client.PendingAuthSession.Create().
-		SetSessionToken("linuxdo-complete-conflict-session").
-		SetIntent("login").
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("linuxdo-conflict-subject").
-		SetResolvedEmail("linuxdo-conflict-subject@linuxdo-connect.invalid").
-		SetBrowserSessionKey("linuxdo-conflict-browser").
-		SetUpstreamIdentityClaims(map[string]any{
+	session, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "linuxdo-complete-conflict-session",
+		Intent:            "login",
+		ProviderType:      "linuxdo",
+		ProviderKey:       "linuxdo",
+		ProviderSubject:   testStrPtr("linuxdo-conflict-subject"),
+		ResolvedEmail:     "linuxdo-conflict-subject@linuxdo-connect.invalid",
+		BrowserSessionKey: "linuxdo-conflict-browser",
+		UpstreamIdentityClaims: map[string]any{
 			"username": "linuxdo_user",
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	body := bytes.NewBufferString(`{"invitation_code":"invite-1"}`)
@@ -1241,7 +1192,7 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsIdentityOwnershipConflictBeforeU
 	require.NoError(t, err)
 	require.Zero(t, userCount)
 
-	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	storedSession, err := service.GetPendingAuthSessionByID(ctx, client, session.ID)
 	require.NoError(t, err)
 	require.Nil(t, storedSession.ConsumedAt)
 }

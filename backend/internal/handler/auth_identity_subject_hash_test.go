@@ -33,14 +33,16 @@ func TestFindOAuthIdentityUserMatchesHashWithoutPlaintext(t *testing.T) {
 	ctx := context.Background()
 	user := newAuthIdentityHashTestUser(t, client)
 
-	_, err := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("github").
-		SetProviderKey("github").
-		SetProviderSubjectHash(service.HashAuthIdentitySubject("github", authIdentityHashTestSubject)).
-		SetProviderSubjectPrefix(service.AuthSubjectPrefixFromHash(service.HashAuthIdentitySubject("github", authIdentityHashTestSubject))).
-		SetMetadata(map[string]any{"source": "test"}).
-		Save(ctx)
+	hashVal := service.HashAuthIdentitySubject("github", authIdentityHashTestSubject)
+	prefixVal := service.AuthSubjectPrefixFromHash(hashVal)
+	_, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:                user.ID,
+		ProviderType:          "github",
+		ProviderKey:           "github",
+		ProviderSubjectHash:   &hashVal,
+		ProviderSubjectPrefix: &prefixVal,
+		Metadata:              map[string]any{"source": "test"},
+	})
 	require.NoError(t, err)
 
 	found, err := authHandler.findOAuthIdentityUser(ctx, service.PendingAuthIdentityKey{
@@ -59,13 +61,13 @@ func TestFindOAuthIdentityUserFallsBackToPlaintext(t *testing.T) {
 	ctx := context.Background()
 	user := newAuthIdentityHashTestUser(t, client)
 
-	_, err := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("github").
-		SetProviderKey("github").
-		SetProviderSubject(authIdentityHashTestSubject).
-		SetMetadata(map[string]any{"source": "legacy"}).
-		Save(ctx)
+	_, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          user.ID,
+		ProviderType:    "github",
+		ProviderKey:     "github",
+		ProviderSubject: testStrPtr(authIdentityHashTestSubject),
+		Metadata:        map[string]any{"source": "legacy"},
+	})
 	require.NoError(t, err)
 
 	found, err := authHandler.findOAuthIdentityUser(ctx, service.PendingAuthIdentityKey{
@@ -92,7 +94,7 @@ func TestEnsurePendingOAuthIdentityWritesHashAndPrefix(t *testing.T) {
 	identity, err := ensurePendingOAuthIdentityForUser(
 		dbent.NewTxContext(ctx, tx),
 		tx,
-		&dbent.PendingAuthSession{
+		&service.PendingAuthSession{
 			ProviderType:           "oidc",
 			ProviderKey:            "https://issuer.example",
 			ProviderSubject:        subjectPlaintext,
@@ -130,7 +132,7 @@ func TestEnsurePendingOAuthIdentitySkipsPlaintextWhenDualWriteDisabled(t *testin
 	identity, err := ensurePendingOAuthIdentityForUser(
 		dbent.NewTxContext(ctx, tx),
 		tx,
-		&dbent.PendingAuthSession{
+		&service.PendingAuthSession{
 			ProviderType:           "oidc",
 			ProviderKey:            "https://issuer.example",
 			ProviderSubject:        subjectPlaintext,

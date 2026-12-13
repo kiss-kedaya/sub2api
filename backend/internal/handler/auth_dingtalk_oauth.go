@@ -1021,17 +1021,17 @@ func (h *AuthHandler) syncDingTalkIdentityFromClaims(ctx context.Context, cfg co
 
 // maybeSyncDingTalkAfterRegistration 在通用 OAuth 注册路径完成后调用。
 // 同步 4 个字段：users.username（首次） + dingtalk_name/email/department（每次）。
-func (h *AuthHandler) maybeSyncDingTalkAfterRegistration(ctx context.Context, session *dbent.PendingAuthSession, userID int64) {
+func (h *AuthHandler) maybeSyncDingTalkAfterRegistration(ctx context.Context, session *service.PendingAuthSession, userID int64) {
 	h.dispatchDingTalkPendingSync(ctx, session, userID, true)
 }
 
 // maybeSyncDingTalkAfterLogin 在通用 OAuth 登录/绑定路径完成后调用。
 // 仅刷新 3 个属性（dingtalk_name/email/department），不动 users.username。
-func (h *AuthHandler) maybeSyncDingTalkAfterLogin(ctx context.Context, session *dbent.PendingAuthSession, userID int64) {
+func (h *AuthHandler) maybeSyncDingTalkAfterLogin(ctx context.Context, session *service.PendingAuthSession, userID int64) {
 	h.dispatchDingTalkPendingSync(ctx, session, userID, false)
 }
 
-func (h *AuthHandler) dispatchDingTalkPendingSync(ctx context.Context, session *dbent.PendingAuthSession, userID int64, syncUsername bool) {
+func (h *AuthHandler) dispatchDingTalkPendingSync(ctx context.Context, session *service.PendingAuthSession, userID int64, syncUsername bool) {
 	if session == nil || userID <= 0 {
 		return
 	}

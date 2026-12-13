@@ -9,9 +9,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
-	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
@@ -313,14 +310,14 @@ func replaceBoundEmailAuthIdentityWithClient(
 		return nil
 	}
 
-	_, err := client.AuthIdentity.Delete().
-		Where(
-			authidentity.UserIDEQ(userID),
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			AuthIdentitySubjectLookupPredicate("email", oldSubject),
-		).
-		Exec(ctx)
+	_, err := DeleteAuthIdentitiesByUserProviderSubject(
+		ctx,
+		client,
+		userID,
+		"email",
+		"email",
+		NewAuthIdentitySubjectMatch("email", oldSubject),
+	)
 	return err
 }
 
@@ -349,7 +346,7 @@ func ensureEmailAuthIdentityWithClient(
 	userID int64,
 	subject string,
 	source string,
-) (*dbent.AuthIdentity, bool, error) {
+) (*AuthIdentity, bool, error) {
 	if client == nil || userID <= 0 {
 		return nil, false, nil
 	}
@@ -362,15 +359,14 @@ func ensureEmailAuthIdentityWithClient(
 		source = "auth_service_email_bind"
 	}
 
-	queryIdentities := func() ([]*dbent.AuthIdentity, error) {
-		return client.AuthIdentity.Query().
-			Where(
-				authidentity.ProviderTypeEQ("email"),
-				authidentity.ProviderKeyEQ("email"),
-				AuthIdentitySubjectLookupPredicate("email", subject),
-			).
-			Order(dbent.Asc(authidentity.FieldID)).
-			All(ctx)
+	queryIdentities := func() ([]*AuthIdentity, error) {
+		return ListAuthIdentitiesByProviderKeysAndSubject(
+			ctx,
+			client,
+			"email",
+			[]string{"email"},
+			NewAuthIdentitySubjectMatch("email", subject),
+		)
 	}
 
 	identities, err := queryIdentities()
@@ -382,20 +378,19 @@ func ensureEmailAuthIdentityWithClient(
 		return identity, false, err
 	}
 
-	create := client.AuthIdentity.Create().
-		SetUserID(userID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetVerifiedAt(time.Now().UTC()).
-		SetMetadata(map[string]any{"source": source})
-	create = ApplyAuthIdentitySubjectCreate(create, "email", subject)
+	verifiedAt := time.Now().UTC()
+	record := &AuthIdentity{
+		UserID:       userID,
+		ProviderType: "email",
+		ProviderKey:  "email",
+		VerifiedAt:   &verifiedAt,
+		Metadata:     map[string]any{"source": source},
+	}
+	ApplyAuthIdentitySubject(record, "email", subject)
 	// 使用无列目标的 ON CONFLICT DO NOTHING：在 PostgreSQL 与 SQLite 下同时吸收
 	// provider_subject_hash 与 provider_subject 两个唯一索引的并发冲突，不会令外层 PG 事务 aborted。
-	execErr := create.
-		OnConflict().
-		DoNothing().
-		Exec(ctx)
-	if execErr != nil && !isSQLNoRowsError(execErr) && !dbent.IsConstraintError(execErr) {
+	inserted, execErr := InsertAuthIdentityDoNothing(ctx, client, record)
+	if execErr != nil && !IsAuthIdentitySQLNotFound(execErr) && !IsAuthIdentitySQLConstraintError(execErr) {
 		return nil, false, execErr
 	}
 
@@ -410,7 +405,7 @@ func ensureEmailAuthIdentityWithClient(
 	if err != nil {
 		return nil, false, err
 	}
-	return identity, execErr == nil, nil
+	return identity, inserted && execErr == nil, nil
 }
 
 func reconcileExistingEmailAuthIdentities(
@@ -418,8 +413,8 @@ func reconcileExistingEmailAuthIdentities(
 	client *dbent.Client,
 	userID int64,
 	subject string,
-	identities []*dbent.AuthIdentity,
-) (*dbent.AuthIdentity, error) {
+	identities []*AuthIdentity,
+) (*AuthIdentity, error) {
 	for _, identity := range identities {
 		if identity.UserID != userID {
 			return nil, ErrEmailExists
@@ -427,7 +422,7 @@ func reconcileExistingEmailAuthIdentities(
 	}
 
 	expectedHash, expectedPrefix, _ := AuthSubjectColumns("email", subject, HashAuthIdentitySubject)
-	var canonical *dbent.AuthIdentity
+	var canonical *AuthIdentity
 	for _, identity := range identities {
 		if identity.ProviderSubjectHash != nil && strings.TrimSpace(*identity.ProviderSubjectHash) == expectedHash {
 			canonical = identity
@@ -451,16 +446,16 @@ func reconcileExistingEmailAuthIdentities(
 		needPlaintextDualWrite := AuthSubjectPlaintextDualWriteEnabled() &&
 			(canonical.ProviderSubject == nil || strings.TrimSpace(*canonical.ProviderSubject) != subject)
 		if needPlaintextDualWrite {
-			return ApplyAuthIdentitySubjectUpdate(
-				client.AuthIdentity.UpdateOneID(canonical.ID),
-				"email",
-				subject,
-			).Save(ctx)
+			var patch AuthIdentityUpdate
+			ApplyAuthIdentitySubjectToUpdate(&patch, "email", subject)
+			return UpdateAuthIdentity(ctx, client, canonical.ID, patch)
 		}
 		if canonical.ProviderSubjectPrefix == nil || strings.TrimSpace(*canonical.ProviderSubjectPrefix) != expectedPrefix {
-			return client.AuthIdentity.UpdateOneID(canonical.ID).
-				SetProviderSubjectPrefix(expectedPrefix).
-				Save(ctx)
+			prefix := expectedPrefix
+			return UpdateAuthIdentity(ctx, client, canonical.ID, AuthIdentityUpdate{
+				SetPrefixOnly:         true,
+				ProviderSubjectPrefix: &prefix,
+			})
 		}
 		return canonical, nil
 	}
@@ -476,34 +471,22 @@ func reconcileExistingEmailAuthIdentities(
 			return nil, err
 		}
 	}
-	update := client.AuthIdentity.UpdateOneID(target.ID)
-	update = ApplyAuthIdentitySubjectUpdate(update, "email", subject)
-	return update.Save(ctx)
+	var patch AuthIdentityUpdate
+	ApplyAuthIdentitySubjectToUpdate(&patch, "email", subject)
+	return UpdateAuthIdentity(ctx, client, target.ID, patch)
 }
 
 func deleteRedundantEmailAuthIdentities(ctx context.Context, client *dbent.Client, userID int64, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	if _, err := client.IdentityAdoptionDecision.Update().
-		Where(identityadoptiondecision.IdentityIDIn(ids...)).
-		ClearIdentityID().
-		Save(ctx); err != nil {
+	if _, err := ClearIdentityAdoptionDecisionIdentityIDByIdentityIDs(ctx, client, ids); err != nil {
 		return err
 	}
-	if _, err := client.AuthIdentityChannel.Delete().
-		Where(authidentitychannel.IdentityIDIn(ids...)).
-		Exec(ctx); err != nil {
+	if _, err := DeleteAuthIdentityChannelsByIdentityIDs(ctx, client, ids); err != nil {
 		return err
 	}
-	_, err := client.AuthIdentity.Delete().
-		Where(
-			authidentity.IDIn(ids...),
-			authidentity.UserIDEQ(userID),
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-		).
-		Exec(ctx)
+	_, err := DeleteAuthIdentitiesByIDsForUserProvider(ctx, client, userID, "email", "email", ids)
 	return err
 }
 

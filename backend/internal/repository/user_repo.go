@@ -11,9 +11,6 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
-	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
@@ -406,14 +403,14 @@ func replaceEmailAuthIdentityWithClient(ctx context.Context, client *dbent.Clien
 		return nil
 	}
 
-	_, err := clientFromContext(ctx, client).AuthIdentity.Delete().
-		Where(
-			authidentity.UserIDEQ(userID),
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", oldSubject),
-		).
-		Exec(ctx)
+	_, err := service.DeleteAuthIdentitiesByUserProviderSubject(
+		ctx,
+		clientFromContext(ctx, client),
+		userID,
+		"email",
+		"email",
+		service.NewAuthIdentitySubjectMatch("email", oldSubject),
+	)
 	return err
 }
 
@@ -463,27 +460,18 @@ func (r *userRepository) Delete(ctx context.Context, id int64) error {
 
 // deleteUser 在给定 client（可能是外部事务 client）上删除用户及其身份关联记录，自身不开启/提交事务。
 func (r *userRepository) deleteUser(ctx context.Context, exec *dbent.Client, id int64) error {
-	identityIDs, err := exec.AuthIdentity.Query().
-		Where(authidentity.UserIDEQ(id)).
-		IDs(ctx)
+	identityIDs, err := service.ListAuthIdentityIDsByUserID(ctx, exec, id)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 	if len(identityIDs) > 0 {
-		if _, err := exec.IdentityAdoptionDecision.Update().
-			Where(identityadoptiondecision.IdentityIDIn(identityIDs...)).
-			ClearIdentityID().
-			Save(ctx); err != nil {
+		if _, err := service.ClearIdentityAdoptionDecisionIdentityIDByIdentityIDs(ctx, exec, identityIDs); err != nil {
 			return translatePersistenceError(err, service.ErrUserNotFound, nil)
 		}
-		if _, err := exec.AuthIdentityChannel.Delete().
-			Where(authidentitychannel.IdentityIDIn(identityIDs...)).
-			Exec(ctx); err != nil {
+		if _, err := service.DeleteAuthIdentityChannelsByIdentityIDs(ctx, exec, identityIDs); err != nil {
 			return translatePersistenceError(err, service.ErrUserNotFound, nil)
 		}
-		if _, err := exec.AuthIdentity.Delete().
-			Where(authidentity.UserIDEQ(id)).
-			Exec(ctx); err != nil {
+		if _, err := service.DeleteAuthIdentitiesByUserID(ctx, exec, id); err != nil {
 			return translatePersistenceError(err, service.ErrUserNotFound, nil)
 		}
 	}

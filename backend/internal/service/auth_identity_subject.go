@@ -4,10 +4,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
-	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/authsubject"
 )
 
@@ -173,170 +169,197 @@ func AuthSubjectColumns(providerType, subject string, hashFn func(providerType, 
 	return hashValue, authsubject.PrefixFromHash(hashValue), normalized
 }
 
-// AuthIdentitySubjectLookupPredicate 构造「按明文 subject 匹配身份」的查询条件：
+// AuthSubjectMatch holds the keyed blind-index hash and optional plaintext fallback
+// used by parameterized SQL queries on auth_identities / auth_identity_channels.
+type AuthSubjectMatch struct {
+	Hash      string
+	Plaintext string
+}
+
+// NewAuthIdentitySubjectMatch 构造「按明文 subject 匹配身份」的查询条件：
 // hash 命中，或过渡期明文命中。
-func AuthIdentitySubjectLookupPredicate(providerType, subject string) predicate.AuthIdentity {
+func NewAuthIdentitySubjectMatch(providerType, subject string) AuthSubjectMatch {
 	normalized := authsubject.Normalize(subject)
-	return authidentity.Or(
-		authidentity.ProviderSubjectHashEQ(authsubject.HashIdentity(providerType, normalized)),
-		authidentity.ProviderSubjectEQ(normalized),
-	)
+	return AuthSubjectMatch{
+		Hash:      authsubject.HashIdentity(providerType, normalized),
+		Plaintext: normalized,
+	}
 }
 
-// AuthIdentitySubjectHashLookupPredicate 用「库里已存 hash + 过渡期明文」匹配身份。
-// hashValue 为空（历史未回填的 pending 会话）时只按明文匹配。
-func AuthIdentitySubjectHashLookupPredicate(providerType, hashValue, plaintext string) predicate.AuthIdentity {
+// NewAuthIdentitySubjectHashMatch 用「库里已存 hash + 过渡期明文」匹配身份。
+// hashValue 为空（历史未回填的 pending 会话）时只按明文匹配；两者都为空时 fail-closed。
+func NewAuthIdentitySubjectHashMatch(providerType, hashValue, plaintext string) AuthSubjectMatch {
 	hashValue = strings.TrimSpace(hashValue)
 	plaintext = authsubject.Normalize(plaintext)
 	if hashValue == "" && plaintext == "" {
-		return authidentity.ProviderSubjectHashEQ(authsubject.HashIdentity(providerType, ""))
+		return AuthSubjectMatch{
+			Hash: authsubject.HashIdentity(providerType, ""),
+		}
 	}
-	predicates := []predicate.AuthIdentity{}
-	if hashValue != "" {
-		predicates = append(predicates, authidentity.ProviderSubjectHashEQ(hashValue))
+	return AuthSubjectMatch{
+		Hash:      hashValue,
+		Plaintext: plaintext,
 	}
-	if plaintext != "" {
-		predicates = append(predicates, authidentity.ProviderSubjectEQ(plaintext))
-	}
-	return authidentity.Or(predicates...)
 }
 
-// AuthChannelSubjectLookupPredicate 构造「按明文 channel_subject 匹配渠道」的查询条件：
+// NewAuthChannelSubjectMatch 构造「按明文 channel_subject 匹配渠道」的查询条件：
 // hash 命中，或过渡期明文命中。
-func AuthChannelSubjectLookupPredicate(providerType, channelSubject string) predicate.AuthIdentityChannel {
+func NewAuthChannelSubjectMatch(providerType, channelSubject string) AuthSubjectMatch {
 	normalized := authsubject.Normalize(channelSubject)
-	return authidentitychannel.Or(
-		authidentitychannel.ChannelSubjectHashEQ(authsubject.HashChannel(providerType, normalized)),
-		authidentitychannel.ChannelSubjectEQ(normalized),
-	)
+	return AuthSubjectMatch{
+		Hash:      authsubject.HashChannel(providerType, normalized),
+		Plaintext: normalized,
+	}
 }
 
-// AuthChannelSubjectHashLookupPredicate 用库里已存的 hash + 明文匹配渠道。
-func AuthChannelSubjectHashLookupPredicate(providerType, hashValue, plaintext string) predicate.AuthIdentityChannel {
+// NewAuthChannelSubjectHashMatch 用库里已存的 hash + 明文匹配渠道。
+func NewAuthChannelSubjectHashMatch(providerType, hashValue, plaintext string) AuthSubjectMatch {
 	hashValue = strings.TrimSpace(hashValue)
 	plaintext = authsubject.Normalize(plaintext)
 	if hashValue == "" && plaintext == "" {
-		return authidentitychannel.ChannelSubjectHashEQ(authsubject.HashChannel(providerType, ""))
+		return AuthSubjectMatch{
+			Hash: authsubject.HashChannel(providerType, ""),
+		}
 	}
-	predicates := []predicate.AuthIdentityChannel{}
-	if hashValue != "" {
-		predicates = append(predicates, authidentitychannel.ChannelSubjectHashEQ(hashValue))
+	return AuthSubjectMatch{
+		Hash:      hashValue,
+		Plaintext: plaintext,
 	}
-	if plaintext != "" {
-		predicates = append(predicates, authidentitychannel.ChannelSubjectEQ(plaintext))
-	}
-	return authidentitychannel.Or(predicates...)
 }
 
-// ApplyAuthIdentitySubjectCreate 给新建身份写 keyed hash + 展示前缀。
+// ApplyAuthIdentitySubject 给新建或更新身份写入 keyed hash + 展示前缀。
 // 明文列只在 security.auth_subject_plaintext_dual_write=true 的过渡窗口写入；
-// 默认保持 NULL，避免新行继续产生可逆的第三方身份原文。
-func ApplyAuthIdentitySubjectCreate(create *dbent.AuthIdentityCreate, providerType, subject string) *dbent.AuthIdentityCreate {
-	hashValue, prefix, plaintext := AuthSubjectColumns(providerType, subject, authsubject.HashIdentity)
-	create = create.
-		SetProviderSubjectHash(hashValue).
-		SetProviderSubjectPrefix(prefix)
-	if AuthSubjectPlaintextDualWriteEnabled() {
-		create = create.SetProviderSubject(plaintext)
+// 关闭时置为 nil（UPDATE 时显式清成 NULL），避免继续产生可逆的第三方身份原文。
+func ApplyAuthIdentitySubject(identity *AuthIdentity, providerType, subject string) {
+	if identity == nil {
+		return
 	}
-	return create
+	hashValue, prefix, plaintext := AuthSubjectColumns(providerType, subject, authsubject.HashIdentity)
+	identity.ProviderSubjectHash = &hashValue
+	identity.ProviderSubjectPrefix = &prefix
+	if AuthSubjectPlaintextDualWriteEnabled() {
+		identity.ProviderSubject = &plaintext
+	} else {
+		identity.ProviderSubject = nil
+	}
 }
 
-// ApplyAuthIdentitySubjectUpdate 在改 subject 时同步刷新 hash 与展示前缀。
+// ApplyAuthIdentitySubjectOnlyHash 给身份只写 hash 与展示前缀（明文列置 nil）。
+func ApplyAuthIdentitySubjectOnlyHash(identity *AuthIdentity, hashValue, prefix string) {
+	if identity == nil {
+		return
+	}
+	h := strings.TrimSpace(hashValue)
+	p := strings.TrimSpace(prefix)
+	identity.ProviderSubjectHash = &h
+	identity.ProviderSubjectPrefix = &p
+	identity.ProviderSubject = nil
+}
+
+// ApplyAuthIdentitySubjectToUpdate 在改 subject 时同步刷新 hash 与展示前缀。
 // 明文双写关闭时显式把明文列清成 NULL：改绑/合并后不能留下旧 subject 原文。
-func ApplyAuthIdentitySubjectUpdate(update *dbent.AuthIdentityUpdateOne, providerType, subject string) *dbent.AuthIdentityUpdateOne {
+func ApplyAuthIdentitySubjectToUpdate(patch *AuthIdentityUpdate, providerType, subject string) {
+	if patch == nil {
+		return
+	}
 	hashValue, prefix, plaintext := AuthSubjectColumns(providerType, subject, authsubject.HashIdentity)
-	update = update.
-		SetProviderSubjectHash(hashValue).
-		SetProviderSubjectPrefix(prefix)
+	patch.SetSubject = true
+	patch.ProviderSubjectHash = &hashValue
+	patch.ProviderSubjectPrefix = &prefix
 	if AuthSubjectPlaintextDualWriteEnabled() {
-		return update.SetProviderSubject(plaintext)
+		patch.ProviderSubject = &plaintext
+	} else {
+		patch.ProviderSubject = nil
 	}
-	return update.ClearProviderSubject()
 }
 
-// ApplyAuthIdentitySubjectOnlyHash 给新建身份只写 hash 与展示前缀。
-// 明文双写关闭时这是标准写路径（含 pending 会话派生出的身份）。
-func ApplyAuthIdentitySubjectOnlyHash(create *dbent.AuthIdentityCreate, hashValue, prefix string) *dbent.AuthIdentityCreate {
-	return create.
-		SetProviderSubjectHash(strings.TrimSpace(hashValue)).
-		SetProviderSubjectPrefix(strings.TrimSpace(prefix))
-}
-
-// ApplyAuthChannelSubjectCreate 给新建渠道写 keyed hash + 展示前缀。
-// 明文列只在安全开关打开（过渡期）时写入，默认保持 NULL。
-func ApplyAuthChannelSubjectCreate(create *dbent.AuthIdentityChannelCreate, providerType, channelSubject string) *dbent.AuthIdentityChannelCreate {
+// ApplyAuthChannelSubject 给渠道写入 keyed hash + 展示前缀。
+// 明文列只在安全开关打开（过渡期）时写入，默认保持 nil。
+func ApplyAuthChannelSubject(channel *AuthIdentityChannel, providerType, channelSubject string) {
+	if channel == nil {
+		return
+	}
 	hashValue, prefix, plaintext := AuthSubjectColumns(providerType, channelSubject, authsubject.HashChannel)
-	create = create.
-		SetChannelSubjectHash(hashValue).
-		SetChannelSubjectPrefix(prefix)
+	channel.ChannelSubjectHash = &hashValue
+	channel.ChannelSubjectPrefix = &prefix
 	if AuthSubjectPlaintextDualWriteEnabled() {
-		create = create.SetChannelSubject(plaintext)
+		channel.ChannelSubject = &plaintext
+	} else {
+		channel.ChannelSubject = nil
 	}
-	return create
 }
 
-// ApplyAuthChannelSubjectUpdate 在改 channel subject 时同步刷新 hash 与展示前缀。
+// ApplyAuthChannelSubjectOnlyHash 给渠道只写 hash 与展示前缀（明文列置 nil）。
+func ApplyAuthChannelSubjectOnlyHash(channel *AuthIdentityChannel, hashValue, prefix string) {
+	if channel == nil {
+		return
+	}
+	h := strings.TrimSpace(hashValue)
+	p := strings.TrimSpace(prefix)
+	channel.ChannelSubjectHash = &h
+	channel.ChannelSubjectPrefix = &p
+	channel.ChannelSubject = nil
+}
+
+// ApplyAuthChannelSubjectToUpdate 在改 channel subject 时同步刷新 hash 与展示前缀。
 // 明文双写关闭时显式把明文列清成 NULL。
-func ApplyAuthChannelSubjectUpdate(update *dbent.AuthIdentityChannelUpdateOne, providerType, channelSubject string) *dbent.AuthIdentityChannelUpdateOne {
-	hashValue, prefix, plaintext := AuthSubjectColumns(providerType, channelSubject, authsubject.HashChannel)
-	update = update.
-		SetChannelSubjectHash(hashValue).
-		SetChannelSubjectPrefix(prefix)
-	if AuthSubjectPlaintextDualWriteEnabled() {
-		return update.SetChannelSubject(plaintext)
+func ApplyAuthChannelSubjectToUpdate(patch *AuthIdentityChannelUpdate, providerType, channelSubject string) {
+	if patch == nil {
+		return
 	}
-	return update.ClearChannelSubject()
+	hashValue, prefix, plaintext := AuthSubjectColumns(providerType, channelSubject, authsubject.HashChannel)
+	patch.SetSubject = true
+	patch.ChannelSubjectHash = &hashValue
+	patch.ChannelSubjectPrefix = &prefix
+	if AuthSubjectPlaintextDualWriteEnabled() {
+		patch.ChannelSubject = &plaintext
+	} else {
+		patch.ChannelSubject = nil
+	}
 }
 
-// ApplyAuthChannelSubjectOnlyHash 给新建渠道只写 hash 与展示前缀。
-func ApplyAuthChannelSubjectOnlyHash(create *dbent.AuthIdentityChannelCreate, hashValue, prefix string) *dbent.AuthIdentityChannelCreate {
-	return create.
-		SetChannelSubjectHash(strings.TrimSpace(hashValue)).
-		SetChannelSubjectPrefix(strings.TrimSpace(prefix))
-}
-
-// ApplyPendingAuthSubjectCreate 给新建 pending 会话写入 keyed hash + 展示前缀。
+// ApplyPendingAuthSubject 给新建 pending 会话写入 keyed hash + 展示前缀。
 //
 // 明文双写打开时（过渡期）额外把 subject 用安装密钥 AES-256-GCM 封存进
 // provider_subject 列，完成流程时解出原文给旧兼容路径/identity 双写用；
-// 关闭时（默认）该列保持 NULL，完成流程只靠 hash + 展示前缀落库，
+// 关闭时（默认）该列保持 nil，完成流程只靠 hash + 展示前缀落库，
 // 不再需要在库里保留任何可还原的 subject 材料。
-//
-// 库里仍不出现 pending 会话的 subject 明文。upstream claims 由
-// SanitizeOAuthIdentityClaims 在写入前清洗。
-func ApplyPendingAuthSubjectCreate(create *dbent.PendingAuthSessionCreate, providerType, subject string) (*dbent.PendingAuthSessionCreate, error) {
+func ApplyPendingAuthSubject(session *PendingAuthSession, providerType, subject string) error {
+	if session == nil {
+		return nil
+	}
 	hashValue, prefix, plaintext := AuthSubjectColumns(providerType, subject, authsubject.HashIdentity)
-	create = create.
-		SetProviderSubjectHash(hashValue).
-		SetProviderSubjectPrefix(prefix)
+	session.ProviderSubjectHash = &hashValue
+	session.ProviderSubjectPrefix = &prefix
 	if plaintext == "" || !AuthSubjectPlaintextDualWriteEnabled() {
-		return create, nil
+		session.ProviderSubject = nil
+		return nil
 	}
 	sealed, err := authsubject.SealSensitive(plaintext)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return create.SetProviderSubject(sealed), nil
+	session.ProviderSubject = &sealed
+	return nil
 }
 
 // AuthIdentitySubjectHashConflictColumns 返回 upsert 时用于去重的唯一索引列。
 func AuthIdentitySubjectHashConflictColumns() []string {
 	return []string{
-		authidentity.FieldProviderType,
-		authidentity.FieldProviderKey,
-		authidentity.FieldProviderSubjectHash,
+		"provider_type",
+		"provider_key",
+		"provider_subject_hash",
 	}
 }
 
 // AuthChannelSubjectHashConflictColumns 返回渠道 upsert 时用于去重的唯一索引列。
 func AuthChannelSubjectHashConflictColumns() []string {
 	return []string{
-		authidentitychannel.FieldProviderType,
-		authidentitychannel.FieldProviderKey,
-		authidentitychannel.FieldChannel,
-		authidentitychannel.FieldChannelAppID,
-		authidentitychannel.FieldChannelSubjectHash,
+		"provider_type",
+		"provider_key",
+		"channel",
+		"channel_app_id",
+		"channel_subject_hash",
 	}
 }
 

@@ -20,8 +20,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -560,7 +558,7 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 	require.Equal(t, "/auth/callback", w.Header().Get("Location"))
 
 	client := authH.entClient()
-	pendSess, err := client.PendingAuthSession.Query().Only(ctx)
+	pendSess, err := testOnlyPendingAuthSession(ctx, client)
 	require.NoError(t, err)
 	require.Equal(t, "github:subsite:1", pendSess.ProviderKey)
 
@@ -577,14 +575,14 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 		Save(ctx)
 	require.NoError(t, err)
 	subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("github", "shared-gh-subj")
-	_, err = client.AuthIdentity.Create().
-		SetUserID(entUser.ID).
-		SetProviderType("github").
-		SetProviderKey("github:subsite:1").
-		SetNillableProviderSubject(subjPlain).
-		SetNillableProviderSubjectHash(subjHash).
-		SetNillableProviderSubjectPrefix(subjPrefix).
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:                entUser.ID,
+		ProviderType:          "github",
+		ProviderKey:           "github:subsite:1",
+		ProviderSubject:       subjPlain,
+		ProviderSubjectHash:   subjHash,
+		ProviderSubjectPrefix: subjPrefix,
+	})
 	require.NoError(t, err)
 
 	w1b := httptest.NewRecorder()
@@ -610,9 +608,7 @@ func TestSubsiteOAuth_CustomFlowSameOriginProviderIsolationAnd2FA(t *testing.T) 
 	require.True(t, strings.Contains(loc, "oauth_code=") || strings.Contains(loc, "access_token="), loc)
 
 	// Verify DB AuthIdentity remains scoped to ProviderKey == "github:subsite:1"
-	count, err := client.AuthIdentity.Query().
-		Where(authidentity.ProviderTypeEQ("github"), authidentity.ProviderKeyEQ("github:subsite:1")).
-		Count(ctx)
+	count, err := testCountAuthIdentitiesWhere(ctx, client, `provider_type = $1 AND provider_key = $2`, "github", "github:subsite:1")
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 
@@ -1309,23 +1305,11 @@ func TestSubsiteOAuth_EmailOAuthBindWithProfileScopesProviderKey(t *testing.T) {
 	authH.ExchangePendingOAuthCompletion(cEx)
 	require.Equal(t, http.StatusOK, wEx.Code, wEx.Body.String())
 
-	scopedCount, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.UserIDEQ(entUser.ID),
-			authidentity.ProviderTypeEQ("github"),
-			authidentity.ProviderKeyEQ("github:subsite:42"),
-		).
-		Count(ctx)
+	scopedCount, err := testCountAuthIdentitiesWhere(ctx, client, `user_id = $1 AND provider_type = $2 AND provider_key = $3`, entUser.ID, "github", "github:subsite:42")
 	require.NoError(t, err)
 	require.Equal(t, 1, scopedCount, "bind must persist ProviderKey == github:subsite:42")
 
-	unscopedCount, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.UserIDEQ(entUser.ID),
-			authidentity.ProviderTypeEQ("github"),
-			authidentity.ProviderKeyEQ("github"),
-		).
-		Count(ctx)
+	unscopedCount, err := testCountAuthIdentitiesWhere(ctx, client, `user_id = $1 AND provider_type = $2 AND provider_key = $3`, entUser.ID, "github", "github")
 	require.NoError(t, err)
 	require.Equal(t, 0, unscopedCount, "bind must NOT persist unscoped platform ProviderKey")
 }
@@ -1787,7 +1771,7 @@ func TestSubsiteOAuth_TicketFailureWithholdsTokensAndRevokesRefreshToken(t *test
 	c.Request.Host = "main.example.test"
 	authH.writeOAuthTokenPairWithSubsiteHandoff(
 		c,
-		&dbent.PendingAuthSession{
+		&service.PendingAuthSession{
 			RedirectTo: "/keys",
 			LocalFlowState: map[string]any{
 				oauthSubsiteIDStateKey:     "42",
@@ -2767,9 +2751,7 @@ func TestSubsiteOAuth_BrokerStateBindsTenantAcrossConcurrentProviderStarts(t *te
 	require.NotNil(t, pendSessCK)
 	sessToken, err := decodeCookieValue(pendSessCK.Value)
 	require.NoError(t, err)
-	pendSess, err := authH.entClient().PendingAuthSession.Query().
-		Where(pendingauthsession.SessionTokenEQ(sessToken)).
-		Only(ctx)
+	pendSess, err := service.GetPendingAuthSessionByToken(ctx, authH.entClient(), sessToken)
 	require.NoError(t, err)
 	require.Equal(t, "oidc:subsite:1:https://idp.example.test", pendSess.ProviderKey)
 	require.Equal(t, "1", pendingSessionStringValue(pendSess.LocalFlowState, oauthSubsiteIDStateKey))
@@ -2845,7 +2827,7 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 	require.NoError(t, err)
 	client := authH.entClient()
 
-	createLegacyUser := func(email string, role string, subsiteID *int64, subj string) (*dbent.User, *dbent.AuthIdentity) {
+	createLegacyUser := func(email string, role string, subsiteID *int64, subj string) (*dbent.User, *service.AuthIdentity) {
 		b := client.User.Create().
 			SetEmail(email).
 			SetUsername(strings.Split(email, "@")[0]).
@@ -2858,14 +2840,14 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 		u, err := b.Save(ctx)
 		require.NoError(t, err)
 		subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("oidc", subj)
-		idRow, err := client.AuthIdentity.Create().
-			SetUserID(u.ID).
-			SetProviderType("oidc").
-			SetProviderKey(issuer).
-			SetNillableProviderSubject(subjPlain).
-			SetNillableProviderSubjectHash(subjHash).
-			SetNillableProviderSubjectPrefix(subjPrefix).
-			Save(ctx)
+		idRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+			UserID:                u.ID,
+			ProviderType:          "oidc",
+			ProviderKey:           issuer,
+			ProviderSubject:       subjPlain,
+			ProviderSubjectHash:   subjHash,
+			ProviderSubjectPrefix: subjPrefix,
+		})
 		require.NoError(t, err)
 		return u, idRow
 	}
@@ -2878,7 +2860,7 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 	_, adminIdentity := createLegacyUser("admin-legacy@example.test", service.RoleAdmin, &sub1ID, "subj-admin")
 
 	sub1OriginVal := buildSubsiteOriginCookieValue(1, "sub1.example.test", authH.oauthBindCookieSecret())
-	runCallback := func(subj string) *dbent.PendingAuthSession {
+	runCallback := func(subj string) *service.PendingAuthSession {
 		currentSubject = subj
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -2898,7 +2880,7 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 		require.NotNil(t, sessCK)
 		tok, err := decodeCookieValue(sessCK.Value)
 		require.NoError(t, err)
-		sess, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+		sess, err := service.GetPendingAuthSessionByToken(ctx, client, tok)
 		require.NoError(t, err)
 		return sess
 	}
@@ -2908,7 +2890,7 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 	require.NotNil(t, sessSub1.TargetUserID)
 	require.Equal(t, sub1User.ID, *sessSub1.TargetUserID)
 	require.Equal(t, "oidc:subsite:1:"+issuer, sessSub1.ProviderKey)
-	migratedRow, err := client.AuthIdentity.Get(ctx, sub1Identity.ID)
+	migratedRow, err := service.GetAuthIdentityByID(ctx, client, sub1Identity.ID)
 	require.NoError(t, err)
 	require.Equal(t, "oidc:subsite:1:"+issuer, migratedRow.ProviderKey)
 
@@ -2924,7 +2906,7 @@ func TestSubsiteOAuth_OIDCMigratesVerifiedLegacySubsiteBindingOnly(t *testing.T)
 	} {
 		sess := runCallback(tc.subj)
 		require.Nil(t, sess.TargetUserID, tc.testName+" must not match on subsite 1")
-		row, err := client.AuthIdentity.Get(ctx, tc.rowID)
+		row, err := service.GetAuthIdentityByID(ctx, client, tc.rowID)
 		require.NoError(t, err)
 		require.Equal(t, issuer, row.ProviderKey, tc.testName+" identity must remain unscoped")
 	}
@@ -2965,7 +2947,7 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 	require.NoError(t, err)
 	client := authH.entClient()
 
-	createLegacyWeChatUser := func(email, role string, subsiteID *int64, unionID, openID string) (*dbent.User, *dbent.AuthIdentity, *dbent.AuthIdentityChannel) {
+	createLegacyWeChatUser := func(email, role string, subsiteID *int64, unionID, openID string) (*dbent.User, *service.AuthIdentity, *service.AuthIdentityChannel) {
 		b := client.User.Create().
 			SetEmail(email).
 			SetUsername(strings.Split(email, "@")[0]).
@@ -2978,23 +2960,24 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 		u, err := b.Save(ctx)
 		require.NoError(t, err)
 		subjPlain, subjHash, subjPrefix := pendingSessionSubjectFields("wechat", unionID)
-		idRow, err := client.AuthIdentity.Create().
-			SetUserID(u.ID).
-			SetProviderType("wechat").
-			SetProviderKey(wechatOAuthProviderKey).
-			SetNillableProviderSubject(subjPlain).
-			SetNillableProviderSubjectHash(subjHash).
-			SetNillableProviderSubjectPrefix(subjPrefix).
-			Save(ctx)
+		idRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+			UserID:                u.ID,
+			ProviderType:          "wechat",
+			ProviderKey:           wechatOAuthProviderKey,
+			ProviderSubject:       subjPlain,
+			ProviderSubjectHash:   subjHash,
+			ProviderSubjectPrefix: subjPrefix,
+		})
 		require.NoError(t, err)
-		chCreate := client.AuthIdentityChannel.Create().
-			SetIdentityID(idRow.ID).
-			SetProviderType("wechat").
-			SetProviderKey(wechatOAuthProviderKey).
-			SetChannel("open").
-			SetChannelAppID("plat-wx-open-id")
-		chCreate = service.ApplyAuthChannelSubjectCreate(chCreate, "wechat", openID)
-		chRow, err := chCreate.Save(ctx)
+		chRec := &service.AuthIdentityChannel{
+			IdentityID:   idRow.ID,
+			ProviderType: "wechat",
+			ProviderKey:  wechatOAuthProviderKey,
+			Channel:      "open",
+			ChannelAppID: "plat-wx-open-id",
+		}
+		service.ApplyAuthChannelSubject(chRec, "wechat", openID)
+		chRow, err := service.CreateAuthIdentityChannel(ctx, client, chRec)
 		require.NoError(t, err)
 		return u, idRow, chRow
 	}
@@ -3007,7 +2990,7 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 	_, sub1CustomUserIdentity, _ := createLegacyWeChatUser("wx-sub1-custom@example.test", service.RoleUser, &sub1ID, "wx-union-custom", "wx-open-custom")
 
 	sub1OriginVal := buildSubsiteOriginCookieValue(1, "sub1.example.test", authH.oauthBindCookieSecret())
-	runCallback := func(unionID, openID string, customTenant *service.SubsiteTenant) *dbent.PendingAuthSession {
+	runCallback := func(unionID, openID string, customTenant *service.SubsiteTenant) *service.PendingAuthSession {
 		currentUnionID = unionID
 		currentOpenID = openID
 		w := httptest.NewRecorder()
@@ -3034,7 +3017,7 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 		require.NotNil(t, sessCK)
 		tok, err := decodeCookieValue(sessCK.Value)
 		require.NoError(t, err)
-		sess, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+		sess, err := service.GetPendingAuthSessionByToken(ctx, client, tok)
 		require.NoError(t, err)
 		return sess
 	}
@@ -3044,10 +3027,10 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 	require.NotNil(t, sessSub1.TargetUserID)
 	require.Equal(t, sub1User.ID, *sessSub1.TargetUserID)
 	require.Equal(t, "wechat:subsite:1", sessSub1.ProviderKey)
-	migratedID, err := client.AuthIdentity.Get(ctx, sub1Identity.ID)
+	migratedID, err := service.GetAuthIdentityByID(ctx, client, sub1Identity.ID)
 	require.NoError(t, err)
 	require.Equal(t, "wechat:subsite:1", migratedID.ProviderKey)
-	migratedCh, err := client.AuthIdentityChannel.Get(ctx, sub1Channel.ID)
+	migratedCh, err := service.GetAuthIdentityChannelByID(ctx, client, sub1Channel.ID)
 	require.NoError(t, err)
 	require.Equal(t, "wechat:subsite:1", migratedCh.ProviderKey)
 
@@ -3063,7 +3046,7 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 	} {
 		sess := runCallback(tc.unionID, tc.openID, nil)
 		require.Nil(t, sess.TargetUserID, tc.testName+" must not match on subsite 1")
-		row, err := client.AuthIdentity.Get(ctx, tc.rowID)
+		row, err := service.GetAuthIdentityByID(ctx, client, tc.rowID)
 		require.NoError(t, err)
 		require.Equal(t, wechatOAuthProviderKey, row.ProviderKey)
 	}
@@ -3085,7 +3068,7 @@ func TestSubsiteOAuth_WeChatMigratesVerifiedLegacySubsiteBindingOnly(t *testing.
 	}
 	sessCustom := runCallback("wx-union-custom", "wx-open-custom", sub1Tenant)
 	require.Nil(t, sessCustom.TargetUserID, "custom WeChat subsite must not migrate legacy wechat-main")
-	customRow, err := client.AuthIdentity.Get(ctx, sub1CustomUserIdentity.ID)
+	customRow, err := service.GetAuthIdentityByID(ctx, client, sub1CustomUserIdentity.ID)
 	require.NoError(t, err)
 	require.Equal(t, wechatOAuthProviderKey, customRow.ProviderKey)
 }
@@ -3177,7 +3160,7 @@ func TestSubsiteOAuth_CompleteRegistrationRecoverableWhenTicketStoreFails(t *tes
 
 	tok, err := decodeCookieValue(sessCK.Value)
 	require.NoError(t, err)
-	sessAfterFail, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+	sessAfterFail, err := service.GetPendingAuthSessionByToken(ctx, client, tok)
 	require.NoError(t, err)
 	require.Nil(t, sessAfterFail.ConsumedAt, "session must remain unconsumed while handoff ticket failed")
 
@@ -3209,7 +3192,7 @@ func TestSubsiteOAuth_CompleteRegistrationRecoverableWhenTicketStoreFails(t *tes
 	require.NotNil(t, clearedBrowsCK)
 	require.Equal(t, -1, clearedBrowsCK.MaxAge)
 
-	sessAfterOK, err := client.PendingAuthSession.Query().Where(pendingauthsession.SessionTokenEQ(tok)).Only(ctx)
+	sessAfterOK, err := service.GetPendingAuthSessionByToken(ctx, client, tok)
 	require.NoError(t, err)
 	require.NotNil(t, sessAfterOK.ConsumedAt)
 

@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -55,13 +55,13 @@ func TestOAuthAffiliateCodeCookieAndPendingSessionFallback(t *testing.T) {
 	require.Equal(t, -1, cleared[0].MaxAge)
 
 	// 4. pendingOAuthAffiliateCode reads LocalFlowState first, then falls back to UpstreamIdentityClaims.
-	sessLocal := &dbent.PendingAuthSession{
+	sessLocal := &service.PendingAuthSession{
 		LocalFlowState:         map[string]any{oauthAffiliateCodeStateKey: "LOCAL_CODE"},
 		UpstreamIdentityClaims: map[string]any{oauthAffiliateCodeStateKey: "UPSTREAM_CODE"},
 	}
 	require.Equal(t, "LOCAL_CODE", pendingOAuthAffiliateCode(sessLocal))
 
-	sessUpstream := &dbent.PendingAuthSession{
+	sessUpstream := &service.PendingAuthSession{
 		LocalFlowState:         map[string]any{},
 		UpstreamIdentityClaims: map[string]any{oauthAffiliateCodeStateKey: "UPSTREAM_CODE"},
 	}

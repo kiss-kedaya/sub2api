@@ -11,8 +11,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -1139,13 +1137,14 @@ func (s *adminServiceImpl) BindUserAuthIdentity(ctx context.Context, userID int6
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	identityRecords, err := tx.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ(providerType),
-			authidentity.ProviderKeyIn(compatibleProviderKeys...),
-			AuthIdentitySubjectLookupPredicate(providerType, providerSubject),
-		).
-		All(ctx)
+	txClient := tx.Client()
+	identityRecords, err := ListAuthIdentitiesByProviderKeysAndSubject(
+		ctx,
+		txClient,
+		providerType,
+		compatibleProviderKeys,
+		NewAuthIdentitySubjectMatch(providerType, providerSubject),
+	)
 	if err != nil {
 		return nil, infraerrors.InternalServer("ADMIN_AUTH_IDENTITY_BIND_LOOKUP_FAILED", "failed to inspect auth identity ownership").WithCause(err)
 	}
@@ -1155,50 +1154,49 @@ func (s *adminServiceImpl) BindUserAuthIdentity(ctx context.Context, userID int6
 	identity := selectOwnedAdminAuthIdentity(identityRecords, userID)
 
 	if identity == nil {
-		create := tx.AuthIdentity.Create().
-			SetUserID(userID).
-			SetProviderType(providerType).
-			SetProviderKey(canonicalProviderKey).
-			SetVerifiedAt(verifiedAt)
-		create = ApplyAuthIdentitySubjectCreate(create, providerType, providerSubject)
-		if issuer != nil {
-			create = create.SetIssuer(*issuer)
+		record := &AuthIdentity{
+			UserID:       userID,
+			ProviderType: providerType,
+			ProviderKey:  canonicalProviderKey,
+			VerifiedAt:   &verifiedAt,
+			Issuer:       issuer,
 		}
+		ApplyAuthIdentitySubject(record, providerType, providerSubject)
 		if input.Metadata != nil {
-			create = create.SetMetadata(cloneAdminAuthIdentityMetadata(input.Metadata))
+			record.Metadata = cloneAdminAuthIdentityMetadata(input.Metadata)
 		}
-		identity, err = create.Save(ctx)
+		identity, err = CreateAuthIdentity(ctx, txClient, record)
 		if err != nil {
 			return nil, infraerrors.InternalServer("ADMIN_AUTH_IDENTITY_BIND_SAVE_FAILED", "failed to save auth identity").WithCause(err)
 		}
 	} else {
-		update := tx.AuthIdentity.UpdateOneID(identity.ID).
-			SetVerifiedAt(verifiedAt).
-			SetProviderKey(canonicalProviderKey)
-		if issuer != nil {
-			update = update.SetIssuer(*issuer)
+		keyCopy := canonicalProviderKey
+		patch := AuthIdentityUpdate{
+			VerifiedAt:  &verifiedAt,
+			ProviderKey: &keyCopy,
+			Issuer:      issuer,
 		}
 		if input.Metadata != nil {
-			update = update.SetMetadata(cloneAdminAuthIdentityMetadata(input.Metadata))
+			patch.SetMetadata = true
+			patch.Metadata = cloneAdminAuthIdentityMetadata(input.Metadata)
 		}
-		identity, err = update.Save(ctx)
+		identity, err = UpdateAuthIdentity(ctx, txClient, identity.ID, patch)
 		if err != nil {
 			return nil, infraerrors.InternalServer("ADMIN_AUTH_IDENTITY_BIND_SAVE_FAILED", "failed to save auth identity").WithCause(err)
 		}
 	}
 
-	var channel *dbent.AuthIdentityChannel
+	var channel *AuthIdentityChannel
 	if channelInput != nil {
-		channelRecords, err := tx.AuthIdentityChannel.Query().
-			Where(
-				authidentitychannel.ProviderTypeEQ(providerType),
-				authidentitychannel.ProviderKeyIn(compatibleProviderKeys...),
-				authidentitychannel.ChannelEQ(channelInput.Channel),
-				authidentitychannel.ChannelAppIDEQ(channelInput.ChannelAppID),
-				AuthChannelSubjectLookupPredicate(providerType, channelInput.ChannelSubject),
-			).
-			WithIdentity().
-			All(ctx)
+		channelRecords, err := ListAuthIdentityChannelsWithIdentity(
+			ctx,
+			txClient,
+			providerType,
+			compatibleProviderKeys,
+			channelInput.Channel,
+			channelInput.ChannelAppID,
+			NewAuthChannelSubjectMatch(providerType, channelInput.ChannelSubject),
+		)
 		if err != nil {
 			return nil, infraerrors.InternalServer("ADMIN_AUTH_IDENTITY_CHANNEL_LOOKUP_FAILED", "failed to inspect auth identity channel ownership").WithCause(err)
 		}
@@ -1207,28 +1205,33 @@ func (s *adminServiceImpl) BindUserAuthIdentity(ctx context.Context, userID int6
 		}
 		channel = selectOwnedAdminAuthIdentityChannel(channelRecords, userID)
 		if channel == nil {
-			create := tx.AuthIdentityChannel.Create().
-				SetIdentityID(identity.ID).
-				SetProviderType(providerType).
-				SetProviderKey(canonicalProviderKey).
-				SetChannel(channelInput.Channel).
-				SetChannelAppID(channelInput.ChannelAppID)
-			create = ApplyAuthChannelSubjectCreate(create, providerType, channelInput.ChannelSubject)
-			if channelInput.Metadata != nil {
-				create = create.SetMetadata(cloneAdminAuthIdentityMetadata(channelInput.Metadata))
+			rec := &AuthIdentityChannel{
+				IdentityID:   identity.ID,
+				ProviderType: providerType,
+				ProviderKey:  canonicalProviderKey,
+				Channel:      channelInput.Channel,
+				ChannelAppID: channelInput.ChannelAppID,
 			}
-			channel, err = create.Save(ctx)
+			ApplyAuthChannelSubject(rec, providerType, channelInput.ChannelSubject)
+			if channelInput.Metadata != nil {
+				rec.Metadata = cloneAdminAuthIdentityMetadata(channelInput.Metadata)
+			}
+			channel, err = CreateAuthIdentityChannel(ctx, txClient, rec)
 			if err != nil {
 				return nil, infraerrors.InternalServer("ADMIN_AUTH_IDENTITY_CHANNEL_SAVE_FAILED", "failed to save auth identity channel").WithCause(err)
 			}
 		} else {
-			update := tx.AuthIdentityChannel.UpdateOneID(channel.ID).
-				SetIdentityID(identity.ID).
-				SetProviderKey(canonicalProviderKey)
-			if channelInput.Metadata != nil {
-				update = update.SetMetadata(cloneAdminAuthIdentityMetadata(channelInput.Metadata))
+			identIDCopy := identity.ID
+			keyCopy := canonicalProviderKey
+			patch := AuthIdentityChannelUpdate{
+				IdentityID:  &identIDCopy,
+				ProviderKey: &keyCopy,
 			}
-			channel, err = update.Save(ctx)
+			if channelInput.Metadata != nil {
+				patch.SetMetadata = true
+				patch.Metadata = cloneAdminAuthIdentityMetadata(channelInput.Metadata)
+			}
+			channel, err = UpdateAuthIdentityChannel(ctx, txClient, channel.ID, patch)
 			if err != nil {
 				return nil, infraerrors.InternalServer("ADMIN_AUTH_IDENTITY_CHANNEL_SAVE_FAILED", "failed to save auth identity channel").WithCause(err)
 			}
@@ -1296,8 +1299,8 @@ func adminAuthIdentityProviderKeyRank(providerType, providerKey string) int {
 	}
 }
 
-func selectOwnedAdminAuthIdentity(records []*dbent.AuthIdentity, userID int64) *dbent.AuthIdentity {
-	var selected *dbent.AuthIdentity
+func selectOwnedAdminAuthIdentity(records []*AuthIdentity, userID int64) *AuthIdentity {
+	var selected *AuthIdentity
 	for _, record := range records {
 		if record.UserID != userID {
 			continue
@@ -1309,7 +1312,7 @@ func selectOwnedAdminAuthIdentity(records []*dbent.AuthIdentity, userID int64) *
 	return selected
 }
 
-func hasAdminAuthIdentityOwnershipConflict(records []*dbent.AuthIdentity, userID int64) bool {
+func hasAdminAuthIdentityOwnershipConflict(records []*AuthIdentity, userID int64) bool {
 	for _, record := range records {
 		if record.UserID != userID {
 			return true
@@ -1318,10 +1321,10 @@ func hasAdminAuthIdentityOwnershipConflict(records []*dbent.AuthIdentity, userID
 	return false
 }
 
-func selectOwnedAdminAuthIdentityChannel(records []*dbent.AuthIdentityChannel, userID int64) *dbent.AuthIdentityChannel {
-	var selected *dbent.AuthIdentityChannel
+func selectOwnedAdminAuthIdentityChannel(records []*AuthIdentityChannel, userID int64) *AuthIdentityChannel {
+	var selected *AuthIdentityChannel
 	for _, record := range records {
-		if record.Edges.Identity == nil || record.Edges.Identity.UserID != userID {
+		if record.Identity == nil || record.Identity.UserID != userID {
 			continue
 		}
 		if selected == nil || adminAuthIdentityProviderKeyRank(record.ProviderType, record.ProviderKey) < adminAuthIdentityProviderKeyRank(selected.ProviderType, selected.ProviderKey) {
@@ -1331,9 +1334,9 @@ func selectOwnedAdminAuthIdentityChannel(records []*dbent.AuthIdentityChannel, u
 	return selected
 }
 
-func hasAdminAuthIdentityChannelOwnershipConflict(records []*dbent.AuthIdentityChannel, userID int64) bool {
+func hasAdminAuthIdentityChannelOwnershipConflict(records []*AuthIdentityChannel, userID int64) bool {
 	for _, record := range records {
-		if record.Edges.Identity != nil && record.Edges.Identity.UserID != userID {
+		if record.Identity != nil && record.Identity.UserID != userID {
 			return true
 		}
 	}
@@ -1373,7 +1376,7 @@ func normalizeAdminAuthIdentityProviderType(input string) string {
 	}
 }
 
-func buildAdminBoundAuthIdentity(identity *dbent.AuthIdentity, channel *dbent.AuthIdentityChannel) *AdminBoundAuthIdentity {
+func buildAdminBoundAuthIdentity(identity *AuthIdentity, channel *AuthIdentityChannel) *AdminBoundAuthIdentity {
 	if identity == nil {
 		return nil
 	}

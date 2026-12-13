@@ -383,7 +383,7 @@ func (h *AuthHandler) LinuxDoOAuthCallback(c *gin.Context) {
 				h.entClient(),
 				h.authService,
 				h.userService,
-				&dbent.PendingAuthSession{
+				&service.PendingAuthSession{
 					Intent:                 oauthIntentLogin,
 					ProviderType:           identityKey.ProviderType,
 					ProviderKey:            identityKey.ProviderKey,

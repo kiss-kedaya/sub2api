@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -1703,7 +1702,7 @@ func TestRedTeamSubsite_P1_3_And_P2_6_Regressions(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
 		authHandler.writeOAuthTokenPairWithSubsiteHandoff(
 			c,
-			&dbent.PendingAuthSession{
+			&service.PendingAuthSession{
 				RedirectTo: "/keys",
 				LocalFlowState: map[string]any{
 					oauthSubsiteIDStateKey:     "1",

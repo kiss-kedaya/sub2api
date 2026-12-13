@@ -19,7 +19,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -322,7 +321,7 @@ func TestEmailOAuthPasskeyOnlyZeroPre2FAWritesAndCompletesViaPasskeyFinish(t *te
 	require.NotContains(t, cbRec.Header().Get("Location"), "access_token")
 
 	// Assert ZERO pre-2FA DB writes!
-	identCount, err := client.AuthIdentity.Query().Where(authidentity.UserIDEQ(userEntity.ID)).Count(ctx)
+	identCount, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "")
 	require.NoError(t, err)
 	require.Zero(t, identCount, "auth_identities must NOT be written before Passkey 2FA")
 	reloadedBefore, err := client.User.Get(ctx, userEntity.ID)
@@ -357,7 +356,7 @@ func TestEmailOAuthPasskeyOnlyZeroPre2FAWritesAndCompletesViaPasskeyFinish(t *te
 	require.NotNil(t, exData["passkey_options"])
 
 	// PendingAuthSession must still be unconsumed before Passkey assertion completes.
-	pendingRow, err := client.PendingAuthSession.Query().Only(ctx)
+	pendingRow, err := testOnlyPendingAuthSession(ctx, client)
 	require.NoError(t, err)
 	require.Nil(t, pendingRow.ConsumedAt)
 
@@ -383,13 +382,10 @@ func TestEmailOAuthPasskeyOnlyZeroPre2FAWritesAndCompletesViaPasskeyFinish(t *te
 	require.NotEmpty(t, finData["access_token"])
 
 	// Now GitHub identity MUST be bound and pending session MUST be consumed!
-	identCountAfter, err := client.AuthIdentity.Query().Where(
-		authidentity.UserIDEQ(userEntity.ID),
-		authidentity.ProviderTypeEQ("github"),
-	).Count(ctx)
+	identCountAfter, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "github")
 	require.NoError(t, err)
 	require.Equal(t, 1, identCountAfter)
-	pendingAfter, err := client.PendingAuthSession.Get(ctx, pendingRow.ID)
+	pendingAfter, err := service.GetPendingAuthSessionByID(ctx, client, pendingRow.ID)
 	require.NoError(t, err)
 	require.NotNil(t, pendingAfter.ConsumedAt)
 }
@@ -436,18 +432,18 @@ func TestOAuthBindLoginDualFactorRequiresBothTOTPAndPasskeyBeforeBinding(t *test
 	handler.totpService.SetPasskeyRepository(pk.repo)
 	handler.SetPasskeyService(pk.svc)
 
-	pendingSess, err := client.PendingAuthSession.Create().
-		SetSessionToken("dual-bind-pending-token").
-		SetIntent("adopt_existing_user_by_email").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example").
-		SetProviderSubject("oidc-dual-sub").
-		SetTargetUserID(userEntity.ID).
-		SetResolvedEmail(userEntity.Email).
-		SetBrowserSessionKey("dual-bind-browser-key").
-		SetRedirectTo("/dashboard").
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+	pendingSess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "dual-bind-pending-token",
+		Intent:            "adopt_existing_user_by_email",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example",
+		ProviderSubject:   testStrPtr("oidc-dual-sub"),
+		TargetUserID:      testInt64Ptr(userEntity.ID),
+		ResolvedEmail:     userEntity.Email,
+		BrowserSessionKey: "dual-bind-browser-key",
+		RedirectTo:        "/dashboard",
+		ExpiresAt:         time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	// Step 1: bind-login returns TOTP challenge first with required_factors=["totp","passkey"].
@@ -495,10 +491,10 @@ func TestOAuthBindLoginDualFactorRequiresBothTOTPAndPasskeyBeforeBinding(t *test
 	require.NotEmpty(t, pkSessToken)
 
 	// Verify ZERO binding and pending session still unconsumed after TOTP alone!
-	identCountMid, err := client.AuthIdentity.Query().Where(authidentity.UserIDEQ(userEntity.ID)).Count(ctx)
+	identCountMid, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "")
 	require.NoError(t, err)
 	require.Zero(t, identCountMid, "must NOT bind after TOTP alone when Passkey is still pending")
-	pendingMid, err := client.PendingAuthSession.Get(ctx, pendingSess.ID)
+	pendingMid, err := service.GetPendingAuthSessionByID(ctx, client, pendingSess.ID)
 	require.NoError(t, err)
 	require.Nil(t, pendingMid.ConsumedAt, "pending session must remain unconsumed until Passkey completes")
 
@@ -521,13 +517,10 @@ func TestOAuthBindLoginDualFactorRequiresBothTOTPAndPasskeyBeforeBinding(t *test
 	finData := decodeJSONResponseData(t, finRec)
 	require.NotEmpty(t, finData["access_token"])
 
-	identCountEnd, err := client.AuthIdentity.Query().Where(
-		authidentity.UserIDEQ(userEntity.ID),
-		authidentity.ProviderTypeEQ("oidc"),
-	).Count(ctx)
+	identCountEnd, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "oidc")
 	require.NoError(t, err)
 	require.Equal(t, 1, identCountEnd)
-	pendingEnd, err := client.PendingAuthSession.Get(ctx, pendingSess.ID)
+	pendingEnd, err := service.GetPendingAuthSessionByID(ctx, client, pendingSess.ID)
 	require.NoError(t, err)
 	require.NotNil(t, pendingEnd.ConsumedAt)
 }
@@ -551,20 +544,20 @@ func TestOAuthPendingExchangeAndBindLoginFailClosedWithoutTwoFactorDeps(t *testi
 		Save(ctx)
 	require.NoError(t, err)
 
-	_, err = client.PendingAuthSession.Create().
-		SetSessionToken("fc-exchange-token").
-		SetIntent("login").
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("fc-sub").
-		SetTargetUserID(userEntity.ID).
-		SetResolvedEmail(userEntity.Email).
-		SetBrowserSessionKey("fc-browser-key").
-		SetLocalFlowState(map[string]any{
+	_, err = service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "fc-exchange-token",
+		Intent:            "login",
+		ProviderType:      "linuxdo",
+		ProviderKey:       "linuxdo",
+		ProviderSubject:   testStrPtr("fc-sub"),
+		TargetUserID:      testInt64Ptr(userEntity.ID),
+		ResolvedEmail:     userEntity.Email,
+		BrowserSessionKey: "fc-browser-key",
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey: map[string]any{"redirect": "/dashboard"},
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	origTotp := handler.totpService
@@ -613,16 +606,16 @@ func TestBindLoginEnforcesUnifiedRateLimitAndCaptcha(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = client.Close() })
 
-	_, err := client.PendingAuthSession.Create().
-		SetSessionToken("rl-sess-token").
-		SetIntent("adopt_existing_user_by_email").
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example").
-		SetProviderSubject("rl-sub").
-		SetResolvedEmail("victim@example.com").
-		SetBrowserSessionKey("rl-browser-key").
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+	_, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "rl-sess-token",
+		Intent:            "adopt_existing_user_by_email",
+		ProviderType:      "oidc",
+		ProviderKey:       "https://issuer.example",
+		ProviderSubject:   testStrPtr("rl-sub"),
+		ResolvedEmail:     "victim@example.com",
+		BrowserSessionKey: "rl-browser-key",
+		ExpiresAt:         time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	var seenKeys []string
@@ -877,22 +870,22 @@ func TestOAuthBindEnforcesRevocationSessionBindingStepUpAndInFlightInvalidation(
 	require.Contains(t, revokedRec.Body.String(), "TOKEN_REVOKED")
 
 	// 6. In-flight bind_current_user pending session created BEFORE revoke-all-sessions MUST be rejected on /pending/exchange!
-	inFlightSess, err := client.PendingAuthSession.Create().
-		SetSessionToken("inflight-bind-token").
-		SetIntent(oauthIntentBindCurrentUser).
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("ld-inflight-sub").
-		SetTargetUserID(userEntity.ID).
-		SetResolvedEmail("ld@example.com").
-		SetBrowserSessionKey("inflight-browser-key").
-		SetLocalFlowState(map[string]any{
+	inFlightSess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "inflight-bind-token",
+		Intent:            oauthIntentBindCurrentUser,
+		ProviderType:      "linuxdo",
+		ProviderKey:       "linuxdo",
+		ProviderSubject:   testStrPtr("ld-inflight-sub"),
+		TargetUserID:      testInt64Ptr(userEntity.ID),
+		ResolvedEmail:     "ld@example.com",
+		BrowserSessionKey: "inflight-browser-key",
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey:     map[string]any{"redirect": "/profile"},
 			oauthBindTokenIssuedAtStateKey: meta.TokenIssuedAt,
 			oauthBindTokenVersionStateKey:  meta.TokenVersion,
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	exRec := httptest.NewRecorder()
@@ -907,7 +900,7 @@ func TestOAuthBindEnforcesRevocationSessionBindingStepUpAndInFlightInvalidation(
 	require.Contains(t, exRec.Body.String(), "TOKEN_REVOKED")
 
 	// Verify ZERO auth_identities were bound!
-	boundCount, err := client.AuthIdentity.Query().Where(authidentity.UserIDEQ(userEntity.ID)).Count(ctx)
+	boundCount, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "")
 	require.NoError(t, err)
 	require.Zero(t, boundCount)
 }
@@ -1125,7 +1118,7 @@ func TestOAuthBindCurrentUserPreserves63BitTokenVersionThroughJSONRoundTrip(t *t
 	handler.ExchangePendingOAuthCompletion(exCtx)
 	require.Equal(t, http.StatusOK, exRec.Code, exRec.Body.String())
 
-	boundCount, err := client.AuthIdentity.Query().Where(authidentity.UserIDEQ(userEntity.ID)).Count(ctx)
+	boundCount, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "")
 	require.NoError(t, err)
 	require.Equal(t, 1, boundCount)
 
@@ -1248,21 +1241,21 @@ func TestLogin2FARejectsPasskeyOnlySessionAndAtomicPendingBindConsume(t *testing
 	// 2. Two temp_tokens pointing to the SAME PendingOAuthBind session: only the first wins;
 	// the second sees 409 PENDING_AUTH_SESSION_CONSUMED (not 500!) and its temp_token is cleaned up.
 	uid := userEntity.ID
-	pendingSess, err := client.PendingAuthSession.Create().
-		SetSessionToken("atomic-pending-tok").
-		SetIntent(oauthIntentLogin).
-		SetProviderType("github").
-		SetProviderKey("github").
-		SetProviderSubject("gh-atomic-sub").
-		SetTargetUserID(uid).
-		SetResolvedEmail(userEntity.Email).
-		SetBrowserSessionKey("atomic-browser-key").
-		SetLocalFlowState(map[string]any{
+	pendingSess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "atomic-pending-tok",
+		Intent:            oauthIntentLogin,
+		ProviderType:      "github",
+		ProviderKey:       "github",
+		ProviderSubject:   testStrPtr("gh-atomic-sub"),
+		TargetUserID:      &uid,
+		ResolvedEmail:     userEntity.Email,
+		BrowserSessionKey: "atomic-browser-key",
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey:       map[string]any{"provider": "github", "redirect": "/dashboard"},
 			oauthPendingBindAfter2FAStateKey: true,
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	pendingRef := &service.PendingOAuthBindLoginSession{
@@ -1324,21 +1317,21 @@ func TestPendingBindAfter2FACompletesWhen2FADisabledBeforeExchange(t *testing.T)
 		Save(ctx)
 	require.NoError(t, err)
 
-	sess, err := client.PendingAuthSession.Create().
-		SetSessionToken("race-bind-tok").
-		SetIntent(oauthIntentLogin).
-		SetProviderType("google").
-		SetProviderKey("google").
-		SetProviderSubject("gg-race-sub").
-		SetTargetUserID(userEntity.ID).
-		SetResolvedEmail(userEntity.Email).
-		SetBrowserSessionKey("race-browser-key").
-		SetLocalFlowState(map[string]any{
+	sess, err := service.CreatePendingAuthSession(ctx, client, &service.PendingAuthSession{
+		SessionToken:      "race-bind-tok",
+		Intent:            oauthIntentLogin,
+		ProviderType:      "google",
+		ProviderKey:       "google",
+		ProviderSubject:   testStrPtr("gg-race-sub"),
+		TargetUserID:      testInt64Ptr(userEntity.ID),
+		ResolvedEmail:     userEntity.Email,
+		BrowserSessionKey: "race-browser-key",
+		LocalFlowState: map[string]any{
 			oauthCompletionResponseKey:       map[string]any{"provider": "google", "redirect": "/dashboard"},
 			oauthPendingBindAfter2FAStateKey: true,
-		}).
-		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
-		Save(ctx)
+		},
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
 	require.NoError(t, err)
 
 	rec1 := httptest.NewRecorder()
@@ -1352,11 +1345,7 @@ func TestPendingBindAfter2FACompletesWhen2FADisabledBeforeExchange(t *testing.T)
 	require.Equal(t, http.StatusOK, rec1.Code, rec1.Body.String())
 	require.Contains(t, rec1.Body.String(), "access_token")
 
-	boundCount, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.UserIDEQ(userEntity.ID),
-			authidentity.ProviderTypeEQ("google"),
-		).Count(ctx)
+	boundCount, err := service.CountAuthIdentitiesByUserID(ctx, client, userEntity.ID, "google")
 	require.NoError(t, err)
 	require.Equal(t, 1, boundCount, "google identity must be bound when 2FA was disabled before exchange")
 
