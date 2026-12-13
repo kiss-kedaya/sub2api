@@ -99,9 +99,9 @@ const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/da
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  max-width: 80rem;
+  max-width: 90rem;
   margin-inline: auto;
-  padding: 8px 14px;
+  padding: 10px 16px;
 }
 
 .plaza-public-logo {
@@ -126,6 +126,12 @@ const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/da
   .plaza-public-nav-inner {
     gap: 16px;
     padding: 12px 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .plaza-public-nav-inner {
+    padding: 12px 32px;
   }
 }
 </style>

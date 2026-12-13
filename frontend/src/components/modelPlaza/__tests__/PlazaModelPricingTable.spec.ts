@@ -747,6 +747,41 @@ describe('PlazaModelPricingTable 长上下文阶梯', () => {
     expect(cells[3].findAll('.leading-5')).toHaveLength(0)
     expect(cells[6].text()).toContain('(1h')
   })
+
+  it('带 1h/12h 扩展缓存的阶梯模型折行展示扩展缓存且各列同档保持等高对齐与首列保底宽度', () => {
+    const intervalsWithExtended = ladderIntervals().map((iv, i) => ({
+      ...iv,
+      cache_write_1h_price: (i + 1) * 1.25e-5,
+      cache_write_12h_price: (i + 1) * 2.5e-5
+    }))
+    const model = ladderModel({
+      name: 'gpt-6-astra',
+      pricing: {
+        ...ladderModel().pricing!,
+        intervals: intervalsWithExtended
+      },
+      official_pricing: {
+        ...ladderModel().official_pricing!,
+        intervals: intervalsWithExtended
+      }
+    })
+    const wrapper = mountTable([model], 0.065)
+    const cells = wrapper.findAll('tbody td')
+    // 首列带保底宽度，防止 table-auto 被长缓存挤压
+    expect(cells[0].html()).toContain('min-w-[228px]')
+    // 实付/官方 输入、输出、缓存 6 列各 2 档且全部应用精确等高对齐（首档 38px，带分隔线次档 45px）
+    for (const colIdx of [1, 2, 3, 4, 5, 6]) {
+      const tierRows = cells[colIdx].findAll('.leading-5')
+      expect(tierRows).toHaveLength(2)
+      expect(tierRows[0].classes()).toContain('min-h-[38px]')
+      expect(tierRows[1].classes()).toContain('min-h-[45px]')
+      expect(tierRows[1].classes()).toContain('border-t')
+    }
+    expect(cells[3].text()).toContain('(1h')
+    expect(cells[3].text()).toContain('(12h')
+    expect(cells[6].text()).toContain('(1h $12.50)')
+    expect(cells[6].text()).toContain('(12h $25.00)')
+  })
 })
 
 describe('PlazaModelPricingTable 分时计价', () => {
