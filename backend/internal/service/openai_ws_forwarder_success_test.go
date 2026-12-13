@@ -18,7 +18,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -34,9 +33,8 @@ func TestOpenAIGatewayService_Forward_WSv2_SuccessAndBindSticky(t *testing.T) {
 	}
 	receivedCh := make(chan receivedPayload, 1)
 
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -181,9 +179,8 @@ func TestOpenAIGatewayService_Forward_WSv2_UsesPatchedBodyAfterValidationDecode(
 	}
 	receivedCh := make(chan receivedPayload, 1)
 
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -262,9 +259,8 @@ func TestOpenAIGatewayService_Forward_WSv2_UsesPatchedBodyAfterValidationDecode(
 func TestOpenAIGatewayService_Forward_WSv2_ImageGenerationCountsOutputs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -626,10 +622,9 @@ func TestOpenAIGatewayService_Forward_WSv2_PoolReuseNotOneToOne(t *testing.T) {
 
 	var upgradeCount atomic.Int64
 	var sequence atomic.Int64
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgradeCount.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1329,7 +1324,6 @@ func TestOpenAIGatewayService_Forward_WSv2_TurnStateAndMetadataReplayOnReconnect
 
 	var connIndex atomic.Int64
 	headersCh := make(chan http.Header, 4)
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		idx := connIndex.Add(1)
 		headersCh <- cloneHeader(r.Header)
@@ -1338,7 +1332,7 @@ func TestOpenAIGatewayService_Forward_WSv2_TurnStateAndMetadataReplayOnReconnect
 		if idx == 1 {
 			respHeader.Set("x-codex-turn-state", "turn_state_first")
 		}
-		conn, err := upgrader.Upgrade(w, r, respHeader)
+		conn, err := acceptOpenAITestWS(w, r, respHeader)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1656,10 +1650,9 @@ func TestOpenAIGatewayService_Forward_WSv2StoreFalseSessionConnIsolation(t *test
 
 	var upgradeCount atomic.Int64
 	var sequence atomic.Int64
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgradeCount.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1764,10 +1757,9 @@ func TestOpenAIGatewayService_Forward_WSv2StoreFalseDisableForceNewConnAllowsReu
 
 	var upgradeCount atomic.Int64
 	var sequence atomic.Int64
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgradeCount.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return

@@ -7,12 +7,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	"golang.org/x/sync/singleflight"
+	"github.com/Wei-Shaw/sub2api/internal/util/sliceutil"
+	"github.com/Wei-Shaw/sub2api/internal/util/ttlcache"
 )
 
 const (
@@ -458,73 +458,14 @@ type channelMonitorV2RouteQualityRepository interface {
 	GetRouteQualityRows(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config) ([]ChannelMonitorV2MatrixRow, error)
 }
 
-type channelMonitorV2CacheEntry struct {
-	value     any
-	expiresAt time.Time
-}
-
-type channelMonitorV2ReadCache struct {
-	mu      sync.RWMutex
-	entries map[string]channelMonitorV2CacheEntry
-	sf      singleflight.Group
-}
-
-func (c *channelMonitorV2ReadCache) get(key string, now time.Time) (any, bool) {
-	c.mu.RLock()
-	entry, ok := c.entries[key]
-	c.mu.RUnlock()
-	if !ok || !now.Before(entry.expiresAt) {
-		return nil, false
-	}
-	return entry.value, true
-}
-
-func (c *channelMonitorV2ReadCache) set(key string, value any, now time.Time, ttl time.Duration) {
-	expiresAt := now.Add(ttl)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[string]channelMonitorV2CacheEntry, 32)
-	}
-	if len(c.entries) >= channelMonitorV2ReadCacheMaxEntries {
-		if _, exists := c.entries[key]; !exists {
-			for k, e := range c.entries {
-				if !now.Before(e.expiresAt) {
-					delete(c.entries, k)
-				}
-			}
-			if len(c.entries) >= channelMonitorV2ReadCacheMaxEntries {
-				var oldestKey string
-				var oldestExp time.Time
-				for k, e := range c.entries {
-					if oldestKey == "" || e.expiresAt.Before(oldestExp) {
-						oldestKey = k
-						oldestExp = e.expiresAt
-					}
-				}
-				if oldestKey != "" {
-					delete(c.entries, oldestKey)
-				}
-			}
-		}
-	}
-	c.entries[key] = channelMonitorV2CacheEntry{value: value, expiresAt: expiresAt}
-}
-
-func (c *channelMonitorV2ReadCache) clear() {
-	c.mu.Lock()
-	c.entries = nil
-	c.mu.Unlock()
-}
-
 type ChannelMonitorV2Service struct {
 	repo               ChannelMonitorV2Repository
 	settings           channelMonitorRuntimeReader
 	quality            *GroupQualityCheckService
 	now                func() time.Time
-	readCache          channelMonitorV2ReadCache
-	userReadCache      channelMonitorV2ReadCache
-	qualityEventsCache channelMonitorV2ReadCache
+	readCache          ttlcache.Cache[any]
+	userReadCache      ttlcache.Cache[any]
+	qualityEventsCache ttlcache.Cache[any]
 	readCacheTTL       time.Duration
 }
 
@@ -716,9 +657,9 @@ func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelM
 	cfg.UpdatedBy = &actorID
 	updated, err := s.repo.UpdateConfig(ctx, cfg, expectedVersion)
 	if err == nil {
-		s.readCache.clear()
-		s.userReadCache.clear()
-		s.qualityEventsCache.clear()
+		s.readCache.Clear()
+		s.userReadCache.Clear()
+		s.qualityEventsCache.Clear()
 	}
 	return updated, err
 }
@@ -1400,38 +1341,14 @@ func ChannelMonitorV2IgnoredCategorySet(cfg ChannelMonitorV2Config) map[string]s
 }
 
 func normalizeStringSet(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
-	}
-	sort.Strings(out)
-	return out
+	return sliceutil.SortedUniqueTrimmedStrings(values)
 }
 
 func normalizeInt64Set(values []int64) []int64 {
-	seen := make(map[int64]struct{}, len(values))
-	out := make([]int64, 0, len(values))
-	for _, value := range values {
-		if value <= 0 {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
+	if out := sliceutil.SortedUniquePositiveInt64s(values); len(out) > 0 {
+		return out
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
+	return []int64{}
 }
 
 func normalizeChannelMonitorV2GroupIDs(values []int64) ([]int64, error) {
@@ -1770,7 +1687,7 @@ func channelMonitorV2LoadCached[T any](
 func channelMonitorV2LoadCachedFrom[T any](
 	ctx context.Context,
 	s *ChannelMonitorV2Service,
-	cache *channelMonitorV2ReadCache,
+	cache *ttlcache.Cache[any],
 	key string,
 	cloneFn func(T) T,
 	loadFn func(context.Context) (T, bool, error),
@@ -1787,7 +1704,7 @@ func channelMonitorV2LoadCachedFrom[T any](
 func channelMonitorV2LoadCachedWithTTL[T any](
 	ctx context.Context,
 	s *ChannelMonitorV2Service,
-	cache *channelMonitorV2ReadCache,
+	cache *ttlcache.Cache[any],
 	key string,
 	cloneFn func(T) T,
 	loadFn func(context.Context) (T, time.Duration, error),
@@ -1800,13 +1717,13 @@ func channelMonitorV2LoadCachedWithTTL[T any](
 		val, _, err := loadFn(ctx)
 		return val, err
 	}
-	if cached, ok := cache.get(key, s.clock()); ok {
+	if cached, ok := cache.Get(key, s.clock()); ok {
 		if val, ok := cached.(T); ok {
 			return cloneFn(val), nil
 		}
 	}
-	ch := cache.sf.DoChan(key, func() (any, error) {
-		if cached, ok := cache.get(key, s.clock()); ok {
+	ch := cache.DoChan(key, func() (any, error) {
+		if cached, ok := cache.Get(key, s.clock()); ok {
 			if val, ok := cached.(T); ok {
 				return cloneFn(val), nil
 			}
@@ -1819,7 +1736,7 @@ func channelMonitorV2LoadCachedWithTTL[T any](
 		}
 		if entryTTL > 0 {
 			// 缓存内始终存放深拷贝副本，确保后续原地脱敏/分站改名绝不污染缓存。
-			cache.set(key, cloneFn(val), s.clock(), entryTTL)
+			cache.SetWithTTLLimit(key, cloneFn(val), s.clock(), entryTTL, channelMonitorV2ReadCacheMaxEntries)
 		}
 		return val, nil
 	})

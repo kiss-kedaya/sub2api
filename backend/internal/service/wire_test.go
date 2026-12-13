@@ -4,15 +4,13 @@ import (
 	"errors"
 	"testing"
 	"time"
-
-	"github.com/zeromicro/go-zero/core/collection"
 )
 
 func TestProvideTimingWheelService_ReturnsError(t *testing.T) {
 	original := newTimingWheel
 	t.Cleanup(func() { newTimingWheel = original })
 
-	newTimingWheel = func(_ time.Duration, _ int, _ collection.Execute) (*collection.TimingWheel, error) {
+	newTimingWheel = func(_ time.Duration, _ int, _ timingWheelExecute) (*hashedTimingWheel, error) {
 		return nil, errors.New("boom")
 	}
 

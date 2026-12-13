@@ -30,7 +30,7 @@ func ValidateHTTPSOrigin(raw string) error {
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.Contains(host, "%") {
 		return invalid
 	}
-	if isNonCanonicalIPv4Literal(rawHost) {
+	if IsNonCanonicalIPv4Host(rawHost) {
 		return invalid
 	}
 	if ip, err := netip.ParseAddr(host); err == nil && !IsPublicResolvedIP(ip) {

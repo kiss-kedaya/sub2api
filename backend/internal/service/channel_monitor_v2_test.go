@@ -1318,15 +1318,14 @@ func TestChannelMonitorV2UsersCacheStoresTrimmedRowsPreservesRankAndIsolatesShar
 	require.Equal(t, int32(1), repo.usersCalls.Load())
 
 	// Inspect cached value directly: must hold trimmed 11 rows, never the full 25-row list.
-	svc.userReadCache.mu.RLock()
-	require.Len(t, svc.userReadCache.entries, 1)
-	for _, entry := range svc.userReadCache.entries {
-		cachedList, ok := entry.value.(*ChannelMonitorV2List[ChannelMonitorV2UserRow])
+	require.Equal(t, 1, svc.userReadCache.Len())
+	svc.userReadCache.Range(func(_ string, value any) bool {
+		cachedList, ok := value.(*ChannelMonitorV2List[ChannelMonitorV2UserRow])
 		require.True(t, ok)
 		require.Len(t, cachedList.Items, 11, "cache must store trimmed top-10 + viewer rows only")
 		require.Equal(t, 12, cachedList.Items[10].Rank)
-	}
-	svc.userReadCache.mu.RUnlock()
+		return true
+	})
 
 	// Cache hit with HideThroughput toggled ON must keep Rank=12 and apply live redaction without re-querying.
 	svc.SetRuntimeReader(channelMonitorV2RuntimeStub{rt: ChannelMonitorRuntime{HideThroughput: true}})

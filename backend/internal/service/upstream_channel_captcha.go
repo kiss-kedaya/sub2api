@@ -145,13 +145,7 @@ func NewUpstreamCaptchaSolver(cfg UpstreamCaptchaConfig) (UpstreamCaptchaSolver,
 }
 
 func containsControlOrBackslash(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		b := raw[i]
-		if b < 0x20 || b == 0x7f || b == '\\' {
-			return true
-		}
-	}
-	return false
+	return urlvalidator.HasControlOrBackslash(raw)
 }
 
 func isBlockedMetadataHostname(host string) bool {
@@ -162,38 +156,6 @@ func isBlockedMetadataHostname(host string) bool {
 	default:
 		return false
 	}
-}
-
-// isNonCanonicalIPv4Host rejects shorthand/integer/octal/hex IPv4 literals
-// (e.g. 2130706433, 127.1, 0x7f000001, 0177.0.0.1, 0xa9fea9fe) that bypass
-// canonical net.ParseIP / netip.ParseAddr literal checks.
-func isNonCanonicalIPv4Host(host string) bool {
-	if host == "" {
-		return false
-	}
-	parts := strings.Split(host, ".")
-	if len(parts) < 1 || len(parts) > 4 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		if _, err := strconv.ParseUint(part, 0, 64); err == nil {
-			continue
-		}
-		allDigits := true
-		for i := 0; i < len(part); i++ {
-			if part[i] < '0' || part[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if !allDigits {
-			return false
-		}
-	}
-	return true
 }
 
 func validateUpstreamCaptchaEndpointLiteral(raw string, allowInsecureHTTP, allowPrivate bool) (string, error) {
@@ -223,7 +185,7 @@ func validateUpstreamCaptchaEndpointLiteral(raw string, allowInsecureHTTP, allow
 			if !urlvalidator.IsPublicResolvedIP(ip) {
 				return "", fmt.Errorf("captcha endpoint target rejected by URL security policy: %w", urlvalidator.ErrOutboundTargetNotAllowed)
 			}
-		} else if isNonCanonicalIPv4Host(host) {
+		} else if urlvalidator.IsNonCanonicalIPv4Host(host) {
 			return "", fmt.Errorf("captcha endpoint target rejected by URL security policy: %w", urlvalidator.ErrOutboundTargetNotAllowed)
 		}
 	}
@@ -271,7 +233,7 @@ func validateUpstreamProxyURLLiteral(raw string, allowPrivate bool) (string, err
 			if !urlvalidator.IsPublicResolvedIP(ip) {
 				return "", fmt.Errorf("proxy url target rejected by URL security policy: %w", urlvalidator.ErrOutboundTargetNotAllowed)
 			}
-		} else if isNonCanonicalIPv4Host(host) {
+		} else if urlvalidator.IsNonCanonicalIPv4Host(host) {
 			return "", fmt.Errorf("proxy url target rejected by URL security policy: %w", urlvalidator.ErrOutboundTargetNotAllowed)
 		}
 	}

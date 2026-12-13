@@ -414,7 +414,7 @@ func vendorStatusRedirectGuard(req *http.Request, via []*http.Request) error {
 		return urlvalidator.ErrOutboundTargetNotAllowed
 	}
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.URL.Hostname())), ".")
-	if isNonCanonicalIPv4Host(host) {
+	if urlvalidator.IsNonCanonicalIPv4Host(host) {
 		return urlvalidator.ErrOutboundTargetNotAllowed
 	}
 	return urlvalidator.ValidateOutboundHost(req.Context(), host, false)
@@ -1010,7 +1010,7 @@ func sanitizeIncidentURL(raw string, baseURL string) string {
 		}
 		return parsed.String()
 	}
-	if isNonCanonicalIPv4Host(host) || !strings.Contains(host, ".") {
+	if urlvalidator.IsNonCanonicalIPv4Host(host) || !strings.Contains(host, ".") {
 		return ""
 	}
 	return parsed.String()

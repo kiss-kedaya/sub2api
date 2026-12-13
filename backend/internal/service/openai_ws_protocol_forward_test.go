@@ -11,12 +11,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -700,9 +699,8 @@ func TestOpenAIGatewayService_Forward_WSv2FallbackWhenResponseAlreadyWrittenRetu
 func TestOpenAIGatewayService_Forward_WSv2StreamEarlyCloseFallbackHTTP(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -729,8 +727,7 @@ func TestOpenAIGatewayService_Forward_WSv2StreamEarlyCloseFallbackHTTP(t *testin
 			t.Errorf("write response.created failed: %v", err)
 			return
 		}
-		closePayload := websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "")
-		_ = conn.WriteControl(websocket.CloseMessage, closePayload, time.Now().Add(time.Second))
+		_ = conn.CloseWithStatus(coderws.StatusInternalError, "")
 	}))
 	defer wsServer.Close()
 
@@ -795,10 +792,9 @@ func TestOpenAIGatewayService_Forward_WSv2RetryFiveTimesThenFallbackHTTP(t *test
 	gin.SetMode(gin.TestMode)
 
 	var wsAttempts atomic.Int32
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -812,8 +808,7 @@ func TestOpenAIGatewayService_Forward_WSv2RetryFiveTimesThenFallbackHTTP(t *test
 			t.Errorf("read ws request failed: %v", err)
 			return
 		}
-		closePayload := websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "")
-		_ = conn.WriteControl(websocket.CloseMessage, closePayload, time.Now().Add(time.Second))
+		_ = conn.CloseWithStatus(coderws.StatusInternalError, "")
 	}))
 	defer wsServer.Close()
 
@@ -878,10 +873,9 @@ func TestOpenAIGatewayService_Forward_WSv2PolicyViolationFastFallbackHTTP(t *tes
 	gin.SetMode(gin.TestMode)
 
 	var wsAttempts atomic.Int32
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -895,8 +889,7 @@ func TestOpenAIGatewayService_Forward_WSv2PolicyViolationFastFallbackHTTP(t *tes
 			t.Errorf("read ws request failed: %v", err)
 			return
 		}
-		closePayload := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "")
-		_ = conn.WriteControl(websocket.CloseMessage, closePayload, time.Now().Add(time.Second))
+		_ = conn.CloseWithStatus(coderws.StatusPolicyViolation, "")
 	}))
 	defer wsServer.Close()
 
@@ -960,10 +953,9 @@ func TestOpenAIGatewayService_Forward_WSv2ConnectionLimitReachedRetryThenFallbac
 	gin.SetMode(gin.TestMode)
 
 	var wsAttempts atomic.Int32
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1047,10 +1039,9 @@ func TestOpenAIGatewayService_Forward_WSv2PreviousResponseNotFoundRecoversByDrop
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempt := wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1165,10 +1156,9 @@ func TestOpenAIGatewayService_Forward_WSv2PreviousResponseNotFoundSkipsRecoveryF
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1264,10 +1254,9 @@ func TestOpenAIGatewayService_Forward_WSv2PreviousResponseNotFoundSkipsRecoveryW
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1362,10 +1351,9 @@ func TestOpenAIGatewayService_Forward_WSv2PreviousResponseNotFoundOnlyRecoversOn
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1461,10 +1449,9 @@ func TestOpenAIGatewayService_Forward_WSv2InvalidEncryptedContentRecoversOnce(t 
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempt := wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1583,10 +1570,9 @@ func TestOpenAIGatewayService_Forward_WSv2InvalidEncryptedContentSkipsRecoveryWi
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1683,10 +1669,9 @@ func TestOpenAIGatewayService_Forward_WSv2InvalidEncryptedContentRecoversSingleO
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempt := wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return
@@ -1802,10 +1787,9 @@ func TestOpenAIGatewayService_Forward_WSv2InvalidEncryptedContentKeepsPreviousRe
 	var wsAttempts atomic.Int32
 	var wsRequestPayloads [][]byte
 	var wsRequestMu sync.Mutex
-	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempt := wsAttempts.Add(1)
-		conn, err := upgrader.Upgrade(w, r, nil)
+		conn, err := acceptOpenAITestWS(w, r, nil)
 		if err != nil {
 			t.Errorf("upgrade websocket failed: %v", err)
 			return

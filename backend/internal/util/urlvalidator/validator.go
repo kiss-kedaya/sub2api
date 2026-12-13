@@ -27,7 +27,7 @@ type ValidationOptions struct {
 //
 // 注意：DNS Rebinding 防护（解析后 IP 校验）应在实际发起请求时执行，避免 TOCTOU。
 func ValidateHTTPURL(raw string, allowInsecureHTTP bool, opts ValidationOptions) (string, error) {
-	if hasControlOrBackslash(raw) {
+	if HasControlOrBackslash(raw) {
 		return "", errors.New("invalid url")
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -75,7 +75,7 @@ func ValidateHTTPURL(raw string, allowInsecureHTTP bool, opts ValidationOptions)
 
 func ValidateURLFormat(raw string, allowInsecureHTTP bool) (string, error) {
 	// 最小格式校验：仅保证 URL 可解析且 scheme 合规，不做白名单/私网/SSRF 校验
-	if hasControlOrBackslash(raw) {
+	if HasControlOrBackslash(raw) {
 		return "", errors.New("invalid url")
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -228,7 +228,9 @@ func isAllowedHost(host string, allowlist []string) bool {
 	return false
 }
 
-func hasControlOrBackslash(s string) bool {
+// HasControlOrBackslash reports whether s contains ASCII control characters
+// (< 0x20 or 0x7f) or a backslash ('\').
+func HasControlOrBackslash(s string) bool {
 	for i := 0; i < len(s); i++ {
 		b := s[i]
 		if b < 0x20 || b == 0x7f || b == '\\' {
@@ -238,7 +240,16 @@ func hasControlOrBackslash(s string) bool {
 	return false
 }
 
-func isNonCanonicalIPv4Literal(rawHost string) bool {
+// IsNonCanonicalIPv4Host reports whether rawHost is a non-canonical IPv4 literal
+// (e.g. shorthand 127.1, integer 2130706433, hex 0xa9fea9fe / 0x7f.1, octal
+// 0177.0.0.1, leading-zero 127.00.00.01, binary/octal 0b.../0o..., or
+// trailing-dot IPv4 like 127.0.0.1. / 8.8.8.8.) that bypasses strict canonical
+// netip.ParseAddr literal checks.
+//
+// Canonical dotted-quad IPv4 addresses without a trailing dot (e.g. 8.8.8.8,
+// 127.0.0.1) return false; use IsBlockedHost or IsPublicResolvedIP to check
+// whether a canonical IP literal is routable/public.
+func IsNonCanonicalIPv4Host(rawHost string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(rawHost))
 	if trimmed == "" {
 		return false
@@ -256,6 +267,12 @@ func isNonCanonicalIPv4Literal(rawHost string) bool {
 		return false
 	}
 	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		if _, err := strconv.ParseUint(part, 0, 64); err == nil {
+			continue
+		}
 		if !isNumericOrHexIPv4Part(part) {
 			return false
 		}
@@ -295,7 +312,7 @@ func IsBlockedHost(host string) bool {
 }
 
 func isBlockedHost(rawHost string) bool {
-	if isNonCanonicalIPv4Literal(rawHost) {
+	if IsNonCanonicalIPv4Host(rawHost) {
 		return true
 	}
 	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(rawHost)), ".")

@@ -20,10 +20,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/ttlcache"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/singleflight"
 )
 
 type userUsageFilters struct {
@@ -60,68 +60,8 @@ const (
 	userSnapshotV2LoadTimeout     = 4500 * time.Millisecond
 )
 
-type userSnapshotV2CacheEntry struct {
-	raw       json.RawMessage
-	expiresAt time.Time
-}
-
-type userSnapshotV2Cache struct {
-	mu      sync.RWMutex
-	entries map[string]userSnapshotV2CacheEntry
-	sf      singleflight.Group
-}
-
-func newUserSnapshotV2Cache() *userSnapshotV2Cache {
-	return &userSnapshotV2Cache{
-		entries: make(map[string]userSnapshotV2CacheEntry, 64),
-	}
-}
-
-func (c *userSnapshotV2Cache) get(key string, now time.Time) (json.RawMessage, bool) {
-	c.mu.RLock()
-	entry, ok := c.entries[key]
-	c.mu.RUnlock()
-	if !ok || !now.Before(entry.expiresAt) {
-		return nil, false
-	}
-	return entry.raw, true
-}
-
-func (c *userSnapshotV2Cache) set(key string, raw json.RawMessage, now time.Time) {
-	if len(raw) == 0 {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[string]userSnapshotV2CacheEntry, 64)
-	}
-	if len(c.entries) >= userSnapshotV2CacheMaxEntries {
-		if _, exists := c.entries[key]; !exists {
-			for k, e := range c.entries {
-				if !now.Before(e.expiresAt) {
-					delete(c.entries, k)
-				}
-			}
-			if len(c.entries) >= userSnapshotV2CacheMaxEntries {
-				var oldestKey string
-				var oldest time.Time
-				for k, e := range c.entries {
-					if oldestKey == "" || e.expiresAt.Before(oldest) {
-						oldestKey = k
-						oldest = e.expiresAt
-					}
-				}
-				if oldestKey != "" {
-					delete(c.entries, oldestKey)
-				}
-			}
-		}
-	}
-	c.entries[key] = userSnapshotV2CacheEntry{
-		raw:       raw,
-		expiresAt: now.Add(userSnapshotV2CacheTTL),
-	}
+func newUserSnapshotV2Cache() *ttlcache.Cache[json.RawMessage] {
+	return ttlcache.New[json.RawMessage](userSnapshotV2CacheTTL, userSnapshotV2CacheMaxEntries, 64)
 }
 
 // UsageHandler handles usage-related requests
@@ -133,13 +73,13 @@ type UsageHandler struct {
 	teamService       *service.TeamService
 	channelService    *service.ChannelService
 	exportService     *service.UsageExportService
-	snapshotV2Cache   *userSnapshotV2Cache
+	snapshotV2Cache   *ttlcache.Cache[json.RawMessage]
 	snapshotCacheOnce sync.Once
-	rankingCache      *userUsageRankingCache
+	rankingCache      *ttlcache.Cache[[]usagestats.UserBreakdownItem]
 	rankingCacheOnce  sync.Once
 }
 
-func (h *UsageHandler) getSnapshotV2Cache() *userSnapshotV2Cache {
+func (h *UsageHandler) getSnapshotV2Cache() *ttlcache.Cache[json.RawMessage] {
 	h.snapshotCacheOnce.Do(func() {
 		if h.snapshotV2Cache == nil {
 			h.snapshotV2Cache = newUserSnapshotV2Cache()
@@ -965,14 +905,14 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 	})
 	cacheKey := string(cacheKeyRaw)
 	cache := h.getSnapshotV2Cache()
-	if raw, hit := cache.get(cacheKey, time.Now()); hit {
+	if raw, hit := cache.Get(cacheKey, time.Now()); hit {
 		c.Header("X-Snapshot-Cache", "hit")
 		response.Success(c, raw)
 		return
 	}
 
-	val, err, _ := cache.sf.Do(cacheKey, func() (any, error) {
-		if raw, hit := cache.get(cacheKey, time.Now()); hit {
+	val, err, _ := cache.Do(cacheKey, func() (any, error) {
+		if raw, hit := cache.Get(cacheKey, time.Now()); hit {
 			return raw, nil
 		}
 		loadCtx, cancel := context.WithTimeout(c.Request.Context(), userSnapshotV2LoadTimeout)
@@ -1041,7 +981,9 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 		if marshalErr != nil {
 			return resp, nil
 		}
-		cache.set(cacheKey, json.RawMessage(raw), time.Now())
+		if len(raw) > 0 {
+			cache.Set(cacheKey, json.RawMessage(raw), time.Now())
+		}
 		return json.RawMessage(raw), nil
 	})
 	if err != nil {

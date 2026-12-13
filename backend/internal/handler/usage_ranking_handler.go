@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -14,8 +13,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/ttlcache"
 	"github.com/gin-gonic/gin"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -27,70 +26,11 @@ const (
 	userUsageRankingQueryTimeout    = 8 * time.Second
 )
 
-type userUsageRankingCacheEntry struct {
-	items     []usagestats.UserBreakdownItem
-	expiresAt time.Time
+func newUserUsageRankingCache() *ttlcache.Cache[[]usagestats.UserBreakdownItem] {
+	return ttlcache.New[[]usagestats.UserBreakdownItem](userUsageRankingCacheTTL, userUsageRankingCacheMaxEntries, 32)
 }
 
-type userUsageRankingCache struct {
-	mu      sync.RWMutex
-	entries map[string]userUsageRankingCacheEntry
-	sf      singleflight.Group
-}
-
-func newUserUsageRankingCache() *userUsageRankingCache {
-	return &userUsageRankingCache{
-		entries: make(map[string]userUsageRankingCacheEntry, 32),
-	}
-}
-
-func (c *userUsageRankingCache) get(key string, now time.Time) ([]usagestats.UserBreakdownItem, bool) {
-	c.mu.RLock()
-	entry, ok := c.entries[key]
-	c.mu.RUnlock()
-	if !ok || !now.Before(entry.expiresAt) {
-		return nil, false
-	}
-	return entry.items, true
-}
-
-func (c *userUsageRankingCache) set(key string, items []usagestats.UserBreakdownItem, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[string]userUsageRankingCacheEntry, 32)
-	}
-	if len(c.entries) >= userUsageRankingCacheMaxEntries {
-		if _, exists := c.entries[key]; !exists {
-			for k, e := range c.entries {
-				if !now.Before(e.expiresAt) {
-					delete(c.entries, k)
-				}
-			}
-			if len(c.entries) >= userUsageRankingCacheMaxEntries {
-				var oldestKey string
-				var oldest time.Time
-				for k, e := range c.entries {
-					if oldestKey == "" || e.expiresAt.Before(oldest) {
-						oldestKey = k
-						oldest = e.expiresAt
-					}
-				}
-				if oldestKey != "" {
-					delete(c.entries, oldestKey)
-				}
-			}
-		}
-	}
-	copied := make([]usagestats.UserBreakdownItem, len(items))
-	copy(copied, items)
-	c.entries[key] = userUsageRankingCacheEntry{
-		items:     copied,
-		expiresAt: now.Add(userUsageRankingCacheTTL),
-	}
-}
-
-func (h *UsageHandler) getRankingCache() *userUsageRankingCache {
+func (h *UsageHandler) getRankingCache() *ttlcache.Cache[[]usagestats.UserBreakdownItem] {
 	h.rankingCacheOnce.Do(func() {
 		if h.rankingCache == nil {
 			h.rankingCache = newUserUsageRankingCache()
@@ -223,10 +163,10 @@ func (h *UsageHandler) DashboardRanking(c *gin.Context) {
 
 	cache := h.getRankingCache()
 	now := time.Now()
-	rawItems, hit := cache.get(cacheKey, now)
+	rawItems, hit := cache.Get(cacheKey, now)
 	if !hit {
-		val, err, _ := cache.sf.Do(cacheKey, func() (any, error) {
-			if cached, ok := cache.get(cacheKey, time.Now()); ok {
+		val, err, _ := cache.Do(cacheKey, func() (any, error) {
+			if cached, ok := cache.Get(cacheKey, time.Now()); ok {
 				return cached, nil
 			}
 			queryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userUsageRankingQueryTimeout)
@@ -235,7 +175,9 @@ func (h *UsageHandler) DashboardRanking(c *gin.Context) {
 			if loadErr != nil {
 				return nil, loadErr
 			}
-			cache.set(cacheKey, loaded, time.Now())
+			copied := make([]usagestats.UserBreakdownItem, len(loaded))
+			copy(copied, loaded)
+			cache.Set(cacheKey, copied, time.Now())
 			return loaded, nil
 		})
 		if err != nil {
