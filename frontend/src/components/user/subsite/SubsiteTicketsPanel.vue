@@ -246,15 +246,15 @@
 
       <form
         class="space-y-3 rounded-lg transition-colors"
-        :class="{ 'bg-primary/5 ring-1 ring-primary/40 p-2': replyDragging }"
+        :class="{ 'bg-primary/5 ring-1 ring-primary/40 p-2': replyUpload.dragging.value }"
         data-testid="ticket-reply-form"
         @submit.prevent="handleReplyTicket"
-        @dragenter="onReplyDragEnter"
-        @dragover="onReplyDragOver"
-        @dragleave="onReplyDragLeave"
-        @drop="onReplyDrop"
+        @dragenter="replyUpload.onDragEnter"
+        @dragover="replyUpload.onDragOver"
+        @dragleave="replyUpload.onDragLeave"
+        @drop="replyUpload.onDrop"
       >
-        <div v-if="replyDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
+        <div v-if="replyUpload.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
         <UTextarea
           v-model="ticketReplyText"
           :rows="3"
@@ -263,14 +263,14 @@
           :disabled="activeTicket.status === 'closed' || sendingTicketReply"
           :placeholder="t('subsiteAdmin.tickets.replyPlaceholder')"
           data-testid="ticket-reply-input"
-          @paste="onReplyPaste"
+          @paste="replyUpload.onPaste"
         />
         <TicketImagePicker
-          :items="replyTicketImages"
+          :items="replyUpload.images"
           :disabled="activeTicket.status === 'closed' || sendingTicketReply"
           data-testid="ticket-reply-image-picker"
-          @select="files => uploadSubsiteTicketImages(replyTicketImages, replyUploadControllers, files)"
-          @remove="id => removeSubsiteTicketImage(replyTicketImages, replyUploadControllers, id)"
+          @select="replyUpload.uploadFiles"
+          @remove="replyUpload.removeImage"
         />
         <div class="flex justify-end">
           <UButton
@@ -286,57 +286,12 @@
     </div>
   </BaseDialog>
 
-  <Teleport to="body">
-    <div
-      v-if="ticketLightbox"
-      class="ticket-lightbox"
-      :style="{ zIndex: ticketLightboxZIndex }"
-      role="dialog"
-      aria-modal="true"
-      :aria-label="ticketLightbox.attachment.file_name || t('tickets.imagePreview')"
-      data-testid="subsite-ticket-lightbox"
-      @click.self="closeTicketLightbox"
-    >
-      <div class="ticket-lightbox-inner">
-        <div class="ticket-lightbox-bar">
-          <span class="ticket-lightbox-caption">
-            {{ ticketLightbox.attachment.file_name }}
-            <small v-if="ticketLightbox.attachment.width && ticketLightbox.attachment.height">
-              {{ ticketLightbox.attachment.width }}×{{ ticketLightbox.attachment.height }}
-            </small>
-          </span>
-          <div class="ticket-lightbox-actions">
-            <a
-              ref="ticketLightboxDownloadRef"
-              class="ticket-lightbox-btn"
-              :href="ticketLightbox.url"
-              :download="ticketLightbox.attachment.file_name || 'image'"
-              :title="t('tickets.imageDownload')"
-              :aria-label="t('tickets.imageDownload')"
-              data-testid="subsite-ticket-lightbox-download"
-            >
-              <Icon name="download" size="sm" />
-            </a>
-            <button
-              ref="ticketLightboxCloseRef"
-              type="button"
-              class="ticket-lightbox-btn"
-              :title="t('tickets.imageClosePreview')"
-              :aria-label="t('tickets.imageClosePreview')"
-              data-testid="subsite-ticket-lightbox-close"
-              @click="closeTicketLightbox"
-            >
-              <Icon name="x" size="sm" />
-            </button>
-          </div>
-        </div>
-        <img
-          :src="ticketLightbox.url"
-          :alt="ticketLightbox.attachment.file_name || t('tickets.imagePreview')"
-        />
-      </div>
-    </div>
-  </Teleport>
+  <TicketImageLightbox
+    :item="ticketLightbox"
+    :use-dialog-layer="true"
+    test-id-prefix="subsite-ticket-lightbox"
+    @close="closeTicketLightbox"
+  />
 
   <!-- Create Support Ticket Dialog -->
   <BaseDialog
@@ -348,14 +303,14 @@
     <form
       id="create-subsite-ticket-form"
       class="space-y-4 rounded-lg transition-colors"
-      :class="{ 'bg-primary/5 ring-1 ring-primary/40 p-2': createTicketDragging }"
+      :class="{ 'bg-primary/5 ring-1 ring-primary/40 p-2': createUpload.dragging.value }"
       @submit.prevent="handleCreateTicket"
-      @dragenter="onCreateTicketDragEnter"
-      @dragover="onCreateTicketDragOver"
-      @dragleave="onCreateTicketDragLeave"
-      @drop="onCreateTicketDrop"
+      @dragenter="createUpload.onDragEnter"
+      @dragover="createUpload.onDragOver"
+      @dragleave="createUpload.onDragLeave"
+      @drop="createUpload.onDrop"
     >
-      <div v-if="createTicketDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
+      <div v-if="createUpload.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
       <UFormField :label="t('subsiteAdmin.tickets.subjectLabel')" required>
         <UInput
           v-model="createTicketForm.subject"
@@ -366,25 +321,25 @@
           data-testid="create-ticket-subject-input"
         />
       </UFormField>
-      <UFormField :label="t('subsiteAdmin.tickets.contentLabel')" :required="createTicketImages.length === 0">
+      <UFormField :label="t('subsiteAdmin.tickets.contentLabel')" :required="createUpload.images.length === 0">
         <UTextarea
           v-model="createTicketForm.content"
           :rows="4"
           class="w-full"
           maxlength="4000"
-          :required="createTicketImages.length === 0"
+          :required="createUpload.images.length === 0"
           :placeholder="t('subsiteAdmin.tickets.contentPlaceholder')"
           data-testid="create-ticket-content-input"
-          @paste="onCreateTicketPaste"
+          @paste="createUpload.onPaste"
         />
       </UFormField>
       <UFormField :label="t('tickets.imagesLabel', { max: TICKET_IMAGE_MAX_COUNT })">
         <TicketImagePicker
-          :items="createTicketImages"
+          :items="createUpload.images"
           :disabled="creatingTicket"
           data-testid="create-ticket-image-picker"
-          @select="files => uploadSubsiteTicketImages(createTicketImages, createUploadControllers, files)"
-          @remove="id => removeSubsiteTicketImage(createTicketImages, createUploadControllers, id)"
+          @select="createUpload.uploadFiles"
+          @remove="createUpload.removeImage"
         />
       </UFormField>
     </form>
@@ -417,7 +372,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
@@ -430,30 +385,18 @@ import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
+import TicketImageLightbox from '@/components/tickets/TicketImageLightbox.vue'
 import TicketImagePicker from '@/components/tickets/TicketImagePicker.vue'
 import TicketMessageImage from '@/components/tickets/TicketMessageImage.vue'
-import {
-  TICKET_IMAGE_MAX_COUNT,
-  clearPendingImages,
-  createObjectURLSafe,
-  extractClipboardImages,
-  hasDraggedFiles,
-  hasErroredImages,
-  hasUploadingImages,
-  isTicketAbortError,
-  readyAttachmentIDs,
-  revokeObjectURLSafe,
-  validateTicketImageFile,
-  type PendingTicketImage,
-} from '@/components/tickets/ticketImages'
+import { TICKET_IMAGE_MAX_COUNT } from '@/components/tickets/ticketImages'
 import type { TicketAttachment } from '@/api/tickets'
 import type { Column } from '@/components/common/types'
 import '@/styles/tickets.css'
 import { renderTicketMarkdown } from '@/utils/ticketMarkdown'
 import { useAppStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
-import { useDialogStack } from '@/composables/useDialogStack'
 import { useTableSelection } from '@/composables/useTableSelection'
+import { useTicketImageUpload } from '@/composables/useTicketImageUpload'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { extractSubsiteErrorMessage, formatSubsiteDateTime } from '@/utils/subsiteFormat'
@@ -525,252 +468,47 @@ const updatingTicketStatus = ref(false)
 const createTicketOpen = ref(false)
 const creatingTicket = ref(false)
 const createTicketForm = reactive({ subject: '', content: '' })
-const replyTicketImages = ref<PendingTicketImage[]>([])
-const createTicketImages = ref<PendingTicketImage[]>([])
-const replyUploadControllers = new Map<string, AbortController>()
-const createUploadControllers = new Map<string, AbortController>()
-const replyDragging = ref(false)
-const createTicketDragging = ref(false)
-let replyDragDepth = 0
-let createDragDepth = 0
-let ticketImageSeq = 0
 let createTicketDialogSeq = 0
 const ticketLightbox = ref<{ url: string; attachment: TicketAttachment } | null>(null)
-const ticketLightboxDownloadRef = ref<HTMLAnchorElement | null>(null)
-const ticketLightboxCloseRef = ref<HTMLButtonElement | null>(null)
-let ticketLightboxPreviousFocus: HTMLElement | null = null
-const {
-  zIndex: ticketLightboxZIndex,
-  open: openTicketLightboxLayer,
-  close: closeTicketLightboxLayer,
-} = useDialogStack(() => 70)
+
+const subsiteUploadBase = {
+  upload: (file: File, signal: AbortSignal) => subsiteAdminAPI.uploadTicketAttachment(file, signal),
+  deletePending: (id: number) => subsiteAdminAPI.deletePendingTicketAttachment(id),
+  t: (key: string, params?: Record<string, unknown>) => (params ? t(key, params) : t(key)),
+  onError: (msg: string) => appStore.showError(msg),
+  formatError: (error: unknown, fallback: string) => extractSubsiteErrorMessage(error, fallback, t),
+  deleteOnUnmount: true,
+  idPrefix: 'subsite-ticket-img',
+}
+
+const replyUpload = useTicketImageUpload({
+  ...subsiteUploadBase,
+  isDisabled: () => !activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value,
+})
+
+const createUpload = useTicketImageUpload({
+  ...subsiteUploadBase,
+  isDisabled: () => creatingTicket.value,
+})
 
 const canSubmitTicketReply = computed(() => {
   if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value) return false
-  if (hasUploadingImages(replyTicketImages.value) || hasErroredImages(replyTicketImages.value)) return false
-  return ticketReplyText.value.trim().length > 0 || readyAttachmentIDs(replyTicketImages.value).length > 0
+  if (replyUpload.hasUploading.value || replyUpload.hasErrored.value) return false
+  return ticketReplyText.value.trim().length > 0 || replyUpload.readyIds.value.length > 0
 })
 
 const canSubmitCreateTicket = computed(() => {
   if (creatingTicket.value || !createTicketForm.subject.trim()) return false
-  if (hasUploadingImages(createTicketImages.value) || hasErroredImages(createTicketImages.value)) return false
-  return createTicketForm.content.trim().length > 0 || readyAttachmentIDs(createTicketImages.value).length > 0
+  if (createUpload.hasUploading.value || createUpload.hasErrored.value) return false
+  return createTicketForm.content.trim().length > 0 || createUpload.readyIds.value.length > 0
 })
 
-function onTicketLightboxKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    event.stopImmediatePropagation()
-    closeTicketLightbox()
-    return
-  }
-  if (event.key === 'Tab') {
-    const focusables = [ticketLightboxDownloadRef.value, ticketLightboxCloseRef.value].filter(
-      (el): el is HTMLAnchorElement | HTMLButtonElement => Boolean(el && el.isConnected),
-    )
-    if (!focusables.length) return
-    const first = focusables[0]
-    const last = focusables[focusables.length - 1]
-    const active = document.activeElement
-    if (!focusables.includes(active as HTMLAnchorElement | HTMLButtonElement)) {
-      event.preventDefault()
-      ;(event.shiftKey ? last : first).focus()
-      return
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
-}
-
 function openTicketLightbox(payload: { url: string; attachment: TicketAttachment }) {
-  ticketLightboxPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  openTicketLightboxLayer()
   ticketLightbox.value = payload
-  window.addEventListener('keydown', onTicketLightboxKeydown, true)
-  void nextTick(() => {
-    ticketLightboxCloseRef.value?.focus()
-  })
 }
 
 function closeTicketLightbox() {
-  const wasOpen = ticketLightbox.value !== null
   ticketLightbox.value = null
-  window.removeEventListener('keydown', onTicketLightboxKeydown, true)
-  closeTicketLightboxLayer()
-  if (wasOpen && ticketLightboxPreviousFocus?.isConnected) {
-    ticketLightboxPreviousFocus.focus()
-  }
-  ticketLightboxPreviousFocus = null
-}
-
-async function uploadSubsiteTicketImages(
-  targetList: PendingTicketImage[],
-  controllers: Map<string, AbortController>,
-  files: File[],
-) {
-  for (const file of files) {
-    if (targetList.length >= TICKET_IMAGE_MAX_COUNT) {
-      appStore.showError(t('tickets.imageMaxCount', { max: TICKET_IMAGE_MAX_COUNT }))
-      break
-    }
-    const invalid = validateTicketImageFile(file)
-    if (invalid === 'type') {
-      appStore.showError(t('tickets.imageUnsupportedType'))
-      continue
-    }
-    if (invalid === 'size') {
-      appStore.showError(t('tickets.imageTooLarge'))
-      continue
-    }
-    const localID = `subsite-ticket-img-${++ticketImageSeq}`
-    const entry: PendingTicketImage = {
-      localID,
-      fileName: file.name || 'image.png',
-      previewURL: createObjectURLSafe(file),
-      status: 'uploading',
-    }
-    targetList.push(entry)
-    const controller = new AbortController()
-    controllers.set(localID, controller)
-    void (async () => {
-      try {
-        const attachment = await subsiteAdminAPI.uploadTicketAttachment(file, controller.signal)
-        if (controller.signal.aborted) {
-          void subsiteAdminAPI.deletePendingTicketAttachment(attachment.id).catch(() => {})
-          return
-        }
-        const live = targetList.find((item) => item.localID === localID)
-        if (!live) {
-          void subsiteAdminAPI.deletePendingTicketAttachment(attachment.id).catch(() => {})
-          return
-        }
-        live.status = 'ready'
-        live.attachment = attachment
-      } catch (error) {
-        if (controller.signal.aborted || isTicketAbortError(error)) return
-        const live = targetList.find((item) => item.localID === localID)
-        if (live) {
-          live.status = 'error'
-          live.error = extractSubsiteErrorMessage(error, t('tickets.imageUploadFailed'), t)
-        }
-      } finally {
-        controllers.delete(localID)
-      }
-    })()
-  }
-}
-
-function removeSubsiteTicketImage(
-  targetList: PendingTicketImage[],
-  controllers: Map<string, AbortController>,
-  localID: string,
-) {
-  controllers.get(localID)?.abort()
-  controllers.delete(localID)
-  const idx = targetList.findIndex((item) => item.localID === localID)
-  if (idx === -1) return
-  const [removed] = targetList.splice(idx, 1)
-  revokeObjectURLSafe(removed.previewURL)
-  if (removed.attachment?.id) {
-    void subsiteAdminAPI.deletePendingTicketAttachment(removed.attachment.id).catch(() => {})
-  }
-}
-
-function discardSubsitePendingImages(
-  targetList: PendingTicketImage[],
-  controllers: Map<string, AbortController>,
-  deleteRemote: boolean,
-) {
-  for (const controller of controllers.values()) controller.abort()
-  controllers.clear()
-  if (deleteRemote) {
-    for (const item of targetList) {
-      if (item.attachment?.id) {
-        void subsiteAdminAPI.deletePendingTicketAttachment(item.attachment.id).catch(() => {})
-      }
-    }
-  }
-  clearPendingImages(targetList)
-}
-
-function onReplyPaste(event: ClipboardEvent) {
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value) return
-  const files = extractClipboardImages(event)
-  if (files.length) {
-    event.preventDefault()
-    void uploadSubsiteTicketImages(replyTicketImages.value, replyUploadControllers, files)
-  }
-}
-
-function onCreateTicketPaste(event: ClipboardEvent) {
-  if (creatingTicket.value) return
-  const files = extractClipboardImages(event)
-  if (files.length) {
-    event.preventDefault()
-    void uploadSubsiteTicketImages(createTicketImages.value, createUploadControllers, files)
-  }
-}
-
-function onReplyDragEnter(event: DragEvent) {
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-  replyDragDepth += 1
-  replyDragging.value = true
-}
-
-function onReplyDragOver(event: DragEvent) {
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-}
-
-function onReplyDragLeave(event: DragEvent) {
-  if (!hasDraggedFiles(event)) return
-  replyDragDepth = Math.max(0, replyDragDepth - 1)
-  if (replyDragDepth === 0) replyDragging.value = false
-}
-
-function onReplyDrop(event: DragEvent) {
-  replyDragDepth = 0
-  replyDragging.value = false
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value) return
-  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
-  if (!files.length) return
-  event.preventDefault()
-  void uploadSubsiteTicketImages(replyTicketImages.value, replyUploadControllers, files)
-}
-
-function onCreateTicketDragEnter(event: DragEvent) {
-  if (creatingTicket.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-  createDragDepth += 1
-  createTicketDragging.value = true
-}
-
-function onCreateTicketDragOver(event: DragEvent) {
-  if (creatingTicket.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-}
-
-function onCreateTicketDragLeave(event: DragEvent) {
-  if (!hasDraggedFiles(event)) return
-  createDragDepth = Math.max(0, createDragDepth - 1)
-  if (createDragDepth === 0) createTicketDragging.value = false
-}
-
-function onCreateTicketDrop(event: DragEvent) {
-  createDragDepth = 0
-  createTicketDragging.value = false
-  if (creatingTicket.value) return
-  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
-  if (!files.length) return
-  event.preventDefault()
-  void uploadSubsiteTicketImages(createTicketImages.value, createUploadControllers, files)
 }
 
 const ticketStatusFilterOptions = computed(() => [
@@ -799,9 +537,8 @@ function ticketStatusLabel(status: string): string {
 
 function openCreateTicketDialog(prefill?: { subject?: string; content?: string }) {
   createTicketDialogSeq += 1
-  discardSubsitePendingImages(createTicketImages.value, createUploadControllers, true)
-  createDragDepth = 0
-  createTicketDragging.value = false
+  createUpload.discardAll(true)
+  createUpload.resetDrag()
   createTicketForm.subject = prefill?.subject ?? ''
   createTicketForm.content = prefill?.content ?? ''
   createTicketOpen.value = true
@@ -810,17 +547,16 @@ function openCreateTicketDialog(prefill?: { subject?: string; content?: string }
 function closeCreateTicketDialog() {
   createTicketDialogSeq += 1
   createTicketOpen.value = false
-  createDragDepth = 0
-  createTicketDragging.value = false
-  discardSubsitePendingImages(createTicketImages.value, createUploadControllers, true)
+  createUpload.resetDrag()
+  createUpload.discardAll(true)
 }
 
 async function handleCreateTicket() {
   const subject = createTicketForm.subject.trim()
   const content = createTicketForm.content.trim()
-  const attachmentIDs = readyAttachmentIDs(createTicketImages.value)
+  const attachmentIDs = createUpload.readyIds.value
   if (!subject || (!content && attachmentIDs.length === 0)) return
-  if (hasUploadingImages(createTicketImages.value) || hasErroredImages(createTicketImages.value)) return
+  if (createUpload.hasUploading.value || createUpload.hasErrored.value) return
   const dialogSeq = createTicketDialogSeq
   creatingTicket.value = true
   try {
@@ -830,7 +566,7 @@ async function handleCreateTicket() {
       ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {}),
     })
     if (createTicketDialogSeq === dialogSeq) {
-      discardSubsitePendingImages(createTicketImages.value, createUploadControllers, false)
+      createUpload.discardAll(false)
       createTicketOpen.value = false
     }
     appStore.showSuccess(t('subsiteAdmin.tickets.createSuccess'))
@@ -889,9 +625,8 @@ function handleTicketsPageSizeChange(pageSize: number) {
 async function openTicketDetail(ticketId: number) {
   const reqSeq = ++ticketDetailRequestSeq
   closeTicketLightbox()
-  discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, true)
-  replyDragDepth = 0
-  replyDragging.value = false
+  replyUpload.discardAll(true)
+  replyUpload.resetDrag()
   ticketDetailOpen.value = true
   ticketDetailLoading.value = true
   activeTicket.value = null
@@ -914,9 +649,8 @@ async function openTicketDetail(ticketId: number) {
 function closeTicketDetail() {
   ticketDetailRequestSeq += 1
   closeTicketLightbox()
-  replyDragDepth = 0
-  replyDragging.value = false
-  discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, true)
+  replyUpload.resetDrag()
+  replyUpload.discardAll(true)
   ticketDetailOpen.value = false
   ticketDetailLoading.value = false
   activeTicket.value = null
@@ -925,9 +659,9 @@ function closeTicketDetail() {
 async function handleReplyTicket() {
   if (!activeTicket.value || activeTicket.value.status === 'closed') return
   const content = ticketReplyText.value.trim()
-  const attachmentIDs = readyAttachmentIDs(replyTicketImages.value)
+  const attachmentIDs = replyUpload.readyIds.value
   if (!content && attachmentIDs.length === 0) return
-  if (hasUploadingImages(replyTicketImages.value) || hasErroredImages(replyTicketImages.value)) return
+  if (replyUpload.hasUploading.value || replyUpload.hasErrored.value) return
   const targetTicketId = activeTicket.value.id
   sendingTicketReply.value = true
   try {
@@ -936,7 +670,7 @@ async function handleReplyTicket() {
       ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {}),
     })
     if (activeTicket.value?.id === targetTicketId) {
-      discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, false)
+      replyUpload.discardAll(false)
       activeTicket.value.messages = [...(activeTicket.value.messages || []), msg]
       ticketReplyText.value = ''
     }
@@ -1002,12 +736,6 @@ async function confirmTicketsBatch() {
     batchRunningTickets.value = false
   }
 }
-
-onUnmounted(() => {
-  closeTicketLightbox()
-  discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, true)
-  discardSubsitePendingImages(createTicketImages.value, createUploadControllers, true)
-})
 
 defineExpose({
   ensureLoaded,

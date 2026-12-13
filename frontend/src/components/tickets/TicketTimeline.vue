@@ -37,53 +37,15 @@
         </template>
       </li>
     </ol>
-    <Teleport to="body">
-      <div
-        v-if="lightbox"
-        class="ticket-lightbox"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="lightbox.attachment.file_name || t('tickets.imagePreview')"
-        @click.self="closeLightbox"
-      >
-        <div class="ticket-lightbox-inner">
-          <div class="ticket-lightbox-bar">
-            <span class="ticket-lightbox-caption">
-              {{ lightbox.attachment.file_name }}
-              <small v-if="lightbox.attachment.width && lightbox.attachment.height">{{ lightbox.attachment.width }}×{{ lightbox.attachment.height }}</small>
-            </span>
-            <div class="ticket-lightbox-actions">
-              <a
-                class="ticket-lightbox-btn"
-                :href="lightbox.url"
-                :download="lightbox.attachment.file_name || 'image'"
-                :title="t('tickets.imageDownload')"
-                :aria-label="t('tickets.imageDownload')"
-              >
-                <Icon name="download" size="sm" />
-              </a>
-              <button
-                type="button"
-                class="ticket-lightbox-btn"
-                :title="t('tickets.imageClosePreview')"
-                :aria-label="t('tickets.imageClosePreview')"
-                @click="closeLightbox"
-              >
-                <Icon name="x" size="sm" />
-              </button>
-            </div>
-          </div>
-          <img :src="lightbox.url" :alt="lightbox.attachment.file_name || t('tickets.imagePreview')" />
-        </div>
-      </div>
-    </Teleport>
+    <TicketImageLightbox :item="lightbox" @close="closeLightbox" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import TicketImageLightbox from '@/components/tickets/TicketImageLightbox.vue'
 import TicketMessageImage from '@/components/tickets/TicketMessageImage.vue'
 import { renderTicketMarkdown } from '@/utils/ticketMarkdown'
 import type { TicketAttachment, TicketMessage } from '@/api/tickets'
@@ -125,20 +87,11 @@ const fullTime = (value: string) => {
   }).format(d)
 }
 
-function onLightboxKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    closeLightbox()
-  }
-}
 function openLightbox(payload: { url: string; attachment: TicketAttachment }) {
   lightbox.value = payload
-  window.addEventListener('keydown', onLightboxKeydown)
 }
 function closeLightbox() {
   lightbox.value = null
-  window.removeEventListener('keydown', onLightboxKeydown)
 }
 watch(visibleMessages, (messages) => {
   const openID = lightbox.value?.attachment.id
@@ -146,7 +99,6 @@ watch(visibleMessages, (messages) => {
   const stillPresent = messages.some((message) => message.attachments?.some((att) => att.id === openID))
   if (!stillPresent) closeLightbox()
 })
-onBeforeUnmount(() => { window.removeEventListener('keydown', onLightboxKeydown) })
 
 function handleScroll() {
   const el = scroller.value

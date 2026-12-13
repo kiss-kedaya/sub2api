@@ -248,57 +248,13 @@
 
           <!-- Payout Method & Locked Snapshot -->
           <template #cell-payout="{ row }">
-            <div class="min-w-0 max-w-xs space-y-1 whitespace-normal">
-              <template v-if="row.payout_method === 'usdt'">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <UBadge color="primary" variant="subtle" size="xs" class="font-mono uppercase">
-                    USDT · {{ networkShortLabel(row.snapshot_usdt_network) }}
-                  </UBadge>
-                  <span v-if="row.snapshot_usdt_label" class="text-xs text-muted wrap-anywhere">
-                    {{ row.snapshot_usdt_label }}
-                  </span>
-                </div>
-                <div v-if="row.snapshot_usdt_address" class="inline-flex max-w-full items-center gap-1">
-                  <code class="font-mono text-xs text-default" :title="row.snapshot_usdt_address">
-                    {{ maskAddress(row.snapshot_usdt_address) }}
-                  </code>
-                  <button
-                    type="button"
-                    class="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-dimmed transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-primary"
-                    :title="t('admin.subsites.withdrawals.actions.copyAddress')"
-                    :aria-label="t('admin.subsites.withdrawals.actions.copyAddress')"
-                    :data-testid="`admin-withdrawal-copy-addr-${row.id}`"
-                    @click.stop="copyText(row.snapshot_usdt_address, `addr-${row.id}`)"
-                  >
-                    <UIcon
-                      :name="copiedKey === `addr-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
-                      :class="['size-3', copiedKey === `addr-${row.id}` ? 'text-success' : '']"
-                    />
-                  </button>
-                </div>
-              </template>
-
-              <template v-else>
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <UBadge color="info" variant="subtle" size="xs" icon="i-lucide-qr-code">
-                    {{ t('admin.subsites.withdrawals.methods.alipay') }}
-                  </UBadge>
-                  <UButton
-                    v-if="row.has_snapshot_alipay_qr"
-                    size="xs"
-                    color="neutral"
-                    variant="outline"
-                    icon="i-lucide-scan-line"
-                    :label="t('admin.subsites.withdrawals.actions.scanOrView')"
-                    :data-testid="`admin-withdrawal-scan-qr-${row.id}`"
-                    @click.stop="openReviewModal(row)"
-                  />
-                </div>
-                <div class="text-xs text-muted wrap-anywhere">
-                  {{ row.snapshot_alipay_account_name || t('admin.subsites.withdrawals.modal.alipayRecipientFallback') }}
-                </div>
-              </template>
-            </div>
+            <WithdrawalPayoutCell
+              scope="admin"
+              :row="row"
+              :copied-key="copiedKey"
+              @copy-address="(addr, key) => copyText(addr, key)"
+              @view-qr="() => openReviewModal(row)"
+            />
           </template>
 
           <!-- Status -->
@@ -914,6 +870,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
+import WithdrawalPayoutCell from '@/components/subsite/WithdrawalPayoutCell.vue'
 import type { Column } from '@/components/common/types'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
@@ -925,6 +882,11 @@ import {
   formatSubsiteUsd,
   type UiBadgeColor,
 } from '@/utils/subsiteFormat'
+import {
+  extensionForMime,
+  withdrawalNetworkLabel,
+  withdrawalStatusColor,
+} from '@/utils/withdrawalFormat'
 import {
   subsitesAPI,
   type AdminSubsiteUsdtNetwork,
@@ -1108,22 +1070,6 @@ const submitButtonLabel = computed(() => {
   return t('admin.subsites.withdrawals.modal.confirmMarkPaid')
 })
 
-function withdrawalStatusColor(status: AdminSubsiteWithdrawalStatus | string): UiBadgeColor {
-  switch (status) {
-    case 'pending':
-      return 'warning'
-    case 'approved':
-      return 'info'
-    case 'paid':
-      return 'success'
-    case 'rejected':
-      return 'error'
-    case 'cancelled':
-    default:
-      return 'neutral'
-  }
-}
-
 function statusLabel(status: AdminSubsiteWithdrawalStatus | string): string {
   if (
     status === 'pending' ||
@@ -1138,25 +1084,11 @@ function statusLabel(status: AdminSubsiteWithdrawalStatus | string): string {
 }
 
 function networkShortLabel(network: AdminSubsiteUsdtNetwork | '' | undefined): string {
-  const key = (network || '').toLowerCase()
-  if (key === 'trc20' || key === 'erc20' || key === 'bep20' || key === 'polygon' || key === 'solana') {
-    return t(`admin.subsites.withdrawals.networks.${key}`)
-  }
-  return network ? network.toUpperCase() : 'USDT'
+  return withdrawalNetworkLabel(t, 'admin.subsites.withdrawals.networks', network, 'USDT')
 }
 
 function networkFullLabel(network: AdminSubsiteUsdtNetwork | '' | undefined): string {
-  const key = (network || '').toLowerCase()
-  if (key === 'trc20' || key === 'erc20' || key === 'bep20' || key === 'polygon' || key === 'solana') {
-    return t(`admin.subsites.withdrawals.networkFullNames.${key}`)
-  }
-  return network ? network.toUpperCase() : 'USDT'
-}
-
-function maskAddress(address: string): string {
-  const clean = address.trim()
-  if (clean.length <= 18) return clean
-  return `${clean.slice(0, 8)}…${clean.slice(-8)}`
+  return withdrawalNetworkLabel(t, 'admin.subsites.withdrawals.networkFullNames', network, 'USDT')
 }
 
 function parsedSubsiteId(): number | undefined {
@@ -1251,14 +1183,6 @@ async function loadWithdrawalQr(item: AdminSubsiteWithdrawalItem) {
       qrLoading.value = false
     }
   }
-}
-
-function extensionForMime(mime?: string): string {
-  const lower = (mime || '').toLowerCase()
-  if (lower.includes('jpeg') || lower.includes('jpg')) return 'jpg'
-  if (lower.includes('webp')) return 'webp'
-  if (lower.includes('gif')) return 'gif'
-  return 'png'
 }
 
 function downloadActiveQr() {

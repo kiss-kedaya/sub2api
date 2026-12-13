@@ -72,91 +72,34 @@
       <Pagination v-if="orderPagination.total > 0" :page="orderPagination.page" :total="orderPagination.total" :page-size="orderPagination.page_size" @update:page="handleOrderPageChange" @update:pageSize="handleOrderPageSizeChange" />
     </div>
 
-    <!-- Order Detail Dialog -->
-    <BaseDialog :show="showDetailDialog" :title="t('payment.admin.orderDetail')" width="wide" @close="showDetailDialog = false">
-      <div v-if="selectedOrder" class="space-y-4">
-        <dl class="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
-          <div><dt class="text-xs text-muted">{{ t('payment.orders.orderId') }}</dt><dd class="font-mono font-medium tabular-nums text-highlighted">#{{ selectedOrder.id }}</dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.orders.orderNo') }}</dt><dd class="font-medium text-highlighted">{{ selectedOrder.out_trade_no }}</dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.orders.status') }}</dt><dd><OrderStatusBadge :status="selectedOrder.status" /></dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.orders.amount') }}</dt><dd class="font-medium tabular-nums text-highlighted">{{ creditedAmountSymbol }}{{ selectedOrder.amount.toFixed(2) }}</dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.orders.payAmount') }}</dt><dd class="font-medium tabular-nums text-highlighted">{{ paymentAmountSymbol(selectedOrder) }}{{ selectedOrder.pay_amount.toFixed(2) }}</dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.orders.paymentMethod') }}</dt><dd class="text-default">{{ t('payment.methods.' + selectedOrder.payment_type, selectedOrder.payment_type) }}</dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.admin.feeRate') }}</dt><dd class="tabular-nums text-default">{{ selectedOrder.fee_rate }}%</dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.orders.createdAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.created_at) }}</dd></div>
-          <div><dt class="text-xs text-muted">{{ t('payment.admin.expiresAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.expires_at) }}</dd></div>
-          <div v-if="selectedOrder.paid_at"><dt class="text-xs text-muted">{{ t('payment.admin.paidAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.paid_at) }}</dd></div>
-          <div v-if="selectedOrder.settled_refund_amount"><dt class="text-xs text-muted">{{ t('payment.admin.alreadyRefunded') }}</dt><dd class="font-medium tabular-nums text-error">{{ creditedAmountSymbol }}{{ selectedOrder.settled_refund_amount.toFixed(2) }}</dd></div>
-          <div v-else-if="selectedOrder.refund_amount && selectedOrder.status !== 'REFUND_REQUESTED'"><dt class="text-xs text-muted">{{ t('payment.admin.refundAmount') }}</dt><dd class="font-medium tabular-nums text-error">{{ creditedAmountSymbol }}{{ selectedOrder.refund_amount.toFixed(2) }}</dd></div>
-          <div v-if="selectedOrder.refund_reason" class="col-span-2"><dt class="text-xs text-muted">{{ t('payment.admin.refundReason') }}</dt><dd class="text-default">{{ selectedOrder.refund_reason }}</dd></div>
-        </dl>
-        <!-- Rejection notice -->
-        <UAlert
-          v-if="selectedOrder.refund_reject_reason"
-          color="warning"
-          variant="subtle"
-          icon="i-lucide-circle-x"
-          :title="t('payment.admin.refundRejectedBadge')"
-          data-testid="admin-order-rejected-info"
-        >
-          <template #description>
-            <p class="wrap-anywhere">{{ t('payment.admin.refundRejectReason') }}: {{ selectedOrder.refund_reject_reason }}</p>
-            <p v-if="selectedOrder.refund_rejected_at" class="mt-0.5 text-xs tabular-nums opacity-80">
-              {{ t('payment.admin.refundRejectedAt') }}: {{ formatDateTime(selectedOrder.refund_rejected_at) }}
-            </p>
-          </template>
-        </UAlert>
-        <!-- Refund request info -->
-        <template v-if="selectedOrder.refund_requested_at">
-          <USeparator :label="t('payment.admin.refundRequestInfo')" />
-          <dl class="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
-            <div><dt class="text-xs text-muted">{{ t('payment.admin.refundRequestedAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.refund_requested_at) }}</dd></div>
-            <div><dt class="text-xs text-muted">{{ t('payment.admin.refundRequestedBy') }}</dt><dd class="tabular-nums text-default">{{ formatRequestedBy(selectedOrder.refund_requested_by) }}</dd></div>
-            <div v-if="selectedOrder.status === 'REFUND_REQUESTED' && selectedOrder.refund_amount">
-              <dt class="text-xs text-muted">{{ t('payment.admin.refundAmount') }}</dt>
-              <dd class="font-medium tabular-nums text-warning">{{ creditedAmountSymbol }}{{ selectedOrder.refund_amount.toFixed(2) }}</dd>
-            </div>
-            <div class="col-span-2"><dt class="text-xs text-muted">{{ t('payment.admin.refundRequestReason') }}</dt><dd class="text-default">{{ selectedOrder.refund_request_reason }}</dd></div>
-          </dl>
-        </template>
-        <!-- Audit Logs -->
-        <template v-if="orderAuditLogs.length > 0">
-          <USeparator :label="t('payment.admin.auditLogs')" />
-          <ul class="max-h-48 divide-y divide-default overflow-y-auto">
-            <li v-for="log in orderAuditLogs" :key="log.id" class="py-2">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-medium text-default">{{ log.action }}</span>
-                <span class="text-xs tabular-nums text-dimmed">{{ formatDateTime(log.created_at) }}</span>
-              </div>
-              <p v-if="log.detail" class="mt-1 wrap-anywhere text-xs text-muted">{{ log.detail }}</p>
-              <p v-if="log.operator" class="mt-1 text-xs text-dimmed">{{ t('payment.admin.operator') }}: {{ log.operator }}</p>
-            </li>
-          </ul>
-        </template>
-      </div>
+    <!-- Shared Order Detail Dialog (admin scope — injects super-admin approve/reject controls) -->
+    <OrderDetailDialog
+      scope="admin"
+      :show="showDetailDialog"
+      :order="selectedOrder"
+      :audit-logs="orderAuditLogs"
+      @close="showDetailDialog = false"
+    >
       <template #footer>
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.close')" @click="showDetailDialog = false" />
-          <template v-if="selectedOrder?.status === 'REFUND_REQUESTED'">
-            <UButton
-              color="error"
-              variant="soft"
-              icon="i-lucide-x"
-              :label="t('payment.admin.rejectRefund')"
-              data-testid="detail-reject-refund-btn"
-              @click="openRejectFromDetail"
-            />
-            <UButton
-              color="primary"
-              icon="i-lucide-check"
-              :label="t('payment.admin.approveRefund')"
-              data-testid="detail-approve-refund-btn"
-              @click="openApproveFromDetail"
-            />
-          </template>
-        </div>
+        <template v-if="selectedOrder?.status === 'REFUND_REQUESTED'">
+          <UButton
+            color="error"
+            variant="soft"
+            icon="i-lucide-x"
+            :label="t('payment.admin.rejectRefund')"
+            data-testid="detail-reject-refund-btn"
+            @click="openRejectFromDetail"
+          />
+          <UButton
+            color="primary"
+            icon="i-lucide-check"
+            :label="t('payment.admin.approveRefund')"
+            data-testid="detail-approve-refund-btn"
+            @click="openApproveFromDetail"
+          />
+        </template>
       </template>
-    </BaseDialog>
+    </OrderDetailDialog>
 
     <!-- Reject Refund Dialog -->
     <BaseDialog :show="showRejectDialog" :title="t('payment.admin.rejectRefundTitle')" width="normal" @close="closeRejectRefundDialog">
@@ -225,7 +168,6 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminPaymentAPI } from '@/api/admin/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
-import { formatOrderDateTime } from '@/components/payment/orderUtils'
 import type { PaymentOrder } from '@/types/payment'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
@@ -235,21 +177,19 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import AdminRefundDialog from '@/components/admin/payment/AdminRefundDialog.vue'
-import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
+import OrderDetailDialog from '@/components/admin/payment/OrderDetailDialog.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
 import { currencySymbol } from '@/components/payment/currency'
+import {
+  buildOrderPaymentTypeFilterOptions,
+  buildOrderStatusFilterOptions,
+  buildOrderTypeFilterOptions,
+  type OrderAuditLogEntry,
+} from '@/components/payment/orderHelpers'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
-
-interface AuditLog {
-  id: number
-  action: string
-  detail: string | null
-  operator: string | null
-  created_at: string
-}
 
 const { t } = useI18n()
 const route = useRoute()
@@ -300,18 +240,8 @@ const rejectTargetOrder = ref<PaymentOrder | null>(null)
 const rejectReason = ref('')
 const rejectSubmitting = ref(false)
 const refundQueryingIds = ref(new Set<number>())
-const orderAuditLogs = ref<AuditLog[]>([])
+const orderAuditLogs = ref<OrderAuditLogEntry[]>([])
 const creditedAmountSymbol = currencySymbol('USD')
-
-function formatRequestedBy(val?: string | null): string {
-  const trimmed = (val || '').trim()
-  if (!trimmed) return '—'
-  return /^\d+$/.test(trimmed) ? `#${trimmed}` : trimmed
-}
-
-function paymentAmountSymbol(order: PaymentOrder | null | undefined): string {
-  return currencySymbol(order?.currency)
-}
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 function debounceLoadOrders() {
@@ -372,35 +302,9 @@ function loadOrders() { return fetchOrders(false) }
 function handleOrderPageChange(page: number) { orderPagination.page = page; loadOrders() }
 function handleOrderPageSizeChange(size: number) { orderPagination.page_size = size; orderPagination.page = 1; loadOrders() }
 
-const statusFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allStatuses'), icon: 'i-lucide-layers' },
-  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
-  { value: 'PAID', label: t('payment.status.paid'), icon: 'i-lucide-badge-check', iconClass: 'text-sky-500' },
-  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'EXPIRED', label: t('payment.status.expired'), icon: 'i-lucide-calendar-off' },
-  { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-circle-slash' },
-  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
-  { value: 'PARTIALLY_REFUNDED', label: t('payment.status.partially_refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-purple-500' },
-  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
-  { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), icon: 'i-lucide-message-square-warning', iconClass: 'text-amber-500' },
-  { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), icon: 'i-lucide-loader-circle', iconClass: 'text-amber-500' },
-  { value: 'REFUND_FAILED', label: t('payment.status.refund_failed'), icon: 'i-lucide-triangle-alert', iconClass: 'text-error' },
-])
-
-const paymentTypeFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allPaymentTypes'), icon: 'i-lucide-layers' },
-  { value: 'alipay', label: t('payment.methods.alipay'), icon: 'i-lucide-qr-code', iconClass: 'text-sky-500' },
-  { value: 'wxpay', label: t('payment.methods.wxpay'), icon: 'i-lucide-qr-code', iconClass: 'text-emerald-500' },
-  { value: 'stripe', label: t('payment.methods.stripe'), icon: 'i-lucide-credit-card', iconClass: 'text-indigo-500' },
-  { value: 'airwallex', label: t('payment.methods.airwallex'), icon: 'i-lucide-landmark', iconClass: 'text-primary' },
-  { value: 'epusdt', label: t('payment.methods.epusdt'), icon: 'i-lucide-coins', iconClass: 'text-emerald-500' },
-])
-
-const orderTypeFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allOrderTypes'), icon: 'i-lucide-layers' },
-  { value: 'balance', label: t('payment.admin.balanceOrder'), icon: 'i-lucide-wallet' },
-  { value: 'subscription', label: t('payment.admin.subscriptionOrder'), icon: 'i-lucide-credit-card', iconClass: 'text-primary' },
-])
+const statusFilterOptions = computed(() => buildOrderStatusFilterOptions(t))
+const paymentTypeFilterOptions = computed(() => buildOrderPaymentTypeFilterOptions(t))
+const orderTypeFilterOptions = computed(() => buildOrderTypeFilterOptions(t))
 
 async function showOrderDetail(order: PaymentOrder) {
   selectedOrder.value = order
@@ -587,8 +491,6 @@ async function handleQueryRefund(order: PaymentOrder) {
     refundQueryingIds.value = next
   }
 }
-
-function formatDateTime(dateStr: string): string { return formatOrderDateTime(dateStr) }
 
 watch(
   () => route?.query?.search,
