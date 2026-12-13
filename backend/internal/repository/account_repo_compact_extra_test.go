@@ -23,3 +23,14 @@ func TestShouldEnqueueSchedulerOutboxForExtraUpdates_OpenAIResponsesCapabilityKe
 		t.Fatalf("expected responses capability updates to enqueue scheduler outbox")
 	}
 }
+
+func TestShouldEnqueueSchedulerOutboxForExtraUpdates_CodexRequestCompressionIsRelevant(t *testing.T) {
+	for _, value := range []any{true, false} {
+		updates := map[string]any{
+			"codex_request_compression": value,
+		}
+		if !shouldEnqueueSchedulerOutboxForExtraUpdates(updates) {
+			t.Fatalf("expected codex_request_compression=%v update to enqueue scheduler outbox", value)
+		}
+	}
+}

@@ -2690,6 +2690,23 @@ func (a *Account) IsCodexCLIOnlyEnabled() bool {
 	return ok && enabled
 }
 
+// CodexRequestCompressionExtraKey is the accounts.extra key controlling
+// per-account zstd compression for HTTP requests sent to the ChatGPT Codex
+// Responses endpoint.
+const CodexRequestCompressionExtraKey = "codex_request_compression"
+
+// IsCodexRequestCompressionEnabled reports whether HTTP requests sent from this
+// account to the ChatGPT Codex Responses endpoint are compressed with zstd.
+// Field: accounts.extra.codex_request_compression. Missing or non-boolean
+// values are treated as false.
+func (a *Account) IsCodexRequestCompressionEnabled() bool {
+	if a == nil || !a.IsOpenAIOAuthLike() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[CodexRequestCompressionExtraKey].(bool)
+	return ok && enabled
+}
+
 // IsCodexCLIOnlyAppServerAllowed 返回 codex_cli_only 账号是否额外放行 Codex app-server
 // 第三方客户端（运行时与全局 app_server 开关 OR）。字段：accounts.extra.codex_cli_only_allow_app_server。
 // 仅在 codex_cli_only 已启用时有意义；字段缺失或类型不符按 false（不放行）处理。

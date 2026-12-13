@@ -1891,6 +1891,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"excel_bps_enabled",
 		"excel_bps_models",
 		"openai_oauth_passthrough",
+		service.CodexRequestCompressionExtraKey,
 		"codex_fingerprint_mode",
 		"codex_fingerprint_seed",
 		"codex_5h_used_percent",

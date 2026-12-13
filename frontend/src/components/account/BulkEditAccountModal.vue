@@ -504,6 +504,28 @@
         </template>
       </SettingRow>
 
+      <!-- OpenAI OAuth / Setup Token: Codex request zstd compression -->
+      <SettingRow
+        v-if="allOpenAIOAuth"
+        :label="t('admin.accounts.openai.codexRequestCompression')"
+        :hint="t('admin.accounts.openai.codexRequestCompressionDesc')"
+        :on="enableCodexRequestCompression"
+        test-id="bulk-edit-row-openai-codex-request-compression"
+      >
+        <template #leading>
+          <UCheckbox v-model="enableCodexRequestCompression" id="bulk-edit-openai-codex-request-compression-enabled" aria-controls="bulk-edit-openai-codex-request-compression" aria-labelledby="bulk-edit-openai-codex-request-compression-label" />
+        </template>
+        <template #title><span id="bulk-edit-openai-codex-request-compression-label" class="setting-row__label-text">{{ t('admin.accounts.openai.codexRequestCompression') }}</span></template>
+        <template #control>
+        <div
+          id="bulk-edit-openai-codex-request-compression"
+          :class="!enableCodexRequestCompression && 'pointer-events-none opacity-50'"
+        >
+          <Toggle v-model="codexRequestCompressionEnabled" id="bulk-edit-openai-codex-request-compression-toggle" />
+        </div>
+        </template>
+      </SettingRow>
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <SettingRow
         v-if="allOpenAIOAuth"
@@ -1379,6 +1401,7 @@ const upstreamRateGuardModeOptions = computed(() => [
 ])
 const enableCodexCLIOnly = ref(false)
 const enableCodexCLIOnlyAppServer = ref(false)
+const enableCodexRequestCompression = ref(false)
 const enableOpenAICompactMode = ref(false)
 const enableOpenAICompactModelMapping = ref(false)
 const enableRpmLimit = ref(false)
@@ -1423,6 +1446,7 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const upstreamBillingAutoProbeMode = ref<'enabled' | 'disabled'>('enabled')
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+const codexRequestCompressionEnabled = ref(false)
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const enableCodexFingerprintMode = ref(false)
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
@@ -1856,6 +1880,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.codex_cli_only_allow_app_server = codexCLIOnlyAppServerEnabled.value
   }
 
+  if (enableCodexRequestCompression.value) {
+    const extra = ensureExtra()
+    extra.codex_request_compression = codexRequestCompressionEnabled.value
+  }
+
   if (enableCodexFingerprintMode.value) {
     const extra = ensureExtra()
     // off 必须显式落键，不能靠删本地键表达。批量更新走 JSONB 顶层合并
@@ -1994,6 +2023,7 @@ const handleSubmit = async () => {
     enableUpstreamRateGuard.value ||
     enableCodexCLIOnly.value ||
     enableCodexCLIOnlyAppServer.value ||
+    enableCodexRequestCompression.value ||
     enableCodexFingerprintMode.value ||
     enableOpenAICompactMode.value ||
     enableOpenAICompactModelMapping.value ||
@@ -2187,6 +2217,7 @@ watch(
       upstreamRateGuardAutoResume.value = true
       enableCodexCLIOnly.value = false
       enableCodexCLIOnlyAppServer.value = false
+      enableCodexRequestCompression.value = false
       enableCodexFingerprintMode.value = false
       codexFingerprintMode.value = 'off'
       enableOpenAICompactMode.value = false
@@ -2226,6 +2257,7 @@ watch(
       upstreamBillingAutoProbeMode.value = 'enabled'
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
+      codexRequestCompressionEnabled.value = false
       openAICompactMode.value = 'auto'
       openAICompactModelMappings.value = []
       rpmLimitEnabled.value = false

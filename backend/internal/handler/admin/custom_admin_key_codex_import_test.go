@@ -57,7 +57,7 @@ func TestScopedCodexImportCapturedRequestAndSafeResponse(t *testing.T) {
 	r.Use(h.ScopedAdminKeyAccounts)
 	r.POST("/api/v1/admin/accounts/import/codex-session", func(c *gin.Context) { t.Fatal("不能回退到完整管理员导入") })
 	content := `{"access_token":"private-access-fixture","refresh_token":"private-refresh-fixture","email":"test@example.com"}`
-	req := map[string]any{"content": content, "name": "推送账户", "notes": "测试", "group_ids": []int64{2, 14}, "concurrency": 40, "priority": 0, "expires_at": nil, "auto_pause_on_expired": true, "proxy_id": nil, "rate_multiplier": 1, "update_existing": true, "extra": map[string]any{"codex_fingerprint_mode": "off", "openai_oauth_responses_websockets_v2_enabled": true, "openai_oauth_responses_websockets_v2_mode": "shared"}}
+	req := map[string]any{"content": content, "name": "推送账户", "notes": "测试", "group_ids": []int64{2, 14}, "concurrency": 40, "priority": 0, "expires_at": nil, "auto_pause_on_expired": true, "proxy_id": nil, "rate_multiplier": 1, "update_existing": true, "extra": map[string]any{"codex_fingerprint_mode": "off", "openai_oauth_responses_websockets_v2_enabled": true, "openai_oauth_responses_websockets_v2_mode": "shared", "codex_request_compression": true}}
 	raw, err := json.Marshal(req)
 	require.NoError(t, err)
 	call := func() *httptest.ResponseRecorder {
@@ -76,6 +76,7 @@ func TestScopedCodexImportCapturedRequestAndSafeResponse(t *testing.T) {
 	require.True(t, input.SkipDefaultGroupBind)
 	require.Equal(t, "private-refresh-fixture", input.Credentials["refresh_token"])
 	require.Equal(t, "off", input.Extra["codex_fingerprint_mode"])
+	require.Equal(t, true, input.Extra["codex_request_compression"])
 	memory.err = infraerrors.BadRequest("UPSTREAM_SECRET", "private-refresh-fixture")
 	// update_existing=false 沿用原接口语义：新建；错误也必须脱敏。
 	req["update_existing"] = false

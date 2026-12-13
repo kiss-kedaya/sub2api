@@ -40,7 +40,7 @@ func validateScopedCodexRequest(req scopedCodexSessionImportRequest) error {
 		switch key {
 		case "codex_fingerprint_mode", "openai_oauth_responses_websockets_v2_mode":
 			_, valid = value.(string)
-		case "openai_oauth_responses_websockets_v2_enabled":
+		case "openai_oauth_responses_websockets_v2_enabled", service.CodexRequestCompressionExtraKey:
 			_, valid = value.(bool)
 		}
 		if !valid {

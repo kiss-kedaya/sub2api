@@ -272,6 +272,22 @@
       </SettingRow>
     </div>
 
+    <!-- Codex Request Compression (zstd) -->
+    <div v-if="showCodexRequestCompression">
+      <SettingRow
+        :label="t('admin.accounts.openai.codexRequestCompression')"
+        :hint="t('admin.accounts.openai.codexRequestCompressionDesc')"
+        :on="codexRequestCompressionEnabled"
+      >
+        <template #control>
+          <Toggle
+            v-model="codexRequestCompressionEnabled"
+            :data-testid="`${mode}-codex-request-compression-toggle`"
+          />
+        </template>
+      </SettingRow>
+    </div>
+
     <!-- Edit-only slot: Codex 292 turn tickets -->
     <slot name="codex-turn-tickets" />
 
@@ -433,6 +449,7 @@ const props = withDefaults(
     showAnthropicAPIKeySettings?: boolean
     showWebSearchEmulation?: boolean
     showCodexCLIOnly?: boolean
+    showCodexRequestCompression?: boolean
     showCodexFingerprintMode?: boolean
     showOpenAICompact?: boolean
     hasExtraSlots?: boolean
@@ -456,6 +473,7 @@ const props = withDefaults(
     showAnthropicAPIKeySettings: false,
     showWebSearchEmulation: false,
     showCodexCLIOnly: false,
+    showCodexRequestCompression: false,
     showCodexFingerprintMode: false,
     showOpenAICompact: false,
     hasExtraSlots: false
@@ -496,6 +514,9 @@ const codexCLIOnlyEnabled = defineModel<boolean>('codexCLIOnlyEnabled', { defaul
 const codexCLIOnlyAppServerEnabled = defineModel<boolean>('codexCLIOnlyAppServerEnabled', {
   default: false
 })
+const codexRequestCompressionEnabled = defineModel<boolean>('codexRequestCompressionEnabled', {
+  default: false
+})
 const codexFingerprintMode = defineModel<CodexFingerprintMode>('codexFingerprintMode', {
   default: 'off'
 })
@@ -521,6 +542,7 @@ const hasAnyVisible = computed(() =>
     props.showAnthropicAPIKeySettings,
     props.showWebSearchEmulation,
     props.showCodexCLIOnly,
+    props.showCodexRequestCompression,
     props.showCodexFingerprintMode,
     props.showOpenAICompact,
     props.hasExtraSlots
