@@ -301,6 +301,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 	}
 
+	// 将 messages[*].content 裸字符串归一化为单元素文本块数组（跳过空串 ""，
+	// 不触碰已有数组与 cache_control），避免多轮滑动断点退化为字符串后触发上游前缀失配。
+	if err := replaceBody(normalizeMessageContentBlocks(body)); err != nil {
+		return nil, err
+	}
+
 	// 强制执行 cache_control 块数量限制（最多 4 个）
 	if err := replaceBody(enforceCacheControlLimit(body)); err != nil {
 		return nil, err
