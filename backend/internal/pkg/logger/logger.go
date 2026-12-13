@@ -48,6 +48,7 @@ type LogEvent struct {
 var (
 	mu            sync.RWMutex
 	global        atomic.Pointer[zap.Logger]
+	legacyLogger  atomic.Pointer[zap.Logger]
 	sugar         atomic.Pointer[zap.SugaredLogger]
 	atomicLevel   zap.AtomicLevel
 	initOptions   InitOptions
@@ -83,6 +84,7 @@ func initLocked(options InitOptions) error {
 
 	prev := global.Load()
 	global.Store(zl)
+	legacyLogger.Store(zl.WithOptions(zap.AddCallerSkip(1)))
 	sugar.Store(zl.Sugar())
 	atomicLevel = al
 	initOptions = normalized
@@ -531,23 +533,43 @@ func isExpectedOperationalFailureLog(lower string) bool {
 
 // LegacyPrintf 用于平滑迁移历史的 printf 风格日志到结构化 logger。
 func LegacyPrintf(component, format string, args ...any) {
+	l := legacyLogger.Load()
+	if l == nil {
+		if g := global.Load(); g != nil {
+			l = g.WithOptions(zap.AddCallerSkip(1))
+		} else {
+			// 在日志系统未初始化前，回退到标准库 log，避免测试/工具链丢日志。
+			msg := normalizeStdLogMessage(fmt.Sprintf(format, args...))
+			if msg != "" {
+				log.Print(msg)
+			}
+			return
+		}
+	}
+	// Do not short-circuit on InfoLevel before formatting: inferStdLogLevel(msg)
+	// can promote formatted text to Warn/Error even when the configured level is WARN/ERROR.
+	if !l.Core().Enabled(LevelError) {
+		return
+	}
+
 	msg := normalizeStdLogMessage(fmt.Sprintf(format, args...))
 	if msg == "" {
 		return
 	}
 
-	initialized := global.Load() != nil
-	if !initialized {
-		// 在日志系统未初始化前，回退到标准库 log，避免测试/工具链丢日志。
-		log.Print(msg)
+	if component != "" {
+		switch inferStdLogLevel(msg) {
+		case LevelDebug:
+			l.Debug(msg, zap.String("component", component), zap.Bool("legacy_printf", true))
+		case LevelWarn:
+			l.Warn(msg, zap.String("component", component), zap.Bool("legacy_printf", true))
+		case LevelError, LevelFatal:
+			l.Error(msg, zap.String("component", component), zap.Bool("legacy_printf", true))
+		default:
+			l.Info(msg, zap.String("component", component), zap.Bool("legacy_printf", true))
+		}
 		return
 	}
-
-	l := L()
-	if component != "" {
-		l = l.With(zap.String("component", component))
-	}
-	l = l.WithOptions(zap.AddCallerSkip(1))
 
 	switch inferStdLogLevel(msg) {
 	case LevelDebug:

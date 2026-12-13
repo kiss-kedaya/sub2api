@@ -543,7 +543,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 				if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(message); changed {
 					message = stripped
 				}
-				if ContextShouldRedactUpstreamErrors(c) {
+				if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(message) {
 					message = clientprivacy.JSON(message)
 				}
 			}
@@ -813,12 +813,7 @@ readLoop:
 						clientErrType = "upstream_error"
 					}
 				}
-				outErrType := clientErrType
-				outErrMsg := errMsg
-				if ContextShouldRedactUpstreamErrors(c) {
-					outErrType = clientprivacy.ErrorType(statusCode, clientprivacy.Text(clientErrType))
-					outErrMsg = ClientUpstreamErrorMessage(clientprivacy.Text(errMsg))
-				}
+				outErrType, outErrMsg := sanitizeClientUpstreamErrorTypeAndMessageForContext(c, statusCode, clientErrType, errMsg)
 				c.JSON(statusCode, gin.H{
 					"error": gin.H{
 						"type":    outErrType,
@@ -967,7 +962,7 @@ readLoop:
 				if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientResponse); changed {
 					clientResponse = stripped
 				}
-				if ContextShouldRedactUpstreamErrors(c) {
+				if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(clientResponse) {
 					clientResponse = clientprivacy.JSON(clientResponse)
 				}
 			}

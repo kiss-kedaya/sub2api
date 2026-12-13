@@ -307,8 +307,8 @@ func HasVendorPromo(input string) bool {
 		switch c {
 		case ' ', '\t', '\n', '\r', '\f':
 			hasSpace = true
-		case ':', '=':
-			if isASCIIAlpha(prev) || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' {
+		case ':', '=', '-', '#':
+			if isASCIIAlpha(prev) || prev == '.' || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' {
 				hasAlphaBeforeDelim = true
 			}
 		case '@':
@@ -372,8 +372,8 @@ func HasVendorPromoBytes(input []byte) bool {
 		switch c {
 		case ' ', '\t', '\n', '\r', '\f':
 			hasSpace = true
-		case ':', '=':
-			if isASCIIAlpha(prev) || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' {
+		case ':', '=', '-', '#':
+			if isASCIIAlpha(prev) || prev == '.' || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' {
 				hasAlphaBeforeDelim = true
 			}
 		case '@':
@@ -444,8 +444,8 @@ func hasVendorPromoDecoded(decoded string) bool {
 		switch c {
 		case ' ', '\t', '\n', '\r', '\f':
 			hasSpace = true
-		case ':', '=':
-			if isASCIIAlpha(prev) || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' {
+		case ':', '=', '-', '#':
+			if isASCIIAlpha(prev) || prev == '.' || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' {
 				hasAlphaBeforeDelim = true
 			}
 		case '@':

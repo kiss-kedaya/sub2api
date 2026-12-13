@@ -1537,6 +1537,8 @@ func TestOpenAIBodyHasThinkingEnabled(t *testing.T) {
 		want bool
 	}{
 		{name: "enabled", body: `{"thinking":{"type":"enabled"}}`, want: true},
+		{name: "unicode escaped thinking key enabled", body: `{"\u0074hinking":{"type":"enabled"}}`, want: true},
+		{name: "unicode escaped thinking key disabled", body: `{"\u0074hinking":{"type":"disabled"}}`, want: false},
 		{name: "adaptive", body: `{"thinking":{"type":"adaptive"}}`, want: true},
 		{name: "ENABLED (uppercase)", body: `{"thinking":{"type":"ENABLED"}}`, want: true},
 		{name: "disabled", body: `{"thinking":{"type":"disabled"}}`, want: false},
@@ -1632,10 +1634,24 @@ func TestApplyThinkingEnabledFallback(t *testing.T) {
 			want:   nil,
 		},
 		{
+			name:   "kimi-k2.6 + unicode escaped thinking key enabled -> high",
+			effort: nil,
+			body:   `{"\u0074hinking":{"type":"enabled"}}`,
+			model:  "kimi-k2.6",
+			want:   strPtr("high"),
+		},
+		{
 			name:   "gpt-5 + thinking enabled -> nil (unknown)",
 			effort: nil,
 			body:   `{"thinking":{"type":"enabled"}}`,
 			model:  "gpt-5.5",
+			want:   nil,
+		},
+		{
+			name:   "gpt-5 + malformed body short-circuits before parsing -> nil",
+			effort: nil,
+			body:   `{"thinking":{"type":"enabled"`,
+			model:  "gpt-5",
 			want:   nil,
 		},
 	}

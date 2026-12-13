@@ -1886,6 +1886,9 @@ func DefaultEffortForThinkingEnabled(mappedModel string) *string {
 // 配合 DefaultEffortForThinkingEnabled 使用：OpenAI 路径上 reasoning_effort 解析为空
 // 但本函数返回 true 时，给 usage_log 填默认 effort。
 func OpenAIBodyHasThinkingEnabled(body []byte) bool {
+	if !bytes.Contains(body, []byte(`"thinking"`)) && !bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
 	thinkingType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "thinking.type").String()))
 	return thinkingType == "enabled" || thinkingType == "adaptive"
 }
@@ -1899,10 +1902,14 @@ func ApplyThinkingEnabledFallback(effort *string, body []byte, mappedModel strin
 	if effort != nil {
 		return effort
 	}
+	fallback := DefaultEffortForThinkingEnabled(mappedModel)
+	if fallback == nil {
+		return nil
+	}
 	if !OpenAIBodyHasThinkingEnabled(body) {
 		return nil
 	}
-	return DefaultEffortForThinkingEnabled(mappedModel)
+	return fallback
 }
 
 // NormalizeGLMOpenAIReasoningEffort rewrites OpenAI Chat Completions

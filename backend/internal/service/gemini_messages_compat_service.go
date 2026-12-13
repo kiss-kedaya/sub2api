@@ -3852,8 +3852,8 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				}
 
 				clientBytes := sanitizeClientUpstreamErrorBodyForContext(c, http.StatusOK, rawToWriteBytes)
-				if framer.IsErrorEvent() && ContextShouldRedactUpstreamErrors(c) {
-					clientBytes = clientprivacy.JSON(rawToWriteBytes)
+				if framer.IsErrorEvent() && (ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(clientBytes)) {
+					clientBytes = clientprivacy.JSON(clientBytes)
 				}
 				eventTerminated := false
 				if isOAuth || !bytes.Equal(clientBytes, rawToWriteBytes) {

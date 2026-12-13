@@ -3221,7 +3221,7 @@ func (s *OpenAIGatewayService) writeGrokModerationRefusalProtocolError(resp *htt
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	MarkResponseCommitted(c)
 	clientPayload := payload
-	if ContextShouldRedactUpstreamErrors(c) {
+	if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(payload) {
 		clientPayload = clientprivacy.JSON(payload)
 	}
 	streamCommitted := c.Writer.Written() && isEventStreamResponse(c.Writer.Header())
@@ -3342,12 +3342,18 @@ func buildOpenAIResponseFailedSSEWithRedaction(responseID, model string, source 
 		message = extractOpenAISSEErrorMessage(source)
 	} else {
 		message = extractOpenAISSEErrorMessageRaw(source)
+		if clientprivacy.HasVendorPromo(message) {
+			message = sanitizeUpstreamErrorMessage(message)
+		}
 	}
 	if openAIStreamHasUpstream524(source) {
 		message = "Upstream request timed out (524)"
 	}
 	if message == "" {
 		message = strings.TrimSpace(fallbackMessage)
+		if !redact && clientprivacy.HasVendorPromo(message) {
+			message = sanitizeUpstreamErrorMessage(message)
+		}
 	}
 	if message == "" {
 		message = "Upstream response failed"
@@ -3376,7 +3382,7 @@ func buildOpenAIResponseFailedSSEWithRedaction(responseID, model string, source 
 		// All values above are JSON primitives, so this is only a defensive fallback.
 		payload = []byte(`{"type":"response.failed","sequence_number":0,"response":{"status":"failed","output":[],"error":{"code":"upstream_error","message":"Upstream response failed"}}}`)
 	}
-	if redact {
+	if redact || clientprivacy.HasVendorPromoBytes(payload) {
 		payload = clientprivacy.JSON(payload)
 	}
 	return "event: response.failed\ndata: " + string(payload) + "\n\n"
@@ -3432,7 +3438,7 @@ func sanitizeOpenAIResponseFailedEventForClientWithRedaction(payload []byte, eve
 			return []byte(strings.TrimSuffix(strings.TrimPrefix(wire, "event: response.failed\ndata: "), "\n\n")), true
 		}
 		updated := payload
-		if redact {
+		if redact || clientprivacy.HasVendorPromoBytes(payload) {
 			updated = clientprivacy.JSON(payload)
 		}
 		if next, err := sjson.SetBytes(updated, "type", "error"); err == nil {
@@ -3446,7 +3452,7 @@ func sanitizeOpenAIResponseFailedEventForClientWithRedaction(payload []byte, eve
 		return redactUpstreamFinancialEvent(payload, eventType), true
 	}
 	updated := payload
-	if redact {
+	if redact || clientprivacy.HasVendorPromoBytes(payload) {
 		updated = clientprivacy.JSON(payload)
 	}
 	if openAIStreamHasUpstream524(payload) {

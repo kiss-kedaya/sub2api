@@ -180,19 +180,15 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 	}
 
 	var stickyAccountID int64
-	var stickySource string
 	if sessionHash != "" {
 		gid := derefGroupID(groupID)
 		if cachedID, ok := lookupPrefetchedStickyAccount(ctx, gid, sessionHash); ok {
 			stickyAccountID = cachedID
-			stickySource = "prefetch"
 		} else if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
 			stickyAccountID = prefetch
-			stickySource = "prefetch"
 		} else if s.cache != nil {
 			if accountID, err := s.cache.GetSessionAccountID(ctx, gid, sessionHash); err == nil {
 				stickyAccountID = accountID
-				stickySource = "cache"
 				setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
 			} else if errors.Is(err, ErrStickySessionNotFound) {
 				setPrefetchedStickyAccount(ctx, gid, sessionHash, 0)
@@ -200,20 +196,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 		}
 	} else if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
 		stickyAccountID = prefetch
-		stickySource = "prefetch"
 	}
-
-	// [DEBUG-STICKY] 调度器入口日志
-	slog.Info("sticky.scheduler_entry",
-		"group_id", derefGroupID(groupID),
-		"session_hash", shortSessionHash(sessionHash),
-		"sticky_account_id", stickyAccountID,
-		"sticky_source", stickySource,
-		"model", requestedModel,
-		"load_batch", cfg.LoadBatchEnabled,
-		"has_concurrency_svc", s.concurrencyService != nil,
-		"excluded_count", len(excludedIDs),
-	)
 
 	if s.debugModelRoutingEnabled() && requestedModel != "" {
 		groupPlatform := ""

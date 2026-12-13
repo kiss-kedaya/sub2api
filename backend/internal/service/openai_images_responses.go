@@ -1334,8 +1334,11 @@ func buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(c *gin.Context, err 
 		return buildOpenAIImagesStreamErrorBody("")
 	}
 	msg := err.rawClientMessage()
-	if ContextShouldRedactUpstreamErrors(c) {
+	redact := ContextShouldRedactUpstreamErrors(c)
+	if redact {
 		msg = err.clientMessage()
+	} else if clientprivacy.HasVendorPromo(msg) {
+		msg = clientprivacy.Text(err.clientMessage())
 	}
 	body := buildOpenAIImagesStreamErrorBody(msg)
 	if IsUpstreamFinancialError(err.StatusCode, openAIImagesUpstreamErrorResponseBody(err)) {
@@ -1349,6 +1352,9 @@ func buildOpenAIImagesStreamErrorBodyFromUpstreamForContext(c *gin.Context, err 
 	}
 	if param := strings.TrimSpace(err.Param); param != "" {
 		body, _ = sjson.SetBytes(body, "error.param", param)
+	}
+	if !redact && clientprivacy.HasVendorPromoBytes(body) {
+		body = clientprivacy.JSONWithStatus(body, err.clientStatusCode())
 	}
 	return body
 }
@@ -1364,18 +1370,32 @@ func writeOpenAIImagesUpstreamErrorResponse(c *gin.Context, err *OpenAIImagesUps
 	defer GuardUpstreamFinancialError(c, err.StatusCode, openAIImagesUpstreamErrorResponseBody(err))()
 	errType := err.clientErrorType()
 	errMsg := err.rawClientMessage()
-	if ContextShouldRedactUpstreamErrors(c) {
+	redact := ContextShouldRedactUpstreamErrors(c)
+	if redact {
 		errType = clientprivacy.ErrorType(err.clientStatusCode(), errType)
 		errMsg = ClientUpstreamErrorMessage(err.clientMessage())
+	} else {
+		if clientprivacy.HasVendorPromo(errType) {
+			errType = clientprivacy.ErrorType(err.clientStatusCode(), clientprivacy.Text(errType))
+		}
+		if clientprivacy.HasVendorPromo(errMsg) {
+			errMsg = ClientUpstreamErrorMessage(clientprivacy.Text(err.clientMessage()))
+		}
 	}
 	errorObj := gin.H{
 		"type":    errType,
 		"message": errMsg,
 	}
 	if code := strings.TrimSpace(err.Code); code != "" {
+		if !redact && clientprivacy.HasVendorPromo(code) {
+			code = clientprivacy.Text(code)
+		}
 		errorObj["code"] = code
 	}
 	if param := strings.TrimSpace(err.Param); param != "" {
+		if !redact && clientprivacy.HasVendorPromo(param) {
+			param = clientprivacy.Text(param)
+		}
 		errorObj["param"] = param
 	}
 	c.JSON(err.clientStatusCode(), gin.H{
@@ -1389,7 +1409,7 @@ func (s *OpenAIGatewayService) writeOpenAIImagesStreamEvent(c *gin.Context, flus
 	if eventName == "error" && WriteUpstreamFinancialError(c, 0, payload) {
 		return nil
 	}
-	if eventName == "error" && ContextShouldRedactUpstreamErrors(c) {
+	if eventName == "error" && (ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(payload)) {
 		payload = clientprivacy.JSON(payload)
 	}
 	if strings.TrimSpace(eventName) != "" {

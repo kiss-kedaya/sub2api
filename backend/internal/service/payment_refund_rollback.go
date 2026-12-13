@@ -315,8 +315,15 @@ func (s *PaymentService) restoreRefundBalanceWithAudit(ctx context.Context, p *R
 	return balRes, nil
 }
 
+func clientFromContext(ctx context.Context, defaultClient *dbent.Client) *dbent.Client {
+	if tx := dbent.TxFromContext(ctx); tx != nil {
+		return tx.Client()
+	}
+	return defaultClient
+}
+
 func (s *PaymentService) refundBalanceRollbackRecorded(ctx context.Context, orderID, action, expectedDetail string) (bool, error) {
-	entry, err := s.entClient.PaymentAuditLog.Query().
+	entry, err := clientFromContext(ctx, s.entClient).PaymentAuditLog.Query().
 		Where(paymentauditlog.OrderIDEQ(orderID), paymentauditlog.ActionEQ(action)).
 		Only(ctx)
 	if dbent.IsNotFound(err) {
