@@ -3879,11 +3879,14 @@ func (r *subsiteRepository) QueryUsageDaily(ctx context.Context, subsiteID int64
 
 func (r *subsiteRepository) GetDashboardSummary(ctx context.Context, subsiteID int64, now time.Time) (*service.SubsiteDashboardSummary, error) {
 	summary := &service.SubsiteDashboardSummary{SubsiteID: subsiteID}
+	todayStart := timezone.StartOfDay(now)
 	if err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(*), COUNT(*) FILTER (WHERE status = 'active')
+		`SELECT COUNT(*),
+		        COUNT(*) FILTER (WHERE status = 'active'),
+		        COUNT(*) FILTER (WHERE created_at >= $2)
 		   FROM users WHERE subsite_id = $1 AND deleted_at IS NULL`,
-		subsiteID,
-	).Scan(&summary.TotalUsers, &summary.ActiveUsers); err != nil {
+		subsiteID, todayStart,
+	).Scan(&summary.TotalUsers, &summary.ActiveUsers, &summary.TodayNewUsers); err != nil {
 		return nil, err
 	}
 

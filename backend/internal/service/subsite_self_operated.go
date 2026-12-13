@@ -307,12 +307,13 @@ type AccountTombstoneOwnerLookup interface {
 
 // SubsiteAccountListFilter captures optional read filters for subsite self-operated account queries.
 type SubsiteAccountListFilter struct {
-	Platform     string
-	AccountType  string
-	Status       string
-	Search       string
-	GroupID      int64 // 0 = all, AccountListGroupUngrouped = ungrouped, >0 = verified subsite-owned group ID
-	UpstreamHost string
+	Platform           string
+	AccountType        string
+	Status             string
+	Search             string
+	GroupID            int64 // 0 = all, AccountListGroupUngrouped = ungrouped, >0 = verified subsite-owned group ID
+	UpstreamHost       string
+	HasUpstreamBalance bool
 }
 
 // SubsiteScopedAccountRepository exposes subsite-scoped account queries without modifying AccountRepository.

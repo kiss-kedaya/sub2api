@@ -1058,6 +1058,7 @@ const ACCOUNT_SORTABLE_KEYS = new Set([
   'priority',
   'rate_multiplier',
   'upstream_billing_rate',
+  'upstream_balance',
   'last_used_at',
   'created_at',
   'expires_at'
@@ -1551,7 +1552,8 @@ const isDefaultAccountsQuery = () => (
   !params.privacy_mode &&
   !params.group &&
   !params.search &&
-  !(params as Record<string, unknown>).upstream_host
+  !(params as Record<string, unknown>).upstream_host &&
+  !(params as Record<string, unknown>).has_upstream_balance
 )
 
 const persistAccountsCache = (cacheGen: number) => {
@@ -1742,6 +1744,7 @@ const reload = async () => {
 const buildUpstreamBillingRateFilters = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   const upstreamHost = typeof rawParams.upstream_host === 'string' ? rawParams.upstream_host : ''
+  const hasUpstreamBalance = Boolean(rawParams.has_upstream_balance)
   return {
     platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
@@ -1750,6 +1753,7 @@ const buildUpstreamBillingRateFilters = () => {
     search: typeof rawParams.search === 'string' ? rawParams.search : '',
     privacy_mode: typeof rawParams.privacy_mode === 'string' ? rawParams.privacy_mode : '',
     ...(upstreamHost ? { upstream_host: upstreamHost } : {}),
+    ...(hasUpstreamBalance ? { has_upstream_balance: true } : {}),
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
   }
@@ -2510,8 +2514,7 @@ const allColumns = computed(() => {
     { key: 'scheduler_score', label: t('admin.accounts.columns.schedulerScore'), sortable: false },
     { key: 'rate_multiplier', label: t('admin.accounts.columns.billingRateMultiplier'), sortable: true },
     { key: 'upstream_billing_rate', label: t('admin.accounts.columns.upstreamBillingRate'), sortable: true },
-    // Sorting happens on the server, which has no balance sort yet, so this column is not sortable.
-    { key: 'upstream_balance', label: t('admin.accounts.columns.upstreamBalance'), sortable: false },
+    { key: 'upstream_balance', label: t('admin.accounts.columns.upstreamBalance'), sortable: true },
     { key: 'last_used_at', label: t('admin.accounts.columns.lastUsed'), sortable: true },
     { key: 'created_at', label: t('admin.accounts.columns.createdAt'), sortable: true },
     { key: 'expires_at', label: t('admin.accounts.columns.expiresAt'), sortable: true },
@@ -2967,6 +2970,7 @@ const buildBulkEditFilterSnapshot = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   const sortOrder: AccountSortOrder = rawParams.sort_order === 'desc' ? 'desc' : 'asc'
   const upstreamHost = typeof rawParams.upstream_host === 'string' ? rawParams.upstream_host : ''
+  const hasUpstreamBalance = Boolean(rawParams.has_upstream_balance)
   return {
     platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
@@ -2975,6 +2979,7 @@ const buildBulkEditFilterSnapshot = () => {
     search: typeof rawParams.search === 'string' ? rawParams.search : '',
     privacy_mode: typeof rawParams.privacy_mode === 'string' ? rawParams.privacy_mode : '',
     ...(upstreamHost ? { upstream_host: upstreamHost } : {}),
+    ...(hasUpstreamBalance ? { has_upstream_balance: true } : {}),
     sort_by: typeof rawParams.sort_by === 'string' ? rawParams.sort_by : '',
     sort_order: sortOrder
   }
@@ -3146,6 +3151,9 @@ const handleFiltersUpdate = (newFilters: Record<string, unknown>) => {
   Object.assign(params, newFilters)
   if (!(params as Record<string, unknown>).upstream_host) {
     delete (params as Record<string, unknown>).upstream_host
+  }
+  if (!(params as Record<string, unknown>).has_upstream_balance) {
+    delete (params as Record<string, unknown>).has_upstream_balance
   }
 }
 

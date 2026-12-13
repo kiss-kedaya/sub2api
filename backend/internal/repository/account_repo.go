@@ -419,6 +419,21 @@ func (r *accountRepository) applyAccountUpstreamHostFilter(ctx context.Context, 
 	}))
 }
 
+func (r *accountRepository) applyAccountHasUpstreamBalanceFilter(ctx context.Context, q *dbent.AccountQuery) *dbent.AccountQuery {
+	if !service.AccountListHasUpstreamBalanceFromContext(ctx) || q == nil {
+		return q
+	}
+	return q.Where(
+		dbaccount.TypeEQ(service.AccountTypeAPIKey),
+		dbpredicate.Account(func(s *entsql.Selector) {
+			expr := upstreamBalanceSortExpression(s.C(dbaccount.FieldExtra))
+			s.Where(entsql.P(func(b *entsql.Builder) {
+				b.WriteString("(" + expr + ") IS NOT NULL")
+			}))
+		}),
+	)
+}
+
 func (r *accountRepository) stampAccountOwner(ctx context.Context, account *service.Account) error {
 	if r == nil || r.sql == nil || account == nil || account.CreatedBy == nil || *account.CreatedBy <= 0 || account.ID <= 0 {
 		return nil
@@ -1947,7 +1962,7 @@ func (r *accountRepository) accountListFilteredBaseQuery(platform, accountType, 
 }
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, *pagination.PaginationResult, error) {
-	q := r.applyAccountUpstreamHostFilter(ctx, r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)))
+	q := r.applyAccountHasUpstreamBalanceFilter(ctx, r.applyAccountUpstreamHostFilter(ctx, r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode))))
 	// Clone before Count so interceptor-appended predicates (SoftDeleteMixin's
 	// deleted_at IS NULL) don't accumulate on the shared builder and pollute the
 	// subsequent list query. Same pattern used in group_repo/promo_code_repo/user_repo
@@ -1980,7 +1995,7 @@ func (r *accountRepository) ListWithFilters(ctx context.Context, params paginati
 }
 
 func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, error) {
-	accounts, err := r.applyAccountUpstreamHostFilter(ctx, r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode))).All(ctx)
+	accounts, err := r.applyAccountHasUpstreamBalanceFilter(ctx, r.applyAccountUpstreamHostFilter(ctx, r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)))).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2035,6 +2050,21 @@ func accountListOrder(params pagination.PaginationParams) []func(*entsql.Selecto
 		return []func(*entsql.Selector){func(s *entsql.Selector) {
 			extra := s.C(dbaccount.FieldExtra)
 			expression := upstreamBillingRateSortExpression(extra)
+			s.OrderExpr(entsql.Expr(expression + " " + direction + " NULLS LAST"))
+			s.OrderBy(tieOrder(s.C(dbaccount.FieldID)))
+		}}
+	}
+	if sortBy == "upstream_balance" {
+		direction := "ASC"
+		tieOrder := entsql.Asc
+		if sortOrder == pagination.SortOrderDesc {
+			direction = "DESC"
+			tieOrder = entsql.Desc
+		}
+		return []func(*entsql.Selector){func(s *entsql.Selector) {
+			extra := s.C(dbaccount.FieldExtra)
+			accountType := s.C(dbaccount.FieldType)
+			expression := "CASE WHEN " + accountType + " = '" + service.AccountTypeAPIKey + "' THEN " + upstreamBalanceSortExpression(extra) + " END"
 			s.OrderExpr(entsql.Expr(expression + " " + direction + " NULLS LAST"))
 			s.OrderBy(tieOrder(s.C(dbaccount.FieldID)))
 		}}
@@ -2112,6 +2142,27 @@ func upstreamBillingRateSortExpression(extra string) string {
 	return "CASE WHEN " + status + " IN ('ok', 'failed') AND (jsonb_typeof(" + resolvedJSON + ") = 'number' OR jsonb_typeof(" + effectiveJSON + ") = 'number') THEN CASE WHEN jsonb_typeof(" +
 		resolvedJSON + ") = 'number' AND jsonb_typeof(" + peakEnabledJSON + ") = 'boolean' THEN CASE WHEN " + billingScope + " = 'token' THEN " + dynamicRate + " ELSE NULL END WHEN " + legacySnapshot +
 		" AND jsonb_typeof(" + effectiveJSON + ") = 'number' THEN (" + effective + ")::numeric END END"
+}
+
+// upstreamBalanceSortExpression extracts the effective numeric upstream balance
+// from accounts.extra.upstream_billing_probe.balance.data aligned with
+// UpstreamBalanceCell.vue and extractUpstreamBalanceAlertSample:
+//   - New API: prefer numeric wallet_balance even when key is unlimited
+//   - Otherwise: when key is not unlimited, prefer numeric remaining
+//   - Fallback: numeric wallet_balance when present
+//   - Non-numeric / unsupported / unknown states evaluate to NULL (NULLS LAST)
+func upstreamBalanceSortExpression(extra string) string {
+	kind := extra + " #>> '{upstream_billing_probe,upstream_kind}'"
+	unlimited := extra + " #>> '{upstream_billing_probe,balance,data,unlimited}'"
+	remainingJSON := extra + " #> '{upstream_billing_probe,balance,data,remaining}'"
+	remaining := extra + " #>> '{upstream_billing_probe,balance,data,remaining}'"
+	walletJSON := extra + " #> '{upstream_billing_probe,balance,data,wallet_balance}'"
+	wallet := extra + " #>> '{upstream_billing_probe,balance,data,wallet_balance}'"
+	return "CASE " +
+		"WHEN " + kind + " = 'newapi' AND jsonb_typeof(" + walletJSON + ") = 'number' THEN (" + wallet + ")::numeric " +
+		"WHEN COALESCE(" + unlimited + ", '') <> 'true' AND jsonb_typeof(" + remainingJSON + ") = 'number' THEN (" + remaining + ")::numeric " +
+		"WHEN jsonb_typeof(" + walletJSON + ") = 'number' THEN (" + wallet + ")::numeric " +
+		"ELSE NULL END"
 }
 
 func (r *accountRepository) ListByGroup(ctx context.Context, groupID int64) ([]service.Account, error) {
@@ -5768,11 +5819,12 @@ func (r *accountRepository) listSubsiteScopedAccounts(ctx context.Context, q *db
 
 func (r *accountRepository) ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {
 	return r.ListBySubsiteIDWithFilters(ctx, subsiteID, params, service.SubsiteAccountListFilter{
-		Platform:     platform,
-		AccountType:  accountType,
-		Status:       status,
-		Search:       search,
-		UpstreamHost: service.AccountListUpstreamHostFromContext(ctx),
+		Platform:           platform,
+		AccountType:        accountType,
+		Status:             status,
+		Search:             search,
+		UpstreamHost:       service.AccountListUpstreamHostFromContext(ctx),
+		HasUpstreamBalance: service.AccountListHasUpstreamBalanceFromContext(ctx),
 	})
 }
 
@@ -5812,6 +5864,9 @@ func (r *accountRepository) ListBySubsiteIDWithFilters(ctx context.Context, subs
 	if upstreamHost := service.NormalizeAccountUpstreamHostFilter(filter.UpstreamHost); upstreamHost != "" {
 		ctx = service.WithAccountListUpstreamHost(ctx, upstreamHost)
 	}
+	if filter.HasUpstreamBalance {
+		ctx = service.WithAccountListHasUpstreamBalance(ctx, true)
+	}
 	q := r.accountListFilteredBaseQuery(filter.Platform, filter.AccountType, filter.Status, filter.Search, 0, "").
 		Where(dbaccount.SubsiteIDEQ(subsiteID))
 	if filter.GroupID == service.AccountListGroupUngrouped {
@@ -5824,7 +5879,7 @@ func (r *accountRepository) ListBySubsiteIDWithFilters(ctx context.Context, subs
 			dbaccountgroup.HasGroupWith(dbgroup.SubsiteIDEQ(subsiteID), dbgroup.DeletedAtIsNil()),
 		))
 	}
-	q = r.applyAccountUpstreamHostFilter(ctx, q)
+	q = r.applyAccountHasUpstreamBalanceFilter(ctx, r.applyAccountUpstreamHostFilter(ctx, q))
 	outAccounts, pageRes, err := r.listSubsiteScopedAccounts(ctx, q, params, filter.Search)
 	if err != nil {
 		return nil, nil, err
@@ -6019,4 +6074,169 @@ func (r *accountRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID
 		r.invalidateModelAvailabilityCacheAfterCommit(ctx)
 	}
 	return res, nil
+}
+
+// ApplyGroupAccountPriorities atomically updates both accounts.priority and
+// account_groups.priority for accounts bound to groupID inside one transaction,
+// verifying tenant ownership (main-site nil vs subsite_id) and enqueuing
+// scheduler_outbox notifications.
+func (r *accountRepository) ApplyGroupAccountPriorities(
+	ctx context.Context,
+	groupID int64,
+	expectedSubsiteID *int64,
+	updates []service.AccountPriorityUpdate,
+) (int, error) {
+	if r == nil || r.client == nil {
+		return 0, service.ErrServiceUnavailable
+	}
+	if groupID <= 0 {
+		return 0, service.ErrGroupNotFound
+	}
+	if len(updates) == 0 {
+		return 0, nil
+	}
+
+	priorityByID := make(map[int64]int, len(updates))
+	targetIDs := make([]int64, 0, len(updates))
+	for _, u := range updates {
+		if u.AccountID <= 0 || u.NewPriority < 0 {
+			continue
+		}
+		if _, exists := priorityByID[u.AccountID]; !exists {
+			targetIDs = append(targetIDs, u.AccountID)
+		}
+		priorityByID[u.AccountID] = u.NewPriority
+	}
+	if len(targetIDs) == 0 {
+		return 0, nil
+	}
+	sort.Slice(targetIDs, func(i, j int) bool { return targetIDs[i] < targetIDs[j] })
+
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return 0, err
+	}
+	txClient := r.client
+	if tx != nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	}
+
+	isPostgres := isEntPostgresClient(r.client)
+	if isPostgres {
+		if err := lockLiveGroups(ctx, txClient, []int64{groupID}); err != nil {
+			return 0, err
+		}
+	}
+
+	grpRow, err := txClient.Group.Query().
+		Where(dbgroup.IDEQ(groupID)).
+		Select(dbgroup.FieldID, dbgroup.FieldSubsiteID).
+		Only(ctx)
+	if err != nil {
+		return 0, translatePersistenceError(err, service.ErrGroupNotFound, nil)
+	}
+	if !subsiteIDPtrEqual(grpRow.SubsiteID, expectedSubsiteID) {
+		return 0, service.ErrSubsiteSelfOperatedIsolation
+	}
+
+	if isPostgres {
+		if expectedSubsiteID != nil && *expectedSubsiteID > 0 {
+			if _, lockErr := lockLiveOwnedAccountsBatchForUpdate(ctx, txClient, *expectedSubsiteID, targetIDs); lockErr != nil {
+				return 0, lockErr
+			}
+		} else {
+			lockRows, lockErr := txClient.QueryContext(
+				ctx,
+				`SELECT id FROM accounts WHERE id = ANY($1) AND subsite_id IS NULL AND deleted_at IS NULL ORDER BY id FOR UPDATE`,
+				pq.Array(targetIDs),
+			)
+			if lockErr != nil {
+				return 0, lockErr
+			}
+			_ = lockRows.Close()
+		}
+	}
+
+	agRows, err := txClient.AccountGroup.Query().
+		Where(dbaccountgroup.GroupIDEQ(groupID), dbaccountgroup.AccountIDIn(targetIDs...)).
+		Select(dbaccountgroup.FieldAccountID).
+		All(ctx)
+	if err != nil {
+		return 0, err
+	}
+	boundSet := make(map[int64]struct{}, len(agRows))
+	for _, ag := range agRows {
+		boundSet[ag.AccountID] = struct{}{}
+	}
+
+	accQuery := txClient.Account.Query().Where(dbaccount.IDIn(targetIDs...))
+	if expectedSubsiteID != nil && *expectedSubsiteID > 0 {
+		accQuery = accQuery.Where(dbaccount.SubsiteIDEQ(*expectedSubsiteID))
+	} else {
+		accQuery = accQuery.Where(dbaccount.SubsiteIDIsNil())
+	}
+	ownedRows, err := accQuery.Select(dbaccount.FieldID).All(ctx)
+	if err != nil {
+		return 0, err
+	}
+	ownedSet := make(map[int64]struct{}, len(ownedRows))
+	for _, a := range ownedRows {
+		ownedSet[a.ID] = struct{}{}
+	}
+
+	updatedIDs := make([]int64, 0, len(targetIDs))
+	now := time.Now()
+	for _, aid := range targetIDs {
+		if _, bound := boundSet[aid]; !bound {
+			continue
+		}
+		if _, owned := ownedSet[aid]; !owned {
+			continue
+		}
+		newPriority := priorityByID[aid]
+		accUpdate := txClient.Account.Update().
+			Where(dbaccount.IDEQ(aid)).
+			SetPriority(newPriority).
+			SetUpdatedAt(now)
+		if expectedSubsiteID != nil && *expectedSubsiteID > 0 {
+			accUpdate = accUpdate.Where(dbaccount.SubsiteIDEQ(*expectedSubsiteID))
+		} else {
+			accUpdate = accUpdate.Where(dbaccount.SubsiteIDIsNil())
+		}
+		if _, err := accUpdate.Save(ctx); err != nil {
+			return 0, err
+		}
+		if _, err := txClient.AccountGroup.Update().
+			Where(dbaccountgroup.GroupIDEQ(groupID), dbaccountgroup.AccountIDEQ(aid)).
+			SetPriority(newPriority).
+			Save(ctx); err != nil {
+			return 0, err
+		}
+		updatedIDs = append(updatedIDs, aid)
+	}
+
+	if r.sql != nil && len(updatedIDs) > 0 {
+		gid := groupID
+		if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &gid, nil); err != nil {
+			return 0, err
+		}
+		for _, aid := range updatedIDs {
+			a := aid
+			if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventAccountChanged, &a, nil, nil); err != nil {
+				return 0, err
+			}
+		}
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+	}
+	if len(updatedIDs) > 0 {
+		r.syncSchedulerAccountSnapshots(ctx, updatedIDs)
+		r.invalidateModelAvailabilityCacheAfterCommit(ctx)
+	}
+	return len(updatedIDs), nil
 }

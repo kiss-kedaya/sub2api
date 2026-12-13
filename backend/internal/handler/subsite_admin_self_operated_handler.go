@@ -37,15 +37,29 @@ type subsiteSelfOperatedGroupDTO struct {
 	SubsiteID          *int64                                `json:"subsite_id,omitempty"`
 	AccountCount       int64                                 `json:"account_count"`
 	ActiveAccountCount int64                                 `json:"active_account_count"`
+	CurrentConcurrency *int                                  `json:"current_concurrency,omitempty"`
+	MaxConcurrency     *int                                  `json:"max_concurrency,omitempty"`
 	BoundAccounts      *[]subsiteSelfOperatedBoundAccountDTO `json:"bound_accounts,omitempty"`
 }
 
-func toSubsiteSelfOperatedGroupDTO(g *service.Group, includeBound bool) subsiteSelfOperatedGroupDTO {
+func toSubsiteSelfOperatedGroupDTO(
+	g *service.Group,
+	includeBound bool,
+	concurrencyMap ...map[int64]service.SubsiteSelfOperatedGroupConcurrency,
+) subsiteSelfOperatedGroupDTO {
 	out := subsiteSelfOperatedGroupDTO{
 		Group:              dto.GroupFromService(g),
 		SubsiteID:          g.SubsiteID,
 		AccountCount:       g.AccountCount,
 		ActiveAccountCount: g.ActiveAccountCount,
+	}
+	if len(concurrencyMap) > 0 && concurrencyMap[0] != nil && g != nil {
+		if stat, ok := concurrencyMap[0][g.ID]; ok {
+			curr := stat.CurrentConcurrency
+			maxConc := stat.MaxConcurrency
+			out.CurrentConcurrency = &curr
+			out.MaxConcurrency = &maxConc
+		}
 	}
 	if includeBound || len(g.AccountGroups) > 0 {
 		bound := make([]subsiteSelfOperatedBoundAccountDTO, 0, len(g.AccountGroups))
@@ -113,13 +127,19 @@ func parseSelfOperatedAccountListFilter(c *gin.Context) (pagination.PaginationPa
 		SortBy:    strings.TrimSpace(c.Query("sort_by")),
 		SortOrder: strings.TrimSpace(c.Query("sort_order")),
 	}
+	hasUpstreamBalance := false
+	switch strings.ToLower(strings.TrimSpace(c.Query("has_upstream_balance"))) {
+	case "1", "true", "yes", "on":
+		hasUpstreamBalance = true
+	}
 	filter := service.SubsiteAccountListFilter{
-		Platform:     strings.TrimSpace(c.Query("platform")),
-		AccountType:  strings.TrimSpace(c.Query("type")),
-		Status:       strings.TrimSpace(c.Query("status")),
-		Search:       search,
-		GroupID:      groupID,
-		UpstreamHost: service.NormalizeAccountUpstreamHostFilter(c.Query("upstream_host")),
+		Platform:           strings.TrimSpace(c.Query("platform")),
+		AccountType:        strings.TrimSpace(c.Query("type")),
+		Status:             strings.TrimSpace(c.Query("status")),
+		Search:             search,
+		GroupID:            groupID,
+		UpstreamHost:       service.NormalizeAccountUpstreamHostFilter(c.Query("upstream_host")),
+		HasUpstreamBalance: hasUpstreamBalance,
 	}
 	return params, filter, nil
 }
@@ -368,9 +388,14 @@ func (h *SubsiteAdminHandler) ListSelfOperatedGroups(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	concurrencyMap, hasConcurrency := h.consoleSvc.LoadOwnerSelfOperatedGroupsConcurrency(c.Request.Context(), subsite, items)
 	out := make([]subsiteSelfOperatedGroupDTO, 0, len(items))
 	for i := range items {
-		out = append(out, toSubsiteSelfOperatedGroupDTO(&items[i], false))
+		if hasConcurrency {
+			out = append(out, toSubsiteSelfOperatedGroupDTO(&items[i], false, concurrencyMap))
+		} else {
+			out = append(out, toSubsiteSelfOperatedGroupDTO(&items[i], false))
+		}
 	}
 	var total int64
 	if pageRes != nil {
@@ -392,6 +417,11 @@ func (h *SubsiteAdminHandler) GetSelfOperatedGroup(c *gin.Context) {
 	grp, err := h.consoleSvc.GetOwnerSelfOperatedGroup(c.Request.Context(), subsite, groupID)
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	concurrencyMap, hasConcurrency := h.consoleSvc.LoadOwnerSelfOperatedGroupsConcurrency(c.Request.Context(), subsite, []service.Group{*grp})
+	if hasConcurrency {
+		response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true, concurrencyMap))
 		return
 	}
 	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true))
@@ -635,6 +665,65 @@ func (h *SubsiteAdminHandler) SwitchSelfOperatedGroupFundingMode(c *gin.Context)
 		"funding_mode": grp.SelfOperatedFundingMode,
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, false))
+}
+
+// PreviewSelfOperatedGroupAutoPriority GET /api/v1/subsite-admin/self-operated/groups/:id/auto-priority/preview
+func (h *SubsiteAdminHandler) PreviewSelfOperatedGroupAutoPriority(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	groupID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	result, err := h.consoleSvc.PreviewOwnerSelfOperatedGroupAutoPriorityByRate(c.Request.Context(), subsite, groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+// AutoConfigureSelfOperatedGroupPriority POST /api/v1/subsite-admin/self-operated/groups/:id/auto-priority
+func (h *SubsiteAdminHandler) AutoConfigureSelfOperatedGroupPriority(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	groupID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		DryRun bool `json:"dry_run"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
+	if req.DryRun {
+		result, err := h.consoleSvc.PreviewOwnerSelfOperatedGroupAutoPriorityByRate(c.Request.Context(), subsite, groupID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, result)
+		return
+	}
+	result, err := h.consoleSvc.AutoConfigureOwnerSelfOperatedGroupPriorityByRate(c.Request.Context(), subsite, groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_group.auto_priority", "group", strconv.FormatInt(groupID, 10), map[string]any{
+		"total_accounts": result.TotalAccounts,
+		"changed_count":  result.ChangedCount,
+		"updated_count":  result.UpdatedCount,
+	}, ip.GetClientIP(c))
+	response.Success(c, result)
 }
 
 // BindSelfOperatedGroupAccounts PUT /api/v1/subsite-admin/self-operated/groups/:id/accounts

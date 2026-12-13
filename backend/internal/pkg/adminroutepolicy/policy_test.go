@@ -693,3 +693,17 @@ func TestProviderCredentialMutationsRequireStepUpAndMarkSensitiveResource(t *tes
 		}
 	}
 }
+
+func TestGroupAutoPriorityPolicy(t *testing.T) {
+	preview, ok := Resolve("GET", "/api/v1/admin/groups/:id/auto-priority/preview")
+	if !ok || preview.Class != ClassSecretFree {
+		t.Fatalf("GET auto-priority/preview 应为 secret_free，实际 %+v ok=%v", preview, ok)
+	}
+	apply, ok := Resolve("POST", "/api/v1/admin/groups/:id/auto-priority")
+	if !ok || apply.Class != ClassStepUpRequired || apply.Resource != ResourceUpstreamAccounts || apply.Rule != "exact:groups.auto-priority" {
+		t.Fatalf("POST auto-priority 必须要求 step-up（upstream_accounts），实际 %+v ok=%v", apply, ok)
+	}
+	if IsMachineAllowlisted("POST", "/api/v1/admin/groups/:id/auto-priority") {
+		t.Fatal("POST auto-priority 不得进入机器白名单")
+	}
+}

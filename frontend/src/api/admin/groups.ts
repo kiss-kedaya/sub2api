@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from '../client'
+import { SILENT_STEP_UP } from '../silentStepUp'
 import type {
   AdminGroup,
   GroupPlatform,
@@ -523,6 +524,55 @@ export async function getLoad(id: number): Promise<GroupLoadResponse> {
   return data
 }
 
+export interface GroupAccountPriorityPlanItem {
+  account_id: number
+  account_name: string
+  platform: string
+  type: string
+  status: string
+  schedulable: boolean
+  rate_multiplier: number
+  old_priority: number
+  old_group_priority: number
+  new_priority: number
+  changed: boolean
+  shared_group_count: number
+}
+
+export interface GroupAutoPriorityResult {
+  group_id: number
+  group_name: string
+  applied: boolean
+  total_accounts: number
+  changed_count: number
+  updated_count: number
+  items: GroupAccountPriorityPlanItem[]
+}
+
+/**
+ * Preview deterministic 1..N priorities for all accounts bound to a group
+ * ordered by effective account rate multiplier ascending (read-only).
+ */
+export async function previewAutoPriority(id: number): Promise<GroupAutoPriorityResult> {
+  const { data } = await apiClient.get<GroupAutoPriorityResult>(
+    `/admin/groups/${id}/auto-priority/preview`,
+    SILENT_STEP_UP
+  )
+  return data
+}
+
+/**
+ * Atomically apply deterministic 1..N priorities for all accounts bound to a
+ * group ordered by effective account rate multiplier ascending.
+ */
+export async function autoConfigurePriority(id: number): Promise<GroupAutoPriorityResult> {
+  const { data } = await apiClient.post<GroupAutoPriorityResult>(
+    `/admin/groups/${id}/auto-priority`,
+    {}
+  )
+  return data
+}
+
 export const groupsAPI = {
   list,
   getAll,
@@ -552,7 +602,9 @@ export const groupsAPI = {
   updateSortOrder,
   getUsageSummary,
   getCapacitySummary,
-  getLoad
+  getLoad,
+  previewAutoPriority,
+  autoConfigurePriority
 }
 
 export default groupsAPI

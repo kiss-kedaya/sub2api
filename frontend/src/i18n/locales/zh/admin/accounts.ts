@@ -58,6 +58,10 @@ export default {
       dataActions: '数据操作',
       toolActions: '工具',
       viewColumns: '列显示',
+      hasUpstreamBalanceOnly: '仅看有上游余额',
+      hasUpstreamBalanceOnlyHint: '只显示已探测到有效数值上游余额的 API Key 账号，可配合“上游余额”列升降序排列',
+      hasUpstreamBalanceFilterLabel: '上游余额',
+      hasUpstreamBalanceFilterValue: '仅有余额',
       upstreamGrouping: {
         toggle: '按上游分组',
         toggleHint: '按规范化的上游地址主机名折叠分组展示账号',

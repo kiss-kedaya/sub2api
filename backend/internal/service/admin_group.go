@@ -2346,3 +2346,84 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 	}
 	return &ReplaceUserGroupResult{MigratedKeys: migrated}, nil
 }
+
+func (s *adminServiceImpl) loadMainSiteGroupAccountsForAutoPriority(ctx context.Context, groupID int64) (*Group, []Account, error) {
+	if s == nil || s.groupRepo == nil || s.accountRepo == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	group, err := s.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
+		return nil, nil, infraerrors.Forbidden("ACCOUNT_OWNER_SCOPE_DENIED", "auto-configuring group priorities requires full account pool access")
+	}
+	allAccounts, err := s.accountRepo.ListAllWithFilters(ctx, "", "", "", "", group.ID, "")
+	if err != nil {
+		return nil, nil, fmt.Errorf("list accounts for group auto-priority: %w", err)
+	}
+	owned := make([]Account, 0, len(allAccounts))
+	for i := range allAccounts {
+		if allAccounts[i].SubsiteID != nil && *allAccounts[i].SubsiteID > 0 {
+			continue
+		}
+		owned = append(owned, allAccounts[i])
+	}
+	return group, owned, nil
+}
+
+// PreviewGroupAutoPriorityByRate computes the deterministic 1..N priority plan
+// for a main-site group ordered by effective account rate multiplier ascending.
+func (s *adminServiceImpl) PreviewGroupAutoPriorityByRate(ctx context.Context, groupID int64) (*GroupAutoPriorityResult, error) {
+	group, accounts, err := s.loadMainSiteGroupAccountsForAutoPriority(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return PlanGroupAccountPrioritiesByRate(group.ID, group.Name, accounts), nil
+}
+
+// AutoConfigureGroupPriorityByRate atomically sets deterministic 1..N priorities
+// (lowest effective rate multiplier = highest priority 1) for all accounts bound
+// to a main-site group and syncs scheduler_outbox.
+func (s *adminServiceImpl) AutoConfigureGroupPriorityByRate(ctx context.Context, groupID int64) (*GroupAutoPriorityResult, error) {
+	group, accounts, err := s.loadMainSiteGroupAccountsForAutoPriority(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	plan := PlanGroupAccountPrioritiesByRate(group.ID, group.Name, accounts)
+	updates := buildAccountPriorityUpdates(plan)
+	if len(updates) == 0 {
+		plan.Applied = true
+		plan.UpdatedCount = 0
+		return plan, nil
+	}
+	if updater, ok := s.accountRepo.(GroupAccountPriorityUpdater); ok && updater != nil {
+		updatedCount, err := updater.ApplyGroupAccountPriorities(ctx, group.ID, nil, updates)
+		if err != nil {
+			return nil, fmt.Errorf("apply group account priorities: %w", err)
+		}
+		plan.Applied = true
+		plan.UpdatedCount = updatedCount
+		return plan, nil
+	}
+	byID := make(map[int64]*Account, len(accounts))
+	for i := range accounts {
+		byID[accounts[i].ID] = &accounts[i]
+	}
+	updatedCount := 0
+	for _, u := range updates {
+		acc := byID[u.AccountID]
+		if acc == nil {
+			continue
+		}
+		cp := *acc
+		cp.Priority = u.NewPriority
+		if err := s.accountRepo.Update(ctx, &cp); err != nil {
+			return nil, fmt.Errorf("update account %d priority: %w", u.AccountID, err)
+		}
+		updatedCount++
+	}
+	plan.Applied = true
+	plan.UpdatedCount = updatedCount
+	return plan, nil
+}

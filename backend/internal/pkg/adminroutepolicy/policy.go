@@ -342,6 +342,8 @@ var stepUpExact = []exactRule{
 	{method: "POST", path: "/api/v1/admin/users/:id/platform-quotas/reset", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.platform-quotas-reset"}},
 	{method: "PUT", path: "/api/v1/admin/groups/:id/rate-multipliers", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rate-multipliers"}},
 	{method: "DELETE", path: "/api/v1/admin/groups/:id/rate-multipliers", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rate-multipliers.clear"}},
+	// 按倍率批量重写同组上游账号优先级：涉及多账号调度权重变更，要求 step-up 2FA（只读预览 GET /:id/auto-priority/preview 走 free:groups 免弹码）。
+	{method: "POST", path: "/api/v1/admin/groups/:id/auto-priority", res: Resolved{ClassStepUpRequired, ReasonUpstreamCredentials, ResourceUpstreamAccounts, "exact:groups.auto-priority"}},
 	// 破玻璃重置 2FA：管理员可清空任意用户（含管理员自己）的 TOTP，是一次
 	// 「降低目标账号安全强度」的动作，必须先过管理员本人的 step-up 2FA；
 	// 机器凭据默认拒绝（只有 machine_allowlisted 才接受机器凭据）。

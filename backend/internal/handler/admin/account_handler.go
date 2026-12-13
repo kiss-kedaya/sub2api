@@ -197,13 +197,14 @@ type BulkUpdateAccountsRequest struct {
 }
 
 type BulkUpdateAccountFilters struct {
-	Platform     string `json:"platform"`
-	Type         string `json:"type"`
-	Status       string `json:"status"`
-	Group        string `json:"group"`
-	Search       string `json:"search"`
-	PrivacyMode  string `json:"privacy_mode"`
-	UpstreamHost string `json:"upstream_host"`
+	Platform           string `json:"platform"`
+	Type               string `json:"type"`
+	Status             string `json:"status"`
+	Group              string `json:"group"`
+	Search             string `json:"search"`
+	PrivacyMode        string `json:"privacy_mode"`
+	UpstreamHost       string `json:"upstream_host"`
+	HasUpstreamBalance bool   `json:"has_upstream_balance"`
 }
 
 // CheckMixedChannelRequest represents check mixed channel risk request
@@ -792,6 +793,10 @@ func (h *AccountHandler) List(c *gin.Context) {
 	if upstreamHost := service.NormalizeAccountUpstreamHostFilter(c.Query("upstream_host")); upstreamHost != "" {
 		listCtx = service.WithAccountListUpstreamHost(listCtx, upstreamHost)
 	}
+	hasUpstreamBalance := parseBoolQueryWithDefault(c.Query("has_upstream_balance"), false)
+	if hasUpstreamBalance {
+		listCtx = service.WithAccountListHasUpstreamBalance(listCtx, true)
+	}
 
 	accounts, total, err := h.adminService.ListAccounts(listCtx, page, pageSize, platform, accountType, status, search, groupID, privacyMode, sortBy, sortOrder)
 	if err != nil {
@@ -1015,7 +1020,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 				CurrentRPM:         item.CurrentRPM,
 			}
 		}
-		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true)
+		etag := buildAccountsListETag(compact, total, page, pageSize, platform, accountType, status, search, true, hasUpstreamBalance)
 		if etag != "" {
 			c.Header("ETag", etag)
 			c.Header("Vary", "If-None-Match")
@@ -1028,7 +1033,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		return
 	}
 
-	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false)
+	etag := buildAccountsListETag(result, total, page, pageSize, platform, accountType, status, search, false, hasUpstreamBalance)
 	if etag != "" {
 		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")
@@ -1047,27 +1052,31 @@ func buildAccountsListETag[T any](
 	page, pageSize int,
 	platform, accountType, status, search string,
 	lite bool,
+	hasUpstreamBalance ...bool,
 ) string {
+	onlyWithBalance := len(hasUpstreamBalance) > 0 && hasUpstreamBalance[0]
 	payload := struct {
-		Total       int64  `json:"total"`
-		Page        int    `json:"page"`
-		PageSize    int    `json:"page_size"`
-		Platform    string `json:"platform"`
-		AccountType string `json:"type"`
-		Status      string `json:"status"`
-		Search      string `json:"search"`
-		Lite        bool   `json:"lite"`
-		Items       []T    `json:"items"`
+		Total              int64  `json:"total"`
+		Page               int    `json:"page"`
+		PageSize           int    `json:"page_size"`
+		Platform           string `json:"platform"`
+		AccountType        string `json:"type"`
+		Status             string `json:"status"`
+		Search             string `json:"search"`
+		Lite               bool   `json:"lite"`
+		HasUpstreamBalance bool   `json:"has_upstream_balance,omitempty"`
+		Items              []T    `json:"items"`
 	}{
-		Total:       total,
-		Page:        page,
-		PageSize:    pageSize,
-		Platform:    platform,
-		AccountType: accountType,
-		Status:      status,
-		Search:      search,
-		Lite:        lite,
-		Items:       items,
+		Total:              total,
+		Page:               page,
+		PageSize:           pageSize,
+		Platform:           platform,
+		AccountType:        accountType,
+		Status:             status,
+		Search:             search,
+		Lite:               lite,
+		HasUpstreamBalance: onlyWithBalance,
+		Items:              items,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -2696,13 +2705,14 @@ func toServiceBulkUpdateAccountFilters(filters *BulkUpdateAccountFilters) *servi
 		return nil
 	}
 	return &service.BulkUpdateAccountFilters{
-		Platform:     filters.Platform,
-		Type:         filters.Type,
-		Status:       filters.Status,
-		Group:        filters.Group,
-		Search:       filters.Search,
-		PrivacyMode:  filters.PrivacyMode,
-		UpstreamHost: filters.UpstreamHost,
+		Platform:           filters.Platform,
+		Type:               filters.Type,
+		Status:             filters.Status,
+		Group:              filters.Group,
+		Search:             filters.Search,
+		PrivacyMode:        filters.PrivacyMode,
+		UpstreamHost:       filters.UpstreamHost,
+		HasUpstreamBalance: filters.HasUpstreamBalance,
 	}
 }
 

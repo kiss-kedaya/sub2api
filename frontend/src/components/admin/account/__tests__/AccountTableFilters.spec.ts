@@ -174,4 +174,34 @@ describe('AccountTableFilters', () => {
     })
     wrapper.unmount()
   })
+
+  it('toggles, displays, clears, and resets has_upstream_balance filter', async () => {
+    const wrapper = mount(AccountTableFilters, {
+      props: {
+        searchQuery: '',
+        filters: {
+          ...filters(),
+          has_upstream_balance: false
+        },
+        groups: [{ id: 12, name: 'Core pool' } as any],
+        'onUpdate:filters': (value: any) => wrapper.setProps({ filters: value })
+      },
+      global: { stubs }
+    })
+
+    await wrapper.get('[data-test="account-has-upstream-balance-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('update:filters')?.[0]?.[0]).toMatchObject({
+      has_upstream_balance: true
+    })
+    expect(wrapper.find('[data-filter-key="has_upstream_balance"]').exists()).toBe(true)
+
+    await wrapper.get('[data-filter-key="has_upstream_balance"]').trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('update:filters')?.[1]?.[0]).toMatchObject({
+      has_upstream_balance: false
+    })
+    expect(wrapper.find('[data-filter-key="has_upstream_balance"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

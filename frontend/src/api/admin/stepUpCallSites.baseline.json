@@ -157,6 +157,7 @@
     "POST /admin/grok/oauth/refresh-token :: src/api/admin/grok.ts#refreshGrokToken",
     "POST /admin/grok/accounts/${id}/reset-quota :: src/api/admin/grok.ts#resetQuota",
     "POST /admin/grok/oauth/sso-token :: src/api/admin/grok.ts#validateSSOToken",
+    "POST /admin/groups/${id}/auto-priority :: src/api/admin/groups.ts#autoConfigurePriority",
     "PUT /admin/groups/${id}/rpm-overrides :: src/api/admin/groups.ts#batchSetGroupRPMOverrides",
     "PUT /admin/groups/${id}/rate-multipliers :: src/api/admin/groups.ts#batchSetGroupRateMultipliers",
     "DELETE /admin/groups/${id}/rpm-overrides :: src/api/admin/groups.ts#clearGroupRPMOverrides",

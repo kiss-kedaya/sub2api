@@ -133,6 +133,18 @@
         @update:model-value="updateGroup"
         @change="$emit('change')"
       />
+      <UButton
+        :color="Boolean(filters.has_upstream_balance) ? 'primary' : 'neutral'"
+        :variant="Boolean(filters.has_upstream_balance) ? 'soft' : 'outline'"
+        icon="i-lucide-wallet"
+        class="justify-start"
+        :title="t('admin.accounts.hasUpstreamBalanceOnlyHint')"
+        :aria-pressed="Boolean(filters.has_upstream_balance)"
+        data-test="account-has-upstream-balance-toggle"
+        @click="toggleHasUpstreamBalance"
+      >
+        <span class="truncate">{{ t('admin.accounts.hasUpstreamBalanceOnly') }}</span>
+      </UButton>
     </div>
 
     <div v-if="activeFilters.length" class="account-filter-summary" aria-live="polite">
@@ -181,10 +193,10 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { UPSTREAM_DEFAULT_GROUP_KEY } from '@/utils/accountUpstreamGroup'
 
 const MANAGED_FILTER_KEYS = ['platform', 'type', 'status', 'privacy_mode', 'group'] as const
-const FILTER_KEYS = [...MANAGED_FILTER_KEYS, 'upstream_host'] as const
+const FILTER_KEYS = [...MANAGED_FILTER_KEYS, 'upstream_host', 'has_upstream_balance'] as const
 type FilterKey = (typeof FILTER_KEYS)[number]
 // Filters that live in the collapsible row (platform and status sit in the toolbar).
-const PANEL_FILTER_KEYS: readonly FilterKey[] = ['type', 'privacy_mode', 'group']
+const PANEL_FILTER_KEYS: readonly FilterKey[] = ['type', 'privacy_mode', 'group', 'has_upstream_balance']
 
 const props = withDefaults(defineProps<{
   searchQuery: string
@@ -251,17 +263,30 @@ const filterDefinitions = computed(() => ({
     options: [
       { value: UPSTREAM_DEFAULT_GROUP_KEY, label: t('admin.accounts.upstreamGrouping.defaultHost') }
     ]
+  },
+  has_upstream_balance: {
+    label: t('admin.accounts.hasUpstreamBalanceFilterLabel'),
+    options: [
+      { value: true, label: t('admin.accounts.hasUpstreamBalanceFilterValue') }
+    ]
   }
 }))
 
-const activeFilters = computed(() => FILTER_KEYS.flatMap((key) => {
-  if (props.hidePrivacyMode && key === 'privacy_mode') return []
-  const value = props.filters[key]
-  if (value === '' || value === null || value === undefined) return []
-  const definition = filterDefinitions.value[key]
-  const option = definition.options.find((item) => item.value === value)
-  return [{ key, label: definition.label, valueLabel: option?.label ?? String(value) }]
-}))
+const activeFilters = computed<Array<{ key: FilterKey; label: string; valueLabel: string }>>(() =>
+  FILTER_KEYS.flatMap((key): Array<{ key: FilterKey; label: string; valueLabel: string }> => {
+    if (props.hidePrivacyMode && key === 'privacy_mode') return []
+    const value = props.filters[key]
+    if (key === 'has_upstream_balance') {
+      if (!value) return []
+      const definition = filterDefinitions.value[key]
+      return [{ key, label: definition.label, valueLabel: t('admin.accounts.hasUpstreamBalanceFilterValue') }]
+    }
+    if (value === '' || value === null || value === undefined) return []
+    const definition = filterDefinitions.value[key]
+    const option = definition.options.find((item) => item.value === value)
+    return [{ key, label: definition.label, valueLabel: option?.label ?? String(value) }]
+  })
+)
 
 // The toggle counts the conditions hidden in its row; the toolbar selects show their own value.
 const hiddenFilterCount = computed(() => activeFilters.value.filter(filter => PANEL_FILTER_KEYS.includes(filter.key)).length)
@@ -275,6 +300,10 @@ const updateType = (value: string | number | boolean | null) => updateFilter('ty
 const updateStatus = (value: string | number | boolean | null) => updateFilter('status', value)
 const updatePrivacyMode = (value: string | number | boolean | null) => updateFilter('privacy_mode', value)
 const updateGroup = (value: string | number | boolean | null) => updateFilter('group', value)
+const toggleHasUpstreamBalance = () => {
+  updateFilter('has_upstream_balance', !props.filters.has_upstream_balance)
+  emit('change')
+}
 
 // The toggle is a UButton; focus the button element it renders. In the console frame the
 // toolbar row is teleported out of this component, so look it up in the document.
@@ -284,7 +313,7 @@ const focusToggle = () =>
 
 const clearFilter = (key: FilterKey) => {
   const index = activeFilters.value.findIndex(filter => filter.key === key)
-  updateFilter(key, '')
+  updateFilter(key, key === 'has_upstream_balance' ? false : '')
   emit('change')
   nextTick(() => {
     const buttons = filterTags.value?.querySelectorAll<HTMLButtonElement>('button')
@@ -301,6 +330,9 @@ const resetFilters = () => {
   }
   if ('upstream_host' in props.filters) {
     nextFilters.upstream_host = ''
+  }
+  if ('has_upstream_balance' in props.filters) {
+    nextFilters.has_upstream_balance = false
   }
   emit('update:filters', nextFilters)
   emit('change')

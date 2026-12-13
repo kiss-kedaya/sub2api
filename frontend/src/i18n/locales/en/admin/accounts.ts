@@ -58,6 +58,10 @@ export default {
       dataActions: 'Data',
       toolActions: 'Tools',
       viewColumns: 'Columns',
+      hasUpstreamBalanceOnly: 'With balance only',
+      hasUpstreamBalanceOnlyHint: 'Only show API-key accounts with a numeric upstream balance snapshot (pairs with sorting by Upstream Balance)',
+      hasUpstreamBalanceFilterLabel: 'Upstream balance',
+      hasUpstreamBalanceFilterValue: 'Has balance',
       upstreamGrouping: {
         toggle: 'Group by upstream',
         toggleHint: 'Group accounts by normalized upstream base URL host',

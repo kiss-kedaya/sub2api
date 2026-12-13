@@ -298,6 +298,7 @@ type SubsiteDashboardSummary struct {
 	SubsiteID           int64   `json:"subsite_id"`
 	TotalUsers          int64   `json:"total_users"`
 	ActiveUsers         int64   `json:"active_users"`
+	TodayNewUsers       int64   `json:"today_new_users"`
 	TodayRequests       int64   `json:"today_requests"`
 	TodayTokens         int64   `json:"today_tokens"`
 	TodayBilled         float64 `json:"today_billed"`
