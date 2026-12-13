@@ -831,11 +831,15 @@ func TestNotificationEmailService_PruneExpiredDeliveryRecordsPreservesActiveAndL
 	repo := newPrunableNotificationEmailSettingRepo()
 	svc := NewNotificationEmailService(repo, nil)
 
+	require.Equal(t, 14*24*time.Hour, notificationEmailDeliveryRetention)
+
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	expiredAt := now.Add(-notificationEmailDeliveryRetention - time.Hour)
+	stale30dAt := now.Add(-30 * 24 * time.Hour)
 	recentAt := now.Add(-10 * 24 * time.Hour)
 
 	expiredDeliveryKey := notificationEmailDeliveryKey(NotificationEmailEventBalanceLow, "user", "1", "a@example.com", "old")
+	stale30dDeliveryKey := notificationEmailDeliveryKey(NotificationEmailEventSubscriptionExpiryReminder, "sub", "99", "a@example.com", "7d")
 	recentDeliveryKey := notificationEmailDeliveryKey(NotificationEmailEventBalanceLow, "user", "1", "a@example.com", "recent")
 	localeUserKey := notificationEmailLocaleUserKeyPrefix + "1"
 	localeEmailKey := notificationEmailLocaleEmailKeyPrefix + notificationEmailHash("a@example.com")
@@ -843,6 +847,8 @@ func TestNotificationEmailService_PruneExpiredDeliveryRecordsPreservesActiveAndL
 
 	repo.values[expiredDeliveryKey] = expiredAt.Format(time.RFC3339Nano)
 	repo.updatedAt[expiredDeliveryKey] = expiredAt
+	repo.values[stale30dDeliveryKey] = stale30dAt.Format(time.RFC3339Nano)
+	repo.updatedAt[stale30dDeliveryKey] = stale30dAt
 	repo.values[recentDeliveryKey] = recentAt.Format(time.RFC3339Nano)
 	repo.updatedAt[recentDeliveryKey] = recentAt
 	repo.values[localeUserKey] = "zh"
@@ -854,13 +860,14 @@ func TestNotificationEmailService_PruneExpiredDeliveryRecordsPreservesActiveAndL
 
 	pruned, err := svc.PruneExpiredDeliveryRecords(ctx, now)
 	require.NoError(t, err)
-	require.Equal(t, int64(1), pruned)
+	require.Equal(t, int64(2), pruned)
 	require.Len(t, repo.pruneCalls, 1)
 	require.Equal(t, notificationEmailDeliveryKeyPrefix, repo.pruneCalls[0].prefix)
-	require.Equal(t, now.Add(-notificationEmailDeliveryRetention), repo.pruneCalls[0].olderThan)
+	require.Equal(t, now.Add(-14*24*time.Hour), repo.pruneCalls[0].olderThan)
 
-	// Expired delivery receipt removed; recent dedup receipt, user locales, and unsubscribe preference preserved.
+	// Expired (>14d) delivery receipts removed (including 30d renewal cycle); recent dedup receipt, user locales, and unsubscribe preference preserved.
 	require.NotContains(t, repo.values, expiredDeliveryKey)
+	require.NotContains(t, repo.values, stale30dDeliveryKey)
 	require.Contains(t, repo.values, recentDeliveryKey)
 	require.Contains(t, repo.values, localeUserKey)
 	require.Contains(t, repo.values, localeEmailKey)

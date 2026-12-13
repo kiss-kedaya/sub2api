@@ -103,6 +103,8 @@ const channelsSubsiteNameUniqueIndex = "idx_channels_subsite_name_unique"
 const channelsSubsiteIDIndex = "idx_channels_subsite_id"
 const usageLogsAccountCreatedIndexMigration = "433_usage_logs_account_created_index_notx.sql"
 const usageLogsAccountCreatedIndex = "idx_usage_logs_account_created_at"
+const cmv2HistRollupUserBucketSlimIndexMigration = "471_cmv2_hist_rollup_user_bucket_slim_index_notx.sql"
+const cmv2HistRollupUserBucketSlimIndex = "idx_cmv2_hist_rollup_user_bucket_slim"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -593,6 +595,8 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 			return nil
 		}
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsAccountCreatedIndex)
+	case cmv2HistRollupUserBucketSlimIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, cmv2HistRollupUserBucketSlimIndex)
 	default:
 		return nil
 	}

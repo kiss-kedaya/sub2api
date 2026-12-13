@@ -187,6 +187,28 @@ func (r *usageLogRepository) Traffic(ctx context.Context, f service.TrafficFilte
 	if f.Location != nil {
 		out.Timezone = f.Location.String()
 	}
+	if f.APIKeyID > 0 && f.UserID == 0 {
+		// Resolve the owning user_id without filtering deleted_at IS NULL so
+		// soft-deleted/revoked keys remain inspectable and downstream queries
+		// can use user_traffic_events_user_cursor_idx and user_traffic_hourly PK.
+		var ownerUserID int64
+		if err := tx.QueryRowContext(ctx, `SELECT user_id FROM api_keys WHERE id = $1`, f.APIKeyID).Scan(&ownerUserID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				if commitErr := tx.Commit(); commitErr != nil {
+					return nil, commitErr
+				}
+				return out, nil
+			}
+			return nil, err
+		}
+		if ownerUserID <= 0 {
+			if commitErr := tx.Commit(); commitErr != nil {
+				return nil, commitErr
+			}
+			return out, nil
+		}
+		f.UserID = ownerUserID
+	}
 	if f.View != "details" {
 		if err := trafficSummary(ctx, tx, f, out); err != nil {
 			return nil, err

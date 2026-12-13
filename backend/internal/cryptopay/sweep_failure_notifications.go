@@ -26,7 +26,7 @@ const (
 	sweepAlertBatch         = 10
 	sweepAlertBudget        = 10 * time.Second
 	sweepAlertAckTime       = 3 * time.Second
-	sweepAlertRetention     = 30 * 24 * time.Hour
+	sweepAlertRetention     = 7 * 24 * time.Hour
 	sweepAlertPruneInterval = time.Hour
 	sweepAlertPruneBatch    = 200
 )
