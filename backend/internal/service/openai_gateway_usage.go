@@ -260,6 +260,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	routeOutcome := RouteHealthOutcomeSuccess
 	if input.CyberBlocked || result.NonBillableUpstreamError || (result.ClientDisconnect && result.Usage.OutputTokens == 0) {
 		routeOutcome = RouteHealthOutcomeNeutral
+	} else if result.IncompleteStream && !result.ClientDisconnect {
+		routeOutcome = RouteHealthOutcomeFailure
 	}
 	settleRouteGroupOutcome(ctx, s.routeGroupHealthTracker(), input.APIKey, input.OriginalModel, result.Model, routeOutcome)
 

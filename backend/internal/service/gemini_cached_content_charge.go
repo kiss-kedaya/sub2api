@@ -72,7 +72,8 @@ func (s *GatewayService) PrepareCachedContentCharge(ctx context.Context, input *
 		return nil, errors.New("cached content billing user is missing")
 	}
 	capture := &preparedCachedContentCharge{}
-	if err := s.RecordUsage(context.WithValue(ctx, preparedCachedContentChargeKey{}, capture), &copyInput); err != nil {
+	prepareCtx := WithRouteHealthOutcomeSkipped(context.WithValue(ctx, preparedCachedContentChargeKey{}, capture))
+	if err := s.RecordUsage(prepareCtx, &copyInput); err != nil {
 		return nil, err
 	}
 	if capture.intent == nil {

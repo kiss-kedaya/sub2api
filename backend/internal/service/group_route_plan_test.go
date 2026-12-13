@@ -779,8 +779,14 @@ func TestPlanRouteGroups_CoolingGroupDemotedReleasesBindingAndSelfHeals(t *testi
 	concurrentPlan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
 	require.Equal(t, []int64{2, 1}, concurrentPlan.Order, "concurrent request during probe routes to healthy backup")
 
-	// Probe succeeds -> group 1 returns to normal price-first lead for all traffic.
+	// Unrelated non-probe success cannot clear the in-flight half-open probe.
 	tracker.RecordSuccess(1, "gpt-5.5")
+	stillOccupied := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{2, 1}, stillOccupied.Order, "non-probe success must not clear live probe")
+
+	// Probe succeeds -> group 1 returns to normal price-first lead for all traffic.
+	require.NotZero(t, probePlan.probedGroups[1])
+	tracker.RecordSuccessWithProbeGen(1, "gpt-5.5", probePlan.probedGroups[1])
 	healedPlan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
 	require.Equal(t, []int64{1, 2}, healedPlan.Order)
 }

@@ -544,11 +544,12 @@ func TestRouteGroupHealthTracker_ModelKeyBoundedAndConcurrentSafe(t *testing.T) 
 			for i := 0; i < 50; i++ {
 				model := fmt.Sprintf("model-%d", i%5)
 				_, _, gen := tracker.Evaluate(int64(20+id%3), model)
-				if i%3 == 0 {
+				switch i % 3 {
+				case 0:
 					tracker.RecordFailureWithProbeGen(int64(20+id%3), model, gen)
-				} else if i%3 == 1 {
+				case 1:
 					tracker.RecordSuccessWithProbeGen(int64(20+id%3), model, gen)
-				} else {
+				default:
 					tracker.ReleaseProbe(int64(20+id%3), model, gen)
 				}
 				_ = tracker.IsCooling(int64(20+id%3), model)
@@ -556,4 +557,164 @@ func TestRouteGroupHealthTracker_ModelKeyBoundedAndConcurrentSafe(t *testing.T) 
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestRouteGroupHealthTracker_NonProbeSuccessDoesNotClearLiveProbe(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(31, "gpt-5.5")
+	}
+	require.True(t, tracker.IsCooling(31, "gpt-5.5"))
+
+	// Advance past cooldown and let request A claim the single-flight half-open probe.
+	now = now.Add(routeHealthCooldownBase)
+	state, _, probeGen := tracker.Evaluate(31, "gpt-5.5")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, probeGen)
+
+	// An unrelated pre-cooldown stream finishes with probeGen==0 while request A's
+	// probe is still live. It must not clear request A's in-flight probe.
+	tracker.RecordSuccess(31, "gpt-5.5")
+	state2, _, gen2 := tracker.Evaluate(31, "gpt-5.5")
+	require.Equal(t, routeGroupProbeOccupied, state2, "non-probe success must not clear another request's live probe")
+	require.Zero(t, gen2)
+
+	// Request A's probe still owns the slot and escalates cooldown on failure.
+	tracker.RecordFailureWithProbeGen(31, "gpt-5.5", probeGen)
+	state3, until3, _ := tracker.Evaluate(31, "gpt-5.5")
+	require.Equal(t, routeGroupCooling, state3)
+	require.Equal(t, now.Add(2*routeHealthCooldownBase), until3)
+
+	// Contrast: when cooling with NO live probe in flight, an ordinary fallback
+	// non-probe success (probeGen==0) still heals the cooldown immediately.
+	tracker.RecordSuccess(31, "gpt-5.5")
+	require.False(t, tracker.IsCooling(31, "gpt-5.5"))
+}
+
+func TestRouteGroupHealthTracker_LongModelNameHashesDistinctly(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	prefix := strings.Repeat("m", routeHealthMaxModelLen)
+	modelA := prefix + "-alpha"
+	modelB := prefix + "-beta"
+
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(32, modelA)
+	}
+	require.True(t, tracker.IsCooling(32, modelA))
+	require.False(t, tracker.IsCooling(32, modelB), "distinct >256B models with shared prefix must not collide")
+
+	tracker.mu.Lock()
+	for k := range tracker.entries {
+		require.LessOrEqual(t, len(k.model), routeHealthMaxModelLen)
+		require.True(t, strings.HasPrefix(k.model, "sha256:"))
+	}
+	tracker.mu.Unlock()
+}
+
+func TestRouteGroupHealthTracker_IncompleteStreamClassifiesAsFailure(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	gw := &GatewayService{routeHealth: tracker}
+	oai := &OpenAIGatewayService{routeHealth: tracker}
+
+	for _, tc := range []struct {
+		name  string
+		gid   int64
+		model string
+		run   func(ctx context.Context, c *gin.Context, key *APIKey, clientDisconnect bool)
+	}{
+		{
+			name:  "gateway",
+			gid:   33,
+			model: "claude-sonnet-4-6",
+			run: func(ctx context.Context, c *gin.Context, key *APIKey, clientDisconnect bool) {
+				gw.SettleRouteGroupForwardResult(ctx, c, key, "claude-sonnet-4-6", &ForwardResult{
+					Model:            "claude-sonnet-4-6",
+					IncompleteStream: true,
+					ClientDisconnect: clientDisconnect,
+				})
+			},
+		},
+		{
+			name:  "openai",
+			gid:   34,
+			model: "gpt-5.5",
+			run: func(ctx context.Context, c *gin.Context, key *APIKey, clientDisconnect bool) {
+				oai.SettleRouteGroupForwardResult(ctx, c, key, "gpt-5.5", &OpenAIForwardResult{
+					Model:            "gpt-5.5",
+					IncompleteStream: true,
+					ClientDisconnect: clientDisconnect,
+				}, false)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gid := tc.gid
+			for i := 0; i < routeHealthConsecutiveTrip; i++ {
+				tracker.RecordFailure(gid, tc.model)
+			}
+			now = now.Add(routeHealthCooldownBase)
+			state, _, probeGen := tracker.Evaluate(gid, tc.model)
+			require.Equal(t, routeGroupHealthy, state)
+			require.NotZero(t, probeGen)
+
+			// Client disconnect on incomplete stream with 0 output stays neutral (releases probe without escalating).
+			ctxNeutral := withUpstreamAttempts(context.Background())
+			recordActiveRouteSelection(ctxNeutral, 1, tc.model, "sess", gid, gid, tracker, probeGen)
+			tc.run(ctxNeutral, nil, &APIKey{GroupID: &gid}, true)
+			stateAfterNeutral, _, probeGen2 := tracker.Evaluate(gid, tc.model)
+			require.Equal(t, routeGroupHealthy, stateAfterNeutral)
+			require.NotZero(t, probeGen2)
+
+			// Upstream incomplete stream (not client disconnect) counts as failure and doubles probe cooldown.
+			ctxFail := withUpstreamAttempts(context.Background())
+			recordActiveRouteSelection(ctxFail, 1, tc.model, "sess", gid, gid, tracker, probeGen2)
+			tc.run(ctxFail, nil, &APIKey{GroupID: &gid}, false)
+			stateAfterFail, until, _ := tracker.Evaluate(gid, tc.model)
+			require.Equal(t, routeGroupCooling, stateAfterFail)
+			require.Equal(t, now.Add(2*routeHealthCooldownBase), until)
+		})
+	}
+}
+
+func TestRouteGroupHealthTracker_SkippedSyntheticPrepareDoesNotHealProbe(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	gid := int64(35)
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(gid, "grok-imagine-video")
+	}
+	now = now.Add(routeHealthCooldownBase)
+	state, _, probeGen := tracker.Evaluate(gid, "grok-imagine-video")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, probeGen)
+
+	ctx := withUpstreamAttempts(context.Background())
+	recordActiveRouteSelection(ctx, 1, "grok-imagine-video", "sess", gid, gid, tracker, probeGen)
+
+	// Pre-forward synthetic billing preparation (prepareMediaUsage / PrepareCachedContentCharge)
+	// wraps ctx with WithRouteHealthOutcomeSkipped and must neither settle nor release the probe.
+	prepareCtx := WithRouteHealthOutcomeSkipped(ctx)
+	settleRouteGroupOutcome(prepareCtx, tracker, &APIKey{GroupID: &gid}, "grok-imagine-video", "grok-imagine-video", RouteHealthOutcomeSuccess)
+
+	stateOccupied, _, _ := tracker.Evaluate(gid, "grok-imagine-video")
+	require.Equal(t, routeGroupProbeOccupied, stateOccupied, "skipped synthetic preparation must keep probe in flight")
+
+	// Actual post-forward settlement on the same request context heals the probe cleanly.
+	oai := &OpenAIGatewayService{routeHealth: tracker}
+	oai.SettleRouteGroupForwardResult(ctx, nil, &APIKey{GroupID: &gid}, "grok-imagine-video", &OpenAIForwardResult{Model: "grok-imagine-video"}, false)
+	require.False(t, tracker.IsCooling(gid, "grok-imagine-video"))
+	stateHealed, _, genAfter := tracker.Evaluate(gid, "grok-imagine-video")
+	require.Equal(t, routeGroupHealthy, stateHealed)
+	require.Zero(t, genAfter)
 }

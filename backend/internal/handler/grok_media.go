@@ -385,9 +385,18 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		}
 	}
 	defer releaseAccount()
+	var routeProbeReleaseFunc func()
+	releaseRouteProbe := func() {
+		if routeProbeReleaseFunc != nil {
+			routeProbeReleaseFunc()
+			routeProbeReleaseFunc = nil
+		}
+	}
+	defer releaseRouteProbe()
 
 	for {
 		releaseAccount()
+		releaseRouteProbe()
 		if failoverClientGone(c) {
 			return
 		}
@@ -460,6 +469,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					requestCtx = service.ContextWithBalancePreauthorizationGuard(requestCtx, balanceGuard)
 				}
 			}
+		}
+		if selection != nil {
+			routeProbeReleaseFunc = selection.ReleaseRouteProbe
 		}
 		// Own an eagerly acquired slot before any rejection or eligibility probe.
 		// Forwarding takes over the same once-only release after admission.
@@ -835,6 +847,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 
+		if endpoint.IsGenerationRequest() && result != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(requestCtx, c, apiKey, routingModel, result, false)
+		}
 		h.gatewayService.ReportOpenAIAccountScheduleResult(account, grokMediaScheduleModel(account, routingModel, result), true, nil)
 		if isGrokVideoCreateEndpoint(endpoint) && strings.TrimSpace(result.ResponseID) != "" {
 			if err := h.gatewayService.BindGrokMediaVideoRequestAccount(

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +39,8 @@ type routeGroupHealthKey struct {
 func normalizeRouteHealthModel(model string) string {
 	m := normalizeRouteModel(model)
 	if len(m) > routeHealthMaxModelLen {
-		m = m[:routeHealthMaxModelLen]
+		sum := sha256.Sum256([]byte(m))
+		return "sha256:" + hex.EncodeToString(sum[:16])
 	}
 	return m
 }
@@ -243,7 +246,9 @@ func (t *RouteGroupHealthTracker) RecordSuccess(groupID int64, model string) {
 // When probeGen is non-zero (a half-open probe completion), cooldown/probe state
 // is cleared only if probeGen still matches the live probe (or no replacement
 // cooldown/probe is active), preventing a delayed probe completion from clearing
-// a newer replacement probe or fresh cooldown.
+// a newer replacement probe or fresh cooldown. When probeGen is zero (a normal
+// non-probe success), any live in-flight probe owned by another request is left
+// intact while ordinary cooldown fallback successes still heal immediately.
 func (t *RouteGroupHealthTracker) RecordSuccessWithProbeGen(groupID int64, model string, probeGen uint64) {
 	if t == nil || groupID <= 0 {
 		return
@@ -258,6 +263,7 @@ func (t *RouteGroupHealthTracker) RecordSuccessWithProbeGen(groupID int64, model
 		return
 	}
 	entry.appendEvent(now, true)
+	liveProbe := entry.probeInFlight && now.Sub(entry.probeStartedAt) < routeHealthProbeTimeout
 	if probeGen > 0 {
 		if entry.probeInFlight && entry.probeGen == probeGen {
 			entry.cooldownLevel = 0
@@ -270,6 +276,10 @@ func (t *RouteGroupHealthTracker) RecordSuccessWithProbeGen(groupID int64, model
 		if entry.hasActiveCooldownOrProbe(now) {
 			return
 		}
+	} else if liveProbe {
+		// Do not let an unrelated non-probe success (e.g. a long stream started
+		// before cooldown) clear another request's in-flight half-open probe.
+		return
 	}
 	entry.cooldownLevel = 0
 	entry.cooldownUntil = time.Time{}
@@ -581,6 +591,9 @@ func classifyGatewayForwardRouteOutcome(c *gin.Context, result *ForwardResult) R
 		}
 		return RouteHealthOutcomeNeutral
 	}
+	if result.IncompleteStream && !result.ClientDisconnect {
+		return RouteHealthOutcomeFailure
+	}
 	if result.ClientDisconnect && result.Usage.OutputTokens == 0 {
 		return RouteHealthOutcomeNeutral
 	}
@@ -607,6 +620,9 @@ func classifyOpenAIForwardRouteOutcome(c *gin.Context, result *OpenAIForwardResu
 			return RouteHealthOutcomeFailure
 		}
 		return RouteHealthOutcomeNeutral
+	}
+	if result.IncompleteStream && !result.ClientDisconnect {
+		return RouteHealthOutcomeFailure
 	}
 	if result.ClientDisconnect && result.Usage.OutputTokens == 0 {
 		return RouteHealthOutcomeNeutral
