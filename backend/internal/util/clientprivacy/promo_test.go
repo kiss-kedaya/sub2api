@@ -157,11 +157,17 @@ func TestJSONAndSSERedactVendorPromoWithoutBreakingProtocolFields(t *testing.T) 
 	if err := json.Unmarshal(cleaned, &decoded); err != nil {
 		t.Fatalf("cleaned JSON invalid: %v (%s)", err, cleaned)
 	}
-	errObj := decoded["error"].(map[string]any)
+	errObj, ok := decoded["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("error object missing: %s", cleaned)
+	}
 	if errObj["type"] != "invalid_request_error" || errObj["code"] != "invalid_parameter" || errObj["param"] != "messages.0.content" {
 		t.Fatalf("protocol fields damaged: %s", cleaned)
 	}
-	msg := errObj["message"].(string)
+	msg, ok := errObj["message"].(string)
+	if !ok {
+		t.Fatalf("error message missing: %s", cleaned)
+	}
 	for _, bad := range []string{"QQ群", "123456789", "官网", "bad-relay.example", "重新创建Key"} {
 		if strings.Contains(msg, bad) {
 			t.Fatalf("promo %q survived in JSON message: %s", bad, msg)
