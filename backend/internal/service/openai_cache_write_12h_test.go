@@ -75,9 +75,9 @@ func TestOpenAICacheWrite12hInvalidBreakdownKeepsAggregate(t *testing.T) {
 		CacheCreation12hPricePerToken: testPtrFloat64(3e-6),
 	}
 	for _, tokens := range []UsageTokens{
-		{CacheCreationTokens: 100},                                        // 无明细
-		{CacheCreationTokens: 100, CacheCreation30mTokens: 10},            // 两桶之和不等于聚合
-		{CacheCreationTokens: 100, CacheCreation12hTokens: 50},            // 同上（另一桶缺失）
+		{CacheCreationTokens: 100},                                                         // 无明细
+		{CacheCreationTokens: 100, CacheCreation30mTokens: 10},                             // 两桶之和不等于聚合
+		{CacheCreationTokens: 100, CacheCreation12hTokens: 50},                             // 同上（另一桶缺失）
 		{CacheCreationTokens: 100, CacheCreation30mTokens: 10, CacheCreation12hTokens: 80}, // 和多于/少于
 	} {
 		cost := svc.computeCacheCreationCostWithCacheTTL(pricing, tokens, pricing.CacheCreationPricePerToken, 1, "")

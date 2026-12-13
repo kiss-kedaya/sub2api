@@ -55,7 +55,7 @@ func (r *threadSafeSSETestRecorder) Flush() {
 func (r *threadSafeSSETestRecorder) Snapshot() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.ResponseRecorder.Body.String()
+	return r.Body.String()
 }
 
 func TestResponseHandling_SendErrorEventClosesOpenEvent(t *testing.T) {

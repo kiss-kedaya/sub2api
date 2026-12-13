@@ -36,7 +36,7 @@ func TestDeepSeekProtocolParityLive(t *testing.T) {
 		t.Fatal("required parity environment is unset")
 	}
 	gin.SetMode(gin.TestMode)
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := mustType[*http.Transport](t, http.DefaultTransport).Clone()
 	tr.Proxy = nil
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 95 * time.Second}
@@ -98,7 +98,7 @@ func TestDeepSeekProtocolParityLive(t *testing.T) {
 						t.Fatal("direct protocol transport failed; private diagnostic withheld")
 					}
 					raw, readErr := io.ReadAll(io.LimitReader(response.Body, 2<<20))
-					response.Body.Close()
+					_ = response.Body.Close()
 					if readErr != nil {
 						t.Fatal("direct response read failed")
 					}
@@ -134,8 +134,12 @@ func TestDeepSeekProtocolParityLive(t *testing.T) {
 						t.Fatal("native endpoint unexpectedly converted")
 					}
 					var before, after any
-					json.Unmarshal(encoded, &before)
-					json.Unmarshal(upstream.lastBody, &after)
+					if err := json.Unmarshal(encoded, &before); err != nil {
+						t.Fatalf("unmarshal encoded request failed: %v", err)
+					}
+					if err := json.Unmarshal(upstream.lastBody, &after); err != nil {
+						t.Fatalf("unmarshal upstream request failed: %v", err)
+					}
 					if !reflect.DeepEqual(before, after) {
 						t.Fatal("native request fields changed; body withheld")
 					}
@@ -145,8 +149,12 @@ func TestDeepSeekProtocolParityLive(t *testing.T) {
 							t.Fatalf("native SSE payload changed: provider=%d candidate=%d frames", len(a), len(b))
 						}
 					} else {
-						json.Unmarshal(raw, &before)
-						json.Unmarshal(rec.Body.Bytes(), &after)
+						if err := json.Unmarshal(raw, &before); err != nil {
+							t.Fatalf("unmarshal direct response failed: %v", err)
+						}
+						if err := json.Unmarshal(rec.Body.Bytes(), &after); err != nil {
+							t.Fatalf("unmarshal candidate response failed: %v", err)
+						}
 						if !reflect.DeepEqual(before, after) {
 							t.Fatal("native JSON payload changed; body withheld")
 						}
@@ -175,7 +183,7 @@ func deepSeekParityWireFrames(raw []byte) []any {
 			continue
 		}
 		var obj any
-		json.Unmarshal([]byte(data), &obj)
+		_ = json.Unmarshal([]byte(data), &obj)
 		out = append(out, obj)
 	}
 	return out

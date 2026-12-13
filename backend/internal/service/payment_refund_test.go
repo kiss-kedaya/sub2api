@@ -500,14 +500,15 @@ func TestQueryAndFinalizeRefundFinalizesProviderStatuses(t *testing.T) {
 			require.NotNil(t, result)
 			require.Equal(t, tc.status == payment.ProviderStatusSuccess, result.Success)
 			require.Equal(t, tc.wantDeduct, deducted)
-			if tc.status == payment.ProviderStatusSuccess {
+			switch tc.status {
+			case payment.ProviderStatusSuccess:
 				require.Equal(t, tc.wantDeduct, result.BalanceDeducted)
 				audit, err := client.PaymentAuditLog.Query().
 					Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
 					Only(ctx)
 				require.NoError(t, err)
 				require.Contains(t, audit.Detail, fmt.Sprintf(`"balanceDeducted":%v`, tc.wantDeduct))
-			} else if tc.status == payment.ProviderStatusFailed {
+			case payment.ProviderStatusFailed:
 				audit, err := client.PaymentAuditLog.Query().
 					Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_FAILED")).
 					Only(ctx)

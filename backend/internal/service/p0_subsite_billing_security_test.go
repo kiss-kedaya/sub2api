@@ -24,7 +24,7 @@ import (
 
 func buildSyntheticPNGHeader(width, height uint32, trailing []byte) []byte {
 	var buf bytes.Buffer
-	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_, _ = buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
 	ihdr := make([]byte, 13)
 	binary.BigEndian.PutUint32(ihdr[0:4], width)
 	binary.BigEndian.PutUint32(ihdr[4:8], height)
@@ -33,19 +33,19 @@ func buildSyntheticPNGHeader(width, height uint32, trailing []byte) []byte {
 	writePNGChunk := func(chunkType string, data []byte) {
 		var lenBuf [4]byte
 		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(data)))
-		buf.Write(lenBuf[:])
-		buf.WriteString(chunkType)
-		buf.Write(data)
+		_, _ = buf.Write(lenBuf[:])
+		_, _ = buf.WriteString(chunkType)
+		_, _ = buf.Write(data)
 		crc := crc32.NewIEEE()
 		_, _ = crc.Write([]byte(chunkType))
 		_, _ = crc.Write(data)
 		var crcBuf [4]byte
 		binary.BigEndian.PutUint32(crcBuf[:], crc.Sum32())
-		buf.Write(crcBuf[:])
+		_, _ = buf.Write(crcBuf[:])
 	}
 	writePNGChunk("IHDR", ihdr)
 	if len(trailing) > 0 {
-		buf.Write(trailing)
+		_, _ = buf.Write(trailing)
 	}
 	return buf.Bytes()
 }

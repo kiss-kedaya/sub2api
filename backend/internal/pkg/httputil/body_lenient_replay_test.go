@@ -61,19 +61,19 @@ func replayRequestBodies() map[string]string {
 
 func jsonQuote(s string) string {
 	var buf bytes.Buffer
-	buf.WriteByte('"')
+	_ = buf.WriteByte('"')
 	for _, r := range s {
 		switch r {
 		case '"', '\\':
-			buf.WriteByte('\\')
-			buf.WriteRune(r)
+			_ = buf.WriteByte('\\')
+			_, _ = buf.WriteRune(r)
 		case '\n':
-			buf.WriteString(`\n`)
+			_, _ = buf.WriteString(`\n`)
 		default:
-			buf.WriteRune(r)
+			_, _ = buf.WriteRune(r)
 		}
 	}
-	buf.WriteByte('"')
+	_ = buf.WriteByte('"')
 	return buf.String()
 }
 

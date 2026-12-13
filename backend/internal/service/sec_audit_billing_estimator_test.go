@@ -632,11 +632,11 @@ func TestSecAudit_DeepNestedEscapedKeysLinearTime(t *testing.T) {
 		}
 		var sb strings.Builder
 		for i := 0; i < depth; i++ {
-			sb.WriteString(`{"a":`)
+			_, _ = sb.WriteString(`{"a":`)
 		}
-		sb.WriteString(`"leaf billing payload verification text"`)
+		_, _ = sb.WriteString(`"leaf billing payload verification text"`)
 		for i := 0; i < depth; i++ {
-			sb.WriteString(suffix)
+			_, _ = sb.WriteString(suffix)
 		}
 		return sb.String()
 	}

@@ -38,7 +38,6 @@ type fakeConsoleSubsiteRepo struct {
 	summary      *service.SubsiteDashboardSummary
 	dailyTrend   []service.SubsiteUsageDaily
 	openTickets  int64
-	nextDomainID int64
 	ownerRates   map[int64]map[int64]float64
 }
 

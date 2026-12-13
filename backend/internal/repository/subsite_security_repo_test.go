@@ -106,7 +106,7 @@ func TestSubsiteSecurityRepo_AESGCMRoundtripAndNoPlaintextLeak(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 
 	// Seal directly via concrete repo to verify ciphertext never contains plaintext.
-	concrete := repo.(*subsiteSecurityRepository)
+	concrete := repoMustType[*subsiteSecurityRepository](t, repo)
 	var sealErr error
 	capturedCaptchaPub, capturedCaptchaEnc, capturedOAuthCfg, capturedOAuthEnc, capturedSMTPEnc, sealErr = concrete.marshalAndSeal(cfg)
 	require.NoError(t, sealErr)
@@ -361,7 +361,7 @@ func TestSubsiteSecurityRepo_GetSMTPSettingsBySubsiteIDIsolatesSMTPFromUnrelated
 	defer func() { _ = db.Close() }()
 
 	encryptor := newTestAESEncryptor(t)
-	repo := NewSubsiteSecurityRepository(db, encryptor).(*subsiteSecurityRepository)
+	repo := repoMustType[*subsiteSecurityRepository](t, NewSubsiteSecurityRepository(db, encryptor))
 	ctx := context.Background()
 
 	// After an SMTP-only admin reset, GetSMTPSettingsBySubsiteID queries only SMTP columns

@@ -370,7 +370,7 @@ func (m *memInvoiceRepo) ClaimForApproveSubmit(_ context.Context, id, adminID in
 		return nil, false, ErrUserNotFound
 	}
 	fromUnknown := r.Status == InvoiceStatusUnknown
-	if r.Status != InvoiceStatusPendingReview && !(allowRetry && fromUnknown) {
+	if r.Status != InvoiceStatusPendingReview && (!allowRetry || !fromUnknown) {
 		return nil, false, ErrInvoiceOrderAlreadyUsed
 	}
 	r.Status = InvoiceStatusSubmitting
@@ -1168,7 +1168,7 @@ func (t *spyInvoiceConfigTx) CountUncertainUpstreamInvoicesTx(ctx context.Contex
 }
 
 func (t *spyInvoiceConfigTx) GetActiveUpstreamInvoiceSampleTx(ctx context.Context) (*InvoiceRequest, error) {
-	return t.parent.memInvoiceRepo.GetActiveUpstreamInvoiceSample(ctx)
+	return t.parent.GetActiveUpstreamInvoiceSample(ctx)
 }
 
 func (t *spyInvoiceConfigTx) ClaimForApproveSubmitTx(ctx context.Context, id, operatorUserID int64, allowRetry bool) (*InvoiceRequest, bool, error) {

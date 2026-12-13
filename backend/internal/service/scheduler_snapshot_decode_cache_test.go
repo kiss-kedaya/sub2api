@@ -115,17 +115,17 @@ func TestSchedulerSnapshotDecodedCacheDoesNotShareMutableAccountMaps(t *testing.
 	if err != nil {
 		t.Fatalf("first list: %v", err)
 	}
-	first[0].Credentials["nested"].(map[string]any)["token"] = "mutated"
-	first[0].Extra["limits"].(map[string]any)["remaining"] = float64(0)
+	mustType[map[string]any](t, first[0].Credentials["nested"])["token"] = "mutated"
+	mustType[map[string]any](t, first[0].Extra["limits"])["remaining"] = float64(0)
 
 	second, _, err := svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
 	if err != nil {
 		t.Fatalf("second list: %v", err)
 	}
-	if got := second[0].Credentials["nested"].(map[string]any)["token"]; got != "original" {
+	if got := mustType[map[string]any](t, second[0].Credentials["nested"])["token"]; got != "original" {
 		t.Fatalf("credentials map leaked through decoded cache: %v", got)
 	}
-	if got := second[0].Extra["limits"].(map[string]any)["remaining"]; got != float64(3) {
+	if got := mustType[map[string]any](t, second[0].Extra["limits"])["remaining"]; got != float64(3) {
 		t.Fatalf("extra map leaked through decoded cache: %v", got)
 	}
 }
@@ -253,12 +253,12 @@ func TestSchedulerSnapshotFallbackSingleflightDoesNotShareMutableAccountMaps(t *
 	if first.err != nil || second.err != nil {
 		t.Fatalf("fallback errors: first=%v second=%v", first.err, second.err)
 	}
-	first.accounts[0].Credentials["nested"].(map[string]any)["token"] = "mutated"
-	first.accounts[0].Extra["limits"].(map[string]any)["remaining"] = float64(0)
-	if got := second.accounts[0].Credentials["nested"].(map[string]any)["token"]; got != "original" {
+	mustType[map[string]any](t, first.accounts[0].Credentials["nested"])["token"] = "mutated"
+	mustType[map[string]any](t, first.accounts[0].Extra["limits"])["remaining"] = float64(0)
+	if got := mustType[map[string]any](t, second.accounts[0].Credentials["nested"])["token"]; got != "original" {
 		t.Fatalf("credentials map shared between fallback waiters: %v", got)
 	}
-	if got := second.accounts[0].Extra["limits"].(map[string]any)["remaining"]; got != float64(3) {
+	if got := mustType[map[string]any](t, second.accounts[0].Extra["limits"])["remaining"]; got != float64(3) {
 		t.Fatalf("extra map shared between fallback waiters: %v", got)
 	}
 }
@@ -348,13 +348,11 @@ func TestSchedulerSnapshotDecodeSingleflightCoalescesConcurrentMisses(t *testing
 	time.Sleep(20 * time.Millisecond)
 	close(cache.release)
 
-	cloneResults := make([][]Account, 0, callers/2)
 	for range callers {
 		res := <-results
 		require.NoError(t, res.err)
 		require.Len(t, res.accounts, 1)
 		require.Equal(t, int64(101), res.accounts[0].ID)
-		cloneResults = append(cloneResults, res.accounts)
 	}
 
 	cache.mu.Lock()
@@ -365,10 +363,10 @@ func TestSchedulerSnapshotDecodeSingleflightCoalescesConcurrentMisses(t *testing
 	// Verify mutable map isolation for cloned callers.
 	clonedA, _, err := svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
 	require.NoError(t, err)
-	clonedA[0].Credentials["nested"].(map[string]any)["token"] = "mutated"
+	mustType[map[string]any](t, clonedA[0].Credentials["nested"])["token"] = "mutated"
 	clonedB, _, err := svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
 	require.NoError(t, err)
-	require.Equal(t, "original", clonedB[0].Credentials["nested"].(map[string]any)["token"])
+	require.Equal(t, "original", mustType[map[string]any](t, clonedB[0].Credentials["nested"])["token"])
 }
 
 type targetedEventAccountRepo struct {

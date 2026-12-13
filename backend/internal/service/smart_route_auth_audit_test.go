@@ -297,7 +297,7 @@ func TestSmartRouteCoreCandidateMappingAndProfitContext(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, *gid, group.ID)
 			ctx = svc.withOpenAIProfitControlGate(ctx, gid)
-			gate := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
+			gate := mustType[*openAIProfitControlGate](t, ctx.Value(openAIProfitControlGateCtxKey{}))
 			require.Equal(t, pricingAt, gate.pricingAt)
 			if *gid == primary.ID {
 				require.InDelta(t, 0.1, gate.threshold, 1e-9)

@@ -302,13 +302,13 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 		// 1. Git diff with 60-char separator lines (previously overestimated by +87%).
 		var diffSB strings.Builder
 		for i := 0; i < 80; i++ {
-			diffSB.WriteString("@@ -100,7 +100,9 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {\n")
-			diffSB.WriteString("     // ------------------------------------------------------------\n")
-			diffSB.WriteString("     // ============================================================\n")
-			diffSB.WriteString("-    weight += fastByteClassWeight[cls]\n")
-			diffSB.WriteString("+    if st >= fastStateJoin && ch == prevByte {\n")
-			diffSB.WriteString("+        weight += int64(fastRepeatWeight[st])\n")
-			diffSB.WriteString("+    }\n")
+			_, _ = diffSB.WriteString("@@ -100,7 +100,9 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {\n")
+			_, _ = diffSB.WriteString("     // ------------------------------------------------------------\n")
+			_, _ = diffSB.WriteString("     // ============================================================\n")
+			_, _ = diffSB.WriteString("-    weight += fastByteClassWeight[cls]\n")
+			_, _ = diffSB.WriteString("+    if st >= fastStateJoin && ch == prevByte {\n")
+			_, _ = diffSB.WriteString("+        weight += int64(fastRepeatWeight[st])\n")
+			_, _ = diffSB.WriteString("+    }\n")
 		}
 
 		// 2. Vue/Tailwind + TS code with kebab-case classes and camelCase identifiers (previously +21%).
@@ -320,9 +320,9 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 
 		// 3. Markdown table with CJK text and prices/numbers (previously underestimated by -26%).
 		var mdTableSB strings.Builder
-		mdTableSB.WriteString("| 模型 | 输入价 | 输出价 | 缓存读 | 备注 |\n| --- | --- | --- | --- | --- |\n")
+		_, _ = mdTableSB.WriteString("| 模型 | 输入价 | 输出价 | 缓存读 | 备注 |\n| --- | --- | --- | --- | --- |\n")
 		for i := 0; i < 120; i++ {
-			mdTableSB.WriteString("| `gpt-6.2-sol-01` | $2.00 | $10.00 | $0.10 | 流式按量计费，支持长上下文缓存命中率 95% |\n")
+			_, _ = mdTableSB.WriteString("| `gpt-6.2-sol-01` | $2.00 | $10.00 | $0.10 | 流式按量计费，支持长上下文缓存命中率 95% |\n")
 		}
 
 		// 4. Heavily indented nested JSON tool output.
@@ -893,9 +893,9 @@ func makeWrappedBase64(seed int64, rawBytes, lineWidth int, sep string) string {
 			end = len(encoded)
 		}
 		if i > 0 {
-			sb.WriteString(sep)
+			_, _ = sb.WriteString(sep)
 		}
-		sb.WriteString(encoded[i:end])
+		_, _ = sb.WriteString(encoded[i:end])
 	}
 	return sb.String()
 }

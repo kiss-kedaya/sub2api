@@ -23,10 +23,9 @@ import (
 
 type stubAdminTeamRepo struct {
 	service.TeamRepository
-	teams      map[int64]*service.Team
-	members    map[int64]map[int64]*service.TeamMember
-	ledger     map[int64][]service.TeamWalletLedgerEntry
-	hookEvents []string
+	teams   map[int64]*service.Team
+	members map[int64]map[int64]*service.TeamMember
+	ledger  map[int64][]service.TeamWalletLedgerEntry
 }
 
 func newStubAdminTeamRepo() *stubAdminTeamRepo {

@@ -63,7 +63,7 @@ func TestPrepareUsageLogInsert_SessionIDNullWhenAbsent(t *testing.T) {
 
 	empty := ""
 	preparedEmpty := prepareUsageLogInsert(newSessionIDUsageLog(&empty))
-	nsEmpty := preparedEmpty.args[len(preparedEmpty.args)-11].(sql.NullString)
+	nsEmpty := repoMustType[sql.NullString](t, preparedEmpty.args[len(preparedEmpty.args)-11])
 	require.False(t, nsEmpty.Valid, "empty session id must also be NULL")
 }
 

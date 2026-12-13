@@ -45,7 +45,7 @@ func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
 	repo := NewAdminAccountRepository(client, db, cache)
 	groups := NewAdminGroupRepository(client, db)
 	admin := service.NewAdminService(nil, nil, groups, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	scoped := admin.(service.ScopedAdminAccounts)
+	scoped := repoMustType[service.ScopedAdminAccounts](t, admin)
 	ctx := context.Background()
 	a, err := client.Group.Create().SetName("授权组").Save(ctx)
 	require.NoError(t, err)

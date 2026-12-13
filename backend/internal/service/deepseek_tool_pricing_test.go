@@ -263,7 +263,7 @@ func TestEstimateDeepSeekOCRPages(t *testing.T) {
 
 	t.Run("huge PDF is capped at 1000 pages", func(t *testing.T) {
 		var b strings.Builder
-		b.WriteString("%PDF-1.4\n")
+		_, _ = b.WriteString("%PDF-1.4\n")
 		for i := range 1200 {
 			_, _ = fmt.Fprintf(&b, "%d 0 obj << /Type /Page >> endobj\n", i+1)
 		}
@@ -409,15 +409,15 @@ func TestDeepSeekToolPricingAdversarialRegressions(t *testing.T) {
 		require.NoError(t, err)
 		// Place `/Type /Page` right across the 32 KiB chunk boundary AND `/Type /Pages` right across 64 KiB boundary.
 		var pdf bytes.Buffer
-		pdf.WriteString("%PDF-1.4\n")
+		_, _ = pdf.WriteString("%PDF-1.4\n")
 		// Pad so "/Type" starts at exact offset (deepSeekOCRStreamBufSize - deepSeekOCRPDFScanTailBytes - 2)
 		pad1 := deepSeekOCRStreamBufSize - deepSeekOCRPDFScanTailBytes - 2 - pdf.Len()
-		pdf.Write(bytes.Repeat([]byte("a"), pad1))
-		pdf.WriteString("/Type /Page ")
+		_, _ = pdf.Write(bytes.Repeat([]byte("a"), pad1))
+		_, _ = pdf.WriteString("/Type /Page ")
 		pad2 := 2*deepSeekOCRStreamBufSize - deepSeekOCRPDFScanTailBytes - 2 - pdf.Len()
-		pdf.Write(bytes.Repeat([]byte("b"), pad2))
-		pdf.WriteString("/Type /Pages ")
-		pdf.WriteString("\n/Type /Page\n")
+		_, _ = pdf.Write(bytes.Repeat([]byte("b"), pad2))
+		_, _ = pdf.WriteString("/Type /Pages ")
+		_, _ = pdf.WriteString("\n/Type /Page\n")
 		_, err = fw.Write(pdf.Bytes())
 		require.NoError(t, err)
 		require.NoError(t, w.Close())

@@ -450,11 +450,11 @@ func (g *gatedSQLExecutor) QueryContext(ctx context.Context, query string, args 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	return g.db.QueryContext(ctx, query, args...)
+	return g.db.QueryContext(ctx, query, args...) //nolint:gosec // G701: test-only sqlExecutor wrapper forwarding to sqlmock DB.
 }
 
 func (g *gatedSQLExecutor) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return g.db.ExecContext(ctx, query, args...)
+	return g.db.ExecContext(ctx, query, args...) //nolint:gosec // G701: test-only sqlExecutor wrapper forwarding to sqlmock DB.
 }
 
 // TestListModelAvailabilityCandidates_LeaderQueryDetachedFromCallerCancel 验证

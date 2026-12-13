@@ -108,7 +108,7 @@ func TestSelectAccountWithLoadAwareness_UpstreamRestrictionRejectsWhenAllAccount
 
 	f := newLoadAwareRestrictionFixture(t, true, nil, nil)
 	// 账号 2 也改为映射到不在定价列表的模型
-	f.svc.accountRepo.(*mockAccountRepoForPlatform).accounts[1].Credentials = map[string]any{
+	mustType[*mockAccountRepoForPlatform](t, f.svc.accountRepo).accounts[1].Credentials = map[string]any{
 		"model_mapping": map[string]any{"claude-fable-5-1": "claude-fable-5-1"},
 	}
 

@@ -228,14 +228,14 @@ func perf18RandBetaBody(rng *rand.Rand) string {
 	}
 	rng.Shuffle(len(members), func(i, j int) { members[i], members[j] = members[j], members[i] })
 	var sb strings.Builder
-	sb.WriteString("{" + perf18RandWS(rng))
+	_, _ = sb.WriteString("{" + perf18RandWS(rng))
 	for i, m := range members {
 		if i > 0 {
-			sb.WriteString("," + perf18RandWS(rng))
+			_, _ = sb.WriteString("," + perf18RandWS(rng))
 		}
-		sb.WriteString(m + perf18RandWS(rng))
+		_, _ = sb.WriteString(m + perf18RandWS(rng))
 	}
-	sb.WriteString("}")
+	_, _ = sb.WriteString("}")
 	body := sb.String()
 	switch rng.Intn(60) { // now and then not an object, or damaged
 	case 0:

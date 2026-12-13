@@ -120,7 +120,7 @@ func TestBatchImageBillingRecoveryService_RecoversProviderSubmittedQueueFailure(
 	ctx := context.Background()
 	svc, repo, queue, provider, _ := newTestBatchImagePublicService(true)
 	queue.err = errors.New("redis unavailable")
-	billing := svc.BillingRepo.(*fakeBatchImageBillingRepo)
+	billing := mustType[*fakeBatchImageBillingRepo](t, svc.BillingRepo)
 
 	_, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "queue-recovery")
 	require.ErrorIs(t, err, ErrBatchImageQueueFailed)

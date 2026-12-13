@@ -23,7 +23,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		ruleJSON := `{"enabled":true,"visibility":"show","pricing_mode":"percent","pricing_value":20}`
 		mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsites s`)).
@@ -63,7 +63,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		ruleJSON := `{"enabled":false,"visibility":"show","pricing_mode":"percent","pricing_value":0}`
 		mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsites s`)).
@@ -79,7 +79,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		ruleJSON := `{"enabled":true,"visibility":"hide","pricing_mode":"fixed_delta","pricing_value":0.1}`
 		mock.ExpectQuery(regexp.QuoteMeta(`WHERE s.status = $1 AND s.group_auto_sync_rule @> '{"enabled": true}'::jsonb ORDER BY s.id ASC`)).
@@ -115,7 +115,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(
@@ -140,7 +140,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY($1::bigint[]) ORDER BY user_id ASC, group_id ASC`)).
 			WithArgs(pq.Array([]int64{101, 102})).

@@ -29,7 +29,7 @@ func TestDeepSeekProtocolConversionLive(t *testing.T) {
 		t.Fatal("required parity environment is unset")
 	}
 	gin.SetMode(gin.TestMode)
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := mustType[*http.Transport](t, http.DefaultTransport).Clone()
 	tr.Proxy = nil
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 95 * time.Second}

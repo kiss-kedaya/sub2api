@@ -21,7 +21,7 @@ func TestGeminiR6ChatPreludeRecovery(t *testing.T) {
 					body += fmt.Sprintf("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":%q}]}\n\n", finish)
 				}
 				body += "data: [DONE]\n\n"
-				result, err, output := geminiR4BridgeForward(t, APIProtocolChatCompletions, true, body)
+				result, output, err := geminiR4BridgeForward(t, APIProtocolChatCompletions, true, body)
 				success := finish == "stop" || finish == "length"
 				if success {
 					require.NoError(t, err, output)
@@ -45,7 +45,7 @@ func TestGeminiR6ChatLaterErrorKeepsBillingFailure(t *testing.T) {
 	body := "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
 		"data: {\"error\":\"synthetic late failure\"}\n\n" +
 		"data: {\"choices\":[],\"usage\":" + geminiBridgeChatUsage + "}\n\ndata: [DONE]\n\n"
-	result, err, output := geminiR4BridgeForward(t, APIProtocolChatCompletions, true, body)
+	result, output, err := geminiR4BridgeForward(t, APIProtocolChatCompletions, true, body)
 	require.Error(t, err)
 	require.Equal(t, 1, strings.Count(output, `"error"`))
 	require.NotContains(t, output, `"finishReason"`)
@@ -65,7 +65,7 @@ func TestGeminiR6NativeLastEventFieldWins(t *testing.T) {
 				if crlf {
 					body = strings.ReplaceAll(body, "\n", "\r\n")
 				}
-				result, err, _, rec := geminiGaps3Forward(t, true, "stream", body, nil)
+				result, _, rec, err := geminiGaps3Forward(t, true, "stream", body, nil)
 				require.NoError(t, err)
 				var parser openAICompatSSEFrameParser
 				var events []openAICompatSSEFrame

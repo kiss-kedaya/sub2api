@@ -35,24 +35,6 @@ func (r *spyTeamUsageRecorder) UpsertTeamUsageDaily(_ context.Context, delta Tea
 	return nil
 }
 
-type spyAPIKeyAuthInvalidator struct {
-	mu                sync.Mutex
-	invalidatedTeam   []int64
-	invalidatedMember [][2]int64
-}
-
-func (s *spyAPIKeyAuthInvalidator) InvalidateAuthCacheByTeamID(_ context.Context, teamID int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.invalidatedTeam = append(s.invalidatedTeam, teamID)
-}
-
-func (s *spyAPIKeyAuthInvalidator) InvalidateAuthCacheByTeamAndUserID(_ context.Context, teamID, userID int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.invalidatedMember = append(s.invalidatedMember, [2]int64{teamID, userID})
-}
-
 type mockTeamPreauthRepo struct {
 	records map[string]*BalancePreauthorizationRecord
 }

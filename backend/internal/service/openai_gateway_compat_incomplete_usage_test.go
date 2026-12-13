@@ -421,7 +421,7 @@ func (w *postTerminalTriggerWriter) Write(p []byte) (int, error) {
 		w.mu.Unlock()
 		return 0, errors.New("broken pipe after terminal frame")
 	}
-	w.buf.Write(p)
+	_, _ = w.buf.Write(p)
 	hit := !w.triggered && w.triggerSubstring != "" && strings.Contains(w.buf.String(), w.triggerSubstring)
 	if hit && w.failOnTrigger {
 		w.triggered = true

@@ -20,7 +20,7 @@ import (
 const geminiGaps3Error = `{"error":{"code":503,"status":"UNAVAILABLE","message":"synthetic failure"}}`
 const geminiGaps3EmptyStop = `{"candidates":[{"finishReason":"STOP"}],` + geminiB2Usage + `}`
 
-func geminiGaps3Forward(t *testing.T, native bool, mode, body string, readErr error) (*ForwardResult, error, *gin.Context, *httptest.ResponseRecorder) {
+func geminiGaps3Forward(t *testing.T, native bool, mode, body string, readErr error) (*ForwardResult, *gin.Context, *httptest.ResponseRecorder, error) {
 	t.Helper()
 	account := geminiSignalTestAccount()
 	account.Credentials["base_url"] = "https://example.invalid"
@@ -45,12 +45,12 @@ func geminiGaps3Forward(t *testing.T, native bool, mode, body string, readErr er
 			action = "streamGenerateContent"
 		}
 		result, err := svc.ForwardNative(context.Background(), c, account, "gemini-3.7-flash", action, stream, geminiSignalTestRequest())
-		return result, err, c, rec
+		return result, c, rec, err
 	}
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	request := []byte(fmt.Sprintf(`{"model":"gemini-3.7-flash","max_tokens":64,"stream":%t,"messages":[{"role":"user","content":"hello"}]}`, stream))
 	result, err := svc.Forward(context.Background(), c, account, request)
-	return result, err, c, rec
+	return result, c, rec, err
 }
 
 func TestGeminiGaps3NamedErrorBilling(t *testing.T) {
@@ -63,7 +63,7 @@ func TestGeminiGaps3NamedErrorBilling(t *testing.T) {
 					if crlf {
 						body = strings.ReplaceAll(body, "\n", "\r\n")
 					}
-					result, err, c, rec := geminiGaps3Forward(t, native, mode, body, nil)
+					result, c, rec, err := geminiGaps3Forward(t, native, mode, body, nil)
 					require.NotNil(t, result)
 					if native && mode == "stream" {
 						require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestGeminiGaps3DeliveredAnswerRecoversBilling(t *testing.T) {
 				t.Run(fmt.Sprintf("native=%t/%s/%s", native, mode, part), func(t *testing.T) {
 					frame := `{"candidates":[{"content":{"parts":[` + part + `]}}],` + geminiB2Usage + `}`
 					body := "event: error\ndata: {\"code\":503,\"message\":\"synthetic prelude\"}\n\n" + geminiB2SSE(mode == "oauth-collected", frame, geminiGaps3EmptyStop)
-					result, err, _, rec := geminiGaps3Forward(t, native, mode, body, nil)
+					result, _, rec, err := geminiGaps3Forward(t, native, mode, body, nil)
 					require.NoError(t, err)
 					require.NotNil(t, result)
 					if !native {
@@ -115,7 +115,7 @@ func TestGeminiGaps3ExplicitErrorThenReadFailureRetainsUsage(t *testing.T) {
 	for _, mode := range []string{"stream", "oauth-collected"} {
 		t.Run(mode, func(t *testing.T) {
 			body := geminiB2SSE(mode == "oauth-collected", geminiB2Partial, geminiGaps3Error)
-			result, err, c, rec := geminiGaps3Forward(t, false, mode, body, io.ErrUnexpectedEOF)
+			result, c, rec, err := geminiGaps3Forward(t, false, mode, body, io.ErrUnexpectedEOF)
 			require.ErrorContains(t, err, "upstream response failed")
 			require.NotNil(t, result)
 			require.True(t, IsResponseCommitted(c))
@@ -136,7 +136,7 @@ func TestGeminiGaps3NativeCollectedFailureIsNotSuccess(t *testing.T) {
 			} else {
 				body += geminiB2SSE(true, terminal)
 			}
-			result, err, c, rec := geminiGaps3Forward(t, true, "oauth-collected", body, nil)
+			result, c, rec, err := geminiGaps3Forward(t, true, "oauth-collected", body, nil)
 			require.ErrorContains(t, err, "upstream response failed")
 			require.True(t, IsResponseCommitted(c))
 			require.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -222,7 +222,7 @@ func TestGeminiGaps3PolicyAndPlainStatusKeepBilling(t *testing.T) {
 					if mode != "buffered" {
 						body = geminiB2SSE(mode == "oauth-collected", frame)
 					}
-					result, err, _, rec := geminiGaps3Forward(t, native, mode, body, nil)
+					result, _, rec, err := geminiGaps3Forward(t, native, mode, body, nil)
 					require.NoError(t, err)
 					require.Equal(t, http.StatusOK, rec.Code)
 					require.NotContains(t, rec.Body.String(), `"error"`)
@@ -239,7 +239,7 @@ func TestGeminiGaps3LaterErrorOverridesRecoveredAnswer(t *testing.T) {
 		for _, mode := range []string{"stream", "oauth-collected"} {
 			t.Run(fmt.Sprintf("native=%t/%s", native, mode), func(t *testing.T) {
 				body := geminiB2SSE(mode == "oauth-collected", geminiGaps3Error, geminiB2Success, geminiGaps3Error)
-				result, err, _, rec := geminiGaps3Forward(t, native, mode, body, nil)
+				result, _, rec, err := geminiGaps3Forward(t, native, mode, body, nil)
 				if !native || mode == "oauth-collected" {
 					require.ErrorContains(t, err, "upstream response failed")
 				}
@@ -255,7 +255,7 @@ func TestGeminiGaps3BufferedExplicitErrorKeepsUsage(t *testing.T) {
 	for _, native := range []bool{false, true} {
 		t.Run(fmt.Sprint(native), func(t *testing.T) {
 			body := strings.TrimSuffix(geminiGaps3Error, "}") + "," + geminiB2Usage + "}"
-			result, err, _, rec := geminiGaps3Forward(t, native, "buffered", body, nil)
+			result, _, rec, err := geminiGaps3Forward(t, native, "buffered", body, nil)
 			if !native {
 				require.ErrorContains(t, err, "upstream response failed")
 			}

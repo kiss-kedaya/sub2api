@@ -50,7 +50,7 @@ func TestGeminiR4BridgeErrorsOverrideChoices(t *testing.T) {
 					if stream {
 						body = event + "data: " + body + "\n\ndata: [DONE]\n\n"
 					}
-					result, err, output := geminiR4BridgeForward(t, APIProtocolChatCompletions, stream, body)
+					result, output, err := geminiR4BridgeForward(t, APIProtocolChatCompletions, stream, body)
 					require.Error(t, err)
 					require.Contains(t, output, `"error"`)
 					require.NotContains(t, output, `"finishReason"`)
@@ -61,7 +61,7 @@ func TestGeminiR4BridgeErrorsOverrideChoices(t *testing.T) {
 	}
 }
 
-func geminiR4BridgeForward(t *testing.T, protocol string, stream bool, body string) (*ForwardResult, error, string) {
+func geminiR4BridgeForward(t *testing.T, protocol string, stream bool, body string) (*ForwardResult, string, error) {
 	t.Helper()
 	service := &GeminiMessagesCompatService{httpUpstream: &geminiBridgeUpstream{do: func(*http.Request) (*http.Response, error) {
 		return geminiBridgeResponse(body), nil
@@ -74,7 +74,7 @@ func geminiR4BridgeForward(t *testing.T, protocol string, stream bool, body stri
 		action = "streamGenerateContent"
 	}
 	result, err := service.ForwardNative(context.Background(), c, account, "gemini-2.5-flash", action, stream, []byte(geminiBridgeRequest))
-	return result, err, rec.Body.String()
+	return result, rec.Body.String(), err
 }
 
 func TestGeminiR4BridgeJSONAnswerMetadata(t *testing.T) {
@@ -89,7 +89,7 @@ func TestGeminiR4BridgeJSONAnswerMetadata(t *testing.T) {
 			if name == "responses" {
 				protocol, usage = APIProtocolResponses, geminiBridgeResponsesUsage
 			}
-			result, err, _ := geminiR4BridgeForward(t, protocol, false, "{"+answer+`,"error":"synthetic relay note","usage":`+usage+"}")
+			result, _, err := geminiR4BridgeForward(t, protocol, false, "{"+answer+`,"error":"synthetic relay note","usage":`+usage+"}")
 			require.NoError(t, err)
 			requireGeminiBridgeBilling(t, result, geminiBridgeAccount(protocol), false)
 		})
@@ -100,7 +100,7 @@ func TestGeminiR4BridgeJSONPlaceholdersAreNotAnswers(t *testing.T) {
 	for _, message := range []string{`{}`, `{"role":"assistant"}`, `{"content":""}`, `{"content":[]}`, `{"content":[{}]}`, `{"tool_calls":[{}]}`} {
 		t.Run(message, func(t *testing.T) {
 			body := `{"choices":[{"message":` + message + `}],"error":{"message":"synthetic failure"},"usage":` + geminiBridgeChatUsage + `}`
-			result, err, output := geminiR4BridgeForward(t, APIProtocolChatCompletions, false, body)
+			result, output, err := geminiR4BridgeForward(t, APIProtocolChatCompletions, false, body)
 			require.Error(t, err)
 			require.Contains(t, output, `"error"`)
 			requireGeminiBridgeBilling(t, result, geminiBridgeAccount(APIProtocolChatCompletions), true)
@@ -142,7 +142,7 @@ func TestGeminiR4NativeSuccessfulTerminalBaseline(t *testing.T) {
 								}
 								body = geminiB2SSE(mode == "oauth-collected", append(frames, frame)...)
 							}
-							result, err, _, rec := geminiGaps3Forward(t, native, mode, body, nil)
+							result, _, rec, err := geminiGaps3Forward(t, native, mode, body, nil)
 							require.NoError(t, err, rec.Body.String())
 							require.NotNil(t, result)
 							require.Equal(t, ClaudeUsage{InputTokens: 10, OutputTokens: 2}, result.Usage)
@@ -190,7 +190,7 @@ func TestGeminiR4EmptySuccessfulTerminalRestoresBilling(t *testing.T) {
 	for _, native := range []bool{false, true} {
 		for _, mode := range []string{"stream", "oauth-collected"} {
 			t.Run(fmt.Sprintf("native=%t/%s", native, mode), func(t *testing.T) {
-				result, err, _, _ := geminiGaps3Forward(t, native, mode, geminiB2SSE(mode == "oauth-collected", geminiGaps3Error, geminiGaps3EmptyStop), nil)
+				result, _, _, err := geminiGaps3Forward(t, native, mode, geminiB2SSE(mode == "oauth-collected", geminiGaps3Error, geminiGaps3EmptyStop), nil)
 				require.NoError(t, err)
 				requireGeminiSignalBilling(t, result, false)
 			})
@@ -201,7 +201,7 @@ func TestGeminiR4EmptySuccessfulTerminalRestoresBilling(t *testing.T) {
 func TestGeminiR4ResponsesTerminalNeedsNoTextDelivery(t *testing.T) {
 	body := "event: error\ndata: {\"error\":\"synthetic prelude\"}\n\n" +
 		"event: response.completed\ndata: {\"response\":{\"status\":\"completed\",\"output\":[],\"usage\":" + geminiBridgeResponsesUsage + "}}\n\n"
-	result, err, output := geminiR4BridgeForward(t, APIProtocolResponses, true, body)
+	result, output, err := geminiR4BridgeForward(t, APIProtocolResponses, true, body)
 	require.NoError(t, err)
 	require.Contains(t, output, `"finishReason":"STOP"`)
 	require.False(t, strings.Contains(output, `"error"`))

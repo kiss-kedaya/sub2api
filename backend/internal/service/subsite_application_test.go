@@ -508,11 +508,12 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 			} else {
 				_, rErr = consoleSvc.AdminCloseSubsiteApplication(ctx, latest102.ID, 1, "超时关闭")
 			}
-			if rErr == nil {
+			switch rErr {
+			case nil:
 				atomic.AddInt64(&reviewOK, 1)
-			} else if rErr == ErrSubsiteApplicationNotPending {
+			case ErrSubsiteApplicationNotPending:
 				atomic.AddInt64(&reviewNotPending, 1)
-			} else {
+			default:
 				t.Errorf("unexpected error: %v", rErr)
 			}
 		}()

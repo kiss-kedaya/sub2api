@@ -87,7 +87,7 @@ func TestHandleOpenAIUpstreamTransportError_DNSCooldownConfig(t *testing.T) {
 					require.True(t, exists)
 					var events []*OpsUpstreamErrorEvent
 					require.IsType(t, events, rawEvents)
-					events = rawEvents.([]*OpsUpstreamErrorEvent)
+					events = mustType[[]*OpsUpstreamErrorEvent](t, rawEvents)
 					require.Len(t, events, 1)
 					require.Equal(t, account.ID, events[0].AccountID)
 					require.Equal(t, account.Name, events[0].AccountName)
@@ -106,7 +106,7 @@ func TestHandleOpenAIUpstreamTransportError_DNSCooldownConfig(t *testing.T) {
 					} else {
 						blockUntil, exists := svc.openaiAccountRuntimeBlockUntil.Load(account.ID)
 						require.True(t, exists)
-						require.WithinRange(t, blockUntil.(time.Time), before.Add(30*time.Second), after.Add(30*time.Second))
+						require.WithinRange(t, mustType[time.Time](t, blockUntil), before.Add(30*time.Second), after.Add(30*time.Second))
 					}
 					if withRepo && !testCase.disabled {
 						require.Len(t, repo.tempUnschedCalls, 1)

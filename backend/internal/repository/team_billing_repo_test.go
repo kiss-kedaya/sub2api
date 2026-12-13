@@ -181,7 +181,7 @@ func TestRedisTeamBillingCachesAndInflightWithMiniredis(t *testing.T) {
 	require.NoError(t, cacheImpl.SetTeamBalance(ctx, teamID, 42.0))
 	closedClient := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
 	defer func() { _ = closedClient.Close() }()
-	brokenCache := NewBillingCache(closedClient).(*billingCache)
+	brokenCache := repoMustType[*billingCache](t, NewBillingCache(closedClient))
 	require.Error(t, brokenCache.InvalidateTeamBalance(ctx, teamID))
 	require.Error(t, brokenCache.SetTeamBalance(ctx, teamID, 99.0))
 	require.Error(t, brokenCache.SetTeamBalanceAtMost(ctx, teamID, 1.0))

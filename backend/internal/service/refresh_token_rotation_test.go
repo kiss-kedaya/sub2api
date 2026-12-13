@@ -59,7 +59,7 @@ func newRotFixture(t *testing.T, mutate func(*config.Config), wrap func(service.
 	rdb := redis.NewClient(&redis.Options{Addr: mini.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 
-	var cache service.RefreshTokenCache = repository.NewRefreshTokenCache(rdb)
+	cache := repository.NewRefreshTokenCache(rdb)
 	if wrap != nil {
 		cache = wrap(cache)
 	}
@@ -152,7 +152,9 @@ func rotTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 func (f *rotFixture) ageConsumedAt(refreshToken string, d time.Duration) {
 	f.t.Helper()
 	f.rewrite(refreshToken, func(m map[string]any) {
-		consumedAt, err := time.Parse(time.RFC3339Nano, m["consumed_at"].(string))
+		rawConsumedAt, ok := m["consumed_at"].(string)
+		require.True(f.t, ok)
+		consumedAt, err := time.Parse(time.RFC3339Nano, rawConsumedAt)
 		require.NoError(f.t, err)
 		m["consumed_at"] = rotTime(consumedAt.Add(-d))
 	})

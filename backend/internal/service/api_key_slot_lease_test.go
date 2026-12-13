@@ -110,7 +110,9 @@ func TestAPIKeyAdmissionLeaseLossCancelsDetachedHTTPTransport(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 		<-r.Context().Done()
 		close(upstreamStopped)
 	}))
@@ -127,7 +129,7 @@ func TestAPIKeyAdmissionLeaseLossCancelsDetachedHTTPTransport(t *testing.T) {
 	require.NoError(t, err)
 	response, err := http.DefaultClient.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	cache.mu.Lock()
 	cache.id = ""
 	cache.mu.Unlock()
@@ -176,7 +178,7 @@ func TestAPIKeyAdmissionGrokRealtimeJoinsBeforeRelease(t *testing.T) {
 			done <- err
 			return
 		}
-		defer client.CloseNow()
+		defer func() { _ = client.CloseNow() }()
 		lease, err := NewConcurrencyService(cache).AcquireAPIKeySlot(ctx, 8, 1)
 		if err != nil {
 			done <- err
@@ -195,7 +197,7 @@ func TestAPIKeyAdmissionGrokRealtimeJoinsBeforeRelease(t *testing.T) {
 	}()
 	client, _, err := coderws.Dial(context.Background(), "ws"+server.URL[len("http"):], nil)
 	require.NoError(t, err)
-	defer client.CloseNow()
+	defer func() { _ = client.CloseNow() }()
 	select {
 	case <-upstream.started:
 	case <-time.After(time.Second):

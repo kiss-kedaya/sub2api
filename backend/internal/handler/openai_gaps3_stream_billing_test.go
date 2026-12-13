@@ -30,7 +30,7 @@ func (u *gaps3StreamUpstream) Do(_ *http.Request, _ string, _ int64, _ int) (*ht
 // Exercise the handler as well as settlement so an already-written failure
 // cannot grow a second error during generic handler cleanup.
 func TestOpenAIGaps3StreamHandlerBilling(t *testing.T) {
-	logger.Init(logger.InitOptions{Level: "error", Output: logger.OutputOptions{ToStdout: true}})
+	_ = logger.Init(logger.InitOptions{Level: "error", Output: logger.OutputOptions{ToStdout: true}})
 	gin.SetMode(gin.TestMode)
 	for _, protocol := range []string{service.APIProtocolResponses, service.APIProtocolChatCompletions, service.APIProtocolAnthropic} {
 		for _, route := range []string{"responses", "chat", "messages"} {

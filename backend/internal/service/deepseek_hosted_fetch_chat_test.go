@@ -170,7 +170,7 @@ func TestDeepSeekHostedFetchChatSearchFetchThenSummary(t *testing.T) {
 			require.Len(t, upstream.fetchRequests, 1)
 			require.Equal(t, "DeepSeek fetch guide", gjson.GetBytes(upstream.searchRequests[0], "query").String())
 			require.Equal(t, hostedChatFetchPageURL, gjson.GetBytes(upstream.fetchRequests[0], "url").String())
-			apiKey := c.MustGet("api_key").(*APIKey)
+			apiKey := mustType[*APIKey](t, c.MustGet("api_key"))
 			require.NotNil(t, apiKey.Group.SearchProviderAPIKey)
 			expectedAuthorization := "Bearer " + *apiKey.Group.SearchProviderAPIKey
 			require.Equal(t, []string{expectedAuthorization, expectedAuthorization}, upstream.providerKeys)

@@ -59,7 +59,7 @@ func TestContainsEmptyTextMemberRandomBodies(t *testing.T) {
 	for iter := 0; iter < 80000; iter++ {
 		var sb strings.Builder
 		for i, n := 0, rng.Intn(16); i < n; i++ {
-			sb.WriteString(pieces[rng.Intn(len(pieces))])
+			_, _ = sb.WriteString(pieces[rng.Intn(len(pieces))])
 		}
 		body := []byte(sb.String())
 		want := legacyHasEmptyTextMember(body)

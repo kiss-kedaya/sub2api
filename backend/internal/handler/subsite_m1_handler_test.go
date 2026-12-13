@@ -472,7 +472,7 @@ func TestSubsiteUsage_TenantIsolationAndRedaction(t *testing.T) {
 		require.False(t, exists, "distributed row must redact %s", redactedKey)
 	}
 	require.NotContains(t, w.Body.String(), distAcctName)
-	groupSummary := distRow["group_summary"].(map[string]any)
+	groupSummary := handlerMustType[map[string]any](t, distRow["group_summary"])
 	require.Equal(t, "Subsite Custom Pro", groupSummary["name"])
 
 	selfRow := resp.Data.Items[1]

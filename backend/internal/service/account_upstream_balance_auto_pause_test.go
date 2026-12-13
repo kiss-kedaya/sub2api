@@ -289,7 +289,7 @@ func TestUpstreamBalanceAutoPause_GuardrailsAndLifecycle(t *testing.T) {
 
 	t.Run("manual_off_and_unowned_unschedulable_prevent_pause_attachment", func(t *testing.T) {
 		acc := makeAccount(true)
-		acc.Extra[UpstreamBalanceAlertExtraKey].(map[string]any)["auto_pause_confirm_count"] = 1
+		mustType[map[string]any](t, acc.Extra[UpstreamBalanceAlertExtraKey])["auto_pause_confirm_count"] = 1
 		acc.Extra[accounttimer.ManualOffExtraKey] = map[string]any{"source": "manual"}
 		repo := &stubBalanceAutoPauseAccountRepo{account: acc}
 		svc := NewUpstreamBillingProbeService(repo, nil, nil)
@@ -299,7 +299,7 @@ func TestUpstreamBalanceAutoPause_GuardrailsAndLifecycle(t *testing.T) {
 
 		// Unowned unschedulable account (e.g. duplicate hold) also must not acquire balance pause.
 		acc2 := makeAccount(true)
-		acc2.Extra[UpstreamBalanceAlertExtraKey].(map[string]any)["auto_pause_confirm_count"] = 1
+		mustType[map[string]any](t, acc2.Extra[UpstreamBalanceAlertExtraKey])["auto_pause_confirm_count"] = 1
 		acc2.Schedulable = false
 		repo2 := &stubBalanceAutoPauseAccountRepo{account: acc2}
 		svc2 := NewUpstreamBillingProbeService(repo2, nil, nil)
@@ -310,7 +310,7 @@ func TestUpstreamBalanceAutoPause_GuardrailsAndLifecycle(t *testing.T) {
 
 	t.Run("auto_resume_false_keeps_pause_until_config_disabled", func(t *testing.T) {
 		acc := makeAccount(false)
-		acc.Extra[UpstreamBalanceAlertExtraKey].(map[string]any)["auto_pause_confirm_count"] = 1
+		mustType[map[string]any](t, acc.Extra[UpstreamBalanceAlertExtraKey])["auto_pause_confirm_count"] = 1
 		repo := &stubBalanceAutoPauseAccountRepo{account: acc}
 		svc := NewUpstreamBillingProbeService(repo, nil, nil)
 
@@ -326,7 +326,7 @@ func TestUpstreamBalanceAutoPause_GuardrailsAndLifecycle(t *testing.T) {
 		require.Equal(t, 0, UpstreamBalanceAlertStateFromExtra(acc.Extra).ConsecutiveLowCount)
 
 		// Disabling auto_pause_enabled releases the pause via config reconciliation.
-		acc.Extra[UpstreamBalanceAlertExtraKey].(map[string]any)["auto_pause_enabled"] = false
+		mustType[map[string]any](t, acc.Extra[UpstreamBalanceAlertExtraKey])["auto_pause_enabled"] = false
 		reconcileAccountUpstreamBalancePauseOnConfigChange(context.Background(), repo, acc.ID)
 		require.Len(t, repo.clearCalls, 1)
 		require.True(t, acc.Schedulable)

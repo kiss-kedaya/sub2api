@@ -686,7 +686,7 @@ func TestBackupService_EncryptedArchiveSurvivesSplitUpload(t *testing.T) {
 
 	var joined bytes.Buffer
 	for _, part := range record.Parts {
-		joined.Write(store.objects[part.S3Key])
+		_, _ = joined.Write(store.objects[part.S3Key])
 	}
 	require.Equal(t, content, string(gunzipBytes(t, decryptArchive(t, joined.Bytes(), identity))))
 }

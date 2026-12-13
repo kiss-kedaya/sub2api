@@ -52,11 +52,12 @@ func TestGrokVideoDurableKnownTaskSourceFailuresAreNotMissingTasks(t *testing.T)
 				Credentials: map[string]any{"api_key": "synthetic-video-key"}}
 			repo := coldVideoLookupAccountRepo{account: current}
 			expected := http.StatusGone
-			if scenario == "removed" {
+			switch scenario {
+			case "removed":
 				repo.account, repo.err = nil, service.ErrAccountNotFound
-			} else if scenario == "platform changed" {
+			case "platform changed":
 				current.Platform = service.PlatformOpenAI
-			} else {
+			default:
 				repo.account, repo.err = nil, errors.New("synthetic repository outage")
 				expected = http.StatusServiceUnavailable
 			}

@@ -22,7 +22,7 @@ func TestOpenAIWSTurnBillingGuardChecksEachTurnOnce(t *testing.T) {
 	}
 
 	require.NoError(t, guard.BeforeTurn(context.Background(), 1, check))
-	guard.FinishTurn(context.Background(), 1, nil)
+	require.NoError(t, guard.FinishTurn(context.Background(), 1, nil))
 	require.NoError(t, guard.BeforeTurn(context.Background(), 2, check))
 	require.NoError(t, guard.BeforeTurn(context.Background(), 2, check))
 	require.Equal(t, 2, checks)
@@ -31,7 +31,7 @@ func TestOpenAIWSTurnBillingGuardChecksEachTurnOnce(t *testing.T) {
 func TestOpenAIWSTurnBillingGuardFailsClosedAfterSettlementError(t *testing.T) {
 	guard := newOpenAIWSTurnBillingGuardWithCompleted(time.Second, 0)
 	require.NoError(t, guard.BeforeTurn(context.Background(), 1, func(context.Context) error { return nil }))
-	guard.FinishTurn(context.Background(), 1, func(context.Context) error { return errors.New("ledger unavailable") })
+	require.Error(t, guard.FinishTurn(context.Background(), 1, func(context.Context) error { return errors.New("ledger unavailable") }))
 
 	err := guard.BeforeTurn(context.Background(), 2, func(context.Context) error {
 		t.Fatal("eligibility must not run after settlement failure")
@@ -59,10 +59,10 @@ func TestOpenAIWSTurnBillingGuardPreservesExplicitEligibilityRejection(t *testin
 func TestOpenAIWSTurnBillingGuardFailsClosedWhenSettlementTimesOut(t *testing.T) {
 	guard := newOpenAIWSTurnBillingGuardWithCompleted(20*time.Millisecond, 0)
 	require.NoError(t, guard.BeforeTurn(context.Background(), 1, func(context.Context) error { return nil }))
-	guard.FinishTurn(context.Background(), 1, func(ctx context.Context) error {
+	require.Error(t, guard.FinishTurn(context.Background(), 1, func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
-	})
+	}))
 
 	err := guard.BeforeTurn(context.Background(), 2, func(context.Context) error { return nil })
 	require.Error(t, err)

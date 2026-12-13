@@ -277,7 +277,7 @@ func TestDeepSeekStreamSilenceBody(t *testing.T) {
 		scanner := (&OpenAIGatewayService{}).newUpstreamSSEScanner(b)
 		var data strings.Builder
 		for scanner.Scan() {
-			data.WriteString(scanner.Text())
+			_, _ = data.WriteString(scanner.Text())
 		}
 		require.NoError(t, scanner.Err())
 		require.NoError(t, <-done)

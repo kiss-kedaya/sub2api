@@ -129,8 +129,8 @@ func (s *admin2FAResetSMTP) handle(conn net.Conn) {
 				writer.write("250 OK\r\n")
 				continue
 			}
-			data.WriteString(line)
-			data.WriteString("\n")
+			_, _ = data.WriteString(line)
+			_, _ = data.WriteString("\n")
 			continue
 		}
 		upper := strings.ToUpper(line)
@@ -296,7 +296,7 @@ func newAdmin2FAResetFixture(t *testing.T, opts admin2FAResetFixtureOptions) *ad
 	require.NoError(t, refreshCache.AddToUserTokenSet(ctx, user.ID, "hash-a", time.Hour))
 
 	repo := &admin2FAResetRepo{user: user}
-	var cache service.TotpCache = totpCache
+	cache := totpCache
 	if opts.plainCache {
 		cache = plainTotpCache{totpCache}
 	}
@@ -378,14 +378,14 @@ func dumpAuditEntry(entry *service.AuditLog) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(entry.Action)
-	b.WriteString(" ")
-	b.WriteString(entry.RequestBody)
+	_, _ = b.WriteString(entry.Action)
+	_, _ = b.WriteString(" ")
+	_, _ = b.WriteString(entry.RequestBody)
 	for key, value := range entry.Extra {
-		b.WriteString(" ")
-		b.WriteString(key)
-		b.WriteString("=")
-		b.WriteString(fmt.Sprint(value))
+		_, _ = b.WriteString(" ")
+		_, _ = b.WriteString(key)
+		_, _ = b.WriteString("=")
+		_, _ = fmt.Fprint(&b, value)
 	}
 	return b.String()
 }

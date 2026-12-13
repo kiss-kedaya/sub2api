@@ -31,13 +31,22 @@ func aesTestCfg(keyHex string) *config.Config {
 	}
 }
 
+func repoMustType[T any](t testing.TB, v any) T {
+	t.Helper()
+	out, ok := v.(T)
+	require.True(t, ok, "expected %T, got %T", out, v)
+	return out
+}
+
 // aesEncryptor 创建一个持有合法 32 字节密钥的加密器，测试失败时立即终止。
 func aesEncryptor(t *testing.T) *AESEncryptor {
 	t.Helper()
 	enc, err := NewAESEncryptor(aesTestCfg(aesHexKey(32, 0x42)))
 	require.NoError(t, err)
 	require.NotNil(t, enc)
-	return enc.(*AESEncryptor)
+	concrete, ok := enc.(*AESEncryptor)
+	require.True(t, ok)
+	return concrete
 }
 
 // ── NewAESEncryptor ──────────────────────────────────────────────────────────

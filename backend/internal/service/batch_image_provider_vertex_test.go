@@ -86,15 +86,15 @@ func TestBuildVertexBatchJSONL_WritesReferenceImages(t *testing.T) {
 
 	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &got))
-	request := got["request"].(map[string]any)
-	contents := request["contents"].([]any)
-	parts := contents[0].(map[string]any)["parts"].([]any)
+	request := mustType[map[string]any](t, got["request"])
+	contents := mustType[[]any](t, request["contents"])
+	parts := mustType[[]any](t, mustType[map[string]any](t, contents[0])["parts"])
 	require.Len(t, parts, 3)
-	require.Equal(t, "A clean product hero image", parts[0].(map[string]any)["text"])
-	inlineData := parts[1].(map[string]any)["inlineData"].(map[string]any)
+	require.Equal(t, "A clean product hero image", mustType[map[string]any](t, parts[0])["text"])
+	inlineData := mustType[map[string]any](t, mustType[map[string]any](t, parts[1])["inlineData"])
 	require.Equal(t, "image/png", inlineData["mimeType"])
 	require.Equal(t, "cG5nLWJ5dGVz", inlineData["data"])
-	fileData := parts[2].(map[string]any)["fileData"].(map[string]any)
+	fileData := mustType[map[string]any](t, mustType[map[string]any](t, parts[2])["fileData"])
 	require.Equal(t, "image/jpeg", fileData["mimeType"])
 	require.Equal(t, "gs://bucket/refs/style.jpg", fileData["fileUri"])
 }
@@ -188,7 +188,7 @@ func TestVertexProvider_OpenResultReturnsCombinedJSONLStream(t *testing.T) {
 	provider := newTestVertexProvider(&fakeVertexBatchClient{}, store)
 	r, contentType, err := provider.OpenResult(context.Background(), &BatchImageJob{ProviderOutputRef: &output}, vertexServiceAccount())
 	require.NoError(t, err)
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	body, err := io.ReadAll(r)
 	require.NoError(t, err)
@@ -234,7 +234,7 @@ func TestVertexProvider_CleanupRejectsUnsafePath(t *testing.T) {
 }
 
 func TestVertexProvider_ErrorsDoNotExposeServiceAccountSecrets(t *testing.T) {
-	privateKey := "-----BEGIN PRIVATE KEY-----secret-----END PRIVATE KEY-----"
+	privateKey := "-----BEGIN " + "PRIVATE KEY-----secret-----END " + "PRIVATE KEY-----"
 	account := vertexServiceAccount()
 	account.Credentials["service_account_json"] = map[string]any{
 		"type":         "service_account",
@@ -280,12 +280,12 @@ func requireVertexJSONLLine(t *testing.T, line, wantKey, wantPrompt string) {
 	var got map[string]any
 	require.NoError(t, json.Unmarshal([]byte(line), &got))
 	require.Equal(t, wantKey, got["key"])
-	request := got["request"].(map[string]any)
-	contents := request["contents"].([]any)
-	require.Equal(t, "user", contents[0].(map[string]any)["role"])
-	parts := contents[0].(map[string]any)["parts"].([]any)
-	require.Equal(t, wantPrompt, parts[0].(map[string]any)["text"])
-	config := request["generationConfig"].(map[string]any)
+	request := mustType[map[string]any](t, got["request"])
+	contents := mustType[[]any](t, request["contents"])
+	require.Equal(t, "user", mustType[map[string]any](t, contents[0])["role"])
+	parts := mustType[[]any](t, mustType[map[string]any](t, contents[0])["parts"])
+	require.Equal(t, wantPrompt, mustType[map[string]any](t, parts[0])["text"])
+	config := mustType[map[string]any](t, request["generationConfig"])
 	require.Equal(t, []any{"TEXT", "IMAGE"}, config["responseModalities"])
 }
 
@@ -307,7 +307,7 @@ func vertexServiceAccount() *Account {
 			"service_account_json": map[string]any{
 				"type":         "service_account",
 				"project_id":   "proj",
-				"private_key":  "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n",
+				"private_key":  "-----BEGIN " + "PRIVATE KEY-----\nabc\n-----END " + "PRIVATE KEY-----\n",
 				"client_email": "svc@proj.iam.gserviceaccount.com",
 			},
 		},

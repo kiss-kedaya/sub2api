@@ -90,9 +90,10 @@ func TestDeepSeekHostedSearchExplicitStreamFailureBilling(t *testing.T) {
 				if index == 1 {
 					terminal := strings.Index(response, "event: response.completed\n")
 					response = response[:terminal]
-					if failure == "response.failed" {
+					switch failure {
+					case "response.failed":
 						response += "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_synthetic_failure\",\"status\":\"failed\",\"output\":[],\"usage\":{\"input_tokens\":20,\"output_tokens\":3},\"error\":{\"code\":\"server_error\",\"message\":\"synthetic failure\"}}}\n\n"
-					} else if failure == "error" {
+					case "error":
 						response += "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"server_error\",\"message\":\"synthetic failure\"}}\n\n"
 					}
 				}

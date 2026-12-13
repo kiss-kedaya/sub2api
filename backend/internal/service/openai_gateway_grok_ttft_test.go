@@ -27,7 +27,7 @@ func delayedGrokSSEResponse(t *testing.T, first, terminal string) (*http.Respons
 	var releaseOnce sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		flusher := w.(http.Flusher)
+		flusher := mustType[http.Flusher](t, w)
 		_, _ = fmt.Fprint(w, first)
 		flusher.Flush()
 		close(firstFlushed)

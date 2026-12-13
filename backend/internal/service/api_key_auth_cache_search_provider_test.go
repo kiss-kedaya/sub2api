@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9" //nolint:depguard // Return redis.Nil from authCacheStub to match production Redis cache miss semantics.
 	"github.com/stretchr/testify/require"
 )
 

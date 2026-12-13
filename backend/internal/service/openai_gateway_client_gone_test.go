@@ -110,7 +110,9 @@ func TestOpenAIForward_ClientLeavesWhileReadingErrorBodyIsNotBilled(t *testing.T
 	_, done := startHeaderCancelForward(t, ctx, false, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(http.StatusServiceUnavailable)
-		w.(http.Flusher).Flush()
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 		close(arrived)
 		<-r.Context().Done()
 	})
@@ -133,7 +135,9 @@ func TestOpenAIForward_ClientLeavesWhileReadingSyncBodyIsBilledForInput(t *testi
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"id":"resp_partial","status":"in_progress",`)
-		w.(http.Flusher).Flush()
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 		close(arrived)
 		<-r.Context().Done()
 	})

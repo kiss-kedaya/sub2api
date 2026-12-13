@@ -123,7 +123,8 @@ func TestRequestTimingDirectStreamOutcomeBypassesOutcomeObserver(t *testing.T) {
 		r := gin.New()
 		r.Use(RequestTiming(rec))
 		r.POST("/v1/responses", func(c *gin.Context) {
-			tw := c.Writer.(*timingWriter)
+			tw, ok := c.Writer.(*timingWriter)
+			require.True(t, ok)
 			require.True(t, tw.EnableDirectStreamOutcome())
 			c.Header("Content-Type", "text/event-stream")
 			_, _ = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
@@ -145,7 +146,8 @@ func TestRequestTimingDirectStreamOutcomeBypassesOutcomeObserver(t *testing.T) {
 				r := gin.New()
 				r.Use(RequestTiming(rec))
 				r.POST("/v1/responses", func(c *gin.Context) {
-					tw := c.Writer.(*timingWriter)
+					tw, ok := c.Writer.(*timingWriter)
+					require.True(t, ok)
 					require.True(t, tw.EnableDirectStreamOutcome())
 					c.Header("Content-Type", "text/event-stream")
 					_, _ = c.Writer.WriteString("data: {\"type\":\"error\"}\n\n")
@@ -165,7 +167,8 @@ func TestRequestTimingDirectStreamOutcomeBypassesOutcomeObserver(t *testing.T) {
 		r := gin.New()
 		r.Use(RequestTiming(rec))
 		r.POST("/v1/responses", func(c *gin.Context) {
-			tw := c.Writer.(*timingWriter)
+			tw, ok := c.Writer.(*timingWriter)
+			require.True(t, ok)
 			require.True(t, tw.EnableDirectStreamOutcome())
 			// Simulate pre-output failover restoring OutcomeObserver before error JSON.
 			tw.DisableDirectStreamOutcome()
@@ -182,7 +185,8 @@ func TestRequestTimingDirectStreamOutcomeBypassesOutcomeObserver(t *testing.T) {
 		r := gin.New()
 		r.Use(RequestTiming())
 		r.POST("/v1/responses", func(c *gin.Context) {
-			tw := c.Writer.(*timingWriter)
+			tw, ok := c.Writer.(*timingWriter)
+			require.True(t, ok)
 			require.False(t, tw.EnableDirectStreamOutcome())
 			var _ service.StreamOutcomeReporter = tw
 		})

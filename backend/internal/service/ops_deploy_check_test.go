@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -103,7 +104,7 @@ func TestComputeDeployCheckMetric(t *testing.T) {
 			strconv.FormatInt(time.Now().Unix(), 10)+"\n")
 		svc := &OpsAlertEvaluatorService{deployStatusPathOverride: path}
 
-		val, ok := svc.computeRuleMetric(nil, &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
+		val, ok := svc.computeRuleMetric(context.Background(), &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
 			nil, time.Time{}, time.Time{}, "", nil)
 		require.True(t, ok)
 		require.InDelta(t, 1, val, 0.0001)
@@ -116,7 +117,7 @@ func TestComputeDeployCheckMetric(t *testing.T) {
 			strconv.FormatInt(time.Now().Unix(), 10)+"\n")
 		svc := &OpsAlertEvaluatorService{deployStatusPathOverride: path}
 
-		val, ok := svc.computeRuleMetric(nil, &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
+		val, ok := svc.computeRuleMetric(context.Background(), &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
 			nil, time.Time{}, time.Time{}, "", nil)
 		require.True(t, ok)
 		require.InDelta(t, 0, val, 0.0001)
@@ -127,7 +128,7 @@ func TestComputeDeployCheckMetric(t *testing.T) {
 		t.Parallel()
 		svc := &OpsAlertEvaluatorService{deployStatusPathOverride: deployStatusPath(t)}
 
-		_, ok := svc.computeRuleMetric(nil, &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
+		_, ok := svc.computeRuleMetric(context.Background(), &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
 			nil, time.Time{}, time.Time{}, "", nil)
 		require.False(t, ok, "no status file means the metric is unavailable, not zero")
 	})
@@ -140,7 +141,7 @@ func TestComputeDeployCheckMetric(t *testing.T) {
 			strconv.FormatInt(stale, 10)+"\n")
 		svc := &OpsAlertEvaluatorService{deployStatusPathOverride: path}
 
-		_, ok := svc.computeRuleMetric(nil, &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
+		_, ok := svc.computeRuleMetric(context.Background(), &OpsAlertRule{MetricType: OpsMetricDeployVersionMismatch},
 			nil, time.Time{}, time.Time{}, "", nil)
 		require.False(t, ok)
 	})
@@ -154,7 +155,7 @@ func TestComputeDeployCheckMetric(t *testing.T) {
 			strconv.FormatInt(old, 10)+"\n")
 		svc := &OpsAlertEvaluatorService{deployStatusPathOverride: path}
 
-		val, ok := svc.computeRuleMetric(nil, &OpsAlertRule{MetricType: OpsMetricDeployCheckAgeSeconds},
+		val, ok := svc.computeRuleMetric(context.Background(), &OpsAlertRule{MetricType: OpsMetricDeployCheckAgeSeconds},
 			nil, time.Time{}, time.Time{}, "", nil)
 		require.True(t, ok)
 		require.Greater(t, val, 3000.0)

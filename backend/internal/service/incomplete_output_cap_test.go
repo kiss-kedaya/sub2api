@@ -357,22 +357,22 @@ func (tr *trackingReadCloser) Close() error {
 
 func buildRunawayAnthropicSSE(chunks int, chunkText string, includeTerminal bool) string {
 	var b strings.Builder
-	b.WriteString("event: message_start\n")
-	b.WriteString(`data: {"type":"message_start","message":{"id":"msg_runaway_1","type":"message","role":"assistant","model":"claude-haiku-4-5-test","content":[],"usage":{"input_tokens":1200,"output_tokens":1}}}` + "\n\n")
-	b.WriteString("event: content_block_start\n")
-	b.WriteString(`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n")
+	_, _ = b.WriteString("event: message_start\n")
+	_, _ = b.WriteString(`data: {"type":"message_start","message":{"id":"msg_runaway_1","type":"message","role":"assistant","model":"claude-haiku-4-5-test","content":[],"usage":{"input_tokens":1200,"output_tokens":1}}}` + "\n\n")
+	_, _ = b.WriteString("event: content_block_start\n")
+	_, _ = b.WriteString(`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}` + "\n\n")
 	deltaLine := fmt.Sprintf(`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":%q}}`, chunkText) + "\n\n"
 	for i := 0; i < chunks; i++ {
-		b.WriteString("event: content_block_delta\n")
-		b.WriteString(deltaLine)
+		_, _ = b.WriteString("event: content_block_delta\n")
+		_, _ = b.WriteString(deltaLine)
 	}
 	if includeTerminal {
-		b.WriteString("event: content_block_stop\n")
-		b.WriteString(`data: {"type":"content_block_stop","index":0}` + "\n\n")
-		b.WriteString("event: message_delta\n")
-		b.WriteString(`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4075}}` + "\n\n")
-		b.WriteString("event: message_stop\n")
-		b.WriteString(`data: {"type":"message_stop"}` + "\n\n")
+		_, _ = b.WriteString("event: content_block_stop\n")
+		_, _ = b.WriteString(`data: {"type":"content_block_stop","index":0}` + "\n\n")
+		_, _ = b.WriteString("event: message_delta\n")
+		_, _ = b.WriteString(`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4075}}` + "\n\n")
+		_, _ = b.WriteString("event: message_stop\n")
+		_, _ = b.WriteString(`data: {"type":"message_stop"}` + "\n\n")
 	}
 	return b.String()
 }
@@ -548,11 +548,11 @@ func TestCodeRabbitRegressions_EarlyMessageDeltaNonNumericAndProvisionalCap(t *t
 		gin.SetMode(gin.TestMode)
 		const model = "claude-haiku-4-5-test"
 		var b strings.Builder
-		b.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_early_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"" + model + "\",\"content\":[],\"usage\":{\"input_tokens\":500,\"output_tokens\":1}}}\n\n")
-		b.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\n")
+		_, _ = b.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_early_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"" + model + "\",\"content\":[],\"usage\":{\"input_tokens\":500,\"output_tokens\":1}}}\n\n")
+		_, _ = b.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\n")
 		deltaLine := fmt.Sprintf("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", strings.Repeat("a", 400))
 		for i := 0; i < 400; i++ {
-			b.WriteString(deltaLine)
+			_, _ = b.WriteString(deltaLine)
 		}
 		sse := b.String()
 		account := &Account{ID: 103, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}

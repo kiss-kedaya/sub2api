@@ -1530,9 +1530,7 @@ func (p *r4ThreadSafeBatchProvider) Cleanup(context.Context, *BatchImageJob, *Ac
 	return nil
 }
 
-type r4ThreadSafeBatchAuthCache struct {
-	mu sync.Mutex
-}
+type r4ThreadSafeBatchAuthCache struct{}
 
 func (c *r4ThreadSafeBatchAuthCache) InvalidateAuthCacheByKey(context.Context, string) {}
 func (c *r4ThreadSafeBatchAuthCache) InvalidateAuthCacheByHash(context.Context, string) {
@@ -1667,7 +1665,7 @@ func TestSubsiteR4_BatchImageBonusOnlyConcurrentRaceAndRelease(t *testing.T) {
 	// Settle first batch -> debits actual cost and releases its bonus hold!
 	batch1 := succeeded[0].ID
 	repo.mu.Lock()
-	job1 := repo.fakeBatchImageRepository.jobs[batch1]
+	job1 := repo.jobs[batch1]
 	job1.Status = BatchImageJobStatusSettling
 	job1.SuccessCount = 1
 	job1.FailCount = 0
