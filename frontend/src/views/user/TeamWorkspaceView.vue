@@ -743,6 +743,7 @@
             <UFormField v-if="isAdminOrOwner" :label="t('teams.usage.memberFilter')" class="min-w-44">
               <Select
                 v-model="usageFilter.user_id"
+                size="sm"
                 :options="usageMemberOptions"
                 searchable
                 @change="() => { usagePage = 1; loadUsageLogs() }"
@@ -760,7 +761,6 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                size="sm"
                 :label="t('common.search')"
                 @click="() => { usagePage = 1; loadUsageTab() }"
               />

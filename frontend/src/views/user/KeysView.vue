@@ -2,40 +2,8 @@
   <AppLayout>
     <TablePageLayout class="signal-keys">
       <template #filters>
-        <div class="flex flex-col gap-3">
+        <div class="flex flex-col gap-2.5">
           <TwoFactorSuggestionBanner storage-key="keys" />
-          <div
-            v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
-            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-default px-3.5 py-2.5"
-            data-test="keys-team-scope-strip"
-          >
-            <div class="flex flex-wrap items-center gap-2">
-              <UIcon name="i-lucide-layers" class="size-4 shrink-0 text-muted" aria-hidden="true" />
-              <span class="text-xs font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
-              <div class="min-w-44 w-auto sm:w-56">
-                <Select
-                  v-model="keyScopeTeamId"
-                  :options="keyScopeOptions"
-                  data-test="keys-team-scope-select"
-                  @change="onKeyScopeChange"
-                />
-              </div>
-              <span v-if="keyScopeTeamId !== null" class="text-xs text-muted">
-                {{ t('teams.adapters.teamKeysReadOnlyHint') }}
-              </span>
-            </div>
-            <UButton
-              v-if="keyScopeTeamId !== null"
-              :to="`/teams/${keyScopeTeamId}?tab=keys`"
-              size="xs"
-              color="primary"
-              variant="soft"
-              trailing-icon="i-lucide-arrow-up-right"
-              data-test="keys-open-team-workspace"
-            >
-              {{ t('teams.adapters.openTeamKeys') }}
-            </UButton>
-          </div>
           <!-- 一键处理：直接把待整改的 Key 收拢成一屏，逐把轮换或加白名单 -->
           <div
             v-if="showRotationOnly && !isTeamScope"
@@ -56,25 +24,62 @@
               {{ t('keys.rotationShowAll') }}
             </UButton>
           </div>
-          <div class="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
+          <div class="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap sm:items-center">
+            <div
+              v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
+              class="col-span-2 min-w-0 sm:w-44"
+              data-test="keys-team-scope-strip"
+            >
+              <Select
+                v-model="keyScopeTeamId"
+                :options="keyScopeOptions"
+                :aria-label="t('teams.adapters.scopeLabel')"
+                data-test="keys-team-scope-select"
+                @change="onKeyScopeChange"
+              />
+            </div>
             <SearchInput
               v-model="filterSearch"
+              control-size="lg"
               :placeholder="t('keys.searchPlaceholder')"
-              class="col-span-2 w-full sm:w-64"
+              class="col-span-2 w-full sm:w-56"
               @search="onFilterChange"
             />
             <Select
               :model-value="filterGroupId"
-              class="w-full sm:w-40"
+              class="w-full sm:w-36"
               :options="groupFilterOptions"
               @update:model-value="onGroupFilterChange"
             />
             <Select
               :model-value="filterStatus"
-              class="w-full sm:w-40"
+              class="w-full sm:w-36"
               :options="statusFilterOptions"
               @update:model-value="onStatusFilterChange"
             />
+            <div
+              v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && keyScopeTeamId !== null"
+              class="col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end"
+            >
+              <span
+                class="inline-flex h-10 min-w-0 max-w-full items-center gap-1.5 rounded-xl bg-elevated/70 px-2.5 text-xs text-muted ring-1 ring-inset ring-default sm:max-w-48 2xl:max-w-xs"
+                :title="t('teams.adapters.teamKeysReadOnlyHint')"
+              >
+                <UIcon name="i-lucide-eye" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
+                <span class="truncate">{{ t('teams.adapters.teamKeysReadOnlyHint') }}</span>
+              </span>
+              <UButton
+                :to="`/teams/${keyScopeTeamId}?tab=keys`"
+                size="sm"
+                color="primary"
+                variant="soft"
+                trailing-icon="i-lucide-arrow-up-right"
+                class="h-10 shrink-0 rounded-xl px-3"
+                data-test="keys-open-team-workspace"
+              >
+                {{ t('teams.adapters.openTeamKeys') }}
+              </UButton>
+            </div>
           </div>
           <EndpointPopover
             class="signal-key-endpoints"

@@ -18,10 +18,10 @@
               :aria-label="t('admin.audit.filters.q')"
               @keyup.enter="search"
             />
-            <div class="w-32">
+            <div class="w-36">
               <Select v-model="filters.success" :options="resultOptions" :aria-label="t('admin.audit.filters.result')" @change="search" />
             </div>
-            <div class="w-36">
+            <div class="w-40">
               <Select :model-value="timeRange" :options="timeRangeOptions" :aria-label="t('admin.dashboard.timeRange')" @update:model-value="handleTimeRangeChange" />
             </div>
             <UPopover :content="{ align: 'start' }">

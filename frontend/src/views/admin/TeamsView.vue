@@ -6,11 +6,6 @@
           :title="t('admin.teams.title')"
           :description="t('admin.teams.description')"
         >
-          <template #meta>
-            <UBadge color="neutral" variant="soft" size="sm">
-              {{ t('admin.teams.totalMeta', { total }) }}
-            </UBadge>
-          </template>
           <template #actions>
             <UButton
               color="neutral"
@@ -35,7 +30,7 @@
                 @search="handleSearch"
               />
             </div>
-            <div class="w-full sm:w-44">
+            <div class="w-full sm:w-40">
               <Select
                 v-model="filters.status"
                 :options="statusOptions"
@@ -43,15 +38,21 @@
                 @update:model-value="handleFilterChange"
               />
             </div>
-            <div class="flex items-center gap-2 rounded-xl border border-[var(--console-border)] bg-[var(--console-surface)] px-3 py-2">
+            <label class="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-default bg-default px-2.5 text-xs font-medium text-default transition-colors hover:bg-elevated/60 max-sm:h-10 max-sm:rounded-xl max-sm:px-3">
               <USwitch
                 v-model="filters.includeDeleted"
+                size="sm"
                 @update:model-value="handleFilterChange"
               />
-              <span class="text-xs font-medium text-[var(--console-ink)]">
+              <span class="whitespace-nowrap">
                 {{ t('admin.teams.filters.includeDeleted') }}
               </span>
-            </div>
+            </label>
+          </template>
+          <template #right>
+            <UBadge color="neutral" variant="subtle" size="sm" class="tabular-nums">
+              {{ t('admin.teams.totalMeta', { total }) }}
+            </UBadge>
           </template>
         </PageToolbar>
 

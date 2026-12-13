@@ -32,7 +32,7 @@
             data-form-type="other"
             icon="i-lucide-search"
             :placeholder="t('admin.groups.searchGroups')"
-            class="w-96 max-w-full sm:w-72"
+            class="w-full sm:w-52 xl:w-60"
             @input="handleSearch"
           />
           <UButton
@@ -57,14 +57,14 @@
               v-model="filters.platform"
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
-              class="md:w-40"
+              class="md:w-32 lg:w-36"
               @change="loadGroups"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
-              class="md:w-36"
+              class="md:w-28 lg:w-32"
               @change="loadGroups"
             />
             <Select
@@ -72,7 +72,7 @@
               v-model="filters.is_exclusive"
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
-              class="md:w-36"
+              class="md:w-28 lg:w-32"
               @change="loadGroups"
             />
             <Select
@@ -81,7 +81,7 @@
               :options="redactUpstreamErrorsFilterOptions"
               :placeholder="t('admin.groups.redactUpstreamErrors.filterAll')"
               data-testid="groups-filter-redact-upstream-errors"
-              class="md:w-40"
+              class="md:w-36 lg:w-40"
               @change="handleFilterChange"
             />
           </div>
