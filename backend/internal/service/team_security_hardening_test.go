@@ -141,7 +141,7 @@ func TestTeamService_InflightBlocksWalletDissolveTransferAndRetiresLiveBalance(t
 	require.Contains(t, cacheStub.retiredTeamIDs, team2.ID)
 }
 
-func TestTeamService_CreateInvitation_StrictEmailValidationAndUIDClearsEmail(t *testing.T) {
+func TestTeamService_CreateInvitation_StrictEmailValidationAndNoUIDPath(t *testing.T) {
 	repo := newMemTeamRepo()
 	repo.users[1] = &TeamUserRecord{ID: 1, Email: "owner@example.com", Username: "owner", Status: StatusActive}
 	repo.users[2] = &TeamUserRecord{ID: 2, Email: "secret-user2@example.com", Username: "u2", Status: StatusActive}
@@ -152,6 +152,8 @@ func TestTeamService_CreateInvitation_StrictEmailValidationAndUIDClearsEmail(t *
 	require.NoError(t, err)
 
 	badEmails := []string{
+		"",
+		"   ",
 		"not-an-email",
 		"user@localhost",
 		"user@bad..domain.com",
@@ -169,26 +171,33 @@ func TestTeamService_CreateInvitation_StrictEmailValidationAndUIDClearsEmail(t *
 		require.Contains(t, err.Error(), "TEAM_INVALID_INPUT")
 	}
 
-	// Non-positive invitee_user_id rejected
-	zero := int64(0)
-	_, err = svc.CreateInvitation(ctx, team.ID, 1, CreateTeamInvitationRequest{
-		InviteType:    TeamInviteTypeDirect,
-		InviteeUserID: &zero,
-		Role:          TeamRoleMember,
-	})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "TEAM_INVALID_INPUT")
-
-	// Direct UID invite clears InviteeEmail so email is never stored or echoed back
-	uid := int64(2)
+	// Direct invite with valid email stores email and leaves InviteeUserID nil (no global UID lookup)
 	created, err := svc.CreateInvitation(ctx, team.ID, 1, CreateTeamInvitationRequest{
-		InviteType:    TeamInviteTypeDirect,
-		InviteeUserID: &uid,
-		InviteeEmail:  "spoofed@example.com",
-		Role:          TeamRoleMember,
+		InviteType:   TeamInviteTypeDirect,
+		InviteeEmail: "secret-user2@example.com",
+		Role:         TeamRoleMember,
 	})
 	require.NoError(t, err)
-	require.Empty(t, created.Invitation.InviteeEmail)
+	require.Equal(t, "secret-user2@example.com", created.Invitation.InviteeEmail)
+	require.Nil(t, created.Invitation.InviteeUserID)
+
+	// Inviting an already-member email of this team is rejected
+	_, err = svc.CreateInvitation(ctx, team.ID, 1, CreateTeamInvitationRequest{
+		InviteType:   TeamInviteTypeDirect,
+		InviteeEmail: "owner@example.com",
+		Role:         TeamRoleMember,
+	})
+	require.ErrorIs(t, err, ErrTeamAlreadyMember)
+
+	// Link invitation clears any stray invitee_email and leaves InviteeUserID nil
+	linkInv, err := svc.CreateInvitation(ctx, team.ID, 1, CreateTeamInvitationRequest{
+		InviteType:   TeamInviteTypeLink,
+		InviteeEmail: "ignored@example.com",
+		Role:         TeamRoleMember,
+	})
+	require.NoError(t, err)
+	require.Empty(t, linkInv.Invitation.InviteeEmail)
+	require.Nil(t, linkInv.Invitation.InviteeUserID)
 }
 
 type failingUpdateTeamAPIKeyRepo struct {

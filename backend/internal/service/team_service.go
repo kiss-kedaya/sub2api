@@ -247,7 +247,6 @@ type UpdateTeamMemberRequest struct {
 type CreateTeamInvitationRequest struct {
 	InviteType     string `json:"invite_type"`
 	InviteeEmail   string `json:"invitee_email"`
-	InviteeUserID  *int64 `json:"invitee_user_id"`
 	Role           string `json:"role"`
 	MaxUses        *int   `json:"max_uses"`
 	ExpiresInHours *int   `json:"expires_in_hours"`
@@ -904,7 +903,7 @@ func (s *TeamService) CreateInvitation(
 	}
 	inviteType := strings.ToLower(strings.TrimSpace(req.InviteType))
 	if inviteType == "" {
-		if req.InviteeUserID != nil || strings.TrimSpace(req.InviteeEmail) != "" {
+		if strings.TrimSpace(req.InviteeEmail) != "" {
 			inviteType = TeamInviteTypeDirect
 		} else {
 			inviteType = TeamInviteTypeLink
@@ -922,34 +921,18 @@ func (s *TeamService) CreateInvitation(
 		return nil, teamInvalidInput("invitation role must be admin or member")
 	}
 
-	var inviteeUserID *int64
-	if req.InviteeUserID != nil {
-		if *req.InviteeUserID <= 0 {
-			return nil, teamInvalidInput("invitee_user_id must be positive")
-		}
-		v := *req.InviteeUserID
-		inviteeUserID = &v
-	}
 	inviteeEmail := ""
-	if inviteType == TeamInviteTypeDirect && inviteeUserID == nil {
+	maxUses := 1
+	if inviteType == TeamInviteTypeDirect {
 		validatedEmail, emailErr := validateTeamInviteeEmail(req.InviteeEmail)
 		if emailErr != nil {
 			return nil, emailErr
 		}
+		if validatedEmail == "" {
+			return nil, teamInvalidInput("direct invitation requires invitee_email")
+		}
 		inviteeEmail = validatedEmail
-	}
-
-	maxUses := 1
-	if inviteType == TeamInviteTypeDirect {
-		if inviteeUserID == nil && inviteeEmail == "" {
-			return nil, teamInvalidInput("direct invitation requires invitee_email or invitee_user_id")
-		}
-		if inviteeUserID != nil && *inviteeUserID == inviterUserID {
-			return nil, ErrTeamAlreadyMember
-		}
 	} else {
-		inviteeEmail = ""
-		inviteeUserID = nil
 		if req.MaxUses != nil {
 			if *req.MaxUses < 1 || *req.MaxUses > TeamMaxInviteUses {
 				return nil, teamInvalidInput("max_uses must be between 1 and 1000")
@@ -982,7 +965,6 @@ func (s *TeamService) CreateInvitation(
 		InviterUserID: inviterUserID,
 		InviteType:    inviteType,
 		InviteeEmail:  inviteeEmail,
-		InviteeUserID: inviteeUserID,
 		Role:          role,
 		TokenHash:     tokenHash,
 		TokenPrefix:   tokenPrefix,
