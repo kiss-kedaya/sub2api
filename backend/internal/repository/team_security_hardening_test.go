@@ -495,109 +495,79 @@ func TestTeamRepo_CreateAndRevokeInvitation_RBACAntiEnumAndPendingCap(t *testing
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("direct_uid_never_echoes_email_and_uniform_error_on_missing_inactive_cross_subsite", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			setup  func(mock sqlmock.Sqlmock)
-			uid    int64
-			wantOK bool
-		}{
-			{
-				name: "missing_user",
-				uid:  999,
-				setup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`)).
-						WithArgs(int64(999)).
-						WillReturnError(sql.ErrNoRows)
-					mock.ExpectRollback()
-				},
-			},
-			{
-				name: "disabled_user",
-				uid:  888,
-				setup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`)).
-						WithArgs(int64(888)).
-						WillReturnRows(sqlmock.NewRows([]string{"status", "subsite_id"}).AddRow(service.StatusDisabled, nil))
-					mock.ExpectRollback()
-				},
-			},
-			{
-				name: "cross_subsite_user",
-				uid:  777,
-				setup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`)).
-						WithArgs(int64(777)).
-						WillReturnRows(sqlmock.NewRows([]string{"status", "subsite_id"}).AddRow(service.StatusActive, int64(9)))
-					mock.ExpectRollback()
-				},
-			},
-			{
-				name:   "active_same_subsite_does_not_echo_email",
-				uid:    33,
-				wantOK: true,
-				setup: func(mock sqlmock.Sqlmock) {
-					mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`)).
-						WithArgs(int64(33)).
-						WillReturnRows(sqlmock.NewRows([]string{"status", "subsite_id"}).AddRow(service.StatusActive, nil))
-					mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL`)).
-						WithArgs(int64(5), int64(33)).
-						WillReturnError(sql.ErrNoRows)
-					mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO team_invitations`)).
-						WithArgs(int64(5), int64(10), sql.NullInt64{Int64: 33, Valid: true}, "", service.TeamInviteTypeDirect, service.TeamRoleMember, "hash", "tinv_123", 1, service.TeamInviteStatusPending, exp).
-						WillReturnRows(sqlmock.NewRows([]string{
-							"id", "team_id", "inviter_user_id", "invitee_user_id", "invitee_email",
-							"invite_type", "role", "token_prefix", "max_uses", "used_count", "status", "expires_at", "created_at", "updated_at",
-						}).AddRow(int64(101), int64(5), int64(10), int64(33), "", service.TeamInviteTypeDirect, service.TeamRoleMember, "tinv_123", 1, 0, service.TeamInviteStatusPending, exp, now, now))
-					mock.ExpectCommit()
-				},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				db, mock, err := sqlmock.New()
-				require.NoError(t, err)
-				defer func() { _ = db.Close() }()
-				repo := NewTeamRepository(db)
+	t.Run("direct_invite_without_email_rejected", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewTeamRepository(db)
 
-				mock.ExpectBegin()
-				mock.ExpectQuery(regexp.QuoteMeta(`SELECT `)).
-					WithArgs(int64(5)).
-					WillReturnRows(sqlmock.NewRows(teamRowColumns()).AddRow(
-						int64(5), "T", "", int64(10), nil, service.TeamStatusActive,
-						0.0, 0.0, 20, 50, true, nil, 0.0, nil, nil, 0.0, nil, now, now, nil,
-					))
-				mock.ExpectQuery(regexp.QuoteMeta(`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
-					WithArgs(int64(5), int64(10)).
-					WillReturnRows(sqlmock.NewRows([]string{"role", "status"}).AddRow(service.TeamRoleOwner, service.TeamMemberStatusActive))
-				mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*)`)).
-					WithArgs(int64(5), service.TeamInviteStatusPending).
-					WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-				tc.setup(mock)
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT `)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows(teamRowColumns()).AddRow(
+				int64(5), "T", "", int64(10), nil, service.TeamStatusActive,
+				0.0, 0.0, 20, 50, true, nil, 0.0, nil, nil, 0.0, nil, now, now, nil,
+			))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(5), int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"role", "status"}).AddRow(service.TeamRoleOwner, service.TeamMemberStatusActive))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*)`)).
+			WithArgs(int64(5), service.TeamInviteStatusPending).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectRollback()
 
-				uid := tc.uid
-				inv, err := repo.CreateInvitationAtomic(ctx, service.TeamCreateInvitationInput{
-					TeamID:        5,
-					InviterUserID: 10,
-					InviteType:    service.TeamInviteTypeDirect,
-					InviteeUserID: &uid,
-					InviteeEmail:  "spoofed@example.com",
-					Role:          service.TeamRoleMember,
-					TokenHash:     "hash",
-					TokenPrefix:   "tinv_123",
-					MaxUses:       1,
-					ExpiresAt:     exp,
-				})
-				if tc.wantOK {
-					require.NoError(t, err)
-					require.Empty(t, inv.InviteeEmail)
-					require.NotNil(t, inv.InviteeUserID)
-					require.Equal(t, tc.uid, *inv.InviteeUserID)
-				} else {
-					require.ErrorIs(t, err, service.ErrTeamInviteeUnavailable)
-				}
-				require.NoError(t, mock.ExpectationsWereMet())
-			})
-		}
+		_, err = repo.CreateInvitationAtomic(ctx, service.TeamCreateInvitationInput{
+			TeamID:        5,
+			InviterUserID: 10,
+			InviteType:    service.TeamInviteTypeDirect,
+			InviteeEmail:  "   ",
+			Role:          service.TeamRoleMember,
+			TokenHash:     "hash",
+			TokenPrefix:   "tinv_123",
+			MaxUses:       1,
+			ExpiresAt:     exp,
+		})
+		require.ErrorIs(t, err, service.ErrTeamInvalidInput)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("direct_email_existing_team_member_rejected", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewTeamRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT `)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows(teamRowColumns()).AddRow(
+				int64(5), "T", "", int64(10), nil, service.TeamStatusActive,
+				0.0, 0.0, 20, 50, true, nil, 0.0, nil, nil, 0.0, nil, now, now, nil,
+			))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(5), int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"role", "status"}).AddRow(service.TeamRoleOwner, service.TeamMemberStatusActive))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*)`)).
+			WithArgs(int64(5), service.TeamInviteStatusPending).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectQuery(`(?s)SELECT tm\.id.*FROM team_members tm.*INNER JOIN users u ON u\.id = tm\.user_id.*WHERE tm\.team_id = \$1.*LOWER\(u\.email\) = LOWER\(\$2\)`).
+			WithArgs(int64(5), "member@example.com").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
+		mock.ExpectRollback()
+
+		_, err = repo.CreateInvitationAtomic(ctx, service.TeamCreateInvitationInput{
+			TeamID:        5,
+			InviterUserID: 10,
+			InviteType:    service.TeamInviteTypeDirect,
+			InviteeEmail:  "member@example.com",
+			Role:          service.TeamRoleMember,
+			TokenHash:     "hash",
+			TokenPrefix:   "tinv_123",
+			MaxUses:       1,
+			ExpiresAt:     exp,
+		})
+		require.ErrorIs(t, err, service.ErrTeamAlreadyMember)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("direct_email_only_checks_this_team_and_leaves_invitee_uid_null", func(t *testing.T) {

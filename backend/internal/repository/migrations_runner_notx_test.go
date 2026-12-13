@@ -647,6 +647,149 @@ func TestMigration386DropUsageLogsRequestIDTrgmIndexesThroughRunner(t *testing.T
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestMigrations470To472PassRunnerValidation(t *testing.T) {
+	cases := []struct {
+		file string
+		stmt string
+	}{
+		{
+			file: "470_drop_conn_traces_client_request_idx_notx.sql",
+			stmt: "DROP INDEX CONCURRENTLY IF EXISTS request_connection_traces_client_request_idx",
+		},
+		{
+			file: cmv2HistRollupUserBucketSlimIndexMigration,
+			stmt: "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cmv2_hist_rollup_user_bucket_slim " +
+				"ON channel_monitor_v2_latency_histograms_rollup (bucket_seconds, user_id, bucket_start) " +
+				"WHERE user_id > 0",
+		},
+		{
+			file: "472_drop_cmv2_hist_rollup_user_bucket_wide_index_notx.sql",
+			stmt: "DROP INDEX CONCURRENTLY IF EXISTS idx_cmv2_hist_rollup_user_bucket",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.file, func(t *testing.T) {
+			raw, err := migrations.FS.ReadFile(tc.file)
+			require.NoError(t, err)
+			nonTx, err := validateMigrationExecutionMode(tc.file, string(raw))
+			require.NoError(t, err)
+			require.True(t, nonTx)
+
+			statements := splitSQLStatements(string(raw))
+			require.Len(t, statements, 1)
+			normalized := strings.Join(strings.Fields(stripSQLLineComment(statements[0])), " ")
+			require.Equal(t, tc.stmt, normalized)
+		})
+	}
+}
+
+func TestApplyMigrationsFS_NonTransactionalMigrations470To472AndInvalidSlimIndexRepair(t *testing.T) {
+	const (
+		mig470 = "470_drop_conn_traces_client_request_idx_notx.sql"
+		mig471 = cmv2HistRollupUserBucketSlimIndexMigration
+		mig472 = "472_drop_cmv2_hist_rollup_user_bucket_wide_index_notx.sql"
+	)
+
+	content470, err := migrations.FS.ReadFile(mig470)
+	require.NoError(t, err)
+	content471, err := migrations.FS.ReadFile(mig471)
+	require.NoError(t, err)
+	content472, err := migrations.FS.ReadFile(mig472)
+	require.NoError(t, err)
+
+	stmt470 := strings.TrimSpace(splitSQLStatements(string(content470))[0])
+	stmt471 := strings.TrimSpace(splitSQLStatements(string(content471))[0])
+	stmt472 := strings.TrimSpace(splitSQLStatements(string(content472))[0])
+
+	for _, tc := range []struct {
+		name       string
+		invalid471 bool
+		dropErr    bool
+	}{
+		{name: "healthy_sequence_470_471_472"},
+		{name: "invalid_471_slim_index_dropped_before_retry_then_472", invalid471: true},
+		{name: "invalid_471_cleanup_failure_prevents_472_wide_drop", invalid471: true, dropErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			db.SetMaxOpenConns(1)
+
+			failure := errors.New("drop invalid slim index failed")
+			prepareMigrationsBootstrapExpectations(mock)
+
+			// 470
+			mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
+				WithArgs(mig470).
+				WillReturnError(sql.ErrNoRows)
+			expectNonTransactionalTimeoutsDisabled(mock)
+			mock.ExpectExec(regexp.QuoteMeta(stmt470)).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			expectNonTransactionalTimeoutsReset(mock)
+			mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
+				WithArgs(mig470, migrationChecksum(string(content470))).
+				WillReturnResult(sqlmock.NewResult(1, 1))
+
+			// 471 (with invalid-index guard)
+			mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
+				WithArgs(mig471).
+				WillReturnError(sql.ErrNoRows)
+			expectNonTransactionalTimeoutsDisabled(mock)
+			mock.ExpectQuery("SELECT EXISTS \\(").
+				WithArgs(cmv2HistRollupUserBucketSlimIndex).
+				WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.invalid471))
+			if tc.invalid471 {
+				dropExpect := mock.ExpectExec("DROP INDEX CONCURRENTLY IF EXISTS " + cmv2HistRollupUserBucketSlimIndex)
+				if tc.dropErr {
+					dropExpect.WillReturnError(failure)
+				} else {
+					dropExpect.WillReturnResult(sqlmock.NewResult(0, 0))
+				}
+			}
+			if !tc.dropErr {
+				mock.ExpectExec(regexp.QuoteMeta(stmt471)).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+			expectNonTransactionalTimeoutsReset(mock)
+			if !tc.dropErr {
+				mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
+					WithArgs(mig471, migrationChecksum(string(content471))).
+					WillReturnResult(sqlmock.NewResult(1, 1))
+
+				// 472 runs ONLY after 471 succeeds
+				mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
+					WithArgs(mig472).
+					WillReturnError(sql.ErrNoRows)
+				expectNonTransactionalTimeoutsDisabled(mock)
+				mock.ExpectExec(regexp.QuoteMeta(stmt472)).
+					WillReturnResult(sqlmock.NewResult(0, 0))
+				expectNonTransactionalTimeoutsReset(mock)
+				mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
+					WithArgs(mig472, migrationChecksum(string(content472))).
+					WillReturnResult(sqlmock.NewResult(1, 1))
+			}
+
+			mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+				WithArgs(migrationsAdvisoryLockID).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+
+			err = applyMigrationsFS(context.Background(), db, fstest.MapFS{
+				mig470: &fstest.MapFile{Data: content470},
+				mig471: &fstest.MapFile{Data: content471},
+				mig472: &fstest.MapFile{Data: content472},
+			})
+			if tc.dropErr {
+				require.ErrorIs(t, err, failure)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func expectNonTransactionalTimeoutsDisabled(mock sqlmock.Sqlmock) {
 	mock.ExpectExec("SET statement_timeout = 0").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("SET lock_timeout = 0").WillReturnResult(sqlmock.NewResult(0, 0))

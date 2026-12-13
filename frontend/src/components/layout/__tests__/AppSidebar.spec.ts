@@ -1099,4 +1099,46 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(withoutTeams.find('[data-value="#section-tools"]').exists()).toBe(false)
     withoutTeams.unmount()
   })
+
+  it('omits top-left console logo images in expanded and collapsed states while keeping home link and site title', async () => {
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSubsiteUser = false
+    sidebarAuthState.user = { id: 900201, role: 'user', email: 'u@example.test', username: 'u' }
+    sidebarAppState.sidebarCollapsed = false
+    sidebarAppState.subsiteId = 0
+    sidebarAppState.siteName = 'Acme Console'
+    sidebarAppState.siteLogo = 'https://cdn.example.test/logo.png'
+    const { wrapper: expanded } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(expanded.find('.sidebar-logo').exists()).toBe(false)
+    expect(expanded.find('.sidebar-brand img').exists()).toBe(false)
+    const expandedHome = expanded.get('.sidebar-brand-link')
+    expect(expandedHome.attributes('href')).toBe('/dashboard')
+    expect(expanded.get('.sidebar-brand-title').text()).toBe('Acme Console')
+    expect(expanded.find('[data-testid="sidebar-version-badge"]').exists()).toBe(true)
+    expanded.unmount()
+
+    sidebarAppState.sidebarCollapsed = true
+    const { wrapper: collapsed } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(collapsed.find('.sidebar-logo').exists()).toBe(false)
+    expect(collapsed.find('.sidebar-brand img').exists()).toBe(false)
+    expect(collapsed.find('.sidebar-brand-title').exists()).toBe(false)
+    const collapsedHome = collapsed.get('.sidebar-brand-home-link')
+    expect(collapsedHome.classes()).toContain('sidebar-brand-link')
+    expect(collapsedHome.attributes('href')).toBe('/dashboard')
+    expect(collapsedHome.attributes('aria-label')).toBe('Acme Console')
+    collapsed.unmount()
+
+    // Admin collapsed rail also omits logo and points to /admin/dashboard
+    sidebarAuthState.isAdmin = true
+    sidebarAuthState.user = { id: 1, role: 'admin', email: 'admin@example.test', username: 'admin' }
+    const { wrapper: adminCollapsed } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+    expect(adminCollapsed.find('.sidebar-logo').exists()).toBe(false)
+    expect(adminCollapsed.find('.sidebar-brand img').exists()).toBe(false)
+    expect(adminCollapsed.get('.sidebar-brand-home-link').attributes('href')).toBe('/admin/dashboard')
+    adminCollapsed.unmount()
+  })
 })

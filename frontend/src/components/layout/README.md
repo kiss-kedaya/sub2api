@@ -28,7 +28,7 @@ The console frame is the Nuxt UI dashboard (Vue mode), laid out like the officia
 collapsed / open state is `appStore.sidebarCollapsed` / `appStore.mobileOpen` (persisted by
 `UDashboardGroup` under the `sub2api-console` storage key).
 
-- Header: logo, site name and `VersionBadge` (where the template has TeamsMenu).
+- Header: site name and `VersionBadge` (no top-left console logo).
 - `UDashboardSearchButton` (opens the palette; Ctrl/Cmd+K works anywhere).
 - Vertical `UNavigationMenu` built from the nav declarations in the file (items, groups,
   tier headers, feature flags, simple mode, admin / observer / user roles, custom menu items

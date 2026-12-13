@@ -31,11 +31,14 @@ func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
 	ctx := context.Background()
 	repo := newMockSettingRepo()
 	var factoryCalls int
-	svc := newTestBackupService(repo, &mockDumper{}, newMockObjectStore())
-	svc.storeFactory = func(_ context.Context, _ *BackupS3Config) (BackupObjectStore, error) {
+	cfg := &config.Config{
+		Database: config.DatabaseConfig{DBName: "testdb"},
+		Totp:     config.TotpConfig{EncryptionKeyConfigured: true},
+	}
+	svc := NewBackupService(repo, cfg, &plainBackupEncryptor{}, func(_ context.Context, _ *BackupS3Config) (BackupObjectStore, error) {
 		factoryCalls++
 		return newMockObjectStore(), nil
-	}
+	}, &mockDumper{})
 
 	_, err := svc.UpdateS3Config(ctx, BackupS3Config{
 		Endpoint:        "https://acct.r2.cloudflarestorage.com",
@@ -54,7 +57,7 @@ func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
 		AccessKeyID: "AKID-2",
 	})
 	require.NoError(t, err)
-	loaded, err := svc.loadS3Config(ctx)
+	loaded, err := svc.LoadS3Config(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "secret-origin-a", loaded.SecretAccessKey)
 
@@ -107,7 +110,7 @@ func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
 		SecretAccessKey: "secret-origin-b",
 	})
 	require.NoError(t, err)
-	loaded, err = svc.loadS3Config(ctx)
+	loaded, err = svc.LoadS3Config(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "secret-origin-b", loaded.SecretAccessKey)
 }

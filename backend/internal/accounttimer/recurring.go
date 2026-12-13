@@ -424,8 +424,6 @@ const recurringOpenUpdateSQL = `UPDATE accounts SET schedulable=TRUE
  AND (temp_unschedulable_until IS NULL OR temp_unschedulable_until<=$1)
  AND NOT (temp_unschedulable_until IS NULL AND COALESCE(temp_unschedulable_reason,'') LIKE 'scheduled_quality_check:%')
  AND NOT (COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb,FALSE)
- OR COALESCE(jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb,FALSE)
- OR COALESCE(jsonb_typeof(extra->'local_reasoning_model_pauses')='object' AND extra->'local_reasoning_model_pauses'<>'{}'::jsonb,FALSE)
  OR COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token','') IS NOT NULL,FALSE))
  AND NOT ` + ManualOffSQL + `
  AND NOT ` + RateGuardPauseSQL + `
@@ -442,8 +440,6 @@ func recurringOpenState(ctx context.Context, tx *sql.Tx, id int64, now time.Time
  WHEN `+BalancePauseSQL+` THEN 'upstream_balance_paused'
  WHEN COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token','') IS NOT NULL,FALSE) THEN 'oauth_admission_paused'
  WHEN COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb,FALSE)
-   OR COALESCE(jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb,FALSE)
-   OR COALESCE(jsonb_typeof(extra->'local_reasoning_model_pauses')='object' AND extra->'local_reasoning_model_pauses'<>'{}'::jsonb,FALSE)
    OR (temp_unschedulable_until IS NULL AND COALESCE(temp_unschedulable_reason,'') LIKE 'scheduled_quality_check:%') THEN 'quality_paused'
  WHEN temp_unschedulable_until>$2 THEN 'temporary_pause'
  WHEN overload_until>$2 THEN 'overloaded'

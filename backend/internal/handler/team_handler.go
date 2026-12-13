@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -633,8 +634,23 @@ func (h *TeamHandler) CreateInvitation(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if c.Request == nil || c.Request.Body == nil {
+		response.BadRequest(c, "Invalid request parameters")
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, teamSensitiveBodyMaxBytes)
 	var req service.CreateTeamInvitationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), `"invitee_user_id"`) {
+			response.BadRequest(c, "invitee_user_id is not supported; invite by invitee_email or link")
+			return
+		}
+		response.BadRequest(c, "Invalid request parameters")
+		return
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		response.BadRequest(c, "Invalid request parameters")
 		return
 	}

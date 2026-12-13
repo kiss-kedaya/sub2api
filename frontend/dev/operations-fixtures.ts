@@ -31,7 +31,6 @@ export function operationsPreviewRead(path: string, query: URLSearchParams, time
     }
     return automation
   }
-  if (path === '/api/v1/admin/ops-automation/reasoning') return []
   const channelData = channelOperationsPreviewRead(path, query, timestamp)
   if (channelData !== undefined) return channelData
   if (path === '/api/v1/admin/request-captures/config') return { enabled: false, id1_diagnostic_enabled: false, diagnostic_user_ids: [], quota_mib: 128, retention_days: 1, instance_id: 'local-demo', storage_ready: true }
