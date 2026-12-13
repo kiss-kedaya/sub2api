@@ -19,10 +19,10 @@ func sqlPlaceholders(start, count int) string {
 	sb.Grow(count * 4)
 	for i := 0; i < count; i++ {
 		if i > 0 {
-			sb.WriteByte(',')
+			_ = sb.WriteByte(',')
 		}
-		sb.WriteByte('$')
-		sb.WriteString(strconv.Itoa(start + i))
+		_ = sb.WriteByte('$')
+		_, _ = sb.WriteString(strconv.Itoa(start + i))
 	}
 	return sb.String()
 }

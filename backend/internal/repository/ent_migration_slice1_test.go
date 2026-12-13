@@ -284,7 +284,8 @@ func TestAnnouncementAndReadRepositories_SQL(t *testing.T) {
 	require.NotContains(t, byUsers, int64(101))
 
 	// Subsite batch update & delete must only affect owned announcements
-	concreteAnnRepo := annRepo.(*announcementRepository)
+	concreteAnnRepo, ok := annRepo.(*announcementRepository)
+	require.True(t, ok)
 	updatedIDs, err := concreteAnnRepo.BatchUpdateStatusForSubsite(ctx, subsiteID, 7, []int64{mainAnn.ID, subAnn.ID}, service.AnnouncementStatusArchived)
 	require.NoError(t, err)
 	require.Equal(t, []int64{subAnn.ID}, updatedIDs)
