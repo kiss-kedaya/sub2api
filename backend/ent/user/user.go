@@ -83,24 +83,16 @@ const (
 	EdgeSubscriptions = "subscriptions"
 	// EdgeAssignedSubscriptions holds the string denoting the assigned_subscriptions edge name in mutations.
 	EdgeAssignedSubscriptions = "assigned_subscriptions"
-	// EdgeAnnouncementReads holds the string denoting the announcement_reads edge name in mutations.
-	EdgeAnnouncementReads = "announcement_reads"
 	// EdgeAllowedGroups holds the string denoting the allowed_groups edge name in mutations.
 	EdgeAllowedGroups = "allowed_groups"
 	// EdgeUsageLogs holds the string denoting the usage_logs edge name in mutations.
 	EdgeUsageLogs = "usage_logs"
-	// EdgeAttributeValues holds the string denoting the attribute_values edge name in mutations.
-	EdgeAttributeValues = "attribute_values"
-	// EdgePromoCodeUsages holds the string denoting the promo_code_usages edge name in mutations.
-	EdgePromoCodeUsages = "promo_code_usages"
 	// EdgePaymentOrders holds the string denoting the payment_orders edge name in mutations.
 	EdgePaymentOrders = "payment_orders"
 	// EdgeAuthIdentities holds the string denoting the auth_identities edge name in mutations.
 	EdgeAuthIdentities = "auth_identities"
 	// EdgePendingAuthSessions holds the string denoting the pending_auth_sessions edge name in mutations.
 	EdgePendingAuthSessions = "pending_auth_sessions"
-	// EdgePlatformQuotas holds the string denoting the platform_quotas edge name in mutations.
-	EdgePlatformQuotas = "platform_quotas"
 	// EdgeUserAllowedGroups holds the string denoting the user_allowed_groups edge name in mutations.
 	EdgeUserAllowedGroups = "user_allowed_groups"
 	// Table holds the table name of the user in the database.
@@ -133,13 +125,6 @@ const (
 	AssignedSubscriptionsInverseTable = "user_subscriptions"
 	// AssignedSubscriptionsColumn is the table column denoting the assigned_subscriptions relation/edge.
 	AssignedSubscriptionsColumn = "assigned_by"
-	// AnnouncementReadsTable is the table that holds the announcement_reads relation/edge.
-	AnnouncementReadsTable = "announcement_reads"
-	// AnnouncementReadsInverseTable is the table name for the AnnouncementRead entity.
-	// It exists in this package in order to avoid circular dependency with the "announcementread" package.
-	AnnouncementReadsInverseTable = "announcement_reads"
-	// AnnouncementReadsColumn is the table column denoting the announcement_reads relation/edge.
-	AnnouncementReadsColumn = "user_id"
 	// AllowedGroupsTable is the table that holds the allowed_groups relation/edge. The primary key declared below.
 	AllowedGroupsTable = "user_allowed_groups"
 	// AllowedGroupsInverseTable is the table name for the Group entity.
@@ -152,20 +137,6 @@ const (
 	UsageLogsInverseTable = "usage_logs"
 	// UsageLogsColumn is the table column denoting the usage_logs relation/edge.
 	UsageLogsColumn = "user_id"
-	// AttributeValuesTable is the table that holds the attribute_values relation/edge.
-	AttributeValuesTable = "user_attribute_values"
-	// AttributeValuesInverseTable is the table name for the UserAttributeValue entity.
-	// It exists in this package in order to avoid circular dependency with the "userattributevalue" package.
-	AttributeValuesInverseTable = "user_attribute_values"
-	// AttributeValuesColumn is the table column denoting the attribute_values relation/edge.
-	AttributeValuesColumn = "user_id"
-	// PromoCodeUsagesTable is the table that holds the promo_code_usages relation/edge.
-	PromoCodeUsagesTable = "promo_code_usages"
-	// PromoCodeUsagesInverseTable is the table name for the PromoCodeUsage entity.
-	// It exists in this package in order to avoid circular dependency with the "promocodeusage" package.
-	PromoCodeUsagesInverseTable = "promo_code_usages"
-	// PromoCodeUsagesColumn is the table column denoting the promo_code_usages relation/edge.
-	PromoCodeUsagesColumn = "user_id"
 	// PaymentOrdersTable is the table that holds the payment_orders relation/edge.
 	PaymentOrdersTable = "payment_orders"
 	// PaymentOrdersInverseTable is the table name for the PaymentOrder entity.
@@ -187,13 +158,6 @@ const (
 	PendingAuthSessionsInverseTable = "pending_auth_sessions"
 	// PendingAuthSessionsColumn is the table column denoting the pending_auth_sessions relation/edge.
 	PendingAuthSessionsColumn = "target_user_id"
-	// PlatformQuotasTable is the table that holds the platform_quotas relation/edge.
-	PlatformQuotasTable = "user_platform_quotas"
-	// PlatformQuotasInverseTable is the table name for the UserPlatformQuota entity.
-	// It exists in this package in order to avoid circular dependency with the "userplatformquota" package.
-	PlatformQuotasInverseTable = "user_platform_quotas"
-	// PlatformQuotasColumn is the table column denoting the platform_quotas relation/edge.
-	PlatformQuotasColumn = "user_id"
 	// UserAllowedGroupsTable is the table that holds the user_allowed_groups relation/edge.
 	UserAllowedGroupsTable = "user_allowed_groups"
 	// UserAllowedGroupsInverseTable is the table name for the UserAllowedGroup entity.
@@ -532,20 +496,6 @@ func ByAssignedSubscriptions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOp
 	}
 }
 
-// ByAnnouncementReadsCount orders the results by announcement_reads count.
-func ByAnnouncementReadsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newAnnouncementReadsStep(), opts...)
-	}
-}
-
-// ByAnnouncementReads orders the results by announcement_reads terms.
-func ByAnnouncementReads(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newAnnouncementReadsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
 // ByAllowedGroupsCount orders the results by allowed_groups count.
 func ByAllowedGroupsCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -571,34 +521,6 @@ func ByUsageLogsCount(opts ...sql.OrderTermOption) OrderOption {
 func ByUsageLogs(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	return func(s *sql.Selector) {
 		sqlgraph.OrderByNeighborTerms(s, newUsageLogsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByAttributeValuesCount orders the results by attribute_values count.
-func ByAttributeValuesCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newAttributeValuesStep(), opts...)
-	}
-}
-
-// ByAttributeValues orders the results by attribute_values terms.
-func ByAttributeValues(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newAttributeValuesStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByPromoCodeUsagesCount orders the results by promo_code_usages count.
-func ByPromoCodeUsagesCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newPromoCodeUsagesStep(), opts...)
-	}
-}
-
-// ByPromoCodeUsages orders the results by promo_code_usages terms.
-func ByPromoCodeUsages(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newPromoCodeUsagesStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
 
@@ -644,20 +566,6 @@ func ByPendingAuthSessions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOpti
 	}
 }
 
-// ByPlatformQuotasCount orders the results by platform_quotas count.
-func ByPlatformQuotasCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newPlatformQuotasStep(), opts...)
-	}
-}
-
-// ByPlatformQuotas orders the results by platform_quotas terms.
-func ByPlatformQuotas(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newPlatformQuotasStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
 // ByUserAllowedGroupsCount orders the results by user_allowed_groups count.
 func ByUserAllowedGroupsCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -699,13 +607,6 @@ func newAssignedSubscriptionsStep() *sqlgraph.Step {
 		sqlgraph.Edge(sqlgraph.O2M, false, AssignedSubscriptionsTable, AssignedSubscriptionsColumn),
 	)
 }
-func newAnnouncementReadsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(AnnouncementReadsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, AnnouncementReadsTable, AnnouncementReadsColumn),
-	)
-}
 func newAllowedGroupsStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -718,20 +619,6 @@ func newUsageLogsStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(UsageLogsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, UsageLogsTable, UsageLogsColumn),
-	)
-}
-func newAttributeValuesStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(AttributeValuesInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, AttributeValuesTable, AttributeValuesColumn),
-	)
-}
-func newPromoCodeUsagesStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(PromoCodeUsagesInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, PromoCodeUsagesTable, PromoCodeUsagesColumn),
 	)
 }
 func newPaymentOrdersStep() *sqlgraph.Step {
@@ -753,13 +640,6 @@ func newPendingAuthSessionsStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(PendingAuthSessionsInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, PendingAuthSessionsTable, PendingAuthSessionsColumn),
-	)
-}
-func newPlatformQuotasStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(PlatformQuotasInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, PlatformQuotasTable, PlatformQuotasColumn),
 	)
 }
 func newUserAllowedGroupsStep() *sqlgraph.Step {

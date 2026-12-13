@@ -4,7 +4,28 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 )
+
+// sqlPlaceholders returns a comma-separated list of PostgreSQL-style positional
+// placeholders starting at start (e.g. "$2,$3,$4"). Works identically on
+// PostgreSQL and modernc.org/sqlite.
+func sqlPlaceholders(start, count int) string {
+	if count <= 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.Grow(count * 4)
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			_ = sb.WriteByte(',')
+		}
+		_ = sb.WriteByte('$')
+		_, _ = sb.WriteString(strconv.Itoa(start + i))
+	}
+	return sb.String()
+}
 
 type sqlQueryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)

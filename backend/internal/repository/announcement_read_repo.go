@@ -2,10 +2,10 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/announcementread"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -18,14 +18,14 @@ func NewAnnouncementReadRepository(client *dbent.Client) service.AnnouncementRea
 }
 
 func (r *announcementReadRepository) MarkRead(ctx context.Context, announcementID, userID int64, readAt time.Time) error {
-	client := clientFromContext(ctx, r.client)
-	err := client.AnnouncementRead.Create().
-		SetAnnouncementID(announcementID).
-		SetUserID(userID).
-		SetReadAt(readAt).
-		OnConflictColumns(announcementread.FieldAnnouncementID, announcementread.FieldUserID).
-		DoNothing().
-		Exec(ctx)
+	now := time.Now().UTC()
+	_, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`INSERT INTO announcement_reads (announcement_id, user_id, read_at, created_at)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (announcement_id, user_id) DO NOTHING`,
+		announcementID, userID, readAt, now,
+	)
 	if isSQLNoRowsError(err) {
 		return nil
 	}
@@ -37,19 +37,34 @@ func (r *announcementReadRepository) GetReadMapByUser(ctx context.Context, userI
 		return map[int64]time.Time{}, nil
 	}
 
-	rows, err := r.client.AnnouncementRead.Query().
-		Where(
-			announcementread.UserIDEQ(userID),
-			announcementread.AnnouncementIDIn(announcementIDs...),
-		).
-		All(ctx)
+	args := make([]any, 0, len(announcementIDs)+1)
+	args = append(args, userID)
+	for _, id := range announcementIDs {
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(
+		`SELECT announcement_id, read_at FROM announcement_reads WHERE user_id = $1 AND announcement_id IN (%s)`,
+		sqlPlaceholders(2, len(announcementIDs)),
+	)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	out := make(map[int64]time.Time, len(rows))
-	for i := range rows {
-		out[rows[i].AnnouncementID] = rows[i].ReadAt
+	out := make(map[int64]time.Time, len(announcementIDs))
+	for rows.Next() {
+		var (
+			announcementID int64
+			readAt         time.Time
+		)
+		if err := rows.Scan(&announcementID, &readAt); err != nil {
+			return nil, err
+		}
+		out[announcementID] = readAt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -59,29 +74,49 @@ func (r *announcementReadRepository) GetReadMapByUsers(ctx context.Context, anno
 		return map[int64]time.Time{}, nil
 	}
 
-	rows, err := r.client.AnnouncementRead.Query().
-		Where(
-			announcementread.AnnouncementIDEQ(announcementID),
-			announcementread.UserIDIn(userIDs...),
-		).
-		All(ctx)
+	args := make([]any, 0, len(userIDs)+1)
+	args = append(args, announcementID)
+	for _, id := range userIDs {
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(
+		`SELECT user_id, read_at FROM announcement_reads WHERE announcement_id = $1 AND user_id IN (%s)`,
+		sqlPlaceholders(2, len(userIDs)),
+	)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	out := make(map[int64]time.Time, len(rows))
-	for i := range rows {
-		out[rows[i].UserID] = rows[i].ReadAt
+	out := make(map[int64]time.Time, len(userIDs))
+	for rows.Next() {
+		var (
+			userID int64
+			readAt time.Time
+		)
+		if err := rows.Scan(&userID, &readAt); err != nil {
+			return nil, err
+		}
+		out[userID] = readAt
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
 func (r *announcementReadRepository) CountByAnnouncementID(ctx context.Context, announcementID int64) (int64, error) {
-	count, err := r.client.AnnouncementRead.Query().
-		Where(announcementread.AnnouncementIDEQ(announcementID)).
-		Count(ctx)
+	var count int64
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT COUNT(*) FROM announcement_reads WHERE announcement_id = $1`,
+		[]any{announcementID},
+		&count,
+	)
 	if err != nil {
 		return 0, err
 	}
-	return int64(count), nil
+	return count, nil
 }

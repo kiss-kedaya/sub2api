@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/ent/userplatformquota"
 	"github.com/stretchr/testify/require"
 )
 
@@ -115,16 +114,15 @@ func TestUpsertForUser_ReactivatesSoftDeleted(t *testing.T) {
 	require.NotNil(t, back, "anthropic should be active again")
 	require.InDelta(t, 20.0, *back.DailyLimitUSD, 1e-9)
 
-	allRows, err := client.UserPlatformQuota.Query().
-		Where(userplatformquota.UserIDEQ(userID), userplatformquota.PlatformEQ("anthropic")).
-		All(ctx)
+	var activeCount int
+	err = scanSingleRow(
+		ctx,
+		client,
+		`SELECT COUNT(*) FROM user_platform_quotas WHERE user_id = $1 AND platform = $2 AND deleted_at IS NULL`,
+		[]any{userID, "anthropic"},
+		&activeCount,
+	)
 	require.NoError(t, err)
-	activeCount := 0
-	for _, r := range allRows {
-		if r.DeletedAt == nil {
-			activeCount++
-		}
-	}
 	require.Equal(t, 1, activeCount, "should have exactly one active row")
 }
 

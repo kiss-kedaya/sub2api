@@ -269,101 +269,6 @@ var (
 			},
 		},
 	}
-	// AnnouncementsColumns holds the columns for the "announcements" table.
-	AnnouncementsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "title", Type: field.TypeString, Size: 200},
-		{Name: "content", Type: field.TypeString, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "status", Type: field.TypeString, Size: 20, Default: "draft"},
-		{Name: "notify_mode", Type: field.TypeString, Size: 20, Default: "silent"},
-		{Name: "targeting", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "starts_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "ends_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "created_by", Type: field.TypeInt64, Nullable: true},
-		{Name: "updated_by", Type: field.TypeInt64, Nullable: true},
-		{Name: "subsite_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "show_on_subsites", Type: field.TypeBool, Default: false},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// AnnouncementsTable holds the schema information for the "announcements" table.
-	AnnouncementsTable = &schema.Table{
-		Name:       "announcements",
-		Columns:    AnnouncementsColumns,
-		PrimaryKey: []*schema.Column{AnnouncementsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "announcement_status",
-				Unique:  false,
-				Columns: []*schema.Column{AnnouncementsColumns[3]},
-			},
-			{
-				Name:    "announcement_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{AnnouncementsColumns[12]},
-			},
-			{
-				Name:    "announcement_starts_at",
-				Unique:  false,
-				Columns: []*schema.Column{AnnouncementsColumns[6]},
-			},
-			{
-				Name:    "announcement_ends_at",
-				Unique:  false,
-				Columns: []*schema.Column{AnnouncementsColumns[7]},
-			},
-		},
-	}
-	// AnnouncementReadsColumns holds the columns for the "announcement_reads" table.
-	AnnouncementReadsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "read_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "announcement_id", Type: field.TypeInt64},
-		{Name: "user_id", Type: field.TypeInt64},
-	}
-	// AnnouncementReadsTable holds the schema information for the "announcement_reads" table.
-	AnnouncementReadsTable = &schema.Table{
-		Name:       "announcement_reads",
-		Columns:    AnnouncementReadsColumns,
-		PrimaryKey: []*schema.Column{AnnouncementReadsColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "announcement_reads_announcements_reads",
-				Columns:    []*schema.Column{AnnouncementReadsColumns[3]},
-				RefColumns: []*schema.Column{AnnouncementsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "announcement_reads_users_announcement_reads",
-				Columns:    []*schema.Column{AnnouncementReadsColumns[4]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "announcementread_announcement_id",
-				Unique:  false,
-				Columns: []*schema.Column{AnnouncementReadsColumns[3]},
-			},
-			{
-				Name:    "announcementread_user_id",
-				Unique:  false,
-				Columns: []*schema.Column{AnnouncementReadsColumns[4]},
-			},
-			{
-				Name:    "announcementread_read_at",
-				Unique:  false,
-				Columns: []*schema.Column{AnnouncementReadsColumns[1]},
-			},
-			{
-				Name:    "announcementread_announcement_id_user_id",
-				Unique:  true,
-				Columns: []*schema.Column{AnnouncementReadsColumns[3], AnnouncementReadsColumns[4]},
-			},
-		},
-	}
 	// AuthIdentitiesColumns holds the columns for the "auth_identities" table.
 	AuthIdentitiesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt64, Increment: true},
@@ -468,250 +373,6 @@ var (
 				Name:    "authidentitychannel_identity_id",
 				Unique:  false,
 				Columns: []*schema.Column{AuthIdentityChannelsColumns[11]},
-			},
-		},
-	}
-	// BatchImageEventsColumns holds the columns for the "batch_image_events" table.
-	BatchImageEventsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "job_id", Type: field.TypeString, Size: 64},
-		{Name: "event_type", Type: field.TypeString, Size: 64},
-		{Name: "payload", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "event_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// BatchImageEventsTable holds the schema information for the "batch_image_events" table.
-	BatchImageEventsTable = &schema.Table{
-		Name:       "batch_image_events",
-		Columns:    BatchImageEventsColumns,
-		PrimaryKey: []*schema.Column{BatchImageEventsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "batchimageevent_job_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageEventsColumns[1], BatchImageEventsColumns[5]},
-			},
-			{
-				Name:    "batchimageevent_event_type",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageEventsColumns[2]},
-			},
-			{
-				Name:    "batchimageevent_job_id_event_hash",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageEventsColumns[1], BatchImageEventsColumns[4]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "event_hash IS NOT NULL AND event_hash <> ''",
-				},
-			},
-		},
-	}
-	// BatchImageItemsColumns holds the columns for the "batch_image_items" table.
-	BatchImageItemsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "job_id", Type: field.TypeString, Size: 64},
-		{Name: "custom_id", Type: field.TypeString, Size: 255},
-		{Name: "status", Type: field.TypeString, Size: 32},
-		{Name: "request_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "prompt_preview", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "provider_source_object", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "source_line_number", Type: field.TypeInt, Nullable: true},
-		{Name: "source_byte_offset", Type: field.TypeInt64, Nullable: true},
-		{Name: "source_byte_length", Type: field.TypeInt64, Nullable: true},
-		{Name: "mime_type", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "file_extension", Type: field.TypeString, Nullable: true, Size: 32},
-		{Name: "image_count", Type: field.TypeInt, Default: 0},
-		{Name: "error_code", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "error_message", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "billed_amount", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "indexed_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// BatchImageItemsTable holds the schema information for the "batch_image_items" table.
-	BatchImageItemsTable = &schema.Table{
-		Name:       "batch_image_items",
-		Columns:    BatchImageItemsColumns,
-		PrimaryKey: []*schema.Column{BatchImageItemsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "batchimageitem_job_id_custom_id",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageItemsColumns[1], BatchImageItemsColumns[2]},
-			},
-			{
-				Name:    "batchimageitem_job_id_status",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageItemsColumns[1], BatchImageItemsColumns[3]},
-			},
-			{
-				Name:    "batchimageitem_provider_source_object",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageItemsColumns[6]},
-			},
-		},
-	}
-	// BatchImageJobsColumns holds the columns for the "batch_image_jobs" table.
-	BatchImageJobsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "batch_id", Type: field.TypeString, Size: 64},
-		{Name: "user_id", Type: field.TypeInt64},
-		{Name: "api_key_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "account_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "provider", Type: field.TypeString, Size: 32},
-		{Name: "model", Type: field.TypeString, Size: 128},
-		{Name: "task_name", Type: field.TypeString, Size: 255, Default: ""},
-		{Name: "status", Type: field.TypeString, Size: 32, Default: "created"},
-		{Name: "provider_job_name", Type: field.TypeString, Nullable: true, Size: 512},
-		{Name: "provider_input_ref", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "provider_output_ref", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "gcs_input_uri", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "gcs_output_uri", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "item_count", Type: field.TypeInt},
-		{Name: "success_count", Type: field.TypeInt, Default: 0},
-		{Name: "fail_count", Type: field.TypeInt, Default: 0},
-		{Name: "cancelled_count", Type: field.TypeInt, Default: 0},
-		{Name: "estimated_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "hold_amount", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "actual_cost", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "currency", Type: field.TypeString, Size: 16, Default: "USD"},
-		{Name: "hold_id", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "idempotency_key", Type: field.TypeString, Nullable: true, Size: 255},
-		{Name: "request_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "manifest_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "retry_count", Type: field.TypeInt, Default: 0},
-		{Name: "version", Type: field.TypeInt, Default: 0},
-		{Name: "output_expires_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "input_deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "output_deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "downloaded_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "user_deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "last_error_code", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "last_error_message", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "submitted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "started_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "finished_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "settled_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// BatchImageJobsTable holds the schema information for the "batch_image_jobs" table.
-	BatchImageJobsTable = &schema.Table{
-		Name:       "batch_image_jobs",
-		Columns:    BatchImageJobsColumns,
-		PrimaryKey: []*schema.Column{BatchImageJobsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "batchimagejob_batch_id",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageJobsColumns[1]},
-			},
-			{
-				Name:    "batchimagejob_user_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[2], BatchImageJobsColumns[35]},
-			},
-			{
-				Name:    "batchimagejob_status",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[8]},
-			},
-			{
-				Name:    "batchimagejob_provider_status",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[5], BatchImageJobsColumns[8]},
-			},
-			{
-				Name:    "batchimagejob_idempotency_key",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[23]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "idempotency_key IS NOT NULL AND idempotency_key <> ''",
-				},
-			},
-			{
-				Name:    "batchimagejob_manifest_hash",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageJobsColumns[25]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "manifest_hash IS NOT NULL AND manifest_hash <> ''",
-				},
-			},
-			{
-				Name:    "batchimagejob_output_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[28]},
-			},
-			{
-				Name:    "batchimagejob_downloaded_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[31]},
-			},
-			{
-				Name:    "batchimagejob_user_deleted_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[32]},
-			},
-		},
-	}
-	// CompositeModelRoutesColumns holds the columns for the "composite_model_routes" table.
-	CompositeModelRoutesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "public_model", Type: field.TypeString, Size: 200},
-		{Name: "match_type", Type: field.TypeString, Size: 20, Default: "exact"},
-		{Name: "target_platform", Type: field.TypeString, Size: 50, Default: "openai"},
-		{Name: "upstream_model", Type: field.TypeString, Size: 200, Default: ""},
-		{Name: "endpoint", Type: field.TypeString, Size: 50, Default: "any"},
-		{Name: "priority", Type: field.TypeInt, Default: 100},
-		{Name: "enabled", Type: field.TypeBool, Default: true},
-		{Name: "notes", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "group_id", Type: field.TypeInt64},
-	}
-	// CompositeModelRoutesTable holds the schema information for the "composite_model_routes" table.
-	CompositeModelRoutesTable = &schema.Table{
-		Name:       "composite_model_routes",
-		Columns:    CompositeModelRoutesColumns,
-		PrimaryKey: []*schema.Column{CompositeModelRoutesColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "composite_model_routes_groups_group",
-				Columns:    []*schema.Column{CompositeModelRoutesColumns[12]},
-				RefColumns: []*schema.Column{GroupsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "compositemodelroute_group_id",
-				Unique:  false,
-				Columns: []*schema.Column{CompositeModelRoutesColumns[12]},
-			},
-			{
-				Name:    "compositemodelroute_group_id_enabled",
-				Unique:  false,
-				Columns: []*schema.Column{CompositeModelRoutesColumns[12], CompositeModelRoutesColumns[10]},
-			},
-			{
-				Name:    "compositemodelroute_group_id_endpoint",
-				Unique:  false,
-				Columns: []*schema.Column{CompositeModelRoutesColumns[12], CompositeModelRoutesColumns[8]},
-			},
-			{
-				Name:    "compositemodelroute_group_id_target_platform",
-				Unique:  false,
-				Columns: []*schema.Column{CompositeModelRoutesColumns[12], CompositeModelRoutesColumns[6]},
-			},
-			{
-				Name:    "compositemodelroute_deleted_at",
-				Unique:  false,
-				Columns: []*schema.Column{CompositeModelRoutesColumns[3]},
-			},
-			{
-				Name:    "compositemodelroute_priority",
-				Unique:  false,
-				Columns: []*schema.Column{CompositeModelRoutesColumns[9]},
 			},
 		},
 	}
@@ -884,44 +545,6 @@ var (
 				Annotation: &entsql.IndexAnnotation{
 					Where: "duplicate_operation_id IS NOT NULL AND deleted_at IS NULL",
 				},
-			},
-		},
-	}
-	// IdempotencyRecordsColumns holds the columns for the "idempotency_records" table.
-	IdempotencyRecordsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "scope", Type: field.TypeString, Size: 128},
-		{Name: "idempotency_key_hash", Type: field.TypeString, Size: 64},
-		{Name: "request_fingerprint", Type: field.TypeString, Size: 64},
-		{Name: "status", Type: field.TypeString, Size: 32},
-		{Name: "response_status", Type: field.TypeInt, Nullable: true},
-		{Name: "response_body", Type: field.TypeString, Nullable: true},
-		{Name: "error_reason", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "locked_until", Type: field.TypeTime, Nullable: true},
-		{Name: "expires_at", Type: field.TypeTime},
-	}
-	// IdempotencyRecordsTable holds the schema information for the "idempotency_records" table.
-	IdempotencyRecordsTable = &schema.Table{
-		Name:       "idempotency_records",
-		Columns:    IdempotencyRecordsColumns,
-		PrimaryKey: []*schema.Column{IdempotencyRecordsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "idempotencyrecord_scope_idempotency_key_hash",
-				Unique:  true,
-				Columns: []*schema.Column{IdempotencyRecordsColumns[3], IdempotencyRecordsColumns[4]},
-			},
-			{
-				Name:    "idempotencyrecord_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{IdempotencyRecordsColumns[11]},
-			},
-			{
-				Name:    "idempotencyrecord_status_locked_until",
-				Unique:  false,
-				Columns: []*schema.Column{IdempotencyRecordsColumns[6], IdempotencyRecordsColumns[10]},
 			},
 		},
 	}
@@ -1202,82 +825,6 @@ var (
 			},
 		},
 	}
-	// PromoCodesColumns holds the columns for the "promo_codes" table.
-	PromoCodesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "code", Type: field.TypeString, Unique: true, Size: 32},
-		{Name: "bonus_amount", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,8)"}},
-		{Name: "max_uses", Type: field.TypeInt, Default: 0},
-		{Name: "used_count", Type: field.TypeInt, Default: 0},
-		{Name: "status", Type: field.TypeString, Size: 20, Default: "active"},
-		{Name: "expires_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "notes", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// PromoCodesTable holds the schema information for the "promo_codes" table.
-	PromoCodesTable = &schema.Table{
-		Name:       "promo_codes",
-		Columns:    PromoCodesColumns,
-		PrimaryKey: []*schema.Column{PromoCodesColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "promocode_status",
-				Unique:  false,
-				Columns: []*schema.Column{PromoCodesColumns[5]},
-			},
-			{
-				Name:    "promocode_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{PromoCodesColumns[6]},
-			},
-		},
-	}
-	// PromoCodeUsagesColumns holds the columns for the "promo_code_usages" table.
-	PromoCodeUsagesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "bonus_amount", Type: field.TypeFloat64, SchemaType: map[string]string{"postgres": "decimal(20,8)"}},
-		{Name: "used_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "promo_code_id", Type: field.TypeInt64},
-		{Name: "user_id", Type: field.TypeInt64},
-	}
-	// PromoCodeUsagesTable holds the schema information for the "promo_code_usages" table.
-	PromoCodeUsagesTable = &schema.Table{
-		Name:       "promo_code_usages",
-		Columns:    PromoCodeUsagesColumns,
-		PrimaryKey: []*schema.Column{PromoCodeUsagesColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "promo_code_usages_promo_codes_usage_records",
-				Columns:    []*schema.Column{PromoCodeUsagesColumns[3]},
-				RefColumns: []*schema.Column{PromoCodesColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "promo_code_usages_users_promo_code_usages",
-				Columns:    []*schema.Column{PromoCodeUsagesColumns[4]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "promocodeusage_promo_code_id",
-				Unique:  false,
-				Columns: []*schema.Column{PromoCodeUsagesColumns[3]},
-			},
-			{
-				Name:    "promocodeusage_user_id",
-				Unique:  false,
-				Columns: []*schema.Column{PromoCodeUsagesColumns[4]},
-			},
-			{
-				Name:    "promocodeusage_promo_code_id_user_id",
-				Unique:  true,
-				Columns: []*schema.Column{PromoCodeUsagesColumns[3], PromoCodeUsagesColumns[4]},
-			},
-		},
-	}
 	// ProxiesColumns holds the columns for the "proxies" table.
 	ProxiesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt64, Increment: true},
@@ -1459,68 +1006,6 @@ var (
 				Name:    "subscriptionplan_for_sale",
 				Unique:  false,
 				Columns: []*schema.Column{SubscriptionPlansColumns[11]},
-			},
-		},
-	}
-	// TLSFingerprintProfilesColumns holds the columns for the "tls_fingerprint_profiles" table.
-	TLSFingerprintProfilesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "name", Type: field.TypeString, Unique: true, Size: 100},
-		{Name: "description", Type: field.TypeString, Nullable: true, Size: 2147483647},
-		{Name: "enable_grease", Type: field.TypeBool, Default: false},
-		{Name: "cipher_suites", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "curves", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "point_formats", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "signature_algorithms", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "alpn_protocols", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "supported_versions", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "key_share_groups", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "psk_modes", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "extensions", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-	}
-	// TLSFingerprintProfilesTable holds the schema information for the "tls_fingerprint_profiles" table.
-	TLSFingerprintProfilesTable = &schema.Table{
-		Name:       "tls_fingerprint_profiles",
-		Columns:    TLSFingerprintProfilesColumns,
-		PrimaryKey: []*schema.Column{TLSFingerprintProfilesColumns[0]},
-	}
-	// UsageCleanupTasksColumns holds the columns for the "usage_cleanup_tasks" table.
-	UsageCleanupTasksColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "status", Type: field.TypeString, Size: 20},
-		{Name: "filters", Type: field.TypeJSON},
-		{Name: "created_by", Type: field.TypeInt64},
-		{Name: "deleted_rows", Type: field.TypeInt64, Default: 0},
-		{Name: "error_message", Type: field.TypeString, Nullable: true},
-		{Name: "canceled_by", Type: field.TypeInt64, Nullable: true},
-		{Name: "canceled_at", Type: field.TypeTime, Nullable: true},
-		{Name: "started_at", Type: field.TypeTime, Nullable: true},
-		{Name: "finished_at", Type: field.TypeTime, Nullable: true},
-	}
-	// UsageCleanupTasksTable holds the schema information for the "usage_cleanup_tasks" table.
-	UsageCleanupTasksTable = &schema.Table{
-		Name:       "usage_cleanup_tasks",
-		Columns:    UsageCleanupTasksColumns,
-		PrimaryKey: []*schema.Column{UsageCleanupTasksColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "usagecleanuptask_status_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{UsageCleanupTasksColumns[3], UsageCleanupTasksColumns[1]},
-			},
-			{
-				Name:    "usagecleanuptask_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{UsageCleanupTasksColumns[1]},
-			},
-			{
-				Name:    "usagecleanuptask_canceled_at",
-				Unique:  false,
-				Columns: []*schema.Column{UsageCleanupTasksColumns[9]},
 			},
 		},
 	}
@@ -1763,139 +1248,6 @@ var (
 			},
 		},
 	}
-	// UserAttributeDefinitionsColumns holds the columns for the "user_attribute_definitions" table.
-	UserAttributeDefinitionsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "key", Type: field.TypeString, Size: 100},
-		{Name: "name", Type: field.TypeString, Size: 255},
-		{Name: "description", Type: field.TypeString, Default: "", SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "type", Type: field.TypeString, Size: 20},
-		{Name: "options", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "required", Type: field.TypeBool, Default: false},
-		{Name: "validation", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "placeholder", Type: field.TypeString, Size: 255, Default: ""},
-		{Name: "display_order", Type: field.TypeInt, Default: 0},
-		{Name: "enabled", Type: field.TypeBool, Default: true},
-	}
-	// UserAttributeDefinitionsTable holds the schema information for the "user_attribute_definitions" table.
-	UserAttributeDefinitionsTable = &schema.Table{
-		Name:       "user_attribute_definitions",
-		Columns:    UserAttributeDefinitionsColumns,
-		PrimaryKey: []*schema.Column{UserAttributeDefinitionsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "userattributedefinition_key",
-				Unique:  false,
-				Columns: []*schema.Column{UserAttributeDefinitionsColumns[4]},
-			},
-			{
-				Name:    "userattributedefinition_enabled",
-				Unique:  false,
-				Columns: []*schema.Column{UserAttributeDefinitionsColumns[13]},
-			},
-			{
-				Name:    "userattributedefinition_display_order",
-				Unique:  false,
-				Columns: []*schema.Column{UserAttributeDefinitionsColumns[12]},
-			},
-			{
-				Name:    "userattributedefinition_deleted_at",
-				Unique:  false,
-				Columns: []*schema.Column{UserAttributeDefinitionsColumns[3]},
-			},
-		},
-	}
-	// UserAttributeValuesColumns holds the columns for the "user_attribute_values" table.
-	UserAttributeValuesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "value", Type: field.TypeString, Size: 2147483647, Default: ""},
-		{Name: "user_id", Type: field.TypeInt64},
-		{Name: "attribute_id", Type: field.TypeInt64},
-	}
-	// UserAttributeValuesTable holds the schema information for the "user_attribute_values" table.
-	UserAttributeValuesTable = &schema.Table{
-		Name:       "user_attribute_values",
-		Columns:    UserAttributeValuesColumns,
-		PrimaryKey: []*schema.Column{UserAttributeValuesColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "user_attribute_values_users_attribute_values",
-				Columns:    []*schema.Column{UserAttributeValuesColumns[4]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "user_attribute_values_user_attribute_definitions_values",
-				Columns:    []*schema.Column{UserAttributeValuesColumns[5]},
-				RefColumns: []*schema.Column{UserAttributeDefinitionsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "userattributevalue_user_id_attribute_id",
-				Unique:  true,
-				Columns: []*schema.Column{UserAttributeValuesColumns[4], UserAttributeValuesColumns[5]},
-			},
-			{
-				Name:    "userattributevalue_attribute_id",
-				Unique:  false,
-				Columns: []*schema.Column{UserAttributeValuesColumns[5]},
-			},
-		},
-	}
-	// UserPlatformQuotasColumns holds the columns for the "user_platform_quotas" table.
-	UserPlatformQuotasColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "platform", Type: field.TypeString, Size: 32},
-		{Name: "daily_limit_usd", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "weekly_limit_usd", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "monthly_limit_usd", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "daily_usage_usd", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "weekly_usage_usd", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "monthly_usage_usd", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "daily_window_start", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "weekly_window_start", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "monthly_window_start", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "user_id", Type: field.TypeInt64},
-	}
-	// UserPlatformQuotasTable holds the schema information for the "user_platform_quotas" table.
-	UserPlatformQuotasTable = &schema.Table{
-		Name:       "user_platform_quotas",
-		Columns:    UserPlatformQuotasColumns,
-		PrimaryKey: []*schema.Column{UserPlatformQuotasColumns[0]},
-		ForeignKeys: []*schema.ForeignKey{
-			{
-				Symbol:     "user_platform_quotas_users_platform_quotas",
-				Columns:    []*schema.Column{UserPlatformQuotasColumns[14]},
-				RefColumns: []*schema.Column{UsersColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-		},
-		Indexes: []*schema.Index{
-			{
-				Name:    "userplatformquota_user_id_platform",
-				Unique:  true,
-				Columns: []*schema.Column{UserPlatformQuotasColumns[14], UserPlatformQuotasColumns[4]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "deleted_at IS NULL",
-				},
-			},
-			{
-				Name:    "userplatformquota_user_id",
-				Unique:  false,
-				Columns: []*schema.Column{UserPlatformQuotasColumns[14]},
-			},
-		},
-	}
 	// UserSubscriptionsColumns holds the columns for the "user_subscriptions" table.
 	UserSubscriptionsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt64, Increment: true},
@@ -1990,37 +1342,23 @@ var (
 		APIKeysTable,
 		AccountsTable,
 		AccountGroupsTable,
-		AnnouncementsTable,
-		AnnouncementReadsTable,
 		AuthIdentitiesTable,
 		AuthIdentityChannelsTable,
-		BatchImageEventsTable,
-		BatchImageItemsTable,
-		BatchImageJobsTable,
-		CompositeModelRoutesTable,
 		ErrorPassthroughRulesTable,
 		GroupsTable,
-		IdempotencyRecordsTable,
 		IdentityAdoptionDecisionsTable,
 		PaymentAuditLogsTable,
 		PaymentOrdersTable,
 		PaymentProviderInstancesTable,
 		PendingAuthSessionsTable,
-		PromoCodesTable,
-		PromoCodeUsagesTable,
 		ProxiesTable,
 		RedeemCodesTable,
 		SecuritySecretsTable,
 		SettingsTable,
 		SubscriptionPlansTable,
-		TLSFingerprintProfilesTable,
-		UsageCleanupTasksTable,
 		UsageLogsTable,
 		UsersTable,
 		UserAllowedGroupsTable,
-		UserAttributeDefinitionsTable,
-		UserAttributeValuesTable,
-		UserPlatformQuotasTable,
 		UserSubscriptionsTable,
 	}
 )
@@ -2041,14 +1379,6 @@ func init() {
 	AccountGroupsTable.Annotation = &entsql.Annotation{
 		Table: "account_groups",
 	}
-	AnnouncementsTable.Annotation = &entsql.Annotation{
-		Table: "announcements",
-	}
-	AnnouncementReadsTable.ForeignKeys[0].RefTable = AnnouncementsTable
-	AnnouncementReadsTable.ForeignKeys[1].RefTable = UsersTable
-	AnnouncementReadsTable.Annotation = &entsql.Annotation{
-		Table: "announcement_reads",
-	}
 	AuthIdentitiesTable.ForeignKeys[0].RefTable = UsersTable
 	AuthIdentitiesTable.Annotation = &entsql.Annotation{
 		Table: "auth_identities",
@@ -2057,27 +1387,11 @@ func init() {
 	AuthIdentityChannelsTable.Annotation = &entsql.Annotation{
 		Table: "auth_identity_channels",
 	}
-	BatchImageEventsTable.Annotation = &entsql.Annotation{
-		Table: "batch_image_events",
-	}
-	BatchImageItemsTable.Annotation = &entsql.Annotation{
-		Table: "batch_image_items",
-	}
-	BatchImageJobsTable.Annotation = &entsql.Annotation{
-		Table: "batch_image_jobs",
-	}
-	CompositeModelRoutesTable.ForeignKeys[0].RefTable = GroupsTable
-	CompositeModelRoutesTable.Annotation = &entsql.Annotation{
-		Table: "composite_model_routes",
-	}
 	ErrorPassthroughRulesTable.Annotation = &entsql.Annotation{
 		Table: "error_passthrough_rules",
 	}
 	GroupsTable.Annotation = &entsql.Annotation{
 		Table: "groups",
-	}
-	IdempotencyRecordsTable.Annotation = &entsql.Annotation{
-		Table: "idempotency_records",
 	}
 	IdentityAdoptionDecisionsTable.ForeignKeys[0].RefTable = AuthIdentitiesTable
 	IdentityAdoptionDecisionsTable.ForeignKeys[1].RefTable = PendingAuthSessionsTable
@@ -2098,14 +1412,6 @@ func init() {
 	PendingAuthSessionsTable.Annotation = &entsql.Annotation{
 		Table: "pending_auth_sessions",
 	}
-	PromoCodesTable.Annotation = &entsql.Annotation{
-		Table: "promo_codes",
-	}
-	PromoCodeUsagesTable.ForeignKeys[0].RefTable = PromoCodesTable
-	PromoCodeUsagesTable.ForeignKeys[1].RefTable = UsersTable
-	PromoCodeUsagesTable.Annotation = &entsql.Annotation{
-		Table: "promo_code_usages",
-	}
 	ProxiesTable.ForeignKeys[0].RefTable = ProxiesTable
 	ProxiesTable.Annotation = &entsql.Annotation{
 		Table: "proxies",
@@ -2124,12 +1430,6 @@ func init() {
 	SubscriptionPlansTable.Annotation = &entsql.Annotation{
 		Table: "subscription_plans",
 	}
-	TLSFingerprintProfilesTable.Annotation = &entsql.Annotation{
-		Table: "tls_fingerprint_profiles",
-	}
-	UsageCleanupTasksTable.Annotation = &entsql.Annotation{
-		Table: "usage_cleanup_tasks",
-	}
 	UsageLogsTable.ForeignKeys[0].RefTable = APIKeysTable
 	UsageLogsTable.ForeignKeys[1].RefTable = AccountsTable
 	UsageLogsTable.ForeignKeys[2].RefTable = GroupsTable
@@ -2145,18 +1445,6 @@ func init() {
 	UserAllowedGroupsTable.ForeignKeys[1].RefTable = GroupsTable
 	UserAllowedGroupsTable.Annotation = &entsql.Annotation{
 		Table: "user_allowed_groups",
-	}
-	UserAttributeDefinitionsTable.Annotation = &entsql.Annotation{
-		Table: "user_attribute_definitions",
-	}
-	UserAttributeValuesTable.ForeignKeys[0].RefTable = UsersTable
-	UserAttributeValuesTable.ForeignKeys[1].RefTable = UserAttributeDefinitionsTable
-	UserAttributeValuesTable.Annotation = &entsql.Annotation{
-		Table: "user_attribute_values",
-	}
-	UserPlatformQuotasTable.ForeignKeys[0].RefTable = UsersTable
-	UserPlatformQuotasTable.Annotation = &entsql.Annotation{
-		Table: "user_platform_quotas",
 	}
 	UserSubscriptionsTable.ForeignKeys[0].RefTable = GroupsTable
 	UserSubscriptionsTable.ForeignKeys[1].RefTable = UsersTable

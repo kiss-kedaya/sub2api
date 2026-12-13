@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/userattributedefinition"
-	"github.com/Wei-Shaw/sub2api/ent/userattributevalue"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -19,104 +21,178 @@ func NewUserAttributeDefinitionRepository(client *dbent.Client) service.UserAttr
 	return &userAttributeDefinitionRepository{client: client}
 }
 
+const userAttributeDefinitionColumns = `
+	id, key, name, description, type, options, required,
+	validation, placeholder, display_order, enabled, created_at, updated_at`
+
 func (r *userAttributeDefinitionRepository) Create(ctx context.Context, def *service.UserAttributeDefinition) error {
-	client := clientFromContext(ctx, r.client)
+	optionsJSON, err := json.Marshal(toEntOptions(def.Options))
+	if err != nil {
+		return err
+	}
+	validationJSON, err := json.Marshal(toEntValidation(def.Validation))
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	const query = `
+		INSERT INTO user_attribute_definitions (
+			key, name, description, type, options, required,
+			validation, placeholder, display_order, enabled, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		RETURNING id, display_order, created_at, updated_at`
 
-	created, err := client.UserAttributeDefinition.Create().
-		SetKey(def.Key).
-		SetName(def.Name).
-		SetDescription(def.Description).
-		SetType(string(def.Type)).
-		SetOptions(toEntOptions(def.Options)).
-		SetRequired(def.Required).
-		SetValidation(toEntValidation(def.Validation)).
-		SetPlaceholder(def.Placeholder).
-		SetEnabled(def.Enabled).
-		Save(ctx)
-
+	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{
+		def.Key,
+		def.Name,
+		def.Description,
+		string(def.Type),
+		string(optionsJSON),
+		def.Required,
+		string(validationJSON),
+		def.Placeholder,
+		def.DisplayOrder,
+		def.Enabled,
+		now,
+		now,
+	}, &def.ID, &def.DisplayOrder, &def.CreatedAt, &def.UpdatedAt)
 	if err != nil {
 		return translatePersistenceError(err, nil, service.ErrAttributeKeyExists)
 	}
-
-	def.ID = created.ID
-	def.DisplayOrder = created.DisplayOrder
-	def.CreatedAt = created.CreatedAt
-	def.UpdatedAt = created.UpdatedAt
 	return nil
 }
 
 func (r *userAttributeDefinitionRepository) GetByID(ctx context.Context, id int64) (*service.UserAttributeDefinition, error) {
-	client := clientFromContext(ctx, r.client)
-
-	e, err := client.UserAttributeDefinition.Query().
-		Where(userattributedefinition.IDEQ(id)).
-		Only(ctx)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+userAttributeDefinitionColumns+` FROM user_attribute_definitions WHERE id = $1 AND deleted_at IS NULL`,
+		id,
+	)
 	if err != nil {
-		return nil, translatePersistenceError(err, service.ErrAttributeDefinitionNotFound, nil)
+		return nil, err
 	}
-	return defEntityToService(e), nil
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, translatePersistenceError(sql.ErrNoRows, service.ErrAttributeDefinitionNotFound, nil)
+	}
+	def, err := scanUserAttributeDefinition(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &def, nil
 }
 
 func (r *userAttributeDefinitionRepository) GetByKey(ctx context.Context, key string) (*service.UserAttributeDefinition, error) {
-	client := clientFromContext(ctx, r.client)
-
-	e, err := client.UserAttributeDefinition.Query().
-		Where(userattributedefinition.KeyEQ(key)).
-		Only(ctx)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+userAttributeDefinitionColumns+` FROM user_attribute_definitions WHERE key = $1 AND deleted_at IS NULL`,
+		key,
+	)
 	if err != nil {
-		return nil, translatePersistenceError(err, service.ErrAttributeDefinitionNotFound, nil)
+		return nil, err
 	}
-	return defEntityToService(e), nil
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, translatePersistenceError(sql.ErrNoRows, service.ErrAttributeDefinitionNotFound, nil)
+	}
+	def, err := scanUserAttributeDefinition(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &def, nil
 }
 
 func (r *userAttributeDefinitionRepository) Update(ctx context.Context, def *service.UserAttributeDefinition) error {
-	client := clientFromContext(ctx, r.client)
+	optionsJSON, err := json.Marshal(toEntOptions(def.Options))
+	if err != nil {
+		return err
+	}
+	validationJSON, err := json.Marshal(toEntValidation(def.Validation))
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	const query = `
+		UPDATE user_attribute_definitions
+		SET name = $2,
+		    description = $3,
+		    type = $4,
+		    options = $5,
+		    required = $6,
+		    validation = $7,
+		    placeholder = $8,
+		    display_order = $9,
+		    enabled = $10,
+		    updated_at = $11
+		WHERE id = $1 AND deleted_at IS NULL
+		RETURNING updated_at`
 
-	updated, err := client.UserAttributeDefinition.UpdateOneID(def.ID).
-		SetName(def.Name).
-		SetDescription(def.Description).
-		SetType(string(def.Type)).
-		SetOptions(toEntOptions(def.Options)).
-		SetRequired(def.Required).
-		SetValidation(toEntValidation(def.Validation)).
-		SetPlaceholder(def.Placeholder).
-		SetDisplayOrder(def.DisplayOrder).
-		SetEnabled(def.Enabled).
-		Save(ctx)
-
+	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{
+		def.ID,
+		def.Name,
+		def.Description,
+		string(def.Type),
+		string(optionsJSON),
+		def.Required,
+		string(validationJSON),
+		def.Placeholder,
+		def.DisplayOrder,
+		def.Enabled,
+		now,
+	}, &def.UpdatedAt)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrAttributeDefinitionNotFound, service.ErrAttributeKeyExists)
 	}
-
-	def.UpdatedAt = updated.UpdatedAt
 	return nil
 }
 
 func (r *userAttributeDefinitionRepository) Delete(ctx context.Context, id int64) error {
-	client := clientFromContext(ctx, r.client)
-
-	_, err := client.UserAttributeDefinition.Delete().
-		Where(userattributedefinition.IDEQ(id)).
-		Exec(ctx)
+	now := time.Now().UTC()
+	_, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE user_attribute_definitions SET deleted_at = $2, updated_at = $2 WHERE id = $1 AND deleted_at IS NULL`,
+		id, now,
+	)
 	return translatePersistenceError(err, service.ErrAttributeDefinitionNotFound, nil)
 }
 
 func (r *userAttributeDefinitionRepository) List(ctx context.Context, enabledOnly bool) ([]service.UserAttributeDefinition, error) {
-	client := clientFromContext(ctx, r.client)
-
-	q := client.UserAttributeDefinition.Query()
+	query := `SELECT ` + userAttributeDefinitionColumns + ` FROM user_attribute_definitions WHERE deleted_at IS NULL`
 	if enabledOnly {
-		q = q.Where(userattributedefinition.EnabledEQ(true))
+		query += ` AND enabled = TRUE`
 	}
+	query += ` ORDER BY display_order ASC`
 
-	entities, err := q.Order(dbent.Asc(userattributedefinition.FieldDisplayOrder)).All(ctx)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	result := make([]service.UserAttributeDefinition, 0, len(entities))
-	for _, e := range entities {
-		result = append(result, *defEntityToService(e))
+	result := make([]service.UserAttributeDefinition, 0)
+	for rows.Next() {
+		def, err := scanUserAttributeDefinition(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, def)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -128,11 +204,23 @@ func (r *userAttributeDefinitionRepository) UpdateDisplayOrders(ctx context.Cont
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	now := time.Now().UTC()
+	txClient := tx.Client()
 	for id, order := range orders {
-		if _, err := tx.UserAttributeDefinition.UpdateOneID(id).
-			SetDisplayOrder(order).
-			Save(ctx); err != nil {
+		res, err := txClient.ExecContext(
+			ctx,
+			`UPDATE user_attribute_definitions SET display_order = $2, updated_at = $3 WHERE id = $1 AND deleted_at IS NULL`,
+			id, order, now,
+		)
+		if err != nil {
 			return translatePersistenceError(err, service.ErrAttributeDefinitionNotFound, nil)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return translatePersistenceError(sql.ErrNoRows, service.ErrAttributeDefinitionNotFound, nil)
 		}
 	}
 
@@ -140,10 +228,18 @@ func (r *userAttributeDefinitionRepository) UpdateDisplayOrders(ctx context.Cont
 }
 
 func (r *userAttributeDefinitionRepository) ExistsByKey(ctx context.Context, key string) (bool, error) {
-	client := clientFromContext(ctx, r.client)
-	return client.UserAttributeDefinition.Query().
-		Where(userattributedefinition.KeyEQ(key)).
-		Exist(ctx)
+	var exists bool
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT EXISTS(SELECT 1 FROM user_attribute_definitions WHERE key = $1 AND deleted_at IS NULL)`,
+		[]any{key},
+		&exists,
+	)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 // UserAttributeValueRepository implementation
@@ -157,25 +253,32 @@ func NewUserAttributeValueRepository(client *dbent.Client) service.UserAttribute
 }
 
 func (r *userAttributeValueRepository) GetByUserID(ctx context.Context, userID int64) ([]service.UserAttributeValue, error) {
-	client := clientFromContext(ctx, r.client)
-
-	entities, err := client.UserAttributeValue.Query().
-		Where(userattributevalue.UserIDEQ(userID)).
-		All(ctx)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT id, user_id, attribute_id, value, created_at, updated_at FROM user_attribute_values WHERE user_id = $1`,
+		userID,
+	)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	result := make([]service.UserAttributeValue, 0, len(entities))
-	for _, e := range entities {
-		result = append(result, service.UserAttributeValue{
-			ID:          e.ID,
-			UserID:      e.UserID,
-			AttributeID: e.AttributeID,
-			Value:       e.Value,
-			CreatedAt:   e.CreatedAt,
-			UpdatedAt:   e.UpdatedAt,
-		})
+	result := make([]service.UserAttributeValue, 0)
+	for rows.Next() {
+		var (
+			item  service.UserAttributeValue
+			value sql.NullString
+		)
+		if err := rows.Scan(&item.ID, &item.UserID, &item.AttributeID, &value, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if value.Valid {
+			item.Value = value.String
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -185,25 +288,36 @@ func (r *userAttributeValueRepository) GetByUserIDs(ctx context.Context, userIDs
 		return []service.UserAttributeValue{}, nil
 	}
 
-	client := clientFromContext(ctx, r.client)
-
-	entities, err := client.UserAttributeValue.Query().
-		Where(userattributevalue.UserIDIn(userIDs...)).
-		All(ctx)
+	args := make([]any, 0, len(userIDs))
+	for _, id := range userIDs {
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(
+		`SELECT id, user_id, attribute_id, value, created_at, updated_at FROM user_attribute_values WHERE user_id IN (%s)`,
+		sqlPlaceholders(1, len(userIDs)),
+	)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	result := make([]service.UserAttributeValue, 0, len(entities))
-	for _, e := range entities {
-		result = append(result, service.UserAttributeValue{
-			ID:          e.ID,
-			UserID:      e.UserID,
-			AttributeID: e.AttributeID,
-			Value:       e.Value,
-			CreatedAt:   e.CreatedAt,
-			UpdatedAt:   e.UpdatedAt,
-		})
+	result := make([]service.UserAttributeValue, 0)
+	for rows.Next() {
+		var (
+			item  service.UserAttributeValue
+			value sql.NullString
+		)
+		if err := rows.Scan(&item.ID, &item.UserID, &item.AttributeID, &value, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if value.Valid {
+			item.Value = value.String
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
@@ -219,17 +333,15 @@ func (r *userAttributeValueRepository) UpsertBatch(ctx context.Context, userID i
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	now := time.Now().UTC()
+	txClient := tx.Client()
+	const query = `
+		INSERT INTO user_attribute_values (user_id, attribute_id, value, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $4)
+		ON CONFLICT (user_id, attribute_id)
+		DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`
 	for _, input := range inputs {
-		// Use upsert (ON CONFLICT DO UPDATE)
-		err := tx.UserAttributeValue.Create().
-			SetUserID(userID).
-			SetAttributeID(input.AttributeID).
-			SetValue(input.Value).
-			OnConflictColumns(userattributevalue.FieldUserID, userattributevalue.FieldAttributeID).
-			UpdateValue().
-			UpdateUpdatedAt().
-			Exec(ctx)
-		if err != nil {
+		if _, err := txClient.ExecContext(ctx, query, userID, input.AttributeID, input.Value, now); err != nil {
 			return err
 		}
 	}
@@ -238,43 +350,73 @@ func (r *userAttributeValueRepository) UpsertBatch(ctx context.Context, userID i
 }
 
 func (r *userAttributeValueRepository) DeleteByAttributeID(ctx context.Context, attributeID int64) error {
-	client := clientFromContext(ctx, r.client)
-
-	_, err := client.UserAttributeValue.Delete().
-		Where(userattributevalue.AttributeIDEQ(attributeID)).
-		Exec(ctx)
+	_, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`DELETE FROM user_attribute_values WHERE attribute_id = $1`,
+		attributeID,
+	)
 	return err
 }
 
 func (r *userAttributeValueRepository) DeleteByUserID(ctx context.Context, userID int64) error {
-	client := clientFromContext(ctx, r.client)
-
-	_, err := client.UserAttributeValue.Delete().
-		Where(userattributevalue.UserIDEQ(userID)).
-		Exec(ctx)
+	_, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`DELETE FROM user_attribute_values WHERE user_id = $1`,
+		userID,
+	)
 	return err
 }
 
-// Helper functions for entity to service conversion
-func defEntityToService(e *dbent.UserAttributeDefinition) *service.UserAttributeDefinition {
-	if e == nil {
-		return nil
+func scanUserAttributeDefinition(rows *sql.Rows) (service.UserAttributeDefinition, error) {
+	var (
+		def           service.UserAttributeDefinition
+		desc          sql.NullString
+		attrType      string
+		optionsRaw    []byte
+		validationRaw []byte
+		placeholder   sql.NullString
+	)
+	if err := rows.Scan(
+		&def.ID,
+		&def.Key,
+		&def.Name,
+		&desc,
+		&attrType,
+		&optionsRaw,
+		&def.Required,
+		&validationRaw,
+		&placeholder,
+		&def.DisplayOrder,
+		&def.Enabled,
+		&def.CreatedAt,
+		&def.UpdatedAt,
+	); err != nil {
+		return service.UserAttributeDefinition{}, err
 	}
-	return &service.UserAttributeDefinition{
-		ID:           e.ID,
-		Key:          e.Key,
-		Name:         e.Name,
-		Description:  e.Description,
-		Type:         service.UserAttributeType(e.Type),
-		Options:      toServiceOptions(e.Options),
-		Required:     e.Required,
-		Validation:   toServiceValidation(e.Validation),
-		Placeholder:  e.Placeholder,
-		DisplayOrder: e.DisplayOrder,
-		Enabled:      e.Enabled,
-		CreatedAt:    e.CreatedAt,
-		UpdatedAt:    e.UpdatedAt,
+	if desc.Valid {
+		def.Description = desc.String
 	}
+	def.Type = service.UserAttributeType(attrType)
+	if placeholder.Valid {
+		def.Placeholder = placeholder.String
+	}
+
+	var optsMap []map[string]any
+	if len(optionsRaw) > 0 && string(optionsRaw) != "null" {
+		if err := json.Unmarshal(optionsRaw, &optsMap); err != nil {
+			return service.UserAttributeDefinition{}, err
+		}
+	}
+	def.Options = toServiceOptions(optsMap)
+
+	var valMap map[string]any
+	if len(validationRaw) > 0 && string(validationRaw) != "null" {
+		if err := json.Unmarshal(validationRaw, &valMap); err != nil {
+			return service.UserAttributeDefinition{}, err
+		}
+	}
+	def.Validation = toServiceValidation(valMap)
+	return def, nil
 }
 
 // Type conversion helpers (map types <-> service types)

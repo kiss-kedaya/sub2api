@@ -2,15 +2,15 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/announcement"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
-
-	entsql "entgo.io/ent/dialect/sql"
 )
 
 type announcementRepository struct {
@@ -21,101 +21,127 @@ func NewAnnouncementRepository(client *dbent.Client) service.AnnouncementReposit
 	return &announcementRepository{client: client}
 }
 
+const announcementColumns = `
+	id, title, content, status, notify_mode, targeting,
+	starts_at, ends_at, created_by, updated_by, subsite_id,
+	show_on_subsites, created_at, updated_at`
+
 func (r *announcementRepository) Create(ctx context.Context, a *service.Announcement) error {
-	client := clientFromContext(ctx, r.client)
-	builder := client.Announcement.Create().
-		SetTitle(a.Title).
-		SetContent(a.Content).
-		SetStatus(a.Status).
-		SetNotifyMode(a.NotifyMode).
-		SetTargeting(a.Targeting).
-		SetShowOnSubsites(a.ShowOnSubsites)
-
-	if a.SubsiteID != nil && *a.SubsiteID > 0 {
-		builder.SetSubsiteID(*a.SubsiteID)
-	}
-
-	if a.StartsAt != nil {
-		builder.SetStartsAt(*a.StartsAt)
-	}
-	if a.EndsAt != nil {
-		builder.SetEndsAt(*a.EndsAt)
-	}
-	if a.CreatedBy != nil {
-		builder.SetCreatedBy(*a.CreatedBy)
-	}
-	if a.UpdatedBy != nil {
-		builder.SetUpdatedBy(*a.UpdatedBy)
-	}
-
-	created, err := builder.Save(ctx)
+	targetingRaw, err := json.Marshal(a.Targeting)
 	if err != nil {
 		return err
 	}
+	var subsiteID any
+	if a.SubsiteID != nil && *a.SubsiteID > 0 {
+		subsiteID = *a.SubsiteID
+	}
+	now := time.Now().UTC()
+	const query = `
+		INSERT INTO announcements (
+			title, content, status, notify_mode, targeting,
+			starts_at, ends_at, created_by, updated_by, subsite_id,
+			show_on_subsites, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		RETURNING id, created_at, updated_at`
 
-	applyAnnouncementEntityToService(a, created)
-	return nil
+	return scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{
+		a.Title,
+		a.Content,
+		a.Status,
+		a.NotifyMode,
+		string(targetingRaw),
+		a.StartsAt,
+		a.EndsAt,
+		a.CreatedBy,
+		a.UpdatedBy,
+		subsiteID,
+		a.ShowOnSubsites,
+		now,
+		now,
+	}, &a.ID, &a.CreatedAt, &a.UpdatedAt)
 }
 
 func (r *announcementRepository) GetByID(ctx context.Context, id int64) (*service.Announcement, error) {
-	m, err := r.client.Announcement.Query().
-		Where(announcement.IDEQ(id)).
-		Only(ctx)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(
+		ctx,
+		`SELECT `+announcementColumns+` FROM announcements WHERE id = $1`,
+		id,
+	)
 	if err != nil {
-		return nil, translatePersistenceError(err, service.ErrAnnouncementNotFound, nil)
+		return nil, err
 	}
-	return announcementEntityToService(m), nil
+	defer func() { _ = rows.Close() }()
+
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, translatePersistenceError(sql.ErrNoRows, service.ErrAnnouncementNotFound, nil)
+	}
+	item, err := scanAnnouncementRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 func (r *announcementRepository) Update(ctx context.Context, a *service.Announcement) error {
-	client := clientFromContext(ctx, r.client)
-	builder := client.Announcement.UpdateOneID(a.ID).
-		SetTitle(a.Title).
-		SetContent(a.Content).
-		SetStatus(a.Status).
-		SetNotifyMode(a.NotifyMode).
-		SetTargeting(a.Targeting).
-		SetShowOnSubsites(a.ShowOnSubsites)
-
+	targetingRaw, err := json.Marshal(a.Targeting)
+	if err != nil {
+		return err
+	}
+	var subsiteID any
 	if a.SubsiteID != nil && *a.SubsiteID > 0 {
-		builder.SetSubsiteID(*a.SubsiteID)
-	} else {
-		builder.ClearSubsiteID()
+		subsiteID = *a.SubsiteID
 	}
+	now := time.Now().UTC()
+	const query = `
+		UPDATE announcements
+		SET title = $2,
+		    content = $3,
+		    status = $4,
+		    notify_mode = $5,
+		    targeting = $6,
+		    starts_at = $7,
+		    ends_at = $8,
+		    created_by = $9,
+		    updated_by = $10,
+		    subsite_id = $11,
+		    show_on_subsites = $12,
+		    updated_at = $13
+		WHERE id = $1
+		RETURNING updated_at`
 
-	if a.StartsAt != nil {
-		builder.SetStartsAt(*a.StartsAt)
-	} else {
-		builder.ClearStartsAt()
-	}
-	if a.EndsAt != nil {
-		builder.SetEndsAt(*a.EndsAt)
-	} else {
-		builder.ClearEndsAt()
-	}
-	if a.CreatedBy != nil {
-		builder.SetCreatedBy(*a.CreatedBy)
-	} else {
-		builder.ClearCreatedBy()
-	}
-	if a.UpdatedBy != nil {
-		builder.SetUpdatedBy(*a.UpdatedBy)
-	} else {
-		builder.ClearUpdatedBy()
-	}
-
-	updated, err := builder.Save(ctx)
+	err = scanSingleRow(ctx, clientFromContext(ctx, r.client), query, []any{
+		a.ID,
+		a.Title,
+		a.Content,
+		a.Status,
+		a.NotifyMode,
+		string(targetingRaw),
+		a.StartsAt,
+		a.EndsAt,
+		a.CreatedBy,
+		a.UpdatedBy,
+		subsiteID,
+		a.ShowOnSubsites,
+		now,
+	}, &a.UpdatedAt)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrAnnouncementNotFound, nil)
 	}
-
-	a.UpdatedAt = updated.UpdatedAt
 	return nil
 }
 
 func (r *announcementRepository) Delete(ctx context.Context, id int64) error {
-	client := clientFromContext(ctx, r.client)
-	_, err := client.Announcement.Delete().Where(announcement.IDEQ(id)).Exec(ctx)
+	_, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`DELETE FROM announcements WHERE id = $1`,
+		id,
+	)
 	return err
 }
 
@@ -124,54 +150,72 @@ func (r *announcementRepository) List(
 	params pagination.PaginationParams,
 	filters service.AnnouncementListFilters,
 ) ([]service.Announcement, *pagination.PaginationResult, error) {
-	buildBaseQuery := func() *dbent.AnnouncementQuery {
-		q := r.client.Announcement.Query()
-		if filters.Status != "" {
-			q = q.Where(announcement.StatusEQ(filters.Status))
-		}
-		if filters.SubsiteID != nil && *filters.SubsiteID > 0 {
-			q = q.Where(announcement.SubsiteIDEQ(*filters.SubsiteID))
-		} else if filters.MainOnly {
-			q = q.Where(announcement.SubsiteIDIsNil())
-		}
-		if filters.Search != "" {
-			q = q.Where(
-				announcement.Or(
-					announcement.TitleContainsFold(filters.Search),
-					announcement.ContentContainsFold(filters.Search),
-				),
-			)
-		}
-		return q
+	whereParts := make([]string, 0, 4)
+	baseArgs := make([]any, 0, 4)
+	if filters.Status != "" {
+		baseArgs = append(baseArgs, filters.Status)
+		whereParts = append(whereParts, fmt.Sprintf("status = $%d", len(baseArgs)))
+	}
+	if filters.SubsiteID != nil && *filters.SubsiteID > 0 {
+		baseArgs = append(baseArgs, *filters.SubsiteID)
+		whereParts = append(whereParts, fmt.Sprintf("subsite_id = $%d", len(baseArgs)))
+	} else if filters.MainOnly {
+		whereParts = append(whereParts, "subsite_id IS NULL")
+	}
+	if filters.Search != "" {
+		pattern := "%" + escapeLikePattern(filters.Search) + "%"
+		baseArgs = append(baseArgs, pattern)
+		idx := len(baseArgs)
+		whereParts = append(whereParts, fmt.Sprintf(`(LOWER(title) LIKE LOWER($%d) ESCAPE '\' OR LOWER(content) LIKE LOWER($%d) ESCAPE '\')`, idx, idx))
+	}
+	whereSQL := ""
+	if len(whereParts) > 0 {
+		whereSQL = " WHERE " + strings.Join(whereParts, " AND ")
 	}
 
 	var (
-		total int
-		items []*dbent.Announcement
+		total int64
+		items []service.Announcement
 	)
 	if err := runWave7Tasks(ctx, canParallelizeWave6EntClient(ctx, r.client),
 		func(taskCtx context.Context) error {
-			var err error
-			total, err = buildBaseQuery().Count(taskCtx)
-			return err
+			return scanSingleRow(taskCtx, clientFromContext(taskCtx, r.client), "SELECT COUNT(*) FROM announcements"+whereSQL, baseArgs, &total)
 		},
 		func(taskCtx context.Context) error {
-			itemsQuery := buildBaseQuery().
-				Offset(params.Offset()).
-				Limit(params.Limit())
-			for _, order := range announcementListOrders(params) {
-				itemsQuery = itemsQuery.Order(order)
+			listArgs := append(append([]any(nil), baseArgs...), params.Limit(), params.Offset())
+			listQuery := fmt.Sprintf(
+				"SELECT %s FROM announcements%s ORDER BY %s LIMIT $%d OFFSET $%d",
+				announcementColumns,
+				whereSQL,
+				announcementListOrderSQL(params),
+				len(baseArgs)+1,
+				len(baseArgs)+2,
+			)
+			rows, err := clientFromContext(taskCtx, r.client).QueryContext(taskCtx, listQuery, listArgs...)
+			if err != nil {
+				return err
 			}
-			var err error
-			items, err = itemsQuery.All(taskCtx)
-			return err
+			defer func() { _ = rows.Close() }()
+
+			loaded := make([]service.Announcement, 0)
+			for rows.Next() {
+				item, err := scanAnnouncementRow(rows)
+				if err != nil {
+					return err
+				}
+				loaded = append(loaded, item)
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			items = loaded
+			return nil
 		},
 	); err != nil {
 		return nil, nil, err
 	}
 
-	out := announcementEntitiesToService(items)
-	return out, paginationResultFromTotal(int64(total), params), nil
+	return items, paginationResultFromTotal(total, params), nil
 }
 
 func announcementListOrder(params pagination.PaginationParams) (string, string) {
@@ -180,48 +224,34 @@ func announcementListOrder(params pagination.PaginationParams) (string, string) 
 
 	switch sortBy {
 	case "title":
-		return announcement.FieldTitle, sortOrder
+		return "title", sortOrder
 	case "status":
-		return announcement.FieldStatus, sortOrder
+		return "status", sortOrder
 	case "notify_mode":
-		return announcement.FieldNotifyMode, sortOrder
+		return "notify_mode", sortOrder
 	case "starts_at":
-		return announcement.FieldStartsAt, sortOrder
+		return "starts_at", sortOrder
 	case "ends_at":
-		return announcement.FieldEndsAt, sortOrder
+		return "ends_at", sortOrder
 	case "id":
-		return announcement.FieldID, sortOrder
+		return "id", sortOrder
 	case "", "created_at":
-		return announcement.FieldCreatedAt, sortOrder
+		return "created_at", sortOrder
 	default:
-		return announcement.FieldCreatedAt, pagination.SortOrderDesc
+		return "created_at", pagination.SortOrderDesc
 	}
 }
 
-func announcementListOrders(params pagination.PaginationParams) []func(*entsql.Selector) {
+func announcementListOrderSQL(params pagination.PaginationParams) string {
 	field, sortOrder := announcementListOrder(params)
-
+	dir := "DESC"
 	if sortOrder == pagination.SortOrderAsc {
-		if field == announcement.FieldID {
-			return []func(*entsql.Selector){
-				dbent.Asc(field),
-			}
-		}
-		return []func(*entsql.Selector){
-			dbent.Asc(field),
-			dbent.Asc(announcement.FieldID),
-		}
+		dir = "ASC"
 	}
-
-	if field == announcement.FieldID {
-		return []func(*entsql.Selector){
-			dbent.Desc(field),
-		}
+	if field == "id" {
+		return "id " + dir
 	}
-	return []func(*entsql.Selector){
-		dbent.Desc(field),
-		dbent.Desc(announcement.FieldID),
-	}
+	return fmt.Sprintf("%s %s, id %s", field, dir, dir)
 }
 
 func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) ([]service.Announcement, error) {
@@ -229,118 +259,78 @@ func (r *announcementRepository) ListActive(ctx context.Context, now time.Time) 
 }
 
 func (r *announcementRepository) ListActiveForScope(ctx context.Context, now time.Time, scope service.AnnouncementActiveScope) ([]service.Announcement, error) {
-	q := r.client.Announcement.Query().
-		Where(
-			announcement.StatusEQ(service.AnnouncementStatusActive),
-			announcement.Or(announcement.StartsAtIsNil(), announcement.StartsAtLTE(now)),
-			announcement.Or(announcement.EndsAtIsNil(), announcement.EndsAtGT(now)),
-		)
+	args := []any{service.AnnouncementStatusActive, now}
+	where := "status = $1 AND (starts_at IS NULL OR starts_at <= $2) AND (ends_at IS NULL OR ends_at > $2)"
 
 	if scope.SubsiteID > 0 {
+		args = append(args, scope.SubsiteID)
 		if scope.ShowMainAnnouncements {
-			q = q.Where(announcement.Or(
-				announcement.SubsiteIDEQ(scope.SubsiteID),
-				announcement.And(
-					announcement.SubsiteIDIsNil(),
-					announcement.ShowOnSubsitesEQ(true),
-				),
-			))
+			where += " AND (subsite_id = $3 OR (subsite_id IS NULL AND show_on_subsites = TRUE))"
 		} else {
-			q = q.Where(announcement.SubsiteIDEQ(scope.SubsiteID))
+			where += " AND subsite_id = $3"
 		}
 	} else {
-		q = q.Where(announcement.SubsiteIDIsNil())
+		where += " AND subsite_id IS NULL"
 	}
 
-	items, err := q.
-		Order(dbent.Desc(announcement.FieldID)).
-		Limit(200).
-		All(ctx)
+	query := "SELECT " + announcementColumns + " FROM announcements WHERE " + where + " ORDER BY id DESC LIMIT 200"
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	return announcementEntitiesToService(items), nil
-}
+	defer func() { _ = rows.Close() }()
 
-func applyAnnouncementEntityToService(dst *service.Announcement, src *dbent.Announcement) {
-	if dst == nil || src == nil {
-		return
-	}
-	dst.ID = src.ID
-	dst.CreatedAt = src.CreatedAt
-	dst.UpdatedAt = src.UpdatedAt
-}
-
-func announcementEntityToService(m *dbent.Announcement) *service.Announcement {
-	if m == nil {
-		return nil
-	}
-	return &service.Announcement{
-		ID:             m.ID,
-		Title:          m.Title,
-		Content:        m.Content,
-		Status:         m.Status,
-		NotifyMode:     m.NotifyMode,
-		Targeting:      m.Targeting,
-		StartsAt:       m.StartsAt,
-		EndsAt:         m.EndsAt,
-		CreatedBy:      m.CreatedBy,
-		UpdatedBy:      m.UpdatedBy,
-		SubsiteID:      m.SubsiteID,
-		ShowOnSubsites: m.ShowOnSubsites,
-		CreatedAt:      m.CreatedAt,
-		UpdatedAt:      m.UpdatedAt,
-	}
-}
-
-func announcementEntitiesToService(models []*dbent.Announcement) []service.Announcement {
-	out := make([]service.Announcement, 0, len(models))
-	for i := range models {
-		if s := announcementEntityToService(models[i]); s != nil {
-			out = append(out, *s)
+	out := make([]service.Announcement, 0)
+	for rows.Next() {
+		item, err := scanAnnouncementRow(rows)
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, item)
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *announcementRepository) BatchUpdateStatusForSubsite(ctx context.Context, subsiteID, actorID int64, ids []int64, status string) ([]int64, error) {
 	if subsiteID <= 0 || len(ids) == 0 {
 		return []int64{}, nil
 	}
-	tx, err := r.client.Tx(ctx)
+	now := time.Now().UTC()
+	args := make([]any, 0, len(ids)+4)
+	args = append(args, status, now)
+	setSQL := "status = $1, updated_at = $2"
+	if actorID > 0 {
+		args = append(args, actorID)
+		setSQL += fmt.Sprintf(", updated_by = $%d", len(args))
+	}
+	args = append(args, subsiteID)
+	subsiteIdx := len(args)
+	idStart := len(args) + 1
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(
+		"UPDATE announcements SET %s WHERE subsite_id = $%d AND id IN (%s) RETURNING id",
+		setSQL, subsiteIdx, sqlPlaceholders(idStart, len(ids)),
+	)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	txClient := tx.Client()
+	defer func() { _ = rows.Close() }()
 
-	owned, err := txClient.Announcement.Query().
-		Where(announcement.IDIn(ids...), announcement.SubsiteIDEQ(subsiteID)).
-		Select(announcement.FieldID).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if len(owned) == 0 {
-		if err := tx.Commit(); err != nil {
+	ownedIDs := make([]int64, 0, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		return []int64{}, nil
+		ownedIDs = append(ownedIDs, id)
 	}
-	ownedIDs := make([]int64, 0, len(owned))
-	for _, a := range owned {
-		ownedIDs = append(ownedIDs, a.ID)
-	}
-	builder := txClient.Announcement.Update().
-		Where(announcement.IDIn(ownedIDs...), announcement.SubsiteIDEQ(subsiteID)).
-		SetStatus(status)
-	if actorID > 0 {
-		builder.SetUpdatedBy(actorID)
-	}
-	if _, err := builder.Save(ctx); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return ownedIDs, nil
@@ -350,37 +340,87 @@ func (r *announcementRepository) BatchDeleteForSubsite(ctx context.Context, subs
 	if subsiteID <= 0 || len(ids) == 0 {
 		return []int64{}, nil
 	}
-	tx, err := r.client.Tx(ctx)
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, subsiteID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	query := fmt.Sprintf(
+		"DELETE FROM announcements WHERE subsite_id = $1 AND id IN (%s) RETURNING id",
+		sqlPlaceholders(2, len(ids)),
+	)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	txClient := tx.Client()
+	defer func() { _ = rows.Close() }()
 
-	owned, err := txClient.Announcement.Query().
-		Where(announcement.IDIn(ids...), announcement.SubsiteIDEQ(subsiteID)).
-		Select(announcement.FieldID).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if len(owned) == 0 {
-		if err := tx.Commit(); err != nil {
+	ownedIDs := make([]int64, 0, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		return []int64{}, nil
+		ownedIDs = append(ownedIDs, id)
 	}
-	ownedIDs := make([]int64, 0, len(owned))
-	for _, a := range owned {
-		ownedIDs = append(ownedIDs, a.ID)
-	}
-	if _, err := txClient.Announcement.Delete().
-		Where(announcement.IDIn(ownedIDs...), announcement.SubsiteIDEQ(subsiteID)).
-		Exec(ctx); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return ownedIDs, nil
+}
+
+func scanAnnouncementRow(rows *sql.Rows) (service.Announcement, error) {
+	var (
+		a            service.Announcement
+		targetingRaw []byte
+		startsAt     sql.NullTime
+		endsAt       sql.NullTime
+		createdBy    sql.NullInt64
+		updatedBy    sql.NullInt64
+		subsiteID    sql.NullInt64
+	)
+	if err := rows.Scan(
+		&a.ID,
+		&a.Title,
+		&a.Content,
+		&a.Status,
+		&a.NotifyMode,
+		&targetingRaw,
+		&startsAt,
+		&endsAt,
+		&createdBy,
+		&updatedBy,
+		&subsiteID,
+		&a.ShowOnSubsites,
+		&a.CreatedAt,
+		&a.UpdatedAt,
+	); err != nil {
+		return service.Announcement{}, err
+	}
+	if len(targetingRaw) > 0 && string(targetingRaw) != "null" {
+		if err := json.Unmarshal(targetingRaw, &a.Targeting); err != nil {
+			return service.Announcement{}, err
+		}
+	}
+	if startsAt.Valid {
+		v := startsAt.Time
+		a.StartsAt = &v
+	}
+	if endsAt.Valid {
+		v := endsAt.Time
+		a.EndsAt = &v
+	}
+	if createdBy.Valid {
+		v := createdBy.Int64
+		a.CreatedBy = &v
+	}
+	if updatedBy.Valid {
+		v := updatedBy.Int64
+		a.UpdatedBy = &v
+	}
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		a.SubsiteID = &v
+	}
+	return a, nil
 }
