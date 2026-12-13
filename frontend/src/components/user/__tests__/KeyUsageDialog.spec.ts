@@ -12,8 +12,8 @@ vi.mock('vue-i18n', () => ({
 }))
 
 const BaseDialogStub = defineComponent({
-  props: { show: Boolean, title: String },
-  template: '<div v-if="show"><h2>{{ title }}</h2><slot /><slot name="footer" /></div>',
+  props: { show: Boolean, title: String, description: String },
+  template: '<div v-if="show"><h2>{{ title }}</h2><p v-if="description" data-test="dialog-desc">{{ description }}</p><slot /><slot name="footer" /></div>',
 })
 const ButtonStub = defineComponent({
   props: { label: String },
@@ -65,6 +65,7 @@ describe('KeyUsageDialog', () => {
     expect(params.days).toBe(1)
     expect(typeof params.timezone).toBe('string')
     expect(wrapper.text()).toContain('$1.2300')
+    expect(wrapper.find('[data-test="dialog-desc"]').exists()).toBe(false)
   })
 
   it('switches to the 7-day preset and re-queries', async () => {

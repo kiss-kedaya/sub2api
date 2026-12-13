@@ -3,7 +3,7 @@ export default {
     buttonLabel: 'Vendor Status',
     buttonTitle: 'Inspect official status pages and live incidents across 15 AI vendors',
     drawerTitle: 'Official AI Vendor Status',
-    drawerDescription: 'Track official status pages across major AI providers to tell upstream vendor outages apart from relay issues.',
+    drawerDescription: 'Official status directory across major AI vendors and cloud platforms, with live status where supported and direct official links.',
     refresh: 'Refresh',
     refreshing: 'Refreshing…',
     updatedAt: 'Updated {time}',
@@ -36,7 +36,7 @@ export default {
       outageTitle: 'Official AI vendor outage detected',
       degradedTitle: 'Official AI vendor degradation detected',
       affectedCount: '{count} active vendor incident(s)',
-      subtitle: 'Errors or timeouts on affected models may originate from the upstream vendor.',
+      subtitle: 'Errors or timeouts on affected models may be caused by an official vendor incident.',
     },
     platformBadge: {
       singleLabel: '{name} Status',

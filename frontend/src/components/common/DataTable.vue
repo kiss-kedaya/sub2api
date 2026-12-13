@@ -28,14 +28,14 @@
     <template v-else>
       <div
         v-if="sortableColumns.length > 0 || selectable"
-        class="flex flex-wrap items-center justify-between gap-3 px-1"
+        class="flex flex-wrap items-center justify-between gap-2 px-0.5"
         data-test="mobile-list-toolbar"
       >
         <!-- 手机端卡片没有表头，补一个排序条：选字段 + 切升降序，和服务端/本地排序共用同一套状态 -->
-        <div v-if="sortableColumns.length > 0" class="flex min-w-0 items-center gap-2" data-test="mobile-sort-bar">
+        <div v-if="sortableColumns.length > 0" class="flex min-w-0 items-center gap-1.5" data-test="mobile-sort-bar">
           <span class="shrink-0 text-xs font-medium text-muted">{{ t('common.sortBy') }}</span>
           <Select
-            class="w-40"
+            class="w-36"
             :model-value="sortKey || ''"
             :options="mobileSortOptions"
             :placeholder="t('common.sortBy')"
@@ -56,7 +56,7 @@
         </div>
         <UCheckbox
           v-if="selectable"
-          class="ml-auto"
+          class="ml-auto shrink-0"
           :label="t('common.selectAll')"
           :model-value="headerCheckboxState"
           data-test="select-all-mobile"
@@ -66,42 +66,51 @@
       <div
         v-for="(row, index) in sortedData"
         :key="resolveRowKey(row, index)"
-        class="rounded-lg bg-default p-4 ring ring-default transition-colors"
+        class="rounded-xl bg-default p-3.5 ring ring-default transition-colors sm:rounded-lg sm:p-4"
         :class="{
           'cursor-pointer': clickableRows,
           'bg-elevated/50 ring-accented': selectable && isRowSelected(row, index)
         }"
         @click="clickableRows && emit('rowClick', row)"
       >
-        <div class="space-y-3">
-          <div v-if="selectable" class="flex justify-end">
-            <UCheckbox
-              :model-value="isRowSelected(row, index)"
-              :aria-label="getRowSelectionLabel(row, index)"
-              data-test="select-row"
-              @click.stop
-              @update:model-value="toggleRowSelection(row, index, !!$event)"
-            />
-          </div>
-          <div
-            v-for="column in dataColumns"
-            :key="column.key"
-            :data-field="column.key"
-            class="flex min-w-0 items-start justify-between gap-4"
-          >
-            <span class="shrink-0 whitespace-nowrap text-xs font-medium text-muted">
-              {{ column.label }}
-            </span>
-            <div class="min-w-0 max-w-full wrap-anywhere text-right text-sm text-default">
-              <slot :name="`cell-${column.key}`" :row="row" :value="row[column.key]" :expanded="actionsExpanded">
-                {{ column.formatter ? column.formatter(row[column.key], row) : row[column.key] }}
-              </slot>
+        <slot
+          name="mobile-card"
+          :row="row"
+          :index="index"
+          :selected="selectable ? isRowSelected(row, index) : false"
+          :set-selected="(val: boolean) => toggleRowSelection(row, index, val)"
+          :aria-label="getRowSelectionLabel(row, index)"
+        >
+          <div class="space-y-3">
+            <div v-if="selectable" class="flex justify-end">
+              <UCheckbox
+                :model-value="isRowSelected(row, index)"
+                :aria-label="getRowSelectionLabel(row, index)"
+                data-test="select-row"
+                @click.stop
+                @update:model-value="toggleRowSelection(row, index, !!$event)"
+              />
+            </div>
+            <div
+              v-for="column in dataColumns"
+              :key="column.key"
+              :data-field="column.key"
+              class="flex min-w-0 items-start justify-between gap-4"
+            >
+              <span class="shrink-0 whitespace-nowrap text-xs font-medium text-muted">
+                {{ column.label }}
+              </span>
+              <div class="min-w-0 max-w-full wrap-anywhere text-right text-sm text-default">
+                <slot :name="`cell-${column.key}`" :row="row" :value="row[column.key]" :expanded="actionsExpanded">
+                  {{ column.formatter ? column.formatter(row[column.key], row) : row[column.key] }}
+                </slot>
+              </div>
+            </div>
+            <div v-if="hasActionsColumn" class="border-t border-default pt-3">
+              <slot name="cell-actions" :row="row" :value="row['actions']" :expanded="actionsExpanded"></slot>
             </div>
           </div>
-          <div v-if="hasActionsColumn" class="border-t border-default pt-3">
-            <slot name="cell-actions" :row="row" :value="row['actions']" :expanded="actionsExpanded"></slot>
-          </div>
-        </div>
+        </slot>
       </div>
     </template>
   </div>

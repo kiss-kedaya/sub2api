@@ -75,12 +75,19 @@ claimFrameTitle(frame, () => props.title ?? '', () => !!slots.title)
 .user-page-header__status {
   display: inline-flex;
   min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   overflow: hidden;
   color: var(--ui-text-muted);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 400;
   white-space: nowrap;
+}
+
+@media (min-width: 640px) {
+  .user-page-header__status {
+    font-size: 14px;
+  }
 }
 </style>

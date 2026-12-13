@@ -150,7 +150,7 @@ onBeforeUnmount(() => {
     <div
       v-for="(item, index) in allEndpoints"
       :key="index"
-      class="flex w-full min-w-0 max-w-full flex-col items-start gap-1 rounded-md border border-default bg-default px-2.5 py-1.5 text-xs shadow-xs transition-colors sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
+      class="flex w-full min-w-0 max-w-full flex-col gap-1 rounded-xl border border-default bg-default px-3 py-2 text-xs shadow-xs transition-colors sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 sm:rounded-md sm:px-2.5 sm:py-1.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented"
     >
       <div class="flex items-center gap-1.5">
         <span class="font-medium text-toned">{{ item.name }}</span>
@@ -163,7 +163,7 @@ onBeforeUnmount(() => {
       <span class="hidden text-dimmed sm:inline" aria-hidden="true">|</span>
 
       <div
-        class="relative flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+        class="relative flex w-full min-w-0 max-w-full items-center justify-between gap-2 sm:w-auto sm:justify-start sm:gap-1.5"
         data-test="endpoint-trigger"
         @mouseenter="onTriggerMouseEnter(index, $event)"
         @mouseleave="closeTooltip(index)"
@@ -171,7 +171,7 @@ onBeforeUnmount(() => {
         @focusout="onTriggerFocusOut(index, $event)"
       >
         <code
-          class="min-w-0 max-w-full cursor-pointer wrap-anywhere rounded-xs font-mono text-muted decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
+          class="min-w-0 flex-1 cursor-pointer truncate rounded-xs font-mono text-muted decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex-initial sm:wrap-anywhere [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
           role="button"
           tabindex="0"
           @click="copy(item.endpoint)"
@@ -179,34 +179,36 @@ onBeforeUnmount(() => {
           @keydown.space.prevent="copy(item.endpoint)"
         >{{ item.endpoint }}</code>
 
-        <button
-          type="button"
-          class="inline-flex items-center justify-center rounded-sm p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-          :class="copiedEndpoint === item.endpoint
-            ? 'text-success'
-            : 'text-dimmed [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
-          :aria-label="tooltipHint(item.endpoint)"
-          @click="copy(item.endpoint)"
-        >
-          <svg v-if="copiedEndpoint === item.endpoint" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
-          </svg>
-          <svg v-else class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-          </svg>
-        </button>
+        <div class="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:h-5 sm:w-5 sm:rounded-sm"
+            :class="copiedEndpoint === item.endpoint
+              ? 'text-success'
+              : 'text-dimmed [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
+            :aria-label="tooltipHint(item.endpoint)"
+            @click="copy(item.endpoint)"
+          >
+            <svg v-if="copiedEndpoint === item.endpoint" class="h-3.5 w-3.5 sm:h-3 sm:w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+            </svg>
+            <svg v-else class="h-3.5 w-3.5 sm:h-3 sm:w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+          </button>
 
-        <a
-          :href="speedTestUrl(item.endpoint)"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex items-center justify-center rounded-sm p-0.5 text-dimmed transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:text-warning [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-          :title="t('keys.endpoints.speedTest')"
-        >
-          <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-        </a>
+          <a
+            :href="speedTestUrl(item.endpoint)"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-dimmed transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:h-5 sm:w-5 sm:rounded-sm [@media(hover:hover)_and_(pointer:fine)]:hover:text-warning"
+            :title="t('keys.endpoints.speedTest')"
+          >
+            <svg class="h-3.5 w-3.5 sm:h-3 sm:w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+          </a>
+        </div>
       </div>
     </div>
 

@@ -3,7 +3,7 @@ export default {
     buttonLabel: '官方状态',
     buttonTitle: '查看 15 家模型厂商官方状态页与实时故障',
     drawerTitle: '模型厂商官方状态看板',
-    drawerDescription: '汇总主流模型厂商与云平台官方状态页，帮助快速区分「厂商官方故障」与「中转站问题」。',
+    drawerDescription: '汇总主流模型厂商与云平台官方状态页，支持查看已监测厂商实时状态或直达官方通告页。',
     refresh: '刷新状态',
     refreshing: '刷新中…',
     updatedAt: '更新于 {time}',
@@ -36,7 +36,7 @@ export default {
       outageTitle: '检测到模型厂商官方服务中断',
       degradedTitle: '检测到模型厂商官方性能降级',
       affectedCount: '{count} 家厂商存在活跃异常',
-      subtitle: '若对应模型出现报错或超时，可能为厂商官方侧故障所致。',
+      subtitle: '若对应模型出现报错或超时，可能受厂商官方服务波动影响。',
     },
     platformBadge: {
       singleLabel: '{name} 官方状态',

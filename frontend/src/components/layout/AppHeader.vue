@@ -296,6 +296,26 @@ function formatHeaderMoney(value: number) {
   margin-inline-start: auto;
 }
 
+/* Keep live page-header status (e.g. monitor timestamp + countdown) and its compact
+   actions (vendor status + refresh) on one horizontal row instead of wrapping to two rows. */
+.console-toolbar:has(> .console-toolbar-start .user-page-header__status) {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.console-toolbar:has(> .console-toolbar-start .user-page-header__status) > .console-toolbar-start {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  flex-wrap: nowrap;
+}
+
+.console-toolbar:has(> .console-toolbar-start .user-page-header__status) > .console-toolbar-end {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
 /* Legacy page controls teleported into the bar get UButton / UInput md sizes (32px). */
 @media (min-width: 640px) {
   :is(.console-navbar.console-navbar, .console-toolbar.console-toolbar) :is(.btn, .select-trigger, .date-picker-trigger) {

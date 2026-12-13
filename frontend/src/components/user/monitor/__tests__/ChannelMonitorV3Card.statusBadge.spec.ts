@@ -246,27 +246,23 @@ describe('ChannelMonitorV3Card low cache rate', () => {
   })
 })
 
-describe('ChannelMonitorV3Card health status pill', () => {
-  it.each([
-    ['healthy', 'channelMonitorV3.statusNormal'],
-    ['warning', 'channelMonitorV3.warning'],
-    ['critical', 'channelMonitorV3.critical'],
-  ] as const)('renders the %s health pill with %s label', (overall, expectedLabel) => {
-    const wrapper = mountCard({ overall })
-    const pill = wrapper.get('[data-testid="channel-status-health-pill"]')
-    expect(pill.attributes('data-health')).toBe(overall)
-    expect(pill.text()).toBe(expectedLabel)
-    wrapper.unmount()
-  })
-
-  it('omits the health pill when the latest health state is unknown', () => {
-    const wrapper = mountCard({ overall: 'unknown' })
-    expect(wrapper.find('[data-testid="channel-status-health-pill"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="channel-status-sample-badge"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('channelMonitorV3.unknown')
-    expect(wrapper.text()).not.toContain('样本不足')
-    wrapper.unmount()
-  })
+describe('ChannelMonitorV3Card health status pill removal', () => {
+  it.each(['healthy', 'warning', 'critical', 'unknown'] as const)(
+    'never renders a status text pill when latest health is %s',
+    (overall) => {
+      const wrapper = mountCard({ overall })
+      expect(wrapper.find('[data-testid="channel-status-health-pill"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="channel-status-sample-badge"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('channelMonitorV3.statusNormal')
+      expect(wrapper.text()).not.toContain('channelMonitorV3.warning')
+      expect(wrapper.text()).not.toContain('channelMonitorV3.critical')
+      expect(wrapper.text()).not.toContain('channelMonitorV3.unknown')
+      expect(wrapper.text()).not.toContain('正常')
+      expect(wrapper.text()).not.toContain('需关注')
+      expect(wrapper.text()).not.toContain('样本不足')
+      wrapper.unmount()
+    },
+  )
 })
 
 describe('ChannelMonitorV3Card collapsible quality history and shared countdown', () => {

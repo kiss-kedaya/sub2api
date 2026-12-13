@@ -24,10 +24,10 @@
               {{ t('keys.rotationShowAll') }}
             </UButton>
           </div>
-          <div class="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <div class="grid grid-cols-12 items-center gap-2 sm:flex sm:flex-wrap sm:items-center">
             <div
               v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
-              class="col-span-2 min-w-0 sm:w-44"
+              class="col-span-4 min-w-0 sm:w-44"
               data-test="keys-team-scope-strip"
             >
               <Select
@@ -42,24 +42,27 @@
               v-model="filterSearch"
               control-size="lg"
               :placeholder="t('keys.searchPlaceholder')"
-              class="col-span-2 w-full sm:w-56"
+              :class="[
+                'min-w-0 sm:w-56',
+                teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 ? 'col-span-8' : 'col-span-12'
+              ]"
               @search="onFilterChange"
             />
             <Select
               :model-value="filterGroupId"
-              class="w-full sm:w-36"
+              class="col-span-6 w-full sm:w-36"
               :options="groupFilterOptions"
               @update:model-value="onGroupFilterChange"
             />
             <Select
               :model-value="filterStatus"
-              class="w-full sm:w-36"
+              class="col-span-6 w-full sm:w-36"
               :options="statusFilterOptions"
               @update:model-value="onStatusFilterChange"
             />
             <div
               v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && keyScopeTeamId !== null"
-              class="col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end"
+              class="col-span-12 flex min-w-0 flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end"
             >
               <span
                 class="inline-flex h-10 min-w-0 max-w-full items-center gap-1.5 rounded-xl bg-elevated/70 px-2.5 text-xs text-muted ring-1 ring-inset ring-default sm:max-w-48 2xl:max-w-xs"
@@ -158,6 +161,7 @@
               color="warning"
               variant="outline"
               icon="i-lucide-list-checks"
+              class="max-sm:h-9 max-sm:min-h-9"
               data-test="keys-rotation-process"
               @click="startRotationRemediation"
             >
@@ -166,6 +170,8 @@
             <UButton
               color="neutral"
               variant="outline"
+              square
+              class="max-sm:h-9 max-sm:w-9 max-sm:justify-center"
               icon="i-lucide-refresh-cw"
               :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
               :disabled="loading"
@@ -177,6 +183,8 @@
               <UButton
                 color="neutral"
                 variant="outline"
+                square
+                class="max-sm:h-9 max-sm:w-9 max-sm:justify-center"
                 icon="i-lucide-columns-3"
                 :title="t('keys.columnSettings')"
                 :aria-label="t('keys.columnSettings')"
@@ -228,10 +236,10 @@
               :tooltip="t('profile.personalApiKey.agentPillTooltip')"
               tooltip-placement="bottom"
               tooltip-align="end"
-              class="shrink-0"
+              class="shrink-0 max-sm:order-last max-sm:w-full"
               data-test="keys-agent-setup-pill"
             />
-            <UButton v-if="!isTeamScope" icon="i-lucide-plus" data-tour="keys-create-btn" class="min-h-11 lg:min-h-8" @click="openCreateModal">
+            <UButton v-if="!isTeamScope" icon="i-lucide-plus" data-tour="keys-create-btn" data-ignore-tap-target class="max-sm:ml-auto max-sm:h-9 max-sm:min-h-9 lg:min-h-8" @click="openCreateModal">
               {{ t('keys.createKey') }}
             </UButton>
           </template>
@@ -252,6 +260,395 @@
           default-sort-order="desc"
           @sort="handleSort"
         >
+          <template #mobile-card="{ row, selected, setSelected, ariaLabel }">
+            <div class="space-y-2.5" data-test="key-mobile-card">
+              <!-- Header: checkbox + name + status badge on one clean row -->
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex min-w-0 flex-1 items-center gap-2">
+                  <UCheckbox
+                    v-if="!isTeamScope"
+                    :model-value="selected"
+                    :aria-label="ariaLabel"
+                    data-test="select-row"
+                    @click.stop
+                    @update:model-value="setSelected(!!$event)"
+                  />
+                  <span class="truncate text-[15px] font-semibold leading-snug text-highlighted" :title="row.name">{{ row.name }}</span>
+                  <span v-if="isColumnVisible('id')" class="shrink-0 font-mono text-[11px] tabular-nums text-dimmed">#{{ row.id }}</span>
+                  <Icon
+                    v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
+                    name="shield"
+                    size="sm"
+                    class="shrink-0 text-primary"
+                    :title="t('keys.ipRestrictionEnabled')"
+                  />
+                </div>
+                <span
+                  v-if="isColumnVisible('status')"
+                  :class="[
+                    'badge shrink-0 whitespace-nowrap',
+                    row.status === 'active' ? 'badge-success' :
+                    row.status === 'quota_exhausted' ? 'badge-warning' :
+                    row.status === 'expired' || row.status === 'disabled' ? 'badge-danger' :
+                    'badge-gray'
+                  ]"
+                >
+                  {{ t('keys.status.' + row.status) }}
+                </span>
+              </div>
+
+              <!-- Optional rotation / risk alert strip -->
+              <div v-if="row.needs_rotation" class="flex flex-wrap items-center gap-1.5 rounded-lg bg-amber-50/90 px-2.5 py-1.5 ring-1 ring-inset ring-amber-200 dark:bg-amber-400/10 dark:ring-amber-400/30">
+                <span
+                  class="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-200"
+                  data-test="key-needs-rotation-badge"
+                >
+                  <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+                  {{ t('keys.rotationBadge') }}
+                </span>
+                <span v-if="rotationReasonText(row)" class="text-[11px] text-amber-700 dark:text-amber-300" data-test="key-needs-rotation-reason">
+                  {{ rotationReasonText(row) }}
+                </span>
+                <button
+                  v-if="!isTeamScope"
+                  type="button"
+                  class="key-risk-rotate"
+                  :disabled="rotatingKeyId === row.id || row.status === 'disabled'"
+                  data-test="key-needs-rotation-rotate"
+                  @click="rotateKeyValue(row)"
+                >
+                  <UIcon name="i-lucide-refresh-cw" :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']" />
+                  <span>{{ t('keys.rotationFixByRotate') }}</span>
+                </button>
+                <button
+                  v-if="!isTeamScope"
+                  type="button"
+                  class="key-risk-rotate"
+                  data-test="key-needs-rotation-whitelist"
+                  @click="editKey(row)"
+                >
+                  <UIcon name="i-lucide-network" class="size-3.5" />
+                  <span>{{ t('keys.rotationFixByWhitelist') }}</span>
+                </button>
+              </div>
+              <div v-if="row.risk_disabled" class="flex flex-wrap items-center gap-1.5">
+                <span class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                  <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0" />
+                  {{ t('keys.riskWarning') }}
+                </span>
+                <button
+                  v-if="!isTeamScope"
+                  type="button"
+                  class="key-risk-rotate"
+                  :disabled="rotatingKeyId === row.id || row.status === 'disabled'"
+                  @click="rotateKeyValue(row)"
+                >
+                  <UIcon name="i-lucide-refresh-cw" :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']" />
+                  <span>{{ t('keys.riskRotateAction') }}</span>
+                </button>
+              </div>
+
+              <!-- Masked API key inset strip -->
+              <div
+                v-if="isColumnVisible('key')"
+                class="flex items-center justify-between gap-2 rounded-lg bg-elevated/75 px-2.5 py-1.5 ring-1 ring-inset ring-default/70"
+                data-test="key-cell-content"
+              >
+                <code
+                  class="key-mask min-w-0 truncate font-mono text-xs text-default"
+                  :title="keyCellHint(row)"
+                  data-test="key-value"
+                >{{ keyDisplayValue(row) }}</code>
+                <UButton
+                  v-if="!isTeamScope || ephemeralKeys.has(row.id)"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  square
+                  :icon="copiedKeyId === row.id ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :aria-label="t('keys.copyKey')"
+                  :title="t('keys.copyKey')"
+                  class="h-7 w-7 shrink-0 justify-center"
+                  data-test="key-copy"
+                  @click.stop="copyRowKey(row)"
+                />
+              </div>
+
+              <!-- Group badge & rate signals inline row -->
+              <div v-if="isColumnVisible('group')" class="flex flex-wrap items-center gap-1.5">
+                <div v-if="isTeamScope" data-group-cell class="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <GroupBadge
+                    v-if="groupForKey(row, primaryGroupId(row))"
+                    :name="groupForKey(row, primaryGroupId(row))!.name"
+                    :platform="groupForKey(row, primaryGroupId(row))!.platform"
+                    :subscription-type="groupForKey(row, primaryGroupId(row))!.subscription_type"
+                    :rate-multiplier="groupForKey(row, primaryGroupId(row))!.rate_multiplier"
+                    :user-rate-multiplier="userGroupRates[primaryGroupId(row)!]"
+                    :peak-rate-enabled="groupForKey(row, primaryGroupId(row))!.peak_rate_enabled"
+                    :peak-start="groupForKey(row, primaryGroupId(row))!.peak_start"
+                    :peak-end="groupForKey(row, primaryGroupId(row))!.peak_end"
+                    :peak-rate-multiplier="groupForKey(row, primaryGroupId(row))!.peak_rate_multiplier"
+                    data-test="key-bound-group"
+                    :data-group-id="primaryGroupId(row)"
+                  />
+                  <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
+                  <span v-else class="text-xs text-dimmed">{{ t('keys.noGroup') }}</span>
+                  <UBadge
+                    v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
+                    color="success"
+                    variant="subtle"
+                    size="xs"
+                    data-test="key-funding-mode-badge"
+                  >
+                    {{ t('keys.fundingModeBonusOnly') }}
+                  </UBadge>
+                  <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
+                    {{ t('keys.smartRouting') }}
+                    {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
+                  </UBadge>
+                </div>
+                <div
+                  v-else
+                  :ref="(el) => setGroupButtonRef(row.id, el)"
+                  data-group-cell
+                  class="group/dropdown relative -mx-1.5 flex max-w-full cursor-pointer flex-wrap items-center gap-1.5 rounded-lg px-1.5 py-0.5 transition-colors"
+                  @click="onGroupCellClick($event, row)"
+                >
+                  <button
+                    type="button"
+                    class="flex items-center gap-1.5 text-left"
+                    :title="isSmartRoutingKey(row) ? t('keys.smartRoutingChangeInEditor') : t('keys.clickToChangeGroup')"
+                  >
+                    <GroupBadge
+                      v-if="groupForKey(row, primaryGroupId(row))"
+                      :name="groupForKey(row, primaryGroupId(row))!.name"
+                      :platform="groupForKey(row, primaryGroupId(row))!.platform"
+                      :subscription-type="groupForKey(row, primaryGroupId(row))!.subscription_type"
+                      :rate-multiplier="groupForKey(row, primaryGroupId(row))!.rate_multiplier"
+                      :user-rate-multiplier="userGroupRates[primaryGroupId(row)!]"
+                      :peak-rate-enabled="groupForKey(row, primaryGroupId(row))!.peak_rate_enabled"
+                      :peak-start="groupForKey(row, primaryGroupId(row))!.peak_start"
+                      :peak-end="groupForKey(row, primaryGroupId(row))!.peak_end"
+                      :peak-rate-multiplier="groupForKey(row, primaryGroupId(row))!.peak_rate_multiplier"
+                      data-test="key-bound-group"
+                      :data-group-id="primaryGroupId(row)"
+                    />
+                    <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
+                    <span v-else class="text-xs text-dimmed">{{ t('keys.noGroup') }}</span>
+                  </button>
+                  <GroupRateSignals
+                    :signals="availableGroupsById.get(primaryGroupId(row) ?? -1)"
+                    :show-rate-change="showRateChangeFor(groupForKey(row, primaryGroupId(row)))"
+                  />
+                  <UBadge
+                    v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
+                    color="success"
+                    variant="subtle"
+                    size="xs"
+                    data-test="key-funding-mode-badge"
+                  >
+                    {{ t('keys.fundingModeBonusOnly') }}
+                  </UBadge>
+                  <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
+                    {{ t('keys.smartRouting') }}
+                    {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
+                  </UBadge>
+                  <svg
+                    class="h-3.5 w-3.5 shrink-0 text-dimmed opacity-70"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                    stroke-width="2"
+                    aria-hidden="true"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9" />
+                  </svg>
+                </div>
+              </div>
+
+              <!-- Compact 2-col metrics grid respecting column visibility -->
+              <div
+                v-if="
+                  isColumnVisible('usage') ||
+                  isColumnVisible('overview') ||
+                  isColumnVisible('current_concurrency') ||
+                  isColumnVisible('expires_at') ||
+                  isColumnVisible('last_used_at') ||
+                  isColumnVisible('last_used_ip') ||
+                  isColumnVisible('created_at') ||
+                  (isColumnVisible('rate_limit') && rateLimitWindows(row).length > 0)
+                "
+                class="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg bg-elevated/45 px-2.5 py-2 text-xs ring-1 ring-inset ring-default/60"
+              >
+                <template v-if="isColumnVisible('usage')">
+                  <div class="min-w-0">
+                    <div class="text-[11px] text-dimmed">{{ t('keys.today') }}</div>
+                    <div class="mt-0.5 font-mono font-semibold tabular-nums text-highlighted break-words" data-test="key-usage-today">
+                      {{ isTeamScope && usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}` }}
+                    </div>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="text-[11px] text-dimmed">{{ t('keys.total') }}</span>
+                      <button
+                        v-if="!isTeamScope"
+                        type="button"
+                        class="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary"
+                        data-test="key-usage-details"
+                        @click.stop="openUsageDialog(row)"
+                      >
+                        {{ t('keys.usageDialog.open') }}
+                      </button>
+                    </div>
+                    <div class="mt-0.5 font-mono font-semibold tabular-nums text-highlighted break-words" data-test="key-usage-total">
+                      {{ isTeamScope && usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
+                    </div>
+                  </div>
+                  <div v-if="row.quota > 0" class="col-span-2">
+                    <div class="flex items-center justify-between text-[11px]">
+                      <span class="text-dimmed">{{ t('keys.quota') }}</span>
+                      <span :class="[
+                        'font-mono font-medium tabular-nums',
+                        row.quota_used >= row.quota ? 'text-error' :
+                        row.quota_used >= row.quota * 0.8 ? 'text-warning' :
+                        'text-highlighted'
+                      ]">
+                        ${{ row.quota_used?.toFixed(2) || '0.00' }} / ${{ row.quota?.toFixed(2) }}
+                      </span>
+                    </div>
+                    <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-accented">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full',
+                          row.quota_used >= row.quota ? 'bg-error' :
+                          row.quota_used >= row.quota * 0.8 ? 'bg-warning' :
+                          'bg-primary'
+                        ]"
+                        :style="{ transform: `scaleX(${Math.min(Math.max(row.quota_used / row.quota, 0), 1)})` }"
+                      />
+                    </div>
+                  </div>
+                </template>
+
+                <div v-if="isColumnVisible('overview')" class="col-span-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-default/50 pt-2 first:border-t-0 first:pt-0" data-test="key-overview">
+                  <span class="text-muted">
+                    {{ t('keys.overview.calls24h') }}:
+                    <strong class="font-mono font-medium tabular-nums text-highlighted" data-test="key-overview-calls">
+                      {{ isTeamScope && keyOverview[row.id] === undefined ? '—' : overviewFor(row).requests_24h.toLocaleString() }}
+                    </strong>
+                    <span class="mx-1 text-dimmed">/</span>
+                    <strong class="font-mono font-medium tabular-nums text-highlighted" data-test="key-overview-cost">
+                      {{ isTeamScope && keyOverview[row.id] === undefined ? '—' : `$${overviewFor(row).cost_24h.toFixed(4)}` }}
+                    </strong>
+                  </span>
+                  <span class="text-[11px]" :class="overviewIPStatus(row).tone" data-test="key-overview-ip">
+                    {{ overviewIPStatus(row).text }}
+                  </span>
+                </div>
+
+                <div v-if="isColumnVisible('current_concurrency')" class="min-w-0">
+                  <div class="text-[11px] text-dimmed">{{ t('keys.currentConcurrency') }}</div>
+                  <div class="mt-0.5 font-mono font-medium tabular-nums text-highlighted">
+                    {{ row.current_concurrency ?? 0 }}<span v-if="row.concurrency_limit" class="text-dimmed"> / {{ row.concurrency_limit }}</span>
+                  </div>
+                  <div v-if="row.concurrency_limit" class="mt-0.5 text-[11px] tabular-nums text-muted">
+                    {{ t('keys.queueWaiting') }}: {{ queueWaiting[row.id] ?? '—' }}
+                  </div>
+                </div>
+
+                <div v-if="isColumnVisible('expires_at')" class="min-w-0">
+                  <div class="text-[11px] text-dimmed">{{ t('keys.expiresAt') }}</div>
+                  <div
+                    class="mt-0.5 truncate tabular-nums"
+                    :class="row.expires_at && new Date(row.expires_at) < new Date() ? 'text-error' : 'text-muted'"
+                  >
+                    {{ row.expires_at ? formatDateTime(row.expires_at) : t('keys.noExpiration') }}
+                  </div>
+                </div>
+
+                <div v-if="isColumnVisible('last_used_at')" class="min-w-0">
+                  <div class="text-[11px] text-dimmed">{{ t('keys.lastUsedAt') }}</div>
+                  <div class="mt-0.5 truncate tabular-nums text-muted">{{ row.last_used_at ? formatDateTime(row.last_used_at) : '-' }}</div>
+                </div>
+
+                <div v-if="isColumnVisible('last_used_ip')" class="min-w-0">
+                  <div class="text-[11px] text-dimmed">{{ t('keys.lastUsedIP') }}</div>
+                  <div class="mt-0.5 truncate font-mono tabular-nums text-muted">{{ row.last_used_ip || '-' }}</div>
+                </div>
+
+                <div v-if="isColumnVisible('created_at')" class="min-w-0">
+                  <div class="text-[11px] text-dimmed">{{ t('keys.created') }}</div>
+                  <div class="mt-0.5 truncate tabular-nums text-muted">{{ formatDateTime(row.created_at) }}</div>
+                </div>
+
+                <div v-if="isColumnVisible('rate_limit') && rateLimitWindows(row).length" class="col-span-2 space-y-1.5 border-t border-default/50 pt-1.5">
+                  <div v-for="w in rateLimitWindows(row)" :key="w.label">
+                    <div class="flex items-center justify-between text-[11px]">
+                      <span class="text-muted">{{ w.label }}</span>
+                      <span :class="['font-mono font-medium tabular-nums', RATE_LIMIT_TEXT_CLASS[w.tone]]">
+                        ${{ w.used.toFixed(2) }}/${{ w.limit.toFixed(2) }}
+                      </span>
+                    </div>
+                    <div class="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-accented">
+                      <div
+                        :class="['h-full w-full origin-left rounded-full', RATE_LIMIT_BAR_CLASS[w.tone]]"
+                        :style="{ transform: `scaleX(${Math.min(Math.max(w.percent / 100, 0), 1)})` }"
+                      />
+                    </div>
+                    <div v-if="w.resetAt && formatResetTime(w.resetAt)" class="mt-0.5 text-[10px] tabular-nums text-dimmed">
+                      ⟳ {{ formatResetTime(w.resetAt) }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Footer actions: clean horizontal row -->
+              <div class="flex items-center justify-end gap-1 border-t border-default/70 pt-2">
+                <UButton
+                  v-if="isTeamScope"
+                  :to="`/teams/${keyScopeTeamId}?tab=keys`"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  trailing-icon="i-lucide-arrow-up-right"
+                  data-test="team-key-open-workspace"
+                >
+                  {{ t('teams.actions.openWorkspace') }}
+                </UButton>
+                <template v-else>
+                  <UButton
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    :icon="row.status === 'active' ? 'i-lucide-ban' : 'i-lucide-circle-check'"
+                    :disabled="row.status === 'disabled'"
+                    @click.stop="toggleKeyStatus(row)"
+                  >
+                    {{ row.status === 'active' ? t('keys.disable') : t('keys.enable') }}
+                  </UButton>
+                  <UButton
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    icon="i-lucide-pencil"
+                    @click.stop="editKey(row)"
+                  >
+                    {{ t('common.edit') }}
+                  </UButton>
+                  <UButton
+                    color="error"
+                    variant="ghost"
+                    size="xs"
+                    icon="i-lucide-trash-2"
+                    @click.stop="confirmDelete(row)"
+                  >
+                    {{ t('common.delete') }}
+                  </UButton>
+                </template>
+              </div>
+            </div>
+          </template>
+
           <template #cell-id="{ value }">
             <span class="font-mono text-xs tabular-nums text-muted">#{{ value }}</span>
           </template>
