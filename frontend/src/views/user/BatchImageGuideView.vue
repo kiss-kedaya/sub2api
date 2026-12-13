@@ -33,11 +33,12 @@
               :aria-label="t('batchImage.keyPanel.placeholder')"
             />
           </div>
-          <div class="flex flex-col gap-3 2xl:flex-row 2xl:items-center 2xl:justify-between">
-            <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[260px_160px_144px_152px] 2xl:w-auto">
+          <div class="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
+            <div class="grid w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(200px,240px)_156px_136px_164px] xl:w-auto">
               <div class="min-w-0">
                 <SearchInput
                   v-model="filters.taskName"
+                  control-size="lg"
                   :placeholder="t('batchImage.filters.searchTaskName')"
                   class="w-full"
                   @search="applyFilters"
@@ -47,11 +48,11 @@
               <Select v-model="filters.status" :options="statusFilterOptions" class="w-full" @change="applyFilters" />
               <Select v-model="filters.downloaded" :options="downloadFilterOptions" class="w-full" @change="applyFilters" />
             </div>
-            <div class="flex flex-wrap items-center justify-start gap-2 sm:justify-end 2xl:shrink-0">
-              <UButton color="neutral" variant="outline" icon="i-lucide-filter-x" class="min-h-11 sm:min-h-[42px] [@media(pointer:coarse)]:min-h-11" :disabled="loadingJobs" @click="resetFilters">
+            <div class="flex flex-wrap items-center justify-start gap-2 sm:justify-end xl:shrink-0">
+              <UButton color="neutral" variant="outline" icon="i-lucide-filter-x" class="min-h-11 rounded-xl sm:h-10 sm:min-h-10 [@media(pointer:coarse)]:min-h-11" :disabled="loadingJobs" @click="resetFilters">
                 {{ t('common.reset') }}
               </UButton>
-              <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="min-h-11 min-w-11 justify-center sm:min-h-[42px] sm:min-w-[42px] sm:size-[42px] [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11" :ui="{ leadingIcon: loadingKeys || loadingJobs ? 'animate-spin motion-reduce:animate-none' : '' }" :disabled="loadingKeys || loadingJobs" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="refreshPage" />
+              <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="min-h-11 min-w-11 justify-center rounded-xl sm:size-10 sm:min-h-10 sm:min-w-10 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11" :ui="{ leadingIcon: loadingKeys || loadingJobs ? 'animate-spin motion-reduce:animate-none' : '' }" :disabled="loadingKeys || loadingJobs" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="refreshPage" />
             </div>
           </div>
 

@@ -307,6 +307,14 @@ function formatHeaderMoney(value: number) {
     line-height: 20px;
   }
 
+  /* Match <Select> (USelectMenu) height and radius to sibling UInput/UButton inside navbar/toolbar
+     while preserving USelectMenu's horizontal padding for its trailing chevron. */
+  :is(.console-navbar.console-navbar, .console-toolbar.console-toolbar) .select-menu-trigger {
+    min-height: 32px;
+    padding-block: 5px;
+    border-radius: calc(var(--ui-radius) * 1.5);
+  }
+
   :is(.console-navbar.console-navbar, .console-toolbar.console-toolbar) .btn:has(> svg:only-child) {
     padding-inline: 6px;
   }

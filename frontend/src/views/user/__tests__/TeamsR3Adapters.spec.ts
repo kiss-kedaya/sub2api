@@ -335,7 +335,9 @@ describe('R3 Teams Console Adapters & Invite Acceptance', () => {
     await nextTick()
 
     expect(listKeys).toHaveBeenCalled()
-    expect(wrapper.find('[data-test="keys-team-scope-strip"]').exists()).toBe(true)
+    const scopeStrip = wrapper.get('[data-test="keys-team-scope-strip"]')
+    const searchStub = wrapper.get('search-input-stub')
+    expect(scopeStrip.element.parentElement).toBe(searchStub.element.parentElement)
 
     const scopeSelect = wrapper.get('[data-test="keys-team-scope-strip"] select')
     await scopeSelect.setValue('7')
@@ -347,7 +349,8 @@ describe('R3 Teams Console Adapters & Invite Acceptance', () => {
       expect.objectContaining({ page: 1 }),
     )
     expect(wrapper.text()).toContain('Team Prod Key')
-    expect(wrapper.find('[data-test="keys-open-team-workspace"]').exists()).toBe(true)
+    const openTeamBtn = wrapper.get('[data-test="keys-open-team-workspace"]')
+    expect(scopeStrip.element.parentElement?.contains(openTeamBtn.element)).toBe(true)
     expect(wrapper.find('[data-tour="keys-create-btn"]').exists()).toBe(false)
     wrapper.unmount()
   })

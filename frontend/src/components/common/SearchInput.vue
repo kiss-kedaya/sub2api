@@ -61,10 +61,12 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   debounceMs?: number
   clearLabel?: string
+  controlSize?: 'md' | 'lg'
 }>(), {
   placeholder: 'Search...',
   debounceMs: 300,
-  clearLabel: ''
+  clearLabel: '',
+  controlSize: 'md'
 })
 
 const emit = defineEmits<{
@@ -88,7 +90,8 @@ const clearAriaLabel = computed(() => props.clearLabel || translate?.('common.cl
 
 const inputUi = computed(() => ({
   base: [
-    'rounded-lg focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',
+    props.controlSize === 'lg' ? 'h-10 rounded-xl' : 'rounded-lg',
+    'focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',
     hasValue.value ? 'pe-9' : ''
   ]
     .filter(Boolean)

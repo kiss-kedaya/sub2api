@@ -98,4 +98,14 @@ describe('SearchInput autofill contract', () => {
 
     wrapper.unmount()
   })
+
+  it('supports controlSize="lg" to align height and radius with default Select controls', () => {
+    const defaultWrapper = mount(SearchInput, { props: { modelValue: '' } })
+    expect(defaultWrapper.get('input').classes()).toContain('rounded-lg')
+    defaultWrapper.unmount()
+
+    const lgWrapper = mount(SearchInput, { props: { modelValue: '', controlSize: 'lg' } })
+    expect(lgWrapper.get('input').classes()).toEqual(expect.arrayContaining(['h-10', 'rounded-xl']))
+    lgWrapper.unmount()
+  })
 })
