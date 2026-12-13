@@ -338,7 +338,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	credentialGuardService := service.ProvideCredentialGuardService(credentialGuardRepository, accountRepository, openAIGatewayService, secretEncryptor, compositeTokenCacheInvalidator)
 	credentialGuardHandler := handler.ProvideCredentialGuardHandler(credentialGuardService, totpService, userService)
 	opsAutomationRepository := repository.NewOpsAutomationRepository(db, accountRepository)
-	opsAutomationService := service.ProvideOpsAutomationService(settingRepository, groupRepository, opsAutomationRepository, accountTestService, openAIGatewayService, accountRepository, concurrencyService, contentModerationService)
+	opsAutomationService := service.ProvideOpsAutomationService(settingRepository, groupRepository, opsAutomationRepository, accountTestService, openAIGatewayService)
 	opsAutomationHandler := admin.NewOpsAutomationHandler(opsAutomationService)
 	excelGrantRepository := repository.NewExcelGrantRepository(db)
 	excelGrantService := service.NewExcelGrantService(excelGrantRepository, accountRepository, openAIOAuthClient, secretEncryptor)

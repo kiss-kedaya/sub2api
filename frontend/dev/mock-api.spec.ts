@@ -39,7 +39,6 @@ describe('local demo API contracts', () => {
     expect(api.handle('GET', '/api/v1/admin/request-captures', query())).toMatchObject({ items: [], stats: { instance_id: 'local-demo' } })
     expect(api.handle('GET', '/api/v1/admin/serverless', query())).toMatchObject({ config: { enabled: false } })
     expect(() => api.handle('PUT', '/api/v1/admin/ops-automation', query(), {})).toThrow()
-    expect(() => api.handle('POST', '/api/v1/admin/ops-automation/reasoning/1/run', query(), {})).toThrow()
   })
   it('previews channel drilldown, searched catalogs and empty scopes without allowing channel writes', () => {
     const api = createMockApi(date)

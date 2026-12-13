@@ -24,17 +24,16 @@ func (r *accountRepository) ApplyChanshuiQualityState(ctx context.Context, accou
     extra=jsonb_set(COALESCE(extra,'{}'::jsonb),'{chanshui_quality_pauses}',(` + owners + `) || jsonb_build_object($2::bigint::text,true)),
     updated_at=NOW()
    FROM prior_stamp stamp WHERE accounts.id=stamp.id AND deleted_at IS NULL AND status='active'
-    AND (schedulable IS TRUE OR (` + owners + `)<>'{}'::jsonb OR (jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb))
+    AND (schedulable IS TRUE OR (` + owners + `)<>'{}'::jsonb)
     AND NOT ((` + owners + `) ? $2::bigint::text)` + currentPlan + `
    RETURNING accounts.id,accounts.updated_at
-  ), local_owners AS (UPDATE local_reasoning_owners o SET account_updated_at=c.updated_at FROM changed c,prior_stamp stamp WHERE o.account_id=c.id AND stamp.id=c.id AND o.account_updated_at=stamp.previous_updated_at)
+  )
   INSERT INTO scheduler_outbox(event_type,account_id,group_id,payload) SELECT $3,id,NULL,NULL FROM changed`
 	} else {
 		remaining := `((` + owners + `) - $2::bigint::text)`
 		query = priorStamp + `
    UPDATE accounts SET
     schedulable=CASE WHEN ` + remaining + `='{}'::jsonb
-      AND (extra->'local_reasoning_quality_pauses' IS NULL OR extra->'local_reasoning_quality_pauses'='{}'::jsonb)
       AND NOT (COALESCE(temp_unschedulable_reason,'') LIKE 'scheduled_quality_check:%' AND temp_unschedulable_until IS NULL)
       AND NOT ` + accountRateGuardPauseSQL + `
       AND NOT ` + accountBalancePauseSQL + `
@@ -47,7 +46,7 @@ func (r *accountRepository) ApplyChanshuiQualityState(ctx context.Context, accou
     AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at>NOW())
     AND ((` + owners + `) ? $2::bigint::text)` + currentPlan + `
    RETURNING accounts.id,accounts.updated_at
-  ), local_owners AS (UPDATE local_reasoning_owners o SET account_updated_at=c.updated_at FROM changed c,prior_stamp stamp WHERE o.account_id=c.id AND stamp.id=c.id AND o.account_updated_at=stamp.previous_updated_at)
+  )
   INSERT INTO scheduler_outbox(event_type,account_id,group_id,payload) SELECT $3,id,NULL,NULL FROM changed`
 	}
 	result, err := r.sql.ExecContext(ctx, query, accountID, planID, service.SchedulerOutboxEventAccountChanged, planUpdatedAt)

@@ -24,7 +24,6 @@ func TestChanshuiAccountStateSQLGuardsAndAtomicOutbox(t *testing.T) {
 			q := normalizeSQLWhitespace(exec.execQueries[0])
 			require.Contains(t, q, "WITH prior_stamp AS MATERIALIZED")
 			require.Contains(t, q, "FOR UPDATE), changed AS ( UPDATE accounts")
-			require.Contains(t, q, "o.account_updated_at=stamp.previous_updated_at")
 			require.Contains(t, q, "INSERT INTO scheduler_outbox")
 			require.Contains(t, q, "deleted_at IS NULL AND status='active'")
 			require.Contains(t, q, "p.account_id=$1")
@@ -81,7 +80,6 @@ func TestChanshuiBulkUpdateManualOverrideAndBackgroundRecovery(t *testing.T) {
 				require.NotContains(t, q, "- 'chanshui_quality_pauses'")
 				if enabled {
 					require.Contains(t, q, "schedulable = CASE WHEN (jsonb_typeof(extra->'chanshui_quality_pauses')='object'")
-					require.Contains(t, q, "local_reasoning_quality_pauses")
 					require.Contains(t, q, "THEN FALSE ELSE $1 END")
 				}
 			}
@@ -97,7 +95,6 @@ func TestChanshuiClearErrorPreservesOwnedPause(t *testing.T) {
 	q := normalizeSQLWhitespace(exec.execQueries[0])
 	require.Contains(t, q, "status='active',error_message=''")
 	require.Contains(t, q, "extra->'chanshui_quality_pauses'<>'{}'::jsonb THEN FALSE")
-	require.Contains(t, q, "local_reasoning_quality_pauses")
 	require.Contains(t, q, "status='error' AND deleted_at IS NULL")
 	require.Contains(t, q, "INSERT INTO scheduler_outbox")
 }

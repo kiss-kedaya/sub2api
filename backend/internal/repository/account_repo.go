@@ -921,9 +921,6 @@ func (r *accountRepository) updateLockedAccount(
 	if balancePauseResumed {
 		schedulable = true
 	}
-	if service.HasLocalReasoningPause(account) {
-		schedulable = false
-	}
 	if account.Status == service.StatusError {
 		schedulable = false
 	}
@@ -1069,13 +1066,7 @@ func accountCanResumeAfterBalancePauseClear(account *service.Account, extra map[
 	if accounttimer.HasManualOff(extra) || accounttimer.HasRateGuardPause(extra) || accounttimer.HasBalancePause(extra) {
 		return false
 	}
-	if service.HasLocalReasoningPause(account) {
-		return false
-	}
 	if m, ok := extra["chanshui_quality_pauses"].(map[string]any); ok && len(m) > 0 {
-		return false
-	}
-	if m, ok := extra["local_reasoning_quality_pauses"].(map[string]any); ok && len(m) > 0 {
 		return false
 	}
 	if m, ok := extra[service.OAuthAdmissionPauseKey].(map[string]any); ok {
@@ -1208,7 +1199,7 @@ func lockAndMergeAccountProbeExtraDetailed(
 	}
 	extra := service.MergeOpenAICodexTicketExtra(copyJSONMap(normalizeJSONMap(account.Extra)), currentExtra)
 	// Runtime quality & scheduling-pause ownership is not editable through ordinary account forms.
-	for _, key := range []string{"local_reasoning_quality_pauses", service.LocalQualityModelPausesKey, service.OAuthAdmissionPauseKey, accounttimer.ManualOffExtraKey, accounttimer.RateGuardPauseExtraKey, accounttimer.BalancePauseExtraKey} {
+	for _, key := range []string{"local_reasoning_quality_pauses", "local_reasoning_model_pauses", service.OAuthAdmissionPauseKey, accounttimer.ManualOffExtraKey, accounttimer.RateGuardPauseExtraKey, accounttimer.BalancePauseExtraKey} {
 		delete(extra, key)
 		if owned, exists := currentExtra[key]; exists {
 			extra[key] = owned
@@ -2833,7 +2824,6 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
  UPDATE accounts SET status='active',error_message='',
  schedulable=CASE WHEN jsonb_typeof(extra->'chanshui_quality_pauses')='object'
   AND extra->'chanshui_quality_pauses'<>'{}'::jsonb THEN FALSE
-  WHEN jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb THEN FALSE
   WHEN `+accounttimer.RateGuardPauseSQL+` THEN FALSE
   WHEN `+accounttimer.BalancePauseSQL+` THEN FALSE
   WHEN `+accounttimer.ManualOffSQL+` THEN FALSE ELSE TRUE END,
@@ -4653,9 +4643,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			manualOffGuard = " OR " + accounttimer.RateGuardPauseSQL + " OR " + accounttimer.ManualOffSQL + " OR " + accounttimer.BalancePauseSQL
 		}
 		if *updates.Schedulable && manualScope {
-			setClauses = append(setClauses, "schedulable = CASE WHEN jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb"+manualOffGuard+" THEN FALSE ELSE $"+itoa(idx)+" END")
+			if manualOffGuard != "" {
+				setClauses = append(setClauses, "schedulable = CASE WHEN "+strings.TrimPrefix(manualOffGuard, " OR ")+" THEN FALSE ELSE $"+itoa(idx)+" END")
+			} else {
+				setClauses = append(setClauses, "schedulable = $"+itoa(idx))
+			}
 		} else if *updates.Schedulable && !manualScope {
-			setClauses = append(setClauses, "schedulable = CASE WHEN (jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb) OR (jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb)"+manualOffGuard+" THEN FALSE ELSE $"+itoa(idx)+" END")
+			setClauses = append(setClauses, "schedulable = CASE WHEN (jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb)"+manualOffGuard+" THEN FALSE ELSE $"+itoa(idx)+" END")
 		} else {
 			setClauses = append(setClauses, "schedulable = $"+itoa(idx))
 		}
@@ -4710,7 +4704,6 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 				" AND NOT "+accounttimer.ManualOffSQL+
 				" AND NOT "+accounttimer.RateGuardPauseSQL+
 				" AND (extra->'chanshui_quality_pauses' IS NULL OR extra->'chanshui_quality_pauses' = '{}'::jsonb)"+
-				" AND (extra->'local_reasoning_quality_pauses' IS NULL OR extra->'local_reasoning_quality_pauses' = '{}'::jsonb)"+
 				" AND COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token', '') IS NULL, TRUE)"+
 				" AND NOT (COALESCE(temp_unschedulable_reason, '') LIKE 'scheduled_quality_check:%' AND temp_unschedulable_until IS NULL)"+
 				" AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at > NOW())"+
@@ -4729,7 +4722,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		if len(updates.Extra) > 0 {
 			patchExtra := copyJSONMap(updates.Extra)
 			delete(patchExtra, "local_reasoning_quality_pauses")
-			delete(patchExtra, service.LocalQualityModelPausesKey)
+			delete(patchExtra, "local_reasoning_model_pauses")
 			delete(patchExtra, service.OAuthAdmissionPauseKey)
 			delete(patchExtra, accounttimer.ManualOffExtraKey)
 			delete(patchExtra, accounttimer.RateGuardPauseExtraKey)

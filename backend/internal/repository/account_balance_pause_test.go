@@ -50,8 +50,6 @@ func TestApplyUpstreamBalancePauseShapesAtomicSQL(t *testing.T) {
 	require.Contains(t, q, "extra #>> '{upstream_balance_alert,auto_pause_enabled}' = 'true'")
 	require.Contains(t, q, "AND (NOT $4::boolean OR accounts.updated_at = $5)")
 	require.Contains(t, q, "AND NOT "+accounttimer.ManualOffSQL)
-	require.Contains(t, q, "UPDATE local_reasoning_owners o SET account_updated_at = c.updated_at")
-	require.Contains(t, q, "UPDATE local_quality_group_owners o SET account_updated_at = c.updated_at")
 	require.Contains(t, q, "UPDATE oauth_admission_leases o SET account_updated_at = c.updated_at")
 	require.Contains(t, q, "INSERT INTO scheduler_outbox")
 	require.Equal(t, true, exec.execArgs[0][3])
@@ -74,7 +72,6 @@ func TestClearUpstreamBalancePauseRespectsOtherGuards(t *testing.T) {
 	require.Contains(t, q, "AND NOT "+accounttimer.ManualOffSQL)
 	require.Contains(t, q, "AND NOT "+accounttimer.RateGuardPauseSQL)
 	require.Contains(t, q, "chanshui_quality_pauses")
-	require.Contains(t, q, "local_reasoning_quality_pauses")
 	require.Contains(t, q, "oauth_admission_pause")
 	require.Contains(t, q, "AND "+accounttimer.BalancePauseSQL)
 }

@@ -195,8 +195,6 @@ func TestIntegrationRecurringPreservesSafetyGates(t *testing.T) {
 		name, mutation string
 	}{
 		{"chanshui", "extra='{\"chanshui_quality_pauses\":{\"fixture\":true}}'::jsonb"},
-		{"local_quality", "extra='{\"local_reasoning_quality_pauses\":{\"fixture\":\"owned\"}}'::jsonb"},
-		{"local_model_quality", "extra='{\"local_reasoning_model_pauses\":{\"fixture\":{\"token\":\"owned\"}}}'::jsonb"},
 		{"oauth_admission", "extra='{\"oauth_admission_pause\":{\"token\":\"fixture-owned\"}}'::jsonb"},
 		{"legacy_quality", "temp_unschedulable_reason='scheduled_quality_check:fixture',temp_unschedulable_until=NULL"},
 		{"temporary", "temp_unschedulable_until='2030-01-01Z',temp_unschedulable_reason='fixture temporary pause'"},

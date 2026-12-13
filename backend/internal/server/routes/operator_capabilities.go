@@ -22,11 +22,6 @@ func registerAccountOperationsRoutes(admin *gin.RouterGroup, h *handler.Handlers
 		r := admin.Group("/ops-automation")
 		r.GET("", v.Get)
 		r.PUT("", v.Save)
-		r.GET("/reasoning", v.Plans)
-		r.PUT("/reasoning", v.SavePlan)
-		r.POST("/reasoning/:id/run", v.RunPlan)
-		r.GET("/reasoning/:id/ownership", v.Ownership)
-		r.POST("/reasoning/:id/ownership", v.Ownership)
 	}
 	if v := h.Admin.CredentialGuard; v != nil {
 		r := admin.Group("/credential-guard")
