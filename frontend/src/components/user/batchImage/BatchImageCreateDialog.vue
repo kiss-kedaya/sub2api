@@ -5,7 +5,7 @@
         <div class="md:col-span-2">
           <label class="input-label">{{ t('batchImage.create.taskName') }}</label>
           <UInput
-            v-model="form.taskName"
+            v-model="taskName"
             type="text"
             maxlength="255"
             class="w-full"
@@ -16,11 +16,11 @@
         <div class="md:col-span-2">
           <label class="input-label">API Key</label>
           <Select
-            :model-value="form.apiKeyId"
+            :model-value="apiKeyId"
             :options="createApiKeyOptions"
             :disabled="loadingKeys"
             aria-label="API Key"
-            @update:model-value="form.apiKeyId = Number($event ?? 0)"
+            @update:model-value="apiKeyId = Number($event ?? 0)"
           />
           <p v-if="!loadingKeys && geminiApiKeys.length === 0" class="input-hint text-warning">
             {{ t('batchImage.create.noKeysHint') }}
@@ -49,12 +49,12 @@
         <div>
           <label class="input-label">{{ t('batchImage.create.model') }}</label>
           <Select
-            :model-value="form.model"
+            :model-value="model"
             :options="availableBatchImageModels"
             :disabled="loadingModels || availableBatchImageModels.length === 0"
             :placeholder="loadingModels ? t('batchImage.messages.loadingModels') : t('batchImage.messages.noModels')"
             :aria-label="t('batchImage.create.model')"
-            @update:model-value="form.model = String($event ?? '')"
+            @update:model-value="model = String($event ?? '')"
           />
           <p v-if="modelLoadError" class="input-hint text-warning">
             {{ modelLoadError }}
@@ -75,11 +75,11 @@
         <div>
           <label class="input-label">{{ t('batchImage.create.outputFormat') }}</label>
           <Select
-            :model-value="form.responseMimeType"
+            :model-value="responseMimeType"
             :options="responseMimeTypeOptions"
             :searchable="false"
             :aria-label="t('batchImage.create.outputFormat')"
-            @update:model-value="form.responseMimeType = String($event || 'image/png')"
+            @update:model-value="responseMimeType = String($event || 'image/png')"
           />
         </div>
 
@@ -214,7 +214,7 @@
         <UButton
           class="min-w-[120px] justify-center"
           :loading="submitting"
-          :disabled="submitting || loadingModels || (parsedItemsCount === 0 && !promptDraft.trim()) || !selectedApiKey || !form.model"
+          :disabled="submitting || loadingModels || (parsedItemsCount === 0 && !promptDraft.trim()) || !selectedApiKey || !model"
           @click="handleSubmit"
         >
           {{ submitting ? t('common.submitting') : t('batchImage.actions.submitJob') }}
@@ -236,14 +236,17 @@ import {
   BATCH_IMAGE_MAX_OUTPUTS_PER_JOB,
   normalizeOutputCount,
   uniqueCustomID,
-  type BatchImageCreateForm,
   type PromptRow,
   type ReferenceImageDraft,
 } from './types'
 
+const taskName = defineModel<string>('taskName', { required: true })
+const apiKeyId = defineModel<number>('apiKeyId', { required: true })
+const model = defineModel<string>('model', { required: true })
+const responseMimeType = defineModel<string>('responseMimeType', { required: true })
+
 const props = defineProps<{
   show: boolean
-  form: BatchImageCreateForm
   manualApiKey: string
   promptRows: PromptRow[]
   loadingKeys: boolean
@@ -420,7 +423,7 @@ function handleSubmit() {
 }
 
 watch(
-  () => props.form.model,
+  () => model.value,
   () => {
     const limit = props.selectedModelReferenceLimit
     if (limit <= 0) {

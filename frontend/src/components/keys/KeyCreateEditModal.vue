@@ -782,10 +782,11 @@ import type {
   SmartRouteBadgeProps,
 } from './types'
 
+const formData = defineModel<KeyFormData>('formData', { required: true })
+
 const props = defineProps<{
   showCreateModal: boolean
   showEditModal: boolean
-  formData: KeyFormData
   selectedKey: ApiKey | null
   createDialogDescription?: string
   showCreateFlow: boolean
@@ -837,7 +838,7 @@ const nameInputRef = ref<{ inputRef?: HTMLInputElement | null } | null>(null)
 const createVerificationRef = ref<InstanceType<typeof KeyFactorVerification> | null>(null)
 
 const activeAdvancedCount = computed(() => {
-  const f = props.formData
+  const f = formData.value
   let count = 0
   if (f.use_custom_key) count += 1
   if (f.enable_ip_restriction) count += 1

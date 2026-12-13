@@ -420,7 +420,10 @@
     <BatchImageCreateDialog
       ref="createDialogRef"
       :show="showCreateModal"
-      :form="form"
+      v-model:task-name="form.taskName"
+      v-model:api-key-id="form.apiKeyId"
+      v-model:model="form.model"
+      v-model:response-mime-type="form.responseMimeType"
       :manual-api-key="manualApiKey"
       :prompt-rows="promptRows"
       :loading-keys="loadingKeys"

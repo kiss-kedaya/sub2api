@@ -711,7 +711,7 @@
       ref="createEditModalRef"
       :show-create-modal="showCreateModal"
       :show-edit-modal="showEditModal"
-      :form-data="formData"
+      v-model:form-data="formData"
       :selected-key="selectedKey"
       :create-dialog-description="createDialogDescription"
       :show-create-flow="showCreateFlow"
