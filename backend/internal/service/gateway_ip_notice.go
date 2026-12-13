@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ipnotice"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 )
@@ -45,13 +46,7 @@ func SetGatewayIPNoticeSession(c *gin.Context, session *GatewayIPNoticeSession) 
 
 // GatewayClientWebSocket is the downstream capability set used by Responses
 // ingress. Both coder/websocket.Conn and the selected-IP decorator implement it.
-type GatewayClientWebSocket interface {
-	Read(context.Context) (coderws.MessageType, []byte, error)
-	Write(context.Context, coderws.MessageType, []byte) error
-	Close(coderws.StatusCode, string) error
-	CloseNow() error
-	SetReadLimit(int64)
-}
+type GatewayClientWebSocket = streamengine.WSClientSocket
 
 // WrapGatewayIPNoticeWebSocket leaves ordinary connections completely intact.
 // The handshake consumed the first turn's quota before the HTTP upgrade.

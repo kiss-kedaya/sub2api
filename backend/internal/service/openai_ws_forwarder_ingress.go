@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -79,10 +80,7 @@ func newOpenAIWSDownstreamWriteContext(controlCtx context.Context, hooks *OpenAI
 	if hooks != nil && hooks.ClientLifecycleContext != nil {
 		writeParent = hooks.ClientLifecycleContext
 	}
-	if writeParent == nil {
-		writeParent = context.Background()
-	}
-	return context.WithTimeout(writeParent, timeout)
+	return streamengine.WithOptionalTimeout(writeParent, timeout)
 }
 
 func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(

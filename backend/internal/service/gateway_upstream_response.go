@@ -14,13 +14,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -969,100 +969,46 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	usage := &ClaudeUsage{}
-	var firstTokenMs *int
+	ttft := streamengine.NewTTFTTracker(startTime)
 	// 流式预扣补扣：仅当请求持有带 tracker 的活动预扣 guard 时非空；逐帧仅整数
 	// 累加，跨输出窗口时才原子补扣一次，补扣失败中止上游流。
 	streamBalanceGuardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(resp.Body, resolveUpstreamResponseReadLimit(s.cfg)))
 	// 设置更大的buffer以处理长行
 	maxLineSize := defaultMaxLineSize
-	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.cfg.Gateway.MaxLineSize
+	if s.cfg != nil {
+		maxLineSize = streamengine.ResolveMaxLineSize(s.cfg.Gateway.MaxLineSize, defaultMaxLineSize)
 	}
-	scanBuf := getSSEScannerBuf64K()
-	attachSSEScannerBuffer(scanner, scanBuf[:], maxLineSize)
+	scanBuf := streamengine.GetScannerBuf64K()
+	streamengine.AttachScannerBuffer(scanner, scanBuf[:], maxLineSize)
 
-	type scanEvent struct {
-		line       []byte
-		err        error
-		ringEndPos uint64
-	}
 	// 独立 goroutine 读取上游，避免读取阻塞导致超时/keepalive无法处理
-	events := make(chan scanEvent, 16)
-	done := make(chan struct{})
-	scanDone := make(chan struct{})
-	lineRing := getOpenAISSELineRing()
-	var ringConsumed atomic.Uint64
-	sendEvent := func(ev scanEvent) bool {
-		select {
-		case events <- ev:
-			return true
-		case <-done:
-			return false
-		}
-	}
-	var lastReadAt int64
-	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-	go func(scanBuf *sseScannerBuf64K, ring *openAISSELineRing) {
-		defer close(scanDone)
-		defer putSSEScannerBuf64K(scanBuf)
-		defer close(events)
-		// Must run before close(events): LIFO; a send on a closed channel would panic.
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				logSSEReaderPanic("service.gateway", "Gateway", recovered)
-				_ = sendEvent(scanEvent{err: errGatewaySSEPanic})
-			}
-		}()
-		var ringWrite uint64
-		for scanner.Scan() {
-			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			line, endPos := ring.copyLine(scanner.Bytes(), false, &ringWrite, &ringConsumed, canonicalAnthropicSSEEventLineBytes)
-			if !sendEvent(scanEvent{line: line, ringEndPos: endPos}) {
-				return
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			_ = sendEvent(scanEvent{err: err})
-		}
-	}(scanBuf, lineRing)
-	defer func() {
-		close(done)
-		_ = resp.Body.Close()
-		select {
-		case <-scanDone:
-			putOpenAISSELineRing(lineRing)
-		case <-time.After(openAIStreamScannerShutdownTimeout):
-		}
-	}()
+	pump := streamengine.StartLinePump(streamengine.LinePumpConfig{
+		Source:        scanner,
+		Closer:        resp.Body,
+		ScannerBuf:    scanBuf,
+		CanonicalLine: streamengine.CanonicalAnthropicEventLineBytes,
+		PanicError:    errGatewaySSEPanic,
+		OnPanic: func(recovered any) {
+			logSSEReaderPanic("service.gateway", "Gateway", recovered)
+		},
+	})
+	defer pump.Stop()
 
-	streamInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
-		streamInterval = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
+	var cfgIntervalSec, cfgKeepaliveSec int
+	if s.cfg != nil {
+		cfgIntervalSec = s.cfg.Gateway.StreamDataIntervalTimeout
+		cfgKeepaliveSec = s.cfg.Gateway.StreamKeepaliveInterval
 	}
 	// 仅监控上游数据间隔超时，避免下游写入阻塞导致误判
-	var intervalTicker *time.Ticker
-	if streamInterval > 0 {
-		intervalTicker = time.NewTicker(streamInterval)
-		defer intervalTicker.Stop()
-	}
-	var intervalCh <-chan time.Time
-	if intervalTicker != nil {
-		intervalCh = intervalTicker.C
-	}
+	streamInterval := streamengine.ResolveDataIntervalTimeout(cfgIntervalSec, false)
+	watchdog := streamengine.NewIntervalTicker(streamInterval)
+	defer watchdog.Stop()
 
 	// 下游 keepalive：防止代理/Cloudflare Tunnel 因连接空闲而断开
-	keepaliveInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
-		keepaliveInterval = time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second
-	}
-	var keepaliveTimer *time.Timer
-	var keepaliveCh <-chan time.Time
-	if keepaliveInterval > 0 {
-		keepaliveTimer = time.NewTimer(keepaliveInterval)
-		defer keepaliveTimer.Stop()
-		keepaliveCh = keepaliveTimer.C
-	}
+	keepaliveInterval := streamengine.ResolveKeepaliveInterval(cfgKeepaliveSec)
+	keepalive := streamengine.NewKeepaliveTimer(keepaliveInterval)
+	defer keepalive.Stop()
 	lastDataAt := time.Now()
 	toolRewrite := toolNameRewriteFromContext(c)
 	firstEventFlushed := false
@@ -1079,21 +1025,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return false
 		}
 		errorEventSent = true
-		if message == "" {
-			message = reason
-		}
-		body, err := json.Marshal(map[string]any{
-			"type": "error",
-			"error": map[string]string{
-				"type":    reason,
-				"message": message,
-			},
-		})
-		if err != nil {
-			// json.Marshal 不可能在已知 string-only 输入上失败，保守 fallback
-			body = []byte(fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":%q}}`, reason, message))
-		}
-		if _, werr := fmt.Fprintf(w, "event: error\ndata: %s\n\n", body); werr != nil {
+		if _, werr := w.Write(streamengine.FormatAnthropicErrorSSE(reason, message)); werr != nil {
 			return false
 		}
 		flusher.Flush()
@@ -1404,7 +1336,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	goneResult := func(cause error) (*streamingResult, error) {
-		return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, newAnthropicClientGoneError(anthropicGoneStream, cause)
+		return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: true}, newAnthropicClientGoneError(anthropicGoneStream, cause)
 	}
 
 	for {
@@ -1412,7 +1344,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			markClientGone("request context ended")
 		}
 		select {
-		case ev, ok := <-events:
+		case ev, ok := <-pump.Events():
 			if !ok {
 				if unflushedOutput && !clientDisconnected {
 					flusher.Flush()
@@ -1423,45 +1355,45 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						markClientGone("request context ended")
 						return goneResult(errors.New("missing terminal event"))
 					}
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, fmt.Errorf("stream usage incomplete: missing terminal event")
+					return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: clientDisconnected}, fmt.Errorf("stream usage incomplete: missing terminal event")
 				}
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+				return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: clientDisconnected}, nil
 			}
-			if ev.err != nil {
+			if ev.Err != nil {
 				if unflushedOutput && !clientDisconnected {
 					flusher.Flush()
 				}
 				if sawTerminalEvent {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+					return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: clientDisconnected}, nil
 				}
-				if errors.Is(ev.err, errGatewaySSEPanic) {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, errGatewaySSEPanic
+				if errors.Is(ev.Err, errGatewaySSEPanic) {
+					return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr()}, errGatewaySSEPanic
 				}
 				// 客户端已走（写失败或请求 context 结束）：上游是被我们自己关掉的，
 				// 读错误只是关闭的结果，不是上游故障。
 				if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 					markClientGone("request context ended")
-					return goneResult(ev.err)
+					return goneResult(ev.Err)
 				}
 				// 客户端未断开却收到 context.Canceled / context.DeadlineExceeded：属于上游/传输中断
 				// 而非客户端断开；剥离 context.Canceled 链并交由下方上游读错误路径处理
 				// （尚未写任何输出时走 failover 不计费，已写输出按真实产出结算）。
-				readErr := normalizeNonClientCancelError(ev.err)
+				readErr := normalizeNonClientCancelError(ev.Err)
 				// 客户端未断开，正常的错误处理
 				if errors.Is(readErr, bufio.ErrTooLong) {
 					logger.LegacyPrintf("service.gateway", "SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, readErr)
 					sendErrorEvent("response_too_large", fmt.Sprintf("upstream SSE line exceeded %d bytes", maxLineSize))
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, readErr
+					return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr()}, readErr
 				}
 				// 上游中途读错误（unexpected EOF / connection reset 等，常见于 HTTP/2 GOAWAY）：
 				// 若尚未向客户端写过任何字节，包成 UpstreamFailoverError 让 handler 层走 failover/重试。
 				// 已经开始写流时 SSE 协议无 resume，只能透传错误事件给客户端。
 				// 注意:面向客户端的 disconnectMsg 必须用 sanitizeStreamError 剥离地址,
-				// 默认 *net.OpError 的 Error() 会泄露内部 IP/端口和上游地址。完整 ev.err
+				// 默认 *net.OpError 的 Error() 会泄露内部 IP/端口和上游地址。完整 ev.Err
 				// 仅在下方 LegacyPrintf 内部日志中保留供运维诊断。
 				disconnectMsg := "upstream stream disconnected: " + sanitizeStreamError(readErr)
 				if !c.Writer.Written() {
-					logger.LegacyPrintf("service.gateway", "Upstream stream read error before any client output (account=%d), failing over: %v", account.ID, ev.err)
+					logger.LegacyPrintf("service.gateway", "Upstream stream read error before any client output (account=%d), failing over: %v", account.ID, ev.Err)
 					body, _ := json.Marshal(map[string]any{
 						"type": "error",
 						"error": map[string]string{
@@ -1476,26 +1408,24 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 				}
 				sendErrorEvent("stream_read_error", disconnectMsg)
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", readErr)
+				return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr()}, fmt.Errorf("stream read error: %w", readErr)
 			}
-			line := jsonView(ev.line)
+			line := jsonView(ev.Line)
 			trimmed := strings.TrimSpace(line)
 
 			if trimmed == "" {
 				if len(pendingEventLines) == 0 {
-					if ev.ringEndPos != 0 {
-						ringConsumed.Store(ev.ringEndPos)
-					}
+					pump.ReleaseRingPos(ev.RingEndPos)
 					continue
 				}
 
 				outputBlock, hasData, isDone, usagePatch, err := processSSEEvent(pendingEventLines)
 				pendingEventLines = pendingEventLines[:0]
-				if ev.ringEndPos != 0 {
-					ringConsumed.Store(ev.ringEndPos)
+				if ev.RingEndPos != 0 {
+					pump.ReleaseRingPos(ev.RingEndPos)
 					pendingRingEndPos = 0
 				} else if pendingRingEndPos != 0 {
-					ringConsumed.Store(pendingRingEndPos)
+					pump.ReleaseRingPos(pendingRingEndPos)
 					pendingRingEndPos = 0
 				}
 				if err != nil {
@@ -1503,7 +1433,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						flusher.Flush()
 					}
 					if clientDisconnected {
-						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true, nonBillableUpstreamError: true}, nil
+						return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: true, nonBillableUpstreamError: true}, nil
 					}
 					return nil, err
 				}
@@ -1524,7 +1454,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 					res := &streamingResult{
 						usage:                    usage,
-						firstTokenMs:             firstTokenMs,
+						firstTokenMs:             ttft.MillisecondsPtr(),
 						clientDisconnect:         clientDisconnected,
 						nonBillableUpstreamError: true,
 					}
@@ -1548,7 +1478,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						} else {
 							wroteBlock = true
 							lastDataAt = time.Now()
-							if len(events) == 0 || !firstEventFlushed || sawTerminalEvent || isDone {
+							if pump.QueueDrained() || !firstEventFlushed || sawTerminalEvent || isDone {
 								flusher.Flush()
 								firstEventFlushed = true
 								unflushedOutput = false
@@ -1566,9 +1496,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 										flusher.Flush()
 									}
 									if hasData {
-										if firstTokenMs == nil && !isDone {
-											ms := int(time.Since(startTime).Milliseconds())
-											firstTokenMs = &ms
+										if !isDone {
+											ttft.Mark()
 										}
 										if usagePatch != nil {
 											mergeSSEUsagePatch(usage, usagePatch)
@@ -1578,7 +1507,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 									logger.LegacyPrintf("service.gateway", "Stream output hold top-up failed, aborting upstream: account=%d error=%v", account.ID, topUpErr)
 									return &streamingResult{
 										usage:            usage,
-										firstTokenMs:     firstTokenMs,
+										firstTokenMs:     ttft.MillisecondsPtr(),
 										clientDisconnect: clientDisconnected,
 										incompleteStream: !sawTerminalEvent,
 										progress:         progress,
@@ -1591,9 +1520,8 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						sseWriteBuf = nil
 					}
 					if hasData {
-						if firstTokenMs == nil && !isDone {
-							ms := int(time.Since(startTime).Milliseconds())
-							firstTokenMs = &ms
+						if !isDone {
+							ttft.Mark()
 						}
 						if usagePatch != nil {
 							mergeSSEUsagePatch(usage, usagePatch)
@@ -1608,27 +1536,26 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 				}
 				if sawTerminalEvent {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
+					return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: clientDisconnected}, nil
 				}
 				continue
 			}
 
 			pendingEventLines = append(pendingEventLines, line)
-			if ev.ringEndPos != 0 {
-				pendingRingEndPos = ev.ringEndPos
+			if ev.RingEndPos != 0 {
+				pendingRingEndPos = ev.RingEndPos
 			}
-			if unflushedOutput && !clientDisconnected && len(events) == 0 {
+			if unflushedOutput && !clientDisconnected && pump.QueueDrained() {
 				flusher.Flush()
 				unflushedOutput = false
 			}
 
-		case <-intervalCh:
-			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
-			if time.Since(lastRead) < streamInterval {
+		case <-watchdog.C():
+			if !watchdog.Expired(pump.SinceLastRead()) {
 				continue
 			}
 			if clientDisconnected {
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
+				return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
 			}
 			logger.LegacyPrintf("service.gateway", "Stream data interval timeout: account=%d model=%s interval=%s", account.ID, originalModel, streamInterval)
 			// 处理流超时，可能标记账户为临时不可调度或错误状态
@@ -1636,18 +1563,17 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 			}
 			sendErrorEvent("stream_timeout", fmt.Sprintf("upstream stream idle for %s", streamInterval))
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream data interval timeout")
+			return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr()}, fmt.Errorf("stream data interval timeout")
 
-		case <-keepaliveCh:
+		case <-keepalive.C():
 			if clientDisconnected {
-				keepaliveCh = nil
+				keepalive.Disable()
 				continue
 			}
-			if elapsed := time.Since(lastDataAt); elapsed < keepaliveInterval {
-				keepaliveTimer.Reset(keepaliveInterval - elapsed)
+			if !keepalive.Ready(lastDataAt) {
 				continue
 			}
-			keepaliveBlock := "event: ping\ndata: {\"type\": \"ping\"}\n\n"
+			keepaliveBlock := streamengine.AnthropicPingFrame
 			if useNoopDeltaKeepalive && noopDeltaKeepaliveBlockIndex >= 0 {
 				if block, ok := buildClaudeCodeNoopDeltaKeepalive(noopDeltaKeepaliveBlockIndex, noopDeltaKeepaliveDeltaType); ok {
 					keepaliveBlock = block
@@ -1655,7 +1581,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 			if _, werr := fmt.Fprint(w, keepaliveBlock); werr != nil {
 				markClientGone("keepalive write failed")
-				keepaliveCh = nil
+				keepalive.Disable()
 				continue
 			}
 			flusher.Flush()
@@ -1665,7 +1591,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				TriggerRequestBodyRelease(ctx, c, account)
 			}
 			lastDataAt = time.Now()
-			keepaliveTimer.Reset(keepaliveInterval)
+			keepalive.ResetInterval()
 		}
 	}
 

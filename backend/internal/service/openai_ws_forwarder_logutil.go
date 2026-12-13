@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"sort"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -561,21 +561,12 @@ func logOpenAIWSBindResponseAccountWarn(groupID, accountID int64, responseID str
 }
 
 func summarizeOpenAIWSReadCloseError(err error) (status string, reason string) {
-	if err == nil {
+	closeStatus, closeReason := streamengine.SummarizeWSCloseError(err)
+	if closeStatus == "-" {
 		return "-", "-"
 	}
-	statusCode := coderws.CloseStatus(err)
-	if statusCode == -1 {
-		return "-", "-"
-	}
-	closeStatus := fmt.Sprintf("%d(%s)", int(statusCode), statusCode.String())
-	closeReason := "-"
-	var closeErr coderws.CloseError
-	if errors.As(err, &closeErr) {
-		reasonText := strings.TrimSpace(closeErr.Reason)
-		if reasonText != "" {
-			closeReason = normalizeOpenAIWSLogValue(reasonText)
-		}
+	if closeReason != "-" {
+		closeReason = normalizeOpenAIWSLogValue(closeReason)
 	}
 	return normalizeOpenAIWSLogValue(closeStatus), closeReason
 }
@@ -675,41 +666,11 @@ func summarizeOpenAIWSDialError(err error) (
 }
 
 func isOpenAIWSClientDisconnectError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) {
-		return true
-	}
-	switch coderws.CloseStatus(err) {
-	case coderws.StatusNormalClosure, coderws.StatusGoingAway, coderws.StatusNoStatusRcvd, coderws.StatusAbnormalClosure:
-		return true
-	}
-	message := strings.ToLower(strings.TrimSpace(err.Error()))
-	if message == "" {
-		return false
-	}
-	return strings.Contains(message, "failed to read frame header: eof") ||
-		strings.Contains(message, "unexpected eof") ||
-		strings.Contains(message, "use of closed network connection") ||
-		strings.Contains(message, "connection reset by peer") ||
-		strings.Contains(message, "broken pipe") ||
-		strings.Contains(message, "an existing connection was forcibly closed by the remote host") ||
-		strings.Contains(message, "an established connection was aborted")
+	return streamengine.IsWSDisconnectError(err)
 }
 
 func classifyOpenAIWSReadFallbackReason(err error) string {
-	if err == nil {
-		return "read_event"
-	}
-	switch coderws.CloseStatus(err) {
-	case coderws.StatusPolicyViolation:
-		return "policy_violation"
-	case coderws.StatusMessageTooBig:
-		return "message_too_big"
-	default:
-		return "read_event"
-	}
+	return streamengine.ClassifyWSReadFallbackReason(err)
 }
 
 func sortedKeys(m map[string]any) []string {
