@@ -42,7 +42,6 @@ import type {
 import type { UpstreamMonitorOverview } from '../src/api/admin/upstreamMonitor'
 import type { ConnectionTrace } from '../src/api/admin/usageConnections'
 import type { OpsErrorDetail } from '../src/api/admin/ops'
-import { readFileSync } from 'node:fs'
 import { operationsPreviewRead } from './operations-fixtures'
 import { createSubsiteMock } from './subsite-mock'
 import { createTeamsMock } from './teams-mock'
@@ -74,9 +73,8 @@ export { PreviewError } from './mock-kit'
 const demoDepositAddress = '0x' + '12'.repeat(20)
 const demoSharedReceiveAddress = '0x' + 'ab'.repeat(20)
 
-// Local preview fixture: a real generated artwork so the hover player shows a
-// lifelike animation instead of a placeholder.
-const qualityDemoArtwork = readFileSync(new URL('./quality-demo-artwork.html', import.meta.url), 'utf8')
+// Minimal static preview fixture for quality artwork endpoints (replaces removed legacy animated HTML).
+const qualityDemoArtwork = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><text x="8" y="24">quality-preview</text></svg>'
 const qualityDemoEvents = [
   { id: 914, minutesAgo: 6, provider: 'chanshui' as const, model: 'gpt-6-astra', status: 'success' as const, score: 100, candidate: 'gpt-6-astra', errorMessage: '' },
   { id: 913, minutesAgo: 19, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'degraded' as const, score: 0, candidate: '', errorMessage: 'feet do not plausibly contact crank pedals; pedaling and wheel motion are not coordinated' },

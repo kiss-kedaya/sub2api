@@ -13,20 +13,25 @@
       content: 'console-sidebar-drawer w-[80vw] max-w-[18.5rem] sm:w-80 sm:max-w-80'
     }"
   >
-    <!-- Header (TeamsMenu in the template): logo, site name and version. -->
+    <!-- Header: site name and version (no top-left console logo). -->
     <template #header="{ collapsed }">
       <div class="sidebar-brand" :class="{ 'sidebar-brand--collapsed': collapsed }">
-        <router-link :to="homePath" class="sidebar-brand-link" :title="siteName" @click="closeMobile">
-          <span class="sidebar-logo">
-            <img v-if="settingsLoaded" :src="siteLogo || '/logo.svg'" alt="Logo" class="size-full object-contain" />
-          </span>
-        </router-link>
         <div v-if="!collapsed" class="sidebar-brand-meta">
-          <router-link :to="homePath" class="sidebar-brand-title-link" :title="siteName" @click="closeMobile">
+          <router-link :to="homePath" class="sidebar-brand-link sidebar-brand-title-link" :title="siteName" @click="closeMobile">
             <span class="sidebar-brand-title">{{ siteName }}</span>
           </router-link>
           <VersionBadge v-if="showVersionBadge" class="sidebar-version" :version="siteVersion" />
         </div>
+        <router-link
+          v-else
+          :to="homePath"
+          class="sidebar-brand-link sidebar-brand-home-link"
+          :title="siteName"
+          :aria-label="siteName"
+          @click="closeMobile"
+        >
+          <UIcon name="i-lucide-home" class="size-5" aria-hidden="true" />
+        </router-link>
       </div>
     </template>
 
@@ -255,7 +260,6 @@ import { useTicketNotificationStore, type TicketScope } from '@/stores/ticketNot
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
-import { sanitizeUrl } from '@/utils/url'
 import { isExternalDocsUrl, INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { LEGACY_RECHARGE_CENTER_MENU_ID } from '@/utils/rechargeCenter'
@@ -351,13 +355,6 @@ const siteName = computed(() => {
       subsiteDomain: appStore.subsiteDomain,
     },
   )
-})
-const siteLogo = computed(() => {
-  const rawLogo =
-    !isSubsite.value && authStore.isSubsiteUser
-      ? (authStore.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
-      : (appStore.effectiveSiteLogo ?? appStore.siteLogo ?? '')
-  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
 })
 const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
@@ -1206,45 +1203,17 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
-/* Brand lockup in the sidebar header: fixed logo on the left, stacked brand title + compact
-   version metadata on the right so long version labels never squeeze or clip the site name. */
+/* Brand lockup in the sidebar header: stacked site title + quiet version metadata
+   (no top-left logo box), keeping overflow visible so the VersionBadge popover never clips. */
 .sidebar-brand {
   display: flex;
   min-width: 0;
   flex: 1 1 auto;
   align-items: center;
-  gap: 10px;
 }
 
 .sidebar-brand--collapsed {
   justify-content: center;
-}
-
-.sidebar-brand-link {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  border-radius: calc(var(--ui-radius) * 1.5);
-  color: var(--ui-text-highlighted);
-  transition: transform 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 150ms ease;
-}
-
-.sidebar-brand-link:active {
-  transform: scale(0.96);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .sidebar-brand-link:hover {
-    background: color-mix(in oklab, var(--ui-bg-elevated) 55%, transparent);
-  }
-}
-
-.sidebar-brand-link:focus-visible,
-.sidebar-brand-title-link:focus-visible {
-  outline: 2px solid var(--ui-border-inverted);
-  outline-offset: 1px;
 }
 
 .sidebar-brand-meta {
@@ -1256,27 +1225,51 @@ onBeforeUnmount(() => {
   gap: 1px;
 }
 
-.sidebar-brand-title-link {
-  display: block;
+.sidebar-brand-link {
+  display: inline-flex;
+  min-width: 0;
   max-width: 100%;
-  border-radius: 4px;
+  align-items: center;
+  border-radius: calc(var(--ui-radius) * 1.5);
   color: var(--ui-text-highlighted);
-  transition: color 150ms ease;
+  transition: transform 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 150ms ease, color 150ms ease;
 }
 
-.sidebar-logo {
-  display: flex;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  overflow: hidden;
-  border-radius: calc(var(--ui-radius) * 1.5);
-  border: 1px solid var(--ui-border-muted);
-  background: var(--ui-bg);
+.sidebar-brand-link:active {
+  transform: scale(0.96);
+}
+
+.sidebar-brand-link:focus-visible {
+  outline: 2px solid var(--ui-border-inverted);
+  outline-offset: 2px;
+}
+
+.sidebar-brand-title-link {
+  border-radius: 4px;
+}
+
+.sidebar-brand-home-link {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  color: var(--ui-text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sidebar-brand-title-link:hover {
+    color: var(--ui-text);
+  }
+
+  .sidebar-brand-home-link:hover {
+    background: color-mix(in oklab, var(--ui-bg-elevated) 70%, transparent);
+    color: var(--ui-text-highlighted);
+  }
 }
 
 .sidebar-brand-title {
   display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

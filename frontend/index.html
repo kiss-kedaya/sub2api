@@ -11,37 +11,8 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f6f7" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090909" />
     <meta name="color-scheme" content="light dark" />
-    <!-- First-load hairline: `#app` has no children until Vue mounts, so `:empty` means "not up yet". Pure CSS because the
-         production CSP blocks inline scripts; it fades in after 0.4 s so a fast load never shows it. Neutral grey on purpose:
-         the page behind it is still the default light canvas (the .dark class and brand colours are applied by JS later). -->
+    <!-- Keep the SSR SEO fallback shell visually hidden while JS runs; <noscript> restores it for crawlers/no-JS visitors. -->
     <style>
-      #app:empty::before,
-      #app:empty::after,
-      #app:has(> .seo-boot-shell)::before,
-      #app:has(> .seo-boot-shell)::after {
-        content: '';
-        position: fixed;
-        top: 0;
-        left: 0;
-        height: 2px;
-        z-index: 9999;
-        pointer-events: none;
-        color: #8a8a8a;
-        background: currentColor;
-        opacity: 0;
-        animation: boot-in 0.2s ease-out 0.4s forwards;
-      }
-      #app:empty::before,
-      #app:has(> .seo-boot-shell)::before {
-        width: 100%;
-        --boot-track: 0.16;
-      }
-      #app:empty::after,
-      #app:has(> .seo-boot-shell)::after {
-        width: 30%;
-        transform: translateX(-100%);
-        animation: boot-in 0.2s ease-out 0.4s forwards, boot-run 1.3s cubic-bezier(0.4, 0, 0.2, 1) 0.4s 20;
-      }
       .seo-boot-shell {
         position: absolute;
         width: 1px;
@@ -52,18 +23,6 @@
         clip-path: inset(50%);
         white-space: nowrap;
         border: 0;
-      }
-      @keyframes boot-in {
-        to { opacity: var(--boot-track, 0.9); }
-      }
-      @keyframes boot-run {
-        to { transform: translateX(340%); }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        #app:empty::after { display: none; }
-        #app:has(> .seo-boot-shell)::after { display: none; }
-        #app:empty::before { --boot-track: 0.4; }
-        #app:has(> .seo-boot-shell)::before { --boot-track: 0.4; }
       }
     </style>
     <noscript>
