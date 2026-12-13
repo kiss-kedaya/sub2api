@@ -1,7 +1,8 @@
 <template>
   <div
     v-if="enabled && groupId"
-    class="channel-signal-quality-history mt-3 border-t border-default pt-3"
+    class="channel-signal-quality-history"
+    :class="embedded ? '' : 'mt-3 border-t border-default pt-3'"
     data-testid="channel-quality-history"
   >
     <div class="channel-signal-timeline__legend mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-widest text-dimmed">
@@ -124,9 +125,11 @@ import {
 const props = withDefaults(defineProps<{
   groupId?: number
   enabled?: boolean
+  embedded?: boolean
 }>(), {
   groupId: undefined,
   enabled: false,
+  embedded: false,
 })
 
 const { t, locale } = useI18n()
@@ -444,9 +447,9 @@ const popoverStyle = computed(() => ({
 }
 
 .dark .quality-history-chip {
-  border-color: rgb(71 85 105 / 0.6);
-  background: rgb(15 23 42 / 0.55);
-  color: rgb(203 213 225);
+  border-color: rgb(255 255 255 / 0.12);
+  background: rgb(255 255 255 / 0.05);
+  color: rgb(226 232 240);
 }
 
 .quality-history-chip.is-active {

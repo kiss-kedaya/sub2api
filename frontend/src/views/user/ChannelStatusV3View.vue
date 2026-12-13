@@ -76,8 +76,8 @@
         />
       </div>
 
-      <div v-if="showLoadingGrid" class="signal-channel-loading-grid grid grid-cols-1 gap-5 rounded-lg md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-        <div v-for="i in 8" :key="i" class="h-72 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none" />
+      <div v-if="showLoadingGrid" class="signal-channel-loading-grid grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+        <div v-for="i in 6" :key="i" class="h-60 animate-pulse rounded-[20px] bg-elevated motion-reduce:animate-none" />
       </div>
       <div v-else-if="loading && !hasLoadedOnce" class="min-h-72" aria-busy="true" />
       <EmptyState v-else-if="rows.length === 0" :title="t('channelMonitorV3.emptyTitle')" :description="t('channelMonitorV3.emptyDescription')" />
@@ -94,7 +94,7 @@
               <UBadge color="neutral" variant="subtle" size="sm" class="tabular-nums">{{ block.rows.length }}</UBadge>
               <VendorPlatformBadge :platform="block.platform" />
             </h2>
-            <div class="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+            <div class="grid grid-cols-1 items-start gap-5 md:grid-cols-2 xl:grid-cols-3">
               <ChannelMonitorV3Card
                 v-for="row in block.rows"
                 :key="row.group_id ?? `${row.platform}:${row.group_name ?? ''}`"
@@ -113,7 +113,7 @@
           </template>
           <div
             v-else
-            class="grid grid-cols-1 gap-5 rounded-md md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+            class="grid grid-cols-1 items-start gap-5 md:grid-cols-2 xl:grid-cols-3"
           >
             <div
               v-for="item in block.items"
@@ -126,7 +126,6 @@
                 <VendorPlatformBadge :platform="item.platform" />
               </h2>
               <ChannelMonitorV3Card
-                class="flex-1"
                 :row="item.row"
                 :user-rate-multiplier="getUserRateMultiplier(item.row.group_id)"
                 :signals="groupSignals[item.row.group_id ?? 0] ?? null"
@@ -148,7 +147,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import './channel-signal.css'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -163,6 +162,7 @@ import type { MonitorFilter, MonitorMatrixResponse, MonitorRange, MonitorSnapsho
 import type { Group } from '@/types'
 import ChannelMonitorV3Card from '@/components/user/monitor/ChannelMonitorV3Card.vue'
 import ChannelMonitorRefreshCountdown from '@/components/user/monitor/ChannelMonitorRefreshCountdown.vue'
+import { CHANNEL_MONITOR_COUNTDOWN_KEY } from '@/components/user/monitor/channelMonitorCountdown'
 import VendorStatusBanner from '@/components/user/monitor/VendorStatusBanner.vue'
 import VendorStatusDrawer from '@/components/user/monitor/VendorStatusDrawer.vue'
 import VendorPlatformBadge from '@/components/user/monitor/VendorPlatformBadge.vue'
@@ -230,6 +230,9 @@ const watchSubscriptionsState = ref<'loading' | 'ready' | 'error'>(cachedWatchSu
 let watchLoadSeq = 0
 const refreshIntervalSeconds = ref(0)
 const refreshCountdownSeq = ref(0)
+// Single page-level countdown ref driven by ChannelMonitorRefreshCountdown.
+// Provided without reading in this view's template so ticks never re-render cards.
+provide(CHANNEL_MONITOR_COUNTDOWN_KEY, ref<number | null>(null))
 let controller: AbortController | null = null
 let refreshTimer: number | null = null
 

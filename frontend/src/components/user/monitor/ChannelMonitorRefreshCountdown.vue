@@ -11,8 +11,9 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { CHANNEL_MONITOR_COUNTDOWN_KEY } from './channelMonitorCountdown'
 
 const props = defineProps<{
   intervalSeconds: number
@@ -20,8 +21,15 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
+const sharedCountdown = inject(CHANNEL_MONITOR_COUNTDOWN_KEY, null)
 const countdownSeconds = ref(Math.max(0, props.intervalSeconds))
 let timer: number | null = null
+
+function syncShared(value: number | null) {
+  if (sharedCountdown) {
+    sharedCountdown.value = value
+  }
+}
 
 function clearTimer() {
   if (timer !== null) {
@@ -34,15 +42,23 @@ function startTimer() {
   clearTimer()
   const interval = Math.max(0, Math.floor(props.intervalSeconds))
   countdownSeconds.value = interval
-  if (interval <= 0) return
+  if (interval <= 0) {
+    syncShared(null)
+    return
+  }
+  syncShared(interval)
   timer = window.setInterval(() => {
     if (!document.hidden && countdownSeconds.value > 0) {
       countdownSeconds.value -= 1
+      syncShared(countdownSeconds.value)
     }
   }, 1000)
 }
 
 watch([() => props.intervalSeconds, () => props.resetSeq], startTimer)
 onMounted(startTimer)
-onBeforeUnmount(clearTimer)
+onBeforeUnmount(() => {
+  clearTimer()
+  syncShared(null)
+})
 </script>

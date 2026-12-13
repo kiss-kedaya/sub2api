@@ -1548,7 +1548,8 @@ html[data-theme-switching]::view-transition-new(root) {
   .deposit-view__hash-row,
   .channel-signal-card,
   .channel-signal-card__provider,
-  .channel-signal-card__sample {
+  .channel-signal-card__metric,
+  .channel-signal-quality-panel {
     corner-shape: squircle;
   }
 
