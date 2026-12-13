@@ -443,9 +443,10 @@ func (*groupWatchEmailAdapter) IsConfigError(err error) bool {
 }
 
 // GroupWatchService wraps internal/service/groupwatch.GroupWatchService while
-// preserving package-level source compatibility for sibling services and tests.
+// preserving package-level source compatibility and nil-receiver safety for
+// sibling services, interfaces (GroupMonitorWatchEvaluator), and tests.
 type GroupWatchService struct {
-	*groupwatch.GroupWatchService
+	inner           *groupwatch.GroupWatchService
 	groupAuthorizer GroupWatchGroupAuthorizer
 	subsiteService  *SubsiteService
 	syncDispatch    bool
@@ -483,9 +484,9 @@ func NewGroupWatchService(
 
 	inner := groupwatch.NewGroupWatchService(gwRepo, gwMonitor, gwAuthz, gwSettings, gwEmail)
 	svc := &GroupWatchService{
-		GroupWatchService: inner,
-		groupAuthorizer:   groupAuthorizer,
-		now:               func() time.Time { return time.Now().UTC() },
+		inner:           inner,
+		groupAuthorizer: groupAuthorizer,
+		now:             func() time.Time { return time.Now().UTC() },
 	}
 	inner.SetRuntimeHooks(groupwatch.RuntimeHooks{
 		ResolveSubsite: func() groupwatch.SubsiteResolver {
@@ -509,6 +510,13 @@ func NewGroupWatchService(
 	return svc
 }
 
+func (s *GroupWatchService) innerOrNil() *groupwatch.GroupWatchService {
+	if s == nil {
+		return nil
+	}
+	return s.inner
+}
+
 func (s *GroupWatchService) resolveSubsiteService() *SubsiteService {
 	if s == nil {
 		return nil
@@ -528,40 +536,77 @@ func (s *GroupWatchService) SetSubsiteService(subsiteService *SubsiteService) {
 		return
 	}
 	s.subsiteService = subsiteService
-	if s.GroupWatchService != nil {
+	if s.inner != nil {
 		if subsiteService == nil {
-			s.SetSubsiteResolver(nil)
+			s.inner.SetSubsiteResolver(nil)
 		} else {
-			s.SetSubsiteResolver(subsiteService)
+			s.inner.SetSubsiteResolver(subsiteService)
 		}
 	}
 }
 
 // SetPushNotifier injects an optional PushNotifier for alert fan-out.
 func (s *GroupWatchService) SetPushNotifier(n PushNotifier) {
-	if s == nil || s.GroupWatchService == nil {
+	if s == nil || s.inner == nil {
 		return
 	}
 	var port groupwatch.PushNotifier
 	if n != nil {
 		port = n
 	}
-	s.GroupWatchService.SetPushNotifier(port)
+	s.inner.SetPushNotifier(port)
+}
+
+func (s *GroupWatchService) ListSubscribedGroupIDs(ctx context.Context, userID int64) ([]int64, error) {
+	return s.innerOrNil().ListSubscribedGroupIDs(ctx, userID)
+}
+
+func (s *GroupWatchService) Subscribe(ctx context.Context, userID, groupID int64, isAdmin bool) error {
+	return s.innerOrNil().Subscribe(ctx, userID, groupID, isAdmin)
+}
+
+func (s *GroupWatchService) Unsubscribe(ctx context.Context, userID, groupID int64) error {
+	return s.innerOrNil().Unsubscribe(ctx, userID, groupID)
+}
+
+func (s *GroupWatchService) SummaryNotifications(ctx context.Context, userID int64) (int, int, error) {
+	return s.innerOrNil().SummaryNotifications(ctx, userID)
+}
+
+func (s *GroupWatchService) ListNotifications(ctx context.Context, userID int64, unreadOnly bool, limit int) ([]UserGroupWatchNotification, error) {
+	return s.innerOrNil().ListNotifications(ctx, userID, unreadOnly, limit)
+}
+
+func (s *GroupWatchService) MarkNotificationRead(ctx context.Context, userID, notificationID int64) error {
+	return s.innerOrNil().MarkNotificationRead(ctx, userID, notificationID)
+}
+
+func (s *GroupWatchService) MarkAllNotificationsRead(ctx context.Context, userID int64) error {
+	return s.innerOrNil().MarkAllNotificationsRead(ctx, userID)
+}
+
+func (s *GroupWatchService) PruneOldNotifications(ctx context.Context, now time.Time) {
+	s.innerOrNil().PruneOldNotifications(ctx, now)
 }
 
 // NotifyGroupPriceChanged delegates to groupwatch.GroupWatchService.NotifyGroupPriceChanged.
 func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before, after GroupPricingSnapshot) {
-	if s == nil || s.GroupWatchService == nil {
-		return
-	}
-	s.GroupWatchService.NotifyGroupPriceChanged(ctx, toGroupWatchPricingSnapshot(before), toGroupWatchPricingSnapshot(after))
+	s.innerOrNil().NotifyGroupPriceChanged(ctx, toGroupWatchPricingSnapshot(before), toGroupWatchPricingSnapshot(after))
+}
+
+func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, change SubsiteGroupPriceChangeInput) {
+	s.innerOrNil().NotifySubsiteGroupPriceChanged(ctx, change)
+}
+
+func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now time.Time) {
+	s.innerOrNil().EvaluateMonitorTransitions(ctx, now)
 }
 
 func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event groupWatchDispatchEvent) bool {
-	if s == nil || s.GroupWatchService == nil {
+	if s == nil || s.inner == nil {
 		return false
 	}
-	return s.DeliverEventToSubscribers(ctx, event)
+	return s.inner.DeliverEventToSubscribers(ctx, event)
 }
 
 func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
@@ -570,8 +615,14 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 	event groupWatchDispatchEvent,
 	statusURL string,
 ) (groupWatchDispatchEvent, string, bool, error) {
-	if s == nil || s.GroupWatchService == nil {
+	if s == nil || s.inner == nil {
 		return event, statusURL, false, nil
 	}
-	return s.CustomizeEventForSubsiteSubscriber(ctx, userID, event, statusURL)
+	return s.inner.CustomizeEventForSubsiteSubscriber(ctx, userID, event, statusURL)
 }
+
+var (
+	_ GroupPriceChangeNotifier        = (*GroupWatchService)(nil)
+	_ SubsiteGroupPriceChangeNotifier = (*GroupWatchService)(nil)
+	_ GroupMonitorWatchEvaluator      = (*GroupWatchService)(nil)
+)

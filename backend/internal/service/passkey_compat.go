@@ -251,9 +251,10 @@ func (s *PasskeyService) Delete(ctx context.Context, userID, credentialID int64,
 	return s.core().Delete(ctx, userID, credentialID, password)
 }
 
-func (s *PasskeyService) disguiseUserIDSpace(ctx context.Context) int64 {
-	inner := s.core()
-	// Propagate any direct test mutations on s.idSpace into inner before querying.
+func (s *PasskeyService) syncIDSpaceToInner(inner *subpasskey.PasskeyService) {
+	if s == nil || inner == nil {
+		return
+	}
 	s.idSpace.mu.Lock()
 	if s.idSpace.synced && (s.idSpace.space != s.idSpace.syncedSpace ||
 		!s.idSpace.at.Equal(s.idSpace.syncedAt) ||
@@ -264,9 +265,12 @@ func (s *PasskeyService) disguiseUserIDSpace(ctx context.Context) int64 {
 		s.idSpace.syncedFailAt = s.idSpace.failAt
 	}
 	s.idSpace.mu.Unlock()
+}
 
-	space := inner.DisguiseUserIDSpace(ctx)
-
+func (s *PasskeyService) syncIDSpaceFromInner(inner *subpasskey.PasskeyService) {
+	if s == nil || inner == nil {
+		return
+	}
 	curSpace, curAt, curFailAt := inner.SnapshotIDSpace()
 	s.idSpace.mu.Lock()
 	s.idSpace.space = curSpace
@@ -277,7 +281,16 @@ func (s *PasskeyService) disguiseUserIDSpace(ctx context.Context) int64 {
 	s.idSpace.syncedAt = curAt
 	s.idSpace.syncedFailAt = curFailAt
 	s.idSpace.mu.Unlock()
+}
 
+func (s *PasskeyService) disguiseUserIDSpace(ctx context.Context) int64 {
+	if s == nil {
+		return subpasskey.DefaultUserIDSpaceFallback
+	}
+	inner := s.core()
+	s.syncIDSpaceToInner(inner)
+	space := inner.DisguiseUserIDSpace(ctx)
+	s.syncIDSpaceFromInner(inner)
 	return space
 }
 
@@ -286,7 +299,11 @@ func (s *PasskeyService) DisguiseScope(ctx context.Context, disguise *LoginDisgu
 	if disguise != nil {
 		provider = disguise
 	}
-	return s.core().DisguiseScope(ctx, provider, email, toPasskeyUserAccount(mirror))
+	inner := s.core()
+	s.syncIDSpaceToInner(inner)
+	scope := inner.DisguiseScope(ctx, provider, email, toPasskeyUserAccount(mirror))
+	s.syncIDSpaceFromInner(inner)
+	return scope
 }
 
 func (s *PasskeyService) BeginDisguisedLogin(
@@ -299,7 +316,11 @@ func (s *PasskeyService) BeginDisguisedLogin(
 	if disguise != nil {
 		provider = disguise
 	}
-	return s.core().BeginDisguisedLogin(ctx, provider, email, toPasskeyUserAccount(mirror))
+	inner := s.core()
+	s.syncIDSpaceToInner(inner)
+	assertion, sessionToken, err = inner.BeginDisguisedLogin(ctx, provider, email, toPasskeyUserAccount(mirror))
+	s.syncIDSpaceFromInner(inner)
+	return assertion, sessionToken, err
 }
 
 func (s *PasskeyService) FinishDisguisedLogin(

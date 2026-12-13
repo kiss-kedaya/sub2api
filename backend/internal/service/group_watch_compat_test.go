@@ -312,3 +312,46 @@ func TestGroupWatchCompatSnapshotDiffAndNotify(t *testing.T) {
 	require.True(t, valid)
 	require.Equal(t, GroupWatchStatusGreen, status)
 }
+
+func TestGroupWatchCompatNilAndZeroReceiverSafe(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	for _, tc := range []struct {
+		name string
+		svc  *GroupWatchService
+	}{
+		{name: "typed nil receiver", svc: (*GroupWatchService)(nil)},
+		{name: "zero-value struct", svc: &GroupWatchService{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ids, err := tc.svc.ListSubscribedGroupIDs(ctx, 10)
+			require.NoError(t, err)
+			require.Empty(t, ids)
+
+			require.ErrorIs(t, tc.svc.Subscribe(ctx, 10, 1, false), ErrGroupWatchAuthorizationRequired)
+			require.NoError(t, tc.svc.Unsubscribe(ctx, 10, 1))
+
+			total, unread, err := tc.svc.SummaryNotifications(ctx, 10)
+			require.NoError(t, err)
+			require.Zero(t, total)
+			require.Zero(t, unread)
+
+			notifs, err := tc.svc.ListNotifications(ctx, 10, false, 10)
+			require.NoError(t, err)
+			require.Empty(t, notifs)
+
+			require.ErrorIs(t, tc.svc.MarkNotificationRead(ctx, 10, 1), ErrGroupWatchNotificationNotFound)
+			require.NoError(t, tc.svc.MarkAllNotificationsRead(ctx, 10))
+
+			require.NotPanics(t, func() {
+				tc.svc.PruneOldNotifications(ctx, now)
+				tc.svc.NotifyGroupPriceChanged(ctx, GroupPricingSnapshot{ID: 1, RateMultiplier: 1.0}, GroupPricingSnapshot{ID: 1, RateMultiplier: 1.5})
+				tc.svc.NotifySubsiteGroupPriceChanged(ctx, SubsiteGroupPriceChangeInput{SubsiteID: 1, GroupID: 1, OldRate: 1.0, NewRate: 1.5})
+				tc.svc.EvaluateMonitorTransitions(ctx, now)
+				tc.svc.SetPushNotifier(nil)
+				tc.svc.SetSubsiteService(nil)
+			})
+		})
+	}
+}

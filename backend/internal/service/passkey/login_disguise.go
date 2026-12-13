@@ -109,6 +109,9 @@ func (s *PasskeyService) RestoreIDSpace(space int64, at, failAt time.Time) {
 // 查询在锁外并用 singleflight 合并并发：同一时刻只有一个请求去读库（受 DisguiseIDSpaceQueryBudget 限制），
 // 其余请求共用它的结果。此前持锁查询，库读卡住时所有伪装登录排队，N 个并发要等 N × 预算。
 func (s *PasskeyService) DisguiseUserIDSpace(ctx context.Context) int64 {
+	if s == nil {
+		return DefaultUserIDSpaceFallback
+	}
 	reader, ok := s.userRepo.(UserMaxIDReader)
 	if !ok {
 		return DefaultUserIDSpaceFallback
