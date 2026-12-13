@@ -20,7 +20,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
-	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -287,7 +286,6 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	// parent resolution can re-enter PostgreSQL once the worker starts.
 	base = service.WithSchedulerSnapshotContext(parent, base)
 	base = service.WithUserPlatformQuotaContext(parent, base)
-	base = requestcapture.WithSmallHandle(base, requestcapture.SmallFromContext(parent))
 	if snap := zerooutputdiag.SnapshotFrom(parent); snap != nil {
 		base = zerooutputdiag.WithSnapshot(base, snap)
 	} else if cap := zerooutputdiag.CaptureFrom(parent); cap != nil && !cap.IsDiscarded() {

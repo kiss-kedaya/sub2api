@@ -488,7 +488,7 @@ Redis 只放可重建的状态：缓存、计数、凭证窗口；账号、用�
 | `test-unit` | 全部单测（`make test-unit`），并断言 Go 版本 |
 | `test-integration` | 全部集成测试（`make test-integration`） |
 | `test-race-a` / `-b` / `-c` | `-race -p 1`，按 `-run` 名称前缀挑出的并发回归：a = 钱包与通知、采集与诊断；b = 缓存与运维安全、供应商与自动化、分层安全与隐私、流式交付与固定工具计费；c = Codex ticket、自定义用量、路由亲和、Anthropic 缓存转换、请求模型回显、DeepSeek、计费与媒体、支付校验授权、钱包 outbox、在途展示 |
-| `small-retention-integration`、`account-timer-integration`、`operator-storage-integration`、`crypto-sweep-integration` | 需要真 PostgreSQL 的专项集成（用 15、16 的镜像或测试 harness 默认的 18，部分走专用 DSN 环境变量） |
+| `account-timer-integration`、`operator-storage-integration`、`crypto-sweep-integration` | 需要真 PostgreSQL 的专项集成（用 15、16 的镜像或测试 harness 默认的 18，部分走专用 DSN 环境变量） |
 | `deepseek-native-replay`、`client-error-privacy` | 专项 `-race` 回归 |
 | `copilot-adapter` | `deploy/copilot-sdk` 适配器的租户与工具契约（pytest，禁网） |
 | `shell` | `deploy/` 下脚本的 shell 测试（在 macOS runner 上跑） |

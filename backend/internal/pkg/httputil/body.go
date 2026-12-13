@@ -111,7 +111,6 @@ func readRequestBodyReplayedWithBudget(req *http.Request) (buf requestBodyBuffer
 	defer func() {
 		if readErr == nil && req != nil {
 			requestcapture.FromContext(req.Context()).ClientRequest(buf.data, req.Header.Get("Content-Type"), req.Header)
-			requestcapture.SmallFromContext(req.Context()).ClientRequest(buf.data, req.Header)
 		}
 		if readErr == nil && req != nil && req.URL != nil {
 			read := buf.data
