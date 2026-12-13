@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package backup
 
 import (
 	"bytes"
@@ -33,16 +33,6 @@ type mockSettingRepo struct {
 
 func newMockSettingRepo() *mockSettingRepo {
 	return &mockSettingRepo{data: make(map[string]string)}
-}
-
-func (m *mockSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	v, ok := m.data[key]
-	if !ok {
-		return nil, ErrSettingNotFound
-	}
-	return &Setting{Key: key, Value: v}, nil
 }
 
 func (m *mockSettingRepo) GetValue(_ context.Context, key string) (string, error) {

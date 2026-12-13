@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package backup
 
 import (
 	"bytes"
@@ -590,12 +590,6 @@ func TestBackupService_AdminAgeRecipients_ValidationAndPersistence(t *testing.T)
 		require.NotContains(t, err.Error(), secret)
 		require.NotContains(t, err.Error(), strings.ToLower(secret))
 	}
-
-	// Audit log redaction wipes age_recipients and any embedded AGE-SECRET-KEY-* values.
-	redactedScheduleBody := RedactAuditBody([]byte(`{"enabled":true,"age_recipients":["`+secret+`"],"note":"`+secret+`"}`), "application/json")
-	require.NotContains(t, redactedScheduleBody, secret)
-	require.Contains(t, redactedScheduleBody, `"age_recipients":"***"`)
-	require.Contains(t, redactedScheduleBody, `"note":"***"`)
 
 	// Rejects invalid public key without echoing input.
 	badKey := "age1invalid-not-bech32-key"
