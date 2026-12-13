@@ -255,4 +255,37 @@ describe('ChannelMonitorV3Timeline time alignment', () => {
     await slots[13].get('button').trigger('blur')
     expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
   })
+
+  it('attaches global dismiss listeners only while a bar is active and detaches on blur/unmount', async () => {
+    const docAdd = vi.spyOn(document, 'addEventListener')
+    const docRemove = vi.spyOn(document, 'removeEventListener')
+    const winAdd = vi.spyOn(window, 'addEventListener')
+    const winRemove = vi.spyOn(window, 'removeEventListener')
+
+    const wrapper = mountTimeline(Array.from({ length: 5 }, (_, index) => recentBucket(index)))
+    expect(docAdd.mock.calls.filter(([ev]) => ev === 'keydown' || ev === 'pointerdown')).toHaveLength(0)
+    expect(winAdd.mock.calls.filter(([ev]) => ev === 'scroll')).toHaveLength(0)
+
+    const slots = wrapper.findAll('.v3-bar-slot')
+    await slots[13].get('button').trigger('focus')
+    expect(docAdd.mock.calls.filter(([ev]) => ev === 'keydown')).toHaveLength(1)
+    expect(docAdd.mock.calls.filter(([ev]) => ev === 'pointerdown')).toHaveLength(1)
+    expect(winAdd.mock.calls.filter(([ev]) => ev === 'scroll')).toHaveLength(1)
+
+    await slots[13].get('button').trigger('blur')
+    expect(docRemove.mock.calls.filter(([ev]) => ev === 'keydown')).toHaveLength(1)
+    expect(docRemove.mock.calls.filter(([ev]) => ev === 'pointerdown')).toHaveLength(1)
+    expect(winRemove.mock.calls.filter(([ev]) => ev === 'scroll')).toHaveLength(1)
+
+    // Still cleans up if unmounted while pinned
+    await slots[13].get('button').trigger('click')
+    expect(winAdd.mock.calls.filter(([ev]) => ev === 'scroll')).toHaveLength(2)
+    wrapper.unmount()
+    expect(winRemove.mock.calls.filter(([ev]) => ev === 'scroll')).toHaveLength(2)
+
+    docAdd.mockRestore()
+    docRemove.mockRestore()
+    winAdd.mockRestore()
+    winRemove.mockRestore()
+  })
 })

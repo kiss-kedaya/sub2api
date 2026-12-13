@@ -12,7 +12,7 @@ export default {
   pages: {
     credentials: 'Credential inspection', excel: 'Excel authorization', comparison: 'Model comparison',
     connections: 'Connection diagnostics', traffic: 'User traffic', captureSettings: 'Capture settings',
-    proxies: 'Proxy egress', proxyNodes: 'Proxy nodes', dynamicProxies: 'Dynamic proxies', proxyKernel: 'Advanced proxy settings',
+
   },
   workspaces: 'Workspaces', openWorkspace: 'Open workspace', workspacePages: '{count} views',
   balance: 'Total upstream balance', balanceSnapshots: '{count} accounts with a balance snapshot', currencies: '{count} more currencies',

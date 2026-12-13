@@ -2006,15 +2006,27 @@ const loadApiKeys = async (silent = false) => {
   const { signal } = controller
   const cacheGen = getViewCacheGeneration()
   const startMutationVersion = keysMutationVersion
+  const requestedTeamId = keyScopeTeamId.value
+  const requestedPage = pagination.value.page
+  const requestedPageSize = pagination.value.page_size
+  const requestedFilters = activeListFilters()
+  const cacheable =
+    requestedTeamId === null &&
+    requestedPage === 1 &&
+    !filterSearch.value &&
+    !filterStatus.value &&
+    filterGroupId.value === '' &&
+    sortState.value.sort_by === 'created_at' &&
+    sortState.value.sort_order === 'desc'
   if (!isSilent) {
     loading.value = true
   }
   try {
-    if (keyScopeTeamId.value !== null) {
-      const response = await teamsAPI.listTeamAPIKeys(keyScopeTeamId.value, {
-        page: pagination.value.page,
-        page_size: pagination.value.page_size,
-        ...activeListFilters(),
+    if (requestedTeamId !== null) {
+      const response = await teamsAPI.listTeamAPIKeys(requestedTeamId, {
+        page: requestedPage,
+        page_size: requestedPageSize,
+        ...requestedFilters,
       })
       if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
       apiKeys.value = response.items
@@ -2028,7 +2040,7 @@ const loadApiKeys = async (silent = false) => {
       loading.value = false
       return
     }
-    const response = await keysAPI.list(pagination.value.page, pagination.value.page_size, activeListFilters(), {
+    const response = await keysAPI.list(requestedPage, requestedPageSize, requestedFilters, {
       signal
     })
     if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
@@ -2038,18 +2050,11 @@ const loadApiKeys = async (silent = false) => {
     void loadQueueSnapshot(response.items.filter(key => (key.concurrency_limit ?? 0) > 0).map(key => key.id), signal)
     pagination.value.total = response.total
     pagination.value.pages = response.pages
-    if (
-      pagination.value.page === 1 &&
-      !filterSearch.value &&
-      !filterStatus.value &&
-      filterGroupId.value === '' &&
-      sortState.value.sort_by === 'created_at' &&
-      sortState.value.sort_order === 'desc'
-    ) {
+    if (cacheable) {
       setViewCache(
         KEYS_LIST_CACHE_KEY,
         {
-          page_size: pagination.value.page_size,
+          page_size: requestedPageSize,
           items: response.items,
           total: response.total,
           pages: response.pages,
@@ -2090,7 +2095,7 @@ const loadApiKeys = async (silent = false) => {
       keyOverview.value = {}
     }
   } catch (error) {
-    if (isAbortError(error) || signal.aborted) {
+    if (isAbortError(error) || signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) {
       return
     }
     if (!isSilent || !hasLoadedKeysOnce.value) {

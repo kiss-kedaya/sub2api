@@ -1,5 +1,4 @@
 import type { RouteRecordRaw } from 'vue-router'
-import { getOperationsPages, operationsAreas } from '@/components/admin/operations/opsNavigationData'
 
 // Sys areas: sub-pages are sibling routes sharing one view (meta.section picks the sub-page).
 const requestCaptureView = () => import('@/views/admin/RequestCaptureView.vue')
@@ -14,26 +13,26 @@ const tabRedirect = (targets: Record<string, string>) => (to: { query: Record<st
 }
 
 export const routes: RouteRecordRaw[] = [
-  {path:'/admin/ops-center',name:'AdminOpsCenter',component:()=>import('@/views/admin/OpsCenterView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'运营中心'}},
-  {path:'/admin/model-comparison',name:'AdminModelComparison',component:()=>import('@/views/admin/ModelComparisonView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'模型比价'}},
+  {path:'/admin/ops-center',name:'AdminOpsCenter',component:()=>import('@/views/admin/OpsCenterView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'运营中心',titleKey:'opsCenter.areas.overview'}},
+  {path:'/admin/model-comparison',name:'AdminModelComparison',component:()=>import('@/views/admin/ModelComparisonView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'模型比价',titleKey:'opsCenter.pages.comparison'}},
   {path:'/admin/security-penalties',name:'AdminSecurityPenalties',component:()=>import('@/views/admin/SecurityPenaltiesView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'分层安全限制'}},
   {path:'/security',name:'SecurityRecords',component:()=>import('@/views/user/SecurityRecordsView.vue'),meta:{requiresAuth:true,title:'安全记录'}},
-  {path:'/admin/serverless',name:'AdminServerless',component:()=>import('@/views/admin/ServerlessView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'地区路由'}},
-  {path:'/admin/excel-grants',name:'AdminExcelGrants',component:()=>import('@/views/admin/ExcelGrantsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'Excel 协议授权'}},
-  {path:'/admin/ops-automation',name:'AdminOpsAutomation',component:()=>import('@/views/admin/OpsAutomationView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'账号自动化'}},
-  {path:'/admin/credential-guard',name:'AdminCredentialGuard',component:()=>import('@/views/admin/CredentialGuardView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'凭证巡检'}},
+  {path:'/admin/serverless',name:'AdminServerless',component:()=>import('@/views/admin/ServerlessView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'地区路由',titleKey:'serverless.title'}},
+  {path:'/admin/excel-grants',name:'AdminExcelGrants',component:()=>import('@/views/admin/ExcelGrantsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'Excel 协议授权',titleKey:'opsCenter.pages.excel'}},
+  {path:'/admin/ops-automation',name:'AdminOpsAutomation',component:()=>import('@/views/admin/OpsAutomationView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'账号自动化',titleKey:'opsAutomation.title'}},
+  {path:'/admin/credential-guard',name:'AdminCredentialGuard',component:()=>import('@/views/admin/CredentialGuardView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'凭证巡检',titleKey:'opsCenter.pages.credentials'}},
   // Account notifications: overview plus sub-pages. The four routes share one view, so switching keeps the loaded data.
   // Old links with ?tab=records / ?tab=settings land on the matching sub-page.
-  {path:'/admin/account-ops',name:'AdminAccountOps',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'overview'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'},beforeEnter:(to)=>to.query.tab==='records'?{path:'/admin/account-ops/records',replace:true}:to.query.tab==='settings'?{path:'/admin/account-ops/rules',replace:true}:true},
-  {path:'/admin/account-ops/channels',name:'AdminAccountOpsChannels',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'channels'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'}},
-  {path:'/admin/account-ops/rules',name:'AdminAccountOpsRules',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'rules'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'}},
-  {path:'/admin/account-ops/records',name:'AdminAccountOpsRecords',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'records'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'}},
-  {path:'/admin/channel-operations',name:'AdminChannelOperations',component:()=>import('@/views/admin/ChannelOperationsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'渠道运维'}},
-  {path:'/admin/group-cache-tests',name:'AdminGroupCacheTests',component:()=>import('@/views/admin/GroupCacheTestView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'分组缓存测试'}},
-  {path:'/admin/request-captures',name:'AdminRequestCaptures',component:requestCaptureView,beforeEnter:tabRedirect({settings:'AdminRequestCaptureSettings'}),meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'tasks'}},
-  {path:'/admin/request-captures/settings',name:'AdminRequestCaptureSettings',component:requestCaptureView,meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'settings'}},
-  {path:'/admin/connections',name:'AdminConnections',component:()=>import('@/views/admin/ConnectionDiagnosticsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'连接诊断'}},
-  {path:'/admin/traffic',name:'AdminTraffic',component:()=>import('@/views/TrafficView.vue'),props:{admin:true},meta:{requiresAuth:true,requiresAdmin:true,title:'用户流量'}},
+  {path:'/admin/account-ops',name:'AdminAccountOps',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'overview'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知',titleKey:'accountOps.title'},beforeEnter:(to)=>to.query.tab==='records'?{path:'/admin/account-ops/records',replace:true}:to.query.tab==='settings'?{path:'/admin/account-ops/rules',replace:true}:true},
+  {path:'/admin/account-ops/channels',name:'AdminAccountOpsChannels',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'channels'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知',titleKey:'accountOps.notificationChannels'}},
+  {path:'/admin/account-ops/rules',name:'AdminAccountOpsRules',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'rules'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知',titleKey:'accountOps.accountRules'}},
+  {path:'/admin/account-ops/records',name:'AdminAccountOpsRecords',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'records'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知',titleKey:'accountOps.recordsTab'}},
+  {path:'/admin/channel-operations',name:'AdminChannelOperations',component:()=>import('@/views/admin/ChannelOperationsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'渠道运维',titleKey:'channelOps.title'}},
+  {path:'/admin/group-cache-tests',name:'AdminGroupCacheTests',component:()=>import('@/views/admin/GroupCacheTestView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'分组缓存测试',titleKey:'admin.groupCacheTest.title'}},
+  {path:'/admin/request-captures',name:'AdminRequestCaptures',component:requestCaptureView,beforeEnter:tabRedirect({settings:'AdminRequestCaptureSettings'}),meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',titleKey:'admin.requestCapture.title',section:'tasks'}},
+  {path:'/admin/request-captures/settings',name:'AdminRequestCaptureSettings',component:requestCaptureView,meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',titleKey:'opsCenter.pages.captureSettings',section:'settings'}},
+  {path:'/admin/connections',name:'AdminConnections',component:()=>import('@/views/admin/ConnectionDiagnosticsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'连接诊断',titleKey:'opsCenter.pages.connections'}},
+  {path:'/admin/traffic',name:'AdminTraffic',component:()=>import('@/views/TrafficView.vue'),props:{admin:true},meta:{requiresAuth:true,requiresAdmin:true,title:'用户流量',titleKey:'opsCenter.pages.traffic'}},
   {path:'/traffic',name:'UserTraffic',component:()=>import('@/views/TrafficView.vue'),meta:{requiresAuth:true,requiresAdmin:false,title:'流量记录'}},
   {path:'/admin/ip-risk',name:'AdminIPRisk',component:()=>import('@/views/admin/IPRiskView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'IP风控'}},
   {path:'/admin/ip-audit',name:'AdminIPAudit',component:()=>import('@/features/ip-audit/IPAuditView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'IP审计'}},
@@ -684,7 +683,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: true,
       title: 'Channel Management',
-      titleKey: 'admin.channels.title',
+      titleKey: 'nav.channelPricing',
       descriptionKey: 'admin.channels.description'
     }
   },
@@ -696,7 +695,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: true,
       title: 'Channel Monitor',
-      titleKey: 'admin.channelMonitor.title',
+      titleKey: 'nav.channelMonitor',
       descriptionKey: 'admin.channelMonitor.description'
     }
   },
@@ -1122,10 +1121,3 @@ export const routes: RouteRecordRaw[] = [
     }
   }
 ]
-
-// Navigation, page headers and browser titles use the same translated page names.
-// Paths, names, guards and legacy redirects above remain unchanged.
-for (const page of getOperationsPages(operationsAreas)) {
-  const route = routes.find(record => record.name === page.name)
-  if (route?.meta) route.meta.titleKey = page.labelKey
-}

@@ -180,7 +180,7 @@ const GroupDistributionChartStub = {
 const mountRouteFilteredUsageView = () => mount(UsageView, {
   global: { stubs: {
     AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-    UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+    UsageTable: true, UsageCleanupDialog: true,
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
@@ -513,7 +513,7 @@ describe('admin UsageView distribution metric toggles', () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UsageTable: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: ModelDistributionChartStub, GroupDistributionChart: GroupDistributionChartStub,
@@ -545,7 +545,6 @@ describe('admin UsageView distribution metric toggles', () => {
           UsageStatsCards: true,
           UsageFilters: UsageFiltersStub,
           UsageTable: true,
-          UsageExportProgress: true,
           UsageCleanupDialog: true,
           UserBalanceHistoryModal: true,
           Pagination: true,
@@ -616,7 +615,6 @@ describe('admin UsageView request ID column visibility', () => {
           UsageStatsCards: true,
           UsageFilters: UsageFiltersStub,
           UsageTable: UsageTableStub,
-          UsageExportProgress: true,
           UsageCleanupDialog: true,
           UserBalanceHistoryModal: true,
           AuditLogModal: true,
@@ -658,7 +656,6 @@ describe('admin UsageView request ID column visibility', () => {
           UsageStatsCards: true,
           UsageFilters: UsageFiltersStub,
           UsageTable: UsageTableStub,
-          UsageExportProgress: true,
           UsageCleanupDialog: true,
           UserBalanceHistoryModal: true,
           AuditLogModal: true,
@@ -719,7 +716,6 @@ describe('admin UsageView handleUserClick', () => {
           UsageStatsCards: true,
           UsageFilters: UsageFiltersStub,
           UsageTable: UsageTableStub,
-          UsageExportProgress: true,
           UsageCleanupDialog: true,
           UserBalanceHistoryModal: true,
           AuditLogModal: true,
@@ -773,7 +769,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UsageTable: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
@@ -833,7 +829,7 @@ describe('admin UsageView ranking tab', () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UsageTable: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
@@ -1012,7 +1008,7 @@ describe('admin UsageView refresh window', () => {
   const mountWithSlider = (stub: unknown) => mount(UsageView, {
     global: { stubs: {
       AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-      UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+      UsageTable: true, UsageCleanupDialog: true,
       UserBalanceHistoryModal: true, Pagination: true, Select: true,
       DateRangePicker: stub, Icon: true, TokenUsageTrend: true,
       ModelDistributionChart: true, GroupDistributionChart: true,

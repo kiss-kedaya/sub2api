@@ -8,9 +8,9 @@
 import { localizeStepUpErrorCode } from './stepUpErrors'
 import { localizePasskeyError, localizePasskeyErrorCode } from './passkeyErrors'
 import {
-  localizeSubsiteSecurityError,
-  localizeSubsiteSecurityErrorCode,
-} from './subsiteSecurityErrors'
+  localizeDomainSecurityError as localizeSubsiteSecurityError,
+  localizeDomainSecurityErrorCode as localizeSubsiteSecurityErrorCode,
+} from './authSecurityErrors'
 import {
   TICKET_MIN_BALANCE_REQUIRED,
   formatTicketBalanceAmount,

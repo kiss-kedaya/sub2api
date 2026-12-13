@@ -178,7 +178,9 @@ export default defineConfig(({ mode }) => {
       // nuxt-ui.config.ts, so specs assert the classes production actually ships.
       ui(nuxtUiOptions),
       checker({
-        vueTsc: true
+        vueTsc: true,
+        // `pnpm run build` already runs `vue-tsc -b` before `vite build`; avoid spawning a second full typecheck.
+        enableBuild: false
       }),
       injectPublicSettings(backendUrl)
     ],

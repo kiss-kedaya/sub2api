@@ -1,8 +1,4 @@
 export default {
-  tabs: {
-    rechargeOrders: 'Recharge Orders',
-    myInvoices: 'My Invoices',
-  },
   ordersSelectionHint: 'Select one or more eligible completed CNY orders or balance redeem code top-ups to combine into a single invoice',
   selectAllOrders: 'Select all eligible items on this page',
   selectOrderAria: 'Select order #{id}',
@@ -22,7 +18,6 @@ export default {
   actions: {
     details: 'Details',
     applySingle: 'Invoice',
-    viewInvoice: 'View Invoice',
     sync: 'Sync Status',
     downloadPdf: 'Download PDF',
     downloadOriginal: 'Original File',

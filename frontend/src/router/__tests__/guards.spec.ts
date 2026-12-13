@@ -24,15 +24,6 @@ vi.mock('@/composables/useNavigationLoading', () => {
   }
 })
 
-// Mock 路由预加载
-vi.mock('@/composables/useRoutePrefetch', () => ({
-  useRoutePrefetch: () => ({
-    triggerPrefetch: vi.fn(),
-    cancelPendingPrefetch: vi.fn(),
-    resetPrefetchState: vi.fn(),
-  }),
-}))
-
 // Mock API 相关模块
 vi.mock('@/api', () => ({
   authAPI: {

@@ -16,9 +16,9 @@ import {
 import { localizeTicketMinBalanceError } from '@/utils/ticketErrors'
 import { localizePasskeyError } from '@/utils/passkeyErrors'
 import {
-  isSubsiteLoginForbiddenCode,
-  localizeSubsiteSecurityError,
-} from '@/utils/subsiteSecurityErrors'
+  isLoginForbiddenCode,
+  localizeDomainSecurityError,
+} from '@/utils/authSecurityErrors'
 import { isStepUpHostAvailable, retryWithGlobalStepUp } from '@/composables/useStepUpGate'
 import { recordStepUpSkip } from '@/composables/useStepUpSkip'
 import {
@@ -96,7 +96,7 @@ function localizeDomainErrorMessage(
   return (
     localizeTicketMinBalanceError(payload) ??
     localizePasskeyError(payload) ??
-    localizeSubsiteSecurityError(payload) ??
+    localizeDomainSecurityError(payload) ??
     fallback
   )
 }
@@ -393,7 +393,7 @@ apiClient.interceptors.response.use(
         : undefined
       const retryAfter = typeof rawRetryAfter === 'string' || typeof rawRetryAfter === 'number' ? String(rawRetryAfter) : undefined
       const isSubsiteLoginBlocked =
-        status === 403 && isSubsiteLoginForbiddenCode(apiData.reason ?? apiData.code)
+        status === 403 && isLoginForbiddenCode(apiData.reason ?? apiData.code)
       const isInteractiveAuthPath =
         url.includes('/auth/login') ||
         url.includes('/auth/register') ||

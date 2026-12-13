@@ -6,9 +6,6 @@ export default {
     createTeam: '创建团队',
     openWorkspace: '进入工作台',
   },
-  badges: {
-    subsite: '站点 #{id}',
-  },
   common: {
     unlimited: '无限制',
   },

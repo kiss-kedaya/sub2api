@@ -639,7 +639,7 @@ async function startBinding(provider: UserAuthProvider): Promise<void> {
     return
   }
   if (isMainHostSubsiteUser.value) {
-    appStore.showWarning(t('profile.authBindings.subsiteBindUnsupported'))
+    appStore.showWarning(t('profile.authBindings.bindUnsupported'))
     return
   }
   const brokerOrigin = appStore.oauthBrokerOrigin
@@ -663,7 +663,7 @@ async function startBinding(provider: UserAuthProvider): Promise<void> {
     Boolean(brokerOrigin) &&
     (!currentOrigin || brokerOrigin !== currentOrigin)
   if (isCrossOriginSubsite) {
-    appStore.showWarning(t('profile.authBindings.subsiteBindUnsupported'))
+    appStore.showWarning(t('profile.authBindings.bindUnsupported'))
     return
   }
   bindingProvider.value = provider

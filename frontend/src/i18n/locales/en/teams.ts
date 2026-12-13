@@ -6,9 +6,6 @@ export default {
     createTeam: 'Create Team',
     openWorkspace: 'Open Workspace',
   },
-  badges: {
-    subsite: 'Site #{id}',
-  },
   common: {
     unlimited: 'Unlimited',
   },

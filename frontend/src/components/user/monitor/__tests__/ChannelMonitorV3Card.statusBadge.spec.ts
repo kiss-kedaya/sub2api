@@ -76,7 +76,6 @@ function mountCard(options: {
     attachTo: document.body,
     props: {
       row: row(options.overall ?? 'healthy'),
-      countdownSeconds: 0,
       timelineLength: 12,
       userRateMultiplier: 0.08,
       signals: options.signals ?? null,
@@ -111,7 +110,7 @@ describe('ChannelMonitorV3Card freshness and rate signals', () => {
   it('passes the shared bucket anchor and step to its timeline', () => {
     const wrapper = mount(ChannelMonitorV3Card, {
       props: {
-        row: row('healthy'), countdownSeconds: 0, timelineLength: 18,
+        row: row('healthy'), timelineLength: 18,
         anchorBucketStart: '2026-11-17T12:00:00Z', bucketSeconds: 300,
       },
       global: { stubs: { ProviderIcon: true, ChannelMonitorV3Timeline: true } },
@@ -197,7 +196,7 @@ describe('ChannelMonitorV3Card low cache rate', () => {
     base.metrics = cacheMetrics
     base.buckets = [{ bucket_start: '2026-09-09T12:00:00Z', metrics: cacheMetrics, health: health('healthy') }]
     return mount(ChannelMonitorV3Card, {
-      props: { row: base, countdownSeconds: 0, timelineLength: 12 },
+      props: { row: base, timelineLength: 12 },
       global: { stubs: { ProviderIcon: true, ChannelMonitorV3Timeline: true } },
     })
   }

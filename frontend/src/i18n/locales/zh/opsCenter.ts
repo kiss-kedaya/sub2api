@@ -12,7 +12,7 @@ export default {
   pages: {
     credentials: '凭证巡检', excel: 'Excel 授权', comparison: '模型比价',
     connections: '连接诊断', traffic: '用户流量', captureSettings: '采集设置',
-    proxies: '代理出口', proxyNodes: '代理节点', dynamicProxies: '动态代理', proxyKernel: '代理高级设置',
+
   },
   workspaces: '工作入口', openWorkspace: '进入工作区', workspacePages: '{count} 个入口',
   balance: '上游总余额', balanceSnapshots: '{count} 个账号有余额快照', currencies: '另有 {count} 种币种',

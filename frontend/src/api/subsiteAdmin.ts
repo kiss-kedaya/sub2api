@@ -6,6 +6,7 @@
 
 import { apiClient, buildApiUrl } from './client'
 import { SILENT_STEP_UP } from './silentStepUp'
+import '@/utils/subsiteSecurityErrors'
 import type {
   AccountUpstreamBillingRatesWithEtagResult,
   DetectUpstreamRequestIdHeaderPreviewParams,

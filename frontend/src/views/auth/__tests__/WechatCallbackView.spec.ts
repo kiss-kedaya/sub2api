@@ -1219,7 +1219,7 @@ describe('WechatCallbackView', () => {
     await flushPromises()
 
     expect(prepareOAuthBindAccessTokenCookieMock).not.toHaveBeenCalled()
-    expect(showErrorMock).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+    expect(showErrorMock).toHaveBeenCalledWith('profile.authBindings.bindUnsupported')
     expect(wrapper.text()).toContain('Callback hint')
     expect(locationState.current.href).toBe('https://partner.example.test/auth/wechat/callback')
   })
@@ -1281,8 +1281,8 @@ describe('WechatCallbackView', () => {
 
     expect(prepareOAuthBindAccessTokenCookieMock).not.toHaveBeenCalled()
     expect(showErrorMock).toHaveBeenCalledTimes(2)
-    expect(showErrorMock).toHaveBeenNthCalledWith(1, 'profile.authBindings.subsiteBindUnsupported')
-    expect(showErrorMock).toHaveBeenNthCalledWith(2, 'profile.authBindings.subsiteBindUnsupported')
+    expect(showErrorMock).toHaveBeenNthCalledWith(1, 'profile.authBindings.bindUnsupported')
+    expect(showErrorMock).toHaveBeenNthCalledWith(2, 'profile.authBindings.bindUnsupported')
     expect(locationState.current.href).toBe('https://partner.example.test/auth/wechat/callback')
   })
 
@@ -1355,7 +1355,7 @@ describe('WechatCallbackView', () => {
       await flushPromises()
 
       expect(prepareOAuthBindAccessTokenCookieMock).not.toHaveBeenCalled()
-      expect(showErrorMock).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+      expect(showErrorMock).toHaveBeenCalledWith('profile.authBindings.bindUnsupported')
       expect(locationState.current.href).toBe('https://partner.example.test/auth/wechat/callback')
     } finally {
       vi.unstubAllEnvs()

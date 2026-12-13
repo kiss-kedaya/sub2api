@@ -31,7 +31,6 @@ export default {
       unconfigured: '未配置',
       placeholder: '例如：edge.example.com（留空则清除数据库配置）',
       unsetWarning: '未配置接入 CNAME 目标，分站长将无法完成域名解析。',
-      currentHint: '当前生效：{target}',
       envFallbackHint: '环境默认：{target}',
       save: '保存',
       saveSuccess: 'CNAME 目标已更新',
@@ -55,7 +54,6 @@ export default {
       pendingSubsites: '本页待审核',
       activeDomains: '本页已生效域名',
       awaitingDomains: '待启用域名',
-      pageScopeHint: '当前页统计'
     },
     actions: {
       create: '新建分站',
@@ -237,7 +235,6 @@ export default {
         subsite: '分站',
         ref: '单号',
         user: '用户',
-        group: '分组',
         billed: '标价',
         platformCost: '底价',
         spread: '分润',
@@ -581,11 +578,7 @@ export default {
         subsiteRate: '分站 L1 倍率',
         floorRate: '分站底价',
         affectedKeys: '影响 Key / 用户',
-        batch: '批次',
-        counts: '迁移统计',
-        actor: '操作人 / 备注',
         snapshot: '迁前快照',
-        appliedRates: '沿用倍率'
       },
       badges: {
         eligible: '可迁入',
@@ -593,7 +586,6 @@ export default {
         softSkipped: '已跳过',
         enabled: '已启用',
         disabled: '未启用',
-        idempotentReplay: '幂等重放'
       },
       execute: {
         button: '确认执行迁移（最多 {count} 人）',

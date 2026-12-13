@@ -1,6 +1,7 @@
 import axios from 'axios'
 import type { ApiResponse } from '@/types'
 import { getAPIBaseURL } from './url'
+import { isLoginForbiddenCode } from '@/utils/authSecurityErrors'
 
 const AUTH_TOKEN_KEY = 'auth_token'
 const AUTH_USER_KEY = 'auth_user'
@@ -41,9 +42,6 @@ const REFRESH_REJECTION_REASONS: Record<number, ReadonlySet<string>> = {
     'BACKEND_MODE_ADMIN_ONLY',
     'ACCOUNT_LOGIN_FORBIDDEN',
     'INVALID_CREDENTIALS',
-    'ADMIN_SUBSITE_LOGIN_FORBIDDEN',
-    'SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
-    'SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',
   ])
 }
 
@@ -88,7 +86,11 @@ export function isRefreshTokenRejection(error: unknown): boolean {
   if (typeof status !== 'number') {
     return false
   }
-  return REFRESH_REJECTION_REASONS[status]?.has(refreshRejectionReason(error)) ?? false
+  const reason = refreshRejectionReason(error)
+  if (status === 403 && isLoginForbiddenCode(reason)) {
+    return true
+  }
+  return REFRESH_REJECTION_REASONS[status]?.has(reason) ?? false
 }
 
 /** 暂时性失败：网络错误 / 超时 / 5xx / 200 但内容不对。这类失败值得用同一枚令牌重试一次。 */

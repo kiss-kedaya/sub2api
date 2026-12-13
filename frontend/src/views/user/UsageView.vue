@@ -837,9 +837,20 @@ const toggleInflight = () => {
 }
 const loadLogs = async (silent = false) => {
   if (silent && loading.value) return
-  const generation = silent ? logsGeneration : ++logsGeneration
+  const generation = ++logsGeneration
   const cacheGen = getViewCacheGeneration()
+  const requestedPage = pagination.page
+  const requestedPageSize = pagination.page_size
+  const requestedStart = startDate.value
+  const requestedEnd = endDate.value
+  const cacheable =
+    requestedPage === 1 &&
+    isDefaultUsageQuery() &&
+    sortState.sort_by === 'created_at' &&
+    sortState.sort_order === 'desc'
   if (!silent) {
+    silentLogsAbortController?.abort()
+    silentLogsAbortController = null
     abortController?.abort()
     abortController = new AbortController()
     loading.value = true
@@ -849,7 +860,7 @@ const loadLogs = async (silent = false) => {
   }
   const controller = silent ? silentLogsAbortController! : abortController!
   try {
-    const res = await usageAPI.query(buildUsageListParams(pagination.page, pagination.page_size), {
+    const res = await usageAPI.query(buildUsageListParams(requestedPage, requestedPageSize), {
       signal: controller.signal,
     })
     if (generation !== logsGeneration || !isViewCacheGenerationCurrent(cacheGen)) return
@@ -857,13 +868,13 @@ const loadLogs = async (silent = false) => {
       usageLogs.value = res.items
       pagination.total = res.total
       hasLoadedLogsOnce.value = true
-      if (pagination.page === 1 && isDefaultUsageQuery() && sortState.sort_by === 'created_at' && sortState.sort_order === 'desc') {
+      if (cacheable) {
         setViewCache(
           USAGE_LOGS_CACHE_KEY,
           {
-            start_date: startDate.value,
-            end_date: endDate.value,
-            page_size: pagination.page_size,
+            start_date: requestedStart,
+            end_date: requestedEnd,
+            page_size: requestedPageSize,
             items: res.items,
             total: res.total,
           },

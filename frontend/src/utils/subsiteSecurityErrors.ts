@@ -1,20 +1,36 @@
 /**
- * Pure subsite security / OAuth / SMTP error classification & localization.
+ * Subsite security / OAuth / SMTP error classification & localization.
  *
- * Kept dependency-free (mirroring `passkeyErrors.ts` and `ticketErrors.ts`) so
- * `src/api/client.ts` and `src/utils/apiError.ts` can localize errors without
- * circular imports or breaking lightweight Vitest specs.
+ * Kept out of the public boot bundle (`api/client.ts` & `utils/apiError.ts` import
+ * the neutral `authSecurityErrors.ts` instead). Importing this module registers the
+ * subsite-owner admin security error mappings on demand.
  */
 
 import { translateGlobalError } from './ticketErrors'
+import {
+  ACCOUNT_LOGIN_FORBIDDEN,
+  OAUTH_BROKER_REQUIRED,
+  OAUTH_CUSTOM_DIRECT_REQUIRED,
+  OAUTH_DISABLED,
+  domainSecurityMarkerOf,
+  domainSecurityMessageKey,
+  isLoginForbiddenCode,
+  localizeDomainSecurityError,
+  localizeDomainSecurityErrorCode,
+  registerDomainSecurityErrorCodes,
+  type DomainSecurityTranslator,
+} from './authSecurityErrors'
 
-export const ACCOUNT_LOGIN_FORBIDDEN = 'ACCOUNT_LOGIN_FORBIDDEN'
+export {
+  ACCOUNT_LOGIN_FORBIDDEN,
+  OAUTH_BROKER_REQUIRED,
+  OAUTH_DISABLED,
+  OAUTH_CUSTOM_DIRECT_REQUIRED,
+}
+
 export const ADMIN_SUBSITE_LOGIN_FORBIDDEN = 'ADMIN_SUBSITE_LOGIN_FORBIDDEN'
 export const SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN = 'SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN'
 export const SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN = 'SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN'
-export const OAUTH_BROKER_REQUIRED = 'OAUTH_BROKER_REQUIRED'
-export const OAUTH_DISABLED = 'OAUTH_DISABLED'
-export const OAUTH_CUSTOM_DIRECT_REQUIRED = 'OAUTH_CUSTOM_DIRECT_REQUIRED'
 export const SUBSITE_SECURITY_ADMIN_DISABLED = 'SUBSITE_SECURITY_ADMIN_DISABLED'
 export const SUBSITE_SMTP_PASSWORD_REQUIRED = 'SUBSITE_SMTP_PASSWORD_REQUIRED'
 export const SMTP_HEADER_INJECTION_REJECTED = 'SMTP_HEADER_INJECTION_REJECTED'
@@ -32,19 +48,7 @@ export const SUBSITE_LOGIN_FORBIDDEN_CODES: ReadonlySet<string> = new Set([
   SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN,
 ])
 
-export function isSubsiteLoginForbiddenCode(code: string | number | undefined | null): boolean {
-  if (code == null) return false
-  return SUBSITE_LOGIN_FORBIDDEN_CODES.has(String(code).trim().toUpperCase())
-}
-
-const SUBSITE_SECURITY_MESSAGE_KEYS: Record<string, string> = {
-  [ACCOUNT_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
-  [ADMIN_SUBSITE_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
-  [SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
-  [SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
-  [OAUTH_BROKER_REQUIRED]: 'auth.errors.OAUTH_BROKER_REQUIRED',
-  [OAUTH_DISABLED]: 'auth.errors.OAUTH_DISABLED',
-  [OAUTH_CUSTOM_DIRECT_REQUIRED]: 'auth.errors.OAUTH_CUSTOM_DIRECT_REQUIRED',
+const SUBSITE_ADMIN_SECURITY_MESSAGE_KEYS: Record<string, string> = {
   [SUBSITE_SECURITY_ADMIN_DISABLED]: 'subsiteAdmin.errors.SUBSITE_SECURITY_ADMIN_DISABLED',
   [SUBSITE_SMTP_PASSWORD_REQUIRED]: 'subsiteAdmin.errors.SUBSITE_SMTP_PASSWORD_REQUIRED',
   [SMTP_HEADER_INJECTION_REJECTED]: 'subsiteAdmin.errors.SMTP_HEADER_INJECTION_REJECTED',
@@ -56,69 +60,34 @@ const SUBSITE_SECURITY_MESSAGE_KEYS: Record<string, string> = {
   [SUBSITE_SECURITY_REASON_REQUIRED]: 'subsiteAdmin.errors.SUBSITE_SECURITY_REASON_REQUIRED',
 }
 
-export type SubsiteSecurityTranslator = (key: string) => string | undefined
+registerDomainSecurityErrorCodes(SUBSITE_ADMIN_SECURITY_MESSAGE_KEYS)
 
-interface SubsiteSecurityErrorShape {
-  code?: string | number
-  reason?: string
-  response?: {
-    data?: {
-      code?: string | number
-      reason?: string
-    }
-  }
+export type SubsiteSecurityTranslator = DomainSecurityTranslator
+
+export function isSubsiteLoginForbiddenCode(code: string | number | undefined | null): boolean {
+  return isLoginForbiddenCode(code)
 }
 
 export function subsiteSecurityMarkerOf(err: unknown): string {
-  if (!err || typeof err !== 'object') return ''
-  const e = err as SubsiteSecurityErrorShape
-  const candidates = [
-    e.reason,
-    e.response?.data?.reason,
-    e.code,
-    e.response?.data?.code,
-  ]
-  for (const candidate of candidates) {
-    if (typeof candidate === 'string') {
-      const normalized = candidate.trim().toUpperCase()
-      if (Object.prototype.hasOwnProperty.call(SUBSITE_SECURITY_MESSAGE_KEYS, normalized)) {
-        return normalized
-      }
-    }
-  }
-  return ''
+  return domainSecurityMarkerOf(err)
 }
 
 export function subsiteSecurityMessageKey(code: string | number | undefined): string | null {
-  if (code == null) return null
-  const normalized = String(code).trim().toUpperCase()
-  return SUBSITE_SECURITY_MESSAGE_KEYS[normalized] ?? null
+  return domainSecurityMessageKey(code)
 }
 
 export function localizeSubsiteSecurityErrorCode(
   code: string | number | undefined,
   translate?: SubsiteSecurityTranslator,
 ): string | null {
-  const key = subsiteSecurityMessageKey(code)
-  if (!key) return null
-  if (translate) {
-    try {
-      const text = translate(key)
-      return typeof text === 'string' && text && text !== key ? text : null
-    } catch {
-      return null
-    }
-  }
-  return translateGlobalError(key)
+  return localizeDomainSecurityErrorCode(code, translate)
 }
 
 export function localizeSubsiteSecurityError(
   err: unknown,
   translate?: SubsiteSecurityTranslator,
 ): string | null {
-  const marker = subsiteSecurityMarkerOf(err)
-  if (!marker) return null
-  return localizeSubsiteSecurityErrorCode(marker, translate)
+  return localizeDomainSecurityError(err, translate)
 }
 
 /**
@@ -145,11 +114,11 @@ export function resolveOAuthFragmentSecurityError(
         if (text) return text
       }
     }
-    const localized = localizeSubsiteSecurityErrorCode(upper, translate)
+    const localized = localizeDomainSecurityErrorCode(upper, translate)
     if (localized) return localized
   }
   if ((error || '').trim().toLowerCase() === 'login_blocked') {
-    return localizeSubsiteSecurityErrorCode(ACCOUNT_LOGIN_FORBIDDEN, translate)
+    return localizeDomainSecurityErrorCode(ACCOUNT_LOGIN_FORBIDDEN, translate)
   }
   return null
 }

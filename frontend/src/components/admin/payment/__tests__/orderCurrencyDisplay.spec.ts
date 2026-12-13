@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import type { PaymentOrder } from '@/types/payment'
-import AdminOrderDetail from '../AdminOrderDetail.vue'
+import OrderDetailDialog from '../OrderDetailDialog.vue'
 import AdminOrderTable from '../AdminOrderTable.vue'
 import AdminRefundDialog from '../AdminRefundDialog.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
@@ -12,6 +12,7 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string) => key,
+      te: () => false,
     }),
   }
 })
@@ -52,23 +53,28 @@ function orderFactory(overrides: Partial<PaymentOrder> = {}): PaymentOrder {
 }
 
 describe('admin order currency display', () => {
-  it('uses order currency for paid/base/fee amounts and USD for credited/refund amounts', () => {
-    const wrapper = mount(AdminOrderDetail, {
+  it('uses order currency for paid amounts and USD for credited/refund amounts', () => {
+    const wrapper = mount(OrderDetailDialog, {
       props: {
+        scope: 'admin',
         show: true,
         order: orderFactory({ currency: 'CNY' }),
       },
       global: {
         stubs: {
           BaseDialog: BaseDialogStub,
+          OrderStatusBadge: true,
+          Icon: true,
+          UAlert: true,
+          UButton: true,
+          USeparator: true,
         },
       },
     })
 
     const text = wrapper.text()
-    expect(text).toContain('¥100.00')
-    expect(text).toContain('¥8.00')
     expect(text).toContain('¥108.00')
+    expect(text).toContain('8%')
     expect(text).toContain('$100.00')
     expect(text).toContain('$25.00')
   })

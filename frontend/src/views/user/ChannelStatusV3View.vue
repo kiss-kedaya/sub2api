@@ -346,15 +346,18 @@ async function toggleGroupWatch(groupId: number) {
   try {
     if (nextSubscribed) {
       await groupWatchAPI.subscribe(groupId)
-      appStore.showSuccess(t('channelMonitorV3.watchSubscribedToast', { name: resolveGroupName(groupId) }))
     } else {
       await groupWatchAPI.unsubscribe(groupId)
+    }
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    if (nextSubscribed) {
+      appStore.showSuccess(t('channelMonitorV3.watchSubscribedToast', { name: resolveGroupName(groupId) }))
+    } else {
       appStore.showSuccess(t('channelMonitorV3.watchUnsubscribedToast', { name: resolveGroupName(groupId) }))
     }
-    if (isViewCacheGenerationCurrent(cacheGen)) {
-      setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, [...subscribedGroupIds.value], { generation: cacheGen })
-    }
+    setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, [...subscribedGroupIds.value], { generation: cacheGen })
   } catch (error) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     const reverted = new Set(subscribedGroupIds.value)
     if (wasSubscribed) reverted.add(groupId)
     else reverted.delete(groupId)
