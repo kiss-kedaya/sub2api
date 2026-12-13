@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package email
 
 import (
 	"bytes"

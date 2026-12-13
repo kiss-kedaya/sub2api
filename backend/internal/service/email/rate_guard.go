@@ -1,4 +1,4 @@
-package service
+package email
 
 import (
 	"context"
@@ -25,11 +25,11 @@ const (
 	emailGuardOpsAlertCooldown  = 10 * time.Minute
 	emailGuardOpsAlertHourlyCap = 12
 
-	emailGuardUpstreamBalanceAlertHourlyCap = 6
-	emailGuardSubsiteAlertHourlyCap         = 20
-	emailGuardSubsiteAlertDailyCap          = 60
+	EmailGuardUpstreamBalanceAlertHourlyCap = 6
+	EmailGuardSubsiteAlertHourlyCap         = 20
+	EmailGuardSubsiteAlertDailyCap          = 60
 
-	emailGuardGlobalNonTransactionalDailyCap = 10
+	EmailGuardGlobalNonTransactionalDailyCap = 10
 	emailGuardDayWindow                      = 24 * time.Hour
 
 	emailGuardInProcessMaxEntries = 10000
@@ -71,11 +71,11 @@ func IsTransactionalEmailEvent(event string) bool {
 	}
 }
 
-// isUnroutableSyntheticEmailDomain reports whether recipient uses a reserved
+// IsUnroutableSyntheticEmailDomain reports whether recipient uses a reserved
 // synthetic/local domain (*.local, *.invalid, *.test, *.example, localhost)
 // that can never receive external mail and should be fast-skipped for
 // non-transactional notifications before dialing SMTP.
-func isUnroutableSyntheticEmailDomain(recipient string) bool {
+func IsUnroutableSyntheticEmailDomain(recipient string) bool {
 	addr := strings.TrimSpace(recipient)
 	if addr == "" {
 		return false
@@ -167,7 +167,7 @@ func emailRatePolicyForEvent(event string) emailRatePolicy {
 		// upstream balance alerts; keep them out of the 10/day global cap so
 		// unrelated non-transactional emails never silently silence alerts.
 		return emailRatePolicy{
-			EventCap:       emailGuardUpstreamBalanceAlertHourlyCap,
+			EventCap:       EmailGuardUpstreamBalanceAlertHourlyCap,
 			EventCapWindow: time.Hour,
 			ApplyGlobalCap: false,
 		}
@@ -178,7 +178,7 @@ func emailRatePolicyForEvent(event string) emailRatePolicy {
 	}
 }
 
-func resolveEmailGuardScope(input NotificationEmailSendInput) string {
+func resolveEmailGuardScope(input NotificationSendInput) string {
 	if scope := strings.TrimSpace(input.CooldownScope); scope != "" {
 		return scope
 	}
@@ -216,29 +216,48 @@ type emailGuardCounter struct {
 	expiresAt time.Time
 }
 
-type emailRateGuard struct {
+// RateGuard coordinates per-recipient and per-subsite notification email
+// cooldowns and rolling send caps (Redis-first with bounded in-process fallback).
+type RateGuard struct {
 	mu        sync.Mutex
 	cooldowns map[string]time.Time
 	counters  map[string]*emailGuardCounter
 	now       func() time.Time
 }
 
-func newEmailRateGuard() *emailRateGuard {
-	return &emailRateGuard{
+// NewRateGuard creates an in-process RateGuard instance.
+func NewRateGuard() *RateGuard {
+	return &RateGuard{
 		cooldowns: make(map[string]time.Time),
 		counters:  make(map[string]*emailGuardCounter),
 		now:       time.Now,
 	}
 }
 
-func (g *emailRateGuard) currentTime() time.Time {
-	if g != nil && g.now != nil {
-		return g.now()
+// SetNowFunc overrides the clock function (intended for tests).
+func (g *RateGuard) SetNowFunc(fn func() time.Time) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.now = fn
+	g.mu.Unlock()
+}
+
+func (g *RateGuard) currentTime() time.Time {
+	if g != nil {
+		g.mu.Lock()
+		fn := g.now
+		g.mu.Unlock()
+		if fn != nil {
+			return fn()
+		}
 	}
 	return time.Now()
 }
 
-func (g *emailRateGuard) allow(ctx context.Context, cache EmailCache, input NotificationEmailSendInput) (bool, string) {
+// Allow checks and acquires cooldown/event/global caps for a notification email.
+func (g *RateGuard) Allow(ctx context.Context, cache EmailCache, input NotificationSendInput) (bool, string) {
 	event := strings.ToLower(strings.TrimSpace(input.Event))
 	recipient := strings.TrimSpace(input.RecipientEmail)
 	if recipient == "" {
@@ -249,7 +268,7 @@ func (g *emailRateGuard) allow(ctx context.Context, cache EmailCache, input Noti
 	if policy.Transactional {
 		return true, "transactional"
 	}
-	if isUnroutableSyntheticEmailDomain(recipient) {
+	if IsUnroutableSyntheticEmailDomain(recipient) {
 		return false, "synthetic_domain"
 	}
 
@@ -287,7 +306,7 @@ func (g *emailRateGuard) allow(ctx context.Context, cache EmailCache, input Noti
 	var globalWindow time.Duration
 	if policy.ApplyGlobalCap {
 		globalCapKey = "email_guard:gcap:" + rcptHash
-		globalCap = emailGuardGlobalNonTransactionalDailyCap
+		globalCap = EmailGuardGlobalNonTransactionalDailyCap
 		globalWindow = emailGuardDayWindow
 	}
 
@@ -312,7 +331,8 @@ func (g *emailRateGuard) allow(ctx context.Context, cache EmailCache, input Noti
 	return g.allowLocal(cooldownKey, cooldown, eventCapKey, policy.EventCapWindow, policy.EventCap, globalCapKey, globalWindow, globalCap)
 }
 
-func (g *emailRateGuard) allowSubsiteQuota(
+// AllowSubsiteQuota checks and acquires per-subsite hourly/daily notification caps.
+func (g *RateGuard) AllowSubsiteQuota(
 	ctx context.Context,
 	cache EmailCache,
 	event string,
@@ -356,7 +376,8 @@ func (g *emailRateGuard) allowSubsiteQuota(
 	return g.allowLocal("", 0, hourlyKey, hourlyWindow, hourlyCap, dailyKey, dailyWindow, dailyCap)
 }
 
-func (g *emailRateGuard) hasLocalCooldown(key string) bool {
+// HasLocalCooldown reports whether key currently has an active in-process cooldown.
+func (g *RateGuard) HasLocalCooldown(key string) bool {
 	if g == nil || key == "" {
 		return false
 	}
@@ -374,7 +395,8 @@ func (g *emailRateGuard) hasLocalCooldown(key string) bool {
 	return true
 }
 
-func (g *emailRateGuard) setLocalCooldown(key string, ttl time.Duration) {
+// SetLocalCooldown sets an in-process cooldown for key.
+func (g *RateGuard) SetLocalCooldown(key string, ttl time.Duration) {
 	if g == nil || key == "" || ttl <= 0 {
 		return
 	}
@@ -390,7 +412,8 @@ func (g *emailRateGuard) setLocalCooldown(key string, ttl time.Duration) {
 	g.cooldowns[key] = now.Add(ttl)
 }
 
-func (g *emailRateGuard) acquireLocalCooldown(key string, ttl time.Duration) bool {
+// AcquireLocalCooldown atomically acquires an in-process cooldown lease.
+func (g *RateGuard) AcquireLocalCooldown(key string, ttl time.Duration) bool {
 	if g == nil || key == "" || ttl <= 0 {
 		return true
 	}
@@ -413,7 +436,8 @@ func (g *emailRateGuard) acquireLocalCooldown(key string, ttl time.Duration) boo
 	return true
 }
 
-func (g *emailRateGuard) releaseLocalCooldown(key string) {
+// ReleaseLocalCooldown clears an in-process cooldown lease.
+func (g *RateGuard) ReleaseLocalCooldown(key string) {
 	if g == nil || key == "" {
 		return
 	}
@@ -422,7 +446,7 @@ func (g *emailRateGuard) releaseLocalCooldown(key string) {
 	delete(g.cooldowns, key)
 }
 
-func (g *emailRateGuard) allowLocal(
+func (g *RateGuard) allowLocal(
 	cooldownKey string, cooldownTTL time.Duration,
 	eventCapKey string, eventCapWindow time.Duration, eventCap int,
 	globalCapKey string, globalCapWindow time.Duration, globalCap int,
@@ -494,7 +518,7 @@ func (g *emailRateGuard) allowLocal(
 	return true, "ok"
 }
 
-func (g *emailRateGuard) pruneLocked(now time.Time) {
+func (g *RateGuard) pruneLocked(now time.Time) {
 	for k, exp := range g.cooldowns {
 		if !now.Before(exp) {
 			delete(g.cooldowns, k)
@@ -534,49 +558,53 @@ func (g *emailRateGuard) pruneLocked(now time.Time) {
 	}
 }
 
-func (s *EmailService) ensureRateGuard() *emailRateGuard {
+// EnsureRateGuard initializes and returns the EmailService's shared RateGuard.
+func (s *EmailService) EnsureRateGuard() *RateGuard {
 	s.rateGuardOnce.Do(func() {
 		if s.rateGuard == nil {
-			s.rateGuard = newEmailRateGuard()
+			s.rateGuard = NewRateGuard()
 		}
 	})
 	return s.rateGuard
 }
 
-func (s *EmailService) checkEmailRateGuard(ctx context.Context, input NotificationEmailSendInput) (bool, string) {
+// CheckEmailRateGuard evaluates the shared notification email rate guard for input.
+func (s *EmailService) CheckEmailRateGuard(ctx context.Context, input NotificationSendInput) (bool, string) {
 	if s == nil {
 		return true, "ok"
 	}
-	return s.ensureRateGuard().allow(ctx, s.cache, input)
+	return s.EnsureRateGuard().Allow(ctx, s.cache, input)
 }
 
-type templatedEmailFallback struct {
+// TemplatedEmailFallback configures fallback subject/body generation and logging
+// when template-based notification email delivery is unavailable.
+type TemplatedEmailFallback struct {
 	Build   func() (subject, body string)
 	LogMsg  string
 	LogArgs []any
 }
 
-// sendTemplatedOrFallbackEmail attempts delivery via NotificationEmailService first,
+// SendTemplatedOrFallback attempts delivery via NotificationSender first,
 // never falling back when the email was suppressed (returns sent=false, err=nil) or
-// failed at SMTP delivery. On template/config fallback or when NotificationEmailService
+// failed at SMTP delivery. On template/config fallback or when NotificationSender
 // is nil, it still enforces the shared notification frequency guard before calling
 // EmailService.SendEmail.
-func sendTemplatedOrFallbackEmail(
+func SendTemplatedOrFallback(
 	ctx context.Context,
 	emailSvc *EmailService,
-	notifSvc *NotificationEmailService,
-	input NotificationEmailSendInput,
-	fallback templatedEmailFallback,
+	notifSender NotificationSender,
+	input NotificationSendInput,
+	fallback TemplatedEmailFallback,
 ) (bool, error) {
-	if notifSvc == nil && emailSvc != nil {
-		notifSvc = emailSvc.notificationEmailService
+	if notifSender == nil && emailSvc != nil {
+		notifSender = emailSvc.notificationSender
 	}
-	if notifSvc != nil {
-		sent, err := notifSvc.SendDetailed(ctx, input)
+	if notifSender != nil {
+		sent, err := notifSender.SendDetailed(ctx, input)
 		if err == nil {
 			return sent, nil
 		}
-		if !shouldFallbackNotificationEmail(err) {
+		if !notifSender.ShouldFallback(err) {
 			return false, err
 		}
 		logMsg := fallback.LogMsg
@@ -594,7 +622,7 @@ func sendTemplatedOrFallbackEmail(
 	if emailSvc == nil {
 		return false, ErrEmailNotConfigured
 	}
-	allowed, reason := emailSvc.checkEmailRateGuard(ctx, input)
+	allowed, reason := emailSvc.CheckEmailRateGuard(ctx, input)
 	if !allowed {
 		slog.Info("fallback notification email suppressed by frequency guard",
 			"event", input.Event,
@@ -609,21 +637,21 @@ func sendTemplatedOrFallbackEmail(
 	subject, body := fallback.Build()
 	sendCtx := ctx
 	if input.Event == NotificationEmailEventSubsiteApplicationApproved {
-		sendCtx = WithoutSubsiteTenant(ctx)
+		sendCtx = emailSvc.withoutSubsiteTenant(ctx)
 	} else if input.UserID > 0 {
-		subSvc := emailSvc.resolveSubsiteService()
-		if subSvc == nil && notifSvc != nil {
-			subSvc = notifSvc.subsiteService
+		subResolver := emailSvc.resolveSubsiteTenantResolver()
+		if subResolver == nil && notifSender != nil {
+			subResolver = notifSender.SubsiteTenantResolver()
 		}
-		if subSvc != nil {
-			if tenant, ok := subSvc.ResolveActiveTenantByUserID(ctx, input.UserID); ok && tenant != nil && tenant.IsActive() {
-				sendCtx = WithSubsiteTenant(ctx, tenant)
+		if subResolver != nil {
+			if resolvedCtx, tenant, ok := subResolver.ResolveActiveTenantByUserID(ctx, input.UserID); ok && tenant.Active {
+				sendCtx = resolvedCtx
 			} else {
-				sendCtx = WithoutSubsiteTenant(ctx)
+				sendCtx = emailSvc.withoutSubsiteTenant(ctx)
 			}
 		}
 	} else if input.Event != NotificationEmailEventAuthVerifyCode && input.Event != NotificationEmailEventAuthPasswordReset {
-		sendCtx = WithoutSubsiteTenant(ctx)
+		sendCtx = emailSvc.withoutSubsiteTenant(ctx)
 	}
 	if IsTransactionalEmailEvent(input.Event) {
 		sendCtx = WithTransactionalEmail(sendCtx)

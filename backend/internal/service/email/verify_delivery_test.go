@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package email
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,9 +51,9 @@ func (c *inMemoryVerifyEmailCache) GetVerificationCode(_ context.Context, email 
 
 func allowPrivateSMTPForTest(t *testing.T) {
 	t.Helper()
-	prev := smtpAllowPrivateTargets.Swap(true)
+	prev := SMTPAllowPrivateTargetsFlag.Swap(true)
 	t.Cleanup(func() {
-		smtpAllowPrivateTargets.Store(prev)
+		SMTPAllowPrivateTargetsFlag.Store(prev)
 	})
 }
 
@@ -268,7 +267,6 @@ func TestEmailService_SendVerifyCode_RotatesRelaysOnResend(t *testing.T) {
 	}}
 	cache := newInMemoryVerifyEmailCache()
 	svc := NewEmailService(repo, cache)
-	_ = NewNotificationEmailService(repo, svc)
 
 	const recipient = "user@qq.com"
 
@@ -422,7 +420,7 @@ func TestEmailService_SendVerifyCode_RollbackOnDefinitiveFailureAndPreserveOnAmb
 		const recipient = "ambiguous@example.com"
 		err := svc.SendVerifyCode(context.Background(), recipient, "Kedaya")
 		require.Error(t, err)
-		require.True(t, isAmbiguousSMTPSubmissionError(err))
+		require.True(t, IsAmbiguousSMTPSubmissionError(err))
 
 		saved, cacheErr := cache.GetVerificationCode(context.Background(), recipient)
 		require.NoError(t, cacheErr, "ambiguous submission may have delivered mail; code must stay verifiable")
@@ -480,74 +478,6 @@ func TestEmailService_SendPasswordResetEmail_RotatesRelaysOnResendAndRollsBackNe
 	require.Error(t, failSvc.SendPasswordResetEmail(context.Background(), "fail-reset@qq.com", "Kedaya", "https://example.test/reset"))
 	_, tokenErr := cache.GetPasswordResetToken(context.Background(), "fail-reset@qq.com")
 	require.Error(t, tokenErr)
-}
-
-func TestAuthService_SendVerifyCodeAsync_FailsFastWhenEmailNotConfiguredWithoutEnumeration(t *testing.T) {
-	settingRepo := &countingSMTPSettingRepo{values: map[string]string{
-		SettingKeyRegistrationEnabled: "true",
-		SettingKeyEmailVerifyEnabled:  "true",
-	}}
-	settingSvc := NewSettingService(settingRepo, &config.Config{})
-	emailSvc := NewEmailService(settingRepo, newInMemoryVerifyEmailCache())
-	queueSvc := NewEmailQueueService(emailSvc, 1)
-	defer queueSvc.Stop()
-
-	userRepo := &subsiteEmailTestUserRepo{
-		usersByEmail: map[string]*User{
-			"existing@example.com": {ID: 1, Email: "existing@example.com", Status: StatusActive, Role: RoleUser},
-		},
-	}
-	authSvc := NewAuthService(nil, userRepo, nil, nil, &config.Config{}, settingSvc, emailSvc, nil, queueSvc, nil, nil, nil, nil)
-
-	// Both existing and non-existing addresses must fail identically with ErrEmailNotConfigured
-	// (fails fast instead of returning fake 200 OK, and reveals nothing about email existence).
-	_, errExisting := authSvc.SendVerifyCodeAsync(context.Background(), "existing@example.com")
-	require.ErrorIs(t, errExisting, ErrEmailNotConfigured)
-
-	_, errFresh := authSvc.SendVerifyCodeAsync(context.Background(), "fresh@example.com")
-	require.ErrorIs(t, errFresh, ErrEmailNotConfigured)
-}
-
-func TestAuthService_SendVerifyCodeAsync_AllowsPureCloudflareWithoutPrimarySMTP(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"success":true,"errors":[],"result":{"message_id":"<ok@example.test>","delivered":["fresh@example.com"],"queued":[],"permanent_bounces":[],"suppressed_recipients":[]}}`))
-	}))
-	defer srv.Close()
-	withCloudflareTestEnv(t, srv.URL)
-
-	relaysJSON, err := json.Marshal([]SMTPRelayConfig{
-		{
-			ID:        "cf-auth-only",
-			Name:      "CF Auth Only",
-			Provider:  EmailRelayProviderCloudflare,
-			AccountID: "0123456789abcdef0123456789abcdef",
-			Enabled:   true,
-			Priority:  0,
-			Weight:    1,
-			Password:  "cf-test-token-preflight",
-			From:      "noreply@example.test",
-		},
-	})
-	require.NoError(t, err)
-
-	settingRepo := &countingSMTPSettingRepo{values: map[string]string{
-		SettingKeyRegistrationEnabled: "true",
-		SettingKeyEmailVerifyEnabled:  "true",
-		SettingKeySMTPRelays:          string(relaysJSON),
-	}}
-	settingSvc := NewSettingService(settingRepo, &config.Config{})
-	emailSvc := NewEmailService(settingRepo, newInMemoryVerifyEmailCache())
-	queueSvc := NewEmailQueueService(emailSvc, 1)
-	defer queueSvc.Stop()
-
-	userRepo := &subsiteEmailTestUserRepo{usersByEmail: map[string]*User{}}
-	authSvc := NewAuthService(nil, userRepo, nil, nil, &config.Config{}, settingSvc, emailSvc, nil, queueSvc, nil, nil, nil, nil)
-
-	res, err := authSvc.SendVerifyCodeAsync(context.Background(), "fresh@example.com")
-	require.NoError(t, err, "pure Cloudflare email delivery without primary SMTP must pass SendVerifyCodeAsync preflight")
-	require.NotNil(t, res)
-	require.Equal(t, 60, res.Countdown)
 }
 
 func TestEmailService_TriedRelayHistory_NeverResurrectsConsumedCredentialsAndPreservesAttempts(t *testing.T) {
@@ -699,41 +629,4 @@ func TestEmailService_SendVerifyCode_ResendPrefersFreshSenderDomainAndCloudflare
 	cache.ageVerificationCode(recipient, 2*time.Minute)
 	require.NoError(t, svc.SendVerifyCode(context.Background(), recipient, "Kedaya", "zh"))
 	require.Equal(t, int32(2), cfDomainACalls.Load())
-}
-
-type totpSendTestUserRepo struct {
-	userRepoStub
-	users map[int64]*User
-}
-
-func (r *totpSendTestUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
-	if u, ok := r.users[id]; ok {
-		return u, nil
-	}
-	return nil, ErrUserNotFound
-}
-
-func TestTotpService_SendVerifyCode_FailsFastWhenEmailNotConfigured(t *testing.T) {
-	settingRepo := &countingSMTPSettingRepo{values: map[string]string{
-		SettingKeyEmailVerifyEnabled: "true",
-	}}
-	settingSvc := NewSettingService(settingRepo, &config.Config{})
-	emailSvc := NewEmailService(settingRepo, newInMemoryVerifyEmailCache())
-	queueSvc := NewEmailQueueService(emailSvc, 1)
-	defer queueSvc.Stop()
-
-	userRepo := &totpSendTestUserRepo{
-		users: map[int64]*User{
-			7: {ID: 7, Email: "totp-user@example.com", Status: StatusActive, Role: RoleUser},
-		},
-	}
-	totpSvc := NewTotpService(userRepo, nil, nil, settingSvc, emailSvc, queueSvc)
-
-	err := totpSvc.SendVerifyCode(context.Background(), 7, "zh")
-	require.ErrorIs(t, err, ErrEmailNotConfigured)
-
-	// Nil queue also fails cleanly instead of panicking.
-	totpNoQueue := NewTotpService(userRepo, nil, nil, settingSvc, emailSvc, nil)
-	err = totpNoQueue.SendVerifyCode(context.Background(), 7, "zh")
-	require.ErrorIs(t, err, ErrServiceUnavailable)
 }

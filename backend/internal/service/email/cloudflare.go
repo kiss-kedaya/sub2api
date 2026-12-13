@@ -1,4 +1,4 @@
-package service
+package email
 
 import (
 	"bytes"
@@ -65,7 +65,7 @@ func getCloudflareEmailHTTPClient() *http.Client {
 			Proxy: http.ProxyFromEnvironment,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				safeDial := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
-					AllowPrivate: smtpAllowPrivateTargets.Load(),
+					AllowPrivate: SMTPAllowPrivateTargetsFlag.Load(),
 				})
 				return safeDial(ctx, network, addr)
 			},
@@ -342,21 +342,21 @@ func (s *EmailService) sendViaCloudflareEmailAPI(ctx context.Context, config *SM
 	if apiToken == "" {
 		return errors.New("cloudflare api token is required")
 	}
-	if containsSMTPUnsafeChars(apiToken) || containsSMTPUnsafeChars(config.From) ||
-		containsSMTPUnsafeChars(config.FromName) || containsSMTPUnsafeChars(to) || containsSMTPUnsafeChars(subject) {
+	if ContainsSMTPUnsafeChars(apiToken) || ContainsSMTPUnsafeChars(config.From) ||
+		ContainsSMTPUnsafeChars(config.FromName) || ContainsSMTPUnsafeChars(to) || ContainsSMTPUnsafeChars(subject) {
 		return ErrSubsiteSMTPHeaderInjection
 	}
 
-	fromAddress, err := parseSMTPAddress(config.From, "from")
+	fromAddress, err := ParseSMTPAddress(config.From, "from")
 	if err != nil {
 		return err
 	}
-	recipientAddress, err := parseSMTPAddress(to, "recipient")
+	recipientAddress, err := ParseSMTPAddress(to, "recipient")
 	if err != nil {
 		return err
 	}
 
-	fromName := sanitizeEmailHeader(config.FromName)
+	fromName := SanitizeEmailHeader(config.FromName)
 	if strings.TrimSpace(fromName) == "" {
 		fromName = fromAddress.Name
 	}
@@ -371,7 +371,7 @@ func (s *EmailService) sendViaCloudflareEmailAPI(ctx context.Context, config *SM
 	payload := cloudflareSendEmailPayload{
 		From:    fromField,
 		To:      recipientAddress.Address,
-		Subject: sanitizeEmailHeader(subject),
+		Subject: SanitizeEmailHeader(subject),
 		HTML:    body,
 		Text:    htmlToPlainText(body),
 	}
@@ -407,7 +407,7 @@ func (s *EmailService) sendViaCloudflareEmailAPI(ctx context.Context, config *SM
 		if ctx != nil && ctx.Err() != nil {
 			return err
 		}
-		if urlvalidator.IsOutboundTargetRejected(err) || isSMTPSecurityRejection(err) {
+		if urlvalidator.IsOutboundTargetRejected(err) || IsSMTPSecurityRejection(err) {
 			return ErrSMTPTargetBlocked
 		}
 		if wroteRequest.Load() {
@@ -593,11 +593,11 @@ func (s *EmailService) testCloudflareEmailConnection(ctx context.Context, config
 	if apiToken == "" {
 		return errors.New("cloudflare api token is required")
 	}
-	if containsSMTPUnsafeChars(apiToken) || containsSMTPUnsafeChars(config.From) {
+	if ContainsSMTPUnsafeChars(apiToken) || ContainsSMTPUnsafeChars(config.From) {
 		return ErrSubsiteSMTPHeaderInjection
 	}
 	if strings.TrimSpace(config.From) != "" {
-		if _, err := parseSMTPAddress(config.From, "from"); err != nil {
+		if _, err := ParseSMTPAddress(config.From, "from"); err != nil {
 			return err
 		}
 	}
@@ -619,7 +619,7 @@ func (s *EmailService) testCloudflareEmailConnection(ctx context.Context, config
 
 	resp, err := getCloudflareEmailHTTPClient().Do(req)
 	if err != nil {
-		if urlvalidator.IsOutboundTargetRejected(err) || isSMTPSecurityRejection(err) {
+		if urlvalidator.IsOutboundTargetRejected(err) || IsSMTPSecurityRejection(err) {
 			return ErrSMTPTargetBlocked
 		}
 		return fmt.Errorf("cloudflare email verify request: %w", err)

@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package email
 
 import (
 	"bufio"
@@ -21,17 +21,16 @@ import (
 // programmableSMTPServer is a lightweight test SMTP server that can return custom
 // responses to AUTH / RCPT / DATA for failover, circuit-breaker, and error-class tests.
 type programmableSMTPServer struct {
-	listener     net.Listener
-	mu           sync.RWMutex
-	authResp     string
-	mailResp     string
-	rcptResp     string
-	dataResp     string
-	closeOnData  bool
-	dataDelay    time.Duration
-	onRcpt       func()
-	onData       func()
-	capturedMsgs []string
+	listener    net.Listener
+	mu          sync.RWMutex
+	authResp    string
+	mailResp    string
+	rcptResp    string
+	dataResp    string
+	closeOnData bool
+	dataDelay   time.Duration
+	onRcpt      func()
+	onData      func()
 
 	conns atomic.Int64
 	sent  atomic.Int64
@@ -42,15 +41,6 @@ func (s *programmableSMTPServer) setRcptResp(resp string) {
 	s.mu.Lock()
 	s.rcptResp = resp
 	s.mu.Unlock()
-}
-
-func (s *programmableSMTPServer) lastMessage() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if len(s.capturedMsgs) == 0 {
-		return ""
-	}
-	return s.capturedMsgs[len(s.capturedMsgs)-1]
 }
 
 func (s *programmableSMTPServer) responses() (authResp, mailResp, rcptResp, dataResp string, closeOnData bool, dataDelay time.Duration, onRcpt, onData func()) {
@@ -154,7 +144,6 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 			if !writeLine("354 go ahead") {
 				return
 			}
-			var bodyBuf strings.Builder
 			for {
 				dl, err := r.ReadString('\n')
 				if err != nil {
@@ -163,7 +152,6 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 				if strings.TrimRight(dl, "\r\n") == "." {
 					break
 				}
-				_, _ = bodyBuf.WriteString(dl)
 			}
 			if onData != nil {
 				onData()
@@ -178,9 +166,6 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 				return
 			}
 			if strings.HasPrefix(dataResp, "250") {
-				s.mu.Lock()
-				s.capturedMsgs = append(s.capturedMsgs, bodyBuf.String())
-				s.mu.Unlock()
 				s.sent.Add(1)
 			}
 		case upper == "QUIT":
@@ -198,14 +183,6 @@ type countingSMTPSettingRepo struct {
 	mu          sync.Mutex
 	values      map[string]string
 	getMultiCnt atomic.Int64
-}
-
-func (r *countingSMTPSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
-	v, err := r.GetValue(context.Background(), key)
-	if err != nil {
-		return nil, err
-	}
-	return &Setting{Key: key, Value: v}, nil
 }
 
 func (r *countingSMTPSettingRepo) GetValue(_ context.Context, key string) (string, error) {
@@ -239,35 +216,6 @@ func (r *countingSMTPSettingRepo) GetMultiple(_ context.Context, keys []string) 
 		}
 	}
 	return out, nil
-}
-
-func (r *countingSMTPSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.values == nil {
-		r.values = map[string]string{}
-	}
-	for k, v := range settings {
-		r.values[k] = v
-	}
-	return nil
-}
-
-func (r *countingSMTPSettingRepo) GetAll(_ context.Context) (map[string]string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make(map[string]string, len(r.values))
-	for k, v := range r.values {
-		out[k] = v
-	}
-	return out, nil
-}
-
-func (r *countingSMTPSettingRepo) Delete(_ context.Context, key string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.values, key)
-	return nil
 }
 
 func TestSMTPRelayPool_FailoverCircuitBreakerAndRecovery(t *testing.T) {
@@ -506,125 +454,113 @@ func TestSMTPRelayPool_ConfigCacheAndInvalidation(t *testing.T) {
 }
 
 func TestEmailRateGuard_EventPoliciesSyntheticDomainsAndGlobalCap(t *testing.T) {
-	srv, port := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
-	repo := &countingSMTPSettingRepo{values: map[string]string{
-		SettingKeySMTPHost:     "127.0.0.1",
-		SettingKeySMTPPort:     strconv.Itoa(port),
-		SettingKeySMTPUsername: "u",
-		SettingKeySMTPPassword: "test-password",
-		SettingKeySMTPFrom:     "noreply@example.com",
-	}}
-	emailSvc := NewEmailService(repo, nil)
+	emailSvc := NewEmailService(nil, nil)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	emailSvc.ensureRateGuard().now = func() time.Time { return now }
-	emailSvc.ensureRelayPool().now = func() time.Time { return now }
-	notifSvc := NewNotificationEmailService(repo, emailSvc)
+	emailSvc.EnsureRateGuard().SetNowFunc(func() time.Time { return now })
 
 	// 1. Transactional events are NEVER suppressed (even >10 rapid sends).
 	for i := 0; i < 12; i++ {
-		sent, err := notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+		allowed, reason := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 			Event:          NotificationEmailEventAuthVerifyCode,
 			RecipientEmail: "tx@example.com",
-			Variables:      map[string]string{"verification_code": "123456", "expires_in_minutes": "15"},
 		})
-		require.NoError(t, err)
-		require.True(t, sent)
+		require.True(t, allowed)
+		require.Equal(t, "transactional", reason)
 	}
-	require.Equal(t, int64(12), srv.sent.Load())
 
 	// 2. Synthetic/unroutable domains are fast-skipped for non-transactional events.
 	for _, synthetic := range []string{
 		"a@user.local", "b@oidc-connect.invalid", "c@foo.test", "d@bar.example", "e@localhost",
 	} {
-		sent, err := notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+		allowed, reason := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 			Event:          NotificationEmailEventCyberPolicyNotice,
 			RecipientEmail: synthetic,
 		})
-		require.NoError(t, err)
-		require.False(t, sent, "synthetic domain %s must be fast-skipped", synthetic)
+		require.False(t, allowed, "synthetic domain %s must be fast-skipped", synthetic)
+		require.Equal(t, "synthetic_domain", reason)
 	}
-	require.Equal(t, int64(12), srv.sent.Load())
 
 	// 3. cyber_policy_notice: 6h cooldown + max 2 per 24h.
-	sent, err := notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+	allowed, _ := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail: "cyber@example.com",
 	})
-	require.NoError(t, err)
-	require.True(t, sent)
+	require.True(t, allowed)
 
-	// Within 6h -> suppressed (returns sent=false, err=nil).
 	now = now.Add(2 * time.Hour)
-	sent, err = notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+	allowed, reason := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail: "cyber@example.com",
 	})
-	require.NoError(t, err)
-	require.False(t, sent)
+	require.False(t, allowed)
+	require.Equal(t, "cooldown", reason)
 
-	// After 6h -> 2nd email passes.
 	now = now.Add(5 * time.Hour)
-	sent, err = notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+	allowed, _ = emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail: "cyber@example.com",
 	})
-	require.NoError(t, err)
-	require.True(t, sent)
+	require.True(t, allowed)
 
-	// After another 6h (still within 24h) -> 3rd email suppressed by daily cap 2.
 	now = now.Add(7 * time.Hour)
-	sent, err = notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+	allowed, reason = emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail: "cyber@example.com",
 	})
-	require.NoError(t, err)
-	require.False(t, sent)
+	require.False(t, allowed)
+	require.Equal(t, "event_cap", reason)
 
 	// 4. group.watch_status_black: 30m cooldown per (recipient, group_id) + per-recipient 10/24h safety cap.
 	for g := 1; g <= 12; g++ {
-		sent, err := notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+		allowed, _ := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 			Event:          NotificationEmailEventGroupWatchStatusBlack,
 			RecipientEmail: "watcher@example.com",
 			SourceType:     "group_watch",
 			SourceID:       strconv.Itoa(g) + ":99",
 			ReminderKey:    "k-" + strconv.Itoa(g),
 		})
-		require.NoError(t, err)
 		if g <= 10 {
-			require.True(t, sent, "group %d should pass before per-recipient cap 10", g)
+			require.True(t, allowed, "group %d should pass before per-recipient cap 10", g)
 		} else {
-			require.False(t, sent, "group %d should be suppressed by per-recipient 10/24h cap", g)
+			require.False(t, allowed, "group %d should be suppressed by per-recipient 10/24h cap", g)
 		}
 	}
 
-	// Same group within 30m for the same recipient is suppressed; another recipient or group passes.
-	sent, err = notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+	// Same group within 30m for the same recipient is suppressed; another group passes.
+	allowed, _ = emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventGroupWatchStatusBlack,
 		RecipientEmail: "watcher2@example.com",
 		SourceType:     "group_watch",
 		SourceID:       "100:1",
 		ReminderKey:    "flap-1",
 	})
-	require.NoError(t, err)
-	require.True(t, sent)
-	sent, err = notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+	require.True(t, allowed)
+	allowed, reason = emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventGroupWatchStatusBlack,
 		RecipientEmail: "watcher2@example.com",
 		SourceType:     "group_watch",
 		SourceID:       "100:1",
 		ReminderKey:    "flap-2",
 	})
-	require.NoError(t, err)
-	require.False(t, sent, "same group within 30m must be suppressed")
-	sent, err = notifSvc.SendDetailed(context.Background(), NotificationEmailSendInput{
+	require.False(t, allowed, "same group within 30m must be suppressed")
+	require.Equal(t, "cooldown", reason)
+	allowed, _ = emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventGroupWatchStatusBlack,
 		RecipientEmail: "watcher2@example.com",
 		SourceType:     "group_watch",
 		SourceID:       "200:1",
 		ReminderKey:    "flap-3",
 	})
-	require.NoError(t, err)
-	require.True(t, sent, "different group must not be blocked by group 100 cooldown")
+	require.True(t, allowed, "different group must not be blocked by group 100 cooldown")
+
+	// 5. balance.low is exempt from the 10/day global non-transactional cap.
+	for i := 0; i < EmailGuardGlobalNonTransactionalDailyCap+3; i++ {
+		allowed, _ := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
+			Event:          NotificationEmailEventBalanceLow,
+			RecipientEmail: "lowbal@example.com",
+		})
+		require.True(t, allowed, "balance.low iteration %d must remain exempt from 10/day global cap", i)
+	}
 }
 
 type stubDistributedEmailGuardCache struct {
@@ -648,7 +584,7 @@ func (c *stubDistributedEmailGuardCache) CheckAndAcquireEmailGuard(
 func TestEmailRateGuard_DistributedCacheAndFailSafeFallback(t *testing.T) {
 	dist := &stubDistributedEmailGuardCache{allowed: false, reason: "cooldown"}
 	emailSvc := NewEmailService(nil, dist)
-	allowed, reason := emailSvc.checkEmailRateGuard(context.Background(), NotificationEmailSendInput{
+	allowed, reason := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail: "u@example.com",
 	})
@@ -658,88 +594,17 @@ func TestEmailRateGuard_DistributedCacheAndFailSafeFallback(t *testing.T) {
 
 	// When distributed cache fails, fall back cleanly to in-process guard (never open floodgates).
 	dist.err = errors.New("redis down")
-	allowed1, _ := emailSvc.checkEmailRateGuard(context.Background(), NotificationEmailSendInput{
+	allowed1, _ := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail: "fallback@example.com",
 	})
 	require.True(t, allowed1)
-	allowed2, reason2 := emailSvc.checkEmailRateGuard(context.Background(), NotificationEmailSendInput{
+	allowed2, reason2 := emailSvc.CheckEmailRateGuard(context.Background(), NotificationSendInput{
 		Event:          NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail: "fallback@example.com",
 	})
 	require.False(t, allowed2)
 	require.Equal(t, "cooldown", reason2)
-}
-
-func TestContentModeration_CyberPolicyCooldownAndNoDoubleEmailOnAutoBan(t *testing.T) {
-	srv, port := startProgrammableSMTPServer(t, "", "250 ok", "250 ok")
-	settingRepo := &countingSMTPSettingRepo{values: map[string]string{
-		SettingKeyRiskControlEnabled: "true",
-		SettingKeyContentModerationConfig: `{
-			"enabled": true,
-			"all_groups": true,
-			"email_on_hit": true,
-			"email_cooldown_minutes": 180,
-			"auto_ban_enabled": true,
-			"ban_threshold": 1,
-			"cyber_policy_exclude_from_ban_count": true
-		}`,
-		SettingKeySMTPHost:     "127.0.0.1",
-		SettingKeySMTPPort:     strconv.Itoa(port),
-		SettingKeySMTPUsername: "u",
-		SettingKeySMTPPassword: "test-password",
-		SettingKeySMTPFrom:     "noreply@example.com",
-	}}
-	emailSvc := NewEmailService(settingRepo, nil)
-	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	emailSvc.ensureRateGuard().now = func() time.Time { return now }
-	_ = NewNotificationEmailService(settingRepo, emailSvc)
-
-	repo := &cyberOrderingTestRepo{}
-	svc := NewContentModerationService(settingRepo, repo, nil, nil, nil, nil, nil, emailSvc)
-
-	// 1st cyber_policy hit -> log persisted + 1 email sent + UpdateLogEmailSent(true).
-	svc.RecordCyberPolicyEvent(context.Background(), CyberPolicyRecordInput{
-		RequestID:       "req-1",
-		UserID:          10,
-		UserEmail:       "target@example.com",
-		Model:           "gpt-5",
-		UpstreamMessage: "blocked",
-	})
-	require.Equal(t, int64(1), srv.sent.Load())
-	require.Equal(t, []string{"create", "update_email_sent"}, repo.snapshot())
-
-	// 2nd cyber_policy hit within 180m cooldown -> log still persisted, email suppressed, NO UpdateLogEmailSent.
-	now = now.Add(30 * time.Minute)
-	svc.RecordCyberPolicyEvent(context.Background(), CyberPolicyRecordInput{
-		RequestID:       "req-2",
-		UserID:          10,
-		UserEmail:       "target@example.com",
-		Model:           "gpt-5",
-		UpstreamMessage: "blocked again",
-	})
-	require.Equal(t, int64(1), srv.sent.Load(), "second cyber_policy hit in cooldown must not dial SMTP")
-	require.Equal(t, []string{"create", "update_email_sent", "create"}, repo.snapshot())
-
-	// Auto-ban path (sendFlaggedNotificationSideEffects with EmailOnHit=true & autoBanJustApplied=true)
-	// must send ONLY account_disabled email (1 email, NOT violation + disabled back-to-back).
-	uid := int64(20)
-	logEntry := &ContentModerationLog{
-		ID:        55,
-		Flagged:   true,
-		UserID:    &uid,
-		UserEmail: "banned@example.com",
-		CreatedAt: now,
-	}
-	cfg := defaultContentModerationConfig()
-	cfg.EmailOnHit = true
-	svc.sendFlaggedNotificationSideEffects(context.Background(), cfg, logEntry, true)
-	require.True(t, logEntry.EmailSent)
-	require.Equal(t, int64(2), srv.sent.Load(), "auto-ban must send only one email (account_disabled), not both")
-	lastMsg := srv.lastMessage()
-	lowerMsg := strings.ToLower(lastMsg)
-	require.True(t, strings.Contains(lowerMsg, "account disabled") || strings.Contains(lastMsg, "账户已被禁用"),
-		"auto-ban email must be the account-disabled notice, got: %s", lastMsg)
 }
 
 func TestEmailResilience_CodeRabbitEdgeCases(t *testing.T) {
@@ -771,9 +636,9 @@ func TestEmailResilience_CodeRabbitEdgeCases(t *testing.T) {
 	require.NotEqual(t, "recipient_invalid", cls)
 
 	// 3. In-process rate guard bounds live counters even when cooldowns map is empty (balance-low style).
-	guard := newEmailRateGuard()
+	guard := NewRateGuard()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	guard.now = func() time.Time { return now }
+	guard.SetNowFunc(func() time.Time { return now })
 	for i := 0; i < emailGuardInProcessMaxEntries+200; i++ {
 		allowed, _ := guard.allowLocal("", 0, "", 0, 0, "gcap:"+strconv.Itoa(i), 24*time.Hour, 10)
 		require.True(t, allowed)
@@ -938,7 +803,7 @@ func TestEmailResilience_CodeRabbitEdgeCases(t *testing.T) {
 			}}, nil)
 			err = ambSvc.SendEmail(context.Background(), "dup@example.com", "sub", "body")
 			require.Error(t, err)
-			require.True(t, isAmbiguousSMTPSubmissionError(err))
+			require.True(t, IsAmbiguousSMTPSubmissionError(err))
 			require.Equal(t, int64(0), dupBackupSrv.conns.Load(), "must not fail over after ambiguous DATA close")
 		})
 	}
