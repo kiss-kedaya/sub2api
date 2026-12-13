@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -1414,14 +1413,14 @@ func TestP1_4_BuildSubsiteRefundReversalRefID_InstallmentDisambiguatesConstantPr
 	// EasyPay & legacy Alipay return constant order/trade ID across multiple partial refunds.
 	p1 := &RefundPlan{
 		OrderID:       888,
-		Order:         &dbent.PaymentOrder{ID: 888, Amount: 100},
+		Order:         &PaymentOrder{ID: 888, Amount: 100},
 		RefundAmount:  50,
 		RefundEventID: "2026120222001400001",
 		InstallmentID: "rf-888-inst-1",
 	}
 	p2 := &RefundPlan{
 		OrderID:             888,
-		Order:               &dbent.PaymentOrder{ID: 888, Amount: 100},
+		Order:               &PaymentOrder{ID: 888, Amount: 100},
 		RefundAmount:        50,
 		PriorRefundedAmount: 50,
 		RefundEventID:       "2026120222001400001",

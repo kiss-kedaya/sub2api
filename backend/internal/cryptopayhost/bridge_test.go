@@ -14,7 +14,6 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
@@ -122,14 +121,15 @@ func (h *fulfillingEntHost) GenerateBalanceOrderID() (int64, error) {
 }
 
 func (h *fulfillingEntHost) ExecuteBalanceFulfillment(ctx context.Context, orderID int64) error {
-	o, err := h.entClient.PaymentOrder.Get(ctx, orderID)
+	o, err := service.GetPaymentOrderByID(ctx, h.entClient, orderID)
 	if err != nil || o.Status == payment.OrderStatusCompleted {
 		return err
 	}
 	if _, err := h.entClient.User.UpdateOneID(o.UserID).AddBalance(o.Amount).Save(ctx); err != nil {
 		return err
 	}
-	return h.entClient.PaymentOrder.UpdateOneID(orderID).SetStatus(payment.OrderStatusCompleted).Exec(ctx)
+	_, err = h.entClient.ExecContext(ctx, `UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`, payment.OrderStatusCompleted, time.Now().UTC(), orderID)
+	return err
 }
 
 func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) {
@@ -142,6 +142,7 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, db))))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsurePaymentSQLiteTables(t.Context(), db))
 	_, err = db.Exec(`CREATE TABLE deposit_transactions (
 		chain TEXT, tx_hash TEXT, log_index INTEGER, order_id INTEGER,
 		from_address TEXT, to_address TEXT, token TEXT, amount NUMERIC,
@@ -162,24 +163,24 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 
 	// Seed an unrelated order to exercise random primary-key collision retry.
 	const collidingID int64 = 5_555_555_555
-	_, err = client.PaymentOrder.Create().
-		SetID(collidingID).
-		SetUserID(u.ID).
-		SetUserEmail(u.Email).
-		SetUserName("existing").
-		SetAmount(10).
-		SetPayAmount(10).
-		SetFeeRate(0).
-		SetRechargeCode("EXISTING-BRIDGE").
-		SetOutTradeNo("sub2_existing_bridge").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(payment.OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("example.invalid").
-		Save(ctx)
+	_, err = service.CreatePaymentOrder(ctx, client, &service.PaymentOrder{
+		ID:             collidingID,
+		UserID:         u.ID,
+		UserEmail:      u.Email,
+		UserName:       "existing",
+		Amount:         10,
+		PayAmount:      10,
+		FeeRate:        0,
+		RechargeCode:   "EXISTING-BRIDGE",
+		OutTradeNo:     "sub2_existing_bridge",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         payment.OrderStatusCompleted,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "example.invalid",
+	})
 	require.NoError(t, err)
 
 	var genCalls atomic.Int32
@@ -226,7 +227,7 @@ func TestEntBalanceOrderHostEndToEndCreditCollisionAndIdempotency(t *testing.T) 
 	require.Equal(t, 1, push.calls)
 
 	_, outTradeNo := cryptopay.OrderIdentity(req.Chain, req.TxHash, req.LogIndex)
-	order, err := client.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(ctx)
+	order, err := service.GetPaymentOrderByOutTradeNo(ctx, client, outTradeNo)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, order.ID, payment.RandomOrderIDMin)
 	require.LessOrEqual(t, order.ID, payment.RandomOrderIDMax)

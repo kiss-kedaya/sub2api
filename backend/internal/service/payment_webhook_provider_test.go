@@ -81,17 +81,17 @@ func encryptValidWebhookWxpayConfig(t *testing.T, suffix string) string {
 func TestGetOrderProviderInstanceResolvesUniqueLegacyProviderKey(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-a").
-		SetConfig(encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_test_legacy_provider_key"})).
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-a",
+		Config:         encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_test_legacy_provider_key"}),
+		SupportedTypes: "stripe",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	providerKey := payment.TypeStripe
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeStripe,
 		ProviderKey: &providerKey,
 	}
@@ -110,16 +110,16 @@ func TestGetOrderProviderInstanceResolvesUniqueLegacyProviderKey(t *testing.T) {
 func TestGetOrderProviderInstanceResolvesUniqueLegacyPaymentType(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("wxpay-a").
-		SetConfig("{}").
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "wxpay-a",
+		Config:         "{}",
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeWxpayDirect,
 	}
 
@@ -137,24 +137,24 @@ func TestGetOrderProviderInstanceResolvesUniqueLegacyPaymentType(t *testing.T) {
 func TestGetOrderProviderInstanceLeavesAmbiguousLegacyOrderUnresolved(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeEasyPay).
-		SetName("easypay-a").
-		SetConfig("{}").
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeEasyPay,
+		Name:           "easypay-a",
+		Config:         "{}",
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("wxpay-a").
-		SetConfig("{}").
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "wxpay-a",
+		Config:         "{}",
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeWxpay,
 	}
 
@@ -171,25 +171,25 @@ func TestGetOrderProviderInstanceLeavesAmbiguousLegacyOrderUnresolved(t *testing
 func TestGetOrderProviderInstanceLeavesLegacyProviderKeyUnresolvedWhenHistoricalInstancesConflict(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-disabled-legacy").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(false).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-disabled-legacy",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        false,
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-enabled-current").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-enabled-current",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	providerKey := payment.TypeStripe
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeStripe,
 		ProviderKey: &providerKey,
 	}
@@ -207,17 +207,17 @@ func TestGetOrderProviderInstanceLeavesLegacyProviderKeyUnresolvedWhenHistorical
 func TestGetOrderProviderInstanceLeavesProviderKeyMatchUnresolvedWhenTypeNotSupported(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("wxpay-only").
-		SetConfig("{}").
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "wxpay-only",
+		Config:         "{}",
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	providerKey := payment.TypeWxpay
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		PaymentType: payment.TypeAlipayDirect,
 		ProviderKey: &providerKey,
 	}
@@ -235,16 +235,16 @@ func TestGetOrderProviderInstanceLeavesProviderKeyMatchUnresolvedWhenTypeNotSupp
 func TestGetOrderProviderInstanceUsesProviderSnapshotWhenPinnedColumnMissing(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-snapshot").
-		SetConfig(encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_snapshot"})).
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-snapshot",
+		Config:         encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_snapshot"}),
+		SupportedTypes: "stripe",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		ID:          42,
 		PaymentType: payment.TypeStripe,
 		ProviderSnapshot: map[string]any{
@@ -268,16 +268,16 @@ func TestGetOrderProviderInstanceUsesProviderSnapshotWhenPinnedColumnMissing(t *
 func TestGetOrderProviderInstanceRejectsMissingSnapshotInstanceWithoutLegacyFallback(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-legacy-fallback").
-		SetConfig(encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_legacy"})).
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-legacy-fallback",
+		Config:         encryptWebhookProviderConfig(t, map[string]string{"secretKey": "sk_legacy"}),
+		SupportedTypes: "stripe",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		ID:          43,
 		PaymentType: payment.TypeStripe,
 		ProviderSnapshot: map[string]any{
@@ -303,21 +303,21 @@ func TestGetWebhookProviderRejectsAmbiguousRegistryFallback(t *testing.T) {
 	client := newPaymentConfigServiceTestClient(t)
 	wxpayConfigA := encryptValidWebhookWxpayConfig(t, "a")
 	wxpayConfigB := encryptValidWebhookWxpayConfig(t, "b")
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("wxpay-a").
-		SetConfig(wxpayConfigA).
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "wxpay-a",
+		Config:         wxpayConfigA,
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("wxpay-b").
-		SetConfig(wxpayConfigB).
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "wxpay-b",
+		Config:         wxpayConfigB,
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -335,21 +335,21 @@ func TestGetWebhookProviderRejectsAmbiguousRegistryFallback(t *testing.T) {
 func TestGetWebhookProvidersRejectAmbiguousFallbackForNonWxpay(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("alipay-a").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeAlipay,
+		Name:           "alipay-a",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("alipay-b").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeAlipay,
+		Name:           "alipay-b",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -366,13 +366,13 @@ func TestGetWebhookProvidersRejectAmbiguousFallbackForNonWxpay(t *testing.T) {
 func TestGetWebhookProviderAllowsSingleInstanceRegistryFallback(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeStripe).
-		SetName("stripe-a").
-		SetConfig("{}").
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "stripe-a",
+		Config:         "{}",
+		SupportedTypes: "stripe",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
 	registry := payment.NewRegistry()
@@ -405,24 +405,24 @@ func TestGetWebhookProviderRejectsRegistryFallbackForPinnedOrder(t *testing.T) {
 	require.NoError(t, err)
 
 	pinnedInstanceID := "999"
-	_, err = client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(88).
-		SetFeeRate(0).
-		SetRechargeCode("TEST-RECHARGE").
-		SetOutTradeNo("sub2_test_pinned_order").
-		SetPaymentType(payment.TypeWxpay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(pinnedInstanceID).
-		Save(ctx)
+	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		Amount:             88,
+		PayAmount:          88,
+		FeeRate:            0,
+		RechargeCode:       "TEST-RECHARGE",
+		OutTradeNo:         "sub2_test_pinned_order",
+		PaymentType:        payment.TypeWxpay,
+		PaymentTradeNo:     "",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             OrderStatusPending,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(pinnedInstanceID),
+	})
 	require.NoError(t, err)
 
 	registry := payment.NewRegistry()
@@ -454,46 +454,46 @@ func TestGetWebhookProviderUsesProviderSnapshotBeforeWxpayFallback(t *testing.T)
 
 	wxpayConfigA := encryptValidWebhookWxpayConfig(t, "snapshot-a")
 	wxpayConfigB := encryptValidWebhookWxpayConfig(t, "snapshot-b")
-	instA, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("wxpay-snapshot-a").
-		SetConfig(wxpayConfigA).
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	instA, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "wxpay-snapshot-a",
+		Config:         wxpayConfigA,
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("wxpay-snapshot-b").
-		SetConfig(wxpayConfigB).
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "wxpay-snapshot-b",
+		Config:         wxpayConfigB,
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 
-	_, err = client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(66).
-		SetPayAmount(66).
-		SetFeeRate(0).
-		SetRechargeCode("SNAPSHOT-WEBHOOK").
-		SetOutTradeNo("sub2_test_snapshot_webhook_order").
-		SetPaymentType(payment.TypeWxpay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderSnapshot(map[string]any{
+	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         66,
+		PayAmount:      66,
+		FeeRate:        0,
+		RechargeCode:   "SNAPSHOT-WEBHOOK",
+		OutTradeNo:     "sub2_test_snapshot_webhook_order",
+		PaymentType:    payment.TypeWxpay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+		ProviderSnapshot: map[string]any{
 			"schema_version":       1,
 			"provider_instance_id": strconv.FormatInt(instA.ID, 10),
 			"provider_key":         payment.TypeWxpay,
 			"payment_mode":         "native",
-		}).
-		Save(ctx)
+		},
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{

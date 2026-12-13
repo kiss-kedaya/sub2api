@@ -26,7 +26,7 @@ import (
 
 func TestSanitizeAdminPaymentOrderForResponseAddsCurrency(t *testing.T) {
 	now := time.Now()
-	order := &dbent.PaymentOrder{
+	order := &service.PaymentOrder{
 		ID:          1,
 		UserID:      2,
 		Amount:      100,
@@ -151,6 +151,7 @@ func newAdminPaymentTestClient(t *testing.T) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 	return client
 }
 
@@ -170,49 +171,52 @@ func TestAdminPaymentHandler_RejectRefundAndMetaHydration(t *testing.T) {
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
-	completedOrder, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("ADM-REJ-COMP").
-		SetOutTradeNo("sub2_adm_rej_comp").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("ali_1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(service.OrderStatusCompleted).
-		SetExpiresAt(now.Add(time.Hour)).
-		SetPaidAt(now).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	completedOrder, err := service.CreatePaymentOrder(ctx, client, &service.PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         100,
+		PayAmount:      100,
+		FeeRate:        0,
+		RechargeCode:   "ADM-REJ-COMP",
+		OutTradeNo:     "sub2_adm_rej_comp",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "ali_1",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         service.OrderStatusCompleted,
+		ExpiresAt:      now.Add(time.Hour),
+		PaidAt:         &now,
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
-	requestedOrder, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("ADM-REJ-REQ").
-		SetOutTradeNo("sub2_adm_rej_req").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("ali_2").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(service.OrderStatusRefundRequested).
-		SetRefundAmount(30).
-		SetRefundRequestedAt(now).
-		SetRefundRequestReason("partial req").
-		SetRefundRequestedBy("subsite_owner").
-		SetExpiresAt(now.Add(time.Hour)).
-		SetPaidAt(now).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		Save(ctx)
+	subID7 := int64(7)
+	reqReason := "partial req"
+	reqBy := "subsite_owner"
+	requestedOrder, err := service.CreatePaymentOrder(ctx, client, &service.PaymentOrder{
+		UserID:              user.ID,
+		UserEmail:           user.Email,
+		UserName:            user.Username,
+		SubsiteID:           &subID7,
+		Amount:              100,
+		PayAmount:           100,
+		FeeRate:             0,
+		RechargeCode:        "ADM-REJ-REQ",
+		OutTradeNo:          "sub2_adm_rej_req",
+		PaymentType:         payment.TypeAlipay,
+		PaymentTradeNo:      "ali_2",
+		OrderType:           payment.OrderTypeBalance,
+		Status:              service.OrderStatusRefundRequested,
+		RefundAmount:        30,
+		RefundRequestedAt:   &now,
+		RefundRequestReason: &reqReason,
+		RefundRequestedBy:   &reqBy,
+		ExpiresAt:           now.Add(time.Hour),
+		PaidAt:              &now,
+		ClientIP:            "127.0.0.1",
+		SrcHost:             "sub7.example.com",
+	})
 	require.NoError(t, err)
 
 	paySvc := service.NewPaymentService(client, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -273,37 +277,39 @@ func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("alipay-audit-bind").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := service.CreatePaymentProviderInstance(ctx, client, &service.PaymentProviderInstance{
+		ProviderKey:    payment.TypeAlipay,
+		Name:           "alipay-audit-bind",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
 	now := time.Now().UTC()
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(7).
-		SetAmount(100).
-		SetPayAmount(100).
-		SetFeeRate(0).
-		SetRechargeCode("ADM-AUDIT-BIND").
-		SetOutTradeNo("sub2_adm_audit_bind").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(service.OrderStatusCompleted).
-		SetExpiresAt(now.Add(time.Hour)).
-		SetPaidAt(now).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("sub7.example.com").
-		SetProviderInstanceID(fmt.Sprintf("%d", inst.ID)).
-		Save(ctx)
+	subID7 := int64(7)
+	instIDStr := fmt.Sprintf("%d", inst.ID)
+	order, err := service.CreatePaymentOrder(ctx, client, &service.PaymentOrder{
+		UserID:             user.ID,
+		UserEmail:          user.Email,
+		UserName:           user.Username,
+		SubsiteID:          &subID7,
+		Amount:             100,
+		PayAmount:          100,
+		FeeRate:            0,
+		RechargeCode:       "ADM-AUDIT-BIND",
+		OutTradeNo:         "sub2_adm_audit_bind",
+		PaymentType:        payment.TypeAlipay,
+		PaymentTradeNo:     "",
+		OrderType:          payment.OrderTypeBalance,
+		Status:             service.OrderStatusCompleted,
+		ExpiresAt:          now.Add(time.Hour),
+		PaidAt:             &now,
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "sub7.example.com",
+		ProviderInstanceID: &instIDStr,
+	})
 	require.NoError(t, err)
 
 	paySvc := service.NewPaymentService(client, nil, nil, nil, nil, nil, nil, nil, nil)

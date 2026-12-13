@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -21,14 +20,14 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
 
 	// Configure a refund-enabled provider instance so PrepareRefund can proceed.
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("Alipay Refundable").
-		SetConfig("{}").
-		SetSupportedTypes(payment.TypeAlipay).
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeAlipay,
+		Name:           "Alipay Refundable",
+		Config:         "{}",
+		SupportedTypes: payment.TypeAlipay,
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
 	// User has already migrated to subsite 77.
@@ -41,26 +40,26 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	require.NoError(t, err)
 
 	// An expired main-site subscription order (subsite_id=NULL) receives a late payment webhook.
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(29).
-		SetPayAmount(29).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-SUB-DRIFT-1").
-		SetOutTradeNo("OUT-SUB-DRIFT-1").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		SetOrderType(payment.OrderTypeSubscription).
-		SetSubscriptionGroupID(10).
-		SetSubscriptionDays(30).
-		SetStatus(OrderStatusExpired).
-		SetExpiresAt(time.Now().Add(-time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:              user.ID,
+		UserEmail:           user.Email,
+		UserName:            user.Username,
+		Amount:              29,
+		PayAmount:           29,
+		FeeRate:             0,
+		RechargeCode:        "PAY-SUB-DRIFT-1",
+		OutTradeNo:          "OUT-SUB-DRIFT-1",
+		PaymentType:         payment.TypeAlipay,
+		PaymentTradeNo:      "",
+		ProviderInstanceID:  testPtr(strconv.FormatInt(inst.ID, 10)),
+		OrderType:           payment.OrderTypeSubscription,
+		SubscriptionGroupID: testPtr(int64(10)),
+		SubscriptionDays:    testPtr(30),
+		Status:              OrderStatusExpired,
+		ExpiresAt:           time.Now().Add(-time.Hour),
+		ClientIP:            "127.0.0.1",
+		SrcHost:             "api.example.com",
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{
@@ -73,18 +72,14 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	require.Equal(t, "ORDER_SUBSITE_DRIFT_BLOCKED", infraerrors.Reason(err))
 
 	// Order is persisted as FAILED with explicit failed_reason and audit log.
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusFailed, reloaded.Status)
 	require.NotNil(t, reloaded.PaidAt)
 	require.NotNil(t, reloaded.FailedReason)
 	require.True(t, isSubsiteDriftBlockedReason(*reloaded.FailedReason))
 
-	auditCount, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ("ORDER_SUBSITE_DRIFT_BLOCKED"),
-		).Count(ctx)
+	auditCount, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "ORDER_SUBSITE_DRIFT_BLOCKED")
 	require.NoError(t, err)
 	require.Equal(t, 1, auditCount)
 
@@ -94,7 +89,7 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	require.Error(t, svc.RetryFulfillment(ctx, order.ID))
 
 	// Make order stale and verify RecoverStuckFulfillments skips it cleanly.
-	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetUpdatedAt(time.Now().Add(-time.Hour)).Save(ctx)
+	_, err = client.ExecContext(ctx, `UPDATE payment_orders SET updated_at = $1 WHERE id = $2`, time.Now().Add(-time.Hour).UTC(), order.ID)
 	require.NoError(t, err)
 	stats, err := svc.RecoverStuckFulfillments(ctx, 5*time.Minute, 3)
 	require.NoError(t, err)
@@ -118,7 +113,7 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	require.NotNil(t, res)
 	require.False(t, res.Success)
 
-	afterRollback, err := client.PaymentOrder.Get(ctx, order.ID)
+	afterRollback, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusFailed, afterRollback.Status, "clean rollback must restore FAILED, never COMPLETED")
 	require.NotNil(t, afterRollback.FailedReason)
@@ -134,7 +129,7 @@ func TestToPaid_LateRecoveryBlocksMainSubscriptionAndAllowsAdminRefund(t *testin
 	_, err = svc.markRefundOk(ctx, partialPlan)
 	require.NoError(t, err)
 
-	afterPartial, err := client.PaymentOrder.Get(ctx, order.ID)
+	afterPartial, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusPartiallyRefunded, afterPartial.Status)
 	require.NotNil(t, afterPartial.FailedReason)
@@ -164,50 +159,50 @@ func TestRecoverStuckFulfillments_DriftBlockedOrdersDoNotStarveRecoveryBatch(t *
 	// Seed 25 older drift-blocked FAILED orders (> batch limit 20).
 	baseTime := time.Now().Add(-2 * time.Hour)
 	for i := 0; i < paymentFulfillmentRecoveryBatchLimit+5; i++ {
-		_, err := client.PaymentOrder.Create().
-			SetUserID(user.ID).
-			SetUserEmail(user.Email).
-			SetUserName(user.Username).
-			SetAmount(10).
-			SetPayAmount(10).
-			SetFeeRate(0).
-			SetRechargeCode("PAY-DRIFT-STARVE-" + strconv.Itoa(i)).
-			SetOutTradeNo("OUT-DRIFT-STARVE-" + strconv.Itoa(i)).
-			SetPaymentType(payment.TypeAlipay).
-			SetPaymentTradeNo("TRADE-DRIFT-" + strconv.Itoa(i)).
-			SetOrderType(payment.OrderTypeSubscription).
-			SetStatus(OrderStatusFailed).
-			SetPaidAt(baseTime).
-			SetFailedReason(paymentOrderSubsiteDriftSubscriptionPrefix + " blocked").
-			SetExpiresAt(baseTime).
-			SetUpdatedAt(baseTime.Add(time.Duration(i) * time.Second)).
-			SetClientIP("127.0.0.1").
-			SetSrcHost("api.example.com").
-			Save(ctx)
+		_, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:         user.ID,
+			UserEmail:      user.Email,
+			UserName:       user.Username,
+			Amount:         10,
+			PayAmount:      10,
+			FeeRate:        0,
+			RechargeCode:   "PAY-DRIFT-STARVE-" + strconv.Itoa(i),
+			OutTradeNo:     "OUT-DRIFT-STARVE-" + strconv.Itoa(i),
+			PaymentType:    payment.TypeAlipay,
+			PaymentTradeNo: "TRADE-DRIFT-" + strconv.Itoa(i),
+			OrderType:      payment.OrderTypeSubscription,
+			Status:         OrderStatusFailed,
+			PaidAt:         testPtr(baseTime),
+			FailedReason:   testPtr(paymentOrderSubsiteDriftSubscriptionPrefix + " blocked"),
+			ExpiresAt:      baseTime,
+			UpdatedAt:      baseTime.Add(time.Duration(i) * time.Second),
+			ClientIP:       "127.0.0.1",
+			SrcHost:        "api.example.com",
+		})
 		require.NoError(t, err)
 	}
 
 	// Seed 1 newer normal stuck PAID balance order that MUST be picked up and recovered.
 	normalStaleAt := time.Now().Add(-15 * time.Minute)
-	normalOrder, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(30).
-		SetPayAmount(30).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-NORMAL-RECOVER-1").
-		SetOutTradeNo("OUT-NORMAL-RECOVER-1").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("TRADE-NORMAL-1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusPaid).
-		SetPaidAt(normalStaleAt).
-		SetExpiresAt(normalStaleAt).
-		SetUpdatedAt(normalStaleAt).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	normalOrder, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         30,
+		PayAmount:      30,
+		FeeRate:        0,
+		RechargeCode:   "PAY-NORMAL-RECOVER-1",
+		OutTradeNo:     "OUT-NORMAL-RECOVER-1",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "TRADE-NORMAL-1",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPaid,
+		PaidAt:         testPtr(normalStaleAt),
+		ExpiresAt:      normalStaleAt,
+		UpdatedAt:      normalStaleAt,
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	redeemRepo := &paymentFulfillmentRedeemRepo{}
@@ -219,7 +214,7 @@ func TestRecoverStuckFulfillments_DriftBlockedOrdersDoNotStarveRecoveryBatch(t *
 	require.Zero(t, stats.Failed)
 	require.InDelta(t, 30.0, *credited, 1e-6)
 
-	reloaded, err := client.PaymentOrder.Get(ctx, normalOrder.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, normalOrder.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
@@ -238,24 +233,24 @@ func TestToPaid_LateRecoveryReattributesSubsiteBalanceOrderAfterRollbackToMainSi
 	require.NoError(t, err)
 
 	// A cancelled balance order originally created under subsite 88 receives a late webhook.
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetSubsiteID(88).
-		SetAmount(50).
-		SetPayAmount(50).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-BAL-REATTR-1").
-		SetOutTradeNo("OUT-BAL-REATTR-1").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCancelled).
-		SetExpiresAt(time.Now().Add(-time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(ctx)
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		SubsiteID:      testPtr(int64(88)),
+		Amount:         50,
+		PayAmount:      50,
+		FeeRate:        0,
+		RechargeCode:   "PAY-BAL-REATTR-1",
+		OutTradeNo:     "OUT-BAL-REATTR-1",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusCancelled,
+		ExpiresAt:      time.Now().Add(-time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	redeemRepo := &paymentFulfillmentRedeemRepo{}
@@ -266,16 +261,12 @@ func TestToPaid_LateRecoveryReattributesSubsiteBalanceOrderAfterRollbackToMainSi
 	require.InDelta(t, 50.0, *credited, 1e-6)
 
 	// Order is reattributed to main site (subsite_id = NULL), completed, and audited.
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 	require.Nil(t, reloaded.SubsiteID, "reattributed order must no longer carry old subsite_id")
 
-	reattrCount, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-			paymentauditlog.ActionEQ("ORDER_SUBSITE_REATTRIBUTED"),
-		).Count(ctx)
+	reattrCount, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "ORDER_SUBSITE_REATTRIBUTED")
 	require.NoError(t, err)
 	require.Equal(t, 1, reattrCount)
 }

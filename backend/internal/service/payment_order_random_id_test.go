@@ -68,24 +68,24 @@ func TestCreateOrderInTx_RetriesOnExistingRandomOrderIDCollision(t *testing.T) {
 	const occupiedID int64 = 2_345_678_901
 	const freshID int64 = 3_456_789_012
 
-	_, err = client.PaymentOrder.Create().
-		SetID(occupiedID).
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(10).
-		SetPayAmount(10).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-OCCUPIED-1").
-		SetOutTradeNo("sub2_occupied_1").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("app.example.invalid").
-		Save(ctx)
+	_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:             occupiedID,
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         10,
+		PayAmount:      10,
+		FeeRate:        0,
+		RechargeCode:   "PAY-OCCUPIED-1",
+		OutTradeNo:     "sub2_occupied_1",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusCompleted,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "app.example.invalid",
+	})
 	require.NoError(t, err)
 
 	var calls atomic.Int32
@@ -133,46 +133,46 @@ func TestOrderLists_SortChronologicallyEvenWhenNewerOrderHasSmallerRandomID(t *t
 	olderTime := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
 	newerTime := time.Now().Add(-1 * time.Hour).UTC().Truncate(time.Second)
 
-	olderOrder, err := client.PaymentOrder.Create().
-		SetID(9_000_000_001).
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(10).
-		SetPayAmount(10).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-9000000001-1").
-		SetOutTradeNo("sub2_chrono_old").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(olderTime.Add(time.Hour)).
-		SetCreatedAt(olderTime).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("app.example.invalid").
-		Save(ctx)
+	olderOrder, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:             9_000_000_001,
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         10,
+		PayAmount:      10,
+		FeeRate:        0,
+		RechargeCode:   "PAY-9000000001-1",
+		OutTradeNo:     "sub2_chrono_old",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusCompleted,
+		ExpiresAt:      olderTime.Add(time.Hour),
+		CreatedAt:      olderTime,
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "app.example.invalid",
+	})
 	require.NoError(t, err)
 
-	newerOrder, err := client.PaymentOrder.Create().
-		SetID(1_000_000_002).
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(20).
-		SetPayAmount(20).
-		SetFeeRate(0).
-		SetRechargeCode("PAY-1000000002-1").
-		SetOutTradeNo("sub2_chrono_new").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(newerTime.Add(time.Hour)).
-		SetCreatedAt(newerTime).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("app.example.invalid").
-		Save(ctx)
+	newerOrder, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:             1_000_000_002,
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         20,
+		PayAmount:      20,
+		FeeRate:        0,
+		RechargeCode:   "PAY-1000000002-1",
+		OutTradeNo:     "sub2_chrono_new",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusCompleted,
+		ExpiresAt:      newerTime.Add(time.Hour),
+		CreatedAt:      newerTime,
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "app.example.invalid",
+	})
 	require.NoError(t, err)
 
 	svc := &PaymentService{entClient: client}

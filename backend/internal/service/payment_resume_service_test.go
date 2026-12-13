@@ -733,14 +733,14 @@ func TestVisibleMethodLoadBalancerUsesEnabledProviderInstance(t *testing.T) {
 
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("Official Alipay").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetSortOrder(1).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeAlipay,
+		Name:           "Official Alipay",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+		SortOrder:      1,
+	})
 	if err != nil {
 		t.Fatalf("create alipay provider: %v", err)
 	}
@@ -827,26 +827,26 @@ func TestVisibleMethodLoadBalancerUsesConfiguredSourceWhenMultipleProvidersEnabl
 				officialProviderKey = payment.TypeWxpay
 			}
 
-			_, err := client.PaymentProviderInstance.Create().
-				SetProviderKey(officialProviderKey).
-				SetName(tt.officialName).
-				SetConfig("{}").
-				SetSupportedTypes(tt.officialTypes).
-				SetEnabled(true).
-				SetSortOrder(1).
-				Save(ctx)
+			_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    officialProviderKey,
+				Name:           tt.officialName,
+				Config:         "{}",
+				SupportedTypes: tt.officialTypes,
+				Enabled:        true,
+				SortOrder:      1,
+			})
 			if err != nil {
 				t.Fatalf("create official provider: %v", err)
 			}
 
-			_, err = client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeEasyPay).
-				SetName(tt.easyPayName).
-				SetConfig("{}").
-				SetSupportedTypes(tt.easyPayTypes).
-				SetEnabled(true).
-				SetSortOrder(2).
-				Save(ctx)
+			_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    payment.TypeEasyPay,
+				Name:           tt.easyPayName,
+				Config:         "{}",
+				SupportedTypes: tt.easyPayTypes,
+				Enabled:        true,
+				SortOrder:      2,
+			})
 			if err != nil {
 				t.Fatalf("create easypay provider: %v", err)
 			}
@@ -879,26 +879,26 @@ func TestVisibleMethodLoadBalancerPreservesLegacyCrossProviderRoutingWhenSourceM
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeAlipay).
-		SetName("Official Alipay").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetSortOrder(1).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeAlipay,
+		Name:           "Official Alipay",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+		SortOrder:      1,
+	})
 	if err != nil {
 		t.Fatalf("create official provider: %v", err)
 	}
 
-	_, err = client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeEasyPay).
-		SetName("EasyPay Alipay").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		SetSortOrder(2).
-		Save(ctx)
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeEasyPay,
+		Name:           "EasyPay Alipay",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+		SortOrder:      2,
+	})
 	if err != nil {
 		t.Fatalf("create easypay provider: %v", err)
 	}
@@ -963,26 +963,26 @@ func TestVisibleMethodLoadBalancerRejectsInvalidSourceWhenMultipleProvidersEnabl
 				easyPayName = "EasyPay WeChat"
 			}
 
-			_, err := client.PaymentProviderInstance.Create().
-				SetProviderKey(officialProviderKey).
-				SetName(officialName).
-				SetConfig("{}").
-				SetSupportedTypes(officialSupportedTypes).
-				SetEnabled(true).
-				SetSortOrder(1).
-				Save(ctx)
+			_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    officialProviderKey,
+				Name:           officialName,
+				Config:         "{}",
+				SupportedTypes: officialSupportedTypes,
+				Enabled:        true,
+				SortOrder:      1,
+			})
 			if err != nil {
 				t.Fatalf("create official provider: %v", err)
 			}
 
-			_, err = client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeEasyPay).
-				SetName(easyPayName).
-				SetConfig("{}").
-				SetSupportedTypes(easyPaySupportedTypes).
-				SetEnabled(true).
-				SetSortOrder(2).
-				Save(ctx)
+			_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    payment.TypeEasyPay,
+				Name:           easyPayName,
+				Config:         "{}",
+				SupportedTypes: easyPaySupportedTypes,
+				Enabled:        true,
+				SortOrder:      2,
+			})
 			if err != nil {
 				t.Fatalf("create easypay provider: %v", err)
 			}

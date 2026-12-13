@@ -8,9 +8,6 @@ import (
 	"strings"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
@@ -49,12 +46,11 @@ func (s *PaymentService) checkCancelRateLimit(ctx context.Context, userID int64,
 	}
 	windowStart := cancelRateLimitWindowStart(cfg)
 	operator := fmt.Sprintf("user:%d", userID)
-	count, err := s.entClient.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.ActionEQ("ORDER_CANCELLED"),
-			paymentauditlog.OperatorEQ(operator),
-			paymentauditlog.CreatedAtGTE(windowStart),
-		).Count(ctx)
+	count, err := paymentQueryCount(
+		ctx, s.entClient,
+		`SELECT COUNT(*) FROM payment_audit_logs WHERE action = $1 AND operator = $2 AND created_at >= $3`,
+		"ORDER_CANCELLED", operator, windowStart.UTC(),
+	)
 	if err != nil {
 		slog.Error("check cancel rate limit failed", "userID", userID, "error", err)
 		return nil // fail open
@@ -106,7 +102,7 @@ func cancelRateLimitWindowStart(cfg *PaymentConfig) time.Time {
 }
 
 func (s *PaymentService) CancelOrder(ctx context.Context, orderID, userID int64) (string, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+	o, err := GetPaymentOrderByID(ctx, s.entClient, orderID)
 	if err != nil {
 		return "", infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -120,7 +116,7 @@ func (s *PaymentService) CancelOrder(ctx context.Context, orderID, userID int64)
 }
 
 func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (string, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+	o, err := GetPaymentOrderByID(ctx, s.entClient, orderID)
 	if err != nil {
 		return "", infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -130,7 +126,7 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 	return s.cancelCore(ctx, o, OrderStatusCancelled, "admin", "admin cancelled order")
 }
 
-func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
+func (s *PaymentService) cancelCore(ctx context.Context, o *PaymentOrder, fs, op, ad string) (string, error) {
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
 		switch s.checkPaid(ctx, o) {
 		case checkPaidResultAlreadyPaid:
@@ -141,7 +137,11 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 			}
 		}
 	}
-	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending)).SetStatus(fs).Save(ctx)
+	c, err := paymentExecRowsAffected(
+		ctx, s.entClient,
+		`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3 AND status = $4`,
+		fs, time.Now().UTC(), o.ID, OrderStatusPending,
+	)
 	if err != nil {
 		return "", fmt.Errorf("update order status: %w", err)
 	}
@@ -155,15 +155,15 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 	return checkPaidResultCancelled, nil
 }
 
-func (s *PaymentService) checkPaid(ctx context.Context, o *dbent.PaymentOrder) string {
+func (s *PaymentService) checkPaid(ctx context.Context, o *PaymentOrder) string {
 	return s.checkPaidWithOptions(ctx, o, checkPaidOptions{cancelIfUnpaid: true})
 }
 
-func (s *PaymentService) reconcilePaid(ctx context.Context, o *dbent.PaymentOrder) string {
+func (s *PaymentService) reconcilePaid(ctx context.Context, o *PaymentOrder) string {
 	return s.checkPaidWithOptions(ctx, o, checkPaidOptions{})
 }
 
-func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.PaymentOrder, opts checkPaidOptions) string {
+func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *PaymentOrder, opts checkPaidOptions) string {
 	prov, err := s.getOrderProvider(ctx, o)
 	if err != nil {
 		return ""
@@ -196,10 +196,11 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		}
 		notificationTradeNo := o.PaymentTradeNo
 		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
-			if _, updateErr := s.entClient.PaymentOrder.Update().
-				Where(paymentorder.IDEQ(o.ID)).
-				SetPaymentTradeNo(upstreamTradeNo).
-				Save(ctx); updateErr != nil {
+			if _, updateErr := s.entClient.ExecContext(
+				ctx,
+				`UPDATE payment_orders SET payment_trade_no = $1, updated_at = $2 WHERE id = $3`,
+				upstreamTradeNo, time.Now().UTC(), o.ID,
+			); updateErr != nil {
 				slog.Error("persist upstream trade no during checkPaid failed", "orderID", o.ID, "tradeNo", upstreamTradeNo, "error", updateErr)
 			} else {
 				o.PaymentTradeNo = upstreamTradeNo
@@ -240,7 +241,7 @@ func requeryPaidOrderOnce(ctx context.Context, prov payment.Provider, queryRef s
 	return resp, true
 }
 
-func paymentOrderQueryReference(order *dbent.PaymentOrder, prov payment.Provider) string {
+func paymentOrderQueryReference(order *PaymentOrder, prov payment.Provider) string {
 	if order == nil {
 		return ""
 	}
@@ -289,14 +290,12 @@ func paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, current
 // VerifyOrderByOutTradeNo actively queries the upstream provider to check
 // if a payment was made, and processes it if so. This handles the case where
 // the provider's notify callback was missed (e.g. EasyPay popup mode).
-func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo string, userID int64) (*dbent.PaymentOrder, error) {
+func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo string, userID int64) (*PaymentOrder, error) {
 	outTradeNo, err := normalizeOrderLookupOutTradeNo(outTradeNo)
 	if err != nil {
 		return nil, err
 	}
-	o, err := s.entClient.PaymentOrder.Query().
-		Where(paymentorder.OutTradeNo(outTradeNo)).
-		Only(ctx)
+	o, err := GetPaymentOrderByOutTradeNo(ctx, s.entClient, outTradeNo)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -308,7 +307,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 		result := s.reconcilePaid(ctx, o)
 		if result == checkPaidResultAlreadyPaid {
 			// Reload order to get updated status
-			o, err = s.entClient.PaymentOrder.Get(ctx, o.ID)
+			o, err = GetPaymentOrderByID(ctx, s.entClient, o.ID)
 			if err != nil {
 				return nil, fmt.Errorf("reload order: %w", err)
 			}
@@ -320,25 +319,28 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 // ReconcilePendingPaymentOrders actively checks recent pending Alipay and WeChat
 // orders so missed provider notifications do not wait until order expiry to fulfill.
 func (s *PaymentService) ReconcilePendingPaymentOrders(ctx context.Context) (int, error) {
-	now := time.Now()
-	orders, err := s.entClient.PaymentOrder.Query().
-		Where(
-			paymentorder.StatusEQ(OrderStatusPending),
-			paymentorder.ExpiresAtGT(now),
-			paymentorder.Or(
-				paymentorder.PaymentTypeEQ(payment.TypeWxpay),
-				paymentorder.PaymentTypeHasPrefix(payment.TypeWxpay+"_"),
-				paymentorder.ProviderKeyEQ(payment.TypeWxpay),
-				paymentorder.ProviderKeyHasPrefix(payment.TypeWxpay+"_"),
-				paymentorder.PaymentTypeEQ(payment.TypeAlipay),
-				paymentorder.PaymentTypeHasPrefix(payment.TypeAlipay+"_"),
-				paymentorder.ProviderKeyEQ(payment.TypeAlipay),
-				paymentorder.ProviderKeyHasPrefix(payment.TypeAlipay+"_"),
-			),
-		).
-		Order(dbent.Asc(paymentorder.FieldCreatedAt)).
-		Limit(pendingPaymentReconcileLimit).
-		All(ctx)
+	now := time.Now().UTC()
+	wxPrefix := escapePaymentLikePattern(payment.TypeWxpay+"_") + "%"
+	aliPrefix := escapePaymentLikePattern(payment.TypeAlipay+"_") + "%"
+	orders, err := queryPaymentOrderRows(
+		ctx, s.entClient,
+		`SELECT `+paymentOrderColumns+`
+		 FROM payment_orders
+		 WHERE status = $1
+		   AND expires_at > $2
+		   AND (
+		       payment_type = $3 OR payment_type LIKE $4 ESCAPE '\'
+		       OR provider_key = $3 OR provider_key LIKE $4 ESCAPE '\'
+		       OR payment_type = $5 OR payment_type LIKE $6 ESCAPE '\'
+		       OR provider_key = $5 OR provider_key LIKE $6 ESCAPE '\'
+		   )
+		 ORDER BY created_at ASC
+		 LIMIT $7`,
+		OrderStatusPending, now,
+		payment.TypeWxpay, wxPrefix,
+		payment.TypeAlipay, aliPrefix,
+		pendingPaymentReconcileLimit,
+	)
 	if err != nil {
 		return 0, fmt.Errorf("query pending payment orders: %w", err)
 	}
@@ -355,14 +357,12 @@ func (s *PaymentService) ReconcilePendingPaymentOrders(ctx context.Context) (int
 // VerifyOrderPublic returns the currently persisted public order state without
 // triggering any upstream reconciliation. Signed resume-token recovery is the
 // only public recovery path allowed to query upstream state.
-func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo string) (*dbent.PaymentOrder, error) {
+func (s *PaymentService) VerifyOrderPublic(ctx context.Context, outTradeNo string) (*PaymentOrder, error) {
 	outTradeNo, err := normalizeOrderLookupOutTradeNo(outTradeNo)
 	if err != nil {
 		return nil, err
 	}
-	o, err := s.entClient.PaymentOrder.Query().
-		Where(paymentorder.OutTradeNo(outTradeNo)).
-		Only(ctx)
+	o, err := GetPaymentOrderByOutTradeNo(ctx, s.entClient, outTradeNo)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -391,7 +391,7 @@ func normalizeOrderLookupOutTradeNo(raw string) (string, error) {
 }
 
 func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) {
-	now := time.Now()
+	now := time.Now().UTC()
 	const (
 		pageSize     = 200
 		maxScanPages = 5
@@ -402,21 +402,31 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 	hasCursor := false
 
 	for page := 0; page < maxScanPages; page++ {
-		q := s.entClient.PaymentOrder.Query().
-			Where(paymentorder.StatusEQ(OrderStatusPending), paymentorder.ExpiresAtLTE(now))
+		var (
+			query string
+			args  []any
+		)
 		if hasCursor {
-			q = q.Where(paymentorder.Or(
-				paymentorder.ExpiresAtGT(lastExpiresAt),
-				paymentorder.And(paymentorder.ExpiresAtEQ(lastExpiresAt), paymentorder.IDGT(lastID)),
-			))
+			query = `SELECT ` + paymentOrderColumns + `
+				FROM payment_orders
+				WHERE status = $1
+				  AND expires_at <= $2
+				  AND (expires_at > $3 OR (expires_at = $3 AND id > $4))
+				ORDER BY expires_at ASC, id ASC
+				LIMIT $5`
+			args = []any{OrderStatusPending, now, lastExpiresAt.UTC(), lastID, pageSize}
+		} else {
+			query = `SELECT ` + paymentOrderColumns + `
+				FROM payment_orders
+				WHERE status = $1 AND expires_at <= $2
+				ORDER BY expires_at ASC, id ASC
+				LIMIT $3`
+			args = []any{OrderStatusPending, now, pageSize}
 		}
 		// Bound each page: each order triggers a provider status query, so
 		// keyset-advancing only when query failures leave pending orders behind
 		// prevents head-of-line starvation without causing an external-call storm.
-		orders, err := q.
-			Order(paymentorder.ByExpiresAt(), paymentorder.ByID()).
-			Limit(pageSize).
-			All(ctx)
+		orders, err := queryPaymentOrderRows(ctx, s.entClient, query, args...)
 		if err != nil {
 			if page == 0 {
 				return 0, fmt.Errorf("query expired: %w", err)
@@ -457,7 +467,7 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 
 // getOrderProvider creates a provider using the order's original instance config.
 // Falls back to registry lookup if instance ID is missing (legacy orders).
-func (s *PaymentService) getOrderProvider(ctx context.Context, o *dbent.PaymentOrder) (payment.Provider, error) {
+func (s *PaymentService) getOrderProvider(ctx context.Context, o *PaymentOrder) (payment.Provider, error) {
 	inst, err := s.getOrderProviderInstance(ctx, o)
 	if err != nil {
 		return nil, fmt.Errorf("load order provider instance: %w", err)
@@ -479,7 +489,7 @@ func (s *PaymentService) getOrderProvider(ctx context.Context, o *dbent.PaymentO
 	return s.registry.GetProvider(o.PaymentType)
 }
 
-func paymentOrderAllowsRegistryFallback(order *dbent.PaymentOrder) bool {
+func paymentOrderAllowsRegistryFallback(order *PaymentOrder) bool {
 	if order == nil {
 		return false
 	}
@@ -495,7 +505,7 @@ func paymentOrderAllowsRegistryFallback(order *dbent.PaymentOrder) bool {
 	return true
 }
 
-func paymentOrderFallbackProviderKey(registry *payment.Registry, order *dbent.PaymentOrder) string {
+func paymentOrderFallbackProviderKey(registry *payment.Registry, order *PaymentOrder) string {
 	if order == nil {
 		return ""
 	}
@@ -507,7 +517,7 @@ func paymentOrderFallbackProviderKey(registry *payment.Registry, order *dbent.Pa
 	return strings.TrimSpace(payment.GetBasePaymentType(strings.TrimSpace(order.PaymentType)))
 }
 
-func (s *PaymentService) createProviderFromInstance(ctx context.Context, inst *dbent.PaymentProviderInstance) (payment.Provider, error) {
+func (s *PaymentService) createProviderFromInstance(ctx context.Context, inst *PaymentProviderInstance) (payment.Provider, error) {
 	if inst == nil {
 		return nil, fmt.Errorf("payment provider instance is missing")
 	}

@@ -14,8 +14,6 @@ import (
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -142,9 +140,11 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	}
 	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel, canonicalReturnURL)
 	if err != nil {
-		_, _ = s.entClient.PaymentOrder.UpdateOneID(order.ID).
-			SetStatus(OrderStatusFailed).
-			Save(ctx)
+		_, _ = s.entClient.ExecContext(
+			ctx,
+			`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`,
+			OrderStatusFailed, time.Now().UTC(), order.ID,
+		)
 		return nil, err
 	}
 	return resp, nil
@@ -192,7 +192,7 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	return plan, nil
 }
 
-func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
+func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*PaymentOrder, error) {
 	var lastErr error
 	for attempt := 0; attempt < payment.MaxOrderIDAllocationAttempts; attempt++ {
 		order, orderID, outTradeNo, err := s.createOrderInSingleTx(ctx, req, user, plan, cfg, orderAmount, limitAmount, feeRate, payAmount, sel)
@@ -200,17 +200,12 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 			return order, nil
 		}
 		lastErr = err
-		if !dbent.IsConstraintError(err) || attempt+1 >= payment.MaxOrderIDAllocationAttempts {
+		if !IsPaymentSQLConstraintError(err) || attempt+1 >= payment.MaxOrderIDAllocationAttempts {
 			return nil, err
 		}
 		// Only retry when the rolled-back insert raced against another order
 		// claiming the same random primary key or out_trade_no.
-		collided, checkErr := s.entClient.PaymentOrder.Query().Where(
-			paymentorder.Or(
-				paymentorder.IDEQ(orderID),
-				paymentorder.OutTradeNoEQ(outTradeNo),
-			),
-		).Exist(ctx)
+		collided, checkErr := PaymentOrderIDOrOutTradeNoExists(ctx, s.entClient, orderID, outTradeNo)
 		if checkErr != nil || !collided {
 			return nil, err
 		}
@@ -218,7 +213,7 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	return nil, lastErr
 }
 
-func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOrderRequest, user *User, plan *SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, int64, string, error) {
+func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOrderRequest, user *User, plan *SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount float64, sel *payment.InstanceSelection) (*PaymentOrder, int64, string, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("begin transaction: %w", err)
@@ -265,43 +260,51 @@ func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOr
 		selectedInstanceID = strings.TrimSpace(sel.InstanceID)
 		selectedProviderKey = strings.TrimSpace(sel.ProviderKey)
 	}
-	b := tx.PaymentOrder.Create().
-		SetID(orderID).
-		SetUserID(req.UserID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetNillableUserNotes(psNilIfEmpty(user.Notes)).
-		SetAmount(orderAmount).
-		SetPayAmount(payAmount).
-		SetFeeRate(feeRate).
-		SetRechargeCode(code).
-		SetOutTradeNo(outTradeNo).
-		SetPaymentType(req.PaymentType).
-		SetPaymentTradeNo("").
-		SetOrderType(req.OrderType).
-		SetStatus(OrderStatusPending).
-		SetExpiresAt(exp).
-		SetClientIP(req.ClientIP).
-		SetSrcHost(req.SrcHost)
+	newOrder := &PaymentOrder{
+		ID:               orderID,
+		UserID:           req.UserID,
+		UserEmail:        user.Email,
+		UserName:         user.Username,
+		UserNotes:        psNilIfEmpty(user.Notes),
+		Amount:           orderAmount,
+		PayAmount:        payAmount,
+		FeeRate:          feeRate,
+		RechargeCode:     code,
+		OutTradeNo:       outTradeNo,
+		PaymentType:      req.PaymentType,
+		PaymentTradeNo:   "",
+		OrderType:        req.OrderType,
+		Status:           OrderStatusPending,
+		ExpiresAt:        exp,
+		ClientIP:         req.ClientIP,
+		SrcHost:          req.SrcHost,
+		ProviderSnapshot: providerSnapshot,
+	}
 	if req.SrcURL != "" {
-		b.SetSrcURL(req.SrcURL)
+		v := req.SrcURL
+		newOrder.SrcURL = &v
 	}
 	if liveSubsiteID != nil && *liveSubsiteID > 0 {
-		b.SetSubsiteID(*liveSubsiteID)
+		v := *liveSubsiteID
+		newOrder.SubsiteID = &v
 	}
 	if selectedInstanceID != "" {
-		b.SetProviderInstanceID(selectedInstanceID)
+		v := selectedInstanceID
+		newOrder.ProviderInstanceID = &v
 	}
 	if selectedProviderKey != "" {
-		b.SetProviderKey(selectedProviderKey)
-	}
-	if providerSnapshot != nil {
-		b.SetProviderSnapshot(providerSnapshot)
+		v := selectedProviderKey
+		newOrder.ProviderKey = &v
 	}
 	if plan != nil {
-		b.SetPlanID(plan.ID).SetSubscriptionGroupID(plan.GroupID).SetSubscriptionDays(psComputeValidityDays(plan.ValidityDays, plan.ValidityUnit))
+		planID := plan.ID
+		groupID := plan.GroupID
+		days := psComputeValidityDays(plan.ValidityDays, plan.ValidityUnit)
+		newOrder.PlanID = &planID
+		newOrder.SubscriptionGroupID = &groupID
+		newOrder.SubscriptionDays = &days
 	}
-	order, err := b.Save(ctx)
+	order, err := CreatePaymentOrder(ctx, tx, newOrder)
 	if err != nil {
 		return nil, orderID, outTradeNo, fmt.Errorf("create order: %w", err)
 	}
@@ -324,7 +327,7 @@ func (s *PaymentService) allocateOrderID(ctx context.Context, tx *dbent.Tx) (int
 		if err != nil {
 			return 0, err
 		}
-		exists, err := tx.PaymentOrder.Query().Where(paymentorder.IDEQ(candidate)).Exist(ctx)
+		exists, err := PaymentOrderIDExists(ctx, tx, candidate)
 		if err != nil {
 			return 0, fmt.Errorf("check order id uniqueness: %w", err)
 		}
@@ -339,7 +342,7 @@ func (s *PaymentService) allocateOutTradeNo(ctx context.Context, tx *dbent.Tx) (
 	const maxAttempts = 5
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		candidate := generateOutTradeNo()
-		exists, err := tx.PaymentOrder.Query().Where(paymentorder.OutTradeNo(candidate)).Exist(ctx)
+		exists, err := PaymentOrderOutTradeNoExists(ctx, tx, candidate)
 		if err != nil {
 			return "", fmt.Errorf("check out_trade_no uniqueness: %w", err)
 		}
@@ -429,7 +432,11 @@ func (s *PaymentService) checkPendingLimit(ctx context.Context, tx *dbent.Tx, us
 	if max <= 0 {
 		max = defaultMaxPendingOrders
 	}
-	c, err := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusEQ(OrderStatusPending)).Count(ctx)
+	c, err := paymentQueryCount(
+		ctx, tx,
+		`SELECT COUNT(*) FROM payment_orders WHERE user_id = $1 AND status = $2`,
+		userID, OrderStatusPending,
+	)
 	if err != nil {
 		return fmt.Errorf("count pending orders: %w", err)
 	}
@@ -513,17 +520,40 @@ func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, user
 		return nil
 	}
 	ts := psStartOfDayUTC(time.Now())
-	orders, err := tx.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID), paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusCompleted), paymentorder.PaidAtGTE(ts)).All(ctx)
+	rows, err := tx.QueryContext(
+		ctx,
+		`SELECT order_type, pay_amount, amount
+		 FROM payment_orders
+		 WHERE user_id = $1 AND status IN ($2, $3, $4) AND paid_at >= $5`,
+		userID, OrderStatusPaid, OrderStatusRecharging, OrderStatusCompleted, ts,
+	)
 	if err != nil {
 		return fmt.Errorf("query daily usage: %w", err)
 	}
 	var used float64
-	for _, o := range orders {
-		if o.OrderType == payment.OrderTypeBalance {
-			used += o.PayAmount
+	for rows.Next() {
+		var (
+			orderType string
+			payAmt    float64
+			amt       float64
+		)
+		if scanErr := rows.Scan(&orderType, &payAmt, &amt); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("query daily usage: %w", scanErr)
+		}
+		if orderType == payment.OrderTypeBalance {
+			used += payAmt
 			continue
 		}
-		used += o.Amount
+		used += amt
+	}
+	rowsErr := rows.Err()
+	closeErr := rows.Close()
+	if rowsErr != nil {
+		return fmt.Errorf("query daily usage: %w", rowsErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("query daily usage: %w", closeErr)
 	}
 	if used+amount > limit {
 		return infraerrors.TooManyRequests("DAILY_LIMIT_EXCEEDED", "daily_limit_exceeded").
@@ -741,7 +771,7 @@ func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx co
 	return "https://" + tenant.Domain + paymentResultReturnPath, true, nil
 }
 
-func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *SubscriptionPlan, sel *payment.InstanceSelection, canonicalReturnURL string) (*CreateOrderResponse, error) {
+func (s *PaymentService) invokeProvider(ctx context.Context, order *PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *SubscriptionPlan, sel *payment.InstanceSelection, canonicalReturnURL string) (*CreateOrderResponse, error) {
 	prov, err := provider.CreateProvider(sel.ProviderKey, sel.InstanceID, sel.Config)
 	if err != nil {
 		slog.Error("[PaymentService] CreateProvider failed", "provider", sel.ProviderKey, "instance", sel.InstanceID, "error", err)
@@ -812,14 +842,29 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 		return nil, classifyCreatePaymentError(req, sel.ProviderKey, err)
 	}
 	sanitizeCreatePaymentResponseDetails(pr)
-	_, err = s.entClient.PaymentOrder.UpdateOneID(order.ID).
-		SetNillablePaymentTradeNo(psNilIfEmpty(pr.TradeNo)).
-		SetNillablePayURL(psNilIfEmpty(pr.PayURL)).
-		SetNillableQrCode(psNilIfEmpty(pr.QRCode)).
-		SetNillableProviderInstanceID(psNilIfEmpty(sel.InstanceID)).
-		SetNillableProviderKey(psNilIfEmpty(sel.ProviderKey)).
-		Save(ctx)
-	if err != nil {
+	setClauses := make([]string, 0, 6)
+	updateArgs := make([]any, 0, 7)
+	addUpdateField := func(col string, val *string) {
+		if val == nil {
+			return
+		}
+		updateArgs = append(updateArgs, *val)
+		setClauses = append(setClauses, fmt.Sprintf("%s = $%d", col, len(updateArgs)))
+	}
+	addUpdateField("payment_trade_no", psNilIfEmpty(pr.TradeNo))
+	addUpdateField("pay_url", psNilIfEmpty(pr.PayURL))
+	addUpdateField("qr_code", psNilIfEmpty(pr.QRCode))
+	addUpdateField("provider_instance_id", psNilIfEmpty(sel.InstanceID))
+	addUpdateField("provider_key", psNilIfEmpty(sel.ProviderKey))
+	updateArgs = append(updateArgs, time.Now().UTC())
+	setClauses = append(setClauses, fmt.Sprintf("updated_at = $%d", len(updateArgs)))
+	updateArgs = append(updateArgs, order.ID)
+	updateQuery := fmt.Sprintf(
+		`UPDATE payment_orders SET %s WHERE id = $%d`,
+		strings.Join(setClauses, ", "),
+		len(updateArgs),
+	)
+	if _, err = s.entClient.ExecContext(ctx, updateQuery, updateArgs...); err != nil {
 		return nil, fmt.Errorf("update order with payment details: %w", err)
 	}
 	s.writeAuditLog(ctx, order.ID, "ORDER_CREATED", fmt.Sprintf("user:%d", req.UserID), map[string]any{
@@ -932,7 +977,7 @@ func (s *PaymentService) buildPaymentSubject(plan *SubscriptionPlan, limitAmount
 	return s.buildPaymentSubjectForOrder(context.Background(), nil, plan, limitAmount, cfg, sel)
 }
 
-func (s *PaymentService) resolveActiveSubsiteTenantForPayment(ctx context.Context, order *dbent.PaymentOrder) *SubsiteTenant {
+func (s *PaymentService) resolveActiveSubsiteTenantForPayment(ctx context.Context, order *PaymentOrder) *SubsiteTenant {
 	if order != nil && order.SubsiteID != nil && *order.SubsiteID > 0 {
 		if s != nil && s.subsiteService != nil {
 			if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, *order.SubsiteID); ok && tenant != nil && tenant.IsActive() {
@@ -949,7 +994,7 @@ func (s *PaymentService) resolveActiveSubsiteTenantForPayment(ctx context.Contex
 	return nil
 }
 
-func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order *dbent.PaymentOrder, plan *SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
+func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order *PaymentOrder, plan *SubscriptionPlan, limitAmount float64, cfg *PaymentConfig, sel *payment.InstanceSelection) string {
 	subsiteTenant := s.resolveActiveSubsiteTenantForPayment(ctx, order)
 	if subsiteTenant != nil {
 		brand := subsiteTenant.DisplayName()
@@ -1181,7 +1226,7 @@ func classifyCreatePaymentError(req CreateOrderRequest, providerKey string, err 
 	return infraerrors.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", fmt.Sprintf("payment gateway error: %s", err.Error()))
 }
 
-func buildCreateOrderResponse(order *dbent.PaymentOrder, req CreateOrderRequest, payAmount float64, sel *payment.InstanceSelection, pr *payment.CreatePaymentResponse, resultType payment.CreatePaymentResultType) *CreateOrderResponse {
+func buildCreateOrderResponse(order *PaymentOrder, req CreateOrderRequest, payAmount float64, sel *payment.InstanceSelection, pr *payment.CreatePaymentResponse, resultType payment.CreatePaymentResultType) *CreateOrderResponse {
 	return &CreateOrderResponse{
 		OrderID:      order.ID,
 		Amount:       order.Amount,
@@ -1288,8 +1333,8 @@ func normalizePaymentRedirectPath(path string) string {
 
 // --- Order Queries ---
 
-func (s *PaymentService) GetOrder(ctx context.Context, orderID, userID int64) (*dbent.PaymentOrder, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+func (s *PaymentService) GetOrder(ctx context.Context, orderID, userID int64) (*PaymentOrder, error) {
+	o, err := GetPaymentOrderByID(ctx, s.entClient, orderID)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -1299,8 +1344,8 @@ func (s *PaymentService) GetOrder(ctx context.Context, orderID, userID int64) (*
 	return o, nil
 }
 
-func (s *PaymentService) GetOrderByID(ctx context.Context, orderID int64) (*dbent.PaymentOrder, error) {
-	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+func (s *PaymentService) GetOrderByID(ctx context.Context, orderID int64) (*PaymentOrder, error) {
+	o, err := GetPaymentOrderByID(ctx, s.entClient, orderID)
 	if err != nil {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
@@ -1323,65 +1368,112 @@ func paymentOrderBoundedCountLimit(offset, pageSize int) int {
 	return needed
 }
 
-func paymentOrderBoundedCountQuery(dialectName string, preds []dbpredicate.PaymentOrder, countCap int) (string, []any) {
-	sub := entsql.Dialect(dialectName).
-		SelectExpr(entsql.Expr("1")).
-		From(entsql.Table(paymentorder.Table)).
-		Limit(countCap)
-	for _, p := range preds {
-		p(sub)
+func buildPaymentOrderListWhere(userID int64, p OrderListParams, includeAdminFilters bool) (string, []any) {
+	whereParts := make([]string, 0, 7)
+	args := make([]any, 0, 7)
+	if userID > 0 {
+		args = append(args, userID)
+		whereParts = append(whereParts, fmt.Sprintf("user_id = $%d", len(args)))
 	}
-	outer := entsql.Dialect(dialectName).
-		Select(entsql.Count("*")).
-		From(sub.As("_c"))
-	return outer.Query()
+	if p.Status != "" {
+		args = append(args, p.Status)
+		whereParts = append(whereParts, fmt.Sprintf("status = $%d", len(args)))
+	}
+	if p.OrderType != "" {
+		args = append(args, p.OrderType)
+		whereParts = append(whereParts, fmt.Sprintf("order_type = $%d", len(args)))
+	}
+	if p.PaymentType != "" {
+		args = append(args, p.PaymentType)
+		whereParts = append(whereParts, fmt.Sprintf("payment_type = $%d", len(args)))
+	}
+	if includeAdminFilters {
+		if p.Keyword != "" {
+			args = append(args, "%"+escapePaymentLikePattern(p.Keyword)+"%")
+			idx := len(args)
+			whereParts = append(whereParts, fmt.Sprintf(
+				`(LOWER(out_trade_no) LIKE LOWER($%d) ESCAPE '\' OR LOWER(user_email) LIKE LOWER($%d) ESCAPE '\' OR LOWER(user_name) LIKE LOWER($%d) ESCAPE '\')`,
+				idx, idx, idx,
+			))
+		}
+		if p.StartTime != nil {
+			args = append(args, p.StartTime.UTC())
+			whereParts = append(whereParts, fmt.Sprintf("created_at >= $%d", len(args)))
+		}
+		if p.EndTime != nil {
+			args = append(args, p.EndTime.UTC())
+			whereParts = append(whereParts, fmt.Sprintf("created_at < $%d", len(args)))
+		}
+	}
+	return strings.Join(whereParts, " AND "), args
 }
 
-func (s *PaymentService) boundedPaymentOrderCount(ctx context.Context, preds []dbpredicate.PaymentOrder, countCap int) (int, error) {
-	dialectName := dialect.Postgres
-	if s.entClient != nil && s.entClient.Driver() != nil {
-		dialectName = s.entClient.Driver().Dialect()
+func paymentOrderBoundedCountQuery(whereSQL string, baseArgs []any, countCap int) (string, []any) {
+	args := make([]any, 0, len(baseArgs)+1)
+	args = append(args, baseArgs...)
+	args = append(args, countCap)
+	var sub string
+	if strings.TrimSpace(whereSQL) == "" {
+		sub = fmt.Sprintf(`SELECT 1 FROM payment_orders LIMIT $%d`, len(args))
+	} else {
+		sub = fmt.Sprintf(`SELECT 1 FROM payment_orders WHERE %s LIMIT $%d`, whereSQL, len(args))
 	}
-	query, args := paymentOrderBoundedCountQuery(dialectName, preds, countCap)
-	rows, err := s.entClient.QueryContext(ctx, query, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = rows.Close() }()
-	if !rows.Next() {
-		return 0, rows.Err()
-	}
-	var total int
-	if err := rows.Scan(&total); err != nil {
-		return 0, err
-	}
-	return total, rows.Err()
+	return `SELECT COUNT(*) FROM (` + sub + `) AS _c`, args
 }
 
-func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
+func (s *PaymentService) boundedPaymentOrderCount(ctx context.Context, whereSQL string, baseArgs []any, countCap int) (int, error) {
+	query, args := paymentOrderBoundedCountQuery(whereSQL, baseArgs, countCap)
+	return paymentQueryCount(ctx, s.entClient, query, args...)
+}
+
+func (s *PaymentService) listPaymentOrdersByWhere(ctx context.Context, whereSQL string, baseArgs []any, limit, offset int) ([]*PaymentOrder, error) {
+	args := make([]any, 0, len(baseArgs)+2)
+	args = append(args, baseArgs...)
+	args = append(args, limit, offset)
+	var query string
+	if strings.TrimSpace(whereSQL) == "" {
+		query = fmt.Sprintf(
+			`SELECT %s FROM payment_orders ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d`,
+			paymentOrderColumns, len(baseArgs)+1, len(baseArgs)+2,
+		)
+	} else {
+		query = fmt.Sprintf(
+			`SELECT %s FROM payment_orders WHERE %s ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d`,
+			paymentOrderColumns, whereSQL, len(baseArgs)+1, len(baseArgs)+2,
+		)
+	}
+	return queryPaymentOrderRows(ctx, s.entClient, query, args...)
+}
+
+func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p OrderListParams) ([]*PaymentOrder, int, error) {
 	if s == nil || s.entClient == nil {
 		return nil, 0, errors.New("payment service is not initialized")
 	}
-	preds := []dbpredicate.PaymentOrder{paymentorder.UserIDEQ(userID)}
-	if p.Status != "" {
-		preds = append(preds, paymentorder.StatusEQ(p.Status))
-	}
-	if p.OrderType != "" {
-		preds = append(preds, paymentorder.OrderTypeEQ(p.OrderType))
-	}
-	if p.PaymentType != "" {
-		preds = append(preds, paymentorder.PaymentTypeEQ(p.PaymentType))
+	whereSQL, baseArgs := buildPaymentOrderListWhere(userID, p, false)
+	if userID <= 0 {
+		// Preserve exact user_id = $1 filter even if caller passes 0.
+		baseArgs = append([]any{userID}, baseArgs...)
+		whereParts := []string{"user_id = $1"}
+		if p.Status != "" {
+			whereParts = append(whereParts, fmt.Sprintf("status = $%d", len(whereParts)+1))
+		}
+		if p.OrderType != "" {
+			whereParts = append(whereParts, fmt.Sprintf("order_type = $%d", len(whereParts)+1))
+		}
+		if p.PaymentType != "" {
+			whereParts = append(whereParts, fmt.Sprintf("payment_type = $%d", len(whereParts)+1))
+		}
+		whereSQL = strings.Join(whereParts, " AND ")
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
 	offset := (pg - 1) * ps
 	countCap := paymentOrderBoundedCountLimit(offset, ps)
-	listQ := s.entClient.PaymentOrder.Query().Where(preds...).Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset(offset)
 	if !canParallelizePaymentClient(ctx, s.entClient) {
-		total, err := s.boundedPaymentOrderCount(ctx, preds, countCap)
+		total, err := s.boundedPaymentOrderCount(ctx, whereSQL, baseArgs, countCap)
 		if err != nil {
 			return nil, 0, fmt.Errorf("count user orders: %w", err)
 		}
-		orders, err := listQ.All(ctx)
+		orders, err := s.listPaymentOrdersByWhere(ctx, whereSQL, baseArgs, ps, offset)
 		if err != nil {
 			return nil, 0, fmt.Errorf("query user orders: %w", err)
 		}
@@ -1389,12 +1481,12 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 	}
 	var (
 		total  int
-		orders []*dbent.PaymentOrder
+		orders []*PaymentOrder
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var err error
-		total, err = s.boundedPaymentOrderCount(gctx, preds, countCap)
+		total, err = s.boundedPaymentOrderCount(gctx, whereSQL, baseArgs, countCap)
 		if err != nil {
 			return fmt.Errorf("count user orders: %w", err)
 		}
@@ -1402,7 +1494,7 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 	})
 	g.Go(func() error {
 		var err error
-		orders, err = listQ.All(gctx)
+		orders, err = s.listPaymentOrdersByWhere(gctx, whereSQL, baseArgs, ps, offset)
 		if err != nil {
 			return fmt.Errorf("query user orders: %w", err)
 		}
@@ -1415,46 +1507,20 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 }
 
 // AdminListOrders returns a paginated list of orders. If userID > 0, filters by user.
-func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
+func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p OrderListParams) ([]*PaymentOrder, int, error) {
 	if s == nil || s.entClient == nil {
 		return nil, 0, errors.New("payment service is not initialized")
 	}
-	preds := make([]dbpredicate.PaymentOrder, 0, 7)
-	if userID > 0 {
-		preds = append(preds, paymentorder.UserIDEQ(userID))
-	}
-	if p.Status != "" {
-		preds = append(preds, paymentorder.StatusEQ(p.Status))
-	}
-	if p.OrderType != "" {
-		preds = append(preds, paymentorder.OrderTypeEQ(p.OrderType))
-	}
-	if p.PaymentType != "" {
-		preds = append(preds, paymentorder.PaymentTypeEQ(p.PaymentType))
-	}
-	if p.Keyword != "" {
-		preds = append(preds, paymentorder.Or(
-			paymentorder.OutTradeNoContainsFold(p.Keyword),
-			paymentorder.UserEmailContainsFold(p.Keyword),
-			paymentorder.UserNameContainsFold(p.Keyword),
-		))
-	}
-	if p.StartTime != nil {
-		preds = append(preds, paymentorder.CreatedAtGTE(*p.StartTime))
-	}
-	if p.EndTime != nil {
-		preds = append(preds, paymentorder.CreatedAtLT(*p.EndTime))
-	}
+	whereSQL, baseArgs := buildPaymentOrderListWhere(userID, p, true)
 	ps, pg := applyPagination(p.PageSize, p.Page)
 	offset := (pg - 1) * ps
 	countCap := paymentOrderBoundedCountLimit(offset, ps)
-	listQ := s.entClient.PaymentOrder.Query().Where(preds...).Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset(offset)
 	if !canParallelizePaymentClient(ctx, s.entClient) {
-		total, err := s.boundedPaymentOrderCount(ctx, preds, countCap)
+		total, err := s.boundedPaymentOrderCount(ctx, whereSQL, baseArgs, countCap)
 		if err != nil {
 			return nil, 0, fmt.Errorf("count admin orders: %w", err)
 		}
-		orders, err := listQ.All(ctx)
+		orders, err := s.listPaymentOrdersByWhere(ctx, whereSQL, baseArgs, ps, offset)
 		if err != nil {
 			return nil, 0, fmt.Errorf("query admin orders: %w", err)
 		}
@@ -1462,12 +1528,12 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 	}
 	var (
 		total  int
-		orders []*dbent.PaymentOrder
+		orders []*PaymentOrder
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var err error
-		total, err = s.boundedPaymentOrderCount(gctx, preds, countCap)
+		total, err = s.boundedPaymentOrderCount(gctx, whereSQL, baseArgs, countCap)
 		if err != nil {
 			return fmt.Errorf("count admin orders: %w", err)
 		}
@@ -1475,7 +1541,7 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 	})
 	g.Go(func() error {
 		var err error
-		orders, err = listQ.All(gctx)
+		orders, err = s.listPaymentOrdersByWhere(gctx, whereSQL, baseArgs, ps, offset)
 		if err != nil {
 			return fmt.Errorf("query admin orders: %w", err)
 		}

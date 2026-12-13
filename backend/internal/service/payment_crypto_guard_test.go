@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +21,7 @@ func TestCryptoCheckoutRejectedBeforeCreatingUnsettleableOrder(t *testing.T) {
 }
 
 func TestCryptoNotAdvertisedAsCheckoutMethod(t *testing.T) {
-	grouped := pcGroupByPaymentType([]*dbent.PaymentProviderInstance{
+	grouped := pcGroupByPaymentType([]*PaymentProviderInstance{
 		{ID: 1, ProviderKey: payment.TypeCrypto, SupportedTypes: "crypto"},
 		{ID: 2, ProviderKey: payment.TypeEpusdt, SupportedTypes: "epusdt"},
 		{ID: 3, ProviderKey: payment.TypeStripe, SupportedTypes: "card"},

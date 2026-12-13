@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
 
@@ -20,7 +19,7 @@ type paymentOrderProviderSnapshot struct {
 	Currency           string
 }
 
-func psOrderProviderSnapshot(order *dbent.PaymentOrder) *paymentOrderProviderSnapshot {
+func psOrderProviderSnapshot(order *PaymentOrder) *paymentOrderProviderSnapshot {
 	if order == nil || len(order.ProviderSnapshot) == 0 {
 		return nil
 	}
@@ -76,7 +75,7 @@ func psSnapshotIntValue(value any) int {
 	return 0
 }
 
-func (s *PaymentService) resolveSnapshotOrderProviderInstance(ctx context.Context, order *dbent.PaymentOrder, snapshot *paymentOrderProviderSnapshot) (*dbent.PaymentProviderInstance, error) {
+func (s *PaymentService) resolveSnapshotOrderProviderInstance(ctx context.Context, order *PaymentOrder, snapshot *paymentOrderProviderSnapshot) (*PaymentProviderInstance, error) {
 	if s == nil || s.entClient == nil || order == nil || snapshot == nil {
 		return nil, nil
 	}
@@ -98,9 +97,9 @@ func (s *PaymentService) resolveSnapshotOrderProviderInstance(ctx context.Contex
 		return nil, fmt.Errorf("order %d provider snapshot instance id is invalid: %s", order.ID, snapshotInstanceID)
 	}
 
-	inst, err := s.entClient.PaymentProviderInstance.Get(ctx, instID)
+	inst, err := GetPaymentProviderInstanceByID(ctx, s.entClient, instID)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return nil, fmt.Errorf("order %d provider snapshot instance %s is missing", order.ID, snapshotInstanceID)
 		}
 		return nil, err
@@ -113,7 +112,7 @@ func (s *PaymentService) resolveSnapshotOrderProviderInstance(ctx context.Contex
 	return inst, nil
 }
 
-func expectedNotificationProviderKeyForOrder(registry *payment.Registry, order *dbent.PaymentOrder, instanceProviderKey string) string {
+func expectedNotificationProviderKeyForOrder(registry *payment.Registry, order *PaymentOrder, instanceProviderKey string) string {
 	if order == nil {
 		return strings.TrimSpace(instanceProviderKey)
 	}
@@ -126,7 +125,7 @@ func expectedNotificationProviderKeyForOrder(registry *payment.Registry, order *
 	return expectedNotificationProviderKey(registry, order.PaymentType, orderProviderKey, instanceProviderKey)
 }
 
-func validateProviderSnapshotMetadata(order *dbent.PaymentOrder, providerKey string, metadata map[string]string) error {
+func validateProviderSnapshotMetadata(order *PaymentOrder, providerKey string, metadata map[string]string) error {
 	if order == nil || len(metadata) == 0 {
 		return nil
 	}

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
@@ -24,7 +23,9 @@ func TestPendingRefundRetainsReservedFundsUntilSuccess(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "pending-reservation")
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunding).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunding, order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	available := 0.0
@@ -76,7 +77,7 @@ func TestRollbackRefundRecordsSourceAndIsIdempotent(t *testing.T) {
 	user := newTransactionalBalanceUser(t, client, 10)
 	plan := &RefundPlan{
 		OrderID:      77,
-		Order:        &dbent.PaymentOrder{ID: 77, UserID: user.ID, UpdatedAt: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)},
+		Order:        &PaymentOrder{ID: 77, UserID: user.ID, UpdatedAt: time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)},
 		RefundAmount: 5, GatewayAmount: 5, Reason: "gateway rejected", Force: true,
 		DeductionType: payment.DeductionTypeBalance, BalanceToDeduct: 5,
 	}
@@ -89,10 +90,10 @@ func TestRollbackRefundRecordsSourceAndIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 15.0, updated.Balance, "replaying the same refund rollback must not credit twice")
 	action := refundBalanceRollbackAction(plan)
-	audit, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(plan.OrderID, 10)), paymentauditlog.ActionEQ(action)).
-		Only(ctx)
+	audits, err := testListPaymentAuditLogsByAction(ctx, client, plan.OrderID, action)
 	require.NoError(t, err)
+	require.Len(t, audits, 1)
+	audit := audits[0]
 	require.Contains(t, audit.Detail, `"balanceReturned":5`)
 	require.Contains(t, audit.Detail, `"source":"refund_gateway_failure"`)
 }
@@ -101,7 +102,9 @@ func TestPendingRefundFailureReleasesRetainedFundsOnce(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "pending-failure-release")
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunding).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunding, order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	available := 0.0
@@ -155,7 +158,9 @@ func TestPendingRefundIndeterminateQueryKeepsRetainedFunds(t *testing.T) {
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 			order := createPendingRefundOrderForTest(t, ctx, client, "pending-indeterminate-"+strconv.Itoa(len(tc.name)))
-			order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunding).Save(ctx)
+			_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunding, order.ID)
+			require.NoError(t, err)
+			order, err = GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, err)
 
 			releaseCalls := 0
@@ -182,7 +187,7 @@ func TestPendingRefundIndeterminateQueryKeepsRetainedFunds(t *testing.T) {
 			require.Nil(t, result)
 			require.Error(t, err)
 			require.Zero(t, releaseCalls)
-			reloaded, getErr := client.PaymentOrder.Get(ctx, order.ID)
+			reloaded, getErr := GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, getErr)
 			require.Equal(t, OrderStatusRefundPending, reloaded.Status)
 		})
@@ -193,7 +198,9 @@ func TestPendingForcedRefundRetainsOnlyActualDeduction(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "pending-force-partial")
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunding).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunding, order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	finalDeductionCalls := 0
@@ -269,10 +276,12 @@ func TestLegacyPendingRefundUsesRecordedRollbackAmount(t *testing.T) {
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 			order := createPendingRefundOrderForTest(t, ctx, client, "legacy-rollback-amount-"+strconv.Itoa(tc.wantCalls))
-			_, err := client.PaymentAuditLog.Update().
-				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
-				SetDetail(fmt.Sprintf(`{"refundID":"rf_test","deductionRollbackOK":true,"balanceRolledBack":%v}`, tc.rolledBack)).
-				Save(ctx)
+			_, err := client.ExecContext(ctx,
+				`UPDATE payment_audit_logs SET detail = $1 WHERE order_id = $2 AND action = $3`,
+				fmt.Sprintf(`{"refundID":"rf_test","deductionRollbackOK":true,"balanceRolledBack":%v}`, tc.rolledBack),
+				strconv.FormatInt(order.ID, 10),
+				"REFUND_PENDING",
+			)
 			require.NoError(t, err)
 
 			calls := 0
@@ -313,17 +322,15 @@ func TestLegacyPendingRefundWithoutProofOfRollbackDoesNotDeductAgain(t *testing.
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 			order := createPendingRefundOrderForTest(t, ctx, client, "legacy-no-rededuct-"+strconv.Itoa(len(tc.name)))
-			_, err := client.PaymentAuditLog.Delete().
-				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10))).
-				Exec(ctx)
+			_, err := client.ExecContext(ctx, `DELETE FROM payment_audit_logs WHERE order_id = $1`, strconv.FormatInt(order.ID, 10))
 			require.NoError(t, err)
 			if tc.detail != nil {
-				_, err = client.PaymentAuditLog.Create().
-					SetOrderID(strconv.FormatInt(order.ID, 10)).
-					SetAction("REFUND_PENDING").
-					SetOperator("admin").
-					SetDetail(*tc.detail).
-					Save(ctx)
+				_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+					OrderID:  strconv.FormatInt(order.ID, 10),
+					Action:   "REFUND_PENDING",
+					Operator: "admin",
+					Detail:   *tc.detail,
+				})
 				require.NoError(t, err)
 			}
 
@@ -352,7 +359,9 @@ func TestConcurrentPendingFailureQueriesReleaseRetainedFundsOnce(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "pending-failure-race")
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunding).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunding, order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	var releaseCalls atomic.Int32
@@ -394,7 +403,7 @@ func TestConcurrentPendingFailureQueriesReleaseRetainedFundsOnce(t *testing.T) {
 	wg.Wait()
 
 	require.Equal(t, int32(1), releaseCalls.Load())
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
 }
@@ -433,9 +442,7 @@ func TestConcurrentLegacyPendingSuccessQueriesDeductOnce(t *testing.T) {
 	wg.Wait()
 
 	require.Equal(t, int32(1), deductionCalls.Load())
-	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-		Count(ctx)
+	successAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_SUCCESS")
 	require.NoError(t, err)
 	require.Equal(t, 1, successAudits)
 }
@@ -444,7 +451,9 @@ func TestPendingRefundQueryAndCallbackRaceFinalizesOnce(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "pending-query-callback-race")
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunding).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunding, order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	deductionCalls := 0
@@ -487,9 +496,7 @@ func TestPendingRefundQueryAndCallbackRaceFinalizesOnce(t *testing.T) {
 	require.Equal(t, "CONFLICT", infraerrors.Reason(<-queryDone))
 
 	require.Zero(t, deductionCalls)
-	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
-		Count(ctx)
+	successAudits, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_SUCCESS")
 	require.NoError(t, err)
 	require.Equal(t, 1, successAudits)
 }
@@ -498,7 +505,9 @@ func TestPendingRefundFailureReleaseCanRetryAfterRepositoryError(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "pending-failure-retry")
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusRefunding).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusRefunding, order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	var attempts atomic.Int32
@@ -528,7 +537,7 @@ func TestPendingRefundFailureReleaseCanRetryAfterRepositoryError(t *testing.T) {
 	result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
 	require.Nil(t, result)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundPending, reloaded.Status)
 
@@ -536,13 +545,13 @@ func TestPendingRefundFailureReleaseCanRetryAfterRepositoryError(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, result.Success)
 	require.Equal(t, int32(2), attempts.Load())
-	reloaded, err = client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
 }
 
 func TestRefundFinalizePlanPreservesSubscriptionDeductionType(t *testing.T) {
-	order := &dbent.PaymentOrder{
+	order := &PaymentOrder{
 		ID: 7, OrderType: payment.OrderTypeSubscription, RefundAmount: 30,
 	}
 	plan := (&PaymentService{}).refundFinalizePlan(order)
@@ -571,11 +580,12 @@ func TestPendingSubscriptionRefundKeepsDaysUntilFinalOutcome(t *testing.T) {
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 			order := createPendingRefundOrderForTest(t, ctx, client, "pending-subscription-"+strconv.Itoa(tc.wantExtensions))
-			order, err := client.PaymentOrder.UpdateOneID(order.ID).
-				SetOrderType(payment.OrderTypeSubscription).
-				SetSubscriptionDays(30).
-				SetStatus(OrderStatusRefunding).
-				Save(ctx)
+			_, err := client.ExecContext(ctx,
+				`UPDATE payment_orders SET order_type = $1, subscription_days = $2, status = $3 WHERE id = $4`,
+				payment.OrderTypeSubscription, 30, OrderStatusRefunding, order.ID,
+			)
+			require.NoError(t, err)
+			order, err = GetPaymentOrderByID(ctx, client, order.ID)
 			require.NoError(t, err)
 
 			subRepo := &refundSubscriptionRepo{sub: &UserSubscription{
@@ -617,7 +627,9 @@ func TestExecuteRefundNonForceRequiresFullAtomicDeduction(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "non-force-concurrent-spend")
-	order, err := client.PaymentOrder.UpdateOneID(order.ID).SetStatus(OrderStatusCompleted).Save(ctx)
+	_, err := client.ExecContext(ctx, `UPDATE payment_orders SET status = $1 WHERE id = $2`, OrderStatusCompleted, order.ID)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 
 	provider := &countingRefundProvider{response: &payment.RefundResponse{Status: payment.ProviderStatusPending}}
@@ -645,7 +657,7 @@ func TestExecuteRefundNonForceRequiresFullAtomicDeduction(t *testing.T) {
 	require.False(t, result.Success)
 	require.True(t, result.RequireForce)
 	require.Zero(t, provider.refundCalls.Load())
-	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusCompleted, reloaded.Status)
 }
@@ -844,11 +856,12 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 		ctx := context.Background()
 		client := newPaymentConfigServiceTestClient(t)
 		order := createPendingRefundOrderForTest(t, ctx, client, "sync-revoke-rollback")
-		order, err := client.PaymentOrder.UpdateOneID(order.ID).
-			SetOrderType(payment.OrderTypeSubscription).
-			SetStatus(OrderStatusCompleted).
-			SetRefundAmount(0).
-			Save(ctx)
+		_, err := client.ExecContext(ctx,
+			`UPDATE payment_orders SET order_type = $1, status = $2, refund_amount = $3 WHERE id = $4`,
+			payment.OrderTypeSubscription, OrderStatusCompleted, 0, order.ID,
+		)
+		require.NoError(t, err)
+		order, err = GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 
 		origExpiry := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
@@ -895,15 +908,16 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 		require.Nil(t, subRepo.sub.DeletedAt)
 		require.Equal(t, origExpiry, subRepo.sub.ExpiresAt, "restored subscription must retain exact original ExpiresAt")
 
-		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusCompleted, reloaded.Status)
 
-		rollbackFailedCount, err := client.PaymentAuditLog.Query().
-			Where(
-				paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-				paymentauditlog.ActionHasPrefix("REFUND_ROLLBACK_FAILED"),
-			).Count(ctx)
+		rollbackFailedCount, err := paymentQueryCount(
+			ctx, client,
+			`SELECT COUNT(*) FROM payment_audit_logs WHERE order_id = $1 AND action LIKE $2 ESCAPE '\'`,
+			strconv.FormatInt(order.ID, 10),
+			escapePaymentLikePattern("REFUND_ROLLBACK_FAILED")+"%",
+		)
 		require.NoError(t, err)
 		require.Zero(t, rollbackFailedCount)
 	})
@@ -912,11 +926,12 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 		ctx := context.Background()
 		client := newPaymentConfigServiceTestClient(t)
 		order := createPendingRefundOrderForTest(t, ctx, client, "async-revoke-failed")
-		order, err := client.PaymentOrder.UpdateOneID(order.ID).
-			SetOrderType(payment.OrderTypeSubscription).
-			SetStatus(OrderStatusCompleted).
-			SetRefundAmount(0).
-			Save(ctx)
+		_, err := client.ExecContext(ctx,
+			`UPDATE payment_orders SET order_type = $1, status = $2, refund_amount = $3 WHERE id = $4`,
+			payment.OrderTypeSubscription, OrderStatusCompleted, 0, order.ID,
+		)
+		require.NoError(t, err)
+		order, err = GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 
 		origExpiry := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
@@ -977,7 +992,7 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 		require.Nil(t, subRepo.sub.DeletedAt)
 		require.Equal(t, origExpiry, subRepo.sub.ExpiresAt)
 
-		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
 		require.Zero(t, reloaded.RefundAmount)
@@ -987,26 +1002,25 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 		ctx := context.Background()
 		client := newPaymentConfigServiceTestClient(t)
 		order := createPendingRefundOrderForTest(t, ctx, client, "already-restored-rollback")
-		order, err := client.PaymentOrder.UpdateOneID(order.ID).
-			SetOrderType(payment.OrderTypeSubscription).
-			SetStatus(OrderStatusRefundPending).
-			SetRefundAmount(100).
-			Save(ctx)
+		_, err := client.ExecContext(ctx,
+			`UPDATE payment_orders SET order_type = $1, status = $2, refund_amount = $3 WHERE id = $4`,
+			payment.OrderTypeSubscription, OrderStatusRefundPending, 100, order.ID,
+		)
+		require.NoError(t, err)
+		order, err = GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 
 		// Replace REFUND_PENDING audit with subscriptionRevoked=true while DB row
 		// already has DeletedAt=nil (simulating an earlier Restore commit followed
 		// by a post-commit cache invalidation error).
-		_, err = client.PaymentAuditLog.Delete().
-			Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10))).
-			Exec(ctx)
+		_, err = client.ExecContext(ctx, `DELETE FROM payment_audit_logs WHERE order_id = $1`, strconv.FormatInt(order.ID, 10))
 		require.NoError(t, err)
-		_, err = client.PaymentAuditLog.Create().
-			SetOrderID(strconv.FormatInt(order.ID, 10)).
-			SetAction("REFUND_PENDING").
-			SetOperator("admin").
-			SetDetail(`{"refundID":"rf-already-restored","deductionState":"retained","subDaysDeducted":30,"subscriptionID":703,"subscriptionRevoked":true}`).
-			Save(ctx)
+		_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+			OrderID:  strconv.FormatInt(order.ID, 10),
+			Action:   "REFUND_PENDING",
+			Operator: "admin",
+			Detail:   `{"refundID":"rf-already-restored","deductionState":"retained","subDaysDeducted":30,"subscriptionID":703,"subscriptionRevoked":true}`,
+		})
 		require.NoError(t, err)
 
 		origExpiry := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
@@ -1052,7 +1066,7 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 		require.NotNil(t, res)
 		require.False(t, res.Success)
 
-		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
 		require.Zero(t, subRepo.extendCalls)
@@ -1060,47 +1074,41 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 }
 
 func TestQueryAndFinalizeRefundUsesGatewayCurrencyAmountAndValidatesSnapshot(t *testing.T) {
-	setupWxpayPendingOrder := func(t *testing.T, suffix string) (*dbent.Client, *dbent.PaymentOrder) {
+	setupWxpayPendingOrder := func(t *testing.T, suffix string) (*dbent.Client, *PaymentOrder) {
 		t.Helper()
 		ctx := context.Background()
 		client := newPaymentConfigServiceTestClient(t)
 		order := createPendingRefundOrderForTest(t, ctx, client, suffix)
 		instID, err := strconv.ParseInt(psStringValue(order.ProviderInstanceID), 10, 64)
 		require.NoError(t, err)
-		_, err = client.PaymentProviderInstance.UpdateOneID(instID).
-			SetProviderKey(payment.TypeWxpay).
-			SetSupportedTypes(payment.TypeWxpay).
-			Save(ctx)
+		_, err = client.ExecContext(ctx,
+			`UPDATE payment_provider_instances SET provider_key = $1, supported_types = $2 WHERE id = $3`,
+			payment.TypeWxpay, payment.TypeWxpay, instID,
+		)
 		require.NoError(t, err)
-		snap := map[string]any{
-			"provider_key":         payment.TypeWxpay,
-			"provider_instance_id": psStringValue(order.ProviderInstanceID),
-			"currency":             "CNY",
-			"merchant_app_id":      "wx-app-1",
-			"merchant_id":          "mch-1",
-		}
+		snapJSON := fmt.Sprintf(
+			`{"provider_key":%q,"provider_instance_id":%q,"currency":"CNY","merchant_app_id":"wx-app-1","merchant_id":"mch-1"}`,
+			payment.TypeWxpay, psStringValue(order.ProviderInstanceID),
+		)
 
 		// Balance amount is $10, gateway paid CNY is 71.50, RefundAmount stores balance unit $10.
-		order, err = client.PaymentOrder.UpdateOneID(order.ID).
-			SetPaymentType(payment.TypeWxpay).
-			SetAmount(10.0).
-			SetPayAmount(71.50).
-			SetRefundAmount(10.0).
-			SetProviderSnapshot(snap).
-			Save(ctx)
+		_, err = client.ExecContext(ctx,
+			`UPDATE payment_orders SET payment_type = $1, amount = $2, pay_amount = $3, refund_amount = $4, provider_snapshot = $5 WHERE id = $6`,
+			payment.TypeWxpay, 10.0, 71.50, 10.0, snapJSON, order.ID,
+		)
+		require.NoError(t, err)
+		order, err = GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 
 		// Replace REFUND_PENDING audit with empty RefundID (so WxPay derives out_refund_no from Amount).
-		_, err = client.PaymentAuditLog.Delete().
-			Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10))).
-			Exec(ctx)
+		_, err = client.ExecContext(ctx, `DELETE FROM payment_audit_logs WHERE order_id = $1`, strconv.FormatInt(order.ID, 10))
 		require.NoError(t, err)
-		_, err = client.PaymentAuditLog.Create().
-			SetOrderID(strconv.FormatInt(order.ID, 10)).
-			SetAction("REFUND_PENDING").
-			SetOperator("admin").
-			SetDetail(`{"refundID":"","deductionState":"retained","balanceDeducted":10,"refundAmount":10}`).
-			Save(ctx)
+		_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+			OrderID:  strconv.FormatInt(order.ID, 10),
+			Action:   "REFUND_PENDING",
+			Operator: "admin",
+			Detail:   `{"refundID":"","deductionState":"retained","balanceDeducted":10,"refundAmount":10}`,
+		})
 		require.NoError(t, err)
 		return client, order
 	}
@@ -1154,11 +1162,7 @@ func TestQueryAndFinalizeRefundUsesGatewayCurrencyAmountAndValidatesSnapshot(t *
 		require.ErrorContains(t, err, "mchid mismatch")
 		require.Zero(t, prov.queryCalls, "QueryRefund must not be called when snapshot metadata mismatches")
 
-		mismatchAuditCount, err := client.PaymentAuditLog.Query().
-			Where(
-				paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-				paymentauditlog.ActionEQ("REFUND_PROVIDER_METADATA_MISMATCH"),
-			).Count(ctx)
+		mismatchAuditCount, err := testCountPaymentAuditLogsByOrder(ctx, client, order.ID, "REFUND_PROVIDER_METADATA_MISMATCH")
 		require.NoError(t, err)
 		require.Equal(t, 1, mismatchAuditCount)
 	})

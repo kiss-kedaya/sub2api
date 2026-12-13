@@ -13,7 +13,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
@@ -126,7 +125,7 @@ type OrderListParams struct {
 
 type RefundPlan struct {
 	OrderID                  int64
-	Order                    *dbent.PaymentOrder
+	Order                    *PaymentOrder
 	RefundAmount             float64
 	PriorRefundedAmount      float64
 	RefundEventID            string
@@ -349,9 +348,10 @@ func (s *PaymentService) loadProviders(ctx context.Context) {
 	if s.configService != nil {
 		s.configService.ensureProviderConfigsMigrated(ctx)
 	}
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(paymentproviderinstance.EnabledEQ(true)).
-		All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE enabled = TRUE`,
+	)
 	if err != nil {
 		slog.Error("[PaymentService] failed to query provider instances", "error", err)
 		return

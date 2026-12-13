@@ -13,9 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
 
@@ -69,31 +67,29 @@ func (s *PaymentService) activeRefundRollbackMarkerWithClient(ctx context.Contex
 	if client == nil || orderID <= 0 {
 		return refundRollbackMarker{}, false, nil
 	}
-	entries, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.Or(
-				paymentauditlog.ActionEQ("REFUND_ROLLBACK_FAILED"),
-				paymentauditlog.ActionHasPrefix("REFUND_ROLLBACK_FAILED_"),
-				paymentauditlog.ActionEQ("REFUND_SUCCESS"),
-				paymentauditlog.ActionHasPrefix("REFUND_SUCCESS_"),
-				paymentauditlog.ActionEQ("REFUND_PENDING"),
-				paymentauditlog.ActionHasPrefix("REFUND_PENDING_"),
-				paymentauditlog.ActionEQ("REFUND_GATEWAY_FAILED"),
-				paymentauditlog.ActionHasPrefix("REFUND_GATEWAY_FAILED_"),
-				paymentauditlog.ActionEQ("REFUND_FAILED"),
-				paymentauditlog.ActionHasPrefix("REFUND_FAILED_"),
-			),
-		).
-		Order(paymentauditlog.ByID(sql.OrderDesc())).
-		All(ctx)
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(
+		2,
+		"REFUND_ROLLBACK_FAILED",
+		"REFUND_SUCCESS",
+		"REFUND_PENDING",
+		"REFUND_GATEWAY_FAILED",
+		"REFUND_FAILED",
+	)
+	args := make([]any, 0, 1+len(actionArgs))
+	args = append(args, strconv.FormatInt(orderID, 10))
+	args = append(args, actionArgs...)
+	entries, err := queryPaymentAuditLogRows(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND `+actionWhere+` ORDER BY id DESC`,
+		args...,
+	)
 	if err != nil {
 		return refundRollbackMarker{}, false, err
 	}
 	consumedMarkers := make(map[string]struct{})
 	settledAttempts := make(map[string]struct{})
 	var maxSettledOrPendingID int64
-	var latestMarkerEntry *dbent.PaymentAuditLog
+	var latestMarkerEntry *PaymentAuditLog
 	for _, entry := range entries {
 		if isRefundActionFamily(entry.Action, "REFUND_ROLLBACK_FAILED") {
 			if latestMarkerEntry == nil {
@@ -288,12 +284,12 @@ func (s *PaymentService) restoreRefundBalanceWithAudit(ctx context.Context, p *R
 		committed = true
 		return replayResult, nil
 	}
-	if _, err := tx.PaymentAuditLog.Create().
-		SetOrderID(orderID).
-		SetAction(action).
-		SetDetail(string(detail)).
-		SetOperator("system").
-		Save(txCtx); err != nil {
+	if _, err := CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+		OrderID:  orderID,
+		Action:   action,
+		Detail:   string(detail),
+		Operator: "system",
+	}); err != nil {
 		rollbackErr := tx.Rollback()
 		committed = true
 		if applied, checkErr := s.refundBalanceRollbackRecorded(ctx, orderID, action, string(detail)); checkErr == nil && applied {
@@ -323,10 +319,13 @@ func clientFromContext(ctx context.Context, defaultClient *dbent.Client) *dbent.
 }
 
 func (s *PaymentService) refundBalanceRollbackRecorded(ctx context.Context, orderID, action, expectedDetail string) (bool, error) {
-	entry, err := clientFromContext(ctx, s.entClient).PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(orderID), paymentauditlog.ActionEQ(action)).
-		Only(ctx)
-	if dbent.IsNotFound(err) {
+	entry, err := querySinglePaymentAuditLog(
+		ctx,
+		clientFromContext(ctx, s.entClient),
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND action = $2 LIMIT 1`,
+		orderID, action,
+	)
+	if IsPaymentSQLNotFound(err) {
 		return false, nil
 	}
 	if err != nil {
@@ -354,15 +353,21 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 			}
 		}
 	}
-	_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(rs).Save(ctx)
+	_, _ = s.entClient.ExecContext(
+		ctx,
+		`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`,
+		rs, time.Now().UTC(), p.OrderID,
+	)
 }
 
 func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p *RefundPlan) {
+	now := time.Now().UTC()
 	if priorRefunded := refundPlanPriorRefunded(p); priorRefunded > 0 {
-		_, _ = s.entClient.PaymentOrder.UpdateOneID(p.OrderID).
-			SetStatus(OrderStatusPartiallyRefunded).
-			SetRefundAmount(priorRefunded).
-			Save(ctx)
+		_, _ = s.entClient.ExecContext(
+			ctx,
+			`UPDATE payment_orders SET status = $1, refund_amount = $2, updated_at = $3 WHERE id = $4`,
+			OrderStatusPartiallyRefunded, priorRefunded, now, p.OrderID,
+		)
 		return
 	}
 	rs := OrderStatusCompleted
@@ -373,9 +378,17 @@ func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p 
 		// gateway rollback; keep FAILED with its original failed_reason intact.
 		rs = OrderStatusFailed
 	}
-	upd := s.entClient.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(rs)
 	if p.Order != nil && p.Order.Status == OrderStatusRefundFailed {
-		upd = upd.SetRefundAmount(0)
+		_, _ = s.entClient.ExecContext(
+			ctx,
+			`UPDATE payment_orders SET status = $1, refund_amount = 0, updated_at = $2 WHERE id = $3`,
+			rs, now, p.OrderID,
+		)
+		return
 	}
-	_, _ = upd.Save(ctx)
+	_, _ = s.entClient.ExecContext(
+		ctx,
+		`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`,
+		rs, now, p.OrderID,
+	)
 }

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,7 +15,7 @@ func TestComputeBasicStatsGroupsAmountsByCurrency(t *testing.T) {
 	todayStart := time.Date(2026, time.July, 25, 0, 0, 0, 0, time.UTC)
 	yesterday := todayStart.Add(-time.Hour)
 	today := todayStart.Add(time.Hour)
-	orders := []*dbent.PaymentOrder{
+	orders := []*PaymentOrder{
 		paymentStatsTestOrder(1, "alice@example.com", "CNY", 10, &today),
 		paymentStatsTestOrder(2, "bob@example.com", "USD", 10, &today),
 		paymentStatsTestOrder(1, "alice@example.com", "CNY", 5, &yesterday),
@@ -37,7 +36,7 @@ func TestPaymentDashboardBreakdownsGroupAmountsAndRankingsByCurrency(t *testing.
 
 	firstDay := time.Date(2026, time.July, 24, 12, 0, 0, 0, time.UTC)
 	secondDay := firstDay.AddDate(0, 0, 1)
-	orders := []*dbent.PaymentOrder{
+	orders := []*PaymentOrder{
 		paymentStatsTestOrder(1, "alice@example.com", "CNY", 5.555, &firstDay),
 		paymentStatsTestOrder(2, "bob@example.com", "CNY", 10, &firstDay),
 		paymentStatsTestOrder(1, "alice@example.com", "USD", 20, &secondDay),
@@ -73,8 +72,8 @@ func TestPaymentDashboardBreakdownsGroupAmountsAndRankingsByCurrency(t *testing.
 	}, users)
 }
 
-func paymentStatsTestOrder(userID int64, email, currency string, amount float64, paidAt *time.Time) *dbent.PaymentOrder {
-	return &dbent.PaymentOrder{
+func paymentStatsTestOrder(userID int64, email, currency string, amount float64, paidAt *time.Time) *PaymentOrder {
+	return &PaymentOrder{
 		UserID:           userID,
 		UserEmail:        email,
 		PayAmount:        amount,

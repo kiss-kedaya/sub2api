@@ -9,9 +9,6 @@ import (
 	"strconv"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
@@ -96,20 +93,21 @@ func (s *PaymentService) RecoverStuckFulfillments(ctx context.Context, threshold
 	sweepCtx, cancel := detachPaymentMoneyContext(ctx, paymentFulfillmentRecoveryPassTimeout)
 	defer cancel()
 
-	staleBefore := time.Now().Add(-threshold)
-	orders, err := s.entClient.PaymentOrder.Query().
-		Where(
-			paymentorder.PaidAtNotNil(),
-			paymentorder.StatusIn(OrderStatusPaid, OrderStatusRecharging, OrderStatusFailed),
-			paymentorder.UpdatedAtLTE(staleBefore),
-			paymentorder.Or(
-				paymentorder.FailedReasonIsNil(),
-				paymentorder.Not(paymentorder.FailedReasonContains(paymentOrderSubsiteDriftSubscriptionPrefix)),
-			),
-		).
-		Order(dbent.Asc(paymentorder.FieldUpdatedAt)).
-		Limit(paymentFulfillmentRecoveryBatchLimit).
-		All(sweepCtx)
+	staleBefore := time.Now().Add(-threshold).UTC()
+	driftPattern := "%" + escapePaymentLikePattern(paymentOrderSubsiteDriftSubscriptionPrefix) + "%"
+	orders, err := queryPaymentOrderRows(
+		sweepCtx, s.entClient,
+		`SELECT `+paymentOrderColumns+`
+		 FROM payment_orders
+		 WHERE paid_at IS NOT NULL
+		   AND status IN ($1, $2, $3)
+		   AND updated_at <= $4
+		   AND (failed_reason IS NULL OR failed_reason NOT LIKE $5 ESCAPE '\')
+		 ORDER BY updated_at ASC
+		 LIMIT $6`,
+		OrderStatusPaid, OrderStatusRecharging, OrderStatusFailed,
+		staleBefore, driftPattern, paymentFulfillmentRecoveryBatchLimit,
+	)
 	if err != nil {
 		return stats, fmt.Errorf("query stuck fulfillment orders: %w", err)
 	}
@@ -166,7 +164,7 @@ func (s *PaymentService) RecoverStuckFulfillments(ctx context.Context, threshold
 			continue
 		}
 
-		recoveredOrder, reloadErr := s.entClient.PaymentOrder.Get(sweepCtx, o.ID)
+		recoveredOrder, reloadErr := GetPaymentOrderByID(sweepCtx, s.entClient, o.ID)
 		if reloadErr != nil {
 			stats.Failed++
 			slog.Error("[PaymentRecovery] reload recovered order failed", "orderID", o.ID, "error", reloadErr)
@@ -219,14 +217,13 @@ func (s *PaymentService) RecoverStuckFulfillments(ctx context.Context, threshold
 // paymentFulfillmentRecoveryAttempts returns the persisted number of failed
 // automatic recovery attempts for an order.
 func (s *PaymentService) paymentFulfillmentRecoveryAttempts(ctx context.Context, orderID int64) (int, error) {
-	row, err := s.entClient.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.ActionEQ(paymentFulfillmentRecoveryFailureAuditAction),
-		).
-		Only(ctx)
+	row, err := querySinglePaymentAuditLog(
+		ctx, s.entClient,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND action = $2 LIMIT 1`,
+		strconv.FormatInt(orderID, 10), paymentFulfillmentRecoveryFailureAuditAction,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return 0, nil
 		}
 		return 0, err
@@ -249,14 +246,12 @@ func (s *PaymentService) recordPaymentFulfillmentRecoveryFailure(ctx context.Con
 		"attempt": attempt,
 		"error":   psErrMsg(cause),
 	})
-	updated, err := s.entClient.PaymentAuditLog.Update().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.ActionEQ(paymentFulfillmentRecoveryFailureAuditAction),
-		).
-		SetDetail(string(detail)).
-		SetOperator("system").
-		Save(ctx)
+	orderIDStr := strconv.FormatInt(orderID, 10)
+	updated, err := paymentExecRowsAffected(
+		ctx, s.entClient,
+		`UPDATE payment_audit_logs SET detail = $1, operator = $2 WHERE order_id = $3 AND action = $4`,
+		string(detail), "system", orderIDStr, paymentFulfillmentRecoveryFailureAuditAction,
+	)
 	if err != nil {
 		slog.Error("[PaymentRecovery] update recovery attempt audit failed", "orderID", orderID, "error", err)
 		return
@@ -264,13 +259,13 @@ func (s *PaymentService) recordPaymentFulfillmentRecoveryFailure(ctx context.Con
 	if updated > 0 {
 		return
 	}
-	_, err = s.entClient.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(orderID, 10)).
-		SetAction(paymentFulfillmentRecoveryFailureAuditAction).
-		SetDetail(string(detail)).
-		SetOperator("system").
-		Save(ctx)
-	if err != nil && !dbent.IsConstraintError(err) {
+	_, err = CreatePaymentAuditLog(ctx, s.entClient, &PaymentAuditLog{
+		OrderID:  orderIDStr,
+		Action:   paymentFulfillmentRecoveryFailureAuditAction,
+		Detail:   string(detail),
+		Operator: "system",
+	})
+	if err != nil && !IsPaymentSQLConstraintError(err) {
 		slog.Error("[PaymentRecovery] create recovery attempt audit failed", "orderID", orderID, "error", err)
 	}
 }

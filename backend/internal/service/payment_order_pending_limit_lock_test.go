@@ -121,7 +121,7 @@ func TestCreateOrderInTx_EnforcesPendingLimitInRealTransaction(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, infraerrors.Code(err))
 	require.Equal(t, "TOO_MANY_PENDING", infraerrors.Reason(err))
 
-	pending, err := client.PaymentOrder.Query().Count(ctx)
+	pending, err := testCountAllPaymentOrders(ctx, client)
 	require.NoError(t, err)
 	require.Equal(t, 2, pending, "the rejected order must not be inserted")
 }

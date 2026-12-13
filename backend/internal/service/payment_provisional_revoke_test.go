@@ -45,6 +45,7 @@ func newProvisionalRevokeEnv(t *testing.T, balance, credited float64) *provision
 	require.NoError(t, err)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, db))))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, EnsurePaymentSQLiteTables(t.Context(), db))
 	_, err = db.Exec(`CREATE TABLE deposit_transactions (
 		id INTEGER PRIMARY KEY,
 		chain TEXT NOT NULL, tx_hash TEXT NOT NULL, log_index INTEGER NOT NULL,
@@ -78,25 +79,26 @@ func newProvisionalRevokeEnv(t *testing.T, balance, credited float64) *provision
 		SetBalance(balance).
 		Save(t.Context())
 	require.NoError(t, err)
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName("fixture").
-		SetAmount(credited).
-		SetPayAmount(credited).
-		SetFeeRate(0).
-		SetRechargeCode("crypto-fixture").
-		SetOutTradeNo("crypto-fixture-out").
-		SetPaymentType("crypto").
-		SetPaymentTradeNo("0xfixture").
-		SetOrderType("balance").
-		SetProviderKey("crypto").
-		SetStatus("COMPLETED").
-		SetPaidAt(time.Now()).
-		SetExpiresAt(time.Now()).
-		SetClientIP("crypto").
-		SetSrcHost("crypto").
-		Save(t.Context())
+	now := time.Now().UTC()
+	order, err := CreatePaymentOrder(t.Context(), client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       "fixture",
+		Amount:         credited,
+		PayAmount:      credited,
+		FeeRate:        0,
+		RechargeCode:   "crypto-fixture",
+		OutTradeNo:     "crypto-fixture-out",
+		PaymentType:    "crypto",
+		PaymentTradeNo: "0xfixture",
+		OrderType:      "balance",
+		ProviderKey:    testPtr("crypto"),
+		Status:         "COMPLETED",
+		PaidAt:         &now,
+		ExpiresAt:      now,
+		ClientIP:       "crypto",
+		SrcHost:        "crypto",
+	})
 	require.NoError(t, err)
 
 	env := &provisionalRevokeEnv{

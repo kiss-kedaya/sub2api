@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -11,9 +12,6 @@ import (
 	"strings"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -33,8 +31,11 @@ func (s *PaymentConfigService) validateProviderConfig(providerKey string, config
 
 // --- Provider Instance CRUD ---
 
-func (s *PaymentConfigService) ListProviderInstances(ctx context.Context) ([]*dbent.PaymentProviderInstance, error) {
-	return s.entClient.PaymentProviderInstance.Query().Order(paymentproviderinstance.BySortOrder()).All(ctx)
+func (s *PaymentConfigService) ListProviderInstances(ctx context.Context) ([]*PaymentProviderInstance, error) {
+	return queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances ORDER BY sort_order ASC`,
+	)
 }
 
 // ProviderInstanceResponse is the API response for a provider instance.
@@ -59,8 +60,7 @@ func (s *PaymentConfigService) ListProviderInstancesWithConfig(ctx context.Conte
 	// Admin reads double as the lazy upgrade point: a legacy plaintext row is
 	// re-encrypted before it is projected back into the UI.
 	s.ensureProviderConfigsMigrated(ctx)
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Order(paymentproviderinstance.BySortOrder()).All(ctx)
+	instances, err := s.ListProviderInstances(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +77,7 @@ func (s *PaymentConfigService) ListProviderInstancesWithConfig(ctx context.Conte
 
 // ProviderInstanceResponse projects an entity into the safe admin DTO. It is
 // also used by create/update handlers so encrypted provider config never leaks.
-func (s *PaymentConfigService) ProviderInstanceResponse(_ context.Context, inst *dbent.PaymentProviderInstance) (ProviderInstanceResponse, error) {
+func (s *PaymentConfigService) ProviderInstanceResponse(_ context.Context, inst *PaymentProviderInstance) (ProviderInstanceResponse, error) {
 	if inst == nil {
 		return ProviderInstanceResponse{}, fmt.Errorf("provider instance is nil")
 	}
@@ -231,19 +231,29 @@ func providerConfigFieldValue(config map[string]string, fieldName string) string
 }
 
 func (s *PaymentConfigService) countPendingOrders(ctx context.Context, providerInstanceID int64) (int, error) {
-	return s.entClient.PaymentOrder.Query().
-		Where(
-			paymentorder.ProviderInstanceIDEQ(strconv.FormatInt(providerInstanceID, 10)),
-			paymentorder.StatusIn(pendingOrderStatuses...),
-		).Count(ctx)
+	args := make([]any, 0, 1+len(pendingOrderStatuses))
+	args = append(args, strconv.FormatInt(providerInstanceID, 10))
+	for _, st := range pendingOrderStatuses {
+		args = append(args, st)
+	}
+	query := fmt.Sprintf(
+		`SELECT COUNT(*) FROM payment_orders WHERE provider_instance_id = $1 AND status IN (%s)`,
+		paymentSQLPlaceholders(2, len(pendingOrderStatuses)),
+	)
+	return paymentQueryCount(ctx, s.entClient, query, args...)
 }
 
 func (s *PaymentConfigService) countPendingOrdersByPlan(ctx context.Context, planID int64) (int, error) {
-	return s.entClient.PaymentOrder.Query().
-		Where(
-			paymentorder.PlanIDEQ(planID),
-			paymentorder.StatusIn(pendingOrderStatuses...),
-		).Count(ctx)
+	args := make([]any, 0, 1+len(pendingOrderStatuses))
+	args = append(args, planID)
+	for _, st := range pendingOrderStatuses {
+		args = append(args, st)
+	}
+	query := fmt.Sprintf(
+		`SELECT COUNT(*) FROM payment_orders WHERE plan_id = $1 AND status IN (%s)`,
+		paymentSQLPlaceholders(2, len(pendingOrderStatuses)),
+	)
+	return paymentQueryCount(ctx, s.entClient, query, args...)
 }
 
 var validProviderKeys = map[string]bool{
@@ -251,7 +261,7 @@ var validProviderKeys = map[string]bool{
 	payment.TypeEpusdt: true, payment.TypeCrypto: true,
 }
 
-func (s *PaymentConfigService) CreateProviderInstance(ctx context.Context, req CreateProviderInstanceRequest) (*dbent.PaymentProviderInstance, error) {
+func (s *PaymentConfigService) CreateProviderInstance(ctx context.Context, req CreateProviderInstanceRequest) (*PaymentProviderInstance, error) {
 	typesStr := joinTypes(req.SupportedTypes)
 	if err := validateProviderRequest(req.ProviderKey, req.Name, typesStr); err != nil {
 		return nil, err
@@ -280,18 +290,25 @@ func (s *PaymentConfigService) CreateProviderInstance(ctx context.Context, req C
 		return nil, err
 	}
 	allowUserRefund := req.AllowUserRefund && req.RefundEnabled
-	create := s.entClient.PaymentProviderInstance.Create().
-		SetProviderKey(req.ProviderKey).SetName(req.Name).SetConfig(enc).
-		SetSupportedTypes(typesStr).SetEnabled(req.Enabled).SetPaymentMode(req.PaymentMode).
-		SetSortOrder(req.SortOrder).SetLimits(req.Limits).SetRefundEnabled(req.RefundEnabled).
-		SetAllowUserRefund(allowUserRefund)
+	inst := &PaymentProviderInstance{
+		ProviderKey:     req.ProviderKey,
+		Name:            req.Name,
+		Config:          enc,
+		SupportedTypes:  typesStr,
+		Enabled:         req.Enabled,
+		PaymentMode:     req.PaymentMode,
+		SortOrder:       req.SortOrder,
+		Limits:          req.Limits,
+		RefundEnabled:   req.RefundEnabled,
+		AllowUserRefund: allowUserRefund,
+	}
 	if req.RechargeFeeRate.Present {
-		create.SetNillableRechargeFeeRate(req.RechargeFeeRate.Value)
+		inst.RechargeFeeRate = req.RechargeFeeRate.Value
 	}
 	if req.BalanceRechargeMultiplier.Present {
-		create.SetNillableBalanceRechargeMultiplier(req.BalanceRechargeMultiplier.Value)
+		inst.BalanceRechargeMultiplier = req.BalanceRechargeMultiplier.Value
 	}
-	return create.Save(ctx)
+	return CreatePaymentProviderInstance(ctx, s.entClient, inst)
 }
 
 func validateProviderRequest(providerKey, name, supportedTypes string) error {
@@ -370,8 +387,8 @@ func easyPayCustomMethodTypeConflictsWithBuiltin(methodType string) bool {
 // UpdateProviderInstance updates a provider instance by ID (patch semantics).
 // NOTE: This function exceeds 30 lines due to per-field nil-check patch update
 // boilerplate and pending-order safety checks.
-func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id int64, req UpdateProviderInstanceRequest) (*dbent.PaymentProviderInstance, error) {
-	current, err := s.entClient.PaymentProviderInstance.Get(ctx, id)
+func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id int64, req UpdateProviderInstanceRequest) (*PaymentProviderInstance, error) {
+	current, err := GetPaymentProviderInstanceByID(ctx, s.entClient, id)
 	if err != nil {
 		return nil, fmt.Errorf("load provider instance: %w", err)
 	}
@@ -453,16 +470,21 @@ func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id in
 			return nil, err
 		}
 	}
-	u := s.entClient.PaymentProviderInstance.UpdateOneID(id)
+	setClauses := make([]string, 0, 12)
+	args := make([]any, 0, 13)
+	addField := func(column string, value any) {
+		args = append(args, value)
+		setClauses = append(setClauses, fmt.Sprintf("%s = $%d", column, len(args)))
+	}
 	if req.Name != nil {
-		u.SetName(*req.Name)
+		addField("name", *req.Name)
 	}
 	if mergedConfig != nil {
 		enc, err := s.encryptConfig(mergedConfig)
 		if err != nil {
 			return nil, err
 		}
-		u.SetConfig(enc)
+		addField("config", enc)
 	}
 	if req.SupportedTypes != nil {
 		// Check pending orders before removing payment types
@@ -492,22 +514,24 @@ func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id in
 				}
 			}
 		}
-		u.SetSupportedTypes(joinTypes(req.SupportedTypes))
+		addField("supported_types", joinTypes(req.SupportedTypes))
 	}
 	if req.Enabled != nil {
-		u.SetEnabled(*req.Enabled)
+		addField("enabled", *req.Enabled)
 	}
 	if req.SortOrder != nil {
-		u.SetSortOrder(*req.SortOrder)
+		addField("sort_order", *req.SortOrder)
 	}
 	if req.Limits != nil {
-		u.SetLimits(*req.Limits)
+		addField("limits", *req.Limits)
 	}
+	var allowUserRefundUpdate *bool
 	if req.RefundEnabled != nil {
-		u.SetRefundEnabled(*req.RefundEnabled)
+		addField("refund_enabled", *req.RefundEnabled)
 		// Cascade: turning off refund_enabled also disables allow_user_refund
 		if !*req.RefundEnabled {
-			u.SetAllowUserRefund(false)
+			v := false
+			allowUserRefundUpdate = &v
 		}
 	}
 	if req.AllowUserRefund != nil {
@@ -520,23 +544,28 @@ func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id in
 				refundEnabled = current.RefundEnabled
 			}
 			if refundEnabled {
-				u.SetAllowUserRefund(true)
+				v := true
+				allowUserRefundUpdate = &v
 			}
 		} else {
-			u.SetAllowUserRefund(false)
+			v := false
+			allowUserRefundUpdate = &v
 		}
 	}
+	if allowUserRefundUpdate != nil {
+		addField("allow_user_refund", *allowUserRefundUpdate)
+	}
 	if req.PaymentMode != nil {
-		u.SetPaymentMode(*req.PaymentMode)
+		addField("payment_mode", *req.PaymentMode)
 	}
 	if req.RechargeFeeRate.Present {
 		if err := validateOptionalRechargeFeeRate(req.RechargeFeeRate.Value); err != nil {
 			return nil, err
 		}
 		if req.RechargeFeeRate.Value == nil {
-			u.ClearRechargeFeeRate()
+			setClauses = append(setClauses, "recharge_fee_rate = NULL")
 		} else {
-			u.SetRechargeFeeRate(*req.RechargeFeeRate.Value)
+			addField("recharge_fee_rate", *req.RechargeFeeRate.Value)
 		}
 	}
 	if req.BalanceRechargeMultiplier.Present {
@@ -544,27 +573,46 @@ func (s *PaymentConfigService) UpdateProviderInstance(ctx context.Context, id in
 			return nil, err
 		}
 		if req.BalanceRechargeMultiplier.Value == nil {
-			u.ClearBalanceRechargeMultiplier()
+			setClauses = append(setClauses, "balance_recharge_multiplier = NULL")
 		} else {
-			u.SetBalanceRechargeMultiplier(*req.BalanceRechargeMultiplier.Value)
+			addField("balance_recharge_multiplier", *req.BalanceRechargeMultiplier.Value)
 		}
 	}
-	return u.Save(ctx)
+	addField("updated_at", time.Now().UTC())
+	args = append(args, id)
+	query := fmt.Sprintf(
+		`UPDATE payment_provider_instances SET %s WHERE id = $%d RETURNING %s`,
+		strings.Join(setClauses, ", "),
+		len(args),
+		paymentProviderInstanceColumns,
+	)
+	return querySinglePaymentProviderInstance(ctx, s.entClient, query, args...)
 }
 
 // GetUserRefundEligibleInstanceIDs returns provider instance IDs that allow user refund.
-func (s *PaymentConfigService) GetUserRefundEligibleInstanceIDs(ctx context.Context) ([]string, error) {
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(
-			paymentproviderinstance.RefundEnabledEQ(true),
-			paymentproviderinstance.AllowUserRefundEQ(true),
-		).Select(paymentproviderinstance.FieldID).All(ctx)
+func (s *PaymentConfigService) GetUserRefundEligibleInstanceIDs(ctx context.Context) (ids []string, err error) {
+	rows, err := s.entClient.QueryContext(
+		ctx,
+		`SELECT id FROM payment_provider_instances WHERE refund_enabled = TRUE AND allow_user_refund = TRUE`,
+	)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(instances))
-	for _, inst := range instances {
-		ids = append(ids, strconv.FormatInt(int64(inst.ID), 10))
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	ids = make([]string, 0)
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, scanErr
+		}
+		ids = append(ids, strconv.FormatInt(id, 10))
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
 	}
 	return ids, nil
 }
@@ -666,7 +714,7 @@ func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newCon
 	if err := validateNoDuplicateProviderConfigKeys(newConfig); err != nil {
 		return nil, err
 	}
-	inst, err := s.entClient.PaymentProviderInstance.Get(ctx, id)
+	inst, err := GetPaymentProviderInstanceByID(ctx, s.entClient, id)
 	if err != nil {
 		return nil, fmt.Errorf("load existing provider: %w", err)
 	}
@@ -770,7 +818,10 @@ func (s *PaymentConfigService) MigrateLegacyProviderConfigs(ctx context.Context)
 	if s == nil || s.entClient == nil || len(s.encryptionKey) != payment.AES256KeySize {
 		return
 	}
-	instances, err := s.entClient.PaymentProviderInstance.Query().All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances`,
+	)
 	if err != nil {
 		slog.Warn("[PaymentConfigService] legacy config migration query failed", "error", err)
 		return
@@ -789,7 +840,11 @@ func (s *PaymentConfigService) MigrateLegacyProviderConfigs(ctx context.Context)
 			slog.Warn("[PaymentConfigService] legacy config migration encrypt failed", "instance_id", inst.ID, "error", err)
 			continue
 		}
-		if _, err := s.entClient.PaymentProviderInstance.UpdateOneID(inst.ID).SetConfig(encrypted).Save(ctx); err != nil {
+		if _, err := s.entClient.ExecContext(
+			ctx,
+			`UPDATE payment_provider_instances SET config = $1, updated_at = $2 WHERE id = $3`,
+			encrypted, time.Now().UTC(), inst.ID,
+		); err != nil {
 			slog.Warn("[PaymentConfigService] legacy config migration update failed", "instance_id", inst.ID, "error", err)
 			continue
 		}
@@ -809,7 +864,14 @@ func (s *PaymentConfigService) DeleteProviderInstance(ctx context.Context, id in
 		return infraerrors.Conflict("PENDING_ORDERS",
 			fmt.Sprintf("this instance has %d in-progress orders and cannot be deleted — wait for orders to complete or disable the instance first", count))
 	}
-	return s.entClient.PaymentProviderInstance.DeleteOneID(id).Exec(ctx)
+	affected, err := paymentExecRowsAffected(ctx, s.entClient, `DELETE FROM payment_provider_instances WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return infraerrors.NotFound("PROVIDER_INSTANCE_NOT_FOUND", "payment provider instance not found")
+	}
+	return nil
 }
 
 // encryptConfig serialises a provider config for storage using AES-256-GCM

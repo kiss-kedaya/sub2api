@@ -264,14 +264,14 @@ func TestPaymentRefund_AuthCacheInvalidationAndRollbackAdjustBalance(t *testing.
 	_, err := client.User.UpdateOneID(user.ID).SetTotalRecharged(100).Save(ctx)
 	require.NoError(t, err)
 
-	inst, err := client.PaymentProviderInstance.Create().
-		SetProviderKey("stripe").
-		SetName("stripe-wave1a").
-		SetConfig(`{}`).
-		SetSupportedTypes("stripe").
-		SetEnabled(true).
-		SetRefundEnabled(true).
-		Save(ctx)
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    "stripe",
+		Name:           "stripe-wave1a",
+		Config:         `{}`,
+		SupportedTypes: "stripe",
+		Enabled:        true,
+		RefundEnabled:  true,
+	})
 	require.NoError(t, err)
 
 	authSpy := &wave1AAuthCacheSpy{}
@@ -290,7 +290,7 @@ func TestPaymentRefund_AuthCacheInvalidationAndRollbackAdjustBalance(t *testing.
 	// 1. RollbackRefund calls AdjustBalance (NOT UpdateBalance) and invalidates AuthCache.
 	rbPlan := &RefundPlan{
 		OrderID:         901,
-		Order:           &dbent.PaymentOrder{ID: 901, UserID: user.ID, UpdatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		Order:           &PaymentOrder{ID: 901, UserID: user.ID, UpdatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
 		RefundAmount:    15,
 		GatewayAmount:   15,
 		Reason:          "rollback test",
@@ -308,24 +308,24 @@ func TestPaymentRefund_AuthCacheInvalidationAndRollbackAdjustBalance(t *testing.
 
 	// 2. ExecuteRefund invalidates AuthCache after deducting balance.
 	authSpy.reset()
-	order1, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserName(user.Username).
-		SetUserEmail(user.Email).
-		SetAmount(50).
-		SetPayAmount(50).
-		SetFeeRate(0).
-		SetRechargeCode("WAVE1A-EXEC-1").
-		SetOrderType(payment.OrderTypeBalance).
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_wave1a_exec_1").
-		SetStatus(OrderStatusCompleted).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetOutTradeNo("wave1a-exec-1").
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order1, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserName:           user.Username,
+		UserEmail:          user.Email,
+		Amount:             50,
+		PayAmount:          50,
+		FeeRate:            0,
+		RechargeCode:       "WAVE1A-EXEC-1",
+		OrderType:          payment.OrderTypeBalance,
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_wave1a_exec_1",
+		Status:             OrderStatusCompleted,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		OutTradeNo:         "wave1a-exec-1",
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 
 	restore := replacePaymentProviderFactoryForTest(t, &multiPartialRefundProvider{
@@ -345,25 +345,25 @@ func TestPaymentRefund_AuthCacheInvalidationAndRollbackAdjustBalance(t *testing.
 
 	// 3. finalizePendingRefundSuccessWithDeduction invalidates AuthCache when deducting at finalization.
 	authSpy.reset()
-	order2, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserName(user.Username).
-		SetUserEmail(user.Email).
-		SetAmount(30).
-		SetPayAmount(30).
-		SetFeeRate(0).
-		SetRechargeCode("WAVE1A-PEND-OK").
-		SetRefundAmount(30).
-		SetOrderType(payment.OrderTypeBalance).
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_wave1a_pend_ok").
-		SetStatus(OrderStatusRefundPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetOutTradeNo("wave1a-pending-ok").
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order2, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserName:           user.Username,
+		UserEmail:          user.Email,
+		Amount:             30,
+		PayAmount:          30,
+		FeeRate:            0,
+		RechargeCode:       "WAVE1A-PEND-OK",
+		RefundAmount:       30,
+		OrderType:          payment.OrderTypeBalance,
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_wave1a_pend_ok",
+		Status:             OrderStatusRefundPending,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		OutTradeNo:         "wave1a-pending-ok",
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
 	finPlan := svc.refundFinalizePlan(order2)
 	finPlan.BalanceToDeduct = 30
@@ -374,32 +374,32 @@ func TestPaymentRefund_AuthCacheInvalidationAndRollbackAdjustBalance(t *testing.
 
 	// 4. finalizeRefundFailed invalidates AuthCache when releasing retained balance deduction.
 	authSpy.reset()
-	order3, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserName(user.Username).
-		SetUserEmail(user.Email).
-		SetAmount(25).
-		SetPayAmount(25).
-		SetFeeRate(0).
-		SetRechargeCode("WAVE1A-PEND-FAIL").
-		SetRefundAmount(25).
-		SetOrderType(payment.OrderTypeBalance).
-		SetPaymentType(payment.TypeStripe).
-		SetPaymentTradeNo("pi_wave1a_pend_fail").
-		SetStatus(OrderStatusRefundPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetOutTradeNo("wave1a-pending-fail").
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
-		Save(ctx)
+	order3, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:             user.ID,
+		UserName:           user.Username,
+		UserEmail:          user.Email,
+		Amount:             25,
+		PayAmount:          25,
+		FeeRate:            0,
+		RechargeCode:       "WAVE1A-PEND-FAIL",
+		RefundAmount:       25,
+		OrderType:          payment.OrderTypeBalance,
+		PaymentType:        payment.TypeStripe,
+		PaymentTradeNo:     "pi_wave1a_pend_fail",
+		Status:             OrderStatusRefundPending,
+		ExpiresAt:          time.Now().Add(time.Hour),
+		OutTradeNo:         "wave1a-pending-fail",
+		ClientIP:           "127.0.0.1",
+		SrcHost:            "api.example.com",
+		ProviderInstanceID: testPtr(strconv.FormatInt(inst.ID, 10)),
+	})
 	require.NoError(t, err)
-	pendingAudit, err := client.PaymentAuditLog.Create().
-		SetOrderID(strconv.FormatInt(order3.ID, 10)).
-		SetAction("REFUND_PENDING").
-		SetDetail(`{"deductionState":"retained","balanceDeducted":25}`).
-		SetOperator("admin").
-		Save(ctx)
+	pendingAudit, err := CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(order3.ID, 10),
+		Action:   "REFUND_PENDING",
+		Detail:   `{"deductionState":"retained","balanceDeducted":25}`,
+		Operator: "admin",
+	})
 	require.NoError(t, err)
 	res3, err := svc.finalizeRefundFailed(ctx, order3, refundPendingAuditDetail{
 		AuditID:         pendingAudit.ID,

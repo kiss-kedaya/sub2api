@@ -71,6 +71,7 @@ func newSecuritySecretTestClient(t *testing.T) *dbent.Client {
 		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
 	require.NoError(t, err)
+	require.NoError(t, service.EnsurePaymentSQLiteTables(t.Context(), db))
 	t.Cleanup(func() { _ = client.Close() })
 	return client
 }
@@ -173,7 +174,11 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 			//nolint:staticcheck // Exercise the real historical payment format.
 			encrypted, err := payment.Encrypt(`{"key":"fixture-only"}`, key)
 			require.NoError(t, err)
-			_, err = client.PaymentProviderInstance.Create().SetProviderKey("fixture").SetConfig(encrypted).Save(t.Context())
+			_, err = service.CreatePaymentProviderInstance(t.Context(), client, &service.PaymentProviderInstance{
+				ProviderKey: "fixture",
+				Config:      encrypted,
+				Enabled:     true,
+			})
 			require.NoError(t, err)
 		},
 		"v2_payment_config": func(t *testing.T, client *dbent.Client, keyHex, _ string) {
@@ -181,7 +186,11 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 			require.NoError(t, err)
 			encrypted, err := payment.EncryptProviderConfig(`{"key":"fixture-only"}`, key)
 			require.NoError(t, err)
-			_, err = client.PaymentProviderInstance.Create().SetProviderKey("fixture-v2").SetConfig(encrypted).Save(t.Context())
+			_, err = service.CreatePaymentProviderInstance(t.Context(), client, &service.PaymentProviderInstance{
+				ProviderKey: "fixture-v2",
+				Config:      encrypted,
+				Enabled:     true,
+			})
 			require.NoError(t, err)
 		},
 		"wallet": func(t *testing.T, client *dbent.Client, keyHex, _ string) {
@@ -268,10 +277,11 @@ func TestInstallationKeyChecksAllCiphertextsBeforePersisting(t *testing.T) {
 func TestInstallationKeyRejectsMalformedV2PaymentConfigWithoutPanic(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
 	key := strings.Repeat("ab", 32)
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey("fixture-malformed-v2").
-		SetConfig("v2:AA==:AA==:AA==").
-		Save(t.Context())
+	_, err := service.CreatePaymentProviderInstance(t.Context(), client, &service.PaymentProviderInstance{
+		ProviderKey: "fixture-malformed-v2",
+		Config:      "v2:AA==:AA==:AA==",
+		Enabled:     true,
+	})
 	require.NoError(t, err)
 
 	cfg := &config.Config{Totp: config.TotpConfig{EncryptionKey: key, EncryptionKeyConfigured: true}}

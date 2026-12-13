@@ -321,7 +321,7 @@ func TestApplyVisibleMethodRoutingAddsConfiguredVisibleMethod(t *testing.T) {
 func TestBuildVisibleMethodSourceAvailability(t *testing.T) {
 	t.Parallel()
 
-	instances := []*dbent.PaymentProviderInstance{
+	instances := []*PaymentProviderInstance{
 		{ProviderKey: payment.TypeAlipay, SupportedTypes: "alipay"},
 		{ProviderKey: payment.TypeEasyPay, SupportedTypes: "wxpay_direct, alipay"},
 		{ProviderKey: payment.TypeWxpay, SupportedTypes: "wxpay_direct"},
@@ -346,13 +346,13 @@ func TestGetPaymentConfigKeepsStoredEnabledTypes(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeEasyPay).
-		SetName("EasyPay Alipay").
-		SetConfig("{}").
-		SetSupportedTypes("alipay").
-		SetEnabled(true).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeEasyPay,
+		Name:           "EasyPay Alipay",
+		Config:         "{}",
+		SupportedTypes: "alipay",
+		Enabled:        true,
+	})
 	if err != nil {
 		t.Fatalf("create easypay instance: %v", err)
 	}
@@ -441,6 +441,9 @@ func newPaymentConfigServiceTestClient(t *testing.T) *dbent.Client {
 	`)
 	if err != nil {
 		t.Fatalf("create slice2 payment test tables: %v", err)
+	}
+	if err := EnsurePaymentSQLiteTables(context.Background(), db); err != nil {
+		t.Fatalf("create slice3a payment test tables: %v", err)
 	}
 	return client
 }

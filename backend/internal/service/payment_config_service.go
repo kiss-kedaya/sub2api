@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -398,11 +397,11 @@ func (s *PaymentConfigService) getStripePublishableKey(ctx context.Context) stri
 	if s.entClient == nil {
 		return ""
 	}
-	instances, err := s.entClient.PaymentProviderInstance.Query().
-		Where(
-			paymentproviderinstance.EnabledEQ(true),
-			paymentproviderinstance.ProviderKeyEQ(payment.TypeStripe),
-		).Limit(1).All(ctx)
+	instances, err := queryPaymentProviderInstanceRows(
+		ctx, s.entClient,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE enabled = TRUE AND provider_key = $1 LIMIT 1`,
+		payment.TypeStripe,
+	)
 	if err != nil || len(instances) == 0 {
 		return ""
 	}
@@ -646,7 +645,7 @@ func pcParseInt(s string, defaultVal int) int {
 	return v
 }
 
-func buildVisibleMethodSourceAvailability(instances []*dbent.PaymentProviderInstance) map[string]bool {
+func buildVisibleMethodSourceAvailability(instances []*PaymentProviderInstance) map[string]bool {
 	available := make(map[string]bool, 4)
 	for _, inst := range instances {
 		switch inst.ProviderKey {

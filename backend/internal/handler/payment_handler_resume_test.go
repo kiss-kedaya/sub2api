@@ -91,6 +91,7 @@ func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 
 	user, err := client.User.Create().
 		SetEmail("public-verify@example.com").
@@ -99,24 +100,24 @@ func TestVerifyOrderPublicReturnsLegacyOrderState(t *testing.T) {
 		Save(context.Background())
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(88).
-		SetPayAmount(90.64).
-		SetFeeRate(0.03).
-		SetRechargeCode("PUBLIC-VERIFY").
-		SetOutTradeNo("legacy-order-no").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-public-verify").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(service.OrderStatusPending).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetProviderSnapshot(map[string]any{"currency": "HKD"}).
-		Save(context.Background())
+	order, err := service.CreatePaymentOrder(context.Background(), client, &service.PaymentOrder{
+		UserID:           user.ID,
+		UserEmail:        user.Email,
+		UserName:         user.Username,
+		Amount:           88,
+		PayAmount:        90.64,
+		FeeRate:          0.03,
+		RechargeCode:     "PUBLIC-VERIFY",
+		OutTradeNo:       "legacy-order-no",
+		PaymentType:      payment.TypeAlipay,
+		PaymentTradeNo:   "trade-public-verify",
+		OrderType:        payment.OrderTypeBalance,
+		Status:           service.OrderStatusPending,
+		ExpiresAt:        time.Now().Add(time.Hour),
+		ClientIP:         "127.0.0.1",
+		SrcHost:          "api.example.com",
+		ProviderSnapshot: map[string]any{"currency": "HKD"},
+	})
 	require.NoError(t, err)
 
 	paymentSvc := service.NewPaymentService(client, payment.NewRegistry(), nil, nil, nil, nil, nil, nil, nil)
@@ -180,6 +181,7 @@ func TestResolveOrderPublicByResumeTokenReturnsFrontendContractFields(t *testing
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 
 	user, err := client.User.Create().
 		SetEmail("public-resolve@example.com").
@@ -188,27 +190,30 @@ func TestResolveOrderPublicByResumeTokenReturnsFrontendContractFields(t *testing
 		Save(context.Background())
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(103).
-		SetFeeRate(0.03).
-		SetRechargeCode("PUBLIC-RESOLVE").
-		SetOutTradeNo("resolve-order-no").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-public-resolve").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(service.OrderStatusPaid).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		SetRefundRequestedBy("user:99").
-		SetRefundRequestReason("private refund reason").
-		SetProviderSnapshot(map[string]any{"currency": "USD"}).
-		Save(context.Background())
+	paidAt := time.Now()
+	reqBy := "user:99"
+	reqReason := "private refund reason"
+	order, err := service.CreatePaymentOrder(context.Background(), client, &service.PaymentOrder{
+		UserID:              user.ID,
+		UserEmail:           user.Email,
+		UserName:            user.Username,
+		Amount:              100,
+		PayAmount:           103,
+		FeeRate:             0.03,
+		RechargeCode:        "PUBLIC-RESOLVE",
+		OutTradeNo:          "resolve-order-no",
+		PaymentType:         payment.TypeAlipay,
+		PaymentTradeNo:      "trade-public-resolve",
+		OrderType:           payment.OrderTypeBalance,
+		Status:              service.OrderStatusPaid,
+		ExpiresAt:           time.Now().Add(time.Hour),
+		PaidAt:              &paidAt,
+		ClientIP:            "127.0.0.1",
+		SrcHost:             "api.example.com",
+		RefundRequestedBy:   &reqBy,
+		RefundRequestReason: &reqReason,
+		ProviderSnapshot:    map[string]any{"currency": "USD"},
+	})
 	require.NoError(t, err)
 
 	resumeSvc := service.NewPaymentResumeService([]byte("0123456789abcdef0123456789abcdef"))
@@ -273,6 +278,7 @@ func TestResolveOrderPublicByResumeTokenReturnsBadRequestForMismatchedToken(t *t
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 
 	user, err := client.User.Create().
 		SetEmail("public-resolve-mismatch@example.com").
@@ -281,24 +287,25 @@ func TestResolveOrderPublicByResumeTokenReturnsBadRequestForMismatchedToken(t *t
 		Save(context.Background())
 	require.NoError(t, err)
 
-	order, err := client.PaymentOrder.Create().
-		SetUserID(user.ID).
-		SetUserEmail(user.Email).
-		SetUserName(user.Username).
-		SetAmount(100).
-		SetPayAmount(103).
-		SetFeeRate(0.03).
-		SetRechargeCode("PUBLIC-RESOLVE-MISMATCH").
-		SetOutTradeNo("resolve-order-mismatch-no").
-		SetPaymentType(payment.TypeAlipay).
-		SetPaymentTradeNo("trade-public-resolve-mismatch").
-		SetOrderType(payment.OrderTypeBalance).
-		SetStatus(service.OrderStatusPaid).
-		SetExpiresAt(time.Now().Add(time.Hour)).
-		SetPaidAt(time.Now()).
-		SetClientIP("127.0.0.1").
-		SetSrcHost("api.example.com").
-		Save(context.Background())
+	paidAt := time.Now()
+	order, err := service.CreatePaymentOrder(context.Background(), client, &service.PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         100,
+		PayAmount:      103,
+		FeeRate:        0.03,
+		RechargeCode:   "PUBLIC-RESOLVE-MISMATCH",
+		OutTradeNo:     "resolve-order-mismatch-no",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "trade-public-resolve-mismatch",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         service.OrderStatusPaid,
+		ExpiresAt:      time.Now().Add(time.Hour),
+		PaidAt:         &paidAt,
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
 	require.NoError(t, err)
 
 	resumeSvc := service.NewPaymentResumeService([]byte("0123456789abcdef0123456789abcdef"))
@@ -350,6 +357,7 @@ func TestVerifyOrderPublicRejectsBlankOutTradeNo(t *testing.T) {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 
 	paymentSvc := service.NewPaymentService(client, payment.NewRegistry(), nil, nil, nil, nil, nil, nil, nil)
 	h := NewPaymentHandler(paymentSvc, nil)

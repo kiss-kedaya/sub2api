@@ -42,6 +42,7 @@ func newPaymentCallbackSecurityRouter(t *testing.T, rpm int) (*gin.Engine, *dben
 	require.NoError(t, err)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, db))))
 	t.Cleanup(func() { _ = client.Close(); _ = db.Close() })
+	require.NoError(t, service.EnsurePaymentSQLiteTables(context.Background(), db))
 	key := []byte(strings.Repeat("k", 32))
 	providerConfig, err := json.Marshal(map[string]string{
 		"pid": "test-pid", "secretKey": callbackTestSigningSecret,
@@ -52,8 +53,13 @@ func newPaymentCallbackSecurityRouter(t *testing.T, rpm int) (*gin.Engine, *dben
 	//nolint:staticcheck // Verify callbacks against historical encrypted provider configurations.
 	ciphertext, err := payment.Encrypt(string(providerConfig), key)
 	require.NoError(t, err)
-	_, err = client.PaymentProviderInstance.Create().SetProviderKey(payment.TypeEpusdt).
-		SetName("test-epusdt").SetConfig(ciphertext).SetSupportedTypes(payment.TypeEpusdt).SetEnabled(true).Save(context.Background())
+	_, err = service.CreatePaymentProviderInstance(context.Background(), client, &service.PaymentProviderInstance{
+		ProviderKey:    payment.TypeEpusdt,
+		Name:           "test-epusdt",
+		Config:         ciphertext,
+		SupportedTypes: payment.TypeEpusdt,
+		Enabled:        true,
+	})
 	require.NoError(t, err)
 	registry := payment.NewRegistry()
 	payments := service.NewPaymentService(client, registry, payment.NewDefaultLoadBalancer(client, key), nil, nil, nil, nil, nil, nil)
@@ -120,8 +126,12 @@ func TestPaymentCallbackAliasSharesPublicIPRateLimitWithCanonicalWebhook(t *test
 	}
 	otherIP := performPaymentCallback(router, "/api/v1/payments/callback", body, "198.51.100.22")
 	require.Equal(t, http.StatusBadRequest, otherIP.Code)
-	count, err := client.PaymentOrder.Query().Count(context.Background())
+	var count int
+	rows, err := client.QueryContext(context.Background(), `SELECT COUNT(*) FROM payment_orders`)
 	require.NoError(t, err)
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Scan(&count))
+	require.NoError(t, rows.Close())
 	require.Zero(t, count)
 }
 
@@ -135,8 +145,12 @@ func TestPaymentCallbackAliasStillVerifiesRealProviderSignature(t *testing.T) {
 			good := performPaymentCallback(router, path, paymentCallbackBody(t, true), "198.51.100.30")
 			require.Equal(t, http.StatusOK, good.Code)
 			require.Equal(t, "success", good.Body.String())
-			count, err := client.PaymentOrder.Query().Count(context.Background())
+			var count int
+			rows, err := client.QueryContext(context.Background(), `SELECT COUNT(*) FROM payment_orders`)
 			require.NoError(t, err)
+			require.True(t, rows.Next())
+			require.NoError(t, rows.Scan(&count))
+			require.NoError(t, rows.Close())
 			require.Zero(t, count)
 		})
 	}

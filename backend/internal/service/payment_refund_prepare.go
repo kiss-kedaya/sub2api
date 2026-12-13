@@ -10,15 +10,13 @@ import (
 	"strconv"
 	"strings"
 
-	"entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
 type refundPrepareSnapshot struct {
-	Order                    *dbent.PaymentOrder
+	Order                    *PaymentOrder
 	PriorRefunded            float64
 	Settled                  settledRefundSummary
 	HasSettled               bool
@@ -44,9 +42,9 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid, exp
 	snapCtx := dbent.NewTxContext(ctx, tx)
 	snapClient := tx.Client()
 
-	o, err := snapClient.PaymentOrder.Get(snapCtx, oid)
+	o, err := GetPaymentOrderByID(snapCtx, snapClient, oid)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if IsPaymentSQLNotFound(err) {
 			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 		}
 		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to load order for refund").WithCause(err)
@@ -212,11 +210,11 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	return p, nil, nil
 }
 
-func (s *PaymentService) prepDeduct(ctx context.Context, o *dbent.PaymentOrder, p *RefundPlan, force bool) (*RefundResult, error) {
+func (s *PaymentService) prepDeduct(ctx context.Context, o *PaymentOrder, p *RefundPlan, force bool) (*RefundResult, error) {
 	return s.prepDeductWithSnapshot(ctx, o, p, force, nil)
 }
 
-func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *dbent.PaymentOrder, p *RefundPlan, force bool, snap *refundPrepareSnapshot) (*RefundResult, error) {
+func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentOrder, p *RefundPlan, force bool, snap *refundPrepareSnapshot) (*RefundResult, error) {
 	var activeMarker refundRollbackMarker
 	var hasActiveMarker bool
 	if snap != nil {
@@ -301,16 +299,15 @@ func (s *PaymentService) settledRefundSummaryWithClient(ctx context.Context, cli
 	if client == nil || orderID <= 0 {
 		return settledRefundSummary{}, nil
 	}
-	entries, err := client.PaymentAuditLog.Query().
-		Where(
-			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
-			paymentauditlog.Or(
-				paymentauditlog.ActionEQ("REFUND_SUCCESS"),
-				paymentauditlog.ActionHasPrefix("REFUND_SUCCESS_"),
-			),
-		).
-		Order(paymentauditlog.ByID(sql.OrderAsc())).
-		All(ctx)
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(2, "REFUND_SUCCESS")
+	args := make([]any, 0, 1+len(actionArgs))
+	args = append(args, strconv.FormatInt(orderID, 10))
+	args = append(args, actionArgs...)
+	entries, err := queryPaymentAuditLogRows(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND `+actionWhere+` ORDER BY id ASC`,
+		args...,
+	)
 	if err != nil {
 		return settledRefundSummary{}, err
 	}
@@ -347,7 +344,7 @@ func (s *PaymentService) settledRefundSummaryWithClient(ctx context.Context, cli
 // across partial refunds so repeated installments can never remove more than the
 // order's original subscription grant, while preserving full-grant deduction on a
 // single full refund.
-func (s *PaymentService) calculateSubscriptionDaysToDeduct(ctx context.Context, o *dbent.PaymentOrder, p *RefundPlan) (int, error) {
+func (s *PaymentService) calculateSubscriptionDaysToDeduct(ctx context.Context, o *PaymentOrder, p *RefundPlan) (int, error) {
 	if o == nil || o.SubscriptionDays == nil || *o.SubscriptionDays <= 0 || o.Amount <= 0 {
 		return 0, nil
 	}
@@ -358,7 +355,7 @@ func (s *PaymentService) calculateSubscriptionDaysToDeduct(ctx context.Context, 
 	return calculateSubscriptionDaysToDeductFromSummary(o, p, settled), nil
 }
 
-func calculateSubscriptionDaysToDeductFromSummary(o *dbent.PaymentOrder, p *RefundPlan, settled settledRefundSummary) int {
+func calculateSubscriptionDaysToDeductFromSummary(o *PaymentOrder, p *RefundPlan, settled settledRefundSummary) int {
 	if o == nil || o.SubscriptionDays == nil || *o.SubscriptionDays <= 0 || o.Amount <= 0 {
 		return 0
 	}

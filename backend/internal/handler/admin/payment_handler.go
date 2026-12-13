@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -126,9 +125,9 @@ func (h *PaymentHandler) GetOrderDetail(c *gin.Context) {
 	}
 	reqCtx := c.Request.Context()
 	var (
-		order     *dbent.PaymentOrder
+		order     *service.PaymentOrder
 		orderErr  error
-		auditLogs []*dbent.PaymentAuditLog
+		auditLogs []*service.PaymentAuditLog
 		wg        sync.WaitGroup
 	)
 	wg.Add(2)
@@ -226,7 +225,7 @@ type AdminPaymentOrderResult struct {
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
-func sanitizeAdminPaymentOrdersForResponseWithMeta(orders []*dbent.PaymentOrder, metaMap map[int64]service.PaymentOrderRefundMeta) []*AdminPaymentOrderResult {
+func sanitizeAdminPaymentOrdersForResponseWithMeta(orders []*service.PaymentOrder, metaMap map[int64]service.PaymentOrderRefundMeta) []*AdminPaymentOrderResult {
 	out := make([]*AdminPaymentOrderResult, 0, len(orders))
 	for _, order := range orders {
 		var metaPtr *service.PaymentOrderRefundMeta
@@ -243,11 +242,11 @@ func sanitizeAdminPaymentOrdersForResponseWithMeta(orders []*dbent.PaymentOrder,
 	return out
 }
 
-func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPaymentOrderResult {
+func sanitizeAdminPaymentOrderForResponse(order *service.PaymentOrder) *AdminPaymentOrderResult {
 	return sanitizeAdminPaymentOrderForResponseWithMeta(order, nil)
 }
 
-func sanitizeAdminPaymentOrderForResponseWithMeta(order *dbent.PaymentOrder, meta *service.PaymentOrderRefundMeta) *AdminPaymentOrderResult {
+func sanitizeAdminPaymentOrderForResponseWithMeta(order *service.PaymentOrder, meta *service.PaymentOrderRefundMeta) *AdminPaymentOrderResult {
 	if order == nil {
 		return nil
 	}

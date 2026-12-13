@@ -11,14 +11,14 @@ func TestUsesOfficialWxpayVisibleMethodDerivesFromEnabledProviderInstance(t *tes
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := client.PaymentProviderInstance.Create().
-		SetProviderKey(payment.TypeWxpay).
-		SetName("Official WeChat").
-		SetConfig("{}").
-		SetSupportedTypes("wxpay").
-		SetEnabled(true).
-		SetSortOrder(1).
-		Save(ctx)
+	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeWxpay,
+		Name:           "Official WeChat",
+		Config:         "{}",
+		SupportedTypes: "wxpay",
+		Enabled:        true,
+		SortOrder:      1,
+	})
 	if err != nil {
 		t.Fatalf("create official wxpay instance: %v", err)
 	}
@@ -55,26 +55,26 @@ func TestUsesOfficialWxpayVisibleMethodRespectsConfiguredSourceWhenMultipleProvi
 			ctx := context.Background()
 			client := newPaymentConfigServiceTestClient(t)
 
-			_, err := client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeWxpay).
-				SetName("Official WeChat").
-				SetConfig("{}").
-				SetSupportedTypes("wxpay").
-				SetEnabled(true).
-				SetSortOrder(1).
-				Save(ctx)
+			_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    payment.TypeWxpay,
+				Name:           "Official WeChat",
+				Config:         "{}",
+				SupportedTypes: "wxpay",
+				Enabled:        true,
+				SortOrder:      1,
+			})
 			if err != nil {
 				t.Fatalf("create official wxpay instance: %v", err)
 			}
 
-			_, err = client.PaymentProviderInstance.Create().
-				SetProviderKey(payment.TypeEasyPay).
-				SetName("EasyPay WeChat").
-				SetConfig("{}").
-				SetSupportedTypes("wxpay").
-				SetEnabled(true).
-				SetSortOrder(2).
-				Save(ctx)
+			_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+				ProviderKey:    payment.TypeEasyPay,
+				Name:           "EasyPay WeChat",
+				Config:         "{}",
+				SupportedTypes: "wxpay",
+				Enabled:        true,
+				SortOrder:      2,
+			})
 			if err != nil {
 				t.Fatalf("create easypay wxpay instance: %v", err)
 			}

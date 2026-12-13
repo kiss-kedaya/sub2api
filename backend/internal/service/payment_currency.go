@@ -3,7 +3,6 @@ package service
 import (
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
 
@@ -18,7 +17,7 @@ func paymentProviderConfigCurrency(providerKey string, cfg map[string]string) st
 	return payment.DefaultPaymentCurrency
 }
 
-func PaymentOrderCurrency(order *dbent.PaymentOrder) string {
+func PaymentOrderCurrency(order *PaymentOrder) string {
 	if snapshot := psOrderProviderSnapshot(order); snapshot != nil {
 		if currency, err := payment.NormalizePaymentCurrency(snapshot.Currency); err == nil {
 			return currency
