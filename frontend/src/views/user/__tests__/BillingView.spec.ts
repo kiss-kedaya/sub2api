@@ -295,12 +295,36 @@ describe('BillingView', () => {
     expect(wrapper.text()).toContain('¥128.50')
     wrapper.unmount()
 
-    // Subsite with invoice_enabled=true must ALSO show invoice section cleanly
+    // Subsite with invoice_enabled=true must ALSO show invoice section and allow selecting completed CNY orders
     appState.subsiteId = 55
+    getMyOrdersMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 501,
+            out_trade_no: 'ORD-SUB-501',
+            order_type: 'balance',
+            amount: 120,
+            pay_amount: 120,
+            currency: 'CNY',
+            payment_type: 'alipay',
+            status: 'COMPLETED',
+            subsite_id: 55,
+            created_at: '2026-12-14T01:00:00Z',
+            completed_at: '2026-12-14T01:01:00Z',
+          },
+        ],
+        total: 1,
+        page_size: 20,
+      },
+    })
     apiGetMock.mockClear()
     const { wrapper: subWrapper } = await mountBilling()
     expect(subWrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(true)
     expect(apiGetMock).toHaveBeenCalledWith('/payment/invoices', { params: { page: 1, page_size: 10 } })
+    expect(subWrapper.find('[data-testid="recharge-select-order-501"]').exists()).toBe(true)
+    expect(subWrapper.find('[data-testid="recharge-apply-order-501"]').exists()).toBe(true)
+    expect(subWrapper.text()).toContain('invoice.orderEligible')
     subWrapper.unmount()
 
     // Subsite with invoice_enabled=false must hide invoice section

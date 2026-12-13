@@ -371,6 +371,13 @@ export function createMockApi(now = new Date()) {
   ])
   const callerSubsiteId = () => (data.user.subsite_id && data.user.subsite_id > 0 ? Number(data.user.subsite_id) : 0)
   const isInvoiceActive = () => demoInvoiceConfig.invoice_enabled === true
+  const stripUserInvoiceSubsiteMeta = (item: Record<string, unknown>): Record<string, unknown> => {
+    const cloned = copy(item)
+    delete cloned.subsite_id
+    delete cloned.subsite_name
+    delete cloned.subsite_domain
+    return cloned
+  }
   const resolveDemoRedeemBalanceRate = (): { balancePerCNY: number; cnyPerBalance: number } => {
     if (Number.isFinite(demoInvoiceConfig.invoice_cny_to_balance_rate) && demoInvoiceConfig.invoice_cny_to_balance_rate > 0) {
       return { balancePerCNY: demoInvoiceConfig.invoice_cny_to_balance_rate, cnyPerBalance: 0 }
@@ -2708,14 +2715,16 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/payment/invoices') {
           const st = (query.get('status') || '').toUpperCase()
-          const mine = demoInvoices.filter(item => Number(item.user_id) === data.user.id && (!st || (st === 'PROCESSING' ? ['SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING'].includes(String(item.status)) : String(item.status) === st)))
-          return page(copy(mine), query)
+          const mine = demoInvoices
+            .filter(item => Number(item.user_id) === data.user.id && (!st || (st === 'PROCESSING' ? ['SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING'].includes(String(item.status)) : String(item.status) === st)))
+            .map(stripUserInvoiceSubsiteMeta)
+          return page(mine, query)
         }
         const myInvDetail = path.match(/^\/api\/v1\/payment\/invoices\/(\d+)$/)
         if (myInvDetail) {
           const found = demoInvoices.find(i => Number(i.id) === Number(myInvDetail[1]) && Number(i.user_id) === data.user.id)
           if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
-          return copy(found)
+          return stripUserInvoiceSubsiteMeta(found)
         }
         const paymentOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)$/)
         if (paymentOrder) return findUserOrder(Number(paymentOrder[1]))
@@ -3224,7 +3233,7 @@ export function createMockApi(now = new Date()) {
           entry.item.invoice = { ...summary }
         }
         demoInvoices.unshift(created)
-        return { invoice: copy(created), idempotent_replay: false }
+        return { invoice: stripUserInvoiceSubsiteMeta(created), idempotent_replay: false }
       }
       const userInvSync = path.match(/^\/api\/v1\/payment\/invoices\/(\d+)\/sync$/)
       if (method === 'POST' && userInvSync) {
@@ -3238,7 +3247,7 @@ export function createMockApi(now = new Date()) {
           found.updated_at = new Date().toISOString()
           syncInvoiceLinkedRecords(Number(found.id), { status: 'COMPLETED', downloadable: true })
         }
-        return copy(found)
+        return stripUserInvoiceSubsiteMeta(found)
       }
       const adminInvAction = path.match(/^\/api\/v1\/admin\/payment\/invoices\/(\d+)\/(approve|reject|sync|cancel)$/)
       if (method === 'POST' && adminInvAction) {

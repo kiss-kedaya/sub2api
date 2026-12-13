@@ -1484,7 +1484,6 @@ function canSelectOrderForInvoice(order: PaymentOrder): boolean {
   if (isCryptoPaymentOrder(order)) return false
   const payAmountCNY = Number(order.pay_amount ?? order.amount ?? 0)
   if (payAmountCNY < 0.01) return false
-  if (order.subsite_id) return false
   if (order.invoice) return false
   return true
 }
