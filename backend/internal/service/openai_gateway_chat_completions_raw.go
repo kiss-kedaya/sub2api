@@ -1087,6 +1087,9 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		if streamCacheBucketsOK {
 			outLine = InjectChatCompletionCacheCreationIntoSSELine(outLine, streamCacheFiveMinute, streamCacheOneHour)
 		}
+		if strings.Contains(outLine, `"usage"`) {
+			outLine = sanitizeChatCompletionUsageSSELine(outLine)
+		}
 
 		wasEventInProgress := eventInProgress
 		willBufferPending := !clientOutputStarted && ((!rawCCOutputReady && !rawCCTerminalReady) || !refusalDetector.ShouldReleaseClientOutput())
@@ -1879,7 +1882,7 @@ func extractCCStreamUsageFromRootWithBuckets(root gjson.Result, fiveMinute, oneH
 	if !usageResult.Exists() || !usageResult.IsObject() {
 		return nil
 	}
-	u, ok := openAIUsageFromGJSON(usageResult)
+	u, ok := openAIUsageFromChatGJSON(usageResult)
 	if !ok {
 		return nil
 	}
@@ -1998,7 +2001,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 
 	// Enrich only the internal parsing copy; keep client rewrites in their original order.
 	var usage OpenAIUsage
-	if parsedUsage, ok := extractOpenAIUsageFromJSONBytes(InjectChatCompletionCacheCreation(respBody, resp.Header)); ok {
+	if parsedUsage, ok := extractOpenAIChatUsageFromJSONBytes(InjectChatCompletionCacheCreation(respBody, resp.Header)); ok {
 		usage = parsedUsage
 	}
 	responseModel := gjson.GetBytes(respBody, "model").String()
@@ -2008,6 +2011,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 	}
 	respBody = applyOllamaCloudRawChatCompletionsResponse(account, respBody)
 	respBody = InjectChatCompletionCacheCreation(respBody, resp.Header)
+	respBody = sanitizeChatCompletionUsageJSON(respBody)
 
 	nonBillable := openAIBufferedUpstreamError(gjson.ParseBytes(respBody), "") || resp.StatusCode >= http.StatusBadRequest
 	policyRefusal := !nonBillable && openAIChatBodyHasPolicyRefusal(respBody)

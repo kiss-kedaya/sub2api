@@ -2657,6 +2657,14 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 }
 
 func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
+	return extractOpenAIUsageFromJSONBytesWithPreference(body, false)
+}
+
+func extractOpenAIChatUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
+	return extractOpenAIUsageFromJSONBytesWithPreference(body, true)
+}
+
+func extractOpenAIUsageFromJSONBytesWithPreference(body []byte, preferChatFields bool) (OpenAIUsage, bool) {
 	if len(body) == 0 {
 		return OpenAIUsage{}, false
 	}
@@ -2672,14 +2680,14 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 	// {"data":{"choices": [...], "usage": {...}}, "success":true}。
 	// 按优先级先保留原有路径，再尝试兼容层 data 包装，
 	// 避免同步请求能正常返回但用量被静默记录为 0。
-	if usage, ok := openAIUsageFromGJSON(root.Get("usage")); ok {
+	if usage, ok := openAIUsageFromGJSONWithPreference(root.Get("usage"), preferChatFields); ok {
 		if mayHaveImageUsage {
 			mergeHostedImageGenToolUsage(root.Get("tool_usage.image_gen"), &usage)
 		}
 		return usage, true
 	}
 	if resp := root.Get("response"); resp.IsObject() {
-		if usage, ok := openAIUsageFromGJSON(resp.Get("usage")); ok {
+		if usage, ok := openAIUsageFromGJSONWithPreference(resp.Get("usage"), preferChatFields); ok {
 			if mayHaveImageUsage {
 				mergeHostedImageGenToolUsage(resp.Get("tool_usage.image_gen"), &usage)
 			}
@@ -2687,14 +2695,14 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 		}
 	}
 	if data := root.Get("data"); data.IsObject() {
-		if usage, ok := openAIUsageFromGJSON(data.Get("usage")); ok {
+		if usage, ok := openAIUsageFromGJSONWithPreference(data.Get("usage"), preferChatFields); ok {
 			if mayHaveImageUsage {
 				mergeHostedImageGenToolUsage(data.Get("tool_usage.image_gen"), &usage)
 			}
 			return usage, true
 		}
 		if resp := data.Get("response"); resp.IsObject() {
-			if usage, ok := openAIUsageFromGJSON(resp.Get("usage")); ok {
+			if usage, ok := openAIUsageFromGJSONWithPreference(resp.Get("usage"), preferChatFields); ok {
 				if mayHaveImageUsage {
 					mergeHostedImageGenToolUsage(resp.Get("tool_usage.image_gen"), &usage)
 				}
@@ -2965,16 +2973,36 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 }
 
 func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
+	return openAIUsageFromGJSONWithPreference(value, false)
+}
+
+func openAIUsageFromChatGJSON(value gjson.Result) (OpenAIUsage, bool) {
+	return openAIUsageFromGJSONWithPreference(value, true)
+}
+
+func openAIUsageFromGJSONWithPreference(value gjson.Result, preferChatFields bool) (OpenAIUsage, bool) {
 	if !value.Exists() || !value.IsObject() {
 		return OpenAIUsage{}, false
 	}
-	inputTokens := clampNonNegativeInt(int(value.Get("input_tokens").Int()))
-	if inputTokens == 0 {
+	var inputTokens, outputTokens int
+	if preferChatFields {
 		inputTokens = clampNonNegativeInt(int(value.Get("prompt_tokens").Int()))
-	}
-	outputTokens := clampNonNegativeInt(int(value.Get("output_tokens").Int()))
-	if outputTokens == 0 {
+		if inputTokens == 0 {
+			inputTokens = clampNonNegativeInt(int(value.Get("input_tokens").Int()))
+		}
 		outputTokens = clampNonNegativeInt(int(value.Get("completion_tokens").Int()))
+		if outputTokens == 0 {
+			outputTokens = clampNonNegativeInt(int(value.Get("output_tokens").Int()))
+		}
+	} else {
+		inputTokens = clampNonNegativeInt(int(value.Get("input_tokens").Int()))
+		if inputTokens == 0 {
+			inputTokens = clampNonNegativeInt(int(value.Get("prompt_tokens").Int()))
+		}
+		outputTokens = clampNonNegativeInt(int(value.Get("output_tokens").Int()))
+		if outputTokens == 0 {
+			outputTokens = clampNonNegativeInt(int(value.Get("completion_tokens").Int()))
+		}
 	}
 	// xAI reports visible output separately from reasoning_tokens; OpenAI
 	// folds reasoning into completion/output. Use total_tokens to tell them apart.
@@ -2991,7 +3019,7 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 			int64(inputTokens), int64(outputTokens), totalTokens, int64(reasoningTokens),
 		)))
 	}
-	cacheReadTokens := clampNonNegativeInt(openAICacheReadTokensFromUsage(value))
+	cacheReadTokens := clampNonNegativeInt(openAICacheReadTokensFromUsageWithPreference(value, preferChatFields))
 	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsage(value)
 	cacheCreationTokens = clampNonNegativeInt(cacheCreationTokens)
 	cache30m, cache12h, cacheTTLPresent := openAICacheCreationTTLTokensFromUsage(value, cacheCreationTokens)
@@ -3031,6 +3059,10 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 //  1. 嵌套 input_tokens_details.cached_tokens / prompt_tokens_details.cached_tokens 优先（即使显式为 0）；
 //  2. 顶层回退按 cache_read_input_tokens > cache_read_tokens > cached_tokens > prompt_cache_hit_tokens（DeepSeek）取首个正值。
 func openAICacheReadTokensFromUsage(value gjson.Result) int {
+	return openAICacheReadTokensFromUsageWithPreference(value, false)
+}
+
+func openAICacheReadTokensFromUsageWithPreference(value gjson.Result, preferChatFields bool) int {
 	if !value.IsObject() {
 		return 0
 	}
@@ -3056,7 +3088,9 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 				if nested := v.Get("cached_tokens"); nested.Exists() {
 					hasInputNested = true
 					inputNested = max(int(nested.Int()), 0)
-					return false // 最高优先级，立即提前结束扫描
+					if !preferChatFields {
+						return false // 最高优先级，立即提前结束扫描
+					}
 				}
 			}
 		case "prompt_tokens_details":
@@ -3065,6 +3099,9 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 				if nested := v.Get("cached_tokens"); nested.Exists() {
 					hasPromptNested = true
 					promptNested = max(int(nested.Int()), 0)
+					if preferChatFields {
+						return false // Chat Completions 路径以 prompt_tokens_details 为最高优先级
+					}
 				}
 			}
 		case "cache_read_input_tokens":
@@ -3092,11 +3129,20 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 		return true
 	})
 
-	if hasInputNested {
-		return inputNested
-	}
-	if hasPromptNested {
-		return promptNested
+	if preferChatFields {
+		if hasPromptNested {
+			return promptNested
+		}
+		if hasInputNested {
+			return inputNested
+		}
+	} else {
+		if hasInputNested {
+			return inputNested
+		}
+		if hasPromptNested {
+			return promptNested
+		}
 	}
 	if cacheReadInput > 0 {
 		return cacheReadInput

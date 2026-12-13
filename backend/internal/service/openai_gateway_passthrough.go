@@ -3286,6 +3286,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 
 		if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
+			if strings.Contains(line, `"chat.completion`) && strings.Contains(line, `"usage"`) {
+				if rewritten, did := sanitizeChatCompletionUsageSSELineIfChatObject(line); did {
+					line = rewritten
+				}
+			}
 			if !clientOutputStarted && !lineStartsClientOutput {
 				pendingLines = append(pendingLines, line)
 				continue
@@ -3633,6 +3638,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// Some relays (notably sub2api-based ones) return an empty assistant role on
 	// chat.completion. Restore it before the client sees it.
 	body = repairChatCompletionMessageRole(body)
+	body = sanitizeChatCompletionUsageJSONIfChatObject(body)
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
