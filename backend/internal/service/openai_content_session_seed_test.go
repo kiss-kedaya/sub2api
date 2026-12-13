@@ -812,26 +812,6 @@ func TestDeriveCompatPromptCacheKey_MatchesLegacyReference(t *testing.T) {
 	}
 	wantChatKey := compatPromptCacheKeyPrefix + hashSensitiveValueForLog(strings.Join(wantChatParts, "|"))
 	require.Equal(t, wantChatKey, deriveCompatPromptCacheKey(chatReq, "gpt-5.4"))
-
-	anthReq := &apicompat.AnthropicRequest{
-		Model:        "claude-sonnet-4-5",
-		OutputConfig: &apicompat.AnthropicOutputConfig{Effort: "medium"},
-		ToolChoice:   json.RawMessage(`{"type":"auto"}`),
-		System:       json.RawMessage(`"Anthropic system <prompt>"`),
-		Messages: []apicompat.AnthropicMessage{
-			{Role: "user", Content: json.RawMessage(`"First prompt"`)},
-			{Role: "assistant", Content: json.RawMessage(`"Reply"`)},
-		},
-	}
-	wantAnthParts := []string{
-		"model=" + normalizeCodexModel("gpt-5.4"),
-		"effort=medium",
-		"tool_choice=" + normalizeCompatSeedJSON(anthReq.ToolChoice),
-		"system=" + normalizeCompatSeedJSON(anthReq.System),
-		"first_user=" + normalizeCompatSeedJSON(anthReq.Messages[0].Content),
-	}
-	wantAnthKey := compatPromptCacheKeyPrefix + hashSensitiveValueForLog(strings.Join(wantAnthParts, "|"))
-	require.Equal(t, wantAnthKey, deriveAnthropicCompatPromptCacheKey(anthReq, "gpt-5.4"))
 }
 
 func TestDeriveOpenAIContentSessionSeed_ControlBytesNumbersAndWhitespacePadding(t *testing.T) {

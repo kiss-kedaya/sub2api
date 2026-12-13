@@ -1,3 +1,5 @@
+//go:build unit || integration
+
 // Package jsonbody builds random gateway-request-shaped JSON bodies for
 // differential tests: duplicate and escaped keys, nested same-name keys, mixed
 // value types, pretty printing, and bodies damaged in the ways gjson tolerates

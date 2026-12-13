@@ -122,26 +122,6 @@ func withCodexQuotaOverdraftSchedulingSnapshot(ctx context.Context, runtime code
 	})
 }
 
-// WithCodexQuotaOverdraftTurn always creates a fresh request state. WebSocket
-// sessions use this at each response.create turn so evidence from a previous
-// turn cannot classify a later ordinary 429 as a business quota failure.
-func WithCodexQuotaOverdraftTurn(ctx context.Context, turn int) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	runtime := codexQuotaOverdraftRuntimeSnapshot{
-		enabled:           CodexQuotaOverdraftEnabled(),
-		businessInjection: CodexQuotaOverdraftBusinessInjectionEnabled(),
-	}
-	if parent := codexQuotaOverdraftRequestStateFromContext(ctx); parent != nil && parent.runtimeConfigured {
-		runtime = parent.runtime
-	}
-	return context.WithValue(ctx, codexQuotaOverdraftSchedulingCtxKey{}, &codexQuotaOverdraftRequestState{
-		runtime:           runtime,
-		runtimeConfigured: true,
-	})
-}
-
 func resetCodexQuotaOverdraftTurn(ctx context.Context, turn int) {
 	state := codexQuotaOverdraftRequestStateFromContext(ctx)
 	if state == nil {
@@ -322,33 +302,6 @@ func (s *OpenAIGatewayService) prepareCodexQuotaOverdraftBody(ctx context.Contex
 	return body
 }
 
-func (s *OpenAIGatewayService) prepareCodexQuotaOverdraftPayload(ctx context.Context, account *Account, payload map[string]any) map[string]any {
-	if !s.shouldInjectCodexQuotaOverdraft(ctx, account, false) || payload == nil {
-		return payload
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return payload
-	}
-	updated, changed, callID, _ := injectCodexQuotaOverdraftForRequest(raw, func(id string) bool {
-		return codexQuotaOverdraftCallIDKnown(ctx, id)
-	})
-	if changed {
-		rememberCodexQuotaOverdraftCallID(ctx, callID)
-		markCodexQuotaOverdraftInjected(ctx, account.ID)
-	} else if codexQuotaOverdraftBodyHasKnownInjection(ctx, raw) {
-		markCodexQuotaOverdraftInjected(ctx, account.ID)
-	}
-	if !changed {
-		return payload
-	}
-	var out map[string]any
-	if err := json.Unmarshal(updated, &out); err != nil {
-		return payload
-	}
-	return out
-}
-
 type codexQuotaOverdraftDocument struct {
 	Input []json.RawMessage `json:"input"`
 }
@@ -358,18 +311,6 @@ type codexQuotaOverdraftInputItem struct {
 	Role   string `json:"role"`
 	CallID string `json:"call_id"`
 	Name   string `json:"name"`
-}
-
-func codexQuotaOverdraftBodyHasInjection(body []byte) bool {
-	var document codexQuotaOverdraftDocument
-	if len(body) == 0 || json.Unmarshal(body, &document) != nil {
-		return false
-	}
-	return codexQuotaOverdraftInputHasInjection(document.Input)
-}
-
-func codexQuotaOverdraftInputHasInjection(input []json.RawMessage) bool {
-	return len(codexQuotaOverdraftInputInjectionIDs(input)) > 0
 }
 
 func codexQuotaOverdraftBodyInjectionIDs(body []byte) []string {

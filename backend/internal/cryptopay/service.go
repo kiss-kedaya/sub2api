@@ -1718,44 +1718,6 @@ func scanDepositRecord(rows *sql.Rows) (DepositRecord, error) {
 	return r, nil
 }
 
-// ListDeposits returns recent deposit observations, optionally filtered.
-func (s *Service) ListDeposits(ctx context.Context, chain, status string, limit int) ([]DepositRecord, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
-	query := `SELECT id, chain, tx_hash, log_index, from_address, to_address,
-		       token, amount::text, status, reason, created_at,
-		       COALESCE(CAST(native_price_usd AS TEXT), ''), native_price_at, COALESCE(native_price_source, ''),
-		       provisional,
-		       COALESCE((SELECT o.amount FROM payment_orders o WHERE o.id = deposit_transactions.order_id), 0) AS provisional_amount,
-		       credited_at, revoked_at, COALESCE(revoke_reason, '')
-	            FROM deposit_transactions WHERE 1=1`
-	args := []any{}
-	if chain != "" {
-		args = append(args, chain)
-		query += fmt.Sprintf(" AND chain = $%d", len(args))
-	}
-	if status != "" {
-		args = append(args, status)
-		query += fmt.Sprintf(" AND status = $%d", len(args))
-	}
-	query += ` ORDER BY id DESC LIMIT ` + fmt.Sprintf("%d", limit)
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list deposits: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []DepositRecord
-	for rows.Next() {
-		r, err := scanDepositRecord(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 // DepositSummary totals the deposit ledger for the console header.
 type DepositSummary struct {
 	Total    int64   `json:"total"`

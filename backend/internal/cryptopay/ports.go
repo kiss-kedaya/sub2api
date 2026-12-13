@@ -165,7 +165,6 @@ type (
 	Creditor                = ledger.Creditor
 	CreditRequest           = ledger.CreditRequest
 	EmailSender             = notify.EmailSender
-	EventNotifier           = notify.Notifier
 	MnemonicExport          = sweeper.MnemonicExport
 	BlockedJob              = sweeper.BlockedJob
 	AuditActor              = wallet.AuditActor

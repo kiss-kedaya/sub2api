@@ -363,14 +363,7 @@ func TestOAuthLoginBlocksPasskeyOnlyAndDualFactorWithZeroPre2FAWrites(t *testing
 	require.NotNil(t, user)
 	require.Equal(t, 0, userRepo.updateCalled)
 
-	// 3. Legacy LoginOrRegisterOAuth must also reject existing passkey-only user.
-	token, user, err := authSvc.LoginOrRegisterOAuth(ctx, passkeyOnlyUser.Email, "new-name")
-	require.ErrorIs(t, err, ErrLoginTOTPRequired)
-	require.Empty(t, token)
-	require.NotNil(t, user)
-	require.Equal(t, 0, userRepo.updateCalled)
-
-	// 4. Fail-closed when passkey repository errors.
+	// 3. Fail-closed when passkey repository errors.
 	passkeyRepo.err = errors.New("passkey db down")
 	pair, user, err = authSvc.LoginOrRegisterVerifiedEmailOAuth(ctx, EmailOAuthIdentityInput{
 		ProviderType:    "google",

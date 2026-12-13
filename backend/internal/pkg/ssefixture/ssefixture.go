@@ -1,3 +1,5 @@
+//go:build unit || integration
+
 // Package ssefixture builds deterministic SSE streams for tests and
 // benchmarks of the response-side observers. Everything is synthetic: names,
 // ids and text are generated, and the package is never imported by production

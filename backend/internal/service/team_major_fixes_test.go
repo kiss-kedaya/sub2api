@@ -489,11 +489,7 @@ func TestSubsiteService_ApplyAndApproveCheckOwnerTeamBeforeWrite(t *testing.T) {
 	}
 	svc := NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
 
-	_, err := svc.ApplySubsite(ctx, 505, "BlockedSite", "", "", "")
-	require.ErrorIs(t, err, ErrSubsiteOwnerInSubsiteTeam)
-	require.False(t, repo.createCalled, "ApplySubsite must not commit CreateSubsite when owner holds a subsite-scoped team")
-
-	_, err = svc.ApproveSubsite(ctx, 55, 1, "approve")
+	_, err := svc.ApproveSubsite(ctx, 55, 1, "approve")
 	require.ErrorIs(t, err, ErrSubsiteOwnerInSubsiteTeam)
 	require.False(t, repo.updateStatusCalled, "ApproveSubsite must not commit UpdateSubsiteStatus when owner holds a subsite-scoped team")
 }

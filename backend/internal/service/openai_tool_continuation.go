@@ -494,86 +494,6 @@ func AnalyzeToolCallOutputContextCoverageBytes(body []byte) ToolCallOutputContex
 	return coverage
 }
 
-// ValidateFunctionCallOutputContext 为 handler 提供低开销校验结果：
-// 1) 无工具输出直接返回
-// 2) 若已存在工具调用上下文则提前返回
-// 3) 仅在无工具上下文时才构建 call_id / item_reference 集合
-// 字段名保留 FunctionCallOutput 是为了兼容既有调用点；语义覆盖所有 Codex 工具输出。
-func ValidateFunctionCallOutputContext(reqBody map[string]any) FunctionCallOutputValidation {
-	result := FunctionCallOutputValidation{}
-	if reqBody == nil {
-		return result
-	}
-	input, ok := reqBody["input"].([]any)
-	if !ok {
-		return result
-	}
-
-	for _, item := range input {
-		itemMap, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		itemType, _ := itemMap["type"].(string)
-		switch {
-		case isCodexToolCallOutputItemType(itemType):
-			result.HasFunctionCallOutput = true
-		case isCodexToolCallContextItemType(itemType):
-			callID, _ := itemMap["call_id"].(string)
-			if strings.TrimSpace(callID) != "" {
-				result.HasToolCallContext = true
-			}
-		}
-		if result.HasFunctionCallOutput && result.HasToolCallContext {
-			return result
-		}
-	}
-
-	if !result.HasFunctionCallOutput || result.HasToolCallContext {
-		return result
-	}
-
-	callIDs := make(map[string]struct{})
-	referenceIDs := make(map[string]struct{})
-	for _, item := range input {
-		itemMap, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		itemType, _ := itemMap["type"].(string)
-		switch {
-		case isCodexToolCallOutputItemType(itemType):
-			callID, _ := itemMap["call_id"].(string)
-			callID = strings.TrimSpace(callID)
-			if callID == "" {
-				result.HasFunctionCallOutputMissingCallID = true
-				continue
-			}
-			callIDs[callID] = struct{}{}
-		case itemType == "item_reference":
-			idValue, _ := itemMap["id"].(string)
-			idValue = strings.TrimSpace(idValue)
-			if idValue == "" {
-				continue
-			}
-			referenceIDs[idValue] = struct{}{}
-		}
-	}
-
-	if len(callIDs) == 0 || len(referenceIDs) == 0 {
-		return result
-	}
-	allReferenced := true
-	for callID := range callIDs {
-		if _, ok := referenceIDs[callID]; !ok {
-			allReferenced = false
-			break
-		}
-	}
-	result.HasItemReferenceForAllCallIDs = allReferenced
-	return result
-}
-
 // HasFunctionCallOutput 判断 input 是否包含任意 Codex 工具输出，用于触发续链校验。
 // 名称保留 function_call_output 是为了兼容既有调用点。
 func HasFunctionCallOutput(reqBody map[string]any) bool {
@@ -595,44 +515,6 @@ func FunctionCallOutputCallIDs(reqBody map[string]any) []string {
 // HasFunctionCallOutputMissingCallID 判断是否存在缺少 call_id 的工具输出。
 func HasFunctionCallOutputMissingCallID(reqBody map[string]any) bool {
 	return AnalyzeToolContinuationSignals(reqBody).HasFunctionCallOutputMissingCallID
-}
-
-// HasItemReferenceForCallIDs 判断 item_reference.id 是否覆盖所有 call_id。
-// 用于仅依赖引用项完成续链场景的校验。
-func HasItemReferenceForCallIDs(reqBody map[string]any, callIDs []string) bool {
-	if reqBody == nil || len(callIDs) == 0 {
-		return false
-	}
-	input, ok := reqBody["input"].([]any)
-	if !ok {
-		return false
-	}
-	referenceIDs := make(map[string]struct{})
-	for _, item := range input {
-		itemMap, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		itemType, _ := itemMap["type"].(string)
-		if itemType != "item_reference" {
-			continue
-		}
-		idValue, _ := itemMap["id"].(string)
-		idValue = strings.TrimSpace(idValue)
-		if idValue == "" {
-			continue
-		}
-		referenceIDs[idValue] = struct{}{}
-	}
-	if len(referenceIDs) == 0 {
-		return false
-	}
-	for _, callID := range callIDs {
-		if _, ok := referenceIDs[strings.TrimSpace(callID)]; !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // hasNonEmptyString 判断字段是否为非空字符串。

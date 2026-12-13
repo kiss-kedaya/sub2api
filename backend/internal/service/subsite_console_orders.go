@@ -19,12 +19,6 @@ type SubsitePaymentOrderRepository interface {
 	GetSubsitePaymentOrderByID(ctx context.Context, subsiteID, ownerUserID, orderID int64) (*SubsitePaymentOrderSummary, error)
 }
 
-// SubsiteUnsettledBalanceRepository optionally checks pending merged balance
-// settlement deductions that have not yet flushed to users.balance.
-type SubsiteUnsettledBalanceRepository interface {
-	GetSubsiteUserUnsettledPersonalSettlements(ctx context.Context, subsiteID, userID int64) (float64, error)
-}
-
 // SubsitePaymentRefundService is the narrow subset of PaymentService reused by
 // subsite order detail inspection and refund request submission.
 // Subsite code NEVER calls PrepareRefund, ExecuteRefund, or QueryAndFinalizeRefund directly.

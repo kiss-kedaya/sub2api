@@ -1168,9 +1168,11 @@ func TestEmailQueueAndNotification_SubsiteSMTPPropagation(t *testing.T) {
 	require.False(t, platSrv.sawCommand("DATA"))
 
 	prevSubConns = subSrv.conns.Load()
-	err = authSvc.RequestPasswordReset(subCtx, "mainuser@example.com", "https://main.example.test")
+	err = authSvc.RequestPasswordResetAsync(subCtx, "mainuser@example.com", "https://main.example.test")
 	require.NoError(t, err)
-	require.True(t, platSrv.sawCommand("DATA"))
+	require.Eventually(t, func() bool {
+		return platSrv.sawCommand("DATA")
+	}, 5*time.Second, 20*time.Millisecond)
 	require.Equal(t, prevSubConns, subSrv.conns.Load())
 
 	prevPlatConns := platSrv.conns.Load()

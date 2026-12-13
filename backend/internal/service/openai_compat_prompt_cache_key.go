@@ -98,61 +98,6 @@ func deriveCompatPromptCacheKey(req *apicompat.ChatCompletionsRequest, mappedMod
 	return compatPromptCacheKeyPrefix + hashSensitiveBytesForLog(buf)
 }
 
-func deriveAnthropicCompatPromptCacheKey(req *apicompat.AnthropicRequest, mappedModel string) string {
-	if req == nil {
-		return ""
-	}
-	if anchorKey := deriveAnthropicCacheControlPromptCacheKey(req); anchorKey != "" {
-		return anchorKey
-	}
-
-	normalizedModel := normalizeCodexModel(strings.TrimSpace(mappedModel))
-	if normalizedModel == "" {
-		normalizedModel = normalizeCodexModel(strings.TrimSpace(req.Model))
-	}
-	if normalizedModel == "" {
-		normalizedModel = strings.TrimSpace(req.Model)
-	}
-
-	scratch := getCanonScratch()
-	defer putCanonScratch(scratch)
-
-	buf := scratch.outBuf[:0]
-	buf = append(buf, "model="...)
-	buf = append(buf, normalizedModel...)
-	if req.OutputConfig != nil && strings.TrimSpace(req.OutputConfig.Effort) != "" {
-		buf = append(buf, "|effort="...)
-		buf = append(buf, strings.TrimSpace(req.OutputConfig.Effort)...)
-	}
-	if len(req.ToolChoice) > 0 {
-		buf = append(buf, "|tool_choice="...)
-		buf = appendCompatSeedJSON(buf, jsonView(req.ToolChoice), scratch)
-	}
-	if len(req.Tools) > 0 {
-		if raw, err := json.Marshal(req.Tools); err == nil {
-			buf = append(buf, "|tools="...)
-			buf = appendCompatSeedJSON(buf, jsonView(raw), scratch)
-		}
-	}
-	if len(req.System) > 0 {
-		buf = append(buf, "|system="...)
-		buf = appendCompatSeedJSON(buf, jsonView(req.System), scratch)
-	}
-
-	firstUserCaptured := false
-	for _, msg := range req.Messages {
-		if strings.TrimSpace(msg.Role) != "user" || firstUserCaptured {
-			continue
-		}
-		buf = append(buf, "|first_user="...)
-		buf = appendCompatSeedJSON(buf, jsonView(msg.Content), scratch)
-		firstUserCaptured = true
-	}
-	scratch.outBuf = buf
-
-	return compatPromptCacheKeyPrefix + hashSensitiveBytesForLog(buf)
-}
-
 func hashSensitiveBytesForLog(raw []byte) string {
 	value := bytes.TrimSpace(raw)
 	if len(value) == 0 {

@@ -80,7 +80,6 @@ const (
 	ReasonExcelGrantSecrets     Reason = "excel_grant_authorization_writes"
 	ReasonUserAPIKeys           Reason = "user_api_key_material"
 	ReasonRevenueOperations     Reason = "money_moving_operation"
-	ReasonDataManagementWrite   Reason = "backup_source_and_s3_writes"
 	ReasonHostLifecycleWrite    Reason = "dangerous_host_lifecycle_action"
 	// ReasonAccountSecurityReset covers the break-glass 2FA reset: an admin
 	// wipes another account's TOTP (including their own when they locked
@@ -515,7 +514,6 @@ var sensitiveMutatingResources = []prefixRule{
 	{prefix: "/api/v1/admin/upstream-monitor/channels", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonChannelKeys, ResourceChannels, "mutating:upstream-monitor.channels"}},
 	{prefix: "/api/v1/admin/settings", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonAdminSecrets, ResourceAdminSettings, "mutating:settings"}},
 	{prefix: "/api/v1/admin/payment", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonPaymentSecrets, ResourcePayments, "mutating:payment"}},
-	{prefix: "/api/v1/admin/data-management", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonDataManagementWrite, ResourceBackups, "mutating:data-management"}},
 	{prefix: "/api/v1/admin/backups", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonBackupSecrets, ResourceBackups, "mutating:backups"}},
 	{prefix: "/api/v1/admin/request-captures", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonCapturedTraffic, ResourceCapturedTraffic, "mutating:request-captures"}},
 	{prefix: "/api/v1/admin/account-ops", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonAccountOpsSecrets, ResourceAccountOps, "mutating:account-ops"}},
@@ -578,7 +576,6 @@ var secretFreeFamilies = []prefixRule{
 	{prefix: "/api/v1/admin/proxies", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonProxyReadsRedacted, ResourceNone, "free:proxies"}},
 	{prefix: "/api/v1/admin/settings", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonSettingsReadNoSecret, ResourceNone, "free:settings"}},
 	{prefix: "/api/v1/admin/payment", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonPaymentReadsReadOnly, ResourceNone, "free:payment"}},
-	{prefix: "/api/v1/admin/data-management", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonBackupReadsMetadataOnly, ResourceNone, "free:data-management"}},
 	{prefix: "/api/v1/admin/backups", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonBackupReadsMetadataOnly, ResourceNone, "free:backups"}},
 	{prefix: "/api/v1/admin/request-captures", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonCaptureReadsHandlerGate, ResourceNone, "free:request-captures"}},
 	{prefix: "/api/v1/admin/account-ops", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonOpsReadOnlyConfig, ResourceNone, "free:account-ops"}},

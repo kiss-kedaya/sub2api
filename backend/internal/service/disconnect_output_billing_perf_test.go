@@ -19,7 +19,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
-	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -959,36 +958,7 @@ func BenchmarkCompatChatTally_100ChunkTurn(b *testing.B) {
 	})
 }
 
-func legacyEstimateIncompleteStreamOutputTokens(acc *apicompat.BufferedResponseAccumulator) int {
-	if acc == nil || !acc.HasContent() {
-		return 0
-	}
-	total := 0
-	for _, item := range acc.BuildOutput() {
-		for _, summary := range item.Summary {
-			total += estimateTokensForText(summary.Text)
-		}
-		for _, part := range item.Content {
-			total += estimateTokensForText(part.Text)
-			total += estimateTokensForText(part.Refusal)
-		}
-		total += estimateTokensForText(item.Name)
-		total += estimateTokensForText(item.Arguments)
-	}
-	return total
-}
-
 func BenchmarkWSAndResponsesMeter_100ChunkTurn(b *testing.B) {
-	b.Run("Legacy_ObserveOutputEvent_Accumulator", func(b *testing.B) {
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			acc := apicompat.NewBufferedResponseAccumulator()
-			for j := 0; j < 100; j++ {
-				openaiwsv2.ObserveOutputEvent(acc, "response.output_text.delta", benchResponsesDelta)
-			}
-			benchSinkInt = legacyEstimateIncompleteStreamOutputTokens(acc)
-		}
-	})
 	b.Run("New_ResponsesOutputMeter_ZeroAlloc", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {

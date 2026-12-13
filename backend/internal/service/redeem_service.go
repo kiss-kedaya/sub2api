@@ -78,21 +78,6 @@ type RedeemCodeRepository interface {
 	SumPositiveBalanceByUser(ctx context.Context, userID int64) (float64, error)
 }
 
-// GenerateCodesRequest 生成兑换码请求
-type GenerateCodesRequest struct {
-	Count int     `json:"count"`
-	Value float64 `json:"value"`
-	Type  string  `json:"type"`
-}
-
-// RedeemCodeResponse 兑换码响应
-type RedeemCodeResponse struct {
-	Code      string    `json:"code"`
-	Value     float64   `json:"value"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
 type NullableTimeUpdate struct {
 	Set   bool
 	Value *time.Time
@@ -207,59 +192,6 @@ func (s *RedeemService) GenerateRandomCode() (string, error) {
 	}
 
 	return strings.Join(parts, "-"), nil
-}
-
-// GenerateCodes 批量生成兑换码
-func (s *RedeemService) GenerateCodes(ctx context.Context, req GenerateCodesRequest) ([]RedeemCode, error) {
-	if req.Count <= 0 {
-		return nil, errors.New("count must be greater than 0")
-	}
-
-	// 邀请码类型不需要数值，其他类型需要非零值（支持负数用于退款）
-	if req.Type != RedeemTypeInvitation && req.Value == 0 {
-		return nil, errors.New("value must not be zero")
-	}
-
-	if req.Count > MaxRedeemCodesPerBatch {
-		return nil, fmt.Errorf("cannot generate more than %d codes at once", MaxRedeemCodesPerBatch)
-	}
-
-	codeType := req.Type
-	if codeType == "" {
-		codeType = RedeemTypeBalance
-	}
-
-	// 邀请码类型的 value 设为 0
-	value := req.Value
-	if codeType == RedeemTypeInvitation {
-		value = 0
-	}
-
-	codes := make([]RedeemCode, 0, req.Count)
-	for i := 0; i < req.Count; i++ {
-		code, err := s.GenerateRandomCode()
-		if err != nil {
-			return nil, fmt.Errorf("generate code: %w", err)
-		}
-
-		item := RedeemCode{
-			Code:   code,
-			Type:   codeType,
-			Value:  value,
-			Status: StatusUnused,
-		}
-		// 服务层显式补齐哈希：仓储也会再兜一层，但生成回执与「只落哈希」的
-		// 不变量不应依赖具体仓储实现。
-		item.EnsureCodeHash()
-		codes = append(codes, item)
-	}
-
-	// 批量插入
-	if err := s.redeemRepo.CreateBatch(ctx, codes); err != nil {
-		return nil, fmt.Errorf("create batch codes: %w", err)
-	}
-
-	return codes, nil
 }
 
 // CreateCode creates a redeem code with caller-provided code value.

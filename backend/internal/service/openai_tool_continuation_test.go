@@ -105,38 +105,32 @@ func TestHasFunctionCallOutputMissingCallID(t *testing.T) {
 	}))
 }
 
-func TestHasItemReferenceForCallIDs(t *testing.T) {
-	// item_reference 需要覆盖所有 call_id 才视为可关联上下文。
-	require.False(t, HasItemReferenceForCallIDs(nil, []string{"call_1"}))
-	require.False(t, HasItemReferenceForCallIDs(map[string]any{}, []string{"call_1"}))
-	req := map[string]any{
-		"input": []any{
-			map[string]any{"type": "item_reference", "id": "call_1"},
-			map[string]any{"type": "item_reference", "id": "call_2"},
-		},
-	}
-	require.True(t, HasItemReferenceForCallIDs(req, []string{"call_1"}))
-	require.True(t, HasItemReferenceForCallIDs(req, []string{"call_1", "call_2"}))
-	require.False(t, HasItemReferenceForCallIDs(req, []string{"call_1", "call_3"}))
-}
-
-func TestValidateFunctionCallOutputContextBytesMatchesMapValidation(t *testing.T) {
-	// handler 预校验走 raw JSON 扫描，语义必须与 service 内部 map 校验保持一致。
+func TestValidateFunctionCallOutputContextBytes(t *testing.T) {
+	// handler 预校验走 raw JSON 扫描，覆盖无输入、缺 call_id、引用覆盖与上下文判定。
 	cases := []struct {
 		name string
 		body map[string]any
+		want FunctionCallOutputValidation
 	}{
 		{
 			name: "no_input",
 			body: map[string]any{"model": "gpt-5.4"},
+			want: FunctionCallOutputValidation{},
 		},
 		{
 			name: "missing_call_id",
 			body: map[string]any{"input": []any{map[string]any{"type": "function_call_output"}}},
+			want: FunctionCallOutputValidation{
+				HasFunctionCallOutput:              true,
+				HasFunctionCallOutputMissingCallID: true,
+			},
 		},
 		{
 			name: "call_id_without_reference",
 			body: map[string]any{"input": []any{map[string]any{"type": "function_call_output", "call_id": "call_1"}}},
+			want: FunctionCallOutputValidation{
+				HasFunctionCallOutput: true,
+			},
 		},
 		{
 			name: "matching_reference",
@@ -144,6 +138,10 @@ func TestValidateFunctionCallOutputContextBytesMatchesMapValidation(t *testing.T
 				map[string]any{"type": "function_call_output", "call_id": "call_1"},
 				map[string]any{"type": "item_reference", "id": "call_1"},
 			}},
+			want: FunctionCallOutputValidation{
+				HasFunctionCallOutput:         true,
+				HasItemReferenceForAllCallIDs: true,
+			},
 		},
 		{
 			name: "partial_reference",
@@ -152,6 +150,9 @@ func TestValidateFunctionCallOutputContextBytesMatchesMapValidation(t *testing.T
 				map[string]any{"type": "tool_search_output", "call_id": "call_2"},
 				map[string]any{"type": "item_reference", "id": "call_1"},
 			}},
+			want: FunctionCallOutputValidation{
+				HasFunctionCallOutput: true,
+			},
 		},
 		{
 			name: "tool_context",
@@ -159,6 +160,10 @@ func TestValidateFunctionCallOutputContextBytesMatchesMapValidation(t *testing.T
 				map[string]any{"type": "function_call_output", "call_id": "call_1"},
 				map[string]any{"type": "function_call", "call_id": "call_1"},
 			}},
+			want: FunctionCallOutputValidation{
+				HasFunctionCallOutput: true,
+				HasToolCallContext:    true,
+			},
 		},
 		{
 			name: "all_codex_tool_outputs",
@@ -172,6 +177,10 @@ func TestValidateFunctionCallOutputContextBytesMatchesMapValidation(t *testing.T
 				map[string]any{"type": "item_reference", "id": "call_custom"},
 				map[string]any{"type": "item_reference", "id": "call_mcp"},
 			}},
+			want: FunctionCallOutputValidation{
+				HasFunctionCallOutput:         true,
+				HasItemReferenceForAllCallIDs: true,
+			},
 		},
 	}
 
@@ -180,7 +189,7 @@ func TestValidateFunctionCallOutputContextBytesMatchesMapValidation(t *testing.T
 			bodyBytes, err := json.Marshal(tt.body)
 			require.NoError(t, err)
 
-			require.Equal(t, ValidateFunctionCallOutputContext(tt.body), ValidateFunctionCallOutputContextBytes(bodyBytes))
+			require.Equal(t, tt.want, ValidateFunctionCallOutputContextBytes(bodyBytes))
 		})
 	}
 }

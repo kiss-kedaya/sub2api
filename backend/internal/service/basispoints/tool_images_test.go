@@ -1,7 +1,6 @@
 package basispoints
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -141,89 +140,5 @@ func TestToolImagesValidateBeforeMoving(t *testing.T) {
 		_, _, err = Prepare(raw, "", nil)
 		require.ErrorContains(t, err, "path=input[1].output[0]")
 		require.NotContains(t, err.Error(), "PRIVATE_INVALID")
-	}
-}
-
-func TestToolImagesPreserveValidatedInlineScreenshots(t *testing.T) {
-	url, _ := nativeTestURL(t)
-	for _, kind := range []string{"function", "custom"} {
-		for _, mixed := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/mixed=%v", kind, mixed), func(t *testing.T) {
-				inline := object{"type": "input_image", "image_url": url, "detail": "original"}
-				parts := []any{inline}
-				if mixed {
-					parts = []any{object{"type": "input_image", "file_id": "file-existing"}, inline, object{"type": "input_image", "image_url": "https://example.com/screenshot.png"}, object{"type": "input_text", "text": "after"}}
-				}
-				raw, err := json.Marshal(toolImageSource(kind, parts))
-				require.NoError(t, err)
-				plan, err := PrepareNativeImages(raw)
-				require.NoError(t, err)
-				require.False(t, plan.HasImages(), "inline tool screenshots must not be uploaded")
-				wire, bridge, err := plan.PrepareWithCatalog("scope", nil, new(CatalogCache))
-				require.NoError(t, err)
-				var body object
-				require.NoError(t, decode(wire, &body))
-				items := mustTestValue[[]any](t, body["input"])
-				resultIndex := len(items) - 1
-				if mixed {
-					resultIndex--
-				}
-				result := mustTestValue[object](t, items[resultIndex])
-				require.Equal(t, "function_call_output", result["type"])
-				output := mustTestValue[[]any](t, result["output"])
-				if mixed {
-					require.Len(t, output, 4)
-					require.Equal(t, inline, output[1])
-					require.Equal(t, parts[3], output[3])
-					msg := mustTestValue[object](t, items[resultIndex+1])
-					content := mustTestValue[[]any](t, msg["content"])
-					require.Len(t, content, 5)
-					require.Equal(t, parts[0], content[2])
-					require.Equal(t, parts[2], content[4])
-				} else {
-					require.Equal(t, parts, output)
-				}
-				again, _, err := bridge.Reprepare(raw)
-				require.NoError(t, err)
-				require.JSONEq(t, string(wire), string(again))
-			})
-		}
-	}
-}
-
-func TestToolImagesNativeUploadReprepare(t *testing.T) {
-	url, expectedData := nativeTestURL(t)
-	for _, kind := range []string{"function", "custom"} {
-		source := toolImageSource(kind, []any{object{"type": "input_text", "text": "screenshot"}, object{"type": "input_image", "file_id": "file-existing", "detail": "original"}})
-		source["input"] = append([]any{object{"role": "user", "content": []any{object{"type": "input_image", "image_url": url}}}}, mustTestValue[[]any](t, source["input"])...)
-		raw, err := json.Marshal(source)
-		require.NoError(t, err)
-		plan, err := PrepareNativeImages(raw)
-		require.NoError(t, err)
-		_, bridge, err := plan.PrepareWithCatalog("scope", new(ReplayCache), new(CatalogCache))
-		require.NoError(t, err)
-		calls := 0
-		uploaded, err := plan.Upload(context.Background(), new(AttachmentCache), "scope", func(_ context.Context, image InlineAttachment) (string, error) {
-			calls++
-			require.Equal(t, int64(len(expectedData)), image.Size)
-			return "file-uploaded", nil
-		})
-		require.NoError(t, err)
-		require.Equal(t, 1, calls)
-		body, _, err := bridge.Reprepare(uploaded)
-		require.NoError(t, err)
-		require.NotContains(t, string(body), "file-preflight")
-		require.NotContains(t, string(body), "data:image")
-		var wire object
-		require.NoError(t, decode(body, &wire))
-		items := mustTestValue[[]any](t, wire["input"])
-		result := mustTestValue[object](t, items[len(items)-2])
-		require.NotContains(t, fmt.Sprint(result["output"]), "file-existing")
-		require.Contains(t, string(body), "file-uploaded", "the user image must still be uploaded")
-		content := mustTestValue[[]any](t, mustTestValue[object](t, items[len(items)-1])["content"])
-		require.Equal(t, object{"type": "input_image", "file_id": "file-existing"}, content[2])
-		again, _, err := bridge.Reprepare(uploaded)
-		require.NoError(t, err)
-		require.JSONEq(t, string(body), string(again))
 	}
 }

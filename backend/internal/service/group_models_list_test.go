@@ -79,43 +79,6 @@ func TestModelsListAllows(t *testing.T) {
 	})
 }
 
-func TestFilterModelsListForListing(t *testing.T) {
-	source := []string{"claude-opus-4.6", "claude-sonnet-4.5", "gpt-5.4", "gpt-5.5-codex", "gpt-5.5-mini", "grok-4.6"}
-
-	t.Run("passthrough when disabled", func(t *testing.T) {
-		disabled := GroupModelsListConfig{Enabled: false, Models: []string{"gpt-5.4"}}
-		got := FilterModelsListForListing(disabled, source)
-		if len(got) != len(source) {
-			t.Fatalf("disabled list must not filter, got %#v", got)
-		}
-	})
-
-	t.Run("exact entries keep entry order and require source membership", func(t *testing.T) {
-		cfg := GroupModelsListConfig{Enabled: true, Models: []string{"gpt-5.5-codex", "claude-sonnet-4.5", "claude-haiku-4.5"}}
-		got := FilterModelsListForListing(cfg, source)
-		want := []string{"gpt-5.5-codex", "claude-sonnet-4.5"}
-		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-			t.Fatalf("got %#v want %#v", got, want)
-		}
-	})
-
-	t.Run("wildcard expands against source", func(t *testing.T) {
-		cfg := GroupModelsListConfig{Enabled: true, Models: []string{"grok-*"}}
-		got := FilterModelsListForListing(cfg, source)
-		if strings.Join(got, ",") != "grok-4.6" {
-			t.Fatalf("got %#v", got)
-		}
-	})
-
-	t.Run("bare wildcard expands to the full source list", func(t *testing.T) {
-		cfg := GroupModelsListConfig{Enabled: true, Models: []string{"*"}}
-		got := FilterModelsListForListing(cfg, []string{"gpt-5.4"})
-		if strings.Join(got, ",") != "gpt-5.4" {
-			t.Fatalf("got %#v", got)
-		}
-	})
-}
-
 func TestNormalizeGroupModelsListConfigDedupeCaseInsensitive(t *testing.T) {
 	got := normalizeGroupModelsListConfig(GroupModelsListConfig{
 		Enabled: true,

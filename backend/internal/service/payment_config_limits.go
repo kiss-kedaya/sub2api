@@ -75,38 +75,6 @@ func (s *PaymentConfigService) pcApplyEnabledVisibleMethodInstances(ctx context.
 	return filtered
 }
 
-// GetMethodLimits returns per-payment-type limits from enabled provider instances.
-func (s *PaymentConfigService) GetMethodLimits(ctx context.Context, types []string) ([]MethodLimits, error) {
-	instances, err := queryPaymentProviderInstanceRows(
-		ctx, s.entClient,
-		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE enabled = TRUE`,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("query provider instances: %w", err)
-	}
-	result := make([]MethodLimits, 0, len(types))
-	for _, pt := range types {
-		if strings.EqualFold(strings.TrimSpace(pt), payment.TypeCrypto) {
-			continue // standalone deposits cannot settle a checkout order
-		}
-		var matching []*PaymentProviderInstance
-		for _, inst := range instances {
-			if payment.InstanceSupportsType(inst.SupportedTypes, pt) {
-				matching = append(matching, inst)
-			}
-		}
-		currency, ok := s.pcAggregateMethodCurrency(matching)
-		if !ok {
-			continue
-		}
-		ml := pcAggregateMethodLimits(pt, matching)
-		ml.DisplayName = s.pcAggregateMethodDisplayName(pt, matching)
-		ml.Currency = currency
-		result = append(result, ml)
-	}
-	return result, nil
-}
-
 func (s *PaymentConfigService) ValidateMethodCurrencyConsistency(ctx context.Context, paymentType string) (string, error) {
 	method := NormalizeVisibleMethod(paymentType)
 	if method == "" || s == nil || s.entClient == nil {

@@ -183,34 +183,3 @@ func prepareWithCatalog(raw []byte, scope string, replay *ReplayCache, cache *Ca
 	}
 	return nil, nil, fmt.Errorf("basispoints tool catalog changed concurrently; retry request")
 }
-
-// Reprepare applies uploaded attachment references using this request's validated
-// catalog. It neither reads nor replaces a newer shared session catalog.
-func (b *Bridge) Reprepare(raw []byte) ([]byte, *Bridge, error) {
-	var source object
-	if err := decode(raw, &source); err != nil || source == nil {
-		return nil, nil, fmt.Errorf("invalid Basispoints request JSON")
-	}
-	if _, explicit := source["tools"]; !explicit {
-		keys := make([]string, 0, len(b.tools))
-		for key := range b.tools {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		declarations := make([]any, 0, len(keys))
-		for _, key := range keys {
-			info := b.tools[key]
-			var declaration any = info.Catalog
-			if info.Namespace != "" {
-				declaration = object{"type": "namespace", "name": info.Namespace, "tools": []any{declaration}}
-			}
-			declarations = append(declarations, declaration)
-		}
-		source["tools"] = declarations
-	}
-	encoded, err := json.Marshal(source)
-	if err != nil {
-		return nil, nil, err
-	}
-	return prepare(encoded, b.scope, b.replay, b.nativeToolImages)
-}

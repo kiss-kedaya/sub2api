@@ -1234,26 +1234,9 @@ func TestSubsiteService_ResolveAndUpdateCnameTarget_DBFallbackValidationAndCache
 	require.Equal(t, "env-cname.example.com", eff)
 	require.Equal(t, 1, settingRepo.uncachedHits)
 
-	// 2. Rejects invalid CNAME targets (IP, scheme, path, wildcard, control char, non-canonical IP)
-	for _, invalid := range []string{
-		"127.0.0.1",
-		"https://cname.example.com",
-		"cname.example.com/path",
-		"*.cname.example.com",
-		"cname.example.com\r\n",
-		"2130706433",
-		"localhost",
-	} {
-		_, _, _, err := svc.UpdateCnameTarget(ctx, invalid)
-		require.ErrorIs(t, err, ErrSubsiteDomainInvalid, "expected %q to be rejected", invalid)
-	}
-
-	// 3. Valid DB override takes precedence over env default and invalidates cache
-	eff, dbVal, envVal, err := svc.UpdateCnameTarget(ctx, "  DB-Edge.Example.COM. ")
-	require.NoError(t, err)
-	require.Equal(t, "db-edge.example.com", eff)
-	require.Equal(t, "db-edge.example.com", dbVal)
-	require.Equal(t, "env-cname.example.com", envVal)
+	// 2. Valid DB override takes precedence over env default and invalidates cache
+	require.NoError(t, settingSvc.SetRawSetting(ctx, SettingKeySubsiteCnameTarget, "db-edge.example.com"))
+	svc.InvalidateCaches(ctx)
 
 	eff, dbVal, envVal = svc.ResolveCnameTarget(ctx)
 	require.Equal(t, "db-edge.example.com", eff)
@@ -1261,18 +1244,15 @@ func TestSubsiteService_ResolveAndUpdateCnameTarget_DBFallbackValidationAndCache
 	require.Equal(t, "env-cname.example.com", envVal)
 	require.Equal(t, 2, settingRepo.uncachedHits)
 
-	// 4. Reserved domain protection blocks DB-configured CNAME target and its subdomains
-	_, err = svc.AddDomain(ctx, 10, "db-edge.example.com")
+	// 3. Reserved domain protection blocks DB-configured CNAME target and its subdomains
+	_, err := svc.AddDomain(ctx, 10, "db-edge.example.com")
 	require.ErrorIs(t, err, ErrSubsiteDomainReserved)
 	_, err = svc.AddDomain(ctx, 10, "sub.db-edge.example.com")
 	require.ErrorIs(t, err, ErrSubsiteDomainReserved)
 
-	// 5. Empty string clears DB override and reverts to env fallback
-	eff, dbVal, envVal, err = svc.UpdateCnameTarget(ctx, "")
-	require.NoError(t, err)
-	require.Equal(t, "env-cname.example.com", eff)
-	require.Equal(t, "", dbVal)
-	require.Equal(t, "env-cname.example.com", envVal)
+	// 4. Empty string clears DB override and reverts to env fallback
+	require.NoError(t, settingSvc.SetRawSetting(ctx, SettingKeySubsiteCnameTarget, ""))
+	svc.InvalidateCaches(ctx)
 	eff, dbVal, _ = svc.ResolveCnameTarget(ctx)
 	require.Equal(t, "env-cname.example.com", eff)
 	require.Equal(t, "", dbVal)
@@ -1400,11 +1380,6 @@ func TestSubsiteService_VerifyDomainDNS_AutoApproveAndCWE863(t *testing.T) {
 	updatedSuspSub, _, err := svc.VerifyDomainDNS(ctx, 13, 7)
 	require.NoError(t, err)
 	require.Equal(t, SubsiteDomainStatusDNSVerified, updatedSuspSub.Status)
-
-	// ApplySubsite defaults AutoApproveDomains=true
-	appliedSub, err := svc.ApplySubsite(ctx, 200, "FreshSub", "", "", "")
-	require.NoError(t, err)
-	require.True(t, appliedSub.AutoApproveDomains)
 }
 
 func TestSubsiteService_VerifyDomainDNS_ConcurrentAdminDisablePreventsReactivation(t *testing.T) {
@@ -1724,8 +1699,8 @@ func TestSubsiteService_ResolveCnameTarget_GenerationPreventsStaleCacheFill(t *t
 		hooked = true
 		settingRepo.mu.Unlock()
 		if !already {
-			_, _, _, updErr := svc.UpdateCnameTarget(ctx, "new-edge.example.com")
-			require.NoError(t, updErr)
+			require.NoError(t, settingSvc.SetRawSetting(ctx, SettingKeySubsiteCnameTarget, "new-edge.example.com"))
+			svc.InvalidateCaches(ctx)
 		}
 	}
 

@@ -1,11 +1,7 @@
 package basispoints
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
-	"io"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -65,98 +61,6 @@ func TestImagePolicyToolTail(t *testing.T) {
 func TestImagePolicyCountsOnlyTypedInlineContent(t *testing.T) {
 	h := policyHistory(t, object{"type": "agent_message", "content": policyImageMessage(2)["content"]}, object{"type": "function_call", "arguments": policyImageMessage(5)}, object{"role": "user", "content": []any{object{"type": "input_image", "image_url": "https://example.com/image.png"}, object{"type": "input_image", "file_id": "file-existing"}}})
 	require.Equal(t, 2, h.Count)
-}
-func TestImagePolicyStreamWindowAndUsage(t *testing.T) {
-	compact := object{"type": "compaction", "id": "cmp-test", "encrypted_content": "opaque-state"}
-	resp := object{"status": "completed", "output": []any{compact}}
-	window, _, e := CompactWindow(resp)
-	require.NoError(t, e)
-	events := []object{
-		{"type": "response.created", "response": object{"id": "resp-final"}},
-		{"type": "response.output_item.added", "output_index": 0, "item": object{"type": "message", "id": "msg-answer"}},
-		{"type": "response.output_text.delta", "output_index": 0, "delta": "answer"},
-		{"type": "response.completed", "response": object{"id": "resp-final", "status": "completed", "output": []any{object{"type": "message", "id": "msg-answer"}}, "usage": object{"input_tokens": 10, "output_tokens": 2, "total_tokens": 12}}},
-	}
-	var wire strings.Builder
-	for _, event := range events {
-		b, _ := json.Marshal(event)
-		fmt.Fprintf(&wire, "data: %s\n\n", b)
-	}
-	stream := WithCompactedWindow(context.Background(), io.NopCloser(strings.NewReader(wire.String())), window, object{"input_tokens": json.Number("7"), "output_tokens": json.Number("3"), "total_tokens": json.Number("10")})
-	defer func() { _ = stream.Close() }()
-	out, e := io.ReadAll(stream)
-	require.NoError(t, e)
-	var got []object
-	require.NoError(t, readEvents(strings.NewReader(string(out)), func(_ string, b []byte) error {
-		var event object
-		require.NoError(t, decode(b, &event))
-		got = append(got, event)
-		return nil
-	}))
-	require.Len(t, got, 6)
-	for i, v := range got {
-		require.Equal(t, fmt.Sprint(i), fmt.Sprint(v["sequence_number"]))
-	}
-	item, ok := got[1]["item"].(object)
-	require.True(t, ok)
-	require.Equal(t, "compaction", item["type"])
-	require.Equal(t, json.Number("1"), got[3]["output_index"])
-	final, ok := got[5]["response"].(object)
-	require.True(t, ok)
-	require.Len(t, final["output"], 2)
-	finalUsage, ok := final["usage"].(object)
-	require.True(t, ok)
-	require.Equal(t, json.Number("17"), finalUsage["input_tokens"])
-}
-func TestImagePolicyRejectsFakeCompact(t *testing.T) {
-	for _, r := range []object{{"status": "failed"}, {"status": "completed", "output": []any{message("assistant", "summary")}}, {"status": "completed", "output": []any{object{"type": "compaction", "encrypted_content": "opaque"}, object{"type": "function_call", "call_id": "unsafe"}}}} {
-		_, _, e := CompactWindow(r)
-		require.Error(t, e)
-	}
-}
-
-func TestImagePolicyProgressiveUsageAndCancellation(t *testing.T) {
-	for _, terminal := range []string{"response.completed", "response.failed", "response.incomplete"} {
-		t.Run(terminal, func(t *testing.T) {
-			wire := "data: {\"type\":\"response.in_progress\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n\n" + "data: {\"type\":\"" + terminal + "\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":0}}}\n\n"
-			stream := WithCompactedWindow(context.Background(), io.NopCloser(strings.NewReader(wire)), []any{object{"type": "compaction", "encrypted_content": "opaque"}}, object{"input_tokens": json.Number("7"), "output_tokens": json.Number("3")})
-			defer func() { _ = stream.Close() }()
-			var last object
-			require.NoError(t, readEvents(stream, func(_ string, b []byte) error { require.NoError(t, decode(b, &last)); return nil }))
-			response, ok := last["response"].(object)
-			require.True(t, ok)
-			usage, ok := response["usage"].(object)
-			require.True(t, ok)
-			require.Equal(t, json.Number("17"), usage["input_tokens"])
-			require.Equal(t, json.Number("5"), usage["output_tokens"])
-		})
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	r, w := io.Pipe()
-	stream := WithCompactedWindow(ctx, r, nil, nil)
-	cancel()
-	_, err := io.ReadAll(stream)
-	require.ErrorIs(t, err, context.Canceled)
-	require.NoError(t, stream.Close())
-	_ = w.Close()
-}
-func TestImagePolicyCompactionReadFailuresAndUsage(t *testing.T) {
-	prefix := "data: {\"type\":\"response.in_progress\",\"response\":{\"usage\":{\"input_tokens\":7}}}\n\n"
-	for _, terminal := range []string{"response.completed", "response.failed", "response.incomplete"} {
-		response, e := ReadImageCompaction(strings.NewReader(prefix+"data: {\"type\":\""+terminal+"\",\"response\":{\"output\":[]}}\n\n"), nil)
-		if terminal == "response.completed" {
-			require.NoError(t, e)
-		} else {
-			require.Error(t, e)
-		}
-		usage, ok := response["usage"].(object)
-		require.True(t, ok)
-		require.Equal(t, json.Number("7"), usage["input_tokens"])
-	}
-	for _, wire := range []string{prefix, "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"name\":\"unsafe\"}}\n\n"} {
-		_, e := ReadImageCompaction(strings.NewReader(wire), nil)
-		require.Error(t, e)
-	}
 }
 
 func TestImagePolicyReconcilePreservesNewInputsAndMultipleCycles(t *testing.T) {

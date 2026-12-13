@@ -372,7 +372,6 @@ golangci-lint run ./...
 | `ent/` | Ent ORM：`schema/` 是手写的，其余是 `go generate ./ent` 生成的（提交进库） |
 | `migrations/` | 编号 SQL 迁移，由 `migrations.FS` 嵌入二进制；`manual/` 下是手动执行的脚本（不嵌入）；`*_migration_test.go` 是迁移的文本断言测试 |
 | `internal/` | 业务代码，见 6.3 |
-| `pkg/pluginapi/` | 对外公开的本地插件协议（proto、清单 schema、文档） |
 | `resources/model-pricing/` | 价格表兜底副本 |
 | `scripts/` | 后端脚本：`resolve-version.sh`（Makefile 取版本号）等 |
 | `.golangci.yml` | lint 配置，含分层规则（见 6.3） |

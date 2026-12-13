@@ -2003,33 +2003,6 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 	return nil
 }
 
-// ValidateKey 验证API Key是否有效（用于认证中间件）
-func (s *APIKeyService) ValidateKey(ctx context.Context, key string) (*APIKey, *User, error) {
-	// 获取API Key
-	apiKey, err := s.GetByKey(ctx, key)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// 检查API Key状态
-	if !apiKey.IsActive() {
-		return nil, nil, infraerrors.Unauthorized("API_KEY_INACTIVE", "api key is not active")
-	}
-
-	// 获取用户信息
-	user, err := s.userRepo.GetByID(ctx, apiKey.UserID)
-	if err != nil {
-		return nil, nil, fmt.Errorf("get user: %w", err)
-	}
-
-	// 检查用户状态
-	if !user.IsActive() {
-		return nil, nil, ErrUserNotActive
-	}
-
-	return apiKey, user, nil
-}
-
 const apiKeyLastUsedTouchL1MaxEntries = 32768
 
 func (s *APIKeyService) storeLastUsedTouchL1(keyID int64, nextAllowedAt, now time.Time) {

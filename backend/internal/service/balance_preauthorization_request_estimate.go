@@ -69,45 +69,6 @@ func EstimateBalancePreauthorizationTokensForStream(body []byte, isStream bool) 
 	}
 }
 
-// HasExplicitBalancePreauthorizationOutputLimit reports whether body specifies
-// a positive explicit output token limit for its inferred protocol shape.
-// Thinking budgets alone do not count as an explicit output cap.
-func HasExplicitBalancePreauthorizationOutputLimit(body []byte) bool {
-	root := gjson.ParseBytes(body)
-	hasContents, hasInput, hasMessages := detectPreauthProtocolShapes(root)
-	shapes := boolToInt(hasContents) + boolToInt(hasInput) + boolToInt(hasMessages)
-	if shapes > 1 {
-		// Ambiguous multi-protocol body: never treat a foreign cap as authoritative
-		// unless every present protocol specifies an explicit limit.
-		if hasContents && maxPositiveJSONInt64(root, "generationConfig.maxOutputTokens", "generation_config.max_output_tokens") <= 0 {
-			return false
-		}
-		if hasInput && maxPositiveJSONInt64(root, "max_output_tokens", "max_tokens") <= 0 {
-			return false
-		}
-		if hasMessages && maxPositiveJSONInt64(root, "max_completion_tokens", "max_tokens") <= 0 {
-			return false
-		}
-		return true
-	}
-	switch {
-	case hasContents:
-		return maxPositiveJSONInt64(root, "generationConfig.maxOutputTokens", "generation_config.max_output_tokens") > 0
-	case hasInput:
-		return maxPositiveJSONInt64(root, "max_output_tokens", "max_tokens") > 0
-	case hasMessages:
-		return maxPositiveJSONInt64(root, "max_completion_tokens", "max_tokens") > 0
-	default:
-		return maxPositiveJSONInt64(root,
-			"max_output_tokens",
-			"max_completion_tokens",
-			"max_tokens",
-			"generationConfig.maxOutputTokens",
-			"generation_config.max_output_tokens",
-		) > 0
-	}
-}
-
 func estimateBalancePreauthorizationInputTokens(body []byte) int {
 	if len(body) == 0 {
 		return 0
