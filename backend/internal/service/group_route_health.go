@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // Real-time health and exponential cooldown for smart-routing groups.
@@ -24,11 +26,20 @@ const (
 	routeHealthProbeTimeout    = 60 * time.Second
 	routeHealthMaxEntries      = 5000
 	routeHealthMaxWindowEvents = 64
+	routeHealthMaxModelLen     = 256
 )
 
 type routeGroupHealthKey struct {
 	groupID int64
 	model   string
+}
+
+func normalizeRouteHealthModel(model string) string {
+	m := normalizeRouteModel(model)
+	if len(m) > routeHealthMaxModelLen {
+		m = m[:routeHealthMaxModelLen]
+	}
+	return m
 }
 
 type routeHealthEvent struct {
@@ -44,15 +55,30 @@ const (
 	routeGroupProbeOccupied
 )
 
+// RouteHealthOutcome classifies how a completed forward result affects
+// smart-routing group health without coupling health to billing eligibility.
+type RouteHealthOutcome uint8
+
+const (
+	RouteHealthOutcomeSuccess RouteHealthOutcome = iota
+	// RouteHealthOutcomeNeutral resolves any claimed half-open probe without
+	// clearing cooldown or recording an upstream provider failure (e.g.
+	// cyber_policy refusal, request-scoped rejection, zero-output disconnect).
+	RouteHealthOutcomeNeutral
+	// RouteHealthOutcomeFailure records an upstream provider failure (and
+	// escalates backoff if this request owns the active half-open probe),
+	// e.g. Gemini HTTP 200 INTERNAL/UNAVAILABLE error envelopes.
+	RouteHealthOutcomeFailure
+)
+
 type routeGroupHealthEntry struct {
-	consecutiveFailures int
-	cooldownLevel       int
-	cooldownUntil       time.Time
-	probeInFlight       bool
-	probeStartedAt      time.Time
-	probeGen            uint64
-	lastTouched         time.Time
-	events              []routeHealthEvent
+	cooldownLevel  int
+	cooldownUntil  time.Time
+	probeInFlight  bool
+	probeStartedAt time.Time
+	probeGen       uint64
+	lastTouched    time.Time
+	events         []routeHealthEvent
 }
 
 // RouteGroupHealthTracker tracks short-term per-(group, model) failures and
@@ -96,8 +122,13 @@ func (t *RouteGroupHealthTracker) getOrCreateLocked(key routeGroupHealthKey, now
 	if len(t.entries) >= routeHealthMaxEntries && !t.evictOldestLocked(now) {
 		return nil
 	}
+	// Detach inserted map key from any large caller request buffer.
+	ownedKey := routeGroupHealthKey{
+		groupID: key.groupID,
+		model:   strings.Clone(key.model),
+	}
 	entry := &routeGroupHealthEntry{lastTouched: now}
-	t.entries[key] = entry
+	t.entries[ownedKey] = entry
 	return entry
 }
 
@@ -158,6 +189,17 @@ func (e *routeGroupHealthEntry) appendEvent(now time.Time, success bool) {
 	e.events = append(e.events, routeHealthEvent{at: now, success: success})
 }
 
+func (e *routeGroupHealthEntry) trailingConsecutiveFailures() int {
+	count := 0
+	for i := len(e.events) - 1; i >= 0; i-- {
+		if e.events[i].success {
+			break
+		}
+		count++
+	}
+	return count
+}
+
 func (e *routeGroupHealthEntry) windowFailureRatio() (total int, ratio float64) {
 	total = len(e.events)
 	if total == 0 {
@@ -194,47 +236,76 @@ func routeHealthBackoff(level int) time.Duration {
 // successes in the bounded sliding window so an isolated cluster of errors after
 // many successes does not falsely trip the failure-ratio threshold.
 func (t *RouteGroupHealthTracker) RecordSuccess(groupID int64, model string) {
+	t.RecordSuccessWithProbeGen(groupID, model, 0)
+}
+
+// RecordSuccessWithProbeGen records a successful forward for (groupID, model).
+// When probeGen is non-zero (a half-open probe completion), cooldown/probe state
+// is cleared only if probeGen still matches the live probe (or no replacement
+// cooldown/probe is active), preventing a delayed probe completion from clearing
+// a newer replacement probe or fresh cooldown.
+func (t *RouteGroupHealthTracker) RecordSuccessWithProbeGen(groupID int64, model string, probeGen uint64) {
 	if t == nil || groupID <= 0 {
 		return
 	}
-	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteModel(model)}
-	now := t.clock()
+	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteHealthModel(model)}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := t.clock()
 	entry := t.getOrCreateLocked(key, now)
 	if entry == nil {
 		return
 	}
-	entry.consecutiveFailures = 0
+	entry.appendEvent(now, true)
+	if probeGen > 0 {
+		if entry.probeInFlight && entry.probeGen == probeGen {
+			entry.cooldownLevel = 0
+			entry.cooldownUntil = time.Time{}
+			entry.probeInFlight = false
+			entry.probeStartedAt = time.Time{}
+			entry.probeGen = 0
+			return
+		}
+		if entry.hasActiveCooldownOrProbe(now) {
+			return
+		}
+	}
 	entry.cooldownLevel = 0
 	entry.cooldownUntil = time.Time{}
 	entry.probeInFlight = false
 	entry.probeStartedAt = time.Time{}
 	entry.probeGen = 0
-	entry.appendEvent(now, true)
 }
 
 // RecordFailure records an upstream failure for (groupID, model) and opens or
 // escalates an exponential cooldown when the failure threshold is reached.
 func (t *RouteGroupHealthTracker) RecordFailure(groupID int64, model string) {
+	t.RecordFailureWithProbeGen(groupID, model, 0)
+}
+
+// RecordFailureWithProbeGen records an upstream failure for (groupID, model).
+// Half-open probe escalation is applied only when probeGen matches the live
+// probe claim so an unrelated or stale failure cannot clear another request's
+// active probe or prematurely double its cooldown.
+func (t *RouteGroupHealthTracker) RecordFailureWithProbeGen(groupID int64, model string, probeGen uint64) {
 	if t == nil || groupID <= 0 {
 		return
 	}
-	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteModel(model)}
-	now := t.clock()
+	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteHealthModel(model)}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := t.clock()
 	entry := t.getOrCreateLocked(key, now)
 	if entry == nil {
 		return
 	}
 	entry.appendEvent(now, false)
-	entry.consecutiveFailures++
 
-	// A failed half-open probe immediately re-enters cooldown with doubled duration.
-	if entry.probeInFlight {
+	// A failed half-open probe immediately re-enters cooldown with doubled duration,
+	// but only when the failing attempt owns the active probe generation.
+	if probeGen > 0 && entry.probeInFlight && entry.probeGen == probeGen {
 		entry.probeInFlight = false
 		entry.probeStartedAt = time.Time{}
 		entry.probeGen = 0
@@ -243,13 +314,20 @@ func (t *RouteGroupHealthTracker) RecordFailure(groupID int64, model string) {
 		return
 	}
 
+	// Another request currently owns a live half-open probe: retain this failure
+	// in the sliding window without clearing or escalating the live probe.
+	if entry.probeInFlight && now.Sub(entry.probeStartedAt) < routeHealthProbeTimeout {
+		return
+	}
+
 	// Already in active cooldown: leave the current deadline intact.
 	if !entry.cooldownUntil.IsZero() && now.Before(entry.cooldownUntil) {
 		return
 	}
 
+	consecutive := entry.trailingConsecutiveFailures()
 	total, ratio := entry.windowFailureRatio()
-	tripped := entry.consecutiveFailures >= routeHealthConsecutiveTrip ||
+	tripped := consecutive >= routeHealthConsecutiveTrip ||
 		(total >= routeHealthRatioMinSamples && ratio >= routeHealthRatioTrip)
 	if !tripped {
 		return
@@ -268,11 +346,11 @@ func (t *RouteGroupHealthTracker) IsCooling(groupID int64, model string) bool {
 	if t == nil || groupID <= 0 {
 		return false
 	}
-	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteModel(model)}
-	now := t.clock()
+	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteHealthModel(model)}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := t.clock()
 	entry, ok := t.entries[key]
 	if !ok || entry.cooldownUntil.IsZero() {
 		return false
@@ -292,11 +370,11 @@ func (t *RouteGroupHealthTracker) Evaluate(groupID int64, model string) (state r
 	if t == nil || groupID <= 0 {
 		return routeGroupHealthy, time.Time{}, 0
 	}
-	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteModel(model)}
-	now := t.clock()
+	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteHealthModel(model)}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := t.clock()
 	entry, ok := t.entries[key]
 	if !ok || entry.cooldownUntil.IsZero() {
 		return routeGroupHealthy, time.Time{}, 0
@@ -322,7 +400,7 @@ func (t *RouteGroupHealthTracker) ReleaseProbe(groupID int64, model string, gen 
 	if t == nil || groupID <= 0 || gen == 0 {
 		return
 	}
-	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteModel(model)}
+	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteHealthModel(model)}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -384,6 +462,7 @@ func (s *OpenAIGatewayService) routeGroupHealthTracker() *RouteGroupHealthTracke
 }
 
 type routeHealthOutcomeContextKey struct{}
+type routeHealthOutcomeSkippedContextKey struct{}
 
 // routeHealthOutcomeSnapshot is an immutable, pointer-free snapshot carried
 // across detached async usage worker contexts so route health attribution and
@@ -392,20 +471,42 @@ type routeHealthOutcomeSnapshot struct {
 	sourceGroupID int64
 	model         string
 	failed        bool
+	settled       bool
 	probeGen      uint64
 }
 
+// WithRouteHealthOutcomeSkipped marks a detached billing submission (such as
+// partial-usage settlement before InvalidateUpstreamAffinity or standalone
+// cyber refusal billing) so async usage recording does not claim or settle the
+// active route health state prematurely.
+func WithRouteHealthOutcomeSkipped(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, routeHealthOutcomeSkippedContextKey{}, true)
+}
+
+func routeHealthOutcomeSkipped(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skipped, _ := ctx.Value(routeHealthOutcomeSkippedContextKey{}).(bool)
+	return skipped
+}
+
 // WithRouteHealthOutcomeContext captures the active route selection and attempt
-// outcome from parent onto base before detaching for async usage billing. It
-// transfers probe ownership to the usage settlement step so RecordUsage can
-// inspect the final ForwardResult (including NonBillableUpstreamError) before
-// deciding whether to clear cooldown or simply release the probe.
+// outcome from parent onto base before detaching for async usage billing. When
+// forwarding already settled health synchronously, the snapshot records
+// settled=true so the queued billing worker never mutates health later.
 func WithRouteHealthOutcomeContext(parent, base context.Context) context.Context {
 	if base == nil {
 		base = context.Background()
 	}
 	if parent == nil {
 		return base
+	}
+	if routeHealthOutcomeSkipped(parent) {
+		return context.WithValue(base, routeHealthOutcomeContextKey{}, routeHealthOutcomeSnapshot{settled: true})
 	}
 	if snap, ok := parent.Value(routeHealthOutcomeContextKey{}).(routeHealthOutcomeSnapshot); ok {
 		return context.WithValue(base, routeHealthOutcomeContextKey{}, snap)
@@ -424,6 +525,7 @@ func WithRouteHealthOutcomeContext(parent, base context.Context) context.Context
 			sourceGroupID: route.sourceGroupID,
 			model:         route.model,
 			failed:        route.failed,
+			settled:       route.outcomeRecorded,
 			probeGen:      route.probeGen,
 		}
 		if !route.failed && !route.outcomeRecorded {
@@ -438,32 +540,113 @@ func WithRouteHealthOutcomeContext(parent, base context.Context) context.Context
 	if stopCleanup != nil {
 		stopCleanup()
 	}
-	if snap.sourceGroupID > 0 {
+	if snap.sourceGroupID > 0 || snap.settled {
 		return context.WithValue(base, routeHealthOutcomeContextKey{}, snap)
 	}
 	return base
 }
 
-func recordRouteGroupUsageOutcome(ctx context.Context, tracker *RouteGroupHealthTracker, apiKey *APIKey, clientRequestedModel, fallbackModel string, nonBillableUpstreamError bool) {
+func opsStreamErrorsCountTowardsSLA(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	for _, ev := range GetOpsStreamErrors(c) {
+		if ev.CountTowardsSLA {
+			return true
+		}
+	}
+	return false
+}
+
+// SettleRouteGroupForwardResult records the route health outcome synchronously
+// upon forwarding completion (independently of the async billing queue) so
+// completed half-open probes do not stay occupied while billing waits in queue,
+// and non-Go-error upstream error envelopes (e.g. Gemini HTTP 200 INTERNAL) are
+// classified accurately using ops stream error signals.
+func (s *GatewayService) SettleRouteGroupForwardResult(ctx context.Context, c *gin.Context, apiKey *APIKey, clientRequestedModel string, result *ForwardResult) {
+	if s == nil || result == nil {
+		return
+	}
+	outcome := classifyGatewayForwardRouteOutcome(c, result)
+	settleRouteGroupOutcome(ctx, s.routeGroupHealthTracker(), apiKey, clientRequestedModel, result.Model, outcome)
+}
+
+func classifyGatewayForwardRouteOutcome(c *gin.Context, result *ForwardResult) RouteHealthOutcome {
+	if result == nil {
+		return RouteHealthOutcomeNeutral
+	}
+	if result.NonBillableUpstreamError {
+		if opsStreamErrorsCountTowardsSLA(c) {
+			return RouteHealthOutcomeFailure
+		}
+		return RouteHealthOutcomeNeutral
+	}
+	if result.ClientDisconnect && result.Usage.OutputTokens == 0 {
+		return RouteHealthOutcomeNeutral
+	}
+	return RouteHealthOutcomeSuccess
+}
+
+// SettleRouteGroupForwardResult records the route health outcome synchronously
+// upon OpenAI-compatible forwarding completion, excluding cyber_policy refusals
+// and non-billable upstream errors from route recovery.
+func (s *OpenAIGatewayService) SettleRouteGroupForwardResult(ctx context.Context, c *gin.Context, apiKey *APIKey, clientRequestedModel string, result *OpenAIForwardResult, cyberBlocked bool) {
+	if s == nil || result == nil {
+		return
+	}
+	outcome := classifyOpenAIForwardRouteOutcome(c, result, cyberBlocked)
+	settleRouteGroupOutcome(ctx, s.routeGroupHealthTracker(), apiKey, clientRequestedModel, result.Model, outcome)
+}
+
+func classifyOpenAIForwardRouteOutcome(c *gin.Context, result *OpenAIForwardResult, cyberBlocked bool) RouteHealthOutcome {
+	if result == nil || cyberBlocked {
+		return RouteHealthOutcomeNeutral
+	}
+	if result.NonBillableUpstreamError {
+		if opsStreamErrorsCountTowardsSLA(c) {
+			return RouteHealthOutcomeFailure
+		}
+		return RouteHealthOutcomeNeutral
+	}
+	if result.ClientDisconnect && result.Usage.OutputTokens == 0 {
+		return RouteHealthOutcomeNeutral
+	}
+	return RouteHealthOutcomeSuccess
+}
+
+func applyRouteGroupHealthOutcome(tracker *RouteGroupHealthTracker, groupID int64, model string, probeGen uint64, outcome RouteHealthOutcome) {
+	if tracker == nil || groupID <= 0 {
+		return
+	}
+	switch outcome {
+	case RouteHealthOutcomeSuccess:
+		tracker.RecordSuccessWithProbeGen(groupID, model, probeGen)
+	case RouteHealthOutcomeFailure:
+		tracker.RecordFailureWithProbeGen(groupID, model, probeGen)
+	case RouteHealthOutcomeNeutral:
+		if probeGen > 0 {
+			tracker.ReleaseProbe(groupID, model, probeGen)
+		}
+	}
+}
+
+func settleRouteGroupOutcome(ctx context.Context, tracker *RouteGroupHealthTracker, apiKey *APIKey, clientRequestedModel, fallbackModel string, outcome RouteHealthOutcome) {
 	if tracker == nil {
 		return
 	}
 	if ctx != nil {
+		if routeHealthOutcomeSkipped(ctx) {
+			return
+		}
 		if snap, ok := ctx.Value(routeHealthOutcomeContextKey{}).(routeHealthOutcomeSnapshot); ok {
-			if snap.failed || snap.sourceGroupID <= 0 {
+			if snap.settled || snap.failed || snap.sourceGroupID <= 0 {
 				return
 			}
 			model := snap.model
 			if model == "" {
 				model = firstNonEmptyModel(clientRequestedModel, fallbackModel)
 			}
-			if nonBillableUpstreamError {
-				if snap.probeGen > 0 {
-					tracker.ReleaseProbe(snap.sourceGroupID, model, snap.probeGen)
-				}
-				return
-			}
-			tracker.RecordSuccess(snap.sourceGroupID, model)
+			applyRouteGroupHealthOutcome(tracker, snap.sourceGroupID, model, snap.probeGen, outcome)
 			return
 		}
 		if state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts); ok && state != nil {
@@ -500,18 +683,12 @@ func recordRouteGroupUsageOutcome(ctx context.Context, tracker *RouteGroupHealth
 				if model == "" {
 					model = firstNonEmptyModel(clientRequestedModel, fallbackModel)
 				}
-				if nonBillableUpstreamError {
-					if probeGen > 0 {
-						tracker.ReleaseProbe(groupID, model, probeGen)
-					}
-					return
-				}
-				tracker.RecordSuccess(groupID, model)
+				applyRouteGroupHealthOutcome(tracker, groupID, model, probeGen, outcome)
 				return
 			}
 		}
 	}
-	if nonBillableUpstreamError {
+	if outcome == RouteHealthOutcomeNeutral {
 		return
 	}
 	var groupID int64
@@ -521,7 +698,15 @@ func recordRouteGroupUsageOutcome(ctx context.Context, tracker *RouteGroupHealth
 	if groupID <= 0 {
 		return
 	}
-	tracker.RecordSuccess(groupID, firstNonEmptyModel(clientRequestedModel, fallbackModel))
+	applyRouteGroupHealthOutcome(tracker, groupID, firstNonEmptyModel(clientRequestedModel, fallbackModel), 0, outcome)
+}
+
+func recordRouteGroupUsageOutcome(ctx context.Context, tracker *RouteGroupHealthTracker, apiKey *APIKey, clientRequestedModel, fallbackModel string, nonBillableUpstreamError bool) {
+	outcome := RouteHealthOutcomeSuccess
+	if nonBillableUpstreamError {
+		outcome = RouteHealthOutcomeNeutral
+	}
+	settleRouteGroupOutcome(ctx, tracker, apiKey, clientRequestedModel, fallbackModel, outcome)
 }
 
 func firstNonEmptyModel(primary, fallback string) string {

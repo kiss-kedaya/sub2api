@@ -102,6 +102,9 @@ func (s *GatewayService) selectAccountAlongKeyRoutesOnce(ctx context.Context, ap
 	groupIDs := apiKey.CandidateGroupIDs()
 	if len(groupIDs) == 0 {
 		result, err := s.SelectAccountWithLoadAwareness(ctx, apiKey.GroupID, sessionHash, requestedModel, excludedIDs, metadataUserID, sub2apiUserID)
+		if err == nil && apiKey.GroupID != nil {
+			RecordDirectRouteSelection(ctx, apiKey.ID, requestedModel, sessionHash, *apiKey.GroupID)
+		}
 		return result, apiKey, err
 	}
 	plan := planRouteGroups(ctx, s.routeGroupDeps(ctx, apiKey), apiKey, groupIDs, requestedModel, sessionHash)

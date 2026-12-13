@@ -209,7 +209,13 @@ func planRouteGroups(ctx context.Context, deps routeGroupDeps, apiKey *APIKey, g
 		return plan
 	}
 	bound := plan.readBinding(ctx)
-	if bound <= 0 || !containsGroupID(groupIDs, bound) || cooling[bound] || probeOccupied[bound] || routeBoundGroupFailing(deps.quality, bound, model) {
+	if bound <= 0 || !containsGroupID(groupIDs, bound) {
+		return plan
+	}
+	if cooling[bound] || probeOccupied[bound] || routeBoundGroupFailing(deps.quality, bound, model) {
+		// Best-effort CAS delete so a stale binding to a cooling/failing group
+		// is cleared even if no replacement group succeeds in this request.
+		plan.clearBinding(ctx, bound)
 		return plan
 	}
 	if boundGroup := groups[bound]; boundGroup != nil && !boundGroup.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
@@ -251,6 +257,21 @@ func (p *routeGroupPlan) readBinding(ctx context.Context) int64 {
 		return 0
 	}
 	return id
+}
+
+func (p routeGroupPlan) clearBinding(ctx context.Context, expectedGroupID int64) {
+	if p.bindings == nil || p.session == "" || p.apiKeyID <= 0 || expectedGroupID <= 0 {
+		return
+	}
+	deleter, ok := p.bindings.(RouteGroupBindingDeleter)
+	if !ok {
+		return
+	}
+	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), routeGroupBindingTimeout)
+	defer cancel()
+	if err := deleter.DeleteRouteGroup(deleteCtx, p.apiKeyID, p.model, p.session, expectedGroupID); err != nil {
+		slog.Debug("route_group.clear_binding_failed", "api_key_id", p.apiKeyID, "group_id", expectedGroupID, "error", err)
+	}
 }
 
 // remember binds the session to the group that served this request. `groupID` is
@@ -353,6 +374,16 @@ func routeCostTermsWithExcluded(groupIDs []int64, groups map[int64]*Group, rates
 		}
 		if rate < minPaid {
 			minPaid = rate
+		}
+	}
+	if math.IsInf(minPaid, 1) {
+		// When all healthy baseline groups are free, keep relative price ordering
+		// among cooling paid fallback groups using the cheapest paid rate overall.
+		for _, id := range comparableIDs {
+			rate := rates[id]
+			if rate > 0 && rate < minPaid {
+				minPaid = rate
+			}
 		}
 	}
 	for _, id := range comparableIDs {

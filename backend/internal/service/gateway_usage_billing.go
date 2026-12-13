@@ -1353,12 +1353,14 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInput) error {
 	if s != nil && input != nil {
 		fallbackModel := ""
-		nonBillable := false
+		outcome := RouteHealthOutcomeSuccess
 		if input.Result != nil {
 			fallbackModel = input.Result.Model
-			nonBillable = input.Result.NonBillableUpstreamError
+			if input.Result.NonBillableUpstreamError || (input.Result.ClientDisconnect && input.Result.Usage.OutputTokens == 0) {
+				outcome = RouteHealthOutcomeNeutral
+			}
 		}
-		recordRouteGroupUsageOutcome(ctx, s.routeGroupHealthTracker(), input.APIKey, input.OriginalModel, fallbackModel, nonBillable)
+		settleRouteGroupOutcome(ctx, s.routeGroupHealthTracker(), input.APIKey, input.OriginalModel, fallbackModel, outcome)
 	}
 	return s.recordUsageCore(ctx, &recordUsageCoreInput{
 		Result:             input.Result,

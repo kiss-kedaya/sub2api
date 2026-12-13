@@ -205,6 +205,9 @@ func (s *OpenAIGatewayService) selectAlongKeyRoutes(
 	groupIDs := apiKey.CandidateGroupIDs()
 	if len(groupIDs) == 0 {
 		selection, decision, err := selectOne(ctx, apiKey.GroupID, append([]string(nil), platformOverride...), requestedModel)
+		if err == nil && apiKey.GroupID != nil {
+			RecordDirectRouteSelection(ctx, apiKey.ID, requestedModel, routeSessionHashFromContext(ctx), *apiKey.GroupID)
+		}
 		return selection, decision, apiKey, err
 	}
 	sessionHash := routeSessionHashFromContext(ctx)

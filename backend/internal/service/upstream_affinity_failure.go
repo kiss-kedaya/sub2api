@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -176,6 +177,90 @@ func releasePendingRouteProbe(state *upstreamAttempts, seq uint64) {
 	if tracker != nil && groupID > 0 && gen > 0 {
 		tracker.ReleaseProbe(groupID, model, gen)
 	}
+}
+
+// RecordDirectRouteSelection records model and group attribution for direct
+// account selection paths (such as Gemini cached-content pinning) that bypass
+// SelectAccountAlongKeyRoutes, so subsequent upstream failures update the
+// matching (group, model) health entry.
+func RecordDirectRouteSelection(ctx context.Context, apiKeyID int64, model, session string, groupID int64) {
+	if groupID <= 0 {
+		return
+	}
+	_ = recordActiveRouteSelection(ctx, apiKeyID, model, session, groupID, groupID, nil, 0)
+}
+
+// ResetActiveRouteAttemptOutcome starts a fresh outcome scope for the current
+// route selection before a same-account retry or subsequent WebSocket turn,
+// allowing the new attempt to record its own genuine success or failure without
+// inheriting the previous attempt's failed/outcomeRecorded flags.
+func ResetActiveRouteAttemptOutcome(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	state, _ := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+	if state == nil {
+		return
+	}
+	var prevTracker *RouteGroupHealthTracker
+	var prevGroupID int64
+	var prevModel string
+	var prevGen uint64
+	var prevStop func() bool
+
+	state.mu.Lock()
+	if state.activeRoute.sourceGroupID > 0 {
+		if state.activeRoute.probePending && state.activeRoute.probeTracker != nil && state.activeRoute.probeGen > 0 {
+			prevTracker = state.activeRoute.probeTracker
+			prevGroupID = state.activeRoute.sourceGroupID
+			prevModel = state.activeRoute.model
+			prevGen = state.activeRoute.probeGen
+		}
+		prevStop = state.activeRoute.stopProbeCleanup
+		state.routeSeq++
+		state.activeRoute.seq = state.routeSeq
+		state.activeRoute.failed = false
+		state.activeRoute.outcomeRecorded = false
+		state.activeRoute.probePending = false
+		state.activeRoute.probeGen = 0
+		state.activeRoute.probeTracker = nil
+		state.activeRoute.stopProbeCleanup = nil
+	}
+	state.mu.Unlock()
+
+	if prevStop != nil {
+		prevStop()
+	}
+	if prevTracker != nil && prevGroupID > 0 && prevGen > 0 {
+		prevTracker.ReleaseProbe(prevGroupID, prevModel, prevGen)
+	}
+}
+
+func releaseActiveRouteProbe(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	state, _ := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	seq := state.activeRoute.seq
+	pending := state.activeRoute.probePending
+	state.mu.Unlock()
+	if pending {
+		releasePendingRouteProbe(state, seq)
+	}
+}
+
+func isOpenAICyberPolicyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errOpenAICyberPolicyForwarded) {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "openai cyber_policy:")
 }
 
 func requestFailedRouteGroups(ctx context.Context) map[int64]int {
@@ -407,19 +492,23 @@ func invalidateUpstreamAffinityWithHealth(ctx context.Context, cache GatewayCach
 	// Local policy, client balance hold abort, DeepSeek input moderation 400, and a canceled client are not an upstream failure.
 	var policyErr *BetaBlockedError
 	if errors.As(err, &policyErr) || isBalanceHoldTopUpError(err) || IsDeepSeekContentExistsRiskError(err) || (errors.Is(err, context.Canceled) && ctx.Err() != nil) {
+		releaseActiveRouteProbe(ctx)
 		return
 	}
 	// Neither is a provider that went silent on this one request.
 	var waitErr *UpstreamFailoverError
 	if errors.As(err, &waitErr) && waitErr.IsUpstreamWaitLimit() {
+		releaseActiveRouteProbe(ctx)
 		return
 	}
 	var upstreamErr *UpstreamFailoverError
 	hasUpstreamErr := errors.As(err, &upstreamErr)
 	isLocalSkip := hasUpstreamErr && upstreamErr.LocalSkipWithoutUpstream
+	isNeutralPolicy := isLocalSkip || isOpenAICyberPolicyError(err)
 	gid := derefGroupID(groupID)
 	var failedRoute activeRouteSelection
 	var stopCleanup func() bool
+	alreadyFailed := false
 	if state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts); ok {
 		retry := hasUpstreamErr && upstreamErr.ShouldRetryNextAccount() &&
 			upstreamErr.RetryableOnSameAccount && account.GetPoolModeRetryCount() > 0 && !circuitOpen
@@ -431,6 +520,7 @@ func invalidateUpstreamAffinityWithHealth(ctx context.Context, cache GatewayCach
 		if state.activeRoute.sourceGroupID > 0 &&
 			(gid == 0 || gid == state.activeRoute.effectiveGroupID || gid == state.activeRoute.sourceGroupID) {
 			failedRoute = state.activeRoute
+			alreadyFailed = state.activeRoute.failed
 			state.activeRoute.failed = true
 			state.activeRoute.outcomeRecorded = true
 			state.activeRoute.probePending = false
@@ -445,7 +535,7 @@ func invalidateUpstreamAffinityWithHealth(ctx context.Context, cache GatewayCach
 				outcomeRecorded:  true,
 			}
 		}
-		if failedRoute.sourceGroupID > 0 {
+		if failedRoute.sourceGroupID > 0 && !alreadyFailed && !isNeutralPolicy {
 			if state.failedGroups == nil {
 				state.failedGroups = make(map[int64]int)
 			}
@@ -458,15 +548,19 @@ func invalidateUpstreamAffinityWithHealth(ctx context.Context, cache GatewayCach
 	if stopCleanup != nil {
 		stopCleanup()
 	}
-	if routeHealth != nil && failedRoute.sourceGroupID > 0 {
-		if isLocalSkip {
-			// Local capability skips never called upstream: release any claimed
-			// half-open probe without penalizing the group's health state.
+	if routeHealth != nil && failedRoute.sourceGroupID > 0 && !alreadyFailed {
+		if isNeutralPolicy {
+			// Local capability skips and content-policy refusals are not upstream
+			// outages: release any claimed half-open probe without penalizing health.
 			if failedRoute.probePending && failedRoute.probeGen > 0 {
 				routeHealth.ReleaseProbe(failedRoute.sourceGroupID, failedRoute.model, failedRoute.probeGen)
 			}
 		} else {
-			routeHealth.RecordFailure(failedRoute.sourceGroupID, failedRoute.model)
+			var probeGen uint64
+			if failedRoute.probePending {
+				probeGen = failedRoute.probeGen
+			}
+			routeHealth.RecordFailureWithProbeGen(failedRoute.sourceGroupID, failedRoute.model, probeGen)
 		}
 	}
 	invalidatePrefetchedStickyKeys(ctx, gid, keys...)

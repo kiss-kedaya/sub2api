@@ -367,6 +367,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
+				selection.ReleaseRouteProbe()
 				if fs.LastFailoverErr != nil {
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
 					return
@@ -384,6 +385,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				&streamStarted,
 			)
 			if err != nil {
+				selection.ReleaseRouteProbe()
 				reqLog.Warn("gateway.responses.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				if !failoverClientGone(c) && !service.IsGinClientContextErrorMatch(c, err) && fs.LastFailoverErr != nil {
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
@@ -399,6 +401,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		admissionCtx := service.ContextWithSelectionProfitGate(requestCtx, selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
+			selection.ReleaseRouteProbe()
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -433,6 +436,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		setActualUpstreamEndpoint(c, "")
 		if account.IsGeminiOpenAIProtocol() {
 			if h.openAIGatewayService == nil {
+				selection.ReleaseRouteProbe()
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "OpenAI gateway is not configured")
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -444,6 +448,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			result = openAIForwardResultAsGateway(oaResult)
 		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
+				selection.ReleaseRouteProbe()
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -590,6 +595,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		// 6. Record usage
+		h.gatewayService.SettleRouteGroupForwardResult(requestCtx, c, apiKey, reqModel, result)
 		submitForwardUsage(result)
 		return
 	}

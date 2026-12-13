@@ -862,3 +862,50 @@ func TestSelectAlongKeyRoutes_FailureInvalidatesRouteGroupBindingAndFailsOver(t 
 	require.Equal(t, int64(2), *routed2.GroupID)
 	require.Equal(t, int64(2), f.cache.bound(f.key.ID, "gpt-5.5", "sess-failover"))
 }
+
+func TestPlanRouteGroups_CoolingBindingDeletedEvenWithoutReplacement(t *testing.T) {
+	groups := []*Group{
+		routeTestGroup(1, PlatformOpenAI, 1.0), // pricier, previously bound
+		routeTestGroup(2, PlatformOpenAI, 0.2), // cheaper
+	}
+	key := routeTestKey(groups...)
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+	bindings := &fakeRouteBindings{}
+	bindings.bind(key.ID, "gpt-5.5", "sess", 1)
+
+	deps := routeTestDeps(groups, nil, bindings)
+	deps.health = tracker
+
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(1, "gpt-5.5")
+	}
+
+	// Planning against a cooling binding deletes the stale binding immediately,
+	// even if no replacement group later calls plan.remember.
+	plan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "sess")
+	require.Zero(t, plan.Bound)
+	require.Equal(t, []int64{2, 1}, plan.Order)
+	require.Zero(t, bindings.bound(key.ID, "gpt-5.5", "sess"), "cooling binding must be CAS-deleted immediately")
+
+	// Even after group 1 recovers, the next request re-ranks fresh (picking cheaper group 2)
+	// instead of restoring the stale binding to group 1.
+	tracker.RecordSuccess(1, "gpt-5.5")
+	recovered := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "sess")
+	require.Zero(t, recovered.Bound)
+	require.Equal(t, []int64{2, 1}, recovered.Order)
+}
+
+func TestRouteCostTerms_FreeBaselinePreservesCoolingPaidOrdering(t *testing.T) {
+	std := func(id int64, rate float64) *Group {
+		return &Group{ID: id, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: rate, Hydrated: true}
+	}
+	ids := []int64{1, 2, 3}
+	groups := map[int64]*Group{1: std(1, 0), 2: std(2, 1.0), 3: std(3, 2.0)}
+	// Group 1 (free) is the only healthy baseline group; paid groups 2 and 3 are cooling.
+	terms := routeCostTermsWithExcluded(ids, groups, map[int64]float64{1: 0, 2: 1.0, 3: 2.0}, "m", map[int64]bool{2: true, 3: true}, nil)
+	require.InDelta(t, 1.0, terms[1], 1e-9)
+	require.InDelta(t, routePaidVsFreeFactor, terms[2], 1e-9, "cheapest cooling paid group preserves 0.85 score instead of collapsing to 0")
+	require.InDelta(t, 0.5*routePaidVsFreeFactor, terms[3], 1e-9, "pricier cooling paid group keeps relative ordering below cheaper paid group")
+}

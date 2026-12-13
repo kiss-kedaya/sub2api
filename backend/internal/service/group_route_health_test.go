@@ -2,10 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,7 +45,7 @@ func TestRouteGroupHealthTracker_ConsecutiveTripAndExponentialBackoff(t *testing
 	require.Equal(t, now.Add(routeHealthProbeTimeout), retryAfter2, "occupied probe reports probe expiration time")
 
 	// Failed half-open probe doubles cooldown to 30s.
-	tracker.RecordFailure(1, "gpt-5.5")
+	tracker.RecordFailureWithProbeGen(1, "gpt-5.5", gen)
 	state, until, gen = tracker.Evaluate(1, "gpt-5.5")
 	require.Equal(t, routeGroupCooling, state)
 	require.Zero(t, gen)
@@ -51,7 +56,7 @@ func TestRouteGroupHealthTracker_ConsecutiveTripAndExponentialBackoff(t *testing
 	state, _, gen = tracker.Evaluate(1, "gpt-5.5")
 	require.Equal(t, routeGroupHealthy, state)
 	require.NotZero(t, gen)
-	tracker.RecordSuccess(1, "gpt-5.5")
+	tracker.RecordSuccessWithProbeGen(1, "gpt-5.5", gen)
 	require.False(t, tracker.IsCooling(1, "gpt-5.5"))
 
 	// Subsequent consecutive failures start fresh at base cooldown (15s), not 60s.
@@ -288,4 +293,267 @@ func TestRouteGroupHealthTracker_EvictionPreservesActiveCooldowns(t *testing.T) 
 	// Admitting one more entry must not evict an active cooldown.
 	tracker.RecordSuccess(99999, "new-model")
 	require.True(t, tracker.IsCooling(1, "m-1"), "active cooldown must never be evicted at capacity")
+}
+
+func TestRouteGroupHealthTracker_ConsecutiveStreakExpiresWithWindow(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	// Sparse failures 120s apart (outside the 60s window) must never trip consecutive cooldown.
+	tracker.RecordFailure(11, "gpt-5.5")
+	now = now.Add(2 * routeHealthWindow)
+	tracker.RecordFailure(11, "gpt-5.5")
+	now = now.Add(2 * routeHealthWindow)
+	tracker.RecordFailure(11, "gpt-5.5")
+	require.False(t, tracker.IsCooling(11, "gpt-5.5"), "expired failures outside 60s window must not accumulate into consecutive trip")
+
+	// Three consecutive failures within 60s still trip cooldown.
+	now = now.Add(5 * time.Second)
+	tracker.RecordFailure(11, "gpt-5.5")
+	now = now.Add(5 * time.Second)
+	tracker.RecordFailure(11, "gpt-5.5")
+	require.True(t, tracker.IsCooling(11, "gpt-5.5"))
+}
+
+func TestRouteGroupHealthTracker_ProbeGenerationGuardsSuccessAndFailure(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(12, "gpt-5.5")
+	}
+	now = now.Add(routeHealthCooldownBase)
+	state, _, genA := tracker.Evaluate(12, "gpt-5.5")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, genA)
+
+	// Probe A times out and Probe B claims replacement generation.
+	now = now.Add(routeHealthProbeTimeout)
+	state, _, genB := tracker.Evaluate(12, "gpt-5.5")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotEqual(t, genA, genB)
+
+	// An unrelated failure (probeGen=0) or stale Probe A failure must NOT clear Probe B or escalate cooldown.
+	tracker.RecordFailure(12, "gpt-5.5")
+	tracker.RecordFailureWithProbeGen(12, "gpt-5.5", genA)
+	state, _, genCheck := tracker.Evaluate(12, "gpt-5.5")
+	require.Equal(t, routeGroupProbeOccupied, state, "stale/unrelated failure must not clear live Probe B")
+	require.Zero(t, genCheck)
+
+	// A delayed Probe A success (stale genA) must NOT clear live Probe B.
+	tracker.RecordSuccessWithProbeGen(12, "gpt-5.5", genA)
+	state, _, genCheck = tracker.Evaluate(12, "gpt-5.5")
+	require.Equal(t, routeGroupProbeOccupied, state, "stale Probe A success must not clear live Probe B")
+	require.Zero(t, genCheck)
+
+	// Probe B's own success heals cooldown immediately.
+	tracker.RecordSuccessWithProbeGen(12, "gpt-5.5", genB)
+	require.False(t, tracker.IsCooling(12, "gpt-5.5"))
+}
+
+func TestRouteGroupHealthTracker_SynchronousSettlementAndGeminiSLAEnvelope(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	gw := &GatewayService{}
+	gw.SetRouteGroupHealthTracker(tracker)
+	gid := int64(13)
+	key := &APIKey{ID: 7, GroupID: &gid}
+
+	// 1. Successful half-open probe settles immediately on forward completion (before async billing worker runs).
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(gid, "gemini-3.7-flash")
+	}
+	now = now.Add(routeHealthCooldownBase)
+	state, _, probeGen := tracker.Evaluate(gid, "gemini-3.7-flash")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, probeGen)
+
+	ctx := withUpstreamAttempts(context.Background())
+	recordActiveRouteSelection(ctx, key.ID, "gemini-3.7-flash", "sess", gid, gid, tracker, probeGen)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	gw.SettleRouteGroupForwardResult(ctx, c, key, "gemini-3.7-flash", &ForwardResult{Model: "gemini-3.7-flash"})
+	require.False(t, tracker.IsCooling(gid, "gemini-3.7-flash"), "probe must settle immediately at forward completion")
+
+	// Detached async usage worker running later sees settled=true and cannot mutate a later cooldown/probe.
+	detached := WithRouteHealthOutcomeContext(ctx, context.Background())
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(gid, "gemini-3.7-flash")
+	}
+	require.True(t, tracker.IsCooling(gid, "gemini-3.7-flash"))
+	recordRouteGroupUsageOutcome(detached, tracker, key, "gemini-3.7-flash", "gemini-3.7-flash", false)
+	require.True(t, tracker.IsCooling(gid, "gemini-3.7-flash"), "already-settled async worker must not clear a later cooldown")
+
+	// 2. Gemini HTTP 200 INTERNAL error envelope (NonBillableUpstreamError + CountTowardsSLA) escalates probe backoff.
+	now = now.Add(routeHealthCooldownBase)
+	state, _, probeGen2 := tracker.Evaluate(gid, "gemini-3.7-flash")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, probeGen2)
+
+	ctx2 := withUpstreamAttempts(context.Background())
+	recordActiveRouteSelection(ctx2, key.ID, "gemini-3.7-flash", "sess", gid, gid, tracker, probeGen2)
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	MarkOpsStreamErrorValue(c2, OpsStreamError{
+		ErrType:         "upstream_error",
+		Code:            "INTERNAL",
+		IntendedStatus:  500,
+		CountTowardsSLA: true,
+		NonStream:       true,
+	})
+	gw.SettleRouteGroupForwardResult(ctx2, c2, key, "gemini-3.7-flash", &ForwardResult{
+		Model:                    "gemini-3.7-flash",
+		NonBillableUpstreamError: true,
+	})
+	state, until, _ := tracker.Evaluate(gid, "gemini-3.7-flash")
+	require.Equal(t, routeGroupCooling, state, "SLA-counted Gemini HTTP 200 INTERNAL envelope must re-enter cooldown")
+	require.Equal(t, now.Add(2*routeHealthCooldownBase), until, "failed half-open probe must double backoff")
+
+	// 3. Request-scoped rejection (PROHIBITED_CONTENT, CountTowardsSLA=false) releases probe without escalating or healing.
+	now = now.Add(2 * routeHealthCooldownBase)
+	state, _, probeGen3 := tracker.Evaluate(gid, "gemini-3.7-flash")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, probeGen3)
+
+	ctx3 := withUpstreamAttempts(context.Background())
+	recordActiveRouteSelection(ctx3, key.ID, "gemini-3.7-flash", "sess", gid, gid, tracker, probeGen3)
+	c3, _ := gin.CreateTestContext(httptest.NewRecorder())
+	MarkOpsStreamErrorValue(c3, OpsStreamError{
+		ErrType:         "invalid_request_error",
+		Code:            "PROHIBITED_CONTENT",
+		CountTowardsSLA: false,
+		RequestScoped:   true,
+	})
+	gw.SettleRouteGroupForwardResult(ctx3, c3, key, "gemini-3.7-flash", &ForwardResult{
+		Model:                    "gemini-3.7-flash",
+		NonBillableUpstreamError: true,
+	})
+	state, _, probeGen4 := tracker.Evaluate(gid, "gemini-3.7-flash")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, probeGen4, "request-scoped non-SLA error must release probe without escalating or healing")
+	tracker.ReleaseProbe(gid, "gemini-3.7-flash", probeGen4)
+}
+
+func TestRouteGroupHealthTracker_CyberBlockedDoesNotHeal(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	oai := &OpenAIGatewayService{}
+	oai.SetRouteGroupHealthTracker(tracker)
+	gid := int64(14)
+	key := &APIKey{ID: 7, GroupID: &gid}
+
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(gid, "gpt-5.5")
+	}
+	now = now.Add(routeHealthCooldownBase)
+	state, _, probeGen := tracker.Evaluate(gid, "gpt-5.5")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, probeGen)
+
+	ctx := withUpstreamAttempts(context.Background())
+	recordActiveRouteSelection(ctx, key.ID, "gpt-5.5", "sess", gid, gid, tracker, probeGen)
+
+	// Standalone cyber refusal billing with skipped context must leave probe untouched for neutral resolution.
+	skipped := WithRouteHealthOutcomeContext(WithRouteHealthOutcomeSkipped(ctx), context.Background())
+	settleRouteGroupOutcome(skipped, tracker, key, "gpt-5.5", "gpt-5.5", RouteHealthOutcomeNeutral)
+	require.True(t, tracker.IsCooling(gid, "gpt-5.5"))
+
+	// Resolving cyber refusal neutrally releases the probe without clearing cooldown or escalating backoff.
+	oai.SettleRouteGroupForwardResult(ctx, nil, key, "gpt-5.5", &OpenAIForwardResult{Model: "gpt-5.5"}, true)
+	state, _, nextGen := tracker.Evaluate(gid, "gpt-5.5")
+	require.Equal(t, routeGroupHealthy, state)
+	require.NotZero(t, nextGen, "cyber refusal must release probe without clearing cooldown history")
+	tracker.ReleaseProbe(gid, "gpt-5.5", nextGen)
+}
+
+func TestRouteGroupHealthTracker_WSRetryResetAndDuplicateFailureDedup(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	gid := int64(15)
+	ctx := withUpstreamAttempts(context.Background())
+	recordActiveRouteSelection(ctx, 7, "gpt-5.5", "sess", gid, gid, tracker, 0)
+
+	// Duplicate invalidation of the same forwarding attempt (e.g. WS AfterTurn + handleWSFailover)
+	// must only record 1 failure, so two distinct failures cannot trigger the 3-failure threshold.
+	err502 := &UpstreamFailoverError{StatusCode: 502}
+	invalidateUpstreamAffinityWithHealth(ctx, nil, nil, tracker, &gid, nil, &Account{ID: 1}, err502, false)
+	invalidateUpstreamAffinityWithHealth(ctx, nil, nil, tracker, &gid, nil, &Account{ID: 1}, err502, false)
+	invalidateUpstreamAffinityWithHealth(ctx, nil, nil, tracker, &gid, nil, &Account{ID: 1}, err502, false)
+	require.False(t, tracker.IsCooling(gid, "gpt-5.5"), "duplicate reports of the same attempt must count once")
+	require.Equal(t, map[int64]int{gid: 1}, requestFailedRouteGroups(ctx))
+
+	// Starting a new same-account retry resets outcome flags so genuine failures count,
+	// and a genuine successful retry heals cooldown.
+	ResetActiveRouteAttemptOutcome(ctx)
+	invalidateUpstreamAffinityWithHealth(ctx, nil, nil, tracker, &gid, nil, &Account{ID: 1}, err502, false)
+	require.False(t, tracker.IsCooling(gid, "gpt-5.5"))
+
+	ResetActiveRouteAttemptOutcome(ctx)
+	invalidateUpstreamAffinityWithHealth(ctx, nil, nil, tracker, &gid, nil, &Account{ID: 1}, err502, false)
+	require.True(t, tracker.IsCooling(gid, "gpt-5.5"), "3 distinct failed attempts trip cooldown")
+
+	// Next same-account retry succeeds after ResetActiveRouteAttemptOutcome -> heals cooldown.
+	ResetActiveRouteAttemptOutcome(ctx)
+	detached := WithRouteHealthOutcomeContext(ctx, context.Background())
+	recordRouteGroupUsageOutcome(detached, tracker, &APIKey{GroupID: &gid}, "gpt-5.5", "gpt-5.5", false)
+	require.False(t, tracker.IsCooling(gid, "gpt-5.5"), "succeeding same-account retry must heal cooldown")
+}
+
+func TestRouteGroupHealthTracker_DirectSelectionRetainsModel(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	gid := int64(16)
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		ctx := withUpstreamAttempts(context.Background())
+		RecordDirectRouteSelection(ctx, 7, "gemini-3.7-pro", "sess", gid)
+		invalidateUpstreamAffinityWithHealth(ctx, nil, nil, tracker, &gid, nil, &Account{ID: int64(i + 1)}, errors.New("upstream failed"), false)
+	}
+	require.True(t, tracker.IsCooling(gid, "gemini-3.7-pro"), "direct-selection failures must update the requested model entry")
+	require.False(t, tracker.IsCooling(gid, ""), "direct-selection failures must not pollute empty-model entry")
+}
+
+func TestRouteGroupHealthTracker_ModelKeyBoundedAndConcurrentSafe(t *testing.T) {
+	tracker := NewRouteGroupHealthTracker()
+	longModel := strings.Repeat("a", 1024)
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(17, longModel)
+	}
+	require.True(t, tracker.IsCooling(17, longModel))
+
+	tracker.mu.Lock()
+	for k := range tracker.entries {
+		require.LessOrEqual(t, len(k.model), routeHealthMaxModelLen)
+	}
+	tracker.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				model := fmt.Sprintf("model-%d", i%5)
+				_, _, gen := tracker.Evaluate(int64(20+id%3), model)
+				if i%3 == 0 {
+					tracker.RecordFailureWithProbeGen(int64(20+id%3), model, gen)
+				} else if i%3 == 1 {
+					tracker.RecordSuccessWithProbeGen(int64(20+id%3), model, gen)
+				} else {
+					tracker.ReleaseProbe(int64(20+id%3), model, gen)
+				}
+				_ = tracker.IsCooling(int64(20+id%3), model)
+			}
+		}(g)
+	}
+	wg.Wait()
 }
