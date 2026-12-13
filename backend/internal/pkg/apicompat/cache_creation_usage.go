@@ -12,12 +12,30 @@ import (
 // flat compatibility aliases keep their original rule of "first positive
 // value", because relays may send a zero alias next to the populated one.
 func CacheCreationTokensFromUsage(value gjson.Result) (int, bool) {
-	for _, field := range []string{
-		"input_tokens_details.cache_write_tokens",
-		"prompt_tokens_details.cache_write_tokens",
-		"input_tokens_details.cache_creation_tokens",
-		"prompt_tokens_details.cache_creation_tokens",
-	} {
+	return CacheCreationTokensFromUsageWithPreference(value, false)
+}
+
+// CacheCreationTokensFromUsageWithPreference extracts the cache-creation token
+// aggregate like CacheCreationTokensFromUsage, preferring prompt_tokens_details
+// over leaked input_tokens_details when preferChatFields is true.
+func CacheCreationTokensFromUsageWithPreference(value gjson.Result, preferChatFields bool) (int, bool) {
+	var detailFields [4]string
+	if preferChatFields {
+		detailFields = [4]string{
+			"prompt_tokens_details.cache_write_tokens",
+			"prompt_tokens_details.cache_creation_tokens",
+			"input_tokens_details.cache_write_tokens",
+			"input_tokens_details.cache_creation_tokens",
+		}
+	} else {
+		detailFields = [4]string{
+			"input_tokens_details.cache_write_tokens",
+			"prompt_tokens_details.cache_write_tokens",
+			"input_tokens_details.cache_creation_tokens",
+			"prompt_tokens_details.cache_creation_tokens",
+		}
+	}
+	for _, field := range detailFields {
 		if result := value.Get(field); result.Exists() {
 			return max(int(result.Int()), 0), true
 		}

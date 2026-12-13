@@ -2657,6 +2657,14 @@ func logOpenAISuccessMissingUsage(ctx context.Context, c *gin.Context, account *
 }
 
 func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
+	return extractOpenAIUsageFromJSONBytesWithPreference(body, false)
+}
+
+func extractOpenAIChatUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
+	return extractOpenAIUsageFromJSONBytesWithPreference(body, true)
+}
+
+func extractOpenAIUsageFromJSONBytesWithPreference(body []byte, preferChatFields bool) (OpenAIUsage, bool) {
 	if len(body) == 0 {
 		return OpenAIUsage{}, false
 	}
@@ -2668,18 +2676,20 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 	}
 	root := parseRawJSONView(body)
 	mayHaveImageUsage := bytes.Contains(body, []byte("tool_usage")) || bytes.Contains(body, []byte(`\u`))
+	mayBeChatObject := !preferChatFields && (bytes.Contains(body, chatUsageObjectChatCompletionSubBytes) || bytes.Contains(body, []byte(`\u`)))
+	rootPreferChat := preferChatFields || (mayBeChatObject && isChatCompletionObjectType(root.Get("object").String()))
 	// 部分 OpenAI 兼容上游（例如 Cline API）会将标准响应包在 data 字段中：
 	// {"data":{"choices": [...], "usage": {...}}, "success":true}。
 	// 按优先级先保留原有路径，再尝试兼容层 data 包装，
 	// 避免同步请求能正常返回但用量被静默记录为 0。
-	if usage, ok := openAIUsageFromGJSON(root.Get("usage")); ok {
+	if usage, ok := openAIUsageFromGJSONWithPreference(root.Get("usage"), rootPreferChat); ok {
 		if mayHaveImageUsage {
 			mergeHostedImageGenToolUsage(root.Get("tool_usage.image_gen"), &usage)
 		}
 		return usage, true
 	}
 	if resp := root.Get("response"); resp.IsObject() {
-		if usage, ok := openAIUsageFromGJSON(resp.Get("usage")); ok {
+		if usage, ok := openAIUsageFromGJSONWithPreference(resp.Get("usage"), preferChatFields); ok {
 			if mayHaveImageUsage {
 				mergeHostedImageGenToolUsage(resp.Get("tool_usage.image_gen"), &usage)
 			}
@@ -2687,14 +2697,15 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 		}
 	}
 	if data := root.Get("data"); data.IsObject() {
-		if usage, ok := openAIUsageFromGJSON(data.Get("usage")); ok {
+		dataPreferChat := rootPreferChat || (mayBeChatObject && isChatCompletionObjectType(data.Get("object").String()))
+		if usage, ok := openAIUsageFromGJSONWithPreference(data.Get("usage"), dataPreferChat); ok {
 			if mayHaveImageUsage {
 				mergeHostedImageGenToolUsage(data.Get("tool_usage.image_gen"), &usage)
 			}
 			return usage, true
 		}
 		if resp := data.Get("response"); resp.IsObject() {
-			if usage, ok := openAIUsageFromGJSON(resp.Get("usage")); ok {
+			if usage, ok := openAIUsageFromGJSONWithPreference(resp.Get("usage"), preferChatFields); ok {
 				if mayHaveImageUsage {
 					mergeHostedImageGenToolUsage(resp.Get("tool_usage.image_gen"), &usage)
 				}
@@ -2965,16 +2976,36 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 }
 
 func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
+	return openAIUsageFromGJSONWithPreference(value, false)
+}
+
+func openAIUsageFromChatGJSON(value gjson.Result) (OpenAIUsage, bool) {
+	return openAIUsageFromGJSONWithPreference(value, true)
+}
+
+func openAIUsageFromGJSONWithPreference(value gjson.Result, preferChatFields bool) (OpenAIUsage, bool) {
 	if !value.Exists() || !value.IsObject() {
 		return OpenAIUsage{}, false
 	}
-	inputTokens := clampNonNegativeInt(int(value.Get("input_tokens").Int()))
-	if inputTokens == 0 {
+	var inputTokens, outputTokens int
+	if preferChatFields {
 		inputTokens = clampNonNegativeInt(int(value.Get("prompt_tokens").Int()))
-	}
-	outputTokens := clampNonNegativeInt(int(value.Get("output_tokens").Int()))
-	if outputTokens == 0 {
+		if inputTokens == 0 {
+			inputTokens = clampNonNegativeInt(int(value.Get("input_tokens").Int()))
+		}
 		outputTokens = clampNonNegativeInt(int(value.Get("completion_tokens").Int()))
+		if outputTokens == 0 {
+			outputTokens = clampNonNegativeInt(int(value.Get("output_tokens").Int()))
+		}
+	} else {
+		inputTokens = clampNonNegativeInt(int(value.Get("input_tokens").Int()))
+		if inputTokens == 0 {
+			inputTokens = clampNonNegativeInt(int(value.Get("prompt_tokens").Int()))
+		}
+		outputTokens = clampNonNegativeInt(int(value.Get("output_tokens").Int()))
+		if outputTokens == 0 {
+			outputTokens = clampNonNegativeInt(int(value.Get("completion_tokens").Int()))
+		}
 	}
 	// xAI reports visible output separately from reasoning_tokens; OpenAI
 	// folds reasoning into completion/output. Use total_tokens to tell them apart.
@@ -2991,23 +3022,35 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 			int64(inputTokens), int64(outputTokens), totalTokens, int64(reasoningTokens),
 		)))
 	}
-	cacheReadTokens := clampNonNegativeInt(openAICacheReadTokensFromUsage(value))
-	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsage(value)
+	cacheReadTokens := clampNonNegativeInt(openAICacheReadTokensFromUsageWithPreference(value, preferChatFields))
+	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsageWithPreference(value, preferChatFields)
 	cacheCreationTokens = clampNonNegativeInt(cacheCreationTokens)
-	cache30m, cache12h, cacheTTLPresent := openAICacheCreationTTLTokensFromUsage(value, cacheCreationTokens)
+	cache30m, cache12h, cacheTTLPresent := openAICacheCreationTTLTokensFromUsageWithPreference(value, cacheCreationTokens, preferChatFields)
 	cache30m = clampNonNegativeInt(cache30m)
 	cache12h = clampNonNegativeInt(cache12h)
-	imageOutputTokens := clampNonNegativeInt(int(value.Get("output_tokens_details.image_tokens").Int()))
-	if imageOutputTokens == 0 {
-		imageOutputTokens = clampNonNegativeInt(int(value.Get("completion_tokens_details.image_tokens").Int()))
+	var imageOutputTokens, imageInputTokens int
+	if preferChatFields {
+		imageOutputTokens = clampNonNegativeInt(firstPositiveGJSONInt(
+			value.Get("completion_tokens_details.image_tokens"),
+			value.Get("output_tokens_details.image_tokens"),
+		))
+		imageInputTokens = clampNonNegativeInt(firstPositiveGJSONInt(
+			value.Get("prompt_tokens_details.image_tokens"),
+			value.Get("input_tokens_details.image_tokens"),
+		))
+	} else {
+		imageOutputTokens = clampNonNegativeInt(int(value.Get("output_tokens_details.image_tokens").Int()))
+		if imageOutputTokens == 0 {
+			imageOutputTokens = clampNonNegativeInt(int(value.Get("completion_tokens_details.image_tokens").Int()))
+		}
+		// 图片输入 token（如 gpt-image-2 的 /v1/images/edits 带图请求），
+		// 上游在 input_tokens_details.image_tokens 单独回传，用于图/文输入分价计费。
+		// 普通文本请求该字段为 0，走原路径行为不变。
+		imageInputTokens = clampNonNegativeInt(firstPositiveGJSONInt(
+			value.Get("input_tokens_details.image_tokens"),
+			value.Get("prompt_tokens_details.image_tokens"),
+		))
 	}
-	// 图片输入 token（如 gpt-image-2 的 /v1/images/edits 带图请求），
-	// 上游在 input_tokens_details.image_tokens 单独回传，用于图/文输入分价计费。
-	// 普通文本请求该字段为 0，走原路径行为不变。
-	imageInputTokens := clampNonNegativeInt(firstPositiveGJSONInt(
-		value.Get("input_tokens_details.image_tokens"),
-		value.Get("prompt_tokens_details.image_tokens"),
-	))
 	return OpenAIUsage{
 		InputTokens:                    inputTokens,
 		ImageInputTokens:               imageInputTokens,
@@ -3031,6 +3074,10 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 //  1. 嵌套 input_tokens_details.cached_tokens / prompt_tokens_details.cached_tokens 优先（即使显式为 0）；
 //  2. 顶层回退按 cache_read_input_tokens > cache_read_tokens > cached_tokens > prompt_cache_hit_tokens（DeepSeek）取首个正值。
 func openAICacheReadTokensFromUsage(value gjson.Result) int {
+	return openAICacheReadTokensFromUsageWithPreference(value, false)
+}
+
+func openAICacheReadTokensFromUsageWithPreference(value gjson.Result, preferChatFields bool) int {
 	if !value.IsObject() {
 		return 0
 	}
@@ -3056,7 +3103,9 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 				if nested := v.Get("cached_tokens"); nested.Exists() {
 					hasInputNested = true
 					inputNested = max(int(nested.Int()), 0)
-					return false // 最高优先级，立即提前结束扫描
+					if !preferChatFields {
+						return false // 最高优先级，立即提前结束扫描
+					}
 				}
 			}
 		case "prompt_tokens_details":
@@ -3065,6 +3114,9 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 				if nested := v.Get("cached_tokens"); nested.Exists() {
 					hasPromptNested = true
 					promptNested = max(int(nested.Int()), 0)
+					if preferChatFields {
+						return false // Chat Completions 路径以 prompt_tokens_details 为最高优先级
+					}
 				}
 			}
 		case "cache_read_input_tokens":
@@ -3092,11 +3144,20 @@ func openAICacheReadTokensFromUsage(value gjson.Result) int {
 		return true
 	})
 
-	if hasInputNested {
-		return inputNested
-	}
-	if hasPromptNested {
-		return promptNested
+	if preferChatFields {
+		if hasPromptNested {
+			return promptNested
+		}
+		if hasInputNested {
+			return inputNested
+		}
+	} else {
+		if hasInputNested {
+			return inputNested
+		}
+		if hasPromptNested {
+			return promptNested
+		}
 	}
 	if cacheReadInput > 0 {
 		return cacheReadInput
@@ -3122,8 +3183,14 @@ func openAICacheCreationTokensFromUsage(value gjson.Result) int {
 // input_tokens_details.cache_write_tokens_details.ttl_30m_tokens / ttl_12h_tokens
 // （兼容 prompt_tokens_details）。只有上游明确上报、且两桶之和等于聚合值时才采用；
 // 缺失、部分或矛盾时返回 present=false，调用方保留聚合值走通用写入价。
-func openAICacheCreationTTLTokensFromUsage(value gjson.Result, aggregate int) (int, int, bool) {
-	for _, path := range []string{"input_tokens_details", "prompt_tokens_details"} {
+func openAICacheCreationTTLTokensFromUsageWithPreference(value gjson.Result, aggregate int, preferChatFields bool) (int, int, bool) {
+	var paths [2]string
+	if preferChatFields {
+		paths = [2]string{"prompt_tokens_details", "input_tokens_details"}
+	} else {
+		paths = [2]string{"input_tokens_details", "prompt_tokens_details"}
+	}
+	for _, path := range paths {
 		details := value.Get(path + ".cache_write_tokens_details")
 		if !details.Exists() {
 			continue
