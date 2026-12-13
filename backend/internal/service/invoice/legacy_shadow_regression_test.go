@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package invoice
 
 import (
 	"context"
@@ -16,9 +16,9 @@ func TestLegacyPaymentOrCryptoShadowBalanceRedeemRejectedFromInvoice(t *testing.
 	settingRepo.vals[SettingKeyInvoiceEnabled] = "true"
 	memRepo := newMemInvoiceRepo()
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(memRepo, settingRepo, nil, nil, nil, encKey)
+	svc := newTestInvoiceService(memRepo, settingRepo, nil, nil, encKey)
 
-	enriched, err := svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCode{
+	enriched, err := svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCodeSnapshot{
 		{
 			ID:         401,
 			Code:       "PAY-7-1700000000",

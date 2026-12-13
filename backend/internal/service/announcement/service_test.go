@@ -1,4 +1,4 @@
-package service
+package announcement
 
 import (
 	"context"
@@ -50,7 +50,7 @@ func (s *announcementRepoStub) ListActiveForScope(_ context.Context, _ time.Time
 	s.lastScope = scope
 	var out []Announcement
 	for _, a := range s.activeItems {
-		if announcementMatchesScope(scope, a) {
+		if MatchesScope(scope, a) {
 			out = append(out, a)
 		}
 	}
@@ -58,11 +58,10 @@ func (s *announcementRepoStub) ListActiveForScope(_ context.Context, _ time.Time
 }
 
 type annStubUserRepo struct {
-	UserRepository
-	users []User
+	users []UserAccount
 }
 
-func (r *annStubUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
+func (r *annStubUserRepo) GetByID(_ context.Context, id int64) (*UserAccount, error) {
 	for i := range r.users {
 		if r.users[i].ID == id {
 			cp := r.users[i]
@@ -72,15 +71,13 @@ func (r *annStubUserRepo) GetByID(_ context.Context, id int64) (*User, error) {
 	return nil, ErrUserNotFound
 }
 
-func (r *annStubUserRepo) ListWithFilters(_ context.Context, params pagination.PaginationParams, _ UserListFilters) ([]User, *pagination.PaginationResult, error) {
+func (r *annStubUserRepo) ListWithFilters(_ context.Context, params pagination.PaginationParams, _ UserListFilters) ([]UserAccount, *pagination.PaginationResult, error) {
 	return r.users, &pagination.PaginationResult{Total: int64(len(r.users)), Page: params.Page, PageSize: params.PageSize}, nil
 }
 
-type annStubUserSubRepo struct {
-	UserSubscriptionRepository
-}
+type annStubUserSubRepo struct{}
 
-func (*annStubUserSubRepo) ListActiveByUserID(context.Context, int64) ([]UserSubscription, error) {
+func (*annStubUserSubRepo) ListActiveByUserID(context.Context, int64) ([]ActiveSubscription, error) {
 	return nil, nil
 }
 
@@ -96,25 +93,10 @@ func (*annStubReadRepo) GetReadMapByUsers(context.Context, int64, []int64) (map[
 	return map[int64]time.Time{}, nil
 }
 
-type annStubSubsiteRepo struct {
-	SubsiteRepository
-	subsites map[int64]*Subsite
-}
+type annStubSubsiteVisibility map[int64]bool
 
-func (r *annStubSubsiteRepo) GetSubsiteByID(_ context.Context, id int64) (*Subsite, error) {
-	if s, ok := r.subsites[id]; ok {
-		cp := *s
-		return &cp, nil
-	}
-	return nil, ErrSubsiteNotFound
-}
-
-func (*annStubSubsiteRepo) ListGroupConfigsBySubsiteID(context.Context, int64) ([]SubsiteGroupConfig, error) {
-	return nil, nil
-}
-
-func (*annStubSubsiteRepo) ListUserGroupRatesBySubsiteID(context.Context, int64) ([]SubsiteUserGroupRate, error) {
-	return nil, nil
+func (m annStubSubsiteVisibility) ShouldShowMainAnnouncementsForSubsite(_ context.Context, subsiteID int64) bool {
+	return m[subsiteID]
 }
 
 func TestAnnouncementServiceCreateRejectsEqualStartEndTimes(t *testing.T) {
@@ -168,20 +150,17 @@ func TestAnnouncementService_VisibleForUserScopesQueryBeforeLimit(t *testing.T) 
 		},
 	}
 	userRepo := &annStubUserRepo{
-		users: []User{
+		users: []UserAccount{
 			{ID: 1, SubsiteID: nil},
 			{ID: 2, SubsiteID: &subA},
 			{ID: 3, SubsiteID: &subB},
 		},
 	}
-	subSvc := NewSubsiteService(&annStubSubsiteRepo{
-		subsites: map[int64]*Subsite{
-			subA: {ID: subA, Status: SubsiteStatusActive, ShowMainAnnouncements: true},
-			subB: {ID: subB, Status: SubsiteStatusActive, ShowMainAnnouncements: false},
-		},
-	}, nil, nil, nil, nil, nil)
 	svc := NewAnnouncementService(annRepo, &annStubReadRepo{}, userRepo, &annStubUserSubRepo{})
-	svc.SetSubsiteService(subSvc)
+	svc.SetSubsiteVisibilityChecker(annStubSubsiteVisibility{
+		subA: true,
+		subB: false,
+	})
 
 	// Main-site user -> ListActiveForScope receives SubsiteID == 0
 	gotMain, err := svc.ListForUser(ctx, 1, false)
@@ -209,25 +188,23 @@ func TestAnnouncementService_ListUserReadStatusIncludesSubsiteEligibility(t *tes
 	subA := int64(10)
 	subB := int64(20)
 	userRepo := &annStubUserRepo{
-		users: []User{
+		users: []UserAccount{
 			{ID: 1, Email: "main@example.test", Balance: 100, SubsiteID: nil},
 			{ID: 2, Email: "suba@example.test", Balance: 100, SubsiteID: &subA},
 			{ID: 3, Email: "subb@example.test", Balance: 100, SubsiteID: &subB},
 		},
 	}
-	subSvc := NewSubsiteService(&annStubSubsiteRepo{
-		subsites: map[int64]*Subsite{
-			subA: {ID: subA, Status: SubsiteStatusActive, ShowMainAnnouncements: true},
-			subB: {ID: subB, Status: SubsiteStatusActive, ShowMainAnnouncements: false},
-		},
-	}, nil, nil, nil, nil, nil)
+	subVisibility := annStubSubsiteVisibility{
+		subA: true,
+		subB: false,
+	}
 
 	// Case 1: Main-site announcement with ShowOnSubsites=false -> only main user eligible
 	annRepo := &announcementRepoStub{
 		item: &Announcement{ID: 101, Status: AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: false},
 	}
 	svc := NewAnnouncementService(annRepo, &annStubReadRepo{}, userRepo, &annStubUserSubRepo{})
-	svc.SetSubsiteService(subSvc)
+	svc.SetSubsiteVisibilityChecker(subVisibility)
 	rows, _, err := svc.ListUserReadStatus(ctx, 101, pagination.PaginationParams{Page: 1, PageSize: 20}, "")
 	require.NoError(t, err)
 	require.Len(t, rows, 3)

@@ -1,4 +1,4 @@
-package service
+package announcement
 
 import (
 	"testing"

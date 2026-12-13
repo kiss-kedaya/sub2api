@@ -1,4 +1,4 @@
-package service
+package ticket
 
 import (
 	"bytes"
@@ -76,7 +76,9 @@ func IsAllowedTicketImageContentType(value string) bool {
 	}
 }
 
-func detectTicketImage(raw []byte) (string, int, int, error) {
+// DetectImage validates magic bytes, image dimensions/pixel bounds, and full decode
+// to reject SVG, truncated images, and header-only polyglots before storage.
+func DetectImage(raw []byte) (string, int, int, error) {
 	if len(raw) == 0 {
 		return "", 0, 0, ErrTicketAttachmentInvalid
 	}
@@ -113,7 +115,8 @@ func detectTicketImage(raw []byte) (string, int, int, error) {
 	return contentType, cfg.Width, cfg.Height, nil
 }
 
-func sanitizeTicketAttachmentFileName(raw, contentType string) string {
+// SanitizeAttachmentFileName strips path traversal, markup, and control characters from attachment filenames.
+func SanitizeAttachmentFileName(raw, contentType string) string {
 	cleanedInput := textsanitize.PlainText(raw)
 	normalized := strings.ReplaceAll(cleanedInput, "\\", "/")
 	base := path.Base(normalized)
@@ -146,7 +149,8 @@ func sanitizeTicketAttachmentFileName(raw, contentType string) string {
 	}
 }
 
-func ticketNormalizeAttachmentIDs(ids []int64) ([]int64, error) {
+// NormalizeAttachmentIDs validates per-message attachment count, positivity, and uniqueness.
+func NormalizeAttachmentIDs(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -202,7 +206,7 @@ func (s *TicketService) UploadAttachment(ctx context.Context, actor TicketActor,
 	if err != nil {
 		return nil, err
 	}
-	if !actor.Admin && !u.IsAdmin() {
+	if !actor.Admin && !u.Admin {
 		if minBal := s.minCreateBalance(ctx); ticketBalanceBelowMin(u.Balance, minBal) {
 			stats, statsErr := s.repo.Stats(ctx, actor)
 			if statsErr != nil {
@@ -213,13 +217,13 @@ func (s *TicketService) UploadAttachment(ctx context.Context, actor TicketActor,
 			}
 		}
 	}
-	contentType, width, height, err := detectTicketImage(in.Data)
+	contentType, width, height, err := DetectImage(in.Data)
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(in.Data)
 	record := TicketAttachmentRecord{
-		FileName:    sanitizeTicketAttachmentFileName(in.FileName, contentType),
+		FileName:    SanitizeAttachmentFileName(in.FileName, contentType),
 		ContentType: contentType,
 		SizeBytes:   len(in.Data),
 		Width:       width,

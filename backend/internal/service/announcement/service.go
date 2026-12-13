@@ -1,4 +1,4 @@
-package service
+package announcement
 
 import (
 	"context"
@@ -12,18 +12,19 @@ import (
 )
 
 type AnnouncementService struct {
-	announcementRepo AnnouncementRepository
-	readRepo         AnnouncementReadRepository
-	userRepo         UserRepository
-	userSubRepo      UserSubscriptionRepository
-	subsiteService   *SubsiteService
+	announcementRepo  AnnouncementRepository
+	readRepo          AnnouncementReadRepository
+	userRepo          UserReader
+	userSubRepo       UserSubscriptionReader
+	subsiteVisibility SubsiteVisibilityChecker
+	hooks             RuntimeHooks
 }
 
 func NewAnnouncementService(
 	announcementRepo AnnouncementRepository,
 	readRepo AnnouncementReadRepository,
-	userRepo UserRepository,
-	userSubRepo UserSubscriptionRepository,
+	userRepo UserReader,
+	userSubRepo UserSubscriptionReader,
 ) *AnnouncementService {
 	return &AnnouncementService{
 		announcementRepo: announcementRepo,
@@ -33,13 +34,13 @@ func NewAnnouncementService(
 	}
 }
 
-// SetSubsiteService attaches SubsiteService so per-subsite show_main_announcements
-// preferences are enforced even when a subsite user browses via the main domain.
-func (s *AnnouncementService) SetSubsiteService(subsiteService *SubsiteService) {
+// SetSubsiteVisibilityChecker attaches a subsite visibility reader so per-subsite
+// show_main_announcements preferences are enforced even when a subsite user browses via the main domain.
+func (s *AnnouncementService) SetSubsiteVisibilityChecker(checker SubsiteVisibilityChecker) {
 	if s == nil {
 		return
 	}
-	s.subsiteService = subsiteService
+	s.subsiteVisibility = checker
 }
 
 type CreateAnnouncementInput struct {
@@ -103,7 +104,7 @@ func (s *AnnouncementService) Create(ctx context.Context, input *CreateAnnouncem
 	if status == "" {
 		status = AnnouncementStatusDraft
 	}
-	if !isValidAnnouncementStatus(status) {
+	if !IsValidStatus(status) {
 		return nil, ErrAnnouncementInvalidStatus
 	}
 
@@ -116,7 +117,7 @@ func (s *AnnouncementService) Create(ctx context.Context, input *CreateAnnouncem
 	if notifyMode == "" {
 		notifyMode = AnnouncementNotifyModeSilent
 	}
-	if !isValidAnnouncementNotifyMode(notifyMode) {
+	if !IsValidNotifyMode(notifyMode) {
 		return nil, ErrAnnouncementInvalidNotifyMode
 	}
 
@@ -179,7 +180,7 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 	}
 	if input.Status != nil {
 		status := strings.TrimSpace(*input.Status)
-		if !isValidAnnouncementStatus(status) {
+		if !IsValidStatus(status) {
 			return nil, ErrAnnouncementInvalidStatus
 		}
 		a.Status = status
@@ -187,7 +188,7 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 
 	if input.NotifyMode != nil {
 		notifyMode := strings.TrimSpace(*input.NotifyMode)
-		if !isValidAnnouncementNotifyMode(notifyMode) {
+		if !IsValidNotifyMode(notifyMode) {
 			return nil, ErrAnnouncementInvalidNotifyMode
 		}
 		a.NotifyMode = notifyMode
@@ -245,10 +246,6 @@ func (s *AnnouncementService) List(ctx context.Context, params pagination.Pagina
 // visibleForUser resolves the announcements a user may see plus their read map.
 // The list, the popup bootstrap, the unread summary and the detail view all go
 // through it so the targeting rules live in exactly one place.
-type userSubActiveGroupBatchReader interface {
-	ListActiveGroupIDsByUserIDs(ctx context.Context, userIDs []int64) (map[int64]map[int64]struct{}, error)
-}
-
 func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) ([]Announcement, map[int64]time.Time, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
@@ -264,7 +261,7 @@ func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) 
 
 	needSubs := false
 	for i := range anns {
-		if anns[i].IsActiveAt(now) && announcementMatchesScope(scope, anns[i]) && domain.AnnouncementTargeting(anns[i].Targeting).NeedsActiveSubscriptions() {
+		if anns[i].IsActiveAt(now) && MatchesScope(scope, anns[i]) && domain.AnnouncementTargeting(anns[i].Targeting).NeedsActiveSubscriptions() {
 			needSubs = true
 			break
 		}
@@ -289,7 +286,7 @@ func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) 
 		if !a.IsActiveAt(now) {
 			continue
 		}
-		if !announcementMatchesScope(scope, a) {
+		if !MatchesScope(scope, a) {
 			continue
 		}
 		if !a.Targeting.Matches(user.Balance, activeGroupIDs) {
@@ -431,7 +428,7 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 	if !a.IsActiveAt(now) {
 		return ErrAnnouncementNotFound
 	}
-	if !s.announcementVisibleForUser(ctx, user, *a) {
+	if !s.IsVisibleForUser(ctx, user, *a) {
 		return ErrAnnouncementNotFound
 	}
 
@@ -494,7 +491,7 @@ func (s *AnnouncementService) ListUserReadStatus(
 	needSubs := domain.AnnouncementTargeting(ann.Targeting).NeedsActiveSubscriptions()
 	var activeGroupsByUser map[int64]map[int64]struct{}
 	if needSubs && len(userIDs) > 0 {
-		if batchReader, ok := s.userSubRepo.(userSubActiveGroupBatchReader); ok {
+		if batchReader, ok := s.userSubRepo.(UserSubActiveGroupBatchReader); ok {
 			activeGroupsByUser, err = batchReader.ListActiveGroupIDsByUserIDs(ctx, userIDs)
 			if err != nil {
 				return nil, nil, fmt.Errorf("list active subscriptions: %w", err)
@@ -545,7 +542,8 @@ func (s *AnnouncementService) ListUserReadStatus(
 	return out, page, nil
 }
 
-func isValidAnnouncementStatus(status string) bool {
+// IsValidStatus reports whether status is a valid announcement lifecycle state.
+func IsValidStatus(status string) bool {
 	switch status {
 	case AnnouncementStatusDraft, AnnouncementStatusActive, AnnouncementStatusArchived:
 		return true
@@ -554,7 +552,8 @@ func isValidAnnouncementStatus(status string) bool {
 	}
 }
 
-func isValidAnnouncementNotifyMode(mode string) bool {
+// IsValidNotifyMode reports whether mode is a valid announcement notification mode.
+func IsValidNotifyMode(mode string) bool {
 	switch mode {
 	case AnnouncementNotifyModeSilent, AnnouncementNotifyModePopup:
 		return true
@@ -563,7 +562,8 @@ func isValidAnnouncementNotifyMode(mode string) bool {
 	}
 }
 
-func announcementMatchesScope(scope AnnouncementActiveScope, a Announcement) bool {
+// MatchesScope checks whether an announcement matches the resolved tenant scope.
+func MatchesScope(scope AnnouncementActiveScope, a Announcement) bool {
 	if scope.SubsiteID > 0 {
 		if a.SubsiteID != nil {
 			return *a.SubsiteID == scope.SubsiteID
@@ -573,24 +573,24 @@ func announcementMatchesScope(scope AnnouncementActiveScope, a Announcement) boo
 	return a.SubsiteID == nil
 }
 
-func (s *AnnouncementService) resolveAnnouncementScopeForUser(ctx context.Context, user *User) AnnouncementActiveScope {
+func (s *AnnouncementService) resolveAnnouncementScopeForUser(ctx context.Context, user *UserAccount) AnnouncementActiveScope {
 	scope := AnnouncementActiveScope{ShowMainAnnouncements: true}
-	tenant, hasTenant := SubsiteTenantFromContext(ctx)
+	tenant, hasTenant := s.resolveTenant(ctx)
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
 		scope.SubsiteID = *user.SubsiteID
 		if hasTenant && tenant != nil && tenant.ID == scope.SubsiteID && tenant.ShowMainAnnouncements != nil {
 			scope.ShowMainAnnouncements = *tenant.ShowMainAnnouncements
-		} else if s != nil && s.subsiteService != nil {
-			scope.ShowMainAnnouncements = s.subsiteService.ShouldShowMainAnnouncementsForSubsite(ctx, scope.SubsiteID)
+		} else if s != nil && s.subsiteVisibility != nil {
+			scope.ShowMainAnnouncements = s.subsiteVisibility.ShouldShowMainAnnouncementsForSubsite(ctx, scope.SubsiteID)
 		} else if hasTenant && tenant != nil && tenant.ID == scope.SubsiteID {
 			scope.ShowMainAnnouncements = tenant.ShouldShowMainAnnouncements()
 		}
-	} else if hasTenant && tenant != nil && tenant.IsActive() {
+	} else if hasTenant && tenant != nil && tenant.Active {
 		scope.SubsiteID = tenant.ID
 		if tenant.ShowMainAnnouncements != nil {
 			scope.ShowMainAnnouncements = *tenant.ShowMainAnnouncements
-		} else if s != nil && s.subsiteService != nil {
-			scope.ShowMainAnnouncements = s.subsiteService.ShouldShowMainAnnouncementsForSubsite(ctx, tenant.ID)
+		} else if s != nil && s.subsiteVisibility != nil {
+			scope.ShowMainAnnouncements = s.subsiteVisibility.ShouldShowMainAnnouncementsForSubsite(ctx, tenant.ID)
 		} else {
 			scope.ShowMainAnnouncements = tenant.ShouldShowMainAnnouncements()
 		}
@@ -600,42 +600,43 @@ func (s *AnnouncementService) resolveAnnouncementScopeForUser(ctx context.Contex
 
 // isAnnouncementVisibleForUserAccount checks a user's intrinsic tenant visibility
 // for admin read-status reporting without depending on the admin request's host.
-func (s *AnnouncementService) isAnnouncementVisibleForUserAccount(ctx context.Context, user *User, a Announcement) bool {
+func (s *AnnouncementService) isAnnouncementVisibleForUserAccount(ctx context.Context, user *UserAccount, a Announcement) bool {
 	scope := AnnouncementActiveScope{ShowMainAnnouncements: true}
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
 		scope.SubsiteID = *user.SubsiteID
-		if s != nil && s.subsiteService != nil {
-			scope.ShowMainAnnouncements = s.subsiteService.ShouldShowMainAnnouncementsForSubsite(ctx, scope.SubsiteID)
+		if s != nil && s.subsiteVisibility != nil {
+			scope.ShowMainAnnouncements = s.subsiteVisibility.ShouldShowMainAnnouncementsForSubsite(ctx, scope.SubsiteID)
 		}
 	}
-	return announcementMatchesScope(scope, a)
+	return MatchesScope(scope, a)
 }
 
-// announcementVisibleForUser enforces strict announcement isolation across
-// main site and subsites:
+// IsVisibleForUser enforces strict announcement isolation across main site and subsites:
 //   - Subsite-attributed users (user.SubsiteID != nil) ONLY see their own subsite's
 //     announcements plus main-site announcements explicitly flagged show_on_subsites=true,
 //     regardless of which Host they currently visit.
 //   - Main-site users (user.SubsiteID == nil) visiting the main site ONLY see global
 //     announcements (subsite_id IS NULL). When visiting an active subsite domain, they
 //     see that subsite's announcements + show_on_subsites=true main announcements.
-func (s *AnnouncementService) announcementVisibleForUser(ctx context.Context, user *User, a Announcement) bool {
-	if s == nil || s.subsiteService == nil {
-		return announcementVisibleForUserSubsite(ctx, user, a)
+func (s *AnnouncementService) IsVisibleForUser(ctx context.Context, user *UserAccount, a Announcement) bool {
+	if s == nil || s.subsiteVisibility == nil {
+		tenant, _ := s.resolveTenant(ctx)
+		return VisibleForUserSubsite(tenant, user, a)
 	}
-	return announcementMatchesScope(s.resolveAnnouncementScopeForUser(ctx, user), a)
+	return MatchesScope(s.resolveAnnouncementScopeForUser(ctx, user), a)
 }
 
-func announcementVisibleForUserSubsite(ctx context.Context, user *User, a Announcement) bool {
+// VisibleForUserSubsite evaluates announcement visibility using only the user account and optional tenant context.
+func VisibleForUserSubsite(tenant *SubsiteTenantInfo, user *UserAccount, a Announcement) bool {
 	var scopeSubsiteID int64
 	showMainAnnouncements := true
-	tenant, hasTenant := SubsiteTenantFromContext(ctx)
+	hasTenant := tenant != nil && tenant.ID > 0
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
 		scopeSubsiteID = *user.SubsiteID
-		if hasTenant && tenant != nil && tenant.ID == scopeSubsiteID {
+		if hasTenant && tenant.ID == scopeSubsiteID {
 			showMainAnnouncements = tenant.ShouldShowMainAnnouncements()
 		}
-	} else if hasTenant && tenant != nil && tenant.IsActive() {
+	} else if hasTenant && tenant.Active {
 		scopeSubsiteID = tenant.ID
 		showMainAnnouncements = tenant.ShouldShowMainAnnouncements()
 	}
@@ -654,7 +655,7 @@ func (s *AnnouncementService) BatchUpdateStatusForSubsite(ctx context.Context, s
 		return nil, ErrServiceUnavailable
 	}
 	status = strings.TrimSpace(status)
-	if !isValidAnnouncementStatus(status) {
+	if !IsValidStatus(status) {
 		return nil, ErrAnnouncementInvalidStatus
 	}
 	if len(ids) == 0 {

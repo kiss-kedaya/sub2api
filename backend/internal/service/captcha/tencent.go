@@ -1,4 +1,4 @@
-package service
+package captcha
 
 import (
 	"context"
@@ -40,16 +40,16 @@ const (
 	tencentCaptchaEndpointINTL = "captcha.intl.tencentcloudapi.com"
 )
 
-// tencentCaptchaEndpoint 按后台配置的地域返回服务端接入点，未知值回退中国站
-func tencentCaptchaEndpoint(region string) string {
+// TencentCaptchaEndpoint 按后台配置的地域返回服务端接入点，未知值回退中国站
+func TencentCaptchaEndpoint(region string) string {
 	if region == TencentCaptchaRegionINTL {
 		return tencentCaptchaEndpointINTL
 	}
 	return tencentCaptchaEndpointCN
 }
 
-// normalizeTencentCaptchaRegion 非法值一律视为中国站
-func normalizeTencentCaptchaRegion(value string) string {
+// NormalizeTencentCaptchaRegion 非法值一律视为中国站
+func NormalizeTencentCaptchaRegion(value string) string {
 	if value == TencentCaptchaRegionINTL {
 		return TencentCaptchaRegionINTL
 	}
@@ -67,19 +67,19 @@ type TencentCaptchaVerifier interface {
 }
 
 type TencentCaptchaService struct {
-	settingService *SettingService
-	verifier       TencentCaptchaVerifier
+	settings TencentCaptchaSettings
+	verifier TencentCaptchaVerifier
 }
 
-func NewTencentCaptchaService(settingService *SettingService, verifier TencentCaptchaVerifier) *TencentCaptchaService {
-	return &TencentCaptchaService{settingService: settingService, verifier: verifier}
+func NewTencentCaptchaService(settings TencentCaptchaSettings, verifier TencentCaptchaVerifier) *TencentCaptchaService {
+	return &TencentCaptchaService{settings: settings, verifier: verifier}
 }
 
 func (s *TencentCaptchaService) VerifyTicket(ctx context.Context, ticket, randstr, remoteIP string) error {
-	if s == nil || s.settingService == nil {
+	if s == nil || s.settings == nil {
 		return ErrTencentCaptchaNotConfigured
 	}
-	providerConfig, err := s.settingService.GetCaptchaProviderConfig(ctx)
+	providerConfig, err := s.settings.GetCaptchaProviderConfig(ctx)
 	if err != nil {
 		logger.LegacyPrintf("service.tencent_captcha", "%s", "[TencentCaptcha] failed to read captcha provider settings")
 		return ErrServiceUnavailable
@@ -92,8 +92,8 @@ func (s *TencentCaptchaService) VerifyTicket(ctx context.Context, ticket, randst
 }
 
 func (s *TencentCaptchaService) VerifyTicketWithConfig(ctx context.Context, config TencentCaptchaConfig, ticket, randstr, remoteIP string) error {
-	credentials, ok := parseTencentCaptchaCredentials(config)
-	if !ok || s.verifier == nil {
+	credentials, ok := ParseTencentCaptchaCredentials(config)
+	if !ok || s == nil || s.verifier == nil {
 		return ErrTencentCaptchaNotConfigured
 	}
 
@@ -110,7 +110,7 @@ func (s *TencentCaptchaService) VerifyTicketWithConfig(ctx context.Context, conf
 		logger.LegacyPrintf(
 			"service.tencent_captcha",
 			"[TencentCaptcha] verification request failed region=%s endpoint=%s error=%v",
-			normalizeTencentCaptchaRegion(config.Region),
+			NormalizeTencentCaptchaRegion(config.Region),
 			credentials.Endpoint,
 			err,
 		)
@@ -121,7 +121,7 @@ func (s *TencentCaptchaService) VerifyTicketWithConfig(ctx context.Context, conf
 			logger.LegacyPrintf(
 				"service.tencent_captcha",
 				"[TencentCaptcha] rejected region=%s code=%d message=%q request_id=%q",
-				normalizeTencentCaptchaRegion(config.Region),
+				NormalizeTencentCaptchaRegion(config.Region),
 				result.CaptchaCode,
 				result.CaptchaMsg,
 				result.RequestID,
@@ -130,7 +130,7 @@ func (s *TencentCaptchaService) VerifyTicketWithConfig(ctx context.Context, conf
 			logger.LegacyPrintf(
 				"service.tencent_captcha",
 				"[TencentCaptcha] rejected region=%s empty_response=true",
-				normalizeTencentCaptchaRegion(config.Region),
+				NormalizeTencentCaptchaRegion(config.Region),
 			)
 		}
 		return ErrTencentCaptchaVerificationFailed
@@ -138,7 +138,8 @@ func (s *TencentCaptchaService) VerifyTicketWithConfig(ctx context.Context, conf
 	return nil
 }
 
-func parseTencentCaptchaCredentials(config TencentCaptchaConfig) (TencentCaptchaCredentials, bool) {
+// ParseTencentCaptchaCredentials parses and validates Tencent Captcha credentials from config.
+func ParseTencentCaptchaCredentials(config TencentCaptchaConfig) (TencentCaptchaCredentials, bool) {
 	appID, err := strconv.ParseUint(strings.TrimSpace(config.AppID), 10, 64)
 	if err != nil || appID == 0 {
 		return TencentCaptchaCredentials{}, false
@@ -148,7 +149,7 @@ func parseTencentCaptchaCredentials(config TencentCaptchaConfig) (TencentCaptcha
 		AppSecretKey:   strings.TrimSpace(config.AppSecretKey),
 		CloudSecretID:  strings.TrimSpace(config.CloudSecretID),
 		CloudSecretKey: strings.TrimSpace(config.CloudSecretKey),
-		Endpoint:       tencentCaptchaEndpoint(config.Region),
+		Endpoint:       TencentCaptchaEndpoint(config.Region),
 	}
 	if credentials.AppSecretKey == "" || credentials.CloudSecretID == "" || credentials.CloudSecretKey == "" {
 		return TencentCaptchaCredentials{}, false
