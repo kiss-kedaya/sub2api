@@ -1406,7 +1406,8 @@
               >
               <UpstreamBalanceAlertCard
                 v-if="accountCategory === 'apikey' && form.type !== 'cloudflare'"
-                v-model:config="upstreamBalanceAlertConfig"
+                :config="upstreamBalanceAlertConfig"
+                @update:config="handleUpstreamBalanceAlertConfigChange"
               />
               <!-- OpenAI API 长上下文计费开关 -->
               <div v-if="form.platform === 'openai' && !hideAccountLongContextBilling && (accountCategory === 'oauth-based' || accountCategory === 'apikey')">
@@ -2149,6 +2150,16 @@ const handleUpstreamBillingAutoProbeChange = (enabled: boolean) => {
   upstreamBillingAutoProbeEnabled.value = enabled
   if (!enabled) {
     upstreamBillingRateSyncEnabled.value = false
+  }
+}
+
+const handleUpstreamBalanceAlertConfigChange = (next: UpstreamBalanceAlertConfig) => {
+  const turningOn =
+    (!upstreamBalanceAlertConfig.value.enabled && next.enabled) ||
+    (!upstreamBalanceAlertConfig.value.auto_pause_enabled && next.auto_pause_enabled)
+  upstreamBalanceAlertConfig.value = next
+  if (turningOn && !upstreamBillingAutoProbeEnabled.value) {
+    upstreamBillingAutoProbeEnabled.value = true
   }
 }
 
