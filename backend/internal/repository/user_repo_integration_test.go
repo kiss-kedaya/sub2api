@@ -11,8 +11,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/suite"
@@ -261,14 +259,7 @@ func (s *UserRepoSuite) TestBatchUpdateLimitsIgnoresDeletedUsersAndReturnsAffect
 func (s *UserRepoSuite) TestUpdateIgnoresNoRowsFromConflictingEmailIdentityUpsert() {
 	user := s.mustCreateUser(&service.User{Email: "update-existing-identity@test.com", Username: "original"})
 
-	identityCount, err := s.client.AuthIdentity.Query().
-		Where(
-			authidentity.UserIDEQ(user.ID),
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			authidentity.ProviderSubjectEQ("update-existing-identity@test.com"),
-		).
-		Count(s.ctx)
+	identityCount, err := service.CountAuthIdentitiesForUser(s.ctx, s.client, user.ID, "email", []string{"email"}, service.AuthSubjectMatch{Plaintext: "update-existing-identity@test.com"})
 	s.Require().NoError(err)
 	s.Require().Equal(1, identityCount)
 
@@ -295,34 +286,36 @@ func (s *UserRepoSuite) TestDelete() {
 func (s *UserRepoSuite) TestDeleteRemovesAuthIdentitiesAndChannels() {
 	user := s.mustCreateUser(&service.User{Email: "delete-oauth@test.com"})
 
-	identity, err := s.client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("linuxdo").
-		SetProviderKey("linuxdo").
-		SetProviderSubject("delete-oauth-subject").
-		Save(s.ctx)
+	oauthSubj := "delete-oauth-subject"
+	identity, err := service.CreateAuthIdentity(s.ctx, s.client, &service.AuthIdentity{
+		UserID:          user.ID,
+		ProviderType:    "linuxdo",
+		ProviderKey:     "linuxdo",
+		ProviderSubject: &oauthSubj,
+	})
 	s.Require().NoError(err)
 
-	_, err = s.client.AuthIdentityChannel.Create().
-		SetIdentityID(identity.ID).
-		SetProviderType("wechat").
-		SetProviderKey("wechat").
-		SetChannel("open").
-		SetChannelAppID("app-id").
-		SetChannelSubject("openid-123").
-		Save(s.ctx)
+	openIDSubj := "openid-123"
+	_, err = service.CreateAuthIdentityChannel(s.ctx, s.client, &service.AuthIdentityChannel{
+		IdentityID:     identity.ID,
+		ProviderType:   "wechat",
+		ProviderKey:    "wechat",
+		Channel:        "open",
+		ChannelAppID:   "app-id",
+		ChannelSubject: &openIDSubj,
+	})
 	s.Require().NoError(err)
 
 	err = s.repo.Delete(s.ctx, user.ID)
 	s.Require().NoError(err)
 
-	identityCount, err := s.client.AuthIdentity.Query().Where(authidentity.UserIDEQ(user.ID)).Count(s.ctx)
+	identityCount, err := service.CountAuthIdentitiesByUserID(s.ctx, s.client, user.ID, "")
 	s.Require().NoError(err)
 	s.Require().Zero(identityCount)
 
-	channelCount, err := s.client.AuthIdentityChannel.Query().Where(authidentitychannel.IdentityIDEQ(identity.ID)).Count(s.ctx)
+	channels, err := service.ListAuthIdentityChannelsByIdentityID(s.ctx, s.client, identity.ID)
 	s.Require().NoError(err)
-	s.Require().Zero(channelCount)
+	s.Require().Empty(channels)
 }
 
 // --- List / ListWithFilters ---

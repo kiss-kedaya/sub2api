@@ -14,11 +14,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
 	"github.com/Wei-Shaw/sub2api/ent/group"
-	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
-	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 )
 
@@ -80,14 +76,10 @@ var (
 func checkColumn(t, c string) error {
 	initCheck.Do(func() {
 		columnCheck = sql.NewColumnCheck(map[string]func(string) bool{
-			apikey.Table:                   apikey.ValidColumn,
-			account.Table:                  account.ValidColumn,
-			authidentity.Table:             authidentity.ValidColumn,
-			authidentitychannel.Table:      authidentitychannel.ValidColumn,
-			group.Table:                    group.ValidColumn,
-			identityadoptiondecision.Table: identityadoptiondecision.ValidColumn,
-			pendingauthsession.Table:       pendingauthsession.ValidColumn,
-			user.Table:                     user.ValidColumn,
+			apikey.Table:  apikey.ValidColumn,
+			account.Table: account.ValidColumn,
+			group.Table:   group.ValidColumn,
+			user.Table:    user.ValidColumn,
 		})
 	})
 	return columnCheck(t, c)

@@ -18,16 +18,8 @@ type Tx struct {
 	APIKey *APIKeyClient
 	// Account is the client for interacting with the Account builders.
 	Account *AccountClient
-	// AuthIdentity is the client for interacting with the AuthIdentity builders.
-	AuthIdentity *AuthIdentityClient
-	// AuthIdentityChannel is the client for interacting with the AuthIdentityChannel builders.
-	AuthIdentityChannel *AuthIdentityChannelClient
 	// Group is the client for interacting with the Group builders.
 	Group *GroupClient
-	// IdentityAdoptionDecision is the client for interacting with the IdentityAdoptionDecision builders.
-	IdentityAdoptionDecision *IdentityAdoptionDecisionClient
-	// PendingAuthSession is the client for interacting with the PendingAuthSession builders.
-	PendingAuthSession *PendingAuthSessionClient
 	// User is the client for interacting with the User builders.
 	User *UserClient
 
@@ -163,11 +155,7 @@ func (tx *Tx) Client() *Client {
 func (tx *Tx) init() {
 	tx.APIKey = NewAPIKeyClient(tx.config)
 	tx.Account = NewAccountClient(tx.config)
-	tx.AuthIdentity = NewAuthIdentityClient(tx.config)
-	tx.AuthIdentityChannel = NewAuthIdentityChannelClient(tx.config)
 	tx.Group = NewGroupClient(tx.config)
-	tx.IdentityAdoptionDecision = NewIdentityAdoptionDecisionClient(tx.config)
-	tx.PendingAuthSession = NewPendingAuthSessionClient(tx.config)
 	tx.User = NewUserClient(tx.config)
 }
 

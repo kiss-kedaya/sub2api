@@ -10,7 +10,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/repository" //nolint:depguard // Exercise AuthService identity sync against real ent/sqlite repository implementations.
@@ -127,6 +126,7 @@ CREATE TABLE IF NOT EXISTS user_allowed_groups (
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
 
 	// 这些用例按阶段 A 的旧行为断言（email identity 的明文列可被回读）；
 	// 阶段 B 默认只写 hash 的行为由 auth_identity_subject_dual_write_test.go 覆盖。
@@ -169,13 +169,7 @@ func TestAuthServiceRegisterDualWritesEmailIdentity(t *testing.T) {
 	require.NotNil(t, storedUser.LastLoginAt)
 	require.NotNil(t, storedUser.LastActiveAt)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			authidentity.ProviderSubjectEQ("user@example.com"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "email", "email", service.AuthSubjectMatch{Plaintext: "user@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, user.ID, identity.UserID)
 	require.NotNil(t, identity.VerifiedAt)
@@ -218,25 +212,13 @@ func TestAuthServiceLoginDefersLastLoginTouchUntilRecordSuccessfulLogin(t *testi
 	require.True(t, storedUser.LastLoginAt.Equal(old))
 	require.True(t, storedUser.LastActiveAt.Equal(old))
 
-	identityCount, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			authidentity.ProviderSubjectEQ("login@example.com"),
-		).
-		Count(ctx)
+	identityCount, err := service.CountAuthIdentitiesForUser(ctx, client, user.ID, "email", []string{"email"}, service.AuthSubjectMatch{Plaintext: "login@example.com"})
 	require.NoError(t, err)
 	require.Zero(t, identityCount)
 
 	svc.RecordSuccessfulLogin(ctx, user.ID)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			authidentity.ProviderSubjectEQ("login@example.com"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "email", "email", service.AuthSubjectMatch{Plaintext: "login@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, user.ID, identity.UserID)
 }
@@ -259,13 +241,7 @@ func TestAuthServiceRecordSuccessfulLoginBackfillsEmailIdentity(t *testing.T) {
 
 	svc.RecordSuccessfulLogin(ctx, user.ID)
 
-	identity, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			authidentity.ProviderSubjectEQ("record@example.com"),
-		).
-		Only(ctx)
+	identity, err := service.GetAuthIdentityByProviderSubject(ctx, client, "email", "email", service.AuthSubjectMatch{Plaintext: "record@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, user.ID, identity.UserID)
 }
@@ -306,13 +282,7 @@ func TestAuthServiceLogin_DoesNotApplyEmailFirstBindDefaultsWhenBackfillingLegac
 	require.Equal(t, 2, storedUser.Concurrency)
 	require.Empty(t, assigner.calls)
 
-	identityCount, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			authidentity.ProviderSubjectEQ("legacy@example.com"),
-		).
-		Count(ctx)
+	identityCount, err := service.CountAuthIdentitiesForUser(ctx, client, user.ID, "email", []string{"email"}, service.AuthSubjectMatch{Plaintext: "legacy@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, 1, identityCount)
 	require.Equal(t, 0, countProviderGrantRecords(t, client, user.ID, "email", "first_bind"))
@@ -392,14 +362,16 @@ func TestAuthServiceLogin_DoesNotApplyEmailFirstBindDefaultsWhenIdentityAlreadyE
 		SetStatus(service.StatusActive).
 		Save(ctx)
 	require.NoError(t, err)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject("bound@example.com").
-		SetVerifiedAt(time.Now().UTC()).
-		SetMetadata(map[string]any{"source": "preexisting"}).
-		Save(ctx)
+	nowVerified := time.Now().UTC()
+	boundSubj := "bound@example.com"
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          user.ID,
+		ProviderType:    "email",
+		ProviderKey:     "email",
+		ProviderSubject: &boundSubj,
+		VerifiedAt:      &nowVerified,
+		Metadata:        map[string]any{"source": "preexisting"},
+	})
 	require.NoError(t, err)
 
 	token, gotUser, err := svc.Login(ctx, user.Email, "password")

@@ -87,13 +87,9 @@ type User struct {
 type UserEdges struct {
 	// APIKeys holds the value of the api_keys edge.
 	APIKeys []*APIKey `json:"api_keys,omitempty"`
-	// AuthIdentities holds the value of the auth_identities edge.
-	AuthIdentities []*AuthIdentity `json:"auth_identities,omitempty"`
-	// PendingAuthSessions holds the value of the pending_auth_sessions edge.
-	PendingAuthSessions []*PendingAuthSession `json:"pending_auth_sessions,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [3]bool
+	loadedTypes [1]bool
 }
 
 // APIKeysOrErr returns the APIKeys value or an error if the edge
@@ -103,24 +99,6 @@ func (e UserEdges) APIKeysOrErr() ([]*APIKey, error) {
 		return e.APIKeys, nil
 	}
 	return nil, &NotLoadedError{edge: "api_keys"}
-}
-
-// AuthIdentitiesOrErr returns the AuthIdentities value or an error if the edge
-// was not loaded in eager-loading.
-func (e UserEdges) AuthIdentitiesOrErr() ([]*AuthIdentity, error) {
-	if e.loadedTypes[1] {
-		return e.AuthIdentities, nil
-	}
-	return nil, &NotLoadedError{edge: "auth_identities"}
-}
-
-// PendingAuthSessionsOrErr returns the PendingAuthSessions value or an error if the edge
-// was not loaded in eager-loading.
-func (e UserEdges) PendingAuthSessionsOrErr() ([]*PendingAuthSession, error) {
-	if e.loadedTypes[2] {
-		return e.PendingAuthSessions, nil
-	}
-	return nil, &NotLoadedError{edge: "pending_auth_sessions"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -363,16 +341,6 @@ func (_m *User) Value(name string) (ent.Value, error) {
 // QueryAPIKeys queries the "api_keys" edge of the User entity.
 func (_m *User) QueryAPIKeys() *APIKeyQuery {
 	return NewUserClient(_m.config).QueryAPIKeys(_m)
-}
-
-// QueryAuthIdentities queries the "auth_identities" edge of the User entity.
-func (_m *User) QueryAuthIdentities() *AuthIdentityQuery {
-	return NewUserClient(_m.config).QueryAuthIdentities(_m)
-}
-
-// QueryPendingAuthSessions queries the "pending_auth_sessions" edge of the User entity.
-func (_m *User) QueryPendingAuthSessions() *PendingAuthSessionQuery {
-	return NewUserClient(_m.config).QueryPendingAuthSessions(_m)
 }
 
 // Update returns a builder for updating this User.

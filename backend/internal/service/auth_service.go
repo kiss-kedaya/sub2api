@@ -1343,7 +1343,7 @@ func (s *AuthService) backfillEmailIdentityOnSuccessfulLogin(ctx context.Context
 func (s *AuthService) shouldApplyEmailFirstBindDefaults(
 	ctx context.Context,
 	userID int64,
-	identity *dbent.AuthIdentity,
+	identity *AuthIdentity,
 	created bool,
 ) bool {
 	// ensureEmailAuthIdentity 在没有 ent client / 保留邮箱时返回 (nil,false)；
@@ -1408,7 +1408,7 @@ func (s *AuthService) hasProviderGrantRecord(
 	return rows.Next(), rows.Err()
 }
 
-func (s *AuthService) ensureEmailAuthIdentity(ctx context.Context, user *User, source string) (*dbent.AuthIdentity, bool) {
+func (s *AuthService) ensureEmailAuthIdentity(ctx context.Context, user *User, source string) (*AuthIdentity, bool) {
 	if s == nil || s.entClient == nil || user == nil || user.ID <= 0 {
 		return nil, false
 	}

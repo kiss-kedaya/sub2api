@@ -77,10 +77,6 @@ const (
 	FieldBalanceDisabled = "balance_disabled"
 	// EdgeAPIKeys holds the string denoting the api_keys edge name in mutations.
 	EdgeAPIKeys = "api_keys"
-	// EdgeAuthIdentities holds the string denoting the auth_identities edge name in mutations.
-	EdgeAuthIdentities = "auth_identities"
-	// EdgePendingAuthSessions holds the string denoting the pending_auth_sessions edge name in mutations.
-	EdgePendingAuthSessions = "pending_auth_sessions"
 	// Table holds the table name of the user in the database.
 	Table = "users"
 	// APIKeysTable is the table that holds the api_keys relation/edge.
@@ -90,20 +86,6 @@ const (
 	APIKeysInverseTable = "api_keys"
 	// APIKeysColumn is the table column denoting the api_keys relation/edge.
 	APIKeysColumn = "user_id"
-	// AuthIdentitiesTable is the table that holds the auth_identities relation/edge.
-	AuthIdentitiesTable = "auth_identities"
-	// AuthIdentitiesInverseTable is the table name for the AuthIdentity entity.
-	// It exists in this package in order to avoid circular dependency with the "authidentity" package.
-	AuthIdentitiesInverseTable = "auth_identities"
-	// AuthIdentitiesColumn is the table column denoting the auth_identities relation/edge.
-	AuthIdentitiesColumn = "user_id"
-	// PendingAuthSessionsTable is the table that holds the pending_auth_sessions relation/edge.
-	PendingAuthSessionsTable = "pending_auth_sessions"
-	// PendingAuthSessionsInverseTable is the table name for the PendingAuthSession entity.
-	// It exists in this package in order to avoid circular dependency with the "pendingauthsession" package.
-	PendingAuthSessionsInverseTable = "pending_auth_sessions"
-	// PendingAuthSessionsColumn is the table column denoting the pending_auth_sessions relation/edge.
-	PendingAuthSessionsColumn = "target_user_id"
 )
 
 // Columns holds all SQL columns for user fields.
@@ -386,52 +368,10 @@ func ByAPIKeys(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newAPIKeysStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
-
-// ByAuthIdentitiesCount orders the results by auth_identities count.
-func ByAuthIdentitiesCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newAuthIdentitiesStep(), opts...)
-	}
-}
-
-// ByAuthIdentities orders the results by auth_identities terms.
-func ByAuthIdentities(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newAuthIdentitiesStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
-// ByPendingAuthSessionsCount orders the results by pending_auth_sessions count.
-func ByPendingAuthSessionsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newPendingAuthSessionsStep(), opts...)
-	}
-}
-
-// ByPendingAuthSessions orders the results by pending_auth_sessions terms.
-func ByPendingAuthSessions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newPendingAuthSessionsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
 func newAPIKeysStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(APIKeysInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, APIKeysTable, APIKeysColumn),
-	)
-}
-func newAuthIdentitiesStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(AuthIdentitiesInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, AuthIdentitiesTable, AuthIdentitiesColumn),
-	)
-}
-func newPendingAuthSessionsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(PendingAuthSessionsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, PendingAuthSessionsTable, PendingAuthSessionsColumn),
 	)
 }

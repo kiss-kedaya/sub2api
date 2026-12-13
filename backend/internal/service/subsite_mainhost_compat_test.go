@@ -331,6 +331,7 @@ func TestP0_4_MainSiteAffPolicyValidationAndRegistrationAutoBind(t *testing.T) {
 	require.NoError(t, err)
 	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, sqlDB))))
 	t.Cleanup(func() { _ = entClient.Close() })
+	require.NoError(t, EnsureAuthIdentitySQLiteTables(ctx, sqlDB))
 
 	entUser, err := entClient.User.Create().
 		SetEmail("oauth-tx-auto@example.test").
@@ -498,6 +499,7 @@ func TestSubsiteService_GetUserSubsiteIDCached_TxBypassDoesNotPolluteSharedCache
 	require.NoError(t, err)
 	entClient := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, sqlDB))))
 	t.Cleanup(func() { _ = entClient.Close() })
+	require.NoError(t, EnsureAuthIdentitySQLiteTables(ctx, sqlDB))
 
 	repo := &txAwareSubsiteIDStubRepo{
 		m3StubSubsiteRepo: &m3StubSubsiteRepo{

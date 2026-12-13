@@ -14,9 +14,6 @@ import (
 
 	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
-	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -151,9 +148,7 @@ func (r *userRepository) WithUserProfileIdentityTx(ctx context.Context, fn func(
 }
 
 func (r *userRepository) ListUserAuthIdentities(ctx context.Context, userID int64) ([]service.UserAuthIdentityRecord, error) {
-	identities, err := clientFromContext(ctx, r.client).AuthIdentity.Query().
-		Where(authidentity.UserIDEQ(userID)).
-		All(ctx)
+	identities, err := service.ListAuthIdentitiesByUserID(ctx, clientFromContext(ctx, r.client), userID)
 	if err != nil {
 		return nil, err
 	}
@@ -187,12 +182,7 @@ func (r *userRepository) UnbindUserAuthProvider(ctx context.Context, userID int6
 
 	return r.WithUserProfileIdentityTx(ctx, func(txCtx context.Context) error {
 		client := clientFromContext(txCtx, r.client)
-		identityIDs, err := client.AuthIdentity.Query().
-			Where(
-				authidentity.UserIDEQ(userID),
-				authidentity.ProviderTypeEQ(provider),
-			).
-			IDs(txCtx)
+		identityIDs, err := service.ListAuthIdentityIDsByUserAndProvider(txCtx, client, userID, provider)
 		if err != nil {
 			return err
 		}
@@ -200,23 +190,13 @@ func (r *userRepository) UnbindUserAuthProvider(ctx context.Context, userID int6
 			return nil
 		}
 
-		if _, err := client.IdentityAdoptionDecision.Update().
-			Where(identityadoptiondecision.IdentityIDIn(identityIDs...)).
-			ClearIdentityID().
-			Save(txCtx); err != nil {
+		if _, err := service.ClearIdentityAdoptionDecisionIdentityIDByIdentityIDs(txCtx, client, identityIDs); err != nil {
 			return err
 		}
-		if _, err := client.AuthIdentityChannel.Delete().
-			Where(authidentitychannel.IdentityIDIn(identityIDs...)).
-			Exec(txCtx); err != nil {
+		if _, err := service.DeleteAuthIdentityChannelsByIdentityIDs(txCtx, client, identityIDs); err != nil {
 			return err
 		}
-		_, err = client.AuthIdentity.Delete().
-			Where(
-				authidentity.UserIDEQ(userID),
-				authidentity.ProviderTypeEQ(provider),
-			).
-			Exec(txCtx)
+		_, err = service.DeleteAuthIdentitiesByUserAndProvider(txCtx, client, userID, provider)
 		return err
 	})
 }

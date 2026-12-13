@@ -32,6 +32,7 @@ func newUserEntRepo(t *testing.T) (*userRepository, *dbent.Client) {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
 
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS user_allowed_groups (
 		user_id INTEGER NOT NULL,

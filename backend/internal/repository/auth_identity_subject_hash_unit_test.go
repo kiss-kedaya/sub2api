@@ -6,11 +6,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+func authStrPtr(s string) *string { return &s }
 
 // newAuthSubjectTestUser 建一个可登录的 active 用户，仓储查询走 WithUser 时需要它存在。
 func newAuthSubjectTestUser(t *testing.T, repo *userRepository, email string) *service.User {
@@ -49,24 +49,24 @@ func TestAuthIdentityHashColumnHasUniqueConstraint(t *testing.T) {
 	user := newAuthSubjectTestUser(t, repo, "unique-hash@example.com")
 
 	hash := service.HashAuthIdentitySubject("oidc", "subject-a-1234567890")
-	_, err := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example").
-		SetProviderSubject("subject-a-1234567890").
-		SetProviderSubjectHash(hash).
-		Save(ctx)
+	_, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:              user.ID,
+		ProviderType:        "oidc",
+		ProviderKey:         "https://issuer.example",
+		ProviderSubject:     authStrPtr("subject-a-1234567890"),
+		ProviderSubjectHash: &hash,
+	})
 	require.NoError(t, err)
 
 	// 相同 (provider_type, provider_key, hash)、不同明文：模拟历史残留行。
 	// 明文唯一索引挡不住它，必须由 hash 唯一索引挡住。
-	_, err = client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("oidc").
-		SetProviderKey("https://issuer.example").
-		SetProviderSubject("legacy-row-with-same-hash").
-		SetProviderSubjectHash(hash).
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:              user.ID,
+		ProviderType:        "oidc",
+		ProviderKey:         "https://issuer.example",
+		ProviderSubject:     authStrPtr("legacy-row-with-same-hash"),
+		ProviderSubjectHash: &hash,
+	})
 	require.Error(t, err, "duplicate provider_subject_hash must violate the unique index")
 }
 
@@ -76,35 +76,36 @@ func TestChannelHashColumnHasUniqueConstraint(t *testing.T) {
 	ctx := context.Background()
 	user := newAuthSubjectTestUser(t, repo, "channel-unique@example.com")
 
-	identityCreate := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("wechat").
-		SetProviderKey("wechat-main")
-	identityCreate = service.ApplyAuthIdentitySubjectCreate(identityCreate, "wechat", "union-channel-unique-123456")
-	identity, err := identityCreate.Save(ctx)
+	identRec := &service.AuthIdentity{
+		UserID:       user.ID,
+		ProviderType: "wechat",
+		ProviderKey:  "wechat-main",
+	}
+	service.ApplyAuthIdentitySubject(identRec, "wechat", "union-channel-unique-123456")
+	identity, err := service.CreateAuthIdentity(ctx, client, identRec)
 	require.NoError(t, err)
 
 	hashValue := service.HashAuthChannelSubject("wechat", "openid-unique-123456")
-	_, err = client.AuthIdentityChannel.Create().
-		SetIdentityID(identity.ID).
-		SetProviderType("wechat").
-		SetProviderKey("wechat-main").
-		SetChannel("open").
-		SetChannelAppID("wx-app").
-		SetChannelSubject("openid-unique-123456").
-		SetChannelSubjectHash(hashValue).
-		Save(ctx)
+	_, err = service.CreateAuthIdentityChannel(ctx, client, &service.AuthIdentityChannel{
+		IdentityID:         identity.ID,
+		ProviderType:       "wechat",
+		ProviderKey:        "wechat-main",
+		Channel:            "open",
+		ChannelAppID:       "wx-app",
+		ChannelSubject:     authStrPtr("openid-unique-123456"),
+		ChannelSubjectHash: &hashValue,
+	})
 	require.NoError(t, err)
 
-	_, err = client.AuthIdentityChannel.Create().
-		SetIdentityID(identity.ID).
-		SetProviderType("wechat").
-		SetProviderKey("wechat-main").
-		SetChannel("open").
-		SetChannelAppID("wx-app").
-		SetChannelSubject("legacy-row-with-same-hash").
-		SetChannelSubjectHash(hashValue).
-		Save(ctx)
+	_, err = service.CreateAuthIdentityChannel(ctx, client, &service.AuthIdentityChannel{
+		IdentityID:         identity.ID,
+		ProviderType:       "wechat",
+		ProviderKey:        "wechat-main",
+		Channel:            "open",
+		ChannelAppID:       "wx-app",
+		ChannelSubject:     authStrPtr("legacy-row-with-same-hash"),
+		ChannelSubjectHash: &hashValue,
+	})
 	require.Error(t, err, "duplicate channel_subject_hash must violate the unique index")
 }
 
@@ -117,12 +118,13 @@ func TestApplyAuthIdentitySubjectUpdateClearsPlaintextWhenDualWriteDisabled(t *t
 	user := newAuthSubjectTestUser(t, repo, "update-clear@example.com")
 
 	const oldSubject = "github-subject-before-update"
-	create := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("github").
-		SetProviderKey("github")
-	create = service.ApplyAuthIdentitySubjectCreate(create, "github", oldSubject)
-	created, err := create.Save(ctx)
+	rec := &service.AuthIdentity{
+		UserID:       user.ID,
+		ProviderType: "github",
+		ProviderKey:  "github",
+	}
+	service.ApplyAuthIdentitySubject(rec, "github", oldSubject)
+	created, err := service.CreateAuthIdentity(ctx, client, rec)
 	require.NoError(t, err)
 	require.NotNil(t, created.ProviderSubject, "precondition: legacy row keeps plaintext")
 
@@ -130,21 +132,15 @@ func TestApplyAuthIdentitySubjectUpdateClearsPlaintextWhenDualWriteDisabled(t *t
 	service.ConfigureAuthSubjectPlaintextDualWrite(false)
 
 	const newSubject = "github-subject-after-update"
-	update := client.AuthIdentity.UpdateOneID(created.ID)
-	update = service.ApplyAuthIdentitySubjectUpdate(update, "github", newSubject)
-	updated, err := update.Save(ctx)
+	var patch service.AuthIdentityUpdate
+	service.ApplyAuthIdentitySubjectToUpdate(&patch, "github", newSubject)
+	updated, err := service.UpdateAuthIdentity(ctx, client, created.ID, patch)
 	require.NoError(t, err)
 	require.Nil(t, updated.ProviderSubject, "update must clear plaintext while dual write is disabled")
 	require.NotNil(t, updated.ProviderSubjectHash)
 	require.Equal(t, service.HashAuthIdentitySubject("github", newSubject), *updated.ProviderSubjectHash)
 
-	loaded, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("github"),
-			authidentity.ProviderKeyEQ("github"),
-			service.AuthIdentitySubjectLookupPredicate("github", newSubject),
-		).
-		Only(ctx)
+	loaded, err := service.GetAuthIdentityByProviderSubject(ctx, client, "github", "github", service.NewAuthIdentitySubjectMatch("github", newSubject))
 	require.NoError(t, err)
 	require.Equal(t, user.ID, loaded.UserID)
 }
@@ -160,51 +156,45 @@ func TestApplyAuthChannelSubjectUpdateClearsPlaintextWhenDualWriteDisabled(t *te
 		providerSubject = "union-channel-update-123456"
 		oldChannel      = "openid-channel-before-update"
 	)
-	identityCreate := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("wechat").
-		SetProviderKey("wechat-main")
-	identityCreate = service.ApplyAuthIdentitySubjectCreate(identityCreate, "wechat", providerSubject)
-	identity, err := identityCreate.Save(ctx)
+	identRec := &service.AuthIdentity{
+		UserID:       user.ID,
+		ProviderType: "wechat",
+		ProviderKey:  "wechat-main",
+	}
+	service.ApplyAuthIdentitySubject(identRec, "wechat", providerSubject)
+	identity, err := service.CreateAuthIdentity(ctx, client, identRec)
 	require.NoError(t, err)
 
-	channelCreate := client.AuthIdentityChannel.Create().
-		SetIdentityID(identity.ID).
-		SetProviderType("wechat").
-		SetProviderKey("wechat-main").
-		SetChannel("open").
-		SetChannelAppID("wx-app")
-	channelCreate = service.ApplyAuthChannelSubjectCreate(channelCreate, "wechat", oldChannel)
-	createdChannel, err := channelCreate.Save(ctx)
+	chRec := &service.AuthIdentityChannel{
+		IdentityID:   identity.ID,
+		ProviderType: "wechat",
+		ProviderKey:  "wechat-main",
+		Channel:      "open",
+		ChannelAppID: "wx-app",
+	}
+	service.ApplyAuthChannelSubject(chRec, "wechat", oldChannel)
+	createdChannel, err := service.CreateAuthIdentityChannel(ctx, client, chRec)
 	require.NoError(t, err)
 	require.NotNil(t, createdChannel.ChannelSubject, "precondition: legacy row keeps channel plaintext")
 
 	service.ConfigureAuthSubjectPlaintextDualWrite(false)
 
 	const newChannel = "openid-channel-after-update"
-	update := client.AuthIdentityChannel.UpdateOneID(createdChannel.ID)
-	update = service.ApplyAuthChannelSubjectUpdate(update, "wechat", newChannel)
-	updated, err := update.Save(ctx)
+	var chPatch service.AuthIdentityChannelUpdate
+	service.ApplyAuthChannelSubjectToUpdate(&chPatch, "wechat", newChannel)
+	updated, err := service.UpdateAuthIdentityChannel(ctx, client, createdChannel.ID, chPatch)
 	require.NoError(t, err)
 	require.Nil(t, updated.ChannelSubject, "update must clear channel plaintext while dual write is disabled")
 	require.NotNil(t, updated.ChannelSubjectHash)
 	require.Equal(t, service.HashAuthChannelSubject("wechat", newChannel), *updated.ChannelSubjectHash)
 
-	loaded, err := client.AuthIdentityChannel.Query().
-		Where(
-			authidentitychannel.ProviderTypeEQ("wechat"),
-			authidentitychannel.ProviderKeyEQ("wechat-main"),
-			authidentitychannel.ChannelEQ("open"),
-			authidentitychannel.ChannelAppIDEQ("wx-app"),
-			service.AuthChannelSubjectLookupPredicate("wechat", newChannel),
-		).
-		Only(ctx)
+	loaded, err := service.GetAuthIdentityChannelBySubject(ctx, client, "wechat", "wechat-main", "open", "wx-app", service.NewAuthChannelSubjectMatch("wechat", newChannel))
 	require.NoError(t, err)
 	require.Equal(t, identity.ID, loaded.IdentityID)
 }
 
 // 回归 #682：历史明文 email 身份行（provider_subject_hash IS NULL）在明文双写关闭时，
-// 更新资料 / 重置密码调用 repo.Update 不得再插入第二条 (NULL, hash) 行触发 ent not singular，
+// 更新资料 / 重置密码调用 repo.Update 不得再插入第二条 (NULL, hash) 行触发 not singular，
 // 而是原地回填 hash/prefix（并按双写关闭语义清理明文列）。
 func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityWithoutDuplicate(t *testing.T) {
 	disableAuthSubjectPlaintextDualWriteForTest(t)
@@ -221,13 +211,13 @@ func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityWithoutDuplicate(t *test
 		Save(ctx)
 	require.NoError(t, err)
 
-	legacyIdentity, err := client.AuthIdentity.Create().
-		SetUserID(createdUser.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject(email).
-		SetMetadata(map[string]any{"source": "legacy_migration"}).
-		Save(ctx)
+	legacyIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          createdUser.ID,
+		ProviderType:    "email",
+		ProviderKey:     "email",
+		ProviderSubject: authStrPtr(email),
+		Metadata:        map[string]any{"source": "legacy_migration"},
+	})
 	require.NoError(t, err)
 	require.Nil(t, legacyIdentity.ProviderSubjectHash)
 
@@ -239,13 +229,7 @@ func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityWithoutDuplicate(t *test
 	}
 	require.NoError(t, repo.Update(ctx, u, service.UserUpdateFields{Username: true}))
 
-	identities, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", email),
-		).
-		All(ctx)
+	identities, err := service.ListAuthIdentitiesByProviderKeysAndSubject(ctx, client, "email", []string{"email"}, service.NewAuthIdentitySubjectMatch("email", email))
 	require.NoError(t, err)
 	require.Len(t, identities, 1, "历史明文行必须原地回填，不得产生重复行")
 	require.Equal(t, legacyIdentity.ID, identities[0].ID)
@@ -261,15 +245,9 @@ func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityWithoutDuplicate(t *test
 	u.PasswordHash = "new-hash"
 	require.NoError(t, repo.Update(ctx, u, service.UserUpdateFields{PasswordHash: true}))
 
-	count, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", email),
-		).
-		Count(ctx)
+	identitiesAfter, err := service.ListAuthIdentitiesByProviderKeysAndSubject(ctx, client, "email", []string{"email"}, service.NewAuthIdentitySubjectMatch("email", email))
 	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.Len(t, identitiesAfter, 1)
 }
 
 func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityPreservesPlaintextWhenDualWriteEnabled(t *testing.T) {
@@ -287,13 +265,13 @@ func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityPreservesPlaintextWhenDu
 		Save(ctx)
 	require.NoError(t, err)
 
-	legacyIdentity, err := client.AuthIdentity.Create().
-		SetUserID(createdUser.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject(email).
-		SetMetadata(map[string]any{"source": "legacy_migration"}).
-		Save(ctx)
+	legacyIdentity, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          createdUser.ID,
+		ProviderType:    "email",
+		ProviderKey:     "email",
+		ProviderSubject: authStrPtr(email),
+		Metadata:        map[string]any{"source": "legacy_migration"},
+	})
 	require.NoError(t, err)
 
 	u := &service.User{
@@ -303,13 +281,7 @@ func TestUpdateUserBackfillsLegacyPlaintextEmailIdentityPreservesPlaintextWhenDu
 	}
 	require.NoError(t, repo.Update(ctx, u, service.UserUpdateFields{Username: true}))
 
-	identities, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", email),
-		).
-		All(ctx)
+	identities, err := service.ListAuthIdentitiesByProviderKeysAndSubject(ctx, client, "email", []string{"email"}, service.NewAuthIdentitySubjectMatch("email", email))
 	require.NoError(t, err)
 	require.Len(t, identities, 1)
 	require.Equal(t, legacyIdentity.ID, identities[0].ID)
@@ -329,26 +301,20 @@ func TestEnsureEmailAuthIdentityRejectsOwnedByAnotherUserWithoutDuplicate(t *tes
 
 	// 场景 1：他人的历史明文行（hash=NULL）
 	const legacyEmail = "taken-legacy@example.com"
-	legacyRow, err := client.AuthIdentity.Create().
-		SetUserID(owner.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject(legacyEmail).
-		SetMetadata(map[string]any{"source": "legacy"}).
-		Save(ctx)
+	legacyRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          owner.ID,
+		ProviderType:    "email",
+		ProviderKey:     "email",
+		ProviderSubject: authStrPtr(legacyEmail),
+		Metadata:        map[string]any{"source": "legacy"},
+	})
 	require.NoError(t, err)
 
 	err = ensureEmailAuthIdentityWithClient(ctx, client, other.ID, legacyEmail, "user_repo_update")
 	require.ErrorIs(t, err, service.ErrEmailExists)
 
 	// 绝不能插入重复行，也不得修改原主人的记录。
-	rows, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", legacyEmail),
-		).
-		All(ctx)
+	rows, err := service.ListAuthIdentitiesByProviderKeysAndSubject(ctx, client, "email", []string{"email"}, service.NewAuthIdentitySubjectMatch("email", legacyEmail))
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, legacyRow.ID, rows[0].ID)
@@ -371,54 +337,48 @@ func TestEnsureEmailAuthIdentityHandlesEmptyHashAndPreexistingDuplicatesForSameU
 
 	// 场景 1：provider_subject_hash 为空串 "" 的历史行
 	const emptyHashEmail = "empty-hash@example.com"
-	emptyHashRow, err := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject(emptyHashEmail).
-		SetProviderSubjectHash("").
-		SetMetadata(map[string]any{"source": "legacy"}).
-		Save(ctx)
+	emptyHashRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:              user.ID,
+		ProviderType:        "email",
+		ProviderKey:         "email",
+		ProviderSubject:     authStrPtr(emptyHashEmail),
+		ProviderSubjectHash: authStrPtr(""),
+		Metadata:            map[string]any{"source": "legacy"},
+	})
 	require.NoError(t, err)
 
 	require.NoError(t, ensureEmailAuthIdentityWithClient(ctx, client, user.ID, emptyHashEmail, "user_repo_update"))
-	reloaded, err := client.AuthIdentity.Get(ctx, emptyHashRow.ID)
+	reloaded, err := service.GetAuthIdentityByID(ctx, client, emptyHashRow.ID)
 	require.NoError(t, err)
 	require.NotNil(t, reloaded.ProviderSubjectHash)
 	require.Equal(t, service.HashAuthIdentitySubject("email", emptyHashEmail), *reloaded.ProviderSubjectHash)
 
 	// 场景 2：历史异常已存在两条同用户行（一条明文 hash=NULL，一条 hash-only 且带错误 prefix），
-	// 不得因 not singular 报错，且应自愈合并为 1 条规范行并修正 prefix，使后续 .Only(ctx) 恢复正常。
+	// 不得因 not singular 报错，且应自愈合并为 1 条规范行并修正 prefix，使后续查询恢复正常。
 	const dupEmail = "preexisting-dup@example.com"
 	expectedDupHash := service.HashAuthIdentitySubject("email", dupEmail)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject(dupEmail).
-		SetMetadata(map[string]any{"source": "legacy"}).
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          user.ID,
+		ProviderType:    "email",
+		ProviderKey:     "email",
+		ProviderSubject: authStrPtr(dupEmail),
+		Metadata:        map[string]any{"source": "legacy"},
+	})
 	require.NoError(t, err)
-	canonicalRow, err := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubjectHash(expectedDupHash).
-		SetProviderSubjectPrefix("stale000").
-		SetMetadata(map[string]any{"source": "new"}).
-		Save(ctx)
+	canonicalRow, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:                user.ID,
+		ProviderType:          "email",
+		ProviderKey:           "email",
+		ProviderSubjectHash:   &expectedDupHash,
+		ProviderSubjectPrefix: authStrPtr("stale000"),
+		Metadata:              map[string]any{"source": "new"},
+	})
 	require.NoError(t, err)
 
 	require.NoError(t, ensureEmailAuthIdentityWithClient(ctx, client, user.ID, dupEmail, "user_repo_update"))
 
-	// 必须收敛回唯一一行，后续 .Only(ctx) 不再报 not singular。
-	onlyRow, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", dupEmail),
-		).
-		Only(ctx)
+	// 必须收敛回唯一一行，后续查询不再报 not singular。
+	onlyRow, err := service.GetAuthIdentityByProviderSubject(ctx, client, "email", "email", service.NewAuthIdentitySubjectMatch("email", dupEmail))
 	require.NoError(t, err)
 	require.Equal(t, canonicalRow.ID, onlyRow.ID)
 	require.NotNil(t, onlyRow.ProviderSubjectHash)
@@ -431,31 +391,25 @@ func TestEnsureEmailAuthIdentityHandlesEmptyHashAndPreexistingDuplicatesForSameU
 	t.Cleanup(func() { service.ConfigureAuthSubjectPlaintextDualWrite(false) })
 	const dualWriteDupEmail = "preexisting-dup-dualwrite@example.com"
 	expectedDWDupHash := service.HashAuthIdentitySubject("email", dualWriteDupEmail)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject(dualWriteDupEmail).
-		SetMetadata(map[string]any{"source": "legacy"}).
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          user.ID,
+		ProviderType:    "email",
+		ProviderKey:     "email",
+		ProviderSubject: authStrPtr(dualWriteDupEmail),
+		Metadata:        map[string]any{"source": "legacy"},
+	})
 	require.NoError(t, err)
-	dwCanonical, err := client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubjectHash(expectedDWDupHash).
-		SetMetadata(map[string]any{"source": "new"}).
-		Save(ctx)
+	dwCanonical, err := service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:              user.ID,
+		ProviderType:        "email",
+		ProviderKey:         "email",
+		ProviderSubjectHash: &expectedDWDupHash,
+		Metadata:            map[string]any{"source": "new"},
+	})
 	require.NoError(t, err)
 
 	require.NoError(t, ensureEmailAuthIdentityWithClient(ctx, client, user.ID, dualWriteDupEmail, "user_repo_update"))
-	healedDW, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", dualWriteDupEmail),
-		).
-		Only(ctx)
+	healedDW, err := service.GetAuthIdentityByProviderSubject(ctx, client, "email", "email", service.NewAuthIdentitySubjectMatch("email", dualWriteDupEmail))
 	require.NoError(t, err)
 	require.Equal(t, dwCanonical.ID, healedDW.ID)
 	require.NotNil(t, healedDW.ProviderSubject)
@@ -466,32 +420,27 @@ func TestEnsureEmailAuthIdentityHandlesEmptyHashAndPreexistingDuplicatesForSameU
 	// 场景 4：双行分别归属不同用户时必须拒绝返回 ErrEmailExists，绝不删除任何一方的记录。
 	other := newAuthSubjectTestUser(t, repo, "edge-other@example.com")
 	const mixedEmail = "mixed-owner-dup@example.com"
-	_, err = client.AuthIdentity.Create().
-		SetUserID(user.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubjectHash(service.HashAuthIdentitySubject("email", mixedEmail)).
-		SetMetadata(map[string]any{"source": "new"}).
-		Save(ctx)
+	mixedHash := service.HashAuthIdentitySubject("email", mixedEmail)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:              user.ID,
+		ProviderType:        "email",
+		ProviderKey:         "email",
+		ProviderSubjectHash: &mixedHash,
+		Metadata:            map[string]any{"source": "new"},
+	})
 	require.NoError(t, err)
-	_, err = client.AuthIdentity.Create().
-		SetUserID(other.ID).
-		SetProviderType("email").
-		SetProviderKey("email").
-		SetProviderSubject(mixedEmail).
-		SetMetadata(map[string]any{"source": "legacy"}).
-		Save(ctx)
+	_, err = service.CreateAuthIdentity(ctx, client, &service.AuthIdentity{
+		UserID:          other.ID,
+		ProviderType:    "email",
+		ProviderKey:     "email",
+		ProviderSubject: authStrPtr(mixedEmail),
+		Metadata:        map[string]any{"source": "legacy"},
+	})
 	require.NoError(t, err)
 
 	err = ensureEmailAuthIdentityWithClient(ctx, client, user.ID, mixedEmail, "user_repo_update")
 	require.ErrorIs(t, err, service.ErrEmailExists)
-	mixedCount, err := client.AuthIdentity.Query().
-		Where(
-			authidentity.ProviderTypeEQ("email"),
-			authidentity.ProviderKeyEQ("email"),
-			service.AuthIdentitySubjectLookupPredicate("email", mixedEmail),
-		).
-		Count(ctx)
+	mixedRows, err := service.ListAuthIdentitiesByProviderKeysAndSubject(ctx, client, "email", []string{"email"}, service.NewAuthIdentitySubjectMatch("email", mixedEmail))
 	require.NoError(t, err)
-	require.Equal(t, 2, mixedCount, "跨用户冲突时不得误删任一方记录")
+	require.Len(t, mixedRows, 2, "跨用户冲突时不得误删任一方记录")
 }

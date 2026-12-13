@@ -17,11 +17,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/ent/apikey"
-	"github.com/Wei-Shaw/sub2api/ent/authidentity"
-	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
 	"github.com/Wei-Shaw/sub2api/ent/group"
-	"github.com/Wei-Shaw/sub2api/ent/identityadoptiondecision"
-	"github.com/Wei-Shaw/sub2api/ent/pendingauthsession"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 
 	stdsql "database/sql"
@@ -36,16 +32,8 @@ type Client struct {
 	APIKey *APIKeyClient
 	// Account is the client for interacting with the Account builders.
 	Account *AccountClient
-	// AuthIdentity is the client for interacting with the AuthIdentity builders.
-	AuthIdentity *AuthIdentityClient
-	// AuthIdentityChannel is the client for interacting with the AuthIdentityChannel builders.
-	AuthIdentityChannel *AuthIdentityChannelClient
 	// Group is the client for interacting with the Group builders.
 	Group *GroupClient
-	// IdentityAdoptionDecision is the client for interacting with the IdentityAdoptionDecision builders.
-	IdentityAdoptionDecision *IdentityAdoptionDecisionClient
-	// PendingAuthSession is the client for interacting with the PendingAuthSession builders.
-	PendingAuthSession *PendingAuthSessionClient
 	// User is the client for interacting with the User builders.
 	User *UserClient
 }
@@ -61,11 +49,7 @@ func (c *Client) init() {
 	c.Schema = migrate.NewSchema(c.driver)
 	c.APIKey = NewAPIKeyClient(c.config)
 	c.Account = NewAccountClient(c.config)
-	c.AuthIdentity = NewAuthIdentityClient(c.config)
-	c.AuthIdentityChannel = NewAuthIdentityChannelClient(c.config)
 	c.Group = NewGroupClient(c.config)
-	c.IdentityAdoptionDecision = NewIdentityAdoptionDecisionClient(c.config)
-	c.PendingAuthSession = NewPendingAuthSessionClient(c.config)
 	c.User = NewUserClient(c.config)
 }
 
@@ -157,16 +141,12 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 	cfg := c.config
 	cfg.driver = tx
 	return &Tx{
-		ctx:                      ctx,
-		config:                   cfg,
-		APIKey:                   NewAPIKeyClient(cfg),
-		Account:                  NewAccountClient(cfg),
-		AuthIdentity:             NewAuthIdentityClient(cfg),
-		AuthIdentityChannel:      NewAuthIdentityChannelClient(cfg),
-		Group:                    NewGroupClient(cfg),
-		IdentityAdoptionDecision: NewIdentityAdoptionDecisionClient(cfg),
-		PendingAuthSession:       NewPendingAuthSessionClient(cfg),
-		User:                     NewUserClient(cfg),
+		ctx:     ctx,
+		config:  cfg,
+		APIKey:  NewAPIKeyClient(cfg),
+		Account: NewAccountClient(cfg),
+		Group:   NewGroupClient(cfg),
+		User:    NewUserClient(cfg),
 	}, nil
 }
 
@@ -184,16 +164,12 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 	cfg := c.config
 	cfg.driver = &txDriver{tx: tx, drv: c.driver}
 	return &Tx{
-		ctx:                      ctx,
-		config:                   cfg,
-		APIKey:                   NewAPIKeyClient(cfg),
-		Account:                  NewAccountClient(cfg),
-		AuthIdentity:             NewAuthIdentityClient(cfg),
-		AuthIdentityChannel:      NewAuthIdentityChannelClient(cfg),
-		Group:                    NewGroupClient(cfg),
-		IdentityAdoptionDecision: NewIdentityAdoptionDecisionClient(cfg),
-		PendingAuthSession:       NewPendingAuthSessionClient(cfg),
-		User:                     NewUserClient(cfg),
+		ctx:     ctx,
+		config:  cfg,
+		APIKey:  NewAPIKeyClient(cfg),
+		Account: NewAccountClient(cfg),
+		Group:   NewGroupClient(cfg),
+		User:    NewUserClient(cfg),
 	}, nil
 }
 
@@ -222,23 +198,19 @@ func (c *Client) Close() error {
 // Use adds the mutation hooks to all the entity clients.
 // In order to add hooks to a specific client, call: `client.Node.Use(...)`.
 func (c *Client) Use(hooks ...Hook) {
-	for _, n := range []interface{ Use(...Hook) }{
-		c.APIKey, c.Account, c.AuthIdentity, c.AuthIdentityChannel, c.Group,
-		c.IdentityAdoptionDecision, c.PendingAuthSession, c.User,
-	} {
-		n.Use(hooks...)
-	}
+	c.APIKey.Use(hooks...)
+	c.Account.Use(hooks...)
+	c.Group.Use(hooks...)
+	c.User.Use(hooks...)
 }
 
 // Intercept adds the query interceptors to all the entity clients.
 // In order to add interceptors to a specific client, call: `client.Node.Intercept(...)`.
 func (c *Client) Intercept(interceptors ...Interceptor) {
-	for _, n := range []interface{ Intercept(...Interceptor) }{
-		c.APIKey, c.Account, c.AuthIdentity, c.AuthIdentityChannel, c.Group,
-		c.IdentityAdoptionDecision, c.PendingAuthSession, c.User,
-	} {
-		n.Intercept(interceptors...)
-	}
+	c.APIKey.Intercept(interceptors...)
+	c.Account.Intercept(interceptors...)
+	c.Group.Intercept(interceptors...)
+	c.User.Intercept(interceptors...)
 }
 
 // Mutate implements the ent.Mutator interface.
@@ -248,16 +220,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.APIKey.mutate(ctx, m)
 	case *AccountMutation:
 		return c.Account.mutate(ctx, m)
-	case *AuthIdentityMutation:
-		return c.AuthIdentity.mutate(ctx, m)
-	case *AuthIdentityChannelMutation:
-		return c.AuthIdentityChannel.mutate(ctx, m)
 	case *GroupMutation:
 		return c.Group.mutate(ctx, m)
-	case *IdentityAdoptionDecisionMutation:
-		return c.IdentityAdoptionDecision.mutate(ctx, m)
-	case *PendingAuthSessionMutation:
-		return c.PendingAuthSession.mutate(ctx, m)
 	case *UserMutation:
 		return c.User.mutate(ctx, m)
 	default:
@@ -599,336 +563,6 @@ func (c *AccountClient) mutate(ctx context.Context, m *AccountMutation) (Value, 
 	}
 }
 
-// AuthIdentityClient is a client for the AuthIdentity schema.
-type AuthIdentityClient struct {
-	config
-}
-
-// NewAuthIdentityClient returns a client for the AuthIdentity from the given config.
-func NewAuthIdentityClient(c config) *AuthIdentityClient {
-	return &AuthIdentityClient{config: c}
-}
-
-// Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `authidentity.Hooks(f(g(h())))`.
-func (c *AuthIdentityClient) Use(hooks ...Hook) {
-	c.hooks.AuthIdentity = append(c.hooks.AuthIdentity, hooks...)
-}
-
-// Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `authidentity.Intercept(f(g(h())))`.
-func (c *AuthIdentityClient) Intercept(interceptors ...Interceptor) {
-	c.inters.AuthIdentity = append(c.inters.AuthIdentity, interceptors...)
-}
-
-// Create returns a builder for creating a AuthIdentity entity.
-func (c *AuthIdentityClient) Create() *AuthIdentityCreate {
-	mutation := newAuthIdentityMutation(c.config, OpCreate)
-	return &AuthIdentityCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// CreateBulk returns a builder for creating a bulk of AuthIdentity entities.
-func (c *AuthIdentityClient) CreateBulk(builders ...*AuthIdentityCreate) *AuthIdentityCreateBulk {
-	return &AuthIdentityCreateBulk{config: c.config, builders: builders}
-}
-
-// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
-// a builder and applies setFunc on it.
-func (c *AuthIdentityClient) MapCreateBulk(slice any, setFunc func(*AuthIdentityCreate, int)) *AuthIdentityCreateBulk {
-	rv := reflect.ValueOf(slice)
-	if rv.Kind() != reflect.Slice {
-		return &AuthIdentityCreateBulk{err: fmt.Errorf("calling to AuthIdentityClient.MapCreateBulk with wrong type %T, need slice", slice)}
-	}
-	builders := make([]*AuthIdentityCreate, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		builders[i] = c.Create()
-		setFunc(builders[i], i)
-	}
-	return &AuthIdentityCreateBulk{config: c.config, builders: builders}
-}
-
-// Update returns an update builder for AuthIdentity.
-func (c *AuthIdentityClient) Update() *AuthIdentityUpdate {
-	mutation := newAuthIdentityMutation(c.config, OpUpdate)
-	return &AuthIdentityUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOne returns an update builder for the given entity.
-func (c *AuthIdentityClient) UpdateOne(_m *AuthIdentity) *AuthIdentityUpdateOne {
-	mutation := newAuthIdentityMutation(c.config, OpUpdateOne, withAuthIdentity(_m))
-	return &AuthIdentityUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOneID returns an update builder for the given id.
-func (c *AuthIdentityClient) UpdateOneID(id int64) *AuthIdentityUpdateOne {
-	mutation := newAuthIdentityMutation(c.config, OpUpdateOne, withAuthIdentityID(id))
-	return &AuthIdentityUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// Delete returns a delete builder for AuthIdentity.
-func (c *AuthIdentityClient) Delete() *AuthIdentityDelete {
-	mutation := newAuthIdentityMutation(c.config, OpDelete)
-	return &AuthIdentityDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// DeleteOne returns a builder for deleting the given entity.
-func (c *AuthIdentityClient) DeleteOne(_m *AuthIdentity) *AuthIdentityDeleteOne {
-	return c.DeleteOneID(_m.ID)
-}
-
-// DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *AuthIdentityClient) DeleteOneID(id int64) *AuthIdentityDeleteOne {
-	builder := c.Delete().Where(authidentity.ID(id))
-	builder.mutation.id = &id
-	builder.mutation.op = OpDeleteOne
-	return &AuthIdentityDeleteOne{builder}
-}
-
-// Query returns a query builder for AuthIdentity.
-func (c *AuthIdentityClient) Query() *AuthIdentityQuery {
-	return &AuthIdentityQuery{
-		config: c.config,
-		ctx:    &QueryContext{Type: TypeAuthIdentity},
-		inters: c.Interceptors(),
-	}
-}
-
-// Get returns a AuthIdentity entity by its id.
-func (c *AuthIdentityClient) Get(ctx context.Context, id int64) (*AuthIdentity, error) {
-	return c.Query().Where(authidentity.ID(id)).Only(ctx)
-}
-
-// GetX is like Get, but panics if an error occurs.
-func (c *AuthIdentityClient) GetX(ctx context.Context, id int64) *AuthIdentity {
-	obj, err := c.Get(ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	return obj
-}
-
-// QueryUser queries the user edge of a AuthIdentity.
-func (c *AuthIdentityClient) QueryUser(_m *AuthIdentity) *UserQuery {
-	query := (&UserClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(authidentity.Table, authidentity.FieldID, id),
-			sqlgraph.To(user.Table, user.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, authidentity.UserTable, authidentity.UserColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// QueryChannels queries the channels edge of a AuthIdentity.
-func (c *AuthIdentityClient) QueryChannels(_m *AuthIdentity) *AuthIdentityChannelQuery {
-	query := (&AuthIdentityChannelClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(authidentity.Table, authidentity.FieldID, id),
-			sqlgraph.To(authidentitychannel.Table, authidentitychannel.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, authidentity.ChannelsTable, authidentity.ChannelsColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// QueryAdoptionDecisions queries the adoption_decisions edge of a AuthIdentity.
-func (c *AuthIdentityClient) QueryAdoptionDecisions(_m *AuthIdentity) *IdentityAdoptionDecisionQuery {
-	query := (&IdentityAdoptionDecisionClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(authidentity.Table, authidentity.FieldID, id),
-			sqlgraph.To(identityadoptiondecision.Table, identityadoptiondecision.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, authidentity.AdoptionDecisionsTable, authidentity.AdoptionDecisionsColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// Hooks returns the client hooks.
-func (c *AuthIdentityClient) Hooks() []Hook {
-	return c.hooks.AuthIdentity
-}
-
-// Interceptors returns the client interceptors.
-func (c *AuthIdentityClient) Interceptors() []Interceptor {
-	return c.inters.AuthIdentity
-}
-
-func (c *AuthIdentityClient) mutate(ctx context.Context, m *AuthIdentityMutation) (Value, error) {
-	switch m.Op() {
-	case OpCreate:
-		return (&AuthIdentityCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdate:
-		return (&AuthIdentityUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdateOne:
-		return (&AuthIdentityUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpDelete, OpDeleteOne:
-		return (&AuthIdentityDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
-	default:
-		return nil, fmt.Errorf("ent: unknown AuthIdentity mutation op: %q", m.Op())
-	}
-}
-
-// AuthIdentityChannelClient is a client for the AuthIdentityChannel schema.
-type AuthIdentityChannelClient struct {
-	config
-}
-
-// NewAuthIdentityChannelClient returns a client for the AuthIdentityChannel from the given config.
-func NewAuthIdentityChannelClient(c config) *AuthIdentityChannelClient {
-	return &AuthIdentityChannelClient{config: c}
-}
-
-// Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `authidentitychannel.Hooks(f(g(h())))`.
-func (c *AuthIdentityChannelClient) Use(hooks ...Hook) {
-	c.hooks.AuthIdentityChannel = append(c.hooks.AuthIdentityChannel, hooks...)
-}
-
-// Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `authidentitychannel.Intercept(f(g(h())))`.
-func (c *AuthIdentityChannelClient) Intercept(interceptors ...Interceptor) {
-	c.inters.AuthIdentityChannel = append(c.inters.AuthIdentityChannel, interceptors...)
-}
-
-// Create returns a builder for creating a AuthIdentityChannel entity.
-func (c *AuthIdentityChannelClient) Create() *AuthIdentityChannelCreate {
-	mutation := newAuthIdentityChannelMutation(c.config, OpCreate)
-	return &AuthIdentityChannelCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// CreateBulk returns a builder for creating a bulk of AuthIdentityChannel entities.
-func (c *AuthIdentityChannelClient) CreateBulk(builders ...*AuthIdentityChannelCreate) *AuthIdentityChannelCreateBulk {
-	return &AuthIdentityChannelCreateBulk{config: c.config, builders: builders}
-}
-
-// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
-// a builder and applies setFunc on it.
-func (c *AuthIdentityChannelClient) MapCreateBulk(slice any, setFunc func(*AuthIdentityChannelCreate, int)) *AuthIdentityChannelCreateBulk {
-	rv := reflect.ValueOf(slice)
-	if rv.Kind() != reflect.Slice {
-		return &AuthIdentityChannelCreateBulk{err: fmt.Errorf("calling to AuthIdentityChannelClient.MapCreateBulk with wrong type %T, need slice", slice)}
-	}
-	builders := make([]*AuthIdentityChannelCreate, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		builders[i] = c.Create()
-		setFunc(builders[i], i)
-	}
-	return &AuthIdentityChannelCreateBulk{config: c.config, builders: builders}
-}
-
-// Update returns an update builder for AuthIdentityChannel.
-func (c *AuthIdentityChannelClient) Update() *AuthIdentityChannelUpdate {
-	mutation := newAuthIdentityChannelMutation(c.config, OpUpdate)
-	return &AuthIdentityChannelUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOne returns an update builder for the given entity.
-func (c *AuthIdentityChannelClient) UpdateOne(_m *AuthIdentityChannel) *AuthIdentityChannelUpdateOne {
-	mutation := newAuthIdentityChannelMutation(c.config, OpUpdateOne, withAuthIdentityChannel(_m))
-	return &AuthIdentityChannelUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOneID returns an update builder for the given id.
-func (c *AuthIdentityChannelClient) UpdateOneID(id int64) *AuthIdentityChannelUpdateOne {
-	mutation := newAuthIdentityChannelMutation(c.config, OpUpdateOne, withAuthIdentityChannelID(id))
-	return &AuthIdentityChannelUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// Delete returns a delete builder for AuthIdentityChannel.
-func (c *AuthIdentityChannelClient) Delete() *AuthIdentityChannelDelete {
-	mutation := newAuthIdentityChannelMutation(c.config, OpDelete)
-	return &AuthIdentityChannelDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// DeleteOne returns a builder for deleting the given entity.
-func (c *AuthIdentityChannelClient) DeleteOne(_m *AuthIdentityChannel) *AuthIdentityChannelDeleteOne {
-	return c.DeleteOneID(_m.ID)
-}
-
-// DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *AuthIdentityChannelClient) DeleteOneID(id int64) *AuthIdentityChannelDeleteOne {
-	builder := c.Delete().Where(authidentitychannel.ID(id))
-	builder.mutation.id = &id
-	builder.mutation.op = OpDeleteOne
-	return &AuthIdentityChannelDeleteOne{builder}
-}
-
-// Query returns a query builder for AuthIdentityChannel.
-func (c *AuthIdentityChannelClient) Query() *AuthIdentityChannelQuery {
-	return &AuthIdentityChannelQuery{
-		config: c.config,
-		ctx:    &QueryContext{Type: TypeAuthIdentityChannel},
-		inters: c.Interceptors(),
-	}
-}
-
-// Get returns a AuthIdentityChannel entity by its id.
-func (c *AuthIdentityChannelClient) Get(ctx context.Context, id int64) (*AuthIdentityChannel, error) {
-	return c.Query().Where(authidentitychannel.ID(id)).Only(ctx)
-}
-
-// GetX is like Get, but panics if an error occurs.
-func (c *AuthIdentityChannelClient) GetX(ctx context.Context, id int64) *AuthIdentityChannel {
-	obj, err := c.Get(ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	return obj
-}
-
-// QueryIdentity queries the identity edge of a AuthIdentityChannel.
-func (c *AuthIdentityChannelClient) QueryIdentity(_m *AuthIdentityChannel) *AuthIdentityQuery {
-	query := (&AuthIdentityClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(authidentitychannel.Table, authidentitychannel.FieldID, id),
-			sqlgraph.To(authidentity.Table, authidentity.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, authidentitychannel.IdentityTable, authidentitychannel.IdentityColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// Hooks returns the client hooks.
-func (c *AuthIdentityChannelClient) Hooks() []Hook {
-	return c.hooks.AuthIdentityChannel
-}
-
-// Interceptors returns the client interceptors.
-func (c *AuthIdentityChannelClient) Interceptors() []Interceptor {
-	return c.inters.AuthIdentityChannel
-}
-
-func (c *AuthIdentityChannelClient) mutate(ctx context.Context, m *AuthIdentityChannelMutation) (Value, error) {
-	switch m.Op() {
-	case OpCreate:
-		return (&AuthIdentityChannelCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdate:
-		return (&AuthIdentityChannelUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdateOne:
-		return (&AuthIdentityChannelUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpDelete, OpDeleteOne:
-		return (&AuthIdentityChannelDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
-	default:
-		return nil, fmt.Errorf("ent: unknown AuthIdentityChannel mutation op: %q", m.Op())
-	}
-}
-
 // GroupClient is a client for the Group schema.
 type GroupClient struct {
 	config
@@ -1080,336 +714,6 @@ func (c *GroupClient) mutate(ctx context.Context, m *GroupMutation) (Value, erro
 	}
 }
 
-// IdentityAdoptionDecisionClient is a client for the IdentityAdoptionDecision schema.
-type IdentityAdoptionDecisionClient struct {
-	config
-}
-
-// NewIdentityAdoptionDecisionClient returns a client for the IdentityAdoptionDecision from the given config.
-func NewIdentityAdoptionDecisionClient(c config) *IdentityAdoptionDecisionClient {
-	return &IdentityAdoptionDecisionClient{config: c}
-}
-
-// Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `identityadoptiondecision.Hooks(f(g(h())))`.
-func (c *IdentityAdoptionDecisionClient) Use(hooks ...Hook) {
-	c.hooks.IdentityAdoptionDecision = append(c.hooks.IdentityAdoptionDecision, hooks...)
-}
-
-// Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `identityadoptiondecision.Intercept(f(g(h())))`.
-func (c *IdentityAdoptionDecisionClient) Intercept(interceptors ...Interceptor) {
-	c.inters.IdentityAdoptionDecision = append(c.inters.IdentityAdoptionDecision, interceptors...)
-}
-
-// Create returns a builder for creating a IdentityAdoptionDecision entity.
-func (c *IdentityAdoptionDecisionClient) Create() *IdentityAdoptionDecisionCreate {
-	mutation := newIdentityAdoptionDecisionMutation(c.config, OpCreate)
-	return &IdentityAdoptionDecisionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// CreateBulk returns a builder for creating a bulk of IdentityAdoptionDecision entities.
-func (c *IdentityAdoptionDecisionClient) CreateBulk(builders ...*IdentityAdoptionDecisionCreate) *IdentityAdoptionDecisionCreateBulk {
-	return &IdentityAdoptionDecisionCreateBulk{config: c.config, builders: builders}
-}
-
-// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
-// a builder and applies setFunc on it.
-func (c *IdentityAdoptionDecisionClient) MapCreateBulk(slice any, setFunc func(*IdentityAdoptionDecisionCreate, int)) *IdentityAdoptionDecisionCreateBulk {
-	rv := reflect.ValueOf(slice)
-	if rv.Kind() != reflect.Slice {
-		return &IdentityAdoptionDecisionCreateBulk{err: fmt.Errorf("calling to IdentityAdoptionDecisionClient.MapCreateBulk with wrong type %T, need slice", slice)}
-	}
-	builders := make([]*IdentityAdoptionDecisionCreate, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		builders[i] = c.Create()
-		setFunc(builders[i], i)
-	}
-	return &IdentityAdoptionDecisionCreateBulk{config: c.config, builders: builders}
-}
-
-// Update returns an update builder for IdentityAdoptionDecision.
-func (c *IdentityAdoptionDecisionClient) Update() *IdentityAdoptionDecisionUpdate {
-	mutation := newIdentityAdoptionDecisionMutation(c.config, OpUpdate)
-	return &IdentityAdoptionDecisionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOne returns an update builder for the given entity.
-func (c *IdentityAdoptionDecisionClient) UpdateOne(_m *IdentityAdoptionDecision) *IdentityAdoptionDecisionUpdateOne {
-	mutation := newIdentityAdoptionDecisionMutation(c.config, OpUpdateOne, withIdentityAdoptionDecision(_m))
-	return &IdentityAdoptionDecisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOneID returns an update builder for the given id.
-func (c *IdentityAdoptionDecisionClient) UpdateOneID(id int64) *IdentityAdoptionDecisionUpdateOne {
-	mutation := newIdentityAdoptionDecisionMutation(c.config, OpUpdateOne, withIdentityAdoptionDecisionID(id))
-	return &IdentityAdoptionDecisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// Delete returns a delete builder for IdentityAdoptionDecision.
-func (c *IdentityAdoptionDecisionClient) Delete() *IdentityAdoptionDecisionDelete {
-	mutation := newIdentityAdoptionDecisionMutation(c.config, OpDelete)
-	return &IdentityAdoptionDecisionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// DeleteOne returns a builder for deleting the given entity.
-func (c *IdentityAdoptionDecisionClient) DeleteOne(_m *IdentityAdoptionDecision) *IdentityAdoptionDecisionDeleteOne {
-	return c.DeleteOneID(_m.ID)
-}
-
-// DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *IdentityAdoptionDecisionClient) DeleteOneID(id int64) *IdentityAdoptionDecisionDeleteOne {
-	builder := c.Delete().Where(identityadoptiondecision.ID(id))
-	builder.mutation.id = &id
-	builder.mutation.op = OpDeleteOne
-	return &IdentityAdoptionDecisionDeleteOne{builder}
-}
-
-// Query returns a query builder for IdentityAdoptionDecision.
-func (c *IdentityAdoptionDecisionClient) Query() *IdentityAdoptionDecisionQuery {
-	return &IdentityAdoptionDecisionQuery{
-		config: c.config,
-		ctx:    &QueryContext{Type: TypeIdentityAdoptionDecision},
-		inters: c.Interceptors(),
-	}
-}
-
-// Get returns a IdentityAdoptionDecision entity by its id.
-func (c *IdentityAdoptionDecisionClient) Get(ctx context.Context, id int64) (*IdentityAdoptionDecision, error) {
-	return c.Query().Where(identityadoptiondecision.ID(id)).Only(ctx)
-}
-
-// GetX is like Get, but panics if an error occurs.
-func (c *IdentityAdoptionDecisionClient) GetX(ctx context.Context, id int64) *IdentityAdoptionDecision {
-	obj, err := c.Get(ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	return obj
-}
-
-// QueryPendingAuthSession queries the pending_auth_session edge of a IdentityAdoptionDecision.
-func (c *IdentityAdoptionDecisionClient) QueryPendingAuthSession(_m *IdentityAdoptionDecision) *PendingAuthSessionQuery {
-	query := (&PendingAuthSessionClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(identityadoptiondecision.Table, identityadoptiondecision.FieldID, id),
-			sqlgraph.To(pendingauthsession.Table, pendingauthsession.FieldID),
-			sqlgraph.Edge(sqlgraph.O2O, true, identityadoptiondecision.PendingAuthSessionTable, identityadoptiondecision.PendingAuthSessionColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// QueryIdentity queries the identity edge of a IdentityAdoptionDecision.
-func (c *IdentityAdoptionDecisionClient) QueryIdentity(_m *IdentityAdoptionDecision) *AuthIdentityQuery {
-	query := (&AuthIdentityClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(identityadoptiondecision.Table, identityadoptiondecision.FieldID, id),
-			sqlgraph.To(authidentity.Table, authidentity.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, identityadoptiondecision.IdentityTable, identityadoptiondecision.IdentityColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// Hooks returns the client hooks.
-func (c *IdentityAdoptionDecisionClient) Hooks() []Hook {
-	return c.hooks.IdentityAdoptionDecision
-}
-
-// Interceptors returns the client interceptors.
-func (c *IdentityAdoptionDecisionClient) Interceptors() []Interceptor {
-	return c.inters.IdentityAdoptionDecision
-}
-
-func (c *IdentityAdoptionDecisionClient) mutate(ctx context.Context, m *IdentityAdoptionDecisionMutation) (Value, error) {
-	switch m.Op() {
-	case OpCreate:
-		return (&IdentityAdoptionDecisionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdate:
-		return (&IdentityAdoptionDecisionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdateOne:
-		return (&IdentityAdoptionDecisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpDelete, OpDeleteOne:
-		return (&IdentityAdoptionDecisionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
-	default:
-		return nil, fmt.Errorf("ent: unknown IdentityAdoptionDecision mutation op: %q", m.Op())
-	}
-}
-
-// PendingAuthSessionClient is a client for the PendingAuthSession schema.
-type PendingAuthSessionClient struct {
-	config
-}
-
-// NewPendingAuthSessionClient returns a client for the PendingAuthSession from the given config.
-func NewPendingAuthSessionClient(c config) *PendingAuthSessionClient {
-	return &PendingAuthSessionClient{config: c}
-}
-
-// Use adds a list of mutation hooks to the hooks stack.
-// A call to `Use(f, g, h)` equals to `pendingauthsession.Hooks(f(g(h())))`.
-func (c *PendingAuthSessionClient) Use(hooks ...Hook) {
-	c.hooks.PendingAuthSession = append(c.hooks.PendingAuthSession, hooks...)
-}
-
-// Intercept adds a list of query interceptors to the interceptors stack.
-// A call to `Intercept(f, g, h)` equals to `pendingauthsession.Intercept(f(g(h())))`.
-func (c *PendingAuthSessionClient) Intercept(interceptors ...Interceptor) {
-	c.inters.PendingAuthSession = append(c.inters.PendingAuthSession, interceptors...)
-}
-
-// Create returns a builder for creating a PendingAuthSession entity.
-func (c *PendingAuthSessionClient) Create() *PendingAuthSessionCreate {
-	mutation := newPendingAuthSessionMutation(c.config, OpCreate)
-	return &PendingAuthSessionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// CreateBulk returns a builder for creating a bulk of PendingAuthSession entities.
-func (c *PendingAuthSessionClient) CreateBulk(builders ...*PendingAuthSessionCreate) *PendingAuthSessionCreateBulk {
-	return &PendingAuthSessionCreateBulk{config: c.config, builders: builders}
-}
-
-// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
-// a builder and applies setFunc on it.
-func (c *PendingAuthSessionClient) MapCreateBulk(slice any, setFunc func(*PendingAuthSessionCreate, int)) *PendingAuthSessionCreateBulk {
-	rv := reflect.ValueOf(slice)
-	if rv.Kind() != reflect.Slice {
-		return &PendingAuthSessionCreateBulk{err: fmt.Errorf("calling to PendingAuthSessionClient.MapCreateBulk with wrong type %T, need slice", slice)}
-	}
-	builders := make([]*PendingAuthSessionCreate, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
-		builders[i] = c.Create()
-		setFunc(builders[i], i)
-	}
-	return &PendingAuthSessionCreateBulk{config: c.config, builders: builders}
-}
-
-// Update returns an update builder for PendingAuthSession.
-func (c *PendingAuthSessionClient) Update() *PendingAuthSessionUpdate {
-	mutation := newPendingAuthSessionMutation(c.config, OpUpdate)
-	return &PendingAuthSessionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOne returns an update builder for the given entity.
-func (c *PendingAuthSessionClient) UpdateOne(_m *PendingAuthSession) *PendingAuthSessionUpdateOne {
-	mutation := newPendingAuthSessionMutation(c.config, OpUpdateOne, withPendingAuthSession(_m))
-	return &PendingAuthSessionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// UpdateOneID returns an update builder for the given id.
-func (c *PendingAuthSessionClient) UpdateOneID(id int64) *PendingAuthSessionUpdateOne {
-	mutation := newPendingAuthSessionMutation(c.config, OpUpdateOne, withPendingAuthSessionID(id))
-	return &PendingAuthSessionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// Delete returns a delete builder for PendingAuthSession.
-func (c *PendingAuthSessionClient) Delete() *PendingAuthSessionDelete {
-	mutation := newPendingAuthSessionMutation(c.config, OpDelete)
-	return &PendingAuthSessionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
-}
-
-// DeleteOne returns a builder for deleting the given entity.
-func (c *PendingAuthSessionClient) DeleteOne(_m *PendingAuthSession) *PendingAuthSessionDeleteOne {
-	return c.DeleteOneID(_m.ID)
-}
-
-// DeleteOneID returns a builder for deleting the given entity by its id.
-func (c *PendingAuthSessionClient) DeleteOneID(id int64) *PendingAuthSessionDeleteOne {
-	builder := c.Delete().Where(pendingauthsession.ID(id))
-	builder.mutation.id = &id
-	builder.mutation.op = OpDeleteOne
-	return &PendingAuthSessionDeleteOne{builder}
-}
-
-// Query returns a query builder for PendingAuthSession.
-func (c *PendingAuthSessionClient) Query() *PendingAuthSessionQuery {
-	return &PendingAuthSessionQuery{
-		config: c.config,
-		ctx:    &QueryContext{Type: TypePendingAuthSession},
-		inters: c.Interceptors(),
-	}
-}
-
-// Get returns a PendingAuthSession entity by its id.
-func (c *PendingAuthSessionClient) Get(ctx context.Context, id int64) (*PendingAuthSession, error) {
-	return c.Query().Where(pendingauthsession.ID(id)).Only(ctx)
-}
-
-// GetX is like Get, but panics if an error occurs.
-func (c *PendingAuthSessionClient) GetX(ctx context.Context, id int64) *PendingAuthSession {
-	obj, err := c.Get(ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	return obj
-}
-
-// QueryTargetUser queries the target_user edge of a PendingAuthSession.
-func (c *PendingAuthSessionClient) QueryTargetUser(_m *PendingAuthSession) *UserQuery {
-	query := (&UserClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(pendingauthsession.Table, pendingauthsession.FieldID, id),
-			sqlgraph.To(user.Table, user.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, pendingauthsession.TargetUserTable, pendingauthsession.TargetUserColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// QueryAdoptionDecision queries the adoption_decision edge of a PendingAuthSession.
-func (c *PendingAuthSessionClient) QueryAdoptionDecision(_m *PendingAuthSession) *IdentityAdoptionDecisionQuery {
-	query := (&IdentityAdoptionDecisionClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(pendingauthsession.Table, pendingauthsession.FieldID, id),
-			sqlgraph.To(identityadoptiondecision.Table, identityadoptiondecision.FieldID),
-			sqlgraph.Edge(sqlgraph.O2O, false, pendingauthsession.AdoptionDecisionTable, pendingauthsession.AdoptionDecisionColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// Hooks returns the client hooks.
-func (c *PendingAuthSessionClient) Hooks() []Hook {
-	return c.hooks.PendingAuthSession
-}
-
-// Interceptors returns the client interceptors.
-func (c *PendingAuthSessionClient) Interceptors() []Interceptor {
-	return c.inters.PendingAuthSession
-}
-
-func (c *PendingAuthSessionClient) mutate(ctx context.Context, m *PendingAuthSessionMutation) (Value, error) {
-	switch m.Op() {
-	case OpCreate:
-		return (&PendingAuthSessionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdate:
-		return (&PendingAuthSessionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpUpdateOne:
-		return (&PendingAuthSessionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
-	case OpDelete, OpDeleteOne:
-		return (&PendingAuthSessionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
-	default:
-		return nil, fmt.Errorf("ent: unknown PendingAuthSession mutation op: %q", m.Op())
-	}
-}
-
 // UserClient is a client for the User schema.
 type UserClient struct {
 	config
@@ -1534,38 +838,6 @@ func (c *UserClient) QueryAPIKeys(_m *User) *APIKeyQuery {
 	return query
 }
 
-// QueryAuthIdentities queries the auth_identities edge of a User.
-func (c *UserClient) QueryAuthIdentities(_m *User) *AuthIdentityQuery {
-	query := (&AuthIdentityClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(user.Table, user.FieldID, id),
-			sqlgraph.To(authidentity.Table, authidentity.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, user.AuthIdentitiesTable, user.AuthIdentitiesColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// QueryPendingAuthSessions queries the pending_auth_sessions edge of a User.
-func (c *UserClient) QueryPendingAuthSessions(_m *User) *PendingAuthSessionQuery {
-	query := (&PendingAuthSessionClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(user.Table, user.FieldID, id),
-			sqlgraph.To(pendingauthsession.Table, pendingauthsession.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, user.PendingAuthSessionsTable, user.PendingAuthSessionsColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
 // Hooks returns the client hooks.
 func (c *UserClient) Hooks() []Hook {
 	hooks := c.hooks.User
@@ -1596,12 +868,10 @@ func (c *UserClient) mutate(ctx context.Context, m *UserMutation) (Value, error)
 // hooks and interceptors per client, for fast access.
 type (
 	hooks struct {
-		APIKey, Account, AuthIdentity, AuthIdentityChannel, Group,
-		IdentityAdoptionDecision, PendingAuthSession, User []ent.Hook
+		APIKey, Account, Group, User []ent.Hook
 	}
 	inters struct {
-		APIKey, Account, AuthIdentity, AuthIdentityChannel, Group,
-		IdentityAdoptionDecision, PendingAuthSession, User []ent.Interceptor
+		APIKey, Account, Group, User []ent.Interceptor
 	}
 )
 

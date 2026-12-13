@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -510,7 +509,7 @@ func (h *AuthHandler) applyCookieOAuthSubsiteContext(c *gin.Context) context.Con
 // inside PendingAuthSession.LocalFlowState (stored with 64-bit safe decimal string ID).
 // Returns (tenant, hasStoredTarget, err) so callers can reject domain reassignment or
 // cross-tenant mismatches instead of silently falling back to the request context.
-func (h *AuthHandler) pendingOAuthSubsiteTenantStrict(ctx context.Context, session *dbent.PendingAuthSession) (*service.SubsiteTenant, bool, error) {
+func (h *AuthHandler) pendingOAuthSubsiteTenantStrict(ctx context.Context, session *service.PendingAuthSession) (*service.SubsiteTenant, bool, error) {
 	if session == nil || len(session.LocalFlowState) == 0 {
 		return nil, false, nil
 	}
@@ -539,7 +538,7 @@ func (h *AuthHandler) pendingOAuthSubsiteTenantStrict(ctx context.Context, sessi
 
 // pendingOAuthSubsiteTenant resolves and re-validates the subsite tenant recorded
 // inside PendingAuthSession.LocalFlowState (stored with 64-bit safe decimal string ID).
-func (h *AuthHandler) pendingOAuthSubsiteTenant(ctx context.Context, session *dbent.PendingAuthSession) *service.SubsiteTenant {
+func (h *AuthHandler) pendingOAuthSubsiteTenant(ctx context.Context, session *service.PendingAuthSession) *service.SubsiteTenant {
 	tenant, hasTarget, err := h.pendingOAuthSubsiteTenantStrict(ctx, session)
 	if err != nil || !hasTarget {
 		return nil
@@ -550,7 +549,7 @@ func (h *AuthHandler) pendingOAuthSubsiteTenant(ctx context.Context, session *db
 // applyPendingOAuthSubsiteContext attaches the validated subsite tenant recorded
 // on a PendingAuthSession to ctx for account creation / finalization, rejecting any
 // active request tenant mismatch or domain reassignment since session creation.
-func (h *AuthHandler) applyPendingOAuthSubsiteContext(ctx context.Context, session *dbent.PendingAuthSession) (context.Context, error) {
+func (h *AuthHandler) applyPendingOAuthSubsiteContext(ctx context.Context, session *service.PendingAuthSession) (context.Context, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -647,7 +646,7 @@ func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
 // "cross-origin ticket issued" (true, nil), and "cross-origin handoff failed" (false, err).
 func (h *AuthHandler) attachSubsiteHandoffToPayload(
 	ctx context.Context,
-	session *dbent.PendingAuthSession,
+	session *service.PendingAuthSession,
 	userID int64,
 	redirectTo string,
 	provider string,
@@ -776,7 +775,7 @@ func (h *AuthHandler) populateAuthResponseSubsiteHandoff(
 
 func (h *AuthHandler) writeOAuthTokenPairWithSubsiteHandoff(
 	c *gin.Context,
-	session *dbent.PendingAuthSession,
+	session *service.PendingAuthSession,
 	user *service.User,
 	provider string,
 	tokenPair *service.TokenPair,
