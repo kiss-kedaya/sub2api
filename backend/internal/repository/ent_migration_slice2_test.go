@@ -35,6 +35,7 @@ func newEntSlice2SQLiteClient(t *testing.T, ddl string) (*dbent.Client, *sql.DB)
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureAuthIdentitySQLiteTables(context.Background(), db))
 
 	if strings.TrimSpace(ddl) != "" {
 		_, err = db.Exec(ddl)
