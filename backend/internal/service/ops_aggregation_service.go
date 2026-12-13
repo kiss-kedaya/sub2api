@@ -202,118 +202,50 @@ func (s *OpsAggregationService) isStopped() bool {
 	}
 }
 
-func (s *OpsAggregationService) minuteLoop() {
+func (s *OpsAggregationService) runPeriodicLoop(interval time.Duration, fn func()) {
 	defer s.wg.Done()
 	// First run immediately in the background so startup never stalls.
-	s.aggregateMinute()
+	fn()
 
-	ticker := time.NewTicker(opsAggMinuteInterval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
-			s.aggregateMinute()
+			fn()
 		case <-s.stopCh:
 			return
 		}
 	}
 }
 
-func (s *OpsAggregationService) aggregateMinute() {
-	if s == nil || s.opsRepo == nil {
-		return
-	}
-	if s.cfg != nil {
-		if !s.cfg.Ops.Enabled || !s.cfg.Ops.Aggregation.Enabled {
-			s.releaseLeaderLeaseKey(opsAggMinuteLeaderLockKey)
-			return
-		}
-	}
+func (s *OpsAggregationService) minuteLoop() {
+	s.runPeriodicLoop(opsAggMinuteInterval, s.aggregateMinute)
+}
 
-	ctx, cancel := context.WithTimeout(s.baseContext(), opsAggMinuteTimeout)
-	defer cancel()
+type opsAggJobRunConfig struct {
+	jobName       string
+	logPrefix     string
+	leaderLockKey string
+	leaderLockTTL time.Duration
+	timeout       time.Duration
+	mu            *sync.Mutex
+	chunk         time.Duration
+	chunkTimeFmt  string
+	upsert        func(ctx context.Context, start, end time.Time) error
+}
 
-	if !s.isMonitoringEnabled(ctx) {
-		s.releaseLeaderLeaseKey(opsAggMinuteLeaderLockKey)
-		return
-	}
-
-	// Sticky Redis leader lease (with PG session advisory lock fallback).
-	// Strict mutual exclusion across both lock paths is enforced inside each
-	// UpsertMinuteTrafficMetrics transaction via pg_advisory_xact_lock.
-	release, ok := s.tryAcquireLeaderLock(ctx, opsAggMinuteLeaderLockKey, opsAggMinuteLeaderLockTTL, "[OpsAggregation][minute]")
-	if !ok {
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-
-	s.minuteMu.Lock()
-	defer s.minuteMu.Unlock()
-
-	startedAt := s.nowUTC()
-	runAt := startedAt
-
-	end := startedAt.Add(-opsAggMinuteSafeLag).Truncate(time.Minute)
-	windowStart := end.Add(-opsAggMinuteBackfillWindow)
-	start := windowStart
-
-	{
-		ctxMax, cancelMax := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
-		latest, ok, err := s.opsRepo.GetLatestMinuteBucketStart(ctxMax)
-		cancelMax()
-		if err != nil {
-			logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][minute] failed to read latest bucket: %v", err)
-		} else if ok {
-			candidate := latest.UTC().Truncate(time.Minute).Add(-opsAggMinuteOverlap)
-			if candidate.After(start) {
-				start = candidate
-			}
-		}
-	}
-
-	start = start.UTC().Truncate(time.Minute)
-	if !start.Before(end) {
-		return
-	}
-
-	var aggErr error
-	completedEnd := start
-	for cursor := start; cursor.Before(end); cursor = cursor.Add(opsAggMinuteChunk) {
-		if s.isStopped() {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			aggErr = err
-			break
-		}
-		chunkEnd := minTime(cursor.Add(opsAggMinuteChunk), end)
-		if err := s.opsRepo.UpsertMinuteTrafficMetrics(ctx, cursor, chunkEnd); err != nil {
-			aggErr = err
-			logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][minute] upsert failed (%s..%s): %v", cursor.Format(time.RFC3339), chunkEnd.Format(time.RFC3339), err)
-			break
-		}
-		completedEnd = chunkEnd
-	}
-
-	var healedMinutes int64
-	if aggErr == nil && windowStart.Before(start) {
-		healedMinutes, aggErr = s.healMinuteGaps(ctx, windowStart, start)
-	}
-
-	finishedAt := s.nowUTC()
-	durationMs := finishedAt.Sub(startedAt).Milliseconds()
-	dur := durationMs
+func (s *OpsAggregationService) recordAggHeartbeat(jobName string, runAt, startedAt, finishedAt time.Time, aggErr error, successSummary string) {
+	dur := finishedAt.Sub(startedAt).Milliseconds()
+	hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer hbCancel()
 
 	if aggErr != nil {
 		msg := truncateString(aggErr.Error(), 2048)
 		errAt := finishedAt
-		hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer hbCancel()
 		_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
-			JobName:        opsAggMinuteJobName,
+			JobName:        jobName,
 			LastRunAt:      &runAt,
 			LastErrorAt:    &errAt,
 			LastError:      &msg,
@@ -323,20 +255,150 @@ func (s *OpsAggregationService) aggregateMinute() {
 	}
 
 	successAt := finishedAt
-	hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer hbCancel()
-	resultSummary := fmt.Sprintf("window=%s..%s", start.Format(time.RFC3339), completedEnd.Format(time.RFC3339))
-	if healedMinutes > 0 {
-		resultSummary = fmt.Sprintf("%s gap_healed_m=%d", resultSummary, healedMinutes)
-	}
-	result := truncateString(resultSummary, 2048)
+	result := truncateString(successSummary, 2048)
 	_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
-		JobName:        opsAggMinuteJobName,
+		JobName:        jobName,
 		LastRunAt:      &runAt,
 		LastSuccessAt:  &successAt,
 		LastDurationMs: &dur,
 		LastResult:     &result,
 	})
+}
+
+func (s *OpsAggregationService) runAggregationJob(
+	cfg opsAggJobRunConfig,
+	resolveWindow func(ctx context.Context, startedAt time.Time) (start, end time.Time, skip bool, skipSummary string),
+	afterChunks func(ctx context.Context, start, end, completedEnd time.Time) (string, error),
+) {
+	if s == nil || s.opsRepo == nil {
+		return
+	}
+	if s.cfg != nil {
+		if !s.cfg.Ops.Enabled || !s.cfg.Ops.Aggregation.Enabled {
+			s.releaseLeaderLeaseKey(cfg.leaderLockKey)
+			return
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(s.baseContext(), cfg.timeout)
+	defer cancel()
+
+	if !s.isMonitoringEnabled(ctx) {
+		s.releaseLeaderLeaseKey(cfg.leaderLockKey)
+		return
+	}
+
+	release, ok := s.tryAcquireLeaderLock(ctx, cfg.leaderLockKey, cfg.leaderLockTTL, cfg.logPrefix)
+	if !ok {
+		return
+	}
+	if release != nil {
+		defer release()
+	}
+
+	cfg.mu.Lock()
+	defer cfg.mu.Unlock()
+
+	startedAt := s.nowUTC()
+	runAt := startedAt
+
+	start, end, skip, skipSummary := resolveWindow(ctx, startedAt)
+	if skip {
+		if skipSummary != "" {
+			s.recordAggHeartbeat(cfg.jobName, runAt, startedAt, s.nowUTC(), nil, skipSummary)
+		}
+		return
+	}
+	if !start.Before(end) {
+		return
+	}
+
+	var aggErr error
+	completedEnd := start
+	for cursor := start; cursor.Before(end); cursor = cursor.Add(cfg.chunk) {
+		if s.isStopped() {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			aggErr = err
+			break
+		}
+		chunkEnd := minTime(cursor.Add(cfg.chunk), end)
+		if err := cfg.upsert(ctx, cursor, chunkEnd); err != nil {
+			aggErr = err
+			logger.LegacyPrintf("service.ops_aggregation", "%s upsert failed (%s..%s): %v", cfg.logPrefix, cursor.Format(cfg.chunkTimeFmt), chunkEnd.Format(cfg.chunkTimeFmt), err)
+			break
+		}
+		completedEnd = chunkEnd
+	}
+
+	summary := fmt.Sprintf("window=%s..%s", start.Format(time.RFC3339), end.Format(time.RFC3339))
+	if aggErr == nil && afterChunks != nil {
+		var postErr error
+		summary, postErr = afterChunks(ctx, start, end, completedEnd)
+		if postErr != nil {
+			aggErr = postErr
+		}
+	}
+
+	s.recordAggHeartbeat(cfg.jobName, runAt, startedAt, s.nowUTC(), aggErr, summary)
+}
+
+func (s *OpsAggregationService) aggregateMinute() {
+	if s == nil || s.opsRepo == nil {
+		return
+	}
+	var windowStart time.Time
+	// Sticky Redis leader lease (with PG session advisory lock fallback).
+	// Strict mutual exclusion across both lock paths is enforced inside each
+	// UpsertMinuteTrafficMetrics transaction via pg_advisory_xact_lock.
+	s.runAggregationJob(
+		opsAggJobRunConfig{
+			jobName:       opsAggMinuteJobName,
+			logPrefix:     "[OpsAggregation][minute]",
+			leaderLockKey: opsAggMinuteLeaderLockKey,
+			leaderLockTTL: opsAggMinuteLeaderLockTTL,
+			timeout:       opsAggMinuteTimeout,
+			mu:            &s.minuteMu,
+			chunk:         opsAggMinuteChunk,
+			chunkTimeFmt:  time.RFC3339,
+			upsert:        s.opsRepo.UpsertMinuteTrafficMetrics,
+		},
+		func(ctx context.Context, startedAt time.Time) (time.Time, time.Time, bool, string) {
+			end := startedAt.Add(-opsAggMinuteSafeLag).Truncate(time.Minute)
+			windowStart = end.Add(-opsAggMinuteBackfillWindow)
+			start := windowStart
+
+			ctxMax, cancelMax := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
+			latest, ok, err := s.opsRepo.GetLatestMinuteBucketStart(ctxMax)
+			cancelMax()
+			if err != nil {
+				logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][minute] failed to read latest bucket: %v", err)
+			} else if ok {
+				candidate := latest.UTC().Truncate(time.Minute).Add(-opsAggMinuteOverlap)
+				if candidate.After(start) {
+					start = candidate
+				}
+			}
+
+			return start.UTC().Truncate(time.Minute), end, false, ""
+		},
+		func(ctx context.Context, start, _, completedEnd time.Time) (string, error) {
+			var healedMinutes int64
+			if windowStart.Before(start) {
+				var err error
+				healedMinutes, err = s.healMinuteGaps(ctx, windowStart, start)
+				if err != nil {
+					return "", err
+				}
+			}
+			summary := fmt.Sprintf("window=%s..%s", start.Format(time.RFC3339), completedEnd.Format(time.RFC3339))
+			if healedMinutes > 0 {
+				summary = fmt.Sprintf("%s gap_healed_m=%d", summary, healedMinutes)
+			}
+			return summary, nil
+		},
+	)
 }
 
 // healMinuteGaps probes [windowStart, probeEnd) for interior gaps in
@@ -407,270 +469,97 @@ func (s *OpsAggregationService) healMinuteGaps(ctx context.Context, windowStart,
 }
 
 func (s *OpsAggregationService) hourlyLoop() {
-	defer s.wg.Done()
-	// First run immediately.
-	s.aggregateHourly()
-
-	ticker := time.NewTicker(opsAggHourlyInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			s.aggregateHourly()
-		case <-s.stopCh:
-			return
-		}
-	}
+	s.runPeriodicLoop(opsAggHourlyInterval, s.aggregateHourly)
 }
 
 func (s *OpsAggregationService) dailyLoop() {
-	defer s.wg.Done()
-	// First run immediately.
-	s.aggregateDaily()
-
-	ticker := time.NewTicker(opsAggDailyInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			s.aggregateDaily()
-		case <-s.stopCh:
-			return
-		}
-	}
+	s.runPeriodicLoop(opsAggDailyInterval, s.aggregateDaily)
 }
 
 func (s *OpsAggregationService) aggregateHourly() {
 	if s == nil || s.opsRepo == nil {
 		return
 	}
-	if s.cfg != nil {
-		if !s.cfg.Ops.Enabled || !s.cfg.Ops.Aggregation.Enabled {
-			s.releaseLeaderLeaseKey(opsAggHourlyLeaderLockKey)
-			return
-		}
-	}
+	s.runAggregationJob(
+		opsAggJobRunConfig{
+			jobName:       opsAggHourlyJobName,
+			logPrefix:     "[OpsAggregation][hourly]",
+			leaderLockKey: opsAggHourlyLeaderLockKey,
+			leaderLockTTL: opsAggHourlyLeaderLockTTL,
+			timeout:       opsAggHourlyTimeout,
+			mu:            &s.hourlyMu,
+			chunk:         opsAggHourlyChunk,
+			chunkTimeFmt:  time.RFC3339,
+			upsert:        s.opsRepo.UpsertHourlyMetrics,
+		},
+		func(ctx context.Context, startedAt time.Time) (time.Time, time.Time, bool, string) {
+			// Aggregate stable full hours only.
+			end := utcFloorToHour(startedAt.Add(-opsAggSafeDelay))
+			start := end.Add(-opsAggBackfillWindow)
 
-	ctx, cancel := context.WithTimeout(s.baseContext(), opsAggHourlyTimeout)
-	defer cancel()
-
-	if !s.isMonitoringEnabled(ctx) {
-		s.releaseLeaderLeaseKey(opsAggHourlyLeaderLockKey)
-		return
-	}
-
-	release, ok := s.tryAcquireLeaderLock(ctx, opsAggHourlyLeaderLockKey, opsAggHourlyLeaderLockTTL, "[OpsAggregation][hourly]")
-	if !ok {
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-
-	s.hourlyMu.Lock()
-	defer s.hourlyMu.Unlock()
-
-	startedAt := s.nowUTC()
-	runAt := startedAt
-
-	// Aggregate stable full hours only.
-	end := utcFloorToHour(startedAt.Add(-opsAggSafeDelay))
-	start := end.Add(-opsAggBackfillWindow)
-
-	// Resume from the latest bucket with overlap, skipping already-sealed hours
-	// whose late-arrival grace window has elapsed.
-	{
-		ctxMax, cancelMax := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
-		latest, ok, err := s.opsRepo.GetLatestHourlyBucketStart(ctxMax)
-		cancelMax()
-		if err != nil {
-			logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][hourly] failed to read latest bucket: %v", err)
-		} else if ok {
-			latestHour := utcFloorToHour(latest)
-			if !latestHour.Before(end.Add(-time.Hour)) && !startedAt.Before(end.Add(opsAggSafeDelay+opsAggHourlyLateArrivalGrace)) {
-				// Record a lightweight success heartbeat so Ops infra health
-				// scoring (>15m staleness threshold) and prior-error recovery
-				// stay green while avoiding redundant hourly recomputation.
-				finishedAt := s.nowUTC()
-				dur := finishedAt.Sub(startedAt).Milliseconds()
-				successAt := finishedAt
-				result := truncateString(fmt.Sprintf("skipped=sealed_hour latest=%s end=%s", latestHour.Format(time.RFC3339), end.Format(time.RFC3339)), 2048)
-				hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
-					JobName:        opsAggHourlyJobName,
-					LastRunAt:      &runAt,
-					LastSuccessAt:  &successAt,
-					LastDurationMs: &dur,
-					LastResult:     &result,
-				})
-				hbCancel()
-				return
+			// Resume from the latest bucket with overlap, skipping already-sealed hours
+			// whose late-arrival grace window has elapsed.
+			ctxMax, cancelMax := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
+			latest, ok, err := s.opsRepo.GetLatestHourlyBucketStart(ctxMax)
+			cancelMax()
+			if err != nil {
+				logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][hourly] failed to read latest bucket: %v", err)
+			} else if ok {
+				latestHour := utcFloorToHour(latest)
+				if !latestHour.Before(end.Add(-time.Hour)) && !startedAt.Before(end.Add(opsAggSafeDelay+opsAggHourlyLateArrivalGrace)) {
+					// Record a lightweight success heartbeat so Ops infra health
+					// scoring (>15m staleness threshold) and prior-error recovery
+					// stay green while avoiding redundant hourly recomputation.
+					return time.Time{}, time.Time{}, true, fmt.Sprintf("skipped=sealed_hour latest=%s end=%s", latestHour.Format(time.RFC3339), end.Format(time.RFC3339))
+				}
+				candidate := latest.Add(-opsAggHourlyOverlap)
+				if candidate.After(start) {
+					start = candidate
+				}
 			}
-			candidate := latest.Add(-opsAggHourlyOverlap)
-			if candidate.After(start) {
-				start = candidate
-			}
-		}
-	}
 
-	start = utcFloorToHour(start)
-	if !start.Before(end) {
-		return
-	}
-
-	var aggErr error
-	for cursor := start; cursor.Before(end); cursor = cursor.Add(opsAggHourlyChunk) {
-		if s.isStopped() {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			aggErr = err
-			break
-		}
-		chunkEnd := minTime(cursor.Add(opsAggHourlyChunk), end)
-		if err := s.opsRepo.UpsertHourlyMetrics(ctx, cursor, chunkEnd); err != nil {
-			aggErr = err
-			logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][hourly] upsert failed (%s..%s): %v", cursor.Format(time.RFC3339), chunkEnd.Format(time.RFC3339), err)
-			break
-		}
-	}
-
-	finishedAt := s.nowUTC()
-	durationMs := finishedAt.Sub(startedAt).Milliseconds()
-	dur := durationMs
-
-	if aggErr != nil {
-		msg := truncateString(aggErr.Error(), 2048)
-		errAt := finishedAt
-		hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer hbCancel()
-		_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
-			JobName:        opsAggHourlyJobName,
-			LastRunAt:      &runAt,
-			LastErrorAt:    &errAt,
-			LastError:      &msg,
-			LastDurationMs: &dur,
-		})
-		return
-	}
-
-	successAt := finishedAt
-	hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer hbCancel()
-	result := truncateString(fmt.Sprintf("window=%s..%s", start.Format(time.RFC3339), end.Format(time.RFC3339)), 2048)
-	_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
-		JobName:        opsAggHourlyJobName,
-		LastRunAt:      &runAt,
-		LastSuccessAt:  &successAt,
-		LastDurationMs: &dur,
-		LastResult:     &result,
-	})
+			return utcFloorToHour(start), end, false, ""
+		},
+		nil,
+	)
 }
 
 func (s *OpsAggregationService) aggregateDaily() {
 	if s == nil || s.opsRepo == nil {
 		return
 	}
-	if s.cfg != nil {
-		if !s.cfg.Ops.Enabled || !s.cfg.Ops.Aggregation.Enabled {
-			s.releaseLeaderLeaseKey(opsAggDailyLeaderLockKey)
-			return
-		}
-	}
+	s.runAggregationJob(
+		opsAggJobRunConfig{
+			jobName:       opsAggDailyJobName,
+			logPrefix:     "[OpsAggregation][daily]",
+			leaderLockKey: opsAggDailyLeaderLockKey,
+			leaderLockTTL: opsAggDailyLeaderLockTTL,
+			timeout:       opsAggDailyTimeout,
+			mu:            &s.dailyMu,
+			chunk:         opsAggDailyChunk,
+			chunkTimeFmt:  "2006-01-02",
+			upsert:        s.opsRepo.UpsertDailyMetrics,
+		},
+		func(ctx context.Context, startedAt time.Time) (time.Time, time.Time, bool, string) {
+			end := utcFloorToDay(startedAt)
+			start := end.Add(-opsAggBackfillWindow)
 
-	ctx, cancel := context.WithTimeout(s.baseContext(), opsAggDailyTimeout)
-	defer cancel()
-
-	if !s.isMonitoringEnabled(ctx) {
-		s.releaseLeaderLeaseKey(opsAggDailyLeaderLockKey)
-		return
-	}
-
-	release, ok := s.tryAcquireLeaderLock(ctx, opsAggDailyLeaderLockKey, opsAggDailyLeaderLockTTL, "[OpsAggregation][daily]")
-	if !ok {
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-
-	s.dailyMu.Lock()
-	defer s.dailyMu.Unlock()
-
-	startedAt := s.nowUTC()
-	runAt := startedAt
-
-	end := utcFloorToDay(startedAt)
-	start := end.Add(-opsAggBackfillWindow)
-
-	{
-		ctxMax, cancelMax := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
-		latest, ok, err := s.opsRepo.GetLatestDailyBucketDate(ctxMax)
-		cancelMax()
-		if err != nil {
-			logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][daily] failed to read latest bucket: %v", err)
-		} else if ok {
-			candidate := latest.Add(-opsAggDailyOverlap)
-			if candidate.After(start) {
-				start = candidate
+			ctxMax, cancelMax := context.WithTimeout(ctx, opsAggMaxQueryTimeout)
+			latest, ok, err := s.opsRepo.GetLatestDailyBucketDate(ctxMax)
+			cancelMax()
+			if err != nil {
+				logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][daily] failed to read latest bucket: %v", err)
+			} else if ok {
+				candidate := latest.Add(-opsAggDailyOverlap)
+				if candidate.After(start) {
+					start = candidate
+				}
 			}
-		}
-	}
 
-	start = utcFloorToDay(start)
-	if !start.Before(end) {
-		return
-	}
-
-	var aggErr error
-	for cursor := start; cursor.Before(end); cursor = cursor.Add(opsAggDailyChunk) {
-		if s.isStopped() {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			aggErr = err
-			break
-		}
-		chunkEnd := minTime(cursor.Add(opsAggDailyChunk), end)
-		if err := s.opsRepo.UpsertDailyMetrics(ctx, cursor, chunkEnd); err != nil {
-			aggErr = err
-			logger.LegacyPrintf("service.ops_aggregation", "[OpsAggregation][daily] upsert failed (%s..%s): %v", cursor.Format("2006-01-02"), chunkEnd.Format("2006-01-02"), err)
-			break
-		}
-	}
-
-	finishedAt := s.nowUTC()
-	durationMs := finishedAt.Sub(startedAt).Milliseconds()
-	dur := durationMs
-
-	if aggErr != nil {
-		msg := truncateString(aggErr.Error(), 2048)
-		errAt := finishedAt
-		hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer hbCancel()
-		_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
-			JobName:        opsAggDailyJobName,
-			LastRunAt:      &runAt,
-			LastErrorAt:    &errAt,
-			LastError:      &msg,
-			LastDurationMs: &dur,
-		})
-		return
-	}
-
-	successAt := finishedAt
-	hbCtx, hbCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer hbCancel()
-	result := truncateString(fmt.Sprintf("window=%s..%s", start.Format(time.RFC3339), end.Format(time.RFC3339)), 2048)
-	_ = s.opsRepo.UpsertJobHeartbeat(hbCtx, &OpsUpsertJobHeartbeatInput{
-		JobName:        opsAggDailyJobName,
-		LastRunAt:      &runAt,
-		LastSuccessAt:  &successAt,
-		LastDurationMs: &dur,
-		LastResult:     &result,
-	})
+			return utcFloorToDay(start), end, false, ""
+		},
+		nil,
+	)
 }
 
 func (s *OpsAggregationService) isMonitoringEnabled(ctx context.Context) bool {

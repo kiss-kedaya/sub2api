@@ -286,80 +286,152 @@ ORDER BY bucket_start ASC`
 
 		qpsPeak := roundTo1DP(float64(maxReqPerMin) / 60.0)
 		tpsPeak := roundTo1DP(float64(maxTokPerMin) / 60.0)
-
-		windowSeconds := end.Sub(start).Seconds()
-		if windowSeconds <= 0 {
-			windowSeconds = 1
-		}
-
-		requestCountTotal := successCount + errorTotal
-		requestCountSLA := successCount + errorCountSLA
-
-		sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
-		errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
-		upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
-
-		qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
-		tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-		if degraded {
-			if qpsCurrent <= 0 {
-				qpsCurrent = qpsAvg
-			}
-			if tpsCurrent <= 0 {
-				tpsCurrent = tpsAvg
-			}
-			if qpsPeak <= 0 {
-				qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
-			}
-			if tpsPeak <= 0 {
-				tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
-			}
-		}
-
 		duration := opsTraffic1mHistToPercentiles(accum.durCount, accum.durSumMs, accum.durMax, accum.durHist)
 		ttft := opsTraffic1mHistToPercentiles(accum.ttftCount, accum.ttftSumMs, accum.ttftMax, accum.ttftHist)
 
-		out = &service.OpsDashboardOverview{
-			StartTime: start,
-			EndTime:   end,
-			Platform:  strings.TrimSpace(filter.Platform),
-			GroupID:   filter.GroupID,
-
-			SuccessCount:         successCount,
-			ErrorCountTotal:      errorTotal,
-			BusinessLimitedCount: businessLimited,
-			ErrorCountSLA:        errorCountSLA,
-			RequestCountTotal:    requestCountTotal,
-			RequestCountSLA:      requestCountSLA,
-			TokenConsumed:        tokenConsumed,
-
-			SLA:                          roundTo4DP(sla),
-			ErrorRate:                    roundTo4DP(errorRate),
-			UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
-			UpstreamErrorCountExcl429529: upstreamExcl,
-			Upstream429Count:             upstream429,
-			Upstream529Count:             upstream529,
-
-			QPS: service.OpsRateSummary{
-				Current: qpsCurrent,
-				Peak:    qpsPeak,
-				Avg:     qpsAvg,
-			},
-			TPS: service.OpsRateSummary{
-				Current: tpsCurrent,
-				Peak:    tpsPeak,
-				Avg:     tpsAvg,
-			},
-
-			Duration: duration,
-			TTFT:     ttft,
-		}
+		out = buildOpsDashboardOverview(filter, start, end, opsDashboardOverviewInput{
+			successCount:    successCount,
+			errorTotal:      errorTotal,
+			businessLimited: businessLimited,
+			errorCountSLA:   errorCountSLA,
+			upstreamExcl:    upstreamExcl,
+			upstream429:     upstream429,
+			upstream529:     upstream529,
+			tokenConsumed:   tokenConsumed,
+			qpsCurrent:      qpsCurrent,
+			qpsPeak:         qpsPeak,
+			tpsCurrent:      tpsCurrent,
+			tpsPeak:         tpsPeak,
+			duration:        duration,
+			ttft:            ttft,
+			degraded:        degraded,
+		})
 		ok = true
 		return nil
 	}); err != nil {
 		return nil, false, err
 	}
 	return out, ok, nil
+}
+
+type opsDashboardOverviewInput struct {
+	successCount    int64
+	errorTotal      int64
+	businessLimited int64
+	errorCountSLA   int64
+	upstreamExcl    int64
+	upstream429     int64
+	upstream529     int64
+	tokenConsumed   int64
+	qpsCurrent      float64
+	qpsPeak         float64
+	tpsCurrent      float64
+	tpsPeak         float64
+	duration        service.OpsPercentiles
+	ttft            service.OpsPercentiles
+	degraded        bool
+}
+
+func buildOpsDashboardOverview(filter *service.OpsDashboardFilter, start, end time.Time, in opsDashboardOverviewInput) *service.OpsDashboardOverview {
+	windowSeconds := end.Sub(start).Seconds()
+	if windowSeconds <= 0 {
+		windowSeconds = 1
+	}
+
+	requestCountTotal := in.successCount + in.errorTotal
+	requestCountSLA := in.successCount + in.errorCountSLA
+
+	sla := safeDivideFloat64(float64(in.successCount), float64(requestCountSLA))
+	errorRate := safeDivideFloat64(float64(in.errorCountSLA), float64(requestCountSLA))
+	upstreamErrorRate := safeDivideFloat64(float64(in.upstreamExcl), float64(requestCountSLA))
+
+	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
+	tpsAvg := roundTo1DP(float64(in.tokenConsumed) / windowSeconds)
+	qpsCurrent, tpsCurrent := in.qpsCurrent, in.tpsCurrent
+	qpsPeak, tpsPeak := in.qpsPeak, in.tpsPeak
+	if in.degraded {
+		if qpsCurrent <= 0 {
+			qpsCurrent = qpsAvg
+		}
+		if tpsCurrent <= 0 {
+			tpsCurrent = tpsAvg
+		}
+		if qpsPeak <= 0 {
+			qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
+		}
+		if tpsPeak <= 0 {
+			tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
+		}
+	}
+
+	return &service.OpsDashboardOverview{
+		StartTime: start,
+		EndTime:   end,
+		Platform:  strings.TrimSpace(filter.Platform),
+		GroupID:   filter.GroupID,
+
+		SuccessCount:         in.successCount,
+		ErrorCountTotal:      in.errorTotal,
+		BusinessLimitedCount: in.businessLimited,
+		ErrorCountSLA:        in.errorCountSLA,
+		RequestCountTotal:    requestCountTotal,
+		RequestCountSLA:      requestCountSLA,
+		TokenConsumed:        in.tokenConsumed,
+
+		SLA:                          roundTo4DP(sla),
+		ErrorRate:                    roundTo4DP(errorRate),
+		UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
+		UpstreamErrorCountExcl429529: in.upstreamExcl,
+		Upstream429Count:             in.upstream429,
+		Upstream529Count:             in.upstream529,
+
+		QPS: service.OpsRateSummary{
+			Current: qpsCurrent,
+			Peak:    qpsPeak,
+			Avg:     qpsAvg,
+		},
+		TPS: service.OpsRateSummary{
+			Current: tpsCurrent,
+			Peak:    tpsPeak,
+			Avg:     tpsAvg,
+		},
+
+		Duration: in.duration,
+		TTFT:     in.ttft,
+	}
+}
+
+func (r *opsRepository) queryOverviewCurrentAndPeakRates(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	start, end time.Time,
+	queryPeak func(context.Context, *service.OpsDashboardFilter, time.Time, time.Time) (float64, float64, error),
+	degraded *atomic.Bool,
+) (qpsCurrent, tpsCurrent, qpsPeak, tpsPeak float64, err error) {
+	// Run current-rate query before peak-rate query so peak cannot observe an
+	// earlier snapshot than the current minute within the same window.
+	q, t, taskErr := r.queryCurrentRates(ctx, filter, end)
+	if taskErr != nil {
+		if isQueryTimeoutErr(taskErr) {
+			degraded.Store(true)
+		} else {
+			return 0, 0, 0, 0, taskErr
+		}
+	} else {
+		qpsCurrent = q
+		tpsCurrent = t
+	}
+	peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
+	defer cancelPeak()
+	pqVal, ptVal, peakErr := queryPeak(peakCtx, filter, start, end)
+	if peakErr != nil {
+		if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
+			degraded.Store(true)
+			return qpsCurrent, tpsCurrent, 0, 0, nil
+		}
+		return 0, 0, 0, 0, peakErr
+	}
+	return qpsCurrent, tpsCurrent, pqVal, ptVal, nil
 }
 
 func (r *opsRepository) getDashboardOverviewRaw(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsDashboardOverview, error) {
@@ -408,101 +480,31 @@ func (r *opsRepository) getDashboardOverviewRawWithMode(ctx context.Context, fil
 			return taskErr
 		},
 		func(taskCtx context.Context) error {
-			// Run current-rate query before peak-rate query so peak cannot observe an
-			// earlier snapshot than the current minute within the same window.
-			q, t, taskErr := r.queryCurrentRates(taskCtx, filter, end)
-			if taskErr != nil {
-				if isQueryTimeoutErr(taskErr) {
-					degraded.Store(true)
-				} else {
-					return taskErr
-				}
-			} else {
-				qpsCurrent = q
-				tpsCurrent = t
-			}
-			peakCtx, cancelPeak := context.WithTimeout(taskCtx, opsRawPeakQueryTimeout)
-			defer cancelPeak()
-			pqVal, ptVal, peakErr := r.queryPeakRatesRaw(peakCtx, filter, start, end)
-			if peakErr != nil {
-				if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
-					degraded.Store(true)
-					return nil
-				}
-				return peakErr
-			}
-			qpsPeak = pqVal
-			tpsPeak = ptVal
-			return nil
+			var taskErr error
+			qpsCurrent, tpsCurrent, qpsPeak, tpsPeak, taskErr = r.queryOverviewCurrentAndPeakRates(taskCtx, filter, start, end, r.queryPeakRatesRaw, &degraded)
+			return taskErr
 		},
 	); err != nil {
 		return nil, err
 	}
 
-	windowSeconds := end.Sub(start).Seconds()
-	if windowSeconds <= 0 {
-		windowSeconds = 1
-	}
-
-	requestCountTotal := successCount + errorTotal
-	requestCountSLA := successCount + errorCountSLA
-
-	sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
-	errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
-	upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
-
-	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
-	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-	if degraded.Load() {
-		if qpsCurrent <= 0 {
-			qpsCurrent = qpsAvg
-		}
-		if tpsCurrent <= 0 {
-			tpsCurrent = tpsAvg
-		}
-		if qpsPeak <= 0 {
-			qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
-		}
-		if tpsPeak <= 0 {
-			tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
-		}
-	}
-
-	return &service.OpsDashboardOverview{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  strings.TrimSpace(filter.Platform),
-		GroupID:   filter.GroupID,
-
-		SuccessCount:         successCount,
-		ErrorCountTotal:      errorTotal,
-		BusinessLimitedCount: businessLimited,
-		ErrorCountSLA:        errorCountSLA,
-		RequestCountTotal:    requestCountTotal,
-		RequestCountSLA:      requestCountSLA,
-		TokenConsumed:        tokenConsumed,
-
-		SLA:                          roundTo4DP(sla),
-		ErrorRate:                    roundTo4DP(errorRate),
-		UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
-		UpstreamErrorCountExcl429529: upstreamExcl,
-		Upstream429Count:             upstream429,
-		Upstream529Count:             upstream529,
-
-		QPS: service.OpsRateSummary{
-			Current: qpsCurrent,
-			Peak:    qpsPeak,
-			Avg:     qpsAvg,
-		},
-		TPS: service.OpsRateSummary{
-			Current: tpsCurrent,
-			Peak:    tpsPeak,
-			Avg:     tpsAvg,
-		},
-
-		Duration: duration,
-		TTFT:     ttft,
-	}, nil
+	return buildOpsDashboardOverview(filter, start, end, opsDashboardOverviewInput{
+		successCount:    successCount,
+		errorTotal:      errorTotal,
+		businessLimited: businessLimited,
+		errorCountSLA:   errorCountSLA,
+		upstreamExcl:    upstreamExcl,
+		upstream429:     upstream429,
+		upstream529:     upstream529,
+		tokenConsumed:   tokenConsumed,
+		qpsCurrent:      qpsCurrent,
+		qpsPeak:         qpsPeak,
+		tpsCurrent:      tpsCurrent,
+		tpsPeak:         tpsPeak,
+		duration:        duration,
+		ttft:            ttft,
+		degraded:        degraded.Load(),
+	}), nil
 }
 
 type opsDashboardPartial struct {
@@ -592,127 +594,45 @@ func (r *opsRepository) getDashboardOverviewPreaggregatedWithMode(ctx context.Co
 	// Keep "current" rates as raw, to preserve realtime semantics, and run current
 	// before peak so peak cannot observe an earlier snapshot than the current minute.
 	tasks = append(tasks, func(taskCtx context.Context) error {
-		q, t, taskErr := r.queryCurrentRates(taskCtx, filter, end)
-		if taskErr != nil {
-			if isQueryTimeoutErr(taskErr) {
-				degraded.Store(true)
-			} else {
-				return taskErr
-			}
-		} else {
-			qpsCurrent = q
-			tpsCurrent = t
-		}
-		peakCtx, cancelPeak := context.WithTimeout(taskCtx, opsRawPeakQueryTimeout)
-		defer cancelPeak()
-		pqVal, ptVal, peakErr := r.queryPeakRates(peakCtx, filter, start, end)
-		if peakErr != nil {
-			if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
-				degraded.Store(true)
-				return nil
-			}
-			return peakErr
-		}
-		qpsPeak = pqVal
-		tpsPeak = ptVal
-		return nil
+		var taskErr error
+		qpsCurrent, tpsCurrent, qpsPeak, tpsPeak, taskErr = r.queryOverviewCurrentAndPeakRates(taskCtx, filter, start, end, r.queryPeakRates, &degraded)
+		return taskErr
 	})
 	if err := runWave6Tasks(ctx, parallel, tasks...); err != nil {
 		return nil, err
 	}
 
-	// Merge counts.
-	successCount := preagg.successCount + head.successCount + tail.successCount
-	errorTotal := preagg.errorCountTotal + head.errorCountTotal + tail.errorCountTotal
-	businessLimited := preagg.businessLimitedCount + head.businessLimitedCount + tail.businessLimitedCount
-	errorCountSLA := preagg.errorCountSLA + head.errorCountSLA + tail.errorCountSLA
-
-	upstreamExcl := preagg.upstreamErrorCountExcl429529 + head.upstreamErrorCountExcl429529 + tail.upstreamErrorCountExcl429529
-	upstream429 := preagg.upstream429Count + head.upstream429Count + tail.upstream429Count
-	upstream529 := preagg.upstream529Count + head.upstream529Count + tail.upstream529Count
-
-	tokenConsumed := preagg.tokenConsumed + head.tokenConsumed + tail.tokenConsumed
-
 	// Approximate percentiles across segments:
-	// - p50/p90/avg: weighted average by success_count
+	// - p50/p90/avg: weighted average by success_count (or ttft_sample_count for TTFT)
 	// - p95/p99/max: max (conservative tail)
 	duration := combineApproxPercentiles([]opsPercentileSegment{
 		{weight: preagg.successCount, p: preagg.duration},
 		{weight: head.successCount, p: head.duration},
 		{weight: tail.successCount, p: tail.duration},
 	})
-	// TTFT segments are weighted by the streaming sample count (rows that
-	// actually recorded first_token_ms), not the total success count.
 	ttft := combineApproxPercentiles([]opsPercentileSegment{
 		{weight: preagg.ttftSampleCount, p: preagg.ttft},
 		{weight: head.ttftSampleCount, p: head.ttft},
 		{weight: tail.ttftSampleCount, p: tail.ttft},
 	})
 
-	windowSeconds := end.Sub(start).Seconds()
-	if windowSeconds <= 0 {
-		windowSeconds = 1
-	}
-
-	requestCountTotal := successCount + errorTotal
-	requestCountSLA := successCount + errorCountSLA
-
-	sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
-	errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
-	upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
-
-	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
-	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-	if degraded.Load() {
-		if qpsCurrent <= 0 {
-			qpsCurrent = qpsAvg
-		}
-		if tpsCurrent <= 0 {
-			tpsCurrent = tpsAvg
-		}
-		if qpsPeak <= 0 {
-			qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
-		}
-		if tpsPeak <= 0 {
-			tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
-		}
-	}
-
-	return &service.OpsDashboardOverview{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  strings.TrimSpace(filter.Platform),
-		GroupID:   filter.GroupID,
-
-		SuccessCount:         successCount,
-		ErrorCountTotal:      errorTotal,
-		BusinessLimitedCount: businessLimited,
-		ErrorCountSLA:        errorCountSLA,
-		RequestCountTotal:    requestCountTotal,
-		RequestCountSLA:      requestCountSLA,
-		TokenConsumed:        tokenConsumed,
-
-		SLA:                          roundTo4DP(sla),
-		ErrorRate:                    roundTo4DP(errorRate),
-		UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
-		UpstreamErrorCountExcl429529: upstreamExcl,
-		Upstream429Count:             upstream429,
-		Upstream529Count:             upstream529,
-
-		QPS: service.OpsRateSummary{
-			Current: qpsCurrent,
-			Peak:    qpsPeak,
-			Avg:     qpsAvg,
-		},
-		TPS: service.OpsRateSummary{
-			Current: tpsCurrent,
-			Peak:    tpsPeak,
-			Avg:     tpsAvg,
-		},
-
-		Duration: duration,
-		TTFT:     ttft,
-	}, nil
+	return buildOpsDashboardOverview(filter, start, end, opsDashboardOverviewInput{
+		successCount:    preagg.successCount + head.successCount + tail.successCount,
+		errorTotal:      preagg.errorCountTotal + head.errorCountTotal + tail.errorCountTotal,
+		businessLimited: preagg.businessLimitedCount + head.businessLimitedCount + tail.businessLimitedCount,
+		errorCountSLA:   preagg.errorCountSLA + head.errorCountSLA + tail.errorCountSLA,
+		upstreamExcl:    preagg.upstreamErrorCountExcl429529 + head.upstreamErrorCountExcl429529 + tail.upstreamErrorCountExcl429529,
+		upstream429:     preagg.upstream429Count + head.upstream429Count + tail.upstream429Count,
+		upstream529:     preagg.upstream529Count + head.upstream529Count + tail.upstream529Count,
+		tokenConsumed:   preagg.tokenConsumed + head.tokenConsumed + tail.tokenConsumed,
+		qpsCurrent:      qpsCurrent,
+		qpsPeak:         qpsPeak,
+		tpsCurrent:      tpsCurrent,
+		tpsPeak:         tpsPeak,
+		duration:        duration,
+		ttft:            ttft,
+		degraded:        degraded.Load(),
+	}), nil
 }
 
 type opsHourlyMetricsRow struct {
@@ -853,39 +773,69 @@ ORDER BY bucket_start ASC`
 	return out, nil
 }
 
+type opsHourlyLatencyAccum struct {
+	p50Sum, p90Sum, avgSum float64
+	p50W, p90W, avgW       int64
+	p95Max, p99Max, maxMax *int
+}
+
+func (a *opsHourlyLatencyAccum) add(weight int64, p50, p90, p95, p99, maxVal sql.NullInt64, avg sql.NullFloat64) {
+	if weight > 0 {
+		if p50.Valid {
+			a.p50Sum += float64(p50.Int64) * float64(weight)
+			a.p50W += weight
+		}
+		if p90.Valid {
+			a.p90Sum += float64(p90.Int64) * float64(weight)
+			a.p90W += weight
+		}
+		if avg.Valid {
+			a.avgSum += avg.Float64 * float64(weight)
+			a.avgW += weight
+		}
+	}
+	updateMaxNullInt64(&a.p95Max, p95)
+	updateMaxNullInt64(&a.p99Max, p99)
+	updateMaxNullInt64(&a.maxMax, maxVal)
+}
+
+func updateMaxNullInt64(dst **int, src sql.NullInt64) {
+	if !src.Valid {
+		return
+	}
+	v := int(src.Int64)
+	if *dst == nil || v > **dst {
+		*dst = &v
+	}
+}
+
+func (a *opsHourlyLatencyAccum) result() service.OpsPercentiles {
+	var out service.OpsPercentiles
+	if a.p50W > 0 {
+		v := int(math.Round(a.p50Sum / float64(a.p50W)))
+		out.P50 = &v
+	}
+	if a.p90W > 0 {
+		v := int(math.Round(a.p90Sum / float64(a.p90W)))
+		out.P90 = &v
+	}
+	out.P95 = a.p95Max
+	out.P99 = a.p99Max
+	if a.avgW > 0 {
+		v := int(math.Round(a.avgSum / float64(a.avgW)))
+		out.Avg = &v
+	}
+	out.Max = a.maxMax
+	return out
+}
+
 func aggregateHourlyRows(rows []opsHourlyMetricsRow) opsDashboardPartial {
 	out := opsDashboardPartial{}
 	if len(rows) == 0 {
 		return out
 	}
 
-	var (
-		p50Sum float64
-		p50W   int64
-		p90Sum float64
-		p90W   int64
-		avgSum float64
-		avgW   int64
-	)
-	var (
-		ttftP50Sum float64
-		ttftP50W   int64
-		ttftP90Sum float64
-		ttftP90W   int64
-		ttftAvgSum float64
-		ttftAvgW   int64
-	)
-
-	var (
-		p95Max *int
-		p99Max *int
-		maxMax *int
-
-		ttftP95Max *int
-		ttftP99Max *int
-		ttftMaxMax *int
-	)
-
+	var durAcc, ttftAcc opsHourlyLatencyAccum
 	for _, row := range rows {
 		out.successCount += row.successCount
 		out.ttftSampleCount += row.ttftSampleCount
@@ -899,112 +849,14 @@ func aggregateHourlyRows(rows []opsHourlyMetricsRow) opsDashboardPartial {
 
 		out.tokenConsumed += row.tokenConsumed
 
-		if row.successCount > 0 {
-			if row.durationP50.Valid {
-				p50Sum += float64(row.durationP50.Int64) * float64(row.successCount)
-				p50W += row.successCount
-			}
-			if row.durationP90.Valid {
-				p90Sum += float64(row.durationP90.Int64) * float64(row.successCount)
-				p90W += row.successCount
-			}
-			if row.durationAvg.Valid {
-				avgSum += row.durationAvg.Float64 * float64(row.successCount)
-				avgW += row.successCount
-			}
-		}
-
+		durAcc.add(row.successCount, row.durationP50, row.durationP90, row.durationP95, row.durationP99, row.durationMax, row.durationAvg)
 		// TTFT is weighted by ttftSampleCount (streaming rows only), NOT
-		// successCount: first_token_ms is recorded only for streaming requests,
-		// so weighting by total successes dilutes the merged TTFT figures.
-		if row.ttftSampleCount > 0 {
-			if row.ttftP50.Valid {
-				ttftP50Sum += float64(row.ttftP50.Int64) * float64(row.ttftSampleCount)
-				ttftP50W += row.ttftSampleCount
-			}
-			if row.ttftP90.Valid {
-				ttftP90Sum += float64(row.ttftP90.Int64) * float64(row.ttftSampleCount)
-				ttftP90W += row.ttftSampleCount
-			}
-			if row.ttftAvg.Valid {
-				ttftAvgSum += row.ttftAvg.Float64 * float64(row.ttftSampleCount)
-				ttftAvgW += row.ttftSampleCount
-			}
-		}
-
-		if row.durationP95.Valid {
-			v := int(row.durationP95.Int64)
-			if p95Max == nil || v > *p95Max {
-				p95Max = &v
-			}
-		}
-		if row.durationP99.Valid {
-			v := int(row.durationP99.Int64)
-			if p99Max == nil || v > *p99Max {
-				p99Max = &v
-			}
-		}
-		if row.durationMax.Valid {
-			v := int(row.durationMax.Int64)
-			if maxMax == nil || v > *maxMax {
-				maxMax = &v
-			}
-		}
-
-		if row.ttftP95.Valid {
-			v := int(row.ttftP95.Int64)
-			if ttftP95Max == nil || v > *ttftP95Max {
-				ttftP95Max = &v
-			}
-		}
-		if row.ttftP99.Valid {
-			v := int(row.ttftP99.Int64)
-			if ttftP99Max == nil || v > *ttftP99Max {
-				ttftP99Max = &v
-			}
-		}
-		if row.ttftMax.Valid {
-			v := int(row.ttftMax.Int64)
-			if ttftMaxMax == nil || v > *ttftMaxMax {
-				ttftMaxMax = &v
-			}
-		}
+		// successCount: first_token_ms is recorded only for streaming requests.
+		ttftAcc.add(row.ttftSampleCount, row.ttftP50, row.ttftP90, row.ttftP95, row.ttftP99, row.ttftMax, row.ttftAvg)
 	}
 
-	// duration
-	if p50W > 0 {
-		v := int(math.Round(p50Sum / float64(p50W)))
-		out.duration.P50 = &v
-	}
-	if p90W > 0 {
-		v := int(math.Round(p90Sum / float64(p90W)))
-		out.duration.P90 = &v
-	}
-	out.duration.P95 = p95Max
-	out.duration.P99 = p99Max
-	if avgW > 0 {
-		v := int(math.Round(avgSum / float64(avgW)))
-		out.duration.Avg = &v
-	}
-	out.duration.Max = maxMax
-
-	// ttft
-	if ttftP50W > 0 {
-		v := int(math.Round(ttftP50Sum / float64(ttftP50W)))
-		out.ttft.P50 = &v
-	}
-	if ttftP90W > 0 {
-		v := int(math.Round(ttftP90Sum / float64(ttftP90W)))
-		out.ttft.P90 = &v
-	}
-	out.ttft.P95 = ttftP95Max
-	out.ttft.P99 = ttftP99Max
-	if ttftAvgW > 0 {
-		v := int(math.Round(ttftAvgSum / float64(ttftAvgW)))
-		out.ttft.Avg = &v
-	}
-	out.ttft.Max = ttftMaxMax
-
+	out.duration = durAcc.result()
+	out.ttft = ttftAcc.result()
 	return out
 }
 

@@ -7,27 +7,105 @@ import (
 	"time"
 )
 
-func (r *opsRepository) UpsertHourlyMetrics(ctx context.Context, startTime, endTime time.Time) error {
+const opsPreaggMetricColumns = `  platform,
+  group_id,
+  success_count,
+  ttft_sample_count,
+  error_count_total,
+  business_limited_count,
+  error_count_sla,
+  upstream_error_count_excl_429_529,
+  upstream_429_count,
+  upstream_529_count,
+  token_consumed,
+  duration_p50_ms,
+  duration_p90_ms,
+  duration_p95_ms,
+  duration_p99_ms,
+  duration_avg_ms,
+  duration_max_ms,
+  ttft_p50_ms,
+  ttft_p90_ms,
+  ttft_p95_ms,
+  ttft_p99_ms,
+  ttft_avg_ms,
+  ttft_max_ms,
+  computed_at`
+
+const opsPreaggConflictUpdateSet = `  success_count = EXCLUDED.success_count,
+  ttft_sample_count = EXCLUDED.ttft_sample_count,
+  error_count_total = EXCLUDED.error_count_total,
+  business_limited_count = EXCLUDED.business_limited_count,
+  error_count_sla = EXCLUDED.error_count_sla,
+  upstream_error_count_excl_429_529 = EXCLUDED.upstream_error_count_excl_429_529,
+  upstream_429_count = EXCLUDED.upstream_429_count,
+  upstream_529_count = EXCLUDED.upstream_529_count,
+  token_consumed = EXCLUDED.token_consumed,
+
+  duration_p50_ms = EXCLUDED.duration_p50_ms,
+  duration_p90_ms = EXCLUDED.duration_p90_ms,
+  duration_p95_ms = EXCLUDED.duration_p95_ms,
+  duration_p99_ms = EXCLUDED.duration_p99_ms,
+  duration_avg_ms = EXCLUDED.duration_avg_ms,
+  duration_max_ms = EXCLUDED.duration_max_ms,
+
+  ttft_p50_ms = EXCLUDED.ttft_p50_ms,
+  ttft_p90_ms = EXCLUDED.ttft_p90_ms,
+  ttft_p95_ms = EXCLUDED.ttft_p95_ms,
+  ttft_p99_ms = EXCLUDED.ttft_p99_ms,
+  ttft_avg_ms = EXCLUDED.ttft_avg_ms,
+  ttft_max_ms = EXCLUDED.ttft_max_ms,
+
+  computed_at = NOW()`
+
+func buildOpsMetricsPreaggUpsertSQL(ctePrefix, tableName, bucketCol, selectBody string) string {
+	return fmt.Sprintf(`%sINSERT INTO %s (
+  %s,
+%s
+)
+%s
+ON CONFLICT (%s, COALESCE(platform, ''), COALESCE(group_id, 0)) DO UPDATE SET
+%s
+`, ctePrefix, tableName, bucketCol, opsPreaggMetricColumns, selectBody, bucketCol, opsPreaggConflictUpdateSet)
+}
+
+func (r *opsRepository) execOpsMetricsUpsert(ctx context.Context, query string, startTime, endTime time.Time) error {
 	if r == nil || r.db == nil {
 		return fmt.Errorf("nil ops repository")
 	}
 	if startTime.IsZero() || endTime.IsZero() || !endTime.After(startTime) {
 		return nil
 	}
+	_, err := r.db.ExecContext(ctx, query, startTime.UTC(), endTime.UTC())
+	return err
+}
 
-	start := startTime.UTC()
-	end := endTime.UTC()
+func (r *opsRepository) getLatestOpsMetricsBucket(ctx context.Context, tableName, bucketCol string) (time.Time, bool, error) {
+	if r == nil || r.db == nil {
+		return time.Time{}, false, fmt.Errorf("nil ops repository")
+	}
 
-	// NOTE:
-	// - We aggregate usage_logs + ops_error_logs into ops_metrics_hourly.
-	// - We emit three dimension granularities via GROUPING SETS:
-	//   1) overall: (bucket_start)
-	//   2) platform: (bucket_start, platform)
-	//   3) group: (bucket_start, platform, group_id)
-	//
-	// IMPORTANT: Postgres UNIQUE treats NULLs as distinct, so the table uses a COALESCE-based
-	// unique index; our ON CONFLICT target must match that expression set.
-	q := `
+	var value sql.NullTime
+	query := fmt.Sprintf("SELECT MAX(%s) FROM %s", bucketCol, tableName)
+	if err := r.db.QueryRowContext(ctx, query).Scan(&value); err != nil {
+		return time.Time{}, false, err
+	}
+	if !value.Valid {
+		return time.Time{}, false, nil
+	}
+	return value.Time.UTC(), true, nil
+}
+
+// NOTE:
+// - We aggregate usage_logs + ops_error_logs into ops_metrics_hourly.
+// - We emit three dimension granularities via GROUPING SETS:
+//  1. overall: (bucket_start)
+//  2. platform: (bucket_start, platform)
+//  3. group: (bucket_start, platform, group_id)
+//
+// IMPORTANT: Postgres UNIQUE treats NULLs as distinct, so the table uses a COALESCE-based
+// unique index; our ON CONFLICT target must match that expression set.
+var opsHourlyMetricsUpsertSQL = buildOpsMetricsPreaggUpsertSQL(`
 WITH usage_base AS (
   SELECT
     date_trunc('hour', ul.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_start,
@@ -148,34 +226,7 @@ combined AS (
    AND COALESCE(u.platform, '') = COALESCE(e.platform, '')
    AND COALESCE(u.group_id, 0) = COALESCE(e.group_id, 0)
 )
-INSERT INTO ops_metrics_hourly (
-  bucket_start,
-  platform,
-  group_id,
-  success_count,
-  ttft_sample_count,
-  error_count_total,
-  business_limited_count,
-  error_count_sla,
-  upstream_error_count_excl_429_529,
-  upstream_429_count,
-  upstream_529_count,
-  token_consumed,
-  duration_p50_ms,
-  duration_p90_ms,
-  duration_p95_ms,
-  duration_p99_ms,
-  duration_avg_ms,
-  duration_max_ms,
-  ttft_p50_ms,
-  ttft_p90_ms,
-  ttft_p95_ms,
-  ttft_p99_ms,
-  ttft_avg_ms,
-  ttft_max_ms,
-  computed_at
-)
-SELECT
+`, "ops_metrics_hourly", "bucket_start", `SELECT
   bucket_start,
   NULLIF(platform, '') AS platform,
   group_id,
@@ -203,79 +254,9 @@ SELECT
   NOW()
 FROM combined
 WHERE bucket_start IS NOT NULL
-  AND (platform IS NULL OR platform <> '')
-ON CONFLICT (bucket_start, COALESCE(platform, ''), COALESCE(group_id, 0)) DO UPDATE SET
-  success_count = EXCLUDED.success_count,
-  ttft_sample_count = EXCLUDED.ttft_sample_count,
-  error_count_total = EXCLUDED.error_count_total,
-  business_limited_count = EXCLUDED.business_limited_count,
-  error_count_sla = EXCLUDED.error_count_sla,
-  upstream_error_count_excl_429_529 = EXCLUDED.upstream_error_count_excl_429_529,
-  upstream_429_count = EXCLUDED.upstream_429_count,
-  upstream_529_count = EXCLUDED.upstream_529_count,
-  token_consumed = EXCLUDED.token_consumed,
+  AND (platform IS NULL OR platform <> '')`)
 
-  duration_p50_ms = EXCLUDED.duration_p50_ms,
-  duration_p90_ms = EXCLUDED.duration_p90_ms,
-  duration_p95_ms = EXCLUDED.duration_p95_ms,
-  duration_p99_ms = EXCLUDED.duration_p99_ms,
-  duration_avg_ms = EXCLUDED.duration_avg_ms,
-  duration_max_ms = EXCLUDED.duration_max_ms,
-
-  ttft_p50_ms = EXCLUDED.ttft_p50_ms,
-  ttft_p90_ms = EXCLUDED.ttft_p90_ms,
-  ttft_p95_ms = EXCLUDED.ttft_p95_ms,
-  ttft_p99_ms = EXCLUDED.ttft_p99_ms,
-  ttft_avg_ms = EXCLUDED.ttft_avg_ms,
-  ttft_max_ms = EXCLUDED.ttft_max_ms,
-
-  computed_at = NOW()
-`
-
-	_, err := r.db.ExecContext(ctx, q, start, end)
-	return err
-}
-
-func (r *opsRepository) UpsertDailyMetrics(ctx context.Context, startTime, endTime time.Time) error {
-	if r == nil || r.db == nil {
-		return fmt.Errorf("nil ops repository")
-	}
-	if startTime.IsZero() || endTime.IsZero() || !endTime.After(startTime) {
-		return nil
-	}
-
-	start := startTime.UTC()
-	end := endTime.UTC()
-
-	q := `
-INSERT INTO ops_metrics_daily (
-  bucket_date,
-  platform,
-  group_id,
-  success_count,
-  ttft_sample_count,
-  error_count_total,
-  business_limited_count,
-  error_count_sla,
-  upstream_error_count_excl_429_529,
-  upstream_429_count,
-  upstream_529_count,
-  token_consumed,
-  duration_p50_ms,
-  duration_p90_ms,
-  duration_p95_ms,
-  duration_p99_ms,
-  duration_avg_ms,
-  duration_max_ms,
-  ttft_p50_ms,
-  ttft_p90_ms,
-  ttft_p95_ms,
-  ttft_p99_ms,
-  ttft_avg_ms,
-  ttft_max_ms,
-  computed_at
-)
-SELECT
+var opsDailyMetricsUpsertSQL = buildOpsMetricsPreaggUpsertSQL("\n", "ops_metrics_daily", "bucket_date", `SELECT
   (bucket_start AT TIME ZONE 'UTC')::date AS bucket_date,
   platform,
   group_id,
@@ -316,66 +297,24 @@ SELECT
   NOW()
 FROM ops_metrics_hourly
 WHERE bucket_start >= $1 AND bucket_start < $2
-GROUP BY 1, 2, 3
-ON CONFLICT (bucket_date, COALESCE(platform, ''), COALESCE(group_id, 0)) DO UPDATE SET
-  success_count = EXCLUDED.success_count,
-  ttft_sample_count = EXCLUDED.ttft_sample_count,
-  error_count_total = EXCLUDED.error_count_total,
-  business_limited_count = EXCLUDED.business_limited_count,
-  error_count_sla = EXCLUDED.error_count_sla,
-  upstream_error_count_excl_429_529 = EXCLUDED.upstream_error_count_excl_429_529,
-  upstream_429_count = EXCLUDED.upstream_429_count,
-  upstream_529_count = EXCLUDED.upstream_529_count,
-  token_consumed = EXCLUDED.token_consumed,
+GROUP BY 1, 2, 3`)
 
-  duration_p50_ms = EXCLUDED.duration_p50_ms,
-  duration_p90_ms = EXCLUDED.duration_p90_ms,
-  duration_p95_ms = EXCLUDED.duration_p95_ms,
-  duration_p99_ms = EXCLUDED.duration_p99_ms,
-  duration_avg_ms = EXCLUDED.duration_avg_ms,
-  duration_max_ms = EXCLUDED.duration_max_ms,
+func (r *opsRepository) UpsertHourlyMetrics(ctx context.Context, startTime, endTime time.Time) error {
+	return r.execOpsMetricsUpsert(ctx, opsHourlyMetricsUpsertSQL, startTime, endTime)
+}
 
-  ttft_p50_ms = EXCLUDED.ttft_p50_ms,
-  ttft_p90_ms = EXCLUDED.ttft_p90_ms,
-  ttft_p95_ms = EXCLUDED.ttft_p95_ms,
-  ttft_p99_ms = EXCLUDED.ttft_p99_ms,
-  ttft_avg_ms = EXCLUDED.ttft_avg_ms,
-  ttft_max_ms = EXCLUDED.ttft_max_ms,
-
-  computed_at = NOW()
-`
-
-	_, err := r.db.ExecContext(ctx, q, start, end)
-	return err
+func (r *opsRepository) UpsertDailyMetrics(ctx context.Context, startTime, endTime time.Time) error {
+	return r.execOpsMetricsUpsert(ctx, opsDailyMetricsUpsertSQL, startTime, endTime)
 }
 
 func (r *opsRepository) GetLatestHourlyBucketStart(ctx context.Context) (time.Time, bool, error) {
-	if r == nil || r.db == nil {
-		return time.Time{}, false, fmt.Errorf("nil ops repository")
-	}
-
-	var value sql.NullTime
-	if err := r.db.QueryRowContext(ctx, `SELECT MAX(bucket_start) FROM ops_metrics_hourly`).Scan(&value); err != nil {
-		return time.Time{}, false, err
-	}
-	if !value.Valid {
-		return time.Time{}, false, nil
-	}
-	return value.Time.UTC(), true, nil
+	return r.getLatestOpsMetricsBucket(ctx, "ops_metrics_hourly", "bucket_start")
 }
 
 func (r *opsRepository) GetLatestDailyBucketDate(ctx context.Context) (time.Time, bool, error) {
-	if r == nil || r.db == nil {
-		return time.Time{}, false, fmt.Errorf("nil ops repository")
-	}
-
-	var value sql.NullTime
-	if err := r.db.QueryRowContext(ctx, `SELECT MAX(bucket_date) FROM ops_metrics_daily`).Scan(&value); err != nil {
+	t, ok, err := r.getLatestOpsMetricsBucket(ctx, "ops_metrics_daily", "bucket_date")
+	if err != nil || !ok {
 		return time.Time{}, false, err
 	}
-	if !value.Valid {
-		return time.Time{}, false, nil
-	}
-	t := value.Time.UTC()
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC), true, nil
 }

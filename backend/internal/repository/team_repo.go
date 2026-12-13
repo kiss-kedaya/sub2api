@@ -411,12 +411,68 @@ func (r *teamRepository) ListTeamsByUser(ctx context.Context, userID int64) ([]s
 }
 
 func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUserID int64, input service.TeamUpdateInput) (*service.Team, bool, error) {
+	return r.updateTeamAtomicCore(ctx, teamID, input, "update team", func(tx *sql.Tx, existing *service.Team) error {
+		var actorRole, actorStatus string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			teamID, actorUserID,
+		).Scan(&actorRole, &actorStatus); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrTeamNotMember
+			}
+			return fmt.Errorf("lock actor membership: %w", err)
+		}
+		if actorStatus != service.TeamMemberStatusActive {
+			return service.ErrTeamNotMember
+		}
+		if actorRole != service.TeamRoleOwner && actorRole != service.TeamRoleAdmin {
+			return service.ErrTeamForbidden
+		}
+		if actorRole != service.TeamRoleOwner {
+			if input.Status != nil {
+				return service.ErrTeamForbidden
+			}
+			if input.MaxMembers != nil && *input.MaxMembers != existing.MaxMembers {
+				return service.ErrTeamForbidden
+			}
+			if input.MaxAPIKeys != nil && *input.MaxAPIKeys != existing.MaxAPIKeys {
+				return service.ErrTeamForbidden
+			}
+			if input.ClearDailyLimit && existing.DailyLimitUSD != nil {
+				return service.ErrTeamForbidden
+			}
+			if input.DailyLimitUSD != nil && (existing.DailyLimitUSD == nil || !teamTrunc8(*input.DailyLimitUSD).Equal(teamTrunc8(decimal.NewFromFloat(*existing.DailyLimitUSD)))) {
+				return service.ErrTeamForbidden
+			}
+			if input.ClearMonthlyLimit && existing.MonthlyLimitUSD != nil {
+				return service.ErrTeamForbidden
+			}
+			if input.MonthlyLimitUSD != nil && (existing.MonthlyLimitUSD == nil || !teamTrunc8(*input.MonthlyLimitUSD).Equal(teamTrunc8(decimal.NewFromFloat(*existing.MonthlyLimitUSD)))) {
+				return service.ErrTeamForbidden
+			}
+		}
+		// Prevent team owners from self-re-enabling a team disabled by platform admin.
+		if input.Status != nil && *input.Status != existing.Status &&
+			existing.Status == service.TeamStatusDisabled && *input.Status == service.TeamStatusActive {
+			return service.ErrTeamForbidden
+		}
+		return nil
+	})
+}
+
+func (r *teamRepository) updateTeamAtomicCore(
+	ctx context.Context,
+	teamID int64,
+	input service.TeamUpdateInput,
+	opLabel string,
+	authorize func(tx *sql.Tx, existing *service.Team) error,
+) (*service.Team, bool, error) {
 	if r == nil || r.db == nil {
 		return nil, false, errors.New("team repository unavailable")
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, false, fmt.Errorf("begin update team tx: %w", err)
+		return nil, false, fmt.Errorf("begin %s tx: %w", opLabel, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -428,46 +484,12 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 		if errors.Is(err, service.ErrTeamNotFound) {
 			return nil, false, service.ErrTeamNotFound
 		}
-		return nil, false, fmt.Errorf("lock team for update: %w", err)
+		return nil, false, fmt.Errorf("lock team for %s: %w", opLabel, err)
 	}
 
-	var actorRole, actorStatus string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		teamID, actorUserID,
-	).Scan(&actorRole, &actorStatus); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, false, service.ErrTeamNotMember
-		}
-		return nil, false, fmt.Errorf("lock actor membership: %w", err)
-	}
-	if actorStatus != service.TeamMemberStatusActive {
-		return nil, false, service.ErrTeamNotMember
-	}
-	if actorRole != service.TeamRoleOwner && actorRole != service.TeamRoleAdmin {
-		return nil, false, service.ErrTeamForbidden
-	}
-	if actorRole != service.TeamRoleOwner {
-		if input.Status != nil {
-			return nil, false, service.ErrTeamForbidden
-		}
-		if input.MaxMembers != nil && *input.MaxMembers != existing.MaxMembers {
-			return nil, false, service.ErrTeamForbidden
-		}
-		if input.MaxAPIKeys != nil && *input.MaxAPIKeys != existing.MaxAPIKeys {
-			return nil, false, service.ErrTeamForbidden
-		}
-		if input.ClearDailyLimit && existing.DailyLimitUSD != nil {
-			return nil, false, service.ErrTeamForbidden
-		}
-		if input.DailyLimitUSD != nil && (existing.DailyLimitUSD == nil || !teamTrunc8(*input.DailyLimitUSD).Equal(teamTrunc8(decimal.NewFromFloat(*existing.DailyLimitUSD)))) {
-			return nil, false, service.ErrTeamForbidden
-		}
-		if input.ClearMonthlyLimit && existing.MonthlyLimitUSD != nil {
-			return nil, false, service.ErrTeamForbidden
-		}
-		if input.MonthlyLimitUSD != nil && (existing.MonthlyLimitUSD == nil || !teamTrunc8(*input.MonthlyLimitUSD).Equal(teamTrunc8(decimal.NewFromFloat(*existing.MonthlyLimitUSD)))) {
-			return nil, false, service.ErrTeamForbidden
+	if authorize != nil {
+		if err := authorize(tx, existing); err != nil {
+			return nil, false, err
 		}
 	}
 
@@ -494,10 +516,6 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 	status := existing.Status
 	statusChanged := false
 	if input.Status != nil && *input.Status != existing.Status {
-		// Prevent team owners from self-re-enabling a team disabled by platform admin.
-		if existing.Status == service.TeamStatusDisabled && *input.Status == service.TeamStatusActive {
-			return nil, false, service.ErrTeamForbidden
-		}
 		status = *input.Status
 		statusChanged = true
 	}
@@ -529,11 +547,11 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 		dailyLimitArg, monthlyLimitArg, status, teamID, input.ClearDailyLimit, input.ClearMonthlyLimit,
 	))
 	if err != nil {
-		return nil, false, fmt.Errorf("update team row: %w", err)
+		return nil, false, fmt.Errorf("%s row: %w", opLabel, err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, false, fmt.Errorf("commit update team: %w", err)
+		return nil, false, fmt.Errorf("commit %s: %w", opLabel, err)
 	}
 	return updated, statusChanged, nil
 }
@@ -780,13 +798,35 @@ func revokePendingAdminInvitationsByInviterTx(ctx context.Context, tx *sql.Tx, t
 	return nil
 }
 
+type teamDissolveOptions struct {
+	requireOwnerUserID *int64
+	enforceOwnerCap    bool
+	ledgerNote         string
+	opLabel            string
+}
+
 func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUserID int64, refID string, txHook service.TeamTxHook) (*service.TeamDissolveResult, error) {
+	return r.dissolveTeamAtomicCore(ctx, teamID, refID, txHook, teamDissolveOptions{
+		requireOwnerUserID: &ownerUserID,
+		enforceOwnerCap:    true,
+		ledgerNote:         "team dissolved refund",
+		opLabel:            "dissolve team",
+	})
+}
+
+func (r *teamRepository) dissolveTeamAtomicCore(
+	ctx context.Context,
+	teamID int64,
+	refID string,
+	txHook service.TeamTxHook,
+	opts teamDissolveOptions,
+) (*service.TeamDissolveResult, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("team repository unavailable")
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("begin dissolve team tx: %w", err)
+		return nil, fmt.Errorf("begin %s tx: %w", opts.opLabel, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -795,10 +835,10 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 	// charge or preauthorization can be inserted between ensureNoUnsettledTeamBillingTx
 	// and the soft-delete commit.
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, teamBalanceWithdrawLockKey(teamID)); err != nil {
-		return nil, fmt.Errorf("lock team dissolution settlement gate: %w", err)
+		return nil, fmt.Errorf("lock %s settlement gate: %w", opts.opLabel, err)
 	}
 
-	var lockedOwnerID int64
+	var ownerUserID int64
 	var balRaw, frozenRaw string
 	if err := tx.QueryRowContext(ctx,
 		`SELECT owner_user_id, balance::text, frozen_balance::text
@@ -806,13 +846,13 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 		  WHERE id = $1 AND deleted_at IS NULL
 		  FOR UPDATE`,
 		teamID,
-	).Scan(&lockedOwnerID, &balRaw, &frozenRaw); err != nil {
+	).Scan(&ownerUserID, &balRaw, &frozenRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrTeamNotFound
 		}
-		return nil, fmt.Errorf("lock team for dissolve: %w", err)
+		return nil, fmt.Errorf("lock team for %s: %w", opts.opLabel, err)
 	}
-	if lockedOwnerID != ownerUserID {
+	if opts.requireOwnerUserID != nil && ownerUserID != *opts.requireOwnerUserID {
 		return nil, service.ErrTeamForbidden
 	}
 
@@ -828,16 +868,17 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 	if balDec.IsNegative() {
 		return nil, service.ErrTeamNegativeBalance
 	}
-	var ownerBalFloat float64
-	var refundedFloat float64
+	var ownerBalFloat, refundedFloat float64
 
 	if balDec.IsPositive() {
-		ownerCap, err := sumOwnerWithdrawableTeamCapTx(ctx, tx, teamID, ownerUserID)
-		if err != nil {
-			return nil, err
-		}
-		if balDec.GreaterThan(ownerCap) {
-			return nil, service.ErrTeamNonOwnerBalanceRemaining
+		if opts.enforceOwnerCap {
+			ownerCap, err := sumOwnerWithdrawableTeamCapTx(ctx, tx, teamID, ownerUserID)
+			if err != nil {
+				return nil, err
+			}
+			if balDec.GreaterThan(ownerCap) {
+				return nil, service.ErrTeamNonOwnerBalanceRemaining
+			}
 		}
 
 		var lockedUID int64
@@ -848,7 +889,7 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, service.ErrUserNotFound
 			}
-			return nil, fmt.Errorf("lock owner user for dissolve refund: %w", err)
+			return nil, fmt.Errorf("lock owner user for %s refund: %w", opts.opLabel, err)
 		}
 
 		var newOwnerBalRaw string
@@ -860,9 +901,10 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 			  RETURNING balance::text`,
 			balDec.StringFixed(8), ownerUserID,
 		).Scan(&newOwnerBalRaw); err != nil {
-			return nil, fmt.Errorf("refund team balance to owner: %w", err)
+			return nil, fmt.Errorf("refund team balance to owner on %s: %w", opts.opLabel, err)
 		}
-		ownerBalFloat, _ = teamTrunc8(teamParseDecimal(newOwnerBalRaw)).Float64()
+		newOwnerBalDec := teamTrunc8(teamParseDecimal(newOwnerBalRaw))
+		ownerBalFloat, _ = newOwnerBalDec.Float64()
 		refundedFloat, _ = balDec.Float64()
 
 		negAmt := balDec.Neg().StringFixed(8)
@@ -871,10 +913,10 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 				team_id, actor_user_id, action, amount, team_balance_after, user_balance_after, ref_id, note
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 			teamID, ownerUserID, service.TeamWalletActionWithdraw,
-			negAmt, "0.00000000", teamTrunc8(teamParseDecimal(newOwnerBalRaw)).StringFixed(8),
-			refID, "team dissolved refund",
+			negAmt, "0.00000000", newOwnerBalDec.StringFixed(8),
+			refID, opts.ledgerNote,
 		); err != nil {
-			return nil, fmt.Errorf("insert dissolve refund ledger: %w", err)
+			return nil, fmt.Errorf("insert %s refund ledger: %w", opts.opLabel, err)
 		}
 	} else {
 		var curOwnerBalRaw string
@@ -885,14 +927,14 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, service.ErrUserNotFound
 			}
-			return nil, fmt.Errorf("load owner balance for dissolve: %w", err)
+			return nil, fmt.Errorf("load owner balance for %s: %w", opts.opLabel, err)
 		}
 		ownerBalFloat, _ = teamTrunc8(teamParseDecimal(curOwnerBalRaw)).Float64()
 	}
 
 	if txHook != nil {
 		if err := txHook(ctx, tx); err != nil {
-			return nil, fmt.Errorf("dissolve tx hook: %w", err)
+			return nil, fmt.Errorf("%s tx hook: %w", opts.opLabel, err)
 		}
 	}
 
@@ -905,7 +947,7 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 		  WHERE id = $2 AND deleted_at IS NULL`,
 		service.TeamStatusDisabled, teamID,
 	); err != nil {
-		return nil, fmt.Errorf("soft delete team: %w", err)
+		return nil, fmt.Errorf("soft delete team on %s: %w", opts.opLabel, err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -916,7 +958,7 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 		  WHERE team_id = $2 AND deleted_at IS NULL`,
 		service.TeamMemberStatusRemoved, teamID,
 	); err != nil {
-		return nil, fmt.Errorf("remove team members on dissolve: %w", err)
+		return nil, fmt.Errorf("remove team members on %s: %w", opts.opLabel, err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -926,11 +968,11 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 		  WHERE team_id = $2 AND status = $3`,
 		service.TeamInviteStatusRevoked, teamID, service.TeamInviteStatusPending,
 	); err != nil {
-		return nil, fmt.Errorf("revoke pending invitations on dissolve: %w", err)
+		return nil, fmt.Errorf("revoke pending invitations on %s: %w", opts.opLabel, err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit dissolve team: %w", err)
+		return nil, fmt.Errorf("commit %s: %w", opts.opLabel, err)
 	}
 	return &service.TeamDissolveResult{
 		TeamID:         teamID,
@@ -1695,17 +1737,19 @@ func (r *teamRepository) ResetMemberQuotaAtomic(ctx context.Context, teamID, act
 	return &target, nil
 }
 
-func (r *teamRepository) RemoveMemberAtomic(
+func (r *teamRepository) removeMemberAtomicCore(
 	ctx context.Context,
-	teamID, actorUserID, targetUserID int64,
+	teamID, targetUserID int64,
 	deactivateHook service.TeamTxHook,
+	opLabel string,
+	resolveTarget func(tx *sql.Tx) (int64, error),
 ) error {
 	if r == nil || r.db == nil {
 		return errors.New("team repository unavailable")
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin remove member tx: %w", err)
+		return fmt.Errorf("begin %s tx: %w", opLabel, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -1717,42 +1761,12 @@ func (r *teamRepository) RemoveMemberAtomic(
 		if errors.Is(err, sql.ErrNoRows) {
 			return service.ErrTeamNotFound
 		}
-		return fmt.Errorf("lock team for remove member: %w", err)
+		return fmt.Errorf("lock team for %s: %w", opLabel, err)
 	}
 
-	var actorRole, actorStatus string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		teamID, actorUserID,
-	).Scan(&actorRole, &actorStatus); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return service.ErrTeamNotMember
-		}
-		return fmt.Errorf("lock actor for remove member: %w", err)
-	}
-	if actorStatus != service.TeamMemberStatusActive {
-		return service.ErrTeamNotMember
-	}
-	if actorRole != service.TeamRoleOwner && actorRole != service.TeamRoleAdmin {
-		return service.ErrTeamForbidden
-	}
-
-	var targetID int64
-	var targetRole string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id, role FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		teamID, targetUserID,
-	).Scan(&targetID, &targetRole); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return service.ErrTeamNotMember
-		}
-		return fmt.Errorf("lock target for remove member: %w", err)
-	}
-	if targetRole == service.TeamRoleOwner {
-		return service.ErrTeamForbidden
-	}
-	if actorRole == service.TeamRoleAdmin && targetRole != service.TeamRoleMember {
-		return service.ErrTeamForbidden
+	targetID, err := resolveTarget(tx)
+	if err != nil {
+		return err
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -1763,7 +1777,7 @@ func (r *teamRepository) RemoveMemberAtomic(
 		  WHERE id = $2 AND deleted_at IS NULL`,
 		service.TeamMemberStatusRemoved, targetID,
 	); err != nil {
-		return fmt.Errorf("soft remove team member: %w", err)
+		return fmt.Errorf("soft remove team member on %s: %w", opLabel, err)
 	}
 
 	if err := revokePendingInvitationsByInviterTx(ctx, tx, teamID, targetUserID); err != nil {
@@ -1772,14 +1786,58 @@ func (r *teamRepository) RemoveMemberAtomic(
 
 	if deactivateHook != nil {
 		if err := deactivateHook(ctx, tx); err != nil {
-			return fmt.Errorf("remove member hook: %w", err)
+			return fmt.Errorf("%s hook: %w", opLabel, err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit remove member: %w", err)
+		return fmt.Errorf("commit %s: %w", opLabel, err)
 	}
 	return nil
+}
+
+func (r *teamRepository) RemoveMemberAtomic(
+	ctx context.Context,
+	teamID, actorUserID, targetUserID int64,
+	deactivateHook service.TeamTxHook,
+) error {
+	return r.removeMemberAtomicCore(ctx, teamID, targetUserID, deactivateHook, "remove member", func(tx *sql.Tx) (int64, error) {
+		var actorRole, actorStatus string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			teamID, actorUserID,
+		).Scan(&actorRole, &actorStatus); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, service.ErrTeamNotMember
+			}
+			return 0, fmt.Errorf("lock actor for remove member: %w", err)
+		}
+		if actorStatus != service.TeamMemberStatusActive {
+			return 0, service.ErrTeamNotMember
+		}
+		if actorRole != service.TeamRoleOwner && actorRole != service.TeamRoleAdmin {
+			return 0, service.ErrTeamForbidden
+		}
+
+		var targetID int64
+		var targetRole string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT id, role FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			teamID, targetUserID,
+		).Scan(&targetID, &targetRole); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, service.ErrTeamNotMember
+			}
+			return 0, fmt.Errorf("lock target for remove member: %w", err)
+		}
+		if targetRole == service.TeamRoleOwner {
+			return 0, service.ErrTeamForbidden
+		}
+		if actorRole == service.TeamRoleAdmin && targetRole != service.TeamRoleMember {
+			return 0, service.ErrTeamForbidden
+		}
+		return targetID, nil
+	})
 }
 
 func (r *teamRepository) LeaveTeamAtomic(
@@ -1787,69 +1845,26 @@ func (r *teamRepository) LeaveTeamAtomic(
 	teamID, userID int64,
 	deactivateHook service.TeamTxHook,
 ) error {
-	if r == nil || r.db == nil {
-		return errors.New("team repository unavailable")
-	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin leave team tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var lockedTeamID int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
-		teamID,
-	).Scan(&lockedTeamID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return service.ErrTeamNotFound
+	return r.removeMemberAtomicCore(ctx, teamID, userID, deactivateHook, "leave team", func(tx *sql.Tx) (int64, error) {
+		var memberID int64
+		var role, status string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT id, role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
+			teamID, userID,
+		).Scan(&memberID, &role, &status); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, service.ErrTeamNotMember
+			}
+			return 0, fmt.Errorf("lock member for leave: %w", err)
 		}
-		return fmt.Errorf("lock team for leave: %w", err)
-	}
-
-	var memberID int64
-	var role, status string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT id, role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
-		teamID, userID,
-	).Scan(&memberID, &role, &status); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return service.ErrTeamNotMember
+		if role == service.TeamRoleOwner {
+			return 0, service.ErrTeamOwnerCannotLeave
 		}
-		return fmt.Errorf("lock member for leave: %w", err)
-	}
-	if role == service.TeamRoleOwner {
-		return service.ErrTeamOwnerCannotLeave
-	}
-	if status != service.TeamMemberStatusActive {
-		return service.ErrTeamNotMember
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE team_members
-		    SET status = $1,
-		        deleted_at = NOW(),
-		        updated_at = NOW()
-		  WHERE id = $2 AND deleted_at IS NULL`,
-		service.TeamMemberStatusRemoved, memberID,
-	); err != nil {
-		return fmt.Errorf("mark member removed on leave: %w", err)
-	}
-
-	if err := revokePendingInvitationsByInviterTx(ctx, tx, teamID, userID); err != nil {
-		return err
-	}
-
-	if deactivateHook != nil {
-		if err := deactivateHook(ctx, tx); err != nil {
-			return fmt.Errorf("leave team hook: %w", err)
+		if status != service.TeamMemberStatusActive {
+			return 0, service.ErrTeamNotMember
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit leave team: %w", err)
-	}
-	return nil
+		return memberID, nil
+	})
 }
 
 func (r *teamRepository) TransferOwnershipAtomic(ctx context.Context, teamID, currentOwnerID, targetUserID int64) (*service.Team, error) {

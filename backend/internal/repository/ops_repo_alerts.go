@@ -11,13 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-func (r *opsRepository) ListAlertRules(ctx context.Context) ([]*service.OpsAlertRule, error) {
-	if r == nil || r.db == nil {
-		return nil, fmt.Errorf("nil ops repository")
-	}
-
-	q := `
-SELECT
+const opsAlertRuleSelectColumns = `
   id,
   name,
   COALESCE(description, ''),
@@ -33,10 +27,87 @@ SELECT
   filters,
   last_triggered_at,
   created_at,
-  updated_at
-FROM ops_alert_rules
-ORDER BY id DESC`
+  updated_at`
 
+const opsAlertEventSelectColumns = `
+  id,
+  COALESCE(rule_id, 0),
+  COALESCE(severity, ''),
+  COALESCE(status, ''),
+  COALESCE(title, ''),
+  COALESCE(description, ''),
+  metric_value,
+  threshold_value,
+  dimensions,
+  fired_at,
+  resolved_at,
+  email_sent,
+  created_at`
+
+type opsAlertEventRow interface {
+	Scan(dest ...any) error
+}
+
+func scanOpsAlertRule(row opsAlertEventRow) (*service.OpsAlertRule, error) {
+	var rule service.OpsAlertRule
+	var filtersRaw []byte
+	var lastTriggeredAt sql.NullTime
+	if err := row.Scan(
+		&rule.ID,
+		&rule.Name,
+		&rule.Description,
+		&rule.Enabled,
+		&rule.Severity,
+		&rule.MetricType,
+		&rule.Operator,
+		&rule.Threshold,
+		&rule.WindowMinutes,
+		&rule.SustainedMinutes,
+		&rule.CooldownMinutes,
+		&rule.NotifyEmail,
+		&filtersRaw,
+		&lastTriggeredAt,
+		&rule.CreatedAt,
+		&rule.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	if lastTriggeredAt.Valid {
+		v := lastTriggeredAt.Time
+		rule.LastTriggeredAt = &v
+	}
+	if len(filtersRaw) > 0 && string(filtersRaw) != "null" {
+		var decoded map[string]any
+		if err := json.Unmarshal(filtersRaw, &decoded); err == nil {
+			rule.Filters = decoded
+		}
+	}
+	return &rule, nil
+}
+
+func opsAlertRuleWriteArgs(input *service.OpsAlertRule, filtersArg any) []any {
+	return []any{
+		strings.TrimSpace(input.Name),
+		strings.TrimSpace(input.Description),
+		input.Enabled,
+		strings.TrimSpace(input.Severity),
+		strings.TrimSpace(input.MetricType),
+		strings.TrimSpace(input.Operator),
+		input.Threshold,
+		input.WindowMinutes,
+		input.SustainedMinutes,
+		input.CooldownMinutes,
+		input.NotifyEmail,
+		filtersArg,
+	}
+}
+
+func (r *opsRepository) ListAlertRules(ctx context.Context) ([]*service.OpsAlertRule, error) {
+	if r == nil || r.db == nil {
+		return nil, fmt.Errorf("nil ops repository")
+	}
+
+	q := "SELECT" + opsAlertRuleSelectColumns + "\nFROM ops_alert_rules\nORDER BY id DESC"
 	rows, err := r.db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
@@ -45,40 +116,11 @@ ORDER BY id DESC`
 
 	out := []*service.OpsAlertRule{}
 	for rows.Next() {
-		var rule service.OpsAlertRule
-		var filtersRaw []byte
-		var lastTriggeredAt sql.NullTime
-		if err := rows.Scan(
-			&rule.ID,
-			&rule.Name,
-			&rule.Description,
-			&rule.Enabled,
-			&rule.Severity,
-			&rule.MetricType,
-			&rule.Operator,
-			&rule.Threshold,
-			&rule.WindowMinutes,
-			&rule.SustainedMinutes,
-			&rule.CooldownMinutes,
-			&rule.NotifyEmail,
-			&filtersRaw,
-			&lastTriggeredAt,
-			&rule.CreatedAt,
-			&rule.UpdatedAt,
-		); err != nil {
+		rule, err := scanOpsAlertRule(rows)
+		if err != nil {
 			return nil, err
 		}
-		if lastTriggeredAt.Valid {
-			v := lastTriggeredAt.Time
-			rule.LastTriggeredAt = &v
-		}
-		if len(filtersRaw) > 0 && string(filtersRaw) != "null" {
-			var decoded map[string]any
-			if err := json.Unmarshal(filtersRaw, &decoded); err == nil {
-				rule.Filters = decoded
-			}
-		}
-		out = append(out, &rule)
+		out = append(out, rule)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -118,75 +160,9 @@ INSERT INTO ops_alert_rules (
 ) VALUES (
   $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW(),NOW()
 )
-RETURNING
-  id,
-  name,
-  COALESCE(description, ''),
-  enabled,
-  COALESCE(severity, ''),
-  metric_type,
-  operator,
-  threshold,
-  window_minutes,
-  sustained_minutes,
-  cooldown_minutes,
-  COALESCE(notify_email, true),
-  filters,
-  last_triggered_at,
-  created_at,
-  updated_at`
+RETURNING` + opsAlertRuleSelectColumns
 
-	var out service.OpsAlertRule
-	var filtersRaw []byte
-	var lastTriggeredAt sql.NullTime
-
-	if err := r.db.QueryRowContext(
-		ctx,
-		q,
-		strings.TrimSpace(input.Name),
-		strings.TrimSpace(input.Description),
-		input.Enabled,
-		strings.TrimSpace(input.Severity),
-		strings.TrimSpace(input.MetricType),
-		strings.TrimSpace(input.Operator),
-		input.Threshold,
-		input.WindowMinutes,
-		input.SustainedMinutes,
-		input.CooldownMinutes,
-		input.NotifyEmail,
-		filtersArg,
-	).Scan(
-		&out.ID,
-		&out.Name,
-		&out.Description,
-		&out.Enabled,
-		&out.Severity,
-		&out.MetricType,
-		&out.Operator,
-		&out.Threshold,
-		&out.WindowMinutes,
-		&out.SustainedMinutes,
-		&out.CooldownMinutes,
-		&out.NotifyEmail,
-		&filtersRaw,
-		&lastTriggeredAt,
-		&out.CreatedAt,
-		&out.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-	if lastTriggeredAt.Valid {
-		v := lastTriggeredAt.Time
-		out.LastTriggeredAt = &v
-	}
-	if len(filtersRaw) > 0 && string(filtersRaw) != "null" {
-		var decoded map[string]any
-		if err := json.Unmarshal(filtersRaw, &decoded); err == nil {
-			out.Filters = decoded
-		}
-	}
-
-	return &out, nil
+	return scanOpsAlertRule(r.db.QueryRowContext(ctx, q, opsAlertRuleWriteArgs(input, filtersArg)...))
 }
 
 func (r *opsRepository) UpdateAlertRule(ctx context.Context, input *service.OpsAlertRule) (*service.OpsAlertRule, error) {
@@ -222,77 +198,10 @@ SET
   filters = $13,
   updated_at = NOW()
 WHERE id = $1
-RETURNING
-  id,
-  name,
-  COALESCE(description, ''),
-  enabled,
-  COALESCE(severity, ''),
-  metric_type,
-  operator,
-  threshold,
-  window_minutes,
-  sustained_minutes,
-  cooldown_minutes,
-  COALESCE(notify_email, true),
-  filters,
-  last_triggered_at,
-  created_at,
-  updated_at`
+RETURNING` + opsAlertRuleSelectColumns
 
-	var out service.OpsAlertRule
-	var filtersRaw []byte
-	var lastTriggeredAt sql.NullTime
-
-	if err := r.db.QueryRowContext(
-		ctx,
-		q,
-		input.ID,
-		strings.TrimSpace(input.Name),
-		strings.TrimSpace(input.Description),
-		input.Enabled,
-		strings.TrimSpace(input.Severity),
-		strings.TrimSpace(input.MetricType),
-		strings.TrimSpace(input.Operator),
-		input.Threshold,
-		input.WindowMinutes,
-		input.SustainedMinutes,
-		input.CooldownMinutes,
-		input.NotifyEmail,
-		filtersArg,
-	).Scan(
-		&out.ID,
-		&out.Name,
-		&out.Description,
-		&out.Enabled,
-		&out.Severity,
-		&out.MetricType,
-		&out.Operator,
-		&out.Threshold,
-		&out.WindowMinutes,
-		&out.SustainedMinutes,
-		&out.CooldownMinutes,
-		&out.NotifyEmail,
-		&filtersRaw,
-		&lastTriggeredAt,
-		&out.CreatedAt,
-		&out.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-
-	if lastTriggeredAt.Valid {
-		v := lastTriggeredAt.Time
-		out.LastTriggeredAt = &v
-	}
-	if len(filtersRaw) > 0 && string(filtersRaw) != "null" {
-		var decoded map[string]any
-		if err := json.Unmarshal(filtersRaw, &decoded); err == nil {
-			out.Filters = decoded
-		}
-	}
-
-	return &out, nil
+	args := append([]any{input.ID}, opsAlertRuleWriteArgs(input, filtersArg)...)
+	return scanOpsAlertRule(r.db.QueryRowContext(ctx, q, args...))
 }
 
 func (r *opsRepository) DeleteAlertRule(ctx context.Context, id int64) error {
@@ -337,25 +246,7 @@ func (r *opsRepository) ListAlertEvents(ctx context.Context, filter *service.Ops
 	args = append(args, limit)
 	limitArg := "$" + itoa(len(args))
 
-	q := `
-SELECT
-  id,
-  COALESCE(rule_id, 0),
-  COALESCE(severity, ''),
-  COALESCE(status, ''),
-  COALESCE(title, ''),
-  COALESCE(description, ''),
-  metric_value,
-  threshold_value,
-  dimensions,
-  fired_at,
-  resolved_at,
-  email_sent,
-  created_at
-FROM ops_alert_events
-` + where + `
-ORDER BY fired_at DESC, id DESC
-LIMIT ` + limitArg
+	q := "SELECT" + opsAlertEventSelectColumns + "\nFROM ops_alert_events\n" + where + "\nORDER BY fired_at DESC, id DESC\nLIMIT " + limitArg
 
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -365,52 +256,28 @@ LIMIT ` + limitArg
 
 	out := []*service.OpsAlertEvent{}
 	for rows.Next() {
-		var ev service.OpsAlertEvent
-		var metricValue sql.NullFloat64
-		var thresholdValue sql.NullFloat64
-		var dimensionsRaw []byte
-		var resolvedAt sql.NullTime
-		if err := rows.Scan(
-			&ev.ID,
-			&ev.RuleID,
-			&ev.Severity,
-			&ev.Status,
-			&ev.Title,
-			&ev.Description,
-			&metricValue,
-			&thresholdValue,
-			&dimensionsRaw,
-			&ev.FiredAt,
-			&resolvedAt,
-			&ev.EmailSent,
-			&ev.CreatedAt,
-		); err != nil {
+		ev, err := scanOpsAlertEvent(rows)
+		if err != nil {
 			return nil, err
 		}
-		if metricValue.Valid {
-			v := metricValue.Float64
-			ev.MetricValue = &v
-		}
-		if thresholdValue.Valid {
-			v := thresholdValue.Float64
-			ev.ThresholdValue = &v
-		}
-		if resolvedAt.Valid {
-			v := resolvedAt.Time
-			ev.ResolvedAt = &v
-		}
-		if len(dimensionsRaw) > 0 && string(dimensionsRaw) != "null" {
-			var decoded map[string]any
-			if err := json.Unmarshal(dimensionsRaw, &decoded); err == nil {
-				ev.Dimensions = decoded
-			}
-		}
-		out = append(out, &ev)
+		out = append(out, ev)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (r *opsRepository) querySingleAlertEvent(ctx context.Context, suffixSQL string, args ...any) (*service.OpsAlertEvent, error) {
+	q := "SELECT" + opsAlertEventSelectColumns + "\nFROM ops_alert_events\n" + suffixSQL
+	ev, err := scanOpsAlertEvent(r.db.QueryRowContext(ctx, q, args...))
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return ev, nil
 }
 
 func (r *opsRepository) GetAlertEventByID(ctx context.Context, eventID int64) (*service.OpsAlertEvent, error) {
@@ -420,34 +287,7 @@ func (r *opsRepository) GetAlertEventByID(ctx context.Context, eventID int64) (*
 	if eventID <= 0 {
 		return nil, fmt.Errorf("invalid event id")
 	}
-
-	q := `
-SELECT
-  id,
-  COALESCE(rule_id, 0),
-  COALESCE(severity, ''),
-  COALESCE(status, ''),
-  COALESCE(title, ''),
-  COALESCE(description, ''),
-  metric_value,
-  threshold_value,
-  dimensions,
-  fired_at,
-  resolved_at,
-  email_sent,
-  created_at
-FROM ops_alert_events
-WHERE id = $1`
-
-	row := r.db.QueryRowContext(ctx, q, eventID)
-	ev, err := scanOpsAlertEvent(row)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return ev, nil
+	return r.querySingleAlertEvent(ctx, "WHERE id = $1", eventID)
 }
 
 func (r *opsRepository) GetActiveAlertEvent(ctx context.Context, ruleID int64) (*service.OpsAlertEvent, error) {
@@ -457,36 +297,7 @@ func (r *opsRepository) GetActiveAlertEvent(ctx context.Context, ruleID int64) (
 	if ruleID <= 0 {
 		return nil, fmt.Errorf("invalid rule id")
 	}
-
-	q := `
-SELECT
-  id,
-  COALESCE(rule_id, 0),
-  COALESCE(severity, ''),
-  COALESCE(status, ''),
-  COALESCE(title, ''),
-  COALESCE(description, ''),
-  metric_value,
-  threshold_value,
-  dimensions,
-  fired_at,
-  resolved_at,
-  email_sent,
-  created_at
-FROM ops_alert_events
-WHERE rule_id = $1 AND status = $2
-ORDER BY fired_at DESC
-LIMIT 1`
-
-	row := r.db.QueryRowContext(ctx, q, ruleID, service.OpsAlertStatusFiring)
-	ev, err := scanOpsAlertEvent(row)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return ev, nil
+	return r.querySingleAlertEvent(ctx, "WHERE rule_id = $1 AND status = $2\nORDER BY fired_at DESC\nLIMIT 1", ruleID, service.OpsAlertStatusFiring)
 }
 
 func (r *opsRepository) GetLatestAlertEvent(ctx context.Context, ruleID int64) (*service.OpsAlertEvent, error) {
@@ -496,36 +307,7 @@ func (r *opsRepository) GetLatestAlertEvent(ctx context.Context, ruleID int64) (
 	if ruleID <= 0 {
 		return nil, fmt.Errorf("invalid rule id")
 	}
-
-	q := `
-SELECT
-  id,
-  COALESCE(rule_id, 0),
-  COALESCE(severity, ''),
-  COALESCE(status, ''),
-  COALESCE(title, ''),
-  COALESCE(description, ''),
-  metric_value,
-  threshold_value,
-  dimensions,
-  fired_at,
-  resolved_at,
-  email_sent,
-  created_at
-FROM ops_alert_events
-WHERE rule_id = $1
-ORDER BY fired_at DESC
-LIMIT 1`
-
-	row := r.db.QueryRowContext(ctx, q, ruleID)
-	ev, err := scanOpsAlertEvent(row)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return ev, nil
+	return r.querySingleAlertEvent(ctx, "WHERE rule_id = $1\nORDER BY fired_at DESC\nLIMIT 1", ruleID)
 }
 
 func (r *opsRepository) CreateAlertEvent(ctx context.Context, event *service.OpsAlertEvent) (*service.OpsAlertEvent, error) {
@@ -558,20 +340,7 @@ INSERT INTO ops_alert_events (
 ) VALUES (
   $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW()
 )
-RETURNING
-  id,
-  COALESCE(rule_id, 0),
-  COALESCE(severity, ''),
-  COALESCE(status, ''),
-  COALESCE(title, ''),
-  COALESCE(description, ''),
-  metric_value,
-  threshold_value,
-  dimensions,
-  fired_at,
-  resolved_at,
-  email_sent,
-  created_at`
+RETURNING` + opsAlertEventSelectColumns
 
 	row := r.db.QueryRowContext(
 		ctx,
@@ -622,10 +391,6 @@ func (r *opsRepository) UpdateAlertEventEmailSent(ctx context.Context, eventID i
 
 	_, err := r.db.ExecContext(ctx, "UPDATE ops_alert_events SET email_sent = $2 WHERE id = $1", eventID, emailSent)
 	return err
-}
-
-type opsAlertEventRow interface {
-	Scan(dest ...any) error
 }
 
 func (r *opsRepository) CreateAlertSilence(ctx context.Context, input *service.OpsAlertSilence) (*service.OpsAlertSilence, error) {

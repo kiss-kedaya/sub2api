@@ -22,13 +22,59 @@ const (
 	billingInflightFenceKeyPrefix = "billing:inflight_fence:"
 )
 
-func billingInflightKeys(userID int64) (string, string) {
-	return fmt.Sprintf("%s{%d}", billingInflightKeyPrefix, userID),
-		fmt.Sprintf("%s{%d}", billingInflightAmtKeyPrefix, userID)
+type billingInflightScope struct {
+	keyPrefix      string
+	amtKeyPrefix   string
+	fenceKeyPrefix string
+	replyErrLabel  string
 }
 
-func billingInflightFenceKey(userID int64) string {
-	return fmt.Sprintf("%s{%d}", billingInflightFenceKeyPrefix, userID)
+func (s billingInflightScope) keys(entityID int64) (string, string) {
+	return fmt.Sprintf("%s{%d}", s.keyPrefix, entityID),
+		fmt.Sprintf("%s{%d}", s.amtKeyPrefix, entityID)
+}
+
+func (s billingInflightScope) fenceKey(entityID int64) string {
+	return fmt.Sprintf("%s{%d}", s.fenceKeyPrefix, entityID)
+}
+
+var (
+	userBillingInflightScope = billingInflightScope{
+		keyPrefix:      billingInflightKeyPrefix,
+		amtKeyPrefix:   billingInflightAmtKeyPrefix,
+		fenceKeyPrefix: billingInflightFenceKeyPrefix,
+		replyErrLabel:  "inflight reservation",
+	}
+	teamBillingInflightScope = billingInflightScope{
+		keyPrefix:      billingTeamInflightKeyPrefix,
+		amtKeyPrefix:   billingTeamInflightAmtKeyPrefix,
+		fenceKeyPrefix: billingTeamInflightFenceKeyPrefix,
+		replyErrLabel:  "team inflight reservation",
+	}
+)
+
+func billingInflightKeys(userID int64) (string, string) {
+	return userBillingInflightScope.keys(userID)
+}
+
+func clampInflightTTLMs(ttl time.Duration) int64 {
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		return 1
+	}
+	return ttlMs
+}
+
+func parseInflightReserveReply(res []any, label string) (bool, float64, error) {
+	if len(res) < 2 {
+		return false, 0, fmt.Errorf("unexpected %s reply: %v", label, res)
+	}
+	allowed, _ := res[0].(int64)
+	var sum float64
+	if s, ok := res[1].(string); ok {
+		sum, _ = strconv.ParseFloat(s, 64)
+	}
+	return allowed == 1, sum, nil
 }
 
 var (
@@ -193,15 +239,11 @@ var (
 	`)
 )
 
-// ReserveInflightBalance 实现 service.InflightBalanceReservationCache。
-func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
-	zkey, hkey := billingInflightKeys(userID)
-	fkey := billingInflightFenceKey(userID)
+func (c *billingCache) reserveScopedInflightBalance(ctx context.Context, scope billingInflightScope, entityID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
+	zkey, hkey := scope.keys(entityID)
+	fkey := scope.fenceKey(entityID)
 	now := time.Now().UnixMilli()
-	ttlMs := ttl.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1
-	}
+	ttlMs := clampInflightTTLMs(ttl)
 	res, err := reserveInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey, fkey},
 		now,
 		now+ttlMs,
@@ -213,30 +255,17 @@ func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64,
 	if err != nil {
 		return false, 0, err
 	}
-	if len(res) < 2 {
-		return false, 0, fmt.Errorf("unexpected inflight reservation reply: %v", res)
-	}
-	allowed, _ := res[0].(int64)
-	var sum float64
-	if s, ok := res[1].(string); ok {
-		sum, _ = strconv.ParseFloat(s, 64)
-	}
-	return allowed == 1, sum, nil
+	return parseInflightReserveReply(res, scope.replyErrLabel)
 }
 
-// ReleaseInflightBalance 实现 service.InflightBalanceReservationCache。
-func (c *billingCache) ReleaseInflightBalance(ctx context.Context, userID int64, requestID string) error {
-	zkey, hkey := billingInflightKeys(userID)
+func (c *billingCache) releaseScopedInflightBalance(ctx context.Context, scope billingInflightScope, entityID int64, requestID string) error {
+	zkey, hkey := scope.keys(entityID)
 	return releaseInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey}, requestID).Err()
 }
 
-// RenewInflightBalance 实现 service.InflightBalanceReservationRenewer。
-func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error) {
-	zkey, hkey := billingInflightKeys(userID)
-	ttlMs := ttl.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1
-	}
+func (c *billingCache) renewScopedInflightBalance(ctx context.Context, scope billingInflightScope, entityID int64, requestID string, ttl time.Duration) (bool, error) {
+	zkey, hkey := scope.keys(entityID)
+	ttlMs := clampInflightTTLMs(ttl)
 	now := time.Now().UnixMilli()
 	n, err := renewInflightBalanceScript.Run(ctx, c.rdb, []string{zkey, hkey}, requestID, now+ttlMs, ttlMs, now).Int64()
 	if err != nil {
@@ -245,12 +274,11 @@ func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, r
 	return n == 1, nil
 }
 
-// HasActiveInflightBalance 实现 service.InflightBalanceActivityChecker。
-func (c *billingCache) HasActiveInflightBalance(ctx context.Context, userID int64) (bool, error) {
-	if c == nil || c.rdb == nil || userID <= 0 {
+func (c *billingCache) hasActiveScopedInflightBalance(ctx context.Context, scope billingInflightScope, entityID int64) (bool, error) {
+	if c == nil || c.rdb == nil || entityID <= 0 {
 		return false, nil
 	}
-	zkey, hkey := billingInflightKeys(userID)
+	zkey, hkey := scope.keys(entityID)
 	now := time.Now().UnixMilli()
 	n, err := activeInflightBalanceCountScript.Run(ctx, c.rdb, []string{zkey, hkey}, now).Int64()
 	if err != nil {
@@ -259,18 +287,14 @@ func (c *billingCache) HasActiveInflightBalance(ctx context.Context, userID int6
 	return n > 0, nil
 }
 
-// AcquireInflightBalanceFence 实现 service.InflightBalanceFence。
-func (c *billingCache) AcquireInflightBalanceFence(ctx context.Context, userID int64, token string, ttl time.Duration) (bool, error) {
-	if c == nil || c.rdb == nil || userID <= 0 {
+func (c *billingCache) acquireScopedInflightBalanceFence(ctx context.Context, scope billingInflightScope, entityID int64, token string, ttl time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil || entityID <= 0 {
 		return true, nil
 	}
-	zkey, hkey := billingInflightKeys(userID)
-	fkey := billingInflightFenceKey(userID)
+	zkey, hkey := scope.keys(entityID)
+	fkey := scope.fenceKey(entityID)
 	now := time.Now().UnixMilli()
-	ttlMs := ttl.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1
-	}
+	ttlMs := clampInflightTTLMs(ttl)
 	n, err := acquireInflightFenceScript.Run(ctx, c.rdb, []string{zkey, hkey, fkey}, now, token, ttlMs).Int64()
 	if err != nil {
 		return false, err
@@ -278,13 +302,42 @@ func (c *billingCache) AcquireInflightBalanceFence(ctx context.Context, userID i
 	return n == 1, nil
 }
 
-// ReleaseInflightBalanceFence 实现 service.InflightBalanceFence。
-func (c *billingCache) ReleaseInflightBalanceFence(ctx context.Context, userID int64, token string) error {
-	if c == nil || c.rdb == nil || userID <= 0 || token == "" {
+func (c *billingCache) releaseScopedInflightBalanceFence(ctx context.Context, scope billingInflightScope, entityID int64, token string) error {
+	if c == nil || c.rdb == nil || entityID <= 0 || token == "" {
 		return nil
 	}
-	fkey := billingInflightFenceKey(userID)
+	fkey := scope.fenceKey(entityID)
 	return releaseInflightFenceScript.Run(ctx, c.rdb, []string{fkey}, token).Err()
+}
+
+// ReserveInflightBalance 实现 service.InflightBalanceReservationCache。
+func (c *billingCache) ReserveInflightBalance(ctx context.Context, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
+	return c.reserveScopedInflightBalance(ctx, userBillingInflightScope, userID, requestID, amount, balance, ttl)
+}
+
+// ReleaseInflightBalance 实现 service.InflightBalanceReservationCache。
+func (c *billingCache) ReleaseInflightBalance(ctx context.Context, userID int64, requestID string) error {
+	return c.releaseScopedInflightBalance(ctx, userBillingInflightScope, userID, requestID)
+}
+
+// RenewInflightBalance 实现 service.InflightBalanceReservationRenewer。
+func (c *billingCache) RenewInflightBalance(ctx context.Context, userID int64, requestID string, ttl time.Duration) (bool, error) {
+	return c.renewScopedInflightBalance(ctx, userBillingInflightScope, userID, requestID, ttl)
+}
+
+// HasActiveInflightBalance 实现 service.InflightBalanceActivityChecker。
+func (c *billingCache) HasActiveInflightBalance(ctx context.Context, userID int64) (bool, error) {
+	return c.hasActiveScopedInflightBalance(ctx, userBillingInflightScope, userID)
+}
+
+// AcquireInflightBalanceFence 实现 service.InflightBalanceFence。
+func (c *billingCache) AcquireInflightBalanceFence(ctx context.Context, userID int64, token string, ttl time.Duration) (bool, error) {
+	return c.acquireScopedInflightBalanceFence(ctx, userBillingInflightScope, userID, token, ttl)
+}
+
+// ReleaseInflightBalanceFence 实现 service.InflightBalanceFence。
+func (c *billingCache) ReleaseInflightBalanceFence(ctx context.Context, userID int64, token string) error {
+	return c.releaseScopedInflightBalanceFence(ctx, userBillingInflightScope, userID, token)
 }
 
 var (
@@ -303,10 +356,7 @@ func subsiteBonusInflightKeys(subsiteID, userID int64) (string, string) {
 func (c *billingCache) ReserveSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
 	zkey, hkey := subsiteBonusInflightKeys(subsiteID, userID)
 	now := time.Now().UnixMilli()
-	ttlMs := ttl.Milliseconds()
-	if ttlMs <= 0 {
-		ttlMs = 1
-	}
+	ttlMs := clampInflightTTLMs(ttl)
 	res, err := reserveSubsiteBonusHoldScript.Run(ctx, c.rdb, []string{zkey, hkey},
 		now,
 		now+ttlMs,
@@ -318,15 +368,7 @@ func (c *billingCache) ReserveSubsiteBonusHold(ctx context.Context, subsiteID, u
 	if err != nil {
 		return false, 0, err
 	}
-	if len(res) < 2 {
-		return false, 0, fmt.Errorf("unexpected subsite bonus hold reply: %v", res)
-	}
-	allowed, _ := res[0].(int64)
-	var sum float64
-	if s, ok := res[1].(string); ok {
-		sum, _ = strconv.ParseFloat(s, 64)
-	}
-	return allowed == 1, sum, nil
+	return parseInflightReserveReply(res, "subsite bonus hold")
 }
 
 func (c *billingCache) TopUpSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, requestID string, targetAmount, balance float64, ttl time.Duration) (bool, error) {

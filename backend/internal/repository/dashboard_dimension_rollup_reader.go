@@ -1101,6 +1101,119 @@ func rollupDimensionType(source, userScoped string) string {
 	}
 }
 
+func isGlobalOrUserUsageRollupEligible(filters UsageLogFilters) bool {
+	return filters.UserSubsiteID == 0 &&
+		filters.TeamID == nil &&
+		!filters.PersonalOnly &&
+		filters.APIKeyID == 0 &&
+		filters.AccountID == 0 &&
+		filters.GroupID == 0 &&
+		filters.Model == "" &&
+		!unsupportedRollupModelSource(filters.ModelFilterSource) &&
+		filters.RequestType == nil &&
+		filters.Stream == nil &&
+		filters.BillingType == nil &&
+		filters.BillingMode == "" &&
+		filters.UpstreamModelMismatch == nil &&
+		filters.NativeCompactionV2 == nil
+}
+
+func mergeTrendDataPoint(byDate map[string]TrendDataPoint, p TrendDataPoint) {
+	row := byDate[p.Date]
+	row.Date = p.Date
+	row.Requests += p.Requests
+	row.InputTokens += p.InputTokens
+	row.OutputTokens += p.OutputTokens
+	row.CacheCreationTokens += p.CacheCreationTokens
+	row.CacheReadTokens += p.CacheReadTokens
+	row.TotalTokens += p.TotalTokens
+	row.Cost += p.Cost
+	row.ActualCost += p.ActualCost
+	byDate[p.Date] = row
+}
+
+func sortedTrendDataPoints(byDate map[string]TrendDataPoint) []TrendDataPoint {
+	result := make([]TrendDataPoint, 0, len(byDate))
+	for _, p := range byDate {
+		result = append(result, p)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Date < result[j].Date })
+	return result
+}
+
+func mergeModelStatPoint(byModel map[string]ModelStat, m ModelStat) {
+	row := byModel[m.Model]
+	row.Model = m.Model
+	row.Requests += m.Requests
+	row.InputTokens += m.InputTokens
+	row.OutputTokens += m.OutputTokens
+	row.CacheCreationTokens += m.CacheCreationTokens
+	row.CacheReadTokens += m.CacheReadTokens
+	row.TotalTokens += m.TotalTokens
+	row.Cost += m.Cost
+	row.ActualCost += m.ActualCost
+	row.AccountCost += m.AccountCost
+	byModel[m.Model] = row
+}
+
+func sortedModelStatPoints(byModel map[string]ModelStat) []ModelStat {
+	result := make([]ModelStat, 0, len(byModel))
+	for _, m := range byModel {
+		result = append(result, m)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].TotalTokens != result[j].TotalTokens {
+			return result[i].TotalTokens > result[j].TotalTokens
+		}
+		return result[i].Model < result[j].Model
+	})
+	return result
+}
+
+func scanModelStatRollupRows(rows *sql.Rows, omitAccountCost bool, byModel map[string]ModelStat) error {
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var m ModelStat
+		if err := rows.Scan(
+			&m.Model, &m.Requests, &m.InputTokens, &m.OutputTokens,
+			&m.CacheCreationTokens, &m.CacheReadTokens,
+			&m.Cost, &m.ActualCost, &m.AccountCost,
+		); err != nil {
+			return err
+		}
+		m.TotalTokens = m.InputTokens + m.OutputTokens + m.CacheCreationTokens + m.CacheReadTokens
+		if omitAccountCost {
+			m.AccountCost = 0
+		}
+		mergeModelStatPoint(byModel, m)
+	}
+	return rows.Err()
+}
+
+func appendDimensionEndpointStat(acc *UsageStats, dimType string, ep usagestats.EndpointStat) {
+	switch dimType {
+	case "inbound_endpoint", "inbound":
+		acc.Endpoints = append(acc.Endpoints, ep)
+	case "upstream_endpoint", "upstream":
+		acc.UpstreamEndpoints = append(acc.UpstreamEndpoints, ep)
+	case "endpoint_path", "path":
+		acc.EndpointPaths = append(acc.EndpointPaths, ep)
+	}
+}
+
+func finalizeUsageStatsWithEndpoints(acc *UsageStats, totalDuration float64, durationCount int64) {
+	if durationCount > 0 {
+		acc.AverageDurationMs = totalDuration / float64(durationCount)
+	}
+	sortEndpointStatsForRollup(acc.Endpoints)
+	sortEndpointStatsForRollup(acc.UpstreamEndpoints)
+	sortEndpointStatsForRollup(acc.EndpointPaths)
+	acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
+	if acc.TotalAccountCost == nil {
+		acc.TotalAccountCost = ptrFloat64(0)
+	}
+}
+
 func (r *usageLogRepository) GetUsageTrendWithRollups(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, bool, error) {
 	if granularity != "hour" && granularity != "day" {
 		return nil, false, nil
@@ -1111,7 +1224,7 @@ func (r *usageLogRepository) GetUsageTrendWithRollups(ctx context.Context, start
 	if isGroupOnlyUsageRollupEligible(filters) {
 		return r.getGroupUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters)
 	}
-	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil {
+	if !isGlobalOrUserUsageRollupEligible(filters) {
 		return nil, false, nil
 	}
 	var window rollupWindow
@@ -1124,36 +1237,31 @@ func (r *usageLogRepository) GetUsageTrendWithRollups(ctx context.Context, start
 	if !ok {
 		return nil, false, nil
 	}
-	byDate := make(map[string]TrendDataPoint)
-	merge := func(p TrendDataPoint) {
-		row := byDate[p.Date]
-		row.Date = p.Date
-		row.Requests += p.Requests
-		row.InputTokens += p.InputTokens
-		row.OutputTokens += p.OutputTokens
-		row.CacheCreationTokens += p.CacheCreationTokens
-		row.CacheReadTokens += p.CacheReadTokens
-		row.TotalTokens += p.TotalTokens
-		row.Cost += p.Cost
-		row.ActualCost += p.ActualCost
-		byDate[p.Date] = row
-	}
+	var (
+		metrics []dashboardRollupMetric
+		err     error
+	)
 	if filters.UserID > 0 {
-		metrics, err := r.queryRollupMetrics(ctx, window.from, window.cutoff, "user", filters.UserID, "")
-		if err != nil || len(metrics) == 0 {
-			return nil, false, err
-		}
-		for _, m := range metrics {
-			merge(TrendDataPoint{Date: formatRollupDate(m.BucketStart, granularity), Requests: m.Requests, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, CacheCreationTokens: m.CacheCreation, CacheReadTokens: m.CacheRead, TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead, Cost: m.Cost, ActualCost: m.ActualCost})
-		}
+		metrics, err = r.queryRollupMetrics(ctx, window.from, window.cutoff, "user", filters.UserID, "")
 	} else {
-		metrics, err := r.queryGlobalHourlyMetrics(ctx, window.from, window.cutoff)
-		if err != nil || len(metrics) == 0 {
-			return nil, false, err
-		}
-		for _, m := range metrics {
-			merge(TrendDataPoint{Date: formatRollupDate(m.BucketStart, granularity), Requests: m.Requests, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, CacheCreationTokens: m.CacheCreation, CacheReadTokens: m.CacheRead, TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead, Cost: m.Cost, ActualCost: m.ActualCost})
-		}
+		metrics, err = r.queryGlobalHourlyMetrics(ctx, window.from, window.cutoff)
+	}
+	if err != nil || len(metrics) == 0 {
+		return nil, false, err
+	}
+	byDate := make(map[string]TrendDataPoint)
+	for _, m := range metrics {
+		mergeTrendDataPoint(byDate, TrendDataPoint{
+			Date:                formatRollupDate(m.BucketStart, granularity),
+			Requests:            m.Requests,
+			InputTokens:         m.InputTokens,
+			OutputTokens:        m.OutputTokens,
+			CacheCreationTokens: m.CacheCreation,
+			CacheReadTokens:     m.CacheRead,
+			TotalTokens:         m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead,
+			Cost:                m.Cost,
+			ActualCost:          m.ActualCost,
+		})
 	}
 	for _, raw := range window.rawRanges() {
 		part, err := r.getUsageTrendWithFilters(ctx, raw.start, raw.end, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
@@ -1161,15 +1269,10 @@ func (r *usageLogRepository) GetUsageTrendWithRollups(ctx context.Context, start
 			return nil, false, err
 		}
 		for _, p := range part {
-			merge(p)
+			mergeTrendDataPoint(byDate, p)
 		}
 	}
-	result := make([]TrendDataPoint, 0, len(byDate))
-	for _, p := range byDate {
-		result = append(result, p)
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Date < result[j].Date })
-	return result, true, nil
+	return sortedTrendDataPoints(byDate), true, nil
 }
 
 func (r *usageLogRepository) GetModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) ([]ModelStat, bool, error) {
@@ -1182,7 +1285,7 @@ func (r *usageLogRepository) GetModelStatsWithRollups(ctx context.Context, start
 	if isGroupOnlyUsageRollupEligible(filters) {
 		return r.getGroupModelStatsWithRollups(ctx, startTime, endTime, filters, source)
 	}
-	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil {
+	if !isGlobalOrUserUsageRollupEligible(filters) {
 		return nil, false, nil
 	}
 	userScoped := "model"
@@ -1199,26 +1302,12 @@ func (r *usageLogRepository) GetModelStatsWithRollups(ctx context.Context, start
 		return nil, false, err
 	}
 	byModel := make(map[string]ModelStat)
-	merge := func(m ModelStat) {
-		row := byModel[m.Model]
-		row.Model = m.Model
-		row.Requests += m.Requests
-		row.InputTokens += m.InputTokens
-		row.OutputTokens += m.OutputTokens
-		row.CacheCreationTokens += m.CacheCreationTokens
-		row.CacheReadTokens += m.CacheReadTokens
-		row.TotalTokens += m.TotalTokens
-		row.Cost += m.Cost
-		row.ActualCost += m.ActualCost
-		row.AccountCost += m.AccountCost
-		byModel[m.Model] = row
-	}
 	for _, m := range metrics {
 		accountCost := m.AccountCost
 		if filters.OmitAccountCost {
 			accountCost = 0
 		}
-		merge(ModelStat{Model: m.DimensionKey, Requests: m.Requests, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, CacheCreationTokens: m.CacheCreation, CacheReadTokens: m.CacheRead, TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead, Cost: m.Cost, ActualCost: m.ActualCost, AccountCost: accountCost})
+		mergeModelStatPoint(byModel, ModelStat{Model: m.DimensionKey, Requests: m.Requests, InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, CacheCreationTokens: m.CacheCreation, CacheReadTokens: m.CacheRead, TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead, Cost: m.Cost, ActualCost: m.ActualCost, AccountCost: accountCost})
 	}
 	for _, raw := range window.rawRanges() {
 		part, err := r.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, nil, nil, nil, source, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2, filters.OmitAccountCost)
@@ -1226,27 +1315,17 @@ func (r *usageLogRepository) GetModelStatsWithRollups(ctx context.Context, start
 			return nil, false, err
 		}
 		for _, m := range part {
-			merge(m)
+			mergeModelStatPoint(byModel, m)
 		}
 	}
-	result := make([]ModelStat, 0, len(byModel))
-	for _, m := range byModel {
-		result = append(result, m)
-	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].TotalTokens != result[j].TotalTokens {
-			return result[i].TotalTokens > result[j].TotalTokens
-		}
-		return result[i].Model < result[j].Model
-	})
-	return result, true, nil
+	return sortedModelStatPoints(byModel), true, nil
 }
 
 func (r *usageLogRepository) GetGroupStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) ([]usagestats.GroupStat, bool, error) {
 	if isGroupOnlyUsageRollupEligible(filters) {
 		return r.getSingleGroupStatsWithRollups(ctx, startTime, endTime, filters)
 	}
-	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil {
+	if !isGlobalOrUserUsageRollupEligible(filters) {
 		return nil, false, nil
 	}
 	userID := filters.UserID
@@ -1357,7 +1436,7 @@ func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters Us
 	if isGroupOnlyUsageRollupEligible(filters) {
 		return r.getGroupStatsSummaryAndEndpointsWithRollups(ctx, filters)
 	}
-	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil {
+	if !isGlobalOrUserUsageRollupEligible(filters) {
 		return nil, false, nil
 	}
 	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
@@ -1377,26 +1456,22 @@ func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters Us
 	var totalDuration float64
 	var durationCount int64
 	if wantTotals {
+		var (
+			metrics []dashboardRollupMetric
+			err     error
+		)
 		if userID > 0 {
-			metrics, err := r.queryRollupMetrics(ctx, window.from, window.cutoff, "user", userID, "")
-			if err != nil || len(metrics) == 0 {
-				return nil, false, err
-			}
-			for _, m := range metrics {
-				addUsageMetric(stats, m)
-				totalDuration += float64(m.TotalDurationMs)
-				durationCount += m.DurationCount
-			}
+			metrics, err = r.queryRollupMetrics(ctx, window.from, window.cutoff, "user", userID, "")
 		} else {
-			metrics, err := r.queryGlobalHourlyMetrics(ctx, window.from, window.cutoff)
-			if err != nil || len(metrics) == 0 {
-				return nil, false, err
-			}
-			for _, m := range metrics {
-				addUsageMetric(stats, m)
-				totalDuration += float64(m.TotalDurationMs)
-				durationCount += m.DurationCount
-			}
+			metrics, err = r.queryGlobalHourlyMetrics(ctx, window.from, window.cutoff)
+		}
+		if err != nil || len(metrics) == 0 {
+			return nil, false, err
+		}
+		for _, m := range metrics {
+			addUsageMetric(stats, m)
+			totalDuration += float64(m.TotalDurationMs)
+			durationCount += m.DurationCount
 		}
 	}
 	if wantEndpoints {
@@ -1413,22 +1488,14 @@ func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters Us
 			if filters.OmitAccountCost {
 				accountCost = 0
 			}
-			endpoint := usagestats.EndpointStat{
+			appendDimensionEndpointStat(stats, m.EndpointType, usagestats.EndpointStat{
 				Endpoint:    m.DimensionKey,
 				Requests:    m.Requests,
 				TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead,
 				Cost:        m.Cost,
 				ActualCost:  m.ActualCost,
 				AccountCost: accountCost,
-			}
-			switch m.EndpointType {
-			case "inbound":
-				stats.Endpoints = append(stats.Endpoints, endpoint)
-			case "upstream":
-				stats.UpstreamEndpoints = append(stats.UpstreamEndpoints, endpoint)
-			case "path":
-				stats.EndpointPaths = append(stats.EndpointPaths, endpoint)
-			}
+			})
 		}
 		// The rollups hold one row per endpoint and hour. Without a raw edge to merge (an hour-aligned start and a
 		// closed end) nothing else would add the hours of one endpoint up.
@@ -1454,16 +1521,7 @@ func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters Us
 			durationCount += rawCount
 		}
 	}
-	if durationCount > 0 {
-		stats.AverageDurationMs = totalDuration / float64(durationCount)
-	}
-	sortEndpointStatsForRollup(stats.Endpoints)
-	sortEndpointStatsForRollup(stats.UpstreamEndpoints)
-	sortEndpointStatsForRollup(stats.EndpointPaths)
-	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
-	if stats.TotalAccountCost == nil {
-		stats.TotalAccountCost = ptrFloat64(0)
-	}
+	finalizeUsageStatsWithEndpoints(stats, totalDuration, durationCount)
 	return stats, true, nil
 }
 
@@ -1571,11 +1629,9 @@ func (r *usageLogRepository) queryGlobalHourlyMetrics(ctx context.Context, start
 	return result, rows.Err()
 }
 
-func hasNoExtraUsageRollupFilters(filters UsageLogFilters) bool {
+func hasNoCommonExtraUsageRollupFilters(filters UsageLogFilters) bool {
 	return filters.TeamID == nil &&
 		!filters.PersonalOnly &&
-		filters.AccountID == 0 &&
-		filters.GroupID == 0 &&
 		strings.TrimSpace(filters.Model) == "" &&
 		!unsupportedRollupModelSource(filters.ModelFilterSource) &&
 		filters.RequestType == nil &&
@@ -1584,6 +1640,12 @@ func hasNoExtraUsageRollupFilters(filters UsageLogFilters) bool {
 		filters.BillingType == nil &&
 		strings.TrimSpace(filters.BillingMode) == "" &&
 		filters.UpstreamModelMismatch == nil
+}
+
+func hasNoExtraUsageRollupFilters(filters UsageLogFilters) bool {
+	return filters.AccountID == 0 &&
+		filters.GroupID == 0 &&
+		hasNoCommonExtraUsageRollupFilters(filters)
 }
 
 func isAPIKeySummaryRollupEligible(filters UsageLogFilters) bool {
@@ -1607,16 +1669,7 @@ func isAccountOnlyUsageRollupEligible(filters UsageLogFilters) bool {
 		filters.APIKeyID == 0 &&
 		filters.GroupID == 0 &&
 		filters.UserSubsiteID == 0 &&
-		filters.TeamID == nil &&
-		!filters.PersonalOnly &&
-		strings.TrimSpace(filters.Model) == "" &&
-		!unsupportedRollupModelSource(filters.ModelFilterSource) &&
-		filters.RequestType == nil &&
-		filters.Stream == nil &&
-		filters.NativeCompactionV2 == nil &&
-		filters.BillingType == nil &&
-		strings.TrimSpace(filters.BillingMode) == "" &&
-		filters.UpstreamModelMismatch == nil
+		hasNoCommonExtraUsageRollupFilters(filters)
 }
 
 func isAccountSummaryRollupEligible(filters UsageLogFilters) bool {
@@ -1631,16 +1684,7 @@ func isGroupOnlyUsageRollupEligible(filters UsageLogFilters) bool {
 		filters.APIKeyID == 0 &&
 		filters.AccountID == 0 &&
 		filters.UserSubsiteID == 0 &&
-		filters.TeamID == nil &&
-		!filters.PersonalOnly &&
-		strings.TrimSpace(filters.Model) == "" &&
-		!unsupportedRollupModelSource(filters.ModelFilterSource) &&
-		filters.RequestType == nil &&
-		filters.Stream == nil &&
-		filters.NativeCompactionV2 == nil &&
-		filters.BillingType == nil &&
-		strings.TrimSpace(filters.BillingMode) == "" &&
-		filters.UpstreamModelMismatch == nil
+		hasNoCommonExtraUsageRollupFilters(filters)
 }
 
 func isSubsiteSummaryRollupEligible(filters UsageLogFilters) bool {
@@ -1653,7 +1697,91 @@ func isSubsiteSummaryRollupEligible(filters UsageLogFilters) bool {
 		hasNoExtraUsageRollupFilters(filters)
 }
 
-func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
+type rollupEntityKind int
+
+const (
+	rollupEntityAPIKey rollupEntityKind = iota
+	rollupEntityAccount
+	rollupEntityGroup
+)
+
+// entityRollupSpec holds strictly allowlisted Go-constant SQL identifiers for
+// per-dimension rollup readers; never populate from external/user input.
+type entityRollupSpec struct {
+	kind                rollupEntityKind
+	summaryTable        string
+	dimTable            string
+	entityCol           string
+	summaryCoverageCol  string
+	dimCoverageCol      string
+	dimExtCoverageCol   string
+	holeTolerantSummary bool
+	trendTable          string
+	trendExtraWhere     string
+	trendCoverageCol    string
+}
+
+var (
+	apiKeyEntityRollupSpec = entityRollupSpec{
+		kind:                rollupEntityAPIKey,
+		summaryTable:        "usage_api_key_hourly",
+		entityCol:           "api_key_id",
+		summaryCoverageCol:  rollupCoverageColAPIKey,
+		holeTolerantSummary: false,
+	}
+	accountEntityRollupSpec = entityRollupSpec{
+		kind:                rollupEntityAccount,
+		summaryTable:        "usage_account_hourly",
+		dimTable:            "usage_account_hourly_dimensions",
+		entityCol:           "account_id",
+		summaryCoverageCol:  rollupCoverageColAccount,
+		dimCoverageCol:      rollupCoverageColAccountDim,
+		dimExtCoverageCol:   rollupCoverageColAccountDimExt,
+		holeTolerantSummary: true,
+		trendTable:          "usage_account_hourly",
+		trendCoverageCol:    rollupCoverageColAccount,
+	}
+	groupEntityRollupSpec = entityRollupSpec{
+		kind:              rollupEntityGroup,
+		dimTable:          "usage_group_hourly_dimensions",
+		entityCol:         "group_id",
+		dimCoverageCol:    rollupCoverageColGroupDim,
+		dimExtCoverageCol: rollupCoverageColGroupDim,
+		trendTable:        "usage_group_hourly_dimensions",
+		trendExtraWhere:   "\n\t\t\t  AND dimension_type = 'summary'",
+		trendCoverageCol:  rollupCoverageColGroupDim,
+	}
+)
+
+func (r *usageLogRepository) mergeRawSummaryStatsWithDuration(
+	ctx context.Context,
+	acc *UsageStats,
+	totalDurationMs, durationCount int64,
+	window rollupWindow,
+	end time.Time,
+	filters UsageLogFilters,
+) error {
+	for _, raw := range window.rawRangesForEnd(end) {
+		rawFilters := filters
+		rawStart, rawEnd := raw.start, raw.end
+		rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
+		part, partDurMs, partDurCnt, err := r.queryUsageStatsSummaryWithDuration(ctx, rawFilters)
+		if err != nil {
+			return err
+		}
+		mergeUsageStats(acc, part)
+		totalDurationMs += partDurMs
+		durationCount += partDurCnt
+	}
+	acc.TotalCacheTokens = acc.TotalCacheCreationTokens + acc.TotalCacheReadTokens
+	acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
+	if durationCount > 0 {
+		acc.AverageDurationMs = float64(totalDurationMs) / float64(durationCount)
+	}
+	return nil
+}
+
+func (r *usageLogRepository) getEntitySummaryStatsWithRollups(ctx context.Context, spec entityRollupSpec, entityID int64, filters UsageLogFilters) (*UsageStats, bool, error) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil
 	}
@@ -1666,8 +1794,17 @@ func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Contex
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok := snap.getDimensionCoverageWindow(ctx, start, end, rollupCoverageColAPIKey)
-		if !ok {
+		var (
+			window    rollupWindow
+			ok        bool
+			txAborted bool
+		)
+		if spec.holeTolerantSummary {
+			window, ok, txAborted = snap.getDimensionCoverageWindowHoleTolerant(ctx, start, end, spec.summaryCoverageCol)
+		} else {
+			window, ok = snap.getDimensionCoverageWindow(ctx, start, end, spec.summaryCoverageCol)
+		}
+		if !ok || txAborted {
 			return nil
 		}
 
@@ -1687,13 +1824,18 @@ func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Contex
 				%s,
 				COALESCE(SUM(total_duration_ms), 0)::bigint,
 				COALESCE(SUM(duration_count), 0)::bigint
-			FROM usage_api_key_hourly
-			WHERE api_key_id = $1 AND bucket_start >= $2 AND bucket_start < $3
-		`, accountCostExpr)
-		args := []any{filters.APIKeyID, window.from, window.cutoff}
-		if filters.UserID > 0 {
+			FROM %s
+			WHERE %s = $1 AND bucket_start >= $2 AND bucket_start < $3
+		`, accountCostExpr, spec.summaryTable, spec.entityCol)
+		args := []any{entityID, window.from, window.cutoff}
+		if spec.kind == rollupEntityAPIKey && filters.UserID > 0 {
 			query += " AND user_id = $4"
 			args = append(args, filters.UserID)
+		} else if spec.holeTolerantSummary {
+			if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(args)+1); hasExcl {
+				query += excl
+				args = append(args, exclArg)
+			}
 		}
 
 		acc := &UsageStats{}
@@ -1719,23 +1861,8 @@ func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Contex
 		}
 		acc.TotalAccountCost = &accountCost
 
-		for _, raw := range window.rawRangesForEnd(end) {
-			rawFilters := filters
-			rawStart, rawEnd := raw.start, raw.end
-			rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
-			part, partDurMs, partDurCnt, err := snap.queryUsageStatsSummaryWithDuration(ctx, rawFilters)
-			if err != nil {
-				return err
-			}
-			mergeUsageStats(acc, part)
-			totalDurationMs += partDurMs
-			durationCount += partDurCnt
-		}
-
-		acc.TotalCacheTokens = acc.TotalCacheCreationTokens + acc.TotalCacheReadTokens
-		acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
-		if durationCount > 0 {
-			acc.AverageDurationMs = float64(totalDurationMs) / float64(durationCount)
+		if err := snap.mergeRawSummaryStatsWithDuration(ctx, acc, totalDurationMs, durationCount, window, end, filters); err != nil {
+			return err
 		}
 		stats = acc
 		covered = true
@@ -1744,6 +1871,10 @@ func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Contex
 		return nil, false, err
 	}
 	return stats, covered, nil
+}
+
+func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
+	return r.getEntitySummaryStatsWithRollups(ctx, apiKeyEntityRollupSpec, filters.APIKeyID, filters)
 }
 
 // getSubsiteCoverageWindow checks global subsite_computed_at coverage and then
@@ -1881,23 +2012,8 @@ func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Conte
 			return err
 		}
 
-		for _, raw := range window.rawRangesForEnd(end) {
-			rawFilters := filters
-			rawStart, rawEnd := raw.start, raw.end
-			rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
-			part, partDurMs, partDurCnt, err := snap.queryUsageStatsSummaryWithDuration(ctx, rawFilters)
-			if err != nil {
-				return err
-			}
-			mergeUsageStats(acc, part)
-			totalDurationMs += partDurMs
-			durationCount += partDurCnt
-		}
-
-		acc.TotalCacheTokens = acc.TotalCacheCreationTokens + acc.TotalCacheReadTokens
-		acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
-		if durationCount > 0 {
-			acc.AverageDurationMs = float64(totalDurationMs) / float64(durationCount)
+		if err := snap.mergeRawSummaryStatsWithDuration(ctx, acc, totalDurationMs, durationCount, window, end, filters); err != nil {
+			return err
 		}
 		stats = acc
 		covered = true
@@ -2222,97 +2338,17 @@ func (r *usageLogRepository) GetAPIKeyUsageTrendWithRollups(ctx context.Context,
 }
 
 func (r *usageLogRepository) getAccountSummaryStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
-	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
-		return nil, false, nil
-	}
-	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
-	if !end.After(start) {
-		return nil, false, nil
-	}
-	var (
-		stats   *UsageStats
-		covered bool
-	)
-	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, start, end, rollupCoverageColAccount)
-		if !ok || txAborted {
-			return nil
-		}
-		accountCostExpr := "COALESCE(SUM(account_cost), 0)"
-		if filters.OmitAccountCost {
-			accountCostExpr = "0::double precision"
-		}
-		query := fmt.Sprintf(`
-			SELECT
-				COALESCE(SUM(total_requests), 0)::bigint,
-				COALESCE(SUM(input_tokens), 0)::bigint,
-				COALESCE(SUM(output_tokens), 0)::bigint,
-				COALESCE(SUM(cache_creation_tokens), 0)::bigint,
-				COALESCE(SUM(cache_read_tokens), 0)::bigint,
-				COALESCE(SUM(total_cost), 0),
-				COALESCE(SUM(actual_cost), 0),
-				%s,
-				COALESCE(SUM(total_duration_ms), 0)::bigint,
-				COALESCE(SUM(duration_count), 0)::bigint
-			FROM usage_account_hourly
-			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
-		`, accountCostExpr)
-		accArgs := []any{filters.AccountID, window.from, window.cutoff}
-		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(accArgs)+1); hasExcl {
-			query += excl
-			accArgs = append(accArgs, exclArg)
-		}
-		acc := &UsageStats{}
-		var accountCost float64
-		var totalDurationMs, durationCount int64
-		if err := scanSingleRow(
-			ctx, snap.sql, query, accArgs,
-			&acc.TotalRequests,
-			&acc.TotalInputTokens,
-			&acc.TotalOutputTokens,
-			&acc.TotalCacheCreationTokens,
-			&acc.TotalCacheReadTokens,
-			&acc.TotalCost,
-			&acc.TotalActualCost,
-			&accountCost,
-			&totalDurationMs,
-			&durationCount,
-		); err != nil {
-			if isMissingRelationOrColumnError(err) {
-				return nil
-			}
-			return err
-		}
-		acc.TotalAccountCost = &accountCost
-
-		for _, raw := range window.rawRangesForEnd(end) {
-			rawFilters := filters
-			rawStart, rawEnd := raw.start, raw.end
-			rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
-			part, partDurMs, partDurCnt, err := snap.queryUsageStatsSummaryWithDuration(ctx, rawFilters)
-			if err != nil {
-				return err
-			}
-			mergeUsageStats(acc, part)
-			totalDurationMs += partDurMs
-			durationCount += partDurCnt
-		}
-
-		acc.TotalCacheTokens = acc.TotalCacheCreationTokens + acc.TotalCacheReadTokens
-		acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
-		if durationCount > 0 {
-			acc.AverageDurationMs = float64(totalDurationMs) / float64(durationCount)
-		}
-		stats = acc
-		covered = true
-		return nil
-	}); err != nil {
-		return nil, false, err
-	}
-	return stats, covered, nil
+	return r.getEntitySummaryStatsWithRollups(ctx, accountEntityRollupSpec, filters.AccountID, filters)
 }
 
-func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, bool, error) {
+func (r *usageLogRepository) getEntityUsageTrendWithRollups(
+	ctx context.Context,
+	spec entityRollupSpec,
+	entityID int64,
+	startTime, endTime time.Time,
+	granularity string,
+	filters UsageLogFilters,
+) ([]TrendDataPoint, bool, error) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
 		return nil, false, nil
 	}
@@ -2321,16 +2357,17 @@ func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColAccount)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, spec.trendCoverageCol)
 		if !ok || txAborted {
 			return nil
 		}
-		trendQuery := `
+		trendQuery := fmt.Sprintf(`
 			SELECT bucket_start, total_requests, input_tokens, output_tokens,
 			       cache_creation_tokens, cache_read_tokens, total_cost, actual_cost
-			FROM usage_account_hourly
-			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3`
-		trendArgs := []any{filters.AccountID, window.from, window.cutoff}
+			FROM %s
+			WHERE %s = $1
+			  AND bucket_start >= $2 AND bucket_start < $3%s`, spec.trendTable, spec.entityCol, spec.trendExtraWhere)
+		trendArgs := []any{entityID, window.from, window.cutoff}
 		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(trendArgs)+1); hasExcl {
 			trendQuery += excl
 			trendArgs = append(trendArgs, exclArg)
@@ -2346,19 +2383,6 @@ func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context
 		defer func() { _ = rows.Close() }()
 
 		byDate := make(map[string]TrendDataPoint)
-		merge := func(p TrendDataPoint) {
-			row := byDate[p.Date]
-			row.Date = p.Date
-			row.Requests += p.Requests
-			row.InputTokens += p.InputTokens
-			row.OutputTokens += p.OutputTokens
-			row.CacheCreationTokens += p.CacheCreationTokens
-			row.CacheReadTokens += p.CacheReadTokens
-			row.TotalTokens += p.TotalTokens
-			row.Cost += p.Cost
-			row.ActualCost += p.ActualCost
-			byDate[p.Date] = row
-		}
 		for rows.Next() {
 			var bucketStart time.Time
 			var reqs, inTok, outTok, ccTok, crTok int64
@@ -2366,7 +2390,7 @@ func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context
 			if err := rows.Scan(&bucketStart, &reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actualCost); err != nil {
 				return err
 			}
-			merge(TrendDataPoint{
+			mergeTrendDataPoint(byDate, TrendDataPoint{
 				Date:                formatRollupDate(bucketStart, granularity),
 				Requests:            reqs,
 				InputTokens:         inTok,
@@ -2388,22 +2412,21 @@ func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context
 				return err
 			}
 			for _, p := range part {
-				merge(p)
+				mergeTrendDataPoint(byDate, p)
 			}
 		}
 
-		out := make([]TrendDataPoint, 0, len(byDate))
-		for _, p := range byDate {
-			out = append(out, p)
-		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
-		result = out
+		result = sortedTrendDataPoints(byDate)
 		covered = true
 		return nil
 	}); err != nil {
 		return nil, false, err
 	}
 	return result, covered, nil
+}
+
+func (r *usageLogRepository) getAccountUsageTrendWithRollups(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, bool, error) {
+	return r.getEntityUsageTrendWithRollups(ctx, accountEntityRollupSpec, filters.AccountID, startTime, endTime, granularity, filters)
 }
 
 func (r *usageLogRepository) getAPIKeyModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) ([]ModelStat, bool, error) {
@@ -2421,101 +2444,46 @@ func (r *usageLogRepository) getAPIKeyModelStatsWithRollups(ctx context.Context,
 		}
 
 		byModel := make(map[string]ModelStat)
-		merge := func(m ModelStat) {
-			row := byModel[m.Model]
-			row.Model = m.Model
-			row.Requests += m.Requests
-			row.InputTokens += m.InputTokens
-			row.OutputTokens += m.OutputTokens
-			row.CacheCreationTokens += m.CacheCreationTokens
-			row.CacheReadTokens += m.CacheReadTokens
-			row.TotalTokens += m.TotalTokens
-			row.Cost += m.Cost
-			row.ActualCost += m.ActualCost
-			row.AccountCost += m.AccountCost
-			byModel[m.Model] = row
-		}
-		scanRows := func(rows *sql.Rows) error {
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var m ModelStat
-				if err := rows.Scan(
-					&m.Model, &m.Requests, &m.InputTokens, &m.OutputTokens,
-					&m.CacheCreationTokens, &m.CacheReadTokens,
-					&m.Cost, &m.ActualCost, &m.AccountCost,
-				); err != nil {
-					return err
-				}
-				m.TotalTokens = m.InputTokens + m.OutputTokens + m.CacheCreationTokens + m.CacheReadTokens
-				if filters.OmitAccountCost {
-					m.AccountCost = 0
-				}
-				merge(m)
+		queryBucket := func(table, rangePred string, startArg, endArg any) (bool, error) {
+			q := fmt.Sprintf(`
+				SELECT
+					model,
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(account_cost), 0)
+				FROM %s
+				WHERE api_key_id = $1 AND %s`, table, rangePred)
+			args := []any{filters.APIKeyID, startArg, endArg}
+			if filters.UserID > 0 {
+				q += " AND user_id = $4"
+				args = append(args, filters.UserID)
 			}
-			return rows.Err()
+			q += " GROUP BY model"
+			rows, err := snap.sql.QueryContext(ctx, q, args...)
+			if err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return false, nil
+				}
+				return false, err
+			}
+			return true, scanModelStatRollupRows(rows, filters.OmitAccountCost, byModel)
 		}
 
 		split := window.coveredDailyHourlySplit()
 		for _, dr := range split.dailyRanges {
-			dailyQuery := `
-				SELECT
-					model,
-					COALESCE(SUM(total_requests), 0)::bigint,
-					COALESCE(SUM(input_tokens), 0)::bigint,
-					COALESCE(SUM(output_tokens), 0)::bigint,
-					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
-					COALESCE(SUM(cache_read_tokens), 0)::bigint,
-					COALESCE(SUM(total_cost), 0),
-					COALESCE(SUM(actual_cost), 0),
-					COALESCE(SUM(account_cost), 0)
-				FROM usage_api_key_model_daily
-				WHERE api_key_id = $1 AND bucket_date >= $2::date AND bucket_date < $3::date`
-			dailyArgs := []any{filters.APIKeyID, dr.startDate, dr.endDate}
-			if filters.UserID > 0 {
-				dailyQuery += " AND user_id = $4"
-				dailyArgs = append(dailyArgs, filters.UserID)
-			}
-			dailyQuery += " GROUP BY model"
-			rows, err := snap.sql.QueryContext(ctx, dailyQuery, dailyArgs...)
-			if err != nil {
-				if isMissingRelationOrColumnError(err) {
-					return nil
-				}
-				return err
-			}
-			if err := scanRows(rows); err != nil {
+			ok, err := queryBucket("usage_api_key_model_daily", "bucket_date >= $2::date AND bucket_date < $3::date", dr.startDate, dr.endDate)
+			if err != nil || !ok {
 				return err
 			}
 		}
-
 		for _, hr := range split.hourlyRanges {
-			hourlyQuery := `
-				SELECT
-					model,
-					COALESCE(SUM(total_requests), 0)::bigint,
-					COALESCE(SUM(input_tokens), 0)::bigint,
-					COALESCE(SUM(output_tokens), 0)::bigint,
-					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
-					COALESCE(SUM(cache_read_tokens), 0)::bigint,
-					COALESCE(SUM(total_cost), 0),
-					COALESCE(SUM(actual_cost), 0),
-					COALESCE(SUM(account_cost), 0)
-				FROM usage_api_key_model_hourly
-				WHERE api_key_id = $1 AND bucket_start >= $2 AND bucket_start < $3`
-			hourlyArgs := []any{filters.APIKeyID, hr.start, hr.end}
-			if filters.UserID > 0 {
-				hourlyQuery += " AND user_id = $4"
-				hourlyArgs = append(hourlyArgs, filters.UserID)
-			}
-			hourlyQuery += " GROUP BY model"
-			rows, err := snap.sql.QueryContext(ctx, hourlyQuery, hourlyArgs...)
-			if err != nil {
-				if isMissingRelationOrColumnError(err) {
-					return nil
-				}
-				return err
-			}
-			if err := scanRows(rows); err != nil {
+			ok, err := queryBucket("usage_api_key_model_hourly", "bucket_start >= $2 AND bucket_start < $3", hr.start, hr.end)
+			if err != nil || !ok {
 				return err
 			}
 		}
@@ -2526,21 +2494,11 @@ func (r *usageLogRepository) getAPIKeyModelStatsWithRollups(ctx context.Context,
 				return err
 			}
 			for _, m := range part {
-				merge(m)
+				mergeModelStatPoint(byModel, m)
 			}
 		}
 
-		out := make([]ModelStat, 0, len(byModel))
-		for _, m := range byModel {
-			out = append(out, m)
-		}
-		sort.Slice(out, func(i, j int) bool {
-			if out[i].TotalTokens != out[j].TotalTokens {
-				return out[i].TotalTokens > out[j].TotalTokens
-			}
-			return out[i].Model < out[j].Model
-		})
-		result = out
+		result = sortedModelStatPoints(byModel)
 		covered = true
 		return nil
 	}); err != nil {
@@ -2549,14 +2507,21 @@ func (r *usageLogRepository) getAPIKeyModelStatsWithRollups(ctx context.Context,
 	return result, covered, nil
 }
 
-func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) ([]ModelStat, bool, error) {
+func (r *usageLogRepository) getEntityModelStatsWithRollups(
+	ctx context.Context,
+	spec entityRollupSpec,
+	entityID int64,
+	startTime, endTime time.Time,
+	filters UsageLogFilters,
+	source string,
+) ([]ModelStat, bool, error) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
 		return nil, false, nil
 	}
 	dimType := groupDimTypeForModelSource(source)
-	coverageCol := rollupCoverageColAccountDim
+	coverageCol := spec.dimCoverageCol
 	if dimType != "model" {
-		coverageCol = rollupCoverageColAccountDimExt
+		coverageCol = spec.dimExtCoverageCol
 	}
 	var (
 		result  []ModelStat
@@ -2567,7 +2532,7 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 		if !ok || txAborted {
 			return nil
 		}
-		query := `
+		query := fmt.Sprintf(`
 			SELECT
 				dimension_key,
 				COALESCE(SUM(total_requests), 0)::bigint,
@@ -2578,11 +2543,11 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 				COALESCE(SUM(total_cost), 0),
 				COALESCE(SUM(actual_cost), 0),
 				COALESCE(SUM(account_cost), 0)
-			FROM usage_account_hourly_dimensions
-			WHERE account_id = $1
+			FROM %s
+			WHERE %s = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = $4`
-		args := []any{filters.AccountID, window.from, window.cutoff, dimType}
+			  AND dimension_type = $4`, spec.dimTable, spec.entityCol)
+		args := []any{entityID, window.from, window.cutoff, dimType}
 		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(args)+1); hasExcl {
 			query += excl
 			args = append(args, exclArg)
@@ -2595,63 +2560,30 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 			}
 			return err
 		}
-		defer func() { _ = rows.Close() }()
 
 		byModel := make(map[string]ModelStat)
-		merge := func(m ModelStat) {
-			row := byModel[m.Model]
-			row.Model = m.Model
-			row.Requests += m.Requests
-			row.InputTokens += m.InputTokens
-			row.OutputTokens += m.OutputTokens
-			row.CacheCreationTokens += m.CacheCreationTokens
-			row.CacheReadTokens += m.CacheReadTokens
-			row.TotalTokens += m.TotalTokens
-			row.Cost += m.Cost
-			row.ActualCost += m.ActualCost
-			row.AccountCost += m.AccountCost
-			byModel[m.Model] = row
-		}
-		for rows.Next() {
-			var m ModelStat
-			if err := rows.Scan(
-				&m.Model, &m.Requests, &m.InputTokens, &m.OutputTokens,
-				&m.CacheCreationTokens, &m.CacheReadTokens,
-				&m.Cost, &m.ActualCost, &m.AccountCost,
-			); err != nil {
-				return err
-			}
-			m.TotalTokens = m.InputTokens + m.OutputTokens + m.CacheCreationTokens + m.CacheReadTokens
-			if filters.OmitAccountCost {
-				m.AccountCost = 0
-			}
-			merge(m)
-		}
-		if err := rows.Err(); err != nil {
+		if err := scanModelStatRollupRows(rows, filters.OmitAccountCost, byModel); err != nil {
 			return err
 		}
 
+		var rawAccountID, rawGroupID int64
+		switch spec.kind {
+		case rollupEntityAccount:
+			rawAccountID = entityID
+		case rollupEntityGroup:
+			rawGroupID = entityID
+		}
 		for _, raw := range window.rawRangesForEnd(endTime) {
-			part, err := snap.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, 0, 0, filters.AccountID, 0, "", nil, nil, nil, source, "", nil, nil, filters.OmitAccountCost)
+			part, err := snap.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, 0, 0, rawAccountID, rawGroupID, "", nil, nil, nil, source, "", nil, nil, filters.OmitAccountCost)
 			if err != nil {
 				return err
 			}
 			for _, m := range part {
-				merge(m)
+				mergeModelStatPoint(byModel, m)
 			}
 		}
 
-		out := make([]ModelStat, 0, len(byModel))
-		for _, m := range byModel {
-			out = append(out, m)
-		}
-		sort.Slice(out, func(i, j int) bool {
-			if out[i].TotalTokens != out[j].TotalTokens {
-				return out[i].TotalTokens > out[j].TotalTokens
-			}
-			return out[i].Model < out[j].Model
-		})
-		result = out
+		result = sortedModelStatPoints(byModel)
 		covered = true
 		return nil
 	}); err != nil {
@@ -2660,20 +2592,70 @@ func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context
 	return result, covered, nil
 }
 
-func (r *usageLogRepository) queryRawDurationSummaryByAccount(ctx context.Context, start, end time.Time, accountID int64) (float64, int64, error) {
+func (r *usageLogRepository) getAccountModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) ([]ModelStat, bool, error) {
+	return r.getEntityModelStatsWithRollups(ctx, accountEntityRollupSpec, filters.AccountID, startTime, endTime, filters, source)
+}
+
+func (r *usageLogRepository) queryRawDurationSummaryByEntityCol(ctx context.Context, entityCol string, entityID int64, start, end time.Time) (float64, int64, error) {
 	var total float64
 	var count int64
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		"SELECT COALESCE(SUM(duration_ms), 0), COUNT(duration_ms) FROM usage_logs WHERE account_id = $1 AND created_at >= $2 AND created_at < $3",
-		[]any{accountID, start, end},
-		&total,
-		&count,
-	); err != nil {
+	query := fmt.Sprintf("SELECT COALESCE(SUM(duration_ms), 0), COUNT(duration_ms) FROM usage_logs WHERE %s = $1 AND created_at >= $2 AND created_at < $3", entityCol)
+	if err := scanSingleRow(ctx, r.sql, query, []any{entityID, start, end}, &total, &count); err != nil {
 		return 0, 0, err
 	}
 	return total, count, nil
+}
+
+func (r *usageLogRepository) queryRawDurationSummaryByAccount(ctx context.Context, start, end time.Time, accountID int64) (float64, int64, error) {
+	return r.queryRawDurationSummaryByEntityCol(ctx, "account_id", accountID, start, end)
+}
+
+func (r *usageLogRepository) mergeRawStatsAndEndpoints(
+	ctx context.Context,
+	acc *UsageStats,
+	totalDuration float64,
+	durationCount int64,
+	window rollupWindow,
+	end time.Time,
+	filters UsageLogFilters,
+	wantTotals bool,
+	clearEndpointAccountCost bool,
+	queryDuration func(ctx context.Context, start, end time.Time) (float64, int64, error),
+) error {
+	for _, raw := range window.rawRangesForEnd(end) {
+		rawFilters := filters
+		rawStart, rawEnd := raw.start, raw.end
+		rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
+		part, err := r.getStatsWithFiltersRaw(ctx, rawFilters)
+		if err != nil {
+			return err
+		}
+		if filters.OmitAccountCost && part != nil {
+			part.TotalAccountCost = ptrFloat64(0)
+			if clearEndpointAccountCost {
+				for i := range part.Endpoints {
+					part.Endpoints[i].AccountCost = 0
+				}
+				for i := range part.UpstreamEndpoints {
+					part.UpstreamEndpoints[i].AccountCost = 0
+				}
+				for i := range part.EndpointPaths {
+					part.EndpointPaths[i].AccountCost = 0
+				}
+			}
+		}
+		mergeUsageStats(acc, part)
+		if wantTotals {
+			rawDur, rawCnt, err := queryDuration(ctx, rawStart, rawEnd)
+			if err != nil {
+				return err
+			}
+			totalDuration += rawDur
+			durationCount += rawCnt
+		}
+	}
+	finalizeUsageStatsWithEndpoints(acc, totalDuration, durationCount)
+	return nil
 }
 
 func (r *usageLogRepository) getAccountStatsSummaryAndEndpointsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
@@ -2811,22 +2793,14 @@ func (r *usageLogRepository) getAccountStatsSummaryAndEndpointsWithRollups(ctx c
 			if filters.OmitAccountCost {
 				accountCos = 0
 			}
-			ep := usagestats.EndpointStat{
+			appendDimensionEndpointStat(acc, dimType, usagestats.EndpointStat{
 				Endpoint:    dimKey,
 				Requests:    reqs,
 				TotalTokens: totalTok,
 				Cost:        cost,
 				ActualCost:  actualCost,
 				AccountCost: accountCos,
-			}
-			switch dimType {
-			case "inbound_endpoint":
-				acc.Endpoints = append(acc.Endpoints, ep)
-			case "upstream_endpoint":
-				acc.UpstreamEndpoints = append(acc.UpstreamEndpoints, ep)
-			case "endpoint_path":
-				acc.EndpointPaths = append(acc.EndpointPaths, ep)
-			}
+			})
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -2835,45 +2809,13 @@ func (r *usageLogRepository) getAccountStatsSummaryAndEndpointsWithRollups(ctx c
 		acc.UpstreamEndpoints = consolidateEndpointStats(acc.UpstreamEndpoints)
 		acc.EndpointPaths = consolidateEndpointStats(acc.EndpointPaths)
 
-		for _, raw := range window.rawRangesForEnd(end) {
-			rawFilters := filters
-			rawStart, rawEnd := raw.start, raw.end
-			rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
-			part, err := snap.getStatsWithFiltersRaw(ctx, rawFilters)
-			if err != nil {
-				return err
-			}
-			if filters.OmitAccountCost && part != nil {
-				part.TotalAccountCost = ptrFloat64(0)
-				for i := range part.Endpoints {
-					part.Endpoints[i].AccountCost = 0
-				}
-				for i := range part.UpstreamEndpoints {
-					part.UpstreamEndpoints[i].AccountCost = 0
-				}
-				for i := range part.EndpointPaths {
-					part.EndpointPaths[i].AccountCost = 0
-				}
-			}
-			mergeUsageStats(acc, part)
-			if wantTotals {
-				rawDur, rawCnt, err := snap.queryRawDurationSummaryByAccount(ctx, rawStart, rawEnd, filters.AccountID)
-				if err != nil {
-					return err
-				}
-				totalDuration += rawDur
-				durationCount += rawCnt
-			}
-		}
-		if durationCount > 0 {
-			acc.AverageDurationMs = totalDuration / float64(durationCount)
-		}
-		sortEndpointStatsForRollup(acc.Endpoints)
-		sortEndpointStatsForRollup(acc.UpstreamEndpoints)
-		sortEndpointStatsForRollup(acc.EndpointPaths)
-		acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
-		if acc.TotalAccountCost == nil {
-			acc.TotalAccountCost = ptrFloat64(0)
+		if err := snap.mergeRawStatsAndEndpoints(
+			ctx, acc, totalDuration, durationCount, window, end, filters, wantTotals, true,
+			func(ctx context.Context, s, e time.Time) (float64, int64, error) {
+				return snap.queryRawDurationSummaryByAccount(ctx, s, e, filters.AccountID)
+			},
+		); err != nil {
+			return err
 		}
 		stats = acc
 		covered = true
@@ -2884,8 +2826,14 @@ func (r *usageLogRepository) getAccountStatsSummaryAndEndpointsWithRollups(ctx c
 	return stats, covered, nil
 }
 
-func (r *usageLogRepository) getAccountEndpointStatsWithRollups(ctx context.Context, startTime, endTime time.Time, accountID int64, endpointColumn string) ([]EndpointStat, bool, error) {
-	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) || accountID <= 0 {
+func (r *usageLogRepository) getEntityEndpointStatsWithRollups(
+	ctx context.Context,
+	spec entityRollupSpec,
+	entityID int64,
+	startTime, endTime time.Time,
+	endpointColumn string,
+) ([]EndpointStat, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) || entityID <= 0 {
 		return nil, false, nil
 	}
 	if endpointColumn != "inbound_endpoint" && endpointColumn != "upstream_endpoint" {
@@ -2896,11 +2844,11 @@ func (r *usageLogRepository) getAccountEndpointStatsWithRollups(ctx context.Cont
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColAccountDim)
+		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, spec.dimCoverageCol)
 		if !ok || txAborted {
 			return nil
 		}
-		query := `
+		query := fmt.Sprintf(`
 			SELECT
 				dimension_key,
 				COALESCE(SUM(total_requests), 0)::bigint,
@@ -2908,11 +2856,11 @@ func (r *usageLogRepository) getAccountEndpointStatsWithRollups(ctx context.Cont
 				COALESCE(SUM(total_cost), 0),
 				COALESCE(SUM(actual_cost), 0),
 				COALESCE(SUM(account_cost), 0)
-			FROM usage_account_hourly_dimensions
-			WHERE account_id = $1
+			FROM %s
+			WHERE %s = $1
 			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = $4`
-		args := []any{accountID, window.from, window.cutoff, endpointColumn}
+			  AND dimension_type = $4`, spec.dimTable, spec.entityCol)
+		args := []any{entityID, window.from, window.cutoff, endpointColumn}
 		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(args)+1); hasExcl {
 			query += excl
 			args = append(args, exclArg)
@@ -2938,8 +2886,15 @@ func (r *usageLogRepository) getAccountEndpointStatsWithRollups(ctx context.Cont
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		var rawAccountID, rawGroupID int64
+		switch spec.kind {
+		case rollupEntityAccount:
+			rawAccountID = entityID
+		case rollupEntityGroup:
+			rawGroupID = entityID
+		}
 		for _, raw := range window.rawRangesForEnd(endTime) {
-			part, err := snap.getEndpointStatsByColumnWithFilters(ctx, endpointColumn, raw.start, raw.end, 0, 0, accountID, 0, "", "", nil, nil, nil, "")
+			part, err := snap.getEndpointStatsByColumnWithFilters(ctx, endpointColumn, raw.start, raw.end, 0, 0, rawAccountID, rawGroupID, "", "", nil, nil, nil, "")
 			if err != nil {
 				return err
 			}
@@ -2959,6 +2914,10 @@ func (r *usageLogRepository) getAccountEndpointStatsWithRollups(ctx context.Cont
 	return result, covered, nil
 }
 
+func (r *usageLogRepository) getAccountEndpointStatsWithRollups(ctx context.Context, startTime, endTime time.Time, accountID int64, endpointColumn string) ([]EndpointStat, bool, error) {
+	return r.getEntityEndpointStatsWithRollups(ctx, accountEntityRollupSpec, accountID, startTime, endTime, endpointColumn)
+}
+
 func groupDimTypeForModelSource(source string) string {
 	switch usagestats.NormalizeModelSource(source) {
 	case usagestats.ModelSourceUpstream:
@@ -2971,19 +2930,7 @@ func groupDimTypeForModelSource(source string) string {
 }
 
 func (r *usageLogRepository) queryRawDurationSummaryByGroup(ctx context.Context, start, end time.Time, groupID int64) (float64, int64, error) {
-	var total float64
-	var count int64
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		"SELECT COALESCE(SUM(duration_ms), 0), COUNT(duration_ms) FROM usage_logs WHERE group_id = $1 AND created_at >= $2 AND created_at < $3",
-		[]any{groupID, start, end},
-		&total,
-		&count,
-	); err != nil {
-		return 0, 0, err
-	}
-	return total, count, nil
+	return r.queryRawDurationSummaryByEntityCol(ctx, "group_id", groupID, start, end)
 }
 
 func (r *usageLogRepository) getGroupStatsSummaryAndEndpointsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
@@ -3084,22 +3031,14 @@ func (r *usageLogRepository) getGroupStatsSummaryAndEndpointsWithRollups(ctx con
 				durationCount += durCnt
 				continue
 			}
-			ep := usagestats.EndpointStat{
+			appendDimensionEndpointStat(acc, dimType, usagestats.EndpointStat{
 				Endpoint:    dimKey,
 				Requests:    reqs,
 				TotalTokens: inTok + outTok + ccTok + crTok,
 				Cost:        cost,
 				ActualCost:  actualCost,
 				AccountCost: accountCost,
-			}
-			switch dimType {
-			case "inbound_endpoint":
-				acc.Endpoints = append(acc.Endpoints, ep)
-			case "upstream_endpoint":
-				acc.UpstreamEndpoints = append(acc.UpstreamEndpoints, ep)
-			case "endpoint_path":
-				acc.EndpointPaths = append(acc.EndpointPaths, ep)
-			}
+			})
 		}
 		if err := rows.Err(); err != nil {
 			return err
@@ -3110,36 +3049,13 @@ func (r *usageLogRepository) getGroupStatsSummaryAndEndpointsWithRollups(ctx con
 			acc.EndpointPaths = consolidateEndpointStats(acc.EndpointPaths)
 		}
 
-		for _, raw := range window.rawRangesForEnd(end) {
-			rawFilters := filters
-			rawStart, rawEnd := raw.start, raw.end
-			rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
-			part, err := snap.getStatsWithFiltersRaw(ctx, rawFilters)
-			if err != nil {
-				return err
-			}
-			if filters.OmitAccountCost && part != nil {
-				part.TotalAccountCost = ptrFloat64(0)
-			}
-			mergeUsageStats(acc, part)
-			if wantTotals {
-				rawDur, rawCnt, err := snap.queryRawDurationSummaryByGroup(ctx, rawStart, rawEnd, filters.GroupID)
-				if err != nil {
-					return err
-				}
-				totalDuration += rawDur
-				durationCount += rawCnt
-			}
-		}
-		if durationCount > 0 {
-			acc.AverageDurationMs = totalDuration / float64(durationCount)
-		}
-		sortEndpointStatsForRollup(acc.Endpoints)
-		sortEndpointStatsForRollup(acc.UpstreamEndpoints)
-		sortEndpointStatsForRollup(acc.EndpointPaths)
-		acc.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheTokens
-		if acc.TotalAccountCost == nil {
-			acc.TotalAccountCost = ptrFloat64(0)
+		if err := snap.mergeRawStatsAndEndpoints(
+			ctx, acc, totalDuration, durationCount, window, end, filters, wantTotals, false,
+			func(ctx context.Context, s, e time.Time) (float64, int64, error) {
+				return snap.queryRawDurationSummaryByGroup(ctx, s, e, filters.GroupID)
+			},
+		); err != nil {
+			return err
 		}
 		stats = acc
 		covered = true
@@ -3151,206 +3067,11 @@ func (r *usageLogRepository) getGroupStatsSummaryAndEndpointsWithRollups(ctx con
 }
 
 func (r *usageLogRepository) getGroupUsageTrendWithRollups(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, bool, error) {
-	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
-		return nil, false, nil
-	}
-	var (
-		result  []TrendDataPoint
-		covered bool
-	)
-	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColGroupDim)
-		if !ok || txAborted {
-			return nil
-		}
-		grpTrendQuery := `
-			SELECT bucket_start, total_requests, input_tokens, output_tokens,
-			       cache_creation_tokens, cache_read_tokens, total_cost, actual_cost
-			FROM usage_group_hourly_dimensions
-			WHERE group_id = $1
-			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = 'summary'`
-		grpTrendArgs := []any{filters.GroupID, window.from, window.cutoff}
-		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(grpTrendArgs)+1); hasExcl {
-			grpTrendQuery += excl
-			grpTrendArgs = append(grpTrendArgs, exclArg)
-		}
-		grpTrendQuery += "\n\t\t\tORDER BY bucket_start ASC"
-		rows, err := snap.sql.QueryContext(ctx, grpTrendQuery, grpTrendArgs...)
-		if err != nil {
-			if isMissingRelationOrColumnError(err) {
-				return nil
-			}
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-
-		byDate := make(map[string]TrendDataPoint)
-		merge := func(p TrendDataPoint) {
-			row := byDate[p.Date]
-			row.Date = p.Date
-			row.Requests += p.Requests
-			row.InputTokens += p.InputTokens
-			row.OutputTokens += p.OutputTokens
-			row.CacheCreationTokens += p.CacheCreationTokens
-			row.CacheReadTokens += p.CacheReadTokens
-			row.TotalTokens += p.TotalTokens
-			row.Cost += p.Cost
-			row.ActualCost += p.ActualCost
-			byDate[p.Date] = row
-		}
-		for rows.Next() {
-			var bucketStart time.Time
-			var reqs, inTok, outTok, ccTok, crTok int64
-			var cost, actualCost float64
-			if err := rows.Scan(&bucketStart, &reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actualCost); err != nil {
-				return err
-			}
-			merge(TrendDataPoint{
-				Date:                formatRollupDate(bucketStart, granularity),
-				Requests:            reqs,
-				InputTokens:         inTok,
-				OutputTokens:        outTok,
-				CacheCreationTokens: ccTok,
-				CacheReadTokens:     crTok,
-				TotalTokens:         inTok + outTok + ccTok + crTok,
-				Cost:                cost,
-				ActualCost:          actualCost,
-			})
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-
-		for _, raw := range window.rawRangesForEnd(endTime) {
-			part, err := snap.getUsageTrendWithFilters(ctx, raw.start, raw.end, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.ModelFilterSource, filters.RequestType, filters.Stream, filters.BillingType, filters.BillingMode, filters.UpstreamModelMismatch, filters.NativeCompactionV2)
-			if err != nil {
-				return err
-			}
-			for _, p := range part {
-				merge(p)
-			}
-		}
-
-		out := make([]TrendDataPoint, 0, len(byDate))
-		for _, p := range byDate {
-			out = append(out, p)
-		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Date < out[j].Date })
-		result = out
-		covered = true
-		return nil
-	}); err != nil {
-		return nil, false, err
-	}
-	return result, covered, nil
+	return r.getEntityUsageTrendWithRollups(ctx, groupEntityRollupSpec, filters.GroupID, startTime, endTime, granularity, filters)
 }
 
 func (r *usageLogRepository) getGroupModelStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) ([]ModelStat, bool, error) {
-	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
-		return nil, false, nil
-	}
-	dimType := groupDimTypeForModelSource(source)
-	var (
-		result  []ModelStat
-		covered bool
-	)
-	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColGroupDim)
-		if !ok || txAborted {
-			return nil
-		}
-		grpModelQuery := `
-			SELECT
-				dimension_key,
-				COALESCE(SUM(total_requests), 0)::bigint,
-				COALESCE(SUM(input_tokens), 0)::bigint,
-				COALESCE(SUM(output_tokens), 0)::bigint,
-				COALESCE(SUM(cache_creation_tokens), 0)::bigint,
-				COALESCE(SUM(cache_read_tokens), 0)::bigint,
-				COALESCE(SUM(total_cost), 0),
-				COALESCE(SUM(actual_cost), 0),
-				COALESCE(SUM(account_cost), 0)
-			FROM usage_group_hourly_dimensions
-			WHERE group_id = $1
-			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = $4`
-		grpModelArgs := []any{filters.GroupID, window.from, window.cutoff, dimType}
-		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(grpModelArgs)+1); hasExcl {
-			grpModelQuery += excl
-			grpModelArgs = append(grpModelArgs, exclArg)
-		}
-		grpModelQuery += "\n\t\t\tGROUP BY dimension_key"
-		rows, err := snap.sql.QueryContext(ctx, grpModelQuery, grpModelArgs...)
-		if err != nil {
-			if isMissingRelationOrColumnError(err) {
-				return nil
-			}
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-
-		byModel := make(map[string]ModelStat)
-		merge := func(m ModelStat) {
-			row := byModel[m.Model]
-			row.Model = m.Model
-			row.Requests += m.Requests
-			row.InputTokens += m.InputTokens
-			row.OutputTokens += m.OutputTokens
-			row.CacheCreationTokens += m.CacheCreationTokens
-			row.CacheReadTokens += m.CacheReadTokens
-			row.TotalTokens += m.TotalTokens
-			row.Cost += m.Cost
-			row.ActualCost += m.ActualCost
-			row.AccountCost += m.AccountCost
-			byModel[m.Model] = row
-		}
-		for rows.Next() {
-			var m ModelStat
-			if err := rows.Scan(
-				&m.Model, &m.Requests, &m.InputTokens, &m.OutputTokens,
-				&m.CacheCreationTokens, &m.CacheReadTokens,
-				&m.Cost, &m.ActualCost, &m.AccountCost,
-			); err != nil {
-				return err
-			}
-			m.TotalTokens = m.InputTokens + m.OutputTokens + m.CacheCreationTokens + m.CacheReadTokens
-			if filters.OmitAccountCost {
-				m.AccountCost = 0
-			}
-			merge(m)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-
-		for _, raw := range window.rawRangesForEnd(endTime) {
-			part, err := snap.getModelStatsWithFiltersBySourceWithOptions(ctx, raw.start, raw.end, 0, 0, 0, filters.GroupID, "", nil, nil, nil, source, "", nil, nil, filters.OmitAccountCost)
-			if err != nil {
-				return err
-			}
-			for _, m := range part {
-				merge(m)
-			}
-		}
-
-		out := make([]ModelStat, 0, len(byModel))
-		for _, m := range byModel {
-			out = append(out, m)
-		}
-		sort.Slice(out, func(i, j int) bool {
-			if out[i].TotalTokens != out[j].TotalTokens {
-				return out[i].TotalTokens > out[j].TotalTokens
-			}
-			return out[i].Model < out[j].Model
-		})
-		result = out
-		covered = true
-		return nil
-	}); err != nil {
-		return nil, false, err
-	}
-	return result, covered, nil
+	return r.getEntityModelStatsWithRollups(ctx, groupEntityRollupSpec, filters.GroupID, startTime, endTime, filters, source)
 }
 
 func (r *usageLogRepository) getSingleGroupStatsWithRollups(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) ([]usagestats.GroupStat, bool, error) {
@@ -3444,76 +3165,5 @@ func (r *usageLogRepository) getSingleGroupStatsWithRollups(ctx context.Context,
 }
 
 func (r *usageLogRepository) getGroupEndpointStatsWithRollups(ctx context.Context, startTime, endTime time.Time, groupID int64, endpointColumn string) ([]EndpointStat, bool, error) {
-	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) || groupID <= 0 {
-		return nil, false, nil
-	}
-	if endpointColumn != "inbound_endpoint" && endpointColumn != "upstream_endpoint" {
-		return nil, false, nil
-	}
-	var (
-		result  []EndpointStat
-		covered bool
-	)
-	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok, txAborted := snap.getDimensionCoverageWindowHoleTolerant(ctx, startTime, endTime, rollupCoverageColGroupDim)
-		if !ok || txAborted {
-			return nil
-		}
-		grpEpQuery := `
-			SELECT
-				dimension_key,
-				COALESCE(SUM(total_requests), 0)::bigint,
-				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint,
-				COALESCE(SUM(total_cost), 0),
-				COALESCE(SUM(actual_cost), 0),
-				COALESCE(SUM(account_cost), 0)
-			FROM usage_group_hourly_dimensions
-			WHERE group_id = $1
-			  AND bucket_start >= $2 AND bucket_start < $3
-			  AND dimension_type = $4`
-		grpEpArgs := []any{groupID, window.from, window.cutoff, endpointColumn}
-		if excl, exclArg, hasExcl := window.hourlyExclusionFilter("bucket_start", len(grpEpArgs)+1); hasExcl {
-			grpEpQuery += excl
-			grpEpArgs = append(grpEpArgs, exclArg)
-		}
-		grpEpQuery += "\n\t\t\tGROUP BY dimension_key"
-		rows, err := snap.sql.QueryContext(ctx, grpEpQuery, grpEpArgs...)
-		if err != nil {
-			if isMissingRelationOrColumnError(err) {
-				return nil
-			}
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-
-		var acc []EndpointStat
-		for rows.Next() {
-			var row EndpointStat
-			if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost, &row.AccountCost); err != nil {
-				return err
-			}
-			acc = append(acc, row)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, raw := range window.rawRangesForEnd(endTime) {
-			part, err := snap.getEndpointStatsByColumnWithFilters(ctx, endpointColumn, raw.start, raw.end, 0, 0, 0, groupID, "", "", nil, nil, nil, "")
-			if err != nil {
-				return err
-			}
-			acc = append(acc, part...)
-		}
-		acc = consolidateEndpointStats(acc)
-		sortEndpointStatsForRollup(acc)
-		if acc == nil {
-			acc = make([]EndpointStat, 0)
-		}
-		result = acc
-		covered = true
-		return nil
-	}); err != nil {
-		return nil, false, err
-	}
-	return result, covered, nil
+	return r.getEntityEndpointStatsWithRollups(ctx, groupEntityRollupSpec, groupID, startTime, endTime, endpointColumn)
 }
