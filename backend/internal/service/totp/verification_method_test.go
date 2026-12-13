@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package totp
 
 import (
 	"context"
@@ -10,67 +10,60 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pquerna/otp/totp"
+	otptotp "github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 )
 
-// totpVMUserRepoStub 仅实现 TOTP 验证方式测试所需方法；未桩方法调用即 panic（嵌入 nil 接口）。
+type totpTestSettingsStub struct {
+	totpEnabled        bool
+	emailVerifyEnabled bool
+	emailVerifyErr     error
+	siteName           string
+}
+
+func (s *totpTestSettingsStub) IsTotpEnabled(context.Context) bool { return s.totpEnabled }
+func (s *totpTestSettingsStub) IsEmailVerifyEnabled(context.Context) bool {
+	return s.emailVerifyEnabled
+}
+func (s *totpTestSettingsStub) IsEmailVerifyEnabledChecked(context.Context) (bool, error) {
+	return s.emailVerifyEnabled, s.emailVerifyErr
+}
+func (s *totpTestSettingsStub) GetSiteName(context.Context) string { return s.siteName }
+
 type totpVMUserRepoStub struct {
-	UserRepository
-	user          *User
+	user          *UserAccount
 	totpDisabled  bool
 	disableCalled bool
 }
 
-func (s *totpVMUserRepoStub) GetByID(ctx context.Context, id int64) (*User, error) {
+func (s *totpVMUserRepoStub) GetByID(context.Context, int64) (*UserAccount, error) {
 	if s.user == nil {
 		return nil, errors.New("user not found")
 	}
 	return s.user, nil
 }
 
-func (s *totpVMUserRepoStub) DisableTotp(ctx context.Context, userID int64) error {
-	s.disableCalled = true
-	s.totpDisabled = true
-	return nil
-}
-
-func (s *totpVMUserRepoStub) DisableTotpWithExpectedRole(ctx context.Context, userID int64, expectedRole string, expectedSecret *string) error {
-	if s.user.Role != expectedRole || s.user.Status != StatusActive {
+func (s *totpVMUserRepoStub) DisableTotpWithExpectedRole(_ context.Context, _ int64, expectedRole string, expectedSecret *string) error {
+	if s.user.Role != expectedRole || !s.user.Active {
 		return ErrUserSecurityStateChanged
 	}
 	if (s.user.TotpSecretEncrypted == nil) != (expectedSecret == nil) || (expectedSecret != nil && *s.user.TotpSecretEncrypted != *expectedSecret) {
 		return ErrUserSecurityStateChanged
 	}
-	return s.DisableTotp(ctx, userID)
+	s.disableCalled = true
+	s.totpDisabled = true
+	return nil
 }
 
-type totpVMSettingRepoStub struct {
-	SettingRepository
-	values map[string]string
-}
-
-func (s *totpVMSettingRepoStub) GetValue(ctx context.Context, key string) (string, error) {
-	v, ok := s.values[key]
-	if !ok {
-		return "", errors.New("setting not found")
-	}
-	return v, nil
-}
-
-func newTotpVMService(t *testing.T, user *User, emailVerifyEnabled bool) (*TotpService, *totpVMUserRepoStub) {
+func newTotpVMService(t *testing.T, user *UserAccount, emailVerifyEnabled bool) (*TotpService, *totpVMUserRepoStub) {
 	t.Helper()
 	userRepo := &totpVMUserRepoStub{user: user}
-	values := map[string]string{}
-	if emailVerifyEnabled {
-		values[SettingKeyEmailVerifyEnabled] = "true"
-	}
-	settingSvc := NewSettingService(&totpVMSettingRepoStub{values: values}, nil)
-	return NewTotpService(userRepo, nil, nil, settingSvc, nil, nil), userRepo
+	settings := &totpTestSettingsStub{emailVerifyEnabled: emailVerifyEnabled}
+	return NewTotpService(userRepo, nil, nil, settings, nil, nil), userRepo
 }
 
 func TestGetVerificationMethodAdminAlwaysPassword(t *testing.T) {
-	admin := &User{ID: 1, Email: "admin@example.com", Role: RoleAdmin}
+	admin := &UserAccount{ID: 1, Email: "admin@example.com", Role: RoleAdmin, Admin: true}
 	svc, _ := newTotpVMService(t, admin, true)
 
 	method, err := svc.GetVerificationMethod(context.Background(), admin.ID)
@@ -85,7 +78,7 @@ func TestGetVerificationMethodAdminAlwaysPassword(t *testing.T) {
 }
 
 func TestGetVerificationMethodRegularUserFollowsEmailVerifySetting(t *testing.T) {
-	user := &User{ID: 2, Email: "user@example.com", Role: RoleUser}
+	user := &UserAccount{ID: 2, Email: "user@example.com", Role: "user"}
 
 	svcEmailOn, _ := newTotpVMService(t, user, true)
 	method, err := svcEmailOn.GetVerificationMethod(context.Background(), user.ID)
@@ -105,8 +98,10 @@ func TestGetVerificationMethodRegularUserFollowsEmailVerifySetting(t *testing.T)
 }
 
 func TestTotpDisableAdminRequiresCurrentCodeAndNotPassword(t *testing.T) {
-	admin := &User{ID: 1, Email: "admin@example.com", Role: RoleAdmin, TotpEnabled: true}
-	require.NoError(t, admin.SetPassword("correct-password"))
+	admin := &UserAccount{
+		ID: 1, Email: "admin@example.com", Role: RoleAdmin, Admin: true, TotpEnabled: true,
+		CheckPassword: func(pw string) bool { return pw == "correct-password" },
+	}
 	svc, userRepo := newTotpVMService(t, admin, true)
 
 	// A password alone cannot remove the administrator's second factor.
@@ -121,7 +116,7 @@ func TestTotpDisableAdminRequiresCurrentCodeAndNotPassword(t *testing.T) {
 }
 
 func TestTotpDisableAdminCannotRemoveUnboundTwoFactor(t *testing.T) {
-	admin := &User{ID: 1, Email: "admin@example.com", Role: RoleAdmin}
+	admin := &UserAccount{ID: 1, Email: "admin@example.com", Role: RoleAdmin, Admin: true}
 	svc, userRepo := newTotpVMService(t, admin, false)
 	require.ErrorIs(t, svc.Disable(context.Background(), admin.ID, "", "password", "123456"), ErrCryptoTotpNotSetup)
 	require.False(t, userRepo.disableCalled)
@@ -130,22 +125,22 @@ func TestTotpDisableAdminCannotRemoveUnboundTwoFactor(t *testing.T) {
 func TestTotpDisableAdminAcceptsOnlyCurrentCode(t *testing.T) {
 	const secret = "JBSWY3DPEHPK3PXP"
 	encrypted := "encrypted:" + secret
-	admin := &User{ID: 1, Email: "admin@example.com", Role: RoleAdmin, Status: StatusActive, TotpEnabled: true, TotpSecretEncrypted: &encrypted}
+	admin := &UserAccount{ID: 1, Email: "admin@example.com", Role: RoleAdmin, Admin: true, Active: true, TotpEnabled: true, TotpSecretEncrypted: &encrypted}
 	repo := &totpVMUserRepoStub{user: admin}
 	cache := &totpDisableTestCache{}
-	settings := NewSettingService(&totpVMSettingRepoStub{values: map[string]string{SettingKeyTotpEnabled: "true"}}, nil)
+	settings := &totpTestSettingsStub{totpEnabled: true}
 	svc := NewTotpService(repo, totpDisableTestEncryptor{}, cache, settings, nil, nil)
 
 	require.ErrorIs(t, svc.Disable(context.Background(), admin.ID, "", "correct-password", "000000"), ErrCryptoTotpRequired)
 	require.False(t, repo.disableCalled)
 
-	code, err := totp.GenerateCode(secret, time.Now())
+	code, err := otptotp.GenerateCode(secret, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, svc.Disable(context.Background(), admin.ID, "", "", code))
 	require.True(t, repo.disableCalled)
 }
 
-type totpDisableTestCache struct{ TotpCache }
+type totpDisableTestCache struct{ Cache }
 
 func (*totpDisableTestCache) GetVerifyAttempts(context.Context, int64) (int, error) { return 0, nil }
 func (*totpDisableTestCache) IncrementVerifyAttempts(context.Context, int64) (int, error) {
@@ -167,8 +162,10 @@ func TestTotpDisableRegularUserRequiresCurrentCodeInsteadOfIdentityCredentials(t
 		t.Run(fmt.Sprintf("email_enabled_%t", emailEnabled), func(t *testing.T) {
 			const secret = "JBSWY3DPEHPK3PXP"
 			encrypted := "encrypted:" + secret
-			user := &User{ID: 2, Email: "user@example.com", Role: RoleUser, Status: StatusActive, TotpEnabled: true, TotpSecretEncrypted: &encrypted}
-			require.NoError(t, user.SetPassword("correct-password"))
+			user := &UserAccount{
+				ID: 2, Email: "user@example.com", Role: "user", Active: true, TotpEnabled: true, TotpSecretEncrypted: &encrypted,
+				CheckPassword: func(pw string) bool { return pw == "correct-password" },
+			}
 			svc, repo := newTotpVMService(t, user, emailEnabled)
 			svc.encryptor, svc.cache = totpDisableTestEncryptor{}, &totpDisableTestCache{}
 			for _, credentials := range [][2]string{{"", "correct-password"}, {"123456", ""}, {"123456", "correct-password"}} {
@@ -177,7 +174,7 @@ func TestTotpDisableRegularUserRequiresCurrentCodeInsteadOfIdentityCredentials(t
 			}
 			require.ErrorIs(t, svc.Disable(t.Context(), user.ID, "123456", "correct-password", "invalid"), ErrTotpInvalidCode)
 			require.False(t, repo.disableCalled)
-			code, err := totp.GenerateCode(secret, time.Now())
+			code, err := otptotp.GenerateCode(secret, time.Now())
 			require.NoError(t, err)
 			require.NoError(t, svc.Disable(t.Context(), user.ID, "", "", code))
 			require.True(t, repo.disableCalled)

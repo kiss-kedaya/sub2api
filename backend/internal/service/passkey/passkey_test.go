@@ -1,4 +1,4 @@
-package service
+package passkey
 
 import (
 	"context"
@@ -13,11 +13,11 @@ import (
 )
 
 func TestNormalizePasskeyName(t *testing.T) {
-	require.Equal(t, defaultPasskeyName, normalizePasskeyName("   "))
-	require.Equal(t, "Laptop", normalizePasskeyName("  Laptop  "))
+	require.Equal(t, DefaultPasskeyName, NormalizePasskeyName("   "))
+	require.Equal(t, "Laptop", NormalizePasskeyName("  Laptop  "))
 
-	longName := strings.Repeat("密", maxPasskeyNameLength+10)
-	require.Len(t, []rune(normalizePasskeyName(longName)), maxPasskeyNameLength)
+	longName := strings.Repeat("密", MaxPasskeyNameLength+10)
+	require.Len(t, []rune(NormalizePasskeyName(longName)), MaxPasskeyNameLength)
 }
 
 // 校验失败要能分清是 challenge 过期、challenge 不匹配、origin 不匹配还是 RP ID
@@ -37,10 +37,10 @@ func TestClassifyPasskeyVerificationError(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			require.ErrorIs(t, classifyPasskeyVerificationError("registration", 42, testCase.err), testCase.want)
+			require.ErrorIs(t, ClassifyVerificationError("registration", 42, testCase.err), testCase.want)
 		})
 	}
-	require.NoError(t, classifyPasskeyVerificationError("registration", 42, nil))
+	require.NoError(t, ClassifyVerificationError("registration", 42, nil))
 }
 
 func TestPasskeySummaryReportsCurrentBackupState(t *testing.T) {
@@ -49,19 +49,17 @@ func TestPasskeySummaryReportsCurrentBackupState(t *testing.T) {
 			Flags: webauthn.CredentialFlags{BackupEligible: true},
 		},
 	}
-	require.False(t, passkeySummary(record).Backup)
+	require.False(t, Summary(record).Backup)
 
 	record.Credential.Flags.BackupState = true
-	require.True(t, passkeySummary(record).Backup)
+	require.True(t, Summary(record).Backup)
 }
 
-// 桩仅实现测试所需方法；未桩方法调用即 panic（嵌入 nil 接口）。
 type passkeyPwUserRepoStub struct {
-	UserRepository
-	user *User
+	user *UserAccount
 }
 
-func (s *passkeyPwUserRepoStub) GetByID(context.Context, int64) (*User, error) {
+func (s *passkeyPwUserRepoStub) GetByID(context.Context, int64) (*UserAccount, error) {
 	return s.user, nil
 }
 
@@ -93,7 +91,7 @@ func (s *passkeyPwSessionStoreStub) Store(context.Context, *PasskeySession, time
 	return "session-token", nil
 }
 
-func newPasskeyPwService(t *testing.T, user *User) (*PasskeyService, *passkeyPwRepoStub) {
+func newPasskeyPwService(t *testing.T, user *UserAccount) (*PasskeyService, *passkeyPwRepoStub) {
 	t.Helper()
 	repo := &passkeyPwRepoStub{}
 	svc, err := NewPasskeyService(&config.Config{WebAuthn: config.WebAuthnConfig{
@@ -109,8 +107,12 @@ func newPasskeyPwService(t *testing.T, user *User) (*PasskeyService, *passkeyPwR
 // 注册与吊销必须验证账号密码：被窃会话不得静默添加/移除凭据。
 // 用密码而非 TOTP step-up，保证未配置 TOTP 加密密钥的部署同样受保护。
 func TestPasskeyEnrollmentAndRevocationRequireAccountPassword(t *testing.T) {
-	user := &User{ID: 7, Email: "user@example.com", Status: StatusActive}
-	require.NoError(t, user.SetPassword("correct-password"))
+	user := &UserAccount{
+		ID:            7,
+		Email:         "user@example.com",
+		Active:        true,
+		CheckPassword: func(pw string) bool { return pw == "correct-password" },
+	}
 	svc, repo := newPasskeyPwService(t, user)
 
 	_, _, err := svc.BeginRegistration(context.Background(), user.ID, "")

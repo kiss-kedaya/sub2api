@@ -1,4 +1,4 @@
-package service
+package groupwatch
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 type memoryGroupWatchRepo struct {
 	mu                sync.Mutex
 	subs              map[int64]map[int64]struct{} // userID -> groupIDs
-	subscribers       map[int64][]GroupWatchSubscriber
+	subscribers       map[int64][]Subscriber
 	states            map[int64]GroupMonitorWatchState
 	notifications     []UserGroupWatchNotification
 	notifByKey        map[string]int64
@@ -25,7 +25,7 @@ type memoryGroupWatchRepo struct {
 func newMemoryGroupWatchRepo() *memoryGroupWatchRepo {
 	return &memoryGroupWatchRepo{
 		subs:              map[int64]map[int64]struct{}{},
-		subscribers:       map[int64][]GroupWatchSubscriber{},
+		subscribers:       map[int64][]Subscriber{},
 		states:            map[int64]GroupMonitorWatchState{},
 		notifByKey:        map[string]int64{},
 		deliveredChannels: map[int64]map[string]bool{},
@@ -82,10 +82,10 @@ func (r *memoryGroupWatchRepo) ListWatchedGroupIDs(_ context.Context) ([]int64, 
 	return out, nil
 }
 
-func (r *memoryGroupWatchRepo) ListSubscriberUsersByGroupID(_ context.Context, groupID int64) ([]GroupWatchSubscriber, error) {
+func (r *memoryGroupWatchRepo) ListSubscriberUsersByGroupID(_ context.Context, groupID int64) ([]Subscriber, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]GroupWatchSubscriber(nil), r.subscribers[groupID]...), nil
+	return append([]Subscriber(nil), r.subscribers[groupID]...), nil
 }
 
 func (r *memoryGroupWatchRepo) GetGroupWatchStates(_ context.Context, groupIDs []int64) (map[int64]GroupMonitorWatchState, error) {
@@ -240,29 +240,25 @@ func (r *memoryGroupWatchRepo) PruneOldNotifications(_ context.Context, before t
 }
 
 type stubGroupWatchAuthorizer struct {
-	byUser map[int64][]Group
+	byUser map[int64][]int64
 	err    error
 }
 
-func (a *stubGroupWatchAuthorizer) GetAvailableGroups(_ context.Context, userID int64) ([]Group, error) {
+func (a *stubGroupWatchAuthorizer) GetAvailableGroupIDs(_ context.Context, userID int64) ([]int64, error) {
 	if a.err != nil {
 		return nil, a.err
 	}
 	return a.byUser[userID], nil
 }
 
-type stubGroupWatchMonitorRepo struct {
-	ChannelMonitorV2Repository
-	cfg    *ChannelMonitorV2Config
-	matrix *ChannelMonitorV2Matrix
+type stubGroupWatchMonitorReader struct {
+	enabled bool
+	rows    []MonitorRow
+	err     error
 }
 
-func (m *stubGroupWatchMonitorRepo) GetConfig(_ context.Context) (*ChannelMonitorV2Config, error) {
-	return m.cfg, nil
-}
-
-func (m *stubGroupWatchMonitorRepo) GetMatrix(_ context.Context, _ ChannelMonitorV2Filter, _ ChannelMonitorV2Config, _ ChannelMonitorV2GroupBy, _ bool) (*ChannelMonitorV2Matrix, error) {
-	return m.matrix, nil
+func (m *stubGroupWatchMonitorReader) LoadRecentMatrix(_ context.Context, _ time.Time, _ []int64) (bool, []MonitorRow, error) {
+	return m.enabled, m.rows, m.err
 }
 
 type recordingPushNotifier struct {
@@ -291,21 +287,21 @@ func (p *recordingPushNotifier) PushToUser(_ context.Context, userID int64, titl
 	return nil
 }
 
-func (p *recordingPushNotifier) PushToAdmins(_ context.Context, _, _, _ string) error { return nil }
-
 func TestClassifyMonitorBucketStatus_MatchesFrontendBarRules(t *testing.T) {
 	t.Run("unknown sample is invalid", func(t *testing.T) {
-		_, _, _, valid := ClassifyMonitorBucketStatus(ChannelMonitorV2TrendPoint{
-			Health:  ChannelMonitorV2Health{Overall: "unknown"},
-			Metrics: ChannelMonitorV2Metric{CacheRate: 0.0, ErrorRate: 1.0},
+		_, _, _, valid := ClassifyMonitorBucketStatus(MonitorBucket{
+			HealthOverall: "unknown",
+			CacheRate:     0.0,
+			ErrorRate:     1.0,
 		})
 		require.False(t, valid)
 	})
 
 	t.Run("low cache rate below 30 percent is black even with 100 percent availability", func(t *testing.T) {
-		status, cachePct, availPct, valid := ClassifyMonitorBucketStatus(ChannelMonitorV2TrendPoint{
-			Health:  ChannelMonitorV2Health{Overall: "critical"},
-			Metrics: ChannelMonitorV2Metric{CacheRate: 0.299, ErrorRate: 0.0},
+		status, cachePct, availPct, valid := ClassifyMonitorBucketStatus(MonitorBucket{
+			HealthOverall: "critical",
+			CacheRate:     0.299,
+			ErrorRate:     0.0,
 		})
 		require.True(t, valid)
 		require.Equal(t, GroupWatchStatusBlack, status)
@@ -314,9 +310,10 @@ func TestClassifyMonitorBucketStatus_MatchesFrontendBarRules(t *testing.T) {
 	})
 
 	t.Run("low availability below 30 percent is black even with high cache rate", func(t *testing.T) {
-		status, _, availPct, valid := ClassifyMonitorBucketStatus(ChannelMonitorV2TrendPoint{
-			Health:  ChannelMonitorV2Health{Overall: "critical"},
-			Metrics: ChannelMonitorV2Metric{CacheRate: 0.80, ErrorRate: 0.71},
+		status, _, availPct, valid := ClassifyMonitorBucketStatus(MonitorBucket{
+			HealthOverall: "critical",
+			CacheRate:     0.80,
+			ErrorRate:     0.71,
 		})
 		require.True(t, valid)
 		require.Equal(t, GroupWatchStatusBlack, status)
@@ -324,18 +321,20 @@ func TestClassifyMonitorBucketStatus_MatchesFrontendBarRules(t *testing.T) {
 	})
 
 	t.Run("availability 80 percent with cache 30 percent is green", func(t *testing.T) {
-		status, _, _, valid := ClassifyMonitorBucketStatus(ChannelMonitorV2TrendPoint{
-			Health:  ChannelMonitorV2Health{Overall: "healthy"},
-			Metrics: ChannelMonitorV2Metric{CacheRate: 0.30, ErrorRate: 0.20},
+		status, _, _, valid := ClassifyMonitorBucketStatus(MonitorBucket{
+			HealthOverall: "healthy",
+			CacheRate:     0.30,
+			ErrorRate:     0.20,
 		})
 		require.True(t, valid)
 		require.Equal(t, GroupWatchStatusGreen, status)
 	})
 
 	t.Run("availability 75 percent with cache 50 percent is other (yellow)", func(t *testing.T) {
-		status, _, _, valid := ClassifyMonitorBucketStatus(ChannelMonitorV2TrendPoint{
-			Health:  ChannelMonitorV2Health{Overall: "warning"},
-			Metrics: ChannelMonitorV2Metric{CacheRate: 0.50, ErrorRate: 0.25},
+		status, _, _, valid := ClassifyMonitorBucketStatus(MonitorBucket{
+			HealthOverall: "warning",
+			CacheRate:     0.50,
+			ErrorRate:     0.25,
 		})
 		require.True(t, valid)
 		require.Equal(t, GroupWatchStatusOther, status)
@@ -343,16 +342,15 @@ func TestClassifyMonitorBucketStatus_MatchesFrontendBarRules(t *testing.T) {
 }
 
 func TestDiffGroupPricing(t *testing.T) {
-	base := &Group{ID: 12, Name: "Claude 混合号池", Platform: PlatformAnthropic, RateMultiplier: 0.80}
-	before := SnapshotGroupPricing(base)
+	before := PricingSnapshot{ID: 12, Name: "Claude 混合号池", Platform: PlatformAnthropic, RateMultiplier: 0.80}
 
 	// Non-pricing edit produces no diff.
-	base.Description = "only description changed"
-	require.Empty(t, DiffGroupPricing(before, SnapshotGroupPricing(base)))
+	require.Empty(t, DiffPricing(before, before))
 
 	// Base rate increase.
-	base.RateMultiplier = 0.90
-	changes := DiffGroupPricing(before, SnapshotGroupPricing(base))
+	after := before
+	after.RateMultiplier = 0.90
+	changes := DiffPricing(before, after)
 	require.Len(t, changes, 1)
 	require.Equal(t, "rate_multiplier", changes[0].Field)
 	require.Contains(t, changes[0].Summary, "0.80x → 0.90x")
@@ -360,12 +358,12 @@ func TestDiffGroupPricing(t *testing.T) {
 
 	// Peak rate + image price also detected.
 	p1k := 0.05
-	base.PeakRateEnabled = true
-	base.PeakStart = "20:00"
-	base.PeakEnd = "23:00"
-	base.PeakRateMultiplier = 1.5
-	base.ImagePrice1K = &p1k
-	changes = DiffGroupPricing(before, SnapshotGroupPricing(base))
+	after.PeakRateEnabled = true
+	after.PeakStart = "20:00"
+	after.PeakEnd = "23:00"
+	after.PeakRateMultiplier = 1.5
+	after.ImagePrice1K = &p1k
+	changes = DiffPricing(before, after)
 	require.Len(t, changes, 3)
 }
 
@@ -375,19 +373,17 @@ func TestGroupWatchStateTransitions_BlackYellowGreenAndNoFlapSpam(t *testing.T) 
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 
 	repo := newMemoryGroupWatchRepo()
-	repo.subscribers[gid] = []GroupWatchSubscriber{
+	repo.subscribers[gid] = []Subscriber{
 		{UserID: 10, Email: "alice@example.com", Username: "alice", Role: "user"},
 		{UserID: 11, Email: "revoked@example.com", Username: "revoked", Role: "user"},
 	}
 	authz := &stubGroupWatchAuthorizer{
-		byUser: map[int64][]Group{
-			10: {{ID: gid, Name: "Claude 混合号池"}},
+		byUser: map[int64][]int64{
+			10: {gid},
 			11: {}, // no longer allowed access to group 42
 		},
 	}
-	mon := &stubGroupWatchMonitorRepo{
-		cfg: &ChannelMonitorV2Config{Enabled: true},
-	}
+	mon := &stubGroupWatchMonitorReader{enabled: true}
 	push := &recordingPushNotifier{}
 
 	svc := NewGroupWatchService(repo, mon, authz, nil, nil)
@@ -396,18 +392,17 @@ func TestGroupWatchStateTransitions_BlackYellowGreenAndNoFlapSpam(t *testing.T) 
 	svc.now = func() time.Time { return now }
 
 	setBucket := func(bucketAt time.Time, overall string, cacheRate, errorRate float64) {
-		mon.matrix = &ChannelMonitorV2Matrix{
-			Items: []ChannelMonitorV2MatrixRow{
-				{
-					Platform:  PlatformAnthropic,
-					GroupID:   &gid,
-					GroupName: "Claude 混合号池",
-					Buckets: []ChannelMonitorV2TrendPoint{
-						{
-							BucketStart: bucketAt,
-							Health:      ChannelMonitorV2Health{Overall: overall},
-							Metrics:     ChannelMonitorV2Metric{CacheRate: cacheRate, ErrorRate: errorRate},
-						},
+		mon.rows = []MonitorRow{
+			{
+				Platform:  PlatformAnthropic,
+				GroupID:   &gid,
+				GroupName: "Claude 混合号池",
+				Buckets: []MonitorBucket{
+					{
+						BucketStart:   bucketAt,
+						HealthOverall: overall,
+						CacheRate:     cacheRate,
+						ErrorRate:     errorRate,
 					},
 				},
 			},
@@ -479,25 +474,24 @@ func TestGroupWatchSubscribe_AuthorizationAndBlackSeed(t *testing.T) {
 
 	repo := newMemoryGroupWatchRepo()
 	authz := &stubGroupWatchAuthorizer{
-		byUser: map[int64][]Group{
-			10: {{ID: gid, Name: "Claude Pro"}},
+		byUser: map[int64][]int64{
+			10: {gid},
 			12: {},
 		},
 	}
-	mon := &stubGroupWatchMonitorRepo{
-		cfg: &ChannelMonitorV2Config{Enabled: true},
-		matrix: &ChannelMonitorV2Matrix{
-			Items: []ChannelMonitorV2MatrixRow{
-				{
-					Platform:  PlatformAnthropic,
-					GroupID:   &gid,
-					GroupName: "Claude Pro",
-					Buckets: []ChannelMonitorV2TrendPoint{
-						{
-							BucketStart: now.Add(-5 * time.Minute),
-							Health:      ChannelMonitorV2Health{Overall: "critical"},
-							Metrics:     ChannelMonitorV2Metric{CacheRate: 0.12, ErrorRate: 0.05},
-						},
+	mon := &stubGroupWatchMonitorReader{
+		enabled: true,
+		rows: []MonitorRow{
+			{
+				Platform:  PlatformAnthropic,
+				GroupID:   &gid,
+				GroupName: "Claude Pro",
+				Buckets: []MonitorBucket{
+					{
+						BucketStart:   now.Add(-5 * time.Minute),
+						HealthOverall: "critical",
+						CacheRate:     0.12,
+						ErrorRate:     0.05,
 					},
 				},
 			},
@@ -528,19 +522,19 @@ func TestGroupWatchPriceChanged_NotifiesAuthorizedSubscriberAndIgnoresPushError(
 	ctx := context.Background()
 	gid := int64(55)
 	repo := newMemoryGroupWatchRepo()
-	repo.subscribers[gid] = []GroupWatchSubscriber{
+	repo.subscribers[gid] = []Subscriber{
 		{UserID: 20, Email: "bob@example.com", Username: "bob", Role: "user"},
 	}
 	authz := &stubGroupWatchAuthorizer{
-		byUser: map[int64][]Group{20: {{ID: gid, Name: "OpenAI Pool"}}},
+		byUser: map[int64][]int64{20: {gid}},
 	}
 	push := &recordingPushNotifier{err: errors.New("bark offline")}
 	svc := NewGroupWatchService(repo, nil, authz, nil, nil)
 	svc.SetPushNotifier(push)
 	svc.syncDispatch = true
 
-	before := SnapshotGroupPricing(&Group{ID: gid, Name: "OpenAI Pool", Platform: PlatformOpenAI, RateMultiplier: 1.0})
-	after := SnapshotGroupPricing(&Group{ID: gid, Name: "OpenAI Pool", Platform: PlatformOpenAI, RateMultiplier: 0.85})
+	before := PricingSnapshot{ID: gid, Name: "OpenAI Pool", Platform: PlatformOpenAI, RateMultiplier: 1.0}
+	after := PricingSnapshot{ID: gid, Name: "OpenAI Pool", Platform: PlatformOpenAI, RateMultiplier: 0.85}
 	svc.NotifyGroupPriceChanged(ctx, before, after)
 
 	require.Len(t, repo.notifications, 1)
@@ -549,7 +543,7 @@ func TestGroupWatchPriceChanged_NotifiesAuthorizedSubscriberAndIgnoresPushError(
 }
 
 func TestCollectGroupWatchEmailRecipients_IncludesRegisteredAndExtraEmails(t *testing.T) {
-	sub := GroupWatchSubscriber{
+	sub := Subscriber{
 		UserID:              42,
 		Email:               "Registered@Example.com",
 		PrimaryEmailBlocked: true, // low-balance primary opt-out must NOT suppress explicit group watch
@@ -560,25 +554,25 @@ func TestCollectGroupWatchEmailRecipients_IncludesRegisteredAndExtraEmails(t *te
 			{Email: "muted@example.com", Verified: true, Disabled: true},       // disabled -> skipped
 		},
 	}
-	got := collectGroupWatchEmailRecipients(sub)
+	got := CollectEmailRecipients(sub, nil)
 	require.Equal(t, []string{"Registered@Example.com", "ops-alert@example.com"}, got)
 }
 
 func TestDiffGroupPricing_ForceOpenAIFast(t *testing.T) {
 	// When FreeOpenAIFast is false, toggling ForceOpenAIFast changes billed tier -> alert.
-	base := &Group{ID: 61, Name: "OpenAI Fast", Platform: PlatformOpenAI, RateMultiplier: 1.0, FreeOpenAIFast: false, ForceOpenAIFast: false}
-	before := SnapshotGroupPricing(base)
-	base.ForceOpenAIFast = true
-	changes := DiffGroupPricing(before, SnapshotGroupPricing(base))
+	before := PricingSnapshot{ID: 61, Name: "OpenAI Fast", Platform: PlatformOpenAI, RateMultiplier: 1.0, FreeOpenAIFast: false, ForceOpenAIFast: false}
+	after := before
+	after.ForceOpenAIFast = true
+	changes := DiffPricing(before, after)
 	require.Len(t, changes, 1)
 	require.Equal(t, "openai_tier_multipliers", changes[0].Field)
 	require.Contains(t, changes[0].Summary, "强制 Fast")
 
 	// When FreeOpenAIFast is true, toggling ForceOpenAIFast still bills at Standard -> silent.
-	freeBase := &Group{ID: 62, Name: "OpenAI Free Fast", Platform: PlatformOpenAI, RateMultiplier: 1.0, FreeOpenAIFast: true, ForceOpenAIFast: false}
-	freeBefore := SnapshotGroupPricing(freeBase)
-	freeBase.ForceOpenAIFast = true
-	require.Empty(t, DiffGroupPricing(freeBefore, SnapshotGroupPricing(freeBase)))
+	freeBefore := PricingSnapshot{ID: 62, Name: "OpenAI Free Fast", Platform: PlatformOpenAI, RateMultiplier: 1.0, FreeOpenAIFast: true, ForceOpenAIFast: false}
+	freeAfter := freeBefore
+	freeAfter.ForceOpenAIFast = true
+	require.Empty(t, DiffPricing(freeBefore, freeAfter))
 }
 
 func TestGroupWatch_MissedFreshBucketsAndPlatformMoveMonotonic(t *testing.T) {
@@ -590,7 +584,7 @@ func TestGroupWatch_MissedFreshBucketsAndPlatformMoveMonotonic(t *testing.T) {
 	now := t1010.Add(2 * time.Minute)
 
 	repo := newMemoryGroupWatchRepo()
-	repo.subscribers[gid] = []GroupWatchSubscriber{{UserID: 30, Email: "u@example.com", Username: "u", Role: "user"}}
+	repo.subscribers[gid] = []Subscriber{{UserID: 30, Email: "u@example.com", Username: "u", Role: "user"}}
 	repo.states[gid] = GroupMonitorWatchState{
 		GroupID:         gid,
 		Status:          GroupWatchStatusGreen,
@@ -598,28 +592,26 @@ func TestGroupWatch_MissedFreshBucketsAndPlatformMoveMonotonic(t *testing.T) {
 		LastBucketStart: t1000,
 		UpdatedAt:       t1000,
 	}
-	authz := &stubGroupWatchAuthorizer{byUser: map[int64][]Group{30: {{ID: gid, Name: "Migrated Pool"}}}}
+	authz := &stubGroupWatchAuthorizer{byUser: map[int64][]int64{30: {gid}}}
 	// Newer platform "anthropic" sorts before older platform "openai", AND has both missed black@10:05 and green@10:10.
-	mon := &stubGroupWatchMonitorRepo{
-		cfg: &ChannelMonitorV2Config{Enabled: true},
-		matrix: &ChannelMonitorV2Matrix{
-			Items: []ChannelMonitorV2MatrixRow{
-				{
-					Platform:  PlatformAnthropic,
-					GroupID:   &gid,
-					GroupName: "Migrated Pool",
-					Buckets: []ChannelMonitorV2TrendPoint{
-						{BucketStart: t1005, Health: ChannelMonitorV2Health{Overall: "critical"}, Metrics: ChannelMonitorV2Metric{CacheRate: 0.10, ErrorRate: 0.05}},
-						{BucketStart: t1010, Health: ChannelMonitorV2Health{Overall: "healthy"}, Metrics: ChannelMonitorV2Metric{CacheRate: 0.55, ErrorRate: 0.02}},
-					},
+	mon := &stubGroupWatchMonitorReader{
+		enabled: true,
+		rows: []MonitorRow{
+			{
+				Platform:  PlatformAnthropic,
+				GroupID:   &gid,
+				GroupName: "Migrated Pool",
+				Buckets: []MonitorBucket{
+					{BucketStart: t1005, HealthOverall: "critical", CacheRate: 0.10, ErrorRate: 0.05},
+					{BucketStart: t1010, HealthOverall: "healthy", CacheRate: 0.55, ErrorRate: 0.02},
 				},
-				{
-					Platform:  PlatformOpenAI,
-					GroupID:   &gid,
-					GroupName: "Migrated Pool",
-					Buckets: []ChannelMonitorV2TrendPoint{
-						{BucketStart: t1000, Health: ChannelMonitorV2Health{Overall: "healthy"}, Metrics: ChannelMonitorV2Metric{CacheRate: 0.50, ErrorRate: 0.05}},
-					},
+			},
+			{
+				Platform:  PlatformOpenAI,
+				GroupID:   &gid,
+				GroupName: "Migrated Pool",
+				Buckets: []MonitorBucket{
+					{BucketStart: t1000, HealthOverall: "healthy", CacheRate: 0.50, ErrorRate: 0.05},
 				},
 			},
 		},
@@ -650,19 +642,17 @@ func TestGroupWatch_ChannelRetryDoesNotDuplicateInAppOrSkipBark(t *testing.T) {
 	now := t1005.Add(1 * time.Minute)
 
 	repo := newMemoryGroupWatchRepo()
-	repo.subscribers[gid] = []GroupWatchSubscriber{{UserID: 31, Email: "retry@example.com", Username: "r", Role: "user"}}
+	repo.subscribers[gid] = []Subscriber{{UserID: 31, Email: "retry@example.com", Username: "r", Role: "user"}}
 	repo.states[gid] = GroupMonitorWatchState{GroupID: gid, Status: GroupWatchStatusGreen, LastBucketStart: t1000, UpdatedAt: t1000}
-	authz := &stubGroupWatchAuthorizer{byUser: map[int64][]Group{31: {{ID: gid, Name: "Retry Pool"}}}}
-	mon := &stubGroupWatchMonitorRepo{
-		cfg: &ChannelMonitorV2Config{Enabled: true},
-		matrix: &ChannelMonitorV2Matrix{
-			Items: []ChannelMonitorV2MatrixRow{{
-				Platform: PlatformOpenAI, GroupID: &gid, GroupName: "Retry Pool",
-				Buckets: []ChannelMonitorV2TrendPoint{
-					{BucketStart: t1005, Health: ChannelMonitorV2Health{Overall: "critical"}, Metrics: ChannelMonitorV2Metric{CacheRate: 0.10, ErrorRate: 0.05}},
-				},
-			}},
-		},
+	authz := &stubGroupWatchAuthorizer{byUser: map[int64][]int64{31: {gid}}}
+	mon := &stubGroupWatchMonitorReader{
+		enabled: true,
+		rows: []MonitorRow{{
+			Platform: PlatformOpenAI, GroupID: &gid, GroupName: "Retry Pool",
+			Buckets: []MonitorBucket{
+				{BucketStart: t1005, HealthOverall: "critical", CacheRate: 0.10, ErrorRate: 0.05},
+			},
+		}},
 	}
 	push := &recordingPushNotifier{err: errors.New("temporary bark timeout")}
 	svc := NewGroupWatchService(repo, mon, authz, nil, nil)
@@ -696,16 +686,16 @@ func TestGroupWatch_PriceEditDistinctDedupeInSameMinuteAndSeedInsertOnly(t *test
 	baseTime := time.Date(2026, 11, 28, 11, 0, 10, 0, time.UTC)
 
 	repo := newMemoryGroupWatchRepo()
-	repo.subscribers[gid] = []GroupWatchSubscriber{{UserID: 32, Email: "p@example.com", Username: "p", Role: "user"}}
-	authz := &stubGroupWatchAuthorizer{byUser: map[int64][]Group{32: {{ID: gid, Name: "DeepSeek Tools"}}}}
+	repo.subscribers[gid] = []Subscriber{{UserID: 32, Email: "p@example.com", Username: "p", Role: "user"}}
+	authz := &stubGroupWatchAuthorizer{byUser: map[int64][]int64{32: {gid}}}
 	svc := NewGroupWatchService(repo, nil, authz, nil, nil)
 	svc.syncDispatch = true
 	svc.now = func() time.Time { return baseTime }
 
 	p1, p2, p3 := 1.0, 2.0, 3.0
-	s1 := SnapshotGroupPricing(&Group{ID: gid, Name: "DeepSeek Tools", Platform: PlatformDeepseek, RateMultiplier: 1.0, SearchPricePer1k: &p1, UpdatedAt: baseTime})
-	s2 := SnapshotGroupPricing(&Group{ID: gid, Name: "DeepSeek Tools", Platform: PlatformDeepseek, RateMultiplier: 1.0, SearchPricePer1k: &p2, UpdatedAt: baseTime.Add(5 * time.Second)})
-	s3 := SnapshotGroupPricing(&Group{ID: gid, Name: "DeepSeek Tools", Platform: PlatformDeepseek, RateMultiplier: 1.0, SearchPricePer1k: &p3, UpdatedAt: baseTime.Add(10 * time.Second)})
+	s1 := PricingSnapshot{ID: gid, Name: "DeepSeek Tools", Platform: PlatformDeepseek, RateMultiplier: 1.0, SearchPricePer1k: &p1, UpdatedAt: baseTime}
+	s2 := PricingSnapshot{ID: gid, Name: "DeepSeek Tools", Platform: PlatformDeepseek, RateMultiplier: 1.0, SearchPricePer1k: &p2, UpdatedAt: baseTime.Add(5 * time.Second)}
+	s3 := PricingSnapshot{ID: gid, Name: "DeepSeek Tools", Platform: PlatformDeepseek, RateMultiplier: 1.0, SearchPricePer1k: &p3, UpdatedAt: baseTime.Add(10 * time.Second)}
 
 	// Two distinct SearchPricePer1k edits in the same minute must emit 2 distinct notifications.
 	svc.NotifyGroupPriceChanged(ctx, s1, s2)

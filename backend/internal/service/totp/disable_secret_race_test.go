@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package totp
 
 import (
 	"context"
@@ -8,13 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pquerna/otp/totp"
+	otptotp "github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 )
 
 type totpSecretRaceRepo struct {
-	UserRepository
-	user           User
+	user           UserAccount
 	getCalls       int
 	afterFirstRead func()
 	disableCalls   int
@@ -22,7 +21,7 @@ type totpSecretRaceRepo struct {
 	disabled       bool
 }
 
-func (r *totpSecretRaceRepo) GetByID(context.Context, int64) (*User, error) {
+func (r *totpSecretRaceRepo) GetByID(context.Context, int64) (*UserAccount, error) {
 	r.getCalls++
 	user := r.user
 	if r.getCalls == 1 && r.afterFirstRead != nil {
@@ -34,7 +33,7 @@ func (r *totpSecretRaceRepo) GetByID(context.Context, int64) (*User, error) {
 func (r *totpSecretRaceRepo) DisableTotpWithExpectedRole(_ context.Context, _ int64, role string, secret *string) error {
 	r.disableCalls++
 	r.verifiedSecret = secret
-	if role != r.user.Role || r.user.Status != StatusActive || (secret == nil) != (r.user.TotpSecretEncrypted == nil) {
+	if role != r.user.Role || !r.user.Active || (secret == nil) != (r.user.TotpSecretEncrypted == nil) {
 		return ErrUserSecurityStateChanged
 	}
 	if secret != nil && *secret != *r.user.TotpSecretEncrypted {
@@ -44,7 +43,7 @@ func (r *totpSecretRaceRepo) DisableTotpWithExpectedRole(_ context.Context, _ in
 	return nil
 }
 
-type totpSecretRaceCache struct{ TotpCache }
+type totpSecretRaceCache struct{ Cache }
 
 func (totpSecretRaceCache) GetVerifyAttempts(context.Context, int64) (int, error) { return 0, nil }
 func (totpSecretRaceCache) IncrementVerifyAttempts(context.Context, int64) (int, error) {
@@ -66,14 +65,14 @@ func TestTotpDisableVerifiedOldCodeCannotDisableReboundAuthenticator(t *testing.
 	const oldSecret = "JBSWY3DPEHPK3PXP"
 	oldEncrypted := "encrypted:" + oldSecret
 	newEncrypted := "encrypted:new-authenticator"
-	repo := &totpSecretRaceRepo{user: User{ID: 42, Role: RoleAdmin, Status: StatusActive, TotpEnabled: true, TotpSecretEncrypted: &oldEncrypted}}
+	repo := &totpSecretRaceRepo{user: UserAccount{ID: 42, Role: RoleAdmin, Admin: true, Active: true, TotpEnabled: true, TotpSecretEncrypted: &oldEncrypted}}
 	encryptor := totpSecretRaceEncryptor{onDecrypt: func() {
 		// A concurrent legitimate disable and rebind completed after this request
 		// read its verification snapshot but before its conditional write.
 		repo.user.TotpSecretEncrypted = &newEncrypted
 	}}
 	svc := NewTotpService(repo, encryptor, totpSecretRaceCache{}, nil, nil, nil)
-	code, err := totp.GenerateCode(oldSecret, time.Now())
+	code, err := otptotp.GenerateCode(oldSecret, time.Now())
 	require.NoError(t, err)
 	require.ErrorIs(t, svc.Disable(context.Background(), 42, "", "", code), ErrUserSecurityStateChanged)
 	require.False(t, repo.disabled)
@@ -87,10 +86,10 @@ func TestTotpDisableUsesSecretActuallyVerifiedOnSecondRead(t *testing.T) {
 	const currentSecret = "JBSWY3DPEHPK3PXP"
 	oldEncrypted := "encrypted:old-authenticator"
 	currentEncrypted := "encrypted:" + currentSecret
-	repo := &totpSecretRaceRepo{user: User{ID: 42, Role: RoleAdmin, Status: StatusActive, TotpEnabled: true, TotpSecretEncrypted: &oldEncrypted}}
+	repo := &totpSecretRaceRepo{user: UserAccount{ID: 42, Role: RoleAdmin, Admin: true, Active: true, TotpEnabled: true, TotpSecretEncrypted: &oldEncrypted}}
 	repo.afterFirstRead = func() { repo.user.TotpSecretEncrypted = &currentEncrypted }
 	svc := NewTotpService(repo, totpSecretRaceEncryptor{}, totpSecretRaceCache{}, nil, nil, nil)
-	code, err := totp.GenerateCode(currentSecret, time.Now())
+	code, err := otptotp.GenerateCode(currentSecret, time.Now())
 	require.NoError(t, err)
 	require.NoError(t, svc.Disable(context.Background(), 42, "", "", code))
 	require.True(t, repo.disabled)

@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package totp
 
 import (
 	"context"
@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pquerna/otp/totp"
+	otptotp "github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 )
 
 type verificationBudgetTestCache struct {
-	TotpCache
+	Cache
 	attempts   int
 	reads      int
 	increments int
@@ -38,25 +38,24 @@ func (c *verificationBudgetTestCache) ClearVerifyAttempts(context.Context, int64
 }
 
 type verificationBudgetTestUsers struct {
-	UserRepository
-	user *User
+	user *UserAccount
 }
 
-func (u verificationBudgetTestUsers) GetByID(context.Context, int64) (*User, error) {
+func (u verificationBudgetTestUsers) GetByID(context.Context, int64) (*UserAccount, error) {
 	return u.user, nil
 }
 
 func TestLoginTOTPUsesOnlyReservedAccountBudget(t *testing.T) {
 	const userID = 41
 	secret := "JBSWY3DPEHPK3PXP" // local test fixture
-	code, err := totp.GenerateCode(secret, time.Now())
+	code, err := otptotp.GenerateCode(secret, time.Now())
 	require.NoError(t, err)
-	cache := &verificationBudgetTestCache{attempts: maxTotpAttempts}
-	encryptor := cryptoSecurityTestEncryptor{}
+	cache := &verificationBudgetTestCache{attempts: MaxAttempts}
+	encryptor := totpDisableTestEncryptor{}
 	encrypted, err := encryptor.Encrypt(secret)
 	require.NoError(t, err)
-	users := verificationBudgetTestUsers{user: &User{ID: userID, TotpEnabled: true, TotpSecretEncrypted: &encrypted}}
-	svc := &TotpService{cache: cache, userRepo: users, encryptor: encryptor}
+	users := verificationBudgetTestUsers{user: &UserAccount{ID: userID, Active: true, TotpEnabled: true, TotpSecretEncrypted: &encrypted}}
+	svc := NewTotpService(users, encryptor, cache, nil, nil, nil)
 	attempts := 0
 	ctx, admitted, _, err := ReserveAccountTOTPAttempt(t.Context(), userID, func(_ context.Context, id int64) (bool, time.Duration, error) {
 		require.EqualValues(t, userID, id)
@@ -71,7 +70,7 @@ func TestLoginTOTPUsesOnlyReservedAccountBudget(t *testing.T) {
 	require.Zero(t, cache.reads)
 	require.Zero(t, cache.increments)
 	require.Zero(t, cache.clears)
-	require.Equal(t, maxTotpAttempts, cache.attempts)
+	require.Equal(t, MaxAttempts, cache.attempts)
 	_, err = svc.VerifyLoginCode(ctx, userID, code)
 	require.ErrorIs(t, err, ErrTotpUnavailable)
 	_, err = svc.VerifyLoginCode(t.Context(), userID, code)

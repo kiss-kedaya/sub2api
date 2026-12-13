@@ -1,11 +1,10 @@
-package service
+package groupwatch
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -54,16 +53,6 @@ var (
 	ErrGroupWatchAuthorizationRequired = infraerrors.InternalServer("GROUP_WATCH_AUTH_UNAVAILABLE", "group watch authorization unavailable")
 )
 
-// GroupWatchSubscriber is one active subscribed user resolved for fan-out.
-type GroupWatchSubscriber struct {
-	UserID              int64
-	Email               string
-	Username            string
-	Role                string
-	PrimaryEmailBlocked bool
-	ExtraNotifyEmails   []NotifyEmailEntry
-}
-
 // GroupMonitorWatchState stores the last confirmed visual band of one monitored group.
 type GroupMonitorWatchState struct {
 	GroupID         int64
@@ -97,35 +86,6 @@ type GroupWatchNotificationDeliveryRecord struct {
 	Attempts          int
 }
 
-// GroupWatchRepository persists subscriptions, state transitions, and in-app notifications.
-type GroupWatchRepository interface {
-	ListSubscribedGroupIDs(ctx context.Context, userID int64) ([]int64, error)
-	Subscribe(ctx context.Context, userID, groupID int64) error
-	Unsubscribe(ctx context.Context, userID, groupID int64) error
-	ListWatchedGroupIDs(ctx context.Context) ([]int64, error)
-	ListSubscriberUsersByGroupID(ctx context.Context, groupID int64) ([]GroupWatchSubscriber, error)
-	GetGroupWatchStates(ctx context.Context, groupIDs []int64) (map[int64]GroupMonitorWatchState, error)
-	SeedGroupWatchStateIfMissing(ctx context.Context, state GroupMonitorWatchState) error
-	UpsertGroupWatchState(ctx context.Context, state GroupMonitorWatchState) error
-	UpsertNotificationForDelivery(ctx context.Context, notif UserGroupWatchNotification) (GroupWatchNotificationDeliveryRecord, error)
-	MarkNotificationChannelDelivered(ctx context.Context, notificationID int64, channelKey string) error
-	SummaryNotifications(ctx context.Context, userID int64) (total int, unread int, err error)
-	ListNotifications(ctx context.Context, userID int64, unreadOnly bool, limit int) ([]UserGroupWatchNotification, error)
-	MarkNotificationRead(ctx context.Context, userID, notificationID int64, readAt time.Time) (bool, error)
-	MarkAllNotificationsRead(ctx context.Context, userID int64, readAt time.Time) error
-	PruneOldNotifications(ctx context.Context, before time.Time, maxRows int) (int64, error)
-}
-
-// GroupWatchGroupAuthorizer checks which groups a non-admin viewer may access.
-type GroupWatchGroupAuthorizer interface {
-	GetAvailableGroups(ctx context.Context, userID int64) ([]Group, error)
-}
-
-// GroupPriceChangeNotifier notifies subscribed users after a group pricing update commits.
-type GroupPriceChangeNotifier interface {
-	NotifyGroupPriceChanged(ctx context.Context, before, after GroupPricingSnapshot)
-}
-
 // SubsiteGroupPriceChangeInput describes one committed subsite-level group retail rate change.
 type SubsiteGroupPriceChangeInput struct {
 	SubsiteID int64
@@ -149,9 +109,9 @@ type GroupMonitorWatchEvaluator interface {
 	PruneOldNotifications(ctx context.Context, now time.Time)
 }
 
-// GroupPricingSnapshot captures all user-visible pricing fields of a group by value
+// PricingSnapshot captures all user-visible pricing fields of a group by value
 // so UpdateGroup can diff before/after cleanly without pointer aliasing.
-type GroupPricingSnapshot struct {
+type PricingSnapshot struct {
 	ID                           int64
 	Name                         string
 	Platform                     string
@@ -188,7 +148,7 @@ type GroupPricingSnapshot struct {
 	OpenAIFastMultiplier         *float64
 	OpenAIUltrafastMultiplier    *float64
 	LongContextPricingEnabled    bool
-	ModelPricing                 []ChannelModelPricing
+	ModelPricing                 any
 	UpdatedAt                    time.Time
 }
 
@@ -198,77 +158,18 @@ type GroupPriceChangeItem struct {
 	Summary string
 }
 
-// SnapshotGroupPricing takes a deep value snapshot of pricing fields from a Group.
-func SnapshotGroupPricing(g *Group) GroupPricingSnapshot {
-	if g == nil {
-		return GroupPricingSnapshot{}
-	}
-	snap := GroupPricingSnapshot{
-		ID:                           g.ID,
-		Name:                         g.Name,
-		Platform:                     g.Platform,
-		Status:                       g.Status,
-		RateMultiplier:               g.RateMultiplier,
-		PeakRateEnabled:              g.PeakRateEnabled,
-		PeakStart:                    g.PeakStart,
-		PeakEnd:                      g.PeakEnd,
-		PeakRateMultiplier:           g.PeakRateMultiplier,
-		ImageRateIndependent:         g.ImageRateIndependent,
-		ImageRateMultiplier:          g.ImageRateMultiplier,
-		ImagePrice1K:                 cloneFloat64Ptr(g.ImagePrice1K),
-		ImagePrice2K:                 cloneFloat64Ptr(g.ImagePrice2K),
-		ImagePrice4K:                 cloneFloat64Ptr(g.ImagePrice4K),
-		BatchImageDiscountMultiplier: g.BatchImageDiscountMultiplier,
-		VideoRateIndependent:         g.VideoRateIndependent,
-		VideoRateMultiplier:          g.VideoRateMultiplier,
-		VideoPrice480P:               cloneFloat64Ptr(g.VideoPrice480P),
-		VideoPrice720P:               cloneFloat64Ptr(g.VideoPrice720P),
-		VideoPrice1080P:              cloneFloat64Ptr(g.VideoPrice1080P),
-		WebSearchPricePerCall:        cloneFloat64Ptr(g.WebSearchPricePerCall),
-		ToolRateIndependent:          g.ToolRateIndependent,
-		ToolRateMultiplier:           g.ToolRateMultiplier,
-		SearchPricePer1k:             cloneFloat64Ptr(g.SearchPricePer1k),
-		FetchPricePer1k:              cloneFloat64Ptr(g.FetchPricePer1k),
-		OCRPricePer1kPages:           cloneFloat64Ptr(g.OCRPricePer1kPages),
-		GrokModerationRefusalPrice:   cloneFloat64Ptr(g.GrokModerationRefusalPrice),
-		AudioRealtimePricePerMin:     cloneFloat64Ptr(g.AudioRealtimePricePerMin),
-		AudioTTSPricePerMillionChars: cloneFloat64Ptr(g.AudioTTSPricePerMillionChars),
-		AudioSTTPricePerHour:         cloneFloat64Ptr(g.AudioSTTPricePerHour),
-		FreeOpenAIFast:               g.FreeOpenAIFast,
-		ForceOpenAIFast:              g.ForceOpenAIFast,
-		OpenAIFastMultiplier:         cloneFloat64Ptr(g.OpenAIFastMultiplier),
-		OpenAIUltrafastMultiplier:    cloneFloat64Ptr(g.OpenAIUltrafastMultiplier),
-		LongContextPricingEnabled:    g.LongContextPricingEnabled,
-		UpdatedAt:                    g.UpdatedAt,
-	}
-	if len(g.VideoModelPrices) > 0 {
-		snap.VideoModelPrices = make(map[string]map[string]float64, len(g.VideoModelPrices))
-		for family, resMap := range g.VideoModelPrices {
-			copied := make(map[string]float64, len(resMap))
-			for res, price := range resMap {
-				copied[res] = price
-			}
-			snap.VideoModelPrices[family] = copied
-		}
-	}
-	if len(g.ModelPricing) > 0 {
-		// Deep copy via JSON round-trip so nested interval pointers/slices never alias.
-		if raw, err := json.Marshal(g.ModelPricing); err == nil {
-			var cloned []ChannelModelPricing
-			if json.Unmarshal(raw, &cloned) == nil {
-				snap.ModelPricing = cloned
-			}
-		}
-	}
-	return snap
-}
-
-func cloneFloat64Ptr(v *float64) *float64 {
+// CloneFloat64Ptr deep-copies an optional float64 pointer.
+func CloneFloat64Ptr(v *float64) *float64 {
 	if v == nil {
 		return nil
 	}
 	c := *v
 	return &c
+}
+
+// FloatDiffers reports whether two group rate floats differ by more than groupRateEpsilon.
+func FloatDiffers(a, b float64) bool {
+	return floatDiffers(a, b)
 }
 
 func floatDiffers(a, b float64) bool {
@@ -299,8 +200,8 @@ func formatOptMultiplier(v *float64) string {
 	return fmt.Sprintf("%.2fx", *v)
 }
 
-// DiffGroupPricing computes human-readable diffs for any user-visible pricing change.
-func DiffGroupPricing(before, after GroupPricingSnapshot) []GroupPriceChangeItem {
+// DiffPricing computes human-readable diffs for any user-visible pricing change.
+func DiffPricing(before, after PricingSnapshot) []GroupPriceChangeItem {
 	var changes []GroupPriceChangeItem
 
 	if floatDiffers(before.RateMultiplier, after.RateMultiplier) {
@@ -443,18 +344,18 @@ func DiffGroupPricing(before, after GroupPricingSnapshot) []GroupPriceChangeItem
 //   - "black": cache_rate < 30% OR availability < 30%
 //   - "green": cache_rate >= 30% AND availability >= 80%
 //   - "other": intermediate red/amber/yellow band (30% <= avail < 80%, cache >= 30%)
-func ClassifyMonitorBucketStatus(bucket ChannelMonitorV2TrendPoint) (status string, cachePct float64, availPct float64, valid bool) {
-	overall := strings.TrimSpace(bucket.Health.Overall)
+func ClassifyMonitorBucketStatus(bucket MonitorBucket) (status string, cachePct float64, availPct float64, valid bool) {
+	overall := strings.TrimSpace(bucket.HealthOverall)
 	if overall == "" || overall == "unknown" {
 		return "", 0, 0, false
 	}
-	availPct = (1.0 - bucket.Metrics.ErrorRate) * 100.0
+	availPct = (1.0 - bucket.ErrorRate) * 100.0
 	if availPct < 0 {
 		availPct = 0
 	} else if availPct > 100 {
 		availPct = 100
 	}
-	cachePct = bucket.Metrics.CacheRate * 100.0
+	cachePct = bucket.CacheRate * 100.0
 	if cachePct < 0 {
 		cachePct = 0
 	} else if cachePct > 100 {
@@ -469,61 +370,112 @@ func ClassifyMonitorBucketStatus(bucket ChannelMonitorV2TrendPoint) (status stri
 	return GroupWatchStatusOther, cachePct, availPct, true
 }
 
+// DispatchEvent represents a normalized group-watch alert ready for subscriber fan-out.
+type DispatchEvent struct {
+	TargetSubsiteID int64
+	GroupID         int64
+	GroupName       string
+	Platform        string
+	PlatformLabel   string
+	ChangedAtStr    string
+	Changes         []GroupPriceChangeItem
+	EventType       string
+	EmailEvent      string
+	DedupeKey       string
+	Title           string
+	Content         string
+	BarkBody        string
+	Metadata        map[string]string
+	EmailVariables  map[string]string
+	ReminderKey     string
+	OccurredAt      time.Time
+}
+
 // GroupWatchService manages user subscriptions to channel-monitor groups and
 // dispatches in-app, Bark push, and email alerts on price/status transitions.
 type GroupWatchService struct {
-	repo                     GroupWatchRepository
-	monitorRepo              ChannelMonitorV2Repository
-	groupAuthorizer          GroupWatchGroupAuthorizer
-	settingRepo              SettingRepository
-	notificationEmailService *NotificationEmailService
+	repo            Repository
+	monitorReader   MonitorReader
+	groupAuthorizer GroupAuthorizer
+	settingRepo     SettingReader
+	emailSender     EmailSender
 
-	pushMu         sync.RWMutex
-	pushNotifier   PushNotifier
-	subsiteService *SubsiteService
+	pushMu          sync.RWMutex
+	pushNotifier    PushNotifier
+	subsiteResolver SubsiteResolver
+	hooks           RuntimeHooks
 
-	// asyncDispatch allows tests to toggle synchronous delivery deterministically.
 	syncDispatch bool
 	now          func() time.Time
 }
 
-func (s *GroupWatchService) SetSubsiteService(subsiteService *SubsiteService) {
+// NewGroupWatchService creates a GroupWatchService backed by narrow domain interfaces.
+func NewGroupWatchService(
+	repo Repository,
+	monitorReader MonitorReader,
+	groupAuthorizer GroupAuthorizer,
+	settingRepo SettingReader,
+	emailSender EmailSender,
+) *GroupWatchService {
+	return &GroupWatchService{
+		repo:            repo,
+		monitorReader:   monitorReader,
+		groupAuthorizer: groupAuthorizer,
+		settingRepo:     settingRepo,
+		emailSender:     emailSender,
+		now:             func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// SetSubsiteResolver attaches a SubsiteResolver for tenant isolation and brand/name overlays.
+func (s *GroupWatchService) SetSubsiteResolver(resolver SubsiteResolver) {
 	if s == nil {
 		return
 	}
-	s.subsiteService = subsiteService
+	s.subsiteResolver = resolver
 }
 
-func (s *GroupWatchService) resolveSubsiteService() *SubsiteService {
+func (s *GroupWatchService) resolveSubsite() SubsiteResolver {
 	if s == nil {
 		return nil
 	}
-	if s.subsiteService != nil {
-		return s.subsiteService
+	if s.subsiteResolver != nil {
+		return s.subsiteResolver
 	}
-	if provider, ok := s.groupAuthorizer.(interface{ SubsiteService() *SubsiteService }); ok {
-		return provider.SubsiteService()
+	if s.hooks.ResolveSubsite != nil {
+		return s.hooks.ResolveSubsite()
 	}
 	return nil
 }
 
-func NewGroupWatchService(
-	repo GroupWatchRepository,
-	monitorRepo ChannelMonitorV2Repository,
-	groupAuthorizer GroupWatchGroupAuthorizer,
-	settingRepo SettingRepository,
-	notificationEmailService *NotificationEmailService,
-) *GroupWatchService {
-	return &GroupWatchService{
-		repo:                     repo,
-		monitorRepo:              monitorRepo,
-		groupAuthorizer:          groupAuthorizer,
-		settingRepo:              settingRepo,
-		notificationEmailService: notificationEmailService,
-		now:                      func() time.Time { return time.Now().UTC() },
+func (s *GroupWatchService) isSyncDispatch() bool {
+	if s == nil {
+		return false
 	}
+	if s.hooks.SyncDispatch != nil {
+		return s.hooks.SyncDispatch()
+	}
+	return s.syncDispatch
 }
 
+func (s *GroupWatchService) currentTime() time.Time {
+	if s != nil && s.hooks.Now != nil {
+		return s.hooks.Now()
+	}
+	if s != nil && s.now != nil {
+		return s.now()
+	}
+	return time.Now().UTC()
+}
+
+func (s *GroupWatchService) isValidNotifyEmail(addr string) bool {
+	if s != nil && s.hooks.IsValidNotifyEmail != nil {
+		return s.hooks.IsValidNotifyEmail(addr)
+	}
+	return defaultIsValidNotifyEmail(addr)
+}
+
+// SetPushNotifier injects an optional PushNotifier (e.g. Bark) for alert fan-out.
 func (s *GroupWatchService) SetPushNotifier(n PushNotifier) {
 	if s == nil {
 		return
@@ -623,7 +575,7 @@ func (s *GroupWatchService) MarkNotificationRead(ctx context.Context, userID, no
 	if s == nil || s.repo == nil || userID <= 0 || notificationID <= 0 {
 		return ErrGroupWatchNotificationNotFound
 	}
-	found, err := s.repo.MarkNotificationRead(ctx, userID, notificationID, s.now())
+	found, err := s.repo.MarkNotificationRead(ctx, userID, notificationID, s.currentTime())
 	if err != nil {
 		return err
 	}
@@ -637,7 +589,7 @@ func (s *GroupWatchService) MarkAllNotificationsRead(ctx context.Context, userID
 	if s == nil || s.repo == nil || userID <= 0 {
 		return nil
 	}
-	return s.repo.MarkAllNotificationsRead(ctx, userID, s.now())
+	return s.repo.MarkAllNotificationsRead(ctx, userID, s.currentTime())
 }
 
 func (s *GroupWatchService) PruneOldNotifications(ctx context.Context, now time.Time) {
@@ -645,7 +597,7 @@ func (s *GroupWatchService) PruneOldNotifications(ctx context.Context, now time.
 		return
 	}
 	if now.IsZero() {
-		now = s.now()
+		now = s.currentTime()
 	}
 	deleted, err := s.repo.PruneOldNotifications(ctx, now.Add(-groupWatchNotificationRetention), groupWatchPruneBatchSize)
 	if err != nil {
@@ -664,12 +616,12 @@ func (s *GroupWatchService) canUserAccessGroup(ctx context.Context, userID int64
 	if s.groupAuthorizer == nil {
 		return false, ErrGroupWatchAuthorizationRequired
 	}
-	groups, err := s.groupAuthorizer.GetAvailableGroups(ctx, userID)
+	groupIDs, err := s.groupAuthorizer.GetAvailableGroupIDs(ctx, userID)
 	if err != nil {
 		return false, err
 	}
-	for i := range groups {
-		if groups[i].ID == groupID {
+	for _, gid := range groupIDs {
+		if gid == groupID {
 			return true, nil
 		}
 	}
@@ -677,7 +629,7 @@ func (s *GroupWatchService) canUserAccessGroup(ctx context.Context, userID int64
 }
 
 func (s *GroupWatchService) seedGroupStateBestEffort(groupID int64) {
-	if s == nil || s.repo == nil || s.monitorRepo == nil || groupID <= 0 {
+	if s == nil || s.repo == nil || s.monitorReader == nil || groupID <= 0 {
 		return
 	}
 	run := func() {
@@ -695,17 +647,12 @@ func (s *GroupWatchService) seedGroupStateBestEffort(groupID int64) {
 		if _, exists := states[groupID]; exists {
 			return
 		}
-		cfg, err := s.monitorRepo.GetConfig(ctx)
-		if err != nil || cfg == nil || !cfg.Enabled {
+		now := s.currentTime().UTC()
+		enabled, rows, err := s.monitorReader.LoadRecentMatrix(ctx, now, []int64{groupID})
+		if err != nil || !enabled || len(rows) == 0 {
 			return
 		}
-		now := s.now().UTC()
-		filter := buildGroupWatchMatrixFilter(now, []int64{groupID})
-		matrix, err := s.monitorRepo.GetMatrix(ctx, filter, *cfg, ChannelMonitorV2GroupByPlatformGroup, true)
-		if err != nil || matrix == nil {
-			return
-		}
-		grouped := groupFreshMonitorBuckets(matrix.Items, now)
+		grouped := groupFreshMonitorBuckets(rows, now)
 		entry, ok := grouped[groupID]
 		if !ok || len(entry.buckets) == 0 {
 			return
@@ -721,29 +668,15 @@ func (s *GroupWatchService) seedGroupStateBestEffort(groupID int64) {
 			UpdatedAt:       now,
 		})
 	}
-	if s.syncDispatch {
+	if s.isSyncDispatch() {
 		run()
 		return
 	}
 	go run()
 }
 
-func buildGroupWatchMatrixFilter(now time.Time, groupIDs []int64) ChannelMonitorV2Filter {
-	bucket := 5 * time.Minute
-	window := 90 * time.Minute
-	end := now.UTC().Truncate(bucket).Add(bucket)
-	start := end.Add(-window)
-	return ChannelMonitorV2Filter{
-		Range:    "90m",
-		GroupIDs: normalizeInt64Set(groupIDs),
-		Start:    start,
-		End:      end,
-		Bucket:   bucket,
-	}
-}
-
 type freshClassifiedBucket struct {
-	bucket    ChannelMonitorV2TrendPoint
+	bucket    MonitorBucket
 	status    string
 	cachePct  float64
 	availPct  float64
@@ -759,9 +692,9 @@ type groupedFreshMonitorEntry struct {
 // groupFreshMonitorBuckets consolidates matrix rows by group_id so a group with
 // rows under multiple platforms (e.g. after a platform move) produces one
 // monotonic chronological timeline of fresh classified buckets.
-func groupFreshMonitorBuckets(items []ChannelMonitorV2MatrixRow, now time.Time) map[int64]groupedFreshMonitorEntry {
+func groupFreshMonitorBuckets(items []MonitorRow, now time.Time) map[int64]groupedFreshMonitorEntry {
 	type rowLatest struct {
-		row        *ChannelMonitorV2MatrixRow
+		row        *MonitorRow
 		latestTime time.Time
 		buckets    []freshClassifiedBucket
 	}
@@ -837,30 +770,10 @@ func groupFreshMonitorBuckets(items []ChannelMonitorV2MatrixRow, now time.Time) 
 	return out
 }
 
-type groupWatchDispatchEvent struct {
-	TargetSubsiteID int64
-	GroupID         int64
-	GroupName       string
-	Platform        string
-	PlatformLabel   string
-	ChangedAtStr    string
-	Changes         []GroupPriceChangeItem
-	EventType       string
-	EmailEvent      string
-	DedupeKey       string
-	Title           string
-	Content         string
-	BarkBody        string
-	Metadata        map[string]string
-	EmailVariables  map[string]string
-	ReminderKey     string
-	OccurredAt      time.Time
-}
-
-func priceEditDedupeHash(before, after GroupPricingSnapshot) string {
+func priceEditDedupeHash(before, after PricingSnapshot) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "group=%d|updated=%d|", after.ID, after.UpdatedAt.UTC().UnixNano())
-	if raw, err := json.Marshal([2]GroupPricingSnapshot{before, after}); err == nil {
+	if raw, err := json.Marshal([2]PricingSnapshot{before, after}); err == nil {
 		_, _ = h.Write(raw)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
@@ -875,15 +788,15 @@ func subsitePriceEditDedupeHash(change SubsiteGroupPriceChangeInput) string {
 
 // NotifyGroupPriceChanged inspects before/after pricing snapshots and notifies
 // active authorized subscribers if any pricing field changed.
-func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before, after GroupPricingSnapshot) {
+func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before, after PricingSnapshot) {
 	if s == nil || s.repo == nil || after.ID <= 0 {
 		return
 	}
-	changes := DiffGroupPricing(before, after)
+	changes := DiffPricing(before, after)
 	if len(changes) == 0 {
 		return
 	}
-	now := s.now().UTC()
+	now := s.currentTime().UTC()
 	summaries := make([]string, 0, len(changes))
 	fields := make([]string, 0, len(changes))
 	for _, ch := range changes {
@@ -899,7 +812,7 @@ func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before,
 	changedAtStr := now.In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")
 	shortHash := priceEditDedupeHash(before, after)
 
-	event := groupWatchDispatchEvent{
+	event := DispatchEvent{
 		GroupID:       after.ID,
 		GroupName:     groupName,
 		Platform:      after.Platform,
@@ -931,8 +844,8 @@ func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before,
 		OccurredAt:  now,
 	}
 
-	if s.syncDispatch {
-		_ = s.deliverEventToSubscribers(ctx, event)
+	if s.isSyncDispatch() {
+		_ = s.DeliverEventToSubscribers(ctx, event)
 		return
 	}
 	go func() {
@@ -943,7 +856,7 @@ func (s *GroupWatchService) NotifyGroupPriceChanged(ctx context.Context, before,
 		}()
 		dispatchCtx, cancel := context.WithTimeout(context.Background(), groupWatchDeliveryTimeout)
 		defer cancel()
-		_ = s.deliverEventToSubscribers(dispatchCtx, event)
+		_ = s.DeliverEventToSubscribers(dispatchCtx, event)
 	}()
 }
 
@@ -1000,12 +913,12 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 	if !floatDiffers(change.OldRate, change.NewRate) {
 		return
 	}
-	if s.resolveSubsiteService() == nil {
+	if s.resolveSubsite() == nil {
 		logger.LegacyPrintf("service.group_watch", "[GroupWatch] subsite service unavailable; skipping subsite price notification subsite=%d group=%d", change.SubsiteID, change.GroupID)
 		return
 	}
 
-	now := s.now().UTC()
+	now := s.currentTime().UTC()
 	if change.UpdatedAt.IsZero() {
 		change.UpdatedAt = now
 	}
@@ -1025,7 +938,7 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 	changedAtStr := now.In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04:05")
 	shortHash := subsitePriceEditDedupeHash(change)
 
-	event := groupWatchDispatchEvent{
+	event := DispatchEvent{
 		TargetSubsiteID: change.SubsiteID,
 		GroupID:         change.GroupID,
 		GroupName:       groupName,
@@ -1062,8 +975,8 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 		OccurredAt:  now,
 	}
 
-	if s.syncDispatch {
-		_ = s.deliverEventToSubscribers(ctx, event)
+	if s.isSyncDispatch() {
+		_ = s.DeliverEventToSubscribers(ctx, event)
 		return
 	}
 	go func() {
@@ -1075,7 +988,7 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 		}()
 		dispatchCtx, cancel := context.WithTimeout(context.Background(), groupWatchDeliveryTimeout)
 		defer cancel()
-		_ = s.deliverEventToSubscribers(dispatchCtx, event)
+		_ = s.DeliverEventToSubscribers(dispatchCtx, event)
 	}()
 }
 
@@ -1083,11 +996,11 @@ func (s *GroupWatchService) NotifySubsiteGroupPriceChanged(ctx context.Context, 
 // subscriber and emits status_black / status_green alerts on confirmed transitions.
 // Expected to run inside ChannelMonitorV2Aggregator under the singleton leader lock.
 func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now time.Time) {
-	if s == nil || s.repo == nil || s.monitorRepo == nil {
+	if s == nil || s.repo == nil || s.monitorReader == nil {
 		return
 	}
 	if now.IsZero() {
-		now = s.now()
+		now = s.currentTime()
 	}
 	now = now.UTC()
 
@@ -1100,17 +1013,12 @@ func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now 
 		return
 	}
 
-	cfg, err := s.monitorRepo.GetConfig(ctx)
-	if err != nil || cfg == nil || !cfg.Enabled {
+	enabled, rows, err := s.monitorReader.LoadRecentMatrix(ctx, now, watchedGroupIDs)
+	if err != nil {
+		logger.LegacyPrintf("service.group_watch", "[GroupWatch] load matrix failed: %v", err)
 		return
 	}
-
-	filter := buildGroupWatchMatrixFilter(now, watchedGroupIDs)
-	matrix, err := s.monitorRepo.GetMatrix(ctx, filter, *cfg, ChannelMonitorV2GroupByPlatformGroup, true)
-	if err != nil || matrix == nil || len(matrix.Items) == 0 {
-		if err != nil {
-			logger.LegacyPrintf("service.group_watch", "[GroupWatch] load matrix failed: %v", err)
-		}
+	if !enabled || len(rows) == 0 {
 		return
 	}
 
@@ -1120,7 +1028,7 @@ func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now 
 		return
 	}
 
-	grouped := groupFreshMonitorBuckets(matrix.Items, now)
+	grouped := groupFreshMonitorBuckets(rows, now)
 	groupIDs := make([]int64, 0, len(grouped))
 	for gid := range grouped {
 		groupIDs = append(groupIDs, gid)
@@ -1174,7 +1082,7 @@ func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now 
 				UpdatedAt:       now,
 			}
 
-			var event *groupWatchDispatchEvent
+			var event *DispatchEvent
 			groupName := strings.TrimSpace(fb.groupName)
 			if groupName == "" {
 				groupName = fmt.Sprintf("分组 #%d", gid)
@@ -1188,7 +1096,7 @@ func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now 
 			case fb.status == GroupWatchStatusBlack && curr.Status != GroupWatchStatusBlack:
 				nextState.BlackNotified = true
 				reason := describeBlackReason(fb.cachePct, fb.availPct)
-				ev := groupWatchDispatchEvent{
+				ev := DispatchEvent{
 					GroupID:    gid,
 					GroupName:  groupName,
 					Platform:   fb.platform,
@@ -1222,7 +1130,7 @@ func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now 
 
 			case fb.status == GroupWatchStatusGreen && (curr.Status == GroupWatchStatusBlack || curr.BlackNotified):
 				nextState.BlackNotified = false
-				ev := groupWatchDispatchEvent{
+				ev := DispatchEvent{
 					GroupID:    gid,
 					GroupName:  groupName,
 					Platform:   fb.platform,
@@ -1261,7 +1169,7 @@ func (s *GroupWatchService) EvaluateMonitorTransitions(ctx context.Context, now 
 			if event != nil {
 				// Deliver/persist subscriber alerts BEFORE advancing monitor state so
 				// a crash or transient channel failure is retried cleanly on the next tick.
-				if !s.deliverEventToSubscribers(deliverCtx, *event) {
+				if !s.DeliverEventToSubscribers(deliverCtx, *event) {
 					break
 				}
 			}
@@ -1328,7 +1236,8 @@ func (s *GroupWatchService) resolveChannelStatusURL(ctx context.Context) string 
 	return "/monitor"
 }
 
-func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event groupWatchDispatchEvent) bool {
+// DeliverEventToSubscribers fans out one DispatchEvent to all authorized subscribers.
+func (s *GroupWatchService) DeliverEventToSubscribers(ctx context.Context, event DispatchEvent) bool {
 	subs, err := s.repo.ListSubscriberUsersByGroupID(ctx, event.GroupID)
 	if err != nil {
 		logger.LegacyPrintf("service.group_watch", "[GroupWatch] list subscribers group=%d failed: %v", event.GroupID, err)
@@ -1347,7 +1256,7 @@ func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event
 	for _, sub := range subs {
 		sub := sub
 		var (
-			subEvent      groupWatchDispatchEvent
+			subEvent      DispatchEvent
 			subStatusURL  string
 			shouldDeliver bool
 			customizeErr  error
@@ -1355,7 +1264,7 @@ func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event
 		if event.TargetSubsiteID > 0 {
 			// Subsite-scoped events filter strictly by subscriber subsite_id first so
 			// main-site and other-subsite subscribers are skipped without extra lookups.
-			subEvent, subStatusURL, shouldDeliver, customizeErr = s.customizeEventForSubsiteSubscriber(ctx, sub.UserID, event, statusURL)
+			subEvent, subStatusURL, shouldDeliver, customizeErr = s.CustomizeEventForSubsiteSubscriber(ctx, sub.UserID, event, statusURL)
 			if customizeErr != nil {
 				logger.LegacyPrintf("service.group_watch", "[GroupWatch] subsite lookup failed user=%d group=%d: %v", sub.UserID, event.GroupID, customizeErr)
 				hadRetryableErr.Store(true)
@@ -1384,7 +1293,7 @@ func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event
 				continue
 			}
 
-			subEvent, subStatusURL, shouldDeliver, customizeErr = s.customizeEventForSubsiteSubscriber(ctx, sub.UserID, event, statusURL)
+			subEvent, subStatusURL, shouldDeliver, customizeErr = s.CustomizeEventForSubsiteSubscriber(ctx, sub.UserID, event, statusURL)
 			if customizeErr != nil {
 				logger.LegacyPrintf("service.group_watch", "[GroupWatch] subsite lookup failed user=%d group=%d: %v", sub.UserID, event.GroupID, customizeErr)
 				hadRetryableErr.Store(true)
@@ -1431,14 +1340,14 @@ func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event
 					_ = s.repo.MarkNotificationChannelDelivered(ctx, rec.ID, "bark")
 				}
 			}
-			if s.notificationEmailService != nil && subEvent.EmailEvent != "" {
+			if s.emailSender != nil && subEvent.EmailEvent != "" {
 				if !s.sendSubscriberEmails(ctx, sub, subEvent, subStatusURL, rec) && canRetry {
 					hadRetryableErr.Store(true)
 				}
 			}
 		}
 
-		if s.syncDispatch {
+		if s.isSyncDispatch() {
 			deliverChannels()
 			continue
 		}
@@ -1454,13 +1363,16 @@ func (s *GroupWatchService) deliverEventToSubscribers(ctx context.Context, event
 	return !hadRetryableErr.Load()
 }
 
-func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
+// CustomizeEventForSubsiteSubscriber enforces subsite tenant isolation, fails closed
+// on GetUserSubsiteIDCached errors, suppresses raw platform wholesale base-rate alerts
+// for subsite subscribers, and overlays subsite display names and origin URLs.
+func (s *GroupWatchService) CustomizeEventForSubsiteSubscriber(
 	ctx context.Context,
 	userID int64,
-	event groupWatchDispatchEvent,
+	event DispatchEvent,
 	statusURL string,
-) (groupWatchDispatchEvent, string, bool, error) {
-	subsiteSvc := s.resolveSubsiteService()
+) (DispatchEvent, string, bool, error) {
+	subsiteSvc := s.resolveSubsite()
 	if event.TargetSubsiteID > 0 {
 		// Subsite-scoped events fail closed if tenant membership cannot be verified
 		// and NEVER leak to main-site users or users belonging to another subsite.
@@ -1620,15 +1532,18 @@ func (s *GroupWatchService) customizeEventForSubsiteSubscriber(
 	return cloned, userStatusURL, true, nil
 }
 
-// collectGroupWatchEmailRecipients returns the deduplicated list of email
-// addresses to notify for a subscribed group event:
+// CollectEmailRecipients returns the deduplicated list of email addresses to notify
+// for a subscribed group event:
 //  1. The user's registered email (when valid and non-synthetic), regardless of
 //     low-balance primary-email opt-out;
 //  2. All verified, enabled extra notification emails configured in Profile.
-func collectGroupWatchEmailRecipients(sub GroupWatchSubscriber) []string {
+func CollectEmailRecipients(sub Subscriber, isValid func(string) bool) []string {
+	if isValid == nil {
+		isValid = defaultIsValidNotifyEmail
+	}
 	recipients := make([]string, 0, len(sub.ExtraNotifyEmails)+1)
 	seen := make(map[string]struct{}, len(sub.ExtraNotifyEmails)+1)
-	if IsValidNotifyEmail(sub.Email) {
+	if isValid(sub.Email) {
 		primary := strings.TrimSpace(sub.Email)
 		recipients = append(recipients, primary)
 		seen[strings.ToLower(primary)] = struct{}{}
@@ -1638,7 +1553,7 @@ func collectGroupWatchEmailRecipients(sub GroupWatchSubscriber) []string {
 			continue
 		}
 		addr := strings.TrimSpace(entry.Email)
-		if !IsValidNotifyEmail(addr) {
+		if !isValid(addr) {
 			continue
 		}
 		lower := strings.ToLower(addr)
@@ -1653,12 +1568,12 @@ func collectGroupWatchEmailRecipients(sub GroupWatchSubscriber) []string {
 
 func (s *GroupWatchService) sendSubscriberEmails(
 	ctx context.Context,
-	sub GroupWatchSubscriber,
-	event groupWatchDispatchEvent,
+	sub Subscriber,
+	event DispatchEvent,
 	statusURL string,
 	rec GroupWatchNotificationDeliveryRecord,
 ) bool {
-	recipients := collectGroupWatchEmailRecipients(sub)
+	recipients := CollectEmailRecipients(sub, s.isValidNotifyEmail)
 	if len(recipients) == 0 {
 		return true
 	}
@@ -1679,7 +1594,7 @@ func (s *GroupWatchService) sendSubscriberEmails(
 			continue
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, emailSendTimeout)
-		err := s.notificationEmailService.Send(sendCtx, NotificationEmailSendInput{
+		err := s.emailSender.Send(sendCtx, EmailSendInput{
 			Event:          event.EmailEvent,
 			RecipientEmail: to,
 			RecipientName:  displayName,
@@ -1692,8 +1607,7 @@ func (s *GroupWatchService) sendSubscriberEmails(
 		cancel()
 		if err != nil {
 			// Expected skip when SMTP is unconfigured or user unsubscribed; non-retryable.
-			var cfgErr notificationEmailConfigError
-			if errors.As(err, &cfgErr) {
+			if s.emailSender.IsConfigError(err) {
 				_ = s.repo.MarkNotificationChannelDelivered(ctx, rec.ID, channelKey)
 				continue
 			}
