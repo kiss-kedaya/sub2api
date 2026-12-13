@@ -238,9 +238,6 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	if account != nil && account.Platform == PlatformKimi {
 		body = normalizeKimiAnthropicCacheControl(body)
 	}
-	if account == nil || account.Platform != PlatformDeepseek {
-		body = normalizeMessageContentBlocks(body)
-	}
 	body = enforceCacheControlLimit(body)
 	body = normalizeCacheControlTTLOrder(body)
 
