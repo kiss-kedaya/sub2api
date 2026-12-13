@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopayhost"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -126,7 +127,7 @@ func (n *cryptoCASNotification) NotifyWalletOperation(_ context.Context, action,
 func newCryptoCASHandler(repo *cryptoCASRepository, notifier cryptoWalletOperationNotifier) *CryptoHandler {
 	settings := service.NewSettingService(repo, nil)
 	settings.SetOnUpdateCallback(func() { repo.callbacks.Add(1) })
-	return &CryptoHandler{store: cryptopay.NewServiceSettingStore(settings), operationNotifier: notifier, security: &cryptoConfigTestSecurity{}}
+	return &CryptoHandler{store: cryptopayhost.NewSettingStore(settings), operationNotifier: notifier, security: &cryptoConfigTestSecurity{}}
 }
 
 func TestCryptoConfigConcurrentReplicasRejectStalePatchAndPreserveDestinationNotice(t *testing.T) {

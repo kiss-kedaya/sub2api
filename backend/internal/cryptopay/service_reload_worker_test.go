@@ -14,7 +14,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,12 +63,11 @@ func TestReloadStopsWorkerOutsideConfigLock(t *testing.T) {
 			cfg.HotWalletEVM = "0x2222222222222222222222222222222222222222"
 			repo := &reloadConfigRepository{}
 			repo.set(t, cfg)
-			settings := service.NewSettingService(repo, nil)
 			oldConfig := cfg
 			oldConfig.Enabled = true
 			oldConfig.HotWalletEVM = "0x1111111111111111111111111111111111111111"
-			s := &Service{db: db, settings: settings, config: oldConfig, wallet: wallet.New(nil),
-				addresses: NewAddressService(db, settings), pools: map[string]*rpc.Pool{
+			s := &Service{db: db, settings: repo, config: oldConfig, wallet: wallet.New(nil),
+				addresses: NewAddressService(db), pools: map[string]*rpc.Pool{
 					ChainBSC: rpc.NewPoolWithHTTPClient(node.URL, node.Client()),
 				}}
 			chain, ok := chainScanConfig(ChainBSC, 3, 2000, 0)

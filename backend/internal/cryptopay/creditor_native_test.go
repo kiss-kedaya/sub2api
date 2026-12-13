@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/stretchr/testify/require"
 )
@@ -13,7 +12,7 @@ import (
 // A native order must carry the settlement basis: which price, observed when,
 // and from which feed. The order snapshot is what an operator reads later.
 func TestNativeCreditFreezesSettlementPriceInOrderSnapshot(t *testing.T) {
-	c, req := newCreditTest(t)
+	c, host, req := newCreditTest(t)
 	req.Token = scanner.NativeToken
 	req.Amount = big.NewInt(1_000_000_000_000_000_000)
 	req.Decimals = 18
@@ -25,8 +24,9 @@ func TestNativeCreditFreezesSettlementPriceInOrderSnapshot(t *testing.T) {
 	require.NoError(t, c.CreditDeposit(t.Context(), req))
 
 	_, outTradeNo := depositOrderIdentity(req.Chain, req.TxHash, req.LogIndex)
-	order, err := c.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(t.Context())
+	order, found, err := host.FindBalanceOrderByOutTradeNo(t.Context(), outTradeNo)
 	require.NoError(t, err)
+	require.True(t, found)
 	require.Equal(t, float64(13400), order.Amount)
 	require.Equal(t, "2000", order.ProviderSnapshot["native_price_usd"])
 	require.Equal(t, "2026-11-12T09:30:00Z", order.ProviderSnapshot["native_price_at"])
@@ -38,7 +38,7 @@ func TestNativeCreditFreezesSettlementPriceInOrderSnapshot(t *testing.T) {
 // amount without asking for a new quote. A price-less retry is exactly what a
 // replay after a crash looks like.
 func TestNativeResumeUsesFrozenOrderWithoutRepricing(t *testing.T) {
-	c, req := newCreditTest(t)
+	c, host, req := newCreditTest(t)
 	req.Token = scanner.NativeToken
 	req.Amount = big.NewInt(1_000_000_000_000_000_000)
 	req.Decimals = 18
@@ -56,8 +56,9 @@ func TestNativeResumeUsesFrozenOrderWithoutRepricing(t *testing.T) {
 	require.NoError(t, c.CreditDeposit(t.Context(), retry))
 
 	_, outTradeNo := depositOrderIdentity(req.Chain, req.TxHash, req.LogIndex)
-	order, err := c.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(t.Context())
+	order, found, err := host.FindBalanceOrderByOutTradeNo(t.Context(), outTradeNo)
 	require.NoError(t, err)
+	require.True(t, found)
 	require.Equal(t, float64(13400), order.Amount, "the frozen order amount must survive a price-less replay")
 	require.Equal(t, "2000", order.ProviderSnapshot["native_price_usd"])
 }
@@ -65,7 +66,7 @@ func TestNativeResumeUsesFrozenOrderWithoutRepricing(t *testing.T) {
 // No settlement price means no settlement: the ledger must never fall back to
 // the asset-independent multiplier for a native deposit.
 func TestNativeCreditWithoutSettlementPriceFailsClosed(t *testing.T) {
-	c, req := newCreditTest(t)
+	c, host, req := newCreditTest(t)
 	req.Token = scanner.NativeToken
 	req.Amount = big.NewInt(1_000_000_000_000_000_000)
 	req.Decimals = 18
@@ -75,7 +76,7 @@ func TestNativeCreditWithoutSettlementPriceFailsClosed(t *testing.T) {
 	require.Error(t, err)
 
 	_, outTradeNo := depositOrderIdentity(req.Chain, req.TxHash, req.LogIndex)
-	count, err := c.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Count(t.Context())
+	_, found, err := host.FindBalanceOrderByOutTradeNo(t.Context(), outTradeNo)
 	require.NoError(t, err)
-	require.Zero(t, count, "a native deposit without a price must not create an order")
+	require.False(t, found, "a native deposit without a price must not create an order")
 }

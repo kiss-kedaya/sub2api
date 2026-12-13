@@ -3,70 +3,63 @@ package cryptopay
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"strings"
 	"time"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
-	"github.com/Wei-Shaw/sub2api/internal/notify"
-	"github.com/Wei-Shaw/sub2api/internal/notify/bark"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
 )
 
 // DepositCreditor turns an observed deposit into a balance top-up by
-// creating a PAID order and reusing the existing fulfillment pipeline.
-// The deterministic order identity and existing fulfillment lease make
-// interrupted and concurrent attempts safe to resume.
+// creating a PAID order through BalanceOrderHost and reusing the host's
+// fulfillment pipeline. Deterministic order identity and the host fulfillment
+// lease make interrupted and concurrent attempts safe to resume.
 type DepositCreditor struct {
-	entClient *dbent.Client
-	db        *sql.DB
-	payments  *service.PaymentService
-	fulfill   func(context.Context, int64) error
+	host    BalanceOrderHost
+	db      *sql.DB
+	fulfill func(context.Context, int64) error
 	// orderIDGen overrides random order ID generation in tests.
 	orderIDGen func() (int64, error)
-	// bark is optional: deployments without user notifications leave it nil
-	// and every send is a no-op (the client is nil-safe).
-	bark *notify.UserBarkService
-	// push routes user deposit alerts through the shared NotificationHub
-	// (Bark + Feishu + WeCom). Falls back to bark when nil.
-	push service.PushNotifier
+	// userPush delivers per-user credit and revocation alerts. Optional.
+	userPush UserPushNotifier
+}
+
+func NewDepositCreditor(host BalanceOrderHost, db *sql.DB) *DepositCreditor {
+	return &DepositCreditor{host: host, db: db}
 }
 
 func (c *DepositCreditor) nextOrderID() (int64, error) {
 	if c != nil && c.orderIDGen != nil {
 		return c.orderIDGen()
 	}
-	return payment.GenerateRandomOrderID()
+	if c == nil || c.host == nil {
+		return 0, fmt.Errorf("balance order host unavailable")
+	}
+	return c.host.GenerateBalanceOrderID()
 }
 
-func NewDepositCreditor(entClient *dbent.Client, payments *service.PaymentService, db *sql.DB) *DepositCreditor {
-	return &DepositCreditor{entClient: entClient, db: db, payments: payments, fulfill: payments.ExecuteBalanceFulfillment}
-}
-
-// SetBarkNotifier wires the per-user push channel used when a deposit is
-// credited. Optional; safe to skip in tests and minimal deployments.
-func (c *DepositCreditor) SetBarkNotifier(svc *notify.UserBarkService) {
-	c.bark = svc
-}
-
-// SetPushNotifier wires the multi-channel user push notifier (Bark, Feishu, WeCom)
-// for deposit credit and rollback notifications.
-func (c *DepositCreditor) SetPushNotifier(push service.PushNotifier) {
-	c.push = push
+// SetUserPushNotifier wires the per-user notification port used after a
+// deposit credit or provisional rollback commits. Optional; nil stays silent.
+func (c *DepositCreditor) SetUserPushNotifier(push UserPushNotifier) {
+	if c == nil {
+		return
+	}
+	c.userPush = push
 }
 
 // CreditDeposit creates the order and runs fulfillment.
 func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRequest) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
+	}
+	if c == nil || c.host == nil {
+		return fmt.Errorf("cryptopay credit: balance order host unavailable")
 	}
 	req.TxHash = strings.ToLower(req.TxHash)
 	if req.CreditUSDT <= 0 || math.IsNaN(req.CreditUSDT) || math.IsInf(req.CreditUSDT, 0) || req.Amount == nil || req.Amount.Sign() <= 0 || req.Decimals < 0 || req.Decimals > 18 {
@@ -97,12 +90,12 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 	// bare tx hash would make every log after the first collide. Use the
 	// same deterministic identity as recharge_code (40 hex chars) and keep
 	// the canonical tx hash in payment_trade_no/snapshot for explorer links.
-	order, err := c.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(ctx)
-	if err == nil {
-		return c.resume(ctx, req, order, rechargeCode)
-	}
-	if !dbent.IsNotFound(err) {
+	order, found, err := c.host.FindBalanceOrderByOutTradeNo(ctx, outTradeNo)
+	if err != nil {
 		return fmt.Errorf("cryptopay credit: find order: %w", err)
+	}
+	if found && order != nil {
+		return c.resume(ctx, req, order, rechargeCode)
 	}
 
 	if req.Token == scanner.NativeToken {
@@ -116,7 +109,7 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 	// user_email/user_name are required columns (redundant copies so order
 	// history survives user deletion); without them every insert fails and
 	// the deposit loops in "pending" forever.
-	user, err := c.entClient.User.Get(ctx, req.UserID)
+	user, err := c.host.LoadBalanceOrderUser(ctx, req.UserID)
 	if err != nil {
 		return fmt.Errorf("cryptopay credit: load user: %w", err)
 	}
@@ -176,63 +169,59 @@ func (c *DepositCreditor) CreditDeposit(ctx context.Context, req ledger.CreditRe
 		}
 	}
 	paidToken := decimal.NewFromBigInt(req.Amount, -int32(req.Decimals))
-	for attempt := 0; attempt < payment.MaxOrderIDAllocationAttempts; attempt++ {
+	for attempt := 0; attempt < MaxOrderIDAllocationAttempts; attempt++ {
 		orderID, genErr := c.nextOrderID()
 		if genErr != nil {
 			return fmt.Errorf("cryptopay credit: %w", genErr)
 		}
-		order, err = c.entClient.PaymentOrder.Create().
-			SetID(orderID).
-			SetUserID(req.UserID).
-			SetNillableSubsiteID(user.SubsiteID).
-			SetUserEmail(user.Email).
-			SetUserName(displayName).
-			SetAmount(creditAmount.InexactFloat64()).
-			SetPayAmount(paidToken.Round(3).InexactFloat64()).
-			SetFeeRate(0).
-			SetRechargeCode(rechargeCode).
-			SetOutTradeNo(outTradeNo).
-			SetPaymentType(payment.TypeCrypto).
-			SetPaymentTradeNo(req.TxHash).
-			SetOrderType(payment.OrderTypeBalance).
-			SetProviderKey(payment.TypeCrypto).
-			SetStatus(payment.OrderStatusPaid).
-			SetPaidAt(paidAt).
-			// expires_at is required; the deposit already happened, so the
-			// expiry is moot — anchor it at the paid time.
-			SetExpiresAt(paidAt).
-			// client_ip / src_host are required origin fields. A chain deposit
-			// has no HTTP client, so mark the source as the crypto watcher.
-			SetClientIP("crypto").
-			SetSrcHost("crypto").
-			SetProviderSnapshot(snapshot).
-			Save(ctx)
+		order, err = c.host.CreateBalanceOrder(ctx, CreateBalanceOrderRequest{
+			ID:               orderID,
+			UserID:           req.UserID,
+			SubsiteID:        user.SubsiteID,
+			UserEmail:        user.Email,
+			UserName:         displayName,
+			Amount:           creditAmount.InexactFloat64(),
+			PayAmount:        paidToken.Round(3).InexactFloat64(),
+			FeeRate:          0,
+			RechargeCode:     rechargeCode,
+			OutTradeNo:       outTradeNo,
+			PaymentType:      BalanceOrderPaymentTypeCrypto,
+			PaymentTradeNo:   req.TxHash,
+			OrderType:        BalanceOrderTypeBalance,
+			ProviderKey:      BalanceOrderPaymentTypeCrypto,
+			Status:           BalanceOrderStatusPaid,
+			PaidAt:           paidAt,
+			ExpiresAt:        paidAt,
+			ClientIP:         "crypto",
+			SrcHost:          "crypto",
+			ProviderSnapshot: snapshot,
+		})
 		if err == nil {
 			break
 		}
-		if !dbent.IsConstraintError(err) {
+		if !errors.Is(err, ErrBalanceOrderConstraint) {
 			return fmt.Errorf("cryptopay credit: create order: %w", err)
 		}
 		// Another scanner may have created the same order concurrently. Load
 		// that exact identity; never treat an arbitrary constraint as success.
-		existing, reloadErr := c.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(outTradeNo)).Only(ctx)
-		if reloadErr == nil {
+		existing, reloadFound, reloadErr := c.host.FindBalanceOrderByOutTradeNo(ctx, outTradeNo)
+		if reloadErr != nil {
+			return fmt.Errorf("cryptopay credit: reload concurrent order: %w", reloadErr)
+		}
+		if reloadFound && existing != nil {
 			order = existing
 			break
 		}
-		if !dbent.IsNotFound(reloadErr) {
-			return fmt.Errorf("cryptopay credit: reload concurrent order: %w", reloadErr)
-		}
 		// If the constraint error came from a colliding random primary key,
 		// retry with a fresh random ID; otherwise return the constraint error.
-		idExists, idErr := c.entClient.PaymentOrder.Query().Where(paymentorder.IDEQ(orderID)).Exist(ctx)
-		if idErr == nil && idExists && attempt+1 < payment.MaxOrderIDAllocationAttempts {
+		idExists, idErr := c.host.BalanceOrderIDExists(ctx, orderID)
+		if idErr == nil && idExists && attempt+1 < MaxOrderIDAllocationAttempts {
 			continue
 		}
 		return fmt.Errorf("cryptopay credit: create order: %w", err)
 	}
 	if order == nil {
-		return fmt.Errorf("cryptopay credit: create order: exhausted %d order id attempts", payment.MaxOrderIDAllocationAttempts)
+		return fmt.Errorf("cryptopay credit: create order: exhausted %d order id attempts", MaxOrderIDAllocationAttempts)
 	}
 	return c.resume(ctx, req, order, rechargeCode)
 }
@@ -241,8 +230,8 @@ func depositOrderIdentity(chain, txHash string, logIndex int) (rechargeCode, out
 	return ledger.OrderIdentity(chain, txHash, logIndex)
 }
 
-func (c *DepositCreditor) resume(ctx context.Context, req ledger.CreditRequest, order *dbent.PaymentOrder, rechargeCode string) error {
-	if order.UserID != req.UserID || order.PaymentType != payment.TypeCrypto || order.OrderType != payment.OrderTypeBalance ||
+func (c *DepositCreditor) resume(ctx context.Context, req ledger.CreditRequest, order *BalanceOrder, rechargeCode string) error {
+	if order.UserID != req.UserID || order.PaymentType != BalanceOrderPaymentTypeCrypto || order.OrderType != BalanceOrderTypeBalance ||
 		order.RechargeCode != rechargeCode || !strings.EqualFold(order.PaymentTradeNo, req.TxHash) ||
 		order.Amount <= 0 || math.IsNaN(order.Amount) || math.IsInf(order.Amount, 0) {
 		return fmt.Errorf("cryptopay credit: existing order identity mismatch")
@@ -270,40 +259,38 @@ func (c *DepositCreditor) resume(ctx context.Context, req ledger.CreditRequest, 
 	if err != nil || n != 1 {
 		return fmt.Errorf("cryptopay credit: deposit is missing, resolved or linked to another order")
 	}
-	if order.Status == payment.OrderStatusCompleted {
+	if order.Status == BalanceOrderStatusCompleted {
 		return nil
 	}
-	if c.fulfill == nil {
-		return fmt.Errorf("cryptopay credit: fulfillment unavailable")
-	}
-	if err := c.fulfill(ctx, order.ID); err != nil {
+	if err := c.runFulfillment(ctx, order.ID); err != nil {
 		return fmt.Errorf("cryptopay credit: fulfillment: %w", err)
 	}
-	completed, err := c.entClient.PaymentOrder.Get(ctx, order.ID)
+	completed, err := c.host.GetBalanceOrder(ctx, order.ID)
 	if err != nil {
 		return fmt.Errorf("cryptopay credit: verify completion: %w", err)
 	}
-	if completed.Status != payment.OrderStatusCompleted {
+	if completed == nil || completed.Status != BalanceOrderStatusCompleted {
 		return fmt.Errorf("cryptopay credit: order has not completed")
 	}
 	// Notify after the balance landed: a push that arrives before the credit
 	// would send users looking at a balance that has not changed yet.
-	if c.push != nil {
-		if err := c.push.PushToUser(ctx, req.UserID, "充值到账", fmt.Sprintf("余额 +%.3f（%s）", order.Amount, req.TxHash), "deposit"); err != nil {
-			// A failed push must never fail the credit that already landed.
-			slog.Warn("[cryptopay] deposit push failed", "user", req.UserID, "error", err)
-		}
-	} else if c.bark != nil {
-		if err := c.bark.SendToUser(ctx, req.UserID, bark.Notification{
-			Title: "充值到账",
-			Body:  fmt.Sprintf("余额 +%.3f（%s）", order.Amount, req.TxHash),
-			Group: "deposit",
-		}); err != nil {
+	if c.userPush != nil {
+		if err := c.userPush.PushToUser(ctx, req.UserID, "充值到账", fmt.Sprintf("余额 +%.3f（%s）", order.Amount, req.TxHash), "deposit"); err != nil {
 			// A failed push must never fail the credit that already landed.
 			slog.Warn("[cryptopay] deposit push failed", "user", req.UserID, "error", err)
 		}
 	}
 	return nil
+}
+
+func (c *DepositCreditor) runFulfillment(ctx context.Context, orderID int64) error {
+	if c.fulfill != nil {
+		return c.fulfill(ctx, orderID)
+	}
+	if c.host == nil {
+		return fmt.Errorf("fulfillment unavailable")
+	}
+	return c.host.ExecuteBalanceFulfillment(ctx, orderID)
 }
 
 // RevokeProvisionalDeposit claws back an instant (provisional) credit after the
@@ -313,13 +300,13 @@ func (c *DepositCreditor) resume(ctx context.Context, req ledger.CreditRequest, 
 // A false result leaves the deposit credited for the legacy manual-
 // reconciliation path: never deduct money we cannot attribute to a frozen order.
 func (c *DepositCreditor) RevokeProvisionalDeposit(ctx context.Context, chain, txHash string, logIndex int, reason string) (bool, error) {
-	if c == nil || c.payments == nil {
+	if c == nil || c.host == nil {
 		return false, nil
 	}
 	if err := mode.CheckWritable(); err != nil {
 		return false, err
 	}
-	result, err := c.payments.RevokeProvisionalDepositCredit(ctx, service.ProvisionalDepositRevocation{
+	result, err := c.host.RevokeProvisionalDepositCredit(ctx, ProvisionalDepositRevocation{
 		Chain:        chain,
 		TxHash:       txHash,
 		LogIndex:     logIndex,
@@ -333,20 +320,10 @@ func (c *DepositCreditor) RevokeProvisionalDeposit(ctx context.Context, chain, t
 	}
 	// Notify after the balance moved; a push that arrives first would send the
 	// user looking at a balance that has not changed yet.
-	if result.UserID > 0 {
+	if result.UserID > 0 && c.userPush != nil {
 		body := fmt.Sprintf("一笔充值未最终确认，已回滚 %.3f（%s）。请重新转账或联系客服", result.Amount, strings.ToLower(txHash))
-		if c.push != nil {
-			if err := c.push.PushToUser(ctx, result.UserID, "充值回滚", body, "deposit"); err != nil {
-				slog.Warn("[cryptopay] provisional revoke push failed", "user", result.UserID, "error", err)
-			}
-		} else if c.bark != nil {
-			if err := c.bark.SendToUser(ctx, result.UserID, bark.Notification{
-				Title: "充值回滚",
-				Body:  body,
-				Group: "deposit",
-			}); err != nil {
-				slog.Warn("[cryptopay] provisional revoke push failed", "user", result.UserID, "error", err)
-			}
+		if err := c.userPush.PushToUser(ctx, result.UserID, "充值回滚", body, "deposit"); err != nil {
+			slog.Warn("[cryptopay] provisional revoke push failed", "user", result.UserID, "error", err)
 		}
 	}
 	return true, nil

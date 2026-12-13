@@ -9,8 +9,6 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -20,13 +18,13 @@ import (
 // calls another method is a bug, and would panic loudly.
 type fakeSignerUnlock struct {
 	cryptoSignerService
-	status *wallet.ShardStatus
+	status *cryptopay.ShardStatus
 	err    error
 	share  string
 	calls  int
 }
 
-func (f *fakeSignerUnlock) UnlockSignerWindow(_ context.Context, share string) (*wallet.ShardStatus, error) {
+func (f *fakeSignerUnlock) UnlockSignerWindow(_ context.Context, share string) (*cryptopay.ShardStatus, error) {
 	f.calls++
 	f.share = share
 	return f.status, f.err
@@ -59,7 +57,7 @@ func decodedSignerStatus(t *testing.T, recorder *httptest.ResponseRecorder) map[
 }
 
 func TestAdminSignerUnlockReturnsTheBoundedWindow(t *testing.T) {
-	fake := &fakeSignerUnlock{status: &wallet.ShardStatus{
+	fake := &fakeSignerUnlock{status: &cryptopay.ShardStatus{
 		Configured:         true,
 		Scheme:             "shamir-gf256",
 		Threshold:          2,
@@ -82,7 +80,7 @@ func TestAdminSignerUnlockReturnsTheBoundedWindow(t *testing.T) {
 }
 
 func TestAdminSignerUnlockRequiresAFreshCode(t *testing.T) {
-	fake := &fakeSignerUnlock{status: &wallet.ShardStatus{}}
+	fake := &fakeSignerUnlock{status: &cryptopay.ShardStatus{}}
 	h := &CryptoHandler{signer: fake, security: &cryptoConfigTestSecurity{}}
 	recorder := postSignerUnlock(t, newSignerUnlockTestRouter(h), `{"share":"S2V1-SHARE"}`)
 	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
@@ -91,7 +89,7 @@ func TestAdminSignerUnlockRequiresAFreshCode(t *testing.T) {
 }
 
 func TestAdminSignerUnlockMapsARejectedShareToAStableCode(t *testing.T) {
-	fake := &fakeSignerUnlock{err: wallet.ErrSignerShareInvalid}
+	fake := &fakeSignerUnlock{err: cryptopay.ErrSignerShareInvalid}
 	h := &CryptoHandler{signer: fake, security: &cryptoConfigTestSecurity{}}
 	recorder := postSignerUnlock(t, newSignerUnlockTestRouter(h), `{"share":"S2V1-WRONG","totp_code":"123456"}`)
 	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
@@ -151,13 +149,13 @@ func TestAdminSweepReadinessWithoutAServiceIsUnavailable(t *testing.T) {
 }
 
 type fakePoolTopUpper struct {
-	status *addresses.PoolStatus
+	status *cryptopay.PoolStatus
 	err    error
 	count  int
 	calls  int
 }
 
-func (f *fakePoolTopUpper) TopUpAddressPool(_ context.Context, count int) (*addresses.PoolStatus, error) {
+func (f *fakePoolTopUpper) TopUpAddressPool(_ context.Context, count int) (*cryptopay.PoolStatus, error) {
 	f.calls++
 	f.count = count
 	return f.status, f.err
@@ -172,8 +170,8 @@ func newPoolTopUpTestRouter(h *CryptoHandler) *gin.Engine {
 }
 
 func TestAdminTopUpPoolDefaultsTo500AndMapsSignerErrors(t *testing.T) {
-	fake := &fakePoolTopUpper{status: &addresses.PoolStatus{
-		Free:         map[string]int64{addresses.FamilyEVM: 500, addresses.FamilySolana: 661},
+	fake := &fakePoolTopUpper{status: &cryptopay.PoolStatus{
+		Free:         map[string]int64{cryptopay.FamilyEVM: 500, cryptopay.FamilySolana: 661},
 		LowWatermark: 10,
 	}}
 	router := newPoolTopUpTestRouter(&CryptoHandler{poolTopUpper: fake})
@@ -196,7 +194,7 @@ func TestAdminTopUpPoolDefaultsTo500AndMapsSignerErrors(t *testing.T) {
 	require.Equal(t, 1, fake.calls)
 
 	// Locked signer maps to stable 409 CRYPTO_SIGNER_SHARE_REQUIRED.
-	fake.err = wallet.ErrSignerShareRequired
+	fake.err = cryptopay.ErrSignerShareRequired
 	reqLocked := httptest.NewRequest(http.MethodPost, "/pool/top-up", strings.NewReader(`{"count":500}`))
 	reqLocked.Header.Set("Content-Type", "application/json")
 	recLocked := httptest.NewRecorder()

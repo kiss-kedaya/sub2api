@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,7 +25,7 @@ func (s *configCASStore) SetCryptoSetting(context.Context, string, string) error
 
 func (s *configCASStore) GetCryptoSettingUncached(context.Context, string) (string, error) {
 	if s.value == nil {
-		return "", service.ErrSettingNotFound
+		return "", ErrSettingNotFound
 	}
 	return *s.value, nil
 }
@@ -87,13 +86,11 @@ func TestConfigCASDoesNotDowngradeUnsupportedOrReadOnlyStores(t *testing.T) {
 	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
 	store := nonAtomicConfigStore{}
 	_, _, err := LoadConfigForUpdate(t.Context(), store)
-	require.ErrorIs(t, err, service.ErrAtomicSettingUnavailable)
-	require.ErrorIs(t, SaveConfigIfUnchanged(t.Context(), store, DefaultCryptoConfig(), nil), service.ErrAtomicSettingUnavailable)
+	require.ErrorIs(t, err, ErrAtomicSettingUnavailable)
+	require.ErrorIs(t, SaveConfigIfUnchanged(t.Context(), store, DefaultCryptoConfig(), nil), ErrAtomicSettingUnavailable)
 	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "true")
 	t.Setenv("CRYPTO_ADMIN_TEST_WRITE_ENABLED", "false")
 	require.ErrorIs(t, SaveConfigIfUnchanged(t.Context(), store, DefaultCryptoConfig(), nil), mode.ErrReadOnly)
-	_, err = NewServiceSettingStore(nil).CompareAndSwapCryptoSetting(t.Context(), SettingKeyCryptoConfig, nil, "{}")
-	require.ErrorIs(t, err, mode.ErrReadOnly)
 }
 
 // An operator (or another replica) can turn the channel on after this request

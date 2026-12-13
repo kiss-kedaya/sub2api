@@ -15,7 +15,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 const (
@@ -222,7 +221,7 @@ func (d *autoGasDispatcher) processItem(ctx context.Context, item autoGasItem) (
 	if d.svc == nil || ctx.Err() != nil {
 		return false
 	}
-	if mode.ReadOnly() || !service.CryptoInstanceEnabled() {
+	if mode.ReadOnly() || !mode.InstanceEnabled() {
 		return false
 	}
 	cfg := d.svc.Config()

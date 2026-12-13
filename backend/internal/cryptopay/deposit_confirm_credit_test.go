@@ -11,7 +11,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -23,7 +22,9 @@ func TestManualConfirmCreditsAPendingDepositExactlyOnce(t *testing.T) {
 	first := e.confirm(id)
 	require.Equal(t, DepositConfirmCredited, first.Status, first.Message)
 	require.NotNil(t, first.OrderID)
-	require.Equal(t, payment.OrderStatusCompleted, e.client.PaymentOrder.GetX(t.Context(), *first.OrderID).Status)
+	order, err := e.host.GetBalanceOrder(t.Context(), *first.OrderID)
+	require.NoError(t, err)
+	require.Equal(t, BalanceOrderStatusCompleted, order.Status)
 	require.Equal(t, 67.0, e.balance(t), "10 USDT at 6.7")
 	require.Equal(t, 1, e.orders(t))
 	require.Equal(t, "credited", e.status(t, id))

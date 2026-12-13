@@ -16,7 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/securitysecret"
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -164,22 +164,7 @@ func ensureTOTPInstallationKey(ctx context.Context, client *ent.Client, cfg *con
 // server-held share A: a locked v3 vault is the supported steady state after
 // the shard migration, not a wrong-key symptom.
 func walletCiphertextUsableWithInstallationKey(ctx context.Context, db *sql.DB, keyHex string) bool {
-	if db == nil {
-		return false
-	}
-	manager := wallet.New(db, keyHex)
-	defer manager.Close()
-	status, err := manager.Status(ctx)
-	if err != nil || status == nil || !status.Configured {
-		return false
-	}
-	if status.Ready {
-		return true
-	}
-	if status.Locked && status.Shards != nil && status.Shards.Configured {
-		return manager.VerifyInstallationKey(ctx) == nil
-	}
-	return false
+	return cryptopay.WalletCiphertextUsableWithInstallationKey(ctx, db, keyHex)
 }
 
 // inspectLegacyInstallationSecrets runs only before first registration. Every

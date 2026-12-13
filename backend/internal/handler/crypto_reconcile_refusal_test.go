@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
 )
 
 func TestReconcileRefusalIsAConflictWithAFixedMessage(t *testing.T) {
@@ -18,8 +17,8 @@ func TestReconcileRefusalIsAConflictWithAFixedMessage(t *testing.T) {
 	}{
 		{"sweep running", cryptopay.ErrScanBusy, "A sweep is running; reconcile after it finishes"},
 		{"sweep running, wrapped", fmt.Errorf("wrapped: %w", cryptopay.ErrScanBusy), "A sweep is running; reconcile after it finishes"},
-		{"old record", sweeper.ErrLegacySweepRecord, "This is an old record handled by hand and cannot be reconciled here"},
-		{"old record, wrapped", fmt.Errorf("x: %w", sweeper.ErrLegacySweepRecord), "This is an old record handled by hand and cannot be reconciled here"},
+		{"old record", cryptopay.ErrLegacySweepRecord, "This is an old record handled by hand and cannot be reconciled here"},
+		{"old record, wrapped", fmt.Errorf("x: %w", cryptopay.ErrLegacySweepRecord), "This is an old record handled by hand and cannot be reconciled here"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

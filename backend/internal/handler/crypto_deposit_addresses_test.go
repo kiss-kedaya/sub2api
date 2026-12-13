@@ -3,15 +3,15 @@ package handler
 import (
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 func TestBuildDepositAddressResponseHidesUnscannedSolana(t *testing.T) {
 	assigned := map[string]string{
-		addresses.FamilyEVM:    "0xabc",
-		addresses.FamilySolana: "So11111111111111111111111111111111111111112",
+		cryptopay.FamilyEVM:    "0xabc",
+		cryptopay.FamilySolana: "So11111111111111111111111111111111111111112",
 	}
 
 	// The provider only scans EVM chains today, so a Solana address must never
@@ -26,8 +26,8 @@ func TestBuildDepositAddressResponseHidesUnscannedSolana(t *testing.T) {
 
 func TestBuildDepositAddressResponseIncludesSolanaWhenEnabled(t *testing.T) {
 	assigned := map[string]string{
-		addresses.FamilyEVM:    "0xabc",
-		addresses.FamilySolana: "So11111111111111111111111111111111111111112",
+		cryptopay.FamilyEVM:    "0xabc",
+		cryptopay.FamilySolana: "So11111111111111111111111111111111111111112",
 	}
 
 	data := buildDepositAddressResponse([]string{"ethereum", "solana"}, assigned)

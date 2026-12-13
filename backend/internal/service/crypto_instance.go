@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 )
 
 // CryptoInstanceEnabled reports whether this host runs crypto background work
@@ -17,12 +17,7 @@ import (
 // addresses may serve the customer endpoints. The absent value preserves
 // existing installations; malformed values fail closed.
 func CryptoInstanceEnabled() bool {
-	raw := strings.TrimSpace(os.Getenv("CRYPTO_INSTANCE_ENABLED"))
-	if raw == "" {
-		return true
-	}
-	enabled, err := strconv.ParseBool(raw)
-	return err == nil && enabled
+	return cryptopay.InstanceEnabled()
 }
 
 // CryptoUserAPIReady reports whether this process can actually serve the
@@ -50,9 +45,9 @@ func CryptoAdminAllowHTTP() bool {
 // CryptoAdminTestMode restricts the initial shared-database test to real admin
 // accounts. This is an instance setting, never a database-wide user policy.
 func CryptoAdminTestMode() bool {
-	return mode.TestInstance()
+	return cryptopay.TestInstance()
 }
 
 // CryptoAdminTestReadOnly reports the effective write gate without disabling
 // isolated JWT bootstrap, migration validation or background-job suppression.
-func CryptoAdminTestReadOnly() bool { return mode.ReadOnly() }
+func CryptoAdminTestReadOnly() bool { return cryptopay.ReadOnly() }

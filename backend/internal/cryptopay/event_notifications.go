@@ -10,7 +10,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/notify"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // Event ids published for operator notifications. They are part of the public
@@ -27,13 +26,12 @@ const (
 
 // NewEventNotifier builds the best-effort operator notifier: every event is
 // resolved against the current crypto.config.notify and delivered to the
-// configured webhook/email. A nil settings service disables notifications
+// configured webhook/email. A nil store disables notifications
 // (delegated payments processes never touch the crypto wallet).
-func NewEventNotifier(settings *service.SettingService, email notify.EmailSender) notify.Notifier {
-	if settings == nil {
+func NewEventNotifier(store SettingStore, email notify.EmailSender) notify.Notifier {
+	if store == nil {
 		return nil
 	}
-	store := NewServiceSettingStore(settings)
 	provider := func(ctx context.Context) (notify.Config, error) {
 		cfg, err := LoadConfig(ctx, store)
 		if err != nil {

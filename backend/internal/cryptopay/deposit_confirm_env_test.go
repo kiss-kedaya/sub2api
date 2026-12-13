@@ -8,16 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
-	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/enttest"
-	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
-	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
 )
@@ -116,7 +109,7 @@ type depositSpec struct {
 
 type confirmEnv struct {
 	db        *sql.DB
-	client    *dbent.Client
+	host      *memBalanceOrderHost
 	userID    int64
 	chain     *fakeChain
 	resolver  *confirmResolver
@@ -135,8 +128,9 @@ func newConfirmEnv(t *testing.T) *confirmEnv {
 	_, err = db.Exec("PRAGMA foreign_keys = ON")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(entsql.OpenDB(dialect.SQLite, db))))
-	t.Cleanup(func() { _ = client.Close() })
+	_, err = db.Exec(`CREATE TABLE payment_orders (
+		id INTEGER PRIMARY KEY, user_id INTEGER, amount REAL, out_trade_no TEXT UNIQUE)`)
+	require.NoError(t, err)
 	_, err = db.Exec(`CREATE TABLE deposit_transactions (
 		id INTEGER PRIMARY KEY AUTOINCREMENT, chain TEXT NOT NULL, tx_hash TEXT NOT NULL,
 		log_index INTEGER NOT NULL DEFAULT 0, from_address TEXT NOT NULL, to_address TEXT NOT NULL,
@@ -147,46 +141,16 @@ func newConfirmEnv(t *testing.T) *confirmEnv {
 		provisional INTEGER NOT NULL DEFAULT 0, credited_at TIMESTAMP, revoked_at TIMESTAMP, revoke_reason TEXT,
 		UNIQUE(chain, tx_hash, log_index))`)
 	require.NoError(t, err)
-	user, err := client.User.Create().SetEmail("manual-confirm@example.invalid").SetPasswordHash("test-only").Save(t.Context())
-	require.NoError(t, err)
+	host := newMemBalanceOrderHost(db)
+	user := host.addUser("manual-confirm@example.invalid")
 
-	creditor := &DepositCreditor{entClient: client, db: db}
-	// Models the real fulfillment lease: the PAID -> COMPLETED transition and the
-	// balance credit commit together or not at all, and only one caller wins it.
-	creditor.fulfill = func(ctx context.Context, id int64) error {
-		tx, err := client.Tx(ctx)
-		if err != nil {
-			return err
-		}
-		order, err := tx.PaymentOrder.Get(ctx, id)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		won, err := tx.PaymentOrder.Update().
-			Where(paymentorder.IDEQ(id), paymentorder.StatusEQ(payment.OrderStatusPaid)).
-			SetStatus(payment.OrderStatusCompleted).Save(ctx)
-		if err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		if won == 1 {
-			if _, err := tx.User.UpdateOneID(order.UserID).AddBalance(order.Amount).Save(ctx); err != nil {
-				_ = tx.Rollback()
-				return err
-			}
-		} else if order.Status != payment.OrderStatusCompleted {
-			_ = tx.Rollback()
-			return fmt.Errorf("order %d is %s", id, order.Status)
-		}
-		return tx.Commit()
-	}
+	creditor := NewDepositCreditor(host, db)
 
 	resolver := &confirmResolver{userID: user.ID, deposit: map[string]bool{strings.ToLower(confirmTo): true}, system: map[string]bool{}}
 	fc := newFakeChain(t)
 	processor := &countingProcessor{inner: ledger.New(db, creditor, resolver, 0.001, 10000, 6.7)}
 	locker := &memoryDepositLocker{}
-	return &confirmEnv{db: db, client: client, userID: user.ID, chain: fc, resolver: resolver,
+	return &confirmEnv{db: db, host: host, userID: user.ID, chain: fc, resolver: resolver,
 		processor: processor, locker: locker,
 		confirmer: &depositConfirmer{db: db, processor: processor, locker: locker, adminID: 9,
 			minCredit: 0.001, maxCredit: 10000,
@@ -239,12 +203,12 @@ func (e *confirmEnv) confirm(id int64) DepositConfirmResult {
 
 func (e *confirmEnv) balance(t *testing.T) float64 {
 	t.Helper()
-	return e.client.User.GetX(t.Context(), e.userID).Balance
+	return e.host.user(e.userID).Balance
 }
 
 func (e *confirmEnv) orders(t *testing.T) int {
 	t.Helper()
-	return e.client.PaymentOrder.Query().CountX(t.Context())
+	return e.host.orderCount()
 }
 
 // snapshot captures everything a rejected confirmation must leave untouched.

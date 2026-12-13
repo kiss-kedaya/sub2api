@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -44,13 +43,13 @@ var signerRiskPointsEN = []string{
 }
 
 type cryptoSignerService interface {
-	SignerShardStatus(context.Context) (*wallet.ShardStatus, error)
-	SetupSignerShards(context.Context, cryptopay.SignerSetupRequest) (*wallet.ShardStatus, error)
-	ResplitSignerShards(context.Context, cryptopay.SignerSetupRequest) (*wallet.ShardStatus, error)
+	SignerShardStatus(context.Context) (*cryptopay.ShardStatus, error)
+	SetupSignerShards(context.Context, cryptopay.SignerSetupRequest) (*cryptopay.ShardStatus, error)
+	ResplitSignerShards(context.Context, cryptopay.SignerSetupRequest) (*cryptopay.ShardStatus, error)
 	VerifySignerShare(context.Context, string) error
-	UnlockSignerWindow(context.Context, string) (*wallet.ShardStatus, error)
-	EnableAutoSweep(context.Context, string) (*wallet.ShardStatus, error)
-	DisableAutoSweep(context.Context) (*wallet.ShardStatus, error)
+	UnlockSignerWindow(context.Context, string) (*cryptopay.ShardStatus, error)
+	EnableAutoSweep(context.Context, string) (*cryptopay.ShardStatus, error)
+	DisableAutoSweep(context.Context) (*cryptopay.ShardStatus, error)
 }
 
 func (h *CryptoHandler) signerService() (cryptoSignerService, bool) {
@@ -66,17 +65,17 @@ func writeCryptoSignerError(c *gin.Context, err error) bool {
 	switch {
 	case err == nil:
 		return false
-	case errors.Is(err, wallet.ErrSignerShareRequired):
+	case errors.Is(err, cryptopay.ErrSignerShareRequired):
 		response.ErrorWithDetails(c, http.StatusConflict, "wallet signer is locked; a recovery shard is required", "CRYPTO_SIGNER_SHARE_REQUIRED", nil)
-	case errors.Is(err, wallet.ErrSignerShareInvalid):
+	case errors.Is(err, cryptopay.ErrSignerShareInvalid):
 		response.ErrorWithDetails(c, http.StatusBadRequest, "recovery shard cannot open this wallet", "CRYPTO_SIGNER_SHARE_INVALID", nil)
-	case errors.Is(err, wallet.ErrSignerRateLimited):
+	case errors.Is(err, cryptopay.ErrSignerRateLimited):
 		response.ErrorWithDetails(c, http.StatusTooManyRequests, "too many rejected recovery shards; try again later", "CRYPTO_SIGNER_RATE_LIMITED", nil)
-	case errors.Is(err, wallet.ErrShardsNotConfigured):
+	case errors.Is(err, cryptopay.ErrShardsNotConfigured):
 		response.ErrorWithDetails(c, http.StatusConflict, "wallet shards are not configured", "CRYPTO_SIGNER_SHARDS_NOT_CONFIGURED", nil)
-	case errors.Is(err, wallet.ErrShardsAlreadyConfigured):
+	case errors.Is(err, cryptopay.ErrShardsAlreadyConfigured):
 		response.ErrorWithDetails(c, http.StatusConflict, "wallet shards already exist; use the re-split flow", "CRYPTO_SIGNER_SHARDS_EXIST", nil)
-	case errors.Is(err, wallet.ErrShardsNotAllowed):
+	case errors.Is(err, cryptopay.ErrShardsNotAllowed):
 		response.ErrorWithDetails(c, http.StatusConflict, "wallet shard operation is not allowed in the current state", "CRYPTO_SIGNER_STATE_INVALID", nil)
 	case errors.Is(err, cryptopay.ErrSweepBusy):
 		// The change waited a few seconds for the running sweep and gave up; nothing was written.

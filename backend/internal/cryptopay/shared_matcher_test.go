@@ -15,7 +15,6 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/stretchr/testify/require"
 )
 
@@ -210,7 +209,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		// Second call: already credited with linked order_id -> finalizes any unpaid shared order without second credit.
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		expectLockDep(mock, 900, "credited", "", "50.020000000000000000", 120, blockHash, int64(4400), now, payment.OrderStatusCompleted)
+		expectLockDep(mock, 900, "credited", "", "50.020000000000000000", 120, blockHash, int64(4400), now, BalanceOrderStatusCompleted)
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
 
@@ -314,7 +313,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		// 7. Process finalizes fulfilled pending deposit (order_id IS NOT NULL + COMPLETED) in one tx without re-crediting.
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		expectLockDep(mock, 907, "pending", "", "50.02", 120, blockHash, int64(5501), nil, payment.OrderStatusCompleted)
+		expectLockDep(mock, 907, "pending", "", "50.02", 120, blockHash, int64(5501), nil, BalanceOrderStatusCompleted)
 		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
@@ -327,7 +326,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		expectColdCache(mock, 1)
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		expectLockDep(mock, 908, "credited", "", "99.99", 120, blockHash, int64(5502), now, payment.OrderStatusCompleted)
+		expectLockDep(mock, 908, "credited", "", "99.99", 120, blockHash, int64(5502), now, BalanceOrderStatusCompleted)
 		mock.ExpectCommit()
 		credited, err = matcher.Process(context.Background(), makeTransfer(), 18)
 		require.NoError(t, err)
@@ -472,7 +471,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		expectColdCache(mock1, 1)
 		mock1.ExpectBegin()
 		mock1.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		expectLockDep(mock1, 910, "pending", "", "50.02", 120, blockHash, int64(6001), nil, payment.OrderStatusCompleted)
+		expectLockDep(mock1, 910, "pending", "", "50.02", 120, blockHash, int64(6001), nil, BalanceOrderStatusCompleted)
 		mock1.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited', provisional = FALSE, confirmations = \$2,\s+block_number = \$3, block_hash = \$4`).
 			WithArgs(int64(910), 3, uint64(125), newBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock1.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -495,7 +494,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		expectColdCache(mock2, 1)
 		mock2.ExpectBegin()
 		mock2.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		expectLockDep(mock2, 911, "pending", "", "50.02", 120, blockHash, int64(6002), nil, payment.OrderStatusPaid)
+		expectLockDep(mock2, 911, "pending", "", "50.02", 120, blockHash, int64(6002), nil, BalanceOrderStatusPaid)
 		mock2.ExpectExec(`UPDATE deposit_transactions\s+SET block_number = \$2, block_hash = \$3, last_attempt_at = NOW\(\)\s+WHERE id = \$1 AND status = 'pending' AND order_id IS NOT NULL`).
 			WithArgs(int64(911), uint64(125), newBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock2.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).
@@ -535,7 +534,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		// 3a. Missing/unpaid binding -> rolls back and returns error.
 		mock3.ExpectBegin()
 		mock3.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		expectLockDep(mock3, 912, "pending", "", "50.02", 120, blockHash, int64(6003), nil, payment.OrderStatusCompleted)
+		expectLockDep(mock3, 912, "pending", "", "50.02", 120, blockHash, int64(6003), nil, BalanceOrderStatusCompleted)
 		mock3.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock3.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock3.ExpectQuery(`SELECT EXISTS\s*\(\s*SELECT 1 FROM crypto_shared_orders[\s\S]+AND status = 'paid'`).
@@ -544,7 +543,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		// 3b. Already paid idempotent replay -> commits cleanly.
 		mock3.ExpectBegin()
 		mock3.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		expectLockDep(mock3, 912, "pending", "", "50.02", 120, blockHash, int64(6003), nil, payment.OrderStatusCompleted)
+		expectLockDep(mock3, 912, "pending", "", "50.02", 120, blockHash, int64(6003), nil, BalanceOrderStatusCompleted)
 		mock3.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock3.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock3.ExpectQuery(`SELECT EXISTS\s*\(\s*SELECT 1 FROM crypto_shared_orders[\s\S]+AND status = 'paid'`).
