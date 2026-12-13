@@ -9,7 +9,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -970,13 +969,9 @@ func attachSubscriptionGroups(ctx context.Context, client *dbent.Client, subs []
 	if includeDeletedGroups {
 		groupCtx = mixins.SkipSoftDelete(ctx)
 	}
-	groups, err := client.Group.Query().Where(group.IDIn(uniqueInt64s(groupIDs)...)).All(groupCtx)
+	groupByID, err := queryGroupsByIDs(groupCtx, client, uniqueInt64s(groupIDs))
 	if err != nil {
 		return err
-	}
-	groupByID := make(map[int64]*service.Group, len(groups))
-	for _, g := range groups {
-		groupByID[g.ID] = groupEntityToService(g)
 	}
 	for i := range subs {
 		subs[i].Group = groupByID[subs[i].GroupID]

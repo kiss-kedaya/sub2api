@@ -41,12 +41,10 @@ func (s *RedeemCodeRepoSuite) createUser(email string) *dbent.User {
 	return u
 }
 
-func (s *RedeemCodeRepoSuite) createGroup(name string) *dbent.Group {
-	g, err := s.client.Group.Create().
-		SetName(name).
-		Save(s.ctx)
-	s.Require().NoError(err, "create group")
-	return g
+func (s *RedeemCodeRepoSuite) createGroup(name string) *service.Group {
+	return mustCreateGroup(s.T(), s.client, &service.Group{
+		Name: name,
+	})
 }
 
 func (s *RedeemCodeRepoSuite) seedLegacyRedeemCode(rc service.RedeemCode) *service.RedeemCode {

@@ -28,11 +28,17 @@ func (s *APIKeyRepoSuite) TestAutoBlockDatacenterIPsDefaultAndRoundTrip() {
 	s.Require().NoError(err)
 	s.Require().False(reloaded.AutoBlockDatacenterIPs)
 
-	// Ent creates that omit the field take the schema default (false).
-	entity, err := s.client.APIKey.Create().SetUserID(user.ID).
-		SetKey("auto-block-ent-default-key").SetName("ent default").Save(s.ctx)
+	// Direct inserts that omit the field take the schema default (false).
+	var defaultAutoBlock bool
+	err = scanSingleRow(
+		s.ctx,
+		s.client,
+		`INSERT INTO api_keys (user_id, key, name, created_at, updated_at) VALUES ($1, $2, $3, NOW(), NOW()) RETURNING auto_block_datacenter_ips`,
+		[]any{user.ID, "auto-block-ent-default-key", "ent default"},
+		&defaultAutoBlock,
+	)
 	s.Require().NoError(err)
-	s.Require().False(entity.AutoBlockDatacenterIps)
+	s.Require().False(defaultAutoBlock)
 
 	// Opt back in, then the runner's listing must return exactly this key.
 	reloaded.AutoBlockDatacenterIPs = true

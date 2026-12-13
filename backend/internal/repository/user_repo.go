@@ -10,7 +10,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	dbuser "github.com/Wei-Shaw/sub2api/ent/user"
@@ -514,10 +513,7 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 			dbuser.NotesContainsFold(search),
 			// 明文列在阶段 B 清理后为 NULL：按 key 搜索必须同时命中 key_prefix，
 			// 否则新版上「用 key 搜用户」会静默搜不到。
-			dbuser.HasAPIKeysWith(apikey.Or(
-				apikey.KeyContainsFold(search),
-				apikey.KeyPrefixContainsFold(search),
-			)),
+			userHasAPIKeySearchPredicate(search),
 		}
 		if hasSearchID {
 			searchPredicates = append([]predicate.User{dbuser.IDEQ(parsedSearchID)}, searchPredicates...)
@@ -532,12 +528,7 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	if filters.APIKeyGroupID > 0 {
 		// 按"API Key 实际绑定的分组"过滤：用户只要有任意一个未软删除的 API Key
 		// 绑定到该分组即命中（EXISTS 语义）。
-		// 注意：SoftDeleteMixin 的拦截器不会自动下沉到 HasAPIKeysWith 子查询，
-		// 必须显式加 apikey.DeletedAtIsNil()，否则已软删除的 key 会污染过滤结果。
-		q = q.Where(dbuser.HasAPIKeysWith(
-			apikey.GroupIDEQ(filters.APIKeyGroupID),
-			apikey.DeletedAtIsNil(),
-		))
+		q = q.Where(userHasActiveAPIKeyGroupPredicate(filters.APIKeyGroupID))
 	}
 
 	// If attribute filters are specified, we need to filter by user IDs first
@@ -1409,6 +1400,40 @@ func userHasAllowedGroupNamePredicate(groupName string) predicate.User {
 				entsql.P(func(b *entsql.Builder) {
 					b.WriteString("LOWER(").Ident(g.C("name")).WriteString(") LIKE LOWER(").Arg(pattern).WriteString(`) ESCAPE '\'`)
 				}),
+			))
+		s.Where(entsql.Exists(sub))
+	})
+}
+
+func userHasAPIKeySearchPredicate(search string) predicate.User {
+	pattern := sqlLikeContainsPattern(search)
+	return predicate.User(func(s *entsql.Selector) {
+		ak := entsql.Table("api_keys").As("ak")
+		sub := entsql.Dialect(s.Dialect()).
+			Select().
+			SelectExpr(entsql.Expr("1")).
+			From(ak).
+			Where(entsql.And(
+				entsql.ColumnsEQ(ak.C("user_id"), s.C(dbuser.FieldID)),
+				entsql.P(func(b *entsql.Builder) {
+					b.WriteString("(LOWER(COALESCE(").Ident(ak.C("key")).WriteString(", '')) LIKE LOWER(").Arg(pattern).WriteString(`) ESCAPE '\' OR LOWER(COALESCE(`).Ident(ak.C("key_prefix")).WriteString(", '')) LIKE LOWER(").Arg(pattern).WriteString(`) ESCAPE '\')`)
+				}),
+			))
+		s.Where(entsql.Exists(sub))
+	})
+}
+
+func userHasActiveAPIKeyGroupPredicate(groupID int64) predicate.User {
+	return predicate.User(func(s *entsql.Selector) {
+		ak := entsql.Table("api_keys").As("ak")
+		sub := entsql.Dialect(s.Dialect()).
+			Select().
+			SelectExpr(entsql.Expr("1")).
+			From(ak).
+			Where(entsql.And(
+				entsql.ColumnsEQ(ak.C("user_id"), s.C(dbuser.FieldID)),
+				entsql.EQ(ak.C("group_id"), groupID),
+				entsql.IsNull(ak.C("deleted_at")),
 			))
 		s.Where(entsql.Exists(sub))
 	})

@@ -25,9 +25,9 @@ var registerParameterLimitTestDriverOnce sync.Once
 func TestAccountsToService_LargeActiveAccountSetDoesNotExceedPostgresParameterLimit(t *testing.T) {
 	repo := newParameterLimitAccountRepo(t)
 
-	accounts := make([]*dbent.Account, 0, 65536)
+	accounts := make([]*service.Account, 0, 65536)
 	for i := range 65536 {
-		accounts = append(accounts, &dbent.Account{
+		accounts = append(accounts, &service.Account{
 			ID:          int64(i + 1),
 			Name:        "large-active",
 			Platform:    service.PlatformOpenAI,

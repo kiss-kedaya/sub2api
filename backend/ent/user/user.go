@@ -7,7 +7,6 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/sqlgraph"
 )
 
 const (
@@ -75,17 +74,8 @@ const (
 	FieldSubsitePreMigrationBalance = "subsite_pre_migration_balance"
 	// FieldBalanceDisabled holds the string denoting the balance_disabled field in the database.
 	FieldBalanceDisabled = "balance_disabled"
-	// EdgeAPIKeys holds the string denoting the api_keys edge name in mutations.
-	EdgeAPIKeys = "api_keys"
 	// Table holds the table name of the user in the database.
 	Table = "users"
-	// APIKeysTable is the table that holds the api_keys relation/edge.
-	APIKeysTable = "api_keys"
-	// APIKeysInverseTable is the table name for the APIKey entity.
-	// It exists in this package in order to avoid circular dependency with the "apikey" package.
-	APIKeysInverseTable = "api_keys"
-	// APIKeysColumn is the table column denoting the api_keys relation/edge.
-	APIKeysColumn = "user_id"
 )
 
 // Columns holds all SQL columns for user fields.
@@ -353,25 +343,4 @@ func BySubsitePreMigrationBalance(opts ...sql.OrderTermOption) OrderOption {
 // ByBalanceDisabled orders the results by the balance_disabled field.
 func ByBalanceDisabled(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldBalanceDisabled, opts...).ToFunc()
-}
-
-// ByAPIKeysCount orders the results by api_keys count.
-func ByAPIKeysCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newAPIKeysStep(), opts...)
-	}
-}
-
-// ByAPIKeys orders the results by api_keys terms.
-func ByAPIKeys(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newAPIKeysStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-func newAPIKeysStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(APIKeysInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, APIKeysTable, APIKeysColumn),
-	)
 }

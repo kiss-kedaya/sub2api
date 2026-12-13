@@ -6,7 +6,6 @@ import (
 	"context"
 	"testing"
 
-	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
@@ -173,12 +172,10 @@ func TestGroupAndAccountRepo_DuplicateAndBatchIsolation_SQLite(t *testing.T) {
 	require.Equal(t, []int64{a1.ID}, accBatchRes.SuccessIDs)
 	require.Equal(t, []int64{aForeign.ID}, accBatchRes.FailedIDs)
 
-	reloadedA1, err := client.Account.Query().Where(dbaccount.IDEQ(a1.ID)).Only(ctx)
+	reloadedA1, err := accountRepo.GetByID(ctx, a1.ID)
 	require.NoError(t, err)
 	require.Equal(t, service.StatusActive, reloadedA1.Status)
-	if reloadedA1.ErrorMessage != nil {
-		require.Equal(t, "", *reloadedA1.ErrorMessage)
-	}
+	require.Equal(t, "", reloadedA1.ErrorMessage)
 	require.True(t, reloadedA1.Schedulable)
 
 	// Batch group funding_mode on mixed [g1, gForeign]: only g1 is updated, gForeign untouched

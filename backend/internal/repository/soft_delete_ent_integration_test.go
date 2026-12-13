@@ -4,13 +4,13 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/apikey"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -54,15 +54,15 @@ func TestEntSoftDelete_ApiKey_DefaultFilterAndSkip(t *testing.T) {
 	_, err := repo.GetByID(ctx, key.ID)
 	require.ErrorIs(t, err, service.ErrAPIKeyNotFound, "deleted rows should be hidden by default")
 
-	_, err = client.APIKey.Query().Where(apikey.IDEQ(key.ID)).Only(ctx)
-	require.Error(t, err, "default ent query should not see soft-deleted rows")
-	require.True(t, dbent.IsNotFound(err), "expected ent not-found after default soft delete filter")
+	_, err = queryAPIKeyOnly(ctx, client, `SELECT `+apiKeySQLColumns+` FROM api_keys WHERE id = $1 AND deleted_at IS NULL`, key.ID)
+	require.ErrorIs(t, err, sql.ErrNoRows, "default query should not see soft-deleted rows")
 
-	got, err := client.APIKey.Query().
-		Where(apikey.IDEQ(key.ID)).
-		Only(mixins.SkipSoftDelete(ctx))
+	got, err := queryAPIKeyOnly(mixins.SkipSoftDelete(ctx), client, `SELECT `+apiKeySQLColumns+` FROM api_keys WHERE id = $1`, key.ID)
 	require.NoError(t, err, "SkipSoftDelete should include soft-deleted rows")
-	require.NotNil(t, got.DeletedAt, "deleted_at should be set after soft delete")
+	require.Equal(t, key.ID, got.ID)
+	var deletedAt sql.NullTime
+	require.NoError(t, scanSingleRow(ctx, client, `SELECT deleted_at FROM api_keys WHERE id = $1`, []any{key.ID}, &deletedAt))
+	require.True(t, deletedAt.Valid, "deleted_at should be set after soft delete")
 }
 
 func TestEntSoftDelete_ApiKey_DeleteIdempotent(t *testing.T) {
@@ -103,27 +103,22 @@ func TestEntSoftDelete_ApiKey_HardDeleteViaSkipSoftDelete(t *testing.T) {
 
 	require.NoError(t, repo.Delete(ctx, key.ID), "soft delete api key")
 
-	// Hard delete using SkipSoftDelete so the hook doesn't convert it to update-deleted_at.
-	_, err := client.APIKey.Delete().Where(apikey.IDEQ(key.ID)).Exec(mixins.SkipSoftDelete(ctx))
+	// Hard delete using raw SQL with SkipSoftDelete context.
+	_, err := client.ExecContext(mixins.SkipSoftDelete(ctx), `DELETE FROM api_keys WHERE id = $1`, key.ID)
 	require.NoError(t, err, "hard delete")
 
-	_, err = client.APIKey.Query().
-		Where(apikey.IDEQ(key.ID)).
-		Only(mixins.SkipSoftDelete(ctx))
-	require.True(t, dbent.IsNotFound(err), "expected row to be hard deleted")
+	_, err = queryAPIKeyOnly(mixins.SkipSoftDelete(ctx), client, `SELECT `+apiKeySQLColumns+` FROM api_keys WHERE id = $1`, key.ID)
+	require.ErrorIs(t, err, sql.ErrNoRows, "expected row to be hard deleted")
 }
 
 // --- UserSubscription 软删除测试 ---
 
-func createEntGroup(t *testing.T, ctx context.Context, client *dbent.Client, name string) *dbent.Group {
+func createEntGroup(t *testing.T, _ context.Context, client *dbent.Client, name string) *service.Group {
 	t.Helper()
-
-	g, err := client.Group.Create().
-		SetName(name).
-		SetStatus(service.StatusActive).
-		Save(ctx)
-	require.NoError(t, err, "create ent group")
-	return g
+	return mustCreateGroup(t, client, &service.Group{
+		Name:   name,
+		Status: service.StatusActive,
+	})
 }
 
 func TestEntSoftDelete_UserSubscription_DefaultFilterAndSkip(t *testing.T) {

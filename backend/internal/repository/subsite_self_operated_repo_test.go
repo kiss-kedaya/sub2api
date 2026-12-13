@@ -30,6 +30,7 @@ func newSelfOperatedSQLiteClient(t *testing.T, dsn string) *dbent.Client {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS account_groups (
 			account_id INTEGER NOT NULL,
@@ -262,16 +263,18 @@ func TestAPIKeyRepository_GetByKeyForAuth_PreservesSelfOperatedGroup_SQLite(t *t
 		Save(ctx)
 	require.NoError(t, err)
 
-	g, err := client.Group.Create().
-		SetName("g-selfop-auth").
-		SetPlatform(service.PlatformOpenAI).
-		SetStatus(service.StatusActive).
-		SetSubscriptionType(service.SubscriptionTypeStandard).
-		SetRateMultiplier(1.25).
-		SetSubsiteID(subsiteID).
-		SetSelfOperatedFundingMode(service.SubsiteFundingModeBonusOnly).
-		Save(ctx)
-	require.NoError(t, err)
+	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)
+	modeBonus := service.SubsiteFundingModeBonusOnly
+	g := &service.Group{
+		Name:                    "g-selfop-auth",
+		Platform:                service.PlatformOpenAI,
+		Status:                  service.StatusActive,
+		SubscriptionType:        service.SubscriptionTypeStandard,
+		RateMultiplier:          1.25,
+		SubsiteID:               &subsiteID,
+		SelfOperatedFundingMode: &modeBonus,
+	}
+	require.NoError(t, groupRepo.Create(ctx, g))
 
 	key := &service.APIKey{
 		UserID:  u.ID,
@@ -423,7 +426,7 @@ func TestGroupAndAccountRepositories_SelfOperatedIsolation_SQLite(t *testing.T) 
 				_, err := pgMockRepo.ListSchedulableByPlatform(ctx, service.PlatformOpenAI)
 				return err
 			},
-			want: `"subsite_id" IS NULL`,
+			want: `subsite_id IS NULL`,
 		},
 		{
 			name: "ListSchedulableByPlatforms",
@@ -432,7 +435,7 @@ func TestGroupAndAccountRepositories_SelfOperatedIsolation_SQLite(t *testing.T) 
 				_, err := pgMockRepo.ListSchedulableByPlatforms(ctx, []string{service.PlatformOpenAI})
 				return err
 			},
-			want: `"subsite_id" IS NULL`,
+			want: `subsite_id IS NULL`,
 		},
 		{
 			name: "ListSchedulableUngroupedByPlatform",
@@ -441,7 +444,7 @@ func TestGroupAndAccountRepositories_SelfOperatedIsolation_SQLite(t *testing.T) 
 				_, err := pgMockRepo.ListSchedulableUngroupedByPlatform(ctx, service.PlatformOpenAI)
 				return err
 			},
-			want: `"subsite_id" IS NULL`,
+			want: `subsite_id IS NULL`,
 		},
 		{
 			name: "ListSchedulableUngroupedByPlatforms",
@@ -450,7 +453,7 @@ func TestGroupAndAccountRepositories_SelfOperatedIsolation_SQLite(t *testing.T) 
 				_, err := pgMockRepo.ListSchedulableUngroupedByPlatforms(ctx, []string{service.PlatformOpenAI})
 				return err
 			},
-			want: `"subsite_id" IS NULL`,
+			want: `subsite_id IS NULL`,
 		},
 		{
 			name: "ListSchedulableByGroupID",
@@ -616,7 +619,7 @@ func TestAccountRepository_ListBySubsiteIDWithFilters_GroupSortAndUpstreamHost(t
 	require.Empty(t, hostItems)
 	require.Equal(t, int64(0), hostPage.Total)
 	require.NoError(t, pgMock.ExpectationsWereMet())
-	require.Contains(t, capturedCountSQL, `"subsite_id"`)
+	require.Contains(t, capturedCountSQL, `subsite_id`)
 	require.Contains(t, capturedCountSQL, `regexp_replace`)
 	require.Contains(t, capturedCountSQL, `ORDER BY`)
 }

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/group"
 	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
@@ -613,13 +612,9 @@ func (r *redeemCodeRepository) attachRedeemCodeRelations(ctx context.Context, cl
 		}
 		groupIDs = uniqueInt64s(groupIDs)
 		if len(groupIDs) > 0 {
-			groups, err := client.Group.Query().Where(group.IDIn(groupIDs...)).All(ctx)
+			groupByID, err := queryGroupsByIDs(ctx, client, groupIDs)
 			if err != nil {
 				return err
-			}
-			groupByID := make(map[int64]*service.Group, len(groups))
-			for _, g := range groups {
-				groupByID[g.ID] = groupEntityToService(g)
 			}
 			for i := range codes {
 				if codes[i].GroupID != nil {

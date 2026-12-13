@@ -9,7 +9,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 
@@ -442,11 +441,8 @@ func TestUpdateWithAccountBillingSettingsRollsBackWhenOutboxFails(t *testing.T) 
 		WithArgs(int64(27), service.PlatformOpenAI, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "sk-test"}), nil).
 		WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
 			AddRow(true, false, true, []byte(`true`), []byte(`true`), []byte(`{"status":"ok"}`), nil, nil, nil, nil, nil, false, ""))
-	mock.ExpectExec(`(?s)UPDATE .*accounts.*SET.*WHERE .*id.*`).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery(`(?s)SELECT .* FROM "accounts" WHERE "id" = \$1`).
-		WithArgs(int64(27)).
-		WillReturnRows(updatedAccountRows(27, `{"upstream_billing_probe_enabled":false,"upstream_billing_rate_sync_enabled":false}`))
+	mock.ExpectQuery(`(?s)UPDATE accounts SET .* WHERE id = \$\d+ AND deleted_at IS NULL RETURNING updated_at, schedulable`).
+		WillReturnRows(sqlmock.NewRows([]string{"updated_at", "schedulable"}).AddRow(time.Now(), true))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO scheduler_outbox")).WillReturnError(errors.New("outbox failed"))
 	mock.ExpectRollback()
 
@@ -539,16 +535,6 @@ func TestBulkUpdateRollsBackWhenOutboxFails(t *testing.T) {
 	require.EqualError(t, err, "outbox failed")
 	require.Zero(t, rows)
 	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func updatedAccountRows(id int64, extra string) *sqlmock.Rows {
-	now := time.Now()
-	return sqlmock.NewRows(dbaccount.Columns).AddRow(
-		id, now, now, nil, "test", nil, service.PlatformOpenAI, service.AccountTypeAPIKey,
-		[]byte(`{"api_key":"sk-test"}`), nil, []byte(extra), nil, nil, 1, nil, 1, 1.0,
-		service.StatusActive, nil, nil, nil, false, true, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, service.QuotaDimensionGlobal, nil,
-	)
 }
 
 func TestLockAndMergeAccountProbeExtraAlertStateOriginReset(t *testing.T) {

@@ -106,13 +106,10 @@ func (s *UserRepoSuite) TestCreateWithEmailAliasGuardAndDomainLimitConcurrent() 
 
 func (s *UserRepoSuite) mustCreateGroup(name string) *service.Group {
 	s.T().Helper()
-
-	g, err := s.client.Group.Create().
-		SetName(name).
-		SetStatus(service.StatusActive).
-		Save(s.ctx)
-	s.Require().NoError(err, "create group")
-	return groupEntityToService(g)
+	return mustCreateGroup(s.T(), s.client, &service.Group{
+		Name:   name,
+		Status: service.StatusActive,
+	})
 }
 
 func (s *UserRepoSuite) mustCreateSubscription(userID, groupID int64, mutate func(*service.UserSubscription)) *service.UserSubscription {

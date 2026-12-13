@@ -1,14 +1,18 @@
 package repository
 
 import (
+	"context"
 	"testing"
 
-	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGroupGrokModerationRefusalPriceEntityProjection(t *testing.T) {
+	repo, client := newAPIKeyRepoSQLite(t)
+	groupRepo := newGroupRepositoryWithSQL(client, repo.sql)
+	ctx := context.Background()
+
 	zero := 0.0
 	custom := 0.25
 	cases := []struct {
@@ -22,11 +26,17 @@ func TestGroupGrokModerationRefusalPriceEntityProjection(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			group := groupEntityToService(&dbent.Group{
-				ID:                         25,
+			in := &service.Group{
+				Name:                       "grok-" + tc.name,
 				Platform:                   service.PlatformGrok,
+				Status:                     service.StatusActive,
+				SubscriptionType:           service.SubscriptionTypeStandard,
+				RateMultiplier:             1.0,
 				GrokModerationRefusalPrice: tc.price,
-			})
+			}
+			require.NoError(t, groupRepo.Create(ctx, in))
+			group, err := groupRepo.GetByID(ctx, in.ID)
+			require.NoError(t, err)
 			require.Equal(t, tc.price, group.GrokModerationRefusalPrice)
 			require.InDelta(t, tc.wantCost, service.GrokModerationRefusalBilledCost(group), 1e-12)
 		})

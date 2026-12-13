@@ -56,9 +56,9 @@ func TestListSchedulableAccountLoadsUsesSingleProjectionQuery(t *testing.T) {
 	selectClause, _, found := strings.Cut(normalized, " FROM ")
 	require.True(t, found, "unexpected projection SQL: %s", normalized)
 	require.Equal(t, 2, strings.Count(selectClause, ","), "projection must select exactly three columns: %s", selectClause)
-	require.Contains(t, selectClause, `"id"`)
-	require.Contains(t, selectClause, `"concurrency"`)
-	require.Contains(t, selectClause, `"load_factor"`)
+	require.Contains(t, selectClause, `id`)
+	require.Contains(t, selectClause, `concurrency`)
+	require.Contains(t, selectClause, `load_factor`)
 	require.NotContains(t, selectClause, "credentials")
 	require.NotContains(t, selectClause, "extra")
 	require.NotContains(t, selectClause, "proxy_id")
@@ -78,5 +78,5 @@ func TestListSchedulableAccountLoadsUsesSingleProjectionQuery(t *testing.T) {
 	}
 	_, orderClause, hasOrder := strings.Cut(normalized, " ORDER BY ")
 	require.True(t, hasOrder, "projection query must preserve schedulable account order: %s", normalized)
-	require.Contains(t, orderClause, `"priority" ASC`)
+	require.Contains(t, orderClause, `priority ASC`)
 }

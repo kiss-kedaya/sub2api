@@ -3,18 +3,14 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/apikey"
-	"github.com/Wei-Shaw/sub2api/ent/group"
-	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
@@ -22,7 +18,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 
 	"entgo.io/ent/dialect"
-	entsql "entgo.io/ent/dialect/sql"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -39,54 +34,63 @@ func newAPIKeyRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *apiKeyR
 	return &apiKeyRepository{client: client, sql: sqlq}
 }
 
-func (r *apiKeyRepository) activeQuery() *dbent.APIKeyQuery {
-	// 默认过滤已软删除记录，避免删除后仍被查询到。
-	return r.client.APIKey.Query().Where(apikey.DeletedAtIsNil())
-}
-
 func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) error {
+	if err := validateAPIKeyInput(key); err != nil {
+		return err
+	}
 	// 凭据本体只落哈希：即使调用方内存里还有明文（创建回执要用），
 	// 写库时也绝不写 api_keys.key。key_hash / key_prefix 由内存对象补齐。
 	key.EnsureKeyHash()
 	keyHash, keyPrefix := key.KeyHash, key.KeyPrefix
 
-	create := func(exec *dbent.Client) error {
-		builder := exec.APIKey.Create().
-			SetUserID(key.UserID).
-			SetName(key.Name).
-			SetConcurrencyLimit(key.ConcurrencyLimit).
-			SetStatus(key.Status).
-			SetNillableGroupID(key.GroupID).
-			SetNillableTeamID(key.TeamID).
-			SetNillableLastUsedAt(key.LastUsedAt).
-			SetQuota(key.Quota).
-			SetQuotaUsed(key.QuotaUsed).
-			SetNillableExpiresAt(key.ExpiresAt).
-			SetRateLimit5h(key.RateLimit5h).
-			SetRateLimit1d(key.RateLimit1d).
-			SetRateLimit7d(key.RateLimit7d).
-			SetAnthropicCacheTTLMode(service.NormalizeAnthropicCacheTTLMode(key.AnthropicCacheTTLMode)).
-			SetDeepseekToolInjectionEnabled(key.IsDeepSeekToolInjectionEnabled()).
-			SetAutoBlockDatacenterIps(key.AutoBlockDatacenterIPs)
-
-		if keyHash != "" {
-			builder.SetKeyHash(keyHash).SetKeyPrefix(keyPrefix)
-		}
-		if len(key.IPWhitelist) > 0 {
-			builder.SetIPWhitelist(key.IPWhitelist)
-		}
-		if len(key.IPBlacklist) > 0 {
-			builder.SetIPBlacklist(key.IPBlacklist)
-		}
-
-		created, err := builder.Save(ctx)
+	var ipWhitelistArg, ipBlacklistArg any
+	if len(key.IPWhitelist) > 0 {
+		s, err := marshalJSONString(key.IPWhitelist, "api_keys.ip_whitelist")
 		if err != nil {
 			return err
 		}
-		key.ID = created.ID
-		key.LastUsedAt = created.LastUsedAt
-		key.CreatedAt = created.CreatedAt
-		key.UpdatedAt = created.UpdatedAt
+		ipWhitelistArg = s
+	}
+	if len(key.IPBlacklist) > 0 {
+		s, err := marshalJSONString(key.IPBlacklist, "api_keys.ip_blacklist")
+		if err != nil {
+			return err
+		}
+		ipBlacklistArg = s
+	}
+
+	create := func(exec *dbent.Client) error {
+		now := time.Now()
+		pairs := []sqlColVal{
+			{"created_at", now},
+			{"updated_at", now},
+			{"user_id", key.UserID},
+			{"key_hash", sqlNullNonEmptyStringArg(keyHash)},
+			{"key_prefix", sqlNullNonEmptyStringArg(keyPrefix)},
+			{"name", key.Name},
+			{"concurrency_limit", key.ConcurrencyLimit},
+			{"status", key.Status},
+			{"group_id", sqlNullInt64Arg(key.GroupID)},
+			{"team_id", sqlNullInt64Arg(key.TeamID)},
+			{"last_used_at", sqlNullTimeArg(key.LastUsedAt)},
+			{"ip_whitelist", ipWhitelistArg},
+			{"ip_blacklist", ipBlacklistArg},
+			{"auto_block_datacenter_ips", key.AutoBlockDatacenterIPs},
+			{"quota", key.Quota},
+			{"quota_used", key.QuotaUsed},
+			{"expires_at", sqlNullTimeArg(key.ExpiresAt)},
+			{"rate_limit_5h", key.RateLimit5h},
+			{"rate_limit_1d", key.RateLimit1d},
+			{"rate_limit_7d", key.RateLimit7d},
+			{"anthropic_cache_ttl_mode", service.NormalizeAnthropicCacheTTLMode(key.AnthropicCacheTTLMode)},
+			{"deepseek_tool_injection_enabled", key.IsDeepSeekToolInjectionEnabled()},
+		}
+		query, args := buildInsertSQL("api_keys", pairs, "id, last_used_at, created_at, updated_at")
+		var lastUsedAt sql.NullTime
+		if err := scanSingleRow(ctx, exec, query, args, &key.ID, &lastUsedAt, &key.CreatedAt, &key.UpdatedAt); err != nil {
+			return err
+		}
+		key.LastUsedAt = sqlNullTimePtr(lastUsedAt)
 		return nil
 	}
 
@@ -100,61 +104,162 @@ func (r *apiKeyRepository) Create(ctx context.Context, key *service.APIKey) erro
 	return translatePersistenceError(err, nil, service.ErrAPIKeyExists)
 }
 
-func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
-	m, err := r.activeQuery().
-		Where(apikey.IDEQ(id)).
-		WithUser().
-		WithGroup().
-		Only(ctx)
+func (r *apiKeyRepository) attachUsersToAPIKeys(ctx context.Context, client *dbent.Client, keys []*service.APIKey, authProjection bool) error {
+	if len(keys) == 0 || client == nil {
+		return nil
+	}
+	userIDs := make([]int64, 0, len(keys))
+	seen := make(map[int64]struct{}, len(keys))
+	for _, k := range keys {
+		if k == nil || k.UserID <= 0 {
+			continue
+		}
+		if _, ok := seen[k.UserID]; ok {
+			continue
+		}
+		seen[k.UserID] = struct{}{}
+		userIDs = append(userIDs, k.UserID)
+	}
+	if len(userIDs) == 0 {
+		return nil
+	}
+	q := client.User.Query().Where(user.IDIn(userIDs...))
+	if authProjection {
+		q.Select(
+			user.FieldID,
+			user.FieldEmail,
+			user.FieldUsername,
+			user.FieldStatus,
+			user.FieldRole,
+			user.FieldBalance,
+			user.FieldConcurrency,
+			user.FieldBalanceNotifyEnabled,
+			user.FieldRestrictPublicGroups,
+			user.FieldBalanceNotifyThresholdType,
+			user.FieldBalanceNotifyThreshold,
+			user.FieldBalanceNotifyExtraEmails,
+			user.FieldBalanceNotifyPrimaryEmailDisabled,
+			user.FieldTotalRecharged,
+			user.FieldSignupSource,
+			user.FieldLastLoginAt,
+			user.FieldLastActiveAt,
+			user.FieldRpmLimit,
+			user.FieldSubsiteID,
+			user.FieldBalanceDisabled,
+		)
+	}
+	users, err := q.All(ctx)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		return err
+	}
+	userByID := make(map[int64]*service.User, len(users))
+	for _, u := range users {
+		userByID[u.ID] = userEntityToService(u)
+	}
+	for _, k := range keys {
+		if k != nil {
+			k.User = userByID[k.UserID]
+		}
+	}
+	return nil
+}
+
+func (r *apiKeyRepository) attachGroupsToAPIKeys(ctx context.Context, client sqlQueryer, keys []*service.APIKey) error {
+	if len(keys) == 0 || client == nil {
+		return nil
+	}
+	groupIDs := make([]int64, 0, len(keys))
+	for _, k := range keys {
+		if k != nil && k.GroupID != nil && *k.GroupID > 0 {
+			groupIDs = append(groupIDs, *k.GroupID)
+		}
+	}
+	if len(groupIDs) == 0 {
+		return nil
+	}
+	groupByID, err := queryGroupsByIDs(ctx, client, groupIDs)
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if k != nil && k.GroupID != nil {
+			k.Group = groupByID[*k.GroupID]
+		}
+	}
+	return nil
+}
+
+func (r *apiKeyRepository) GetByID(ctx context.Context, id int64) (*service.APIKey, error) {
+	client := clientFromContext(ctx, r.client)
+	out, err := queryAPIKeyOnly(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys WHERE id = $1 AND deleted_at IS NULL`,
+		id,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrAPIKeyNotFound
 		}
 		return nil, err
 	}
-	return r.apiKeyEntityToServiceWithRoutes(ctx, m)
+	if err := r.attachUsersToAPIKeys(ctx, client, []*service.APIKey{out}, false); err != nil {
+		return nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, []*service.APIKey{out}); err != nil {
+		return nil, err
+	}
+	return r.attachSingleKeyRoutes(ctx, out)
 }
 
 // GetKeyHashAndOwnerID 根据 API Key ID 获取其 key_hash 与所有者（用户）ID。
 // 相比 GetByID，此方法性能更优，因为：
-//   - 使用 Select() 只查询必要字段，减少数据传输量
+//   - 只查询必要字段，减少数据传输量
 //   - 不加载完整的 API Key 实体及其关联数据（User、Group 等）
 //   - 适用于删除等只需「凭据标识」与用户 ID 的场景
 //
 // 返回的是 sha256 摘要而不是明文：明文从迁移 327 之后不再落库，而认证缓存
 // 键本身就等于 sha256(明文)，所以拿哈希就能失效对应缓存。
 func (r *apiKeyRepository) GetKeyHashAndOwnerID(ctx context.Context, id int64) (string, int64, error) {
-	m, err := r.activeQuery().
-		Where(apikey.IDEQ(id)).
-		Select(apikey.FieldKeyHash, apikey.FieldKey, apikey.FieldUserID).
-		Only(ctx)
+	var (
+		keyHash  sql.NullString
+		keyPlain sql.NullString
+		userID   int64
+	)
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT key_hash, key, user_id FROM api_keys WHERE id = $1 AND deleted_at IS NULL`,
+		[]any{id},
+		&keyHash, &keyPlain, &userID,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return "", 0, service.ErrAPIKeyNotFound
 		}
 		return "", 0, err
 	}
 	// 过渡期：尚未回填 key_hash 的历史行只能回退明文，否则删除后旧缓存仍可用。
-	credential := m.KeyHash
+	credential := keyHash.String
 	if credential == "" {
-		credential = m.Key
+		credential = keyPlain.String
 	}
-	return credential, m.UserID, nil
+	return credential, userID, nil
 }
 
 func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.APIKey, error) {
-	m, err := r.findByCredential(ctx, key, func(q *dbent.APIKeyQuery) *dbent.APIKeyQuery {
-		return q.
-			WithUser().
-			WithGroup()
-	})
+	client := clientFromContext(ctx, r.client)
+	out, err := r.findByCredential(ctx, key)
 	if err != nil {
-		if dbent.IsNotFound(err) {
-			return nil, service.ErrAPIKeyNotFound
-		}
 		return nil, err
 	}
-	out, err := r.apiKeyEntityToServiceWithRoutes(ctx, m)
+	if err := r.attachUsersToAPIKeys(ctx, client, []*service.APIKey{out}, false); err != nil {
+		return nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, []*service.APIKey{out}); err != nil {
+		return nil, err
+	}
+	out, err = r.attachSingleKeyRoutes(ctx, out)
 	if err != nil || out == nil {
 		return out, err
 	}
@@ -175,174 +280,62 @@ func (r *apiKeyRepository) GetByKey(ctx context.Context, key string) (*service.A
 // 这些行 key 里还有明文、key_hash 还是 NULL，只能按明文命中。新行与已回填
 // 行 key 为 NULL，明文查询永远命中不到，所以回退不会泄露或放大权限。
 // 阶段 B 清理完成、确认 count(明文且无哈希)=0 之后，可删掉回退分支。
-func (r *apiKeyRepository) findByCredential(ctx context.Context, key string, decorate func(*dbent.APIKeyQuery) *dbent.APIKeyQuery) (*dbent.APIKey, error) {
+func (r *apiKeyRepository) findByCredential(ctx context.Context, key string) (*service.APIKey, error) {
 	if key == "" {
 		return nil, service.ErrAPIKeyNotFound
 	}
+	client := clientFromContext(ctx, r.client)
 	personalHash := service.HashAPIKey(key)
 	teamHash := service.HashTeamAPIKey(key)
-	m, err := decorate(r.activeQuery().Where(apikey.KeyHashIn(personalHash, teamHash))).Only(ctx)
+	out, err := queryAPIKeyOnly(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys WHERE deleted_at IS NULL AND key_hash IN ($1, $2)`,
+		personalHash, teamHash,
+	)
 	if err == nil {
 		// Enforce domain separation: team rows must match teamHash and personal rows
 		// must match personalHash so cross-scope spoofing is impossible.
-		if m.TeamID != nil && *m.TeamID > 0 {
-			if m.KeyHash != teamHash {
+		if out.TeamID != nil && *out.TeamID > 0 {
+			if out.KeyHash != teamHash {
 				return nil, service.ErrAPIKeyNotFound
 			}
-		} else if m.KeyHash != personalHash {
+		} else if out.KeyHash != personalHash {
 			return nil, service.ErrAPIKeyNotFound
 		}
-		return m, nil
+		return out, nil
 	}
-	if !dbent.IsNotFound(err) {
+	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	return decorate(r.activeQuery().Where(apikey.KeyEQ(key), apikey.TeamIDIsNil())).Only(ctx)
+	out, err = queryAPIKeyOnly(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys WHERE deleted_at IS NULL AND key = $1 AND team_id IS NULL`,
+		key,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrAPIKeyNotFound
+		}
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*service.APIKey, error) {
-	m, err := r.findByCredential(ctx, key, func(q *dbent.APIKeyQuery) *dbent.APIKeyQuery {
-		return q.Select(
-			apikey.FieldID,
-			apikey.FieldUserID,
-			apikey.FieldGroupID,
-			apikey.FieldTeamID,
-			apikey.FieldName,
-			apikey.FieldKeyHash,
-			apikey.FieldKeyPrefix,
-			apikey.FieldStatus,
-			apikey.FieldIPWhitelist,
-			apikey.FieldIPBlacklist,
-			apikey.FieldQuota,
-			apikey.FieldQuotaUsed,
-			apikey.FieldExpiresAt,
-			apikey.FieldRateLimit5h,
-			apikey.FieldRateLimit1d,
-			apikey.FieldRateLimit7d,
-			// 密钥级 Anthropic cache_control TTL 覆盖。少这一列，鉴权快照里
-			// AnthropicCacheTTLMode 恒为空 -> 归一化成 inherit -> 网关读不到
-			// 管理员设的「强制 1h」，整条注入链路静默失效。
-			apikey.FieldAnthropicCacheTTLMode,
-			apikey.FieldDeepseekToolInjectionEnabled,
-			apikey.FieldAutoBlockDatacenterIps,
-			apikey.FieldConcurrencyLimit,
-		).
-			WithUser(func(q *dbent.UserQuery) {
-				q.Select(
-					user.FieldID,
-					user.FieldEmail,
-					user.FieldUsername,
-					user.FieldStatus,
-					user.FieldRole,
-					user.FieldBalance,
-					user.FieldConcurrency,
-					user.FieldBalanceNotifyEnabled,
-					user.FieldRestrictPublicGroups,
-					user.FieldBalanceNotifyThresholdType,
-					user.FieldBalanceNotifyThreshold,
-					user.FieldBalanceNotifyExtraEmails,
-					user.FieldBalanceNotifyPrimaryEmailDisabled,
-					user.FieldTotalRecharged,
-					user.FieldSignupSource,
-					user.FieldLastLoginAt,
-					user.FieldLastActiveAt,
-					user.FieldRpmLimit,
-					user.FieldSubsiteID,
-					user.FieldBalanceDisabled,
-				)
-			}).
-			WithGroup(func(q *dbent.GroupQuery) {
-				q.Select(
-					group.FieldID,
-					group.FieldName,
-					group.FieldPlatform,
-					group.FieldIsExclusive,
-					group.FieldStatus,
-					group.FieldSubscriptionType,
-					group.FieldDailyResetMode,
-					group.FieldRateMultiplier,
-					group.FieldDailyLimitUsd,
-					group.FieldWeeklyLimitUsd,
-					group.FieldMonthlyLimitUsd,
-					group.FieldAllowImageGeneration,
-					group.FieldAllowBatchImageGeneration,
-					group.FieldImageRateIndependent,
-					group.FieldImageRateMultiplier,
-					group.FieldImagePrice1k,
-					group.FieldImagePrice2k,
-					group.FieldImagePrice4k,
-					group.FieldVideoRateIndependent,
-					group.FieldVideoRateMultiplier,
-					group.FieldVideoPrice480p,
-					group.FieldVideoPrice720p,
-					group.FieldVideoPrice1080p,
-					group.FieldVideoModelPrices,
-					group.FieldWebSearchPricePerCall,
-					group.FieldToolRateIndependent,
-					group.FieldToolRateMultiplier,
-					group.FieldSearchPricePer1k,
-					group.FieldFetchPricePer1k,
-					group.FieldOcrPricePer1kPages,
-					group.FieldGrokModerationRefusalPrice,
-					// 搜索专用凭据随分组一起取回：执行搜索要用，
-					// 但只有配了搜索的分组才会走这条路径。
-					group.FieldSearchProviderBaseURL,
-					group.FieldSearchProviderAPIKey,
-					group.FieldAudioRealtimePricePerMin,
-					group.FieldAudioTtsPricePerMillionChars,
-					group.FieldAudioSttPricePerHour,
-					group.FieldLongContextPricingEnabled,
-					group.FieldModelPricing,
-					group.FieldClaudeCodeOnly,
-					group.FieldFallbackGroupID,
-					group.FieldFallbackGroupIDOnInvalidRequest,
-					group.FieldModelRoutingEnabled,
-					group.FieldModelRouting,
-					group.FieldMcpXMLInject,
-					group.FieldSupportedModelScopes,
-					group.FieldAllowMessagesDispatch,
-					group.FieldCrossProtocolConversionEnabled,
-					group.FieldReturnRequestedModel,
-					group.FieldSaveResponseMsgID,
-					group.FieldRedactUpstreamErrors,
-					group.FieldAllowLive,
-					group.FieldForceOpenaiFast,
-					group.FieldFreeOpenaiFast,
-					group.FieldOpenaiFastMultiplier,
-					group.FieldOpenaiUltrafastMultiplier,
-					group.FieldDefaultMappedModel,
-					group.FieldMessagesDispatchModelConfig,
-					group.FieldModelAllowlist,
-					group.FieldCodexModelsManifestConfig,
-					group.FieldRpmLimit,
-					group.FieldMaxReasoningEffort,
-					group.FieldMaxReasoningEffortOverLimit,
-					group.FieldReasoningEffortMappings,
-					group.FieldPeakRateEnabled,
-					group.FieldPeakStart,
-					group.FieldPeakEnd,
-					group.FieldPeakRateMultiplier,
-					// 分组利润控制：认证快照是调度门 enable 判定的直接来源，
-					// 漏选会让门静默失效；新增快照分组字段时必须同步本投影，
-					// 集成测试对账兜底。
-					group.FieldProfitControlEnabled,
-					group.FieldProfitMinMargin,
-					group.FieldProfitSafetyBuffer,
-					group.FieldSubsiteDistributable,
-					group.FieldSubsiteOnly,
-					group.FieldSubsiteMinRateMultiplier,
-					group.FieldSubsiteID,
-					group.FieldSelfOperatedFundingMode,
-				)
-			})
-	})
+	client := clientFromContext(ctx, r.client)
+	out, err := r.findByCredential(ctx, key)
 	if err != nil {
-		if dbent.IsNotFound(err) {
-			return nil, service.ErrAPIKeyNotFound
-		}
 		return nil, err
 	}
-	out, err := r.apiKeyEntityToServiceWithRoutes(ctx, m)
+	if err := r.attachUsersToAPIKeys(ctx, client, []*service.APIKey{out}, true); err != nil {
+		return nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, []*service.APIKey{out}); err != nil {
+		return nil, err
+	}
+	out, err = r.attachSingleKeyRoutes(ctx, out)
 	if err != nil || out == nil {
 		return out, err
 	}
@@ -451,118 +444,110 @@ func (r *apiKeyRepository) UpdateWithGroupRoutes(ctx context.Context, key *servi
 
 // updateFields 只写 fields 中显式声明的列，其余列保持库里当前值。
 func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Client, key *service.APIKey, fields service.APIKeyUpdateFields) error {
-	// 使用原子操作：将软删除检查与更新合并到同一语句，避免竞态条件。
-	// 之前的实现先检查 Exist 再 UpdateOneID，若在两步之间发生软删除，
-	// 则会更新已删除的记录。
-	// 这里选择 Update().Where()，确保只有未软删除记录能被更新。
-	// 同时显式设置 updated_at，避免二次查询带来的并发可见性问题。
 	now := time.Now()
 	if fields.Key {
 		// PostgreSQL stores microseconds; the rotation receipt must match the later list.
 		now = now.Truncate(time.Microsecond)
 	}
-	builder := client.APIKey.Update().
-		Where(apikey.IDEQ(key.ID), apikey.DeletedAtIsNil()).
-		SetUpdatedAt(now)
+	pairs := []sqlColVal{{"updated_at", now}}
 	if fields.Name {
-		builder.SetName(key.Name)
+		if key.Name == "" {
+			return errors.New("api key name cannot be empty")
+		}
+		if len(key.Name) > 100 {
+			return errors.New("api key name exceeds max length 100")
+		}
+		pairs = append(pairs, sqlColVal{"name", key.Name})
 	}
 	if fields.Status {
-		builder.SetStatus(key.Status)
+		pairs = append(pairs, sqlColVal{"status", key.Status})
 	}
 	if fields.Key {
 		// 轮换：写新哈希/前缀、清空明文列，并记录轮换时间（key_rotated_at）。
-		builder.SetKeyHash(key.KeyHash).
-			SetKeyPrefix(key.KeyPrefix).
-			ClearKey().
-			SetKeyRotatedAt(now)
+		pairs = append(pairs,
+			sqlColVal{"key_hash", key.KeyHash},
+			sqlColVal{"key_prefix", key.KeyPrefix},
+			sqlColVal{"key", nil},
+			sqlColVal{"key_rotated_at", now},
+		)
 	}
 	if fields.Quota {
-		builder.SetQuota(key.Quota)
+		pairs = append(pairs, sqlColVal{"quota", key.Quota})
 	}
 	if fields.QuotaUsed {
-		builder.SetQuotaUsed(key.QuotaUsed)
+		pairs = append(pairs, sqlColVal{"quota_used", key.QuotaUsed})
 	}
 	if fields.RateLimits {
-		builder.
-			SetRateLimit5h(key.RateLimit5h).
-			SetRateLimit1d(key.RateLimit1d).
-			SetRateLimit7d(key.RateLimit7d)
+		pairs = append(pairs,
+			sqlColVal{"rate_limit_5h", key.RateLimit5h},
+			sqlColVal{"rate_limit_1d", key.RateLimit1d},
+			sqlColVal{"rate_limit_7d", key.RateLimit7d},
+		)
 	}
 	if fields.ConcurrencyLimit {
-		builder.SetConcurrencyLimit(key.ConcurrencyLimit)
+		if key.ConcurrencyLimit < 0 {
+			return errors.New("api key concurrency_limit cannot be negative")
+		}
+		pairs = append(pairs, sqlColVal{"concurrency_limit", key.ConcurrencyLimit})
 	}
 	if fields.AnthropicCacheTTLMode {
-		builder.SetAnthropicCacheTTLMode(service.NormalizeAnthropicCacheTTLMode(key.AnthropicCacheTTLMode))
+		pairs = append(pairs, sqlColVal{"anthropic_cache_ttl_mode", service.NormalizeAnthropicCacheTTLMode(key.AnthropicCacheTTLMode)})
 	}
 	if fields.DeepSeekToolInjectionEnabled {
-		builder.SetDeepseekToolInjectionEnabled(key.IsDeepSeekToolInjectionEnabled())
+		pairs = append(pairs, sqlColVal{"deepseek_tool_injection_enabled", key.IsDeepSeekToolInjectionEnabled()})
 	}
 	if fields.AutoBlockDatacenterIPs {
-		builder.SetAutoBlockDatacenterIps(key.AutoBlockDatacenterIPs)
+		pairs = append(pairs, sqlColVal{"auto_block_datacenter_ips", key.AutoBlockDatacenterIPs})
 	}
 	if fields.RateLimitUsage {
-		builder.
-			SetUsage5h(key.Usage5h).
-			SetUsage1d(key.Usage1d).
-			SetUsage7d(key.Usage7d)
-
-		// Rate limit window start times
-		if key.Window5hStart != nil {
-			builder.SetWindow5hStart(*key.Window5hStart)
-		} else {
-			builder.ClearWindow5hStart()
-		}
-		if key.Window1dStart != nil {
-			builder.SetWindow1dStart(*key.Window1dStart)
-		} else {
-			builder.ClearWindow1dStart()
-		}
-		if key.Window7dStart != nil {
-			builder.SetWindow7dStart(*key.Window7dStart)
-		} else {
-			builder.ClearWindow7dStart()
-		}
+		pairs = append(pairs,
+			sqlColVal{"usage_5h", key.Usage5h},
+			sqlColVal{"usage_1d", key.Usage1d},
+			sqlColVal{"usage_7d", key.Usage7d},
+			sqlColVal{"window_5h_start", sqlNullTimeArg(key.Window5hStart)},
+			sqlColVal{"window_1d_start", sqlNullTimeArg(key.Window1dStart)},
+			sqlColVal{"window_7d_start", sqlNullTimeArg(key.Window7dStart)},
+		)
 	}
 	if fields.GroupID {
-		if key.GroupID != nil {
-			builder.SetGroupID(*key.GroupID)
-		} else {
-			builder.ClearGroupID()
-		}
+		pairs = append(pairs, sqlColVal{"group_id", sqlNullInt64Arg(key.GroupID)})
 	}
 	if fields.TeamID {
-		if key.TeamID != nil {
-			builder.SetTeamID(*key.TeamID)
-		} else {
-			builder.ClearTeamID()
-		}
+		pairs = append(pairs, sqlColVal{"team_id", sqlNullInt64Arg(key.TeamID)})
 	}
-
-	// Expiration time
 	if fields.ExpiresAt {
-		if key.ExpiresAt != nil {
-			builder.SetExpiresAt(*key.ExpiresAt)
-		} else {
-			builder.ClearExpiresAt()
-		}
+		pairs = append(pairs, sqlColVal{"expires_at", sqlNullTimeArg(key.ExpiresAt)})
 	}
-
-	// IP 限制字段
 	if fields.IPRules {
+		var wl, bl any
 		if len(key.IPWhitelist) > 0 {
-			builder.SetIPWhitelist(key.IPWhitelist)
-		} else {
-			builder.ClearIPWhitelist()
+			s, err := marshalJSONString(key.IPWhitelist, "api_keys.ip_whitelist")
+			if err != nil {
+				return err
+			}
+			wl = s
 		}
 		if len(key.IPBlacklist) > 0 {
-			builder.SetIPBlacklist(key.IPBlacklist)
-		} else {
-			builder.ClearIPBlacklist()
+			s, err := marshalJSONString(key.IPBlacklist, "api_keys.ip_blacklist")
+			if err != nil {
+				return err
+			}
+			bl = s
 		}
+		pairs = append(pairs, sqlColVal{"ip_whitelist", wl}, sqlColVal{"ip_blacklist", bl})
 	}
 
-	affected, err := builder.Save(ctx)
+	setSQL, args := buildUpdateSetSQL(pairs)
+	args = append(args, key.ID)
+	res, err := client.ExecContext(
+		ctx,
+		`UPDATE api_keys SET `+setSQL+` WHERE id = $`+strconv.Itoa(len(args))+` AND deleted_at IS NULL`,
+		args...,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
@@ -580,26 +565,25 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 }
 
 func (r *apiKeyRepository) Delete(ctx context.Context, id int64) error {
-	// 显式软删除：避免依赖 Hook 行为，确保 deleted_at 一定被设置。
+	// 显式软删除：确保 deleted_at 一定被设置。
 	// 同时清掉 key_hash 并删掉 api_key_hashes 行：唯一索引只为「活着的 key」
 	// 保留，删除后同一个凭据（自定义 key）可以重新创建。
 	client := clientFromContext(ctx, r.client)
-	affected, err := client.APIKey.Update().
-		Where(apikey.IDEQ(id), apikey.DeletedAtIsNil()).
-		ClearKey().
-		ClearKeyHash().
-		SetDeletedAt(time.Now()).
-		Save(ctx)
+	now := time.Now()
+	res, err := client.ExecContext(
+		ctx,
+		`UPDATE api_keys SET key = NULL, key_hash = NULL, deleted_at = $1, updated_at = $1 WHERE id = $2 AND deleted_at IS NULL`,
+		now, id,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
-			return service.ErrAPIKeyNotFound
-		}
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
 		return err
 	}
 	if affected == 0 {
-		exists, err := client.APIKey.Query().
-			Where(apikey.IDEQ(id)).
-			Exist(mixins.SkipSoftDelete(ctx))
+		exists, err := sqlQueryExists(ctx, client, `SELECT 1 FROM api_keys WHERE id = $1 LIMIT 1`, id)
 		if err != nil {
 			return err
 		}
@@ -659,9 +643,7 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 	}
 	if affected == 0 {
 		// 并发/重复删除:记录已存在(已软删)则幂等返回 nil(defer 回滚空事务),否则 NotFound。
-		exists, existErr := r.client.APIKey.Query().
-			Where(apikey.IDEQ(id)).
-			Exist(mixins.SkipSoftDelete(ctx))
+		exists, existErr := sqlQueryExists(ctx, exec, `SELECT 1 FROM api_keys WHERE id = $1 LIMIT 1`, id)
 		if existErr != nil {
 			return existErr
 		}
@@ -676,79 +658,96 @@ func (r *apiKeyRepository) deleteWithTombstone(ctx context.Context, exec *dbent.
 	return deleteAPIKeySecretRow(ctx, exec, id)
 }
 
-func (r *apiKeyRepository) applyAPIKeyListFilters(q *dbent.APIKeyQuery, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
+func applyAPIKeyListFiltersSQL(wb *sqlCondBuilder, filters service.APIKeyListFilters) {
 	if filters.Search != "" {
 		// 明文列在阶段 B 清理后为 NULL，按前缀搜索必须落在 key_prefix 上，
 		// 否则列表搜索会在新版上静默失效。
-		q = q.Where(apikey.Or(
-			apikey.NameContainsFold(filters.Search),
-			apikey.KeyContainsFold(filters.Search),
-			apikey.KeyPrefixContainsFold(filters.Search),
-		))
+		pat := sqlLikeContainsPattern(filters.Search)
+		pName := wb.arg(pat)
+		pKey := wb.arg(pat)
+		pPrefix := wb.arg(pat)
+		wb.add("(" +
+			sqlContainsFoldExpr("name", pName) + " OR " +
+			sqlContainsFoldExpr("COALESCE(key, '')", pKey) + " OR " +
+			sqlContainsFoldExpr("COALESCE(key_prefix, '')", pPrefix) + ")")
 	}
 	if filters.Status != "" {
-		q = q.Where(apikey.StatusEQ(filters.Status))
+		wb.eq("status", filters.Status)
 	}
 	if filters.GroupID != nil {
 		if *filters.GroupID == 0 {
-			q = q.Where(apikey.GroupIDIsNil())
+			wb.add("group_id IS NULL")
 		} else {
-			q = q.Where(apikey.GroupIDEQ(*filters.GroupID))
+			wb.eq("group_id", *filters.GroupID)
 		}
 	}
-
-	return q
 }
 
-func (r *apiKeyRepository) apiKeyListByUserIDQuery(userID int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
-	q := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil())
-	return r.applyAPIKeyListFilters(q, filters)
+func apiKeyListByUserIDBuilder(userID int64, filters service.APIKeyListFilters) *sqlCondBuilder {
+	wb := &sqlCondBuilder{}
+	wb.add("deleted_at IS NULL")
+	wb.eq("user_id", userID)
+	wb.add("team_id IS NULL")
+	applyAPIKeyListFiltersSQL(wb, filters)
+	return wb
 }
 
 func (r *apiKeyRepository) ListByUserID(ctx context.Context, userID int64, params pagination.PaginationParams, filters service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
-	q := r.apiKeyListByUserIDQuery(userID, filters)
+	client := clientFromContext(ctx, r.client)
+	wb := apiKeyListByUserIDBuilder(userID, filters)
 
-	total, err := q.Count(ctx)
+	total, err := sqlQueryCount(ctx, client, `SELECT COUNT(*) FROM api_keys`+wb.whereSQL(), wb.args...)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	keysQuery := q.
-		WithGroup().
-		Offset(params.Offset()).
-		Limit(params.Limit())
-	for _, order := range apiKeyListOrder(params) {
-		keysQuery = keysQuery.Order(order)
-	}
-
-	keys, err := keysQuery.All(ctx)
+	listArgs := append([]any{}, wb.args...)
+	listArgs = append(listArgs, params.Limit(), params.Offset())
+	keys, err := queryAPIKeysList(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys`+wb.whereSQL()+
+			` ORDER BY `+apiKeyListOrderSQL(params)+
+			` LIMIT $`+strconv.Itoa(len(listArgs)-1)+` OFFSET $`+strconv.Itoa(len(listArgs)),
+		listArgs...,
+	)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, keys); err != nil {
 		return nil, nil, err
 	}
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		outKeys = append(outKeys, *keys[i])
 	}
 	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, nil, err
 	}
 
-	return outKeys, paginationResultFromTotal(int64(total), params), nil
+	return outKeys, paginationResultFromTotal(total, params), nil
 }
 
 func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
-	keys, err := r.apiKeyListByUserIDQuery(userID, filters).
-		WithGroup().
-		Order(dbent.Asc(apikey.FieldID)).
-		All(ctx)
+	client := clientFromContext(ctx, r.client)
+	wb := apiKeyListByUserIDBuilder(userID, filters)
+	keys, err := queryAPIKeysList(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys`+wb.whereSQL()+` ORDER BY id ASC`,
+		wb.args...,
+	)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, keys); err != nil {
 		return nil, err
 	}
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		outKeys = append(outKeys, *keys[i])
 	}
 	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err
@@ -764,19 +763,28 @@ func (r *apiKeyRepository) ListAllByUserID(ctx context.Context, userID int64, fi
 // creator cannot mutate prevents security gates such as KeyRotationGate from
 // deadlocking users on team keys they have no path to remediate.
 func (r *apiKeyRepository) ListAllByUserIDIncludingTeams(ctx context.Context, userID int64, filters service.APIKeyListFilters) ([]service.APIKey, error) {
-	q := r.activeQuery().Where(apikey.UserIDEQ(userID))
-	keys, err := r.applyAPIKeyListFilters(q, filters).
-		WithGroup().
-		Order(dbent.Asc(apikey.FieldID)).
-		All(ctx)
+	client := clientFromContext(ctx, r.client)
+	wb := &sqlCondBuilder{}
+	wb.add("deleted_at IS NULL")
+	wb.eq("user_id", userID)
+	applyAPIKeyListFiltersSQL(wb, filters)
+	keys, err := queryAPIKeysList(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys`+wb.whereSQL()+` ORDER BY id ASC`,
+		wb.args...,
+	)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, keys); err != nil {
 		return nil, err
 	}
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	teamIDSet := make(map[int64]struct{})
 	for i := range keys {
-		k := *apiKeyEntityToService(keys[i])
+		k := *keys[i]
 		if k.TeamID != nil && *k.TeamID > 0 {
 			teamIDSet[*k.TeamID] = struct{}{}
 		}
@@ -809,17 +817,22 @@ func (r *apiKeyRepository) ListAllByUserIDIncludingTeams(ctx context.Context, us
 // across personal keys and all teams (including disabled teams / suspended memberships)
 // so DeleteUser revokes and cache-invalidates all credentials tied to the deleted user.
 func (r *apiKeyRepository) ListAllOwnedKeysForDeletion(ctx context.Context, userID int64) ([]service.APIKey, error) {
-	keys, err := r.activeQuery().
-		Where(apikey.UserIDEQ(userID)).
-		WithGroup().
-		Order(dbent.Asc(apikey.FieldID)).
-		All(ctx)
+	client := clientFromContext(ctx, r.client)
+	keys, err := queryAPIKeysList(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys WHERE deleted_at IS NULL AND user_id = $1 ORDER BY id ASC`,
+		userID,
+	)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, keys); err != nil {
 		return nil, err
 	}
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		outKeys = append(outKeys, *keys[i])
 	}
 	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, err
@@ -1020,19 +1033,21 @@ func (r *apiKeyRepository) VerifyOwnership(ctx context.Context, userID int64, ap
 	if len(apiKeyIDs) == 0 {
 		return []int64{}, nil
 	}
-
-	ids, err := r.client.APIKey.Query().
-		Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil(), apikey.IDIn(apiKeyIDs...), apikey.DeletedAtIsNil()).
-		IDs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
+	wb := &sqlCondBuilder{}
+	wb.eq("user_id", userID)
+	wb.add("team_id IS NULL")
+	wb.inInt64("id", apiKeyIDs)
+	wb.add("deleted_at IS NULL")
+	return sqlQueryInt64s(ctx, clientFromContext(ctx, r.client), `SELECT id FROM api_keys`+wb.whereSQL(), wb.args...)
 }
 
 func (r *apiKeyRepository) CountByUserID(ctx context.Context, userID int64) (int64, error) {
-	count, err := r.activeQuery().Where(apikey.UserIDEQ(userID), apikey.TeamIDIsNil()).Count(ctx)
-	return int64(count), err
+	return sqlQueryCount(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT COUNT(*) FROM api_keys WHERE deleted_at IS NULL AND user_id = $1 AND team_id IS NULL`,
+		userID,
+	)
 }
 
 // ExistsByKey 判断凭据是否已被占用。过渡期必须同时看两处：
@@ -1045,99 +1060,107 @@ func (r *apiKeyRepository) ExistsByKey(ctx context.Context, key string) (bool, e
 	if key == "" {
 		return false, nil
 	}
-	count, err := r.activeQuery().
-		Where(apikey.Or(
-			apikey.KeyHashIn(service.HashAPIKey(key), service.HashTeamAPIKey(key)),
-			apikey.KeyEQ(key),
-		)).
-		Count(ctx)
-	return count > 0, err
+	return sqlQueryExists(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT 1 FROM api_keys WHERE deleted_at IS NULL AND (key_hash IN ($1, $2) OR key = $3) LIMIT 1`,
+		service.HashAPIKey(key), service.HashTeamAPIKey(key), key,
+	)
 }
 
 func (r *apiKeyRepository) ListByGroupID(ctx context.Context, groupID int64, params pagination.PaginationParams) ([]service.APIKey, *pagination.PaginationResult, error) {
-	q := r.activeQuery().Where(apikey.GroupIDEQ(groupID))
+	client := clientFromContext(ctx, r.client)
+	wb := &sqlCondBuilder{}
+	wb.add("deleted_at IS NULL")
+	wb.eq("group_id", groupID)
 
-	total, err := q.Count(ctx)
+	total, err := sqlQueryCount(ctx, client, `SELECT COUNT(*) FROM api_keys`+wb.whereSQL(), wb.args...)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	keysQuery := q.
-		WithUser().
-		Offset(params.Offset()).
-		Limit(params.Limit())
-	for _, order := range apiKeyListOrder(params) {
-		keysQuery = keysQuery.Order(order)
-	}
-
-	keys, err := keysQuery.All(ctx)
+	listArgs := append([]any{}, wb.args...)
+	listArgs = append(listArgs, params.Limit(), params.Offset())
+	keys, err := queryAPIKeysList(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys`+wb.whereSQL()+
+			` ORDER BY `+apiKeyListOrderSQL(params)+
+			` LIMIT $`+strconv.Itoa(len(listArgs)-1)+` OFFSET $`+strconv.Itoa(len(listArgs)),
+		listArgs...,
+	)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.attachUsersToAPIKeys(ctx, client, keys, false); err != nil {
 		return nil, nil, err
 	}
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		outKeys = append(outKeys, *keys[i])
 	}
 
-	return outKeys, paginationResultFromTotal(int64(total), params), nil
+	return outKeys, paginationResultFromTotal(total, params), nil
 }
 
-func apiKeyListOrder(params pagination.PaginationParams) []func(*entsql.Selector) {
+func apiKeyListOrderSQL(params pagination.PaginationParams) string {
 	sortBy := strings.ToLower(strings.TrimSpace(params.SortBy))
 	sortOrder := params.NormalizedSortOrder(pagination.SortOrderDesc)
 
-	var field string
+	var col string
 	switch sortBy {
 	case "name":
-		field = apikey.FieldName
+		col = "name"
 	case "status":
-		field = apikey.FieldStatus
+		col = "status"
 	case "expires_at":
-		field = apikey.FieldExpiresAt
+		col = "expires_at"
 	case "last_used_at":
-		field = apikey.FieldLastUsedAt
+		col = "last_used_at"
 	case "created_at":
-		field = apikey.FieldCreatedAt
+		col = "created_at"
 	case "id":
-		field = apikey.FieldID
+		col = "id"
 	default:
-		field = apikey.FieldID
+		col = "id"
 	}
 
+	dir := "DESC"
 	if sortOrder == pagination.SortOrderAsc {
-		orders := []func(*entsql.Selector){dbent.Asc(field)}
-		if field != apikey.FieldID {
-			orders = append(orders, dbent.Asc(apikey.FieldID))
-		}
-		return orders
+		dir = "ASC"
 	}
-	orders := []func(*entsql.Selector){dbent.Desc(field)}
-	if field != apikey.FieldID {
-		orders = append(orders, dbent.Desc(apikey.FieldID))
+	if col != "id" {
+		return col + " " + dir + ", id " + dir
 	}
-	return orders
+	return col + " " + dir
 }
 
 // SearchAPIKeys searches API keys by user ID and/or keyword (name)
 func (r *apiKeyRepository) SearchAPIKeys(ctx context.Context, userID int64, keyword string, limit int) ([]service.APIKey, error) {
-	q := r.activeQuery()
+	client := clientFromContext(ctx, r.client)
+	wb := &sqlCondBuilder{}
+	wb.add("deleted_at IS NULL")
 	if userID > 0 {
-		q = q.Where(apikey.UserIDEQ(userID))
+		wb.eq("user_id", userID)
 	}
-
 	if keyword != "" {
-		q = q.Where(apikey.NameContainsFold(keyword))
+		wb.add(sqlContainsFoldExpr("name", wb.arg(sqlLikeContainsPattern(keyword))))
 	}
-
-	keys, err := q.Limit(limit).Order(dbent.Desc(apikey.FieldID)).All(ctx)
+	listArgs := append([]any{}, wb.args...)
+	query := `SELECT ` + apiKeySQLColumns + ` FROM api_keys` + wb.whereSQL() + ` ORDER BY id DESC`
+	if limit > 0 {
+		listArgs = append(listArgs, limit)
+		query += ` LIMIT $` + strconv.Itoa(len(listArgs))
+	}
+	keys, err := queryAPIKeysList(ctx, client, query, listArgs...)
 	if err != nil {
 		return nil, err
 	}
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		outKeys = append(outKeys, *keys[i])
 	}
 	return outKeys, nil
 }
@@ -1149,11 +1172,15 @@ func (r *apiKeyRepository) ClearGroupIDByGroupID(ctx context.Context, groupID in
 			return 0, err
 		}
 	}
-	n, err := r.client.APIKey.Update().
-		Where(apikey.GroupIDEQ(groupID), apikey.DeletedAtIsNil()).
-		ClearGroupID().
-		Save(ctx)
-	return int64(n), err
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE api_keys SET group_id = NULL, updated_at = $1 WHERE group_id = $2 AND deleted_at IS NULL`,
+		time.Now(), groupID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // UpdateGroupIDByUserAndGroup 将用户下绑定 oldGroupID 的所有 Key 迁移到 newGroupID
@@ -1213,55 +1240,66 @@ func (r *apiKeyRepository) ListAutoBlockDatacenterIPsKeys(ctx context.Context, l
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	rows, err := r.activeQuery().
-		Where(apikey.AutoBlockDatacenterIpsEQ(true)).
-		Order(dbent.Asc(apikey.FieldUpdatedAt)).
-		Limit(limit).
-		All(ctx)
+	rows, err := queryAPIKeysList(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT `+apiKeySQLColumns+` FROM api_keys WHERE deleted_at IS NULL AND auto_block_datacenter_ips = $1 ORDER BY updated_at ASC LIMIT $2`,
+		true, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]service.APIKey, 0, len(rows))
 	for _, row := range rows {
-		key := apiKeyEntityToService(row)
-		if key == nil {
+		if row == nil {
 			continue
 		}
-		out = append(out, *key)
+		out = append(out, *row)
 	}
 	return out, nil
 }
 
 func (r *apiKeyRepository) UpdateGroupIDByUserAndGroup(ctx context.Context, userID, oldGroupID, newGroupID int64) (int64, error) {
-	client := clientFromContext(ctx, r.client)
-	n, err := client.APIKey.Update().
-		Where(apikey.UserIDEQ(userID), apikey.GroupIDEQ(oldGroupID), apikey.DeletedAtIsNil()).
-		SetGroupID(newGroupID).
-		Save(ctx)
-	return int64(n), err
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE api_keys SET group_id = $1, updated_at = $2 WHERE user_id = $3 AND group_id = $4 AND deleted_at IS NULL`,
+		newGroupID, time.Now(), userID, oldGroupID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // CountByGroupID 获取分组的 API Key 数量
 func (r *apiKeyRepository) CountByGroupID(ctx context.Context, groupID int64) (int64, error) {
-	count, err := r.activeQuery().Where(apikey.GroupIDEQ(groupID)).Count(ctx)
-	return int64(count), err
+	return sqlQueryCount(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT COUNT(*) FROM api_keys WHERE group_id = $1 AND deleted_at IS NULL`,
+		groupID,
+	)
 }
 
 // ListKeyHashesByUserID 返回用户全部未删除 Key 的 key_hash（不是明文）。
 // 认证缓存键 = sha256(明文) = key_hash，所以批量失效缓存只需要哈希。
 func (r *apiKeyRepository) ListKeyHashesByUserID(ctx context.Context, userID int64) ([]string, error) {
-	return r.activeQuery().
-		Where(apikey.UserIDEQ(userID)).
-		Select(apikey.FieldKeyHash).
-		Strings(ctx)
+	return sqlQueryStrings(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT key_hash FROM api_keys WHERE user_id = $1 AND deleted_at IS NULL`,
+		userID,
+	)
 }
 
 // ListKeyHashesByGroupID 返回分组下（含智能路由候选）全部 Key 的 key_hash。
 func (r *apiKeyRepository) ListKeyHashesByGroupID(ctx context.Context, groupID int64) ([]string, error) {
-	hashes, err := r.activeQuery().
-		Where(apikey.GroupIDEQ(groupID)).
-		Select(apikey.FieldKeyHash).
-		Strings(ctx)
+	hashes, err := sqlQueryStrings(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT key_hash FROM api_keys WHERE group_id = $1 AND deleted_at IS NULL`,
+		groupID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1300,24 +1338,31 @@ func (r *apiKeyRepository) ListKeyHashesByGroupID(ctx context.Context, groupID i
 }
 
 func (r *apiKeyRepository) ListIDsByUserAndGroup(ctx context.Context, userID, groupID int64) ([]int64, error) {
-	return clientFromContext(ctx, r.client).APIKey.Query().
-		Where(apikey.UserIDEQ(userID), apikey.GroupIDEQ(groupID), apikey.DeletedAtIsNil()).
-		IDs(ctx)
+	return sqlQueryInt64s(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT id FROM api_keys WHERE user_id = $1 AND group_id = $2 AND deleted_at IS NULL`,
+		userID, groupID,
+	)
 }
 
-// IncrementQuotaUsed 使用 Ent 原子递增 quota_used 字段并返回新值
+// IncrementQuotaUsed 原子递增 quota_used 字段并返回新值
 func (r *apiKeyRepository) IncrementQuotaUsed(ctx context.Context, id int64, amount float64) (float64, error) {
-	updated, err := r.client.APIKey.UpdateOneID(id).
-		Where(apikey.DeletedAtIsNil()).
-		AddQuotaUsed(amount).
-		Save(ctx)
+	var quotaUsed float64
+	err := scanSingleRow(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`UPDATE api_keys SET quota_used = quota_used + $1, updated_at = $2 WHERE id = $3 AND deleted_at IS NULL RETURNING quota_used`,
+		[]any{amount, time.Now(), id},
+		&quotaUsed,
+	)
 	if err != nil {
-		if dbent.IsNotFound(err) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return 0, service.ErrAPIKeyNotFound
 		}
 		return 0, err
 	}
-	return updated.QuotaUsed, nil
+	return quotaUsed, nil
 }
 
 // IncrementQuotaUsedAndGetState atomically increments quota_used, conditionally marks the key
@@ -1347,11 +1392,15 @@ func (r *apiKeyRepository) IncrementQuotaUsedAndGetState(ctx context.Context, id
 }
 
 func (r *apiKeyRepository) UpdateLastUsed(ctx context.Context, id int64, usedAt time.Time) error {
-	affected, err := r.client.APIKey.Update().
-		Where(apikey.IDEQ(id), apikey.DeletedAtIsNil()).
-		SetLastUsedAt(usedAt).
-		SetUpdatedAt(usedAt).
-		Save(ctx)
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE api_keys SET last_used_at = $1, updated_at = $1 WHERE id = $2 AND deleted_at IS NULL`,
+		usedAt, id,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
@@ -1452,53 +1501,6 @@ func (r *apiKeyRepository) GetRateLimitData(ctx context.Context, id int64) (resu
 	return data, rows.Err()
 }
 
-func apiKeyEntityToService(m *dbent.APIKey) *service.APIKey {
-	if m == nil {
-		return nil
-	}
-	out := &service.APIKey{
-		ID:               m.ID,
-		UserID:           m.UserID,
-		Key:              m.Key,
-		KeyHash:          m.KeyHash,
-		KeyPrefix:        m.KeyPrefix,
-		Name:             m.Name,
-		Status:           m.Status,
-		IPWhitelist:      m.IPWhitelist,
-		IPBlacklist:      m.IPBlacklist,
-		LastUsedAt:       m.LastUsedAt,
-		CreatedAt:        m.CreatedAt,
-		UpdatedAt:        m.UpdatedAt,
-		KeyRotatedAt:     m.KeyRotatedAt,
-		GroupID:          m.GroupID,
-		TeamID:           m.TeamID,
-		Quota:            m.Quota,
-		ConcurrencyLimit: m.ConcurrencyLimit,
-		QuotaUsed:        m.QuotaUsed,
-		ExpiresAt:        m.ExpiresAt,
-		RateLimit5h:      m.RateLimit5h,
-		RateLimit1d:      m.RateLimit1d,
-		RateLimit7d:      m.RateLimit7d,
-
-		AnthropicCacheTTLMode:        service.NormalizeAnthropicCacheTTLMode(m.AnthropicCacheTTLMode),
-		DeepSeekToolInjectionEnabled: &m.DeepseekToolInjectionEnabled,
-		AutoBlockDatacenterIPs:       m.AutoBlockDatacenterIps,
-		Usage5h:                      m.Usage5h,
-		Usage1d:                      m.Usage1d,
-		Usage7d:                      m.Usage7d,
-		Window5hStart:                m.Window5hStart,
-		Window1dStart:                m.Window1dStart,
-		Window7dStart:                m.Window7dStart,
-	}
-	if m.Edges.User != nil {
-		out.User = userEntityToService(m.Edges.User)
-	}
-	if m.Edges.Group != nil {
-		out.Group = groupEntityToService(m.Edges.Group)
-	}
-	return out
-}
-
 func userEntityToService(u *dbent.User) *service.User {
 	if u == nil {
 		return nil
@@ -1542,110 +1544,6 @@ func userEntityToService(u *dbent.User) *service.User {
 	return out
 }
 
-func groupEntityToService(g *dbent.Group) *service.Group {
-	if g == nil {
-		return nil
-	}
-	var modelPricing []service.ChannelModelPricing
-	if len(g.ModelPricing) > 0 {
-		if err := json.Unmarshal(g.ModelPricing, &modelPricing); err != nil {
-			slog.Warn("group model_pricing unmarshal failed; falling back to channel/builtin pricing",
-				"group_id", g.ID, "error", err)
-			modelPricing = nil
-		}
-	}
-	return &service.Group{
-		ID:                           g.ID,
-		Name:                         g.Name,
-		Description:                  derefString(g.Description),
-		Platform:                     g.Platform,
-		RateMultiplier:               g.RateMultiplier,
-		IsExclusive:                  g.IsExclusive,
-		Status:                       g.Status,
-		Hydrated:                     true,
-		DuplicateOperationID:         derefString(g.DuplicateOperationID),
-		SubscriptionType:             g.SubscriptionType,
-		DailyResetMode:               service.NormalizeDailyResetMode(g.DailyResetMode),
-		DailyLimitUSD:                g.DailyLimitUsd,
-		WeeklyLimitUSD:               g.WeeklyLimitUsd,
-		MonthlyLimitUSD:              g.MonthlyLimitUsd,
-		AllowImageGeneration:         g.AllowImageGeneration,
-		AllowBatchImageGeneration:    g.AllowBatchImageGeneration,
-		ImageRateIndependent:         g.ImageRateIndependent,
-		ImageRateMultiplier:          g.ImageRateMultiplier,
-		ImagePrice1K:                 g.ImagePrice1k,
-		ImagePrice2K:                 g.ImagePrice2k,
-		ImagePrice4K:                 g.ImagePrice4k,
-		BatchImageDiscountMultiplier: g.BatchImageDiscountMultiplier,
-		BatchImageHoldMultiplier:     g.BatchImageHoldMultiplier,
-		VideoRateIndependent:         g.VideoRateIndependent,
-		VideoRateMultiplier:          g.VideoRateMultiplier,
-		VideoPrice480P:               g.VideoPrice480p,
-		VideoPrice720P:               g.VideoPrice720p,
-		VideoPrice1080P:              g.VideoPrice1080p,
-		VideoModelPrices:             service.NormalizeVideoModelPrices(g.VideoModelPrices),
-		WebSearchPricePerCall:        g.WebSearchPricePerCall,
-		ToolRateIndependent:          g.ToolRateIndependent,
-		ToolRateMultiplier:           g.ToolRateMultiplier,
-		SearchPricePer1k:             g.SearchPricePer1k,
-		FetchPricePer1k:              g.FetchPricePer1k,
-		OCRPricePer1kPages:           g.OcrPricePer1kPages,
-		GrokModerationRefusalPrice:   g.GrokModerationRefusalPrice,
-		// 搜索专用凭据必须一并映射：执行搜索时用的是这条投影出来的
-		// Group，缺了它就会静默回落到账号凭据，分组配置等于没生效。
-		SearchProviderBaseURL:           g.SearchProviderBaseURL,
-		SearchProviderAPIKey:            g.SearchProviderAPIKey,
-		AudioRealtimePricePerMin:        g.AudioRealtimePricePerMin,
-		AudioTTSPricePerMillionChars:    g.AudioTtsPricePerMillionChars,
-		AudioSTTPricePerHour:            g.AudioSttPricePerHour,
-		LongContextPricingEnabled:       g.LongContextPricingEnabled,
-		ModelPricing:                    modelPricing,
-		DefaultValidityDays:             g.DefaultValidityDays,
-		ClaudeCodeOnly:                  g.ClaudeCodeOnly,
-		FallbackGroupID:                 g.FallbackGroupID,
-		FallbackGroupIDOnInvalidRequest: g.FallbackGroupIDOnInvalidRequest,
-		ModelRouting:                    g.ModelRouting,
-		ModelRoutingEnabled:             g.ModelRoutingEnabled,
-		MCPXMLInject:                    g.McpXMLInject,
-		SupportedModelScopes:            g.SupportedModelScopes,
-		SortOrder:                       g.SortOrder,
-		AllowMessagesDispatch:           g.AllowMessagesDispatch,
-		CrossProtocolConversionEnabled:  g.CrossProtocolConversionEnabled,
-		ReturnRequestedModel:            g.ReturnRequestedModel,
-		SaveResponseMsgID:               g.SaveResponseMsgID,
-		RedactUpstreamErrors:            g.RedactUpstreamErrors,
-		AllowLive:                       g.AllowLive,
-		ForceOpenAIFast:                 g.ForceOpenaiFast,
-		FreeOpenAIFast:                  g.FreeOpenaiFast,
-		OpenAIFastMultiplier:            g.OpenaiFastMultiplier,
-		OpenAIUltrafastMultiplier:       g.OpenaiUltrafastMultiplier,
-		RequireOAuthOnly:                g.RequireOauthOnly,
-		RequirePrivacySet:               g.RequirePrivacySet,
-		DefaultMappedModel:              g.DefaultMappedModel,
-		MessagesDispatchModelConfig:     g.MessagesDispatchModelConfig,
-		ModelAllowlist:                  service.GroupModelAllowlistFromDomain(g.ModelAllowlist),
-		CodexModelsManifestConfig:       g.CodexModelsManifestConfig,
-		RPMLimit:                        g.RpmLimit,
-		MaxReasoningEffort:              g.MaxReasoningEffort,
-		MaxReasoningEffortOverLimit:     g.MaxReasoningEffortOverLimit,
-		ReasoningEffortMappings:         g.ReasoningEffortMappings,
-		PeakRateEnabled:                 g.PeakRateEnabled,
-		PeakStart:                       g.PeakStart,
-		PeakEnd:                         g.PeakEnd,
-		PeakRateMultiplier:              g.PeakRateMultiplier,
-		ProfitControlEnabled:            g.ProfitControlEnabled,
-		ProfitMinMargin:                 g.ProfitMinMargin,
-		ProfitSafetyBuffer:              g.ProfitSafetyBuffer,
-		SubsiteDistributable:            g.SubsiteDistributable,
-		SubsiteOnly:                     g.SubsiteOnly,
-		SubsiteMinRateMultiplier:        g.SubsiteMinRateMultiplier,
-		SubsiteID:                       g.SubsiteID,
-		SelfOperatedFundingMode:         g.SelfOperatedFundingMode,
-		CreatedAt:                       g.CreatedAt,
-		UpdatedAt:                       g.UpdatedAt,
-	}
-}
-
 func derefString(s *string) string {
 	if s == nil {
 		return ""
@@ -1653,8 +1551,7 @@ func derefString(s *string) string {
 	return *s
 }
 
-func (r *apiKeyRepository) apiKeyEntityToServiceWithRoutes(ctx context.Context, m *dbent.APIKey) (*service.APIKey, error) {
-	out := apiKeyEntityToService(m)
+func (r *apiKeyRepository) attachSingleKeyRoutes(ctx context.Context, out *service.APIKey) (*service.APIKey, error) {
 	if out == nil {
 		return nil, nil
 	}
@@ -1908,29 +1805,15 @@ func (r *apiKeyRepository) attachTeamAuthContext(ctx context.Context, key *servi
 	return nil
 }
 
-func (r *apiKeyRepository) apiKeyListByTeamIDQuery(teamID int64, onlyUserID *int64, filters service.APIKeyListFilters) *dbent.APIKeyQuery {
-	q := r.activeQuery().Where(apikey.TeamIDEQ(teamID))
+func apiKeyListByTeamIDBuilder(teamID int64, onlyUserID *int64, filters service.APIKeyListFilters) *sqlCondBuilder {
+	wb := &sqlCondBuilder{}
+	wb.add("deleted_at IS NULL")
+	wb.eq("team_id", teamID)
 	if onlyUserID != nil && *onlyUserID > 0 {
-		q = q.Where(apikey.UserIDEQ(*onlyUserID))
+		wb.eq("user_id", *onlyUserID)
 	}
-	if filters.Search != "" {
-		q = q.Where(apikey.Or(
-			apikey.NameContainsFold(filters.Search),
-			apikey.KeyContainsFold(filters.Search),
-			apikey.KeyPrefixContainsFold(filters.Search),
-		))
-	}
-	if filters.Status != "" {
-		q = q.Where(apikey.StatusEQ(filters.Status))
-	}
-	if filters.GroupID != nil {
-		if *filters.GroupID == 0 {
-			q = q.Where(apikey.GroupIDIsNil())
-		} else {
-			q = q.Where(apikey.GroupIDEQ(*filters.GroupID))
-		}
-	}
-	return q
+	applyAPIKeyListFiltersSQL(wb, filters)
+	return wb
 }
 
 func (r *apiKeyRepository) ListByTeamID(
@@ -1940,43 +1823,52 @@ func (r *apiKeyRepository) ListByTeamID(
 	params pagination.PaginationParams,
 	filters service.APIKeyListFilters,
 ) ([]service.APIKey, *pagination.PaginationResult, error) {
-	q := r.apiKeyListByTeamIDQuery(teamID, onlyUserID, filters)
+	client := clientFromContext(ctx, r.client)
+	wb := apiKeyListByTeamIDBuilder(teamID, onlyUserID, filters)
 
-	total, err := q.Count(ctx)
+	total, err := sqlQueryCount(ctx, client, `SELECT COUNT(*) FROM api_keys`+wb.whereSQL(), wb.args...)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	keysQuery := q.
-		WithUser().
-		WithGroup().
-		Offset(params.Offset()).
-		Limit(params.Limit())
-	for _, order := range apiKeyListOrder(params) {
-		keysQuery = keysQuery.Order(order)
-	}
-
-	keys, err := keysQuery.All(ctx)
+	listArgs := append([]any{}, wb.args...)
+	listArgs = append(listArgs, params.Limit(), params.Offset())
+	keys, err := queryAPIKeysList(
+		ctx,
+		client,
+		`SELECT `+apiKeySQLColumns+` FROM api_keys`+wb.whereSQL()+
+			` ORDER BY `+apiKeyListOrderSQL(params)+
+			` LIMIT $`+strconv.Itoa(len(listArgs)-1)+` OFFSET $`+strconv.Itoa(len(listArgs)),
+		listArgs...,
+	)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.attachUsersToAPIKeys(ctx, client, keys, false); err != nil {
+		return nil, nil, err
+	}
+	if err := r.attachGroupsToAPIKeys(ctx, client, keys); err != nil {
 		return nil, nil, err
 	}
 
 	outKeys := make([]service.APIKey, 0, len(keys))
 	for i := range keys {
-		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+		outKeys = append(outKeys, *keys[i])
 	}
 	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
 		return nil, nil, err
 	}
 
-	return outKeys, paginationResultFromTotal(int64(total), params), nil
+	return outKeys, paginationResultFromTotal(total, params), nil
 }
 
 func (r *apiKeyRepository) CountActiveByTeamID(ctx context.Context, teamID int64) (int64, error) {
-	count, err := r.activeQuery().
-		Where(apikey.TeamIDEQ(teamID), apikey.StatusNEQ(service.StatusAPIKeyDisabled)).
-		Count(ctx)
-	return int64(count), err
+	return sqlQueryCount(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT COUNT(*) FROM api_keys WHERE deleted_at IS NULL AND team_id = $1 AND status <> $2`,
+		teamID, service.StatusAPIKeyDisabled,
+	)
 }
 
 func (r *apiKeyRepository) DisableTeamKeysByTeamID(ctx context.Context, teamID int64) error {
@@ -1992,16 +1884,11 @@ func (r *apiKeyRepository) DisableTeamKeysByTeamIDTx(ctx context.Context, tx *sq
 		exec = tx
 	}
 	if exec == nil {
-		_, err := r.client.APIKey.Update().
-			Where(apikey.TeamIDEQ(teamID), apikey.DeletedAtIsNil(), apikey.StatusNEQ(service.StatusAPIKeyDisabled)).
-			SetStatus(service.StatusAPIKeyDisabled).
-			SetUpdatedAt(time.Now()).
-			Save(ctx)
-		return err
+		exec = clientFromContext(ctx, r.client)
 	}
 	_, err := exec.ExecContext(ctx, `
 		UPDATE api_keys
-		   SET status = $1, updated_at = NOW()
+		   SET status = $1, updated_at = CURRENT_TIMESTAMP
 		 WHERE team_id = $2 AND deleted_at IS NULL AND status <> $1
 	`, service.StatusAPIKeyDisabled, teamID)
 	return err
@@ -2020,16 +1907,11 @@ func (r *apiKeyRepository) DisableTeamKeysByTeamAndUserIDTx(ctx context.Context,
 		exec = tx
 	}
 	if exec == nil {
-		_, err := r.client.APIKey.Update().
-			Where(apikey.TeamIDEQ(teamID), apikey.UserIDEQ(userID), apikey.DeletedAtIsNil(), apikey.StatusNEQ(service.StatusAPIKeyDisabled)).
-			SetStatus(service.StatusAPIKeyDisabled).
-			SetUpdatedAt(time.Now()).
-			Save(ctx)
-		return err
+		exec = clientFromContext(ctx, r.client)
 	}
 	_, err := exec.ExecContext(ctx, `
 		UPDATE api_keys
-		   SET status = $1, updated_at = NOW()
+		   SET status = $1, updated_at = CURRENT_TIMESTAMP
 		 WHERE team_id = $2 AND user_id = $3 AND deleted_at IS NULL AND status <> $1
 	`, service.StatusAPIKeyDisabled, teamID, userID)
 	return err
@@ -2039,18 +1921,22 @@ func (r *apiKeyRepository) ListKeyHashesByTeamID(ctx context.Context, teamID int
 	if teamID <= 0 {
 		return nil, nil
 	}
-	return r.activeQuery().
-		Where(apikey.TeamIDEQ(teamID)).
-		Select(apikey.FieldKeyHash).
-		Strings(ctx)
+	return sqlQueryStrings(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT key_hash FROM api_keys WHERE team_id = $1 AND deleted_at IS NULL`,
+		teamID,
+	)
 }
 
 func (r *apiKeyRepository) ListKeyHashesByTeamAndUserID(ctx context.Context, teamID, userID int64) ([]string, error) {
 	if teamID <= 0 || userID <= 0 {
 		return nil, nil
 	}
-	return r.activeQuery().
-		Where(apikey.TeamIDEQ(teamID), apikey.UserIDEQ(userID)).
-		Select(apikey.FieldKeyHash).
-		Strings(ctx)
+	return sqlQueryStrings(
+		ctx,
+		clientFromContext(ctx, r.client),
+		`SELECT key_hash FROM api_keys WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+		teamID, userID,
+	)
 }

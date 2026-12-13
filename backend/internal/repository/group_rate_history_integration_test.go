@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/ent/group"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -58,15 +57,17 @@ func TestGroupRateHistoryTriggerRecordsEveryWriterInTheSameTransaction(t *testin
 	require.NoError(t, repo.Update(ctx, loaded))
 	require.Equal(t, []recordedRateChange{{1, 0.5}}, readRateHistory(t, tx, created.ID))
 
-	// Single-row ent update.
-	_, err = client.Group.UpdateOneID(created.ID).SetRateMultiplier(0.75).Save(ctx)
+	// Single-row update.
+	_, err = tx.ExecContext(ctx, "UPDATE groups SET rate_multiplier = $1 WHERE id = $2", 0.75, created.ID)
 	require.NoError(t, err)
 	require.Equal(t, []recordedRateChange{{1, 0.5}, {0.5, 0.75}}, readRateHistory(t, tx, created.ID))
 
 	// Bulk update touches several groups with one statement.
-	affected, err := client.Group.Update().Where(group.IDIn(created.ID, other.ID)).SetRateMultiplier(3).Save(ctx)
+	res, err := tx.ExecContext(ctx, "UPDATE groups SET rate_multiplier = $1 WHERE id = ANY($2)", 3, pq.Array([]int64{created.ID, other.ID}))
 	require.NoError(t, err)
-	require.Equal(t, 2, affected)
+	affected, err := res.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(2), affected)
 	require.Equal(t, []recordedRateChange{{1, 0.5}, {0.5, 0.75}, {0.75, 3}}, readRateHistory(t, tx, created.ID))
 	require.Equal(t, []recordedRateChange{{2, 3}}, readRateHistory(t, tx, other.ID))
 
@@ -78,7 +79,7 @@ func TestGroupRateHistoryTriggerRecordsEveryWriterInTheSameTransaction(t *testin
 	// Setting the same value again, in any form, adds nothing.
 	_, err = tx.ExecContext(ctx, "UPDATE groups SET rate_multiplier = rate_multiplier WHERE id = $1", created.ID)
 	require.NoError(t, err)
-	_, err = client.Group.UpdateOneID(created.ID).SetRateMultiplier(4).Save(ctx)
+	_, err = tx.ExecContext(ctx, "UPDATE groups SET rate_multiplier = $1 WHERE id = $2", 4, created.ID)
 	require.NoError(t, err)
 	require.Len(t, readRateHistory(t, tx, created.ID), 4)
 }
@@ -89,17 +90,17 @@ func TestGroupRateHistoryTriggerIgnoresEditsThatDoNotChangeTheStoredRate(t *test
 	client := tx.Client()
 	g := mustCreateGroup(t, client, &service.Group{Name: "rate-history-noise", RateMultiplier: 0.08})
 
-	_, err := client.Group.UpdateOneID(g.ID).SetName("rate-history-noise-renamed").SetDescription("edited").Save(ctx)
+	_, err := tx.ExecContext(ctx, "UPDATE groups SET name = $1, description = $2 WHERE id = $3", "rate-history-noise-renamed", "edited", g.ID)
 	require.NoError(t, err)
 	require.Empty(t, readRateHistory(t, tx, g.ID), "unrelated columns are not rate changes")
 
 	// The column keeps four decimals, so a smaller difference is not a change.
-	_, err = client.Group.UpdateOneID(g.ID).SetRateMultiplier(0.08004).Save(ctx)
+	_, err = tx.ExecContext(ctx, "UPDATE groups SET rate_multiplier = $1 WHERE id = $2", 0.08004, g.ID)
 	require.NoError(t, err)
 	require.Empty(t, readRateHistory(t, tx, g.ID), "sub-precision difference rounds to the stored value")
 
 	// Peak and per-media multipliers are different knobs and stay out of the history.
-	_, err = client.Group.UpdateOneID(g.ID).SetPeakRateMultiplier(2).SetImageRateMultiplier(3).Save(ctx)
+	_, err = tx.ExecContext(ctx, "UPDATE groups SET peak_rate_multiplier = $1, image_rate_multiplier = $2 WHERE id = $3", 2, 3, g.ID)
 	require.NoError(t, err)
 	require.Empty(t, readRateHistory(t, tx, g.ID))
 
@@ -117,7 +118,7 @@ func TestGroupRateHistoryRollsBackWithTheEdit(t *testing.T) {
 
 	_, err := tx.ExecContext(ctx, "SAVEPOINT before_rate_edit")
 	require.NoError(t, err)
-	_, err = client.Group.UpdateOneID(g.ID).SetRateMultiplier(2).Save(ctx)
+	_, err = tx.ExecContext(ctx, "UPDATE groups SET rate_multiplier = $1 WHERE id = $2", 2, g.ID)
 	require.NoError(t, err)
 	require.Len(t, readRateHistory(t, tx, g.ID), 1, "the row is visible inside the editing transaction")
 

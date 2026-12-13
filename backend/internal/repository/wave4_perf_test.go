@@ -30,6 +30,7 @@ func TestWave4AdminListRepos_ParallelCountAndRows(t *testing.T) {
 	drv := entsql.OpenDB(dialect.SQLite, db)
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, service.EnsureCoreHubSQLiteTables(context.Background(), db))
 
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS proxies (
@@ -84,15 +85,17 @@ func TestWave4AdminListRepos_ParallelCountAndRows(t *testing.T) {
 	}
 	require.NoError(t, proxyRepo.Create(ctx, p2))
 
-	_, err = client.Account.Create().
-		SetName("acc-1").
-		SetPlatform(service.PlatformOpenAI).
-		SetType(service.AccountTypeOAuth).
-		SetCredentials(map[string]any{}).
-		SetExtra(map[string]any{}).
-		SetProxyID(p2.ID).
-		Save(ctx)
-	require.NoError(t, err)
+	accountRepo := newAccountRepositoryWithSQL(client, db, nil)
+	require.NoError(t, accountRepo.Create(ctx, &service.Account{
+		Name:        "acc-1",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeOAuth,
+		Credentials: map[string]any{},
+		Extra:       map[string]any{},
+		ProxyID:     &p2.ID,
+		Status:      service.StatusActive,
+		Schedulable: true,
+	}))
 
 	plainProxies, plainPage, err := proxyRepo.ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 10}, "http", service.StatusActive, "")
 	require.NoError(t, err)
@@ -120,11 +123,15 @@ func TestWave4AdminListRepos_ParallelCountAndRows(t *testing.T) {
 		SetPasswordHash("hash").
 		Save(ctx)
 	require.NoError(t, err)
-	g, err := client.Group.Create().
-		SetName("wave4-group").
-		SetPlatform(service.PlatformOpenAI).
-		Save(ctx)
-	require.NoError(t, err)
+	groupRepo := newGroupRepositoryWithSQL(client, db)
+	g := &service.Group{
+		Name:             "wave4-group",
+		Platform:         service.PlatformOpenAI,
+		Status:           service.StatusActive,
+		SubscriptionType: service.SubscriptionTypeStandard,
+		RateMultiplier:   1.0,
+	}
+	require.NoError(t, groupRepo.Create(ctx, g))
 
 	redeemRepo := NewRedeemCodeRepository(client)
 	require.NoError(t, redeemRepo.Create(ctx, &service.RedeemCode{

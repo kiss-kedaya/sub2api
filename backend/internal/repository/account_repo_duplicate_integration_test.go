@@ -18,11 +18,10 @@ func TestCreateWithAccountGroupsPersistsPausedCopyAtomically(t *testing.T) {
 	repo := newAccountRepositoryWithSQL(client, integrationDB, nil)
 	suffix := time.Now().UnixNano()
 
-	group, err := client.Group.Create().
-		SetName(fmt.Sprintf("duplicate-atomic-%d", suffix)).
-		SetPlatform(service.PlatformAnthropic).
-		Save(ctx)
-	require.NoError(t, err)
+	group := mustCreateGroup(t, client, &service.Group{
+		Name:     fmt.Sprintf("duplicate-atomic-%d", suffix),
+		Platform: service.PlatformAnthropic,
+	})
 
 	success := &service.Account{
 		Name:        fmt.Sprintf("duplicate-success-%d", suffix),
@@ -60,7 +59,7 @@ func TestCreateWithAccountGroupsPersistsPausedCopyAtomically(t *testing.T) {
 		Credentials: map[string]any{"api_key": "secret"},
 		Extra:       map[string]any{},
 	}
-	err = repo.CreateWithAccountGroups(ctx, failure, []service.AccountGroup{{GroupID: int64(^uint64(0) >> 1), Priority: 1}})
+	err := repo.CreateWithAccountGroups(ctx, failure, []service.AccountGroup{{GroupID: int64(^uint64(0) >> 1), Priority: 1}})
 	require.Error(t, err)
 
 	var accountCount, groupCount, failedOutboxCount int

@@ -336,7 +336,8 @@ func (s *AccountRepoSuite) TestListOAuthRefreshCandidatePage_GrokCursorAndExclus
 		Status:      service.StatusActive,
 		Credentials: map[string]any{"refresh_token": "refresh-paused"},
 	})
-	s.Require().NoError(s.client.Account.UpdateOneID(paused.ID).SetSchedulable(false).Exec(s.ctx))
+	_, err := s.client.ExecContext(s.ctx, `UPDATE accounts SET schedulable = $1 WHERE id = $2`, false, paused.ID)
+	s.Require().NoError(err)
 	mustCreateAccount(s.T(), s.client, &service.Account{
 		Name:     "grok-api-key-excluded",
 		Platform: service.PlatformGrok,
@@ -460,19 +461,13 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 			setup: func(client *dbent.Client) {
 				mustCreateAccount(s.T(), client, &service.Account{Name: "active-normal", Status: service.StatusActive})
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
-				err := client.Account.UpdateOneID(rateLimited.ID).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
-					Exec(context.Background())
+				_, err := client.ExecContext(context.Background(), `UPDATE accounts SET rate_limit_reset_at = $1 WHERE id = $2`, time.Now().Add(10*time.Minute), rateLimited.ID)
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
-				err = client.Account.UpdateOneID(tempUnsched.ID).
-					SetTempUnschedulableUntil(time.Now().Add(15 * time.Minute)).
-					Exec(context.Background())
+				_, err = client.ExecContext(context.Background(), `UPDATE accounts SET temp_unschedulable_until = $1 WHERE id = $2`, time.Now().Add(15*time.Minute), tempUnsched.ID)
 				s.Require().NoError(err)
 				unsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-unsched", Status: service.StatusActive})
-				err = client.Account.UpdateOneID(unsched.ID).
-					SetSchedulable(false).
-					Exec(context.Background())
+				_, err = client.ExecContext(context.Background(), `UPDATE accounts SET schedulable = $1 WHERE id = $2`, false, unsched.ID)
 				s.Require().NoError(err)
 			},
 			status:    service.StatusActive,
@@ -486,21 +481,13 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 			setup: func(client *dbent.Client) {
 				mustCreateAccount(s.T(), client, &service.Account{Name: "active-normal", Status: service.StatusActive, Schedulable: true})
 				unsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-unsched", Status: service.StatusActive})
-				err := client.Account.UpdateOneID(unsched.ID).
-					SetSchedulable(false).
-					Exec(context.Background())
+				_, err := client.ExecContext(context.Background(), `UPDATE accounts SET schedulable = $1 WHERE id = $2`, false, unsched.ID)
 				s.Require().NoError(err)
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
-				err = client.Account.UpdateOneID(rateLimited.ID).
-					SetSchedulable(false).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
-					Exec(context.Background())
+				_, err = client.ExecContext(context.Background(), `UPDATE accounts SET schedulable = $1, rate_limit_reset_at = $2 WHERE id = $3`, false, time.Now().Add(10*time.Minute), rateLimited.ID)
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
-				err = client.Account.UpdateOneID(tempUnsched.ID).
-					SetSchedulable(false).
-					SetTempUnschedulableUntil(time.Now().Add(15 * time.Minute)).
-					Exec(context.Background())
+				_, err = client.ExecContext(context.Background(), `UPDATE accounts SET schedulable = $1, temp_unschedulable_until = $2 WHERE id = $3`, false, time.Now().Add(15*time.Minute), tempUnsched.ID)
 				s.Require().NoError(err)
 			},
 			status:    "unschedulable",
@@ -513,15 +500,10 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 			name: "filter_by_status_rate_limited_excludes_temp_unschedulable",
 			setup: func(client *dbent.Client) {
 				rateLimited := mustCreateAccount(s.T(), client, &service.Account{Name: "active-rate-limited", Status: service.StatusActive})
-				err := client.Account.UpdateOneID(rateLimited.ID).
-					SetRateLimitResetAt(time.Now().Add(10 * time.Minute)).
-					Exec(context.Background())
+				_, err := client.ExecContext(context.Background(), `UPDATE accounts SET rate_limit_reset_at = $1 WHERE id = $2`, time.Now().Add(10*time.Minute), rateLimited.ID)
 				s.Require().NoError(err)
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive})
-				err = client.Account.UpdateOneID(tempUnsched.ID).
-					SetRateLimitResetAt(time.Now().Add(20 * time.Minute)).
-					SetTempUnschedulableUntil(time.Now().Add(15 * time.Minute)).
-					Exec(context.Background())
+				_, err = client.ExecContext(context.Background(), `UPDATE accounts SET rate_limit_reset_at = $1, temp_unschedulable_until = $2 WHERE id = $3`, time.Now().Add(20*time.Minute), time.Now().Add(15*time.Minute), tempUnsched.ID)
 				s.Require().NoError(err)
 			},
 			status:    "rate_limited",
@@ -534,14 +516,10 @@ func (s *AccountRepoSuite) TestListWithFilters() {
 			name: "filter_by_status_temp_unschedulable_excludes_manually_unschedulable",
 			setup: func(client *dbent.Client) {
 				tempUnsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-temp-unsched", Status: service.StatusActive, Schedulable: true})
-				err := client.Account.UpdateOneID(tempUnsched.ID).
-					SetTempUnschedulableUntil(time.Now().Add(15 * time.Minute)).
-					Exec(context.Background())
+				_, err := client.ExecContext(context.Background(), `UPDATE accounts SET temp_unschedulable_until = $1 WHERE id = $2`, time.Now().Add(15*time.Minute), tempUnsched.ID)
 				s.Require().NoError(err)
 				unsched := mustCreateAccount(s.T(), client, &service.Account{Name: "active-unsched", Status: service.StatusActive})
-				err = client.Account.UpdateOneID(unsched.ID).
-					SetSchedulable(false).
-					Exec(context.Background())
+				_, err = client.ExecContext(context.Background(), `UPDATE accounts SET schedulable = $1 WHERE id = $2`, false, unsched.ID)
 				s.Require().NoError(err)
 			},
 			status:    "temp_unschedulable",
@@ -926,9 +904,7 @@ func (s *AccountRepoSuite) TestClearRateLimitIfObservedProtectsRearmed429Generat
 	// An admin can retype the row while the successful OAuth request is still
 	// in flight. The stale OAuth recovery must not cross into API-key state even
 	// when both observed timestamps still match.
-	_, err = s.client.Account.UpdateOneID(account.ID).
-		SetType(service.AccountTypeAPIKey).
-		Save(s.ctx)
+	_, err = s.client.ExecContext(s.ctx, `UPDATE accounts SET type = $1 WHERE id = $2`, service.AccountTypeAPIKey, account.ID)
 	s.Require().NoError(err)
 	cleared, err = s.repo.ClearRateLimitIfObserved(s.ctx, account.ID, *got.RateLimitedAt, *got.RateLimitResetAt)
 	s.Require().NoError(err)
@@ -1392,7 +1368,7 @@ func TestGrokOAuthConditionalMutationRollsBackWhenOutboxInsertFails(t *testing.T
 	})
 	t.Cleanup(func() {
 		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM scheduler_outbox WHERE account_id = $1", account.ID)
-		_ = client.Account.DeleteOneID(account.ID).Exec(context.Background())
+		_, _ = softDeleteAccounts(context.Background(), client, "id = $1", account.ID)
 	})
 	repo := newAccountRepositoryWithSQL(client, &failAtomicSchedulerOutboxSQLExecutor{sqlExecutor: integrationDB}, nil)
 
@@ -1444,7 +1420,8 @@ func (s *AccountRepoSuite) TestClearError_SyncSchedulerSnapshotOnRecovery() {
 	s.repo.schedulerCache = cacheRecorder
 	// Reproduce the state written by SetError: an errored account is removed
 	// from scheduling and must be fully restored by ClearError.
-	s.Require().NoError(s.client.Account.UpdateOneID(account.ID).SetSchedulable(false).Exec(s.ctx))
+	_, err := s.client.ExecContext(s.ctx, `UPDATE accounts SET schedulable = $1 WHERE id = $2`, false, account.ID)
+	s.Require().NoError(err)
 
 	s.Require().NoError(s.repo.ClearError(s.ctx, account.ID))
 
@@ -1465,9 +1442,8 @@ func (s *AccountRepoSuite) TestClearError_DoesNotOverrideActiveManualUnschedulab
 		Status:       service.StatusActive,
 		ErrorMessage: "stale diagnostic",
 	})
-	s.Require().NoError(s.client.Account.UpdateOneID(account.ID).
-		SetSchedulable(false).
-		Exec(s.ctx))
+	_, err := s.client.ExecContext(s.ctx, `UPDATE accounts SET schedulable = $1 WHERE id = $2`, false, account.ID)
+	s.Require().NoError(err)
 
 	s.Require().NoError(s.repo.ClearError(s.ctx, account.ID))
 

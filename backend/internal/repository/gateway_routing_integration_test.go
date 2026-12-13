@@ -178,7 +178,8 @@ func (s *GatewayRoutingSuite) TestSchedulableFilter_ExcludesInactive() {
 		Platform: service.PlatformAntigravity,
 		Status:   service.StatusActive,
 	})
-	s.Require().NoError(s.client.Account.UpdateOneID(inactiveAcc.ID).SetSchedulable(false).Exec(s.ctx))
+	_, err := s.client.ExecContext(s.ctx, `UPDATE accounts SET schedulable = $1 WHERE id = $2`, false, inactiveAcc.ID)
+	s.Require().NoError(err)
 
 	// 创建错误状态账户
 	mustCreateAccount(s.T(), s.client, &service.Account{

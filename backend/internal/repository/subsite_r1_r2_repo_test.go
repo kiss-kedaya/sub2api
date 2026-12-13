@@ -338,11 +338,11 @@ func TestAccountAndGroupRepo_SelfOperatedTenantIsolation(t *testing.T) {
 		mock.ExpectQuery(`SELECT id FROM groups`).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(20)))
 		// account subsite_id (NULL = main-site)
-		mock.ExpectQuery(`SELECT "accounts"\."id", "accounts"\."subsite_id" FROM "accounts"`).
+		mock.ExpectQuery(`SELECT id, subsite_id FROM accounts WHERE id = \$1 AND deleted_at IS NULL`).
 			WithArgs(int64(1)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(1), nil))
 		// group subsite_id (10 = subsite 10)
-		mock.ExpectQuery(`SELECT "groups"\."id", "groups"\."subsite_id" FROM "groups"`).
+		mock.ExpectQuery(`SELECT id, subsite_id FROM groups WHERE id IN \(\$1\) AND deleted_at IS NULL`).
 			WithArgs(int64(20)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(20), int64(10)))
 		mock.ExpectRollback()
@@ -363,10 +363,10 @@ func TestAccountAndGroupRepo_SelfOperatedTenantIsolation(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectQuery(`SELECT id FROM groups`).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(20)))
-		mock.ExpectQuery(`SELECT "groups"\."id", "groups"\."subsite_id" FROM "groups"`).
+		mock.ExpectQuery(`SELECT id, subsite_id FROM groups WHERE id = \$1 AND deleted_at IS NULL`).
 			WithArgs(int64(20)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(20), int64(10)))
-		mock.ExpectQuery(`SELECT "accounts"\."id", "accounts"\."subsite_id" FROM "accounts"`).
+		mock.ExpectQuery(`SELECT id, subsite_id FROM accounts WHERE id IN \(\$1\) AND deleted_at IS NULL`).
 			WithArgs(int64(5)).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id"}).AddRow(int64(5), int64(99)))
 		mock.ExpectRollback()

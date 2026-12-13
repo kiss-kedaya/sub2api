@@ -14,9 +14,7 @@ import (
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
-	"entgo.io/ent/dialect/sql/schema"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/migrate"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -38,8 +36,132 @@ func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close(); _, _ = base.Exec(`DROP SCHEMA ` + name + ` CASCADE`); _ = base.Close() })
 	driver := entsql.OpenDB(dialect.Postgres, db)
 	client := dbent.NewClient(dbent.Driver(driver))
-	require.NoError(t, migrate.Create(context.Background(), migrate.NewSchema(driver), []*schema.Table{migrate.AccountsTable, migrate.GroupsTable}, migrate.WithForeignKeys(false)))
 	_, err = db.Exec(`
+		CREATE TABLE groups (
+			id BIGSERIAL PRIMARY KEY,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			deleted_at TIMESTAMPTZ,
+			name VARCHAR(100) NOT NULL,
+			description TEXT,
+			rate_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+			peak_rate_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+			peak_start VARCHAR(16) NOT NULL DEFAULT '',
+			peak_end VARCHAR(16) NOT NULL DEFAULT '',
+			peak_rate_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+			is_exclusive BOOLEAN NOT NULL DEFAULT FALSE,
+			status VARCHAR(20) NOT NULL DEFAULT 'active',
+			duplicate_operation_id VARCHAR(128),
+			platform VARCHAR(50) NOT NULL DEFAULT 'anthropic',
+			subscription_type VARCHAR(20) NOT NULL DEFAULT 'standard',
+			daily_reset_mode VARCHAR(32) NOT NULL DEFAULT 'calendar',
+			daily_limit_usd DOUBLE PRECISION,
+			weekly_limit_usd DOUBLE PRECISION,
+			monthly_limit_usd DOUBLE PRECISION,
+			default_validity_days INT NOT NULL DEFAULT 30,
+			allow_image_generation BOOLEAN NOT NULL DEFAULT FALSE,
+			allow_batch_image_generation BOOLEAN NOT NULL DEFAULT FALSE,
+			image_rate_independent BOOLEAN NOT NULL DEFAULT FALSE,
+			image_rate_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+			image_price_1k DOUBLE PRECISION,
+			image_price_2k DOUBLE PRECISION,
+			image_price_4k DOUBLE PRECISION,
+			batch_image_discount_multiplier DOUBLE PRECISION NOT NULL DEFAULT 0.5,
+			batch_image_hold_multiplier DOUBLE PRECISION NOT NULL DEFAULT 0.6,
+			video_rate_independent BOOLEAN NOT NULL DEFAULT FALSE,
+			video_rate_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+			video_price_480p DOUBLE PRECISION,
+			video_price_720p DOUBLE PRECISION,
+			video_price_1080p DOUBLE PRECISION,
+			video_model_prices JSONB,
+			web_search_price_per_call DOUBLE PRECISION,
+			tool_rate_independent BOOLEAN NOT NULL DEFAULT FALSE,
+			tool_rate_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+			search_price_per_1k DOUBLE PRECISION,
+			fetch_price_per_1k DOUBLE PRECISION,
+			ocr_price_per_1k_pages DOUBLE PRECISION,
+			search_provider_base_url TEXT,
+			search_provider_api_key TEXT,
+			grok_moderation_refusal_price DOUBLE PRECISION,
+			audio_realtime_price_per_min DOUBLE PRECISION,
+			audio_tts_price_per_million_chars DOUBLE PRECISION,
+			audio_stt_price_per_hour DOUBLE PRECISION,
+			long_context_pricing_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+			model_pricing JSONB,
+			claude_code_only BOOLEAN NOT NULL DEFAULT FALSE,
+			fallback_group_id BIGINT,
+			fallback_group_id_on_invalid_request BIGINT,
+			model_routing JSONB,
+			model_routing_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+			mcp_xml_inject BOOLEAN NOT NULL DEFAULT TRUE,
+			supported_model_scopes JSONB NOT NULL DEFAULT '["claude","gemini_text","gemini_image"]'::jsonb,
+			sort_order INT NOT NULL DEFAULT 0,
+			allow_messages_dispatch BOOLEAN NOT NULL DEFAULT FALSE,
+			cross_protocol_conversion_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+			return_requested_model BOOLEAN NOT NULL DEFAULT FALSE,
+			save_response_msg_id BOOLEAN NOT NULL DEFAULT FALSE,
+			redact_upstream_errors BOOLEAN NOT NULL DEFAULT FALSE,
+			allow_live BOOLEAN NOT NULL DEFAULT FALSE,
+			force_openai_fast BOOLEAN NOT NULL DEFAULT FALSE,
+			free_openai_fast BOOLEAN NOT NULL DEFAULT FALSE,
+			openai_fast_multiplier DOUBLE PRECISION,
+			openai_ultrafast_multiplier DOUBLE PRECISION,
+			require_oauth_only BOOLEAN NOT NULL DEFAULT FALSE,
+			require_privacy_set BOOLEAN NOT NULL DEFAULT FALSE,
+			default_mapped_model VARCHAR(128) NOT NULL DEFAULT '',
+			messages_dispatch_model_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+			model_allowlist JSONB NOT NULL DEFAULT '{}'::jsonb,
+			codex_models_manifest_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+			rpm_limit INT NOT NULL DEFAULT 0,
+			max_reasoning_effort VARCHAR(32) NOT NULL DEFAULT '',
+			max_reasoning_effort_over_limit VARCHAR(32) NOT NULL DEFAULT 'downgrade',
+			reasoning_effort_mappings JSONB NOT NULL DEFAULT '[]'::jsonb,
+			profit_control_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+			profit_min_margin DOUBLE PRECISION NOT NULL DEFAULT 0,
+			profit_safety_buffer DOUBLE PRECISION NOT NULL DEFAULT 0,
+			subsite_distributable BOOLEAN NOT NULL DEFAULT FALSE,
+			subsite_only BOOLEAN NOT NULL DEFAULT FALSE,
+			subsite_min_rate_multiplier DOUBLE PRECISION,
+			subsite_id BIGINT,
+			self_operated_funding_mode VARCHAR(32)
+		);
+		CREATE TABLE accounts (
+			id BIGSERIAL PRIMARY KEY,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			deleted_at TIMESTAMPTZ,
+			name VARCHAR(100) NOT NULL,
+			notes TEXT,
+			platform VARCHAR(50) NOT NULL,
+			type VARCHAR(20) NOT NULL,
+			credentials JSONB NOT NULL DEFAULT '{}'::jsonb,
+			credentials_cipher TEXT,
+			extra JSONB NOT NULL DEFAULT '{}'::jsonb,
+			proxy_id BIGINT,
+			proxy_fallback_origin_id BIGINT,
+			concurrency INT NOT NULL DEFAULT 3,
+			load_factor INT,
+			priority INT NOT NULL DEFAULT 50,
+			rate_multiplier DOUBLE PRECISION NOT NULL DEFAULT 1.0,
+			status VARCHAR(20) NOT NULL DEFAULT 'active',
+			error_message TEXT,
+			last_used_at TIMESTAMPTZ,
+			expires_at TIMESTAMPTZ,
+			auto_pause_on_expired BOOLEAN NOT NULL DEFAULT TRUE,
+			schedulable BOOLEAN NOT NULL DEFAULT TRUE,
+			rate_limited_at TIMESTAMPTZ,
+			rate_limit_reset_at TIMESTAMPTZ,
+			overload_until TIMESTAMPTZ,
+			temp_unschedulable_until TIMESTAMPTZ,
+			temp_unschedulable_reason TEXT,
+			session_window_start TIMESTAMPTZ,
+			session_window_end TIMESTAMPTZ,
+			session_window_status VARCHAR(20),
+			quota_dimension VARCHAR(16) NOT NULL DEFAULT 'global',
+			subsite_id BIGINT,
+			parent_account_id BIGINT,
+			created_by BIGINT
+		);
 		CREATE TABLE proxies(id BIGSERIAL PRIMARY KEY,name VARCHAR(100) NOT NULL,protocol VARCHAR(20) NOT NULL,host VARCHAR(255) NOT NULL,port INT NOT NULL,username VARCHAR(100),password VARCHAR(512),password_cipher TEXT,status VARCHAR(20) NOT NULL DEFAULT 'active',expires_at TIMESTAMPTZ,fallback_mode VARCHAR(32) NOT NULL DEFAULT 'none',backup_proxy_id BIGINT,expiry_warn_days INT NOT NULL DEFAULT 7,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),deleted_at TIMESTAMPTZ);
 		CREATE TABLE account_groups(account_id BIGINT NOT NULL,group_id BIGINT NOT NULL,priority INT NOT NULL DEFAULT 50,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),PRIMARY KEY(account_id,group_id));
 		CREATE TABLE scheduler_outbox(id BIGSERIAL PRIMARY KEY,event_type TEXT,account_id BIGINT,group_id BIGINT,payload JSONB,dedup_key TEXT,created_at TIMESTAMPTZ DEFAULT NOW());
@@ -51,12 +173,12 @@ func TestScopedAdminReviewGroupPriorityAndStatus(t *testing.T) {
 	admin := service.NewAdminService(nil, nil, groups, repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, client, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	scoped := repoMustType[service.ScopedAdminAccounts](t, admin)
 	ctx := context.Background()
-	a, err := client.Group.Create().SetName("授权组").Save(ctx)
-	require.NoError(t, err)
-	b, err := client.Group.Create().SetName("未授权组").Save(ctx)
-	require.NoError(t, err)
-	c, err := client.Group.Create().SetName("新增授权组").Save(ctx)
-	require.NoError(t, err)
+	a := &service.Group{Name: "授权组", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
+	require.NoError(t, groups.Create(ctx, a))
+	b := &service.Group{Name: "未授权组", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
+	require.NoError(t, groups.Create(ctx, b))
+	c := &service.Group{Name: "新增授权组", Platform: service.PlatformOpenAI, Status: service.StatusActive, SubscriptionType: service.SubscriptionTypeStandard, RateMultiplier: 1.0}
+	require.NoError(t, groups.Create(ctx, c))
 	account, err := admin.CreateAccount(ctx, &service.CreateAccountInput{Name: "共享账户", Platform: "openai", Type: "apikey", Credentials: map[string]any{"api_key": "test"}, GroupIDs: []int64{a.ID, b.ID}, Concurrency: 1, Priority: 1})
 	require.NoError(t, err)
 	originalTime := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)

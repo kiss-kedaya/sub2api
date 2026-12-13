@@ -72,6 +72,7 @@ func newSecuritySecretTestClient(t *testing.T) *dbent.Client {
 	)`)
 	require.NoError(t, err)
 	require.NoError(t, service.EnsurePaymentSQLiteTables(t.Context(), db))
+	require.NoError(t, service.EnsureCoreHubSQLiteTables(t.Context(), db))
 	t.Cleanup(func() { _ = client.Close() })
 	return client
 }
@@ -155,8 +156,14 @@ func legacyInstallationCiphertextFixtures() map[string]func(*testing.T, *dbent.C
 			require.NoError(t, err)
 		},
 		"ollama_session": func(t *testing.T, client *dbent.Client, _, encrypted string) {
-			_, err := client.Account.Create().SetName("fixture").SetPlatform("openai").SetType("api_key").
-				SetExtra(map[string]any{service.OllamaCloudUsageSessionExtraKey: encrypted}).Save(t.Context())
+			extraJSON, err := json.Marshal(map[string]any{service.OllamaCloudUsageSessionExtraKey: encrypted})
+			require.NoError(t, err)
+			now := time.Now().UTC()
+			_, err = client.ExecContext(
+				t.Context(),
+				`INSERT INTO accounts (name, platform, type, extra, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6)`,
+				"fixture", "openai", "api_key", string(extraJSON), now, now,
+			)
 			require.NoError(t, err)
 		},
 		"backup_s3": settingFixture("backup_s3_config", func(value string) any {

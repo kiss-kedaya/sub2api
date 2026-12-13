@@ -53,13 +53,10 @@ func (s *UserSubscriptionRepoSuite) mustCreateUser(email string, role string) *s
 
 func (s *UserSubscriptionRepoSuite) mustCreateGroup(name string) *service.Group {
 	s.T().Helper()
-
-	g, err := s.client.Group.Create().
-		SetName(name).
-		SetStatus(service.StatusActive).
-		Save(s.ctx)
-	s.Require().NoError(err, "create group")
-	return groupEntityToService(g)
+	return mustCreateGroup(s.T(), s.client, &service.Group{
+		Name:   name,
+		Status: service.StatusActive,
+	})
 }
 
 func (s *UserSubscriptionRepoSuite) mustCreateSubscription(userID, groupID int64, mutate func(*service.UserSubscription)) *service.UserSubscription {
@@ -813,7 +810,7 @@ func (s *UserSubscriptionRepoSuite) TestIncrementUsage_SoftDeletedGroup() {
 	sub := s.mustCreateSubscription(user.ID, group.ID, nil)
 
 	// 软删除分组
-	_, err := s.client.Group.UpdateOneID(group.ID).SetDeletedAt(time.Now()).Save(s.ctx)
+	_, err := softDeleteGroups(s.ctx, s.client, "id = $1", group.ID)
 	s.Require().NoError(err, "soft delete group")
 
 	// IncrementUsage 应该失败，因为分组已软删除
@@ -894,10 +891,9 @@ func (s *UserSubscriptionRepoSuite) TestTxContext_RollbackIsolation() {
 		Save(txCtx)
 	s.Require().NoError(err, "create user in tx")
 
-	groupEnt, err := tx.Client().Group.Create().
-		SetName("tx-group-" + suffix).
-		Save(txCtx)
-	s.Require().NoError(err, "create group in tx")
+	groupEnt := mustCreateGroup(s.T(), tx.Client(), &service.Group{
+		Name: "tx-group-" + suffix,
+	})
 
 	repo := NewUserSubscriptionRepository(baseClient)
 	sub := &service.UserSubscription{
