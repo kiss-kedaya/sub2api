@@ -429,6 +429,73 @@ func TestLedgerService_RunPostCommitSettlement_DetachedContextRetriesIsolationAn
 	require.ErrorIs(t, hookStepErrors[0], errFatal)
 }
 
+func TestLedgerService_RunPostCommitSettlement_TimeoutProvidesLiveHookContext(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	var (
+		globalHookCalled  bool
+		globalHookCtxErr  error
+		globalHasDeadline bool
+		stepHookCalled    bool
+		stepHookCtxErr    error
+		stepHasDeadline   bool
+	)
+
+	ledger := NewLedgerServiceWithOptions(LedgerServiceOptions{
+		OnPostCommitStepError: func(hookCtx context.Context, step LedgerPostCommitStep, err error) {
+			globalHookCalled = true
+			globalHookCtxErr = hookCtx.Err()
+			_, globalHasDeadline = hookCtx.Deadline()
+			require.Equal(t, "timed-out-step", step.Name)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		},
+	})
+	svc := &PaymentService{entClient: client}
+
+	report := ledger.RunPostCommitSettlement(ctx, LedgerPostCommitStep{
+		Name:        "timed-out-step",
+		Timeout:     15 * time.Millisecond,
+		MaxAttempts: 3,
+		RetryDelay:  50 * time.Millisecond,
+		Run: func(stepCtx context.Context) error {
+			<-stepCtx.Done()
+			return stepCtx.Err()
+		},
+		OnFailure: func(hookCtx context.Context, err error) {
+			stepHookCalled = true
+			stepHookCtxErr = hookCtx.Err()
+			_, stepHasDeadline = hookCtx.Deadline()
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			// Verify durable DB audit write actually succeeds using hookCtx.
+			svc.writeRepeatableAuditLog(hookCtx, 99123, "AFFILIATE_REBATE_REVERSAL_FAILED", "system", "timeout-seed", map[string]any{
+				"error": err.Error(),
+			})
+		},
+	})
+
+	require.True(t, report.HasErrors())
+	require.Len(t, report.Steps, 1)
+	require.ErrorIs(t, report.Steps[0].Err, context.DeadlineExceeded)
+
+	require.True(t, stepHookCalled, "per-step OnFailure hook must run after timeout")
+	require.NoError(t, stepHookCtxErr, "per-step OnFailure hook must receive a live context after stepCtx timeout")
+	require.True(t, stepHasDeadline, "per-step OnFailure hook context must remain bounded")
+
+	require.True(t, globalHookCalled, "service-level OnPostCommitStepError hook must run after timeout")
+	require.NoError(t, globalHookCtxErr, "service-level OnPostCommitStepError hook must receive a live context after stepCtx timeout")
+	require.True(t, globalHasDeadline, "service-level OnPostCommitStepError hook context must remain bounded")
+
+	audits, err := client.PaymentAuditLog.Query().
+		Where(
+			paymentauditlog.OrderIDEQ("99123"),
+			paymentauditlog.ActionEQ("AFFILIATE_REBATE_REVERSAL_FAILED"),
+		).
+		All(ctx)
+	require.NoError(t, err)
+	require.Len(t, audits, 1, "durable audit log must persist even when stepCtx timed out")
+}
+
 func TestLedgerService_PaymentServiceLazyInitConcurrentSafe(t *testing.T) {
 	authSpy := &ledgerAuthCacheSpy{}
 	svc := &PaymentService{

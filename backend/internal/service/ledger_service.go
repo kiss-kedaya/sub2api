@@ -460,11 +460,27 @@ func (l *LedgerService) RunPostCommitSettlement(ctx context.Context, steps ...Le
 				"attempts", attempts,
 				"error", stepErr,
 			)
-			if step.OnFailure != nil {
-				step.OnFailure(stepCtx, stepErr)
-			}
-			if l != nil && l.onStepFailure != nil {
-				l.onStepFailure(stepCtx, step, stepErr)
+			if step.OnFailure != nil || (l != nil && l.onStepFailure != nil) {
+				hookCtx := stepCtx
+				hookCancel := func() {}
+				needFreshHookCtx := hookCtx.Err() != nil
+				if !needFreshHookCtx {
+					if deadline, ok := hookCtx.Deadline(); ok && time.Until(deadline) < liveBalanceAdjustmentTimeout {
+						needFreshHookCtx = true
+					}
+				}
+				if needFreshHookCtx {
+					// Step exhausted (or nearly exhausted) its deadline; mint a fresh
+					// bounded detached context so durable audit/outbox hooks still succeed.
+					hookCtx, hookCancel = context.WithTimeout(context.WithoutCancel(stepCtx), liveBalanceAdjustmentTimeout)
+				}
+				if step.OnFailure != nil {
+					step.OnFailure(hookCtx, stepErr)
+				}
+				if l != nil && l.onStepFailure != nil {
+					l.onStepFailure(hookCtx, step, stepErr)
+				}
+				hookCancel()
 			}
 		}
 		cancel()
