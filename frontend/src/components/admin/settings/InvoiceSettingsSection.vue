@@ -288,7 +288,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { adminInvoicesAPI } from '@/api/admin/invoices'
-import { extractI18nErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import type { InvoiceUpstreamStatusResponse } from '@/types/invoice'
 import SettingsSection from '@/views/admin/settings/SettingsSection.vue'
 import SettingPanel from '@/components/common/SettingPanel.vue'
@@ -371,6 +371,13 @@ function toggleClearApiKey(clear: boolean) {
   })
 }
 
+function formatAdminInvoiceError(err: unknown): string {
+  if (extractApiErrorCode(err) === 'INVOICE_NOT_CONFIGURED') {
+    return t('admin.settings.invoice.notConfigured')
+  }
+  return extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error'))
+}
+
 async function checkUpstreamStatus() {
   checkingStatus.value = true
   try {
@@ -384,7 +391,7 @@ async function checkUpstreamStatus() {
       appStore.showError(res.data.error_message || t('admin.settings.invoice.disconnectedLabel'))
     }
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    appStore.showError(formatAdminInvoiceError(err))
   } finally {
     checkingStatus.value = false
   }
@@ -399,7 +406,7 @@ async function handleSyncWebhook() {
     emit('webhook-synced', webhookURLInput.value)
     appStore.showSuccess(t('admin.settings.invoice.webhookSyncSuccess'))
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    appStore.showError(formatAdminInvoiceError(err))
   } finally {
     syncingWebhook.value = false
   }
@@ -411,7 +418,7 @@ async function handleTestWebhook() {
     await adminInvoicesAPI.testWebhook()
     appStore.showSuccess(t('admin.settings.invoice.webhookTestQueued'))
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    appStore.showError(formatAdminInvoiceError(err))
   } finally {
     testingWebhook.value = false
   }

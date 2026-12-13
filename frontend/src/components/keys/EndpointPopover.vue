@@ -171,7 +171,7 @@ onBeforeUnmount(() => {
         @focusout="onTriggerFocusOut(index, $event)"
       >
         <code
-          class="min-w-0 flex-1 cursor-pointer truncate rounded-xs font-mono text-muted decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex-none sm:wrap-anywhere [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
+          class="min-w-0 flex-1 cursor-pointer truncate rounded-xs font-mono text-muted decoration-muted/60 decoration-dashed underline-offset-2 focus:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex-initial sm:wrap-anywhere [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline"
           role="button"
           tabindex="0"
           @click="copy(item.endpoint)"

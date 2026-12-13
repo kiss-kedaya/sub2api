@@ -15,7 +15,18 @@
             </span>
             <span v-else class="truncate">{{ t('common.loading') }}</span>
             <ChannelMonitorRefreshCountdown :interval-seconds="refreshIntervalSeconds" :reset-seq="refreshCountdownSeq" />
-            <UBadge v-if="snapshot && !snapshot.coverage.coverage_complete" color="warning" variant="subtle" class="hidden sm:inline-flex">{{ t('channelMonitorV3.partialCoverage') }}</UBadge>
+            <UBadge
+              v-if="snapshot && !snapshot.coverage.coverage_complete"
+              color="warning"
+              variant="subtle"
+              size="sm"
+              icon="i-lucide-triangle-alert"
+              class="shrink-0"
+              :title="t('channelMonitorV3.partialCoverage')"
+              :aria-label="t('channelMonitorV3.partialCoverage')"
+            >
+              <span class="hidden sm:inline">{{ t('channelMonitorV3.partialCoverage') }}</span>
+            </UBadge>
           </span>
         </template>
         <template #actions>

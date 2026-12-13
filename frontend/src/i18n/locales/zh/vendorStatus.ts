@@ -3,7 +3,7 @@ export default {
     buttonLabel: '官方状态',
     buttonTitle: '查看 15 家模型厂商官方状态页与实时故障',
     drawerTitle: '模型厂商官方状态看板',
-    drawerDescription: '汇总主流模型厂商与云平台官方状态页，实时查看各厂商服务运行状态与故障通告。',
+    drawerDescription: '汇总主流模型厂商与云平台官方状态页，支持查看已监测厂商实时状态或直达官方通告页。',
     refresh: '刷新状态',
     refreshing: '刷新中…',
     updatedAt: '更新于 {time}',

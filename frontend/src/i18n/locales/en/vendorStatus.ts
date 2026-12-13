@@ -3,7 +3,7 @@ export default {
     buttonLabel: 'Vendor Status',
     buttonTitle: 'Inspect official status pages and live incidents across 15 AI vendors',
     drawerTitle: 'Official AI Vendor Status',
-    drawerDescription: 'Live official status pages and incident notices across major AI model vendors and cloud platforms.',
+    drawerDescription: 'Official status directory across major AI vendors and cloud platforms, with live status where supported and direct official links.',
     refresh: 'Refresh',
     refreshing: 'Refreshing…',
     updatedAt: 'Updated {time}',

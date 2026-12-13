@@ -24,44 +24,45 @@
               {{ t('keys.rotationShowAll') }}
             </UButton>
           </div>
-          <div class="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap sm:items-center">
-            <div class="col-span-2 flex min-w-0 items-center gap-2 sm:contents">
-              <div
-                v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
-                class="w-[112px] shrink-0 sm:w-44"
-                data-test="keys-team-scope-strip"
-              >
-                <Select
-                  v-model="keyScopeTeamId"
-                  :options="keyScopeOptions"
-                  :aria-label="t('teams.adapters.scopeLabel')"
-                  data-test="keys-team-scope-select"
-                  @change="onKeyScopeChange"
-                />
-              </div>
-              <SearchInput
-                v-model="filterSearch"
-                control-size="lg"
-                :placeholder="t('keys.searchPlaceholder')"
-                class="min-w-0 flex-1 sm:w-56 sm:flex-none"
-                @search="onFilterChange"
+          <div class="grid grid-cols-12 items-center gap-2 sm:flex sm:flex-wrap sm:items-center">
+            <div
+              v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0"
+              class="col-span-4 min-w-0 sm:w-44"
+              data-test="keys-team-scope-strip"
+            >
+              <Select
+                v-model="keyScopeTeamId"
+                :options="keyScopeOptions"
+                :aria-label="t('teams.adapters.scopeLabel')"
+                data-test="keys-team-scope-select"
+                @change="onKeyScopeChange"
               />
             </div>
+            <SearchInput
+              v-model="filterSearch"
+              control-size="lg"
+              :placeholder="t('keys.searchPlaceholder')"
+              :class="[
+                'min-w-0 sm:w-56',
+                teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 ? 'col-span-8' : 'col-span-12'
+              ]"
+              @search="onFilterChange"
+            />
             <Select
               :model-value="filterGroupId"
-              class="w-full sm:w-36"
+              class="col-span-6 w-full sm:w-36"
               :options="groupFilterOptions"
               @update:model-value="onGroupFilterChange"
             />
             <Select
               :model-value="filterStatus"
-              class="w-full sm:w-36"
+              class="col-span-6 w-full sm:w-36"
               :options="statusFilterOptions"
               @update:model-value="onStatusFilterChange"
             />
             <div
               v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && keyScopeTeamId !== null"
-              class="col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end"
+              class="col-span-12 flex min-w-0 flex-wrap items-center justify-between gap-2 sm:ml-auto sm:w-auto sm:justify-end"
             >
               <span
                 class="inline-flex h-10 min-w-0 max-w-full items-center gap-1.5 rounded-xl bg-elevated/70 px-2.5 text-xs text-muted ring-1 ring-inset ring-default sm:max-w-48 2xl:max-w-xs"
@@ -550,6 +551,9 @@
                   <div class="mt-0.5 font-mono font-medium tabular-nums text-highlighted">
                     {{ row.current_concurrency ?? 0 }}<span v-if="row.concurrency_limit" class="text-dimmed"> / {{ row.concurrency_limit }}</span>
                   </div>
+                  <div v-if="row.concurrency_limit" class="mt-0.5 text-[11px] tabular-nums text-muted">
+                    {{ t('keys.queueWaiting') }}: {{ queueWaiting[row.id] ?? '—' }}
+                  </div>
                 </div>
 
                 <div v-if="isColumnVisible('expires_at')" class="min-w-0">
@@ -590,6 +594,9 @@
                         :class="['h-full w-full origin-left rounded-full', RATE_LIMIT_BAR_CLASS[w.tone]]"
                         :style="{ transform: `scaleX(${Math.min(Math.max(w.percent / 100, 0), 1)})` }"
                       />
+                    </div>
+                    <div v-if="w.resetAt && formatResetTime(w.resetAt)" class="mt-0.5 text-[10px] tabular-nums text-dimmed">
+                      ⟳ {{ formatResetTime(w.resetAt) }}
                     </div>
                   </div>
                 </div>

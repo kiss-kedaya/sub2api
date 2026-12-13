@@ -363,7 +363,7 @@ print(response.json())`,
         ], examples: { json: JSON.stringify(nanoEditRequest, null, 2) } },
         { id: 'nano-caveats', title: l('注意事项', 'Caveats'), paragraphs: [
           l('Gemini 图像以 /v1beta 原生响应中的 inlineData 为准；其他兼容入口（例如 /v1/messages）不保证返回图像内容，请不要依赖。', 'Gemini images are delivered as inlineData in the native /v1beta response; other compatibility endpoints such as /v1/messages do not guarantee image content and should not be relied on.'),
-          l('模型是否可用取决于分组模型配置，请先通过模型广场或 GET /v1beta/models 确认当前分组可用图像模型。计费按站点 Token 规则计算。', 'Model availability depends on the group configuration; check Model Plaza or GET /v1beta/models for available image models. Billing follows the site’s token rules.'),
+          l('模型是否可用取决于分组模型配置与图像生成权限；GET /v1beta/models 列出某模型并不代表该分组已开启生图权限（未开启会返回 403）。计费按站点 Token 规则计算。', 'Model availability depends on both group configuration and image-generation permission; seeing a model in GET /v1beta/models alone does not confirm image generation is enabled for the group (disabled groups return 403). Billing follows the site’s token rules.'),
         ], links: [
           { label: l('图像生成', 'Image generation'), page: 'image-generation' },
           { label: l('视频生成', 'Video generation'), page: 'video-generation' },
