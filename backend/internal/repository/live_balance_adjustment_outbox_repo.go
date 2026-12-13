@@ -236,6 +236,9 @@ func (r *liveBalanceAdjustmentOutboxRepository) Claim(
 	limit int,
 	lease time.Duration,
 ) ([]service.LiveBalanceAdjustmentEvent, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New(userLiveBalanceOutboxSpec.label + " outbox database is unavailable")
+	}
 	rows, err := r.claimOutboxRows(ctx, userLiveBalanceOutboxSpec, &r.cursorUserID, liveBalanceOutboxClaimSQL, liveBalanceOutboxScanWindowSQL, workerID, limit, lease)
 	if err != nil {
 		return nil, err

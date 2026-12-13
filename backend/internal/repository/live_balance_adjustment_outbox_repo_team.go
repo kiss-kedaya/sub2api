@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -15,6 +16,9 @@ func (r *liveBalanceAdjustmentOutboxRepository) ClaimTeam(
 	limit int,
 	lease time.Duration,
 ) ([]service.TeamLiveBalanceAdjustmentEvent, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New(teamLiveBalanceOutboxSpec.label + " outbox database is unavailable")
+	}
 	rows, err := r.claimOutboxRows(ctx, teamLiveBalanceOutboxSpec, &r.teamCursorID, liveTeamBalanceOutboxClaimSQL, liveTeamBalanceOutboxScanWindowSQL, workerID, limit, lease)
 	if err != nil {
 		return nil, err

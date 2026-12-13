@@ -17,10 +17,6 @@ func billingTeamInflightKeys(teamID int64) (string, string) {
 	return teamBillingInflightScope.keys(teamID)
 }
 
-func billingTeamInflightFenceKey(teamID int64) string {
-	return teamBillingInflightScope.fenceKey(teamID)
-}
-
 func (c *billingCache) ReserveTeamInflightBalance(ctx context.Context, teamID int64, requestID string, amount, balance float64, ttl time.Duration) (bool, float64, error) {
 	return c.reserveScopedInflightBalance(ctx, teamBillingInflightScope, teamID, requestID, amount, balance, ttl)
 }

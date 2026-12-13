@@ -345,6 +345,9 @@ func (s *OpsAggregationService) runAggregationJob(
 }
 
 func (s *OpsAggregationService) aggregateMinute() {
+	if s == nil || s.opsRepo == nil {
+		return
+	}
 	var windowStart time.Time
 	// Sticky Redis leader lease (with PG session advisory lock fallback).
 	// Strict mutual exclusion across both lock paths is enforced inside each
@@ -474,6 +477,9 @@ func (s *OpsAggregationService) dailyLoop() {
 }
 
 func (s *OpsAggregationService) aggregateHourly() {
+	if s == nil || s.opsRepo == nil {
+		return
+	}
 	s.runAggregationJob(
 		opsAggJobRunConfig{
 			jobName:       opsAggHourlyJobName,
@@ -519,6 +525,9 @@ func (s *OpsAggregationService) aggregateHourly() {
 }
 
 func (s *OpsAggregationService) aggregateDaily() {
+	if s == nil || s.opsRepo == nil {
+		return
+	}
 	s.runAggregationJob(
 		opsAggJobRunConfig{
 			jobName:       opsAggDailyJobName,

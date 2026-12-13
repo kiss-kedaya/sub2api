@@ -57,10 +57,6 @@ func billingInflightKeys(userID int64) (string, string) {
 	return userBillingInflightScope.keys(userID)
 }
 
-func billingInflightFenceKey(userID int64) string {
-	return userBillingInflightScope.fenceKey(userID)
-}
-
 func clampInflightTTLMs(ttl time.Duration) int64 {
 	ttlMs := ttl.Milliseconds()
 	if ttlMs <= 0 {
@@ -69,7 +65,7 @@ func clampInflightTTLMs(ttl time.Duration) int64 {
 	return ttlMs
 }
 
-func parseInflightReserveReply(res []interface{}, label string) (bool, float64, error) {
+func parseInflightReserveReply(res []any, label string) (bool, float64, error) {
 	if len(res) < 2 {
 		return false, 0, fmt.Errorf("unexpected %s reply: %v", label, res)
 	}

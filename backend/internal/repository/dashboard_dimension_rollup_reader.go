@@ -2567,9 +2567,10 @@ func (r *usageLogRepository) getEntityModelStatsWithRollups(
 		}
 
 		var rawAccountID, rawGroupID int64
-		if spec.kind == rollupEntityAccount {
+		switch spec.kind {
+		case rollupEntityAccount:
 			rawAccountID = entityID
-		} else if spec.kind == rollupEntityGroup {
+		case rollupEntityGroup:
 			rawGroupID = entityID
 		}
 		for _, raw := range window.rawRangesForEnd(endTime) {
@@ -2886,9 +2887,10 @@ func (r *usageLogRepository) getEntityEndpointStatsWithRollups(
 			return err
 		}
 		var rawAccountID, rawGroupID int64
-		if spec.kind == rollupEntityAccount {
+		switch spec.kind {
+		case rollupEntityAccount:
 			rawAccountID = entityID
-		} else if spec.kind == rollupEntityGroup {
+		case rollupEntityGroup:
 			rawGroupID = entityID
 		}
 		for _, raw := range window.rawRangesForEnd(endTime) {
