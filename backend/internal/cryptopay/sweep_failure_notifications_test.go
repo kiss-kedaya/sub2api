@@ -274,11 +274,13 @@ func TestPruneResolvedSweepFailureAlertsDeletesOnlyOldSettledRows(t *testing.T) 
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 
+	require.Equal(t, 7*24*time.Hour, sweepAlertRetention)
+
 	svc := &Service{db: db}
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-	expectedCutoff := now.Add(-sweepAlertRetention)
+	expectedCutoff := now.Add(-7 * 24 * time.Hour)
 
-	mock.ExpectExec(`(?s)DELETE FROM settings.*WHERE key >= \$1 AND key < \$2.*AND updated_at < \$3.*pending.*LIMIT \$4`).
+	mock.ExpectExec(`(?s)DELETE FROM settings.*WHERE key >= \$1 AND key < \$2.*AND updated_at < \$3.*COALESCE\(\(value::jsonb->>'pending'\)::boolean,\s*false\)\s*=\s*false.*LIMIT \$4`).
 		WithArgs(sweepAlertPrefix, "crypto.sweep.alert.v1/", expectedCutoff, sweepAlertPruneBatch).
 		WillReturnResult(sqlmock.NewResult(0, 17))
 

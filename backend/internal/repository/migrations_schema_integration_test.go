@@ -109,6 +109,11 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 	// Migration 469 drops the unused user_traffic_events client_request_id index while preserving cursor indexes.
 	requireIndexAbsent(t, tx, "user_traffic_events", "idx_user_traffic_events_client_request_id")
 	requireIndex(t, tx, "user_traffic_events", "user_traffic_events_key_cursor_idx")
+	// Migration 470 drops the non-partial request_connection_traces client_request_id index.
+	requireIndexAbsent(t, tx, "request_connection_traces", "request_connection_traces_client_request_idx")
+	// Migrations 471/472 replace the wide INCLUDE user histogram rollup index with the slim partial index.
+	requireIndex(t, tx, "channel_monitor_v2_latency_histograms_rollup", cmv2HistRollupUserBucketSlimIndex)
+	requireIndexAbsent(t, tx, "channel_monitor_v2_latency_histograms_rollup", "idx_cmv2_hist_rollup_user_bucket")
 	requireConstraintDefinitionContains(
 		t,
 		tx,

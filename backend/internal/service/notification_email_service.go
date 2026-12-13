@@ -57,7 +57,7 @@ const (
 	notificationEmailMaxSubjectLength       = 200
 	notificationEmailMaxHTMLLength          = 30000
 	notificationEmailUnsubscribeTTL         = 365 * 24 * time.Hour
-	notificationEmailDeliveryRetention      = 90 * 24 * time.Hour
+	notificationEmailDeliveryRetention      = 14 * 24 * time.Hour
 	notificationEmailDeliveryPruneInterval  = time.Hour
 	notificationEmailDeliveryPruneBatch     = 500
 	notificationEmailDeliveryPruneMaxPasses = 10
