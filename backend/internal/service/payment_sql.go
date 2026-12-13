@@ -95,6 +95,10 @@ type PaymentSQLExecutor interface {
 	ExecContext(ctx context.Context, query string, args ...any) (stdsql.Result, error)
 }
 
+// ErrPaymentSQLNotSingular is returned when a lookup expected at most one row
+// but matched multiple rows (matching Ent's Only() fail-closed invariant).
+var ErrPaymentSQLNotSingular = errors.New("payment sql: multiple rows found")
+
 // IsPaymentSQLNotFound reports whether err represents a missing row from
 // database/sql or Ent.
 func IsPaymentSQLNotFound(err error) bool {
@@ -213,6 +217,9 @@ func paymentScanSingleRow(ctx context.Context, exec PaymentSQLExecutor, query st
 	}
 	if err = rows.Scan(dest...); err != nil {
 		return err
+	}
+	if rows.Next() {
+		return ErrPaymentSQLNotSingular
 	}
 	return rows.Err()
 }
@@ -472,6 +479,9 @@ func querySinglePaymentOrder(ctx context.Context, exec PaymentSQLExecutor, query
 	if err != nil {
 		return nil, err
 	}
+	if rows.Next() {
+		return nil, ErrPaymentSQLNotSingular
+	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
@@ -480,12 +490,17 @@ func querySinglePaymentOrder(ctx context.Context, exec PaymentSQLExecutor, query
 
 // GetPaymentOrderByID loads a single payment_orders row by primary key.
 func GetPaymentOrderByID(ctx context.Context, exec PaymentSQLExecutor, id int64) (*PaymentOrder, error) {
-	return querySinglePaymentOrder(ctx, exec, `SELECT `+paymentOrderColumns+` FROM payment_orders WHERE id = $1`, id)
+	return querySinglePaymentOrder(ctx, exec, `SELECT `+paymentOrderColumns+` FROM payment_orders WHERE id = $1 LIMIT 2`, id)
 }
 
 // GetPaymentOrderByOutTradeNo loads a single payment_orders row by out_trade_no.
+// Blank values return stdsql.ErrNoRows without querying because payment_orders
+// only enforces uniqueness on non-empty out_trade_no via its partial unique index.
 func GetPaymentOrderByOutTradeNo(ctx context.Context, exec PaymentSQLExecutor, outTradeNo string) (*PaymentOrder, error) {
-	return querySinglePaymentOrder(ctx, exec, `SELECT `+paymentOrderColumns+` FROM payment_orders WHERE out_trade_no = $1`, outTradeNo)
+	if strings.TrimSpace(outTradeNo) == "" {
+		return nil, stdsql.ErrNoRows
+	}
+	return querySinglePaymentOrder(ctx, exec, `SELECT `+paymentOrderColumns+` FROM payment_orders WHERE out_trade_no = $1 LIMIT 2`, outTradeNo)
 }
 
 // PaymentOrderIDExists checks whether a payment_orders row with id exists.
@@ -493,13 +508,19 @@ func PaymentOrderIDExists(ctx context.Context, exec PaymentSQLExecutor, id int64
 	return paymentQueryExists(ctx, exec, `SELECT 1 FROM payment_orders WHERE id = $1 LIMIT 1`, id)
 }
 
-// PaymentOrderOutTradeNoExists checks whether a payment_orders row with out_trade_no exists.
+// PaymentOrderOutTradeNoExists checks whether a payment_orders row with a non-empty out_trade_no exists.
 func PaymentOrderOutTradeNoExists(ctx context.Context, exec PaymentSQLExecutor, outTradeNo string) (bool, error) {
+	if strings.TrimSpace(outTradeNo) == "" {
+		return false, nil
+	}
 	return paymentQueryExists(ctx, exec, `SELECT 1 FROM payment_orders WHERE out_trade_no = $1 LIMIT 1`, outTradeNo)
 }
 
-// PaymentOrderIDOrOutTradeNoExists checks whether either id or out_trade_no already exists.
+// PaymentOrderIDOrOutTradeNoExists checks whether either id or a non-empty out_trade_no already exists.
 func PaymentOrderIDOrOutTradeNoExists(ctx context.Context, exec PaymentSQLExecutor, id int64, outTradeNo string) (bool, error) {
+	if strings.TrimSpace(outTradeNo) == "" {
+		return PaymentOrderIDExists(ctx, exec, id)
+	}
 	return paymentQueryExists(ctx, exec, `SELECT 1 FROM payment_orders WHERE id = $1 OR out_trade_no = $2 LIMIT 1`, id, outTradeNo)
 }
 
@@ -715,6 +736,9 @@ func querySinglePaymentProviderInstance(ctx context.Context, exec PaymentSQLExec
 	if err != nil {
 		return nil, err
 	}
+	if rows.Next() {
+		return nil, ErrPaymentSQLNotSingular
+	}
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
@@ -725,7 +749,7 @@ func querySinglePaymentProviderInstance(ctx context.Context, exec PaymentSQLExec
 func GetPaymentProviderInstanceByID(ctx context.Context, exec PaymentSQLExecutor, id int64) (*PaymentProviderInstance, error) {
 	return querySinglePaymentProviderInstance(
 		ctx, exec,
-		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE id = $1`,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE id = $1 LIMIT 2`,
 		id,
 	)
 }
@@ -842,6 +866,9 @@ func querySinglePaymentAuditLog(ctx context.Context, exec PaymentSQLExecutor, qu
 	entry, err = scanPaymentAuditLogRow(rows)
 	if err != nil {
 		return nil, err
+	}
+	if rows.Next() {
+		return nil, ErrPaymentSQLNotSingular
 	}
 	if err = rows.Err(); err != nil {
 		return nil, err

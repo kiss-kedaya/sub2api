@@ -179,3 +179,363 @@ func TestPaymentSQL_TxPropagationAndAuditFamilyEscaping(t *testing.T) {
 	require.Equal(t, "REFUND_SUCCESS", matched[0].Action)
 	require.Equal(t, "REFUND_SUCCESS_1", matched[1].Action)
 }
+
+func TestPaymentSQL_BlankOutTradeNoGuardAndExistsSemantics(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("payment-sql-blank-guard@example.com").
+		SetPasswordHash("hash").
+		SetUsername("payment-sql-blank-guard").
+		Save(ctx)
+	require.NoError(t, err)
+
+	expiresAt := time.Now().UTC().Add(time.Hour)
+	for i := 0; i < 2; i++ {
+		_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:       user.ID,
+			UserEmail:    user.Email,
+			UserName:     user.Username,
+			Amount:       25,
+			PayAmount:    25,
+			RechargeCode: "SQL-BLANK-HIST",
+			OutTradeNo:   "",
+			PaymentType:  payment.TypeStripe,
+			Status:       OrderStatusPending,
+			ExpiresAt:    expiresAt,
+		})
+		require.NoError(t, err)
+	}
+
+	validOrder, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:           88001122,
+		UserID:       user.ID,
+		UserEmail:    user.Email,
+		UserName:     user.Username,
+		Amount:       50,
+		PayAmount:    50,
+		RechargeCode: "SQL-VALID-1",
+		OutTradeNo:   "sub2_sql_valid_1",
+		PaymentType:  payment.TypeStripe,
+		Status:       OrderStatusPending,
+		ExpiresAt:    expiresAt,
+	})
+	require.NoError(t, err)
+
+	// Blank out_trade_no must never match legacy empty-string rows.
+	for _, blank := range []string{"", " ", "\t\n "} {
+		got, lookupErr := GetPaymentOrderByOutTradeNo(ctx, client, blank)
+		require.Nil(t, got)
+		require.ErrorIs(t, lookupErr, stdsql.ErrNoRows)
+		require.True(t, IsPaymentSQLNotFound(lookupErr))
+
+		exists, existsErr := PaymentOrderOutTradeNoExists(ctx, client, blank)
+		require.NoError(t, existsErr)
+		require.False(t, exists)
+
+		// With blank out_trade_no, ID-or-out_trade_no check must only match by id.
+		collidedMissingID, checkErr := PaymentOrderIDOrOutTradeNoExists(ctx, client, 99999999, blank)
+		require.NoError(t, checkErr)
+		require.False(t, collidedMissingID)
+
+		collidedExistingID, checkErr := PaymentOrderIDOrOutTradeNoExists(ctx, client, validOrder.ID, blank)
+		require.NoError(t, checkErr)
+		require.True(t, collidedExistingID)
+	}
+
+	// Non-empty out_trade_no semantics remain intact.
+	exists, err := PaymentOrderOutTradeNoExists(ctx, client, validOrder.OutTradeNo)
+	require.NoError(t, err)
+	require.True(t, exists)
+
+	exists, err = PaymentOrderOutTradeNoExists(ctx, client, "sub2_sql_missing")
+	require.NoError(t, err)
+	require.False(t, exists)
+
+	collidedByOutTradeNo, err := PaymentOrderIDOrOutTradeNoExists(ctx, client, 99999999, validOrder.OutTradeNo)
+	require.NoError(t, err)
+	require.True(t, collidedByOutTradeNo)
+
+	collidedNeither, err := PaymentOrderIDOrOutTradeNoExists(ctx, client, 99999999, "sub2_sql_missing")
+	require.NoError(t, err)
+	require.False(t, collidedNeither)
+}
+
+func TestPaymentSQL_SingleRowNotSingularGuard(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("payment-sql-notsingular@example.com").
+		SetPasswordHash("hash").
+		SetUsername("payment-sql-notsingular").
+		Save(ctx)
+	require.NoError(t, err)
+
+	expiresAt := time.Now().UTC().Add(time.Hour)
+	for i := 0; i < 2; i++ {
+		_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:       user.ID,
+			UserEmail:    user.Email,
+			UserName:     user.Username,
+			Amount:       10,
+			PayAmount:    10,
+			RechargeCode: "SQL-DUP-BLANK",
+			OutTradeNo:   "",
+			PaymentType:  payment.TypeStripe,
+			ExpiresAt:    expiresAt,
+		})
+		require.NoError(t, err)
+	}
+
+	// querySinglePaymentOrder must fail-closed on >=2 rows.
+	gotOrder, err := querySinglePaymentOrder(
+		ctx, client,
+		`SELECT `+paymentOrderColumns+` FROM payment_orders WHERE out_trade_no = '' LIMIT 2`,
+	)
+	require.Nil(t, gotOrder)
+	require.ErrorIs(t, err, ErrPaymentSQLNotSingular)
+	require.False(t, IsPaymentSQLNotFound(err))
+
+	// querySinglePaymentProviderInstance must fail-closed on >=2 rows.
+	for i := 0; i < 2; i++ {
+		_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+			ProviderKey: payment.TypeStripe,
+			Name:        "dup-stripe",
+			Config:      "{}",
+			Enabled:     true,
+		})
+		require.NoError(t, err)
+	}
+	gotInst, err := querySinglePaymentProviderInstance(
+		ctx, client,
+		`SELECT `+paymentProviderInstanceColumns+` FROM payment_provider_instances WHERE provider_key = $1 LIMIT 2`,
+		payment.TypeStripe,
+	)
+	require.Nil(t, gotInst)
+	require.ErrorIs(t, err, ErrPaymentSQLNotSingular)
+	require.False(t, IsPaymentSQLNotFound(err))
+
+	// querySinglePaymentAuditLog must fail-closed on >=2 rows.
+	for i := 0; i < 2; i++ {
+		_, err = CreatePaymentAuditLog(ctx, client, &PaymentAuditLog{
+			OrderID:  "880099",
+			Action:   "DUP_AUDIT",
+			Operator: "system",
+		})
+		require.NoError(t, err)
+	}
+	gotAudit, err := querySinglePaymentAuditLog(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND action = $2 LIMIT 2`,
+		"880099", "DUP_AUDIT",
+	)
+	require.Nil(t, gotAudit)
+	require.ErrorIs(t, err, ErrPaymentSQLNotSingular)
+	require.False(t, IsPaymentSQLNotFound(err))
+
+	// paymentScanSingleRow must fail-closed on >=2 rows.
+	var scannedID int64
+	err = paymentScanSingleRow(
+		ctx, client,
+		`SELECT id FROM payment_audit_logs WHERE order_id = $1 LIMIT 2`,
+		[]any{"880099"},
+		&scannedID,
+	)
+	require.ErrorIs(t, err, ErrPaymentSQLNotSingular)
+	require.False(t, IsPaymentSQLNotFound(err))
+
+	// Simulate duplicate non-empty out_trade_no rows (e.g. legacy table without partial unique index).
+	_, err = client.ExecContext(ctx, `DROP INDEX paymentorder_out_trade_no`)
+	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		_, err = CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:       user.ID,
+			UserEmail:    user.Email,
+			UserName:     user.Username,
+			Amount:       20,
+			PayAmount:    20,
+			RechargeCode: "SQL-DUP-NONEMPTY",
+			OutTradeNo:   "sub2_dup_nonempty",
+			PaymentType:  payment.TypeStripe,
+			ExpiresAt:    expiresAt,
+		})
+		require.NoError(t, err)
+	}
+	gotOrder, err = GetPaymentOrderByOutTradeNo(ctx, client, "sub2_dup_nonempty")
+	require.Nil(t, gotOrder)
+	require.ErrorIs(t, err, ErrPaymentSQLNotSingular)
+	require.False(t, IsPaymentSQLNotFound(err))
+}
+
+func TestHandlePaymentNotification_BlankOrderIDFailClosed(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("payment-notif-blank@example.com").
+		SetPasswordHash("hash").
+		SetUsername("payment-notif-blank").
+		Save(ctx)
+	require.NoError(t, err)
+
+	expiresAt := time.Now().UTC().Add(time.Hour)
+	blankOrders := make([]*PaymentOrder, 0, 2)
+	for i := 0; i < 2; i++ {
+		o, createErr := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			UserID:       user.ID,
+			UserEmail:    user.Email,
+			UserName:     user.Username,
+			Amount:       100,
+			PayAmount:    100,
+			RechargeCode: "NOTIF-BLANK-HIST",
+			OutTradeNo:   "",
+			PaymentType:  payment.TypeStripe,
+			ProviderKey:  testPtr(payment.TypeStripe),
+			OrderType:    payment.OrderTypeBalance,
+			Status:       OrderStatusPending,
+			ExpiresAt:    expiresAt,
+		})
+		require.NoError(t, createErr)
+		blankOrders = append(blankOrders, o)
+	}
+
+	creditCalls := 0
+	userRepo := &mockUserRepo{getByIDUser: &User{ID: user.ID, Balance: 0}}
+	userRepo.updateBalanceFn = func(_ context.Context, _ int64, _ float64) error {
+		creditCalls++
+		return nil
+	}
+	redeemService := NewRedeemService(&paymentFulfillmentRedeemRepo{}, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	svc := &PaymentService{
+		entClient:       client,
+		redeemService:   redeemService,
+		userRepo:        userRepo,
+		providersLoaded: true,
+	}
+
+	for _, blankOrderID := range []string{"", "   "} {
+		err = svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+			OrderID: blankOrderID,
+			TradeNo: "pi_blank_metadata_evt",
+			Status:  payment.NotificationStatusSuccess,
+			Amount:  100,
+		}, payment.TypeStripe)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrOrderNotFound)
+		require.NotErrorIs(t, err, ErrPaymentSQLNotSingular)
+	}
+
+	require.Zero(t, creditCalls, "blank OrderID callback must never credit any legacy empty-out_trade_no order")
+	for _, orig := range blankOrders {
+		reloaded, getErr := GetPaymentOrderByID(ctx, client, orig.ID)
+		require.NoError(t, getErr)
+		require.Equal(t, OrderStatusPending, reloaded.Status)
+		require.Nil(t, reloaded.PaidAt)
+		require.Empty(t, reloaded.PaymentTradeNo)
+	}
+}
+
+func TestHandlePaymentNotification_NotSingularSkipsLegacyFallback(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("payment-notif-notsingular@example.com").
+		SetPasswordHash("hash").
+		SetUsername("payment-notif-notsingular").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Drop the partial unique index in this isolated test DB so we can seed two
+	// rows with the same non-empty out_trade_no ("sub2_42") alongside a separate
+	// decoy row whose primary key is 42 (the legacy fallback target for "sub2_42").
+	_, err = client.ExecContext(ctx, `DROP INDEX paymentorder_out_trade_no`)
+	require.NoError(t, err)
+
+	expiresAt := time.Now().UTC().Add(time.Hour)
+	decoyLegacyOrder, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		ID:           42,
+		UserID:       user.ID,
+		UserEmail:    user.Email,
+		UserName:     user.Username,
+		Amount:       100,
+		PayAmount:    100,
+		RechargeCode: "NOTIF-LEGACY-DECOY",
+		OutTradeNo:   "sub2_unrelated_42",
+		PaymentType:  payment.TypeStripe,
+		ProviderKey:  testPtr(payment.TypeStripe),
+		OrderType:    payment.OrderTypeBalance,
+		Status:       OrderStatusPending,
+		ExpiresAt:    expiresAt,
+	})
+	require.NoError(t, err)
+
+	dupOrders := make([]*PaymentOrder, 0, 2)
+	for _, id := range []int64{1001, 1002} {
+		o, createErr := CreatePaymentOrder(ctx, client, &PaymentOrder{
+			ID:           id,
+			UserID:       user.ID,
+			UserEmail:    user.Email,
+			UserName:     user.Username,
+			Amount:       100,
+			PayAmount:    100,
+			RechargeCode: "NOTIF-DUP-42",
+			OutTradeNo:   "sub2_42",
+			PaymentType:  payment.TypeStripe,
+			ProviderKey:  testPtr(payment.TypeStripe),
+			OrderType:    payment.OrderTypeBalance,
+			Status:       OrderStatusPending,
+			ExpiresAt:    expiresAt,
+		})
+		require.NoError(t, createErr)
+		dupOrders = append(dupOrders, o)
+	}
+
+	// Directly verify parseLegacyPaymentOrderID rejects ErrPaymentSQLNotSingular.
+	oid, ok := parseLegacyPaymentOrderID("sub2_42", ErrPaymentSQLNotSingular)
+	require.False(t, ok)
+	require.Zero(t, oid)
+
+	creditCalls := 0
+	userRepo := &mockUserRepo{getByIDUser: &User{ID: user.ID, Balance: 0}}
+	userRepo.updateBalanceFn = func(_ context.Context, _ int64, _ float64) error {
+		creditCalls++
+		return nil
+	}
+	redeemService := NewRedeemService(&paymentFulfillmentRedeemRepo{}, userRepo, nil, &paymentFulfillmentRedeemCacheStub{}, nil, client, nil, nil)
+	svc := &PaymentService{
+		entClient:       client,
+		redeemService:   redeemService,
+		userRepo:        userRepo,
+		providersLoaded: true,
+	}
+
+	err = svc.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+		OrderID: "sub2_42",
+		TradeNo: "pi_dup_42_evt",
+		Status:  payment.NotificationStatusSuccess,
+		Amount:  100,
+	}, payment.TypeStripe)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrPaymentSQLNotSingular)
+	require.NotErrorIs(t, err, ErrOrderNotFound)
+
+	require.Zero(t, creditCalls, "non-singular out_trade_no must fail closed without crediting or falling back to legacy ID")
+	for _, orig := range append([]*PaymentOrder{decoyLegacyOrder}, dupOrders...) {
+		reloaded, getErr := GetPaymentOrderByID(ctx, client, orig.ID)
+		require.NoError(t, getErr)
+		require.Equal(t, OrderStatusPending, reloaded.Status)
+		require.Nil(t, reloaded.PaidAt)
+		require.Empty(t, reloaded.PaymentTradeNo)
+	}
+}
