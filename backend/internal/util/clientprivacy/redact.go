@@ -69,11 +69,20 @@ func redactText(input string, keepPublicURLs bool) string {
 		hasDash, hasUnderscore, hasColon, hasSlash  bool
 		hasAt, hasSpace, hasDigit, hasA, hasB, hasP bool
 		hasDoubleColon, hasAlphaBeforeDelim         bool
+		hasNonASCII, hasASCIIContactPair            bool
 		colonCount, dotCount                        int
 	)
 	var prev byte
 	for i := 0; i < len(decoded); i++ {
 		c := decoded[i]
+		if c >= 0x80 {
+			hasNonASCII = true
+			prev = c
+			continue
+		}
+		if i > 0 && isASCIIContactPair(prev, c) {
+			hasASCIIContactPair = true
+		}
 		switch {
 		case c >= '0' && c <= '9':
 			hasDigit = true
@@ -123,6 +132,9 @@ func redactText(input string, keepPublicURLs bool) string {
 		// it gets the strict path.
 		keeper.enabled = keepPublicURLs && !hasURLPlaceholder(decoded)
 		out = urlPattern.ReplaceAllStringFunc(out, keeper.replace)
+	}
+	if hasNonASCII || hasASCIIContactPair || (hasDot && hasSlash) {
+		out = redactVendorPromo(out, hasNonASCII, hasASCIIContactPair, hasSpace, hasAlphaBeforeDelim, hasAt, hasDot, hasSlash)
 	}
 	if hasSpace && hasB && credentialPattern.MatchString(out) {
 		out = credentialPattern.ReplaceAllString(out, redacted)

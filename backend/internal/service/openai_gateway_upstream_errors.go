@@ -1490,7 +1490,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 
 	clientUpstreamMsg := upstreamMsg
 	if !ContextShouldRedactUpstreamErrors(c) {
-		clientUpstreamMsg = rawUpstreamMsg
+		clientUpstreamMsg = sanitizeClientUpstreamErrorMessageForContext(c, rawUpstreamMsg)
 	}
 	writeError(c, resp.StatusCode, errType, clientUpstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
