@@ -306,6 +306,14 @@ import Icon from '@/components/icons/Icon.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import { statusBadgeClass, canRefund, formatOrderDateTime } from '@/components/payment/orderUtils'
 import { currencySymbol } from '@/components/payment/currency'
+import {
+  buildOrderPaymentTypeFilterOptions,
+  buildOrderStatusFilterOptions,
+  buildOrderTypeFilterOptions,
+  formatOrderPaymentType,
+  paymentAmountSymbol,
+  settledRefundAmount,
+} from '@/components/payment/orderHelpers'
 import { formatSubsiteDateTime, formatSubsiteUsd } from '@/utils/subsiteFormat'
 
 export type OrderTableRow = PaymentOrder & Partial<SubsiteOrderItem>
@@ -376,38 +384,13 @@ const hasActiveFilters = computed(() =>
   Boolean(searchQuery.value.trim() || filters.status || filters.payment_type || filters.order_type),
 )
 
-function paymentAmountSymbol(order: { currency?: string }): string {
-  return currencySymbol(order.currency)
-}
-
-function settledRefundAmount(order: OrderTableRow | null | undefined): number {
-  if (!order) return 0
-  if (order.settled_refund_amount != null && Number.isFinite(Number(order.settled_refund_amount))) {
-    return Math.max(0, Number(order.settled_refund_amount))
-  }
-  if (order.status === 'PARTIALLY_REFUNDED' || order.status === 'REFUNDED') {
-    return Math.max(0, Number(order.refund_amount || 0))
-  }
-  return 0
-}
-
 function hasRejectedMarker(row: OrderTableRow): boolean {
   if (row.status !== 'COMPLETED' && row.status !== 'PARTIALLY_REFUNDED') return false
   return row.refund_decision === 'rejected' || Boolean(row.refund_reject_reason)
 }
 
 function paymentTypeLabel(paymentType: string | null | undefined): string {
-  const raw = (paymentType || '').trim()
-  if (!raw) return '—'
-  const lower = raw.toLowerCase()
-  const paymentKey = `payment.methods.${lower}`
-  if (typeof te === 'function' && te(paymentKey)) return t(paymentKey)
-  const translated = t(paymentKey)
-  if (translated && translated !== paymentKey) return translated
-  const subsiteKey = `subsiteAdmin.finance.paymentTypes.${lower}`
-  if (typeof te === 'function' && te(subsiteKey)) return t(subsiteKey)
-  const fallbackTranslated = t(subsiteKey)
-  return fallbackTranslated === subsiteKey ? raw : fallbackTranslated
+  return formatOrderPaymentType(t, te, paymentType, true)
 }
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -473,35 +456,9 @@ const columns = computed<Column[]>(() => {
   ]
 })
 
-const statusFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allStatuses'), icon: 'i-lucide-layers' },
-  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
-  { value: 'PAID', label: t('payment.status.paid'), icon: 'i-lucide-badge-check', iconClass: 'text-sky-500' },
-  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'PARTIALLY_REFUNDED', label: t('payment.status.partially_refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-purple-500' },
-  { value: 'EXPIRED', label: t('payment.status.expired'), icon: 'i-lucide-calendar-off' },
-  { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-circle-slash' },
-  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
-  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
-  { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), icon: 'i-lucide-message-square-warning', iconClass: 'text-amber-500' },
-  { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), icon: 'i-lucide-loader-circle', iconClass: 'text-amber-500' },
-  { value: 'REFUND_FAILED', label: t('payment.status.refund_failed'), icon: 'i-lucide-triangle-alert', iconClass: 'text-error' },
-])
-
-const paymentTypeFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allPaymentTypes'), icon: 'i-lucide-layers' },
-  { value: 'alipay', label: t('payment.methods.alipay'), icon: 'i-lucide-qr-code', iconClass: 'text-sky-500' },
-  { value: 'wxpay', label: t('payment.methods.wxpay'), icon: 'i-lucide-qr-code', iconClass: 'text-emerald-500' },
-  { value: 'stripe', label: t('payment.methods.stripe'), icon: 'i-lucide-credit-card', iconClass: 'text-indigo-500' },
-  { value: 'airwallex', label: t('payment.methods.airwallex'), icon: 'i-lucide-landmark', iconClass: 'text-primary' },
-  { value: 'epusdt', label: t('payment.methods.epusdt'), icon: 'i-lucide-coins', iconClass: 'text-emerald-500' },
-])
-
-const orderTypeFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allOrderTypes'), icon: 'i-lucide-layers' },
-  { value: 'balance', label: t('payment.admin.balanceOrder'), icon: 'i-lucide-wallet' },
-  { value: 'subscription', label: t('payment.admin.subscriptionOrder'), icon: 'i-lucide-credit-card', iconClass: 'text-primary' },
-])
+const statusFilterOptions = computed(() => buildOrderStatusFilterOptions(t))
+const paymentTypeFilterOptions = computed(() => buildOrderPaymentTypeFilterOptions(t))
+const orderTypeFilterOptions = computed(() => buildOrderTypeFilterOptions(t))
 
 function canRefundRow(order: PaymentOrder): boolean {
   return canRefund(order.status)

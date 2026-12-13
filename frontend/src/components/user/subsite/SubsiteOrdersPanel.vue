@@ -59,228 +59,30 @@
       </AdminOrderTable>
     </div>
 
-    <!-- Order Detail Dialog -->
-    <BaseDialog
+    <!-- Shared Order Detail Dialog (subsite scope — Channel C refund request only, zero direct refund controls) -->
+    <OrderDetailDialog
+      scope="subsite"
       :show="detailDialogOpen"
-      :title="t('subsiteAdmin.finance.ordersDetailTitle')"
-      width="wide"
+      :order="detailOrder"
+      :loading="detailLoading"
+      :user-balance="detailUserBalance"
+      :audit-logs="detailAuditLogs"
+      :rejection-info="detailRejectionInfo"
       @close="closeDetailDialog"
+      @copy="copyValue"
     >
-      <div v-if="detailOrder" class="space-y-4" data-testid="subsite-order-detail-dialog">
-        <div v-if="detailLoading" class="text-xs text-muted">
-          {{ t('subsiteAdmin.finance.ordersDetailLoading') }}
-        </div>
-
-        <UAlert
-          v-if="detailRejectionInfo"
-          color="warning"
-          variant="subtle"
-          icon="i-lucide-circle-x"
-          :title="t('subsiteAdmin.finance.ordersRefundRejectedAlertTitle')"
-          data-testid="order-refund-rejected-alert"
-        >
-          <template #description>
-            <p v-if="detailRejectionInfo.reason" class="wrap-anywhere">{{ detailRejectionInfo.reason }}</p>
-            <p v-if="detailRejectionInfo.rejectedAt" class="mt-0.5 text-xs tabular-nums opacity-80">
-              {{ formatSubsiteDateTime(detailRejectionInfo.rejectedAt) }}
-            </p>
-          </template>
-        </UAlert>
-
-        <dl class="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.orders.orderId') }}</dt>
-            <dd class="mt-0.5 flex items-center gap-1.5 font-mono font-medium tabular-nums text-highlighted">
-              <span>#{{ detailOrder.id }}</span>
-              <button
-                type="button"
-                class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
-                :title="t('subsiteAdmin.copy.id')"
-                :aria-label="t('subsiteAdmin.copy.id')"
-                data-testid="detail-copy-order-id"
-                @click="copyValue(String(detailOrder.id))"
-              >
-                <Icon name="copy" size="xs" />
-              </button>
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.orders.orderNo') }}</dt>
-            <dd class="mt-0.5 flex items-center gap-1.5 font-mono font-medium text-highlighted wrap-anywhere">
-              <span>{{ detailOrder.out_trade_no }}</span>
-              <button
-                v-if="detailOrder.out_trade_no"
-                type="button"
-                class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
-                :title="t('subsiteAdmin.copy.orderNo')"
-                :aria-label="t('subsiteAdmin.copy.orderNo')"
-                data-testid="detail-copy-order-no"
-                @click="copyValue(detailOrder.out_trade_no)"
-              >
-                <Icon name="copy" size="xs" />
-              </button>
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.orders.status') }}</dt>
-            <dd class="mt-0.5"><OrderStatusBadge :status="(detailOrder.status as OrderStatus)" /></dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.admin.orderType') }}</dt>
-            <dd class="mt-0.5 text-default">{{ orderTypeLabel(detailOrder.order_type) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('subsiteAdmin.finance.ordersColumns.user') }}</dt>
-            <dd class="mt-0.5 flex items-center gap-1.5 text-default wrap-anywhere">
-              <span>{{ detailOrder.user_email || detailOrder.user_name || `#${detailOrder.user_id}` }}</span>
-              <span class="font-mono text-xs text-dimmed">#{{ detailOrder.user_id }}</span>
-              <button
-                v-if="detailOrder.user_email"
-                type="button"
-                class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
-                :title="t('subsiteAdmin.copy.email')"
-                :aria-label="t('subsiteAdmin.copy.email')"
-                data-testid="detail-copy-order-email"
-                @click="copyValue(detailOrder.user_email)"
-              >
-                <Icon name="copy" size="xs" />
-              </button>
-            </dd>
-          </div>
-          <div v-if="detailUserBalance != null">
-            <dt class="text-xs text-muted">{{ t('payment.admin.userBalance') }}</dt>
-            <dd class="mt-0.5 font-semibold tabular-nums text-highlighted">{{ formatSubsiteUsd(detailUserBalance) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.orders.creditedAmount') }}</dt>
-            <dd class="mt-0.5 font-medium tabular-nums text-highlighted">{{ formatSubsiteUsd(detailOrder.amount) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.orders.payAmount') }}</dt>
-            <dd class="mt-0.5 font-medium tabular-nums text-highlighted">
-              {{ currencySymbol(detailOrder.currency) }}{{ Number(detailOrder.pay_amount || 0).toFixed(2) }}
-            </dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.orders.paymentMethod') }}</dt>
-            <dd class="mt-0.5 text-default">{{ paymentTypeLabel(detailOrder.payment_type) }}</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.admin.feeRate') }}</dt>
-            <dd class="mt-0.5 tabular-nums text-default">{{ Number(detailOrder.fee_rate || 0) }}%</dd>
-          </div>
-          <div>
-            <dt class="text-xs text-muted">{{ t('payment.orders.createdAt') }}</dt>
-            <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(detailOrder.created_at) }}</dd>
-          </div>
-          <div v-if="detailOrder.paid_at">
-            <dt class="text-xs text-muted">{{ t('payment.admin.paidAt') }}</dt>
-            <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(detailOrder.paid_at) }}</dd>
-          </div>
-          <div v-if="detailOrder.completed_at">
-            <dt class="text-xs text-muted">{{ t('payment.admin.completedAt') }}</dt>
-            <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(detailOrder.completed_at) }}</dd>
-          </div>
-          <div v-if="detailOrder.expires_at">
-            <dt class="text-xs text-muted">{{ t('payment.admin.expiresAt') }}</dt>
-            <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(detailOrder.expires_at) }}</dd>
-          </div>
-        </dl>
-
-        <!-- Refund Summary -->
-        <template
-          v-if="
-            settledRefundAmount(detailOrder) > 0 ||
-            detailOrder.refund_reason ||
-            detailOrder.failed_reason ||
-            Number(detailOrder.subsite_commission_reversed || 0) > 0
-          "
-        >
-          <USeparator :label="t('subsiteAdmin.finance.ordersRefundSummary')" />
-          <dl class="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-            <div v-if="settledRefundAmount(detailOrder) > 0">
-              <dt class="text-xs text-muted">{{ t('subsiteAdmin.finance.ordersSettledRefunded') }}</dt>
-              <dd class="mt-0.5 font-medium tabular-nums text-error">{{ formatSubsiteUsd(settledRefundAmount(detailOrder)) }}</dd>
-            </div>
-            <div v-if="Number(detailOrder.subsite_commission_reversed || 0) > 0">
-              <dt class="text-xs text-muted">{{ t('subsiteAdmin.finance.ordersCommissionReversed') }}</dt>
-              <dd class="mt-0.5 font-medium tabular-nums text-warning">
-                {{ formatSubsiteUsd(detailOrder.subsite_commission_reversed) }}
-              </dd>
-            </div>
-            <div v-if="detailOrder.refund_at">
-              <dt class="text-xs text-muted">{{ t('payment.admin.completedAt') }}</dt>
-              <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(detailOrder.refund_at) }}</dd>
-            </div>
-            <div v-if="detailOrder.refund_reason" class="sm:col-span-2">
-              <dt class="text-xs text-muted">{{ t('payment.admin.refundReason') }}</dt>
-              <dd class="mt-0.5 text-default wrap-anywhere">{{ detailOrder.refund_reason }}</dd>
-            </div>
-            <div v-if="detailOrder.failed_reason" class="sm:col-span-2">
-              <dt class="text-xs text-muted">{{ t('subsiteAdmin.finance.ordersFailedReason') }}</dt>
-              <dd class="mt-0.5 text-error wrap-anywhere">{{ detailOrder.failed_reason }}</dd>
-            </div>
-          </dl>
-        </template>
-
-        <!-- Refund Request Info -->
-        <template v-if="detailOrder.refund_requested_at || detailOrder.refund_request_reason || detailOrder.status === 'REFUND_REQUESTED'">
-          <USeparator :label="t('payment.admin.refundRequestInfo')" />
-          <dl class="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-            <div v-if="detailOrder.refund_requested_at">
-              <dt class="text-xs text-muted">{{ t('payment.admin.refundRequestedAt') }}</dt>
-              <dd class="mt-0.5 tabular-nums text-default">{{ formatSubsiteDateTime(detailOrder.refund_requested_at) }}</dd>
-            </div>
-            <div v-if="detailOrder.refund_requested_by">
-              <dt class="text-xs text-muted">{{ t('payment.admin.refundRequestedBy') }}</dt>
-              <dd class="mt-0.5 tabular-nums text-default">{{ detailOrder.refund_requested_by }}</dd>
-            </div>
-            <div v-if="detailOrder.status === 'REFUND_REQUESTED' && Number(detailOrder.refund_amount || 0) > 0">
-              <dt class="text-xs text-muted">{{ t('subsiteAdmin.finance.ordersRefundRequestedAmount') }}</dt>
-              <dd class="mt-0.5 font-medium tabular-nums text-warning">{{ formatSubsiteUsd(detailOrder.refund_amount) }}</dd>
-            </div>
-            <div v-if="detailOrder.refund_request_reason" class="sm:col-span-2">
-              <dt class="text-xs text-muted">{{ t('payment.admin.refundRequestReason') }}</dt>
-              <dd class="mt-0.5 text-default wrap-anywhere">{{ detailOrder.refund_request_reason }}</dd>
-            </div>
-          </dl>
-        </template>
-
-        <!-- Order Audit Logs -->
-        <USeparator :label="t('payment.admin.auditLogs')" />
-        <ul v-if="detailAuditLogs.length > 0" class="max-h-48 divide-y divide-default overflow-y-auto">
-          <li v-for="log in detailAuditLogs" :key="log.id" class="py-2">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-default">{{ formatOrderAuditAction(log.action) }}</span>
-              <span class="text-xs tabular-nums text-dimmed">{{ formatSubsiteDateTime(log.created_at) }}</span>
-            </div>
-            <p v-if="log.detail" class="mt-1 wrap-anywhere text-xs text-muted">{{ formatOrderAuditDetail(log.detail) }}</p>
-            <p v-if="log.operator" class="mt-1 text-xs text-dimmed">{{ t('payment.admin.operator') }}: {{ log.operator }}</p>
-          </li>
-        </ul>
-        <p v-else class="text-xs text-muted">{{ t('subsiteAdmin.finance.ordersNoAuditLogs') }}</p>
-      </div>
-
       <template #footer>
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          <UButton
-            color="neutral"
-            variant="subtle"
-            :label="t('common.close')"
-            @click="closeDetailDialog"
-          />
-          <UButton
-            v-if="detailOrder && canRequestRefund(detailOrder)"
-            color="warning"
-            icon="i-lucide-rotate-ccw"
-            :disabled="readOnly"
-            :label="t('subsiteAdmin.finance.ordersRequestRefund')"
-            data-testid="detail-request-refund-btn"
-            @click="openRequestFromDetail"
-          />
-        </div>
+        <UButton
+          v-if="detailOrder && canRequestRefund(detailOrder)"
+          color="warning"
+          icon="i-lucide-rotate-ccw"
+          :disabled="readOnly"
+          :label="t('subsiteAdmin.finance.ordersRequestRefund')"
+          data-testid="detail-request-refund-btn"
+          @click="openRequestFromDetail"
+        />
       </template>
-    </BaseDialog>
+    </OrderDetailDialog>
 
     <!-- Channel C: Submit Online Order Refund Request Dialog (Platform Super-Admin Approval Required) -->
     <BaseDialog
@@ -392,13 +194,16 @@ import { useI18n } from 'vue-i18n'
 import { downloadBlob } from '@/utils/downloadBlob'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import AdminOrderTable from '@/components/admin/payment/AdminOrderTable.vue'
+import OrderDetailDialog from '@/components/admin/payment/OrderDetailDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import Icon from '@/components/icons/Icon.vue'
-import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import { currencySymbol } from '@/components/payment/currency'
+import {
+  canRequestOrderRefund as canRequestRefund,
+  remainingRefundable,
+  settledRefundAmount,
+} from '@/components/payment/orderHelpers'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores/app'
-import type { OrderStatus } from '@/types/payment'
 import {
   subsiteAdminAPI,
   type SubsiteOrderAuditLog,
@@ -407,12 +212,7 @@ import {
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import { buildCsvContent } from '@/utils/csv'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/utils/stepUpErrors'
-import {
-  extractSubsiteErrorMessage,
-  formatSubsiteDateTime,
-  formatSubsiteUsd,
-  summarizeAuditDetail,
-} from '@/utils/subsiteFormat'
+import { extractSubsiteErrorMessage, formatSubsiteUsd } from '@/utils/subsiteFormat'
 
 const MAX_ORDER_EXPORT_ROWS = 2000
 const ORDER_EXPORT_PAGE_SIZE = 100
@@ -480,28 +280,6 @@ function generateIdempotencyKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
-function settledRefundAmount(order: SubsiteOrderItem | null | undefined): number {
-  if (!order) return 0
-  if (order.settled_refund_amount != null && Number.isFinite(Number(order.settled_refund_amount))) {
-    return Math.max(0, Number(order.settled_refund_amount))
-  }
-  if (order.status === 'PARTIALLY_REFUNDED' || order.status === 'REFUNDED') {
-    return Math.max(0, Number(order.refund_amount || 0))
-  }
-  return 0
-}
-
-function remainingRefundable(order: SubsiteOrderItem | null | undefined): number {
-  if (!order) return 0
-  return Math.max(0, Number((Number(order.amount || 0) - settledRefundAmount(order)).toFixed(2)))
-}
-
-function canRequestRefund(order: SubsiteOrderItem | null | undefined): boolean {
-  if (!order) return false
-  if (order.status !== 'COMPLETED' && order.status !== 'PARTIALLY_REFUNDED') return false
-  return remainingRefundable(order) > 0
-}
-
 const requestAlreadySettled = computed(() => settledRefundAmount(requestTargetOrder.value))
 const requestMaxRefundable = computed(() => remainingRefundable(requestTargetOrder.value))
 const requestSubmitDisabled = computed(() => {
@@ -541,63 +319,6 @@ const detailRejectionInfo = computed<{ reason: string; rejectedAt: string | null
     rejectedAt: latestRejected.created_at || null,
   }
 })
-
-function translateOptional(key: string, fallback: string): string {
-  if (typeof te === 'function' && !te(key)) return fallback
-  const translated = t(key)
-  return translated === key ? fallback : translated
-}
-
-function paymentTypeLabel(paymentType: string | null | undefined): string {
-  const raw = (paymentType || '').trim()
-  if (!raw) return '—'
-  const lower = raw.toLowerCase()
-  const paymentKey = `payment.methods.${lower}`
-  if (typeof te === 'function' && te(paymentKey)) return t(paymentKey)
-  const translated = t(paymentKey)
-  if (translated && translated !== paymentKey) return translated
-  return translateOptional(`subsiteAdmin.finance.paymentTypes.${lower}`, raw)
-}
-
-function orderTypeLabel(orderType: string | null | undefined): string {
-  const raw = (orderType || 'balance').trim().toLowerCase()
-  return translateOptional(`payment.admin.${raw}Order`, raw || 'balance')
-}
-
-const KNOWN_AUDIT_ACTION_PREFIXES = [
-  'REFUND_REQUESTED',
-  'REFUND_REJECTED',
-  'REFUND_ATTEMPT',
-  'REFUND_PENDING',
-  'REFUND_SUCCESS',
-  'REFUND_FAILED',
-  'REFUND_ROLLBACK_FAILED',
-  'REFUND_ROLLBACK',
-  'REFUND_RELEASED',
-]
-
-function formatOrderAuditAction(action: string | null | undefined): string {
-  const raw = (action || '').trim()
-  if (!raw) return '—'
-  const base = KNOWN_AUDIT_ACTION_PREFIXES.find((prefix) => raw === prefix || raw.startsWith(`${prefix}_`))
-  const key = `subsiteAdmin.finance.orderAuditActions.${base || raw}`
-  if (typeof te === 'function' && te(key)) return t(key)
-  const translated = t(key)
-  return translated === key ? raw : translated
-}
-
-function formatOrderAuditDetail(detail: string | null | undefined): string {
-  if (!detail) return ''
-  try {
-    const parsed = JSON.parse(detail)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return summarizeAuditDetail(parsed as Record<string, unknown>)
-    }
-  } catch {
-    // plain text detail
-  }
-  return detail
-}
 
 function extractOrderErrorMessage(error: unknown, fallback: string): string {
   if (isStepUpBlocked(error)) {

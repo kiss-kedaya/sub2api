@@ -63,30 +63,18 @@
               data-testid="security-turnstile-site-key"
             />
           </UFormField>
-          <UFormField>
-            <template #label>
-              <div class="flex items-center gap-2">
-                <span>{{ t('subsiteAdmin.security.captcha.turnstileSecretKey') }}</span>
-                <UBadge
-                  :color="securityConfig.turnstile_secret_key_configured ? 'success' : 'neutral'"
-                  variant="subtle"
-                  size="xs"
-                  data-testid="security-turnstile-secret-badge"
-                >
-                  {{ securityConfig.turnstile_secret_key_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                </UBadge>
-              </div>
-            </template>
-            <UInput
-              v-model="captchaForm.turnstile_secret_key"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-              :placeholder="securityConfig.turnstile_secret_key_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-              data-testid="security-turnstile-secret-key"
-            />
-          </UFormField>
+          <ConfiguredSecretField
+            v-model="captchaForm.turnstile_secret_key"
+            :label="t('subsiteAdmin.security.captcha.turnstileSecretKey')"
+            :configured="Boolean(securityConfig.turnstile_secret_key_configured)"
+            :configured-text="t('subsiteAdmin.security.configuredBadge')"
+            :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+            :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+            :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+            :disabled="Boolean(securityConfig.admin_disabled_captcha)"
+            badge-test-id="security-turnstile-secret-badge"
+            input-test-id="security-turnstile-secret-key"
+          />
         </div>
 
         <div v-else-if="captchaForm.captcha_provider === 'tencent'" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -107,75 +95,40 @@
               data-testid="security-tencent-region-select"
             />
           </UFormField>
-          <UFormField>
-            <template #label>
-              <div class="flex items-center gap-2">
-                <span>{{ t('subsiteAdmin.security.captcha.tencentAppSecretKey') }}</span>
-                <UBadge
-                  :color="securityConfig.tencent_app_secret_key_configured ? 'success' : 'neutral'"
-                  variant="subtle"
-                  size="xs"
-                >
-                  {{ securityConfig.tencent_app_secret_key_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                </UBadge>
-              </div>
-            </template>
-            <UInput
-              v-model="captchaForm.tencent_app_secret_key"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-              :placeholder="securityConfig.tencent_app_secret_key_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-              data-testid="security-tencent-app-secret"
-            />
-          </UFormField>
-          <UFormField>
-            <template #label>
-              <div class="flex items-center gap-2">
-                <span>{{ t('subsiteAdmin.security.captcha.tencentCloudSecretId') }}</span>
-                <UBadge
-                  :color="securityConfig.tencent_cloud_secret_id_configured ? 'success' : 'neutral'"
-                  variant="subtle"
-                  size="xs"
-                >
-                  {{ securityConfig.tencent_cloud_secret_id_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                </UBadge>
-              </div>
-            </template>
-            <UInput
-              v-model="captchaForm.tencent_cloud_secret_id"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-              :placeholder="securityConfig.tencent_cloud_secret_id_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-              data-testid="security-tencent-cloud-id"
-            />
-          </UFormField>
-          <UFormField class="sm:col-span-2">
-            <template #label>
-              <div class="flex items-center gap-2">
-                <span>{{ t('subsiteAdmin.security.captcha.tencentCloudSecretKey') }}</span>
-                <UBadge
-                  :color="securityConfig.tencent_cloud_secret_key_configured ? 'success' : 'neutral'"
-                  variant="subtle"
-                  size="xs"
-                >
-                  {{ securityConfig.tencent_cloud_secret_key_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                </UBadge>
-              </div>
-            </template>
-            <UInput
-              v-model="captchaForm.tencent_cloud_secret_key"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-              :placeholder="securityConfig.tencent_cloud_secret_key_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-              data-testid="security-tencent-cloud-key"
-            />
-          </UFormField>
+          <ConfiguredSecretField
+            v-model="captchaForm.tencent_app_secret_key"
+            :label="t('subsiteAdmin.security.captcha.tencentAppSecretKey')"
+            :configured="Boolean(securityConfig.tencent_app_secret_key_configured)"
+            :configured-text="t('subsiteAdmin.security.configuredBadge')"
+            :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+            :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+            :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+            :disabled="Boolean(securityConfig.admin_disabled_captcha)"
+            input-test-id="security-tencent-app-secret"
+          />
+          <ConfiguredSecretField
+            v-model="captchaForm.tencent_cloud_secret_id"
+            :label="t('subsiteAdmin.security.captcha.tencentCloudSecretId')"
+            :configured="Boolean(securityConfig.tencent_cloud_secret_id_configured)"
+            :configured-text="t('subsiteAdmin.security.configuredBadge')"
+            :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+            :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+            :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+            :disabled="Boolean(securityConfig.admin_disabled_captcha)"
+            input-test-id="security-tencent-cloud-id"
+          />
+          <ConfiguredSecretField
+            v-model="captchaForm.tencent_cloud_secret_key"
+            field-class="sm:col-span-2"
+            :label="t('subsiteAdmin.security.captcha.tencentCloudSecretKey')"
+            :configured="Boolean(securityConfig.tencent_cloud_secret_key_configured)"
+            :configured-text="t('subsiteAdmin.security.configuredBadge')"
+            :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+            :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+            :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+            :disabled="Boolean(securityConfig.admin_disabled_captcha)"
+            input-test-id="security-tencent-cloud-key"
+          />
         </div>
 
         <div v-else-if="captchaForm.captcha_provider === 'aliyun'" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -204,52 +157,29 @@
               data-testid="security-aliyun-region-select"
             />
           </UFormField>
-          <UFormField>
-            <template #label>
-              <div class="flex items-center gap-2">
-                <span>{{ t('subsiteAdmin.security.captcha.aliyunAccessKeyId') }}</span>
-                <UBadge
-                  :color="securityConfig.aliyun_access_key_id_configured ? 'success' : 'neutral'"
-                  variant="subtle"
-                  size="xs"
-                >
-                  {{ securityConfig.aliyun_access_key_id_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                </UBadge>
-              </div>
-            </template>
-            <UInput
-              v-model="captchaForm.aliyun_access_key_id"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-              :placeholder="securityConfig.aliyun_access_key_id_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-              data-testid="security-aliyun-ak"
-            />
-          </UFormField>
-          <UFormField class="sm:col-span-2">
-            <template #label>
-              <div class="flex items-center gap-2">
-                <span>{{ t('subsiteAdmin.security.captcha.aliyunAccessKeySecret') }}</span>
-                <UBadge
-                  :color="securityConfig.aliyun_access_key_secret_configured ? 'success' : 'neutral'"
-                  variant="subtle"
-                  size="xs"
-                >
-                  {{ securityConfig.aliyun_access_key_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                </UBadge>
-              </div>
-            </template>
-            <UInput
-              v-model="captchaForm.aliyun_access_key_secret"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-              :placeholder="securityConfig.aliyun_access_key_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-              data-testid="security-aliyun-sk"
-            />
-          </UFormField>
+          <ConfiguredSecretField
+            v-model="captchaForm.aliyun_access_key_id"
+            :label="t('subsiteAdmin.security.captcha.aliyunAccessKeyId')"
+            :configured="Boolean(securityConfig.aliyun_access_key_id_configured)"
+            :configured-text="t('subsiteAdmin.security.configuredBadge')"
+            :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+            :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+            :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+            :disabled="Boolean(securityConfig.admin_disabled_captcha)"
+            input-test-id="security-aliyun-ak"
+          />
+          <ConfiguredSecretField
+            v-model="captchaForm.aliyun_access_key_secret"
+            field-class="sm:col-span-2"
+            :label="t('subsiteAdmin.security.captcha.aliyunAccessKeySecret')"
+            :configured="Boolean(securityConfig.aliyun_access_key_secret_configured)"
+            :configured-text="t('subsiteAdmin.security.configuredBadge')"
+            :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+            :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+            :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+            :disabled="Boolean(securityConfig.admin_disabled_captcha)"
+            input-test-id="security-aliyun-sk"
+          />
         </div>
 
         <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
@@ -351,25 +281,17 @@
                   <UFormField :label="t('subsiteAdmin.security.oauth.wechatOpenAppId')" required>
                     <UInput v-model.trim="oauthForms.wechat.open_app_id" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" data-testid="security-oauth-wechat-open-appid" />
                   </UFormField>
-                  <UFormField>
-                    <template #label>
-                      <div class="flex items-center gap-2">
-                        <span>{{ t('subsiteAdmin.security.oauth.wechatOpenAppSecret') }}</span>
-                        <UBadge :color="securityConfig.oauth_providers?.wechat?.open_app_secret_configured ? 'success' : 'neutral'" variant="subtle" size="xs">
-                          {{ securityConfig.oauth_providers?.wechat?.open_app_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                        </UBadge>
-                      </div>
-                    </template>
-                    <UInput
-                      v-model="oauthForms.wechat.open_app_secret"
-                      type="password"
-                      autocomplete="new-password"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                      :placeholder="securityConfig.oauth_providers?.wechat?.open_app_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                      data-testid="security-oauth-wechat-open-secret"
-                    />
-                  </UFormField>
+                  <ConfiguredSecretField
+                    v-model="oauthForms.wechat.open_app_secret"
+                    :label="t('subsiteAdmin.security.oauth.wechatOpenAppSecret')"
+                    :configured="Boolean(securityConfig.oauth_providers?.wechat?.open_app_secret_configured)"
+                    :configured-text="t('subsiteAdmin.security.configuredBadge')"
+                    :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+                    :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+                    :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+                    :disabled="Boolean(securityConfig.admin_disabled_oauth)"
+                    input-test-id="security-oauth-wechat-open-secret"
+                  />
                 </div>
 
                 <div class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default px-3 py-2">
@@ -380,25 +302,17 @@
                   <UFormField :label="t('subsiteAdmin.security.oauth.wechatMpAppId')" required>
                     <UInput v-model.trim="oauthForms.wechat.mp_app_id" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" data-testid="security-oauth-wechat-mp-appid" />
                   </UFormField>
-                  <UFormField>
-                    <template #label>
-                      <div class="flex items-center gap-2">
-                        <span>{{ t('subsiteAdmin.security.oauth.wechatMpAppSecret') }}</span>
-                        <UBadge :color="securityConfig.oauth_providers?.wechat?.mp_app_secret_configured ? 'success' : 'neutral'" variant="subtle" size="xs">
-                          {{ securityConfig.oauth_providers?.wechat?.mp_app_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                        </UBadge>
-                      </div>
-                    </template>
-                    <UInput
-                      v-model="oauthForms.wechat.mp_app_secret"
-                      type="password"
-                      autocomplete="new-password"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                      :placeholder="securityConfig.oauth_providers?.wechat?.mp_app_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                      data-testid="security-oauth-wechat-mp-secret"
-                    />
-                  </UFormField>
+                  <ConfiguredSecretField
+                    v-model="oauthForms.wechat.mp_app_secret"
+                    :label="t('subsiteAdmin.security.oauth.wechatMpAppSecret')"
+                    :configured="Boolean(securityConfig.oauth_providers?.wechat?.mp_app_secret_configured)"
+                    :configured-text="t('subsiteAdmin.security.configuredBadge')"
+                    :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+                    :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+                    :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+                    :disabled="Boolean(securityConfig.admin_disabled_oauth)"
+                    input-test-id="security-oauth-wechat-mp-secret"
+                  />
                 </div>
               </div>
 
@@ -419,30 +333,18 @@
                   />
                 </UFormField>
 
-                <UFormField>
-                  <template #label>
-                    <div class="flex items-center gap-2">
-                      <span>{{ t('subsiteAdmin.security.oauth.clientSecretLabel') }}</span>
-                      <UBadge
-                        :color="securityConfig.oauth_providers?.[providerKey]?.client_secret_configured ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                        :data-testid="`security-oauth-${providerKey}-secret-badge`"
-                      >
-                        {{ securityConfig.oauth_providers?.[providerKey]?.client_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                      </UBadge>
-                    </div>
-                  </template>
-                  <UInput
-                    v-model="oauthForms[providerKey].client_secret"
-                    type="password"
-                    autocomplete="new-password"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                    :placeholder="securityConfig.oauth_providers?.[providerKey]?.client_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                    :data-testid="`security-oauth-${providerKey}-client-secret`"
-                  />
-                </UFormField>
+                <ConfiguredSecretField
+                  v-model="oauthForms[providerKey].client_secret"
+                  :label="t('subsiteAdmin.security.oauth.clientSecretLabel')"
+                  :configured="Boolean(securityConfig.oauth_providers?.[providerKey]?.client_secret_configured)"
+                  :configured-text="t('subsiteAdmin.security.configuredBadge')"
+                  :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+                  :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+                  :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+                  :disabled="Boolean(securityConfig.admin_disabled_oauth)"
+                  :badge-test-id="`security-oauth-${providerKey}-secret-badge`"
+                  :input-test-id="`security-oauth-${providerKey}-client-secret`"
+                />
 
                 <UFormField :label="t('subsiteAdmin.security.oauth.scopesLabel')">
                   <UInput
@@ -677,40 +579,20 @@
                   data-testid="security-smtp-cf-account-id"
                 />
               </UFormField>
-              <UFormField>
-                <template #label>
-                  <div class="flex items-center gap-2">
-                    <span>{{ t('subsiteAdmin.security.smtp.cloudflareApiTokenLabel') }}</span>
-                    <UBadge
-                      :color="securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'cloudflare' ? 'success' : 'neutral'"
-                      variant="subtle"
-                      size="xs"
-                      data-testid="security-smtp-password-badge"
-                    >
-                      {{
-                        securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'cloudflare'
-                          ? t('subsiteAdmin.security.configuredBadge')
-                          : t('subsiteAdmin.security.notConfiguredBadge')
-                      }}
-                    </UBadge>
-                  </div>
-                </template>
-                <UInput
-                  v-model="smtpForm.cloudflare_api_token"
-                  type="password"
-                  autocomplete="new-password"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  class="w-full"
-                  :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                  :placeholder="
-                    securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'cloudflare'
-                      ? t('subsiteAdmin.security.secretPlaceholder')
-                      : t('subsiteAdmin.security.smtp.cloudflareApiTokenPlaceholder')
-                  "
-                  data-testid="security-smtp-password"
-                />
-              </UFormField>
+              <ConfiguredSecretField
+                v-model="smtpForm.cloudflare_api_token"
+                :label="t('subsiteAdmin.security.smtp.cloudflareApiTokenLabel')"
+                :configured="Boolean(securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'cloudflare')"
+                :configured-text="t('subsiteAdmin.security.configuredBadge')"
+                :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+                :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+                :empty-placeholder="t('subsiteAdmin.security.smtp.cloudflareApiTokenPlaceholder')"
+                :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                autocapitalize="off"
+                :spellcheck="false"
+                badge-test-id="security-smtp-password-badge"
+                input-test-id="security-smtp-password"
+              />
             </template>
 
             <template v-else>
@@ -742,38 +624,18 @@
                   data-testid="security-smtp-username"
                 />
               </UFormField>
-              <UFormField>
-                <template #label>
-                  <div class="flex items-center gap-2">
-                    <span>{{ t('subsiteAdmin.security.smtp.passwordLabel') }}</span>
-                    <UBadge
-                      :color="securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'smtp' ? 'success' : 'neutral'"
-                      variant="subtle"
-                      size="xs"
-                      data-testid="security-smtp-password-badge"
-                    >
-                      {{
-                        securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'smtp'
-                          ? t('subsiteAdmin.security.configuredBadge')
-                          : t('subsiteAdmin.security.notConfiguredBadge')
-                      }}
-                    </UBadge>
-                  </div>
-                </template>
-                <UInput
-                  v-model="smtpForm.smtp_password"
-                  type="password"
-                  autocomplete="new-password"
-                  class="w-full"
-                  :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                  :placeholder="
-                    securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'smtp'
-                      ? t('subsiteAdmin.security.secretPlaceholder')
-                      : t('subsiteAdmin.security.secretEmptyPlaceholder')
-                  "
-                  data-testid="security-smtp-password"
-                />
-              </UFormField>
+              <ConfiguredSecretField
+                v-model="smtpForm.smtp_password"
+                :label="t('subsiteAdmin.security.smtp.passwordLabel')"
+                :configured="Boolean(securityConfig.smtp_password_configured && (securityConfig.smtp_provider || 'smtp') === 'smtp')"
+                :configured-text="t('subsiteAdmin.security.configuredBadge')"
+                :not-configured-text="t('subsiteAdmin.security.notConfiguredBadge')"
+                :configured-placeholder="t('subsiteAdmin.security.secretPlaceholder')"
+                :empty-placeholder="t('subsiteAdmin.security.secretEmptyPlaceholder')"
+                :disabled="Boolean(securityConfig.admin_disabled_smtp)"
+                badge-test-id="security-smtp-password-badge"
+                input-test-id="security-smtp-password"
+              />
             </template>
 
             <UFormField
@@ -874,6 +736,7 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CloudflareEmailGuide from '@/components/common/CloudflareEmailGuide.vue'
+import ConfiguredSecretField from '@/components/common/ConfiguredSecretField.vue'
 import Select from '@/components/common/Select.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import { useClipboard } from '@/composables/useClipboard'
