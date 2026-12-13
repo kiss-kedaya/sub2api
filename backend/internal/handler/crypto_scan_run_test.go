@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -31,7 +30,7 @@ func TestScanStartFailureMapsToFixedStatusesAndMessages(t *testing.T) {
 		"invalid chain": {cryptopay.ErrInvalidScanChain, http.StatusBadRequest},
 		"job running":   {cryptopay.ErrScanJobRunning, http.StatusConflict},
 		"lock busy":     {fmt.Errorf("wrapped: %w", cryptopay.ErrScanBusy), http.StatusConflict},
-		"read only":     {mode.ErrReadOnly, http.StatusForbidden},
+		"read only":     {cryptopay.ErrReadOnly, http.StatusForbidden},
 		"unavailable":   {cryptopay.ErrScanUnavailable, http.StatusServiceUnavailable},
 		"anything else": {errors.New("dial https://rpc.example/key123"), http.StatusServiceUnavailable},
 	} {

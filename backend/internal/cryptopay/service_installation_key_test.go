@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 func TestWalletUsesPersistentInstallationKeyWithoutDedicatedPaymentKey(t *testing.T) {
@@ -18,11 +16,12 @@ func TestWalletUsesPersistentInstallationKeyWithoutDedicatedPaymentKey(t *testin
 				t.Fatal(err)
 			}
 			defer func() { _ = db.Close() }()
-			settings := service.NewSettingService(readOnlyConfigRepository{raw: "{}"}, nil)
-			appConfig := &config.Config{Totp: config.TotpConfig{
-				EncryptionKey: strings.Repeat("ab", 32), EncryptionKeyPersistent: persistent,
-			}}
-			s := NewService(db, settings, nil, nil, appConfig)
+			settings := readOnlyConfigStore{raw: "{}"}
+			var masterKey string
+			if persistent {
+				masterKey = strings.Repeat("ab", 32)
+			}
+			s := NewService(db, settings, nil, nil, ServiceOptions{MasterKey: masterKey})
 			mock.ExpectQuery("SELECT value FROM settings").WithArgs("crypto.signer.vault").
 				WillReturnRows(sqlmock.NewRows([]string{"value"}))
 			status, err := s.WalletStatus(t.Context())

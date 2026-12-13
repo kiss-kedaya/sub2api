@@ -13,7 +13,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // Nil dependencies make any accidental shared-database access observable.
@@ -38,7 +37,6 @@ func TestAdminTestModeRejectsWritesBeforeAccessingSharedDatabase(t *testing.T) {
 				"pool maintenance":    func() error { return a.EnsurePool(t.Context()) },
 				"address status":      func() error { return a.SetStatus(t.Context(), 1, "disabled") },
 				"config save":         func() error { return SaveConfig(t.Context(), nil, CryptoConfig{}) },
-				"setting write":       func() error { return NewServiceSettingStore(nil).SetCryptoSetting(t.Context(), "crypto.config", "{}") },
 				"ledger credit":       func() error { _, err := l.Process(t.Context(), scanner.Transfer{}, 6); return err },
 				"ledger pending":      func() error { return l.ProcessPending(t.Context(), scanner.Transfer{}, 6) },
 				"fulfillment":         func() error { return c.CreditDeposit(t.Context(), ledger.CreditRequest{}) },
@@ -54,13 +52,16 @@ func TestAdminTestModeRejectsWritesBeforeAccessingSharedDatabase(t *testing.T) {
 	}
 }
 
-type readOnlyConfigRepository struct {
-	service.SettingRepository // every unexpected call, including writes, fails
-	raw                       string
+type readOnlyConfigStore struct {
+	raw string
 }
 
-func (r readOnlyConfigRepository) GetValue(context.Context, string) (string, error) {
+func (r readOnlyConfigStore) GetCryptoSetting(context.Context, string) (string, error) {
 	return r.raw, nil
+}
+
+func (r readOnlyConfigStore) SetCryptoSetting(context.Context, string, string) error {
+	return errors.New("unexpected write to readOnlyConfigStore")
 }
 
 func TestAdminTestModeStartupWithSharedEnabledConfigDoesNotStartWorkers(t *testing.T) {
@@ -79,8 +80,8 @@ func TestAdminTestModeStartupWithSharedEnabledConfigDoesNotStartWorkers(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := service.NewSettingService(readOnlyConfigRepository{raw: string(raw)}, nil)
-	s := NewService(db, settings, nil, NewAddressService(db, settings), nil)
+	settings := readOnlyConfigStore{raw: string(raw)}
+	s := NewService(db, settings, nil, NewAddressService(db))
 	s.Reload(t.Context())
 	if s.maintCancel != nil || cryptoWorkersAllowed() {
 		t.Fatal("shared enabled config started maintenance")
@@ -115,8 +116,8 @@ func TestWritableReviewWithoutPersistentKeyFailsClosedAndNeverStartsSharedWorker
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := service.NewSettingService(readOnlyConfigRepository{raw: string(raw)}, nil)
-	s := NewService(db, settings, nil, NewAddressService(db, settings), nil)
+	settings := readOnlyConfigStore{raw: string(raw)}
+	s := NewService(db, settings, nil, NewAddressService(db))
 	s.Reload(t.Context())
 	if s.maintCancel != nil || cryptoWorkersAllowed() || mode.ReadOnly() || s.executor != nil {
 		t.Fatal("review without a persistent encryption key must suspend signing without automatic workers")

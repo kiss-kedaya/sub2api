@@ -9,16 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
-type privateKeyExporterFunc func(context.Context, int64) (*wallet.AddressPrivateKeyExport, error)
+type privateKeyExporterFunc func(context.Context, int64) (*cryptopay.AddressPrivateKeyExport, error)
 
-func (f privateKeyExporterFunc) ExportAddressPrivateKey(ctx context.Context, id int64) (*wallet.AddressPrivateKeyExport, error) {
+func (f privateKeyExporterFunc) ExportAddressPrivateKey(ctx context.Context, id int64) (*cryptopay.AddressPrivateKeyExport, error) {
 	return f(ctx, id)
 }
 
@@ -26,7 +26,7 @@ func TestCryptoAddressPrivateKeyExportReturnsOnlySelectedKeyAndSafeAudit(t *test
 	gin.SetMode(gin.TestMode)
 	const route = "/api/v1/admin/crypto/addresses/:id/export-private-key"
 	fixtureKey := "0x" + strings.Repeat("1", 64)
-	result := &wallet.AddressPrivateKeyExport{
+	result := &cryptopay.AddressPrivateKeyExport{
 		AddressID: 17, Address: "0x1111111111111111111111111111111111111111",
 		Family: "evm", DerivationIndex: 8, PrivateKey: fixtureKey, Format: "hex",
 	}
@@ -41,7 +41,7 @@ func TestCryptoAddressPrivateKeyExportReturnsOnlySelectedKeyAndSafeAudit(t *test
 		c.Next()
 	})
 	router.Use(gin.HandlerFunc(middleware.NewAuditLogMiddleware(audit)))
-	h := &CryptoHandler{privateKeyExporter: privateKeyExporterFunc(func(_ context.Context, id int64) (*wallet.AddressPrivateKeyExport, error) {
+	h := &CryptoHandler{privateKeyExporter: privateKeyExporterFunc(func(_ context.Context, id int64) (*cryptopay.AddressPrivateKeyExport, error) {
 		require.EqualValues(t, 17, id)
 		return result, nil
 	})}
@@ -79,7 +79,7 @@ func TestCryptoAddressPrivateKeyExportRejectsUnsafeRequestsAndSanitizesFailures(
 	for _, tc := range []struct {
 		name, id, body string
 		err            error
-		result         *wallet.AddressPrivateKeyExport
+		result         *cryptopay.AddressPrivateKeyExport
 		want, calls    int
 	}{
 		{name: "zero ID", id: "0", body: `{}`, want: 400},
@@ -90,14 +90,14 @@ func TestCryptoAddressPrivateKeyExportRejectsUnsafeRequestsAndSanitizesFailures(
 		{name: "caller seed", id: "17", body: `{"mnemonic":"fixture secret"}`, want: 400},
 		{name: "multiple bodies", id: "17", body: `{} {}`, want: 400},
 		{name: "oversized body", id: "17", body: `{"extra":"` + strings.Repeat("x", 5000) + `"}`, want: 400},
-		{name: "address missing", id: "17", body: `{}`, err: wallet.ErrExportAddressNotFound, want: 404, calls: 1},
+		{name: "address missing", id: "17", body: `{}`, err: cryptopay.ErrExportAddressNotFound, want: 404, calls: 1},
 		{name: "secret error", id: "17", body: `{}`, err: errors.New("private wallet secret diagnostic"), want: 503, calls: 1},
 		{name: "empty response", id: "17", body: `{}`, want: 503, calls: 1},
-		{name: "wrong assignment", id: "17", body: `{}`, result: &wallet.AddressPrivateKeyExport{AddressID: 18, Address: "fixture", PrivateKey: "fixture secret"}, want: 503, calls: 1},
+		{name: "wrong assignment", id: "17", body: `{}`, result: &cryptopay.AddressPrivateKeyExport{AddressID: 18, Address: "fixture", PrivateKey: "fixture secret"}, want: 503, calls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			h := &CryptoHandler{privateKeyExporter: privateKeyExporterFunc(func(context.Context, int64) (*wallet.AddressPrivateKeyExport, error) {
+			h := &CryptoHandler{privateKeyExporter: privateKeyExporterFunc(func(context.Context, int64) (*cryptopay.AddressPrivateKeyExport, error) {
 				calls++
 				return tc.result, tc.err
 			})}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopayhost"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -81,9 +82,10 @@ func newRealServiceConfigHandler(t *testing.T, applyWait time.Duration) (*Crypto
 
 	repo := &unitSettingsRepo{values: map[string]string{cryptopay.SettingKeyCryptoConfig: `{}`}}
 	settings := service.NewSettingService(repo, nil)
-	svc := cryptopay.NewService(nil, settings, nil, nil, nil)
+	store := cryptopayhost.NewSettingStore(settings)
+	svc := cryptopay.NewService(nil, store, nil, nil)
 	t.Cleanup(svc.Close)
-	h := &CryptoHandler{store: cryptopay.NewServiceSettingStore(settings), service: svc, security: &cryptoConfigTestSecurity{}}
+	h := &CryptoHandler{store: store, service: svc, security: &cryptoConfigTestSecurity{}}
 	return h, svc, repo
 }
 

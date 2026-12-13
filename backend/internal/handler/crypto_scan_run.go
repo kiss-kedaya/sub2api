@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 )
@@ -35,7 +34,7 @@ func scanStartFailure(err error) (int, string) {
 		return http.StatusBadRequest, cryptopay.ErrInvalidScanChain.Error()
 	case errors.Is(err, cryptopay.ErrScanJobRunning), errors.Is(err, cryptopay.ErrScanBusy):
 		return http.StatusConflict, "A catch-up scan is already running; follow it instead of starting another"
-	case errors.Is(err, mode.ErrReadOnly):
+	case errors.Is(err, cryptopay.ErrReadOnly):
 		return http.StatusForbidden, "Payment scanning is read-only on this instance"
 	case errors.Is(err, cryptopay.ErrScanUnavailable):
 		return http.StatusServiceUnavailable, "Payment scanner unavailable; enable the payment channel first"

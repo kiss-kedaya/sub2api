@@ -21,18 +21,16 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
 type reloadConfigRepository struct {
-	service.SettingRepository // Other repository operations must fail.
-	mu                        sync.RWMutex
-	raw                       string
-	reads                     atomic.Int32
+	mu    sync.RWMutex
+	raw   string
+	reads atomic.Int32
 }
 
-func (r *reloadConfigRepository) GetValue(context.Context, string) (string, error) {
+func (r *reloadConfigRepository) GetCryptoSetting(context.Context, string) (string, error) {
 	r.reads.Add(1)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -48,7 +46,7 @@ func (r *reloadConfigRepository) set(t *testing.T, cfg CryptoConfig) {
 	r.mu.Unlock()
 }
 
-func (r *reloadConfigRepository) Set(_ context.Context, _ string, raw string) error {
+func (r *reloadConfigRepository) SetCryptoSetting(_ context.Context, _ string, raw string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.raw = raw
@@ -62,7 +60,7 @@ func TestConfigPollLoadsChangedSnapshotOnce(t *testing.T) {
 	repo := &reloadConfigRepository{}
 	cfg := DefaultCryptoConfig()
 	repo.set(t, cfg)
-	s := &Service{settings: service.NewSettingService(repo, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: repo, wallet: wallet.New(nil)}
 	t.Cleanup(s.Close)
 	s.Reload(t.Context())
 	require.EqualValues(t, 1, repo.reads.Load(), "manual reload reads settings once")
@@ -84,8 +82,7 @@ func TestDelegatedConfigPollRecoversAfterStartupLoadFailure(t *testing.T) {
 	cfg := DefaultCryptoConfig()
 	cfg.Enabled, cfg.NativePollSeconds = true, 86400
 	repo.set(t, cfg)
-	settings := service.NewSettingService(repo, nil)
-	s := NewService(nil, settings, nil, nil, nil)
+	s := NewService(nil, repo, nil, nil)
 	t.Cleanup(s.Close)
 	require.False(t, s.Config().Enabled)
 	// Isolate config recovery from the independent wallet-security database.
@@ -107,7 +104,7 @@ func TestConfigPollRetriesTransientGuardFailureWithoutConfigChange(t *testing.T)
 	s, mock := newChannelGateService(t)
 	t.Cleanup(s.Close)
 	s.wallet.EnableSecurityMonitoring()
-	_, err := LoadConfig(t.Context(), NewServiceSettingStore(s.settings))
+	_, err := LoadConfig(t.Context(), s.settings)
 	require.NoError(t, err)
 	mock.ExpectBegin().WillReturnError(errors.New("temporary database failure"))
 	s.Reload(t.Context())
@@ -134,7 +131,7 @@ func TestConfigPollRetriesAfterStoredConfigReturnsToAppliedValue(t *testing.T) {
 	repo := &reloadConfigRepository{}
 	cfg := DefaultCryptoConfig()
 	repo.set(t, cfg)
-	s := NewService(nil, service.NewSettingService(repo, nil), nil, nil, nil)
+	s := NewService(nil, repo, nil, nil)
 	t.Cleanup(s.Close)
 	cfg.NativePollSeconds = 86400
 	repo.set(t, cfg)
@@ -174,7 +171,7 @@ func TestDelegatedConfigPollerRecoversAndCloses(t *testing.T) {
 	cfg := DefaultCryptoConfig()
 	cfg.Enabled, cfg.NativePollSeconds = true, 86400
 	repo.set(t, cfg)
-	s := NewService(nil, service.NewSettingService(repo, nil), nil, nil, nil)
+	s := NewService(nil, repo, nil, nil)
 	t.Cleanup(s.Close)
 	require.False(t, s.Config().Enabled)
 	require.Nil(t, s.configCancel, "disabled background jobs must not start a config watcher")
@@ -211,7 +208,7 @@ func TestConfigPollerStartsIndependentlyOfScanning(t *testing.T) {
 			t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
 			t.Setenv("CRYPTO_ADMIN_TEST_MODE", tc.readOnly)
 			t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", tc.disabled)
-			s := NewService(nil, nil, nil, nil, nil)
+			s := NewService(nil, nil, nil, nil)
 			t.Cleanup(s.Close)
 			require.Equal(t, tc.wantPoller, s.configCancel != nil)
 			require.Nil(t, s.maintCancel)
@@ -223,7 +220,7 @@ func TestConfigPollerCloseDoesNotWaitForSweep(t *testing.T) {
 	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
 	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "")
 	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "")
-	s := NewService(nil, nil, nil, nil, nil)
+	s := NewService(nil, nil, nil, nil)
 	t.Cleanup(s.Close)
 	s.configCancel()
 	<-s.configDone
@@ -311,12 +308,11 @@ func TestConfigPollAppliesMultiplierAcrossInstances(t *testing.T) {
 	cfg.Enabled = true
 	cfg.RPC[ChainBSC] = node.URL
 	repo.set(t, cfg)
-	admin := &Service{settings: service.NewSettingService(repo, nil), wallet: wallet.New(nil)}
+	admin := &Service{settings: repo, wallet: wallet.New(nil)}
 	t.Cleanup(admin.Close)
 	creditor := &reloadCreditor{}
-	scanSettings := service.NewSettingService(repo, nil)
-	s := &Service{db: db, settings: scanSettings, wallet: wallet.New(nil), creditor: creditor,
-		addresses: NewAddressService(db, scanSettings), pools: map[string]*rpc.Pool{
+	s := &Service{db: db, settings: repo, wallet: wallet.New(nil), creditor: creditor,
+		addresses: NewAddressService(db), pools: map[string]*rpc.Pool{
 			ChainBSC: rpc.NewPoolWithHTTPClient(node.URL, node.Client()),
 		}}
 	t.Cleanup(s.Close)
@@ -324,7 +320,7 @@ func TestConfigPollAppliesMultiplierAcrossInstances(t *testing.T) {
 	s.Reload(t.Context())
 	oldWorker := s.worker
 	cfg.CreditMultiplier = 7.5
-	require.NoError(t, SaveConfig(t.Context(), NewServiceSettingStore(admin.settings), cfg))
+	require.NoError(t, SaveConfig(t.Context(), admin.settings, cfg))
 	admin.Reload(t.Context())
 	reloaded, err := s.reloadIfConfigChanged(t.Context())
 	require.NoError(t, err)
@@ -363,7 +359,7 @@ func TestConfigPollAppliesScanConcurrency(t *testing.T) {
 	cfg := DefaultCryptoConfig()
 	cfg.Enabled = true
 	repo.set(t, cfg)
-	s := &Service{settings: service.NewSettingService(repo, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: repo, wallet: wallet.New(nil)}
 	t.Cleanup(s.Close)
 	s.Reload(t.Context())
 	old := s.worker
@@ -408,7 +404,7 @@ func TestConfigReloadFailuresAreVisibleAtErrorLevel(t *testing.T) {
 			}
 			repo := &reloadConfigRepository{}
 			repo.set(t, cfg)
-			s := &Service{settings: service.NewSettingService(repo, nil), wallet: w}
+			s := &Service{settings: repo, wallet: w}
 			t.Cleanup(s.Close)
 			s.Reload(t.Context())
 			require.Contains(t, logs.String(), message)

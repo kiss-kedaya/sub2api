@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -13,8 +14,6 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet/shards"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,11 +58,28 @@ func sealStartupTestV3(t *testing.T, dataKey []byte) string {
 }
 
 // startupShardRecord builds the settings JSON with share A sealed exactly like
-// the wallet manager seals it.
+// the wallet manager seals it, using the wire S2V1 share encoding without
+// importing internal/cryptopay/wallet subpackages directly.
 func startupShardRecord(t *testing.T, masterHex string, dataKey []byte) string {
 	t.Helper()
-	split, err := shards.Split(dataKey, shards.DefaultThreshold, shards.DefaultTotal)
-	require.NoError(t, err)
+	sharePayload := make([]byte, 5+len(dataKey)+4)
+	sharePayload[0] = 1 // version
+	sharePayload[1] = 2 // threshold
+	sharePayload[2] = 3 // total
+	sharePayload[3] = 1 // index (share A)
+	sharePayload[4] = byte(len(dataKey))
+	copy(sharePayload[5:], dataKey)
+	shareSum := sha256.Sum256(sharePayload[:5+len(dataKey)])
+	copy(sharePayload[5+len(dataKey):], shareSum[:4])
+	b32 := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sharePayload)
+	var shareText strings.Builder
+	_, _ = shareText.WriteString("S2V1")
+	for i := 0; i < len(b32); i += 4 {
+		_ = shareText.WriteByte('-')
+		end := min(i+4, len(b32))
+		_, _ = shareText.WriteString(b32[i:end])
+	}
+
 	master, err := hex.DecodeString(masterHex)
 	require.NoError(t, err)
 	key, err := hkdf.Key(sha256.New, master, nil, "sub2api/crypto-wallet/shard-a/v1", 32)
@@ -72,15 +88,18 @@ func startupShardRecord(t *testing.T, masterHex string, dataKey []byte) string {
 	require.NoError(t, err)
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	require.NoError(t, err)
-	sealedA := base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, []byte(split[0].String()), []byte("sub2api/crypto-wallet/shard-a/v1"))) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
-	commitment := shards.Commitment(dataKey)
+	sealedA := base64.StdEncoding.EncodeToString(aead.Seal(nil, nil, []byte(shareText.String()), []byte("sub2api/crypto-wallet/shard-a/v1"))) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce 要求传入 nil nonce 并在内部随机生成
+	commitHash := sha256.New()
+	_, _ = commitHash.Write([]byte("sub2api/crypto-wallet/dk-commitment/v1:"))
+	_, _ = commitHash.Write(dataKey)
+	commitment := commitHash.Sum(nil)
 	record, err := json.Marshal(map[string]any{
 		"version":       1,
-		"scheme":        shards.Scheme,
-		"threshold":     shards.DefaultThreshold,
-		"total":         shards.DefaultTotal,
+		"scheme":        "shamir-gf256",
+		"threshold":     2,
+		"total":         3,
 		"share_a":       sealedA,
-		"dk_commitment": base64.StdEncoding.EncodeToString(commitment[:]),
+		"dk_commitment": base64.StdEncoding.EncodeToString(commitment),
 		"created_at":    "2026-01-01T00:00:00Z",
 		"created_by":    1,
 		"updated_at":    "2026-01-01T00:00:00Z",
@@ -154,8 +173,3 @@ func TestWalletCiphertextUsableWithInstallationKeyV3WithoutShardsFailsClosed(t *
 	require.False(t, walletCiphertextUsableWithInstallationKey(context.Background(), db, walletStartupTestMasterKey))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
-
-var (
-	_ = wallet.New
-	_ = strings.TrimSpace
-)

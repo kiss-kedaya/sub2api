@@ -3,7 +3,7 @@ package handler
 import (
 	"context"
 
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 
@@ -21,7 +21,7 @@ const cryptoAuthMethodContextKey = "auth_method"
 // missing identity never fails a signer operation.
 func cryptoAuditContext(c *gin.Context) context.Context {
 	requestContext := c.Request.Context()
-	actor := wallet.AuditActor{
+	actor := cryptopay.AuditActor{
 		Email:      c.GetString(middleware.ContextKeyAuthEmail),
 		ClientIP:   middleware.SecurityClientIP(c),
 		UserAgent:  c.Request.UserAgent(),
@@ -32,7 +32,7 @@ func cryptoAuditContext(c *gin.Context) context.Context {
 		userID := subject.UserID
 		actor.UserID = &userID
 	}
-	return wallet.WithAuditActor(requestContext, actor)
+	return cryptopay.WithAuditActor(requestContext, actor)
 }
 
 func cryptoRequestID(ctx context.Context) string {

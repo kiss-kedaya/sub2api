@@ -664,6 +664,11 @@ func (l *Ledger) credit(ctx context.Context, t scanner.Transfer, decimals int, u
 			req.CreditRateAt = rateQuote.At.UTC()
 		}
 	}
+	if l.creditor == nil {
+		slog.Error("[cryptopay] deposit credit skipped: creditor unavailable; row stays pending",
+			"chain", t.Chain, "tx", t.TxHash, "log_index", t.LogIndex, "user_id", userID)
+		return false, errors.New("credit deposit: deposit creditor unavailable")
+	}
 	if err := l.creditor.CreditDeposit(ctx, req); err != nil {
 		// A credit failure leaves the row pending and retries on every pass, so
 		// without a log the operator only sees "deposit never arrived". Log the

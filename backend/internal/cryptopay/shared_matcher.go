@@ -13,7 +13,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/shopspring/decimal"
 )
 
@@ -493,7 +492,7 @@ func (m *SharedOrderMatcher) claimOrderForSettlementTx(
 				return order, 0, 0, 0, true, tx.Commit()
 			}
 		}
-		if depStatus == "credited" || paymentOrderStatus == payment.OrderStatusCompleted {
+		if depStatus == "credited" || paymentOrderStatus == BalanceOrderStatusCompleted {
 			if depStatus == "pending" {
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE deposit_transactions

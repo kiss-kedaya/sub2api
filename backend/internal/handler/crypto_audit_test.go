@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 
@@ -33,7 +33,7 @@ func TestCryptoAuditContextCarriesOperatorAndRequestMetadata(t *testing.T) {
 	c.Set(middleware.ContextKeyAuthEmail, "ops-admin@example.com")
 	c.Set(cryptoAuthMethodContextKey, "jwt")
 
-	actor := wallet.AuditActorFromContext(cryptoAuditContext(c))
+	actor := cryptopay.AuditActorFromContext(cryptoAuditContext(c))
 	require.NotNil(t, actor.UserID)
 	require.Equal(t, int64(77), *actor.UserID)
 	require.Equal(t, "ops-admin@example.com", actor.Email)
@@ -51,7 +51,7 @@ func TestCryptoAuditContextWithoutIdentityIsEmpty(t *testing.T) {
 
 	ctx := cryptoAuditContext(c)
 	require.NotNil(t, ctx)
-	actor := wallet.AuditActorFromContext(ctx)
+	actor := cryptopay.AuditActorFromContext(ctx)
 	require.Nil(t, actor.UserID)
 	require.Empty(t, actor.Email)
 	require.Empty(t, actor.AuthMethod)

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -22,9 +22,9 @@ const (
 	cryptoTestHotSeed     = "legal winner thank year wave sausage worth useful legal winner thank yellow"
 )
 
-type cryptoMnemonicExporterFunc func(context.Context) (*sweeper.MnemonicExport, error)
+type cryptoMnemonicExporterFunc func(context.Context) (*cryptopay.MnemonicExport, error)
 
-func (f cryptoMnemonicExporterFunc) ExportMnemonics(ctx context.Context) (*sweeper.MnemonicExport, error) {
+func (f cryptoMnemonicExporterFunc) ExportMnemonics(ctx context.Context) (*cryptopay.MnemonicExport, error) {
 	return f(ctx)
 }
 
@@ -63,8 +63,8 @@ func TestAdminExportMnemonicsReturnsTwoFieldsAndAuditsNoSecrets(t *testing.T) {
 		c.Next()
 	})
 	router.Use(gin.HandlerFunc(middleware.NewAuditLogMiddleware(audit)))
-	h := &CryptoHandler{mnemonicExporter: cryptoMnemonicExporterFunc(func(_ context.Context) (*sweeper.MnemonicExport, error) {
-		return &sweeper.MnemonicExport{DepositMnemonic: cryptoTestDepositSeed, HotMnemonic: cryptoTestHotSeed}, nil
+	h := &CryptoHandler{mnemonicExporter: cryptoMnemonicExporterFunc(func(_ context.Context) (*cryptopay.MnemonicExport, error) {
+		return &cryptopay.MnemonicExport{DepositMnemonic: cryptoTestDepositSeed, HotMnemonic: cryptoTestHotSeed}, nil
 	})}
 	router.POST("/api/v1/admin/crypto/wallet/export-mnemonics", h.AdminExportMnemonics)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/crypto/wallet/export-mnemonics", strings.NewReader(`{}`))
@@ -100,7 +100,7 @@ func TestAdminExportMnemonicsNeverEchoesSensitiveErrorsOrOversizedBodies(t *test
 		t.Run(name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
 			called := false
-			h := &CryptoHandler{mnemonicExporter: cryptoMnemonicExporterFunc(func(context.Context) (*sweeper.MnemonicExport, error) {
+			h := &CryptoHandler{mnemonicExporter: cryptoMnemonicExporterFunc(func(context.Context) (*cryptopay.MnemonicExport, error) {
 				called = true
 				return nil, errors.New("sensitive-passphrase " + cryptoTestDepositSeed + " upstream response body")
 			})}

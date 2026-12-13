@@ -297,7 +297,7 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	if s.settings == nil {
 		return nil
 	}
-	cfg, err := LoadConfig(ctx, NewServiceSettingStore(s.settings))
+	cfg, err := LoadConfig(ctx, s.settings)
 	if err != nil {
 		return err
 	}
@@ -532,7 +532,7 @@ func (s *Service) checkWalletActivity(ctx context.Context) error {
 		return wallet.ErrSecurityLocked
 	}
 	if s.settings != nil {
-		cfg, err := LoadConfig(ctx, NewServiceSettingStore(s.settings))
+		cfg, err := LoadConfig(ctx, s.settings)
 		if err != nil {
 			return err
 		}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // AtomicSettingStore is required for live configuration patches. Reading and
@@ -26,10 +25,10 @@ var ErrConfigConflict = infraerrors.Conflict("CRYPTO_CONFIG_CONFLICT", "充值�
 func LoadConfigForUpdate(ctx context.Context, store SettingStore) (cfg CryptoConfig, expected *string, err error) {
 	atomicStore, ok := store.(AtomicSettingStore)
 	if !ok {
-		return cfg, nil, service.ErrAtomicSettingUnavailable
+		return cfg, nil, ErrAtomicSettingUnavailable
 	}
 	raw, err := atomicStore.GetCryptoSettingUncached(ctx, SettingKeyCryptoConfig)
-	if errors.Is(err, service.ErrSettingNotFound) {
+	if errors.Is(err, ErrSettingNotFound) {
 		return DefaultCryptoConfig(), nil, nil
 	}
 	if err != nil {
@@ -54,7 +53,7 @@ func SaveConfigIfUnchanged(ctx context.Context, store SettingStore, cfg CryptoCo
 	}
 	atomicStore, ok := store.(AtomicSettingStore)
 	if !ok {
-		return service.ErrAtomicSettingUnavailable
+		return ErrAtomicSettingUnavailable
 	}
 	normalized, err := NormalizeConfig(cfg)
 	if err != nil {

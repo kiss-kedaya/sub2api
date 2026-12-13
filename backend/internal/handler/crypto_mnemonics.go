@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 )
 
 type cryptoMnemonicExporter interface {
-	ExportMnemonics(ctx context.Context) (*sweeper.MnemonicExport, error)
+	ExportMnemonics(ctx context.Context) (*cryptopay.MnemonicExport, error)
 }
 
 // CryptoMnemonicExportRequest is accepted once per explicit user action. A
@@ -26,7 +26,7 @@ type CryptoMnemonicExportRequest struct {
 // cryptoMnemonicShareExporter is implemented by the wallet facade for vaults
 // sealed with a data key.
 type cryptoMnemonicShareExporter interface {
-	ExportMnemonicsWithShare(context.Context, string) (*sweeper.MnemonicExport, error)
+	ExportMnemonicsWithShare(context.Context, string) (*cryptopay.MnemonicExport, error)
 }
 
 // CryptoMnemonicExportResponse contains exactly the two independent seed fields.
@@ -48,7 +48,7 @@ func (h *CryptoHandler) AdminExportMnemonics(c *gin.Context) {
 		return
 	}
 	defer func() { req.Share = "" }()
-	var result *sweeper.MnemonicExport
+	var result *cryptopay.MnemonicExport
 	var err error
 	if strings.TrimSpace(req.Share) != "" {
 		shareExporter, ok := h.mnemonicExporter.(cryptoMnemonicShareExporter)

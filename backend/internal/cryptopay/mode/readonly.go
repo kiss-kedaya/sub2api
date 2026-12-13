@@ -40,3 +40,31 @@ func CheckWritable() error {
 	}
 	return nil
 }
+
+// InstanceEnabled reports whether this host runs crypto background work
+// (chain scanning, pool maintenance and the admin console). Absent value
+// preserves existing installations; malformed values fail closed.
+func InstanceEnabled() bool {
+	raw := strings.TrimSpace(os.Getenv("CRYPTO_INSTANCE_ENABLED"))
+	if raw == "" {
+		return true
+	}
+	enabled, err := strconv.ParseBool(raw)
+	return err == nil && enabled
+}
+
+// BackgroundJobsDisabled reports whether this process must leave proactive
+// maintenance and shared work queues to production workers. Test mode is
+// always read-only for background work, even if the explicit switch is omitted.
+func BackgroundJobsDisabled() bool {
+	return TestInstance() || parseEnvBool(os.Getenv("SUB2API_DISABLE_BACKGROUND_JOBS"))
+}
+
+func parseEnvBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}

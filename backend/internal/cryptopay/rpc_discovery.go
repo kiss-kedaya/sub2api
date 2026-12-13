@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"golang.org/x/sync/singleflight"
 )
@@ -204,7 +204,7 @@ func (s *Service) startRPCDiscoveryLocked() {
 		s.discoveryCancel()
 		s.discoveryCancel = nil
 	}
-	if !service.CryptoInstanceEnabled() || !cryptoWorkersAllowed() {
+	if !mode.InstanceEnabled() || !cryptoWorkersAllowed() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

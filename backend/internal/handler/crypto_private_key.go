@@ -7,17 +7,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 )
 
 type cryptoAddressPrivateKeyExporter interface {
-	ExportAddressPrivateKey(context.Context, int64) (*wallet.AddressPrivateKeyExport, error)
+	ExportAddressPrivateKey(context.Context, int64) (*cryptopay.AddressPrivateKeyExport, error)
 }
 
 type cryptoAddressPrivateKeyShareExporter interface {
-	ExportAddressPrivateKeyWithShare(context.Context, int64, string) (*wallet.AddressPrivateKeyExport, error)
+	ExportAddressPrivateKeyWithShare(context.Context, int64, string) (*cryptopay.AddressPrivateKeyExport, error)
 }
 
 // AdminExportAddressPrivateKey runs inside the same operator JWT, transport,
@@ -41,7 +41,7 @@ func (h *CryptoHandler) AdminExportAddressPrivateKey(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "Private key export unavailable")
 		return
 	}
-	var result *wallet.AddressPrivateKeyExport
+	var result *cryptopay.AddressPrivateKeyExport
 	if strings.TrimSpace(req.Share) != "" {
 		shareExporter, ok := h.privateKeyExporter.(cryptoAddressPrivateKeyShareExporter)
 		if !ok {
@@ -59,7 +59,7 @@ func (h *CryptoHandler) AdminExportAddressPrivateKey(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		if errors.Is(err, wallet.ErrExportAddressNotFound) {
+		if errors.Is(err, cryptopay.ErrExportAddressNotFound) {
 			response.Error(c, http.StatusNotFound, "Deposit address not found")
 			return
 		}

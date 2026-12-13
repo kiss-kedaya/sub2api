@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/gin-gonic/gin"
@@ -62,7 +61,7 @@ var sharedOrderErrorSpecs = []sharedErrorSpec{
 	{cryptopay.ErrSharedAddressDisabled, http.StatusForbidden, "CRYPTO_SHARED_DISABLED", "共享地址充值通道未开启"},
 	{cryptopay.ErrSharedOrderBalanceDisabled, http.StatusForbidden, "CRYPTO_SHARED_BALANCE_DISABLED", "当前账户余额已被冻结，暂无法创建共享地址充值订单"},
 	{cryptopay.ErrSharedOrderUserInactive, http.StatusForbidden, "CRYPTO_SHARED_USER_INACTIVE", "当前账户状态异常，暂无法创建共享地址充值订单"},
-	{mode.ErrReadOnly, http.StatusForbidden, "CRYPTO_TEST_MODE_READ_ONLY", "当前实例处于只读模式"},
+	{cryptopay.ErrReadOnly, http.StatusForbidden, "CRYPTO_TEST_MODE_READ_ONLY", "当前实例处于只读模式"},
 	{cryptopay.ErrSharedOrderNotFound, http.StatusNotFound, "SHARED_ORDER_NOT_FOUND", "共享地址订单不存在"},
 	{cryptopay.ErrSharedOrderActiveLimit, http.StatusConflict, "SHARED_ORDER_ACTIVE_LIMIT", "您已有进行中的充值订单，请先完成支付或取消原订单"},
 	{cryptopay.ErrSharedOrderSlotsExhausted, http.StatusConflict, "SHARED_ORDER_SLOTS_EXHAUSTED", "当前金额档位拥挤，请调整充值金额后重试"},

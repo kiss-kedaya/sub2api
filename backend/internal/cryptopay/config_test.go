@@ -3,8 +3,6 @@ package cryptopay
 import (
 	"context"
 	"testing"
-
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 // The setting repository interface is defined in the service package with a
@@ -345,7 +343,7 @@ type recordingSettingStore struct {
 
 func (s *recordingSettingStore) GetCryptoSetting(context.Context, string) (string, error) {
 	if s.missing {
-		return "", service.ErrSettingNotFound
+		return "", ErrSettingNotFound
 	}
 	return s.raw, nil
 }

@@ -26,7 +26,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/shopspring/decimal"
 )
@@ -1365,10 +1364,13 @@ type SettingStore interface {
 
 // LoadConfig reads and normalizes the config from settings.
 func LoadConfig(ctx context.Context, store SettingStore) (CryptoConfig, error) {
+	if store == nil {
+		return DefaultCryptoConfig(), nil
+	}
 	raw, err := store.GetCryptoSetting(ctx, SettingKeyCryptoConfig)
 	if err != nil {
 		// A never-saved key is the normal first-run state: return defaults.
-		if errors.Is(err, service.ErrSettingNotFound) {
+		if errors.Is(err, ErrSettingNotFound) {
 			return DefaultCryptoConfig(), nil
 		}
 		return DefaultCryptoConfig(), err
@@ -1386,6 +1388,9 @@ func LoadConfig(ctx context.Context, store SettingStore) (CryptoConfig, error) {
 func SaveConfig(ctx context.Context, store SettingStore, cfg CryptoConfig) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
+	}
+	if store == nil {
+		return errors.New("setting store unavailable")
 	}
 	normalized, err := NormalizeConfig(cfg)
 	if err != nil {

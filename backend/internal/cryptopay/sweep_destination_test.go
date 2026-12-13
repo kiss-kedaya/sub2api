@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,7 +29,7 @@ type sweepDestinationStore struct {
 
 func (s *sweepDestinationStore) GetCryptoSetting(context.Context, string) (string, error) {
 	if s.value == nil {
-		return "", service.ErrSettingNotFound
+		return "", ErrSettingNotFound
 	}
 	return *s.value, nil
 }
@@ -43,7 +42,7 @@ func (s *sweepDestinationStore) SetCryptoSetting(_ context.Context, _ string, va
 
 func (s *sweepDestinationStore) GetCryptoSettingUncached(context.Context, string) (string, error) {
 	if s.value == nil {
-		return "", service.ErrSettingNotFound
+		return "", ErrSettingNotFound
 	}
 	return *s.value, nil
 }

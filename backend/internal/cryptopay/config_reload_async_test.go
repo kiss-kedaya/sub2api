@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,7 +27,7 @@ func newAsyncReloadService(t *testing.T) (*Service, *reloadConfigRepository, Cry
 	repo := &reloadConfigRepository{}
 	cfg := DefaultCryptoConfig()
 	repo.set(t, cfg)
-	s := &Service{settings: service.NewSettingService(repo, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: repo, wallet: wallet.New(nil)}
 	t.Cleanup(func() { requireReloadWorkerStopped(t, s) }) // runs after Close
 	t.Cleanup(s.Close)
 	return s, repo, cfg
@@ -314,8 +313,8 @@ type gatedConfigRepository struct {
 	release chan struct{}
 }
 
-func (r *gatedConfigRepository) GetValue(ctx context.Context, key string) (string, error) {
-	raw, err := r.reloadConfigRepository.GetValue(ctx, key)
+func (r *gatedConfigRepository) GetCryptoSetting(ctx context.Context, key string) (string, error) {
+	raw, err := r.reloadConfigRepository.GetCryptoSetting(ctx, key)
 	r.once.Do(func() {
 		close(r.entered)
 		<-r.release
@@ -330,7 +329,7 @@ func TestReloadWithinSaveDuringAnApplyIsNotLost(t *testing.T) {
 	repo := &gatedConfigRepository{entered: make(chan struct{}), release: make(chan struct{})}
 	cfg := DefaultCryptoConfig()
 	saveScanRange(t, &repo.reloadConfigRepository, cfg, 100)
-	s := &Service{settings: service.NewSettingService(repo, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: repo, wallet: wallet.New(nil)}
 	t.Cleanup(func() { requireReloadWorkerStopped(t, s) })
 	t.Cleanup(s.Close)
 	var releaseOnce sync.Once
@@ -360,7 +359,7 @@ type hungConfigRepository struct {
 	reloadConfigRepository
 }
 
-func (r *hungConfigRepository) GetValue(ctx context.Context, _ string) (string, error) {
+func (r *hungConfigRepository) GetCryptoSetting(ctx context.Context, _ string) (string, error) {
 	<-ctx.Done()
 	return "", ctx.Err()
 }
@@ -372,7 +371,7 @@ func TestQueuedReloadGivesUpAndFreesTheSweepLockWhenTheDatabaseHangs(t *testing.
 	previous := reloadApplyTimeout
 	reloadApplyTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { reloadApplyTimeout = previous })
-	s := &Service{settings: service.NewSettingService(&hungConfigRepository{}, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: &hungConfigRepository{}, wallet: wallet.New(nil)}
 	t.Cleanup(func() { requireReloadWorkerStopped(t, s) })
 	t.Cleanup(s.Close)
 
@@ -387,7 +386,7 @@ type failingConfigRepository struct {
 	reloadConfigRepository
 }
 
-func (r *failingConfigRepository) GetValue(context.Context, string) (string, error) {
+func (r *failingConfigRepository) GetCryptoSetting(context.Context, string) (string, error) {
 	return "", errors.New("database unavailable")
 }
 
@@ -399,7 +398,7 @@ func TestReloadWithinReportsDeferralNotApplyErrors(t *testing.T) {
 	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
 	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "")
 	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
-	s := &Service{settings: service.NewSettingService(&failingConfigRepository{}, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: &failingConfigRepository{}, wallet: wallet.New(nil)}
 	t.Cleanup(func() { requireReloadWorkerStopped(t, s) })
 	t.Cleanup(s.Close)
 

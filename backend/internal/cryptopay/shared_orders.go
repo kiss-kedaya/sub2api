@@ -23,7 +23,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 )
@@ -376,7 +375,8 @@ func (s *Service) SaveConfigAtomicSharedAdmission(
 		return SaveConfigIfUnchanged(ctx, store, normalized, expected)
 	}
 	if store != nil {
-		if _, isDBStore := store.(*ServiceSettingStore); !isDBStore {
+		dbStore, isDBStore := store.(DirectDBSettingStore)
+		if !isDBStore || !dbStore.UsesPrimarySettingsTable() {
 			return SaveConfigIfUnchanged(ctx, store, normalized, expected)
 		}
 	}
@@ -426,10 +426,10 @@ func (s *Service) SaveConfigAtomicSharedAdmission(
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit shared config admission tx: %w", err)
 	}
-	if notifier, ok := store.(interface{ NotifyCryptoSettingChanged(context.Context, string) }); ok && notifier != nil {
+	if notifier, ok := store.(NotifyingSettingStore); ok && notifier != nil {
 		notifier.NotifyCryptoSettingChanged(ctx, SettingKeyCryptoConfig)
-	} else if s.settings != nil {
-		s.settings.NotifyRawSettingChanged(ctx, SettingKeyCryptoConfig)
+	} else if notifier, ok := s.settings.(NotifyingSettingStore); ok && notifier != nil {
+		notifier.NotifyCryptoSettingChanged(ctx, SettingKeyCryptoConfig)
 	}
 	return nil
 }
@@ -1702,7 +1702,7 @@ func (s *Service) claimSharedManualConfirm(
 				!sharedDepositMatchesTransferIdentity(depTo, depToken, depAmount, transfer, order.tokenDecimals) {
 				return 0, false, ErrSharedConfirmTxAlreadyUsed
 			}
-			if paymentOrderStatus == payment.OrderStatusCompleted {
+			if paymentOrderStatus == BalanceOrderStatusCompleted {
 				return finalizeFulfilled()
 			}
 			if depBlockNum != transfer.BlockNumber || !strings.EqualFold(strings.TrimSpace(depBlockHash), strings.TrimSpace(transfer.BlockHash)) {
@@ -1797,6 +1797,9 @@ func (s *Service) claimSharedManualConfirm(
 func (s *Service) creditBoundSharedOrder(
 	ctx context.Context, order sharedOrderSettlementRow, transfer scanner.Transfer, depositTxID int64, requiredConf int,
 ) error {
+	if s == nil || s.creditor == nil {
+		return fmt.Errorf("credit shared order %d: deposit creditor unavailable", order.id)
+	}
 	expectedDec, err := decimal.NewFromString(strings.TrimSpace(order.expectedCredit))
 	if err != nil || expectedDec.Sign() <= 0 {
 		return fmt.Errorf("invalid frozen expected_credit on shared order %d", order.id)

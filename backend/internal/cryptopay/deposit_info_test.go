@@ -12,7 +12,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -182,7 +181,7 @@ func TestNativePriceReferenceUsesOneSnapshotDuringReload(t *testing.T) {
 	cfg := depositInfoConfig()
 	cfg.NativePriceURL = oldFeed.URL
 	repo.set(t, cfg)
-	s := &Service{settings: service.NewSettingService(repo, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: repo, wallet: wallet.New(nil)}
 	t.Cleanup(s.Close)
 	s.Reload(t.Context())
 	info := buildDepositInfo(cfg, depositInfoAssigned())
@@ -231,7 +230,7 @@ func TestNativePriceReferenceConcurrentReload(t *testing.T) {
 	cfg := depositInfoConfig()
 	cfg.NativePriceURL = feed.URL
 	repo.set(t, cfg)
-	s := &Service{settings: service.NewSettingService(repo, nil), wallet: wallet.New(nil)}
+	s := &Service{settings: repo, wallet: wallet.New(nil)}
 	t.Cleanup(s.Close)
 	s.Reload(t.Context())
 	var wg sync.WaitGroup

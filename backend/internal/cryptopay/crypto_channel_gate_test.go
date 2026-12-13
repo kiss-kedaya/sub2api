@@ -7,7 +7,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 func newChannelGateService(t *testing.T) (*Service, sqlmock.Sqlmock) {
@@ -24,12 +23,12 @@ func newChannelGateService(t *testing.T) (*Service, sqlmock.Sqlmock) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings := service.NewSettingService(readOnlyConfigRepository{raw: string(raw)}, nil)
+	settings := readOnlyConfigStore{raw: string(raw)}
 	return &Service{
 		db:        db,
 		settings:  settings,
 		wallet:    wallet.New(db, strings.Repeat("ab", 32)),
-		addresses: NewAddressService(db, settings),
+		addresses: NewAddressService(db),
 	}, mock
 }
 

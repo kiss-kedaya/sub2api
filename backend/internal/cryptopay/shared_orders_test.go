@@ -18,7 +18,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
-	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -802,7 +801,7 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		mock3.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock3.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
 			WillReturnRows(sqlmock.NewRows(depLockCols).
-				AddRow(int64(703), "credited", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8888), now, payment.OrderStatusCompleted))
+				AddRow(int64(703), "credited", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8888), now, BalanceOrderStatusCompleted))
 		mock3.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock3.ExpectCommit()
 		depID, alreadyCredited, err = (&Service{db: db3}).claimSharedManualConfirm(context.Background(), boundOrder, tr, 3, 1, "finish")
@@ -820,7 +819,7 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		mock4.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock4.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
 			WillReturnRows(sqlmock.NewRows(depLockCols).
-				AddRow(int64(704), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8889), nil, payment.OrderStatusCompleted))
+				AddRow(int64(704), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8889), nil, BalanceOrderStatusCompleted))
 		mock4.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock4.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock4.ExpectCommit()
@@ -839,7 +838,7 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		mock5.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock5.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
 			WillReturnRows(sqlmock.NewRows(depLockCols).
-				AddRow(int64(705), "credited", "", receiveAddr, tokenAddr, "99.99", uint64(120), blockHash, int64(8890), now, payment.OrderStatusCompleted))
+				AddRow(int64(705), "credited", "", receiveAddr, tokenAddr, "99.99", uint64(120), blockHash, int64(8890), now, BalanceOrderStatusCompleted))
 		mock5.ExpectRollback()
 		_, _, err = (&Service{db: db5}).claimSharedManualConfirm(context.Background(), boundOrder, tr, 3, 1, "stale-credit")
 		require.ErrorIs(t, err, ErrSharedConfirmTxAlreadyUsed)
@@ -883,7 +882,7 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		mock7.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock7.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
 			WillReturnRows(sqlmock.NewRows(depLockCols).
-				AddRow(int64(707), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8891), nil, payment.OrderStatusCompleted))
+				AddRow(int64(707), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8891), nil, BalanceOrderStatusCompleted))
 		mock7.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited', provisional = FALSE, confirmations = \$2,\s+block_number = \$3, block_hash = \$4`).
 			WithArgs(int64(707), 3, uint64(126), reorgBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock7.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -902,7 +901,7 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		mock8.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock8.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
 			WillReturnRows(sqlmock.NewRows(depLockCols).
-				AddRow(int64(708), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8892), nil, payment.OrderStatusPaid))
+				AddRow(int64(708), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8892), nil, BalanceOrderStatusPaid))
 		mock8.ExpectExec(`UPDATE deposit_transactions\s+SET block_number = \$2, block_hash = \$3, last_attempt_at = NOW\(\)\s+WHERE id = \$1 AND status = 'pending' AND order_id IS NOT NULL`).
 			WithArgs(int64(708), uint64(126), reorgBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock8.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -986,4 +985,13 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		require.ErrorIs(t, err, ErrConfigConflict)
 		require.NoError(t, mock3.ExpectationsWereMet())
 	})
+}
+
+func TestCreditBoundSharedOrderNilCreditorReturnsError(t *testing.T) {
+	s := &Service{}
+	err := s.creditBoundSharedOrder(t.Context(), sharedOrderSettlementRow{
+		id:             99,
+		expectedCredit: "50.000",
+	}, scanner.Transfer{}, 1, 3)
+	require.ErrorContains(t, err, "creditor unavailable")
 }
