@@ -639,11 +639,20 @@ type AccountSelectionResult struct {
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。
 	profitGate         *openAIProfitControlGate
 	profitGateResolved bool
+	releaseRouteProbe  func()
 }
 
 // ProfitGateActive 报告本次选号是否处于利润门之下。
 func (r *AccountSelectionResult) ProfitGateActive() bool {
 	return r != nil && r.profitGate != nil
+}
+
+// ReleaseRouteProbe releases any half-open route-group probe claimed for this
+// selection when the caller aborts before forwarding begins.
+func (r *AccountSelectionResult) ReleaseRouteProbe() {
+	if r != nil && r.releaseRouteProbe != nil {
+		r.releaseRouteProbe()
+	}
 }
 
 // ClaudeUsage 表示Claude API返回的usage信息
@@ -933,6 +942,7 @@ type GatewayService struct {
 	cfg                        *config.Config
 	schedulerSnapshot          *SchedulerSnapshotService
 	routeQuality               *GroupRouteQualityCache
+	routeHealth                *RouteGroupHealthTracker
 	billingService             *BillingService
 	rateLimitService           *RateLimitService
 	billingCacheService        *BillingCacheService

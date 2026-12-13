@@ -21,10 +21,28 @@ type stickyPrefetchKey struct {
 	key     string
 }
 
+type activeRouteSelection struct {
+	seq              uint64
+	apiKeyID         int64
+	model            string
+	session          string
+	sourceGroupID    int64
+	effectiveGroupID int64
+	failed           bool
+	outcomeRecorded  bool
+	probePending     bool
+	probeGen         uint64
+	probeTracker     *RouteGroupHealthTracker
+	stopProbeCleanup func() bool
+}
+
 type upstreamAttemptContextKey struct{}
 type upstreamAttempts struct {
 	mu           sync.Mutex
 	failed       map[int64]bool // value: eligible for one fallback after alternatives exhaust
+	failedGroups map[int64]int  // sourceGroupID -> upstream failure count in this request
+	routeSeq     uint64
+	activeRoute  activeRouteSelection
 	fallbackUsed bool
 	historical   map[int64][]int64
 	deadlines    map[int64]time.Time
@@ -39,11 +57,147 @@ func withUpstreamAttempts(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, upstreamAttemptContextKey{}, &upstreamAttempts{
-		failed:     make(map[int64]bool),
-		historical: make(map[int64][]int64),
-		deadlines:  make(map[int64]time.Time),
-		sticky:     make(map[stickyPrefetchKey]int64),
+		failed:       make(map[int64]bool),
+		failedGroups: make(map[int64]int),
+		historical:   make(map[int64][]int64),
+		deadlines:    make(map[int64]time.Time),
+		sticky:       make(map[stickyPrefetchKey]int64),
 	})
+}
+
+func recordActiveRouteSelection(ctx context.Context, apiKeyID int64, model, session string, sourceGroupID, effectiveGroupID int64, tracker *RouteGroupHealthTracker, probeGen uint64) func() {
+	normalizedModel := normalizeRouteModel(model)
+	if sourceGroupID <= 0 {
+		return nil
+	}
+	probed := probeGen > 0 && tracker != nil
+	var state *upstreamAttempts
+	if ctx != nil {
+		state, _ = ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+	}
+	if state == nil {
+		if !probed {
+			return nil
+		}
+		var once sync.Once
+		release := func() {
+			once.Do(func() {
+				tracker.ReleaseProbe(sourceGroupID, normalizedModel, probeGen)
+			})
+		}
+		if ctx != nil && ctx.Done() != nil {
+			context.AfterFunc(ctx, release)
+		}
+		return release
+	}
+
+	var prevTracker *RouteGroupHealthTracker
+	var prevGroupID int64
+	var prevModel string
+	var prevGen uint64
+	var prevStop func() bool
+
+	state.mu.Lock()
+	if state.activeRoute.probePending && state.activeRoute.probeTracker != nil && state.activeRoute.probeGen > 0 {
+		prevTracker = state.activeRoute.probeTracker
+		prevGroupID = state.activeRoute.sourceGroupID
+		prevModel = state.activeRoute.model
+		prevGen = state.activeRoute.probeGen
+	}
+	prevStop = state.activeRoute.stopProbeCleanup
+	state.routeSeq++
+	seq := state.routeSeq
+	state.activeRoute = activeRouteSelection{
+		seq:              seq,
+		apiKeyID:         apiKeyID,
+		model:            normalizedModel,
+		session:          session,
+		sourceGroupID:    sourceGroupID,
+		effectiveGroupID: effectiveGroupID,
+		probePending:     probed,
+		probeGen:         probeGen,
+		probeTracker:     tracker,
+	}
+	state.mu.Unlock()
+
+	if prevStop != nil {
+		prevStop()
+	}
+	if prevTracker != nil && prevGroupID > 0 && prevGen > 0 {
+		prevTracker.ReleaseProbe(prevGroupID, prevModel, prevGen)
+	}
+
+	if !probed {
+		return nil
+	}
+
+	release := func() {
+		releasePendingRouteProbe(state, seq)
+	}
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, release)
+		state.mu.Lock()
+		if state.activeRoute.seq == seq && state.activeRoute.probePending && !state.activeRoute.outcomeRecorded {
+			state.activeRoute.stopProbeCleanup = stop
+			state.mu.Unlock()
+		} else {
+			state.mu.Unlock()
+			stop()
+		}
+	}
+	return release
+}
+
+func releasePendingRouteProbe(state *upstreamAttempts, seq uint64) {
+	if state == nil {
+		return
+	}
+	var tracker *RouteGroupHealthTracker
+	var groupID int64
+	var model string
+	var gen uint64
+	var stopCleanup func() bool
+
+	state.mu.Lock()
+	if state.activeRoute.seq == seq && state.activeRoute.probePending && !state.activeRoute.outcomeRecorded {
+		state.activeRoute.probePending = false
+		tracker = state.activeRoute.probeTracker
+		groupID = state.activeRoute.sourceGroupID
+		model = state.activeRoute.model
+		gen = state.activeRoute.probeGen
+		stopCleanup = state.activeRoute.stopProbeCleanup
+		state.activeRoute.stopProbeCleanup = nil
+	}
+	state.mu.Unlock()
+
+	if stopCleanup != nil {
+		stopCleanup()
+	}
+	if tracker != nil && groupID > 0 && gen > 0 {
+		tracker.ReleaseProbe(groupID, model, gen)
+	}
+}
+
+func requestFailedRouteGroups(ctx context.Context) map[int64]int {
+	if ctx == nil {
+		return nil
+	}
+	state, _ := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+	if state == nil {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if len(state.failedGroups) == 0 {
+		return nil
+	}
+	out := make(map[int64]int, len(state.failedGroups))
+	for gid, count := range state.failedGroups {
+		if count > 0 {
+			out[gid] = count
+		}
+	}
+	return out
 }
 
 func lookupPrefetchedStickyAccount(ctx context.Context, groupID int64, key string) (int64, bool) {
@@ -243,10 +397,10 @@ func invalidateUpstreamAffinity(ctx context.Context, cache GatewayCache, groupID
 // circuitOpen 为 true（账号刚被错误率断路器停掉）时，该账号不再具备「选号层同账号再试一次」的资格：
 // 否则一个已经被摘掉的账号会在候选耗尽后被兜底逻辑重新选中（快照还没来得及更新的那几毫秒里）。
 func invalidateUpstreamAffinityWithCircuit(ctx context.Context, cache GatewayCache, groupID *int64, keys []string, account *Account, err error, circuitOpen bool) {
-	invalidateUpstreamAffinityWithPool(ctx, cache, nil, groupID, keys, account, err, circuitOpen)
+	invalidateUpstreamAffinityWithHealth(ctx, cache, nil, nil, groupID, keys, account, err, circuitOpen)
 }
 
-func invalidateUpstreamAffinityWithPool(ctx context.Context, cache GatewayCache, pool *gatewayAsyncWritePool, groupID *int64, keys []string, account *Account, err error, circuitOpen bool) {
+func invalidateUpstreamAffinityWithHealth(ctx context.Context, cache GatewayCache, pool *gatewayAsyncWritePool, routeHealth *RouteGroupHealthTracker, groupID *int64, keys []string, account *Account, err error, circuitOpen bool) {
 	if account == nil || err == nil || ctx == nil {
 		return
 	}
@@ -260,18 +414,61 @@ func invalidateUpstreamAffinityWithPool(ctx context.Context, cache GatewayCache,
 	if errors.As(err, &waitErr) && waitErr.IsUpstreamWaitLimit() {
 		return
 	}
+	var upstreamErr *UpstreamFailoverError
+	hasUpstreamErr := errors.As(err, &upstreamErr)
+	isLocalSkip := hasUpstreamErr && upstreamErr.LocalSkipWithoutUpstream
+	gid := derefGroupID(groupID)
+	var failedRoute activeRouteSelection
+	var stopCleanup func() bool
 	if state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts); ok {
-		var upstreamErr *UpstreamFailoverError
-		retry := errors.As(err, &upstreamErr) && upstreamErr.ShouldRetryNextAccount() &&
+		retry := hasUpstreamErr && upstreamErr.ShouldRetryNextAccount() &&
 			upstreamErr.RetryableOnSameAccount && account.GetPoolModeRetryCount() > 0 && !circuitOpen
 		state.mu.Lock()
 		state.failed[account.ID] = retry
 		if retry {
 			state.deadlines[account.ID] = upstreamErr.SameAccountRetryDeadline
 		}
+		if state.activeRoute.sourceGroupID > 0 &&
+			(gid == 0 || gid == state.activeRoute.effectiveGroupID || gid == state.activeRoute.sourceGroupID) {
+			failedRoute = state.activeRoute
+			state.activeRoute.failed = true
+			state.activeRoute.outcomeRecorded = true
+			state.activeRoute.probePending = false
+			stopCleanup = state.activeRoute.stopProbeCleanup
+			state.activeRoute.stopProbeCleanup = nil
+		} else if gid > 0 {
+			failedRoute.sourceGroupID = gid
+			state.activeRoute = activeRouteSelection{
+				sourceGroupID:    gid,
+				effectiveGroupID: gid,
+				failed:           true,
+				outcomeRecorded:  true,
+			}
+		}
+		if failedRoute.sourceGroupID > 0 {
+			if state.failedGroups == nil {
+				state.failedGroups = make(map[int64]int)
+			}
+			state.failedGroups[failedRoute.sourceGroupID]++
+		}
 		state.mu.Unlock()
+	} else if gid > 0 {
+		failedRoute.sourceGroupID = gid
 	}
-	gid := derefGroupID(groupID)
+	if stopCleanup != nil {
+		stopCleanup()
+	}
+	if routeHealth != nil && failedRoute.sourceGroupID > 0 {
+		if isLocalSkip {
+			// Local capability skips never called upstream: release any claimed
+			// half-open probe without penalizing the group's health state.
+			if failedRoute.probePending && failedRoute.probeGen > 0 {
+				routeHealth.ReleaseProbe(failedRoute.sourceGroupID, failedRoute.model, failedRoute.probeGen)
+			}
+		} else {
+			routeHealth.RecordFailure(failedRoute.sourceGroupID, failedRoute.model)
+		}
+	}
 	invalidatePrefetchedStickyKeys(ctx, gid, keys...)
 	if cache == nil {
 		return
@@ -280,6 +477,11 @@ func invalidateUpstreamAffinityWithPool(ctx context.Context, cache GatewayCache,
 	accountID := account.ID
 	keysCopy := append([]string(nil), keys...)
 	runCleanup := func(cleanup context.Context) {
+		if failedRoute.apiKeyID > 0 && failedRoute.session != "" && failedRoute.sourceGroupID > 0 {
+			if deleter, ok := cache.(RouteGroupBindingDeleter); ok {
+				_ = deleter.DeleteRouteGroup(cleanup, failedRoute.apiKeyID, failedRoute.model, failedRoute.session, failedRoute.sourceGroupID)
+			}
+		}
 		if batch, ok := cache.(gatewayFailedSessionsBatchCache); ok && len(keysCopy) > 1 {
 			_ = batch.InvalidateFailedSessionsBatch(cleanup, gid, uid, keysCopy, accountID)
 			return
@@ -315,7 +517,7 @@ func invalidateUpstreamAffinityWithPool(ctx context.Context, cache GatewayCache,
 
 func (s *GatewayService) InvalidateUpstreamAffinity(ctx context.Context, groupID *int64, session string, account *Account, err error) {
 	if s != nil {
-		invalidateUpstreamAffinityWithPool(ctx, s.cache, &s.asyncSessionWrites, groupID, []string{session}, account, err, account != nil && s.rateLimitService.AccountCircuitOpen(account.ID))
+		invalidateUpstreamAffinityWithHealth(ctx, s.cache, &s.asyncSessionWrites, s.routeGroupHealthTracker(), groupID, []string{session}, account, err, account != nil && s.rateLimitService.AccountCircuitOpen(account.ID))
 	}
 }
 
@@ -327,7 +529,7 @@ func (s *OpenAIGatewayService) InvalidateUpstreamAffinity(ctx context.Context, g
 	if legacy := s.openAILegacySessionCacheKey(ctx, session); legacy != "" {
 		keys = append(keys, legacy)
 	}
-	invalidateUpstreamAffinityWithPool(ctx, s.cache, &s.asyncSessionWrites, groupID, keys, account, err, account != nil && s.rateLimitService.AccountCircuitOpen(account.ID))
+	invalidateUpstreamAffinityWithHealth(ctx, s.cache, &s.asyncSessionWrites, s.routeGroupHealthTracker(), groupID, keys, account, err, account != nil && s.rateLimitService.AccountCircuitOpen(account.ID))
 }
 
 // selectWithUpstreamPreferences preserves all caller exclusions (profit veto,

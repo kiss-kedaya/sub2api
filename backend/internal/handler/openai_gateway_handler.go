@@ -286,6 +286,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	// parent resolution can re-enter PostgreSQL once the worker starts.
 	base = service.WithSchedulerSnapshotContext(parent, base)
 	base = service.WithUserPlatformQuotaContext(parent, base)
+	base = service.WithRouteHealthOutcomeContext(parent, base)
 	if snap := zerooutputdiag.SnapshotFrom(parent); snap != nil {
 		base = zerooutputdiag.WithSnapshot(base, snap)
 	} else if cap := zerooutputdiag.CaptureFrom(parent); cap != nil && !cap.IsDiscarded() {

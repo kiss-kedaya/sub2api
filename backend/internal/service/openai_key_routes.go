@@ -207,7 +207,8 @@ func (s *OpenAIGatewayService) selectAlongKeyRoutes(
 		selection, decision, err := selectOne(ctx, apiKey.GroupID, append([]string(nil), platformOverride...), requestedModel)
 		return selection, decision, apiKey, err
 	}
-	plan := planRouteGroups(ctx, s.routeGroupDeps(ctx, apiKey), apiKey, groupIDs, requestedModel, routeSessionHashFromContext(ctx))
+	sessionHash := routeSessionHashFromContext(ctx)
+	plan := planRouteGroups(ctx, s.routeGroupDeps(ctx, apiKey), apiKey, groupIDs, requestedModel, sessionHash)
 	routes := newAPIKeyRouteIterator(ctx, apiKey, plan.Order, requestedModel, s.hydrateAPIKeyGroup, nil, s.routeModelsCatalog, s.ResolveChannelMappingAndRestrict, openAIMessagesKeyRouteModel)
 	routes.subsiteService = s.subsiteService
 	var lastErr error
@@ -225,15 +226,22 @@ func (s *OpenAIGatewayService) selectAlongKeyRoutes(
 		}
 		selection, decision, err := selectOne(routeCtx, routed.GroupID, groupPlatform, candidate.model)
 		if err == nil {
+			plan.releaseUnusedProbes(candidate.sourceGroupID)
+			releaseProbe := recordActiveRouteSelection(ctx, apiKey.ID, requestedModel, sessionHash, candidate.sourceGroupID, derefGroupID(routed.GroupID), plan.health, plan.probeGenFor(candidate.sourceGroupID))
+			if selection != nil && releaseProbe != nil {
+				selection.releaseRouteProbe = releaseProbe
+			}
 			plan.remember(ctx, candidate.sourceGroupID)
 			return selection, decision, routed, nil
 		}
 		lastErr = err
 		lastDecision = decision
 		if !shouldContinueAlongKeyRoutes(err) {
+			plan.releaseUnusedProbes(0)
 			return nil, decision, apiKey, err
 		}
 	}
+	plan.releaseUnusedProbes(0)
 	if lastErr == nil {
 		lastErr = routes.err
 	}
