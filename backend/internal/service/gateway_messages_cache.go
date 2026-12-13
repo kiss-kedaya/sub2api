@@ -163,3 +163,222 @@ func mustJSONString(s string) string {
 	encoded, _ := json.Marshal(s)
 	return string(encoded)
 }
+
+const (
+	messageContentTextBlockPrefix = `[{"type":"text","text":`
+	messageContentTextBlockSuffix = `}]`
+)
+
+type messageContentSpan struct {
+	start int
+	end   int
+}
+
+// normalizeMessageContentBlocks converts non-empty JSON string values of
+// messages[*].content into single-element Anthropic text content block arrays
+// (`[{"type":"text","text":<raw-json-string>}]`) while leaving arrays, empty
+// strings `""`, non-string values, `system`, and all `cache_control` metadata
+// byte-for-byte untouched.
+//
+// Why: When clients slide Anthropic's 4-breakpoint `cache_control` window
+// across multi-turn conversations, serializers often degrade an older message
+// from `[{"type":"text","text":"...","cache_control":...}]` to `"..."` once
+// its breakpoint rolls off. Upstreams/relays that do not canonicalize bare
+// string content against single-block arrays break the prompt-cache prefix at
+// that turn (commonly turn 4+).
+//
+// Fast path: Closure-free single pass over the top-level object and `messages`
+// array; returns the exact original `body` slice with 0 allocations whenever
+// no message has a non-empty string `content`.
+//
+// Rewrite path: Splices validated raw JSON string literals directly into a
+// single exact-sized buffer, preserving escape sequences, field order, and
+// UTF-8 BOM (if present) verbatim. Returns `body` unchanged on malformed JSON.
+func normalizeMessageContentBlocks(body []byte) []byte {
+	if len(body) == 0 {
+		return body
+	}
+	start := 0
+	if len(body) >= 3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf {
+		start = 3
+	}
+	objStart := skipJSONWhitespace(body, start)
+	if objStart >= len(body) || body[objStart] != '{' {
+		return body
+	}
+	objEnd := len(body)
+	for objEnd > objStart && isJSONSpace(body[objEnd-1]) {
+		objEnd--
+	}
+	if objEnd-objStart < 2 || body[objEnd-1] != '}' {
+		return body
+	}
+
+	var edits []messageContentSpan
+	s := jsonView(body)
+
+	i := skipJSONWhitespace(body[:objEnd], objStart+1)
+	if i == objEnd-1 {
+		return body
+	}
+	for {
+		if i >= objEnd-1 || body[i] != '"' {
+			return body
+		}
+		keyStart := i
+		keyEnd, esc, ok := jsonSkipString(s, i)
+		if !ok || keyEnd >= objEnd {
+			return body
+		}
+		var key string
+		if esc {
+			var decOK bool
+			key, decOK = decodeEscapedJSONKey(s[keyStart:keyEnd])
+			if !decOK {
+				return body
+			}
+		} else {
+			key = s[keyStart+1 : keyEnd-1]
+		}
+		i = skipJSONWhitespace(body[:objEnd], keyEnd)
+		if i >= objEnd-1 || body[i] != ':' {
+			return body
+		}
+		i = skipJSONWhitespace(body[:objEnd], i+1)
+		if i >= objEnd-1 {
+			return body
+		}
+		valStart := i
+		valEnd, ok := jsonSkipValueStrict(body, valStart)
+		if !ok || valEnd >= objEnd {
+			return body
+		}
+
+		if key == "messages" && body[valStart] == '[' {
+			var arrOK bool
+			edits, arrOK = collectStringMessageContentSpans(body, s, valStart, valEnd, edits)
+			if !arrOK {
+				return body
+			}
+		}
+
+		i = skipJSONWhitespace(body[:objEnd], valEnd)
+		if i == objEnd-1 {
+			break
+		}
+		if i >= objEnd-1 || body[i] != ',' {
+			return body
+		}
+		i = skipJSONWhitespace(body[:objEnd], i+1)
+	}
+
+	if len(edits) == 0 {
+		return body
+	}
+
+	const extraPerEdit = len(messageContentTextBlockPrefix) + len(messageContentTextBlockSuffix)
+	out := make([]byte, 0, len(body)+len(edits)*extraPerEdit)
+	cursor := 0
+	for _, ed := range edits {
+		out = append(out, body[cursor:ed.start]...)
+		out = append(out, messageContentTextBlockPrefix...)
+		out = append(out, body[ed.start:ed.end]...)
+		out = append(out, messageContentTextBlockSuffix...)
+		cursor = ed.end
+	}
+	out = append(out, body[cursor:]...)
+	return out
+}
+
+func collectStringMessageContentSpans(body []byte, s string, arrStart, arrEnd int, edits []messageContentSpan) ([]messageContentSpan, bool) {
+	if arrEnd-arrStart < 2 || body[arrStart] != '[' || body[arrEnd-1] != ']' {
+		return edits, false
+	}
+	i := skipJSONWhitespace(body[:arrEnd], arrStart+1)
+	if i == arrEnd-1 {
+		return edits, true
+	}
+	for {
+		elemStart := i
+		elemEnd, ok := jsonSkipValueStrict(body, elemStart)
+		if !ok || elemEnd >= arrEnd {
+			return edits, false
+		}
+		if body[elemStart] == '{' {
+			var msgOK bool
+			edits, msgOK = collectStringContentSpanInMessage(body, s, elemStart, elemEnd, edits)
+			if !msgOK {
+				return edits, false
+			}
+		}
+		i = skipJSONWhitespace(body[:arrEnd], elemEnd)
+		if i == arrEnd-1 {
+			return edits, true
+		}
+		if i >= arrEnd-1 || body[i] != ',' {
+			return edits, false
+		}
+		i = skipJSONWhitespace(body[:arrEnd], i+1)
+		if i >= arrEnd-1 {
+			return edits, false
+		}
+	}
+}
+
+func collectStringContentSpanInMessage(body []byte, s string, objStart, objEnd int, edits []messageContentSpan) ([]messageContentSpan, bool) {
+	if objEnd-objStart < 2 || body[objStart] != '{' || body[objEnd-1] != '}' {
+		return edits, false
+	}
+	i := skipJSONWhitespace(body[:objEnd], objStart+1)
+	if i == objEnd-1 {
+		return edits, true
+	}
+	for {
+		if i >= objEnd-1 || body[i] != '"' {
+			return edits, false
+		}
+		keyStart := i
+		keyEnd, esc, ok := jsonSkipString(s, i)
+		if !ok || keyEnd >= objEnd {
+			return edits, false
+		}
+		var key string
+		if esc {
+			var decOK bool
+			key, decOK = decodeEscapedJSONKey(s[keyStart:keyEnd])
+			if !decOK {
+				return edits, false
+			}
+		} else {
+			key = s[keyStart+1 : keyEnd-1]
+		}
+		i = skipJSONWhitespace(body[:objEnd], keyEnd)
+		if i >= objEnd-1 || body[i] != ':' {
+			return edits, false
+		}
+		i = skipJSONWhitespace(body[:objEnd], i+1)
+		if i >= objEnd-1 {
+			return edits, false
+		}
+		valStart := i
+		valEnd, ok := jsonSkipValueStrict(body, valStart)
+		if !ok || valEnd >= objEnd {
+			return edits, false
+		}
+		// Wrap only non-empty JSON strings (raw length > 2, i.e. not `""`).
+		// Empty `""` is left untouched because Anthropic rejects empty
+		// `{"type":"text","text":""}` blocks and StripEmptyTextBlocks would
+		// collapse it to `[]`.
+		if key == "content" && valEnd-valStart > 2 && body[valStart] == '"' && body[valEnd-1] == '"' {
+			edits = append(edits, messageContentSpan{start: valStart, end: valEnd})
+		}
+		i = skipJSONWhitespace(body[:objEnd], valEnd)
+		if i == objEnd-1 {
+			return edits, true
+		}
+		if i >= objEnd-1 || body[i] != ',' {
+			return edits, false
+		}
+		i = skipJSONWhitespace(body[:objEnd], i+1)
+	}
+}
