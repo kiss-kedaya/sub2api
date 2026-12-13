@@ -255,14 +255,14 @@ func (r *accountRepository) ScopedAdminCodexCandidates(ctx context.Context, iden
 	for _, matcher := range scopedCodexIdentityMatchers(identity) {
 		wb := baseWB.clone()
 		parts := strings.Split(matcher.expr, "?")
-		var clause strings.Builder
+		clauseParts := make([]string, 0, len(parts)*2)
 		for i, part := range parts {
-			clause.WriteString(part)
+			clauseParts = append(clauseParts, part)
 			if i < len(matcher.args) {
-				clause.WriteString(wb.arg(matcher.args[i]))
+				clauseParts = append(clauseParts, wb.arg(matcher.args[i]))
 			}
 		}
-		wb.add("(" + clause.String() + ")")
+		wb.add("(" + strings.Join(clauseParts, "") + ")")
 
 		query := `SELECT id, jsonb_build_object('chatgpt_account_id', "accounts"."credentials"->'chatgpt_account_id', 'chatgpt_user_id', "accounts"."credentials"->'chatgpt_user_id', 'email', "accounts"."credentials"->'email', 'access_token', "accounts"."credentials"->'access_token', 'credentials_cipher', COALESCE("accounts"."credentials_cipher", '')) AS credentials FROM accounts` + wb.whereSQL() + ` ORDER BY id DESC LIMIT 1`
 		var (
