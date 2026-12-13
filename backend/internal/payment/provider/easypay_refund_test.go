@@ -181,6 +181,73 @@ func TestEasyPayRefundResponseErrors(t *testing.T) {
 	}
 }
 
+func TestEasyPayRefundResponseCodeCompatibility(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		body    string
+		wantOK  bool
+		wantErr string
+	}{
+		{name: "code 1 numeric ok", body: `{"code":1,"msg":"ok"}`, wantOK: true},
+		{name: "code 1 string empty msg", body: `{"code":"1","msg":""}`, wantOK: true},
+		{name: "code 1 chinese success", body: `{"code":1,"msg":"退款成功"}`, wantOK: true},
+		{name: "rainbow code 0 numeric refund success with yen", body: `{"code":0,"msg":"退款成功！退款金额¥101.50"}`, wantOK: true},
+		{name: "rainbow code 0 string refund success with fullwidth yen", body: `{"code":"0","msg":"退款成功！退款金额￥101.50"}`, wantOK: true},
+		{name: "rainbow code 0 plain success", body: `{"code":0,"msg":"退款成功"}`, wantOK: true},
+		{name: "rainbow code 0 english ok", body: `{"code":0,"msg":"Success!"}`, wantOK: true},
+		{name: "fork code 0 order not found fails closed", body: `{"code":0,"msg":"订单编号不存在！"}`, wantOK: false, wantErr: "订单编号不存在！"},
+		{name: "fork code 0 insufficient balance fails closed", body: `{"code":0,"msg":"商户余额不足"}`, wantOK: false, wantErr: "商户余额不足"},
+		{name: "fork code 0 refund failed fails closed", body: `{"code":0,"msg":"退款失败"}`, wantOK: false, wantErr: "退款失败"},
+		{name: "fork code 0 negated chinese success fails closed", body: `{"code":0,"msg":"退款未成功"}`, wantOK: false, wantErr: "退款未成功"},
+		{name: "fork code 0 negated chinese prefix fails closed", body: `{"code":0,"msg":"未退款成功"}`, wantOK: false, wantErr: "未退款成功"},
+		{name: "fork code 0 already refunded fails closed", body: `{"code":0,"msg":"该订单已全额退款！"}`, wantOK: false, wantErr: "该订单已全额退款！"},
+		{name: "fork code 0 empty msg fails closed", body: `{"code":0,"msg":""}`, wantOK: false, wantErr: `{"code":0,"msg":""}`},
+		{name: "fork code 0 ambiguous msg fails closed", body: `{"code":0,"msg":"处理中"}`, wantOK: false, wantErr: "处理中"},
+		{name: "code 1 explicit failure fails closed", body: `{"code":1,"msg":"退款失败"}`, wantOK: false, wantErr: "退款失败"},
+		{name: "code -1 with success text still fails closed", body: `{"code":-1,"msg":"退款成功"}`, wantOK: false, wantErr: "退款成功"},
+		{name: "code -1 already refunded fails closed", body: `{"code":-1,"msg":"该订单已全额退款！"}`, wantOK: false, wantErr: "该订单已全额退款！"},
+		{name: "missing code fails closed", body: `{"msg":"退款成功！退款金额¥101.50"}`, wantOK: false, wantErr: "退款成功！退款金额¥101.50"},
+		{name: "fractional code 1.5 fails closed", body: `{"code":1.5,"msg":"ok"}`, wantOK: false, wantErr: "ok"},
+		{name: "fractional code 0.5 fails closed", body: `{"code":0.5,"msg":"退款成功"}`, wantOK: false, wantErr: "退款成功"},
+		{name: "leading zero string code fails closed", body: `{"code":"00","msg":"退款成功"}`, wantOK: false, wantErr: "退款成功"},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			provider := newTestEasyPay(t, server.URL)
+			resp, err := provider.Refund(context.Background(), payment.RefundRequest{
+				OrderID: "ord_20261213test",
+				Amount:  "101.50",
+			})
+			if tt.wantOK {
+				if err != nil {
+					t.Fatalf("Refund(%s) returned error: %v", tt.body, err)
+				}
+				if resp == nil || resp.Status != payment.ProviderStatusSuccess {
+					t.Fatalf("Refund(%s) = %+v, want success", tt.body, resp)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Refund(%s) unexpectedly succeeded: %+v", tt.body, resp)
+			}
+			if tt.wantErr != "" && !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Refund(%s) error = %q, want substring %q", tt.body, err.Error(), tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestSummarizeEasyPayResponsePreservesUTF8(t *testing.T) {
 	t.Parallel()
 

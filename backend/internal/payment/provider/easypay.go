@@ -26,15 +26,16 @@ import (
 
 // EasyPay constants.
 const (
-	easypayCodeSuccess     = 1
-	easypayStatusPaid      = 1
-	easypayHTTPTimeout     = 10 * time.Second
-	maxEasypayResponseSize = 1 << 20 // 1MB
-	maxEasypayErrorSummary = 512
-	tradeStatusSuccess     = "TRADE_SUCCESS"
-	signTypeMD5            = "MD5"
-	paymentModePopup       = "popup"
-	deviceMobile           = "mobile"
+	easypayCodeSuccess      = 1
+	easypayRefundCodeZeroOK = 0
+	easypayStatusPaid       = 1
+	easypayHTTPTimeout      = 10 * time.Second
+	maxEasypayResponseSize  = 1 << 20 // 1MB
+	maxEasypayErrorSummary  = 512
+	tradeStatusSuccess      = "TRADE_SUCCESS"
+	signTypeMD5             = "MD5"
+	paymentModePopup        = "popup"
+	deviceMobile            = "mobile"
 )
 
 // allowPrivatePaymentOutboundForTest allows unit tests in other packages
@@ -763,7 +764,7 @@ func parseEasyPayRefundResponse(status int, body []byte) error {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return fmt.Errorf("easypay refund non-JSON response (HTTP %d): %s", status, summary)
 	}
-	if !easyPayResponseCodeIsSuccess(resp.Code) {
+	if !easyPayRefundResponseIsSuccess(resp.Code, resp.Msg) {
 		msg := strings.TrimSpace(resp.Msg)
 		if msg == "" {
 			msg = summary
@@ -773,16 +774,99 @@ func parseEasyPayRefundResponse(status int, body []byte) error {
 	return nil
 }
 
-func easyPayResponseCodeIsSuccess(code any) bool {
-	switch v := code.(type) {
-	case float64:
-		return int(v) == easypayCodeSuccess
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		return err == nil && n == easypayCodeSuccess
+// easyPayRefundResponseIsSuccess determines whether an EasyPay api.php?act=refund
+// JSON payload represents a confirmed gateway refund.
+//
+// EasyPay gateways use two incompatible status-code conventions for act=refund:
+//   - Classic Rainbow EasyPay (彩虹易支付) returns {"code": 0, "msg": "退款成功！退款金额¥..."}
+//     for success and code=-1 for errors.
+//   - Several EasyPay forks return {"code": 1, "msg": "ok"} for success and
+//     {"code": 0, "msg": "订单编号不存在！"} for errors.
+//
+// To avoid both catastrophic failure modes (rolling back user balance after the
+// gateway already refunded money, or treating a code=0 error as refunded),
+// code=1 succeeds unless msg explicitly indicates failure, while code=0
+// succeeds only when msg unambiguously confirms refund success and contains no
+// failure/negation markers. Any other or missing code fails closed.
+func easyPayRefundResponseIsSuccess(code any, msg string) bool {
+	n, ok := parseEasyPayResponseCode(code)
+	if !ok {
+		return false
+	}
+	if easyPayRefundMsgIndicatesFailure(msg) {
+		return false
+	}
+	switch n {
+	case easypayCodeSuccess:
+		return true
+	case easypayRefundCodeZeroOK:
+		return easyPayRefundMsgIndicatesSuccess(msg)
 	default:
 		return false
 	}
+}
+
+func parseEasyPayResponseCode(code any) (int, bool) {
+	switch v := code.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < math.MinInt32 || v > math.MaxInt32 {
+			return 0, false
+		}
+		return int(v), true
+	case string:
+		n, err := parseEasyPayIntString(v)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func easyPayRefundMsgIndicatesSuccess(msg string) bool {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return false
+	}
+	if strings.Contains(trimmed, "退款成功") {
+		return true
+	}
+	normalized := strings.ToLower(strings.TrimRight(trimmed, " \t\r\n!！.。"))
+	switch normalized {
+	case "ok", "success", "succeeded", "refund success", "refund succeeded", "refunded", "refunded successfully", "成功":
+		return true
+	default:
+		return false
+	}
+}
+
+func easyPayRefundMsgIndicatesFailure(msg string) bool {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return false
+	}
+	for _, token := range []string{
+		"失败", "未成功", "不成功", "未能", "无法", "未退款", "无退款", "错误", "异常",
+		"不存在", "已全额退款", "已退款", "已经退款", "重复退款",
+		"不足", "拒绝", "无效", "超时", "未开启", "未支付", "不支持", "超限", "超出",
+	} {
+		if strings.Contains(trimmed, token) {
+			return true
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	for _, token := range []string{
+		"fail", "error", "err:", "invalid", "denied", "reject",
+		"not found", "not exist", "already", "insufficient", "timeout",
+		"unsupported", "unpaid", "unsuccessful", "not success", "not refund",
+		"cannot", "unable",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func summarizeEasyPayResponse(body []byte) string {
