@@ -625,33 +625,18 @@ func (r *memTeamRepo) CreateInvitationAtomic(_ context.Context, input TeamCreate
 	if !ok || (actor.Role != TeamRoleOwner && actor.Role != TeamRoleAdmin) {
 		return nil, ErrTeamForbidden
 	}
-	var resolvedUID *int64
+	inviteeEmail := strings.TrimSpace(input.InviteeEmail)
 	if input.InviteType == TeamInviteTypeDirect {
-		if input.InviteeUserID != nil {
-			u, ok := r.users[*input.InviteeUserID]
-			if !ok {
-				return nil, ErrUserNotFound
-			}
-			if !sameSubsitePtr(t.SubsiteID, u.SubsiteID) {
-				return nil, ErrTeamSubsiteMismatch
-			}
-			resolvedUID = input.InviteeUserID
-		} else if input.InviteeEmail != "" {
-			for _, u := range r.users {
-				if strings.EqualFold(u.Email, input.InviteeEmail) {
-					if !sameSubsitePtr(t.SubsiteID, u.SubsiteID) {
-						return nil, ErrTeamSubsiteMismatch
-					}
-					id := u.ID
-					resolvedUID = &id
-				}
-			}
+		if inviteeEmail == "" {
+			return nil, ErrTeamInvalidInput
 		}
-		if resolvedUID != nil {
-			if _, exists := r.members[input.TeamID][*resolvedUID]; exists {
+		for memberUID := range r.members[input.TeamID] {
+			if u, ok := r.users[memberUID]; ok && strings.EqualFold(u.Email, inviteeEmail) {
 				return nil, ErrTeamAlreadyMember
 			}
 		}
+	} else {
+		inviteeEmail = ""
 	}
 	id := r.nextInviteID
 	r.nextInviteID++
@@ -660,8 +645,7 @@ func (r *memTeamRepo) CreateInvitationAtomic(_ context.Context, input TeamCreate
 		TeamID:        input.TeamID,
 		TeamName:      t.Name,
 		InviterUserID: input.InviterUserID,
-		InviteeUserID: resolvedUID,
-		InviteeEmail:  input.InviteeEmail,
+		InviteeEmail:  inviteeEmail,
 		InviteType:    input.InviteType,
 		Role:          input.Role,
 		TokenPrefix:   input.TokenPrefix,

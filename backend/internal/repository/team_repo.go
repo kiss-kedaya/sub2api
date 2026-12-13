@@ -2051,64 +2051,31 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 		return nil, service.ErrTeamPendingInvitationsLimit
 	}
 
-	var resolvedInviteeID sql.NullInt64
 	inviteeEmail := strings.TrimSpace(input.InviteeEmail)
 	if input.InviteType == service.TeamInviteTypeDirect {
-		if input.InviteeUserID != nil && *input.InviteeUserID > 0 {
-			var uStatus string
-			var uSubsite sql.NullInt64
-			if err := tx.QueryRowContext(ctx,
-				`SELECT status, subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL`,
-				*input.InviteeUserID,
-			).Scan(&uStatus, &uSubsite); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return nil, service.ErrTeamInviteeUnavailable
-				}
-				return nil, fmt.Errorf("load invitee user: %w", err)
-			}
-			var uSubsitePtr *int64
-			if uSubsite.Valid {
-				v := uSubsite.Int64
-				uSubsitePtr = &v
-			}
-			// Return a uniform error for inactive or cross-subsite users so callers
-			// cannot enumerate user status or tenant membership via UID probing.
-			if uStatus != service.StatusActive || !int64PtrEqual(team.SubsiteID, uSubsitePtr) {
-				return nil, service.ErrTeamInviteeUnavailable
-			}
-			resolvedInviteeID = sql.NullInt64{Int64: *input.InviteeUserID, Valid: true}
-			// Never copy or echo another user's email from users table into invitation DTOs.
-			inviteeEmail = ""
-
-			var existingID int64
-			if err := tx.QueryRowContext(ctx,
-				`SELECT id FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL`,
-				input.TeamID, resolvedInviteeID.Int64,
-			).Scan(&existingID); err == nil {
-				return nil, service.ErrTeamAlreadyMember
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return nil, fmt.Errorf("check existing team member: %w", err)
-			}
-		} else if inviteeEmail != "" {
-			// Only check whether this email already belongs to a member of THIS team;
-			// do not resolve arbitrary global users or leak cross-site existence/UIDs.
-			var existingID int64
-			if err := tx.QueryRowContext(ctx,
-				`SELECT tm.id
-				   FROM team_members tm
-				   INNER JOIN users u ON u.id = tm.user_id
-				  WHERE tm.team_id = $1
-				    AND tm.deleted_at IS NULL
-				    AND u.deleted_at IS NULL
-				    AND LOWER(u.email) = LOWER($2)
-				  LIMIT 1`,
-				input.TeamID, inviteeEmail,
-			).Scan(&existingID); err == nil {
-				return nil, service.ErrTeamAlreadyMember
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return nil, fmt.Errorf("check existing team member by email: %w", err)
-			}
+		if inviteeEmail == "" {
+			return nil, service.ErrTeamInvalidInput
 		}
+		// Only check whether this email already belongs to a member of THIS team;
+		// do not resolve arbitrary global users or leak cross-site existence/UIDs.
+		var existingID int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT tm.id
+			   FROM team_members tm
+			   INNER JOIN users u ON u.id = tm.user_id
+			  WHERE tm.team_id = $1
+			    AND tm.deleted_at IS NULL
+			    AND u.deleted_at IS NULL
+			    AND LOWER(u.email) = LOWER($2)
+			  LIMIT 1`,
+			input.TeamID, inviteeEmail,
+		).Scan(&existingID); err == nil {
+			return nil, service.ErrTeamAlreadyMember
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("check existing team member by email: %w", err)
+		}
+	} else {
+		inviteeEmail = ""
 	}
 
 	var inv service.TeamInvitation
@@ -2120,7 +2087,7 @@ func (r *teamRepository) CreateInvitationAtomic(ctx context.Context, input servi
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11)
 		RETURNING id, team_id, inviter_user_id, invitee_user_id, invitee_email,
 		          invite_type, role, token_prefix, max_uses, used_count, status, expires_at, created_at, updated_at`,
-		input.TeamID, input.InviterUserID, resolvedInviteeID, inviteeEmail,
+		input.TeamID, input.InviterUserID, sql.NullInt64{}, inviteeEmail,
 		input.InviteType, input.Role, input.TokenHash, input.TokenPrefix,
 		input.MaxUses, service.TeamInviteStatusPending, input.ExpiresAt,
 	).Scan(

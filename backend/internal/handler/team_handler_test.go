@@ -254,15 +254,16 @@ func (r *stubHandlerTeamRepo) CreateInvitationAtomic(_ context.Context, input se
 	id := r.nextInvID
 	r.nextInvID++
 	inv := service.TeamInvitation{
-		ID:          id,
-		TeamID:      input.TeamID,
-		TeamName:    r.teams[input.TeamID].Name,
-		InviteType:  input.InviteType,
-		Role:        input.Role,
-		TokenPrefix: input.TokenPrefix,
-		MaxUses:     input.MaxUses,
-		Status:      service.TeamInviteStatusPending,
-		ExpiresAt:   input.ExpiresAt,
+		ID:           id,
+		TeamID:       input.TeamID,
+		TeamName:     r.teams[input.TeamID].Name,
+		InviteeEmail: input.InviteeEmail,
+		InviteType:   input.InviteType,
+		Role:         input.Role,
+		TokenPrefix:  input.TokenPrefix,
+		MaxUses:      input.MaxUses,
+		Status:       service.TeamInviteStatusPending,
+		ExpiresAt:    input.ExpiresAt,
 	}
 	r.invitations[id] = &service.TeamInvitationRecord{TeamInvitation: inv, TokenHash: input.TokenHash}
 	return &inv, nil
@@ -534,6 +535,121 @@ func TestTeamHandler_RequireSensitiveVerification_BlocksPasswordOnlyWhen2FABound
 	r.ServeHTTP(wBypass, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/wallet/deposit", bytes.NewBufferString(`{"amount":20,"verification":{"method":"password","password":"team-pass-123"}}`)))
 	require.Equal(t, http.StatusForbidden, wBypass.Code)
 	require.Contains(t, wBypass.Body.String(), "STEP_UP_REQUIRED")
+}
+
+func TestTeamHandler_CreateInvitation_RejectsRawInviteeUserIDAndAllowsEmailOrLink(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newStubHandlerTeamRepo()
+	repo.users[11] = &service.TeamUserRecord{ID: 11, Email: "owner@example.com", Username: "owner", Status: service.StatusActive}
+	repo.users[1] = &service.TeamUserRecord{ID: 1, Email: "admin@example.com", Username: "admin", Status: service.StatusActive}
+
+	svc := service.NewTeamService(repo, nil, nil, nil)
+	h := NewTeamHandler(svc)
+	r := setupTeamHandlerTestRouter(h, 11, service.AuditAuthMethodJWT)
+
+	wCreate := httptest.NewRecorder()
+	r.ServeHTTP(wCreate, httptest.NewRequest(http.MethodPost, "/api/v1/teams", bytes.NewBufferString(`{"name":"Anti-Enum Team"}`)))
+	require.Equal(t, http.StatusOK, wCreate.Code)
+
+	rejectedPayloads := []struct {
+		name           string
+		body           string
+		wantMsgContain string
+	}{
+		{
+			name:           "uid_only_must_not_fallback_to_link",
+			body:           `{"invitee_user_id":1}`,
+			wantMsgContain: "invitee_user_id is not supported",
+		},
+		{
+			name:           "direct_with_uid",
+			body:           `{"invite_type":"direct","invitee_user_id":1,"role":"member"}`,
+			wantMsgContain: "invitee_user_id is not supported",
+		},
+		{
+			name:           "direct_with_uid_and_email",
+			body:           `{"invite_type":"direct","invitee_user_id":1,"invitee_email":"peer@example.com"}`,
+			wantMsgContain: "invitee_user_id is not supported",
+		},
+		{
+			name:           "link_with_uid",
+			body:           `{"invite_type":"link","invitee_user_id":1}`,
+			wantMsgContain: "invitee_user_id is not supported",
+		},
+		{
+			name:           "null_uid",
+			body:           `{"invitee_user_id":null,"invitee_email":"peer@example.com"}`,
+			wantMsgContain: "invitee_user_id is not supported",
+		},
+		{
+			name:           "uppercase_uid_field",
+			body:           `{"INVITEE_USER_ID":1}`,
+			wantMsgContain: "invitee_user_id is not supported",
+		},
+		{
+			name:           "direct_missing_email",
+			body:           `{"invite_type":"direct","role":"member"}`,
+			wantMsgContain: "TEAM_INVALID_INPUT",
+		},
+		{
+			name:           "unknown_field_rejected",
+			body:           `{"invite_type":"link","unexpected_field":true}`,
+			wantMsgContain: "Invalid request parameters",
+		},
+		{
+			name:           "trailing_json_rejected",
+			body:           `{"invite_type":"link"}{"extra":1}`,
+			wantMsgContain: "Invalid request parameters",
+		},
+	}
+
+	for _, tc := range rejectedPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeCount := len(repo.invitations)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/invitations", bytes.NewBufferString(tc.body)))
+			require.Equal(t, http.StatusBadRequest, w.Code, "body=%s resp=%s", tc.body, w.Body.String())
+			require.Contains(t, w.Body.String(), tc.wantMsgContain)
+			require.Equal(t, beforeCount, len(repo.invitations), "rejected request must not create invitation")
+		})
+	}
+
+	// Valid direct email invitation succeeds with nil invitee_user_id
+	wDirect := httptest.NewRecorder()
+	r.ServeHTTP(wDirect, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/invitations", bytes.NewBufferString(`{"invite_type":"direct","invitee_email":"peer@example.com","role":"member"}`)))
+	require.Equal(t, http.StatusOK, wDirect.Code, wDirect.Body.String())
+	var directResp struct {
+		Data service.TeamInvitationCreated `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wDirect.Body.Bytes(), &directResp))
+	require.NotNil(t, directResp.Data.Invitation)
+	require.Equal(t, service.TeamInviteTypeDirect, directResp.Data.Invitation.InviteType)
+	require.Equal(t, "peer@example.com", directResp.Data.Invitation.InviteeEmail)
+	require.Nil(t, directResp.Data.Invitation.InviteeUserID)
+
+	// Omitted invite_type with invitee_email infers direct invitation
+	wInferred := httptest.NewRecorder()
+	r.ServeHTTP(wInferred, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/invitations", bytes.NewBufferString(`{"invitee_email":"peer2@example.com"}`)))
+	require.Equal(t, http.StatusOK, wInferred.Code, wInferred.Body.String())
+	var inferredResp struct {
+		Data service.TeamInvitationCreated `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wInferred.Body.Bytes(), &inferredResp))
+	require.Equal(t, service.TeamInviteTypeDirect, inferredResp.Data.Invitation.InviteType)
+	require.Equal(t, "peer2@example.com", inferredResp.Data.Invitation.InviteeEmail)
+	require.Nil(t, inferredResp.Data.Invitation.InviteeUserID)
+
+	// Valid link invitation still succeeds
+	wLink := httptest.NewRecorder()
+	r.ServeHTTP(wLink, httptest.NewRequest(http.MethodPost, "/api/v1/teams/1/invitations", bytes.NewBufferString(`{"invite_type":"link","role":"admin","max_uses":5,"expires_in_hours":24}`)))
+	require.Equal(t, http.StatusOK, wLink.Code, wLink.Body.String())
+	var linkResp struct {
+		Data service.TeamInvitationCreated `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wLink.Body.Bytes(), &linkResp))
+	require.Equal(t, service.TeamInviteTypeLink, linkResp.Data.Invitation.InviteType)
+	require.Empty(t, linkResp.Data.Invitation.InviteeEmail)
+	require.Nil(t, linkResp.Data.Invitation.InviteeUserID)
 }
 
 var _ = sql.ErrNoRows

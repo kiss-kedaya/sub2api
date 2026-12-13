@@ -319,7 +319,6 @@ type TeamCreateInvitationInput struct {
 	InviterUserID int64
 	InviteType    string
 	InviteeEmail  string
-	InviteeUserID *int64
 	Role          string
 	TokenHash     string
 	TokenPrefix   string
