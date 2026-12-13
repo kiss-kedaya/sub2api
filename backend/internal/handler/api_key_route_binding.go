@@ -256,7 +256,10 @@ func bindSelectedKeyRoute(c *gin.Context, gateway keyRouteBillingProvider, billi
 }
 
 func releaseRejectedKeyRouteSelection(selection *service.AccountSelectionResult) {
-	if selection != nil && selection.ReleaseFunc != nil {
-		selection.ReleaseFunc()
+	if selection != nil {
+		selection.ReleaseRouteProbe()
+		if selection.ReleaseFunc != nil {
+			selection.ReleaseFunc()
+		}
 	}
 }

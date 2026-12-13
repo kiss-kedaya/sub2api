@@ -730,6 +730,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		finishSelection := requesttiming.Observe(c.Request.Context(), "gemini_account_selection")
 		if boundCache != nil {
 			selection, err = h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), apiKey.GroupID, "", modelName, cacheExcluded, "", int64(0))
+			if err == nil && apiKey.GroupID != nil {
+				service.RecordDirectRouteSelection(c.Request.Context(), apiKey.ID, reqModel, sessionKey, *apiKey.GroupID)
+			}
 		} else {
 			selection, routedKey, err = h.gatewayService.SelectAccountAlongKeyRoutes(c.Request.Context(), apiKey, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0), service.PlatformGemini) // Gemini 不使用会话限制
 		}
@@ -825,6 +828,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
+				selection.ReleaseRouteProbe()
 				if fs.LastFailoverErr != nil {
 					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
 					return
@@ -838,6 +842,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			if err != nil {
 				reqLog.Warn("gemini.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			} else if !canWait {
+				selection.ReleaseRouteProbe()
 				if fs.LastFailoverErr != nil {
 					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
 					return
@@ -869,6 +874,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			)
 			finishAccountSlot()
 			if err != nil {
+				selection.ReleaseRouteProbe()
 				reqLog.Warn("gemini.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 				if !failoverClientGone(c) && !service.IsGinClientContextErrorMatch(c, err) && fs.LastFailoverErr != nil {
 					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
@@ -886,6 +892,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
+			selection.ReleaseRouteProbe()
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -905,6 +912,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		account = latest
 		selection.Account = latest
 		if boundCache != nil && (account.ID != boundCache.AccountID || !service.IsGeminiExplicitCacheAccount(account) || account.GetMappedModel(modelName) != boundCache.UpstreamModelID()) {
+			selection.ReleaseRouteProbe()
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -947,6 +955,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			accountReleaseFunc()
 		}
 		if result != nil {
+			if err == nil {
+				h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, reqModel, result)
+			}
 			// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 			result.DetachRequestStrings()
 			if result.Usage.OutputTokens > 0 {
@@ -966,7 +977,13 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				APIKeyService: h.apiKeyService, SessionID: service.ExtractClientSessionID(c),
 				ChannelUsageFields: clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel).Detached(),
 			}
-			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+			usageParentCtx := c.Request.Context()
+			if err != nil {
+				// Partial-usage billing runs before InvalidateUpstreamAffinity below:
+				// keep route health untouched here so invalidation records the failure.
+				usageParentCtx = service.WithRouteHealthOutcomeSkipped(usageParentCtx)
+			}
+			h.submitUsageRecordTask(usageParentCtx, func(ctx context.Context) {
 				if recordErr := h.gatewayService.RecordUsage(ctx, usageInput); recordErr != nil {
 					logger.L().With(
 						zap.String("component", "handler.gemini_v1beta.models"),

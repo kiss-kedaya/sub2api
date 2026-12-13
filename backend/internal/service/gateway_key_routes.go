@@ -102,6 +102,9 @@ func (s *GatewayService) selectAccountAlongKeyRoutesOnce(ctx context.Context, ap
 	groupIDs := apiKey.CandidateGroupIDs()
 	if len(groupIDs) == 0 {
 		result, err := s.SelectAccountWithLoadAwareness(ctx, apiKey.GroupID, sessionHash, requestedModel, excludedIDs, metadataUserID, sub2apiUserID)
+		if err == nil && apiKey.GroupID != nil {
+			RecordDirectRouteSelection(ctx, apiKey.ID, requestedModel, sessionHash, *apiKey.GroupID)
+		}
 		return result, apiKey, err
 	}
 	plan := planRouteGroups(ctx, s.routeGroupDeps(ctx, apiKey), apiKey, groupIDs, requestedModel, sessionHash)
@@ -123,14 +126,21 @@ func (s *GatewayService) selectAccountAlongKeyRoutesOnce(ctx context.Context, ap
 		}
 		result, err := s.SelectAccountWithLoadAwareness(routeCtx, routed.GroupID, sessionHash, candidate.model, excludedIDs, metadataUserID, sub2apiUserID)
 		if err == nil {
+			plan.releaseUnusedProbes(candidate.sourceGroupID)
+			releaseProbe := recordActiveRouteSelection(ctx, apiKey.ID, requestedModel, sessionHash, candidate.sourceGroupID, derefGroupID(routed.GroupID), plan.health, plan.probeGenFor(candidate.sourceGroupID))
+			if result != nil && releaseProbe != nil {
+				result.releaseRouteProbe = releaseProbe
+			}
 			plan.remember(ctx, candidate.sourceGroupID)
 			return result, routed, nil
 		}
 		lastErr = err
 		if !shouldContinueAlongKeyRoutes(err) {
+			plan.releaseUnusedProbes(0)
 			return nil, apiKey, err
 		}
 	}
+	plan.releaseUnusedProbes(0)
 	if lastErr == nil {
 		lastErr = routes.err
 	}

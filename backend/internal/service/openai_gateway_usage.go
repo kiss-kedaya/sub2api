@@ -257,6 +257,13 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if s.rateLimitService != nil && input.Account != nil && input.Account.Platform == PlatformOpenAI {
 		s.rateLimitService.ResetOpenAI403CounterAsync(ctx, input.Account.ID)
 	}
+	routeOutcome := RouteHealthOutcomeSuccess
+	if input.CyberBlocked || result.NonBillableUpstreamError || (result.ClientDisconnect && result.Usage.OutputTokens == 0) {
+		routeOutcome = RouteHealthOutcomeNeutral
+	} else if result.IncompleteStream && !result.ClientDisconnect {
+		routeOutcome = RouteHealthOutcomeFailure
+	}
+	settleRouteGroupOutcome(ctx, s.routeGroupHealthTracker(), input.APIKey, input.OriginalModel, result.Model, routeOutcome)
 
 	apiKey := input.APIKey
 	user := input.User

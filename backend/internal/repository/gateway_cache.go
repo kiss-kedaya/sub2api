@@ -571,6 +571,16 @@ func buildRouteGroupKey(apiKeyID int64, model, sessionHash string) string {
 }
 
 var _ service.RouteGroupBindingCache = (*gatewayCache)(nil)
+var _ service.RouteGroupBindingDeleter = (*gatewayCache)(nil)
+
+var compareAndDeleteRouteGroupScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[1])
+if current == false or current ~= ARGV[1] then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+`)
 
 // GetRouteGroup returns the group a session is bound to, or ErrStickySessionNotFound.
 func (c *gatewayCache) GetRouteGroup(ctx context.Context, apiKeyID int64, model, sessionHash string) (int64, error) {
@@ -587,6 +597,15 @@ func (c *gatewayCache) GetRouteGroup(ctx context.Context, apiKeyID int64, model,
 // SetRouteGroup binds (or re-binds) a session to a group and restarts its lifetime.
 func (c *gatewayCache) SetRouteGroup(ctx context.Context, apiKeyID int64, model, sessionHash string, groupID int64, ttl time.Duration) error {
 	return c.rdb.Set(ctx, buildRouteGroupKey(apiKeyID, model, sessionHash), groupID, ttl).Err()
+}
+
+// DeleteRouteGroup atomically removes a session's group binding only if it still
+// points to expectedGroupID, preventing a late cleanup from erasing a newer binding.
+func (c *gatewayCache) DeleteRouteGroup(ctx context.Context, apiKeyID int64, model, sessionHash string, expectedGroupID int64) error {
+	if c == nil || c.rdb == nil || apiKeyID <= 0 || sessionHash == "" || expectedGroupID <= 0 {
+		return nil
+	}
+	return compareAndDeleteRouteGroupScript.Run(ctx, c.rdb, []string{buildRouteGroupKey(apiKeyID, model, sessionHash)}, strconv.FormatInt(expectedGroupID, 10)).Err()
 }
 
 var claimOpenAIResponsesSessionWindowScript = redis.NewScript(`

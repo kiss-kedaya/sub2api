@@ -66,6 +66,16 @@ func (f *fakeRouteBindings) SetRouteGroup(_ context.Context, apiKeyID int64, mod
 	return nil
 }
 
+func (f *fakeRouteBindings) DeleteRouteGroup(_ context.Context, apiKeyID int64, model, sessionHash string, expectedGroupID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := routeBindingTestKey(apiKeyID, model, sessionHash)
+	if f.data != nil && f.data[key] == expectedGroupID {
+		delete(f.data, key)
+	}
+	return nil
+}
+
 func (f *fakeRouteBindings) bind(apiKeyID int64, model, session string, groupID int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -188,11 +198,18 @@ func TestRouteCostTerms(t *testing.T) {
 		require.InDelta(t, 0.4, terms[3], 1e-9)
 	})
 
-	t.Run("a free group scores 1 and does not drag the others to zero", func(t *testing.T) {
+	t.Run("a free group scores 1 and discounts paid groups so free strictly leads", func(t *testing.T) {
 		groups := map[int64]*Group{1: std(1, 0), 2: std(2, 1.0), 3: std(3, 2.0)}
 		terms := routeCostTerms(ids, groups, map[int64]float64{1: 0, 2: 1.0, 3: 2.0}, "m")
 		require.InDelta(t, 1.0, terms[1], 1e-9)
-		require.InDelta(t, 1.0, terms[2], 1e-9)
+		require.InDelta(t, routePaidVsFreeFactor, terms[2], 1e-9)
+		require.InDelta(t, 0.5*routePaidVsFreeFactor, terms[3], 1e-9)
+	})
+
+	t.Run("excluded failing cheap group does not drag down healthy price baseline", func(t *testing.T) {
+		groups := map[int64]*Group{1: std(1, 0.1), 2: std(2, 1.0), 3: std(3, 2.0)}
+		terms := routeCostTermsWithExcluded(ids, groups, map[int64]float64{1: 0.1, 2: 1.0, 3: 2.0}, "m", map[int64]bool{1: true}, nil)
+		require.InDelta(t, 1.0, terms[2], 1e-9, "cheapest healthy group sets baseline")
 		require.InDelta(t, 0.5, terms[3], 1e-9)
 	})
 
@@ -277,8 +294,12 @@ func TestPlanRouteGroupsNewSessionIsJudgedByAllFiveFactors(t *testing.T) {
 		{"the owner's priority breaks a tie on equal quality and price", std(1, 1), map[int64]GroupRouteQualitySnapshot{1: goodQuality(), 2: goodQuality()}, []int64{1, 2}},
 		{"success, cache and first-token time outweigh priority", std(1, 1), map[int64]GroupRouteQualitySnapshot{1: poorQuality(), 2: goodQuality()}, []int64{2, 1}},
 		{"a much cheaper group overtakes an adjacent higher-priority one", std(1.0, 0.25, 1.0), nil, []int64{2, 1, 3}},
-		{"a slightly cheaper group does not overtake the owner's first choice", std(1.0, 0.9), nil, []int64{1, 2}},
-		{"price alone cannot beat the owner's first choice when quality is equal", std(1.0, 0.1), nil, []int64{1, 2}},
+		{"a tiny price difference stays with the owner's first choice", std(1.0, 0.95), nil, []int64{1, 2}},
+		{"price-first lets a cheaper group beat the owner's first choice even in 2-group keys", std(1.0, 0.1), nil, []int64{2, 1}},
+		{"a 10% cheaper group beats the pricier first group", std(1.0, 0.9), nil, []int64{2, 1}},
+		{"a free group strictly beats a paid first group", std(1.0, 0.0), nil, []int64{2, 1}},
+		{"three groups with descending prices sort cheapest first", std(1.0, 0.8, 0.5), nil, []int64{3, 2, 1}},
+		{"a cheap failing group never beats a healthy pricier group", std(0.1, 1.0), map[int64]GroupRouteQualitySnapshot{1: poorQuality(), 2: goodQuality()}, []int64{2, 1}},
 		{"a better and cheaper group wins", std(1.0, 0.5), map[int64]GroupRouteQualitySnapshot{1: poorQuality(), 2: goodQuality()}, []int64{2, 1}},
 	}
 	for _, tc := range cases {
@@ -691,4 +712,206 @@ func TestAPIKeyRouteCandidateRemembersTheListEntryItCameFrom(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, fallbackID, *candidate.key.GroupID, "billing and forwarding use the fallback group")
 	require.Equal(t, primaryID, candidate.sourceGroupID, "the binding records the entry of the key's own list")
+}
+
+// ---- failover & real-time health cooldown ---------------------------------------------------------------------
+
+func TestPlanRouteGroups_FailoverDemotesFailedGroupInSameRequest(t *testing.T) {
+	groups := []*Group{
+		routeTestGroup(1, PlatformOpenAI, 0.2), // cheapest
+		routeTestGroup(2, PlatformOpenAI, 0.5),
+		routeTestGroup(3, PlatformOpenAI, 1.0),
+	}
+	key := routeTestKey(groups...)
+	deps := routeTestDeps(groups, nil, nil)
+
+	// Fresh request starts with cheapest group 1.
+	ctx := withUpstreamAttempts(context.Background())
+	plan := planRouteGroups(ctx, deps, key, []int64{1, 2, 3}, "gpt-5.5", "sess")
+	require.Equal(t, []int64{1, 2, 3}, plan.Order)
+
+	// After group 1 fails in this request, group 1 is demoted behind untried groups [2, 3].
+	recordActiveRouteSelection(ctx, key.ID, "gpt-5.5", "sess", 1, 1, nil, 0)
+	gid1 := int64(1)
+	invalidateUpstreamAffinityWithHealth(ctx, nil, nil, nil, &gid1, nil, &Account{ID: 101}, &UpstreamFailoverError{StatusCode: 502}, false)
+	plan = planRouteGroups(ctx, deps, key, []int64{1, 2, 3}, "gpt-5.5", "sess")
+	require.Equal(t, []int64{2, 3, 1}, plan.Order, "untried groups must precede the group that already failed")
+
+	// After group 2 also fails, untried group 3 comes first; groups 1 & 2 remain in price order as fallback.
+	recordActiveRouteSelection(ctx, key.ID, "gpt-5.5", "sess", 2, 2, nil, 0)
+	gid2 := int64(2)
+	invalidateUpstreamAffinityWithHealth(ctx, nil, nil, nil, &gid2, nil, &Account{ID: 102}, &UpstreamFailoverError{StatusCode: 502}, false)
+	plan = planRouteGroups(ctx, deps, key, []int64{1, 2, 3}, "gpt-5.5", "sess")
+	require.Equal(t, []int64{3, 1, 2}, plan.Order)
+}
+
+func TestPlanRouteGroups_CoolingGroupDemotedReleasesBindingAndSelfHeals(t *testing.T) {
+	groups := []*Group{
+		routeTestGroup(1, PlatformOpenAI, 0.2), // cheapest
+		routeTestGroup(2, PlatformOpenAI, 1.0), // pricier backup
+	}
+	key := routeTestKey(groups...)
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+	bindings := &fakeRouteBindings{}
+	bindings.bind(key.ID, "gpt-5.5", "sess", 1)
+
+	deps := routeTestDeps(groups, nil, bindings)
+	deps.health = tracker
+
+	// Trip cooldown on cheap group 1.
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(1, "gpt-5.5")
+	}
+
+	// Bound session on cooling group 1 is released and immediately fails over to healthy group 2.
+	plan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "sess")
+	require.Equal(t, []int64{2, 1}, plan.Order)
+	require.Zero(t, plan.Bound)
+
+	// Once cooldown expires, the first request gets a single-flight half-open probe on cheap group 1,
+	// while a concurrent second request stays on healthy group 2.
+	now = now.Add(routeHealthCooldownBase)
+	probePlan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{1, 2}, probePlan.Order, "expired cooldown allows single-flight half-open probe")
+
+	concurrentPlan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{2, 1}, concurrentPlan.Order, "concurrent request during probe routes to healthy backup")
+
+	// Unrelated non-probe success cannot clear the in-flight half-open probe.
+	tracker.RecordSuccess(1, "gpt-5.5")
+	stillOccupied := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{2, 1}, stillOccupied.Order, "non-probe success must not clear live probe")
+
+	// Probe succeeds -> group 1 returns to normal price-first lead for all traffic.
+	require.NotZero(t, probePlan.probedGroups[1])
+	tracker.RecordSuccessWithProbeGen(1, "gpt-5.5", probePlan.probedGroups[1])
+	healedPlan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{1, 2}, healedPlan.Order)
+}
+
+func TestPlanRouteGroups_AllCoolingOrdersEarliestRecoveryFirst(t *testing.T) {
+	groups := []*Group{
+		routeTestGroup(1, PlatformOpenAI, 0.2),
+		routeTestGroup(2, PlatformOpenAI, 1.0),
+	}
+	key := routeTestKey(groups...)
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	// Group 2 trips first (earlier recovery).
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(2, "gpt-5.5")
+	}
+	now = now.Add(5 * time.Second)
+	// Group 1 trips later (later recovery).
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(1, "gpt-5.5")
+	}
+
+	deps := routeTestDeps(groups, nil, nil)
+	deps.health = tracker
+	plan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{2, 1}, plan.Order, "when all groups are cooling, try earliest-recovering group first")
+}
+
+func TestPlanRouteGroups_OrdinaryCoolingPrecedesOccupiedProbe(t *testing.T) {
+	groups := []*Group{
+		routeTestGroup(1, PlatformOpenAI, 0.2), // cheapest
+		routeTestGroup(2, PlatformOpenAI, 1.0),
+	}
+	key := routeTestKey(groups...)
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+
+	// Group 1 enters cooldown at t=0 (expires at t=15).
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(1, "gpt-5.5")
+	}
+	// At t=15, group 2 enters cooldown (expires at t=30), and Request A claims group 1's half-open probe (expires at t=75).
+	now = now.Add(routeHealthCooldownBase)
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(2, "gpt-5.5")
+	}
+	deps := routeTestDeps(groups, nil, nil)
+	deps.health = tracker
+	planA := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{1, 2}, planA.Order, "Request A owns group 1's half-open probe")
+
+	// Request B sees group 1 as probe-occupied and group 2 as ordinary cooling: group 2 must precede occupied group 1.
+	planB := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "")
+	require.Equal(t, []int64{2, 1}, planB.Order, "ordinary cooling group must precede an already-occupied probe")
+}
+
+func TestSelectAlongKeyRoutes_FailureInvalidatesRouteGroupBindingAndFailsOver(t *testing.T) {
+	f := newRouteSelectionFixture(t, 0.2, 1.0)
+	tracker := NewRouteGroupHealthTracker()
+	f.svc.SetRouteGroupHealthTracker(tracker)
+
+	ctx := withUpstreamAttempts(context.Background())
+	routed, err := f.selectSession(ctx, "sess-failover")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), *routed.GroupID, "cheapest group 1 wins initially")
+	require.Equal(t, int64(1), f.cache.bound(f.key.ID, "gpt-5.5", "sess-failover"))
+
+	// Simulate upstream failure on account in group 1.
+	f.svc.InvalidateUpstreamAffinity(ctx, routed.GroupID, "sess-failover", &Account{ID: 101}, &UpstreamFailoverError{StatusCode: 502})
+	require.Zero(t, f.cache.bound(f.key.ID, "gpt-5.5", "sess-failover"), "route group binding must be cleared on upstream failure")
+
+	// Retry within the same request immediately fails over to group 2 (even though group 1 still has other accounts).
+	routed2, err := f.selectSession(ctx, "sess-failover")
+	require.NoError(t, err)
+	require.Equal(t, []int64{2}, f.tried)
+	require.Equal(t, int64(2), *routed2.GroupID)
+	require.Equal(t, int64(2), f.cache.bound(f.key.ID, "gpt-5.5", "sess-failover"))
+}
+
+func TestPlanRouteGroups_CoolingBindingDeletedEvenWithoutReplacement(t *testing.T) {
+	groups := []*Group{
+		routeTestGroup(1, PlatformOpenAI, 1.0), // pricier, previously bound
+		routeTestGroup(2, PlatformOpenAI, 0.2), // cheaper
+	}
+	key := routeTestKey(groups...)
+	tracker := NewRouteGroupHealthTracker()
+	now := time.Unix(1_700_000_000, 0)
+	tracker.now = func() time.Time { return now }
+	bindings := &fakeRouteBindings{}
+	bindings.bind(key.ID, "gpt-5.5", "sess", 1)
+
+	deps := routeTestDeps(groups, nil, bindings)
+	deps.health = tracker
+
+	for i := 0; i < routeHealthConsecutiveTrip; i++ {
+		tracker.RecordFailure(1, "gpt-5.5")
+	}
+
+	// Planning against a cooling binding deletes the stale binding immediately,
+	// even if no replacement group later calls plan.remember.
+	plan := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "sess")
+	require.Zero(t, plan.Bound)
+	require.Equal(t, []int64{2, 1}, plan.Order)
+	require.Zero(t, bindings.bound(key.ID, "gpt-5.5", "sess"), "cooling binding must be CAS-deleted immediately")
+
+	// Even after group 1 recovers, the next request re-ranks fresh (picking cheaper group 2)
+	// instead of restoring the stale binding to group 1.
+	tracker.RecordSuccess(1, "gpt-5.5")
+	recovered := planRouteGroups(context.Background(), deps, key, []int64{1, 2}, "gpt-5.5", "sess")
+	require.Zero(t, recovered.Bound)
+	require.Equal(t, []int64{2, 1}, recovered.Order)
+}
+
+func TestRouteCostTerms_FreeBaselinePreservesCoolingPaidOrdering(t *testing.T) {
+	std := func(id int64, rate float64) *Group {
+		return &Group{ID: id, Platform: PlatformOpenAI, Status: StatusActive, RateMultiplier: rate, Hydrated: true}
+	}
+	ids := []int64{1, 2, 3}
+	groups := map[int64]*Group{1: std(1, 0), 2: std(2, 1.0), 3: std(3, 2.0)}
+	// Group 1 (free) is the only healthy baseline group; paid groups 2 and 3 are cooling.
+	terms := routeCostTermsWithExcluded(ids, groups, map[int64]float64{1: 0, 2: 1.0, 3: 2.0}, "m", map[int64]bool{2: true, 3: true}, nil)
+	require.InDelta(t, 1.0, terms[1], 1e-9)
+	require.InDelta(t, routePaidVsFreeFactor, terms[2], 1e-9, "cheapest cooling paid group preserves 0.85 score instead of collapsing to 0")
+	require.InDelta(t, 0.5*routePaidVsFreeFactor, terms[3], 1e-9, "pricier cooling paid group keeps relative ordering below cheaper paid group")
 }

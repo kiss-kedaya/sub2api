@@ -1351,6 +1351,19 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 
 // RecordUsage 记录使用量并扣费（或更新订阅用量）
 func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInput) error {
+	if s != nil && input != nil {
+		fallbackModel := ""
+		outcome := RouteHealthOutcomeSuccess
+		if input.Result != nil {
+			fallbackModel = input.Result.Model
+			if input.Result.NonBillableUpstreamError || (input.Result.ClientDisconnect && input.Result.Usage.OutputTokens == 0) {
+				outcome = RouteHealthOutcomeNeutral
+			} else if input.Result.IncompleteStream && !input.Result.ClientDisconnect {
+				outcome = RouteHealthOutcomeFailure
+			}
+		}
+		settleRouteGroupOutcome(ctx, s.routeGroupHealthTracker(), input.APIKey, input.OriginalModel, fallbackModel, outcome)
+	}
 	return s.recordUsageCore(ctx, &recordUsageCoreInput{
 		Result:             input.Result,
 		APIKey:             input.APIKey,

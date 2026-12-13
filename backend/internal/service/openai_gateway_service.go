@@ -504,6 +504,7 @@ type OpenAIGatewayService struct {
 	cfg                     *config.Config
 	codexDetector           CodexClientRestrictionDetector
 	schedulerSnapshot       *SchedulerSnapshotService
+	routeHealth             *RouteGroupHealthTracker
 	concurrencyService      *ConcurrencyService
 	billingService          *BillingService
 	rateLimitService        *RateLimitService

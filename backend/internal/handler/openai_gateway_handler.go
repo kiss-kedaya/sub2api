@@ -286,6 +286,7 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	// parent resolution can re-enter PostgreSQL once the worker starts.
 	base = service.WithSchedulerSnapshotContext(parent, base)
 	base = service.WithUserPlatformQuotaContext(parent, base)
+	base = service.WithRouteHealthOutcomeContext(parent, base)
 	if snap := zerooutputdiag.SnapshotFrom(parent); snap != nil {
 		base = zerooutputdiag.WithSnapshot(base, snap)
 	} else if cap := zerooutputdiag.CaptureFrom(parent); cap != nil && !cap.IsDiscarded() {
@@ -1009,6 +1010,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			// accounts. OAuth/SetupToken upstreams do not, so keep searching instead
 			// of silently deleting continuation state from a mixed account pool.
 			failedAccountIDs[account.ID] = struct{}{}
+			selection.ReleaseRouteProbe()
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
@@ -1323,6 +1325,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 		}
 		if result != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, reqModel, result, service.GetOpsCyberPolicy(c) != nil)
 			// 排除 spark 影子:其 codex_* 仅由 QueryUsage(/wham/usage bengalfox)更新(外审第7轮 P1)。
 			if account.Type == service.AccountTypeOAuth && !account.IsShadow() {
 				h.gatewayService.UpdateCodexUsageSnapshotFromHeaders(c.Request.Context(), account.ID, result.ResponseHeaders)
@@ -2111,6 +2114,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			}
 		}
 		if result != nil {
+			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, reqModel, result, service.GetOpsCyberPolicy(c) != nil)
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, result.FirstTokenMs)
 			h.gatewayService.ObserveCodexQuotaOverdraftScheduleSuccess(c.Request.Context(), account, currentRoutingModel)
 		} else {
@@ -3136,6 +3140,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 	if selection.Acquired {
 		latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
 		if vetoed {
+			selection.ReleaseRouteProbe()
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 			}
@@ -3154,6 +3159,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 		return wrapReleaseOnDone(ctx, selection.ReleaseFunc), openAISlotAcquireOK
 	}
 	if selection.WaitPlan == nil {
+		selection.ReleaseRouteProbe()
 		if emitLastFailover() {
 			return nil, openAISlotAcquireFailed
 		}
@@ -3168,6 +3174,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 		selection.WaitPlan.MaxConcurrency,
 	)
 	if err != nil {
+		selection.ReleaseRouteProbe()
 		if openAIAccountSlotErrorShouldRotate(c, err) {
 			reqLog.Info("openai.account_slot_busy", zap.Int64("account_id", account.ID), zap.Error(err))
 			return nil, openAISlotAcquireBusy
@@ -3185,6 +3192,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 		// 倍率可能刷新，越线则释放槽位交由调用方排除重选，不绑定粘连。
 		latest, vetoed, reason := h.gatewayService.ProfitControlVetoLatest(ctx, account)
 		if vetoed {
+			selection.ReleaseRouteProbe()
 			if fastReleaseFunc != nil {
 				fastReleaseFunc()
 			}
@@ -3199,6 +3207,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 		return wrapReleaseOnDone(ctx, fastReleaseFunc), openAISlotAcquireOK
 	}
 
+	selection.ReleaseRouteProbe()
 	reqLog.Info("openai.account_slot_busy", zap.Int64("account_id", account.ID))
 	return nil, openAISlotAcquireBusy
 }
@@ -4386,6 +4395,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return
 				}
 				if turnErr == nil {
+					h.gatewayService.SettleRouteGroupForwardResult(ctx, c, apiKey, turnRequestedModel, result, cyberMarked)
+					// Prepare a clean attempt outcome scope for the next turn on this WS connection.
+					service.ResetActiveRouteAttemptOutcome(ctx)
 					nextTurn := int64(turn + 1)
 					for {
 						cur := nextInitialTurn.Load()
@@ -4455,7 +4467,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if !transferred {
 						return errDuplicateBalancePreauthorizationUsageTask
 					}
-					task, _ = wrapUsageRecordTaskContext(turnInflightCtx, task)
+					task, _ = wrapUsageRecordTaskContext(service.WithRouteHealthOutcomeSkipped(turnInflightCtx), task)
 					task(settleCtx)
 					return billingErr
 				}
@@ -4603,6 +4615,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						retryModel = strings.TrimSpace(mapping.MappedModel)
 					}
 					wsFirstMessage = service.RewriteDeepSeekCallIDsForAccount(account, wsAttemptMessage, retryModel)
+					// Start a fresh route-outcome scope before retrying on the same account
+					// so a succeeding retry can clear cooldown instead of inheriting failed=true.
+					service.ResetActiveRouteAttemptOutcome(ctx)
 					continue
 				}
 				if handleWSFailover(account, failoverErr) {
@@ -6010,7 +6025,9 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithPrecomputed(c *gin.C
 		}
 	}
 	if recordStandaloneUsage && gwSvc != nil {
-		h.submitMandatoryUsageRecordTask(requestCtx, func(ctx context.Context) {
+		// Standalone cyber refusal billing runs before InvalidateUpstreamAffinity
+		// and must never mark a route healthy or claim probe state prematurely.
+		h.submitMandatoryUsageRecordTask(service.WithRouteHealthOutcomeSkipped(requestCtx), func(ctx context.Context) {
 			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
 				APIKey:             apiKey,
 				Account:            account,

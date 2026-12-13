@@ -107,3 +107,23 @@ func TestBuildRouteGroupKeyIsShortDigestedAndDistinct(t *testing.T) {
 	require.NotEqual(t, key, buildRouteGroupKey(7, "claude-opus-5", hostile))
 	require.NotEqual(t, key, buildRouteGroupKey(8, "Claude-Opus-5\n", hostile))
 }
+
+func TestGatewayCacheDeleteRouteGroupCompareAndDelete(t *testing.T) {
+	_, cache, store := newRouteGroupTestStore(t)
+	deleter, ok := cache.(service.RouteGroupBindingDeleter)
+	require.True(t, ok, "gatewayCache must implement RouteGroupBindingDeleter")
+	ctx := context.Background()
+
+	require.NoError(t, store.SetRouteGroup(ctx, 7, "gpt-5.5", "sess", 42, time.Hour))
+
+	// Deleting with a mismatched expectedGroupID must keep the current binding.
+	require.NoError(t, deleter.DeleteRouteGroup(ctx, 7, "gpt-5.5", "sess", 99))
+	got, err := store.GetRouteGroup(ctx, 7, "gpt-5.5", "sess")
+	require.NoError(t, err)
+	require.Equal(t, int64(42), got)
+
+	// Deleting with the matching expectedGroupID removes the binding.
+	require.NoError(t, deleter.DeleteRouteGroup(ctx, 7, "gpt-5.5", "sess", 42))
+	_, err = store.GetRouteGroup(ctx, 7, "gpt-5.5", "sess")
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}

@@ -108,7 +108,9 @@ func capturePreparedMediaUsage(ctx context.Context, usage *UsageLog, input *Open
 
 func (s *OpenAIGatewayService) prepareMediaUsage(ctx context.Context, input *OpenAIRecordUsageInput) (*MediaBillingIntent, error) {
 	capture := &preparedMediaUsage{}
-	if err := s.RecordUsage(context.WithValue(ctx, preparedMediaUsageKey{}, capture), input); err != nil {
+	// Synthetic pre-forward billing preparation must never mark a route healthy or claim a probe.
+	prepareCtx := WithRouteHealthOutcomeSkipped(context.WithValue(ctx, preparedMediaUsageKey{}, capture))
+	if err := s.RecordUsage(prepareCtx, input); err != nil {
 		return nil, err
 	}
 	if capture.intent == nil {
@@ -126,6 +128,9 @@ func (s *OpenAIGatewayService) HasDurableMediaBilling() bool {
 func (s *OpenAIGatewayService) RecordMediaUsage(ctx context.Context, input *OpenAIRecordUsageInput) error {
 	if !s.HasDurableMediaBilling() {
 		return s.RecordUsage(ctx, input)
+	}
+	if input != nil && input.Result != nil {
+		s.SettleRouteGroupForwardResult(ctx, nil, input.APIKey, input.OriginalModel, input.Result, input.CyberBlocked)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
