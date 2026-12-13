@@ -1538,6 +1538,9 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 		}
 		listCtx = WithAccountListUpstreamHost(listCtx, upstreamHost)
 	}
+	if filters.HasUpstreamBalance {
+		listCtx = WithAccountListHasUpstreamBalance(listCtx, true)
+	}
 
 	const pageSize = 500
 	page := 1

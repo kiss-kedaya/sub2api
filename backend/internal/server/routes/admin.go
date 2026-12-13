@@ -505,6 +505,8 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth
 		groups.DELETE("/:id/rate-multipliers", gin.HandlerFunc(stepUpAuth), h.Admin.Group.ClearGroupRateMultipliers)
 		groups.PUT("/:id/rpm-overrides", h.Admin.Group.BatchSetGroupRPMOverrides)
 		groups.DELETE("/:id/rpm-overrides", h.Admin.Group.ClearGroupRPMOverrides)
+		groups.GET("/:id/auto-priority/preview", h.Admin.Group.PreviewAutoPriority)
+		groups.POST("/:id/auto-priority", gin.HandlerFunc(stepUpAuth), h.Admin.Group.AutoConfigurePriority)
 		groups.GET("/:id/api-keys", gin.HandlerFunc(stepUpAuth), h.Admin.Group.GetGroupAPIKeys)
 	}
 }

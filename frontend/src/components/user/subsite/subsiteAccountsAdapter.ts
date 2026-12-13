@@ -322,6 +322,7 @@ export function buildSubsiteAccountListQuery(
     query.group_id = rawGroup === 'ungrouped' ? 'ungrouped' : Number(rawGroup)
   }
   if (filters?.upstream_host?.trim()) query.upstream_host = filters.upstream_host.trim()
+  if (filters?.has_upstream_balance) query.has_upstream_balance = true
   if (filters?.sort_by?.trim()) query.sort_by = filters.sort_by.trim()
   if (filters?.sort_order) query.sort_order = filters.sort_order
   return query

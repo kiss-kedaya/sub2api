@@ -2,6 +2,7 @@
   "version": 1,
   "sites": [
     "POST /subsite-admin/domains :: src/api/subsiteAdmin.ts#addDomain",
+    "POST /subsite-admin/self-operated/groups/${id}/auto-priority :: src/api/subsiteAdmin.ts#autoConfigureSelfOperatedGroupPriority",
     "POST /subsite-admin/bonus-redeem-codes/batch-revoke :: src/api/subsiteAdmin.ts#batchRevokeBonusRedeemCodes",
     "POST /subsite-admin/redeem-codes/batch-revoke :: src/api/subsiteAdmin.ts#batchRevokeRedeemCodes",
     "POST /subsite-admin/self-operated/accounts/batch :: src/api/subsiteAdmin.ts#batchSelfOperatedAccounts",

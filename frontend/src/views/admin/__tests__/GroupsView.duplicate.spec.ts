@@ -272,6 +272,20 @@ describe('GroupsView duplicate action', () => {
     wrapper.unmount()
   })
 
+  it('includes auto-priority action in the row menu for non-composite groups', async () => {
+    listGroups.mockResolvedValueOnce({ items: [sourceGroup], total: 1, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(await openRowMenu(wrapper)).toEqual([
+      'admin.groups.rateMultipliers',
+      'admin.groups.rpmOverrides',
+      'admin.accounts.groupAutoPriority.action',
+      'common.delete',
+    ])
+    wrapper.unmount()
+  })
+
   it('ignores repeated clicks while the duplicate request is in flight', async () => {
     let resolveDuplicate!: (value: AdminGroup) => void
     duplicateGroup.mockImplementationOnce(

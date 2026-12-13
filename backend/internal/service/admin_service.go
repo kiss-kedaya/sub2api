@@ -536,13 +536,14 @@ type BulkUpdateAccountsInput struct {
 }
 
 type BulkUpdateAccountFilters struct {
-	Platform     string
-	Type         string
-	Status       string
-	Group        string
-	Search       string
-	PrivacyMode  string
-	UpstreamHost string
+	Platform           string
+	Type               string
+	Status             string
+	Group              string
+	Search             string
+	PrivacyMode        string
+	UpstreamHost       string
+	HasUpstreamBalance bool
 }
 
 // BulkUpdateAccountResult captures the result for a single account update.

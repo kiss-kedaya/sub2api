@@ -55,6 +55,7 @@ export async function list(
     search?: string
     privacy_mode?: string
     upstream_host?: string
+    has_upstream_balance?: boolean
     lite?: string
     include_scheduler_score?: string
     sort_by?: string
@@ -99,6 +100,7 @@ export async function getUpstreamBillingRatesWithEtag(
     search?: string
     privacy_mode?: string
     upstream_host?: string
+    has_upstream_balance?: boolean
     sort_by?: string
     sort_order?: 'asc' | 'desc'
   },
@@ -134,6 +136,7 @@ export async function listWithEtag(
     search?: string
     privacy_mode?: string
     upstream_host?: string
+    has_upstream_balance?: boolean
     lite?: string
     include_scheduler_score?: string
     sort_by?: string

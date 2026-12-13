@@ -103,6 +103,7 @@ type subsiteWalletDTO struct {
 type subsiteOverviewStatsDTO struct {
 	TotalUsers    int64   `json:"total_users"`
 	ActiveUsers   int64   `json:"active_users"`
+	TodayNewUsers int64   `json:"today_new_users"`
 	TodayRequests int64   `json:"today_requests"`
 	TodayTokens   int64   `json:"today_tokens"`
 	TodayBilled   float64 `json:"today_billed"`
@@ -719,6 +720,7 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 		Stats: subsiteOverviewStatsDTO{
 			TotalUsers:    res.Summary.TotalUsers,
 			ActiveUsers:   res.Summary.ActiveUsers,
+			TodayNewUsers: res.Summary.TodayNewUsers,
 			TodayRequests: res.Summary.TodayRequests,
 			TodayTokens:   res.Summary.TodayTokens,
 			TodayBilled:   res.Summary.TodayBilled,

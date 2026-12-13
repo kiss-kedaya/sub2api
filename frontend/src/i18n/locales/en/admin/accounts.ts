@@ -58,6 +58,33 @@ export default {
       dataActions: 'Data',
       toolActions: 'Tools',
       viewColumns: 'Columns',
+      hasUpstreamBalanceOnly: 'With balance only',
+      hasUpstreamBalanceOnlyHint: 'Only show API-key accounts with a numeric upstream balance snapshot (pairs with sorting by Upstream Balance)',
+      hasUpstreamBalanceFilterLabel: 'Upstream balance',
+      hasUpstreamBalanceFilterValue: 'Has balance',
+      groupAutoPriority: {
+        action: 'Auto Priority by Rate',
+        modalTitle: 'Auto-Configure Priority by Rate: {name}',
+        description: 'Ranks all accounts bound to this group by effective rate multiplier ascending and assigns priorities 1..N (lower number = scheduled first). Ties keep their current relative priority.',
+        empty: 'No accounts are bound to this group yet.',
+        summaryWillChange: '{total} account(s) in group; {changed} priority value(s) will be updated.',
+        summaryUpToDate: '{total} account(s) in group; priorities are already ordered by lowest rate first.',
+        badgePending: '{count} change(s)',
+        badgeOptimal: 'Already Optimal',
+        sharedGroupWarning: 'Note: {count} account(s) are shared across multiple groups. Updating an account priority also affects its scheduling priority in other groups.',
+        sharedGroupsBadge: '{count} groups',
+        unchanged: 'unchanged',
+        applyButton: 'Apply Priorities',
+        applySuccess: 'Updated priorities for {updated} of {total} account(s)',
+        applyFailed: 'Failed to apply auto priorities',
+        previewFailed: 'Failed to load auto-priority preview',
+        columns: {
+          order: 'Rank',
+          account: 'Account',
+          rate: 'Account Rate',
+          priorityChange: 'Priority'
+        }
+      },
       upstreamGrouping: {
         toggle: 'Group by upstream',
         toggleHint: 'Group accounts by normalized upstream base URL host',

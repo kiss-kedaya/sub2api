@@ -168,6 +168,8 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
       expect(consoleLazy.admin?.groups?.rateLabel).toBeTruthy()
       expect(consoleLazy.admin?.usage?.billingModeToken).toBeTruthy()
       expect(consoleLazy.admin?.backup).toBeUndefined()
+      expect(subsiteAdminLazy.admin?.accounts?.groupAutoPriority?.modalTitle).toBeTruthy()
+      expect(subsiteAdminLazy.admin?.accounts?.hasUpstreamBalanceOnly).toBeTruthy()
       expect(consoleLazy.onboarding?.admin).toBeUndefined()
       // Keys used by SubsiteApplyView (/subsite-apply loads subsiteAdmin scope)
       expect(subsiteAdminLazy.subsiteApply?.title).toBeTruthy()

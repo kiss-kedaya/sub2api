@@ -504,6 +504,7 @@ const filters = reactive({
   group: '',
   search: '',
   upstream_host: '',
+  has_upstream_balance: false,
 })
 const sortState = reactive<{ key: string; order: 'asc' | 'desc' }>({
   key: 'name',
@@ -821,6 +822,7 @@ function currentListFilters() {
     group: filters.group || undefined,
     search: filters.search.trim() || undefined,
     upstream_host: filters.upstream_host || undefined,
+    has_upstream_balance: filters.has_upstream_balance || undefined,
     sort_by: sortState.key || undefined,
     sort_order: sortState.order,
   }
@@ -1691,6 +1693,7 @@ async function refreshUpstreamBillingRates() {
         search: q.search,
         group_id: q.group_id,
         upstream_host: q.upstream_host,
+        has_upstream_balance: q.has_upstream_balance,
         sort_by: q.sort_by,
         sort_order: q.sort_order,
       },

@@ -286,10 +286,22 @@
 
           <div class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <div class="surface-card flex min-w-0 flex-col p-3.5 sm:p-5">
-              <p class="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">
-                <UIcon name="i-lucide-users" class="size-3.5 shrink-0 text-primary sm:size-4" />
-                <span class="truncate">{{ t('subsiteAdmin.overview.totalUsers') }}</span>
-              </p>
+              <div class="flex items-center justify-between gap-1.5">
+                <p class="flex min-w-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">
+                  <UIcon name="i-lucide-users" class="size-3.5 shrink-0 text-primary sm:size-4" />
+                  <span class="truncate">{{ t('subsiteAdmin.overview.totalUsers') }}</span>
+                </p>
+                <UBadge
+                  :color="(overview.stats.today_new_users ?? 0) > 0 ? 'success' : 'neutral'"
+                  variant="subtle"
+                  size="xs"
+                  class="shrink-0 whitespace-nowrap tabular-nums"
+                  :title="t('subsiteAdmin.overview.todayNewUsers', { count: overview.stats.today_new_users ?? 0 })"
+                  data-testid="subsite-overview-today-new-users"
+                >
+                  {{ t('subsiteAdmin.overview.todayNewUsersShort', { count: overview.stats.today_new_users ?? 0 }) }}
+                </UBadge>
+              </div>
               <p class="mt-2 text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
                 {{ overview.stats.total_users.toLocaleString() }}
               </p>

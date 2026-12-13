@@ -867,6 +867,18 @@
       :group="rpmOverridesGroup"
       @close="showRPMOverridesModal = false"
     />
+
+    <!-- Group Auto Priority Modal -->
+    <GroupAutoPriorityModal
+      v-if="Boolean(autoPriorityGroup)"
+      :show="Boolean(autoPriorityGroup)"
+      :group-id="autoPriorityGroup?.id ?? null"
+      :group-name="autoPriorityGroup?.name"
+      :preview-fn="adminAPI.groups.previewAutoPriority"
+      :apply-fn="adminAPI.groups.autoConfigurePriority"
+      @close="autoPriorityGroup = null"
+      @applied="() => loadGroups()"
+    />
   </AppLayout>
 </template>
 
@@ -903,6 +915,7 @@ import DataTable from "@/components/common/DataTable.vue";
 import Pagination from "@/components/common/Pagination.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import GroupAutoPriorityModal from "@/components/common/GroupAutoPriorityModal.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
 import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
@@ -1194,6 +1207,14 @@ const rowMenuItems = (row: AdminGroup): DropdownMenuItem[][] => {
           class: "groups-row-rpm-overrides",
           onSelect: () => handleRPMOverrides(row),
         },
+        ...(row.platform !== "composite"
+          ? [{
+              label: t("admin.accounts.groupAutoPriority.action"),
+              icon: "i-lucide-list-ordered",
+              class: "groups-row-auto-priority",
+              onSelect: () => handleAutoPriority(row),
+            }]
+          : []),
       ];
   const remove: DropdownMenuItem[] = [{
     label: t("common.delete"),
@@ -1610,6 +1631,7 @@ const showRateMultipliersModal = ref(false);
 const rateMultipliersGroup = ref<AdminGroup | null>(null);
 const showRPMOverridesModal = ref(false);
 const rpmOverridesGroup = ref<AdminGroup | null>(null);
+const autoPriorityGroup = ref<AdminGroup | null>(null);
 const sortableGroups = ref<AdminGroup[]>([]);
 type ConcreteGroupPlatform = Exclude<GroupPlatform, "composite">;
 type CompositeRouteFormState = {
@@ -3043,6 +3065,10 @@ const handleRateMultipliers = (group: AdminGroup) => {
 const handleRPMOverrides = (group: AdminGroup) => {
   rpmOverridesGroup.value = group;
   showRPMOverridesModal.value = true;
+};
+
+const handleAutoPriority = (group: AdminGroup) => {
+  autoPriorityGroup.value = group;
 };
 
 const handleDuplicate = async (group: AdminGroup) => {

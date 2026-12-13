@@ -54,15 +54,29 @@
               {{ t('subsiteAdmin.selfOperated.groups.description') }}
             </p>
           </div>
-          <UButton
-            color="primary"
-            icon="i-lucide-plus"
-            class="w-full shrink-0 justify-center sm:w-auto"
-            :disabled="readOnly"
-            :label="t('subsiteAdmin.selfOperated.groups.createButton')"
-            data-testid="open-create-self-operated-group-btn"
-            @click="openCreateGroupDialog"
-          />
+          <div class="flex shrink-0 items-center gap-2">
+            <UButton
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-refresh-cw"
+              square
+              :loading="groupsLoading"
+              :disabled="groupsLoading"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              data-testid="refresh-self-operated-groups-btn"
+              @click="() => loadGroups()"
+            />
+            <UButton
+              color="primary"
+              icon="i-lucide-plus"
+              class="w-full shrink-0 justify-center sm:w-auto"
+              :disabled="readOnly"
+              :label="t('subsiteAdmin.selfOperated.groups.createButton')"
+              data-testid="open-create-self-operated-group-btn"
+              @click="openCreateGroupDialog"
+            />
+          </div>
         </div>
 
         <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
@@ -247,6 +261,41 @@
             </div>
           </template>
 
+          <template #cell-concurrency="{ row }">
+            <div
+              class="flex items-center gap-1.5 whitespace-nowrap"
+              :data-testid="`self-operated-group-concurrency-${row.id}`"
+            >
+              <template v-if="typeof row.current_concurrency === 'number'">
+                <UBadge
+                  :color="row.current_concurrency > 0 ? 'primary' : 'neutral'"
+                  variant="subtle"
+                  size="sm"
+                  class="gap-1.5 font-mono tabular-nums"
+                  :title="t('subsiteAdmin.selfOperated.groups.concurrencyCapacityHint', {
+                    current: row.current_concurrency,
+                    max: row.max_concurrency ?? 0,
+                  })"
+                >
+                  <span
+                    class="size-1.5 shrink-0 rounded-full"
+                    :class="row.current_concurrency > 0 ? 'bg-primary animate-pulse motion-reduce:animate-none' : 'bg-muted/60'"
+                    aria-hidden="true"
+                  />
+                  <span>{{ row.current_concurrency }}</span>
+                  <span v-if="typeof row.max_concurrency === 'number' && row.max_concurrency > 0" class="text-muted">
+                    / {{ row.max_concurrency }}
+                  </span>
+                </UBadge>
+              </template>
+              <span
+                v-else
+                class="text-xs text-dimmed"
+                :title="t('subsiteAdmin.selfOperated.groups.concurrencyUnavailable')"
+              >--</span>
+            </div>
+          </template>
+
           <template #cell-status="{ row }">
             <div class="flex items-center gap-2">
               <USwitch
@@ -273,6 +322,17 @@
                 :label="t('subsiteAdmin.selfOperated.groups.bindAccountsButton')"
                 :data-testid="`bind-self-operated-group-accounts-${row.id}`"
                 @click="openBindAccountsDialog(row)"
+              />
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-list-ordered"
+                :disabled="readOnly || (row.account_count ?? 0) === 0"
+                :title="t('subsiteAdmin.selfOperated.groups.autoPriorityHint')"
+                :label="t('subsiteAdmin.selfOperated.groups.autoPriorityButton')"
+                :data-testid="`auto-priority-self-operated-group-${row.id}`"
+                @click="openAutoPriorityDialog(row)"
               />
               <AdminRowAction
                 :label="t('subsiteAdmin.selfOperated.groups.duplicate')"
@@ -690,6 +750,19 @@
       </template>
     </BaseDialog>
 
+    <!-- Auto-Priority Modal -->
+    <GroupAutoPriorityModal
+      v-if="Boolean(autoPriorityGroup)"
+      :show="Boolean(autoPriorityGroup)"
+      :group-id="autoPriorityGroup?.id ?? null"
+      :group-name="autoPriorityGroup?.name"
+      :preview-fn="subsiteAdminAPI.previewSelfOperatedGroupAutoPriority"
+      :apply-fn="subsiteAdminAPI.autoConfigureSelfOperatedGroupPriority"
+      :extract-error="(err, fallback) => extractSubsiteErrorMessage(err, fallback, t)"
+      @close="autoPriorityGroup = null"
+      @applied="handleAutoPriorityApplied"
+    />
+
     <!-- Confirmations -->
     <ConfirmDialog
       :show="Boolean(pendingModeSwitch)"
@@ -737,6 +810,7 @@ import type { ChannelsAdapter } from '@/components/admin/channel/channelAdapter'
 import { isDomesticChannelPlatform } from '@/components/admin/channel/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import GroupAutoPriorityModal from '@/components/common/GroupAutoPriorityModal.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
@@ -991,6 +1065,16 @@ const pendingModeSwitch = ref<{
   nextMode: SubsiteSelfOperatedFundingMode
 } | null>(null)
 const pendingDeleteGroup = ref<SubsiteSelfOperatedGroup | null>(null)
+const autoPriorityGroup = ref<SubsiteSelfOperatedGroup | null>(null)
+
+function openAutoPriorityDialog(group: SubsiteSelfOperatedGroup) {
+  if (props.readOnly) return
+  autoPriorityGroup.value = group
+}
+
+async function handleAutoPriorityApplied() {
+  await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
+}
 
 const bindingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
 const bindableAccounts = ref<SubsiteSelfOperatedAccount[]>([])
@@ -1054,6 +1138,7 @@ const groupColumns = computed<Column[]>(() => [
   { key: 'funding_mode', label: t('subsiteAdmin.selfOperated.groups.columns.fundingMode') },
   { key: 'rate_multiplier', label: t('subsiteAdmin.selfOperated.groups.columns.rate') },
   { key: 'accounts', label: t('subsiteAdmin.selfOperated.groups.columns.accounts') },
+  { key: 'concurrency', label: t('subsiteAdmin.selfOperated.groups.columns.concurrency') },
   { key: 'status', label: t('subsiteAdmin.selfOperated.groups.columns.status') },
   { key: 'actions', label: t('subsiteAdmin.selfOperated.groups.columns.actions'), class: 'text-right' },
 ])

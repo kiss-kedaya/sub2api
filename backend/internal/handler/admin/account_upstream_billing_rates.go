@@ -65,6 +65,9 @@ func (h *AccountHandler) GetUpstreamBillingRates(c *gin.Context) {
 	if upstreamHost := service.NormalizeAccountUpstreamHostFilter(c.Query("upstream_host")); upstreamHost != "" {
 		listCtx = service.WithAccountListUpstreamHost(listCtx, upstreamHost)
 	}
+	if parseBoolQueryWithDefault(c.Query("has_upstream_balance"), false) {
+		listCtx = service.WithAccountListHasUpstreamBalance(listCtx, true)
+	}
 
 	accounts, total, err := h.adminService.ListAccounts(
 		listCtx, page, pageSize, platform, accountType, status,

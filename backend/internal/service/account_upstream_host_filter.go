@@ -12,6 +12,7 @@ import (
 const AccountListUpstreamHostDefaultFilter = "__default__"
 
 type accountListUpstreamHostContextKey struct{}
+type accountListHasUpstreamBalanceContextKey struct{}
 
 // NormalizeAccountUpstreamHostFilter canonicalizes an admin account-list
 // upstream_host filter into a lowercase host (with non-default port if any),
@@ -89,4 +90,27 @@ func AccountListUpstreamHostFromContext(ctx context.Context) string {
 	}
 	host, _ := ctx.Value(accountListUpstreamHostContextKey{}).(string)
 	return host
+}
+
+// WithAccountListHasUpstreamBalance attaches a filter restricting account-list,
+// rate-polling, and filtered bulk-update queries to API-key accounts that have a
+// valid numeric upstream balance snapshot.
+func WithAccountListHasUpstreamBalance(ctx context.Context, hasBalance bool) context.Context {
+	if !hasBalance {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, accountListHasUpstreamBalanceContextKey{}, true)
+}
+
+// AccountListHasUpstreamBalanceFromContext reports whether ctx restricts account
+// list queries to accounts with a numeric upstream balance.
+func AccountListHasUpstreamBalanceFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	hasBalance, _ := ctx.Value(accountListHasUpstreamBalanceContextKey{}).(bool)
+	return hasBalance
 }

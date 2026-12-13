@@ -237,6 +237,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfGroups.PATCH("/:id/funding-mode", stepUp, h.SubsiteAdmin.SwitchSelfOperatedGroupFundingMode)
 	selfGroups.PUT("/:id/funding-mode", stepUp, h.SubsiteAdmin.SwitchSelfOperatedGroupFundingMode)
 	selfGroups.PUT("/:id/accounts", stepUp, h.SubsiteAdmin.BindSelfOperatedGroupAccounts)
+	selfGroups.GET("/:id/auto-priority/preview", h.SubsiteAdmin.PreviewSelfOperatedGroupAutoPriority)
+	selfGroups.POST("/:id/auto-priority", stepUp, h.SubsiteAdmin.AutoConfigureSelfOperatedGroupPriority)
 	selfGroups.DELETE("/:id", stepUp, h.SubsiteAdmin.DeleteSelfOperatedGroup)
 
 	// Self-Operated Channel Pricing + Peak/Valley (R5 Part A)

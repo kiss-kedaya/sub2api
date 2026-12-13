@@ -1725,6 +1725,248 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 	return res, nil
 }
 
+// SubsiteSelfOperatedGroupConcurrency holds live in-flight request count and
+// total schedulable concurrency capacity for one subsite self-operated group.
+type SubsiteSelfOperatedGroupConcurrency struct {
+	CurrentConcurrency int
+	MaxConcurrency     int
+}
+
+// LoadOwnerSelfOperatedGroupsConcurrency fetches live in-flight concurrency
+// counts for verified subsite-owned self-operated groups using Redis counters
+// via concurrencySvc.GetAccountsLoadBatch (zero DB hot-path usage_logs scans).
+// Returns (nil, false) on missing dependency or transient error so callers
+// degrade gracefully.
+func (s *SubsiteConsoleService) LoadOwnerSelfOperatedGroupsConcurrency(
+	ctx context.Context,
+	subsite *Subsite,
+	groups []Group,
+) (map[int64]SubsiteSelfOperatedGroupConcurrency, bool) {
+	if s == nil || s.concurrencySvc == nil || s.accountRepo == nil || subsite == nil || subsite.ID <= 0 || len(groups) == 0 {
+		return nil, false
+	}
+	groupIDs := make([]int64, 0, len(groups))
+	seenGroups := make(map[int64]struct{}, len(groups))
+	for i := range groups {
+		g := &groups[i]
+		if g.ID <= 0 || g.SubsiteID == nil || *g.SubsiteID != subsite.ID {
+			continue
+		}
+		if _, dup := seenGroups[g.ID]; dup {
+			continue
+		}
+		seenGroups[g.ID] = struct{}{}
+		groupIDs = append(groupIDs, g.ID)
+	}
+	if len(groupIDs) == 0 {
+		return nil, false
+	}
+
+	var rows []GroupAccountCapacityRow
+	if lister, ok := s.accountRepo.(groupCapacityAccountLister); ok && lister != nil {
+		var err error
+		rows, err = lister.ListSchedulableCapacityByGroupIDs(ctx, groupIDs)
+		if err != nil {
+			slog.Warn("subsite_self_operated_groups_capacity_rows_failed", "subsite_id", subsite.ID, "error", err)
+			return nil, false
+		}
+	} else {
+		for _, gid := range groupIDs {
+			accounts, err := s.accountRepo.ListSchedulableByGroupID(ctx, gid)
+			if err != nil {
+				slog.Warn("subsite_self_operated_groups_schedulable_failed", "subsite_id", subsite.ID, "group_id", gid, "error", err)
+				return nil, false
+			}
+			for i := range accounts {
+				if accounts[i].SubsiteID == nil || *accounts[i].SubsiteID != subsite.ID {
+					continue
+				}
+				rows = append(rows, GroupAccountCapacityRow{
+					GroupID:     gid,
+					AccountID:   accounts[i].ID,
+					Concurrency: accounts[i].Concurrency,
+				})
+			}
+		}
+	}
+
+	out := make(map[int64]SubsiteSelfOperatedGroupConcurrency, len(groupIDs))
+	for _, gid := range groupIDs {
+		out[gid] = SubsiteSelfOperatedGroupConcurrency{}
+	}
+	if len(rows) == 0 {
+		return out, true
+	}
+
+	type groupAccountKey struct {
+		groupID   int64
+		accountID int64
+	}
+	seenPair := make(map[groupAccountKey]struct{}, len(rows))
+	loadReqByAccount := make(map[int64]AccountWithConcurrency, len(rows))
+	dedupRows := make([]GroupAccountCapacityRow, 0, len(rows))
+	for _, row := range rows {
+		if row.AccountID <= 0 {
+			continue
+		}
+		if _, ok := seenGroups[row.GroupID]; !ok {
+			continue
+		}
+		pair := groupAccountKey{groupID: row.GroupID, accountID: row.AccountID}
+		if _, dup := seenPair[pair]; dup {
+			continue
+		}
+		seenPair[pair] = struct{}{}
+		dedupRows = append(dedupRows, row)
+		if _, exists := loadReqByAccount[row.AccountID]; !exists {
+			maxConc := row.Concurrency
+			if maxConc <= 0 {
+				maxConc = 1
+			}
+			loadReqByAccount[row.AccountID] = AccountWithConcurrency{
+				ID:             row.AccountID,
+				MaxConcurrency: maxConc,
+			}
+		}
+	}
+	if len(loadReqByAccount) == 0 {
+		return out, true
+	}
+
+	loadReq := make([]AccountWithConcurrency, 0, len(loadReqByAccount))
+	for _, item := range loadReqByAccount {
+		loadReq = append(loadReq, item)
+	}
+	loadMap, err := s.concurrencySvc.GetAccountsLoadBatch(ctx, loadReq)
+	if err != nil {
+		slog.Warn("subsite_self_operated_groups_load_batch_failed", "subsite_id", subsite.ID, "error", err)
+		return nil, false
+	}
+
+	for _, row := range dedupRows {
+		stat := out[row.GroupID]
+		if row.Concurrency > 0 {
+			stat.MaxConcurrency += row.Concurrency
+		}
+		if info := loadMap[row.AccountID]; info != nil && info.CurrentConcurrency > 0 {
+			stat.CurrentConcurrency += info.CurrentConcurrency
+		}
+		out[row.GroupID] = stat
+	}
+	return out, true
+}
+
+func (s *SubsiteConsoleService) loadOwnerSelfOperatedGroupAccountsForAutoPriority(
+	ctx context.Context,
+	subsite *Subsite,
+	groupID int64,
+) (*Group, []Account, error) {
+	if s == nil || s.groupRepo == nil || s.accountRepo == nil || subsite == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	grp, err := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	const pageSize = 200
+	page := 1
+	collected := make([]Account, 0)
+	for {
+		items, pageRes, err := s.ListOwnerSelfOperatedAccountsWithFilters(
+			ctx,
+			subsite,
+			pagination.PaginationParams{Page: page, PageSize: pageSize, SortBy: "id", SortOrder: "asc"},
+			SubsiteAccountListFilter{GroupID: grp.ID},
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range items {
+			if items[i].SubsiteID == nil || *items[i].SubsiteID != subsite.ID {
+				continue
+			}
+			collected = append(collected, items[i])
+		}
+		if len(items) == 0 || pageRes == nil || int64(len(collected)) >= pageRes.Total || len(items) < pageSize {
+			break
+		}
+		page++
+		if page > 50 {
+			break
+		}
+	}
+	return grp, collected, nil
+}
+
+// PreviewOwnerSelfOperatedGroupAutoPriorityByRate computes the deterministic
+// 1..N priority plan for a subsite-owned self-operated group sorted by
+// effective account rate multiplier ascending.
+func (s *SubsiteConsoleService) PreviewOwnerSelfOperatedGroupAutoPriorityByRate(
+	ctx context.Context,
+	subsite *Subsite,
+	groupID int64,
+) (*GroupAutoPriorityResult, error) {
+	grp, accounts, err := s.loadOwnerSelfOperatedGroupAccountsForAutoPriority(ctx, subsite, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return PlanGroupAccountPrioritiesByRate(grp.ID, grp.Name, accounts), nil
+}
+
+// AutoConfigureOwnerSelfOperatedGroupPriorityByRate atomically sets
+// deterministic 1..N priorities (lowest effective rate multiplier = highest
+// priority 1) for all self-operated accounts bound to a verified subsite-owned
+// group and syncs scheduler_outbox + snapshots.
+func (s *SubsiteConsoleService) AutoConfigureOwnerSelfOperatedGroupPriorityByRate(
+	ctx context.Context,
+	subsite *Subsite,
+	groupID int64,
+) (*GroupAutoPriorityResult, error) {
+	grp, accounts, err := s.loadOwnerSelfOperatedGroupAccountsForAutoPriority(ctx, subsite, groupID)
+	if err != nil {
+		return nil, err
+	}
+	plan := PlanGroupAccountPrioritiesByRate(grp.ID, grp.Name, accounts)
+	updates := buildAccountPriorityUpdates(plan)
+	if len(updates) == 0 {
+		plan.Applied = true
+		plan.UpdatedCount = 0
+		return plan, nil
+	}
+	subID := subsite.ID
+	if updater, ok := s.accountRepo.(GroupAccountPriorityUpdater); ok && updater != nil {
+		updatedCount, err := updater.ApplyGroupAccountPriorities(ctx, grp.ID, &subID, updates)
+		if err != nil {
+			return nil, fmt.Errorf("apply self-operated group account priorities: %w", err)
+		}
+		s.notifySelfOperatedGroupChanged(ctx, grp.ID)
+		plan.Applied = true
+		plan.UpdatedCount = updatedCount
+		return plan, nil
+	}
+	byID := make(map[int64]*Account, len(accounts))
+	for i := range accounts {
+		byID[accounts[i].ID] = &accounts[i]
+	}
+	updatedCount := 0
+	for _, u := range updates {
+		acc := byID[u.AccountID]
+		if acc == nil {
+			continue
+		}
+		cp := *acc
+		cp.Priority = u.NewPriority
+		if err := s.accountRepo.Update(ctx, &cp); err != nil {
+			return nil, fmt.Errorf("update self-operated account %d priority: %w", u.AccountID, err)
+		}
+		updatedCount++
+	}
+	s.notifySelfOperatedGroupChanged(ctx, grp.ID)
+	plan.Applied = true
+	plan.UpdatedCount = updatedCount
+	return plan, nil
+}
+
 // --- Owner Self-Operated Groups CRUD, Account Binding & Mode Switch ---
 
 func (s *SubsiteConsoleService) ListOwnerSelfOperatedGroups(
