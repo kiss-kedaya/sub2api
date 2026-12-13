@@ -1,4 +1,4 @@
-package service
+package invoice
 
 import (
 	"context"
@@ -572,7 +572,7 @@ func ComputeInvoiceFee(
 	}, nil
 }
 
-// invoiceCurrencyFromSnapshotJSON extracts the payment currency from payment_orders.provider_snapshot.
+// InvoiceCurrencyFromSnapshotJSON extracts the payment currency from payment_orders.provider_snapshot.
 func InvoiceCurrencyFromSnapshotJSON(raw []byte) string {
 	if len(raw) == 0 {
 		return "CNY"

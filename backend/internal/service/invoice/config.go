@@ -1,4 +1,4 @@
-package service
+package invoice
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/invoice"
+	upstreaminvoice "github.com/Wei-Shaw/sub2api/internal/invoice"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
@@ -23,7 +23,7 @@ var (
 	ErrInvoiceIdempConflict         = infraerrors.Conflict("INVOICE_IDEMPOTENCY_CONFLICT", "idempotency key already used with different invoice parameters")
 	ErrInvoiceKeyAccountMismatch    = infraerrors.Conflict("INVOICE_KEY_ACCOUNT_MISMATCH", "new API key does not have access to active upstream invoice records")
 	ErrInvoiceConfigConflict        = infraerrors.Conflict("INVOICE_CONFIG_CONFLICT", "invoice configuration changed concurrently; please retry")
-	ErrInvoiceWebhookSyncInProgress = infraerrors.Conflict("INVOICE_WEBHOOK_SYNC_IN_PROGRESS", "another webhook synchronization is currently in progress; please retry shortly")
+	ErrInvoiceWebhookSyncInProgress = infraerrors.Conflict("INVOICE_WEBHOOK_SYNC_INPROGRESS", "another webhook synchronization is currently in progress; please retry shortly")
 	ErrInvoiceWebhookPersistFailed  = infraerrors.InternalServer("INVOICE_WEBHOOK_PERSIST_FAILED", "upstream webhook updated but failed to persist webhook secret; please sync webhook again")
 	ErrRedeemTypeUnsupported        = infraerrors.BadRequest("REDEEM_TYPE_UNSUPPORTED", "selected record type is not eligible for invoicing")
 )
@@ -230,7 +230,7 @@ func (s *InvoiceService) UpdateConfigWithAuditSnapshot(ctx context.Context, req 
 			if planErr != nil {
 				return planErr
 			}
-			if plan.originChanged || invoice.BaseURLOrigin(plan.nextBaseURL) != invoice.BaseURLOrigin(probeBaseURL) {
+			if plan.originChanged || upstreaminvoice.BaseURLOrigin(plan.nextBaseURL) != upstreaminvoice.BaseURLOrigin(probeBaseURL) {
 				return ErrInvoiceConfigConflict
 			}
 			sample2, sampleErr := txRepo.GetActiveUpstreamInvoiceSampleTx(txCtx)
@@ -344,9 +344,8 @@ func (s *InvoiceService) invalidateSettingCacheAndNotify(ctx context.Context, up
 		}
 		inv.InvalidateKeys(keys...)
 	}
-	if s.settingService != nil {
-		s.settingService.notifySettingsChanged()
-		s.settingService.broadcastSettingsChanged(ctx)
+	if s.hooks.OnSettingsChanged != nil {
+		s.hooks.OnSettingsChanged(ctx)
 	}
 }
 
@@ -471,11 +470,11 @@ func (s *InvoiceService) planConfigUpdateLocked(
 				originChanged = true
 			}
 		} else {
-			normalized, normErr := invoice.NormalizeBaseURL(raw, s.allowPrivateForTest)
+			normalized, normErr := upstreaminvoice.NormalizeBaseURL(raw, s.allowPrivateForTest)
 			if normErr != nil {
 				return nil, infraerrors.BadRequest("INVALID_INVOICE_BASE_URL", normErr.Error())
 			}
-			if current.APIBaseURL != "" && invoice.BaseURLOrigin(current.APIBaseURL) != invoice.BaseURLOrigin(normalized) {
+			if current.APIBaseURL != "" && upstreaminvoice.BaseURLOrigin(current.APIBaseURL) != upstreaminvoice.BaseURLOrigin(normalized) {
 				originChanged = true
 			}
 			nextBaseURL = normalized
@@ -651,7 +650,7 @@ type RedeemInvoiceBalanceRate struct {
 //  2. paymentCfg.BalanceRechargeMultiplier > 0 (1 CNY = X balance, including 1.0)
 //  3. paymentCfg.SubscriptionUSDToCNYRate > 0 (1 balance = X CNY)
 //  4. system default 1.0 (1 CNY = 1 balance)
-func ResolveRedeemInvoiceBalanceRate(invoiceCfg *InvoiceConfig, paymentCfg *PaymentConfig) RedeemInvoiceBalanceRate {
+func ResolveRedeemInvoiceBalanceRate(invoiceCfg *InvoiceConfig, paymentCfg *PaymentRateConfig) RedeemInvoiceBalanceRate {
 	if invoiceCfg != nil && !math.IsNaN(invoiceCfg.CNYToBalanceRate) && !math.IsInf(invoiceCfg.CNYToBalanceRate, 0) && invoiceCfg.CNYToBalanceRate > 0 {
 		bpc := decimal.NewFromFloat(invoiceCfg.CNYToBalanceRate)
 		if bpc.GreaterThan(decimal.Zero) {
@@ -782,8 +781,8 @@ func ValidateRedeemCodeForInvoice(userID int64, rc InvoiceEligibleRedeemCode, ra
 	return payCNY.Round(2), nil
 }
 
-func (s *InvoiceService) getPaymentRateConfig(ctx context.Context) (*PaymentConfig, error) {
-	cfg := &PaymentConfig{
+func (s *InvoiceService) getPaymentRateConfig(ctx context.Context) (*PaymentRateConfig, error) {
+	cfg := &PaymentRateConfig{
 		BalanceRechargeMultiplier: defaultBalanceRechargeMultiplier,
 	}
 	if s == nil || s.settingRepo == nil {

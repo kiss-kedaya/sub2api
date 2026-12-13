@@ -1,4 +1,4 @@
-package service
+package captcha
 
 import (
 	"context"
@@ -57,16 +57,16 @@ const (
 	aliyunCaptchaEndpointSGP = "captcha.ap-southeast-1.aliyuncs.com"
 )
 
-// aliyunCaptchaEndpoint 按后台配置的地域返回服务端接入点，未知值回退中国内地
-func aliyunCaptchaEndpoint(region string) string {
+// AliyunCaptchaEndpoint 按后台配置的地域返回服务端接入点，未知值回退中国内地
+func AliyunCaptchaEndpoint(region string) string {
 	if region == AliyunCaptchaRegionSGP {
 		return aliyunCaptchaEndpointSGP
 	}
 	return aliyunCaptchaEndpointCN
 }
 
-// normalizeAliyunCaptchaRegion 非法值一律视为中国内地
-func normalizeAliyunCaptchaRegion(value string) string {
+// NormalizeAliyunCaptchaRegion 非法值一律视为中国内地
+func NormalizeAliyunCaptchaRegion(value string) string {
 	if value == AliyunCaptchaRegionSGP {
 		return AliyunCaptchaRegionSGP
 	}
@@ -89,12 +89,16 @@ var aliyunInvalidCredentialCodes = map[string]struct{}{
 
 // AliyunCaptchaService 阿里云验证码 2.0 服务端校验
 type AliyunCaptchaService struct {
-	settingService *SettingService
-	verifier       AliyunCaptchaVerifier
+	verifier AliyunCaptchaVerifier
 }
 
-func NewAliyunCaptchaService(settingService *SettingService, verifier AliyunCaptchaVerifier) *AliyunCaptchaService {
-	return &AliyunCaptchaService{settingService: settingService, verifier: verifier}
+func NewAliyunCaptchaService(verifier AliyunCaptchaVerifier) *AliyunCaptchaService {
+	return &AliyunCaptchaService{verifier: verifier}
+}
+
+// HasVerifier reports whether an AliyunCaptchaVerifier implementation is configured.
+func (s *AliyunCaptchaService) HasVerifier() bool {
+	return s != nil && s.verifier != nil
 }
 
 func aliyunCaptchaCredentials(config AliyunCaptchaConfig) (AliyunCaptchaCredentials, bool) {
@@ -102,7 +106,7 @@ func aliyunCaptchaCredentials(config AliyunCaptchaConfig) (AliyunCaptchaCredenti
 		AccessKeyID:     strings.TrimSpace(config.AccessKeyID),
 		AccessKeySecret: strings.TrimSpace(config.AccessKeySecret),
 		SceneID:         strings.TrimSpace(config.SceneID),
-		Endpoint:        aliyunCaptchaEndpoint(config.Region),
+		Endpoint:        AliyunCaptchaEndpoint(config.Region),
 	}
 	if cred.AccessKeyID == "" || cred.AccessKeySecret == "" || cred.SceneID == "" {
 		return AliyunCaptchaCredentials{}, false
@@ -146,14 +150,14 @@ func (s *AliyunCaptchaService) VerifyParamWithConfig(ctx context.Context, config
 // 凭证类错误码返回 ErrCaptchaInvalidCredentials；正常响应（包括 param 无效导致的
 // VerifyResult=false）说明签名通过、凭证有效；其余错误原样返回给管理员排查。
 func (s *AliyunCaptchaService) ValidateCredentials(ctx context.Context, accessKeyID, accessKeySecret, sceneID, region string) error {
-	if s.verifier == nil {
+	if s == nil || s.verifier == nil {
 		return ErrAliyunCaptchaNotConfigured
 	}
 	cred := AliyunCaptchaCredentials{
 		AccessKeyID:     accessKeyID,
 		AccessKeySecret: accessKeySecret,
 		SceneID:         sceneID,
-		Endpoint:        aliyunCaptchaEndpoint(region),
+		Endpoint:        AliyunCaptchaEndpoint(region),
 	}
 
 	_, err := s.verifier.VerifyCaptcha(ctx, cred, aliyunCredentialValidationParam)

@@ -1,4 +1,4 @@
-package service
+package ticket
 
 import (
 	"context"
@@ -185,30 +185,54 @@ type TicketRepository interface {
 }
 
 type TicketService struct {
-	repo               TicketRepository
-	users              UserRepository
-	settings           SettingRepository
-	emailWake          chan struct{}
-	notificationEmails *NotificationEmailService
+	repo        TicketRepository
+	users       UserReader
+	settings    SettingReader
+	emailWake   chan struct{}
+	emailSender EmailSender
+	hooks       RuntimeHooks
 }
 
-func NewTicketService(repo TicketRepository, users UserRepository) *TicketService {
+func NewTicketService(repo TicketRepository, users UserReader) *TicketService {
 	return &TicketService{repo: repo, users: users}
 }
 
 // SetSettingRepository attaches an optional settings store so ticket_min_balance
 // can override DefaultTicketMinCreateBalance without requiring a schema change.
-func (s *TicketService) SetSettingRepository(settings SettingRepository) {
+func (s *TicketService) SetSettingRepository(settings SettingReader) {
 	if s == nil {
 		return
 	}
 	s.settings = settings
 }
 
+// SetEmailSender attaches the notification email delivery port and inherits its setting reader when unset.
+func (s *TicketService) SetEmailSender(sender EmailSender) {
+	if s == nil {
+		return
+	}
+	s.emailSender = sender
+	if s.settings == nil && sender != nil {
+		if sr := sender.SettingReader(); sr != nil {
+			s.settings = sr
+		}
+	}
+}
+
+// EnableEmailWake initializes the buffered email worker wakeup channel.
+func (s *TicketService) EnableEmailWake() {
+	if s == nil {
+		return
+	}
+	if s.emailWake == nil {
+		s.emailWake = make(chan struct{}, 1)
+	}
+}
+
 func (s *TicketService) minCreateBalance(ctx context.Context) float64 {
 	repo := s.settings
-	if repo == nil && s.notificationEmails != nil {
-		repo = s.notificationEmails.settingRepo
+	if repo == nil && s.emailSender != nil {
+		repo = s.emailSender.SettingReader()
 	}
 	if repo == nil {
 		return DefaultTicketMinCreateBalance
@@ -261,7 +285,7 @@ func ticketMinBalanceError(minBal, currentBal float64) error {
 	})
 }
 
-func (s *TicketService) authorize(ctx context.Context, actor TicketActor) (*User, error) {
+func (s *TicketService) authorize(ctx context.Context, actor TicketActor) (*UserAccount, error) {
 	if actor.UserID <= 0 {
 		return nil, infraerrors.Unauthorized("UNAUTHORIZED", "authentication required")
 	}
@@ -269,17 +293,22 @@ func (s *TicketService) authorize(ctx context.Context, actor TicketActor) (*User
 	if err != nil {
 		return nil, err
 	}
-	if u == nil || !u.IsActive() || u.DeletedAt != nil {
+	if u == nil || !u.Active || u.Deleted {
 		return nil, infraerrors.Unauthorized("UNAUTHORIZED", "active user required")
 	}
-	if actor.Admin && !u.IsAdmin() {
+	if actor.Admin && !u.Admin {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "admin access required")
 	}
 	return u, nil
 }
 
-func ticketInvalid(message string) error {
+// InvalidRequest constructs a standard TICKET_INVALID_REQUEST 400 error.
+func InvalidRequest(message string) error {
 	return infraerrors.BadRequest("TICKET_INVALID_REQUEST", message)
+}
+
+func ticketInvalid(message string) error {
+	return InvalidRequest(message)
 }
 
 func ticketText(value string, max int) bool {
@@ -341,7 +370,7 @@ func (s *TicketService) Stats(ctx context.Context, actor TicketActor) (*TicketSt
 		stats.MinCreateBalance = minBal
 		bal := u.Balance
 		stats.CurrentBalance = &bal
-		if !u.IsAdmin() && ticketBalanceBelowMin(u.Balance, minBal) {
+		if !u.Admin && ticketBalanceBelowMin(u.Balance, minBal) {
 			stats.BalanceInsufficient = true
 			stats.CanCreate = false
 		}
@@ -367,12 +396,12 @@ func (s *TicketService) Create(ctx context.Context, actor TicketActor, in Create
 	if actor.Admin {
 		return nil, ticketInvalid("create tickets through the user route")
 	}
-	if !u.IsAdmin() {
+	if !u.Admin {
 		if minBal := s.minCreateBalance(ctx); ticketBalanceBelowMin(u.Balance, minBal) {
 			return nil, ticketMinBalanceError(minBal, u.Balance)
 		}
 	}
-	attachmentIDs, err := ticketNormalizeAttachmentIDs(in.AttachmentIDs)
+	attachmentIDs, err := NormalizeAttachmentIDs(in.AttachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +450,7 @@ func (s *TicketService) CreateForUser(ctx context.Context, actor TicketActor, in
 	if !actor.Admin {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "admin access required")
 	}
-	attachmentIDs, err := ticketNormalizeAttachmentIDs(in.AttachmentIDs)
+	attachmentIDs, err := NormalizeAttachmentIDs(in.AttachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -440,7 +469,7 @@ func (s *TicketService) CreateForUser(ctx context.Context, actor TicketActor, in
 	if err != nil {
 		return nil, err
 	}
-	if target == nil || target.DeletedAt != nil || !target.IsActive() {
+	if target == nil || target.Deleted || !target.Active {
 		return nil, ticketInvalid("target user is not active")
 	}
 	id, err := s.repo.CreateForUser(ctx, actor, AdminCreateTicketInput{
@@ -461,7 +490,7 @@ func (s *TicketService) Reply(ctx context.Context, actor TicketActor, id int64, 
 	if _, err := s.authorize(ctx, actor); err != nil {
 		return nil, err
 	}
-	attachmentIDs, err := ticketNormalizeAttachmentIDs(in.AttachmentIDs)
+	attachmentIDs, err := NormalizeAttachmentIDs(in.AttachmentIDs)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package captcha
 
 import (
 	"context"
@@ -11,27 +11,67 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type selectiveErrSettingRepo struct {
-	settingRepoStub
-	keyErrors map[string]error
+type stubTurnstileVerifier struct {
+	resp *TurnstileVerifyResponse
+	err  error
 }
 
-func (s *selectiveErrSettingRepo) GetValue(ctx context.Context, key string) (string, error) {
-	if err, ok := s.keyErrors[key]; ok {
-		return "", err
+func (v *stubTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*TurnstileVerifyResponse, error) {
+	return v.resp, v.err
+}
+
+type stubActiveDomainChecker map[string]bool
+
+func (c stubActiveDomainChecker) IsActiveDomain(_ context.Context, domain string) bool {
+	return c[domain]
+}
+
+type stubTurnstileSettings struct {
+	enabled     bool
+	secretKey   string
+	frontendURL string
+	apiBaseURL  string
+	cfg         *config.Config
+	loadErr     error
+}
+
+func (s *stubTurnstileSettings) IsTurnstileEnabled(context.Context) bool      { return s.enabled }
+func (s *stubTurnstileSettings) GetTurnstileSecretKey(context.Context) string { return s.secretKey }
+func (s *stubTurnstileSettings) LoadMainSiteHostSettings(context.Context) (string, string, *config.Config, error) {
+	if s.loadErr != nil {
+		return "", "", nil, s.loadErr
 	}
-	return s.settingRepoStub.GetValue(ctx, key)
+	return s.frontendURL, s.apiBaseURL, s.cfg, nil
+}
+
+type testSubsiteTenantKey struct{}
+
+func withTestSubsiteTenant(ctx context.Context, info *SubsiteTenantInfo) context.Context {
+	return context.WithValue(ctx, testSubsiteTenantKey{}, info)
+}
+
+func newTurnstileServiceForTest(settings TurnstileSettings, verifier TurnstileVerifier) *TurnstileService {
+	svc := NewTurnstileService(settings, verifier)
+	svc.SetRuntimeHooks(TurnstileRuntimeHooks{
+		ResolveTenant: func(ctx context.Context) (*SubsiteTenantInfo, bool) {
+			info, ok := ctx.Value(testSubsiteTenantKey{}).(*SubsiteTenantInfo)
+			if !ok || info == nil {
+				return nil, false
+			}
+			return info, true
+		},
+	})
+	return svc
 }
 
 func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T) {
 	t.Run("split_domain_only_api_base_url_allows_root_apex_and_www_and_blocks_sibling_and_foreign", func(t *testing.T) {
-		settings := &settingRepoStub{
-			values: map[string]string{
-				SettingKeyAPIBaseURL: "https://api.example.com",
-			},
+		settings := &stubTurnstileSettings{
+			apiBaseURL: "https://api.example.com",
+			cfg:        &config.Config{},
 		}
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(settings, &config.Config{}), verifier)
+		svc := newTurnstileServiceForTest(settings, verifier)
 		svc.SetSubsiteDomainChecker(stubActiveDomainChecker{
 			"sub.example.com": true,
 		})
@@ -68,9 +108,10 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 		ctx := context.Background()
 
 		// Multi-label ICANN public suffix: api.example.co.uk -> example.co.uk & www.example.co.uk
-		ukSvc := NewTurnstileService(NewSettingService(&settingRepoStub{
-			values: map[string]string{SettingKeyAPIBaseURL: "https://api.example.co.uk"},
-		}, &config.Config{}), verifier)
+		ukSvc := newTurnstileServiceForTest(&stubTurnstileSettings{
+			apiBaseURL: "https://api.example.co.uk",
+			cfg:        &config.Config{},
+		}, verifier)
 		require.NoError(t, ukSvc.validateVerifiedHostname(ctx, "api.example.co.uk"))
 		require.NoError(t, ukSvc.validateVerifiedHostname(ctx, "example.co.uk"))
 		require.NoError(t, ukSvc.validateVerifiedHostname(ctx, "www.example.co.uk"))
@@ -79,18 +120,20 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 		require.ErrorIs(t, ukSvc.validateVerifiedHostname(ctx, "www.co.uk"), ErrTurnstileVerificationFailed)
 
 		// Shared private PSL hosting suffix: api.pages.dev must NEVER widen to pages.dev or evil.pages.dev
-		pagesSvc := NewTurnstileService(NewSettingService(&settingRepoStub{
-			values: map[string]string{SettingKeyAPIBaseURL: "https://api.pages.dev"},
-		}, &config.Config{}), verifier)
+		pagesSvc := newTurnstileServiceForTest(&stubTurnstileSettings{
+			apiBaseURL: "https://api.pages.dev",
+			cfg:        &config.Config{},
+		}, verifier)
 		require.NoError(t, pagesSvc.validateVerifiedHostname(ctx, "api.pages.dev"))
 		require.ErrorIs(t, pagesSvc.validateVerifiedHostname(ctx, "pages.dev"), ErrTurnstileVerificationFailed)
 		require.ErrorIs(t, pagesSvc.validateVerifiedHostname(ctx, "www.pages.dev"), ErrTurnstileVerificationFailed)
 		require.ErrorIs(t, pagesSvc.validateVerifiedHostname(ctx, "evil.pages.dev"), ErrTurnstileVerificationFailed)
 
 		// Loopback/IP api_base_url never derives an apex
-		ipSvc := NewTurnstileService(NewSettingService(&settingRepoStub{
-			values: map[string]string{SettingKeyAPIBaseURL: "http://127.0.0.1:8080"},
-		}, &config.Config{}), verifier)
+		ipSvc := newTurnstileServiceForTest(&stubTurnstileSettings{
+			apiBaseURL: "http://127.0.0.1:8080",
+			cfg:        &config.Config{},
+		}, verifier)
 		require.ErrorIs(t, ipSvc.validateVerifiedHostname(ctx, "evil.example.com"), ErrTurnstileVerificationFailed)
 	})
 
@@ -99,21 +142,21 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 		ctx := context.Background()
 
 		// Without frontend_url, site.org with api_base_url=https://api.other.com is rejected.
-		onlyAPISvc := NewTurnstileService(NewSettingService(&settingRepoStub{
-			values: map[string]string{SettingKeyAPIBaseURL: "https://api.other.com"},
-		}, &config.Config{}), verifier)
+		onlyAPISvc := newTurnstileServiceForTest(&stubTurnstileSettings{
+			apiBaseURL: "https://api.other.com",
+			cfg:        &config.Config{},
+		}, verifier)
 		require.ErrorIs(t, onlyAPISvc.validateVerifiedHostname(ctx, "site.org"), ErrTurnstileVerificationFailed)
 		require.ErrorIs(t, onlyAPISvc.validateVerifiedHostname(ctx, "www.site.org"), ErrTurnstileVerificationFailed)
 		require.NoError(t, onlyAPISvc.validateVerifiedHostname(ctx, "other.com"))
 
 		// With frontend_url=https://site.org configured, site.org, www.site.org, and api.other.com pass;
 		// other.com (not configured) and evil.site.org are rejected.
-		explicitSvc := NewTurnstileService(NewSettingService(&settingRepoStub{
-			values: map[string]string{
-				SettingKeyFrontendURL: "https://site.org",
-				SettingKeyAPIBaseURL:  "https://api.other.com",
-			},
-		}, &config.Config{}), verifier)
+		explicitSvc := newTurnstileServiceForTest(&stubTurnstileSettings{
+			frontendURL: "https://site.org",
+			apiBaseURL:  "https://api.other.com",
+			cfg:         &config.Config{},
+		}, verifier)
 		require.NoError(t, explicitSvc.validateVerifiedHostname(ctx, "site.org"))
 		require.NoError(t, explicitSvc.validateVerifiedHostname(ctx, "www.site.org"))
 		require.NoError(t, explicitSvc.validateVerifiedHostname(ctx, "api.other.com"))
@@ -122,11 +165,12 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 		require.ErrorIs(t, explicitSvc.validateVerifiedHostname(ctx, "evil.other.com"), ErrTurnstileVerificationFailed)
 
 		// With subsite.reserved_domains configured, cross-root frontend passes as well.
-		reservedSvc := NewTurnstileService(NewSettingService(&settingRepoStub{
-			values: map[string]string{SettingKeyAPIBaseURL: "https://api.other.com"},
-		}, &config.Config{
-			Subsite: config.SubsiteConfig{ReservedDomains: []string{"site.org"}},
-		}), verifier)
+		reservedSvc := newTurnstileServiceForTest(&stubTurnstileSettings{
+			apiBaseURL: "https://api.other.com",
+			cfg: &config.Config{
+				Subsite: config.SubsiteConfig{ReservedDomains: []string{"site.org"}},
+			},
+		}, verifier)
 		require.NoError(t, reservedSvc.validateVerifiedHostname(ctx, "site.org"))
 		require.NoError(t, reservedSvc.validateVerifiedHostname(ctx, "www.site.org"))
 		require.NoError(t, reservedSvc.validateVerifiedHostname(ctx, "api.other.com"))
@@ -134,13 +178,12 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 	})
 
 	t.Run("single_domain_deployment_with_api_base_url_only", func(t *testing.T) {
-		settings := &settingRepoStub{
-			values: map[string]string{
-				SettingKeyAPIBaseURL: "https://example.com",
-			},
+		settings := &stubTurnstileSettings{
+			apiBaseURL: "https://example.com",
+			cfg:        &config.Config{},
 		}
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(settings, &config.Config{}), verifier)
+		svc := newTurnstileServiceForTest(settings, verifier)
 
 		ctx := context.Background()
 		require.NoError(t, svc.validateVerifiedHostname(ctx, "example.com"))
@@ -150,14 +193,13 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 	})
 
 	t.Run("explicit_subdomain_frontend_url_enforces_strict_allowlist", func(t *testing.T) {
-		settings := &settingRepoStub{
-			values: map[string]string{
-				SettingKeyFrontendURL: "https://panel.example.com",
-				SettingKeyAPIBaseURL:  "https://api.example.com",
-			},
+		settings := &stubTurnstileSettings{
+			frontendURL: "https://panel.example.com",
+			apiBaseURL:  "https://api.example.com",
+			cfg:         &config.Config{},
 		}
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(settings, &config.Config{}), verifier)
+		svc := newTurnstileServiceForTest(settings, verifier)
 
 		ctx := context.Background()
 		require.NoError(t, svc.validateVerifiedHostname(ctx, "panel.example.com"))
@@ -168,13 +210,12 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 	})
 
 	t.Run("www_frontend_url_allows_apex_and_respects_public_suffix_boundaries", func(t *testing.T) {
-		settings := &settingRepoStub{
-			values: map[string]string{
-				SettingKeyFrontendURL: "https://www.example.co.uk",
-			},
+		settings := &stubTurnstileSettings{
+			frontendURL: "https://www.example.co.uk",
+			cfg:         &config.Config{},
 		}
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(settings, &config.Config{}), verifier)
+		svc := newTurnstileServiceForTest(settings, verifier)
 
 		require.NoError(t, svc.validateVerifiedHostname(context.Background(), "www.example.co.uk"))
 		require.NoError(t, svc.validateVerifiedHostname(context.Background(), "example.co.uk"))
@@ -197,13 +238,12 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 				AllowedOrigins: []string{"https://console.example.com", "http://localhost:5173", "*"},
 			},
 		}
-		settings := &settingRepoStub{
-			values: map[string]string{
-				SettingKeyAPIBaseURL: "https://api.example.com",
-			},
+		settings := &stubTurnstileSettings{
+			apiBaseURL: "https://api.example.com",
+			cfg:        cfg,
 		}
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(settings, cfg), verifier)
+		svc := newTurnstileServiceForTest(settings, verifier)
 
 		ctx := context.Background()
 		require.NoError(t, svc.validateVerifiedHostname(ctx, "console.example.com"))
@@ -217,7 +257,10 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 				AllowedOrigins: []string{"*"},
 			},
 		}
-		wildcardSvc := NewTurnstileService(NewSettingService(settings, wildcardCfg), verifier)
+		wildcardSvc := newTurnstileServiceForTest(&stubTurnstileSettings{
+			apiBaseURL: "https://api.example.com",
+			cfg:        wildcardCfg,
+		}, verifier)
 		require.NoError(t, wildcardSvc.validateVerifiedHostname(ctx, "example.com"))
 		require.NoError(t, wildcardSvc.validateVerifiedHostname(ctx, "www.example.com"))
 		require.ErrorIs(t, wildcardSvc.validateVerifiedHostname(ctx, "evil.example.com"), ErrTurnstileVerificationFailed)
@@ -225,18 +268,13 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 	})
 
 	t.Run("settings_storage_read_error_fails_closed", func(t *testing.T) {
-		repo := &selectiveErrSettingRepo{
-			settingRepoStub: settingRepoStub{
-				values: map[string]string{
-					SettingKeyAPIBaseURL: "https://api.example.com",
-				},
-			},
-			keyErrors: map[string]error{
-				SettingKeyFrontendURL: errors.New("db temporarily unavailable"),
-			},
+		settings := &stubTurnstileSettings{
+			apiBaseURL: "https://api.example.com",
+			cfg:        &config.Config{},
+			loadErr:    errors.New("db temporarily unavailable"),
 		}
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(repo, &config.Config{}), verifier)
+		svc := newTurnstileServiceForTest(settings, verifier)
 
 		// Transient error reading frontend_url MUST fail closed rather than silently relaxing policy.
 		require.ErrorIs(t, svc.validateVerifiedHostname(context.Background(), "example.com"), ErrTurnstileVerificationFailed)
@@ -245,7 +283,7 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 
 	t.Run("unconfigured_main_site_preserves_existing_behavior", func(t *testing.T) {
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(&settingRepoStub{values: map[string]string{}}, &config.Config{}), verifier)
+		svc := newTurnstileServiceForTest(&stubTurnstileSettings{cfg: &config.Config{}}, verifier)
 		svc.SetSubsiteDomainChecker(stubActiveDomainChecker{"sub.example.com": true})
 
 		require.NoError(t, svc.validateVerifiedHostname(context.Background(), "fresh.example.com"))
@@ -253,22 +291,19 @@ func TestTurnstileService_HostnameValidation_SplitDomainAndSecurity(t *testing.T
 	})
 
 	t.Run("subsite_custom_domain_strictly_isolated", func(t *testing.T) {
-		settings := &settingRepoStub{
-			values: map[string]string{
-				SettingKeyFrontendURL: "https://example.com",
-				SettingKeyAPIBaseURL:  "https://api.example.com",
-			},
+		settings := &stubTurnstileSettings{
+			frontendURL: "https://example.com",
+			apiBaseURL:  "https://api.example.com",
+			cfg:         &config.Config{},
 		}
 		verifier := &stubTurnstileVerifier{resp: &TurnstileVerifyResponse{Success: true}}
-		svc := NewTurnstileService(NewSettingService(settings, &config.Config{}), verifier)
+		svc := newTurnstileServiceForTest(settings, verifier)
 
-		subCtx := WithSubsiteTenant(
+		subCtx := withTestSubsiteTenant(
 			context.Background(),
-			&SubsiteTenant{
-				ID:           7,
-				Status:       SubsiteStatusActive,
-				Domain:       "partner.shop.test",
-				DomainStatus: SubsiteDomainStatusActive,
+			&SubsiteTenantInfo{
+				Domain: "partner.shop.test",
+				Active: true,
 			},
 		)
 

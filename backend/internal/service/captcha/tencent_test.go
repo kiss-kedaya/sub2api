@@ -1,13 +1,12 @@
 //go:build unit
 
-package service
+package captcha
 
 import (
 	"context"
 	"errors"
 	"testing"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,22 +27,35 @@ func (s *tencentCaptchaVerifierStub) VerifyTicket(_ context.Context, credentials
 	return s.response, s.err
 }
 
+type stubTencentCaptchaSettings struct {
+	cfg CaptchaProviderConfig
+	err error
+}
+
+func (s *stubTencentCaptchaSettings) GetCaptchaProviderConfig(context.Context) (CaptchaProviderConfig, error) {
+	if s.err != nil {
+		return CaptchaProviderConfig{}, s.err
+	}
+	return s.cfg, nil
+}
+
 func newTencentCaptchaTestService(verifier TencentCaptchaVerifier) *TencentCaptchaService {
 	return newTencentCaptchaTestServiceWithRegion(verifier, "")
 }
 
 func newTencentCaptchaTestServiceWithRegion(verifier TencentCaptchaVerifier, region string) *TencentCaptchaService {
-	values := map[string]string{
-		SettingKeyTencentCaptchaEnabled:        "true",
-		SettingKeyTencentCaptchaAppID:          "123456789",
-		SettingKeyTencentCaptchaAppSecretKey:   "app-secret",
-		SettingKeyTencentCaptchaCloudSecretID:  "cloud-secret-id",
-		SettingKeyTencentCaptchaCloudSecretKey: "cloud-secret-key",
+	settings := &stubTencentCaptchaSettings{
+		cfg: CaptchaProviderConfig{
+			Tencent: TencentCaptchaConfig{
+				Enabled:        true,
+				AppID:          "123456789",
+				AppSecretKey:   "app-secret",
+				CloudSecretID:  "cloud-secret-id",
+				CloudSecretKey: "cloud-secret-key",
+				Region:         NormalizeTencentCaptchaRegion(region),
+			},
+		},
 	}
-	if region != "" {
-		values[SettingKeyTencentCaptchaRegion] = region
-	}
-	settings := NewSettingService(&settingPublicRepoStub{values: values}, &config.Config{})
 	return NewTencentCaptchaService(settings, verifier)
 }
 
@@ -117,10 +129,14 @@ func TestTencentCaptchaServiceFailsClosedOnVerifierError(t *testing.T) {
 }
 
 func TestTencentCaptchaServiceRejectsIncompleteConfiguration(t *testing.T) {
-	settings := NewSettingService(&settingPublicRepoStub{values: map[string]string{
-		SettingKeyTencentCaptchaEnabled: "true",
-		SettingKeyTencentCaptchaAppID:   "123456789",
-	}}, &config.Config{})
+	settings := &stubTencentCaptchaSettings{
+		cfg: CaptchaProviderConfig{
+			Tencent: TencentCaptchaConfig{
+				Enabled: true,
+				AppID:   "123456789",
+			},
+		},
+	}
 	verifier := &tencentCaptchaVerifierStub{response: &TencentCaptchaVerifyResponse{CaptchaCode: 1}}
 	svc := NewTencentCaptchaService(settings, verifier)
 
@@ -131,7 +147,7 @@ func TestTencentCaptchaServiceRejectsIncompleteConfiguration(t *testing.T) {
 }
 
 func TestTencentCaptchaServiceFailsClosedOnSettingsReadError(t *testing.T) {
-	settings := NewSettingService(&settingPublicRepoStub{err: errors.New("settings unavailable")}, &config.Config{})
+	settings := &stubTencentCaptchaSettings{err: errors.New("settings unavailable")}
 	verifier := &tencentCaptchaVerifierStub{response: &TencentCaptchaVerifyResponse{CaptchaCode: 1}}
 	svc := NewTencentCaptchaService(settings, verifier)
 

@@ -1,4 +1,4 @@
-package service
+package invoice
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Wei-Shaw/sub2api/internal/invoice"
+	upstreaminvoice "github.com/Wei-Shaw/sub2api/internal/invoice"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
@@ -31,7 +31,7 @@ const invoiceOptionsCacheTTL = 5 * time.Minute
 type cachedInvoiceOptions struct {
 	rev         uint64
 	fingerprint string
-	options     *invoice.OptionsResponse
+	options     *upstreaminvoice.OptionsResponse
 	expiresAt   time.Time
 }
 
@@ -43,13 +43,11 @@ func invoiceConfigFingerprint(baseURL, apiKey string) string {
 // InvoiceService orchestrates user invoice applications, fee calculation & atomic balance
 // charging/refunding, admin review, upstream Banknote Hub OpenAPI v2 calls, and webhooks.
 type InvoiceService struct {
-	repo                 InvoiceRepository
-	settingRepo          SettingRepository
-	settingService       *SettingService
-	billingCacheService  *BillingCacheService
-	authCacheInvalidator APIKeyAuthCacheInvalidator
-	encryptionKey        []byte
-	client               *invoice.Client
+	repo          InvoiceRepository
+	settingRepo   SettingRepository
+	encryptionKey []byte
+	client        *upstreaminvoice.Client
+	hooks         RuntimeHooks
 
 	configMu       sync.Mutex
 	optionsRev     atomic.Uint64
@@ -65,19 +63,13 @@ type InvoiceService struct {
 func NewInvoiceService(
 	repo InvoiceRepository,
 	settingRepo SettingRepository,
-	settingService *SettingService,
-	billingCacheService *BillingCacheService,
-	authCacheInvalidator APIKeyAuthCacheInvalidator,
 	encryptionKey payment.EncryptionKey,
 ) *InvoiceService {
 	return &InvoiceService{
-		repo:                 repo,
-		settingRepo:          settingRepo,
-		settingService:       settingService,
-		billingCacheService:  billingCacheService,
-		authCacheInvalidator: authCacheInvalidator,
-		encryptionKey:        []byte(encryptionKey),
-		client:               invoice.NewClient(),
+		repo:          repo,
+		settingRepo:   settingRepo,
+		encryptionKey: []byte(encryptionKey),
+		client:        upstreaminvoice.NewClient(),
 	}
 }
 
@@ -99,7 +91,7 @@ func (s *InvoiceService) InvalidateOptionsCache() {
 }
 
 func (s *InvoiceService) ensureMainSiteContext(ctx context.Context) error {
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+	if s.isSubsiteRequest(ctx) {
 		// White-label zero-trace isolation: never reveal subsite/main-site terminology to end users.
 		return ErrInvoiceDisabled
 	}
@@ -134,7 +126,7 @@ func (s *InvoiceService) requireUpstreamConfig(ctx context.Context) (*invoiceRes
 	return cfg, nil
 }
 
-func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invoiceResolvedConfig) (*invoice.OptionsResponse, error) {
+func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invoiceResolvedConfig) (*upstreaminvoice.OptionsResponse, error) {
 	if s == nil || s.client == nil {
 		return nil, ErrInvoiceNotConfigured
 	}
@@ -180,14 +172,14 @@ func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invo
 	if err != nil {
 		return nil, infraerrors.ServiceUnavailable("INVOICE_UPSTREAM_UNAVAILABLE", "failed to load invoice options from upstream").WithCause(err)
 	}
-	opts, ok := val.(*invoice.OptionsResponse)
+	opts, ok := val.(*upstreaminvoice.OptionsResponse)
 	if !ok || opts == nil {
 		return nil, infraerrors.ServiceUnavailable("INVOICE_UPSTREAM_UNAVAILABLE", "empty invoice options from upstream")
 	}
 	return opts, nil
 }
 
-func filterOptionsByKnownRates(opts *invoice.OptionsResponse, surcharge decimal.Decimal) (upstreamRates, userRates map[string]float64, taxRates map[string][]string) {
+func filterOptionsByKnownRates(opts *upstreaminvoice.OptionsResponse, surcharge decimal.Decimal) (upstreamRates, userRates map[string]float64, taxRates map[string][]string) {
 	upstreamRates = make(map[string]float64, len(opts.Rates))
 	userRates = make(map[string]float64, len(opts.Rates))
 	for k, v := range opts.Rates {
@@ -218,26 +210,26 @@ func filterOptionsByKnownRates(opts *invoice.OptionsResponse, surcharge decimal.
 	return upstreamRates, userRates, taxRates
 }
 
-func normalizeAndValidateTaxSelection(opts *invoice.OptionsResponse, category, seller, taxRate string) (string, string, string, decimal.Decimal, error) {
+func normalizeAndValidateTaxSelection(opts *upstreaminvoice.OptionsResponse, category, seller, taxRate string) (string, string, string, decimal.Decimal, error) {
 	category = strings.ToLower(strings.TrimSpace(category))
 	if category == "" {
-		category = invoice.CategoryNormal
+		category = upstreaminvoice.CategoryNormal
 	}
-	if category != invoice.CategoryNormal && category != invoice.CategorySpecial {
+	if category != upstreaminvoice.CategoryNormal && category != upstreaminvoice.CategorySpecial {
 		return "", "", "", decimal.Zero, infraerrors.BadRequest("INVALID_INVOICE_CATEGORY", "category must be normal or special")
 	}
 
 	seller = strings.ToLower(strings.TrimSpace(seller))
 	if seller == "" {
-		seller = invoice.SellerDefault
+		seller = upstreaminvoice.SellerDefault
 	}
-	if seller != invoice.SellerDefault && seller != invoice.SellerTech {
+	if seller != upstreaminvoice.SellerDefault && seller != upstreaminvoice.SellerTech {
 		return "", "", "", decimal.Zero, infraerrors.BadRequest("INVALID_INVOICE_SELLER", "seller must be default or tech")
 	}
 
 	taxRate = strings.TrimSpace(taxRate)
 	if taxRate == "" {
-		if category == invoice.CategorySpecial {
+		if category == upstreaminvoice.CategorySpecial {
 			return "", "", "", decimal.Zero, infraerrors.BadRequest("TAX_RATE_REQUIRED", "tax rate must be explicitly selected for special invoices")
 		}
 		taxRate = "EXEMPT"
@@ -583,14 +575,14 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 		if existing != nil {
 			normCat := strings.ToLower(strings.TrimSpace(input.Category))
 			if normCat == "" {
-				normCat = invoice.CategoryNormal
+				normCat = upstreaminvoice.CategoryNormal
 			}
 			normSeller := strings.ToLower(strings.TrimSpace(input.Seller))
 			if normSeller == "" {
-				normSeller = invoice.SellerDefault
+				normSeller = upstreaminvoice.SellerDefault
 			}
 			normTaxRate := strings.TrimSpace(input.TaxRate)
-			if normTaxRate == "" && normCat == invoice.CategoryNormal {
+			if normTaxRate == "" && normCat == upstreaminvoice.CategoryNormal {
 				normTaxRate = "EXEMPT"
 			}
 			if !SameInvoiceIdempotencyPayloadItems(existing, orderIDs, redeemIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark) {
@@ -608,7 +600,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	if err != nil {
 		return nil, false, err
 	}
-	if category == invoice.CategorySpecial && len(buyerTaxID) < 6 {
+	if category == upstreaminvoice.CategorySpecial && len(buyerTaxID) < 6 {
 		return nil, false, infraerrors.BadRequest("BUYER_TAX_ID_REQUIRED", "buyer tax ID is required for special VAT invoices")
 	}
 
@@ -657,14 +649,8 @@ func (s *InvoiceService) notifyCommittedBalanceChange(ctx context.Context, userI
 	if s == nil || userID <= 0 || delta == 0 {
 		return
 	}
-	syncCommittedLiveBalanceAdjustment(
-		s.billingCacheService,
-		userID,
-		newLiveBalanceAdjustmentEventID(prefix),
-		delta,
-	)
-	if s.authCacheInvalidator != nil {
-		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+	if s.hooks.OnCommittedBalanceChange != nil {
+		s.hooks.OnCommittedBalanceChange(ctx, userID, prefix, delta)
 	}
 }
 
@@ -723,7 +709,7 @@ func (s *InvoiceService) SyncMyInvoice(ctx context.Context, userID, id int64) (*
 }
 
 // DownloadInvoice proxies the invoice PDF or original attachment from upstream without exposing credentials.
-func (s *InvoiceService) DownloadInvoice(ctx context.Context, userID int64, isAdmin bool, id int64, format string) (*invoice.DownloadResult, *InvoiceRequest, error) {
+func (s *InvoiceService) DownloadInvoice(ctx context.Context, userID int64, isAdmin bool, id int64, format string) (*upstreaminvoice.DownloadResult, *InvoiceRequest, error) {
 	var (
 		cfg *invoiceResolvedConfig
 		req *InvoiceRequest
@@ -757,7 +743,7 @@ func (s *InvoiceService) DownloadInvoice(ctx context.Context, userID int64, isAd
 	}
 	dl, err := s.client.DownloadInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo, format)
 	if err != nil {
-		var ue *invoice.UpstreamError
+		var ue *upstreaminvoice.UpstreamError
 		if errors.As(err, &ue) && ue.Code == "pdf_unavailable" {
 			return nil, nil, infraerrors.Conflict("PDF_UNAVAILABLE", "PDF is currently unavailable; try downloading the original file")
 		}
@@ -809,9 +795,9 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 		return nil, claimErr
 	}
 
-	upstreamReq := invoice.CreateInvoiceRequest{
+	upstreamReq := upstreaminvoice.CreateInvoiceRequest{
 		OrderID: claimed.InvoiceNo,
-		Buyer: invoice.Buyer{
+		Buyer: upstreaminvoice.Buyer{
 			Name:  claimed.BuyerName,
 			TaxID: claimed.BuyerTaxID,
 		},
@@ -829,7 +815,7 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 	persistCtx, cancelPersist := detachInvoicePersistContext(ctx, 15*time.Second)
 	defer cancelPersist()
 	if err != nil {
-		var ue *invoice.UpstreamError
+		var ue *upstreaminvoice.UpstreamError
 		// Only revert to PENDING_REVIEW if this was the very first submission attempt (never UNKNOWN before).
 		// Retrying an UNKNOWN request that hits a rejection must stay UNKNOWN because the earlier attempt
 		// could already have been accepted upstream and must be reconciled via Sync, never locally refunded.
@@ -886,14 +872,14 @@ func (s *InvoiceService) SyncAdminInvoice(ctx context.Context, id int64) (*Invoi
 func (s *InvoiceService) syncInvoiceWithConfig(ctx context.Context, cfg *invoiceResolvedConfig, req *InvoiceRequest) (*InvoiceRequest, error) {
 	snap, err := s.client.SyncInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo)
 	if err != nil {
-		var ue *invoice.UpstreamError
+		var ue *upstreaminvoice.UpstreamError
 		if errors.As(err, &ue) && ue.StatusCode == http.StatusConflict {
 			// Per OpenAPI v2: QUEUED or actively processing invoices return 409 on /sync; fall back to GET snapshot.
 			snap, err = s.client.GetInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo)
 		}
 	}
 	if err != nil {
-		var ue *invoice.UpstreamError
+		var ue *upstreaminvoice.UpstreamError
 		// Recovery path for a request stuck in SUBMITTING after an abrupt process crash or disconnect:
 		// if upstream confirms 404 and the claim is older than 30s, transition to UNKNOWN only if the row's
 		// updated_at still matches the exact claim observed before Sync (preventing races with newer approvals).
@@ -951,7 +937,7 @@ func (s *InvoiceService) applyUpstreamSnapshot(
 	ctx context.Context,
 	reqID int64,
 	invoiceNo string,
-	snap *invoice.InvoiceSnapshot,
+	snap *upstreaminvoice.InvoiceSnapshot,
 	markSubmitted bool,
 	webhookEventID string,
 	webhookEventType string,
@@ -1000,16 +986,16 @@ func (s *InvoiceService) HandleWebhook(ctx context.Context, headers http.Header,
 		return infraerrors.Unauthorized("INVOICE_WEBHOOK_UNCONFIGURED", "invoice webhook secret is not configured")
 	}
 
-	evt, err := invoice.VerifyWebhook(headers, rawBody, cfg.WebhookSecret, time.Now())
+	evt, err := upstreaminvoice.VerifyWebhook(headers, rawBody, cfg.WebhookSecret, time.Now())
 	if err != nil {
 		return infraerrors.Unauthorized("INVALID_WEBHOOK_SIGNATURE", err.Error())
 	}
 
 	switch evt.Type {
-	case invoice.EventWebhookTest:
+	case upstreaminvoice.EventWebhookTest:
 		return nil
-	case invoice.EventInvoiceAccepted, invoice.EventInvoiceUpdated:
-		var snap invoice.InvoiceSnapshot
+	case upstreaminvoice.EventInvoiceAccepted, upstreaminvoice.EventInvoiceUpdated:
+		var snap upstreaminvoice.InvoiceSnapshot
 		if err := json.Unmarshal(evt.Data, &snap); err != nil {
 			return infraerrors.BadRequest("INVALID_WEBHOOK_DATA", "invalid invoice snapshot in webhook payload")
 		}
@@ -1023,7 +1009,7 @@ func (s *InvoiceService) HandleWebhook(ctx context.Context, headers http.Header,
 			0,
 			invoiceNo,
 			&snap,
-			evt.Type == invoice.EventInvoiceAccepted,
+			evt.Type == upstreaminvoice.EventInvoiceAccepted,
 			evt.ID,
 			evt.Type,
 			evt.Sequence,
@@ -1130,7 +1116,7 @@ func (s *InvoiceService) releaseWebhookSyncLeaseBestEffort(ctx context.Context, 
 }
 
 // SyncUpstreamWebhook registers or rotates the webhook on upstream and atomically encrypts & saves the one-time secret.
-func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL string, enabled bool) (*invoice.WebhookConfigResponse, error) {
+func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL string, enabled bool) (*upstreaminvoice.WebhookConfigResponse, error) {
 	if s == nil || s.settingRepo == nil {
 		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "setting repository unavailable")
 	}
@@ -1199,12 +1185,12 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 	}); err != nil {
 		return nil, err
 	}
-	phase1Origin := invoice.BaseURLOrigin(cfg.APIBaseURL)
+	phase1Origin := upstreaminvoice.BaseURLOrigin(cfg.APIBaseURL)
 
 	// Phase 2: external SaveWebhook call with zero DB transactions or pool connections held.
 	// Bound the HTTP call strictly below invoiceWebhookSyncLeaseTTL so Phase 3 runs well before expiry.
 	httpCtx, cancelHTTP := context.WithTimeout(ctx, invoiceWebhookSyncHTTPTimeout)
-	resp, saveErr := s.client.SaveWebhook(httpCtx, cfg.APIBaseURL, cfg.APIKey, invoice.SaveWebhookRequest{
+	resp, saveErr := s.client.SaveWebhook(httpCtx, cfg.APIBaseURL, cfg.APIKey, upstreaminvoice.SaveWebhookRequest{
 		URL:     urlClean,
 		Enabled: enabled,
 	})
@@ -1252,7 +1238,7 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 			if curLease == nil || curLease.Token != leaseToken {
 				return ErrInvoiceConfigConflict
 			}
-			currentOrigin := invoice.BaseURLOrigin(strings.TrimSpace(vals[SettingKeyInvoiceAPIBaseURL]))
+			currentOrigin := upstreaminvoice.BaseURLOrigin(strings.TrimSpace(vals[SettingKeyInvoiceAPIBaseURL]))
 			if currentOrigin != phase1Origin {
 				return ErrInvoiceConfigConflict
 			}
@@ -1315,7 +1301,7 @@ func validateInvoiceWebhookCallbackURL(raw string) error {
 }
 
 // TestUpstreamWebhook triggers a test webhook event from upstream.
-func (s *InvoiceService) TestUpstreamWebhook(ctx context.Context) (*invoice.WebhookTestResponse, error) {
+func (s *InvoiceService) TestUpstreamWebhook(ctx context.Context) (*upstreaminvoice.WebhookTestResponse, error) {
 	cfg, err := s.requireUpstreamConfig(ctx)
 	if err != nil {
 		return nil, err
@@ -1345,7 +1331,7 @@ func (s *InvoiceService) HasActiveInvoiceForOrder(ctx context.Context, paymentOr
 
 // EnrichRedeemHistoryForUser resolves invoice status, eligibility, and CNY face value for a user's
 // redeem history records. Returns nil when invoicing is disabled or the caller/user belongs to a subsite.
-func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID int64, codes []RedeemCode) (map[int64]RedeemInvoiceEnrichment, error) {
+func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID int64, codes []RedeemCodeSnapshot) (map[int64]RedeemInvoiceEnrichment, error) {
 	if s == nil || s.repo == nil || userID <= 0 || len(codes) == 0 {
 		return nil, nil
 	}

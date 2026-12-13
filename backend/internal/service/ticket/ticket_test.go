@@ -1,4 +1,4 @@
-package service
+package ticket
 
 import (
 	"bytes"
@@ -21,12 +21,18 @@ import (
 const ticketTestUUID = "6b7a9b04-1952-491c-ae6d-a2da990d8a8b"
 
 type ticketUsersStub struct {
-	UserRepository
-	user *User
-	err  error
+	user  *UserAccount
+	admin *UserAccount
+	err   error
 }
 
-func (s *ticketUsersStub) GetByID(context.Context, int64) (*User, error) { return s.user, s.err }
+func (s *ticketUsersStub) GetByID(context.Context, int64) (*UserAccount, error) {
+	return s.user, s.err
+}
+
+func (s *ticketUsersStub) GetFirstAdmin(context.Context) (*UserAccount, error) {
+	return s.admin, s.err
+}
 
 type ticketRepoStub struct {
 	TicketRepository
@@ -110,12 +116,8 @@ func (r *ticketRepoStub) Stats(_ context.Context, _ TicketActor) (*TicketStats, 
 }
 
 func supportTicketTestService(admin bool) (*TicketService, *ticketRepoStub, TicketActor) {
-	role := RoleUser
-	if admin {
-		role = RoleAdmin
-	}
 	repo := &ticketRepoStub{ticket: Ticket{ID: 10, UserID: 7, Status: "open", Priority: "normal"}}
-	s := NewTicketService(repo, &ticketUsersStub{user: &User{ID: 7, Status: StatusActive, Role: role, Balance: 100}})
+	s := NewTicketService(repo, &ticketUsersStub{user: &UserAccount{ID: 7, Active: true, Admin: admin, Balance: 100}})
 	return s, repo, TicketActor{UserID: 7, Admin: admin}
 }
 
@@ -207,7 +209,7 @@ func TestTicketServiceRejectsAnonymousAndNonAdmin(t *testing.T) {
 			s, _, _ := supportTicketTestService(false)
 			require.Equal(t, 401, infraerrors.Code(action.run(s, TicketActor{})))
 			require.Equal(t, 403, infraerrors.Code(action.run(s, TicketActor{UserID: 7, Admin: true})))
-			s.users = &ticketUsersStub{user: &User{ID: 7, Status: "disabled", Role: RoleAdmin}}
+			s.users = &ticketUsersStub{user: &UserAccount{ID: 7, Active: false, Admin: true}}
 			require.Equal(t, 401, infraerrors.Code(action.run(s, TicketActor{UserID: 7, Admin: true})))
 		})
 	}
@@ -562,7 +564,6 @@ func TestTicketAttachmentsCreateReplyAndProactive(t *testing.T) {
 }
 
 type ticketSettingRepoStub struct {
-	SettingRepository
 	values map[string]string
 }
 
@@ -572,6 +573,30 @@ func (r *ticketSettingRepoStub) GetValue(_ context.Context, key string) (string,
 	}
 	return "", ErrSettingNotFound
 }
+
+type stubEmailSender struct {
+	settings SettingReader
+	sent     []EmailSendInput
+	sendErr  error
+	locale   string
+}
+
+func (s *stubEmailSender) ResolveRecipientLocale(context.Context, int64, string) string {
+	if s.locale != "" {
+		return s.locale
+	}
+	return EmailLocaleChinese
+}
+func (*stubEmailSender) HasSubsiteResolver() bool { return false }
+func (*stubEmailSender) ResolveSubsiteOriginByUserID(context.Context, int64) (string, bool) {
+	return "", false
+}
+func (s *stubEmailSender) SettingReader() SettingReader { return s.settings }
+func (s *stubEmailSender) Send(_ context.Context, input EmailSendInput) error {
+	s.sent = append(s.sent, input)
+	return s.sendErr
+}
+func (*stubEmailSender) IsReceiptError(error) bool { return false }
 
 func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 	ctx := context.Background()
@@ -601,7 +626,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 					stats:  &TicketStats{Total: 0, CanCreate: true},
 				}
 				svc := NewTicketService(repo, &ticketUsersStub{
-					user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: tc.balance},
+					user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: tc.balance},
 				})
 				actor := TicketActor{UserID: 7}
 
@@ -643,7 +668,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 			stats:  &TicketStats{Total: 0, CanCreate: true},
 		}
 		svc := NewTicketService(repo, &ticketUsersStub{
-			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 20.0},
+			user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 20.0},
 		})
 		actor := TicketActor{UserID: 7}
 
@@ -667,7 +692,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 			stats:  &TicketStats{Total: 0, CanCreate: true},
 		}
 		svc := NewTicketService(repo, &ticketUsersStub{
-			user: &User{ID: 1, Status: StatusActive, Role: RoleAdmin, Balance: 0},
+			user: &UserAccount{ID: 1, Active: true, Admin: true, Balance: 0},
 		})
 		// Admin using user route is exempt even with 0 balance.
 		_, err := svc.Create(ctx, TicketActor{UserID: 1, Admin: false}, validInput)
@@ -702,7 +727,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 			stats:  &TicketStats{Total: 1, Open: 1, CanCreate: true},
 		}
 		svcWithExisting := NewTicketService(repoWithExisting, &ticketUsersStub{
-			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 0},
+			user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 0},
 		})
 		actor := TicketActor{UserID: 7}
 
@@ -720,7 +745,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 			stats:  &TicketStats{Total: 0, CanCreate: true},
 		}
 		svcZeroTickets := NewTicketService(repoZeroTickets, &ticketUsersStub{
-			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 5.5},
+			user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 5.5},
 		})
 		_, err = svcZeroTickets.UploadAttachment(ctx, actor, UploadTicketAttachmentInput{FileName: "spam.png", Data: []byte("not-even-decoded")})
 		require.Error(t, err)
@@ -730,7 +755,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 
 		// Admin with 0 balance and 0 tickets can still upload attachments.
 		svcAdminZero := NewTicketService(repoZeroTickets, &ticketUsersStub{
-			user: &User{ID: 1, Status: StatusActive, Role: RoleAdmin, Balance: 0},
+			user: &UserAccount{ID: 1, Active: true, Admin: true, Balance: 0},
 		})
 		attAdmin, err := svcAdminZero.UploadAttachment(ctx, TicketActor{UserID: 1, Admin: true}, UploadTicketAttachmentInput{FileName: "admin.png", Data: validPNG})
 		require.NoError(t, err)
@@ -742,7 +767,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 			statsErr: errors.New("stats db error"),
 		}
 		svcStatsErr := NewTicketService(repoStatsErr, &ticketUsersStub{
-			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 0},
+			user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 0},
 		})
 		_, err = svcStatsErr.UploadAttachment(ctx, actor, UploadTicketAttachmentInput{FileName: "a.png", Data: validPNG})
 		require.EqualError(t, err, "stats db error")
@@ -755,7 +780,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 			stats:  &TicketStats{Total: 0, CanCreate: true},
 		}
 		svc := NewTicketService(repo, &ticketUsersStub{
-			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 0},
+			user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 0},
 		})
 		settings := &ticketSettingRepoStub{values: map[string]string{SettingKeyTicketMinBalance: "0"}}
 		svc.SetSettingRepository(settings)
@@ -771,7 +796,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 		// Invalid / NaN / Inf values fall back safely to DefaultTicketMinCreateBalance (20).
 		for _, bad := range []string{"abc", "NaN", "Inf", "-Inf", "   "} {
 			settings.values[SettingKeyTicketMinBalance] = bad
-			svc.users = &ticketUsersStub{user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 19}}
+			svc.users = &ticketUsersStub{user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 19}}
 			_, err = svc.Create(ctx, TicketActor{UserID: 7}, validInput)
 			require.Equal(t, 403, infraerrors.Code(err), "raw=%q", bad)
 			var appErr *infraerrors.ApplicationError
@@ -781,7 +806,7 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 
 		// Fractional setting value formats cleanly without rounding down to 20.
 		settings.values[SettingKeyTicketMinBalance] = " 20.5 "
-		svc.users = &ticketUsersStub{user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 20.25}}
+		svc.users = &ticketUsersStub{user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 20.25}}
 		_, err = svc.Create(ctx, TicketActor{UserID: 7}, validInput)
 		require.Equal(t, 403, infraerrors.Code(err))
 		var fracErr *infraerrors.ApplicationError
@@ -789,11 +814,12 @@ func TestTicketMinBalanceGate_CreateReplyAttachmentAndStats(t *testing.T) {
 		require.Equal(t, "20.5", fracErr.Metadata["min_balance"])
 		require.Equal(t, "20.25", fracErr.Metadata["current_balance"])
 
-		// ProvideTicketService inherits settingRepo from NotificationEmailService.
+		// SetEmailSender inherits settingReader when SetSettingRepository was not called.
 		settings.values[SettingKeyTicketMinBalance] = "50"
-		wired := ProvideTicketService(repo, &ticketUsersStub{
-			user: &User{ID: 7, Status: StatusActive, Role: RoleUser, Balance: 30},
-		}, nil, NewNotificationEmailService(settings, nil))
+		wired := NewTicketService(repo, &ticketUsersStub{
+			user: &UserAccount{ID: 7, Active: true, Admin: false, Balance: 30},
+		})
+		wired.SetEmailSender(&stubEmailSender{settings: settings})
 		_, err = wired.Create(ctx, TicketActor{UserID: 7}, validInput)
 		require.Equal(t, 403, infraerrors.Code(err))
 		require.Equal(t, "TICKET_MIN_BALANCE_REQUIRED", infraerrors.Reason(err))

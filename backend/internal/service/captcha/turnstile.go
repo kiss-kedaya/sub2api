@@ -1,8 +1,7 @@
-package service
+package captcha
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -30,9 +29,10 @@ type SubsiteActiveDomainChecker interface {
 
 // TurnstileService Turnstile 验证服务
 type TurnstileService struct {
-	settingService       *SettingService
+	settings             TurnstileSettings
 	verifier             TurnstileVerifier
 	subsiteDomainChecker SubsiteActiveDomainChecker
+	hooks                TurnstileRuntimeHooks
 }
 
 // TurnstileVerifyResponse Cloudflare Turnstile 验证响应
@@ -46,11 +46,24 @@ type TurnstileVerifyResponse struct {
 }
 
 // NewTurnstileService 创建 Turnstile 服务实例
-func NewTurnstileService(settingService *SettingService, verifier TurnstileVerifier) *TurnstileService {
+func NewTurnstileService(settings TurnstileSettings, verifier TurnstileVerifier) *TurnstileService {
 	return &TurnstileService{
-		settingService: settingService,
-		verifier:       verifier,
+		settings: settings,
+		verifier: verifier,
 	}
+}
+
+// SetRuntimeHooks attaches host runtime hooks to TurnstileService.
+func (s *TurnstileService) SetRuntimeHooks(hooks TurnstileRuntimeHooks) {
+	if s == nil {
+		return
+	}
+	s.hooks = hooks
+}
+
+// HasVerifier reports whether a TurnstileVerifier implementation is configured.
+func (s *TurnstileService) HasVerifier() bool {
+	return s != nil && s.verifier != nil
 }
 
 // SetSubsiteDomainChecker attaches the active-subsite domain checker for custom-domain Turnstile validation.
@@ -64,13 +77,13 @@ func (s *TurnstileService) SetSubsiteDomainChecker(checker SubsiteActiveDomainCh
 // VerifyToken 验证 Turnstile token
 func (s *TurnstileService) VerifyToken(ctx context.Context, token string, remoteIP string) error {
 	// 检查是否启用 Turnstile
-	if !s.settingService.IsTurnstileEnabled(ctx) {
+	if s == nil || s.settings == nil || !s.settings.IsTurnstileEnabled(ctx) {
 		logger.LegacyPrintf("service.turnstile", "%s", "[Turnstile] Disabled, skipping verification")
 		return nil
 	}
 
 	// 获取 Secret Key
-	secretKey := s.settingService.GetTurnstileSecretKey(ctx)
+	secretKey := s.settings.GetTurnstileSecretKey(ctx)
 	return s.VerifyTokenWithSecret(ctx, secretKey, token, remoteIP)
 }
 
@@ -102,7 +115,7 @@ func (s *TurnstileService) VerifyTokenWithSecret(ctx context.Context, secretKey,
 	}
 
 	if err := s.validateVerifiedHostname(ctx, result.Hostname); err != nil {
-		if _, isSubsite := SubsiteTenantFromContext(ctx); isSubsite {
+		if _, isSubsite := s.resolveSubsiteTenant(ctx); isSubsite {
 			logger.LegacyPrintf("service.turnstile", "[Turnstile] Hostname validation failed for subsite (verified_host=%q): %v", truncateTurnstileLogValue(result.Hostname), err)
 		} else {
 			logger.LegacyPrintf("service.turnstile", "[Turnstile] Hostname validation failed (verified_host=%q; for cross-root-domain deployments configure frontend_url / server.frontend_url or subsite.reserved_domains): %v", truncateTurnstileLogValue(result.Hostname), err)
@@ -148,18 +161,23 @@ func truncateTurnstileLogValue(v string) string {
 //
 // Empty hostnames are allowed on main-site requests for backward compatibility
 // with minimal unit-test mocks.
+// ValidateVerifiedHostname exposes hostname isolation checks for host-level compatibility tests.
+func (s *TurnstileService) ValidateVerifiedHostname(ctx context.Context, rawHostname string) error {
+	return s.validateVerifiedHostname(ctx, rawHostname)
+}
+
 func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHostname string) error {
-	if hasUnsafeSubsiteChars(rawHostname) {
+	if s.hasUnsafeChars(rawHostname) {
 		return ErrTurnstileVerificationFailed
 	}
 	trimmed := strings.TrimSpace(rawHostname)
 	if trimmed == "" {
-		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil {
+		if tenant, ok := s.resolveSubsiteTenant(ctx); ok && tenant != nil {
 			return ErrTurnstileVerificationFailed
 		}
 		return nil
 	}
-	bareHost, ok := StripHostPort(trimmed)
+	bareHost, ok := s.stripHostPort(trimmed)
 	if !ok {
 		return ErrTurnstileVerificationFailed
 	}
@@ -170,8 +188,8 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 
 	// When the request is scoped to a subsite tenant, bind the Turnstile token
 	// strictly to that active tenant's verified domain (blocks cross-tenant reuse).
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil {
-		if !tenant.IsActive() {
+	if tenant, ok := s.resolveSubsiteTenant(ctx); ok && tenant != nil {
+		if !tenant.Active {
 			return ErrTurnstileVerificationFailed
 		}
 		tenantDomain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(tenant.Domain), "."))
@@ -210,7 +228,7 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 	// (e.g. api.example.com -> example.com / www.example.com), never arbitrary
 	// sibling subdomains (evil.example.com) or unrelated root domains.
 	if apiBaseHost != "" {
-		if apex, ok := registrableApexFromHost(apiBaseHost); ok && turnstileHostMatches(apex, normalized, true) {
+		if apex, ok := s.registrableApexFromHost(apiBaseHost); ok && turnstileHostMatches(apex, normalized, true) {
 			return nil
 		}
 		return ErrTurnstileVerificationFailed
@@ -221,7 +239,7 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 }
 
 func (s *TurnstileService) collectMainSiteHosts(ctx context.Context) (explicitHosts []string, apiBaseHost string, err error) {
-	if s == nil || s.settingService == nil {
+	if s == nil || s.settings == nil {
 		return nil, "", nil
 	}
 	addExplicit := func(host string) {
@@ -236,38 +254,30 @@ func (s *TurnstileService) collectMainSiteHosts(ctx context.Context) (explicitHo
 		explicitHosts = append(explicitHosts, host)
 	}
 
-	if s.settingService.settingRepo != nil {
-		frontendURL, readErr := s.settingService.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
-		if readErr != nil {
-			if !errors.Is(readErr, ErrSettingNotFound) {
-				return nil, "", readErr
-			}
-		} else {
-			addExplicit(extractTurnstileURLHost(frontendURL))
-		}
-		apiBase, readErr := s.settingService.settingRepo.GetValue(ctx, SettingKeyAPIBaseURL)
-		if readErr != nil {
-			if !errors.Is(readErr, ErrSettingNotFound) {
-				return nil, "", readErr
-			}
-		} else {
-			apiBaseHost = extractTurnstileURLHost(apiBase)
-		}
+	frontendURL, apiBase, cfg, readErr := s.settings.LoadMainSiteHostSettings(ctx)
+	if readErr != nil {
+		return nil, "", readErr
 	}
-	if s.settingService.cfg != nil {
-		addExplicit(extractTurnstileURLHost(s.settingService.cfg.Server.FrontendURL))
-		for _, reserved := range s.settingService.cfg.Subsite.ReservedDomains {
-			addExplicit(extractTurnstileReservedHost(reserved))
+	if frontendURL != "" {
+		addExplicit(s.extractTurnstileURLHost(frontendURL))
+	}
+	if apiBase != "" {
+		apiBaseHost = s.extractTurnstileURLHost(apiBase)
+	}
+	if cfg != nil {
+		addExplicit(s.extractTurnstileURLHost(cfg.Server.FrontendURL))
+		for _, reserved := range cfg.Subsite.ReservedDomains {
+			addExplicit(s.extractTurnstileReservedHost(reserved))
 		}
-		for _, origin := range s.settingService.cfg.CORS.AllowedOrigins {
-			addExplicit(extractTurnstileCORSOriginHost(origin))
+		for _, origin := range cfg.CORS.AllowedOrigins {
+			addExplicit(s.extractTurnstileCORSOriginHost(origin))
 		}
 	}
 	return explicitHosts, apiBaseHost, nil
 }
 
-func extractTurnstileURLHost(raw string) string {
-	if hasUnsafeSubsiteChars(raw) {
+func (s *TurnstileService) extractTurnstileURLHost(raw string) string {
+	if s.hasUnsafeChars(raw) {
 		return ""
 	}
 	raw = strings.TrimSpace(raw)
@@ -283,21 +293,21 @@ func extractTurnstileURLHost(raw string) string {
 		return ""
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
-	if host == "" || hasUnsafeSubsiteChars(host) {
+	if host == "" || s.hasUnsafeChars(host) {
 		return ""
 	}
 	return host
 }
 
-func extractTurnstileReservedHost(raw string) string {
-	if hasUnsafeSubsiteChars(raw) {
+func (s *TurnstileService) extractTurnstileReservedHost(raw string) string {
+	if s.hasUnsafeChars(raw) {
 		return ""
 	}
 	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
 	if host == "" || strings.Contains(host, "*") || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return ""
 	}
-	bare, ok := StripHostPort(host)
+	bare, ok := s.stripHostPort(host)
 	if !ok {
 		return ""
 	}
@@ -308,16 +318,16 @@ func extractTurnstileReservedHost(raw string) string {
 	return host
 }
 
-func extractTurnstileCORSOriginHost(raw string) string {
+func (s *TurnstileService) extractTurnstileCORSOriginHost(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "*" {
 		return ""
 	}
-	host := extractTurnstileURLHost(raw)
+	host := s.extractTurnstileURLHost(raw)
 	if host == "" || strings.Contains(host, "*") || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return ""
 	}
-	if _, err := NormalizeSubsiteDomain(host); err != nil {
+	if _, err := s.normalizePublicDomain(host); err != nil {
 		return ""
 	}
 	return host
@@ -369,8 +379,8 @@ func registrableApexDomain(host string) (string, bool) {
 // valid public domain host (e.g. "api.example.com" -> "example.com",
 // "api.example.co.uk" -> "example.co.uk"). IP literals, localhost/internal
 // domains, and bare public suffixes return ("", false).
-func registrableApexFromHost(host string) (string, bool) {
-	normalized, err := NormalizeSubsiteDomain(host)
+func (s *TurnstileService) registrableApexFromHost(host string) (string, bool) {
+	normalized, err := s.normalizePublicDomain(host)
 	if err != nil {
 		return "", false
 	}
@@ -383,7 +393,10 @@ func registrableApexFromHost(host string) (string, bool) {
 
 // IsEnabled 检查 Turnstile 是否启用
 func (s *TurnstileService) IsEnabled(ctx context.Context) bool {
-	return s.settingService.IsTurnstileEnabled(ctx)
+	if s == nil || s.settings == nil {
+		return false
+	}
+	return s.settings.IsTurnstileEnabled(ctx)
 }
 
 // ValidateSecretKey 验证 Turnstile Secret Key 是否有效

@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package invoice
 
 import (
 	"context"
@@ -19,14 +19,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/invoice"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
+	upstreaminvoice "github.com/Wei-Shaw/sub2api/internal/invoice"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
-func setInvoiceClientForTest(svc *InvoiceService, client *invoice.Client) {
+func setInvoiceClientForTest(svc *InvoiceService, client *upstreaminvoice.Client) {
 	svc.client = client
 	svc.allowPrivateForTest = true
 }
@@ -39,16 +39,6 @@ type memInvoiceSettingRepo struct {
 
 func newMemInvoiceSettingRepo() *memInvoiceSettingRepo {
 	return &memInvoiceSettingRepo{vals: map[string]string{}}
-}
-
-func (r *memInvoiceSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	v, ok := r.vals[key]
-	if !ok {
-		return nil, ErrSettingNotFound
-	}
-	return &Setting{Key: key, Value: v}, nil
 }
 
 func (r *memInvoiceSettingRepo) GetValue(_ context.Context, key string) (string, error) {
@@ -118,15 +108,40 @@ type fakeAuthInvalidator struct {
 	userIDs []int64
 }
 
-func (f *fakeAuthInvalidator) InvalidateAuthCacheByKey(_ context.Context, _ string)      {}
-func (f *fakeAuthInvalidator) InvalidateAuthCacheByHash(_ context.Context, _ string)     {}
-func (f *fakeAuthInvalidator) InvalidateAuthCacheForAPIKey(_ context.Context, _ *APIKey) {}
 func (f *fakeAuthInvalidator) InvalidateAuthCacheByUserID(_ context.Context, userID int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.userIDs = append(f.userIDs, userID)
 }
-func (f *fakeAuthInvalidator) InvalidateAuthCacheByGroupID(_ context.Context, _ int64) {}
+
+type invoiceTestSubsiteKey struct{}
+
+func withInvoiceTestSubsite(ctx context.Context) context.Context {
+	return context.WithValue(ctx, invoiceTestSubsiteKey{}, true)
+}
+
+func newTestInvoiceService(
+	repo InvoiceRepository,
+	settingRepo SettingRepository,
+	onSettingsChanged func(context.Context),
+	invalidator *fakeAuthInvalidator,
+	encryptionKey payment.EncryptionKey,
+) *InvoiceService {
+	svc := NewInvoiceService(repo, settingRepo, encryptionKey)
+	svc.SetRuntimeHooks(RuntimeHooks{
+		IsSubsiteRequest: func(ctx context.Context) bool {
+			v, _ := ctx.Value(invoiceTestSubsiteKey{}).(bool)
+			return v
+		},
+		OnSettingsChanged: onSettingsChanged,
+		OnCommittedBalanceChange: func(ctx context.Context, userID int64, _ string, _ float64) {
+			if invalidator != nil {
+				invalidator.InvalidateAuthCacheByUserID(ctx, userID)
+			}
+		},
+	})
+	return svc
+}
 
 type memInvoiceRepo struct {
 	mu                sync.Mutex
@@ -667,7 +682,7 @@ func TestComputeInvoiceFeeSubscriptionOrdersDoNotInflateAutoRate(t *testing.T) {
 func TestInvoiceConfigEncryptionAndOriginBinding(t *testing.T) {
 	settingRepo := newMemInvoiceSettingRepo()
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(newMemInvoiceRepo(), settingRepo, nil, nil, nil, encKey)
+	svc := newTestInvoiceService(newMemInvoiceRepo(), settingRepo, nil, nil, encKey)
 	ctx := context.Background()
 
 	// Default disabled, surcharge 1%.
@@ -763,7 +778,7 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3,"6%":10,"13%":17},"tax_rates":{"default_normal":["EXEMPT","6%","13%"],"default_special":["6%","13%"]},"processing_days":"2-3 个工作日"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
-			var body invoice.CreateInvoiceRequest
+			var body upstreaminvoice.CreateInvoiceRequest
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				mu.Lock()
 				decodeErr = err
@@ -786,12 +801,12 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 				return
 			}
 			w.WriteHeader(http.StatusAccepted)
-			resp := invoice.InvoiceSnapshot{
+			resp := upstreaminvoice.InvoiceSnapshot{
 				ID:             "inv_up_1",
 				Request:        body,
 				Charge:         "15.00",
-				Status:         invoice.StatusQueued,
-				RedFlushStatus: invoice.RedFlushStatusNone,
+				Status:         upstreaminvoice.StatusQueued,
+				RedFlushStatus: upstreaminvoice.RedFlushStatusNone,
 			}
 			_ = json.NewEncoder(w).Encode(resp)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync"):
@@ -819,8 +834,8 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 
 	invalidator := &fakeAuthInvalidator{}
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(repo, settingRepo, nil, nil, invalidator, encKey)
-	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	svc := newTestInvoiceService(repo, settingRepo, nil, invalidator, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
 
 	ctx := context.Background()
 	tr := true
@@ -836,7 +851,7 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	require.NoError(t, err)
 
 	// Subsite tenant context MUST be rejected with neutral white-label error (no "subsite"/"main site" leak).
-	subsiteCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 99, Status: SubsiteStatusActive})
+	subsiteCtx := withInvoiceTestSubsite(ctx)
 	_, err = svc.GetUserOptions(subsiteCtx, 7)
 	require.ErrorIs(t, err, ErrInvoiceDisabled)
 	require.NotContains(t, strings.ToLower(err.Error()), "subsite")
@@ -853,8 +868,8 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	require.Error(t, err)
 
 	// SyncUpstreamWebhook fails BEFORE touching upstream when encryption key is missing.
-	svcNoKey := NewInvoiceService(repo, settingRepo, nil, nil, invalidator, nil)
-	setInvoiceClientForTest(svcNoKey, invoice.NewClientForTest())
+	svcNoKey := newTestInvoiceService(repo, settingRepo, nil, invalidator, nil)
+	setInvoiceClientForTest(svcNoKey, upstreaminvoice.NewClientForTest())
 	_, err = svcNoKey.SyncUpstreamWebhook(ctx, "https://hook.example.com/api/v1/payment/webhook/invoice", true)
 	require.Error(t, err)
 
@@ -956,7 +971,7 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	whBody, _ := json.Marshal(map[string]any{
 		"id":         "evt_redflush_1",
 		"sequence":   55,
-		"type":       invoice.EventInvoiceUpdated,
+		"type":       upstreaminvoice.EventInvoiceUpdated,
 		"created_at": time.Now().Unix(),
 		"data": map[string]any{
 			"id":               "inv_up_1",
@@ -973,44 +988,15 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	_, _ = mac.Write([]byte(ts + "."))
 	_, _ = mac.Write(whBody)
 	headers := http.Header{}
-	headers.Set(invoice.HeaderWebhookID, "evt_redflush_1")
-	headers.Set(invoice.HeaderWebhookEvent, invoice.EventInvoiceUpdated)
-	headers.Set(invoice.HeaderWebhookTimestamp, ts)
-	headers.Set(invoice.HeaderWebhookSignature, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	headers.Set(upstreaminvoice.HeaderWebhookID, "evt_redflush_1")
+	headers.Set(upstreaminvoice.HeaderWebhookEvent, upstreaminvoice.EventInvoiceUpdated)
+	headers.Set(upstreaminvoice.HeaderWebhookTimestamp, ts)
+	headers.Set(upstreaminvoice.HeaderWebhookSignature, "sha256="+hex.EncodeToString(mac.Sum(nil)))
 
 	require.NoError(t, svc.HandleWebhook(ctx, headers, whBody))
 	require.Equal(t, "100.00", repo.userBalance.StringFixed(2))
 	hasActive, _ := svc.HasActiveInvoiceForOrder(ctx, 10)
 	require.False(t, hasActive, "orders must be released after red flush")
-}
-
-func TestSettingServiceGetPublicSettingsInvoiceDefaultOffAndSubsiteIsolated(t *testing.T) {
-	settingRepo := newMemInvoiceSettingRepo()
-	settingSvc := NewSettingService(settingRepo, nil)
-	ctx := context.Background()
-
-	// Default OFF on main site.
-	pubDefault, err := settingSvc.GetPublicSettings(ctx)
-	require.NoError(t, err)
-	require.False(t, pubDefault.InvoiceEnabled)
-
-	// Enabled on main site -> true on main site, ALWAYS false on active subsite.
-	require.NoError(t, settingRepo.Set(ctx, SettingKeyInvoiceEnabled, "true"))
-	pubMain, err := settingSvc.GetPublicSettings(ctx)
-	require.NoError(t, err)
-	require.True(t, pubMain.InvoiceEnabled)
-
-	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 42, Domain: "sub.example.com", Status: SubsiteStatusActive})
-	pubSub, err := settingSvc.GetPublicSettings(subCtx)
-	require.NoError(t, err)
-	require.True(t, pubSub.TenantIsolated)
-	require.False(t, pubSub.InvoiceEnabled, "invoice_enabled must always be forced false on subsites")
-
-	// DelegatePayments=true nodes must also hide invoice entrypoints since /api/v1/payment/* is guarded.
-	delegatedSvc := NewSettingService(settingRepo, &config.Config{Server: config.ServerConfig{DelegatePayments: true}})
-	pubDelegated, err := delegatedSvc.GetPublicSettings(ctx)
-	require.NoError(t, err)
-	require.False(t, pubDelegated.InvoiceEnabled)
 }
 
 func (m *memInvoiceRepo) GetActiveUpstreamInvoiceSample(_ context.Context) (*InvoiceRequest, error) {
@@ -1237,8 +1223,8 @@ func TestApproveInvoiceRequest_SinglePoolNoDeadlock(t *testing.T) {
 	}
 
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(spyRepo, spySettings, nil, nil, nil, encKey)
-	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	svc := newTestInvoiceService(spyRepo, spySettings, nil, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
 	ctx := context.Background()
 
 	// 1. UpdateConfigWithAuditSnapshot: reads/writes inside single tx without calling settingRepo.GetMultiple.
@@ -1328,8 +1314,8 @@ func TestUpdateConfig_SameOriginKeyRotationAccountValidation(t *testing.T) {
 		settingRepo:    baseSettingRepo,
 	}
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(spyRepo, baseSettingRepo, nil, nil, nil, encKey)
-	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	svc := newTestInvoiceService(spyRepo, baseSettingRepo, nil, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
 	ctx := context.Background()
 
 	tr := true
@@ -1389,8 +1375,8 @@ func TestUpdateConfig_SameOriginKeyRotationAccountValidation(t *testing.T) {
 
 	// Case 4: TOCTOU — if active invoice sample changes during the external probe, Phase C aborts with ErrInvoiceConfigConflict.
 	var toctouOnce sync.Once
-	svc2 := NewInvoiceService(spyRepo, baseSettingRepo, nil, nil, nil, encKey)
-	setInvoiceClientForTest(svc2, invoice.NewClientForTest())
+	svc2 := newTestInvoiceService(spyRepo, baseSettingRepo, nil, nil, encKey)
+	setInvoiceClientForTest(svc2, upstreaminvoice.NewClientForTest())
 	// Replace server handler behavior via a dedicated server that mutates sample mid-probe.
 	toctouSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		toctouOnce.Do(func() {
@@ -1426,13 +1412,14 @@ func TestSyncUpstreamWebhook_DetachedPersistenceRecovery(t *testing.T) {
 
 	baseSettingRepo := newMemInvoiceSettingRepo()
 	spySettings := &spySettingRepoWithInvalidator{memInvoiceSettingRepo: baseSettingRepo}
-	settingSvc := NewSettingService(spySettings, &config.Config{})
 	var (
 		onUpdateCalls atomic.Int64
 		listenerCalls atomic.Int64
 	)
-	settingSvc.SetOnUpdateCallback(func() { onUpdateCalls.Add(1) })
-	settingSvc.SubscribeSettingsChange(func() { listenerCalls.Add(1) })
+	onSettingsChanged := func(context.Context) {
+		onUpdateCalls.Add(1)
+		listenerCalls.Add(1)
+	}
 
 	memRepo := newMemInvoiceRepo()
 	spyRepo := &spySingleTxInvoiceRepo{
@@ -1440,8 +1427,8 @@ func TestSyncUpstreamWebhook_DetachedPersistenceRecovery(t *testing.T) {
 		settingRepo:    baseSettingRepo,
 	}
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(spyRepo, spySettings, settingSvc, nil, nil, encKey)
-	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	svc := newTestInvoiceService(spyRepo, spySettings, onSettingsChanged, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
 
 	tr := true
 	baseURL := srv.URL
@@ -1569,10 +1556,10 @@ func TestSyncUpstreamWebhook_CrossReplicaLeaseSerializationAndStaleFencing(t *te
 	repoB := &spySingleTxInvoiceRepo{memInvoiceRepo: sharedMemRepo, settingRepo: sharedSettings}
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
 
-	replicaA := NewInvoiceService(repoA, sharedSettings, nil, nil, nil, encKey)
-	replicaB := NewInvoiceService(repoB, sharedSettings, nil, nil, nil, encKey)
-	setInvoiceClientForTest(replicaA, invoice.NewClientForTest())
-	setInvoiceClientForTest(replicaB, invoice.NewClientForTest())
+	replicaA := newTestInvoiceService(repoA, sharedSettings, nil, nil, encKey)
+	replicaB := newTestInvoiceService(repoB, sharedSettings, nil, nil, encKey)
+	setInvoiceClientForTest(replicaA, upstreaminvoice.NewClientForTest())
+	setInvoiceClientForTest(replicaB, upstreaminvoice.NewClientForTest())
 
 	tr := true
 	baseURL := srv.URL
@@ -1630,28 +1617,28 @@ func TestResolveRedeemInvoiceBalanceRatePrecedence(t *testing.T) {
 	// 1. invoiceCfg.CNYToBalanceRate > 0 takes top priority.
 	r1 := ResolveRedeemInvoiceBalanceRate(
 		&InvoiceConfig{CNYToBalanceRate: 0.5},
-		&PaymentConfig{BalanceRechargeMultiplier: 1.0, SubscriptionUSDToCNYRate: 7.2},
+		&PaymentRateConfig{BalanceRechargeMultiplier: 1.0, SubscriptionUSDToCNYRate: 7.2},
 	)
 	require.Equal(t, "50.00", ResolveRedeemItemPayAmountCNY(credited, "", r1).StringFixed(2))
 
 	// 2. BalanceRechargeMultiplier == 1.0 MUST stay 1:1 and MUST NOT fall through to SubscriptionUSDToCNYRate (7.2x).
 	r2 := ResolveRedeemInvoiceBalanceRate(
 		&InvoiceConfig{CNYToBalanceRate: 0},
-		&PaymentConfig{BalanceRechargeMultiplier: 1.0, SubscriptionUSDToCNYRate: 7.2},
+		&PaymentRateConfig{BalanceRechargeMultiplier: 1.0, SubscriptionUSDToCNYRate: 7.2},
 	)
 	require.Equal(t, "25.00", ResolveRedeemItemPayAmountCNY(credited, "", r2).StringFixed(2))
 
 	// 3. BalanceRechargeMultiplier == 2.0 (1 CNY = 2 balance) -> $25 = ¥12.50.
 	r3 := ResolveRedeemInvoiceBalanceRate(
 		&InvoiceConfig{CNYToBalanceRate: 0},
-		&PaymentConfig{BalanceRechargeMultiplier: 2.0, SubscriptionUSDToCNYRate: 7.2},
+		&PaymentRateConfig{BalanceRechargeMultiplier: 2.0, SubscriptionUSDToCNYRate: 7.2},
 	)
 	require.Equal(t, "12.50", ResolveRedeemItemPayAmountCNY(credited, "", r3).StringFixed(2))
 
 	// 4. Only when BalanceRechargeMultiplier <= 0 does SubscriptionUSDToCNYRate apply.
 	r4 := ResolveRedeemInvoiceBalanceRate(
 		&InvoiceConfig{CNYToBalanceRate: 0},
-		&PaymentConfig{BalanceRechargeMultiplier: 0, SubscriptionUSDToCNYRate: 7.2},
+		&PaymentRateConfig{BalanceRechargeMultiplier: 0, SubscriptionUSDToCNYRate: 7.2},
 	)
 	require.Equal(t, "180.00", ResolveRedeemItemPayAmountCNY(credited, "", r4).StringFixed(2))
 
@@ -1714,20 +1701,20 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 		UserID:      7,
 		HasUsedBy:   true,
 		CodeDisplay: "ADMN****",
-		Type:        AdjustmentTypeAdminBalance,
+		Type:        domain.AdjustmentTypeAdminBalance,
 		Value:       decimal.NewFromInt(75),
 		Status:      StatusUsed,
 	}
-	repo.redeemCodes[103] = InvoiceEligibleRedeemCode{ID: 103, UserID: 7, HasUsedBy: true, CodeDisplay: "PAYB****", Type: RedeemTypePaymentBalance, Value: decimal.NewFromInt(50), Status: StatusUsed}
-	repo.redeemCodes[104] = InvoiceEligibleRedeemCode{ID: 104, UserID: 7, HasUsedBy: true, CodeDisplay: "NEGA****", Type: AdjustmentTypeAdminBalance, Value: decimal.NewFromInt(-10), Status: StatusUsed}
-	repo.redeemCodes[105] = InvoiceEligibleRedeemCode{ID: 105, UserID: 7, HasUsedBy: true, CodeDisplay: "CONC****", Type: RedeemTypeConcurrency, Value: decimal.NewFromInt(5), Status: StatusUsed}
-	repo.redeemCodes[106] = InvoiceEligibleRedeemCode{ID: 106, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBS****", Type: RedeemTypeSubscription, Value: decimal.NewFromInt(30), Status: StatusUsed}
+	repo.redeemCodes[103] = InvoiceEligibleRedeemCode{ID: 103, UserID: 7, HasUsedBy: true, CodeDisplay: "PAYB****", Type: domain.RedeemTypePaymentBalance, Value: decimal.NewFromInt(50), Status: StatusUsed}
+	repo.redeemCodes[104] = InvoiceEligibleRedeemCode{ID: 104, UserID: 7, HasUsedBy: true, CodeDisplay: "NEGA****", Type: domain.AdjustmentTypeAdminBalance, Value: decimal.NewFromInt(-10), Status: StatusUsed}
+	repo.redeemCodes[105] = InvoiceEligibleRedeemCode{ID: 105, UserID: 7, HasUsedBy: true, CodeDisplay: "CONC****", Type: domain.RedeemTypeConcurrency, Value: decimal.NewFromInt(5), Status: StatusUsed}
+	repo.redeemCodes[106] = InvoiceEligibleRedeemCode{ID: 106, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBS****", Type: domain.RedeemTypeSubscription, Value: decimal.NewFromInt(30), Status: StatusUsed}
 	repo.redeemCodes[107] = InvoiceEligibleRedeemCode{ID: 107, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBB****", Type: RedeemTypeBalance, Value: decimal.NewFromInt(30), Status: StatusUsed, HasSubsite: true}
 	repo.redeemCodes[108] = InvoiceEligibleRedeemCode{ID: 108, UserID: 7, HasUsedBy: true, CodeDisplay: "TINY****", Type: RedeemTypeBalance, Value: decimal.RequireFromString("0.001"), Status: StatusUsed}
 
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)
-	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	svc := newTestInvoiceService(repo, settingRepo, nil, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
 
 	ctx := context.Background()
 	tr := true
@@ -1853,12 +1840,12 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 
 	// History enrichment gates on subsite and strictly limits eligibility to positive balance redeem codes (excluding admin_balance).
 	subsiteID := int64(99)
-	sampleCodes := []RedeemCode{
+	sampleCodes := []RedeemCodeSnapshot{
 		{ID: 101, Type: RedeemTypeBalance, Value: 25, Status: StatusUsed},
 		{ID: 109, Type: RedeemTypeBalance, Value: 75, Status: StatusUsed},
-		{ID: 102, Type: AdjustmentTypeAdminBalance, Value: 75, Status: StatusUsed},
-		{ID: 103, Type: RedeemTypePaymentBalance, Value: 50, Status: StatusUsed},
-		{ID: 104, Type: AdjustmentTypeAdminBalance, Value: -10, Status: StatusUsed},
+		{ID: 102, Type: domain.AdjustmentTypeAdminBalance, Value: 75, Status: StatusUsed},
+		{ID: 103, Type: domain.RedeemTypePaymentBalance, Value: 50, Status: StatusUsed},
+		{ID: 104, Type: domain.AdjustmentTypeAdminBalance, Value: -10, Status: StatusUsed},
 		{ID: 107, Type: RedeemTypeBalance, Value: 30, Status: StatusUsed, SubsiteID: &subsiteID},
 	}
 	enriched, err := svc.EnrichRedeemHistoryForUser(ctx, 7, sampleCodes)
@@ -1878,7 +1865,7 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 	require.False(t, has107)
 
 	// Subsite tenant context returns nil enrichment.
-	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 99, Status: SubsiteStatusActive})
+	subCtx := withInvoiceTestSubsite(ctx)
 	subEnriched, err := svc.EnrichRedeemHistoryForUser(subCtx, 7, sampleCodes)
 	require.NoError(t, err)
 	require.Nil(t, subEnriched)
@@ -1928,8 +1915,8 @@ func TestInvoiceService_RedeemRateReadErrorAndMaxCapAndZeroFeeRelease(t *testing
 	}
 
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
-	svc := NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)
-	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	svc := newTestInvoiceService(repo, settingRepo, nil, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
 
 	ctx := context.Background()
 	tr := true
@@ -1968,7 +1955,7 @@ func TestInvoiceService_RedeemRateReadErrorAndMaxCapAndZeroFeeRelease(t *testing
 	})
 	require.ErrorIs(t, err, dbErr)
 
-	_, err = svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCode{
+	_, err = svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCodeSnapshot{
 		{ID: 201, Type: RedeemTypeBalance, Value: 25, Status: StatusUsed},
 	})
 	require.ErrorIs(t, err, dbErr)
@@ -1985,7 +1972,7 @@ func TestInvoiceService_RedeemRateReadErrorAndMaxCapAndZeroFeeRelease(t *testing
 	settingRepo.mu.Unlock()
 
 	// 100 / 0.00000001 = 10,000,000,000 CNY > 9,999,999,999.99 cap -> must NOT be marked eligible.
-	enrichedCap, err := svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCode{
+	enrichedCap, err := svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCodeSnapshot{
 		{ID: 201, Type: RedeemTypeBalance, Value: 100, Status: StatusUsed},
 	})
 	require.NoError(t, err)
