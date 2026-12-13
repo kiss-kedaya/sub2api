@@ -14,17 +14,18 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
 type adminInvoiceRepoStub struct {
-	requests       map[int64]*service.InvoiceRequest
+	requests       map[int64]*invoice.InvoiceRequest
 	rejectCalls    int
 	lastRejectID   int64
 	lastReason     string
-	lastListParams service.InvoiceListParams
+	lastListParams invoice.InvoiceListParams
 }
 
 func (s *adminInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
@@ -35,51 +36,51 @@ func (s *adminInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (d
 	return decimal.Zero, decimal.Zero, 0, nil
 }
 
-func (s *adminInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleOrder, error) {
+func (s *adminInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64, []int64) ([]invoice.InvoiceEligibleOrder, error) {
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) GetRedeemCodesForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleRedeemCode, error) {
+func (s *adminInvoiceRepoStub) GetRedeemCodesForInvoicePreview(context.Context, int64, []int64) ([]invoice.InvoiceEligibleRedeemCode, error) {
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) GetByUserAndIdempotencyKey(context.Context, int64, string) (*service.InvoiceRequest, error) {
+func (s *adminInvoiceRepoStub) GetByUserAndIdempotencyKey(context.Context, int64, string) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) CreateInvoiceRequestAtomic(context.Context, service.CreateInvoiceRequestAtomicInput) (*service.InvoiceRequest, float64, bool, error) {
+func (s *adminInvoiceRepoStub) CreateInvoiceRequestAtomic(context.Context, invoice.CreateInvoiceRequestAtomicInput) (*invoice.InvoiceRequest, float64, bool, error) {
 	return nil, 0, false, nil
 }
 
-func (s *adminInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*service.InvoiceRequest, bool, error) {
+func (s *adminInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*invoice.InvoiceRequest, bool, error) {
 	return nil, false, nil
 }
 
-func (s *adminInvoiceRepoStub) RevertSubmittingToPendingReview(context.Context, int64, time.Time, string) (*service.InvoiceRequest, error) {
+func (s *adminInvoiceRepoStub) RevertSubmittingToPendingReview(context.Context, int64, time.Time, string) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) MarkSubmittingUnknown(context.Context, int64, *time.Time, string) (*service.InvoiceRequest, error) {
+func (s *adminInvoiceRepoStub) MarkSubmittingUnknown(context.Context, int64, *time.Time, string) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) RejectPendingRequestAtomic(_ context.Context, id, adminID int64, reason string) (*service.InvoiceRequest, float64, error) {
+func (s *adminInvoiceRepoStub) RejectPendingRequestAtomic(_ context.Context, id, adminID int64, reason string) (*invoice.InvoiceRequest, float64, error) {
 	s.rejectCalls++
 	s.lastRejectID = id
 	s.lastReason = reason
 	req := s.requests[id]
 	cp := *req
-	cp.Status = service.InvoiceStatusRejected
+	cp.Status = invoice.InvoiceStatusRejected
 	cp.ReviewedBy = &adminID
 	cp.RejectReason = reason
 	return &cp, 0, nil
 }
 
-func (s *adminInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, service.ApplyUpstreamStateInput) (*service.InvoiceRequest, float64, bool, error) {
+func (s *adminInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, invoice.ApplyUpstreamStateInput) (*invoice.InvoiceRequest, float64, bool, error) {
 	return nil, 0, false, nil
 }
 
-func (s *adminInvoiceRepoStub) GetByID(_ context.Context, id int64) (*service.InvoiceRequest, error) {
+func (s *adminInvoiceRepoStub) GetByID(_ context.Context, id int64) (*invoice.InvoiceRequest, error) {
 	req, ok := s.requests[id]
 	if !ok {
 		return nil, service.ErrUserNotFound
@@ -88,20 +89,20 @@ func (s *adminInvoiceRepoStub) GetByID(_ context.Context, id int64) (*service.In
 	return &cp, nil
 }
 
-func (s *adminInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*service.InvoiceRequest, error) {
+func (s *adminInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*invoice.InvoiceRequest, error) {
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) List(_ context.Context, params service.InvoiceListParams) (*service.InvoiceListResult, error) {
+func (s *adminInvoiceRepoStub) List(_ context.Context, params invoice.InvoiceListParams) (*invoice.InvoiceListResult, error) {
 	s.lastListParams = params
-	return &service.InvoiceListResult{Items: []service.InvoiceRequest{}}, nil
+	return &invoice.InvoiceListResult{Items: []invoice.InvoiceRequest{}}, nil
 }
 
-func (s *adminInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
+func (s *adminInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]invoice.OrderInvoiceSummary, error) {
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) GetActiveRedeemInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
+func (s *adminInvoiceRepoStub) GetActiveRedeemInvoiceMap(context.Context, int64, []int64) (map[int64]invoice.OrderInvoiceSummary, error) {
 	return nil, nil
 }
 
@@ -121,12 +122,12 @@ func TestAdminRejectAndCancelInvoice_OversizedBodyReturns413(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	repo := &adminInvoiceRepoStub{
-		requests: map[int64]*service.InvoiceRequest{
+		requests: map[int64]*invoice.InvoiceRequest{
 			101: {
 				ID:        101,
 				InvoiceNo: "INV-ADMIN-101",
 				UserID:    7,
-				Status:    service.InvoiceStatusPendingReview,
+				Status:    invoice.InvoiceStatusPendingReview,
 			},
 		},
 	}
@@ -194,7 +195,7 @@ func TestAdminRejectAndCancelInvoice_OversizedBodyReturns413(t *testing.T) {
 func TestAdminListInvoices_SourceAndSubsiteFilter(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	repo := &adminInvoiceRepoStub{requests: map[int64]*service.InvoiceRequest{}}
+	repo := &adminInvoiceRepoStub{requests: map[int64]*invoice.InvoiceRequest{}}
 	settingRepo := &settingHandlerRepoStub{values: map[string]string{}}
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
 	invSvc := service.NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)

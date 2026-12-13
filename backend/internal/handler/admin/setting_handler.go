@@ -13,6 +13,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
@@ -52,13 +55,13 @@ func firstNonEmpty(values ...string) string {
 // SettingHandler 系统设置处理器
 type SettingHandler struct {
 	settingService           *service.SettingService
-	emailService             *service.EmailService
-	turnstileService         *service.TurnstileService
-	aliyunCaptchaService     *service.AliyunCaptchaService
+	emailService             *email.EmailService
+	turnstileService         *captcha.TurnstileService
+	aliyunCaptchaService     *captcha.AliyunCaptchaService
 	opsService               *service.OpsService
 	paymentConfigService     *service.PaymentConfigService
 	paymentService           *service.PaymentService
-	invoiceService           *service.InvoiceService
+	invoiceService           *invoice.InvoiceService
 	userAttributeService     *service.UserAttributeService
 	notificationEmailService *service.NotificationEmailService
 	totpService              *service.TotpService
@@ -66,7 +69,7 @@ type SettingHandler struct {
 }
 
 // NewSettingHandler 创建系统设置处理器
-func NewSettingHandler(settingService *service.SettingService, emailService *service.EmailService, turnstileService *service.TurnstileService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, userAttributeService *service.UserAttributeService) *SettingHandler {
+func NewSettingHandler(settingService *service.SettingService, emailService *email.EmailService, turnstileService *captcha.TurnstileService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, userAttributeService *service.UserAttributeService) *SettingHandler {
 	return &SettingHandler{
 		settingService:       settingService,
 		emailService:         emailService,
@@ -85,13 +88,13 @@ func (h *SettingHandler) SetNotificationEmailService(notificationEmailService *s
 }
 
 // SetInvoiceService attaches the invoice service without changing the constructor signature.
-func (h *SettingHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+func (h *SettingHandler) SetInvoiceService(invoiceService *invoice.InvoiceService) {
 	h.invoiceService = invoiceService
 }
 
 // SetAliyunCaptchaService attaches the Aliyun captcha credential validator without
 // changing the constructor signature used by existing unit tests.
-func (h *SettingHandler) SetAliyunCaptchaService(aliyunCaptchaService *service.AliyunCaptchaService) {
+func (h *SettingHandler) SetAliyunCaptchaService(aliyunCaptchaService *captcha.AliyunCaptchaService) {
 	h.aliyunCaptchaService = aliyunCaptchaService
 }
 
@@ -142,7 +145,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	if paymentCfg == nil {
 		paymentCfg = &service.PaymentConfig{}
 	}
-	var invoiceCfg *service.InvoiceConfig
+	var invoiceCfg *invoice.InvoiceConfig
 	if h.invoiceService != nil {
 		var invErr error
 		invoiceCfg, invErr = h.invoiceService.GetConfig(c.Request.Context())
@@ -152,10 +155,10 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		}
 	}
 	if invoiceCfg == nil {
-		invoiceCfg = &service.InvoiceConfig{
-			FeeSurchargePercent: service.DefaultInvoiceFeeSurchargePercent,
-			DefaultItem:         service.DefaultInvoiceItem,
-			MinAmountCNY:        service.DefaultInvoiceMinAmountCNY,
+		invoiceCfg = &invoice.InvoiceConfig{
+			FeeSurchargePercent: invoice.DefaultInvoiceFeeSurchargePercent,
+			DefaultItem:         invoice.DefaultInvoiceItem,
+			MinAmountCNY:        invoice.DefaultInvoiceMinAmountCNY,
 		}
 	}
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
@@ -507,13 +510,13 @@ func openaiFastPolicySettingsFromDTO(s *dto.OpenAIFastPolicySettings) *service.O
 	return &service.OpenAIFastPolicySettings{Rules: rules}
 }
 
-func smtpRelaysToDTO(items []service.SMTPRelayConfig) []dto.SMTPRelayConfig {
+func smtpRelaysToDTO(items []email.SMTPRelayConfig) []dto.SMTPRelayConfig {
 	result := make([]dto.SMTPRelayConfig, 0, len(items))
-	for _, item := range service.CloneSMTPRelaysMasked(items) {
+	for _, item := range email.CloneSMTPRelaysMasked(items) {
 		result = append(result, dto.SMTPRelayConfig{
 			ID:                 item.ID,
 			Name:               item.Name,
-			Provider:           service.NormalizeEmailRelayProvider(item.Provider),
+			Provider:           email.NormalizeEmailRelayProvider(item.Provider),
 			AccountID:          item.AccountID,
 			Enabled:            item.Enabled,
 			Priority:           item.Priority,
@@ -542,7 +545,7 @@ func (h *SettingHandler) smtpRelayStatusesToDTO(c *gin.Context) []dto.SMTPRelayS
 		item := dto.SMTPRelayStatus{
 			ID:                  st.ID,
 			Name:                st.Name,
-			Provider:            service.NormalizeEmailRelayProvider(st.Provider),
+			Provider:            email.NormalizeEmailRelayProvider(st.Provider),
 			AccountID:           st.AccountID,
 			Host:                st.Host,
 			Port:                st.Port,

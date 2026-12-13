@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -20,12 +21,12 @@ type turnstileFixedHostnameVerifier struct {
 	calls    int
 }
 
-func (v *turnstileFixedHostnameVerifier) VerifyToken(_ context.Context, _, token, _ string) (*service.TurnstileVerifyResponse, error) {
+func (v *turnstileFixedHostnameVerifier) VerifyToken(_ context.Context, _, token, _ string) (*captcha.TurnstileVerifyResponse, error) {
 	v.calls++
 	if strings.TrimSpace(token) == "" {
-		return &service.TurnstileVerifyResponse{Success: false}, nil
+		return &captcha.TurnstileVerifyResponse{Success: false}, nil
 	}
-	return &service.TurnstileVerifyResponse{
+	return &captcha.TurnstileVerifyResponse{
 		Success:  true,
 		Hostname: v.hostname,
 	}, nil
@@ -53,7 +54,7 @@ func (m turnstileHandlerActiveDomainChecker) IsActiveDomain(_ context.Context, d
 func newTurnstileTestAuthHandler(
 	settings map[string]string,
 	cfg *config.Config,
-	verifier service.TurnstileVerifier,
+	verifier captcha.TurnstileVerifier,
 	activeSubsiteDomains map[string]bool,
 ) *AuthHandler {
 	if cfg == nil {

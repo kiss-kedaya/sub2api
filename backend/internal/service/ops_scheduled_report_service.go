@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/robfig/cron/v3"
@@ -38,7 +39,7 @@ return 0
 type OpsScheduledReportService struct {
 	opsService   *OpsService
 	userService  *UserService
-	emailService *EmailService
+	emailService *email.EmailService
 	redisClient  *redis.Client
 	cfg          *config.Config
 
@@ -58,7 +59,7 @@ type OpsScheduledReportService struct {
 func NewOpsScheduledReportService(
 	opsService *OpsService,
 	userService *UserService,
-	emailService *EmailService,
+	emailService *email.EmailService,
 	redisClient *redis.Client,
 	cfg *config.Config,
 ) *OpsScheduledReportService {
@@ -349,18 +350,18 @@ func (s *OpsScheduledReportService) runReport(ctx context.Context, report *opsSc
 		}
 		attempts++
 		locale := ""
-		if s.emailService.notificationEmailService != nil {
-			locale = s.emailService.notificationEmailService.ResolveRecipientLocale(ctx, 0, addr)
+		if notifSender := s.emailService.NotificationSender(); notifSender != nil {
+			locale = notifSender.ResolveRecipientLocale(ctx, 0, addr)
 			templateVariables := opsScheduledReportLocalizedEmailVariables(report, now, locale)
 			rawHTMLVariables := map[string]string{"report_html": content.html}
 			if isOpsSummaryReport(report) {
 				templateVariables = opsSummaryReportEmailVariables(report, now, content.overview, locale)
 			}
-			if err := s.emailService.notificationEmailService.Send(ctx, NotificationEmailSendInput{
+			if err := notifSender.Send(ctx, email.NotificationSendInput{
 				Event:            NotificationEmailEventOpsScheduledReport,
 				Locale:           locale,
 				RecipientEmail:   addr,
-				RecipientName:    emailRecipientName(addr),
+				RecipientName:    email.EmailRecipientName(addr),
 				SourceType:       "ops_scheduled_report",
 				SourceID:         opsScheduledReportDeliverySourceID(report),
 				ReminderKey:      now.UTC().Format("2006-01-02T15:04"),
@@ -368,7 +369,7 @@ func (s *OpsScheduledReportService) runReport(ctx context.Context, report *opsSc
 				RawHTMLVariables: rawHTMLVariables,
 			}); err == nil {
 				continue
-			} else if !shouldFallbackNotificationEmail(err) {
+			} else if !notifSender.ShouldFallback(err) {
 				continue
 			}
 		}

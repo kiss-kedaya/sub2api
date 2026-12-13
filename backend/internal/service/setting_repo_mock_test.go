@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/backup"
 )
 
 type mockSettingRepo struct {
@@ -185,12 +186,12 @@ func (m *mockObjectStore) HeadBucket(_ context.Context) error {
 	return nil
 }
 
-func newTestBackupService(repo SettingRepository, dumper DBDumper, store BackupObjectStore) *BackupService {
+func newTestBackupService(repo SettingRepository, dumper backup.DBDumper, store backup.BackupObjectStore) *backup.BackupService {
 	cfg := &config.Config{
 		Database: config.DatabaseConfig{DBName: "testdb"},
 		Totp:     config.TotpConfig{EncryptionKeyConfigured: true},
 	}
-	factory := func(_ context.Context, _ *BackupS3Config) (BackupObjectStore, error) {
+	factory := func(_ context.Context, _ *backup.BackupS3Config) (backup.BackupObjectStore, error) {
 		return store, nil
 	}
 	return NewBackupService(repo, cfg, &plainBackupEncryptor{}, factory, dumper)

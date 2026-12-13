@@ -13,6 +13,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/shopspring/decimal"
 )
 
@@ -782,13 +783,13 @@ func (s *SubsiteConsoleService) BatchOwnerAnnouncements(
 	var affectedIDs []int64
 	switch act {
 	case "enable":
-		affectedIDs, err = s.announcementSvc.BatchUpdateStatusForSubsite(ctx, subsite.ID, actorUserID, ids, AnnouncementStatusActive)
+		affectedIDs, err = s.announcementSvc.BatchUpdateStatusForSubsite(ctx, subsite.ID, actorUserID, ids, announcement.AnnouncementStatusActive)
 	case "disable":
-		affectedIDs, err = s.announcementSvc.BatchUpdateStatusForSubsite(ctx, subsite.ID, actorUserID, ids, AnnouncementStatusDraft)
+		affectedIDs, err = s.announcementSvc.BatchUpdateStatusForSubsite(ctx, subsite.ID, actorUserID, ids, announcement.AnnouncementStatusDraft)
 	case "status":
 		st := strings.TrimSpace(status)
-		if !isValidAnnouncementStatus(st) {
-			return nil, ErrAnnouncementInvalidStatus
+		if !announcement.IsValidStatus(st) {
+			return nil, announcement.ErrAnnouncementInvalidStatus
 		}
 		affectedIDs, err = s.announcementSvc.BatchUpdateStatusForSubsite(ctx, subsite.ID, actorUserID, ids, st)
 	case "delete":

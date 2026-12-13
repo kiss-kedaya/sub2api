@@ -25,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/lib/pq"
 )
 
@@ -643,7 +644,7 @@ func migrateSMTPRelaysSetting(ctx context.Context, db *sql.DB, stats *TableResul
 	if err != nil {
 		return fmt.Errorf("setting %s: marshal sealed json: %w", key, err)
 	}
-	if _, err := service.ParseSMTPRelaysStrict(string(marshaled)); err != nil {
+	if _, err := email.ParseSMTPRelaysStrict(string(marshaled)); err != nil {
 		return fmt.Errorf("setting %s: verify sealed smtp relays failed: %w", key, err)
 	}
 	return casUpdateSettingValue(ctx, db, stats, key, raw, string(marshaled))

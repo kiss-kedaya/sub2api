@@ -12,12 +12,13 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/gin-gonic/gin"
 )
 
 // AnnouncementHandler handles admin announcement management
 type AnnouncementHandler struct {
-	announcementService *service.AnnouncementService
+	announcementService *announcement.AnnouncementService
 
 	// 公告发布属用户可见内容的对外发布动作：发布（active）时要求 step-up 2FA，
 	// 保存草稿/归档不打断日常运营。依赖由 wire 在装配后注入。
@@ -27,7 +28,7 @@ type AnnouncementHandler struct {
 }
 
 // NewAnnouncementHandler creates a new admin announcement handler
-func NewAnnouncementHandler(announcementService *service.AnnouncementService) *AnnouncementHandler {
+func NewAnnouncementHandler(announcementService *announcement.AnnouncementService) *AnnouncementHandler {
 	return &AnnouncementHandler{
 		announcementService: announcementService,
 	}
@@ -58,29 +59,29 @@ func (h *AnnouncementHandler) enforcePublishStepUp(c *gin.Context) bool {
 // announcementStatusNeedsPublishStepUp 判断目标状态是否会把公告发布给用户。
 // 只有 active 会立即对用户可见；draft/archived 属日常草稿与下架操作，不要求 2FA。
 func announcementStatusNeedsPublishStepUp(status string) bool {
-	return strings.TrimSpace(status) == service.AnnouncementStatusActive
+	return strings.TrimSpace(status) == announcement.AnnouncementStatusActive
 }
 
 type CreateAnnouncementRequest struct {
-	Title          string                        `json:"title" binding:"required"`
-	Content        string                        `json:"content" binding:"required"`
-	Status         string                        `json:"status" binding:"omitempty,oneof=draft active archived"`
-	NotifyMode     string                        `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
-	ShowOnSubsites *bool                         `json:"show_on_subsites"`
-	Targeting      service.AnnouncementTargeting `json:"targeting"`
-	StartsAt       *int64                        `json:"starts_at"` // Unix seconds, 0/empty = immediate
-	EndsAt         *int64                        `json:"ends_at"`   // Unix seconds, 0/empty = never
+	Title          string                             `json:"title" binding:"required"`
+	Content        string                             `json:"content" binding:"required"`
+	Status         string                             `json:"status" binding:"omitempty,oneof=draft active archived"`
+	NotifyMode     string                             `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
+	ShowOnSubsites *bool                              `json:"show_on_subsites"`
+	Targeting      announcement.AnnouncementTargeting `json:"targeting"`
+	StartsAt       *int64                             `json:"starts_at"` // Unix seconds, 0/empty = immediate
+	EndsAt         *int64                             `json:"ends_at"`   // Unix seconds, 0/empty = never
 }
 
 type UpdateAnnouncementRequest struct {
-	Title          *string                        `json:"title"`
-	Content        *string                        `json:"content"`
-	Status         *string                        `json:"status" binding:"omitempty,oneof=draft active archived"`
-	NotifyMode     *string                        `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
-	ShowOnSubsites *bool                          `json:"show_on_subsites"`
-	Targeting      *service.AnnouncementTargeting `json:"targeting"`
-	StartsAt       *int64                         `json:"starts_at"` // Unix seconds, 0 = clear
-	EndsAt         *int64                         `json:"ends_at"`   // Unix seconds, 0 = clear
+	Title          *string                             `json:"title"`
+	Content        *string                             `json:"content"`
+	Status         *string                             `json:"status" binding:"omitempty,oneof=draft active archived"`
+	NotifyMode     *string                             `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
+	ShowOnSubsites *bool                               `json:"show_on_subsites"`
+	Targeting      *announcement.AnnouncementTargeting `json:"targeting"`
+	StartsAt       *int64                              `json:"starts_at"` // Unix seconds, 0 = clear
+	EndsAt         *int64                              `json:"ends_at"`   // Unix seconds, 0 = clear
 }
 
 // List handles listing announcements with filters
@@ -105,7 +106,7 @@ func (h *AnnouncementHandler) List(c *gin.Context) {
 	items, paginationResult, err := h.announcementService.List(
 		c.Request.Context(),
 		params,
-		service.AnnouncementListFilters{Status: status, Search: search},
+		announcement.AnnouncementListFilters{Status: status, Search: search},
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -160,7 +161,7 @@ func (h *AnnouncementHandler) Create(c *gin.Context) {
 		return
 	}
 
-	input := &service.CreateAnnouncementInput{
+	input := &announcement.CreateAnnouncementInput{
 		Title:          req.Title,
 		Content:        req.Content,
 		Status:         req.Status,
@@ -227,7 +228,7 @@ func (h *AnnouncementHandler) Update(c *gin.Context) {
 		return
 	}
 
-	input := &service.UpdateAnnouncementInput{
+	input := &announcement.UpdateAnnouncementInput{
 		Title:          req.Title,
 		Content:        req.Content,
 		Status:         req.Status,

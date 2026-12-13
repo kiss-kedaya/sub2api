@@ -8,6 +8,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	subannouncement "github.com/Wei-Shaw/sub2api/internal/service/announcement"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func (scopedContentSubs) ListActiveByUserID(context.Context, int64) ([]service.U
 }
 
 type scopedContentReads struct {
-	service.AnnouncementReadRepository
+	subannouncement.AnnouncementReadRepository
 }
 
 func (scopedContentReads) GetReadMapByUsers(context.Context, int64, []int64) (map[int64]time.Time, error) {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/google/uuid"
 )
 
@@ -214,7 +215,7 @@ func (s *SubscriptionExpiryService) smtpConfigured(ctx context.Context) bool {
 	if err == nil {
 		return true
 	}
-	if errors.Is(err, ErrEmailNotConfigured) {
+	if errors.Is(err, email.ErrEmailNotConfigured) {
 		s.smtpWarningMu.Lock()
 		defer s.smtpWarningMu.Unlock()
 		now := time.Now()

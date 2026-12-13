@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -302,7 +303,7 @@ func newM3HandlerTestSetup(t *testing.T) (*SubsiteAdminHandler, *m3HandlerOrderR
 			subsites: map[int64]*service.Subsite{subID: sub},
 		},
 		groupCfgs: make(map[int64]service.SubsiteGroupConfig),
-		tickets:   make(map[int64]*service.Ticket),
+		tickets:   make(map[int64]*ticket.Ticket),
 	}
 	now := time.Now().UTC()
 	bal := 120.5

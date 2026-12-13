@@ -13,6 +13,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 )
 
 type refundPrepareSnapshot struct {
@@ -144,7 +145,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 			return nil, nil, infraerrors.InternalServer("INVOICE_STATE_LOOKUP_FAILED", "failed to check invoice status for order").WithCause(invErr)
 		}
 		if hasInv {
-			return nil, nil, ErrInvoiceOrderHasActive
+			return nil, nil, invoice.ErrInvoiceOrderHasActive
 		}
 	}
 	priorRefunded := snap.PriorRefunded

@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 )
 
 // SettingCacheVersionProvider is an optional extension implemented by SettingRepository
@@ -394,7 +396,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		SettingKeyWeChatConnectFrontendRedirectURL,
 		SettingKeyBackendModeEnabled,
 		SettingPaymentEnabled,
-		SettingKeyInvoiceEnabled,
+		invoice.SettingKeyInvoiceEnabled,
 		SettingKeyOIDCConnectEnabled,
 		SettingKeyOIDCConnectProviderName,
 		SettingKeyGitHubOAuthEnabled,
@@ -519,11 +521,11 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		TurnstileSiteKey:                    settings[SettingKeyTurnstileSiteKey],
 		TencentCaptchaEnabled:               settings[SettingKeyTencentCaptchaEnabled] == "true",
 		TencentCaptchaAppID:                 settings[SettingKeyTencentCaptchaAppID],
-		TencentCaptchaRegion:                normalizeTencentCaptchaRegion(settings[SettingKeyTencentCaptchaRegion]),
+		TencentCaptchaRegion:                captcha.NormalizeTencentCaptchaRegion(settings[SettingKeyTencentCaptchaRegion]),
 		AliyunCaptchaEnabled:                settings[SettingKeyAliyunCaptchaEnabled] == "true",
 		AliyunCaptchaSceneID:                settings[SettingKeyAliyunCaptchaSceneID],
 		AliyunCaptchaPrefix:                 settings[SettingKeyAliyunCaptchaPrefix],
-		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
+		AliyunCaptchaRegion:                 captcha.NormalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, defaultSiteName),
 		SiteLogo:                            settings[SettingKeySiteLogo],
 		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
@@ -548,7 +550,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		WeChatOAuthMobileEnabled: weChatMobileEnabled,
 		BackendModeEnabled:       settings[SettingKeyBackendModeEnabled] == "true",
 		PaymentEnabled:           settings[SettingPaymentEnabled] == "true" && (s.cfg == nil || !s.cfg.Server.DelegatePayments),
-		InvoiceEnabled:           settings[SettingKeyInvoiceEnabled] == "true" && (s.cfg == nil || !s.cfg.Server.DelegatePayments),
+		InvoiceEnabled:           settings[invoice.SettingKeyInvoiceEnabled] == "true" && (s.cfg == nil || !s.cfg.Server.DelegatePayments),
 		// The crypto channel ships disabled; the sidebar entry must follow the
 		// shared admin switch plus this process's ability to serve the API. The
 		// scan-delegation switch (CRYPTO_INSTANCE_ENABLED) deliberately stays
@@ -664,11 +666,11 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		pub.TurnstileSiteKey = ""
 		pub.TencentCaptchaEnabled = false
 		pub.TencentCaptchaAppID = ""
-		pub.TencentCaptchaRegion = TencentCaptchaRegionCN
+		pub.TencentCaptchaRegion = captcha.TencentCaptchaRegionCN
 		pub.AliyunCaptchaEnabled = false
 		pub.AliyunCaptchaSceneID = ""
 		pub.AliyunCaptchaPrefix = ""
-		pub.AliyunCaptchaRegion = AliyunCaptchaRegionCN
+		pub.AliyunCaptchaRegion = captcha.AliyunCaptchaRegionCN
 
 		clearSubsiteOAuth := func() {
 			pub.GitHubOAuthEnabled = false
@@ -715,14 +717,14 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 						if strings.TrimSpace(sec.TencentAppID) != "" {
 							pub.TencentCaptchaEnabled = true
 							pub.TencentCaptchaAppID = strings.TrimSpace(sec.TencentAppID)
-							pub.TencentCaptchaRegion = normalizeTencentCaptchaRegion(sec.TencentRegion)
+							pub.TencentCaptchaRegion = captcha.NormalizeTencentCaptchaRegion(sec.TencentRegion)
 						}
 					case SubsiteCaptchaProviderAliyun:
 						if strings.TrimSpace(sec.AliyunSceneID) != "" && strings.TrimSpace(sec.AliyunPrefix) != "" {
 							pub.AliyunCaptchaEnabled = true
 							pub.AliyunCaptchaSceneID = strings.TrimSpace(sec.AliyunSceneID)
 							pub.AliyunCaptchaPrefix = strings.TrimSpace(sec.AliyunPrefix)
-							pub.AliyunCaptchaRegion = normalizeAliyunCaptchaRegion(sec.AliyunRegion)
+							pub.AliyunCaptchaRegion = captcha.NormalizeAliyunCaptchaRegion(sec.AliyunRegion)
 						}
 					}
 				}

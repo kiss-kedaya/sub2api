@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	subbackup "github.com/Wei-Shaw/sub2api/internal/service/backup"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"go.uber.org/zap"
 )
@@ -54,7 +55,7 @@ type ImageStorageSettings struct {
 type ImageStorageSettingService struct {
 	settingRepo SettingRepository
 	encryptor   SecretEncryptor
-	backup      *BackupService
+	backup      *subbackup.BackupService
 	factory     ImageStorageFactory
 
 	// fallback 是 config.yaml 里的配置。后台从未保存过设置时沿用它，
@@ -74,7 +75,7 @@ const imageStorageResolveRetryInterval = 30 * time.Second
 func NewImageStorageSettingService(
 	settingRepo SettingRepository,
 	encryptor SecretEncryptor,
-	backup *BackupService,
+	backup *subbackup.BackupService,
 	factory ImageStorageFactory,
 	fallback config.ImageStorageConfig,
 ) *ImageStorageSettingService {
@@ -247,7 +248,7 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 				clearingDisabled := !in.Enabled && in.Endpoint == "" && in.AccessKeyID == "" && in.Bucket == ""
 				if !clearingDisabled {
 					if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
-						return nil, ErrS3SecretRequiredOnEndpointChange
+						return nil, subbackup.ErrS3SecretRequiredOnEndpointChange
 					}
 					in.SecretAccessKey = old.SecretAccessKey
 				}
@@ -256,7 +257,7 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 			// 拒绝用自动生成的临时密钥加密：重启后密文无法解密（#4524）。
 			// 与备份 S3 配置共用同一把密钥，故复用其配置状态判断。
 			if s.backup == nil || !s.backup.EncryptionKeyConfigured() {
-				return nil, ErrSecretEncryptionKeyNotConfigured
+				return nil, subbackup.ErrSecretEncryptionKeyNotConfigured
 			}
 			encrypted, err := s.encryptor.Encrypt(in.SecretAccessKey)
 			if err != nil {
@@ -297,7 +298,7 @@ func (s *ImageStorageSettingService) TestConnection(ctx context.Context, in Imag
 		}
 		if old != nil && strings.TrimSpace(old.SecretAccessKey) != "" {
 			if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
-				return ErrS3SecretRequiredOnEndpointChange
+				return subbackup.ErrS3SecretRequiredOnEndpointChange
 			}
 			in.SecretAccessKey = old.SecretAccessKey
 		}
@@ -384,7 +385,7 @@ func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, i
 }
 
 // backupCredentials 取备份已配置的 S3 凭证（已解密）。
-func (s *ImageStorageSettingService) backupCredentials(ctx context.Context) (*BackupS3Config, error) {
+func (s *ImageStorageSettingService) backupCredentials(ctx context.Context) (*subbackup.BackupS3Config, error) {
 	if s.backup == nil {
 		return nil, errors.New("backup service is unavailable")
 	}

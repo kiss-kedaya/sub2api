@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 )
 
 func newRefundInstallmentID(orderID int64) string {
@@ -230,7 +231,7 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 				return fmt.Errorf("check active invoice for refund: %w", invErr)
 			}
 			if hasInv {
-				return ErrInvoiceOrderHasActive
+				return invoice.ErrInvoiceOrderHasActive
 			}
 		}
 		if p.RequireRequestAuditMatch {
@@ -287,7 +288,7 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 			return fmt.Errorf("check active invoice for refund: %w", invErr)
 		}
 		if hasInv {
-			return ErrInvoiceOrderHasActive
+			return invoice.ErrInvoiceOrderHasActive
 		}
 	}
 	if err := tx.Commit(); err != nil {

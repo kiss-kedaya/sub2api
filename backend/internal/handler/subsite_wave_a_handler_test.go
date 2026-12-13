@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 type waveAEmailCache struct {
-	service.EmailCache
+	email.EmailCache
 }
 
 func (c *waveAEmailCache) IsPasswordResetEmailInCooldown(_ context.Context, _ string) bool {
@@ -24,10 +25,10 @@ func (c *waveAEmailCache) IsPasswordResetEmailInCooldown(_ context.Context, _ st
 func (c *waveAEmailCache) SetPasswordResetEmailCooldown(_ context.Context, _ string, _ time.Duration) error {
 	return nil
 }
-func (c *waveAEmailCache) SetPasswordResetToken(_ context.Context, _ string, _ *service.PasswordResetTokenData, _ time.Duration) error {
+func (c *waveAEmailCache) SetPasswordResetToken(_ context.Context, _ string, _ *email.PasswordResetTokenData, _ time.Duration) error {
 	return nil
 }
-func (c *waveAEmailCache) GetPasswordResetToken(_ context.Context, _ string) (*service.PasswordResetTokenData, error) {
+func (c *waveAEmailCache) GetPasswordResetToken(_ context.Context, _ string) (*email.PasswordResetTokenData, error) {
 	return nil, nil
 }
 func (c *waveAEmailCache) DeletePasswordResetToken(_ context.Context, _ string) error {

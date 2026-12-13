@@ -1,8 +1,11 @@
 package service
 
-import "github.com/Wei-Shaw/sub2api/internal/config"
+import (
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
+)
 
-func ProvideAccountOpsService(settings SettingRepository, repo AccountOpsRepository, email *EmailService, accounts AccountRepository, encryptor SecretEncryptor, cfg *config.Config, usageCache *UsageCache, usageLogs UsageLogRepository, quota *GeminiQuotaService, adminChannels AccountOpsAdminChannels) *AccountOpsService {
+func ProvideAccountOpsService(settings SettingRepository, repo AccountOpsRepository, email *subemail.EmailService, accounts AccountRepository, encryptor SecretEncryptor, cfg *config.Config, usageCache *UsageCache, usageLogs UsageLogRepository, quota *GeminiQuotaService, adminChannels AccountOpsAdminChannels) *AccountOpsService {
 	svc := NewAccountOpsService(settings, repo, email)
 	svc.adminChannels = adminChannels
 	// One custom usage cache per process: the admin account page queries and the

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 )
 
 // AtomicSettingRepository is an optional repository capability for settings
@@ -51,7 +52,7 @@ func (s *SettingService) NotifyRawSettingChanged(ctx context.Context, keys ...st
 	if s == nil {
 		return
 	}
-	if inv, ok := s.settingRepo.(SettingCacheInvalidator); ok && inv != nil && len(keys) > 0 {
+	if inv, ok := s.settingRepo.(invoice.SettingCacheInvalidator); ok && inv != nil && len(keys) > 0 {
 		inv.InvalidateKeys(keys...)
 	}
 	s.notifySettingsChanged()

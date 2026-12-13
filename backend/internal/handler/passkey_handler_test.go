@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -25,13 +26,13 @@ type passkeySwitchSettingRepo struct {
 
 type passkeyCaptchaVerifierStub struct {
 	calls int
-	proof service.TencentCaptchaProof
+	proof captcha.TencentCaptchaProof
 }
 
-func (s *passkeyCaptchaVerifierStub) VerifyTicket(_ context.Context, _ service.TencentCaptchaCredentials, proof service.TencentCaptchaProof, _ string) (*service.TencentCaptchaVerifyResponse, error) {
+func (s *passkeyCaptchaVerifierStub) VerifyTicket(_ context.Context, _ captcha.TencentCaptchaCredentials, proof captcha.TencentCaptchaProof, _ string) (*captcha.TencentCaptchaVerifyResponse, error) {
 	s.calls++
 	s.proof = proof
-	return &service.TencentCaptchaVerifyResponse{CaptchaCode: 1}, nil
+	return &captcha.TencentCaptchaVerifyResponse{CaptchaCode: 1}, nil
 }
 
 type passkeyBeginSessionStoreStub struct {
@@ -179,7 +180,7 @@ func TestPasskeyBeginLoginAcceptsTencentCaptchaProofBeforeCeremony(t *testing.T)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, 1, verifier.calls)
-	require.Equal(t, service.TencentCaptchaProof{Ticket: "ticket-value", Randstr: "@rand-value"}, verifier.proof)
+	require.Equal(t, captcha.TencentCaptchaProof{Ticket: "ticket-value", Randstr: "@rand-value"}, verifier.proof)
 	require.Equal(t, 1, sessions.storeCalls)
 }
 

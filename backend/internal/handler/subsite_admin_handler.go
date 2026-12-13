@@ -14,6 +14,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 )
 
@@ -378,14 +380,14 @@ type subsiteTicketSummaryDTO struct {
 }
 
 type subsiteTicketMessageDTO struct {
-	ID          int64                      `json:"id"`
-	SenderID    int64                      `json:"sender_id"`
-	SenderRole  string                     `json:"sender_role"`
-	SenderName  string                     `json:"sender_name,omitempty"`
-	Content     string                     `json:"content"`
-	ImageOnly   bool                       `json:"image_only,omitempty"`
-	Attachments []service.TicketAttachment `json:"attachments,omitempty"`
-	CreatedAt   time.Time                  `json:"created_at"`
+	ID          int64                     `json:"id"`
+	SenderID    int64                     `json:"sender_id"`
+	SenderRole  string                    `json:"sender_role"`
+	SenderName  string                    `json:"sender_name,omitempty"`
+	Content     string                    `json:"content"`
+	ImageOnly   bool                      `json:"image_only,omitempty"`
+	Attachments []ticket.TicketAttachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time                 `json:"created_at"`
 }
 
 type subsiteTicketDetailDTO struct {
@@ -507,7 +509,7 @@ func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfig
 	}
 }
 
-func toSubsiteAnnouncementDTO(a service.Announcement) subsiteAnnouncementDTO {
+func toSubsiteAnnouncementDTO(a announcement.Announcement) subsiteAnnouncementDTO {
 	return subsiteAnnouncementDTO{
 		ID:         a.ID,
 		SubsiteID:  a.SubsiteID,
@@ -632,7 +634,7 @@ func mapSubsiteTicketStatusToDTO(dbStatus string) string {
 	return dbStatus
 }
 
-func toSubsiteTicketSummaryDTO(t service.Ticket) subsiteTicketSummaryDTO {
+func toSubsiteTicketSummaryDTO(t ticket.Ticket) subsiteTicketSummaryDTO {
 	var lastReply *time.Time
 	if !t.LastMessageAt.IsZero() {
 		v := t.LastMessageAt
@@ -1354,7 +1356,7 @@ func (h *SubsiteAdminHandler) CreateAnnouncement(c *gin.Context) {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	created, err := h.consoleSvc.CreateOwnerAnnouncement(c.Request.Context(), subsite, actorID, &service.CreateAnnouncementInput{
+	created, err := h.consoleSvc.CreateOwnerAnnouncement(c.Request.Context(), subsite, actorID, &announcement.CreateAnnouncementInput{
 		Title:      req.Title,
 		Content:    req.Content,
 		Status:     req.Status,
@@ -1415,7 +1417,7 @@ func (h *SubsiteAdminHandler) UpdateAnnouncement(c *gin.Context) {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	input := &service.UpdateAnnouncementInput{
+	input := &announcement.UpdateAnnouncementInput{
 		Title:      req.Title,
 		Content:    req.Content,
 		Status:     req.Status,
@@ -2492,7 +2494,7 @@ func (h *SubsiteAdminHandler) ListTickets(c *gin.Context) {
 	if statusFilter == "pending" {
 		statusFilter = "waiting_user"
 	}
-	tickets, total, err := h.consoleSvc.SubsiteService().Repository().ListSubsiteTickets(c.Request.Context(), subsite.ID, service.TicketFilter{
+	tickets, total, err := h.consoleSvc.SubsiteService().Repository().ListSubsiteTickets(c.Request.Context(), subsite.ID, ticket.TicketFilter{
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
 		Status:           statusFilter,
 		Search:           strings.TrimSpace(c.Query("search")),
@@ -2543,11 +2545,11 @@ func (h *SubsiteAdminHandler) UploadTicketAttachment(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.TicketMaxAttachmentBytes+(1<<20))
-	if err := c.Request.ParseMultipartForm(service.TicketMaxAttachmentBytes + (256 << 10)); err != nil {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, ticket.TicketMaxAttachmentBytes+(1<<20))
+	if err := c.Request.ParseMultipartForm(ticket.TicketMaxAttachmentBytes + (256 << 10)); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+			_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentTooLarge)
 			return
 		}
 		response.BadRequest(c, "invalid multipart image upload")
@@ -2562,21 +2564,21 @@ func (h *SubsiteAdminHandler) UploadTicketAttachment(c *gin.Context) {
 		return
 	}
 	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, service.TicketMaxAttachmentBytes+1))
+	data, err := io.ReadAll(io.LimitReader(file, ticket.TicketMaxAttachmentBytes+1))
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
-			_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+			_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentTooLarge)
 			return
 		}
 		response.BadRequest(c, "failed to read image file")
 		return
 	}
-	if len(data) > service.TicketMaxAttachmentBytes {
-		_ = response.ErrorFrom(c, service.ErrTicketAttachmentTooLarge)
+	if len(data) > ticket.TicketMaxAttachmentBytes {
+		_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentTooLarge)
 		return
 	}
-	att, err := h.consoleSvc.UploadOwnerTicketAttachment(c.Request.Context(), subsite, service.UploadTicketAttachmentInput{
+	att, err := h.consoleSvc.UploadOwnerTicketAttachment(c.Request.Context(), subsite, ticket.UploadTicketAttachmentInput{
 		FileName: header.Filename,
 		Data:     data,
 	})
@@ -2620,8 +2622,8 @@ func (h *SubsiteAdminHandler) GetTicketAttachment(c *gin.Context) {
 	if response.ErrorFrom(c, err) {
 		return
 	}
-	if !service.IsAllowedTicketImageContentType(att.ContentType) {
-		_ = response.ErrorFrom(c, service.ErrTicketAttachmentNotFound)
+	if !ticket.IsAllowedTicketImageContentType(att.ContentType) {
+		_ = response.ErrorFrom(c, ticket.ErrTicketAttachmentNotFound)
 		return
 	}
 	c.Header("X-Content-Type-Options", "nosniff")

@@ -5,15 +5,15 @@ import (
 	"net/http"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
-	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
 const maxInvoiceWebhookBodyBytes = 1 << 20 // 1 MiB
 
 // SetInvoiceService attaches the invoice service to PaymentWebhookHandler without changing its constructor.
-func (h *PaymentWebhookHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+func (h *PaymentWebhookHandler) SetInvoiceService(invoiceService *invoice.InvoiceService) {
 	if h != nil {
 		h.invoiceService = invoiceService
 	}
@@ -23,7 +23,7 @@ func (h *PaymentWebhookHandler) SetInvoiceService(invoiceService *service.Invoic
 // POST /api/v1/payment/webhook/invoice
 func (h *PaymentWebhookHandler) InvoiceWebhook(c *gin.Context) {
 	if h == nil || h.invoiceService == nil {
-		response.ErrorFrom(c, service.ErrInvoiceDisabled)
+		response.ErrorFrom(c, invoice.ErrInvoiceDisabled)
 		return
 	}
 	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, maxInvoiceWebhookBodyBytes+1))

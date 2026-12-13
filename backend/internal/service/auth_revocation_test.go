@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +38,7 @@ func TestAuthServiceIsAccessTokenRevokedWithoutStore(t *testing.T) {
 }
 
 type atomicVerifyCacheStub struct {
-	EmailCache
+	email.EmailCache
 	status int
 }
 
@@ -46,12 +47,12 @@ func (s atomicVerifyCacheStub) ConsumeVerificationCode(context.Context, string, 
 }
 
 func TestEmailServiceVerifyCodeUsesAtomicConsumer(t *testing.T) {
-	svc := &EmailService{cache: atomicVerifyCacheStub{status: 1}}
+	svc := NewEmailService(nil, atomicVerifyCacheStub{status: 1})
 	require.NoError(t, svc.VerifyCode(context.Background(), "user@example.com", "123456"))
 
-	svc = &EmailService{cache: atomicVerifyCacheStub{status: 0}}
-	require.ErrorIs(t, svc.VerifyCode(context.Background(), "user@example.com", "000000"), ErrInvalidVerifyCode)
+	svc = NewEmailService(nil, atomicVerifyCacheStub{status: 0})
+	require.ErrorIs(t, svc.VerifyCode(context.Background(), "user@example.com", "000000"), email.ErrInvalidVerifyCode)
 
-	svc = &EmailService{cache: atomicVerifyCacheStub{status: -2}}
-	require.ErrorIs(t, svc.VerifyCode(context.Background(), "user@example.com", "000000"), ErrVerifyCodeMaxAttempts)
+	svc = NewEmailService(nil, atomicVerifyCacheStub{status: -2})
+	require.ErrorIs(t, svc.VerifyCode(context.Background(), "user@example.com", "000000"), email.ErrVerifyCodeMaxAttempts)
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -307,8 +308,8 @@ func TestSubsiteWaveA_ModelMappingRejectsTrimmedDuplicates(t *testing.T) {
 
 func TestSubsiteWaveA_TestSMTPConfigSanitizesRawDialErrors(t *testing.T) {
 	ctx := context.Background()
-	SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(false) })
+	email.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { email.SetSMTPAllowPrivateTargetsForTest(false) })
 
 	// Bind an ephemeral loopback port and close it immediately so dial fails with raw TCP error.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -341,7 +342,7 @@ func TestSubsiteWaveA_TestSMTPConfigSanitizesRawDialErrors(t *testing.T) {
 	require.NotContains(t, appErr.Message, "connection refused")
 
 	// Security errors (SSRF block when private targets disallowed) MUST still preserve SMTP_TARGET_BLOCKED.
-	SetSMTPAllowPrivateTargetsForTest(false)
+	email.SetSMTPAllowPrivateTargetsForTest(false)
 	err = secSvc.TestSMTPConfig(ctx, subID, SubsiteSMTPTestInput{
 		SMTPHost:      "127.0.0.1",
 		SMTPPort:      closedPort,
@@ -351,7 +352,7 @@ func TestSubsiteWaveA_TestSMTPConfigSanitizesRawDialErrors(t *testing.T) {
 		SMTPUseTLS:    false,
 	})
 	require.Error(t, err)
-	require.ErrorIs(t, err, ErrSMTPTargetBlocked)
+	require.ErrorIs(t, err, email.ErrSMTPTargetBlocked)
 }
 
 func TestSubsiteWaveA_AssignableGroupsSelfOperatedWhitelistAndL2Rates(t *testing.T) {

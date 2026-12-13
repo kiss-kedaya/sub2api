@@ -16,6 +16,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
@@ -23,7 +24,7 @@ import (
 type PaymentWebhookHandler struct {
 	paymentService *service.PaymentService
 	registry       *payment.Registry
-	invoiceService *service.InvoiceService
+	invoiceService *invoice.InvoiceService
 }
 
 // maxWebhookBodySize is the maximum allowed webhook request body size (1 MB).

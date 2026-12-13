@@ -7,16 +7,17 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/backup"
 	"github.com/gin-gonic/gin"
 )
 
 type BackupHandler struct {
-	backupService *service.BackupService
+	backupService *backup.BackupService
 	userService   *service.UserService
 	imageStorage  *service.ImageStorageSettingService
 }
 
-func NewBackupHandler(backupService *service.BackupService, userService *service.UserService, imageStorage *service.ImageStorageSettingService) *BackupHandler {
+func NewBackupHandler(backupService *backup.BackupService, userService *service.UserService, imageStorage *service.ImageStorageSettingService) *BackupHandler {
 	return &BackupHandler{
 		backupService: backupService,
 		userService:   userService,
@@ -36,7 +37,7 @@ func (h *BackupHandler) GetS3Config(c *gin.Context) {
 }
 
 func (h *BackupHandler) UpdateS3Config(c *gin.Context) {
-	var req service.BackupS3Config
+	var req backup.BackupS3Config
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -50,7 +51,7 @@ func (h *BackupHandler) UpdateS3Config(c *gin.Context) {
 }
 
 func (h *BackupHandler) TestS3Connection(c *gin.Context) {
-	var req service.BackupS3Config
+	var req backup.BackupS3Config
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -75,7 +76,7 @@ func (h *BackupHandler) GetGitHubConfig(c *gin.Context) {
 }
 
 func (h *BackupHandler) UpdateGitHubConfig(c *gin.Context) {
-	var req service.BackupGitHubConfig
+	var req backup.BackupGitHubConfig
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -89,7 +90,7 @@ func (h *BackupHandler) UpdateGitHubConfig(c *gin.Context) {
 }
 
 func (h *BackupHandler) TestGitHubConnection(c *gin.Context) {
-	var req service.BackupGitHubConfig
+	var req backup.BackupGitHubConfig
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -108,7 +109,7 @@ func (h *BackupHandler) TestGitHubConnection(c *gin.Context) {
 // capabilities (whether deployment config forces critical mode or enables age
 // encryption) without persisting runtime config flags into the settings table.
 type BackupScheduleResponse struct {
-	service.BackupScheduleConfig
+	backup.BackupScheduleConfig
 	ServerCriticalForced      bool `json:"server_critical_forced,omitempty"`
 	AgeEncryptionEnabled      bool `json:"age_encryption_enabled,omitempty"`
 	ServerAgeEncryptionForced bool `json:"server_age_encryption_forced,omitempty"`
@@ -117,8 +118,8 @@ type BackupScheduleResponse struct {
 	GitHubConfigured          bool `json:"github_configured,omitempty"`
 }
 
-func (h *BackupHandler) scheduleResponse(c *gin.Context, cfg *service.BackupScheduleConfig) BackupScheduleResponse {
-	var base service.BackupScheduleConfig
+func (h *BackupHandler) scheduleResponse(c *gin.Context, cfg *backup.BackupScheduleConfig) BackupScheduleResponse {
+	var base backup.BackupScheduleConfig
 	if cfg != nil {
 		base = *cfg
 	}
@@ -144,7 +145,7 @@ func (h *BackupHandler) GetSchedule(c *gin.Context) {
 }
 
 func (h *BackupHandler) UpdateSchedule(c *gin.Context) {
-	var req service.BackupScheduleConfig
+	var req backup.BackupScheduleConfig
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -181,14 +182,14 @@ func (h *BackupHandler) CreateBackup(c *gin.Context) {
 	if req.StorageProvider != nil {
 		rawStorageProvider = *req.StorageProvider
 	}
-	storageProvider, err := service.NormalizeBackupStorageProvider(rawStorageProvider)
+	storageProvider, err := backup.NormalizeBackupStorageProvider(rawStorageProvider)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	preserveRemote := expireDays == 0 && storageProvider == service.BackupStorageProviderGitHub
+	preserveRemote := expireDays == 0 && storageProvider == backup.BackupStorageProviderGitHub
 
-	record, err := h.backupService.StartBackupWithOptions(c.Request.Context(), "manual", expireDays, service.BackupOptions{
+	record, err := h.backupService.StartBackupWithOptions(c.Request.Context(), "manual", expireDays, backup.BackupOptions{
 		CriticalOnly:    criticalOnly,
 		StorageProvider: storageProvider,
 		PreserveRemote:  preserveRemote,
@@ -207,7 +208,7 @@ func (h *BackupHandler) ListBackups(c *gin.Context) {
 		return
 	}
 	if records == nil {
-		records = []service.BackupRecord{}
+		records = []backup.BackupRecord{}
 	}
 	response.Success(c, gin.H{"items": records})
 }

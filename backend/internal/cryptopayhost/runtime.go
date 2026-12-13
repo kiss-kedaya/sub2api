@@ -8,6 +8,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/notify"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -21,7 +22,7 @@ type RuntimeDeps struct {
 	Payments *service.PaymentService
 	Bark     *notify.UserBarkService
 	Push     *notify.PushAdapter
-	Email    *service.EmailService
+	Email    *email.EmailService
 	Redis    *redis.Client
 }
 

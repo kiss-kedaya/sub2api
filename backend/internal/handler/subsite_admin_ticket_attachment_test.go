@@ -18,19 +18,20 @@ import (
 
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	subticket "github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 type memTicketAttachmentEntry struct {
-	att        service.TicketAttachment
+	att        subticket.TicketAttachment
 	uploaderID int64
 	data       []byte
 }
 
 type memSubsiteTicketEntry struct {
 	subsiteID int64
-	ticket    service.Ticket
+	ticket    subticket.Ticket
 	messages  []service.SubsiteTicketMessageItem
 }
 
@@ -58,11 +59,11 @@ func newFakeTicketAttachmentSubsiteRepo(subsites ...*service.Subsite) *fakeTicke
 	}
 }
 
-func (r *fakeTicketAttachmentSubsiteRepo) UploadSubsiteTicketAttachment(_ context.Context, _, ownerUserID int64, record service.TicketAttachmentRecord) (*service.TicketAttachment, error) {
+func (r *fakeTicketAttachmentSubsiteRepo) UploadSubsiteTicketAttachment(_ context.Context, _, ownerUserID int64, record subticket.TicketAttachmentRecord) (*subticket.TicketAttachment, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.nextAttID++
-	att := service.TicketAttachment{
+	att := subticket.TicketAttachment{
 		ID:          r.nextAttID,
 		FileName:    record.FileName,
 		ContentType: record.ContentType,
@@ -90,34 +91,34 @@ func (r *fakeTicketAttachmentSubsiteRepo) DeletePendingSubsiteTicketAttachment(_
 	return nil
 }
 
-func (r *fakeTicketAttachmentSubsiteRepo) GetSubsiteTicketAttachment(_ context.Context, subsiteID, _, ticketID, attachmentID int64) (*service.TicketAttachmentContent, error) {
+func (r *fakeTicketAttachmentSubsiteRepo) GetSubsiteTicketAttachment(_ context.Context, subsiteID, _, ticketID, attachmentID int64) (*subticket.TicketAttachmentContent, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	tk, ok := r.tickets[ticketID]
 	if !ok || tk.subsiteID != subsiteID {
-		return nil, service.ErrTicketAttachmentNotFound
+		return nil, subticket.ErrTicketAttachmentNotFound
 	}
 	entry, ok := r.attachments[attachmentID]
 	if !ok || entry.att.TicketID == nil || *entry.att.TicketID != ticketID || entry.att.MessageID == nil {
-		return nil, service.ErrTicketAttachmentNotFound
+		return nil, subticket.ErrTicketAttachmentNotFound
 	}
-	return &service.TicketAttachmentContent{
+	return &subticket.TicketAttachmentContent{
 		TicketAttachment: entry.att,
 		Data:             append([]byte(nil), entry.data...),
 	}, nil
 }
 
-func (r *fakeTicketAttachmentSubsiteRepo) bindAttachmentsLocked(ticketID, msgID, ownerUserID int64, ids []int64) ([]service.TicketAttachment, error) {
+func (r *fakeTicketAttachmentSubsiteRepo) bindAttachmentsLocked(ticketID, msgID, ownerUserID int64, ids []int64) ([]subticket.TicketAttachment, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	for _, id := range ids {
 		entry, ok := r.attachments[id]
 		if !ok || entry.uploaderID != ownerUserID || entry.att.TicketID != nil || entry.att.MessageID != nil {
-			return nil, service.ErrTicketAttachmentInvalid
+			return nil, subticket.ErrTicketAttachmentInvalid
 		}
 	}
-	out := make([]service.TicketAttachment, 0, len(ids))
+	out := make([]subticket.TicketAttachment, 0, len(ids))
 	for _, id := range ids {
 		entry := r.attachments[id]
 		tid := ticketID
@@ -148,7 +149,7 @@ func (r *fakeTicketAttachmentSubsiteRepo) CreateSubsiteOwnerTicketWithAttachment
 	now := time.Now().UTC()
 	entry := &memSubsiteTicketEntry{
 		subsiteID: subsiteID,
-		ticket: service.Ticket{
+		ticket: subticket.Ticket{
 			ID:        r.nextTkID,
 			UserID:    ownerUserID,
 			SubsiteID: &sid,
@@ -178,7 +179,7 @@ func (r *fakeTicketAttachmentSubsiteRepo) GetSubsiteTicketDetail(_ context.Conte
 	defer r.mu.Unlock()
 	entry, ok := r.tickets[ticketID]
 	if !ok || entry.subsiteID != subsiteID {
-		return nil, service.ErrTicketNotFound
+		return nil, subticket.ErrTicketNotFound
 	}
 	return &service.SubsiteTicketDetail{
 		Ticket:   entry.ticket,
@@ -195,7 +196,7 @@ func (r *fakeTicketAttachmentSubsiteRepo) ReplySubsiteTicketWithAttachments(_ co
 	defer r.mu.Unlock()
 	entry, ok := r.tickets[ticketID]
 	if !ok || entry.subsiteID != subsiteID {
-		return nil, service.ErrTicketNotFound
+		return nil, subticket.ErrTicketNotFound
 	}
 	r.nextMsgID++
 	atts, err := r.bindAttachmentsLocked(ticketID, r.nextMsgID, ownerUserID, attachmentIDs)
@@ -274,8 +275,8 @@ func TestSubsiteAdminHandler_TicketAttachmentsLifecycleAndCrossSubsiteIDOR(t *te
 	routerA.ServeHTTP(w, newMultipartUploadRequest(t, "/api/v1/subsite-admin/tickets/attachments", "file", "shot.png", pngData))
 	require.Equal(t, http.StatusOK, w.Code)
 	var upResp struct {
-		Code int                      `json:"code"`
-		Data service.TicketAttachment `json:"data"`
+		Code int                        `json:"code"`
+		Data subticket.TicketAttachment `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &upResp))
 	require.Equal(t, int64(1), upResp.Data.ID)

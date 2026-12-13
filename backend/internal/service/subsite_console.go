@@ -18,6 +18,9 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/shopspring/decimal"
 )
 
@@ -37,9 +40,9 @@ type SubsiteConsoleService struct {
 	subsiteService           *SubsiteService
 	userRepo                 UserRepository
 	apiKeyRepo               APIKeyRepository
-	announcementSvc          *AnnouncementService
+	announcementSvc          *announcement.AnnouncementService
 	authService              *AuthService
-	emailService             *EmailService
+	emailService             *email.EmailService
 	totpService              *TotpService
 	billingCache             *BillingCacheService
 	authCache                APIKeyAuthCacheInvalidator
@@ -117,9 +120,9 @@ func NewSubsiteConsoleService(
 	subsiteService *SubsiteService,
 	userRepo UserRepository,
 	apiKeyRepo APIKeyRepository,
-	announcementSvc *AnnouncementService,
+	announcementSvc *announcement.AnnouncementService,
 	authService *AuthService,
-	emailService *EmailService,
+	emailService *email.EmailService,
 	totpService *TotpService,
 	billingCache *BillingCacheService,
 	authCache APIKeyAuthCacheInvalidator,
@@ -1216,8 +1219,8 @@ type subsiteDistributionRevokeRepository interface {
 // SubsiteTicketAttachmentRepository is an optional SubsiteRepository extension
 // providing tenant-scoped ticket image storage and attachment-aware mutations.
 type SubsiteTicketAttachmentRepository interface {
-	UploadSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID int64, record TicketAttachmentRecord) (*TicketAttachment, error)
-	GetSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID, ticketID, attachmentID int64) (*TicketAttachmentContent, error)
+	UploadSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID int64, record ticket.TicketAttachmentRecord) (*ticket.TicketAttachment, error)
+	GetSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID, ticketID, attachmentID int64) (*ticket.TicketAttachmentContent, error)
 	DeletePendingSubsiteTicketAttachment(ctx context.Context, subsiteID, ownerUserID, attachmentID int64) error
 	CreateSubsiteOwnerTicketWithAttachments(ctx context.Context, subsiteID, ownerUserID int64, subject, content, priority string, attachmentIDs []int64, imageOnly bool) (*SubsiteTicketDetail, error)
 	ReplySubsiteTicketWithAttachments(ctx context.Context, subsiteID, ownerUserID, ticketID int64, content string, attachmentIDs []int64, imageOnly bool) (*SubsiteTicketMessageItem, error)
@@ -1883,29 +1886,29 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupSortOrders(
 
 // --- Owner Announcements (strictly scoped to subsite_id) ---
 
-func (s *SubsiteConsoleService) ListOwnerAnnouncements(ctx context.Context, subsite *Subsite, params pagination.PaginationParams, status, search string) ([]Announcement, *pagination.PaginationResult, error) {
+func (s *SubsiteConsoleService) ListOwnerAnnouncements(ctx context.Context, subsite *Subsite, params pagination.PaginationParams, status, search string) ([]announcement.Announcement, *pagination.PaginationResult, error) {
 	if s == nil || s.announcementSvc == nil || subsite == nil {
 		return nil, nil, ErrServiceUnavailable
 	}
 	sid := subsite.ID
-	return s.announcementSvc.List(ctx, params, AnnouncementListFilters{
+	return s.announcementSvc.List(ctx, params, announcement.AnnouncementListFilters{
 		Status:    strings.TrimSpace(status),
 		Search:    strings.TrimSpace(search),
 		SubsiteID: &sid,
 	})
 }
 
-func (s *SubsiteConsoleService) CreateOwnerAnnouncement(ctx context.Context, subsite *Subsite, actorID int64, input *CreateAnnouncementInput) (*Announcement, error) {
+func (s *SubsiteConsoleService) CreateOwnerAnnouncement(ctx context.Context, subsite *Subsite, actorID int64, input *announcement.CreateAnnouncementInput) (*announcement.Announcement, error) {
 	if s == nil || s.announcementSvc == nil || subsite == nil || input == nil {
 		return nil, ErrServiceUnavailable
 	}
 	cleanTitle := SanitizeSubsitePlainText(input.Title, 200)
 	if cleanTitle == "" {
-		return nil, ErrAnnouncementInvalidTitle
+		return nil, announcement.ErrAnnouncementInvalidTitle
 	}
 	cleanContent := SanitizeSubsitePlainText(input.Content, 10000)
 	if cleanContent == "" {
-		return nil, ErrAnnouncementContentRequired
+		return nil, announcement.ErrAnnouncementContentRequired
 	}
 	sid := subsite.ID
 	aid := actorID
@@ -1918,7 +1921,7 @@ func (s *SubsiteConsoleService) CreateOwnerAnnouncement(ctx context.Context, sub
 	return s.announcementSvc.Create(ctx, &scoped)
 }
 
-func (s *SubsiteConsoleService) UpdateOwnerAnnouncement(ctx context.Context, subsite *Subsite, actorID, announcementID int64, input *UpdateAnnouncementInput) (*Announcement, error) {
+func (s *SubsiteConsoleService) UpdateOwnerAnnouncement(ctx context.Context, subsite *Subsite, actorID, announcementID int64, input *announcement.UpdateAnnouncementInput) (*announcement.Announcement, error) {
 	if s == nil || s.announcementSvc == nil || subsite == nil || input == nil {
 		return nil, ErrServiceUnavailable
 	}
@@ -1927,7 +1930,7 @@ func (s *SubsiteConsoleService) UpdateOwnerAnnouncement(ctx context.Context, sub
 		return nil, err
 	}
 	if existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsite.ID {
-		return nil, ErrAnnouncementNotFound
+		return nil, announcement.ErrAnnouncementNotFound
 	}
 	aid := actorID
 	showFalse := false
@@ -1935,14 +1938,14 @@ func (s *SubsiteConsoleService) UpdateOwnerAnnouncement(ctx context.Context, sub
 	if input.Title != nil {
 		cleanTitle := SanitizeSubsitePlainText(*input.Title, 200)
 		if cleanTitle == "" {
-			return nil, ErrAnnouncementInvalidTitle
+			return nil, announcement.ErrAnnouncementInvalidTitle
 		}
 		scoped.Title = &cleanTitle
 	}
 	if input.Content != nil {
 		cleanContent := SanitizeSubsitePlainText(*input.Content, 10000)
 		if cleanContent == "" {
-			return nil, ErrAnnouncementContentRequired
+			return nil, announcement.ErrAnnouncementContentRequired
 		}
 		scoped.Content = &cleanContent
 	}
@@ -1960,7 +1963,7 @@ func (s *SubsiteConsoleService) DeleteOwnerAnnouncement(ctx context.Context, sub
 		return err
 	}
 	if existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsite.ID {
-		return ErrAnnouncementNotFound
+		return announcement.ErrAnnouncementNotFound
 	}
 	return s.announcementSvc.Delete(ctx, announcementID)
 }
@@ -2816,7 +2819,7 @@ func normalizeSubsiteTicketMessageContent(raw string, hasAttachments bool) (stri
 	}
 	if strings.TrimSpace(raw) == "" {
 		if hasAttachments {
-			return TicketImageOnlyContent, true, nil
+			return ticket.TicketImageOnlyContent, true, nil
 		}
 		return "", false, infraerrors.BadRequest("TICKET_CONTENT_REQUIRED", "content is required")
 	}
@@ -2836,7 +2839,7 @@ func (s *SubsiteConsoleService) CreateOwnerTicketWithAttachments(ctx context.Con
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	normalizedIDs, err := ticketNormalizeAttachmentIDs(attachmentIDs)
+	normalizedIDs, err := ticket.NormalizeAttachmentIDs(attachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -2868,7 +2871,7 @@ func (s *SubsiteConsoleService) ReplyOwnerTicketWithAttachments(ctx context.Cont
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	normalizedIDs, err := ticketNormalizeAttachmentIDs(attachmentIDs)
+	normalizedIDs, err := ticket.NormalizeAttachmentIDs(attachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -2886,7 +2889,7 @@ func (s *SubsiteConsoleService) ReplyOwnerTicketWithAttachments(ctx context.Cont
 	return repo.ReplySubsiteTicket(ctx, subsite.ID, subsite.OwnerUserID, ticketID, cleanContent)
 }
 
-func (s *SubsiteConsoleService) UploadOwnerTicketAttachment(ctx context.Context, subsite *Subsite, in UploadTicketAttachmentInput) (*TicketAttachment, error) {
+func (s *SubsiteConsoleService) UploadOwnerTicketAttachment(ctx context.Context, subsite *Subsite, in ticket.UploadTicketAttachmentInput) (*ticket.TicketAttachment, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
@@ -2895,13 +2898,13 @@ func (s *SubsiteConsoleService) UploadOwnerTicketAttachment(ctx context.Context,
 	if !ok {
 		return nil, ErrServiceUnavailable
 	}
-	contentType, width, height, err := detectTicketImage(in.Data)
+	contentType, width, height, err := ticket.DetectImage(in.Data)
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(in.Data)
-	record := TicketAttachmentRecord{
-		FileName:    sanitizeTicketAttachmentFileName(in.FileName, contentType),
+	record := ticket.TicketAttachmentRecord{
+		FileName:    ticket.SanitizeAttachmentFileName(in.FileName, contentType),
 		ContentType: contentType,
 		SizeBytes:   len(in.Data),
 		Width:       width,
@@ -2912,13 +2915,13 @@ func (s *SubsiteConsoleService) UploadOwnerTicketAttachment(ctx context.Context,
 	return attRepo.UploadSubsiteTicketAttachment(ctx, subsite.ID, subsite.OwnerUserID, record)
 }
 
-func (s *SubsiteConsoleService) GetOwnerTicketAttachment(ctx context.Context, subsite *Subsite, ticketID, attachmentID int64) (*TicketAttachmentContent, error) {
+func (s *SubsiteConsoleService) GetOwnerTicketAttachment(ctx context.Context, subsite *Subsite, ticketID, attachmentID int64) (*ticket.TicketAttachmentContent, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
 	if ticketID <= 0 || attachmentID <= 0 {
-		return nil, ticketInvalid("invalid ticket or attachment ID")
+		return nil, ticket.InvalidRequest("invalid ticket or attachment ID")
 	}
 	attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
 	if !ok {
@@ -2928,8 +2931,8 @@ func (s *SubsiteConsoleService) GetOwnerTicketAttachment(ctx context.Context, su
 	if err != nil {
 		return nil, err
 	}
-	if att == nil || !IsAllowedTicketImageContentType(att.ContentType) {
-		return nil, ErrTicketAttachmentNotFound
+	if att == nil || !ticket.IsAllowedTicketImageContentType(att.ContentType) {
+		return nil, ticket.ErrTicketAttachmentNotFound
 	}
 	return att, nil
 }
@@ -2940,7 +2943,7 @@ func (s *SubsiteConsoleService) DeletePendingOwnerTicketAttachment(ctx context.C
 		return ErrServiceUnavailable
 	}
 	if attachmentID <= 0 {
-		return ticketInvalid("invalid attachment ID")
+		return ticket.InvalidRequest("invalid attachment ID")
 	}
 	attRepo, ok := repo.(SubsiteTicketAttachmentRepository)
 	if !ok {
@@ -2949,7 +2952,7 @@ func (s *SubsiteConsoleService) DeletePendingOwnerTicketAttachment(ctx context.C
 	return attRepo.DeletePendingSubsiteTicketAttachment(ctx, subsite.ID, subsite.OwnerUserID, attachmentID)
 }
 
-func (s *SubsiteConsoleService) UpdateOwnerTicketStatus(ctx context.Context, subsite *Subsite, ticketID int64, status string) (*Ticket, error) {
+func (s *SubsiteConsoleService) UpdateOwnerTicketStatus(ctx context.Context, subsite *Subsite, ticketID int64, status string) (*ticket.Ticket, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
@@ -3820,11 +3823,11 @@ func (s *SubsiteConsoleService) sendSubsiteApplicationApprovedEmail(ctx context.
 	consoleURL := ""
 	if s.settingService != nil {
 		if baseURL := strings.TrimRight(strings.TrimSpace(s.settingService.GetFrontendURL(mainCtx)), "/"); baseURL != "" {
-			consoleURL = sanitizeSubsiteConsoleNoticeURL(baseURL + "/subsite-admin")
+			consoleURL = email.SanitizeSubsiteConsoleNoticeURL(baseURL + "/subsite-admin")
 		}
 	}
 
-	return s.emailService.SendSubsiteApplicationApprovedNotice(mainCtx, SubsiteApplicationApprovedEmailInput{
+	return s.emailService.SendSubsiteApplicationApprovedNotice(mainCtx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  app.ID,
 		UserID:         app.UserID,
 		RecipientEmail: recipientEmail,

@@ -157,25 +157,9 @@ func clearSubsiteOriginCookie(c *gin.Context, cookieName, cookiePath string, sec
 	if c == nil || c.Writer == nil {
 		return
 	}
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     cookieName,
-		Value:    "",
-		Path:     cookiePath,
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
+	clearOAuthScopedCookie(c, cookiePath, cookieName, secure)
 	if legacy := legacyOriginCookieAlias(cookieName); legacy != "" && requestHasCookie(c, legacy) {
-		http.SetCookie(c.Writer, &http.Cookie{
-			Name:     legacy,
-			Value:    "",
-			Path:     cookiePath,
-			MaxAge:   -1,
-			HttpOnly: true,
-			Secure:   secure,
-			SameSite: http.SameSiteLaxMode,
-		})
+		clearOAuthScopedCookie(c, cookiePath, legacy, secure)
 	}
 }
 
@@ -246,15 +230,7 @@ func (h *AuthHandler) captureSubsiteOriginCookieTenantForProvider(c *gin.Context
 		response.ErrorFrom(c, service.ErrSubsiteOAuthUnavailable)
 		return nil, false
 	}
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     cookieName,
-		Value:    encodeCookieValue(value),
-		Path:     cookiePath,
-		MaxAge:   maxAge,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
+	setOAuthScopedCookie(c, cookiePath, cookieName, encodeCookieValue(value), maxAge, secure)
 	return tenant, true
 }
 
@@ -564,10 +540,7 @@ func (h *AuthHandler) applyPendingOAuthSubsiteContext(ctx context.Context, sessi
 }
 
 func buildSubsiteOAuthCallbackURL(domain, ticket, redirectTo string) string {
-	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
-	if safeRedirect == "" {
-		safeRedirect = "/dashboard"
-	}
+	safeRedirect := sanitizeOAuthRedirectOrDefault(redirectTo, "/dashboard")
 	fragment := url.Values{}
 	fragment.Set("ticket", ticket)
 	fragment.Set("redirect", safeRedirect)
@@ -610,10 +583,7 @@ func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
 		redirectOAuthError(c, frontendCallback, "oauth_handoff_failed", "failed to issue login ticket", "")
 		return true
 	}
-	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
-	if safeRedirect == "" {
-		safeRedirect = "/dashboard"
-	}
+	safeRedirect := sanitizeOAuthRedirectOrDefault(redirectTo, "/dashboard")
 	ticket, err := h.subsiteOAuthBroker.IssueTicket(
 		c.Request.Context(),
 		user.ID,
@@ -672,10 +642,7 @@ func (h *AuthHandler) attachSubsiteHandoffToPayload(
 	if h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
 		return false, service.ErrSubsiteOAuthUnavailable
 	}
-	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
-	if safeRedirect == "" {
-		safeRedirect = "/dashboard"
-	}
+	safeRedirect := sanitizeOAuthRedirectOrDefault(redirectTo, "/dashboard")
 	ticket, err := h.subsiteOAuthBroker.IssueTicket(ctx, userID, tenant.ID, tenant.Domain, safeRedirect, provider)
 	if err != nil {
 		slog.Warn("subsite oauth ticket attach failed", "subsite_id", tenant.ID, "error", err)
@@ -702,10 +669,7 @@ func (h *AuthHandler) attachTotpLoginSubsiteHandoff(
 	if h == nil || h.totpService == nil || tempToken == "" || tenant == nil || !tenant.IsActive() {
 		return
 	}
-	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
-	if safeRedirect == "" {
-		safeRedirect = "/dashboard"
-	}
+	safeRedirect := sanitizeOAuthRedirectOrDefault(redirectTo, "/dashboard")
 	if err := h.totpService.SetLoginSessionSubsiteHandoff(ctx, tempToken, &service.SubsiteOAuthHandoffSession{
 		SubsiteID:  tenant.ID,
 		Domain:     tenant.Domain,
@@ -750,10 +714,7 @@ func (h *AuthHandler) populateAuthResponseSubsiteHandoff(
 	if h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
 		return service.ErrSubsiteOAuthUnavailable
 	}
-	safeRedirect := sanitizeFrontendRedirectPath(handoff.RedirectTo)
-	if safeRedirect == "" {
-		safeRedirect = "/dashboard"
-	}
+	safeRedirect := sanitizeOAuthRedirectOrDefault(handoff.RedirectTo, "/dashboard")
 	ticket, err := h.subsiteOAuthBroker.IssueTicket(ctx, user.ID, tenant.ID, tenant.Domain, safeRedirect, handoff.Provider)
 	if err != nil {
 		slog.Warn("subsite oauth 2fa handoff ticket issue failed", "subsite_id", tenant.ID, "error", err)
@@ -869,10 +830,7 @@ func (h *AuthHandler) IssueSubsiteOAuthTicket(c *gin.Context) {
 		return
 	}
 
-	safeRedirect := sanitizeFrontendRedirectPath(req.Redirect)
-	if safeRedirect == "" {
-		safeRedirect = "/dashboard"
-	}
+	safeRedirect := sanitizeOAuthRedirectOrDefault(req.Redirect, "/dashboard")
 	ticket, err := h.subsiteOAuthBroker.IssueTicket(ctx, user.ID, tenant.ID, tenant.Domain, safeRedirect, "broker")
 	if err != nil {
 		response.ErrorFrom(c, err)

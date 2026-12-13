@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
 	"github.com/google/uuid"
 )
@@ -378,7 +380,7 @@ func (s *Admin2FAResetService) sendNotice(
 			}
 		}
 	} else {
-		rebindURL = ticketEmailLink(ctx, s.notifications.settingRepo, "/profile")
+		rebindURL = ticket.EmailLink(ctx, s.notifications.settingRepo, "/profile")
 	}
 	variables := map[string]string{
 		"reset_reason":        result.Reason,
@@ -392,7 +394,7 @@ func (s *Admin2FAResetService) sendNotice(
 	err := s.notifications.Send(ctx, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAdminSecurityTwoFactorReset,
 		RecipientEmail: recipient,
-		RecipientName:  firstNonEmpty(strings.TrimSpace(user.Username), emailRecipientName(recipient)),
+		RecipientName:  firstNonEmpty(strings.TrimSpace(user.Username), email.EmailRecipientName(recipient)),
 		UserID:         user.ID,
 		SourceType:     "admin_2fa_reset",
 		SourceID:       admin2FAResetSourceID(user.ID),

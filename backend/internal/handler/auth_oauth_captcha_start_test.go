@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -49,13 +50,13 @@ func (r *oauthCaptchaSettingRepo) Delete(context.Context, string) error { return
 
 type oauthCaptchaVerifier struct {
 	calls int
-	proof service.TencentCaptchaProof
+	proof captcha.TencentCaptchaProof
 }
 
-func (v *oauthCaptchaVerifier) VerifyTicket(_ context.Context, _ service.TencentCaptchaCredentials, proof service.TencentCaptchaProof, _ string) (*service.TencentCaptchaVerifyResponse, error) {
+func (v *oauthCaptchaVerifier) VerifyTicket(_ context.Context, _ captcha.TencentCaptchaCredentials, proof captcha.TencentCaptchaProof, _ string) (*captcha.TencentCaptchaVerifyResponse, error) {
 	v.calls++
 	v.proof = proof
-	return &service.TencentCaptchaVerifyResponse{CaptchaCode: 1}, nil
+	return &captcha.TencentCaptchaVerifyResponse{CaptchaCode: 1}, nil
 }
 
 func newOAuthCaptchaTestHandler(enabled bool) (*AuthHandler, *oauthCaptchaVerifier) {
@@ -128,7 +129,7 @@ func TestOAuthStartPostReturnsAuthorizeURLAfterTencentVerification(t *testing.T)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.Contains(t, recorder.Body.String(), `"authorize_url":"https://provider.example/authorize"`)
 			require.Equal(t, 1, verifier.calls)
-			require.Equal(t, service.TencentCaptchaProof{Ticket: "ticket-value", Randstr: "@rand-value"}, verifier.proof)
+			require.Equal(t, captcha.TencentCaptchaProof{Ticket: "ticket-value", Randstr: "@rand-value"}, verifier.proof)
 		})
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/backup"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,12 +36,12 @@ func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
 		Database: config.DatabaseConfig{DBName: "testdb"},
 		Totp:     config.TotpConfig{EncryptionKeyConfigured: true},
 	}
-	svc := NewBackupService(repo, cfg, &plainBackupEncryptor{}, func(_ context.Context, _ *BackupS3Config) (BackupObjectStore, error) {
+	svc := NewBackupService(repo, cfg, &plainBackupEncryptor{}, func(_ context.Context, _ *backup.BackupS3Config) (backup.BackupObjectStore, error) {
 		factoryCalls++
 		return newMockObjectStore(), nil
 	}, &mockDumper{})
 
-	_, err := svc.UpdateS3Config(ctx, BackupS3Config{
+	_, err := svc.UpdateS3Config(ctx, backup.BackupS3Config{
 		Endpoint:        "https://acct.r2.cloudflarestorage.com",
 		Region:          "auto",
 		Bucket:          "backup-bucket",
@@ -50,7 +51,7 @@ func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
 	require.NoError(t, err)
 
 	// Same origin (case/default-port/path differences) inherits stored secret.
-	_, err = svc.UpdateS3Config(ctx, BackupS3Config{
+	_, err = svc.UpdateS3Config(ctx, backup.BackupS3Config{
 		Endpoint:    "HTTPS://ACCT.R2.CLOUDFLARESTORAGE.COM:443/",
 		Region:      "auto",
 		Bucket:      "backup-bucket-2",
@@ -62,14 +63,14 @@ func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
 	require.Equal(t, "secret-origin-a", loaded.SecretAccessKey)
 
 	// TestS3Connection on same origin succeeds using stored secret.
-	require.NoError(t, svc.TestS3Connection(ctx, BackupS3Config{
+	require.NoError(t, svc.TestS3Connection(ctx, backup.BackupS3Config{
 		Endpoint:    "https://acct.r2.cloudflarestorage.com:443",
 		Bucket:      "backup-bucket-2",
 		AccessKeyID: "AKID-2",
 	}))
 	require.Equal(t, 1, factoryCalls)
 
-	beforeRaw, err := repo.GetValue(ctx, settingKeyBackupS3Config)
+	beforeRaw, err := repo.GetValue(ctx, backup.SettingKeyBackupS3Config)
 	require.NoError(t, err)
 
 	// Changing host, port, scheme, or clearing endpoint without explicit secret must be rejected (400).
@@ -80,30 +81,30 @@ func TestBackupService_S3CredentialOriginBinding(t *testing.T) {
 		"",
 	} {
 		t.Run("reject_update_and_test_on_origin_change_"+changed, func(t *testing.T) {
-			_, updErr := svc.UpdateS3Config(ctx, BackupS3Config{
+			_, updErr := svc.UpdateS3Config(ctx, backup.BackupS3Config{
 				Endpoint:    changed,
 				Bucket:      "backup-bucket-2",
 				AccessKeyID: "AKID-2",
 			})
-			require.ErrorIs(t, updErr, ErrS3SecretRequiredOnEndpointChange)
+			require.ErrorIs(t, updErr, backup.ErrS3SecretRequiredOnEndpointChange)
 			require.Equal(t, http.StatusBadRequest, infraerrors.Code(updErr))
 
-			testErr := svc.TestS3Connection(ctx, BackupS3Config{
+			testErr := svc.TestS3Connection(ctx, backup.BackupS3Config{
 				Endpoint:    changed,
 				Bucket:      "backup-bucket-2",
 				AccessKeyID: "AKID-2",
 			})
-			require.ErrorIs(t, testErr, ErrS3SecretRequiredOnEndpointChange)
+			require.ErrorIs(t, testErr, backup.ErrS3SecretRequiredOnEndpointChange)
 			require.Equal(t, http.StatusBadRequest, infraerrors.Code(testErr))
 		})
 	}
 	require.Equal(t, 1, factoryCalls, "rejected TestS3Connection must never build a store or send stored credentials")
-	afterRaw, err := repo.GetValue(ctx, settingKeyBackupS3Config)
+	afterRaw, err := repo.GetValue(ctx, backup.SettingKeyBackupS3Config)
 	require.NoError(t, err)
 	require.Equal(t, beforeRaw, afterRaw, "rejected UpdateS3Config must leave persisted config unchanged")
 
 	// Providing an explicit new SecretAccessKey allows changing origin.
-	_, err = svc.UpdateS3Config(ctx, BackupS3Config{
+	_, err = svc.UpdateS3Config(ctx, backup.BackupS3Config{
 		Endpoint:        "https://new-storage.example.com",
 		Bucket:          "backup-bucket-new",
 		AccessKeyID:     "AKID-NEW",
@@ -164,7 +165,7 @@ func TestImageStorageSettings_S3CredentialOriginBinding(t *testing.T) {
 				Endpoint:    changed,
 				AccessKeyID: "ak-1",
 			})
-			require.ErrorIs(t, updErr, ErrS3SecretRequiredOnEndpointChange)
+			require.ErrorIs(t, updErr, backup.ErrS3SecretRequiredOnEndpointChange)
 			require.Equal(t, http.StatusBadRequest, infraerrors.Code(updErr))
 
 			testErr := svc.TestConnection(ctx, ImageStorageSettings{
@@ -173,7 +174,7 @@ func TestImageStorageSettings_S3CredentialOriginBinding(t *testing.T) {
 				Endpoint:    changed,
 				AccessKeyID: "ak-1",
 			})
-			require.ErrorIs(t, testErr, ErrS3SecretRequiredOnEndpointChange)
+			require.ErrorIs(t, testErr, backup.ErrS3SecretRequiredOnEndpointChange)
 			require.Equal(t, http.StatusBadRequest, infraerrors.Code(testErr))
 		})
 	}

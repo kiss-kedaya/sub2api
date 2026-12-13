@@ -2,10 +2,6 @@ package xai
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/oauth"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/redissession"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -222,23 +219,16 @@ func (s *SessionStore) Stop() {
 }
 
 func (s *SessionStore) cleanup() {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.stopCh:
-			return
-		case <-ticker.C:
-			s.mu.Lock()
-			for id, session := range s.sessions {
-				if time.Since(session.CreatedAt) > SessionTTL {
-					delete(s.sessions, id)
-					delete(s.localOnly, id)
-				}
+	oauth.StartPeriodicCleanup(s.stopCh, 5*time.Minute, func() {
+		s.mu.Lock()
+		for id, session := range s.sessions {
+			if time.Since(session.CreatedAt) > SessionTTL {
+				delete(s.sessions, id)
+				delete(s.localOnly, id)
 			}
-			s.mu.Unlock()
 		}
-	}
+		s.mu.Unlock()
+	})
 }
 
 func EffectiveAuthorizeURL() string {
@@ -518,54 +508,12 @@ func envBool(key string) bool {
 	}
 }
 
-func GenerateRandomBytes(n int) ([]byte, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return nil, err
-	}
-	return b, nil
-}
-
-func GenerateState() (string, error) {
-	bytes, err := GenerateRandomBytes(32)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bytes), nil
-}
-
-func GenerateNonce() (string, error) {
-	bytes, err := GenerateRandomBytes(16)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bytes), nil
-}
-
-func GenerateSessionID() (string, error) {
-	bytes, err := GenerateRandomBytes(16)
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(bytes), nil
-}
-
-func GenerateCodeVerifier() (string, error) {
-	bytes, err := GenerateRandomBytes(32)
-	if err != nil {
-		return "", err
-	}
-	return base64URLEncode(bytes), nil
-}
-
-func GenerateCodeChallenge(verifier string) string {
-	hash := sha256.Sum256([]byte(verifier))
-	return base64URLEncode(hash[:])
-}
-
-func base64URLEncode(data []byte) string {
-	return strings.TrimRight(base64.URLEncoding.EncodeToString(data), "=")
-}
+func GenerateRandomBytes(n int) ([]byte, error)    { return oauth.GenerateRandomBytes(n) }
+func GenerateState() (string, error)               { return oauth.GenerateHexToken(32) }
+func GenerateNonce() (string, error)               { return oauth.GenerateHexToken(16) }
+func GenerateSessionID() (string, error)           { return oauth.GenerateSessionID() }
+func GenerateCodeVerifier() (string, error)        { return oauth.GenerateCodeVerifier() }
+func GenerateCodeChallenge(verifier string) string { return oauth.GenerateCodeChallenge(verifier) }
 
 func BuildAuthorizationURL(state, codeChallenge, redirectURI, nonce string) (string, error) {
 	redirectURI = EffectiveRedirectURI(redirectURI)

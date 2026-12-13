@@ -24,6 +24,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gin-gonic/gin"
 	"github.com/pquerna/otp/totp"
@@ -1523,14 +1525,14 @@ func TestSubsiteOAuth_OAuthCodeExchangeTenantIsolation(t *testing.T) {
 }
 
 type handlerTestEmailCache struct {
-	service.EmailCache
+	subemail.EmailCache
 }
 
-func (c *handlerTestEmailCache) GetVerificationCode(context.Context, string) (*service.VerificationCodeData, error) {
+func (c *handlerTestEmailCache) GetVerificationCode(context.Context, string) (*subemail.VerificationCodeData, error) {
 	return nil, nil
 }
 
-func (c *handlerTestEmailCache) SetVerificationCode(context.Context, string, *service.VerificationCodeData, time.Duration) error {
+func (c *handlerTestEmailCache) SetVerificationCode(context.Context, string, *subemail.VerificationCodeData, time.Duration) error {
 	return nil
 }
 
@@ -1604,8 +1606,8 @@ func startHandlerFakeSMTPServer(t *testing.T) (port int, conns *atomic.Int32) {
 func TestSubsiteOAuth_SendPendingOAuthVerifyCodeUsesSubsiteSMTP(t *testing.T) {
 	ctx := context.Background()
 	gin.SetMode(gin.TestMode)
-	service.SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+	subemail.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { subemail.SetSMTPAllowPrivateTargetsForTest(false) })
 
 	platPort, platConns := startHandlerFakeSMTPServer(t)
 	subPort, subConns := startHandlerFakeSMTPServer(t)
@@ -1790,20 +1792,20 @@ func TestSubsiteOAuth_TicketFailureWithholdsTokensAndRevokesRefreshToken(t *test
 
 type handlerHostnameTurnstileVerifier struct{}
 
-func (v *handlerHostnameTurnstileVerifier) VerifyToken(_ context.Context, secret, token, _ string) (*service.TurnstileVerifyResponse, error) {
+func (v *handlerHostnameTurnstileVerifier) VerifyToken(_ context.Context, secret, token, _ string) (*captcha.TurnstileVerifyResponse, error) {
 	switch strings.TrimSpace(token) {
 	case "tok-main":
 		if strings.TrimSpace(secret) != "plat-secret" {
-			return &service.TurnstileVerifyResponse{Success: false}, nil
+			return &captcha.TurnstileVerifyResponse{Success: false}, nil
 		}
-		return &service.TurnstileVerifyResponse{Success: true, Hostname: "main.example.test"}, nil
+		return &captcha.TurnstileVerifyResponse{Success: true, Hostname: "main.example.test"}, nil
 	case "tok-sub43":
 		if strings.TrimSpace(secret) != "sub43-secret" {
-			return &service.TurnstileVerifyResponse{Success: false}, nil
+			return &captcha.TurnstileVerifyResponse{Success: false}, nil
 		}
-		return &service.TurnstileVerifyResponse{Success: true, Hostname: "sub43.example.test"}, nil
+		return &captcha.TurnstileVerifyResponse{Success: true, Hostname: "sub43.example.test"}, nil
 	default:
-		return &service.TurnstileVerifyResponse{Success: false}, nil
+		return &captcha.TurnstileVerifyResponse{Success: false}, nil
 	}
 }
 
@@ -1838,8 +1840,8 @@ func TestSubsiteOAuth_PendingVerifyAndCreateCaptchaHostParity(t *testing.T) {
 
 	platPort, platAccepted := startHandlerFakeSMTPServer(t)
 	subPort, subAccepted := startHandlerFakeSMTPServer(t)
-	service.SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+	subemail.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { subemail.SetSMTPAllowPrivateTargetsForTest(false) })
 
 	settingRepo := &oauthPendingFlowSettingRepoStub{
 		values: map[string]string{
@@ -2399,9 +2401,9 @@ type countingHandlerTurnstileVerifier struct {
 	calls atomic.Int32
 }
 
-func (v *countingHandlerTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*service.TurnstileVerifyResponse, error) {
+func (v *countingHandlerTurnstileVerifier) VerifyToken(_ context.Context, _, _, _ string) (*captcha.TurnstileVerifyResponse, error) {
 	v.calls.Add(1)
-	return &service.TurnstileVerifyResponse{Success: true, Hostname: "sub44.example.test"}, nil
+	return &captcha.TurnstileVerifyResponse{Success: true, Hostname: "sub44.example.test"}, nil
 }
 
 func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t *testing.T) {
@@ -2433,8 +2435,8 @@ func TestSubsiteOAuth_PendingSessionRejectsDomainReassignedToTenantBMidSession(t
 	secRepo := newHandlerStubSubsiteSecurityRepo()
 
 	smtp44Port, smtp44Conns := startHandlerFakeSMTPServer(t)
-	service.SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+	subemail.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { subemail.SetSMTPAllowPrivateTargetsForTest(false) })
 
 	settingRepo := &oauthPendingFlowSettingRepoStub{
 		values: map[string]string{

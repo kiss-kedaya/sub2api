@@ -18,6 +18,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 )
 
 const (
@@ -112,10 +115,10 @@ var (
 
 type NotificationEmailService struct {
 	settingRepo       SettingRepository
-	emailService      *EmailService
+	emailService      *email.EmailService
 	subsiteService    *SubsiteService
 	fallbackGuardOnce sync.Once
-	fallbackGuard     *emailRateGuard
+	fallbackGuard     *email.RateGuard
 }
 
 func (s *NotificationEmailService) SetSubsiteService(subsiteService *SubsiteService) {
@@ -238,10 +241,10 @@ type notificationEmailUnsubscribeClaims struct {
 	Exp   int64  `json:"exp"`
 }
 
-func NewNotificationEmailService(settingRepo SettingRepository, emailService *EmailService) *NotificationEmailService {
+func NewNotificationEmailService(settingRepo SettingRepository, emailService *email.EmailService) *NotificationEmailService {
 	svc := &NotificationEmailService{settingRepo: settingRepo, emailService: emailService}
 	if emailService != nil {
-		emailService.SetNotificationEmailService(svc)
+		emailService.SetNotificationSender(newNotificationEmailSenderAdapter(svc))
 	}
 	return svc
 }
@@ -423,7 +426,7 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 	var rawHTML map[string]string
 	if normalizedEvent == NotificationEmailEventTicketReply || normalizedEvent == NotificationEmailEventTicketAdminNotify {
 		if _, customConversation := input.Variables["conversation_html"]; !customConversation {
-			rawHTML = map[string]string{"conversation_html": ticketEmailPreviewConversation(normalizedLocale == notificationEmailLocaleChinese)}
+			rawHTML = map[string]string{"conversation_html": ticket.EmailPreviewConversation(normalizedLocale == notificationEmailLocaleChinese)}
 		}
 	}
 	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, rawHTML)
@@ -431,14 +434,14 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 
 func (s *NotificationEmailService) checkRateGuard(ctx context.Context, input NotificationEmailSendInput) (bool, string) {
 	if s.emailService != nil {
-		return s.emailService.checkEmailRateGuard(ctx, input)
+		return s.emailService.CheckEmailRateGuard(ctx, toEmailNotificationInput(input))
 	}
 	s.fallbackGuardOnce.Do(func() {
 		if s.fallbackGuard == nil {
-			s.fallbackGuard = newEmailRateGuard()
+			s.fallbackGuard = email.NewRateGuard()
 		}
 	})
-	return s.fallbackGuard.allow(ctx, nil, input)
+	return s.fallbackGuard.Allow(ctx, nil, toEmailNotificationInput(input))
 }
 
 func (s *NotificationEmailService) Send(ctx context.Context, input NotificationEmailSendInput) error {
@@ -460,7 +463,7 @@ func (s *NotificationEmailService) SendDetailed(ctx context.Context, input Notif
 	if recipient == "" {
 		return false, nil
 	}
-	if !IsTransactionalEmailEvent(normalizedEvent) && isUnroutableSyntheticEmailDomain(recipient) {
+	if !email.IsTransactionalEmailEvent(normalizedEvent) && email.IsUnroutableSyntheticEmailDomain(recipient) {
 		slog.Info("notification email skipped for synthetic/unroutable domain",
 			"event", normalizedEvent,
 			"recipient_hash", notificationEmailHash(recipient),
@@ -536,11 +539,11 @@ func (s *NotificationEmailService) SendDetailed(ctx context.Context, input Notif
 		return false, nil
 	}
 
-	if IsTransactionalEmailEvent(normalizedEvent) {
-		sendCtx = WithTransactionalEmail(sendCtx)
+	if email.IsTransactionalEmailEvent(normalizedEvent) {
+		sendCtx = email.WithTransactionalEmail(sendCtx)
 	}
-	if IsCloudflareEligibleEmailEvent(normalizedEvent) {
-		sendCtx = WithCloudflareEligibleEmail(sendCtx)
+	if email.IsCloudflareEligibleEmailEvent(normalizedEvent) {
+		sendCtx = email.WithCloudflareEligibleEmail(sendCtx)
 	}
 	if err := s.emailService.SendEmail(sendCtx, recipient, rendered.Subject, rendered.HTML); err != nil {
 		return false, notificationEmailDeliveryErr(err)
@@ -1635,12 +1638,12 @@ var notificationEmailEventDefinitions = map[string]NotificationEmailEventInfo{
 
 var notificationEmailOfficialTemplates = map[string]map[string]notificationEmailOfficialTemplate{
 	NotificationEmailEventTicketReply: {
-		notificationEmailDefaultLocale: {Subject: "[{{site_name}}] New reply to ticket #{{ticket_id}} · {{ticket_subject}}", HTML: ticketReplyEmailTemplate(false)},
-		notificationEmailLocaleChinese: {Subject: "[{{site_name}}] 您的工单已有新的回复 · #{{ticket_id}} {{ticket_subject}}", HTML: ticketReplyEmailTemplate(true)},
+		notificationEmailDefaultLocale: {Subject: "[{{site_name}}] New reply to ticket #{{ticket_id}} · {{ticket_subject}}", HTML: ticket.ReplyEmailTemplate(false)},
+		notificationEmailLocaleChinese: {Subject: "[{{site_name}}] 您的工单已有新的回复 · #{{ticket_id}} {{ticket_subject}}", HTML: ticket.ReplyEmailTemplate(true)},
 	},
 	NotificationEmailEventTicketAdminNotify: {
-		notificationEmailDefaultLocale: {Subject: "[{{site_name}}] Ticket #{{ticket_id}} has a new message · {{ticket_subject}}", HTML: ticketAdminNotifyEmailTemplate(false)},
-		notificationEmailLocaleChinese: {Subject: "[{{site_name}}] 工单有新消息 · #{{ticket_id}} {{ticket_subject}}", HTML: ticketAdminNotifyEmailTemplate(true)},
+		notificationEmailDefaultLocale: {Subject: "[{{site_name}}] Ticket #{{ticket_id}} has a new message · {{ticket_subject}}", HTML: ticket.AdminNotifyEmailTemplate(false)},
+		notificationEmailLocaleChinese: {Subject: "[{{site_name}}] 工单有新消息 · #{{ticket_id}} {{ticket_subject}}", HTML: ticket.AdminNotifyEmailTemplate(true)},
 	},
 	NotificationEmailEventAuthVerifyCode: {
 		notificationEmailDefaultLocale: {

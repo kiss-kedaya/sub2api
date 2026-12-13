@@ -25,6 +25,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/shopspring/decimal"
@@ -445,18 +447,18 @@ type SubsiteRedeemCodeSummary struct {
 }
 
 type SubsiteTicketMessageItem struct {
-	ID          int64              `json:"id"`
-	SenderID    int64              `json:"sender_id"`
-	SenderRole  string             `json:"sender_role"`
-	SenderName  string             `json:"sender_name,omitempty"`
-	Content     string             `json:"content"`
-	ImageOnly   bool               `json:"image_only,omitempty"`
-	Attachments []TicketAttachment `json:"attachments,omitempty"`
-	CreatedAt   time.Time          `json:"created_at"`
+	ID          int64                     `json:"id"`
+	SenderID    int64                     `json:"sender_id"`
+	SenderRole  string                    `json:"sender_role"`
+	SenderName  string                    `json:"sender_name,omitempty"`
+	Content     string                    `json:"content"`
+	ImageOnly   bool                      `json:"image_only,omitempty"`
+	Attachments []ticket.TicketAttachment `json:"attachments,omitempty"`
+	CreatedAt   time.Time                 `json:"created_at"`
 }
 
 type SubsiteTicketDetail struct {
-	Ticket   Ticket                     `json:"ticket"`
+	Ticket   ticket.Ticket              `json:"ticket"`
 	Messages []SubsiteTicketMessageItem `json:"messages"`
 }
 
@@ -884,9 +886,9 @@ type SubsiteRepository interface {
 	SetSubsiteUserAllowedGroups(ctx context.Context, subsiteID, userID int64, groupIDs []int64, restrictPublicGroups bool) error
 	ListDistributableGroups(ctx context.Context) ([]SubsiteDistributableGroup, error)
 	UpdateGroupSubsiteDistribution(ctx context.Context, groupID int64, distributable bool, minRateMultiplier *float64) error
-	ListSubsiteAnnouncements(ctx context.Context, subsiteID int64, params pagination.PaginationParams) ([]Announcement, *pagination.PaginationResult, error)
+	ListSubsiteAnnouncements(ctx context.Context, subsiteID int64, params pagination.PaginationParams) ([]announcement.Announcement, *pagination.PaginationResult, error)
 	ListSubsitePaymentOrders(ctx context.Context, subsiteID int64, filter SubsiteOrderFilter) ([]SubsitePaymentOrderSummary, *pagination.PaginationResult, error)
-	ListSubsiteTickets(ctx context.Context, subsiteID int64, filter TicketFilter) ([]Ticket, int64, error)
+	ListSubsiteTickets(ctx context.Context, subsiteID int64, filter ticket.TicketFilter) ([]ticket.Ticket, int64, error)
 	ListSubsiteRedeemCodes(ctx context.Context, subsiteID int64, filter SubsiteRedeemCodeFilter) ([]SubsiteRedeemCodeSummary, *pagination.PaginationResult, error)
 	SetPaymentOrderSubsiteID(ctx context.Context, orderID, subsiteID int64) error
 
@@ -898,7 +900,7 @@ type SubsiteRepository interface {
 	GetSubsiteTicketDetail(ctx context.Context, subsiteID, ownerUserID, ticketID int64) (*SubsiteTicketDetail, error)
 	CreateSubsiteOwnerTicket(ctx context.Context, subsiteID, ownerUserID int64, subject, content, priority string) (*SubsiteTicketDetail, error)
 	ReplySubsiteTicket(ctx context.Context, subsiteID, ownerUserID, ticketID int64, content string) (*SubsiteTicketMessageItem, error)
-	UpdateSubsiteTicketStatus(ctx context.Context, subsiteID, ownerUserID, ticketID int64, status string) (*Ticket, error)
+	UpdateSubsiteTicketStatus(ctx context.Context, subsiteID, ownerUserID, ticketID int64, status string) (*ticket.Ticket, error)
 	DisableAllDomainsForSubsite(ctx context.Context, subsiteID int64) error
 	DisableAllUsersForSubsite(ctx context.Context, subsiteID int64) ([]int64, error)
 	CloseSubsiteAtomic(ctx context.Context, subsiteID, adminUserID int64, adminNote string, disableUsers bool) (*Subsite, []int64, error)

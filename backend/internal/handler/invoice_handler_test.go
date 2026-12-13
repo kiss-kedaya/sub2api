@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	subinvoice "github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -59,7 +60,7 @@ func TestInvoiceWebhookRejectsInvalidAndAcceptsSignedTestEvent(t *testing.T) {
 
 	settingRepo := &stubInvoiceSettingRepo{
 		vals: map[string]string{
-			service.SettingKeyInvoiceWebhookSecret: encSecret,
+			subinvoice.SettingKeyInvoiceWebhookSecret: encSecret,
 		},
 	}
 	invSvc := service.NewInvoiceService(nil, settingRepo, nil, nil, nil, encKey)
@@ -156,9 +157,9 @@ func (s *stubInvoiceSettingRepo) Delete(_ context.Context, key string) error {
 
 type handlerInvoiceRepoStub struct {
 	userSubsiteID int64
-	orders        map[int64]service.InvoiceEligibleOrder
-	redeemCodes   map[int64]service.InvoiceEligibleRedeemCode
-	byIdempKey    map[string]*service.InvoiceRequest
+	orders        map[int64]subinvoice.InvoiceEligibleOrder
+	redeemCodes   map[int64]subinvoice.InvoiceEligibleRedeemCode
+	byIdempKey    map[string]*subinvoice.InvoiceRequest
 }
 
 func (r *handlerInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
@@ -167,8 +168,8 @@ func (r *handlerInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(con
 func (r *handlerInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, int64, error) {
 	return decimal.NewFromInt(200), decimal.Zero, r.userSubsiteID, nil
 }
-func (r *handlerInvoiceRepoStub) GetOrdersForInvoicePreview(_ context.Context, userID int64, orderIDs []int64) ([]service.InvoiceEligibleOrder, error) {
-	var out []service.InvoiceEligibleOrder
+func (r *handlerInvoiceRepoStub) GetOrdersForInvoicePreview(_ context.Context, userID int64, orderIDs []int64) ([]subinvoice.InvoiceEligibleOrder, error) {
+	var out []subinvoice.InvoiceEligibleOrder
 	for _, id := range orderIDs {
 		if o, ok := r.orders[id]; ok && o.UserID == userID {
 			out = append(out, o)
@@ -176,8 +177,8 @@ func (r *handlerInvoiceRepoStub) GetOrdersForInvoicePreview(_ context.Context, u
 	}
 	return out, nil
 }
-func (r *handlerInvoiceRepoStub) GetRedeemCodesForInvoicePreview(_ context.Context, userID int64, redeemCodeIDs []int64) ([]service.InvoiceEligibleRedeemCode, error) {
-	var out []service.InvoiceEligibleRedeemCode
+func (r *handlerInvoiceRepoStub) GetRedeemCodesForInvoicePreview(_ context.Context, userID int64, redeemCodeIDs []int64) ([]subinvoice.InvoiceEligibleRedeemCode, error) {
+	var out []subinvoice.InvoiceEligibleRedeemCode
 	for _, id := range redeemCodeIDs {
 		if rc, ok := r.redeemCodes[id]; ok && rc.HasUsedBy && rc.UserID == userID {
 			out = append(out, rc)
@@ -185,7 +186,7 @@ func (r *handlerInvoiceRepoStub) GetRedeemCodesForInvoicePreview(_ context.Conte
 	}
 	return out, nil
 }
-func (r *handlerInvoiceRepoStub) GetByUserAndIdempotencyKey(_ context.Context, userID int64, key string) (*service.InvoiceRequest, error) {
+func (r *handlerInvoiceRepoStub) GetByUserAndIdempotencyKey(_ context.Context, userID int64, key string) (*subinvoice.InvoiceRequest, error) {
 	if r.byIdempKey != nil {
 		if req, ok := r.byIdempKey[key]; ok && req.UserID == userID {
 			cp := *req
@@ -194,12 +195,12 @@ func (r *handlerInvoiceRepoStub) GetByUserAndIdempotencyKey(_ context.Context, u
 	}
 	return nil, nil
 }
-func (r *handlerInvoiceRepoStub) CreateInvoiceRequestAtomic(_ context.Context, input service.CreateInvoiceRequestAtomicInput) (*service.InvoiceRequest, float64, bool, error) {
-	return &service.InvoiceRequest{
+func (r *handlerInvoiceRepoStub) CreateInvoiceRequestAtomic(_ context.Context, input subinvoice.CreateInvoiceRequestAtomicInput) (*subinvoice.InvoiceRequest, float64, bool, error) {
+	return &subinvoice.InvoiceRequest{
 		ID:               88,
 		InvoiceNo:        input.InvoiceNo,
 		UserID:           input.UserID,
-		Status:           service.InvoiceStatusPendingReview,
+		Status:           subinvoice.InvoiceStatusPendingReview,
 		OrderCount:       len(input.PaymentOrderIDs) + len(input.RedeemCodeIDs),
 		InvoiceAmountCNY: 100,
 		FeeAmountCNY:     4,
@@ -207,34 +208,34 @@ func (r *handlerInvoiceRepoStub) CreateInvoiceRequestAtomic(_ context.Context, i
 		BuyerName:        input.BuyerName,
 	}, -4, false, nil
 }
-func (r *handlerInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*service.InvoiceRequest, bool, error) {
+func (r *handlerInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*subinvoice.InvoiceRequest, bool, error) {
 	return nil, false, nil
 }
-func (r *handlerInvoiceRepoStub) RevertSubmittingToPendingReview(context.Context, int64, time.Time, string) (*service.InvoiceRequest, error) {
+func (r *handlerInvoiceRepoStub) RevertSubmittingToPendingReview(context.Context, int64, time.Time, string) (*subinvoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *handlerInvoiceRepoStub) MarkSubmittingUnknown(context.Context, int64, *time.Time, string) (*service.InvoiceRequest, error) {
+func (r *handlerInvoiceRepoStub) MarkSubmittingUnknown(context.Context, int64, *time.Time, string) (*subinvoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *handlerInvoiceRepoStub) RejectPendingRequestAtomic(context.Context, int64, int64, string) (*service.InvoiceRequest, float64, error) {
+func (r *handlerInvoiceRepoStub) RejectPendingRequestAtomic(context.Context, int64, int64, string) (*subinvoice.InvoiceRequest, float64, error) {
 	return nil, 0, nil
 }
-func (r *handlerInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, service.ApplyUpstreamStateInput) (*service.InvoiceRequest, float64, bool, error) {
+func (r *handlerInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, subinvoice.ApplyUpstreamStateInput) (*subinvoice.InvoiceRequest, float64, bool, error) {
 	return nil, 0, false, nil
 }
-func (r *handlerInvoiceRepoStub) GetByID(context.Context, int64) (*service.InvoiceRequest, error) {
+func (r *handlerInvoiceRepoStub) GetByID(context.Context, int64) (*subinvoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *handlerInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*service.InvoiceRequest, error) {
+func (r *handlerInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*subinvoice.InvoiceRequest, error) {
 	return nil, nil
 }
-func (r *handlerInvoiceRepoStub) List(context.Context, service.InvoiceListParams) (*service.InvoiceListResult, error) {
-	return &service.InvoiceListResult{}, nil
+func (r *handlerInvoiceRepoStub) List(context.Context, subinvoice.InvoiceListParams) (*subinvoice.InvoiceListResult, error) {
+	return &subinvoice.InvoiceListResult{}, nil
 }
-func (r *handlerInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
+func (r *handlerInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]subinvoice.OrderInvoiceSummary, error) {
 	return nil, nil
 }
-func (r *handlerInvoiceRepoStub) GetActiveRedeemInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
+func (r *handlerInvoiceRepoStub) GetActiveRedeemInvoiceMap(context.Context, int64, []int64) (map[int64]subinvoice.OrderInvoiceSummary, error) {
 	return nil, nil
 }
 func (r *handlerInvoiceRepoStub) HasActiveInvoiceForOrder(context.Context, int64) (bool, error) {
@@ -256,29 +257,29 @@ func TestPaymentHandlerInvoicePreviewAndSubmitWithRedeemCodes(t *testing.T) {
 
 	settingRepo := &stubInvoiceSettingRepo{
 		vals: map[string]string{
-			service.SettingKeyInvoiceEnabled:    "true",
-			service.SettingKeyInvoiceAPIBaseURL: "https://invoice.example.com",
-			service.SettingKeyInvoiceAPIKey:     encAPIKey,
+			subinvoice.SettingKeyInvoiceEnabled:    "true",
+			subinvoice.SettingKeyInvoiceAPIBaseURL: "https://invoice.example.com",
+			subinvoice.SettingKeyInvoiceAPIKey:     encAPIKey,
 		},
 	}
 	repo := &handlerInvoiceRepoStub{
-		orders:      map[int64]service.InvoiceEligibleOrder{},
-		redeemCodes: map[int64]service.InvoiceEligibleRedeemCode{},
-		byIdempKey: map[string]*service.InvoiceRequest{
+		orders:      map[int64]subinvoice.InvoiceEligibleOrder{},
+		redeemCodes: map[int64]subinvoice.InvoiceEligibleRedeemCode{},
+		byIdempKey: map[string]*subinvoice.InvoiceRequest{
 			"idem-redeem-handler-1": {
 				ID:               88,
 				InvoiceNo:        "INV-HANDLER-88",
 				UserID:           7,
 				IdempotencyKey:   "idem-redeem-handler-1",
-				Status:           service.InvoiceStatusPendingReview,
+				Status:           subinvoice.InvoiceStatusPendingReview,
 				OrderCount:       1,
 				InvoiceAmountCNY: 100,
 				BuyerName:        "测试企业",
 				Category:         "normal",
 				Seller:           "default",
 				TaxRate:          "EXEMPT",
-				ItemName:         service.DefaultInvoiceItem,
-				RedeemItems: []service.InvoiceRequestRedeemItem{
+				ItemName:         subinvoice.DefaultInvoiceItem,
+				RedeemItems: []subinvoice.InvoiceRequestRedeemItem{
 					{
 						ID:                 1,
 						InvoiceRequestID:   88,
@@ -328,8 +329,8 @@ func TestPaymentHandlerInvoicePreviewAndSubmitWithRedeemCodes(t *testing.T) {
 	require.Equal(t, http.StatusOK, wReplay.Code, wReplay.Body.String())
 	var subResp struct {
 		Data struct {
-			Invoice          service.InvoiceRequest `json:"invoice"`
-			IdempotentReplay bool                   `json:"idempotent_replay"`
+			Invoice          subinvoice.InvoiceRequest `json:"invoice"`
+			IdempotentReplay bool                      `json:"idempotent_replay"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(wReplay.Body.Bytes(), &subResp))
@@ -349,7 +350,7 @@ func TestPaymentHandlerInvoicePreviewAndSubmitWithRedeemCodes(t *testing.T) {
 
 	// 5. Subsite user on matching subsite host can submit/replay and receives zero-trace JSON (no subsite_* keys).
 	repo.userSubsiteID = 42
-	repo.byIdempKey["idem-sub-42"] = &service.InvoiceRequest{
+	repo.byIdempKey["idem-sub-42"] = &subinvoice.InvoiceRequest{
 		ID:               99,
 		InvoiceNo:        "INV-SUB-99",
 		UserID:           42,
@@ -357,15 +358,15 @@ func TestPaymentHandlerInvoicePreviewAndSubmitWithRedeemCodes(t *testing.T) {
 		SubsiteName:      "星辰云",
 		SubsiteDomain:    "star.example.com",
 		IdempotencyKey:   "idem-sub-42",
-		Status:           service.InvoiceStatusPendingReview,
+		Status:           subinvoice.InvoiceStatusPendingReview,
 		OrderCount:       1,
 		InvoiceAmountCNY: 100,
 		BuyerName:        "分站企业",
 		Category:         "normal",
 		Seller:           "default",
 		TaxRate:          "EXEMPT",
-		ItemName:         service.DefaultInvoiceItem,
-		RedeemItems: []service.InvoiceRequestRedeemItem{
+		ItemName:         subinvoice.DefaultInvoiceItem,
+		RedeemItems: []subinvoice.InvoiceRequestRedeemItem{
 			{ID: 2, InvoiceRequestID: 99, RedeemCodeID: 201, UserID: 42, CodeDisplay: "SUB4****", RedeemType: service.RedeemTypeBalance, ItemPayAmountCNY: 100, ItemCreditedAmount: 100, Active: true},
 		},
 	}

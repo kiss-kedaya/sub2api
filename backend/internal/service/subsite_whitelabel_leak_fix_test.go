@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -266,8 +267,8 @@ func TestSubsiteWhiteLabel_ContentModerationEmailLogOverlay(t *testing.T) {
 		},
 	}
 	subSvc := NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
-	emailSvc := &EmailService{}
-	emailSvc.SetSubsiteService(subSvc)
+	emailSvc := &email.EmailService{}
+	WireEmailSubsiteService(emailSvc, subSvc)
 	modSvc := &ContentModerationService{emailService: emailSvc}
 
 	uid := int64(42)

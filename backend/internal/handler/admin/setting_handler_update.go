@@ -20,6 +20,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 )
@@ -512,23 +515,23 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 	return omitted
 }
 
-func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.SMTPRelayConfig, fallbackFrom string) ([]service.SMTPRelayConfig, string) {
+func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []email.SMTPRelayConfig, fallbackFrom string) ([]email.SMTPRelayConfig, string) {
 	if len(inputs) > 20 {
 		return nil, "smtp_relays cannot exceed 20 relays"
 	}
-	prevByID := make(map[string]service.SMTPRelayConfig, len(previous))
+	prevByID := make(map[string]email.SMTPRelayConfig, len(previous))
 	for _, p := range previous {
 		prevByID[strings.ToLower(strings.TrimSpace(p.ID))] = p
 	}
 	seenIDs := make(map[string]struct{}, len(inputs))
-	out := make([]service.SMTPRelayConfig, 0, len(inputs))
+	out := make([]email.SMTPRelayConfig, 0, len(inputs))
 	for idx, in := range inputs {
 		id := strings.TrimSpace(in.ID)
 		if id == "" {
-			id = service.GenerateSMTPRelayID()
+			id = email.GenerateSMTPRelayID()
 		}
 		idKey := strings.ToLower(id)
-		if idKey == service.SMTPPrimaryRelayID {
+		if idKey == email.SMTPPrimaryRelayID {
 			return nil, "smtp_relays id 'primary' is reserved"
 		}
 		if _, dup := seenIDs[idKey]; dup {
@@ -536,10 +539,10 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 		}
 		seenIDs[idKey] = struct{}{}
 
-		if !service.IsValidEmailRelayProvider(in.Provider) {
+		if !email.IsValidEmailRelayProvider(in.Provider) {
 			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].provider must be 'smtp' or 'cloudflare'"
 		}
-		provider := service.NormalizeEmailRelayProvider(in.Provider)
+		provider := email.NormalizeEmailRelayProvider(in.Provider)
 		accountID := strings.TrimSpace(in.AccountID)
 		host := strings.TrimSpace(in.Host)
 		port := in.Port
@@ -549,8 +552,8 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 		fromName := strings.TrimSpace(in.FromName)
 		useTLS := in.UseTLS
 
-		if provider == service.EmailRelayProviderCloudflare {
-			if !service.IsValidCloudflareAccountID(accountID) {
+		if provider == email.EmailRelayProviderCloudflare {
+			if !email.IsValidCloudflareAccountID(accountID) {
 				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].account_id must be a valid Cloudflare account ID"
 			}
 			if in.Enabled && from == "" && strings.TrimSpace(fallbackFrom) == "" {
@@ -572,7 +575,7 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].port must be between 1 and 65535"
 			}
 		}
-		if err := service.ValidateSMTPNoCRLF(host, username, from, fromName, id, name); err != nil {
+		if err := email.ValidateSMTPNoCRLF(host, username, from, fromName, id, name); err != nil {
 			return nil, "smtp_relays[" + strconv.Itoa(idx) + "] contains invalid control characters"
 		}
 		if from != "" {
@@ -612,7 +615,7 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 
 		// 凭据-源绑定：仅当未传新密码/Token 且同 ID 通道的 (provider, host/port 或 account_id) 未变更时，
 		// 才保留已有密文（含未能解密的不透明密文，避免管理员改其它设置时静默丢失原有中继密文）。
-		candidate := service.SMTPRelayConfig{
+		candidate := email.SMTPRelayConfig{
 			Provider:  provider,
 			AccountID: accountID,
 			Host:      host,
@@ -621,7 +624,7 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 		password := strings.TrimSpace(in.Password)
 		opaquePassword := ""
 		if password == "" {
-			if prev, ok := prevByID[idKey]; ok && service.SameSMTPRelayOrigin(candidate, prev) {
+			if prev, ok := prevByID[idKey]; ok && email.SameSMTPRelayOrigin(candidate, prev) {
 				if prev.Password != "" {
 					password = prev.Password
 				} else if prev.EncryptedPasswordOpaque != "" {
@@ -630,7 +633,7 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 			}
 		}
 
-		out = append(out, service.SMTPRelayConfig{
+		out = append(out, email.SMTPRelayConfig{
 			ID:                      id,
 			Name:                    name,
 			Provider:                provider,
@@ -931,7 +934,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	clearSMTPPassword := false
 	if previousSettings.SMTPHost != "" && previousSettings.SMTPPassword != "" &&
 		req.SMTPPassword == "" &&
-		!service.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, previousSettings.SMTPHost, previousSettings.SMTPPort) {
+		!email.SameSMTPOrigin(req.SMTPHost, req.SMTPPort, previousSettings.SMTPHost, previousSettings.SMTPPort) {
 		clearSMTPPassword = true
 		delete(omitted, service.SettingKeySMTPPassword)
 	}
@@ -940,11 +943,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if req.SMTPDispatchStrategy == nil {
 		omitted[service.SettingKeySMTPDispatchStrategy] = struct{}{}
 	} else {
-		if !service.IsValidSMTPDispatchStrategy(*req.SMTPDispatchStrategy) {
+		if !email.IsValidSMTPDispatchStrategy(*req.SMTPDispatchStrategy) {
 			response.BadRequest(c, "smtp_dispatch_strategy must be failover or weighted_round_robin")
 			return
 		}
-		smtpDispatchStrategy = service.NormalizeSMTPDispatchStrategy(*req.SMTPDispatchStrategy)
+		smtpDispatchStrategy = email.NormalizeSMTPDispatchStrategy(*req.SMTPDispatchStrategy)
 	}
 
 	smtpRelays := previousSettings.SMTPRelays
@@ -995,15 +998,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if _, sent := sentFields["aliyun_captcha_region"]; !sent {
 		req.AliyunCaptchaRegion = previousSettings.AliyunCaptchaRegion
 	}
-	if req.AliyunCaptchaRegion != service.AliyunCaptchaRegionSGP {
-		req.AliyunCaptchaRegion = service.AliyunCaptchaRegionCN
+	if req.AliyunCaptchaRegion != captcha.AliyunCaptchaRegionSGP {
+		req.AliyunCaptchaRegion = captcha.AliyunCaptchaRegionCN
 	}
 	// 天御站点 normalize：未发送保留已存值，非法值一律按中国站落库
 	if _, sent := sentFields["tencent_captcha_region"]; !sent {
 		req.TencentCaptchaRegion = previousSettings.TencentCaptchaRegion
 	}
-	if req.TencentCaptchaRegion != service.TencentCaptchaRegionINTL {
-		req.TencentCaptchaRegion = service.TencentCaptchaRegionCN
+	if req.TencentCaptchaRegion != captcha.TencentCaptchaRegionINTL {
+		req.TencentCaptchaRegion = captcha.TencentCaptchaRegionCN
 	}
 
 	// Turnstile 参数验证：site key 与 secret key 语义一致——只有「本次请求显式提交了
@@ -2532,11 +2535,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	// Pre-validate invoice configuration BEFORE committing general/payment settings
 	// so invalid invoice fields (including upstream continuity probes) fail fast before partial writes.
 	var (
-		invoicePatchReq service.UpdateInvoiceConfigRequest
+		invoicePatchReq invoice.UpdateInvoiceConfigRequest
 		hasInvoicePatch = h.invoiceService != nil && hasInvoiceFields(req)
 	)
 	if hasInvoicePatch {
-		invoicePatchReq = service.UpdateInvoiceConfigRequest{
+		invoicePatchReq = invoice.UpdateInvoiceConfigRequest{
 			Enabled:             req.InvoiceEnabled,
 			APIBaseURL:          req.InvoiceAPIBaseURL,
 			APIKey:              req.InvoiceAPIKey,
@@ -2613,7 +2616,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 	// Update invoice integration settings when explicitly included in request,
 	// using lock-consistent before/after snapshots for audit logging.
-	var updatedInvoiceCfg *service.InvoiceConfig
+	var updatedInvoiceCfg *invoice.InvoiceConfig
 	if hasInvoicePatch {
 		beforeInvoiceCfg, afterInvoiceCfg, err := h.invoiceService.UpdateConfigWithAuditSnapshot(c.Request.Context(), invoicePatchReq)
 		if err != nil {
@@ -2666,10 +2669,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		updatedPaymentCfg = &service.PaymentConfig{}
 	}
 	if updatedInvoiceCfg == nil {
-		updatedInvoiceCfg = &service.InvoiceConfig{
-			FeeSurchargePercent: service.DefaultInvoiceFeeSurchargePercent,
-			DefaultItem:         service.DefaultInvoiceItem,
-			MinAmountCNY:        service.DefaultInvoiceMinAmountCNY,
+		updatedInvoiceCfg = &invoice.InvoiceConfig{
+			FeeSurchargePercent: invoice.DefaultInvoiceFeeSurchargePercent,
+			DefaultItem:         invoice.DefaultInvoiceItem,
+			MinAmountCNY:        invoice.DefaultInvoiceMinAmountCNY,
 		}
 	}
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()

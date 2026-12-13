@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -34,18 +35,18 @@ func (r *withdrawalHandlerTestUserRepo) GetByID(_ context.Context, _ int64) (*se
 }
 
 type withdrawalHandlerTestEmailCache struct {
-	codes map[string]*service.VerificationCodeData
+	codes map[string]*email.VerificationCodeData
 }
 
-func (c *withdrawalHandlerTestEmailCache) GetVerificationCode(_ context.Context, key string) (*service.VerificationCodeData, error) {
+func (c *withdrawalHandlerTestEmailCache) GetVerificationCode(_ context.Context, key string) (*email.VerificationCodeData, error) {
 	d, ok := c.codes[key]
 	if !ok {
-		return nil, service.ErrInvalidVerifyCode
+		return nil, email.ErrInvalidVerifyCode
 	}
 	cp := *d
 	return &cp, nil
 }
-func (c *withdrawalHandlerTestEmailCache) SetVerificationCode(_ context.Context, key string, data *service.VerificationCodeData, _ time.Duration) error {
+func (c *withdrawalHandlerTestEmailCache) SetVerificationCode(_ context.Context, key string, data *email.VerificationCodeData, _ time.Duration) error {
 	cp := *data
 	c.codes[key] = &cp
 	return nil
@@ -54,19 +55,19 @@ func (c *withdrawalHandlerTestEmailCache) DeleteVerificationCode(_ context.Conte
 	delete(c.codes, key)
 	return nil
 }
-func (c *withdrawalHandlerTestEmailCache) GetNotifyVerifyCode(context.Context, string) (*service.VerificationCodeData, error) {
-	return nil, service.ErrInvalidVerifyCode
+func (c *withdrawalHandlerTestEmailCache) GetNotifyVerifyCode(context.Context, string) (*email.VerificationCodeData, error) {
+	return nil, email.ErrInvalidVerifyCode
 }
-func (c *withdrawalHandlerTestEmailCache) SetNotifyVerifyCode(context.Context, string, *service.VerificationCodeData, time.Duration) error {
+func (c *withdrawalHandlerTestEmailCache) SetNotifyVerifyCode(context.Context, string, *email.VerificationCodeData, time.Duration) error {
 	return nil
 }
 func (c *withdrawalHandlerTestEmailCache) DeleteNotifyVerifyCode(context.Context, string) error {
 	return nil
 }
-func (c *withdrawalHandlerTestEmailCache) GetPasswordResetToken(context.Context, string) (*service.PasswordResetTokenData, error) {
-	return nil, service.ErrInvalidResetToken
+func (c *withdrawalHandlerTestEmailCache) GetPasswordResetToken(context.Context, string) (*email.PasswordResetTokenData, error) {
+	return nil, email.ErrInvalidResetToken
 }
-func (c *withdrawalHandlerTestEmailCache) SetPasswordResetToken(context.Context, string, *service.PasswordResetTokenData, time.Duration) error {
+func (c *withdrawalHandlerTestEmailCache) SetPasswordResetToken(context.Context, string, *email.PasswordResetTokenData, time.Duration) error {
 	return nil
 }
 func (c *withdrawalHandlerTestEmailCache) DeletePasswordResetToken(context.Context, string) error {
@@ -275,7 +276,7 @@ func makeHandlerPNG(t *testing.T) []byte {
 
 func TestSubsiteAdminWithdrawalHandler_QRHeadersAndIdempotencyHeader(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	emailCache := &withdrawalHandlerTestEmailCache{codes: map[string]*service.VerificationCodeData{
+	emailCache := &withdrawalHandlerTestEmailCache{codes: map[string]*email.VerificationCodeData{
 		"subsite_payout:7:owner@example.test": {
 			Code:      "123456",
 			CreatedAt: time.Now(),

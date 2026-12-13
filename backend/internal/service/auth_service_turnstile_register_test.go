@@ -7,17 +7,18 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/stretchr/testify/require"
 )
 
 type turnstileVerifierSpy struct {
 	called    int
 	lastToken string
-	result    *TurnstileVerifyResponse
+	result    *captcha.TurnstileVerifyResponse
 	err       error
 }
 
-func (s *turnstileVerifierSpy) VerifyToken(_ context.Context, _ string, token, _ string) (*TurnstileVerifyResponse, error) {
+func (s *turnstileVerifierSpy) VerifyToken(_ context.Context, _ string, token, _ string) (*captcha.TurnstileVerifyResponse, error) {
 	s.called++
 	s.lastToken = token
 	if s.err != nil {
@@ -26,10 +27,10 @@ func (s *turnstileVerifierSpy) VerifyToken(_ context.Context, _ string, token, _
 	if s.result != nil {
 		return s.result, nil
 	}
-	return &TurnstileVerifyResponse{Success: true}, nil
+	return &captcha.TurnstileVerifyResponse{Success: true}, nil
 }
 
-func newAuthServiceForRegisterTurnstileTest(settings map[string]string, verifier TurnstileVerifier) *AuthService {
+func newAuthServiceForRegisterTurnstileTest(settings map[string]string, verifier captcha.TurnstileVerifier) *AuthService {
 	cfg := &config.Config{
 		Server: config.ServerConfig{
 			Mode: "release",
@@ -82,7 +83,7 @@ func TestAuthService_VerifyTurnstileForRegister_RequireWhenVerifyCodeMissing(t *
 	}, verifier)
 
 	err := service.VerifyTurnstileForRegister(context.Background(), "", "127.0.0.1", "")
-	require.ErrorIs(t, err, ErrTurnstileVerificationFailed)
+	require.ErrorIs(t, err, captcha.ErrTurnstileVerificationFailed)
 }
 
 func TestAuthService_VerifyTurnstileForRegister_NoSkipWhenEmailVerifyDisabled(t *testing.T) {

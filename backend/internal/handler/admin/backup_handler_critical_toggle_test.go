@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/backup"
 )
 
 type backupHandlerSettingRepo struct {
@@ -123,7 +124,7 @@ type handlerTestDumper struct {
 func (d *handlerTestDumper) Dump(context.Context) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader("-- dump\n")), nil
 }
-func (d *handlerTestDumper) DumpWithOptions(_ context.Context, opts service.BackupDumpOptions) (io.ReadCloser, error) {
+func (d *handlerTestDumper) DumpWithOptions(_ context.Context, opts backup.BackupDumpOptions) (io.ReadCloser, error) {
 	d.excludeTables = append([]string(nil), opts.ExcludeTableData...)
 	return io.NopCloser(strings.NewReader("-- critical dump\n")), nil
 }
@@ -246,7 +247,7 @@ func TestBackupScheduleEndpointPersistsCriticalOnlyAndReportsServerCapabilities(
 func TestBackupCreateEndpointForwardsCriticalOnlyOption(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	s3JSON, err := json.Marshal(service.BackupS3Config{
+	s3JSON, err := json.Marshal(backup.BackupS3Config{
 		Bucket:          "test-bucket",
 		AccessKeyID:     "AKID",
 		SecretAccessKey: "ENC:secret",
@@ -259,7 +260,7 @@ func TestBackupCreateEndpointForwardsCriticalOnlyOption(t *testing.T) {
 			"backup_s3_config": string(s3JSON),
 		})
 		dumper := &handlerTestDumper{}
-		factory := func(context.Context, *service.BackupS3Config) (service.BackupObjectStore, error) {
+		factory := func(context.Context, *backup.BackupS3Config) (backup.BackupObjectStore, error) {
 			return handlerTestObjectStore{}, nil
 		}
 		svc := service.NewBackupService(settings, &config.Config{
@@ -279,7 +280,7 @@ func TestBackupCreateEndpointForwardsCriticalOnlyOption(t *testing.T) {
 		require.Contains(t, w.Body.String(), `"scope":"critical"`)
 		require.Contains(t, w.Body.String(), `.critical.sql.gz`)
 		svc.Stop()
-		require.Equal(t, service.DefaultCriticalExcludeTableData, dumper.excludeTables)
+		require.Equal(t, backup.DefaultCriticalExcludeTableData, dumper.excludeTables)
 	})
 
 	t.Run("critical_only=false keeps whole-database dump", func(t *testing.T) {
@@ -287,7 +288,7 @@ func TestBackupCreateEndpointForwardsCriticalOnlyOption(t *testing.T) {
 			"backup_s3_config": string(s3JSON),
 		})
 		dumper := &handlerTestDumper{}
-		factory := func(context.Context, *service.BackupS3Config) (service.BackupObjectStore, error) {
+		factory := func(context.Context, *backup.BackupS3Config) (backup.BackupObjectStore, error) {
 			return handlerTestObjectStore{}, nil
 		}
 		svc := service.NewBackupService(settings, &config.Config{
@@ -313,7 +314,7 @@ func TestBackupCreateEndpointForwardsCriticalOnlyOption(t *testing.T) {
 	t.Run("manual backup inherits admin-configured age_recipients from schedule", func(t *testing.T) {
 		identity, err := age.GenerateX25519Identity()
 		require.NoError(t, err)
-		scheduleJSON, err := json.Marshal(service.BackupScheduleConfig{
+		scheduleJSON, err := json.Marshal(backup.BackupScheduleConfig{
 			CriticalOnly:  true,
 			AgeRecipients: []string{identity.Recipient().String()},
 			MaxRateMBps:   10,
@@ -324,7 +325,7 @@ func TestBackupCreateEndpointForwardsCriticalOnlyOption(t *testing.T) {
 			"backup_schedule":  string(scheduleJSON),
 		})
 		dumper := &handlerTestDumper{}
-		factory := func(context.Context, *service.BackupS3Config) (service.BackupObjectStore, error) {
+		factory := func(context.Context, *backup.BackupS3Config) (backup.BackupObjectStore, error) {
 			return handlerTestObjectStore{}, nil
 		}
 		svc := service.NewBackupService(settings, &config.Config{

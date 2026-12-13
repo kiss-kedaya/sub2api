@@ -7,6 +7,10 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/google/wire"
 )
 
@@ -205,7 +209,7 @@ func ProvideSettingHandler(settingService *service.SettingService, buildInfo Bui
 }
 
 // ProvideAdminSettingHandler creates admin.SettingHandler with notification template APIs.
-func ProvideAdminSettingHandler(settingService *service.SettingService, emailService *service.EmailService, turnstileService *service.TurnstileService, aliyunCaptchaService *service.AliyunCaptchaService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, invoiceService *service.InvoiceService, userAttributeService *service.UserAttributeService, notificationEmailService *service.NotificationEmailService, totpService *service.TotpService, userService *service.UserService) *admin.SettingHandler {
+func ProvideAdminSettingHandler(settingService *service.SettingService, emailService *email.EmailService, turnstileService *captcha.TurnstileService, aliyunCaptchaService *captcha.AliyunCaptchaService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, invoiceService *invoice.InvoiceService, userAttributeService *service.UserAttributeService, notificationEmailService *service.NotificationEmailService, totpService *service.TotpService, userService *service.UserService) *admin.SettingHandler {
 	h := admin.NewSettingHandler(settingService, emailService, turnstileService, opsService, paymentConfigService, paymentService, userAttributeService)
 	h.SetNotificationEmailService(notificationEmailService)
 	h.SetAliyunCaptchaService(aliyunCaptchaService)
@@ -217,7 +221,7 @@ func ProvideAdminSettingHandler(settingService *service.SettingService, emailSer
 // ProvideAdminAnnouncementHandler creates the admin announcement handler and
 // injects step-up dependencies (publishing an announcement requires 2FA).
 func ProvideAdminAnnouncementHandler(
-	announcementService *service.AnnouncementService,
+	announcementService *announcement.AnnouncementService,
 	totpService *service.TotpService,
 	userService *service.UserService,
 	settingService *service.SettingService,
@@ -355,8 +359,8 @@ func ProvideHandlers(
 func ProvideUserHandler(
 	userService *service.UserService,
 	authService *service.AuthService,
-	emailService *service.EmailService,
-	emailCache service.EmailCache,
+	emailService *email.EmailService,
+	emailCache email.EmailCache,
 	affiliateService *service.AffiliateService,
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository,
 	totpService *service.TotpService,
@@ -428,7 +432,7 @@ func ProvideAPIKeyHandler(
 // preserving NewRedeemHandler's 1-argument signature for unit tests.
 func ProvideRedeemHandler(
 	redeemService *service.RedeemService,
-	invoiceService *service.InvoiceService,
+	invoiceService *invoice.InvoiceService,
 ) *RedeemHandler {
 	h := NewRedeemHandler(redeemService)
 	h.SetInvoiceService(invoiceService)
@@ -440,7 +444,7 @@ func ProvideRedeemHandler(
 func ProvidePaymentHandler(
 	paymentService *service.PaymentService,
 	configService *service.PaymentConfigService,
-	invoiceService *service.InvoiceService,
+	invoiceService *invoice.InvoiceService,
 	cfg *config.Config,
 ) *PaymentHandler {
 	h := NewPaymentHandler(paymentService, configService)
@@ -453,7 +457,7 @@ func ProvidePaymentHandler(
 func ProvidePaymentWebhookHandler(
 	paymentService *service.PaymentService,
 	registry *payment.Registry,
-	invoiceService *service.InvoiceService,
+	invoiceService *invoice.InvoiceService,
 ) *PaymentWebhookHandler {
 	h := NewPaymentWebhookHandler(paymentService, registry)
 	h.SetInvoiceService(invoiceService)
@@ -464,7 +468,7 @@ func ProvidePaymentWebhookHandler(
 func ProvideAdminPaymentHandler(
 	paymentService *service.PaymentService,
 	configService *service.PaymentConfigService,
-	invoiceService *service.InvoiceService,
+	invoiceService *invoice.InvoiceService,
 ) *admin.PaymentHandler {
 	h := admin.NewPaymentHandler(paymentService, configService)
 	h.SetInvoiceService(invoiceService)

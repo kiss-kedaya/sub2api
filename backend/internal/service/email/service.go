@@ -226,6 +226,43 @@ func (s *EmailService) SetSubsiteTenantResolver(resolver SubsiteTenantResolver) 
 	s.subsiteResolver = resolver
 }
 
+// SettingRepo returns the configured SettingRepository, or nil when s is nil.
+func (s *EmailService) SettingRepo() SettingRepository {
+	if s == nil {
+		return nil
+	}
+	return s.settingRepo
+}
+
+// Cache returns the configured EmailCache, or nil when s is nil.
+func (s *EmailService) Cache() EmailCache {
+	if s == nil {
+		return nil
+	}
+	return s.cache
+}
+
+// SubsiteSecurityReader returns the attached per-subsite SMTP reader, or nil.
+func (s *EmailService) SubsiteSecurityReader() SubsiteSMTPConfigReader {
+	if s == nil {
+		return nil
+	}
+	return s.subsiteSecurityReader
+}
+
+// NotificationSender returns the attached notification email sender, or nil.
+func (s *EmailService) NotificationSender() NotificationSender {
+	if s == nil {
+		return nil
+	}
+	return s.notificationSender
+}
+
+// SubsiteTenantResolver returns the effective active subsite tenant resolver, or nil.
+func (s *EmailService) SubsiteTenantResolver() SubsiteTenantResolver {
+	return s.resolveSubsiteTenantResolver()
+}
+
 func (s *EmailService) resolveSubsiteTenantResolver() SubsiteTenantResolver {
 	if s == nil {
 		return nil

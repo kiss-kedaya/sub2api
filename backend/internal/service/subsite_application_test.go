@@ -13,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -690,7 +691,7 @@ func TestSubsiteConsole_AdminApproveApplication_EmailNotificationAndDefaults(t *
 	// 5. Fallback path (notificationEmailService == nil) escapes HTML & strips unsafe javascript: URL
 	fallbackEmailSvc := NewEmailService(settingRepo, nil)
 	fallbackEmailSvc.SetSubsiteSecurityReader(secSvc)
-	okFallback := fallbackEmailSvc.SendSubsiteApplicationApprovedNotice(subCtx, SubsiteApplicationApprovedEmailInput{
+	okFallback := fallbackEmailSvc.SendSubsiteApplicationApprovedNotice(subCtx, email.SubsiteApplicationApprovedEmailInput{
 		ApplicationID:  9005,
 		UserID:         201,
 		RecipientEmail: "owner201@example.test",

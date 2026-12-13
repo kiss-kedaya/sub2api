@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,25 +142,25 @@ func TestUpdateSettingsRetainsStoredTencentCaptchaCredentialsWhenInputsEmpty(t *
 // 部分载荷把它重置回中国站，会让已配国际站的部署在下一次任意保存后整体失效。
 func TestUpdateSettingsPartialPayloadKeepsTencentCaptchaRegion(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
-		service.SettingKeyTencentCaptchaRegion: service.TencentCaptchaRegionINTL,
+		service.SettingKeyTencentCaptchaRegion: captcha.TencentCaptchaRegionINTL,
 	})
 
 	rec := doUpdateSettings(t, h, map[string]any{"risk_control_enabled": true}, nil)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, service.TencentCaptchaRegionINTL,
+	require.Equal(t, captcha.TencentCaptchaRegionINTL,
 		repo.values[service.SettingKeyTencentCaptchaRegion])
 }
 
 func TestUpdateSettingsNormalizesUnknownTencentCaptchaRegion(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
-		service.SettingKeyTencentCaptchaRegion: service.TencentCaptchaRegionINTL,
+		service.SettingKeyTencentCaptchaRegion: captcha.TencentCaptchaRegionINTL,
 	})
 
 	rec := doUpdateSettings(t, h, map[string]any{"tencent_captcha_region": "sgp"}, nil)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, service.TencentCaptchaRegionCN,
+	require.Equal(t, captcha.TencentCaptchaRegionCN,
 		repo.values[service.SettingKeyTencentCaptchaRegion],
 		"未知站点必须落回中国站，不能写入无法识别的值")
 }
@@ -170,7 +171,7 @@ func TestUpdateSettingsWritesTencentCaptchaRegionWhenSent(t *testing.T) {
 	rec := doUpdateSettings(t, h, map[string]any{"tencent_captcha_region": "intl"}, nil)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, service.TencentCaptchaRegionINTL,
+	require.Equal(t, captcha.TencentCaptchaRegionINTL,
 		repo.values[service.SettingKeyTencentCaptchaRegion])
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
@@ -1017,14 +1018,14 @@ func TestResetPasswordAndChangePasswordRevokePersonalAPIKeyAnd2FAGrants(t *testi
 }
 
 type track1PasswordResetEmailCacheStub struct {
-	service.EmailCache
+	subemail.EmailCache
 	tokens map[string]string
 }
 
-func (c *track1PasswordResetEmailCacheStub) GetPasswordResetToken(_ context.Context, email string) (*service.PasswordResetTokenData, error) {
+func (c *track1PasswordResetEmailCacheStub) GetPasswordResetToken(_ context.Context, email string) (*subemail.PasswordResetTokenData, error) {
 	for tok, em := range c.tokens {
 		if strings.EqualFold(em, email) {
-			return &service.PasswordResetTokenData{
+			return &subemail.PasswordResetTokenData{
 				Token:     tok,
 				CreatedAt: time.Now(),
 			}, nil

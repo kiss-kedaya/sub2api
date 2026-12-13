@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/stretchr/testify/require"
 )
 
@@ -154,9 +157,9 @@ func parseLastSMTPMessage(t *testing.T, srv *notificationEmailTestSMTPServer) (f
 
 func startWLSMTPServer(t *testing.T) *notificationEmailTestSMTPServer {
 	t.Helper()
-	prev := smtpAllowPrivateTargets.Load()
+	prev := subemail.SMTPAllowPrivateTargetsFlag.Load()
 	srv := startNotificationEmailTestSMTPServer(t)
-	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(prev) })
+	t.Cleanup(func() { subemail.SetSMTPAllowPrivateTargetsForTest(prev) })
 	return srv
 }
 
@@ -275,7 +278,7 @@ func TestSubsiteWhiteLabel_PasswordResetAndSubsiteConsoleIsolation(t *testing.T)
 	}
 	settingRepo.values[SettingKeySMTPFromName] = "Main Secret Brand"
 	emailSvc := NewEmailService(settingRepo, &subsiteEmailTestCache{})
-	emailSvc.SetSubsiteService(subSvc)
+	WireEmailSubsiteService(emailSvc, subSvc)
 	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, emailSvc, nil, nil, nil, settingSvc)
 
 	_, err := consoleSvc.ResetOwnerUserPassword(ctx, subRepo.subsites[subNoDomainID], 103, "reset_link", "lost password", "zh")
@@ -333,7 +336,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 
 	settingRepo := &subsiteEmailSettingRepo{values: settings}
 	emailSvc := NewEmailService(settingRepo, &subsiteEmailTestCache{})
-	emailSvc.SetSubsiteService(subSvc)
+	WireEmailSubsiteService(emailSvc, subSvc)
 	notifSvc := NewNotificationEmailService(settingRepo, emailSvc)
 	notifSvc.SetSubsiteService(subSvc)
 
@@ -392,7 +395,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 
 	// 4. UserService.sendNotifyVerifyEmail (with fallback path where NotificationEmailService is nil) uses subsite SiteName & FromName.
 	fallbackEmailSvc := NewEmailService(settingRepo, &subsiteEmailTestCache{})
-	fallbackEmailSvc.SetSubsiteService(subSvc)
+	WireEmailSubsiteService(fallbackEmailSvc, subSvc)
 	userSvc := NewUserService(nil, settingRepo, nil, nil)
 	require.NoError(t, userSvc.sendNotifyVerifyEmail(ctx, fallbackEmailSvc, subUserID, "extra@orbit.example.test", "654321", "zh"))
 	fromHdr, subjHdr, body := parseLastSMTPMessage(t, smtpSrv)
@@ -545,7 +548,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 	noMainURLSettings[SettingKeySMTPFromName] = "Main Secret Brand"
 	noMainURLRepo := &subsiteEmailSettingRepo{values: noMainURLSettings}
 	noMainEmailSvc := NewEmailService(noMainURLRepo, &subsiteEmailTestCache{})
-	noMainEmailSvc.SetSubsiteService(subSvc)
+	WireEmailSubsiteService(noMainEmailSvc, subSvc)
 	noMainNotifSvc := NewNotificationEmailService(noMainURLRepo, noMainEmailSvc)
 	noMainNotifSvc.SetSubsiteService(subSvc)
 
@@ -556,14 +559,14 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		},
 	}
 	ticketSvc := NewTicketService(nil, ticketUsers)
-	ticketSvc.notificationEmails = noMainNotifSvc
-	ticketDetail := &TicketDetail{
-		Ticket: &Ticket{ID: 777, UserID: subUserID, Subject: "Need Help"},
-		Messages: []TicketMessage{
+	ticketSvc.SetEmailSender(&ticketNotificationEmailAdapter{svc: noMainNotifSvc})
+	ticketDetail := &ticket.TicketDetail{
+		Ticket: &ticket.Ticket{ID: 777, UserID: subUserID, Subject: "Need Help"},
+		Messages: []ticket.TicketMessage{
 			{ID: 1, AuthorRole: "admin", Kind: "reply", Content: "Fixed!", CreatedAt: time.Now().UTC()},
 		},
 	}
-	require.NoError(t, ticketSvc.sendTicketUserReplyEmail(context.Background(), ticketDetail, 1))
+	require.NoError(t, ticketSvc.SendUserReplyEmail(context.Background(), ticketDetail, 1))
 	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Orbit Studio")
 	require.Contains(t, body, "https://orbit.example.test/tickets/777")
@@ -571,14 +574,14 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 
 	// Subsite user with no active domain must NOT get main-site ticket URL even if main frontend_url IS configured.
 	ticketSvcWithMain := NewTicketService(nil, ticketUsers)
-	ticketSvcWithMain.notificationEmails = notifSvc
-	ticketDetailNoDom := &TicketDetail{
-		Ticket: &Ticket{ID: 778, UserID: subNoDomUserID, Subject: "No Domain Help"},
-		Messages: []TicketMessage{
+	ticketSvcWithMain.SetEmailSender(&ticketNotificationEmailAdapter{svc: notifSvc})
+	ticketDetailNoDom := &ticket.TicketDetail{
+		Ticket: &ticket.Ticket{ID: 778, UserID: subNoDomUserID, Subject: "No Domain Help"},
+		Messages: []ticket.TicketMessage{
 			{ID: 2, AuthorRole: "admin", Kind: "reply", Content: "Checked!", CreatedAt: time.Now().UTC()},
 		},
 	}
-	require.NoError(t, ticketSvcWithMain.sendTicketUserReplyEmail(context.Background(), ticketDetailNoDom, 2))
+	require.NoError(t, ticketSvcWithMain.SendUserReplyEmail(context.Background(), ticketDetailNoDom, 2))
 	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Domainless Sub")
 	require.NotContains(t, body, "main.example.test")
@@ -697,9 +700,9 @@ func TestSubsiteWhiteLabel_TotpIssuerAndVerifyCodeQueue(t *testing.T) {
 	settingRepo.values[SettingKeyEmailVerifyEnabled] = "true"
 	settingRepo.values[SettingKeySMTPFromName] = "Main Secret Brand"
 	emailSvc := NewEmailService(settingRepo, &subsiteEmailTestCache{})
-	emailSvc.SetSubsiteService(subSvc)
+	WireEmailSubsiteService(emailSvc, subSvc)
 	queueSvc := NewEmailQueueService(emailSvc, 1)
-	queueSvc.SetSubsiteService(subSvc)
+	WireEmailQueueSubsiteService(queueSvc, subSvc)
 	defer queueSvc.Stop()
 
 	totpWithQueue := NewTotpService(userRepo, nil, &wlTotpCacheStub{}, settingSvc, emailSvc, queueSvc)
@@ -863,14 +866,14 @@ func TestSubsiteWhiteLabel_PublicSettingsAndAnnouncementsHardening(t *testing.T)
 	}
 	hideSubSvc := NewSubsiteService(hideRepo, &config.Config{}, nil, nil, nil, nil)
 	annSvc := NewAnnouncementService(nil, nil, nil, nil)
-	annSvc.SetSubsiteService(hideSubSvc)
+	annSvc.SetSubsiteVisibilityChecker(hideSubSvc)
 
 	previewCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
 		ID: subID, Status: SubsiteStatusActive, Domain: "sub72.example.test", DomainStatus: SubsiteDomainStatusActive, ShowMainAnnouncements: nil,
 	})
-	mainBroadcast := Announcement{ID: 1, Status: AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: true}
-	subOwn := Announcement{ID: 2, Status: AnnouncementStatusActive, SubsiteID: &subID}
+	mainBroadcast := announcement.Announcement{ID: 1, Status: announcement.AnnouncementStatusActive, SubsiteID: nil, ShowOnSubsites: true}
+	subOwn := announcement.Announcement{ID: 2, Status: announcement.AnnouncementStatusActive, SubsiteID: &subID}
 	ownerUser := &User{ID: 720, SubsiteID: nil}
-	require.False(t, annSvc.announcementVisibleForUser(previewCtx, ownerUser, mainBroadcast))
-	require.True(t, annSvc.announcementVisibleForUser(previewCtx, ownerUser, subOwn))
+	require.False(t, annSvc.IsVisibleForUser(previewCtx, toAnnouncementUserAccount(ownerUser), mainBroadcast))
+	require.True(t, annSvc.IsVisibleForUser(previewCtx, toAnnouncementUserAccount(ownerUser), subOwn))
 }

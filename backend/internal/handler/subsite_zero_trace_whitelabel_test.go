@@ -17,6 +17,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/announcement"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/ticket"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
@@ -52,19 +55,19 @@ func (r *ztGroupRepoStub) ListActive(_ context.Context) ([]service.Group, error)
 }
 
 type ztTicketRepoStub struct {
-	service.TicketRepository
-	tickets []service.Ticket
-	detail  *service.TicketDetail
+	ticket.TicketRepository
+	tickets []ticket.Ticket
+	detail  *ticket.TicketDetail
 }
 
-func (r *ztTicketRepoStub) List(_ context.Context, _ service.TicketActor, _ service.TicketFilter) ([]service.Ticket, int64, error) {
-	out := append([]service.Ticket(nil), r.tickets...)
+func (r *ztTicketRepoStub) List(_ context.Context, _ ticket.TicketActor, _ ticket.TicketFilter) ([]ticket.Ticket, int64, error) {
+	out := append([]ticket.Ticket(nil), r.tickets...)
 	return out, int64(len(out)), nil
 }
 
-func (r *ztTicketRepoStub) Detail(_ context.Context, _ service.TicketActor, _ int64, _ int64) (*service.TicketDetail, error) {
+func (r *ztTicketRepoStub) Detail(_ context.Context, _ ticket.TicketActor, _ int64, _ int64) (*ticket.TicketDetail, error) {
 	if r.detail == nil {
-		return nil, service.ErrTicketNotFound
+		return nil, ticket.ErrTicketNotFound
 	}
 	cp := *r.detail
 	cp.Ticket = r.detail.Ticket
@@ -72,16 +75,16 @@ func (r *ztTicketRepoStub) Detail(_ context.Context, _ service.TicketActor, _ in
 }
 
 type ztAnnouncementRepoStub struct {
-	service.AnnouncementRepository
-	items []service.Announcement
+	announcement.AnnouncementRepository
+	items []announcement.Announcement
 }
 
-func (r *ztAnnouncementRepoStub) ListActiveForScope(_ context.Context, _ time.Time, _ service.AnnouncementActiveScope) ([]service.Announcement, error) {
-	return append([]service.Announcement(nil), r.items...), nil
+func (r *ztAnnouncementRepoStub) ListActiveForScope(_ context.Context, _ time.Time, _ announcement.AnnouncementActiveScope) ([]announcement.Announcement, error) {
+	return append([]announcement.Announcement(nil), r.items...), nil
 }
 
 type ztAnnouncementReadRepoStub struct {
-	service.AnnouncementReadRepository
+	announcement.AnnouncementReadRepository
 }
 
 func (r *ztAnnouncementReadRepoStub) GetReadMapByUser(_ context.Context, _ int64, _ []int64) (map[int64]time.Time, error) {
@@ -142,7 +145,7 @@ func (ztNilSecurityReader) GetOAuthProviderConfig(_ context.Context, _ int64, _ 
 	return nil, nil
 }
 
-func (ztNilSecurityReader) GetSMTPConfig(_ context.Context, _ int64) (string, *service.SMTPConfig, bool, error) {
+func (ztNilSecurityReader) GetSMTPConfig(_ context.Context, _ int64) (string, *subemail.SMTPConfig, bool, error) {
 	return "", nil, false, nil
 }
 
@@ -502,7 +505,7 @@ func TestSubsiteZeroTraceWhiteLabel_EndUserHTTPMatrix(t *testing.T) {
 
 	// 4. GET /api/v1/tickets (list + detail) & GET /api/v1/announcements
 	t.Run("tickets_and_announcements", func(t *testing.T) {
-		tk := service.Ticket{
+		tk := ticket.Ticket{
 			ID:        501,
 			UserID:    subUser.ID,
 			SubsiteID: &subsiteID,
@@ -515,8 +518,8 @@ func TestSubsiteZeroTraceWhiteLabel_EndUserHTTPMatrix(t *testing.T) {
 		}
 		tkCopy := tk
 		tkRepo := &ztTicketRepoStub{
-			tickets: []service.Ticket{tk},
-			detail:  &service.TicketDetail{Ticket: &tkCopy},
+			tickets: []ticket.Ticket{tk},
+			detail:  &ticket.TicketDetail{Ticket: &tkCopy},
 		}
 		tkH := NewTicketHandler(service.NewTicketService(tkRepo, userRepo))
 
@@ -538,13 +541,13 @@ func TestSubsiteZeroTraceWhiteLabel_EndUserHTTPMatrix(t *testing.T) {
 		assertZeroTraceWhiteLabelBody(t, "GET /api/v1/tickets/501", w.Body.String())
 
 		annRepo := &ztAnnouncementRepoStub{
-			items: []service.Announcement{
+			items: []announcement.Announcement{
 				{
 					ID:             601,
 					Title:          "Alpha Maintenance Notice",
 					Content:        "Scheduled upgrade at 02:00 UTC.",
-					Status:         service.AnnouncementStatusActive,
-					NotifyMode:     service.AnnouncementNotifyModeSilent,
+					Status:         announcement.AnnouncementStatusActive,
+					NotifyMode:     announcement.AnnouncementNotifyModeSilent,
 					SubsiteID:      &subsiteID,
 					ShowOnSubsites: true,
 					CreatedAt:      time.Now().UTC(),
@@ -553,7 +556,7 @@ func TestSubsiteZeroTraceWhiteLabel_EndUserHTTPMatrix(t *testing.T) {
 			},
 		}
 		annSvc := service.NewAnnouncementService(annRepo, &ztAnnouncementReadRepoStub{}, userRepo, &wlPlazaUserSubRepoStub{})
-		annSvc.SetSubsiteService(subSvc)
+		annSvc.SetSubsiteVisibilityChecker(subSvc)
 		annH := NewAnnouncementHandler(annSvc)
 
 		w = httptest.NewRecorder()

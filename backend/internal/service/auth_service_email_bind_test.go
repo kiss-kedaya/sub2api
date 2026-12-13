@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/repository" //nolint:depguard // Exercise AuthService email-bind flow against real ent/sqlite repository implementations.
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 
 	"entgo.io/ent/dialect"
@@ -119,7 +120,7 @@ CREATE TABLE IF NOT EXISTS user_allowed_groups (
 	settingRepo := &emailBindSettingRepoStub{values: settings}
 	settingSvc := service.NewSettingService(settingRepo, cfg)
 
-	var emailSvc *service.EmailService
+	var emailSvc *email.EmailService
 	if emailCache != nil {
 		emailSvc = service.NewEmailService(settingRepo, emailCache)
 	}

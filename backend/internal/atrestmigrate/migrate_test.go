@@ -13,6 +13,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -294,7 +295,7 @@ func TestMigrateSettingsSealsAndVerifiesSMTPRelaysAndContentModerationJSON(t *te
 
 	// Verify saved JSONs contain zero plaintext secrets and preserve non-secret fields.
 	require.NotContains(t, savedRelays, "plain-relay-pass")
-	parsedRelays, err := service.ParseSMTPRelaysStrict(savedRelays)
+	parsedRelays, err := email.ParseSMTPRelaysStrict(savedRelays)
 	require.NoError(t, err)
 	require.Len(t, parsedRelays, 2)
 	require.Equal(t, "plain-relay-pass", parsedRelays[0].Password)
@@ -373,7 +374,7 @@ func TestMigrateSettingsSealsAndVerifiesSMTPRelaysAndContentModerationJSON(t *te
 	require.Equal(t, int64(1), forceRes.Tables[0].Migrated)
 	require.Zero(t, forceRes.Tables[0].Broken)
 	require.Zero(t, forceRes.Tables[0].RemainingPlaintext)
-	parsedForced, err := service.ParseSMTPRelaysStrict(forcedRelays)
+	parsedForced, err := email.ParseSMTPRelaysStrict(forcedRelays)
 	require.NoError(t, err)
 	require.Len(t, parsedForced, 1)
 	require.Equal(t, "enc:v2:legacy-plaintext", parsedForced[0].Password)

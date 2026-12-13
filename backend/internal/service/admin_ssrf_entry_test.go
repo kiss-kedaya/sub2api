@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/backup"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +24,7 @@ func TestBackupTestS3ConnectionRejectsOutboundTargets(t *testing.T) {
 	restore := SetAdminOutboundAllowPrivateForTest(false)
 	defer restore()
 	svc := newTestBackupService(newMockSettingRepo(), &mockDumper{}, newMockObjectStore())
-	base := BackupS3Config{Bucket: "bucket", AccessKeyID: "ak", SecretAccessKey: "sk"}
+	base := backup.BackupS3Config{Bucket: "bucket", AccessKeyID: "ak", SecretAccessKey: "sk"}
 
 	for name, endpoint := range map[string]string{
 		"loopback":       "http://127.0.0.1:9000",
@@ -163,8 +165,8 @@ func TestContentModerationTestAPIKeysRejectsOutboundTargets(t *testing.T) {
 }
 
 func TestSMTPDialPolicyRejectsPrivateMetadataAndCGNAT(t *testing.T) {
-	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(true) })
-	SetSMTPAllowPrivateTargetsForTest(false)
+	t.Cleanup(func() { email.SetSMTPAllowPrivateTargetsForTest(true) })
+	email.SetSMTPAllowPrivateTargetsForTest(false)
 
 	// Ensure production smtpSafeDial never touches real public sockets in this test.
 	restoreDial := urlvalidator.SetDialOutboundAddrForTest(func(_ context.Context, _, addr string) (net.Conn, error) {
@@ -182,8 +184,8 @@ func TestSMTPDialPolicyRejectsPrivateMetadataAndCGNAT(t *testing.T) {
 		"ipv6-loopback":  "[::1]:587",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := smtpSafeDial(context.Background(), address)
-			require.ErrorIs(t, err, ErrSMTPTargetBlocked)
+			_, err := email.SMTPSafeDial(context.Background(), address)
+			require.ErrorIs(t, err, email.ErrSMTPTargetBlocked)
 		})
 	}
 
@@ -195,19 +197,19 @@ func TestSMTPDialPolicyRejectsPrivateMetadataAndCGNAT(t *testing.T) {
 				netip.MustParseAddr("10.0.0.1"),
 			}, nil
 		})
-		_, err := smtpSafeDial(ctx, "rebind-smtp.example.com:587")
-		require.ErrorIs(t, err, ErrSMTPTargetBlocked)
+		_, err := email.SMTPSafeDial(ctx, "rebind-smtp.example.com:587")
+		require.ErrorIs(t, err, email.ErrSMTPTargetBlocked)
 	})
 
-	conn, err := smtpSafeDial(context.Background(), "8.8.8.8:587")
+	conn, err := email.SMTPSafeDial(context.Background(), "8.8.8.8:587")
 	require.NoError(t, err)
 	require.NotNil(t, conn)
 	_ = conn.Close()
 }
 
 func TestSMTPSafeDial_FastFallbackIPv6ToIPv4(t *testing.T) {
-	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(true) })
-	SetSMTPAllowPrivateTargetsForTest(false)
+	t.Cleanup(func() { email.SetSMTPAllowPrivateTargetsForTest(true) })
+	email.SetSMTPAllowPrivateTargetsForTest(false)
 
 	var mu sync.Mutex
 	var dialed []string
@@ -249,7 +251,7 @@ func TestSMTPSafeDial_FastFallbackIPv6ToIPv4(t *testing.T) {
 	})
 
 	start := time.Now()
-	conn, err := smtpSafeDial(ctx, "dualstack-smtp.example.com:587")
+	conn, err := email.SMTPSafeDial(ctx, "dualstack-smtp.example.com:587")
 	elapsed := time.Since(start)
 	require.NoError(t, err)
 	require.NotNil(t, conn)

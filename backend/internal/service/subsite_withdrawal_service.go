@@ -11,6 +11,7 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/shopspring/decimal"
 )
@@ -382,7 +383,7 @@ func (s *SubsiteConsoleService) precheckOwnerPayoutMutation(
 			return "", ErrSubsitePayoutEmailForbiddenWith2FA
 		}
 		if s.emailService == nil {
-			return "", ErrEmailNotConfigured
+			return "", subemail.ErrEmailNotConfigured
 		}
 		if strings.TrimSpace(owner.Email) == "" {
 			return "", ErrSubsitePayoutEmailUnavailable
@@ -515,7 +516,7 @@ func (s *SubsiteConsoleService) SendOwnerPayoutVerifyCode(ctx context.Context, s
 		return nil, ErrServiceUnavailable
 	}
 	if s.emailService == nil {
-		return nil, ErrEmailNotConfigured
+		return nil, subemail.ErrEmailNotConfigured
 	}
 	owner, err := s.loadOwnerUser(ctx, subsite.OwnerUserID)
 	if err != nil {
@@ -536,8 +537,8 @@ func (s *SubsiteConsoleService) SendOwnerPayoutVerifyCode(ctx context.Context, s
 		return nil, err
 	}
 	return &SubsitePayoutSendVerifyCodeResult{
-		CooldownSeconds:  SubsitePayoutVerifyCodeCooldownSeconds,
-		ExpiresInSeconds: SubsitePayoutVerifyCodeTTLSeconds,
+		CooldownSeconds:  subemail.SubsitePayoutVerifyCodeCooldownSeconds,
+		ExpiresInSeconds: subemail.SubsitePayoutVerifyCodeTTLSeconds,
 		MaskedEmail:      logredact.MaskEmail(ownerEmail),
 	}, nil
 }

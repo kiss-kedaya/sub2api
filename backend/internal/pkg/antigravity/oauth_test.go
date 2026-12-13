@@ -305,8 +305,8 @@ func TestNewSessionStore(t *testing.T) {
 	if store == nil {
 		t.Fatal("NewSessionStore 返回 nil")
 	}
-	if store.sessions == nil {
-		t.Error("sessions map 不应为 nil")
+	if _, ok := store.Get("missing"); ok {
+		t.Error("未写入的 session 不应命中")
 	}
 }
 

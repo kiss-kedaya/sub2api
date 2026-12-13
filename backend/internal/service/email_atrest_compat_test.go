@@ -7,6 +7,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,7 +27,7 @@ func TestSettingService_SMTPRelaysAtRestRoundTripAndOpaquePreservation(t *testin
 	t.Cleanup(func() { xai.SetRuntimeModelMappingOptions(origXAI) })
 
 	configureServiceAtRest(t, true)
-	raw, err := MarshalSMTPRelaysForStorage([]SMTPRelayConfig{
+	raw, err := email.MarshalSMTPRelaysForStorage([]email.SMTPRelayConfig{
 		{
 			ID:       "relay-sec",
 			Name:     "Encrypted Relay",
@@ -69,11 +70,11 @@ func TestSettingService_SMTPRelaysAtRestRoundTripAndOpaquePreservation(t *testin
 	require.Equal(t, "", allSettings.SMTPRelays[0].Password)
 	require.True(t, allSettings.SMTPRelays[0].PasswordConfigured)
 	require.True(t, atrest.IsEncrypted(allSettings.SMTPRelays[0].EncryptedPasswordOpaque))
-	maskedOpaque := CloneSMTPRelaysMasked(allSettings.SMTPRelays)
+	maskedOpaque := email.CloneSMTPRelaysMasked(allSettings.SMTPRelays)
 	require.Equal(t, "", maskedOpaque[0].Password)
 	require.Equal(t, "", maskedOpaque[0].EncryptedPasswordOpaque)
 	require.True(t, maskedOpaque[0].PasswordConfigured)
-	roundTripped, err := MarshalSMTPRelaysForStorage(allSettings.SMTPRelays)
+	roundTripped, err := email.MarshalSMTPRelaysForStorage(allSettings.SMTPRelays)
 	require.NoError(t, err)
 	require.Contains(t, roundTripped, allSettings.SMTPRelays[0].EncryptedPasswordOpaque)
 }

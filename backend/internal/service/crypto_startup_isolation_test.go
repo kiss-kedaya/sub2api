@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"testing"
 	"time"
 )
@@ -66,18 +67,18 @@ func TestDisabledTicketOutboxDoesNotTouchRepository(t *testing.T) {
 			} else {
 				t.Setenv(disableBackgroundJobsEnv, "true")
 			}
-			queue := &EmailQueueService{stopChan: make(chan struct{})}
-			defer close(queue.stopChan)
+			queue := email.NewEmailQueueServiceForTest(1)
+			defer close(queue.StopChan())
 			svc := ProvideTicketService(nil, nil, queue, &NotificationEmailService{})
 			done := make(chan struct{})
-			go func() { queue.wg.Wait(); close(done) }()
+			go func() { queue.WaitGroup().Wait(); close(done) }()
 			select {
 			case <-done:
 			case <-time.After(time.Second):
 				t.Fatal("ticket provider started an outbox worker")
 			}
 			// The direct worker entry must also return before acquiring DB work.
-			svc.runTicketEmailWorker(make(chan struct{}))
+			svc.RunEmailWorker(make(chan struct{}))
 		})
 	}
 }

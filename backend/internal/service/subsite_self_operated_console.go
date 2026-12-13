@@ -2871,8 +2871,10 @@ func (s *SubsiteConsoleService) subsiteSecurityReader() SubsiteSecurityReader {
 	if s.securityService != nil {
 		return s.securityService
 	}
-	if s.emailService != nil && s.emailService.subsiteSecurityReader != nil {
-		return s.emailService.subsiteSecurityReader
+	if s.emailService != nil {
+		if reader, ok := s.emailService.SubsiteSecurityReader().(SubsiteSecurityReader); ok && reader != nil {
+			return reader
+		}
 	}
 	if s.settingService != nil && s.settingService.subsiteSecurityReader != nil {
 		return s.settingService.subsiteSecurityReader

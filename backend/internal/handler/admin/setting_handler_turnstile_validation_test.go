@@ -10,6 +10,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -20,11 +21,11 @@ import (
 
 type recordingTurnstileVerifier struct {
 	secretKeys []string
-	result     *service.TurnstileVerifyResponse
+	result     *captcha.TurnstileVerifyResponse
 	err        error
 }
 
-func (v *recordingTurnstileVerifier) VerifyToken(ctx context.Context, secretKey, token, remoteIP string) (*service.TurnstileVerifyResponse, error) {
+func (v *recordingTurnstileVerifier) VerifyToken(ctx context.Context, secretKey, token, remoteIP string) (*captcha.TurnstileVerifyResponse, error) {
 	v.secretKeys = append(v.secretKeys, secretKey)
 	if v.err != nil {
 		return nil, v.err
@@ -33,7 +34,7 @@ func (v *recordingTurnstileVerifier) VerifyToken(ctx context.Context, secretKey,
 		return v.result, nil
 	}
 	// invalid-input-response 说明 secret 本身有效，ValidateSecretKey 视为通过。
-	return &service.TurnstileVerifyResponse{Success: false, ErrorCodes: []string{"invalid-input-response"}}, nil
+	return &captcha.TurnstileVerifyResponse{Success: false, ErrorCodes: []string{"invalid-input-response"}}, nil
 }
 
 func newTurnstileValidationTestHandler(t *testing.T, stored map[string]string) (*SettingHandler, *settingHandlerRepoStub, *recordingTurnstileVerifier) {
