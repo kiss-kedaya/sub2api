@@ -1,4 +1,4 @@
-package service
+package email
 
 import (
 	"context"
@@ -771,8 +771,13 @@ func newSMTPRelayPool() *smtpRelayPool {
 }
 
 func (p *smtpRelayPool) currentTime() time.Time {
-	if p != nil && p.now != nil {
-		return p.now()
+	if p != nil {
+		p.mu.Lock()
+		fn := p.now
+		p.mu.Unlock()
+		if fn != nil {
+			return fn()
+		}
 	}
 	return time.Now()
 }
@@ -1080,7 +1085,7 @@ func classifySMTPError(err error, recipients ...string) (class string, recipient
 	if err == nil {
 		return "", false, 0
 	}
-	if isSMTPSecurityRejection(err) {
+	if IsSMTPSecurityRejection(err) {
 		return "policy_blocked", false, 10 * time.Minute
 	}
 	var cfErr *cloudflareEmailAPIError
@@ -1194,6 +1199,17 @@ func (s *EmailService) ensureRelayPool() *smtpRelayPool {
 		}
 	})
 	return s.relayPool
+}
+
+// SetRelayPoolNowForTest overrides the relay pool's clock function (intended for tests).
+func (s *EmailService) SetRelayPoolNowForTest(fn func() time.Time) {
+	if s == nil {
+		return
+	}
+	pool := s.ensureRelayPool()
+	pool.mu.Lock()
+	pool.now = fn
+	pool.mu.Unlock()
 }
 
 // InvalidateConfigCache drops the in-process SMTP configuration cache so
@@ -1377,7 +1393,8 @@ func (s *EmailService) GetSMTPRelayStatuses(ctx context.Context) []SMTPRelayStat
 	return statuses
 }
 
-func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, body string) error {
+// SendViaPlatformPool delivers an email through the configured platform SMTP/Cloudflare relay pool.
+func (s *EmailService) SendViaPlatformPool(ctx context.Context, to, subject, body string) error {
 	snap, err := s.getPlatformSMTPPool(ctx)
 	if err != nil {
 		return err
@@ -1421,10 +1438,10 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 	}
 	// Validate the recipient once up front so a malformed/header-injection recipient
 	// never consumes relay slots or trips health cooldowns across the whole pool.
-	if containsSMTPUnsafeChars(to) {
+	if ContainsSMTPUnsafeChars(to) {
 		return fmt.Errorf("invalid SMTP recipient address: contains a line break")
 	}
-	recipientAddress, err := parseSMTPAddress(to, "recipient")
+	recipientAddress, err := ParseSMTPAddress(to, "recipient")
 	if err != nil {
 		return err
 	}
@@ -1495,7 +1512,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				continue
 			}
 
-			relayCfg := applySubsiteSMTPFromName(ctx, relay.toSMTPConfig(snap.primary), true)
+			relayCfg := s.applySubsiteSMTPFromName(ctx, relay.toSMTPConfig(snap.primary), true)
 			sendErr := s.SendEmailWithConfigContext(ctx, relayCfg, to, subject, body)
 			if sendErr == nil {
 				pool.recordSuccess(relay, pool.currentTime())
@@ -1509,7 +1526,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			}
 			// Never fail over after an ambiguous post-DATA close error where the relay
 			// may already have accepted and queued the message (prevents duplicate delivery).
-			if isAmbiguousSMTPSubmissionError(sendErr) {
+			if IsAmbiguousSMTPSubmissionError(sendErr) {
 				pool.releaseSlot(relay)
 				slog.Error("smtp relay ambiguous submission result; skipping failover to avoid duplicate delivery",
 					"relay_id", relay.ID,
@@ -1582,7 +1599,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			if !acquired {
 				continue
 			}
-			relayCfg := applySubsiteSMTPFromName(ctx, cand.relay.toSMTPConfig(snap.primary), true)
+			relayCfg := s.applySubsiteSMTPFromName(ctx, cand.relay.toSMTPConfig(snap.primary), true)
 			sendErr := s.SendEmailWithConfigContext(ctx, relayCfg, to, subject, body)
 			if sendErr == nil {
 				pool.recordSuccess(cand.relay, pool.currentTime())
@@ -1593,7 +1610,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				pool.releaseSlot(cand.relay)
 				return sendErr
 			}
-			if isAmbiguousSMTPSubmissionError(sendErr) {
+			if IsAmbiguousSMTPSubmissionError(sendErr) {
 				pool.releaseSlot(cand.relay)
 				slog.Error("smtp transactional ambiguous submission result; skipping failover",
 					"relay_id", cand.relay.ID,

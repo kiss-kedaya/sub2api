@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package email
 
 import (
 	"context"
@@ -18,10 +18,10 @@ import (
 
 func withCloudflareTestEnv(t *testing.T, baseURL string) {
 	t.Helper()
-	prev := smtpAllowPrivateTargets.Swap(true)
+	prev := SMTPAllowPrivateTargetsFlag.Swap(true)
 	SetCloudflareEmailAPIBaseURLForTest(baseURL)
 	t.Cleanup(func() {
-		smtpAllowPrivateTargets.Store(prev)
+		SMTPAllowPrivateTargetsFlag.Store(prev)
 		SetCloudflareEmailAPIBaseURLForTest("")
 	})
 }
@@ -638,26 +638,31 @@ func TestEmailService_CloudflarePoolAuthOnlyScope(t *testing.T) {
 	}}
 	cache := &subsiteEmailTestCache{}
 	svc := NewEmailService(repo, cache)
-	notifSvc := NewNotificationEmailService(repo, svc)
 
 	// Non-auth direct SendEmail and low-balance / notification-email alerts MUST skip Cloudflare and use SMTP.
 	require.NoError(t, svc.SendEmail(context.Background(), "user@example.com", "Notice", "<p>hello</p>"))
 	require.Equal(t, int32(0), cfCalls.Load(), "direct non-auth SendEmail must not use platform Cloudflare relay")
 	require.Equal(t, int64(1), smtpSrv.conns.Load())
 
-	require.NoError(t, notifSvc.Send(context.Background(), NotificationEmailSendInput{
+	_, err = SendTemplatedOrFallback(context.Background(), svc, nil, NotificationSendInput{
 		Event:          NotificationEmailEventBalanceLow,
 		RecipientEmail: "user@example.com",
 		Variables:      map[string]string{"balance": "1.00", "threshold": "5.00"},
-	}))
+	}, TemplatedEmailFallback{
+		Build: func() (string, string) { return "Balance Low", "<p>low</p>" },
+	})
+	require.NoError(t, err)
 	require.Equal(t, int32(0), cfCalls.Load(), "balance.low notification must skip platform Cloudflare relay")
 	require.Equal(t, int64(2), smtpSrv.conns.Load())
 
-	require.NoError(t, notifSvc.Send(context.Background(), NotificationEmailSendInput{
+	_, err = SendTemplatedOrFallback(context.Background(), svc, nil, NotificationSendInput{
 		Event:          NotificationEmailEventNotificationEmailVerifyCode,
 		RecipientEmail: "user@example.com",
 		Variables:      map[string]string{"verification_code": "111222", "expires_in_minutes": "15"},
-	}))
+	}, TemplatedEmailFallback{
+		Build: func() (string, string) { return "Notify Code", "<p>111222</p>" },
+	})
+	require.NoError(t, err)
 	require.Equal(t, int32(0), cfCalls.Load(), "notification_email.verify_code must skip platform Cloudflare relay")
 	require.Equal(t, int64(3), smtpSrv.conns.Load())
 

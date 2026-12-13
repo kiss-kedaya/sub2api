@@ -1,4 +1,4 @@
-package service
+package email
 
 import (
 	"context"
@@ -33,21 +33,46 @@ type EmailTask struct {
 
 // EmailQueueService 异步邮件队列服务
 type EmailQueueService struct {
-	emailService   *EmailService
-	subsiteService *SubsiteService
-	taskChan       chan EmailTask
-	wg             sync.WaitGroup
-	stopChan       chan struct{}
-	workers        int
+	emailService    *EmailService
+	subsiteResolver SubsiteTenantResolver
+	taskChan        chan EmailTask
+	wg              sync.WaitGroup
+	stopChan        chan struct{}
+	workers         int
 }
 
-// SetSubsiteService attaches SubsiteService so queued emails restore active
-// subsite tenant context before resolving SMTP configuration.
-func (s *EmailQueueService) SetSubsiteService(subsiteService *SubsiteService) {
+// SetSubsiteTenantResolver attaches a subsite tenant resolver so queued emails
+// restore active subsite tenant context before resolving SMTP configuration.
+func (s *EmailQueueService) SetSubsiteTenantResolver(resolver SubsiteTenantResolver) {
 	if s == nil {
 		return
 	}
-	s.subsiteService = subsiteService
+	s.subsiteResolver = resolver
+}
+
+// TaskChan returns the underlying task channel.
+func (s *EmailQueueService) TaskChan() chan EmailTask {
+	if s == nil {
+		return nil
+	}
+	return s.taskChan
+}
+
+// WaitGroup returns the queue's worker WaitGroup so host background workers
+// sharing the queue shutdown lifecycle can synchronize cleanly.
+func (s *EmailQueueService) WaitGroup() *sync.WaitGroup {
+	if s == nil {
+		return nil
+	}
+	return &s.wg
+}
+
+// StopChan returns the channel closed when Stop is called.
+func (s *EmailQueueService) StopChan() chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.stopChan
 }
 
 // NewEmailQueueService 创建邮件队列服务
@@ -97,10 +122,8 @@ func (s *EmailQueueService) worker(id int) {
 func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 	ctx, cancel := context.WithTimeout(context.Background(), emailQueueTaskTimeout)
 	defer cancel()
-	if task.SubsiteID > 0 && s.subsiteService != nil {
-		if tenant, ok := s.subsiteService.GetActiveTenantByID(ctx, task.SubsiteID); ok && tenant != nil {
-			ctx = WithSubsiteTenant(ctx, tenant)
-		}
+	if task.SubsiteID > 0 && s.subsiteResolver != nil {
+		ctx = s.subsiteResolver.AttachActiveTenantByID(ctx, task.SubsiteID)
 	}
 
 	maskedEmail := logredact.MaskEmail(task.Email)
@@ -147,7 +170,7 @@ func (s *EmailQueueService) EnqueueVerifyCodeWithSubsite(subsiteID int64, email,
 		Email:     email,
 		SiteName:  siteName,
 		TaskType:  TaskTypeVerifyCode,
-		Locale:    firstEmailLocale(locale),
+		Locale:    FirstEmailLocale(locale),
 		SubsiteID: subsiteID,
 	}
 
@@ -172,7 +195,7 @@ func (s *EmailQueueService) EnqueuePasswordResetWithSubsite(subsiteID int64, ema
 		SiteName:  siteName,
 		TaskType:  TaskTypePasswordReset,
 		ResetURL:  resetURL,
-		Locale:    firstEmailLocale(locale),
+		Locale:    FirstEmailLocale(locale),
 		SubsiteID: subsiteID,
 	}
 

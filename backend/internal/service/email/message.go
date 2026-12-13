@@ -1,4 +1,4 @@
-package service
+package email
 
 import (
 	"bytes"
@@ -19,7 +19,8 @@ type smtpMessage struct {
 	data         []byte
 }
 
-func containsSMTPUnsafeChars(v string) bool {
+// ContainsSMTPUnsafeChars reports whether v contains CR, LF, or NUL bytes.
+func ContainsSMTPUnsafeChars(v string) bool {
 	return strings.ContainsAny(v, "\r\n\x00")
 }
 
@@ -27,7 +28,7 @@ func containsSMTPUnsafeChars(v string) bool {
 // and header fields to block SMTP command/header injection.
 func ValidateSMTPNoCRLF(host, username, from, fromName, to, subject string) error {
 	for _, v := range []string{host, username, from, fromName, to, subject} {
-		if containsSMTPUnsafeChars(v) {
+		if ContainsSMTPUnsafeChars(v) {
 			return ErrSubsiteSMTPHeaderInjection
 		}
 	}
@@ -38,21 +39,21 @@ func buildSMTPMessage(config *SMTPConfig, to, subject, body string) (smtpMessage
 	if config == nil {
 		return smtpMessage{}, errors.New("missing SMTP configuration")
 	}
-	if containsSMTPUnsafeChars(config.Host) || containsSMTPUnsafeChars(config.Username) {
+	if ContainsSMTPUnsafeChars(config.Host) || ContainsSMTPUnsafeChars(config.Username) {
 		return smtpMessage{}, ErrSubsiteSMTPHeaderInjection
 	}
-	if containsSMTPUnsafeChars(config.From) {
+	if ContainsSMTPUnsafeChars(config.From) {
 		return smtpMessage{}, fmt.Errorf("invalid SMTP from address: contains a line break")
 	}
-	if containsSMTPUnsafeChars(to) {
+	if ContainsSMTPUnsafeChars(to) {
 		return smtpMessage{}, fmt.Errorf("invalid SMTP recipient address: contains a line break")
 	}
 
-	fromAddress, err := parseSMTPAddress(config.From, "from")
+	fromAddress, err := ParseSMTPAddress(config.From, "from")
 	if err != nil {
 		return smtpMessage{}, err
 	}
-	recipientAddress, err := parseSMTPAddress(to, "recipient")
+	recipientAddress, err := ParseSMTPAddress(to, "recipient")
 	if err != nil {
 		return smtpMessage{}, err
 	}
@@ -61,7 +62,7 @@ func buildSMTPMessage(config *SMTPConfig, to, subject, body string) (smtpMessage
 		return smtpMessage{}, fmt.Errorf("generate message ID: %w", err)
 	}
 
-	fromName := sanitizeEmailHeader(config.FromName)
+	fromName := SanitizeEmailHeader(config.FromName)
 	if strings.TrimSpace(fromName) == "" {
 		fromName = fromAddress.Name
 	}
@@ -73,7 +74,7 @@ func buildSMTPMessage(config *SMTPConfig, to, subject, body string) (smtpMessage
 		Name:    recipientAddress.Name,
 		Address: recipientAddress.Address,
 	}).String()
-	subjectHeader := mime.QEncoding.Encode("UTF-8", sanitizeEmailHeader(subject))
+	subjectHeader := mime.QEncoding.Encode("UTF-8", SanitizeEmailHeader(subject))
 
 	var message bytes.Buffer
 	fmt.Fprintf(&message, "From: %s\r\n", fromHeader)
@@ -136,7 +137,8 @@ func generateMIMEBoundary() (string, error) {
 	return "sub2api-" + hex.EncodeToString(b), nil
 }
 
-func parseSMTPAddress(value, field string) (*mail.Address, error) {
+// ParseSMTPAddress parses and validates an SMTP header/envelope address.
+func ParseSMTPAddress(value, field string) (*mail.Address, error) {
 	if strings.ContainsAny(value, "\r\n") {
 		return nil, fmt.Errorf("invalid SMTP %s address: contains a line break", field)
 	}
@@ -158,7 +160,7 @@ func generateEmailMessageID(fromAddress, smtpHost string) (string, error) {
 		return "", err
 	}
 
-	domain := strings.TrimSpace(sanitizeEmailHeader(smtpHost))
+	domain := strings.TrimSpace(SanitizeEmailHeader(smtpHost))
 	if at := strings.LastIndexByte(fromAddress, '@'); at >= 0 && at < len(fromAddress)-1 {
 		domain = fromAddress[at+1:]
 	}
