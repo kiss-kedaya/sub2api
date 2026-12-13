@@ -309,14 +309,10 @@
 
 .console-signal .signal-channel-v3 section[data-layout='cluster'] > .grid,
 .console-signal .signal-channel-v3 section[data-layout='compact'] > .grid {
-  gap: 16px;
+  gap: 20px;
   border: 0;
   border-radius: 0;
   background: transparent;
-}
-
-.console-signal .signal-channel-v3 section[data-layout='compact'] > .grid {
-  border-radius: 6px;
 }
 
 .console-signal .signal-channel-v3 section[data-layout='compact'] > .grid > div {
@@ -334,63 +330,47 @@
 }
 
 .console-signal .channel-signal-card {
-  min-height: 272px !important;
-  padding: 18px !important;
-  border: 1px solid var(--channel-line) !important;
-  border-radius: 8px !important;
-  background: linear-gradient(165deg, var(--signal-raised), var(--channel-surface) 60%) !important;
-  box-shadow: inset 0 1px 0 var(--signal-highlight), var(--signal-shadow) !important;
+  min-height: 0 !important;
+  padding: 20px !important;
+  border: 1px solid rgb(255 255 255 / 0.08) !important;
+  border-radius: 20px !important;
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.028) 0%, rgb(255 255 255 / 0) 44%), #111315 !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.045), 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 26px -16px rgb(0 0 0 / 0.72) !important;
   backdrop-filter: none !important;
 }
 
-/* Light theme: flat white cards and panels with a hairline shadow (dark keeps its surface). */
+@media (hover: hover) and (pointer: fine) {
+  .console-signal .channel-signal-card:hover {
+    border-color: rgb(255 255 255 / 0.16) !important;
+  }
+}
+
+/* Light theme: crisp white card surface with subtle hairline border and soft elevation. */
 html:not(.dark) .console-signal :is(.signal-monitor-surface, .signal-channel-ledger) { box-shadow: var(--app-shadow-card) !important; }
 
 html:not(.dark) .console-signal .channel-signal-card {
-  background: var(--ui-bg) !important;
+  border: 1px solid rgb(15 23 42 / 0.08) !important;
+  background: #ffffff !important;
   box-shadow: var(--app-shadow-card) !important;
 }
 
-.console-signal .channel-signal-card__header {
-  min-height: 42px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--signal-divider);
+@media (hover: hover) and (pointer: fine) {
+  html:not(.dark) .console-signal .channel-signal-card:hover {
+    border-color: rgb(15 23 42 / 0.16) !important;
+  }
 }
 
-.console-signal .channel-signal-card__provider {
-  border-radius: 5px !important;
+.console-signal .channel-signal-card__header {
+  min-height: 40px;
 }
 
 .console-signal .channel-signal-card__name {
-  color: var(--channel-text) !important;
-  font-weight: 650;
-}
-
-.console-signal .channel-signal-card__meta > span,
-.console-signal .channel-signal-card__sample {
-  border-radius: 3px !important;
-}
-
-.console-signal .channel-signal-card__sample {
-  border: 1px solid var(--channel-line);
-  background: var(--channel-bg) !important;
-}
-
-.console-signal .channel-signal-card__metrics {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1px;
-  overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  color: var(--ui-text-highlighted) !important;
+  font-weight: 600;
 }
 
 .console-signal .channel-signal-card__metric {
   min-width: 0;
-  padding: 8px 6px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
 }
 
 .console-signal .channel-signal-card__metric > div:last-child {
@@ -398,34 +378,15 @@ html:not(.dark) .console-signal .channel-signal-card {
   overflow-wrap: anywhere;
 }
 
-.console-signal .channel-signal-card__timeline {
-  border-color: var(--channel-line) !important;
-}
-
 .console-signal .channel-signal-timeline__legend,
 .console-signal .channel-signal-timeline__axis {
-  color: var(--channel-muted) !important;
-  letter-spacing: 0;
-}
-
-.console-signal .channel-signal-timeline .v3-timeline-bars {
-  gap: 3px;
-}
-
-.console-signal .channel-signal-timeline .v3-soft-glass-bar {
-  border-radius: 1px;
+  color: var(--ui-text-dimmed) !important;
 }
 
 .console-signal .signal-channel-loading-grid {
-  gap: 1px !important;
-  overflow: hidden;
-  border: 1px solid var(--channel-line);
-  border-radius: 6px;
-  background: var(--channel-line);
-}
-
-.console-signal .signal-channel-loading-grid > div {
-  border-radius: 0;
+  gap: 20px;
+  border: 0;
+  background: transparent;
 }
 
 .console-signal .signal-available-page .table-page-layout {
@@ -524,10 +485,14 @@ html:not(.dark) .console-signal .channel-signal-card {
     flex: 1 1 0;
   }
 
-  .console-signal .signal-channel-card-grid button.group,
-  .console-signal .channel-signal-card {
+  .console-signal .signal-channel-card-grid button.group {
     min-height: 0 !important;
     padding: 14px !important;
+  }
+
+  .console-signal .channel-signal-card {
+    min-height: 0 !important;
+    padding: 16px !important;
   }
 
   .console-signal .signal-channel-toolbar {
@@ -546,14 +511,6 @@ html:not(.dark) .console-signal .channel-signal-card {
 
   .console-signal .signal-monitor-surface {
     padding: 14px !important;
-  }
-
-  .console-signal .channel-signal-card__metric {
-    padding: 8px 6px;
-  }
-
-  .console-signal .channel-signal-card__metric > div:last-child {
-    font-size: 15px;
   }
 
   .console-signal .channel-range-switch button {

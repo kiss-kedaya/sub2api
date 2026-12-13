@@ -1,8 +1,14 @@
 <template>
-  <div class="channel-signal-timeline mt-4 border-t border-default pt-3">
-    <div class="channel-signal-timeline__legend mb-2 flex justify-between text-[10px] font-semibold uppercase tracking-widest text-dimmed">
-      <span>{{ t('monitorCommon.history60pts', { n: length }) }}</span>
-      <span v-if="typeof countdownSeconds === 'number'" class="tabular-nums">{{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}</span>
+  <div class="channel-signal-timeline mt-4">
+    <div class="channel-signal-timeline__legend mb-2 flex min-h-[22px] items-center justify-between gap-2 text-[11px] font-medium text-dimmed">
+      <div class="flex min-w-0 flex-wrap items-center gap-2">
+        <span class="whitespace-nowrap">{{ t('monitorCommon.history60pts', { n: length }) }}</span>
+        <slot name="legend-extra" />
+      </div>
+      <span v-if="typeof countdownSeconds === 'number'" class="shrink-0 whitespace-nowrap tabular-nums">
+        {{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}
+      </span>
+      <slot v-else name="legend-right" />
     </div>
 
     <div ref="barsRef" class="v3-timeline-bars" @mouseleave="handleBarsMouseLeave">
@@ -56,7 +62,7 @@
       </div>
     </div>
 
-    <div class="channel-signal-timeline__axis mt-1 flex justify-between text-[9px] uppercase tracking-widest text-dimmed">
+    <div class="channel-signal-timeline__axis mt-1.5 flex justify-between text-[10px] font-medium uppercase tracking-wider text-dimmed">
       <span>{{ t('monitorCommon.past') }}</span>
       <span>{{ t('monitorCommon.now') }}</span>
     </div>
@@ -287,10 +293,16 @@ const tooltipStyle = computed(() => ({
 .v3-timeline-bars {
 	display: flex;
 	position: relative;
-	height: 20px;
+	height: 18px;
 	width: 100%;
-	gap: 4px;
+	gap: 5px;
 	isolation: isolate;
+}
+
+@media (max-width: 639px) {
+	.v3-timeline-bars {
+		gap: 3px;
+	}
 }
 
 .v3-bar-slot {
