@@ -3071,6 +3071,10 @@ func bodyHasSSEFraming(body []byte) bool {
 }
 
 func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Context, account *Account, body []byte, originalModel, mappedModel string) (*openaiNonStreamingResult, error) {
+	return s.handleOpenAISSEToJSONCommon(resp, c, account, body, originalModel, mappedModel, false)
+}
+
+func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommon(resp *http.Response, c *gin.Context, account *Account, body []byte, originalModel, mappedModel string, passthrough bool) (*openaiNonStreamingResult, error) {
 	bodyText := string(body)
 	terminalType, terminalPayload, nonBillableUpstreamError := inspectOpenAIBufferedSSE(c.Request.Context(), bodyText)
 	usage := s.parseSSEUsageFromBody(bodyText)
@@ -3085,7 +3089,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
 			return nil, compactErr
 		}
-		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, false, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
+		if failoverErr := s.nonStreamingTerminalFailureFailover(c, resp, account, passthrough, terminalType, terminalPayload, msg, mappedModel); failoverErr != nil {
 			return nil, failoverErr
 		}
 		defer GuardUpstreamFinancialError(c, 0, terminalPayload)()
@@ -3098,6 +3102,11 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		return result, s.writeOpenAINonStreamingProtocolError(resp, c, account, terminalPayload, msg)
 	}
 	finalResponse, ok := extractCodexFinalResponse(bodyText)
+
+	shouldRemapModel := originalModel != mappedModel
+	if passthrough {
+		shouldRemapModel = originalModel != "" && mappedModel != "" && originalModel != mappedModel
+	}
 
 	if ok {
 		if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(InjectResponsesCacheCreation(finalResponse, resp.Header)); parsed {
@@ -3116,28 +3125,43 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		}
 		finalResponse = supplementCompactionItemFromSSE(c, finalResponse, bodyText)
 		body = finalResponse
-		if originalModel != mappedModel {
+		if shouldRemapModel {
 			body = s.replaceModelInResponseBody(body, mappedModel, originalModel)
 		}
 		// Correct tool calls in final response
 		body = s.correctToolCallsInResponseBody(body)
-		restoredBody, restoreErr := restoreGrokResponsesClientToolPayload(c, body)
-		if restoreErr != nil {
-			return nil, fmt.Errorf("restore Grok Responses client tool response: %w", restoreErr)
-		}
-		restoredBody, restoreErr = restoreOpenAIResponsesClientToolPayload(c, restoredBody)
-		if restoreErr != nil {
-			return nil, fmt.Errorf("restore OpenAI Responses client tool response: %w", restoreErr)
-		}
-		restoredBody, restoreErr = restoreOpenAIResponsesNamespacePayload(c, restoredBody)
-		if restoreErr != nil {
-			return nil, fmt.Errorf("restore OpenAI namespace response: %w", restoreErr)
+		restoredBody := body
+		if passthrough {
+			var restoreErr error
+			restoredBody, restoreErr = restoreOpenAIResponsesNamespacePayload(c, restoredBody)
+			if restoreErr != nil {
+				return nil, fmt.Errorf("restore OpenAI passthrough namespace response: %w", restoreErr)
+			}
+		} else {
+			var restoreErr error
+			restoredBody, restoreErr = restoreGrokResponsesClientToolPayload(c, restoredBody)
+			if restoreErr != nil {
+				return nil, fmt.Errorf("restore Grok Responses client tool response: %w", restoreErr)
+			}
+			restoredBody, restoreErr = restoreOpenAIResponsesClientToolPayload(c, restoredBody)
+			if restoreErr != nil {
+				return nil, fmt.Errorf("restore OpenAI Responses client tool response: %w", restoreErr)
+			}
+			restoredBody, restoreErr = restoreOpenAIResponsesNamespacePayload(c, restoredBody)
+			if restoreErr != nil {
+				return nil, fmt.Errorf("restore OpenAI namespace response: %w", restoreErr)
+			}
 		}
 		restoredBody = restoreCodexToolNamesFromContext(c, restoredBody)
 		body = InjectResponsesCacheCreation(restoredBody, resp.Header)
 	} else {
-		if originalModel != mappedModel {
+		if shouldRemapModel {
 			bodyText = s.replaceModelInSSEBody(bodyText, mappedModel, originalModel)
+		}
+		if passthrough {
+			if sanitized, changed := sanitizeChatCompletionUsageSSEBodyIfChatObject(bodyText); changed {
+				bodyText = sanitized
+			}
 		}
 		body = []byte(bodyText)
 	}
@@ -3157,14 +3181,34 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		}
 	}
 
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	if passthrough {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	} else {
+		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	}
 	if account != nil && account.Platform == PlatformKimi && ok {
 		if five, one, parsed := parseCacheCreationBucketsFromJSONBytes(body); parsed {
 			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)
 		}
 	}
 	logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, usage, terminalType, false)
-	s.relayOpenAICodexTurnState(c, account, resp.Header)
+	if passthrough {
+		if account != nil && account.Platform == PlatformDeepseek && s.deepSeekResponseCompatEnabled() {
+			body = rewriteDeepSeekResponseBody(c, body)
+			// 模型的 web_search tool_call 由网关执行一次，把结果直接交给客户端。
+			// 不回填上游，所以这一轮不会再有第二次上游请求。
+			if group, enabled := deepSeekSearchGroupEnabled(c, account); enabled {
+				if executed, ok := s.applyDeepSeekSearchResults(c, account, group, body); ok {
+					body = executed
+				}
+			}
+		}
+		if normalized, changed := normalizeFractionalCreatedAtForClient(body); changed {
+			body = normalized
+		}
+	} else {
+		s.relayOpenAICodexTurnState(c, account, resp.Header)
+	}
 
 	contentType := "application/json; charset=utf-8"
 	if !ok {
@@ -3174,7 +3218,9 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		}
 	}
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
-		c.Writer.Header().Set("Content-Type", contentType)
+		if !passthrough {
+			c.Writer.Header().Set("Content-Type", contentType)
+		}
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	}
 

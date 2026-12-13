@@ -569,130 +569,21 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, bufferedOutputTokens, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminal(resp, c, "openai chat_completions buffered", requestID)
-	if err != nil {
-		if isBalanceHoldTopUpError(err) {
-			s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI chat_completions buffered", err)
-			status, errType, message := balanceHoldAbortClientError(err)
-			if c != nil && c.Writer != nil && !c.Writer.Written() {
-				writeChatCompletionsError(c, status, errType, message)
-			}
-			base := &OpenAIForwardResult{
-				RequestID:                     requestID,
-				UpstreamHeaders:               resp.Header,
-				Usage:                         usage,
-				Model:                         originalModel,
-				BillingModel:                  billingModel,
-				UpstreamModel:                 upstreamModel,
-				UpstreamResponseModel:         observedUpstreamResponseModel(c),
-				UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
-				UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
-				Stream:                        false,
-				Duration:                      time.Since(startTime),
-			}
-			applyCompatIncompleteUsage(c, &base.Usage, compatIncompleteUsage{
-				Path: "chat_completions_buffered", Account: account, Model: originalModel, RequestID: requestID,
-				Cause: err, OutputEstimate: bufferedOutputTokens,
-				ReplaceOutputUpTo: base.Usage.OutputTokens,
-			})
-			base.IncompleteStream = true
-			return base, err
-		}
-		if errors.Is(err, errOpenAIUpstreamWaitLimit) {
-			writeOpenAIStreamSilenceError(c, false)
-			return openAIStreamSilenceResult(resp, usage, originalModel, billingModel, upstreamModel, false, startTime), openAIStreamSilenceError(err)
-		}
-		var gone *compatClientGoneError
-		if errors.As(err, &gone) {
-			// The client left and the upstream is closed. Bill what was produced and
-			// sent; nothing is written to a client that is no longer there.
-			base := &OpenAIForwardResult{
-				RequestID:                     requestID,
-				UpstreamHeaders:               resp.Header,
-				Model:                         originalModel,
-				BillingModel:                  billingModel,
-				UpstreamModel:                 upstreamModel,
-				UpstreamResponseModel:         observedUpstreamResponseModel(c),
-				UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
-				UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
-				Stream:                        false,
-				Duration:                      time.Since(startTime),
-			}
-			if result := compatBufferedGoneResultWithOutput(c, account, "chat_completions_buffered", base, usage, bufferedOutputTokens, gone.cause); result != nil {
-				return result, nil
-			}
-			err = gone.asReadError()
-		}
-		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, upstreamModel, err)
-	}
-
-	if finalResponse == nil {
-		writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
-		return nil, fmt.Errorf("upstream stream ended without terminal event")
-	}
-	observer := upstreamResponseModelObserverFromContext(c)
-	if observer == nil {
-		observer = beginUpstreamResponseModelObservation(c)
-	}
-	observer.Observe(finalResponse.Model, true)
-	observer.ObserveServiceTier(finalResponse.ServiceTier, true)
-	if strings.TrimSpace(finalResponse.Status) == "failed" {
-		if refusalErr := s.writeGrokModerationRefusalProtocolError(resp, c, account, openAICompatBufferedTerminalPayload(c, finalResponse)); refusalErr != nil {
-			return nil, refusalErr
-		}
-		payload := terminalRawPayload
-		if len(payload) == 0 {
-			payload, _ = json.Marshal(gin.H{"type": "response.failed", "response": finalResponse})
-		}
-		// cyber_policy 致命不可重试：不 failover，以 Chat Completions 错误格式回写（F4），
-		// 标记供 handler 事后写风控/邮件/tokens=0 用量行。
-		if hit, code, msg := detectOpenAICyberPolicy(payload); hit {
-			MarkOpsCyberPolicy(c, CyberPolicyMark{
-				Code:           code,
-				Message:        msg,
-				Body:           truncateString(string(payload), 4096),
-				UpstreamStatus: http.StatusOK,
-				UpstreamInTok:  usage.InputTokens,
-				UpstreamOutTok: usage.OutputTokens,
-			})
-			clientMsg := msg
-			if clientMsg == "" {
-				clientMsg = "Request blocked by upstream cyber-security policy"
-			}
-			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
-			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
-		}
-		message := openAICompatFailedResponseMessage(finalResponse)
-		shouldFailover := openAIStreamFailedEventShouldFailover(payload, message)
-		if strings.TrimSpace(terminalEventType) == "error" {
-			shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
-		}
-		if shouldFailover {
-			return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header)
-		}
-		message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payload, message)
-		// response.failed 到达在 HTTP 200 SSE 流上，无真实 HTTP 错误码；统一走语义
-		// 状态推断 + body 归一化（与 /v1/responses 路径一致），使按错误码配置的规则可命中。
-		if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(
-			c, account.Platform, payload, message,
-		); matched {
-			if errMsg == "" {
-				errMsg = message
-			}
-			MarkResponseCommitted(c)
-			writeChatCompletionsError(c, status, errType, errMsg)
-			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
-		}
-		if isOpenAIStreamDeterministicClientError(payload, message) {
-			clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
-			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
-			setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
-			MarkResponseCommitted(c)
-			writeChatCompletionsError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
-			return nil, fmt.Errorf("upstream response failed: %s", clientMsg)
-		}
-		writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", message)
-		return nil, fmt.Errorf("upstream response failed: %s", message)
+	finalResponse, usage, acc, earlyRes, earlyErr, stopped := s.readValidatedOpenAICompatBufferedResponse(
+		resp, c, account, originalModel, billingModel, upstreamModel, startTime,
+		openAICompatBufferedReadSpec{
+			logLabel:              "openai chat_completions buffered",
+			holdOriginLabel:       "OpenAI chat_completions buffered",
+			incompletePath:        "chat_completions_buffered",
+			failedFallbackErrType: "upstream_error",
+			writeError:            writeChatCompletionsError,
+			onReadError: func(err error) error {
+				return s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, upstreamModel, err)
+			},
+		},
+	)
+	if stopped {
+		return earlyRes, earlyErr
 	}
 	if strings.TrimSpace(finalResponse.Status) == "completed" {
 		logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, &usage, "response.completed", false)
@@ -737,8 +628,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	}
 	// 非流式响应必须为标准 JSON。上游被强制流式，其响应头 Content-Type 为
 	// text/event-stream，会经 WriteFilteredHeaders 透传进来；而 c.JSON 走 Gin 的
-	// writeContentType 仅在头不存在时才设置，无法覆盖。这里显式 Set 强制改回 JSON，
-	// 否则下游"看头判流式"的中间层（如 new-api）会把本应聚合的 JSON 当成 SSE 处理。
+	// writeContentType 仅在头不存在时才设置，无法覆盖。这里显式 Set 强制改回 JSON。
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	c.JSON(http.StatusOK, chatResp)
 
@@ -756,16 +646,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		Duration:                      time.Since(startTime),
 		NonBillableUpstreamError:      resp.StatusCode >= http.StatusBadRequest,
 		PolicyRefusalBilled:           policyRefusal || usage.Refusal,
-	}
-	// Chat bridge: bill native search tools found in the terminal Responses body.
-	// 按次计费与平台无关（issue #491）：OpenAI / DeepSeek / Anthropic 兼容通道
-	// 在上游同样会执行 web_search 一类的内置工具。
-	if openAINativeSearchBillingApplies(account) && finalResponse != nil {
-		if body, err := json.Marshal(finalResponse); err == nil {
-			if n := countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c)); n > 0 {
-				result.SearchCount = n
-			}
-		}
+		SearchCount:                   countOpenAIBufferedNativeSearchCalls(c, account, finalResponse),
 	}
 	return result, nil
 }
