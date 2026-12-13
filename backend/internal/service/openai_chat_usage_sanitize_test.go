@@ -231,6 +231,50 @@ func TestSanitizeChatCompletionUsageJSON_ConservationAndEdgeCases(t *testing.T) 
 			input:         `{"id":"chatcmpl_bad","choices":[],"usage":{"prompt_tokens":10,"usage_semantic":"openai"`,
 			wantUnchanged: true,
 		},
+		{
+			name:          "xAI independent reasoning_tokens with total_tokens does not corrupt text_tokens",
+			input:         `{"id":"chatcmpl_xai","object":"chat.completion","choices":[],"usage":{"prompt_tokens":32,"completion_tokens":9,"total_tokens":135,"completion_tokens_details":{"text_tokens":9,"reasoning_tokens":94}}}`,
+			wantUnchanged: true,
+		},
+		{
+			name:  "xAI independent reasoning_tokens with zero text_tokens normalizes to visible completion_tokens",
+			input: `{"id":"chatcmpl_xai0","object":"chat.completion","choices":[],"usage":{"prompt_tokens":32,"completion_tokens":9,"total_tokens":135,"completion_tokens_details":{"text_tokens":0,"reasoning_tokens":94}}}`,
+			check: func(t *testing.T, got []byte) {
+				require.Equal(t, int64(9), gjson.GetBytes(got, "usage.completion_tokens_details.text_tokens").Int())
+			},
+		},
+		{
+			name:          "xAI independent reasoning_tokens without total_tokens does not corrupt text_tokens",
+			input:         `{"id":"chatcmpl_xai_nototal","object":"chat.completion","choices":[],"usage":{"prompt_tokens":32,"completion_tokens":9,"completion_tokens_details":{"text_tokens":9,"reasoning_tokens":94}}}`,
+			wantUnchanged: true,
+		},
+		{
+			name:          "null prompt_tokens and completion_tokens do not drop valid input_tokens and output_tokens",
+			input:         `{"id":"chatcmpl_null_pt","object":"chat.completion","choices":[],"usage":{"prompt_tokens":null,"completion_tokens":null,"input_tokens":612,"output_tokens":20}}`,
+			wantUnchanged: true,
+		},
+		{
+			name:          "multimodal prompt_tokens_details with video_tokens stays unchanged when conserved",
+			input:         `{"id":"chatcmpl_vid","object":"chat.completion","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":200,"audio_tokens":0,"image_tokens":0,"video_tokens":800}}}`,
+			wantUnchanged: true,
+		},
+		{
+			name:  "multimodal prompt_tokens_details with video_tokens and zero text_tokens subtracts video_tokens",
+			input: `{"id":"chatcmpl_vid0","object":"chat.completion","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":0,"text_tokens":0,"audio_tokens":0,"image_tokens":0,"video_tokens":800}}}`,
+			check: func(t *testing.T, got []byte) {
+				require.Equal(t, int64(200), gjson.GetBytes(got, "usage.prompt_tokens_details.text_tokens").Int())
+			},
+		},
+		{
+			name:  "additional claude_cache_creation_* variants and anthropic_usage are stripped",
+			input: `{"id":"chatcmpl_cc_extra","object":"chat.completion","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"claude_cache_creation_input_tokens":0,"claude_cache_creation_30m_tokens":0,"anthropic_usage":{"input_tokens":100}}}`,
+			check: func(t *testing.T, got []byte) {
+				require.False(t, gjson.GetBytes(got, "usage.claude_cache_creation_input_tokens").Exists())
+				require.False(t, gjson.GetBytes(got, "usage.claude_cache_creation_30m_tokens").Exists())
+				require.False(t, gjson.GetBytes(got, "usage.anthropic_usage").Exists())
+				require.Equal(t, int64(100), gjson.GetBytes(got, "usage.prompt_tokens").Int())
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -521,6 +565,108 @@ func TestOpenAIGatewayPassthrough_SanitizesOnlyChatCompletionObjects(t *testing.
 		require.False(t, wireUsage.Get("billing_usage").Exists())
 		require.False(t, wireUsage.Get("output_tokens").Exists())
 	})
+
+	mixedConflictingUsage := `{` +
+		`"prompt_tokens":1000,` +
+		`"completion_tokens":50,` +
+		`"total_tokens":1050,` +
+		`"usage_semantic":"openai",` +
+		`"billing_usage":{"source":"claude_messages"},` +
+		`"prompt_tokens_details":{"cached_tokens":800,"cache_write_tokens":100,"cache_write_tokens_details":{"ttl_30m_tokens":40,"ttl_12h_tokens":60},"image_tokens":120,"text_tokens":0},` +
+		`"completion_tokens_details":{"text_tokens":0,"image_tokens":15,"reasoning_tokens":10},` +
+		`"input_tokens":200,` +
+		`"output_tokens":1,` +
+		`"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0},"image_tokens":0},` +
+		`"output_tokens_details":{"image_tokens":0}` +
+		`}`
+
+	t.Run("non_streaming chat.completion billing prefers chat fields over leaked input/output tokens", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		body := `{"id":"chatcmpl_pt_mix","object":"chat.completion","model":"MiniMax-M3","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":` + mixedConflictingUsage + `}`
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+		res, err := svc.handleNonStreamingResponsePassthrough(context.Background(), resp, c, rawChatCompletionsTestAccount(), "MiniMax-M3", "MiniMax-M3")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 1000, res.usage.InputTokens)
+		require.Equal(t, 50, res.usage.OutputTokens)
+		require.Equal(t, 800, res.usage.CacheReadInputTokens)
+		require.Equal(t, 100, res.usage.CacheCreationInputTokens)
+		require.Equal(t, 40, res.usage.CacheCreation30mInputTokens)
+		require.Equal(t, 60, res.usage.CacheCreation12hInputTokens)
+		require.Equal(t, 120, res.usage.ImageInputTokens)
+		require.Equal(t, 15, res.usage.ImageOutputTokens)
+	})
+
+	t.Run("streaming chat.completion.chunk billing prefers chat fields over leaked input/output tokens", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		sse := strings.Join([]string{
+			`data: {"id":"chatcmpl_pt_smix","object":"chat.completion.chunk","model":"MiniMax-M3","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}]}`,
+			"",
+			`data: {"id":"chatcmpl_pt_smix","object":"chat.completion.chunk","model":"MiniMax-M3","choices":[],"usage":` + mixedConflictingUsage + `}`,
+			"",
+			"data: [DONE]",
+			"",
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+		res, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, rawChatCompletionsTestAccount(), time.Now(), "MiniMax-M3", "MiniMax-M3")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 1000, res.usage.InputTokens)
+		require.Equal(t, 50, res.usage.OutputTokens)
+		require.Equal(t, 800, res.usage.CacheReadInputTokens)
+		require.Equal(t, 100, res.usage.CacheCreationInputTokens)
+		require.Equal(t, 40, res.usage.CacheCreation30mInputTokens)
+		require.Equal(t, 60, res.usage.CacheCreation12hInputTokens)
+		require.Equal(t, 120, res.usage.ImageInputTokens)
+		require.Equal(t, 15, res.usage.ImageOutputTokens)
+	})
+
+	t.Run("non_streaming passthrough receiving SSE chat.completion.chunk sanitizes wire lines and preserves billing", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		sse := strings.Join([]string{
+			`data: {"id":"chatcmpl_pt_sse2json","object":"chat.completion.chunk","model":"MiniMax-M3","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"}}]}`,
+			"",
+			`data: {"id":"chatcmpl_pt_sse2json","object":"chat.completion.chunk","model":"MiniMax-M3","choices":[],"usage":` + mixedConflictingUsage + `}`,
+			"",
+			"data: [DONE]",
+			"",
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+		res, err := svc.handleNonStreamingResponsePassthrough(context.Background(), resp, c, rawChatCompletionsTestAccount(), "MiniMax-M3", "MiniMax-M3")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 1000, res.usage.InputTokens)
+		require.Equal(t, 50, res.usage.OutputTokens)
+		require.Equal(t, 800, res.usage.CacheReadInputTokens)
+		require.Equal(t, 100, res.usage.CacheCreationInputTokens)
+		wireUsage := extractTestWireUsage(t, rec.Body.String(), true)
+		require.False(t, wireUsage.Get("billing_usage").Exists())
+		require.False(t, wireUsage.Get("usage_semantic").Exists())
+		require.False(t, wireUsage.Get("input_tokens").Exists())
+		require.False(t, wireUsage.Get("output_tokens").Exists())
+		require.Equal(t, int64(80), wireUsage.Get("prompt_tokens_details.text_tokens").Int())
+	})
 }
 
 func TestSanitizeChatCompletionUsage_ZeroAllocCleanFastPath(t *testing.T) {
@@ -546,6 +692,48 @@ func TestSanitizeChatCompletionUsage_ZeroAllocCleanFastPath(t *testing.T) {
 			t.Fatal("clean json changed")
 		}
 	}))
+	cleanSSEBody := cleanDelta + "\n\n" + cleanUsageLine + "\n\ndata: [DONE]\n\n"
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		if got, changed := sanitizeChatCompletionUsageSSEBodyIfChatObject(cleanSSEBody); changed || got != cleanSSEBody {
+			t.Fatal("clean sse body changed")
+		}
+	}))
+}
+
+func TestExtractOpenAIUsageFromJSONBytes_AutoPreferChatOnChatObject(t *testing.T) {
+	t.Parallel()
+
+	mixed := `"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":800,"cache_write_tokens":100},"input_tokens":200,"output_tokens":1,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":5}}`
+
+	t.Run("chat.completion auto-prefers chat fields", func(t *testing.T) {
+		t.Parallel()
+		u, ok := extractOpenAIUsageFromJSONBytes([]byte(`{"id":"chatcmpl_1","object":"chat.completion",` + mixed + `}`))
+		require.True(t, ok)
+		require.Equal(t, 1000, u.InputTokens)
+		require.Equal(t, 50, u.OutputTokens)
+		require.Equal(t, 800, u.CacheReadInputTokens)
+		require.Equal(t, 100, u.CacheCreationInputTokens)
+	})
+
+	t.Run("data-wrapped chat.completion auto-prefers chat fields", func(t *testing.T) {
+		t.Parallel()
+		u, ok := extractOpenAIUsageFromJSONBytes([]byte(`{"data":{"id":"chatcmpl_1","object":"chat.completion",` + mixed + `},"success":true}`))
+		require.True(t, ok)
+		require.Equal(t, 1000, u.InputTokens)
+		require.Equal(t, 50, u.OutputTokens)
+		require.Equal(t, 800, u.CacheReadInputTokens)
+		require.Equal(t, 100, u.CacheCreationInputTokens)
+	})
+
+	t.Run("response object keeps input_tokens preference", func(t *testing.T) {
+		t.Parallel()
+		u, ok := extractOpenAIUsageFromJSONBytes([]byte(`{"id":"resp_1","object":"response",` + mixed + `}`))
+		require.True(t, ok)
+		require.Equal(t, 200, u.InputTokens)
+		require.Equal(t, 1, u.OutputTokens)
+		require.Equal(t, 10, u.CacheReadInputTokens)
+		require.Equal(t, 5, u.CacheCreationInputTokens)
+	})
 }
 
 func boolJSON(v bool) string {

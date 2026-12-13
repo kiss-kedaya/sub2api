@@ -2676,11 +2676,13 @@ func extractOpenAIUsageFromJSONBytesWithPreference(body []byte, preferChatFields
 	}
 	root := parseRawJSONView(body)
 	mayHaveImageUsage := bytes.Contains(body, []byte("tool_usage")) || bytes.Contains(body, []byte(`\u`))
+	mayBeChatObject := !preferChatFields && (bytes.Contains(body, chatUsageObjectChatCompletionSubBytes) || bytes.Contains(body, []byte(`\u`)))
+	rootPreferChat := preferChatFields || (mayBeChatObject && isChatCompletionObjectType(root.Get("object").String()))
 	// 部分 OpenAI 兼容上游（例如 Cline API）会将标准响应包在 data 字段中：
 	// {"data":{"choices": [...], "usage": {...}}, "success":true}。
 	// 按优先级先保留原有路径，再尝试兼容层 data 包装，
 	// 避免同步请求能正常返回但用量被静默记录为 0。
-	if usage, ok := openAIUsageFromGJSONWithPreference(root.Get("usage"), preferChatFields); ok {
+	if usage, ok := openAIUsageFromGJSONWithPreference(root.Get("usage"), rootPreferChat); ok {
 		if mayHaveImageUsage {
 			mergeHostedImageGenToolUsage(root.Get("tool_usage.image_gen"), &usage)
 		}
@@ -2695,7 +2697,8 @@ func extractOpenAIUsageFromJSONBytesWithPreference(body []byte, preferChatFields
 		}
 	}
 	if data := root.Get("data"); data.IsObject() {
-		if usage, ok := openAIUsageFromGJSONWithPreference(data.Get("usage"), preferChatFields); ok {
+		dataPreferChat := rootPreferChat || (mayBeChatObject && isChatCompletionObjectType(data.Get("object").String()))
+		if usage, ok := openAIUsageFromGJSONWithPreference(data.Get("usage"), dataPreferChat); ok {
 			if mayHaveImageUsage {
 				mergeHostedImageGenToolUsage(data.Get("tool_usage.image_gen"), &usage)
 			}
@@ -3020,22 +3023,34 @@ func openAIUsageFromGJSONWithPreference(value gjson.Result, preferChatFields boo
 		)))
 	}
 	cacheReadTokens := clampNonNegativeInt(openAICacheReadTokensFromUsageWithPreference(value, preferChatFields))
-	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsage(value)
+	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsageWithPreference(value, preferChatFields)
 	cacheCreationTokens = clampNonNegativeInt(cacheCreationTokens)
-	cache30m, cache12h, cacheTTLPresent := openAICacheCreationTTLTokensFromUsage(value, cacheCreationTokens)
+	cache30m, cache12h, cacheTTLPresent := openAICacheCreationTTLTokensFromUsageWithPreference(value, cacheCreationTokens, preferChatFields)
 	cache30m = clampNonNegativeInt(cache30m)
 	cache12h = clampNonNegativeInt(cache12h)
-	imageOutputTokens := clampNonNegativeInt(int(value.Get("output_tokens_details.image_tokens").Int()))
-	if imageOutputTokens == 0 {
-		imageOutputTokens = clampNonNegativeInt(int(value.Get("completion_tokens_details.image_tokens").Int()))
+	var imageOutputTokens, imageInputTokens int
+	if preferChatFields {
+		imageOutputTokens = clampNonNegativeInt(firstPositiveGJSONInt(
+			value.Get("completion_tokens_details.image_tokens"),
+			value.Get("output_tokens_details.image_tokens"),
+		))
+		imageInputTokens = clampNonNegativeInt(firstPositiveGJSONInt(
+			value.Get("prompt_tokens_details.image_tokens"),
+			value.Get("input_tokens_details.image_tokens"),
+		))
+	} else {
+		imageOutputTokens = clampNonNegativeInt(int(value.Get("output_tokens_details.image_tokens").Int()))
+		if imageOutputTokens == 0 {
+			imageOutputTokens = clampNonNegativeInt(int(value.Get("completion_tokens_details.image_tokens").Int()))
+		}
+		// 图片输入 token（如 gpt-image-2 的 /v1/images/edits 带图请求），
+		// 上游在 input_tokens_details.image_tokens 单独回传，用于图/文输入分价计费。
+		// 普通文本请求该字段为 0，走原路径行为不变。
+		imageInputTokens = clampNonNegativeInt(firstPositiveGJSONInt(
+			value.Get("input_tokens_details.image_tokens"),
+			value.Get("prompt_tokens_details.image_tokens"),
+		))
 	}
-	// 图片输入 token（如 gpt-image-2 的 /v1/images/edits 带图请求），
-	// 上游在 input_tokens_details.image_tokens 单独回传，用于图/文输入分价计费。
-	// 普通文本请求该字段为 0，走原路径行为不变。
-	imageInputTokens := clampNonNegativeInt(firstPositiveGJSONInt(
-		value.Get("input_tokens_details.image_tokens"),
-		value.Get("prompt_tokens_details.image_tokens"),
-	))
 	return OpenAIUsage{
 		InputTokens:                    inputTokens,
 		ImageInputTokens:               imageInputTokens,
@@ -3168,8 +3183,14 @@ func openAICacheCreationTokensFromUsage(value gjson.Result) int {
 // input_tokens_details.cache_write_tokens_details.ttl_30m_tokens / ttl_12h_tokens
 // （兼容 prompt_tokens_details）。只有上游明确上报、且两桶之和等于聚合值时才采用；
 // 缺失、部分或矛盾时返回 present=false，调用方保留聚合值走通用写入价。
-func openAICacheCreationTTLTokensFromUsage(value gjson.Result, aggregate int) (int, int, bool) {
-	for _, path := range []string{"input_tokens_details", "prompt_tokens_details"} {
+func openAICacheCreationTTLTokensFromUsageWithPreference(value gjson.Result, aggregate int, preferChatFields bool) (int, int, bool) {
+	var paths [2]string
+	if preferChatFields {
+		paths = [2]string{"prompt_tokens_details", "input_tokens_details"}
+	} else {
+		paths = [2]string{"input_tokens_details", "prompt_tokens_details"}
+	}
+	for _, path := range paths {
 		details := value.Get(path + ".cache_write_tokens_details")
 		if !details.Exists() {
 			continue

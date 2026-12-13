@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/tidwall/gjson"
 )
 
@@ -15,6 +16,7 @@ var (
 	chatUsageTriggerUsageSourceBytes      = []byte(`"usage_source"`)
 	chatUsageTriggerBillingUsageBytes     = []byte(`"billing_usage"`)
 	chatUsageTriggerClaudeUsageBytes      = []byte(`"claude_usage"`)
+	chatUsageTriggerAnthropicUsageBytes   = []byte(`"anthropic_usage"`)
 	chatUsageTriggerClaudeCachePrefix     = []byte(`"claude_cache_creation_`)
 	chatUsageTriggerInputTokensBytes      = []byte(`"input_tokens"`)
 	chatUsageTriggerOutputTokensBytes     = []byte(`"output_tokens"`)
@@ -24,6 +26,10 @@ var (
 	chatUsageUnicodeEscapeBytes           = []byte(`\u`)
 	chatUsageObjectChatCompletionSubBytes = []byte(`"chat.completion`)
 )
+
+func isChatCompletionObjectType(obj string) bool {
+	return obj == "chat.completion" || obj == "chat.completion.chunk"
+}
 
 // sanitizeChatCompletionUsageJSON sanitizes leaked internal/Anthropic fields and
 // inconsistent detail breakdowns inside top-level usage objects of a Chat
@@ -71,6 +77,63 @@ func sanitizeChatCompletionUsageSSELineIfChatObject(line string) (string, bool) 
 	return sanitizeChatCompletionUsageSSELineWithOptions(line, true)
 }
 
+// sanitizeChatCompletionUsageSSEBodyIfChatObject sanitizes all chat.completion*
+// SSE data lines inside a buffered SSE response body while preserving exact
+// line endings. Clean or non-chat SSE bodies are returned untouched with zero
+// allocations.
+func sanitizeChatCompletionUsageSSEBodyIfChatObject(body string) (string, bool) {
+	if !strings.Contains(body, `"chat.completion`) || !strings.Contains(body, `"usage"`) {
+		return body, false
+	}
+	var (
+		sb      strings.Builder
+		changed bool
+		pos     int
+	)
+	for pos < len(body) {
+		nl := strings.IndexByte(body[pos:], '\n')
+		var lineEnd, nextPos int
+		if nl < 0 {
+			lineEnd = len(body)
+			nextPos = len(body)
+		} else {
+			lineEnd = pos + nl
+			nextPos = lineEnd + 1
+		}
+		rawLine := body[pos:lineEnd]
+		hasCR := len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\r'
+		line := rawLine
+		if hasCR {
+			line = rawLine[:len(rawLine)-1]
+		}
+		outLine := line
+		if strings.Contains(line, `"chat.completion`) && strings.Contains(line, `"usage"`) {
+			if rewritten, did := sanitizeChatCompletionUsageSSELineIfChatObject(line); did {
+				if !changed {
+					sb.Grow(len(body))
+					_, _ = sb.WriteString(body[:pos])
+					changed = true
+				}
+				outLine = rewritten
+			}
+		}
+		if changed {
+			_, _ = sb.WriteString(outLine)
+			if hasCR {
+				_ = sb.WriteByte('\r')
+			}
+			if nl >= 0 {
+				_ = sb.WriteByte('\n')
+			}
+		}
+		pos = nextPos
+	}
+	if !changed {
+		return body, false
+	}
+	return sb.String(), true
+}
+
 func sanitizeChatCompletionUsageSSELineWithOptions(line string, requireChatObject bool) (string, bool) {
 	payload, ok := extractOpenAISSEDataLine(line)
 	if !ok {
@@ -111,6 +174,7 @@ func chatCompletionUsageBytesHaveTrigger(b []byte) bool {
 		bytes.Contains(b, chatUsageTriggerUsageSourceBytes) ||
 		bytes.Contains(b, chatUsageTriggerBillingUsageBytes) ||
 		bytes.Contains(b, chatUsageTriggerClaudeUsageBytes) ||
+		bytes.Contains(b, chatUsageTriggerAnthropicUsageBytes) ||
 		bytes.Contains(b, chatUsageTriggerClaudeCachePrefix) ||
 		bytes.Contains(b, chatUsageTriggerInputTokensBytes) ||
 		bytes.Contains(b, chatUsageTriggerOutputTokensBytes) ||
@@ -173,7 +237,7 @@ func sanitizeChatCompletionUsagePayload(body []byte, requireChatObject bool) ([]
 	if strings.HasPrefix(topType, "response.") || topObject == "response" {
 		return body, false
 	}
-	if requireChatObject && topObject != "chat.completion" && topObject != "chat.completion.chunk" {
+	if requireChatObject && !isChatCompletionObjectType(topObject) {
 		return body, false
 	}
 
@@ -223,13 +287,10 @@ func isChatUsageAlwaysStripKey(key string) bool {
 		"usage_source",
 		"billing_usage",
 		"claude_usage",
-		"claude_cache_creation_5_m_tokens",
-		"claude_cache_creation_1_h_tokens",
-		"claude_cache_creation_5m_tokens",
-		"claude_cache_creation_1h_tokens":
+		"anthropic_usage":
 		return true
 	default:
-		return false
+		return strings.HasPrefix(key, "claude_cache_creation_")
 	}
 }
 
@@ -245,12 +306,12 @@ func sanitizeChatCompletionUsageObject(usageRaw []byte) ([]byte, bool) {
 	var (
 		membersBuf           [16]chatUsageMember
 		members              = membersBuf[:0]
-		hasPromptTokens      bool
 		promptTokens         int64
 		promptTokensValid    bool
-		hasCompletionTokens  bool
 		completionTokens     int64
 		completionTokensOK   bool
+		totalTokens          int64
+		totalTokensValid     bool
 		hasPromptDetails     bool
 		hasCompletionDetails bool
 	)
@@ -265,11 +326,11 @@ func sanitizeChatCompletionUsageObject(usageRaw []byte) ([]byte, bool) {
 		val := usageRaw[valStart:valEnd]
 		switch key {
 		case "prompt_tokens":
-			hasPromptTokens = true
 			promptTokens, promptTokensValid = parseJSONNonNegInt(val)
 		case "completion_tokens":
-			hasCompletionTokens = true
 			completionTokens, completionTokensOK = parseJSONNonNegInt(val)
+		case "total_tokens":
+			totalTokens, totalTokensValid = parseJSONNonNegInt(val)
 		case "prompt_tokens_details":
 			hasPromptDetails = len(val) >= 2 && val[0] == '{'
 		case "completion_tokens_details":
@@ -302,16 +363,16 @@ func sanitizeChatCompletionUsageObject(usageRaw []byte) ([]byte, bool) {
 		case isChatUsageAlwaysStripKey(m.key):
 			drop[i] = true
 			changed = true
-		case m.key == "input_tokens" && (hasPromptTokens || isJSONNullBytes(val)):
+		case m.key == "input_tokens" && (promptTokensValid || isJSONNullBytes(val)):
 			drop[i] = true
 			changed = true
-		case m.key == "output_tokens" && (hasCompletionTokens || isJSONNullBytes(val)):
+		case m.key == "output_tokens" && (completionTokensOK || isJSONNullBytes(val)):
 			drop[i] = true
 			changed = true
-		case m.key == "input_tokens_details" && (hasPromptTokens || hasPromptDetails || isJSONNullBytes(val)):
+		case m.key == "input_tokens_details" && (promptTokensValid || hasPromptDetails || isJSONNullBytes(val)):
 			drop[i] = true
 			changed = true
-		case m.key == "output_tokens_details" && (hasCompletionTokens || hasCompletionDetails || isJSONNullBytes(val)):
+		case m.key == "output_tokens_details" && (completionTokensOK || hasCompletionDetails || isJSONNullBytes(val)):
 			drop[i] = true
 			changed = true
 		case m.key == "prompt_tokens_details" && promptTokensValid && len(val) >= 2 && val[0] == '{':
@@ -320,7 +381,7 @@ func sanitizeChatCompletionUsageObject(usageRaw []byte) ([]byte, bool) {
 				changed = true
 			}
 		case m.key == "completion_tokens_details" && completionTokensOK && len(val) >= 2 && val[0] == '{':
-			if next, did := normalizeCompletionTokensDetailsTextTokens(val, completionTokens); did {
+			if next, did := normalizeCompletionTokensDetailsTextTokens(val, promptTokens, promptTokensValid, completionTokens, totalTokens, totalTokensValid); did {
 				replaced[i] = next
 				changed = true
 			}
@@ -368,6 +429,7 @@ func normalizePromptTokensDetailsTextTokens(detailsRaw []byte, promptTokens int6
 		cached        int64
 		audio         int64
 		image         int64
+		video         int64
 		cacheWrite    int64
 		cacheCreation int64
 		textCount     int
@@ -408,6 +470,12 @@ func normalizePromptTokensDetailsTextTokens(detailsRaw []byte, promptTokens int6
 			} else {
 				image = 0
 			}
+		case "video_tokens":
+			if v, ok := parseJSONNonNegInt(val); ok {
+				video = v
+			} else {
+				video = 0
+			}
 		case "cache_write_tokens":
 			if v, ok := parseJSONNonNegInt(val); ok {
 				cacheWrite = v
@@ -432,22 +500,29 @@ func normalizePromptTokensDetailsTextTokens(detailsRaw []byte, promptTokens int6
 		cacheWriteEff = cacheCreation
 	}
 	if textCount == 1 && textValValid {
-		if nonNegSumEquals(promptTokens, textVal, cached, audio, image) {
+		if nonNegSumEquals(promptTokens, textVal, cached, audio, image, video) {
 			return detailsRaw, false
 		}
-		if cacheWriteEff > 0 && nonNegSumEquals(promptTokens, textVal, cached, audio, image, cacheWriteEff) {
+		if cacheWriteEff > 0 && nonNegSumEquals(promptTokens, textVal, cached, audio, image, video, cacheWriteEff) {
 			return detailsRaw, false
 		}
 	}
 
-	normalized := nonNegSubClamped(promptTokens, cached, audio, image)
+	normalized := nonNegSubClamped(promptTokens, cached, audio, image, video)
 	if textCount == 1 && textValValid && textVal == normalized {
 		return detailsRaw, false
 	}
 	return rewriteDetailsTextTokens(detailsRaw, members, lastTextIdx, normalized), true
 }
 
-func normalizeCompletionTokensDetailsTextTokens(detailsRaw []byte, completionTokens int64) ([]byte, bool) {
+func normalizeCompletionTokensDetailsTextTokens(
+	detailsRaw []byte,
+	promptTokens int64,
+	promptTokensValid bool,
+	completionTokens int64,
+	totalTokens int64,
+	totalTokensValid bool,
+) ([]byte, bool) {
 	if len(detailsRaw) < 2 || detailsRaw[0] != '{' || detailsRaw[len(detailsRaw)-1] != '}' {
 		return detailsRaw, false
 	}
@@ -527,17 +602,39 @@ func normalizeCompletionTokensDetailsTextTokens(detailsRaw []byte, completionTok
 		return detailsRaw, false
 	}
 
+	foldedReasoning := reasoning
+	if reasoning > 0 {
+		if promptTokensValid && totalTokensValid && totalTokens > 0 {
+			indep := xai.IncludeIndependentReasoningTokens(promptTokens, completionTokens, totalTokens, reasoning) - completionTokens
+			if indep > 0 {
+				if indep >= reasoning {
+					foldedReasoning = 0
+				} else {
+					foldedReasoning = reasoning - indep
+				}
+			}
+		} else if reasoning > completionTokens {
+			foldedReasoning = 0
+		}
+	}
+
 	if textCount == 1 && textValValid {
-		if nonNegSumEquals(completionTokens, textVal, reasoning, audio, image) {
+		if nonNegSumEquals(completionTokens, textVal, foldedReasoning, audio, image) {
 			return detailsRaw, false
 		}
 		if (acceptedPred > 0 || rejectedPred > 0 || safety > 0) &&
-			nonNegSumEquals(completionTokens, textVal, reasoning, audio, image, acceptedPred, rejectedPred, safety) {
+			nonNegSumEquals(completionTokens, textVal, foldedReasoning, audio, image, acceptedPred, rejectedPred, safety) {
+			return detailsRaw, false
+		}
+		// When total_tokens is absent, preserve positive text_tokens that already
+		// conserves completion_tokens excluding reasoning_tokens (xAI-style relay).
+		if !totalTokensValid && textVal > 0 && reasoning > 0 &&
+			nonNegSumEquals(completionTokens, textVal, audio, image) {
 			return detailsRaw, false
 		}
 	}
 
-	normalized := nonNegSubClamped(completionTokens, reasoning, audio, image, acceptedPred, rejectedPred, safety)
+	normalized := nonNegSubClamped(completionTokens, foldedReasoning, audio, image, acceptedPred, rejectedPred, safety)
 	if textCount == 1 && textValValid && textVal == normalized {
 		return detailsRaw, false
 	}

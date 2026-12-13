@@ -3717,6 +3717,9 @@ func (s *OpenAIGatewayService) handlePassthroughSSEToJSON(resp *http.Response, c
 		if originalModel != "" && mappedModel != "" && originalModel != mappedModel {
 			bodyText = s.replaceModelInSSEBody(bodyText, mappedModel, originalModel)
 		}
+		if sanitized, changed := sanitizeChatCompletionUsageSSEBodyIfChatObject(bodyText); changed {
+			bodyText = sanitized
+		}
 		body = []byte(bodyText)
 	}
 	applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
