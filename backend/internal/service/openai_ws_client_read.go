@@ -6,15 +6,10 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ipnotice"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	coderws "github.com/coder/websocket"
 )
-
-type openAIWSClientReadResult struct {
-	messageType coderws.MessageType
-	payload     []byte
-	err         error
-}
 
 // ReadOpenAIWSClientMessage keeps one reader alive while control events send
 // their close frame, then closes the transport and joins that reader.
@@ -54,72 +49,26 @@ func readOpenAIWSClientMessageWithTimeoutStart(
 	if controlCtx == nil {
 		controlCtx = context.Background()
 	}
-
-	readDone := make(chan openAIWSClientReadResult, 1)
-	go func() {
-		messageType, payload, err := conn.Read(context.Background())
-		if err == nil {
+	return streamengine.ReadWSClientMessage(controlCtx, conn, streamengine.WSClientReadOptions{
+		Timeout:       timeout,
+		TimeoutStatus: timeoutStatus,
+		TimeoutReason: timeoutReason,
+		TimeoutStart:  timeoutStart,
+		TimeoutActive: timeoutActive,
+		OnPayload: func(payload []byte) []byte {
 			capture := requestcapture.FromContext(controlCtx)
 			capture.SetProtocol("websocket")
 			capture.ClientFrame(payload)
-			payload = ipnotice.NormalizeReplay(payload, ipnotice.Responses)
-		}
-		readDone <- openAIWSClientReadResult{messageType: messageType, payload: payload, err: err}
-	}()
-
-	var timer *time.Timer
-	var timeoutCh <-chan time.Time
-	startTimeout := func() {
-		if timeout <= 0 || (timeoutActive != nil && !timeoutActive()) {
-			return
-		}
-		if timer == nil {
-			timer = time.NewTimer(timeout)
-		} else {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(timeout)
-		}
-		timeoutCh = timer.C
-	}
-	if timeoutActive == nil || timeoutActive() {
-		startTimeout()
-	}
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
-
-	closeAndJoin := func(status coderws.StatusCode, reason string, cause error) (coderws.MessageType, []byte, error) {
-		_ = conn.Close(status, reason)
-		_ = conn.CloseNow()
-		<-readDone
-		return 0, nil, NewOpenAIWSClientCloseError(status, reason, cause)
-	}
-
-	for {
-		select {
-		case result := <-readDone:
-			return result.messageType, result.payload, result.err
-		case <-timeoutStart:
-			startTimeout()
-		case <-timeoutCh:
-			return closeAndJoin(timeoutStatus, timeoutReason, context.DeadlineExceeded)
-		case <-controlCtx.Done():
-			cause := context.Cause(controlCtx)
+			return ipnotice.NormalizeReplay(payload, ipnotice.Responses)
+		},
+		MapCancelClose: func(cause error) (coderws.StatusCode, string) {
 			if errors.Is(cause, ErrOpenAIWSIngressLeaseLost) {
-				return closeAndJoin(
-					coderws.StatusTryAgainLater,
-					"websocket ingress capacity lease lost; please reconnect",
-					cause,
-				)
+				return coderws.StatusTryAgainLater, "websocket ingress capacity lease lost; please reconnect"
 			}
-			return closeAndJoin(coderws.StatusGoingAway, "websocket request canceled", cause)
-		}
-	}
+			return coderws.StatusGoingAway, "websocket request canceled"
+		},
+		WrapCloseError: func(status coderws.StatusCode, reason string, cause error) error {
+			return NewOpenAIWSClientCloseError(status, reason, cause)
+		},
+	})
 }

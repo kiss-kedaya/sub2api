@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -1456,44 +1457,20 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	resetTimeout()
 	defer stopTimeout()
 
-	type scanEvent struct {
-		line string
-		err  error
-	}
-	events := make(chan scanEvent, 16)
-	done := make(chan struct{})
-	go func() {
-		defer close(events)
-		// Must run before close(events): LIFO; a send on a closed channel would panic.
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				logOpenAISSEReaderPanic("compat_buffered", 0, "", recovered)
-				select {
-				case events <- scanEvent{err: errOpenAISSEPanic}:
-				case <-done:
-				}
-			}
-		}()
-		for scanner.Scan() {
-			select {
-			case events <- scanEvent{line: scanner.Text()}:
-			case <-done:
-				return
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			select {
-			case events <- scanEvent{err: err}:
-			case <-done:
-			}
-		}
-	}()
-	defer close(done)
+	pump := streamengine.StartLinePump(streamengine.LinePumpConfig{
+		Source:     scanner,
+		CopyLines:  true,
+		PanicError: errOpenAISSEPanic,
+		OnPanic: func(recovered any) {
+			logOpenAISSEReaderPanic("compat_buffered", 0, "", recovered)
+		},
+	})
+	defer pump.Stop()
 
 	var parser openAICompatSSEFrameParser
 	for {
 		select {
-		case ev, ok := <-events:
+		case ev, ok := <-pump.Events():
 			if !ok {
 				if frame, ok := parser.Finish(); ok {
 					payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
@@ -1532,14 +1509,14 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), "", nil, nil
 			}
 			resetTimeout()
-			if ev.err != nil {
-				if errors.Is(ev.err, errOpenAISSEPanic) {
+			if ev.Err != nil {
+				if errors.Is(ev.Err, errOpenAISSEPanic) {
 					return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), "", nil, errOpenAISSEPanic
 				}
 				if isGinClientStreamDisconnect(c, false, watch.Gone()) {
-					return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), "", nil, &compatClientGoneError{cause: ev.err}
+					return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), "", nil, &compatClientGoneError{cause: ev.Err}
 				}
-				readErr := normalizeNonClientCancelError(ev.err)
+				readErr := normalizeNonClientCancelError(ev.Err)
 				if !errors.Is(readErr, context.DeadlineExceeded) {
 					logger.L().Warn(logPrefix+": read error",
 						zap.Error(readErr),
@@ -1549,13 +1526,14 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), "", nil, &openAICompatBufferedReadError{cause: readErr}
 			}
 
-			if isOpenAICompatDoneSentinelLine(ev.line) {
+			line := string(ev.Line)
+			if isOpenAICompatDoneSentinelLine(line) {
 				if watch.Gone() {
 					return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), "", nil, &compatClientGoneError{}
 				}
 				return nil, usage, acc, max(outputMeter.Tokens(), estimateIncompleteStreamOutputTokens(acc)), "", nil, nil
 			}
-			frame, ok := parser.AddLine(ev.line)
+			frame, ok := parser.AddLine(line)
 			if !ok {
 				continue
 			}
@@ -1716,18 +1694,11 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	}
 
 	streamInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
-		streamInterval = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
+	if s.cfg != nil {
+		streamInterval = streamengine.ResolveDataIntervalTimeout(s.cfg.Gateway.StreamDataIntervalTimeout, false)
 	}
-	var intervalTicker *time.Ticker
-	if streamInterval > 0 {
-		intervalTicker = time.NewTicker(streamInterval)
-		defer intervalTicker.Stop()
-	}
-	var intervalCh <-chan time.Time
-	if intervalTicker != nil {
-		intervalCh = intervalTicker.C
-	}
+	watchdog := streamengine.NewIntervalTicker(streamInterval)
+	defer watchdog.Stop()
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -2145,62 +2116,28 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	}
 
 	// ── With keepalive: goroutine + channel + select ──
-	type scanEvent struct {
-		line string
-		err  error
-	}
-	events := make(chan scanEvent, 16)
-	done := make(chan struct{})
-	var lastReadAt int64
-	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-	sendEvent := func(ev scanEvent) bool {
-		select {
-		case events <- ev:
-			return true
-		case <-done:
-			return false
-		}
-	}
-	go func() {
-		defer close(events)
-		// Must run before close(events): LIFO; a send on a closed channel would panic.
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				var acctID int64
-				if account != nil {
-					acctID = account.ID
-				}
-				logOpenAISSEReaderPanic("messages_compat", acctID, originalModel, recovered)
-				_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+	pump := streamengine.StartLinePump(streamengine.LinePumpConfig{
+		Source:     scanner,
+		CopyLines:  true,
+		PanicError: errOpenAISSEPanic,
+		OnPanic: func(recovered any) {
+			var acctID int64
+			if account != nil {
+				acctID = account.ID
 			}
-		}()
-		for scanner.Scan() {
-			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
-				return
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			_ = sendEvent(scanEvent{err: err})
-		}
-	}()
-	defer close(done)
+			logOpenAISSEReaderPanic("messages_compat", acctID, originalModel, recovered)
+		},
+	})
+	defer pump.Stop()
 
-	var keepaliveTicker *time.Ticker
-	if keepaliveInterval > 0 {
-		keepaliveTicker = time.NewTicker(keepaliveInterval)
-		defer keepaliveTicker.Stop()
-	}
-	var keepaliveCh <-chan time.Time
-	if keepaliveTicker != nil {
-		keepaliveCh = keepaliveTicker.C
-	}
+	keepalive := streamengine.NewKeepaliveTicker(keepaliveInterval)
+	defer keepalive.Stop()
 	lastDataAt := time.Now()
 	var parser openAICompatSSEFrameParser
 
 	for {
 		select {
-		case ev, ok := <-events:
+		case ev, ok := <-pump.Events():
 			if !ok {
 				// Upstream closed
 				if frame, ok := parser.Finish(); ok {
@@ -2213,15 +2150,15 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				}
 				return missingTerminalErr()
 			}
-			if ev.err != nil {
-				if errors.Is(ev.err, errOpenAISSEPanic) {
+			if ev.Err != nil {
+				if errors.Is(ev.Err, errOpenAISSEPanic) {
 					return finishIncomplete(errOpenAISSEPanic)
 				}
-				handleScanErr(ev.err)
+				handleScanErr(ev.Err)
 				gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
-				errForEnd := ev.err
+				errForEnd := ev.Err
 				if !gone {
-					errForEnd = normalizeNonClientCancelError(ev.err)
+					errForEnd = normalizeNonClientCancelError(ev.Err)
 				}
 				return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
 					"OpenAI messages stream disconnected before completion",
@@ -2231,7 +2168,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				)
 			}
 			lastDataAt = time.Now()
-			line := ev.line
+			line := string(ev.Line)
 			if isOpenAICompatDoneSentinelLine(line) {
 				return missingTerminalErr()
 			}
@@ -2250,9 +2187,8 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		case <-graceCh:
 			return finishIncomplete(fmt.Errorf("stream usage incomplete after disconnect"))
 
-		case <-intervalCh:
-			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
-			if time.Since(lastRead) < streamInterval {
+		case <-watchdog.C():
+			if !watchdog.Expired(pump.SinceLastRead()) {
 				continue
 			}
 			if clientDisconnected || watch.Gone() {
@@ -2265,11 +2201,11 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			)
 			return finishIncomplete(fmt.Errorf("stream data interval timeout"))
 
-		case <-keepaliveCh:
+		case <-keepalive.C():
 			if clientDisconnected {
 				continue
 			}
-			if time.Since(lastDataAt) < keepaliveInterval {
+			if !keepalive.Ready(lastDataAt) {
 				continue
 			}
 			// Send Anthropic-format ping event

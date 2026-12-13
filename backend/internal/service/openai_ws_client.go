@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,13 +14,13 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	coderws "github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 )
 
-const openAIWSMessageReadLimitBytes int64 = 16 * 1024 * 1024
+const openAIWSMessageReadLimitBytes int64 = streamengine.DefaultWSReadLimitBytes
 const (
 	openAIWSProxyTransportMaxIdleConns        = 128
 	openAIWSProxyTransportMaxIdleConnsPerHost = 64
@@ -44,23 +43,8 @@ type openAIWSClientConn interface {
 	Close() error
 }
 
-// openAIWSRawFrameWriter is optional so existing test and provider-specific
-// connection implementations keep the JSON fallback. The native coder/websocket
-// connection implements it to avoid marshaling an already encoded payload.
-type openAIWSRawFrameWriter interface {
-	WriteFrame(ctx context.Context, messageType coderws.MessageType, payload []byte) error
-}
-
 func writeOpenAIWSJSON(ctx context.Context, conn openAIWSClientConn, value any) error {
-	if conn == nil {
-		return errOpenAIWSConnClosed
-	}
-	if raw, ok := value.(json.RawMessage); ok && len(raw) > 0 && json.Valid(raw) {
-		if writer, supportsRaw := conn.(openAIWSRawFrameWriter); supportsRaw {
-			return writer.WriteFrame(ctx, coderws.MessageText, raw)
-		}
-	}
-	return conn.WriteJSON(ctx, value)
+	return streamengine.WriteWSRawOrJSON(ctx, conn, value, errOpenAIWSConnClosed)
 }
 
 // openAIWSIdlePingCapable is intentionally separate from openAIWSClientConn.
@@ -231,26 +215,20 @@ func (d *coderOpenAIWSClientDialer) Dial(
 		}
 	}
 
-	wrapped := &coderOpenAIWSClientConn{}
-	opts := &coderws.DialOptions{
-		HTTPHeader:      cloneHeader(headers),
-		CompressionMode: coderws.CompressionNoContextTakeover,
-		OnPingReceived: func(context.Context, []byte) bool {
-			wrapped.upstreamPings.Add(1)
-			return true
-		},
-	}
+	wrapped := streamengine.NewCoderWSConn(nil, errOpenAIWSConnClosed)
+	var httpClient *http.Client
 	if proxy := strings.TrimSpace(proxyURL); proxy != "" {
 		proxyClient, err := d.proxyHTTPClient(proxy)
 		if err != nil {
 			return nil, 0, nil, err
 		}
-		opts.HTTPClient = proxyClient
+		httpClient = proxyClient
 	} else if publicHostsOnly {
-		opts.HTTPClient = d.directPublicHTTPClient()
+		httpClient = d.directPublicHTTPClient()
 	} else {
-		opts.HTTPClient = d.directHTTPClient()
+		httpClient = d.directHTTPClient()
 	}
+	opts := streamengine.NewWSDialOptions(headers, httpClient, wrapped.OnPingReceived)
 
 	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
 	if err != nil {
@@ -274,7 +252,7 @@ func (d *coderOpenAIWSClientDialer) Dial(
 	if resp != nil {
 		respHeaders = cloneHeader(resp.Header)
 	}
-	wrapped.conn = conn
+	wrapped.SetConn(conn)
 	return wrapped, 0, respHeaders, nil
 }
 
@@ -407,111 +385,6 @@ func (d *coderOpenAIWSClientDialer) SnapshotTransportMetrics() OpenAIWSTransport
 	}
 }
 
-type coderOpenAIWSClientConn struct {
-	conn          *coderws.Conn
-	upstreamPings atomic.Int64
-}
-
-func (c *coderOpenAIWSClientConn) UpstreamPingCount() int64 {
-	if c == nil {
-		return 0
-	}
-	return c.upstreamPings.Load()
-}
+type coderOpenAIWSClientConn = streamengine.CoderWSConn
 
 var _ openaiwsv2.FrameConn = (*coderOpenAIWSClientConn)(nil)
-
-func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) error {
-	if c == nil || c.conn == nil {
-		return errOpenAIWSConnClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return wsjson.Write(ctx, c.conn, value)
-}
-
-func (c *coderOpenAIWSClientConn) ReadMessage(ctx context.Context) ([]byte, error) {
-	if c == nil || c.conn == nil {
-		return nil, errOpenAIWSConnClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	msgType, payload, err := c.conn.Read(ctx)
-	if err != nil {
-		return nil, err
-	}
-	switch msgType {
-	case coderws.MessageText, coderws.MessageBinary:
-		return payload, nil
-	default:
-		return nil, errOpenAIWSConnClosed
-	}
-}
-
-func (c *coderOpenAIWSClientConn) ReadFrame(ctx context.Context) (coderws.MessageType, []byte, error) {
-	if c == nil || c.conn == nil {
-		return coderws.MessageText, nil, errOpenAIWSConnClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	msgType, payload, err := c.conn.Read(ctx)
-	if err != nil {
-		return coderws.MessageText, nil, err
-	}
-	return msgType, payload, nil
-}
-
-func (c *coderOpenAIWSClientConn) WriteFrame(ctx context.Context, msgType coderws.MessageType, payload []byte) error {
-	if c == nil || c.conn == nil {
-		return errOpenAIWSConnClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return c.conn.Write(ctx, msgType, payload)
-}
-
-func (c *coderOpenAIWSClientConn) Ping(ctx context.Context) error {
-	if c == nil || c.conn == nil {
-		return errOpenAIWSConnClosed
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return c.conn.Ping(ctx)
-}
-
-// SupportsIdlePingWithoutReader reports the actual coder/websocket contract.
-// Conn.Ping waits for a pong, while control frames are only consumed by Read.
-// Without a reader, using Ping as a health probe would deterministically time
-// out a healthy socket; the pool compensates with a resident reader loop.
-func (*coderOpenAIWSClientConn) SupportsIdlePingWithoutReader() bool {
-	return false
-}
-
-// RequiresReaderLoop 让池为 coder/websocket 连接常驻读循环，空闲期也能应答 ping。
-func (*coderOpenAIWSClientConn) RequiresReaderLoop() bool {
-	return true
-}
-
-func (c *coderOpenAIWSClientConn) Close() error {
-	if c == nil || c.conn == nil {
-		return nil
-	}
-	// Close 为幂等，忽略重复关闭错误。
-	_ = c.conn.Close(coderws.StatusNormalClosure, "")
-	_ = c.conn.CloseNow()
-	return nil
-}
-
-func (c *coderOpenAIWSClientConn) CloseNow() error {
-	if c == nil || c.conn == nil {
-		return nil
-	}
-	_ = c.conn.CloseNow()
-	return nil
-}

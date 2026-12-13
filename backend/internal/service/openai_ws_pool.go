@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -551,15 +552,7 @@ func (c *openAIWSConn) writeJSONWithTimeout(parent context.Context, value any, t
 	default:
 	}
 
-	writeCtx := parent
-	if writeCtx == nil {
-		writeCtx = context.Background()
-	}
-	if timeout <= 0 {
-		return c.writeJSON(value, writeCtx)
-	}
-	var cancel context.CancelFunc
-	writeCtx, cancel = context.WithTimeout(writeCtx, timeout)
+	writeCtx, cancel := streamengine.WithOptionalTimeout(parent, timeout)
 	defer cancel()
 	return c.writeJSON(value, writeCtx)
 }
@@ -597,13 +590,7 @@ func (c *openAIWSConn) readMessageWithContextTimeout(parent context.Context, tim
 		}
 	}
 
-	if parent == nil {
-		parent = context.Background()
-	}
-	if timeout <= 0 {
-		return c.readMessage(parent)
-	}
-	readCtx, cancel := context.WithTimeout(parent, timeout)
+	readCtx, cancel := streamengine.WithOptionalTimeout(parent, timeout)
 	defer cancel()
 	return c.readMessage(readCtx)
 }

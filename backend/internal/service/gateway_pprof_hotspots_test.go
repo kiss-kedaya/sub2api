@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -285,18 +286,18 @@ func TestPprofHotspot2_RequestedModelWriteSSEEdgeCasesAndPoolCap(t *testing.T) {
 
 func TestPprofHotspot3_LineRingWrapOverflowFailoverDetachedAndRace(t *testing.T) {
 	t.Run("ring_pool_cap_drops_oversized_large_buf", func(t *testing.T) {
-		r := &openAISSELineRing{
-			largeBuf: make([]byte, 0, openAISSELargeLinePoolCap+8192),
+		r := &streamengine.LineRing{
+			LargeBuf: make([]byte, 0, streamengine.LargeLinePoolCap+8192),
 		}
-		putOpenAISSELineRing(r)
-		require.Nil(t, r.largeBuf)
+		streamengine.PutLineRing(r)
+		require.Nil(t, r.LargeBuf)
 
-		rSmall := &openAISSELineRing{
-			largeBuf: make([]byte, 128, 16*1024),
+		rSmall := &streamengine.LineRing{
+			LargeBuf: make([]byte, 128, 16*1024),
 		}
-		putOpenAISSELineRing(rSmall)
-		require.Equal(t, 0, len(rSmall.largeBuf))
-		require.Equal(t, 16*1024, cap(rSmall.largeBuf))
+		streamengine.PutLineRing(rSmall)
+		require.Equal(t, 0, len(rSmall.LargeBuf))
+		require.Equal(t, 16*1024, cap(rSmall.LargeBuf))
 	})
 
 	t.Run("ring_wrap_reasoning_image_search_and_slow_consumer", func(t *testing.T) {

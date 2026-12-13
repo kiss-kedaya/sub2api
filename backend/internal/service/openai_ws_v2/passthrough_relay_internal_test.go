@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -205,10 +206,10 @@ func TestHelperFunctionsCoverage(t *testing.T) {
 	require.False(t, isTokenEvent(""))
 	require.False(t, isTokenEvent("response.created"))
 
-	require.Equal(t, 2*time.Second, minDuration(2*time.Second, 5*time.Second))
-	require.Equal(t, 2*time.Second, minDuration(5*time.Second, 2*time.Second))
-	require.Equal(t, 5*time.Second, minDuration(0, 5*time.Second))
-	require.Equal(t, 2*time.Second, minDuration(2*time.Second, 0))
+	require.Equal(t, 2*time.Second, streamengine.MinDuration(2*time.Second, 5*time.Second))
+	require.Equal(t, 2*time.Second, streamengine.MinDuration(5*time.Second, 2*time.Second))
+	require.Equal(t, 5*time.Second, streamengine.MinDuration(0, 5*time.Second))
+	require.Equal(t, 2*time.Second, streamengine.MinDuration(2*time.Second, 0))
 
 	ch := make(chan relayExitSignal, 1)
 	ch <- relayExitSignal{stage: "ok"}

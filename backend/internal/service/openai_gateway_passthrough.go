@@ -18,6 +18,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -2710,10 +2711,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 
 	// SSE headers
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
+	streamengine.WriteSSEHeaders(c.Writer.Header())
 	if v := resp.Header.Get("x-request-id"); v != "" && sanitizeUpstreamErrorMessage(v) == v {
 		c.Header("x-request-id", v)
 	}
@@ -2730,7 +2728,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
-	var firstTokenMs *int
+	ttft := streamengine.NewTTFTTracker(startTime)
 	responseID := ""
 	ttftMode := s.openAITTFTMode(ctx)
 	clientDisconnected := false
@@ -2810,9 +2808,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	// compact 标记，而这里是普通 /v1/responses 透传。走到这一行时上游已回
 	// text/event-stream、SSE 响应头也已设好，处于流式上下文是确定的。
 	stopKeepalive := func() {}
-	if s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
-		stopKeepalive = StartOpenAIStreamSSEKeepalive(c,
-			time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second)
+	if s.cfg != nil {
+		if keepaliveInterval := streamengine.ResolveKeepaliveInterval(s.cfg.Gateway.StreamKeepaliveInterval); keepaliveInterval > 0 {
+			stopKeepalive = StartOpenAIStreamSSEKeepalive(c, keepaliveInterval)
+		}
 	}
 	// 任何返回路径都要停拍。Stop 与心跳 goroutine 之间有互斥锁，
 	// 返回后不会再有字节写出。
@@ -2828,25 +2827,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		flushPending = false
 	}
 	defer flushPendingOutput()
-	eventInProgress := false
-	var writeBuf []byte
+	fb := streamengine.NewFrameBoundary(streamengine.SSEEventBufferCap)
 	writeForwardedLine := func(line string) bool {
-		var err error
-		if line == "" {
-			_, err = io.WriteString(w, "\n")
-		} else {
-			writeBuf = append(writeBuf[:0], line...)
-			writeBuf = append(writeBuf, '\n')
-			_, err = w.Write(writeBuf)
-			if cap(writeBuf) > 64*1024 {
-				writeBuf = nil
-			}
-		}
-		if err != nil {
+		if err := fb.WriteSingleLine(w, line); err != nil {
 			markClientDisconnected()
 			return false
 		}
-		eventInProgress = line != ""
 		return true
 	}
 	writePendingLines := func() bool {
@@ -2862,10 +2848,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		if clientDisconnected {
 			return false
 		}
-		if eventInProgress {
-			if !writeForwardedLine("") {
-				return false
-			}
+		wrote, err := fb.TerminateOpenEvent(w)
+		if err != nil {
+			markClientDisconnected()
+			return false
+		}
+		if wrote {
 			flushPending = true
 		}
 		return true
@@ -2916,12 +2904,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 
 	scanner := bufio.NewScanner(resp.Body)
 	maxLineSize := defaultMaxLineSize
-	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.cfg.Gateway.MaxLineSize
+	if s.cfg != nil {
+		maxLineSize = streamengine.ResolveMaxLineSize(s.cfg.Gateway.MaxLineSize, defaultMaxLineSize)
 	}
-	scanBuf := getSSEScannerBuf64K()
-	attachSSEScannerBuffer(scanner, scanBuf[:], maxLineSize)
-	defer putSSEScannerBuf64K(scanBuf)
+	scanBuf := streamengine.GetScannerBuf64K()
+	streamengine.AttachScannerBuffer(scanner, scanBuf[:], maxLineSize)
+	defer streamengine.PutScannerBuf64K(scanBuf)
 	observeOpenAIStreamSilence(scanner, resp.Body, nil)
 	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
 	var deepSeekPass deepSeekPassthrough
@@ -2957,7 +2945,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		}
 		return &openaiStreamingResultPassthrough{
 			usage:                    usage,
-			firstTokenMs:             firstTokenMs,
+			firstTokenMs:             ttft.MillisecondsPtr(),
 			responseID:               responseID,
 			imageCount:               imageCounter.Count(),
 			imageOutputSizes:         imageCounter.Sizes(),
@@ -3263,9 +3251,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				openAIResponsesCompletedFrameIsEmpty(frame, usage) {
 				return resultWithUsage(), newOpenAIResponsesEmptyCompletedFailoverError(c, account, upstreamRequestID)
 			}
-			if firstTokenMs == nil && openAIStreamFrameStartsTTFT(frame, forceFlushFailedEvent, ttftMode) {
-				ms := int(time.Since(startTime).Milliseconds())
-				firstTokenMs = &ms
+			if !ttft.Recorded() && openAIStreamFrameStartsTTFT(frame, forceFlushFailedEvent, ttftMode) {
+				ttft.Mark()
 			}
 			streamOutputEstimator.observeFrame(frame, eventType)
 			if streamBalanceGuard != nil {
