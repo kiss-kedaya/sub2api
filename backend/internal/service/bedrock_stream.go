@@ -235,12 +235,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 					}
 					setOpsUpstreamError(c, status, rawMsg, "")
 					MarkOpsStreamFailure(c, errType, streamEx.exceptionType, rawMsg, status)
-					clientErrType := errType
-					clientErrMsg := rawMsg
-					if ContextShouldRedactUpstreamErrors(c) {
-						clientErrType = clientprivacy.ErrorType(status, clientprivacy.Text(errType))
-						clientErrMsg = ClientUpstreamErrorMessage(clientprivacy.Text(rawMsg))
-					}
+					clientErrType, clientErrMsg := sanitizeClientUpstreamErrorTypeAndMessageForContext(c, status, errType, rawMsg)
 					responseWritten := false
 					if !clientDisconnected {
 						errBody, _ := json.Marshal(gin.H{
@@ -337,7 +332,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				setOpsUpstreamError(c, status, errMsg, "")
 				MarkOpsStreamFailure(c, errType, "", errMsg, status)
 				clientData := sseData
-				if ContextShouldRedactUpstreamErrors(c) {
+				if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(sseData) {
 					clientData = clientprivacy.JSONWithStatus(sseData, status)
 				}
 				responseWritten := false

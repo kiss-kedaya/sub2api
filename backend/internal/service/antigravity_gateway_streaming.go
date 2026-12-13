@@ -800,7 +800,7 @@ returnResponse:
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal response: %w", err)
 		}
-		if ContextShouldRedactUpstreamErrors(c) {
+		if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(respBody) {
 			respBody = clientprivacy.JSONWithStatus(respBody, lastErrorStatus)
 		}
 		c.Data(http.StatusOK, "application/json", respBody)
@@ -838,7 +838,7 @@ returnResponse:
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal response: %w", err)
 	}
-	if nonBillableUpstreamError && ContextShouldRedactUpstreamErrors(c) {
+	if nonBillableUpstreamError && (ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(respBody)) {
 		respBody = clientprivacy.JSONWithStatus(respBody, lastErrorStatus)
 	}
 	c.Data(http.StatusOK, "application/json", respBody)
@@ -1407,12 +1407,7 @@ returnResponse:
 		status, errType, errMsg := resolveAntigravityClaudeErrorSignal(errorSignal, errorRaw)
 		setOpsUpstreamError(c, status, errMsg, "")
 		MarkOpsStreamFailure(c, errType, errorSignal.Reason, errMsg, status)
-		clientErrType := errType
-		clientErrMsg := errMsg
-		if ContextShouldRedactUpstreamErrors(c) {
-			clientErrType = clientprivacy.ErrorType(status, clientprivacy.Text(errType))
-			clientErrMsg = ClientUpstreamErrorMessage(clientprivacy.Text(errMsg))
-		}
+		clientErrType, clientErrMsg := sanitizeClientUpstreamErrorTypeAndMessageForContext(c, status, errType, errMsg)
 		MarkResponseCommitted(c)
 		c.JSON(status, gin.H{
 			"type":  "error",
@@ -1671,12 +1666,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 		status, errType, errMsg := resolveAntigravityClaudeErrorSignal(errorSignal, errorRaw)
 		setOpsUpstreamError(c, status, errMsg, "")
 		MarkOpsStreamFailure(c, errType, errorSignal.Reason, errMsg, status)
-		clientErrType := errType
-		clientErrMsg := errMsg
-		if ContextShouldRedactUpstreamErrors(c) {
-			clientErrType = clientprivacy.ErrorType(status, clientprivacy.Text(errType))
-			clientErrMsg = ClientUpstreamErrorMessage(clientprivacy.Text(errMsg))
-		}
+		clientErrType, clientErrMsg := sanitizeClientUpstreamErrorTypeAndMessageForContext(c, status, errType, errMsg)
 		responseWritten := false
 		if !cw.Disconnected() {
 			errPayload, _ := json.Marshal(gin.H{

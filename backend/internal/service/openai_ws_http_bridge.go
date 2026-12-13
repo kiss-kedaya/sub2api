@@ -674,7 +674,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if IsUpstreamFinancialError(resp.StatusCode, respBody) || upstreamFinancialMessage(rawUpstreamMsg) {
 			clientStatus = http.StatusBadGateway
 			clientMsg = UpstreamUnavailableMessage
-		} else if ContextShouldRedactUpstreamErrors(c) {
+		} else if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromo(rawUpstreamMsg) {
 			clientMsg = ClientUpstreamErrorMessage(upstreamMsg)
 		} else if clientMsg == "" {
 			clientMsg = http.StatusText(resp.StatusCode)
@@ -811,7 +811,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
 			clientMessage = stripped
 		}
-		if ContextShouldRedactUpstreamErrors(c) {
+		if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(clientMessage) {
 			clientMessage = clientprivacy.JSON(clientMessage)
 		}
 		messages := append(pendingClientMessages, clientMessage)
@@ -1010,7 +1010,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
 				clientMessage = stripped
 			}
-			if ContextShouldRedactUpstreamErrors(c) {
+			if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(clientMessage) {
 				clientMessage = clientprivacy.JSON(clientMessage)
 			}
 		}

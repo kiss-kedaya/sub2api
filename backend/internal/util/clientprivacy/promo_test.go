@@ -233,3 +233,56 @@ func TestVendorPromoConcurrentSafe(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestQQDashAndHashDelimitersDetectedAndRedacted(t *testing.T) {
+	promoInputs := []string{
+		"QQ-123456789",
+		"QQ#123456789",
+		"qq-987654321",
+		"qq#987654321",
+		"QQno.-123456789",
+		"QQno.#123456789",
+		"&#81;&#81;-123456789",
+		"&#81;&#81;#123456789",
+		`\u0051Q-123456789`,
+		`\u0051Q#123456789`,
+	}
+
+	for _, input := range promoInputs {
+		t.Run(input, func(t *testing.T) {
+			if !HasVendorPromo(input) {
+				t.Fatalf("HasVendorPromo(%q) = false, want true", input)
+			}
+			if !HasVendorPromoBytes([]byte(input)) {
+				t.Fatalf("HasVendorPromoBytes(%q) = false, want true", input)
+			}
+			got := Text(input)
+			if got == input || !strings.Contains(got, redacted) {
+				t.Fatalf("Text(%q) = %q, want redacted", input, got)
+			}
+			if strings.Contains(got, "123456789") || strings.Contains(got, "987654321") {
+				t.Fatalf("QQ number leaked after Text(%q): %q", input, got)
+			}
+		})
+	}
+
+	cleanInputs := []string{
+		"no-cache",
+		"text/event-stream",
+		"sha256-abcdef123456",
+		"err#123456789",
+		"qq-abcdef",
+		"qq#012345",
+	}
+	for _, input := range cleanInputs {
+		if HasVendorPromo(input) {
+			t.Errorf("HasVendorPromo(%q) = true, want false", input)
+		}
+		if HasVendorPromoBytes([]byte(input)) {
+			t.Errorf("HasVendorPromoBytes(%q) = true, want false", input)
+		}
+		if got := Text(input); got != input {
+			t.Errorf("Text(%q) = %q, want unchanged", input, got)
+		}
+	}
+}

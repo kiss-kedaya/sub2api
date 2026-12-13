@@ -113,6 +113,19 @@ func ClientUpstreamErrorMessageForContext(c *gin.Context, message string) string
 	return ClientUpstreamErrorMessage(message)
 }
 
+func sanitizeClientUpstreamErrorTypeAndMessageForContext(c *gin.Context, status int, errType, errMsg string) (string, string) {
+	if ContextShouldRedactUpstreamErrors(c) {
+		return clientprivacy.ErrorType(status, clientprivacy.Text(errType)), ClientUpstreamErrorMessage(clientprivacy.Text(errMsg))
+	}
+	if clientprivacy.HasVendorPromo(errType) {
+		errType = clientprivacy.ErrorType(status, clientprivacy.Text(errType))
+	}
+	if clientprivacy.HasVendorPromo(errMsg) {
+		errMsg = ClientUpstreamErrorMessage(clientprivacy.Text(errMsg))
+	}
+	return errType, errMsg
+}
+
 // sanitizeClientUpstreamErrorBody is an egress-only boundary. Classifiers,
 // retry decisions and billing must continue to receive the original bytes.
 // Successful model text, tool results and search source URLs are untouched.

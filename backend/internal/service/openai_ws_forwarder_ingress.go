@@ -1355,7 +1355,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
 						clientMessage = stripped
 					}
-					if ContextShouldRedactUpstreamErrors(c) {
+					if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(clientMessage) {
 						clientMessage = clientprivacy.JSON(clientMessage)
 					}
 				}

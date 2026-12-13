@@ -171,6 +171,107 @@ func TestLegacyPrintfRoutesLevels(t *testing.T) {
 	}
 }
 
+func TestLegacyPrintfEmitsWarnAndErrorWhenConfiguredLevelIsWarnOrError(t *testing.T) {
+	cases := []struct {
+		name           string
+		level          string
+		wantWarn       bool
+		wantError      bool
+		wantNoCompWarn bool
+	}{
+		{
+			name:           "warn level emits inferred warn and error but suppresses info",
+			level:          "warn",
+			wantWarn:       true,
+			wantError:      true,
+			wantNoCompWarn: true,
+		},
+		{
+			name:           "error level emits inferred error but suppresses info and warn",
+			level:          "error",
+			wantWarn:       false,
+			wantError:      true,
+			wantNoCompWarn: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			origStdout := os.Stdout
+			origStderr := os.Stderr
+			stdoutR, stdoutW, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("create stdout pipe: %v", err)
+			}
+			stderrR, stderrW, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("create stderr pipe: %v", err)
+			}
+			os.Stdout = stdoutW
+			os.Stderr = stderrW
+			t.Cleanup(func() {
+				os.Stdout = origStdout
+				os.Stderr = origStderr
+				_ = stdoutR.Close()
+				_ = stdoutW.Close()
+				_ = stderrR.Close()
+				_ = stderrW.Close()
+			})
+
+			if err := Init(InitOptions{
+				Level:       tc.level,
+				Format:      "json",
+				ServiceName: "sub2api",
+				Environment: "test",
+				Caller:      true,
+				Output: OutputOptions{
+					ToStdout: true,
+					ToFile:   false,
+				},
+				Sampling: SamplingOptions{Enabled: false},
+			}); err != nil {
+				t.Fatalf("Init(%q) error: %v", tc.level, err)
+			}
+
+			LegacyPrintf("service.test", "request started %d", 1)
+			LegacyPrintf("service.test", "Warning: queue full %d", 2)
+			LegacyPrintf("", "Warning: componentless warn %d", 3)
+			LegacyPrintf("service.test", "forward failed: timeout %d", 4)
+
+			os.Stdout = origStdout
+			os.Stderr = origStderr
+			_ = stdoutW.Close()
+			_ = stderrW.Close()
+			stdoutBytes, _ := io.ReadAll(stdoutR)
+			stderrBytes, _ := io.ReadAll(stderrR)
+			stdoutText := string(stdoutBytes)
+			stderrText := string(stderrBytes)
+
+			if strings.Contains(stdoutText, "request started") {
+				t.Fatalf("info log should be suppressed at level=%s, got stdout=%s", tc.level, stdoutText)
+			}
+			if got := strings.Contains(stderrText, "Warning: queue full 2"); got != tc.wantWarn {
+				t.Fatalf("warn log emitted=%v, want %v (level=%s, stderr=%s)", got, tc.wantWarn, tc.level, stderrText)
+			}
+			if got := strings.Contains(stderrText, "Warning: componentless warn 3"); got != tc.wantNoCompWarn {
+				t.Fatalf("componentless warn emitted=%v, want %v (level=%s, stderr=%s)", got, tc.wantNoCompWarn, tc.level, stderrText)
+			}
+			if got := strings.Contains(stderrText, "forward failed: timeout 4"); got != tc.wantError {
+				t.Fatalf("error log emitted=%v, want %v (level=%s, stderr=%s)", got, tc.wantError, tc.level, stderrText)
+			}
+			if !strings.Contains(stderrText, `"component":"service.test"`) {
+				t.Fatalf("stderr missing component field: %s", stderrText)
+			}
+			if !strings.Contains(stderrText, `"legacy_printf":true`) {
+				t.Fatalf("stderr missing legacy_printf marker: %s", stderrText)
+			}
+			if !strings.Contains(stderrText, "stdlog_bridge_test.go:") {
+				t.Fatalf("stderr caller should point to test callsite (AddCallerSkip(1)), got: %s", stderrText)
+			}
+		})
+	}
+}
+
 func TestInferStdLogLevel_DowngradesExpectedOperationalFailures(t *testing.T) {
 	for _, message := range []string{
 		"Create usage log failed: context deadline exceeded",

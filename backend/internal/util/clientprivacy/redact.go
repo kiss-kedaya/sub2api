@@ -69,6 +69,7 @@ func redactText(input string, keepPublicURLs bool) string {
 		hasDash, hasUnderscore, hasColon, hasSlash  bool
 		hasAt, hasSpace, hasDigit, hasA, hasB, hasP bool
 		hasDoubleColon, hasAlphaBeforeDelim         bool
+		hasContactDelim                             bool
 		hasNonASCII, hasASCIIContactPair            bool
 		colonCount, dotCount                        int
 	)
@@ -88,6 +89,13 @@ func redactText(input string, keepPublicURLs bool) string {
 			hasDigit = true
 		case c == '-':
 			hasDash = true
+			if isASCIIAlpha(prev) || prev == '.' || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == '\f' {
+				hasContactDelim = true
+			}
+		case c == '#':
+			if isASCIIAlpha(prev) || prev == '.' || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == '\f' {
+				hasContactDelim = true
+			}
 		case c == '_':
 			hasUnderscore = true
 		case c == ':':
@@ -98,10 +106,14 @@ func redactText(input string, keepPublicURLs bool) string {
 			}
 			if isASCIIAlpha(prev) || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == '\f' {
 				hasAlphaBeforeDelim = true
+			} else if prev == '.' {
+				hasContactDelim = true
 			}
 		case c == '=':
 			if isASCIIAlpha(prev) || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == '\f' {
 				hasAlphaBeforeDelim = true
+			} else if prev == '.' {
+				hasContactDelim = true
 			}
 		case c == '/':
 			hasSlash = true
@@ -134,7 +146,7 @@ func redactText(input string, keepPublicURLs bool) string {
 		out = urlPattern.ReplaceAllStringFunc(out, keeper.replace)
 	}
 	if hasNonASCII || hasASCIIContactPair || (hasDot && hasSlash) {
-		out = redactVendorPromo(out, hasNonASCII, hasASCIIContactPair, hasSpace, hasAlphaBeforeDelim, hasAt, hasDot, hasSlash)
+		out = redactVendorPromo(out, hasNonASCII, hasASCIIContactPair, hasSpace, hasAlphaBeforeDelim || hasContactDelim, hasAt, hasDot, hasSlash)
 	}
 	if hasSpace && hasB && credentialPattern.MatchString(out) {
 		out = credentialPattern.ReplaceAllString(out, redacted)

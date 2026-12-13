@@ -600,3 +600,127 @@ func TestToUsageFields_ResponseModelSourcePassesThrough(t *testing.T) {
 	require.Equal(t, int64(4), fields.ChannelID)
 	require.Equal(t, BillingModelSourceResponse, fields.BillingModelSource)
 }
+
+func TestOpenAIGatewayServiceRecordUsage_ClaudeCrossCatalogAnchor_ResponseModelAndRateMultiplier(t *testing.T) {
+	const (
+		baselineModel = "claude-sonnet-4"
+		datedModel    = "claude-sonnet-4-20250514"
+		cheapMult     = 0.2
+		claudeMult    = 1.5
+	)
+	cheapInput := 1e-6
+	cheapOutput := 5e-6
+
+	cases := []struct {
+		name               string
+		billingModelSource string
+		responseModel      string
+		registerDatedPrice bool
+	}{
+		{
+			name:               "response_model with catalog-identified dated Claude ID cannot underbill below Anthropic anchor",
+			billingModelSource: BillingModelSourceResponse,
+			responseModel:      datedModel,
+			registerDatedPrice: true,
+		},
+		{
+			name:               "response_model with supplier-wildcard-matched dated Claude ID cannot adopt cheap supplier card",
+			billingModelSource: BillingModelSourceResponse,
+			responseModel:      datedModel,
+			registerDatedPrice: false,
+		},
+		{
+			name:               "baseline cross-catalog rebased request persists rebased billingMultiplier",
+			billingModelSource: BillingModelSourceChannelMapped,
+			responseModel:      "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
+			if tc.registerDatedPrice {
+				datedPrice := *svc.billingService.fallbackPrices[baselineModel]
+				svc.billingService.fallbackPrices[datedModel] = &datedPrice
+				require.True(t, svc.billingService.HasIdentifiedTokenPricing(datedModel),
+					"dated Claude response model must pass deterministic pricing identification")
+			}
+			svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+
+			grokGroupID := int64(25)
+			claudeGroupID := int64(7)
+			grokGroup := &Group{
+				ID:             grokGroupID,
+				Name:           "grok-cheap-catalog",
+				Platform:       PlatformGrok,
+				RateMultiplier: cheapMult,
+				Status:         StatusActive,
+				Hydrated:       true,
+				ModelPricing: []ChannelModelPricing{
+					{
+						Platform:    PlatformGrok,
+						Models:      []string{"claude-*"},
+						BillingMode: BillingModeToken,
+						InputPrice:  &cheapInput,
+						OutputPrice: &cheapOutput,
+					},
+				},
+			}
+			claudeGroup := &Group{
+				ID:             claudeGroupID,
+				Name:           "anthropic-official",
+				Platform:       PlatformAnthropic,
+				RateMultiplier: claudeMult,
+				Status:         StatusActive,
+				Hydrated:       true,
+			}
+			snapshot := &SchedulerSnapshotService{}
+			snapshot.storeCachedGroup(claudeGroup)
+			svc.schedulerSnapshot = snapshot
+
+			tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000}
+			officialCost, err := svc.billingService.CalculateCost(baselineModel, tokens, claudeMult)
+			require.NoError(t, err)
+
+			apiKey := &APIKey{
+				ID:            10,
+				GroupID:       &grokGroupID,
+				Group:         grokGroup,
+				RouteGroupIDs: []int64{grokGroupID, claudeGroupID},
+			}
+
+			err = svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{
+					RequestID:             "openai_claude_anchor_" + tc.billingModelSource,
+					Model:                 baselineModel,
+					UpstreamModel:         baselineModel,
+					UpstreamResponseModel: tc.responseModel,
+					Usage:                 OpenAIUsage{InputTokens: 1_000_000, OutputTokens: 1_000_000},
+					Duration:              time.Second,
+				},
+				APIKey:  apiKey,
+				User:    &User{ID: 20},
+				Account: &Account{ID: 30, Platform: PlatformOpenAI},
+				ChannelUsageFields: ChannelUsageFields{
+					ChannelID:          9,
+					OriginalModel:      baselineModel,
+					ChannelMappedModel: baselineModel,
+					BillingModelSource: tc.billingModelSource,
+				},
+			})
+
+			require.NoError(t, err)
+			require.NotNil(t, usageRepo.lastLog)
+			require.InDelta(t, officialCost.TotalCost, usageRepo.lastLog.TotalCost, 1e-9,
+				"TotalCost must stay anchored to Anthropic official pricing, not cheap supplier card")
+			require.InDelta(t, officialCost.ActualCost, usageRepo.lastLog.ActualCost, 1e-9,
+				"ActualCost must apply rebased Anthropic group multiplier")
+			require.InDelta(t, officialCost.ActualCost, userRepo.lastAmount, 1e-9,
+				"user balance deduction must match rebased ActualCost")
+			require.InDelta(t, claudeMult, usageRepo.lastLog.RateMultiplier, 1e-12,
+				"usageLog.RateMultiplier must persist the rebased billingMultiplier")
+		})
+	}
+}

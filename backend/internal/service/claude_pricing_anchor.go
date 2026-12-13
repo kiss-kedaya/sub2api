@@ -372,13 +372,23 @@ func claudeBillingModelCandidatesForGroup(group *Group, models []string) []strin
 	if group == nil || len(models) == 0 {
 		return models
 	}
-	pricing := &BillingService{}
-	pricing.initFallbackPricing()
+	var fallback *BillingService
+	hasClaudePricing := func(model string) bool {
+		if claudeOfficialPricingForModel(model) != nil {
+			return true
+		}
+		if fallback == nil {
+			fallback = &BillingService{fallbackPrices: make(map[string]*ModelPricing)}
+			fallback.initFallbackPricing()
+		}
+		_, err := fallback.GetModelPricing(model)
+		return err == nil
+	}
 	for idx, model := range models {
 		if !isClaudeModel(model) {
 			continue
 		}
-		if _, err := pricing.GetModelPricing(model); err != nil {
+		if !hasClaudePricing(model) {
 			continue
 		}
 		if idx == 0 {
