@@ -463,6 +463,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				} else if bytes.Contains(rawBytes, []byte(`"error"`)) || bytes.Contains(rawBytes, []byte(`"response.failed"`)) {
 					clientBytes = sanitizeClientUpstreamErrorBody(http.StatusOK, rawBytes)
 				}
+			} else if isErrorFrame && clientprivacy.HasVendorPromoBytes(rawBytes) {
+				clientBytes = clientprivacy.JSONWithStatus(rawBytes, sig.Status)
 			}
 			cw.Write(framer.FrameDataTerminated(clientBytes))
 			lastDataAt = time.Now()

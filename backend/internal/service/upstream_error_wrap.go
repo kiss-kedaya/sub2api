@@ -38,7 +38,7 @@ func wrapUpstreamErrorForClient(statusCode int, body []byte, redact bool) (statu
 	}
 
 	rawMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
-	if redact {
+	if redact || clientprivacy.HasVendorPromo(rawMsg) {
 		message = strings.TrimSpace(sanitizeUpstreamErrorMessage(rawMsg))
 	} else {
 		message = rawMsg
@@ -46,7 +46,7 @@ func wrapUpstreamErrorForClient(statusCode int, body []byte, redact bool) (statu
 	if message == "" {
 		plain := strings.TrimSpace(string(body))
 		if plain != "" && !strings.HasPrefix(plain, "{") && !strings.HasPrefix(plain, "<") {
-			if redact {
+			if redact || clientprivacy.HasVendorPromo(plain) {
 				message = strings.TrimSpace(sanitizeUpstreamErrorMessage(plain))
 			} else {
 				message = plain

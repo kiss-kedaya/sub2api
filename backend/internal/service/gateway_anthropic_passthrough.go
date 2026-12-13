@@ -649,7 +649,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		if !clientDisconnected {
 			// Classify the original payload above, then redact only the client
 			// copy when enabled for this group. Keep the SSE envelope and never append a second error.
-			if ContextShouldRedactUpstreamErrors(c) {
+			if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromo(wire) {
 				wire = clientprivacy.ErrorSSE(wire)
 			}
 			n, err := io.WriteString(w, wire)
