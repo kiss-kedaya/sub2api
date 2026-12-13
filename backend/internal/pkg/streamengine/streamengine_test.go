@@ -42,18 +42,6 @@ func (b *blockingReader) Close() error {
 	return nil
 }
 
-type errAfterReader struct {
-	prefix *strings.Reader
-	err    error
-}
-
-func (r *errAfterReader) Read(p []byte) (int, error) {
-	if r.prefix != nil && r.prefix.Len() > 0 {
-		return r.prefix.Read(p)
-	}
-	return 0, r.err
-}
-
 type failOnWriteWriter struct {
 	buf      bytes.Buffer
 	writes   int

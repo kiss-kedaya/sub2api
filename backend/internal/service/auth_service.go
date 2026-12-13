@@ -291,12 +291,6 @@ func applySubsiteAttributionOnNewUser(ctx context.Context, user *User) {
 	}
 }
 
-// bindSubsitePostRegistration finalizes subsite user attribution (daily counter + affiliate inviter)
-// without ever overwriting existing user attribution. Returns true if subsite attribution took precedence.
-func (s *AuthService) bindSubsitePostRegistration(ctx context.Context, user *User) bool {
-	return s.bindSubsitePostRegistrationWithAutoBound(ctx, user, "", nil)
-}
-
 // resolveAutoBindSubsiteByAffiliateCode checks whether a main-host registration carrying
 // affiliateCode should be attributed to the inviter's active subsite (when that subsite
 // opts into main_site_aff_policy == "auto_bind_subsite").

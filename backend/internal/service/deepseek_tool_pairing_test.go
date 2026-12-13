@@ -29,7 +29,9 @@ func raceDetectorEnabled() bool {
 
 func normalizeDeepSeekChatMessagesLegacy(body []byte, dropOrphans bool) []byte {
 	if dropOrphans {
-		body = legacyDropOrphanDeepSeekToolMessages(body)
+		if raw := gjson.Get(openAIWSPayloadStringView(body), "messages"); raw.IsArray() && gjson.Valid(raw.Raw) {
+			body = legacyDropOrphanDeepSeekToolMessages(body)
+		}
 	}
 	raw := gjson.Get(openAIWSPayloadStringView(body), "messages")
 	if !raw.IsArray() {
