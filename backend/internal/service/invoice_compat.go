@@ -80,6 +80,7 @@ type (
 	InvoiceConfigTxRepository       = subinvoice.InvoiceConfigTxRepository
 	InvoiceConfigTxProvider         = subinvoice.InvoiceConfigTxProvider
 	InvoiceActiveSampleReader       = subinvoice.InvoiceActiveSampleReader
+	InvoiceSubsiteMetaEnricher      = subinvoice.InvoiceSubsiteMetaEnricher
 	SettingCacheInvalidator         = subinvoice.SettingCacheInvalidator
 	RedeemInvoiceBalanceRate        = subinvoice.RedeemInvoiceBalanceRate
 )
@@ -147,8 +148,8 @@ func IsPaymentOrCryptoShadowRedeemCode(code, codePrefix, sourceRef string) bool 
 }
 
 // ValidateRedeemCodeForInvoice delegates to invoice.ValidateRedeemCodeForInvoice.
-func ValidateRedeemCodeForInvoice(userID int64, rc InvoiceEligibleRedeemCode, rate RedeemInvoiceBalanceRate, checkOwnership bool) (decimal.Decimal, error) {
-	return subinvoice.ValidateRedeemCodeForInvoice(userID, rc, rate, checkOwnership)
+func ValidateRedeemCodeForInvoice(userID, userSubsiteID int64, rc InvoiceEligibleRedeemCode, rate RedeemInvoiceBalanceRate, checkOwnership bool) (decimal.Decimal, error) {
+	return subinvoice.ValidateRedeemCodeForInvoice(userID, userSubsiteID, rc, rate, checkOwnership)
 }
 
 // InvoiceService wraps invoice.InvoiceService while keeping package-level source
@@ -168,9 +169,12 @@ func NewInvoiceService(
 ) *InvoiceService {
 	inner := subinvoice.NewInvoiceService(repo, settingRepo, encryptionKey)
 	inner.SetRuntimeHooks(subinvoice.RuntimeHooks{
-		IsSubsiteRequest: func(ctx context.Context) bool {
+		SubsiteTenantIDFromContext: func(ctx context.Context) int64 {
 			tenant, ok := SubsiteTenantFromContext(ctx)
-			return ok && tenant != nil && tenant.IsActive()
+			if ok && tenant != nil && tenant.IsActive() && tenant.ID > 0 {
+				return tenant.ID
+			}
+			return 0
 		},
 		OnSettingsChanged: func(ctx context.Context) {
 			if settingService != nil {

@@ -48,12 +48,29 @@ func (h *PaymentHandler) ListInvoices(c *gin.Context) {
 			userID = v
 		}
 	}
+	var subsiteID int64
+	if raw := strings.TrimSpace(c.Query("subsite_id")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			subsiteID = v
+		}
+	}
+	source := strings.ToLower(strings.TrimSpace(c.Query("source")))
+	switch source {
+	case "", "all":
+		source = ""
+	case "main", "subsite":
+	default:
+		response.BadRequest(c, "Invalid source filter; expected all, main, or subsite")
+		return
+	}
 	res, err := svc.ListAdminInvoices(c.Request.Context(), service.InvoiceListParams{
-		Page:     page,
-		PageSize: pageSize,
-		Status:   c.Query("status"),
-		Search:   c.Query("search"),
-		UserID:   userID,
+		Page:      page,
+		PageSize:  pageSize,
+		Status:    c.Query("status"),
+		Search:    c.Query("search"),
+		UserID:    userID,
+		Source:    source,
+		SubsiteID: subsiteID,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

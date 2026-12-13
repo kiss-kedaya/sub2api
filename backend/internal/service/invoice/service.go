@@ -90,18 +90,51 @@ func (s *InvoiceService) InvalidateOptionsCache() {
 	}
 }
 
-func (s *InvoiceService) ensureMainSiteContext(ctx context.Context) error {
-	if s.isSubsiteRequest(ctx) {
+func (s *InvoiceService) ensureInvoiceTenantCohesion(ctx context.Context, userSubsiteID int64) error {
+	tenantID := s.subsiteTenantID(ctx)
+	if tenantID > 0 && normalizeSubsiteID(userSubsiteID) != tenantID {
 		// White-label zero-trace isolation: never reveal subsite/main-site terminology to end users.
 		return ErrInvoiceDisabled
 	}
 	return nil
 }
 
-func (s *InvoiceService) requireEnabledMainSiteConfig(ctx context.Context) (*invoiceResolvedConfig, error) {
-	if err := s.ensureMainSiteContext(ctx); err != nil {
-		return nil, err
+func stripInvoiceSubsiteAttribution(req *InvoiceRequest) {
+	if req == nil {
+		return
 	}
+	req.SubsiteID = 0
+	req.SubsiteName = ""
+	req.SubsiteDomain = ""
+}
+
+func stripInvoiceSubsiteAttributionSlice(items []InvoiceRequest) {
+	for i := range items {
+		stripInvoiceSubsiteAttribution(&items[i])
+	}
+}
+
+func redeemSnapshotSubsiteID(id *int64) int64 {
+	if id == nil || *id <= 0 {
+		return 0
+	}
+	return *id
+}
+
+func (s *InvoiceService) enrichAdminSubsiteAttribution(ctx context.Context, items ...*InvoiceRequest) {
+	if s == nil || s.repo == nil || len(items) == 0 {
+		return
+	}
+	enricher, ok := s.repo.(InvoiceSubsiteMetaEnricher)
+	if !ok || enricher == nil {
+		return
+	}
+	if err := enricher.EnrichSubsiteAttribution(ctx, items); err != nil {
+		slog.Warn("invoice: failed to enrich admin subsite attribution", "error", logredact.RedactText(err.Error()))
+	}
+}
+
+func (s *InvoiceService) requireEnabledConfig(ctx context.Context) (*invoiceResolvedConfig, error) {
 	cfg, err := s.getResolvedConfig(ctx, true)
 	if err != nil {
 		return nil, err
@@ -282,16 +315,19 @@ func generateInvoiceNo() string {
 
 // GetUserOptions returns invoice options, augmented user fee rates (+surcharge%), and available balance.
 func (s *InvoiceService) GetUserOptions(ctx context.Context, userID int64) (*UserInvoiceOptionsResponse, error) {
-	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	cfg, err := s.requireEnabledConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	userBal, unsettled, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if s.repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	userBal, unsettled, userSubsiteID, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if isSubsite {
-		return nil, ErrInvoiceDisabled
+	if err := s.ensureInvoiceTenantCohesion(ctx, userSubsiteID); err != nil {
+		return nil, err
 	}
 
 	opts, err := s.getUpstreamOptionsCached(ctx, cfg)
@@ -327,21 +363,24 @@ func (s *InvoiceService) GetUserOptions(ctx context.Context, userID int64) (*Use
 
 // PreviewInvoice computes the exact server-side merged invoice amount and balance fee deduction.
 func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req InvoicePreviewRequest) (*InvoicePreviewResponse, error) {
-	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	cfg, err := s.requireEnabledConfig(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if s.repo == nil {
+		return nil, ErrServiceUnavailable
 	}
 	orderIDs, redeemIDs, err := normalizeValidatedInvoiceSelection(req.PaymentOrderIDs, req.RedeemCodeIDs)
 	if err != nil {
 		return nil, err
 	}
 
-	userBal, unsettled, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	userBal, unsettled, userSubsiteID, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if isSubsite {
-		return nil, ErrInvoiceDisabled
+	if err := s.ensureInvoiceTenantCohesion(ctx, userSubsiteID); err != nil {
+		return nil, err
 	}
 
 	opts, err := s.getUpstreamOptionsCached(ctx, cfg)
@@ -365,8 +404,9 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 	}
 
 	minOneCent := decimal.RequireFromString("0.01")
+	normUserSubsiteID := normalizeSubsiteID(userSubsiteID)
 	for _, o := range orders {
-		if o.HasSubsite {
+		if normalizeSubsiteID(o.SubsiteID) != normUserSubsiteID {
 			return nil, ErrInvoiceDisabled
 		}
 		if o.ActiveInvoiceID > 0 {
@@ -404,7 +444,7 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 		}
 		redeemOrders = make([]InvoiceEligibleOrder, 0, len(redeemCodes))
 		for _, rc := range redeemCodes {
-			payCNY, vErr := ValidateRedeemCodeForInvoice(userID, rc, rate, true)
+			payCNY, vErr := ValidateRedeemCodeForInvoice(userID, normUserSubsiteID, rc, rate, true)
 			if vErr != nil {
 				return nil, vErr
 			}
@@ -531,9 +571,12 @@ func detachInvoicePersistContext(ctx context.Context, timeout time.Duration) (co
 // SubmitInvoiceRequest validates the application, atomically locks orders/redeem records & deducts balance fee,
 // and persists the request in PENDING_REVIEW awaiting administrator approval.
 func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64, input SubmitInvoiceRequestInput) (*InvoiceRequest, bool, error) {
-	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	cfg, err := s.requireEnabledConfig(ctx)
 	if err != nil {
 		return nil, false, err
+	}
+	if s.repo == nil {
+		return nil, false, ErrServiceUnavailable
 	}
 	orderIDs, redeemIDs, err := normalizeValidatedInvoiceSelection(input.PaymentOrderIDs, input.RedeemCodeIDs)
 	if err != nil {
@@ -557,17 +600,18 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	remark := sanitizeInvoicePlainText(input.Remark, 500)
 	idempKey := sanitizeInvoicePlainText(input.IdempotencyKey, 128)
 
+	// Enforce tenant cohesion before exposing any stored request or fetching upstream /options.
+	_, _, userSubsiteID, snapErr := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if snapErr != nil {
+		return nil, false, snapErr
+	}
+	if err := s.ensureInvoiceTenantCohesion(ctx, userSubsiteID); err != nil {
+		return nil, false, err
+	}
+
 	// Fast-path idempotent replay lookup BEFORE fetching upstream /options so retries succeed
 	// even if upstream is momentarily unreachable after the original commit.
-	// Enforce subsite user isolation before exposing any stored request.
 	if idempKey != "" {
-		_, _, isSubsite, snapErr := s.repo.GetUserBalanceSnapshot(ctx, userID)
-		if snapErr != nil {
-			return nil, false, snapErr
-		}
-		if isSubsite {
-			return nil, false, ErrInvoiceDisabled
-		}
 		existing, idempErr := s.repo.GetByUserAndIdempotencyKey(ctx, userID, idempKey)
 		if idempErr != nil {
 			return nil, false, idempErr
@@ -588,6 +632,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 			if !SameInvoiceIdempotencyPayloadItems(existing, orderIDs, redeemIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark) {
 				return nil, false, ErrInvoiceIdempConflict
 			}
+			stripInvoiceSubsiteAttribution(existing)
 			return existing, true, nil
 		}
 	}
@@ -615,6 +660,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	req, balanceDelta, replay, err := s.repo.CreateInvoiceRequestAtomic(ctx, CreateInvoiceRequestAtomicInput{
 		InvoiceNo:           generateInvoiceNo(),
 		UserID:              userID,
+		RequestSubsiteID:    s.subsiteTenantID(ctx),
 		IdempotencyKey:      idempKey,
 		PaymentOrderIDs:     input.PaymentOrderIDs,
 		RedeemCodeIDs:       input.RedeemCodeIDs,
@@ -642,6 +688,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	if !replay && balanceDelta != 0 {
 		s.notifyCommittedBalanceChange(ctx, userID, "invoice-fee", balanceDelta)
 	}
+	stripInvoiceSubsiteAttribution(req)
 	return req, replay, nil
 }
 
@@ -654,58 +701,88 @@ func (s *InvoiceService) notifyCommittedBalanceChange(ctx context.Context, userI
 	}
 }
 
-// ListMyInvoices returns paginated invoice requests for the authenticated main-site user.
+// ListMyInvoices returns paginated invoice requests for the authenticated user.
 func (s *InvoiceService) ListMyInvoices(ctx context.Context, userID int64, params InvoiceListParams) (*InvoiceListResult, error) {
-	if _, err := s.requireEnabledMainSiteConfig(ctx); err != nil {
+	if _, err := s.requireEnabledConfig(ctx); err != nil {
 		return nil, err
 	}
-	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if s.repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	_, _, userSubsiteID, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if isSubsite {
-		return nil, ErrInvoiceDisabled
+	if err := s.ensureInvoiceTenantCohesion(ctx, userSubsiteID); err != nil {
+		return nil, err
 	}
 	params.UserID = userID
-	return s.repo.List(ctx, params)
+	params.Source = ""
+	params.SubsiteID = 0
+	params.IncludeSubsiteMeta = false
+	res, err := s.repo.List(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	if res != nil {
+		stripInvoiceSubsiteAttributionSlice(res.Items)
+	}
+	return res, nil
 }
 
-// GetMyInvoice returns a single invoice request owned by the authenticated main-site user.
+// GetMyInvoice returns a single invoice request owned by the authenticated user.
 func (s *InvoiceService) GetMyInvoice(ctx context.Context, userID, id int64) (*InvoiceRequest, error) {
-	if _, err := s.requireEnabledMainSiteConfig(ctx); err != nil {
+	if _, err := s.requireEnabledConfig(ctx); err != nil {
 		return nil, err
 	}
-	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if s.repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	_, _, userSubsiteID, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if isSubsite {
-		return nil, ErrInvoiceDisabled
+	if err := s.ensureInvoiceTenantCohesion(ctx, userSubsiteID); err != nil {
+		return nil, err
 	}
-	return s.repo.GetByUserAndID(ctx, userID, id)
+	req, err := s.repo.GetByUserAndID(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	stripInvoiceSubsiteAttribution(req)
+	return req, nil
 }
 
-// SyncMyInvoice lets the owning main-site user refresh the upstream status of a submitted invoice.
+// SyncMyInvoice lets the owning user refresh the upstream status of a submitted invoice.
 func (s *InvoiceService) SyncMyInvoice(ctx context.Context, userID, id int64) (*InvoiceRequest, error) {
-	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	cfg, err := s.requireEnabledConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
-	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if s.repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	_, _, userSubsiteID, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
-	if isSubsite {
-		return nil, ErrInvoiceDisabled
+	if err := s.ensureInvoiceTenantCohesion(ctx, userSubsiteID); err != nil {
+		return nil, err
 	}
 	req, err := s.repo.GetByUserAndID(ctx, userID, id)
 	if err != nil {
 		return nil, err
 	}
 	if req.Status == InvoiceStatusPendingReview {
+		stripInvoiceSubsiteAttribution(req)
 		return req, nil
 	}
-	return s.syncInvoiceWithConfig(ctx, cfg, req)
+	updated, err := s.syncInvoiceWithConfig(ctx, cfg, req)
+	if err != nil {
+		return nil, err
+	}
+	stripInvoiceSubsiteAttribution(updated)
+	return updated, nil
 }
 
 // DownloadInvoice proxies the invoice PDF or original attachment from upstream without exposing credentials.
@@ -722,18 +799,24 @@ func (s *InvoiceService) DownloadInvoice(ctx context.Context, userID int64, isAd
 		}
 		req, err = s.repo.GetByID(ctx, id)
 	} else {
-		cfg, err = s.requireEnabledMainSiteConfig(ctx)
+		cfg, err = s.requireEnabledConfig(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		_, _, isSubsite, uErr := s.repo.GetUserBalanceSnapshot(ctx, userID)
+		if s.repo == nil {
+			return nil, nil, ErrServiceUnavailable
+		}
+		_, _, userSubsiteID, uErr := s.repo.GetUserBalanceSnapshot(ctx, userID)
 		if uErr != nil {
 			return nil, nil, uErr
 		}
-		if isSubsite {
-			return nil, nil, ErrInvoiceDisabled
+		if cErr := s.ensureInvoiceTenantCohesion(ctx, userSubsiteID); cErr != nil {
+			return nil, nil, cErr
 		}
 		req, err = s.repo.GetByUserAndID(ctx, userID, id)
+		if err == nil {
+			stripInvoiceSubsiteAttribution(req)
+		}
 	}
 	if err != nil {
 		return nil, nil, err
@@ -752,14 +835,20 @@ func (s *InvoiceService) DownloadInvoice(ctx context.Context, userID int64, isAd
 	return dl, req, nil
 }
 
-// ListAdminInvoices lists all invoice requests for admin review.
+// ListAdminInvoices lists all invoice requests (main-site and subsite) for super-admin review.
 func (s *InvoiceService) ListAdminInvoices(ctx context.Context, params InvoiceListParams) (*InvoiceListResult, error) {
+	params.IncludeSubsiteMeta = true
 	return s.repo.List(ctx, params)
 }
 
-// GetAdminInvoice fetches a single invoice request with linked orders for admin inspection.
+// GetAdminInvoice fetches a single invoice request with linked orders and subsite attribution for admin inspection.
 func (s *InvoiceService) GetAdminInvoice(ctx context.Context, id int64) (*InvoiceRequest, error) {
-	return s.repo.GetByID(ctx, id)
+	req, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichAdminSubsiteAttribution(ctx, req)
+	return req, nil
 }
 
 // ApproveInvoiceRequest atomically transitions PENDING_REVIEW (or UNKNOWN retry) -> SUBMITTING
@@ -836,6 +925,7 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 	if err != nil {
 		return nil, err
 	}
+	s.enrichAdminSubsiteAttribution(persistCtx, updated)
 	return updated, nil
 }
 
@@ -850,6 +940,7 @@ func (s *InvoiceService) RejectInvoiceRequest(ctx context.Context, adminID, id i
 	if refundDelta > 0 {
 		s.notifyCommittedBalanceChange(ctx, req.UserID, "invoice-fee-refund", refundDelta)
 	}
+	s.enrichAdminSubsiteAttribution(ctx, req)
 	return req, nil
 }
 
@@ -864,9 +955,15 @@ func (s *InvoiceService) SyncAdminInvoice(ctx context.Context, id int64) (*Invoi
 		return nil, err
 	}
 	if req.Status == InvoiceStatusPendingReview {
+		s.enrichAdminSubsiteAttribution(ctx, req)
 		return req, nil
 	}
-	return s.syncInvoiceWithConfig(ctx, cfg, req)
+	updated, err := s.syncInvoiceWithConfig(ctx, cfg, req)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichAdminSubsiteAttribution(ctx, updated)
+	return updated, nil
 }
 
 func (s *InvoiceService) syncInvoiceWithConfig(ctx context.Context, cfg *invoiceResolvedConfig, req *InvoiceRequest) (*InvoiceRequest, error) {
@@ -930,7 +1027,12 @@ func (s *InvoiceService) CancelInvoiceRequest(ctx context.Context, adminID, id i
 	}
 	persistCtx, cancelPersist := detachInvoicePersistContext(ctx, 15*time.Second)
 	defer cancelPersist()
-	return s.applyUpstreamSnapshot(persistCtx, req.ID, req.InvoiceNo, snap, false, "", "", 0, refundReason)
+	updated, err := s.applyUpstreamSnapshot(persistCtx, req.ID, req.InvoiceNo, snap, false, "", "", 0, refundReason)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichAdminSubsiteAttribution(persistCtx, updated)
+	return updated, nil
 }
 
 func (s *InvoiceService) applyUpstreamSnapshot(
@@ -1318,6 +1420,12 @@ func (s *InvoiceService) GetActiveOrderInvoiceMap(ctx context.Context, userID in
 	if s == nil || s.repo == nil || len(orderIDs) == 0 {
 		return nil, nil
 	}
+	if tenantID := s.subsiteTenantID(ctx); tenantID > 0 {
+		_, _, userSubsiteID, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+		if err != nil || normalizeSubsiteID(userSubsiteID) != tenantID {
+			return nil, nil
+		}
+	}
 	return s.repo.GetActiveOrderInvoiceMap(ctx, userID, orderIDs)
 }
 
@@ -1330,23 +1438,27 @@ func (s *InvoiceService) HasActiveInvoiceForOrder(ctx context.Context, paymentOr
 }
 
 // EnrichRedeemHistoryForUser resolves invoice status, eligibility, and CNY face value for a user's
-// redeem history records. Returns nil when invoicing is disabled or the caller/user belongs to a subsite.
+// redeem history records while enforcing strict tenant cohesion between host, user, and redeem codes.
 func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID int64, codes []RedeemCodeSnapshot) (map[int64]RedeemInvoiceEnrichment, error) {
 	if s == nil || s.repo == nil || userID <= 0 || len(codes) == 0 {
 		return nil, nil
 	}
-	if s.ensureMainSiteContext(ctx) != nil || !s.IsEnabled(ctx) {
+	if !s.IsEnabled(ctx) {
 		return nil, nil
 	}
-	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
-	if err != nil || isSubsite {
+	_, _, userSubsiteID, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if err != nil {
 		return nil, nil
 	}
+	if s.ensureInvoiceTenantCohesion(ctx, userSubsiteID) != nil {
+		return nil, nil
+	}
+	normUserSubsiteID := normalizeSubsiteID(userSubsiteID)
 
 	candidateIDs := make([]int64, 0, len(codes))
 	for i := range codes {
 		rc := &codes[i]
-		if rc.ID <= 0 || rc.SubsiteID != nil || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
 			continue
 		}
 		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
@@ -1379,7 +1491,7 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	out := make(map[int64]RedeemInvoiceEnrichment, len(candidateIDs))
 	for i := range codes {
 		rc := &codes[i]
-		if rc.ID <= 0 || rc.SubsiteID != nil || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
 			continue
 		}
 		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {

@@ -333,6 +333,13 @@ export function createMockApi(now = new Date()) {
     ...extra,
   })
   const demoInvoices: Array<Record<string, unknown>> = [
+    makeDemoInvoice(7103, 'INV202612140003SUB', clock.hoursAgo(1), clock.hoursAgo(1), [[4, 51002, 'LOCAL-DEMO-20261214-SUB', 360]], {
+      user_id: 2042, user_email: 'partner-member@example.test',
+      subsite_id: 12, subsite_name: '星辰代理云', subsite_domain: 'star-demo.example.test',
+      status: 'PENDING_REVIEW', invoice_amount_cny: 360.0, credited_amount_total: 360.0,
+      upstream_fee_rate: 3, user_fee_rate: 4, fee_amount_cny: 14.4, fee_balance_amount: 14.4,
+      buyer_name: '星辰数字科技有限公司', buyer_tax_id: '91330100MA00000012', category: 'normal', tax_rate: 'EXEMPT',
+    }),
     makeDemoInvoice(7102, 'INV202612040002DEMO', clock.hoursAgo(2), clock.hoursAgo(2), [[1, 50998, 'LOCAL-DEMO-20260910-098', 128]], {
       status: 'PENDING_REVIEW', invoice_amount_cny: 128.0, credited_amount_total: 128.0,
       upstream_fee_rate: 3, user_fee_rate: 4, fee_amount_cny: 5.12, fee_balance_amount: 5.12,
@@ -362,8 +369,15 @@ export function createMockApi(now = new Date()) {
     'invoice_fee',
     'invoice_fee_refund',
   ])
-  const isCallerSubsite = () => Boolean(data.user.subsite_id && data.user.subsite_id > 0)
-  const isInvoiceActive = () => !isCallerSubsite() && demoInvoiceConfig.invoice_enabled === true
+  const callerSubsiteId = () => (data.user.subsite_id && data.user.subsite_id > 0 ? Number(data.user.subsite_id) : 0)
+  const isInvoiceActive = () => demoInvoiceConfig.invoice_enabled === true
+  const stripUserInvoiceSubsiteMeta = (item: Record<string, unknown>): Record<string, unknown> => {
+    const cloned = copy(item)
+    delete cloned.subsite_id
+    delete cloned.subsite_name
+    delete cloned.subsite_domain
+    return cloned
+  }
   const resolveDemoRedeemBalanceRate = (): { balancePerCNY: number; cnyPerBalance: number } => {
     if (Number.isFinite(demoInvoiceConfig.invoice_cny_to_balance_rate) && demoInvoiceConfig.invoice_cny_to_balance_rate > 0) {
       return { balancePerCNY: demoInvoiceConfig.invoice_cny_to_balance_rate, cnyPerBalance: 0 }
@@ -421,7 +435,8 @@ export function createMockApi(now = new Date()) {
     delete cloned.invoice_eligible
     delete cloned.invoice_amount_cny
     if (!isInvoiceActive()) return cloned
-    if (cloned.subsite_id != null && cloned.subsite_id > 0) return cloned
+    const itemSubsiteId = cloned.subsite_id != null && cloned.subsite_id > 0 ? Number(cloned.subsite_id) : 0
+    if (itemSubsiteId !== callerSubsiteId()) return cloned
     if (cloned.status !== 'used' || cloned.type !== 'balance') {
       return cloned
     }
@@ -467,7 +482,8 @@ export function createMockApi(now = new Date()) {
       const order = data.paymentOrders.find(o => o.id === id)
       if (!order) throw new PreviewError(404, '本地演示订单不存在', 'ORDER_NOT_FOUND')
       if (order.user_id !== data.user.id) throw new PreviewError(403, '订单不属于当前用户', 'ORDER_FORBIDDEN')
-      if (order.subsite_id) throw new PreviewError(403, '发票功能暂未开启', 'INVOICE_DISABLED')
+      const orderSubsiteId = Number(order.subsite_id || 0)
+      if (orderSubsiteId !== callerSubsiteId()) throw new PreviewError(403, '发票功能暂未开启', 'INVOICE_DISABLED')
       if (order.invoice) throw new PreviewError(409, '所选订单中存在已申请开票的订单', 'ORDER_ALREADY_INVOICED')
       if (order.status !== 'COMPLETED') throw new PreviewError(400, '仅已完成订单支持开票', 'ORDER_NOT_COMPLETED')
       if (Number(order.refund_amount || 0) > 0) throw new PreviewError(400, '已退款订单不支持开票', 'ORDER_REFUNDED')
@@ -482,7 +498,8 @@ export function createMockApi(now = new Date()) {
     const matchedRedeems = redeemIds.map((id) => {
       const item = data.redeemHistory.find(r => r.id === id) as ((typeof data.redeemHistory)[number] & { subsite_id?: number | null; source_ref?: string }) | undefined
       if (!item) throw new PreviewError(404, '本地演示充值记录不存在', 'REDEEM_NOT_FOUND')
-      if (item.subsite_id != null && item.subsite_id > 0) {
+      const itemSubsiteId = item.subsite_id != null && item.subsite_id > 0 ? Number(item.subsite_id) : 0
+      if (itemSubsiteId !== callerSubsiteId()) {
         throw new PreviewError(403, '发票功能暂未开启', 'INVOICE_DISABLED')
       }
       if (item.invoice) throw new PreviewError(409, '所选充值记录已关联有效开票申请', 'ORDER_ALREADY_INVOICED')
@@ -1811,11 +1828,17 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/admin/payment/plans') return data.paymentPlans
         if (path === '/api/v1/admin/payment/invoices') {
           const st = (query.get('status') || '').toUpperCase()
+          const src = (query.get('source') || '').trim().toLowerCase()
+          const subsiteFilter = integer(query.get('subsite_id'), 0, 1_000_000_000)
           const q = (query.get('search') || '').trim().toLowerCase()
           const filtered = demoInvoices.filter(item => {
             if (st && st !== 'PROCESSING' && String(item.status) !== st) return false
             if (st === 'PROCESSING' && !['SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING'].includes(String(item.status))) return false
-            if (q && !`${item.invoice_no} ${item.buyer_name} ${item.user_email}`.toLowerCase().includes(q)) return false
+            const sid = Number(item.subsite_id || 0)
+            if (src === 'main' && sid > 0) return false
+            if (src === 'subsite' && sid <= 0) return false
+            if (subsiteFilter > 0 && sid !== subsiteFilter) return false
+            if (q && !`${item.invoice_no} ${item.buyer_name} ${item.user_email} ${item.subsite_name || ''} ${item.subsite_domain || ''}`.toLowerCase().includes(q)) return false
             return true
           })
           return page(copy(filtered), query)
@@ -2692,14 +2715,16 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/payment/invoices') {
           const st = (query.get('status') || '').toUpperCase()
-          const mine = demoInvoices.filter(item => Number(item.user_id) === data.user.id && (!st || (st === 'PROCESSING' ? ['SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING'].includes(String(item.status)) : String(item.status) === st)))
-          return page(copy(mine), query)
+          const mine = demoInvoices
+            .filter(item => Number(item.user_id) === data.user.id && (!st || (st === 'PROCESSING' ? ['SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING'].includes(String(item.status)) : String(item.status) === st)))
+            .map(stripUserInvoiceSubsiteMeta)
+          return page(mine, query)
         }
         const myInvDetail = path.match(/^\/api\/v1\/payment\/invoices\/(\d+)$/)
         if (myInvDetail) {
           const found = demoInvoices.find(i => Number(i.id) === Number(myInvDetail[1]) && Number(i.user_id) === data.user.id)
           if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
-          return copy(found)
+          return stripUserInvoiceSubsiteMeta(found)
         }
         const paymentOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)$/)
         if (paymentOrder) return findUserOrder(Number(paymentOrder[1]))
@@ -3208,7 +3233,7 @@ export function createMockApi(now = new Date()) {
           entry.item.invoice = { ...summary }
         }
         demoInvoices.unshift(created)
-        return { invoice: copy(created), idempotent_replay: false }
+        return { invoice: stripUserInvoiceSubsiteMeta(created), idempotent_replay: false }
       }
       const userInvSync = path.match(/^\/api\/v1\/payment\/invoices\/(\d+)\/sync$/)
       if (method === 'POST' && userInvSync) {
@@ -3222,7 +3247,7 @@ export function createMockApi(now = new Date()) {
           found.updated_at = new Date().toISOString()
           syncInvoiceLinkedRecords(Number(found.id), { status: 'COMPLETED', downloadable: true })
         }
-        return copy(found)
+        return stripUserInvoiceSubsiteMeta(found)
       }
       const adminInvAction = path.match(/^\/api\/v1\/admin\/payment\/invoices\/(\d+)\/(approve|reject|sync|cancel)$/)
       if (method === 'POST' && adminInvAction) {

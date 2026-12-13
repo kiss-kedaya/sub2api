@@ -168,15 +168,15 @@ func (s *redeemHistoryInvoiceSettingRepo) Delete(_ context.Context, key string) 
 }
 
 type redeemHistoryInvoiceRepoStub struct {
-	userIsSubsite bool
+	userSubsiteID int64
 	activeMap     map[int64]service.OrderInvoiceSummary
 }
 
 func (r *redeemHistoryInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
 	return fn(ctx)
 }
-func (r *redeemHistoryInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, bool, error) {
-	return decimal.NewFromInt(100), decimal.Zero, r.userIsSubsite, nil
+func (r *redeemHistoryInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, int64, error) {
+	return decimal.NewFromInt(100), decimal.Zero, r.userSubsiteID, nil
 }
 func (r *redeemHistoryInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleOrder, error) {
 	return nil, nil
@@ -343,7 +343,7 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 	require.NotNil(t, legacyResp.Data[7].Invoice)
 	require.Equal(t, "INV-2", legacyResp.Data[7].Invoice.InvoiceNo)
 
-	// 5. Subsite tenant context omits all invoice fields.
+	// 5. Cross-tenant host (main-site user 7 on subsite 42 host) omits all invoice fields.
 	wSubCtx := httptest.NewRecorder()
 	cSubCtx, _ := gin.CreateTestContext(wSubCtx)
 	reqSubCtx := httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1", nil)
@@ -356,18 +356,42 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 	require.NotContains(t, wSubCtx.Body.String(), "invoice_amount_cny")
 	require.NotContains(t, wSubCtx.Body.String(), `"invoice":`)
 
-	// 6. Subsite user (users.subsite_id IS NOT NULL) omits all invoice fields.
-	invRepo.userIsSubsite = true
+	// 6. Matching subsite user (42) on subsite 42 host enriches ONLY their own subsite balance redeem codes (excluding subsite_bonus & main/other-subsite codes) with zero subsite_* leak.
+	sub42 := int64(42)
+	sub99 := int64(99)
+	repo.items = []service.RedeemCode{
+		{ID: 201, SubsiteID: &sub42, Code: "SUB42-PLAIN", CodePrefix: "SUB41111", Type: service.RedeemTypeBalance, Value: 60, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 202, SubsiteID: &sub42, Code: "BONUS-PLAIN", CodePrefix: "BONU2222", Type: service.RedeemTypeSubsiteBonus, Value: 30, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 203, SubsiteID: &sub99, Code: "OTHER-PLAIN", CodePrefix: "OTHR3333", Type: service.RedeemTypeBalance, Value: 40, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 204, SubsiteID: nil, Code: "MAIN0-PLAIN", CodePrefix: "MAIN4444", Type: service.RedeemTypeBalance, Value: 50, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+	}
+	invRepo.userSubsiteID = 42
 	wSubUser := httptest.NewRecorder()
 	cSubUser, _ := gin.CreateTestContext(wSubUser)
-	cSubUser.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1", nil)
-	cSubUser.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	reqSubUser := httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1", nil)
+	reqSubUser = reqSubUser.WithContext(service.WithSubsiteTenant(reqSubUser.Context(), &service.SubsiteTenant{ID: 42, Status: service.SubsiteStatusActive}))
+	cSubUser.Request = reqSubUser
+	cSubUser.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7, SubsiteID: &sub42})
 	h.GetHistory(cSubUser)
 	require.Equal(t, http.StatusOK, wSubUser.Code)
-	require.NotContains(t, wSubUser.Body.String(), "invoice_eligible")
-	require.NotContains(t, wSubUser.Body.String(), "invoice_amount_cny")
-	require.NotContains(t, wSubUser.Body.String(), `"invoice":`)
-	invRepo.userIsSubsite = false
+	require.NotContains(t, wSubUser.Body.String(), "subsite_id")
+	require.NotContains(t, wSubUser.Body.String(), "subsite_bonus")
+	var subPagResp struct {
+		Data struct {
+			Items []dto.RedeemCode `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wSubUser.Body.Bytes(), &subPagResp))
+	require.Len(t, subPagResp.Data.Items, 4)
+	require.True(t, subPagResp.Data.Items[0].InvoiceEligible)
+	require.NotNil(t, subPagResp.Data.Items[0].InvoiceAmountCNY)
+	require.Equal(t, 60.0, *subPagResp.Data.Items[0].InvoiceAmountCNY)
+	for _, idx := range []int{1, 2, 3} {
+		require.False(t, subPagResp.Data.Items[idx].InvoiceEligible)
+		require.Nil(t, subPagResp.Data.Items[idx].InvoiceAmountCNY)
+	}
+	invRepo.userSubsiteID = 0
+	repo.items = sampleItems
 
 	// 7. Disabled invoice feature omits all invoice fields.
 	settingRepo.vals[service.SettingKeyInvoiceEnabled] = "false"

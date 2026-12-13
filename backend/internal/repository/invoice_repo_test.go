@@ -739,9 +739,9 @@ func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T)
 		require.Equal(t, "PAY-7-17", previewRows[0].CodePrefix)
 		require.Equal(t, "crypto-d", previewRows[1].CodePrefix)
 		rate := service.RedeemInvoiceBalanceRate{BalancePerCNY: decimal.NewFromInt(1)}
-		_, vErr0 := service.ValidateRedeemCodeForInvoice(7, previewRows[0], rate, true)
+		_, vErr0 := service.ValidateRedeemCodeForInvoice(7, 0, previewRows[0], rate, true)
 		require.ErrorIs(t, vErr0, service.ErrRedeemTypeUnsupported)
-		_, vErr1 := service.ValidateRedeemCodeForInvoice(7, previewRows[1], rate, true)
+		_, vErr1 := service.ValidateRedeemCodeForInvoice(7, 0, previewRows[1], rate, true)
 		require.ErrorIs(t, vErr1, service.ErrRedeemTypeUnsupported)
 
 		// Atomic submit rejects PAY-* and crypto-* rows with ErrRedeemTypeUnsupported.
@@ -781,6 +781,207 @@ func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T)
 			})
 			require.ErrorIs(t, aErr, service.ErrRedeemTypeUnsupported)
 		}
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func newInvoiceRequestMockRowsWithSubsite(id int64, invoiceNo string, userID int64, status string, now time.Time, subsiteID int64, subsiteName, subsiteDomain string) *sqlmock.Rows {
+	cols := []string{
+		"id", "invoice_no", "user_id", "user_email", "idempotency_key", "status",
+		"upstream_invoice_id", "upstream_status", "red_flush_status", "downloadable", "upstream_refunded",
+		"order_count", "invoice_amount_cny", "credited_amount_total",
+		"upstream_fee_rate", "surcharge_fee_rate", "user_fee_rate",
+		"cny_to_balance_rate", "fee_amount_cny", "fee_balance_amount", "upstream_charge_cny",
+		"fee_deducted", "fee_refunded", "fee_refunded_at", "fee_refund_reason",
+		"buyer_name", "buyer_tax_id", "category", "seller", "tax_rate",
+		"item_name", "specification", "unit", "remark",
+		"reviewed_by", "reviewed_at", "reject_reason", "submitted_at", "completed_at",
+		"last_error", "last_synced_at", "last_webhook_sequence", "upstream_snapshot",
+		"created_at", "updated_at",
+		"subsite_id", "subsite_name", "subsite_domain",
+	}
+	return sqlmock.NewRows(cols).AddRow(
+		id, invoiceNo, userID, "subuser@example.com", "idem-sub-1", status,
+		"", "", service.InvoiceRedFlushNone, false, false,
+		1, "100.00", "100.00000000",
+		"3.0000", "1.0000", "4.0000",
+		"1.00000000", "4.00", "4.00000000", "0.00",
+		true, false, nil, "",
+		"分站测试有限公司", "91310000MA00000002", "normal", "default", "EXEMPT",
+		"技术服务费", "", "", "",
+		nil, nil, "", nil, nil,
+		"", nil, int64(0), []byte(`{}`),
+		now, now,
+		subsiteID, subsiteName, subsiteDomain,
+	)
+}
+
+func TestInvoiceRepoSubsiteCohesionAndAdminAttribution(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	t.Run("CreateInvoiceRequestAtomic allows matching subsite order and redeem code", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+				AddRow("sub@example.com", "100.00000000", payment.EntityStatusActive, int64(10), false))
+		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
+			WithArgs(pq.Array([]int64{501})).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
+			}).AddRow(int64(501), int64(42), "ord_sub_501", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), int64(10)))
+		mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes`).
+			WithArgs(pq.Array([]int64{601})).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
+			}).AddRow(int64(601), int64(42), "", "SUBR1234", service.RedeemTypeBalance, "50.00000000", service.StatusUsed, "", int64(10)))
+		mock.ExpectQuery(`FROM billing_balance_settlements`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0"))
+		mock.ExpectQuery(`INSERT INTO invoice_requests`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(301), now, now))
+		mock.ExpectQuery(`INSERT INTO invoice_request_orders`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(701), now))
+		mock.ExpectQuery(`INSERT INTO invoice_request_redeem_codes`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(801), now))
+		mock.ExpectExec(`UPDATE users\s+SET balance = balance - \$1`).
+			WithArgs("6.00000000", int64(42)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`INSERT INTO redeem_codes`).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(901)))
+		mock.ExpectExec(`INSERT INTO redeem_code_hashes`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		req, delta, replay, err := repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+			InvoiceNo:           "INV-SUB-301",
+			UserID:              42,
+			RequestSubsiteID:    10,
+			PaymentOrderIDs:     []int64{501},
+			RedeemCodeIDs:       []int64{601},
+			RedeemBalancePerCNY: decimal.NewFromInt(1),
+			UpstreamFeeRate:     decimal.NewFromInt(3),
+			SurchargeFeeRate:    decimal.NewFromInt(1),
+			MinAmountCNY:        decimal.RequireFromString("0.01"),
+			BuyerName:           "分站企业",
+			Category:            "normal",
+			Seller:              "default",
+			TaxRate:             "EXEMPT",
+			ItemName:            "技术服务费",
+		})
+		require.NoError(t, err)
+		require.False(t, replay)
+		require.Equal(t, int64(301), req.ID)
+		require.Equal(t, 150.0, req.InvoiceAmountCNY)
+		require.Equal(t, -6.0, delta)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("CreateInvoiceRequestAtomic rejects cross-tenant host or item subsite mismatch", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		// Mismatched RequestSubsiteID (host 20, user 10)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+				AddRow("sub@example.com", "100.00000000", payment.EntityStatusActive, int64(10), false))
+		mock.ExpectRollback()
+		_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+			InvoiceNo:        "INV-CROSS-HOST",
+			UserID:           42,
+			RequestSubsiteID: 20,
+			PaymentOrderIDs:  []int64{501},
+			UpstreamFeeRate:  decimal.NewFromInt(3),
+			SurchargeFeeRate: decimal.NewFromInt(1),
+		})
+		require.ErrorIs(t, err, service.ErrInvoiceDisabled)
+
+		// Mismatched order subsite_id (user 10, order NULL)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+				AddRow("sub@example.com", "100.00000000", payment.EntityStatusActive, int64(10), false))
+		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
+			WithArgs(pq.Array([]int64{502})).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id",
+			}).AddRow(int64(502), int64(42), "ord_main", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil))
+		mock.ExpectRollback()
+		_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+			InvoiceNo:        "INV-CROSS-ORDER",
+			UserID:           42,
+			RequestSubsiteID: 10,
+			PaymentOrderIDs:  []int64{502},
+			UpstreamFeeRate:  decimal.NewFromInt(3),
+			SurchargeFeeRate: decimal.NewFromInt(1),
+		})
+		require.ErrorIs(t, err, service.ErrInvoiceDisabled)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("List with IncludeSubsiteMeta, Source, SubsiteID, Search and EnrichSubsiteAttribution", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM invoice_requests ir\s+LEFT JOIN users u ON u\.id = ir\.user_id\s+LEFT JOIN subsites s ON s\.id = u\.subsite_id\s+WHERE \(u\.subsite_id IS NOT NULL AND u\.subsite_id > 0\) AND u\.subsite_id = \$1 AND \(ir\.invoice_no ILIKE \$2`).
+			WithArgs(int64(10), "%star.example.com%").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+		mock.ExpectQuery(`SELECT\s+ir\.id, ir\.invoice_no,.*COALESCE\(u\.subsite_id, 0\).*FROM subsite_domains d.*FROM invoice_requests ir\s+LEFT JOIN users u ON u\.id = ir\.user_id\s+LEFT JOIN subsites s ON s\.id = u\.subsite_id`).
+			WithArgs(int64(10), "%star.example.com%", 20, 0).
+			WillReturnRows(newInvoiceRequestMockRowsWithSubsite(401, "INV-SUB-401", 42, service.InvoiceStatusPendingReview, now, 10, "星辰云", "star.example.com"))
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+			WithArgs(pq.Array([]int64{401})).
+			WillReturnRows(newInvoiceOrderItemMockRows())
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+			WithArgs(pq.Array([]int64{401})).
+			WillReturnRows(newInvoiceRedeemItemMockRows(0, 0, 0, "", "", "", "", false, now))
+
+		res, err := repo.List(ctx, service.InvoiceListParams{
+			Page:               1,
+			PageSize:           20,
+			Source:             "subsite",
+			SubsiteID:          10,
+			Search:             "star.example.com",
+			IncludeSubsiteMeta: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), res.Total)
+		require.Len(t, res.Items, 1)
+		require.Equal(t, int64(10), res.Items[0].SubsiteID)
+		require.Equal(t, "星辰云", res.Items[0].SubsiteName)
+		require.Equal(t, "star.example.com", res.Items[0].SubsiteDomain)
+
+		enricher, ok := repo.(service.InvoiceSubsiteMetaEnricher)
+		require.True(t, ok)
+		mock.ExpectQuery(`SELECT\s+u\.id,\s+COALESCE\(u\.subsite_id, 0\).*FROM users u\s+LEFT JOIN subsites s ON s\.id = u\.subsite_id\s+WHERE u\.id = ANY\(\$1\)`).
+			WithArgs(pq.Array([]int64{7, 42})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "subsite_id", "site_name", "domain"}).
+				AddRow(int64(7), int64(0), "", "").
+				AddRow(int64(42), int64(10), "星辰云", "star.example.com"))
+
+		items := []*service.InvoiceRequest{
+			{ID: 1, UserID: 7, SubsiteID: 99, SubsiteName: "stale"},
+			{ID: 2, UserID: 42},
+		}
+		require.NoError(t, enricher.EnrichSubsiteAttribution(ctx, items))
+		require.Zero(t, items[0].SubsiteID)
+		require.Empty(t, items[0].SubsiteName)
+		require.Equal(t, int64(10), items[1].SubsiteID)
+		require.Equal(t, "星辰云", items[1].SubsiteName)
+		require.Equal(t, "star.example.com", items[1].SubsiteDomain)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

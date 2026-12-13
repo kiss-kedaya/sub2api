@@ -155,7 +155,7 @@ func (s *stubInvoiceSettingRepo) Delete(_ context.Context, key string) error {
 }
 
 type handlerInvoiceRepoStub struct {
-	userIsSubsite bool
+	userSubsiteID int64
 	orders        map[int64]service.InvoiceEligibleOrder
 	redeemCodes   map[int64]service.InvoiceEligibleRedeemCode
 	byIdempKey    map[string]*service.InvoiceRequest
@@ -164,8 +164,8 @@ type handlerInvoiceRepoStub struct {
 func (r *handlerInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
 	return fn(ctx)
 }
-func (r *handlerInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, bool, error) {
-	return decimal.NewFromInt(200), decimal.Zero, r.userIsSubsite, nil
+func (r *handlerInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, int64, error) {
+	return decimal.NewFromInt(200), decimal.Zero, r.userSubsiteID, nil
 }
 func (r *handlerInvoiceRepoStub) GetOrdersForInvoicePreview(_ context.Context, userID int64, orderIDs []int64) ([]service.InvoiceEligibleOrder, error) {
 	var out []service.InvoiceEligibleOrder
@@ -346,4 +346,51 @@ func TestPaymentHandlerInvoicePreviewAndSubmitWithRedeemCodes(t *testing.T) {
 	ph.SubmitInvoice(cConflict)
 	require.Equal(t, http.StatusConflict, wConflict.Code, wConflict.Body.String())
 	require.Contains(t, wConflict.Body.String(), "INVOICE_IDEMPOTENCY_CONFLICT")
+
+	// 5. Subsite user on matching subsite host can submit/replay and receives zero-trace JSON (no subsite_* keys).
+	repo.userSubsiteID = 42
+	repo.byIdempKey["idem-sub-42"] = &service.InvoiceRequest{
+		ID:               99,
+		InvoiceNo:        "INV-SUB-99",
+		UserID:           42,
+		SubsiteID:        42,
+		SubsiteName:      "星辰云",
+		SubsiteDomain:    "star.example.com",
+		IdempotencyKey:   "idem-sub-42",
+		Status:           service.InvoiceStatusPendingReview,
+		OrderCount:       1,
+		InvoiceAmountCNY: 100,
+		BuyerName:        "分站企业",
+		Category:         "normal",
+		Seller:           "default",
+		TaxRate:          "EXEMPT",
+		ItemName:         service.DefaultInvoiceItem,
+		RedeemItems: []service.InvoiceRequestRedeemItem{
+			{ID: 2, InvoiceRequestID: 99, RedeemCodeID: 201, UserID: 42, CodeDisplay: "SUB4****", RedeemType: service.RedeemTypeBalance, ItemPayAmountCNY: 100, ItemCreditedAmount: 100, Active: true},
+		},
+	}
+	wSubOK := httptest.NewRecorder()
+	cSubOK, _ := gin.CreateTestContext(wSubOK)
+	reqSubOK := httptest.NewRequest(http.MethodPost, "/api/v1/payment/invoices", bytes.NewBufferString(`{"redeem_code_ids":[201],"idempotency_key":"idem-sub-42","buyer_name":"分站企业","category":"normal","seller":"default","tax_rate":"EXEMPT"}`))
+	reqSubOK.Header.Set("Content-Type", "application/json")
+	reqSubOK = reqSubOK.WithContext(service.WithSubsiteTenant(reqSubOK.Context(), &service.SubsiteTenant{ID: 42, Status: service.SubsiteStatusActive}))
+	cSubOK.Request = reqSubOK
+	cSubOK.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
+	ph.SubmitInvoice(cSubOK)
+	require.Equal(t, http.StatusOK, wSubOK.Code, wSubOK.Body.String())
+	require.NotContains(t, wSubOK.Body.String(), "subsite_id")
+	require.NotContains(t, wSubOK.Body.String(), "subsite_name")
+	require.NotContains(t, wSubOK.Body.String(), "subsite_domain")
+
+	// 6. Cross-tenant subsite user (42) on another subsite host (99) is rejected with 403 INVOICE_DISABLED.
+	wSubCross := httptest.NewRecorder()
+	cSubCross, _ := gin.CreateTestContext(wSubCross)
+	reqSubCross := httptest.NewRequest(http.MethodPost, "/api/v1/payment/invoices", bytes.NewBufferString(`{"redeem_code_ids":[201],"idempotency_key":"idem-sub-42","buyer_name":"分站企业","category":"normal","seller":"default","tax_rate":"EXEMPT"}`))
+	reqSubCross.Header.Set("Content-Type", "application/json")
+	reqSubCross = reqSubCross.WithContext(service.WithSubsiteTenant(reqSubCross.Context(), &service.SubsiteTenant{ID: 99, Status: service.SubsiteStatusActive}))
+	cSubCross.Request = reqSubCross
+	cSubCross.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 42})
+	ph.SubmitInvoice(cSubCross)
+	require.Equal(t, http.StatusForbidden, wSubCross.Code, wSubCross.Body.String())
+	require.Contains(t, wSubCross.Body.String(), "INVOICE_DISABLED")
 }

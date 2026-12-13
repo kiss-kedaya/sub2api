@@ -55,9 +55,9 @@ type RedeemCodeSnapshot struct {
 // RuntimeHooks injects host-level tenant checks, settings invalidation broadcasts,
 // and live balance cache / auth cache invalidation so package invoice stays decoupled from package service.
 type RuntimeHooks struct {
-	IsSubsiteRequest         func(ctx context.Context) bool
-	OnSettingsChanged        func(ctx context.Context)
-	OnCommittedBalanceChange func(ctx context.Context, userID int64, prefix string, delta float64)
+	SubsiteTenantIDFromContext func(ctx context.Context) int64
+	OnSettingsChanged          func(ctx context.Context)
+	OnCommittedBalanceChange   func(ctx context.Context, userID int64, prefix string, delta float64)
 }
 
 // SetRuntimeHooks attaches optional host runtime hooks to InvoiceService.
@@ -68,11 +68,13 @@ func (s *InvoiceService) SetRuntimeHooks(hooks RuntimeHooks) {
 	s.hooks = hooks
 }
 
-func (s *InvoiceService) isSubsiteRequest(ctx context.Context) bool {
-	if s != nil && s.hooks.IsSubsiteRequest != nil {
-		return s.hooks.IsSubsiteRequest(ctx)
+func (s *InvoiceService) subsiteTenantID(ctx context.Context) int64 {
+	if s != nil && s.hooks.SubsiteTenantIDFromContext != nil {
+		if id := s.hooks.SubsiteTenantIDFromContext(ctx); id > 0 {
+			return id
+		}
 	}
-	return false
+	return 0
 }
 
 func normalizeBalanceRechargeMultiplier(multiplier float64) float64 {

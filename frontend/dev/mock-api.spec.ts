@@ -1911,6 +1911,15 @@ describe('local custom usage fixtures', () => {
     expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
       redeem_code_ids: [9105], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
     })).toThrow(expect.objectContaining({ reason: 'INVOICE_DISABLED' }))
+
+    // 6. Admin invoice list supports source=main|subsite and search by subsite name/domain
+    const subsiteAdminList = api.handle('GET', '/api/v1/admin/payment/invoices', query('source=subsite')) as PaginatedResponse<{ id: number; subsite_id?: number; subsite_name?: string; subsite_domain?: string }>
+    expect(subsiteAdminList.items.length).toBeGreaterThan(0)
+    expect(subsiteAdminList.items.every(i => Number(i.subsite_id || 0) > 0)).toBe(true)
+
+    const mainAdminList = api.handle('GET', '/api/v1/admin/payment/invoices', query('source=main')) as PaginatedResponse<{ id: number; subsite_id?: number }>
+    expect(mainAdminList.items.length).toBeGreaterThan(0)
+    expect(mainAdminList.items.every(i => !i.subsite_id)).toBe(true)
   })
 
   it('supports bare ID and #ID search with exact-ID-first ordering across admin users, usage search-users, and accounts', () => {

@@ -418,7 +418,7 @@
         />
       </section>
 
-      <!-- Section 3: Invoices (main-site only; rendered only while invoice_enabled is on) -->
+      <!-- Section 3: Invoices (rendered only while invoice_enabled is on) -->
       <section
         v-if="invoiceEnabled"
         class="space-y-4"
@@ -1043,12 +1043,9 @@ const riskAckActive = computed(
   () => !keyRotationRequired.value && Boolean(keyRotationStatus.value?.risk_ack_expires_at),
 )
 
-const isSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
 const paymentEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.payment))
 const cryptoEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.crypto))
 const invoiceEnabled = computed(() =>
-  !isSubsite.value &&
-  !authStore.isSubsiteUser &&
   !authStore.isSimpleMode &&
   (typeof appStore.effectiveInvoiceEnabled === 'boolean'
     ? appStore.effectiveInvoiceEnabled
@@ -1487,7 +1484,6 @@ function canSelectOrderForInvoice(order: PaymentOrder): boolean {
   if (isCryptoPaymentOrder(order)) return false
   const payAmountCNY = Number(order.pay_amount ?? order.amount ?? 0)
   if (payAmountCNY < 0.01) return false
-  if (order.subsite_id) return false
   if (order.invoice) return false
   return true
 }
@@ -1669,7 +1665,7 @@ let highlightTimer: ReturnType<typeof setTimeout> | null = null
 const revokeObjectUrlTimers = new Set<ReturnType<typeof setTimeout>>()
 
 function handleApplyInvoice() {
-  // invoiceEnabled already folds in subsite / subsite-user / simple-mode exclusions.
+  // invoiceEnabled already folds in simple-mode exclusion.
   if (!invoiceEnabled.value) return
   if (keyRotationRequired.value) {
     appStore.showError(t('keyRotationGate.description'))

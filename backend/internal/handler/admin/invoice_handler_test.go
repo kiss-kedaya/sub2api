@@ -20,18 +20,19 @@ import (
 )
 
 type adminInvoiceRepoStub struct {
-	requests     map[int64]*service.InvoiceRequest
-	rejectCalls  int
-	lastRejectID int64
-	lastReason   string
+	requests       map[int64]*service.InvoiceRequest
+	rejectCalls    int
+	lastRejectID   int64
+	lastReason     string
+	lastListParams service.InvoiceListParams
 }
 
 func (s *adminInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
 	return fn(ctx)
 }
 
-func (s *adminInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, bool, error) {
-	return decimal.Zero, decimal.Zero, false, nil
+func (s *adminInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, int64, error) {
+	return decimal.Zero, decimal.Zero, 0, nil
 }
 
 func (s *adminInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleOrder, error) {
@@ -91,8 +92,9 @@ func (s *adminInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*s
 	return nil, nil
 }
 
-func (s *adminInvoiceRepoStub) List(context.Context, service.InvoiceListParams) (*service.InvoiceListResult, error) {
-	return &service.InvoiceListResult{}, nil
+func (s *adminInvoiceRepoStub) List(_ context.Context, params service.InvoiceListParams) (*service.InvoiceListResult, error) {
+	s.lastListParams = params
+	return &service.InvoiceListResult{Items: []service.InvoiceRequest{}}, nil
 }
 
 func (s *adminInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
@@ -187,4 +189,43 @@ func TestAdminRejectAndCancelInvoice_OversizedBodyReturns413(t *testing.T) {
 	require.Equal(t, http.StatusOK, wValidReject.Code, wValidReject.Body.String())
 	require.Equal(t, "抬头信息填写有误", repo.lastReason)
 	require.Equal(t, 3, repo.rejectCalls)
+}
+
+func TestAdminListInvoices_SourceAndSubsiteFilter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	repo := &adminInvoiceRepoStub{requests: map[int64]*service.InvoiceRequest{}}
+	settingRepo := &settingHandlerRepoStub{values: map[string]string{}}
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	invSvc := service.NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)
+
+	h := NewPaymentHandler(nil, nil)
+	h.SetInvoiceService(invSvc)
+
+	doList := func(query string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/payment/invoices"+query, nil)
+		h.ListInvoices(c)
+		return w
+	}
+
+	wAll := doList("?source=all")
+	require.Equal(t, http.StatusOK, wAll.Code)
+	require.Equal(t, "", repo.lastListParams.Source)
+	require.True(t, repo.lastListParams.IncludeSubsiteMeta)
+
+	wMain := doList("?source=main")
+	require.Equal(t, http.StatusOK, wMain.Code)
+	require.Equal(t, "main", repo.lastListParams.Source)
+	require.True(t, repo.lastListParams.IncludeSubsiteMeta)
+
+	wSub := doList("?source=subsite&subsite_id=42&search=star")
+	require.Equal(t, http.StatusOK, wSub.Code)
+	require.Equal(t, "subsite", repo.lastListParams.Source)
+	require.Equal(t, int64(42), repo.lastListParams.SubsiteID)
+	require.Equal(t, "star", repo.lastListParams.Search)
+
+	wBad := doList("?source=invalid")
+	require.Equal(t, http.StatusBadRequest, wBad.Code)
 }

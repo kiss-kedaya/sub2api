@@ -620,7 +620,6 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		pub.AffiliateEnabled = pub.AffiliateEnabled && tenant.InviteRebateEnabled
 		pub.SubsiteEnabled = false
 		pub.SubsiteSelfApplyEnabled = false
-		pub.InvoiceEnabled = false
 		pub.DocURL = ""
 		pub.HomeContent = ""
 		pub.CustomMenuItems = ""

@@ -24,9 +24,10 @@ type invoiceRepository struct {
 }
 
 var (
-	_ service.InvoiceRepository         = (*invoiceRepository)(nil)
-	_ service.InvoiceConfigTxProvider   = (*invoiceRepository)(nil)
-	_ service.InvoiceActiveSampleReader = (*invoiceRepository)(nil)
+	_ service.InvoiceRepository          = (*invoiceRepository)(nil)
+	_ service.InvoiceConfigTxProvider    = (*invoiceRepository)(nil)
+	_ service.InvoiceActiveSampleReader  = (*invoiceRepository)(nil)
+	_ service.InvoiceSubsiteMetaEnricher = (*invoiceRepository)(nil)
 )
 
 type invoiceConfigTxRepo struct {
@@ -83,9 +84,9 @@ func normalizeSortedOrderIDs(ids []int64) []int64 {
 	return out
 }
 
-func (r *invoiceRepository) GetUserBalanceSnapshot(ctx context.Context, userID int64) (decimal.Decimal, decimal.Decimal, bool, error) {
+func (r *invoiceRepository) GetUserBalanceSnapshot(ctx context.Context, userID int64) (decimal.Decimal, decimal.Decimal, int64, error) {
 	if r == nil || r.db == nil {
-		return decimal.Zero, decimal.Zero, false, service.ErrServiceUnavailable
+		return decimal.Zero, decimal.Zero, 0, service.ErrServiceUnavailable
 	}
 	var (
 		balStr    string
@@ -97,17 +98,20 @@ func (r *invoiceRepository) GetUserBalanceSnapshot(ctx context.Context, userID i
 		WHERE id = $1 AND deleted_at IS NULL
 	`, userID).Scan(&balStr, &subsiteID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return decimal.Zero, decimal.Zero, false, service.ErrUserNotFound
+		return decimal.Zero, decimal.Zero, 0, service.ErrUserNotFound
 	}
 	if err != nil {
-		return decimal.Zero, decimal.Zero, false, err
+		return decimal.Zero, decimal.Zero, 0, err
 	}
 	unsettled, err := sumUnsettledPersonalSettlementsQuery(ctx, r.db, userID)
 	if err != nil {
-		return decimal.Zero, decimal.Zero, false, err
+		return decimal.Zero, decimal.Zero, 0, err
 	}
-	isSubsite := subsiteID.Valid && subsiteID.Int64 > 0
-	return parseInvoiceDecimal(balStr).Truncate(8), unsettled, isSubsite, nil
+	var userSubsiteID int64
+	if subsiteID.Valid && subsiteID.Int64 > 0 {
+		userSubsiteID = subsiteID.Int64
+	}
+	return parseInvoiceDecimal(balStr).Truncate(8), unsettled, userSubsiteID, nil
 }
 
 func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, userID int64, orderIDs []int64) ([]service.InvoiceEligibleOrder, error) {
@@ -175,7 +179,9 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 		item.PayAmount = parseInvoiceDecimal(payStr)
 		item.RefundAmount = parseInvoiceDecimal(refundStr)
 		item.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
-		item.HasSubsite = subsiteID.Valid && subsiteID.Int64 > 0
+		if subsiteID.Valid && subsiteID.Int64 > 0 {
+			item.SubsiteID = subsiteID.Int64
+		}
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -259,7 +265,9 @@ func (r *invoiceRepository) GetRedeemCodesForInvoicePreview(ctx context.Context,
 		item.CodePrefix = codePrefix
 		item.CodeDisplay = formatRedeemCodeDisplay(rawCode, codePrefix)
 		item.Value = parseInvoiceDecimal(valStr)
-		item.HasSubsite = subsiteID.Valid && subsiteID.Int64 > 0
+		if subsiteID.Valid && subsiteID.Int64 > 0 {
+			item.SubsiteID = subsiteID.Int64
+		}
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -305,7 +313,11 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 	if err != nil {
 		return nil, 0, false, err
 	}
+	var userSubsiteID int64
 	if uSubsite.Valid && uSubsite.Int64 > 0 {
+		userSubsiteID = uSubsite.Int64
+	}
+	if input.RequestSubsiteID > 0 && userSubsiteID != input.RequestSubsiteID {
 		return nil, 0, false, service.ErrInvoiceDisabled
 	}
 	if userStat != payment.EntityStatusActive {
@@ -381,7 +393,9 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			o.PayAmount = parseInvoiceDecimal(payStr)
 			o.RefundAmount = parseInvoiceDecimal(refundStr)
 			o.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
-			o.HasSubsite = oSubsite.Valid && oSubsite.Int64 > 0
+			if oSubsite.Valid && oSubsite.Int64 > 0 {
+				o.SubsiteID = oSubsite.Int64
+			}
 			orders = append(orders, o)
 		}
 		if rErr := orderRows.Err(); rErr != nil {
@@ -400,7 +414,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		if o.UserID != input.UserID {
 			return nil, 0, false, infraerrors.Forbidden("ORDER_FORBIDDEN", "selected order does not belong to current user")
 		}
-		if o.HasSubsite {
+		if o.SubsiteID != userSubsiteID {
 			return nil, 0, false, service.ErrInvoiceDisabled
 		}
 		if o.Status != service.OrderStatusCompleted {
@@ -479,7 +493,9 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			rc.CodePrefix = codePrefix
 			rc.CodeDisplay = formatRedeemCodeDisplay(rawCode, codePrefix)
 			rc.Value = parseInvoiceDecimal(valStr)
-			rc.HasSubsite = rSubsite.Valid && rSubsite.Int64 > 0
+			if rSubsite.Valid && rSubsite.Int64 > 0 {
+				rc.SubsiteID = rSubsite.Int64
+			}
 			lockedRedeemCodes = append(lockedRedeemCodes, rc)
 		}
 		if rErr := redeemRows.Err(); rErr != nil {
@@ -505,7 +521,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		}
 
 		for _, rc := range lockedRedeemCodes {
-			payCNY, vErr := service.ValidateRedeemCodeForInvoice(input.UserID, rc, rate, true)
+			payCNY, vErr := service.ValidateRedeemCodeForInvoice(input.UserID, userSubsiteID, rc, rate, true)
 			if vErr != nil {
 				return nil, 0, false, vErr
 			}
@@ -868,31 +884,56 @@ const invoiceRequestSelectColumns = `
 	created_at, updated_at
 `
 
+const invoiceRequestSelectColumnsAliased = `
+	ir.id, ir.invoice_no, ir.user_id, ir.user_email, ir.idempotency_key, ir.status,
+	ir.upstream_invoice_id, ir.upstream_status, ir.red_flush_status, ir.downloadable, ir.upstream_refunded,
+	ir.order_count, ir.invoice_amount_cny::text, ir.credited_amount_total::text,
+	ir.upstream_fee_rate::text, ir.surcharge_fee_rate::text, ir.user_fee_rate::text,
+	ir.cny_to_balance_rate::text, ir.fee_amount_cny::text, ir.fee_balance_amount::text, ir.upstream_charge_cny::text,
+	ir.fee_deducted, ir.fee_refunded, ir.fee_refunded_at, ir.fee_refund_reason,
+	ir.buyer_name, ir.buyer_tax_id, ir.category, ir.seller, ir.tax_rate,
+	ir.item_name, ir.specification, ir.unit, ir.remark,
+	ir.reviewed_by, ir.reviewed_at, ir.reject_reason, ir.submitted_at, ir.completed_at,
+	ir.last_error, ir.last_synced_at, ir.last_webhook_sequence, ir.upstream_snapshot,
+	ir.created_at, ir.updated_at
+`
+
 type invoiceRowScanner interface {
 	Scan(dest ...any) error
 }
 
 func scanInvoiceRequestRow(scanner invoiceRowScanner) (*service.InvoiceRequest, error) {
+	return scanInvoiceRequestRowInternal(scanner, false)
+}
+
+func scanInvoiceRequestRowWithSubsite(scanner invoiceRowScanner) (*service.InvoiceRequest, error) {
+	return scanInvoiceRequestRowInternal(scanner, true)
+}
+
+func scanInvoiceRequestRowInternal(scanner invoiceRowScanner, withSubsite bool) (*service.InvoiceRequest, error) {
 	var (
-		req          service.InvoiceRequest
-		invAmtS      string
-		credTotS     string
-		upRateS      string
-		surRateS     string
-		usrRateS     string
-		convRateS    string
-		feeCNYS      string
-		feeBalS      string
-		upChargeS    string
-		feeRefundAt  sql.NullTime
-		reviewedBy   sql.NullInt64
-		reviewedAt   sql.NullTime
-		submittedAt  sql.NullTime
-		completedAt  sql.NullTime
-		lastSyncedAt sql.NullTime
-		snapshotRaw  []byte
+		req           service.InvoiceRequest
+		invAmtS       string
+		credTotS      string
+		upRateS       string
+		surRateS      string
+		usrRateS      string
+		convRateS     string
+		feeCNYS       string
+		feeBalS       string
+		upChargeS     string
+		feeRefundAt   sql.NullTime
+		reviewedBy    sql.NullInt64
+		reviewedAt    sql.NullTime
+		submittedAt   sql.NullTime
+		completedAt   sql.NullTime
+		lastSyncedAt  sql.NullTime
+		snapshotRaw   []byte
+		subsiteID     sql.NullInt64
+		subsiteName   string
+		subsiteDomain string
 	)
-	if err := scanner.Scan(
+	dest := []any{
 		&req.ID, &req.InvoiceNo, &req.UserID, &req.UserEmail, &req.IdempotencyKey, &req.Status,
 		&req.UpstreamInvoiceID, &req.UpstreamStatus, &req.RedFlushStatus, &req.Downloadable, &req.UpstreamRefunded,
 		&req.OrderCount, &invAmtS, &credTotS,
@@ -904,8 +945,17 @@ func scanInvoiceRequestRow(scanner invoiceRowScanner) (*service.InvoiceRequest, 
 		&reviewedBy, &reviewedAt, &req.RejectReason, &submittedAt, &completedAt,
 		&req.LastError, &lastSyncedAt, &req.LastWebhookSequence, &snapshotRaw,
 		&req.CreatedAt, &req.UpdatedAt,
-	); err != nil {
+	}
+	if withSubsite {
+		dest = append(dest, &subsiteID, &subsiteName, &subsiteDomain)
+	}
+	if err := scanner.Scan(dest...); err != nil {
 		return nil, err
+	}
+	if withSubsite && subsiteID.Valid && subsiteID.Int64 > 0 {
+		req.SubsiteID = subsiteID.Int64
+		req.SubsiteName = strings.TrimSpace(subsiteName)
+		req.SubsiteDomain = strings.TrimSpace(subsiteDomain)
 	}
 	req.InvoiceAmountCNY, _ = parseInvoiceDecimal(invAmtS).Float64()
 	req.CreditedAmountTotal, _ = parseInvoiceDecimal(credTotS).Float64()
@@ -1820,6 +1870,90 @@ func (r *invoiceRepository) GetByUserAndID(ctx context.Context, userID, id int64
 	return req, nil
 }
 
+func (r *invoiceRepository) EnrichSubsiteAttribution(ctx context.Context, items []*service.InvoiceRequest) error {
+	if r == nil || r.db == nil || len(items) == 0 {
+		return nil
+	}
+	userIDs := make([]int64, 0, len(items))
+	seen := make(map[int64]struct{}, len(items))
+	for _, it := range items {
+		if it == nil || it.UserID <= 0 {
+			continue
+		}
+		if _, ok := seen[it.UserID]; !ok {
+			seen[it.UserID] = struct{}{}
+			userIDs = append(userIDs, it.UserID)
+		}
+	}
+	if len(userIDs) == 0 {
+		return nil
+	}
+	sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT
+			u.id,
+			COALESCE(u.subsite_id, 0),
+			COALESCE(s.site_name, ''),
+			COALESCE((
+				SELECT d.domain
+				FROM subsite_domains d
+				WHERE d.subsite_id = s.id
+				ORDER BY (d.status = 'active') DESC, d.is_primary DESC, d.id ASC
+				LIMIT 1
+			), '')
+		FROM users u
+		LEFT JOIN subsites s ON s.id = u.subsite_id
+		WHERE u.id = ANY($1)
+	`, pq.Array(userIDs))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	type subsiteMeta struct {
+		id     int64
+		name   string
+		domain string
+	}
+	metaByUser := make(map[int64]subsiteMeta, len(userIDs))
+	for rows.Next() {
+		var (
+			uid    int64
+			sid    int64
+			name   string
+			domain string
+		)
+		if scanErr := rows.Scan(&uid, &sid, &name, &domain); scanErr != nil {
+			return scanErr
+		}
+		if sid > 0 {
+			metaByUser[uid] = subsiteMeta{
+				id:     sid,
+				name:   strings.TrimSpace(name),
+				domain: strings.TrimSpace(domain),
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		if meta, ok := metaByUser[it.UserID]; ok && meta.id > 0 {
+			it.SubsiteID = meta.id
+			it.SubsiteName = meta.name
+			it.SubsiteDomain = meta.domain
+		} else {
+			it.SubsiteID = 0
+			it.SubsiteName = ""
+			it.SubsiteDomain = ""
+		}
+	}
+	return nil
+}
+
 func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceListParams) (*service.InvoiceListResult, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
@@ -1836,28 +1970,56 @@ func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceList
 		pageSize = 100
 	}
 
-	conds := make([]string, 0, 4)
-	args := make([]any, 0, 6)
+	source := strings.ToLower(strings.TrimSpace(params.Source))
+	withSubsiteJoin := params.IncludeSubsiteMeta || source == "main" || source == "subsite" || params.SubsiteID > 0
+
+	colPrefix := ""
+	if withSubsiteJoin {
+		colPrefix = "ir."
+	}
+
+	conds := make([]string, 0, 6)
+	args := make([]any, 0, 8)
 	argPos := 1
 
 	if params.UserID > 0 {
-		conds = append(conds, fmt.Sprintf("user_id = $%d", argPos))
+		conds = append(conds, fmt.Sprintf("%suser_id = $%d", colPrefix, argPos))
 		args = append(args, params.UserID)
 		argPos++
 	}
 	if st := strings.ToUpper(strings.TrimSpace(params.Status)); st != "" {
 		if st == "PROCESSING" {
-			conds = append(conds, "status IN ('SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING')")
+			conds = append(conds, colPrefix+"status IN ('SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING')")
 		} else {
-			conds = append(conds, fmt.Sprintf("status = $%d", argPos))
+			conds = append(conds, fmt.Sprintf("%sstatus = $%d", colPrefix, argPos))
 			args = append(args, st)
+			argPos++
+		}
+	}
+	if withSubsiteJoin {
+		switch source {
+		case "main":
+			conds = append(conds, "(u.subsite_id IS NULL OR u.subsite_id <= 0)")
+		case "subsite":
+			conds = append(conds, "(u.subsite_id IS NOT NULL AND u.subsite_id > 0)")
+		}
+		if params.SubsiteID > 0 {
+			conds = append(conds, fmt.Sprintf("u.subsite_id = $%d", argPos))
+			args = append(args, params.SubsiteID)
 			argPos++
 		}
 	}
 	if q := strings.TrimSpace(params.Search); q != "" {
 		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
 		likePattern := "%" + escaped + "%"
-		conds = append(conds, fmt.Sprintf("(invoice_no ILIKE $%d ESCAPE '\\' OR buyer_name ILIKE $%d ESCAPE '\\' OR user_email ILIKE $%d ESCAPE '\\' OR upstream_invoice_id ILIKE $%d ESCAPE '\\')", argPos, argPos, argPos, argPos))
+		if withSubsiteJoin {
+			conds = append(conds, fmt.Sprintf(
+				"(ir.invoice_no ILIKE $%d ESCAPE '\\' OR ir.buyer_name ILIKE $%d ESCAPE '\\' OR ir.user_email ILIKE $%d ESCAPE '\\' OR ir.upstream_invoice_id ILIKE $%d ESCAPE '\\' OR COALESCE(s.site_name, '') ILIKE $%d ESCAPE '\\' OR EXISTS (SELECT 1 FROM subsite_domains d WHERE d.subsite_id = s.id AND d.domain ILIKE $%d ESCAPE '\\'))",
+				argPos, argPos, argPos, argPos, argPos, argPos,
+			))
+		} else {
+			conds = append(conds, fmt.Sprintf("(invoice_no ILIKE $%d ESCAPE '\\' OR buyer_name ILIKE $%d ESCAPE '\\' OR user_email ILIKE $%d ESCAPE '\\' OR upstream_invoice_id ILIKE $%d ESCAPE '\\')", argPos, argPos, argPos, argPos))
+		}
 		args = append(args, likePattern)
 		argPos++
 	}
@@ -1868,8 +2030,19 @@ func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceList
 	}
 
 	var total int64
-	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM invoice_requests "+whereClause, args...).Scan(&total); err != nil {
-		return nil, err
+	if withSubsiteJoin {
+		if err := r.db.QueryRowContext(ctx, `
+			SELECT COUNT(*)
+			FROM invoice_requests ir
+			LEFT JOIN users u ON u.id = ir.user_id
+			LEFT JOIN subsites s ON s.id = u.subsite_id
+		`+whereClause, args...).Scan(&total); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM invoice_requests "+whereClause, args...).Scan(&total); err != nil {
+			return nil, err
+		}
 	}
 	if total == 0 {
 		return &service.InvoiceListResult{Items: []service.InvoiceRequest{}, Total: 0}, nil
@@ -1877,13 +2050,38 @@ func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceList
 
 	offset := (page - 1) * pageSize
 	listArgs := append(append([]any{}, args...), pageSize, offset)
-	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT %s
-		FROM invoice_requests
-		%s
-		ORDER BY created_at DESC, id DESC
-		LIMIT $%d OFFSET $%d
-	`, invoiceRequestSelectColumns, whereClause, argPos, argPos+1), listArgs...)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if withSubsiteJoin {
+		rows, err = r.db.QueryContext(ctx, fmt.Sprintf(`
+			SELECT %s,
+				COALESCE(u.subsite_id, 0),
+				COALESCE(s.site_name, ''),
+				COALESCE((
+					SELECT d.domain
+					FROM subsite_domains d
+					WHERE d.subsite_id = s.id
+					ORDER BY (d.status = 'active') DESC, d.is_primary DESC, d.id ASC
+					LIMIT 1
+				), '')
+			FROM invoice_requests ir
+			LEFT JOIN users u ON u.id = ir.user_id
+			LEFT JOIN subsites s ON s.id = u.subsite_id
+			%s
+			ORDER BY ir.created_at DESC, ir.id DESC
+			LIMIT $%d OFFSET $%d
+		`, invoiceRequestSelectColumnsAliased, whereClause, argPos, argPos+1), listArgs...)
+	} else {
+		rows, err = r.db.QueryContext(ctx, fmt.Sprintf(`
+			SELECT %s
+			FROM invoice_requests
+			%s
+			ORDER BY created_at DESC, id DESC
+			LIMIT $%d OFFSET $%d
+		`, invoiceRequestSelectColumns, whereClause, argPos, argPos+1), listArgs...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1892,7 +2090,15 @@ func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceList
 	items := make([]service.InvoiceRequest, 0, pageSize)
 	reqIDs := make([]int64, 0, pageSize)
 	for rows.Next() {
-		item, scanErr := scanInvoiceRequestRow(rows)
+		var (
+			item    *service.InvoiceRequest
+			scanErr error
+		)
+		if withSubsiteJoin {
+			item, scanErr = scanInvoiceRequestRowWithSubsite(rows)
+		} else {
+			item, scanErr = scanInvoiceRequestRow(rows)
+		}
 		if scanErr != nil {
 			return nil, scanErr
 		}

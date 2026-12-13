@@ -104,7 +104,7 @@ func (h *PaymentHandler) SubmitInvoice(c *gin.Context) {
 	})
 }
 
-// ListMyInvoices returns paginated invoice requests for the authenticated main-site user.
+// ListMyInvoices returns paginated invoice requests for the authenticated user.
 // GET /api/v1/payment/invoices
 func (h *PaymentHandler) ListMyInvoices(c *gin.Context) {
 	subject, ok := requireAuth(c)
