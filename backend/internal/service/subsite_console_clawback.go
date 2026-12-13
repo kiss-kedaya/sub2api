@@ -315,6 +315,7 @@ func (s *SubsiteConsoleService) ClawbackUserBonus(
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateSubsiteBonusBalanceCache(ctx, subsite.ID, targetUserID)
 
 	if !res.IdempotentReplay {
 		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "user_bonus_clawback", "user", strconv.FormatInt(targetUserID, 10), map[string]any{
@@ -534,6 +535,9 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	if err != nil {
 		return nil, err
 	}
+	if res.BonusDeducted > 0 || mode == SubsiteDisableReclaimModeAllAvailable {
+		s.invalidateSubsiteBonusBalanceCache(ctx, subsite.ID, targetUserID)
+	}
 
 	if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 {
 		s.syncClawbackBalanceCaches(ctx, subsiteDisableReclaimSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded)
@@ -578,6 +582,19 @@ func subsiteClawbackLiveEventID(eventNamespace string, subsiteID int64, role, id
 		ns = subsiteClawbackBalanceSyncNamespace
 	}
 	return fmt.Sprintf("%s:%d:%s:%s", ns, subsiteID, role, idempKey)
+}
+
+func (s *SubsiteConsoleService) invalidateSubsiteBonusBalanceCache(ctx context.Context, subsiteID, targetUserID int64) {
+	if s == nil || subsiteID <= 0 || targetUserID <= 0 {
+		return
+	}
+	if s.billingCache != nil {
+		_ = s.billingCache.InvalidateSubsiteBonusBalance(ctx, subsiteID, targetUserID)
+		return
+	}
+	if s.subsiteService != nil {
+		s.subsiteService.InvalidateBonusBalanceCache(ctx, subsiteID, targetUserID)
+	}
 }
 
 func (s *SubsiteConsoleService) syncClawbackBalanceCaches(

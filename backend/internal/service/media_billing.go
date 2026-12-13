@@ -186,6 +186,13 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 	// exhausted-key auth eviction, rate-limit counters, and user-platform quota)
 	// as soon as ApplyMediaBillingJob commits, before guard.Finalize / preauth
 	// recovery can fail transiently and return early (a subsequent retry sees Applied=false).
+	if result != nil && isBonusOnly && cmd.SubsiteID != nil && *cmd.SubsiteID > 0 && (result.Applied || cmd.SubsiteBonusCost > 0) {
+		if s.billingCacheService != nil {
+			_ = s.billingCacheService.InvalidateSubsiteBonusBalance(ctx, *cmd.SubsiteID, cmd.UserID)
+		} else if s.subsiteService != nil {
+			s.subsiteService.InvalidateBonusBalanceCache(ctx, *cmd.SubsiteID, cmd.UserID)
+		}
+	}
 	if result != nil && result.Applied {
 		if isBonusOnly {
 			intent.Usage.SubsiteBonusDeducted = result.SubsiteBonusDeducted

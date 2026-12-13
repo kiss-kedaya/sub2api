@@ -449,11 +449,16 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		return account != nil && account.Platform == PlatformKimi && !streamCacheBucketsOK && !sawInitialStreamFrame
 	}
 	clientOutputStarted := false
+	directOutcome := newDirectStreamOutcome(ctx, c, resp)
+	defer directOutcome.Finish()
+
 	commitStreamOutput := func() {
 		if clientOutputStarted {
 			return
 		}
 		clientOutputStarted = true
+		directOutcome.Enable()
+		directOutcome.MarkOutputCommitted()
 		writeAnthropicPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		if account != nil && account.Platform == PlatformKimi && sawSynthCacheBuckets {
 			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, synthCacheFiveMinute, synthCacheOneHour)
@@ -694,6 +699,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				}
 				readErr := normalizeNonClientCancelError(ev.Err)
 				if errors.Is(readErr, ErrUpstreamContextCanceled) && !clientOutputStarted && !w.Written() && TryDisarmOpenAIStreamSSEKeepalive(c) {
+					directOutcome.Disable()
 					return nil, s.newOpenAIStreamFailoverErrorWithModel(
 						c,
 						account,
@@ -756,6 +762,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					discardOrClosePartialEvent()
 					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage([]byte(data)), "")
 					if !clientDisconnected {
+						directOutcome.MarkFailed()
 						WriteUpstreamFinancialError(c, 0, []byte(data))
 					}
 					return buildResult(), nil
@@ -810,8 +817,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				if pendingTerminalHeader {
 					pendingTerminalHasData = true
 				}
+				directOutcome.ObserveEvent(frameType)
 				if completeDataLine && (trimmed == "[DONE]" || frameType == "message_stop" || pendingTerminalHeader) {
 					sawTerminalEvent = true
+					directOutcome.MarkCompleted()
 					// A sentinel ends reading but cannot overturn a provider error.
 					if frameType == "message_stop" || pendingTerminalHeader {
 						nonBillableUpstreamError = false
@@ -820,6 +829,10 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 					pendingTerminalHasData = false
 				}
 				observedBytes = tally.AddData(data)
+				if observedBytes > 0 && frameType == "content_block_delta" && root.Get("delta.text").String() != "" {
+					directOutcome.Enable()
+					directOutcome.MarkTextDelta()
+				}
 				if !ttft.Recorded() && observedBytes > 0 && frameType == "content_block_delta" && anthropicSlowFrameStartsTTFT(trimmed) {
 					ttft.Mark()
 				}

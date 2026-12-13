@@ -368,7 +368,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 				s.hidePreUpstreamSubmitFailure(ctx, owner, job)
 				return nil, ErrBatchImageBillingHoldFailed
 			}
-			bonusBal, balErr := s.SubsiteService.BonusRepository().GetBalance(ctx, *pricingSnapshot.SubsiteID, owner.UserID)
+			bonusBal, balErr := s.SubsiteService.GetBonusBalanceCached(ctx, *pricingSnapshot.SubsiteID, owner.UserID)
 			if balErr != nil {
 				_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "BILLING_HOLD_FAILED", sanitizeBatchImagePublicMessage(balErr.Error()), true)
 				s.hidePreUpstreamSubmitFailure(ctx, owner, job)

@@ -1071,16 +1071,22 @@ func (c *schedulerCache) UpdateLastUsed(ctx context.Context, updates map[int64]t
 		return nil
 	}
 
-	pipe := c.rdb.Pipeline()
-	queued := 0
+	type lastUsedBatch struct {
+		keys []string
+		args []any
+	}
+
+	var (
+		batches    []lastUsedBatch
+		invalidIDs []string
+	)
 	keys := make([]string, 0, schedulerLastUsedUpdateChunkSize*2)
 	args := make([]any, 0, schedulerLastUsedUpdateChunkSize)
-	queueBatch := func() {
+	flushBatch := func() {
 		if len(args) == 0 {
 			return
 		}
-		updateSchedulerLastUsedScript.Eval(ctx, pipe, keys, args...)
-		queued++
+		batches = append(batches, lastUsedBatch{keys: keys, args: args})
 		keys = make([]string, 0, schedulerLastUsedUpdateChunkSize*2)
 		args = make([]any, 0, schedulerLastUsedUpdateChunkSize)
 	}
@@ -1094,24 +1100,60 @@ func (c *schedulerCache) UpdateLastUsed(ctx context.Context, updates map[int64]t
 				"account_id", id,
 				"error", err,
 			)
-			idText := strconv.FormatInt(id, 10)
-			pipe.Del(ctx, schedulerAccountKey(idText), schedulerAccountMetaKey(idText), schedulerLastUsedKey(idText))
-			queued++
+			invalidIDs = append(invalidIDs, strconv.FormatInt(id, 10))
 			continue
 		}
 		idText := strconv.FormatInt(id, 10)
 		keys = append(keys, schedulerAccountKey(idText), schedulerLastUsedKey(idText))
 		args = append(args, millis)
 		if len(args) >= schedulerLastUsedUpdateChunkSize {
-			queueBatch()
+			flushBatch()
 		}
 	}
-	queueBatch()
-	if queued == 0 {
+	flushBatch()
+	if len(batches) == 0 && len(invalidIDs) == 0 {
 		return nil
 	}
+
+	pipe := c.rdb.Pipeline()
+	for _, idText := range invalidIDs {
+		pipe.Del(ctx, schedulerAccountKey(idText), schedulerAccountMetaKey(idText), schedulerLastUsedKey(idText))
+	}
+	cmds := make([]*redis.Cmd, len(batches))
+	for i, batch := range batches {
+		cmds[i] = updateSchedulerLastUsedScript.EvalSha(ctx, pipe, batch.keys, batch.args...)
+	}
 	_, err := pipe.Exec(ctx)
-	return err
+	if err == nil {
+		return nil
+	}
+	if !redis.HasErrorPrefix(err, "NOSCRIPT") && !strings.Contains(err.Error(), "NOSCRIPT") {
+		return err
+	}
+
+	// Script cache was cold or flushed: load once, then replay only the batches
+	// that failed with NOSCRIPT via EvalSha.
+	if loadErr := updateSchedulerLastUsedScript.Load(ctx, c.rdb).Err(); loadErr != nil {
+		return loadErr
+	}
+	retryPipe := c.rdb.Pipeline()
+	retried := 0
+	for i, batch := range batches {
+		cmdErr := cmds[i].Err()
+		if cmdErr == nil {
+			continue
+		}
+		if !redis.HasErrorPrefix(cmdErr, "NOSCRIPT") && !strings.Contains(cmdErr.Error(), "NOSCRIPT") {
+			return cmdErr
+		}
+		updateSchedulerLastUsedScript.EvalSha(ctx, retryPipe, batch.keys, batch.args...)
+		retried++
+	}
+	if retried == 0 {
+		return nil
+	}
+	_, retryErr := retryPipe.Exec(ctx)
+	return retryErr
 }
 
 func (c *schedulerCache) TryLockBucket(ctx context.Context, bucket service.SchedulerBucket, ttl time.Duration) (bool, error) {

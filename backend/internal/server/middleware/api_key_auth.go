@@ -361,8 +361,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				// 自营 bonus_only 仅校验子站点赠送余额，忽略 users.balance。
 				var bonusBalance float64
 				if subSvc := apiKeyService.SubsiteService(); subSvc != nil {
-					if bonusRepo := subSvc.BonusRepository(); bonusRepo != nil {
-						balDec, balErr := bonusRepo.GetBalance(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
+					if subSvc.BonusRepository() != nil {
+						balDec, balErr := subSvc.GetBonusBalanceCached(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
 						if balErr != nil {
 							AbortWithError(c, http.StatusServiceUnavailable, "BILLING_SERVICE_ERROR", "Billing service temporarily unavailable. Please retry later.")
 							return

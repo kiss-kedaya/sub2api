@@ -303,6 +303,8 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	defer directOutcome.Finish()
 
 	anthropicState := apicompat.NewChatCompletionsToAnthropicStreamState(originalModel)
 	clientDisconnected := false
@@ -329,6 +331,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			}
 			sealingTerminal := aEvt.Type == "message_stop" && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 			writeStreamHeaders()
+			directOutcome.Enable()
+			directOutcome.MarkOutputCommitted()
+			directOutcome.ObserveAnthropicEvent(&aEvt)
 			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 				clientDisconnected = true
 				if sealingTerminal {
@@ -353,6 +358,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	// A mid-stream balance abort already delivered output and must never be waived
 	// as a non-billable upstream error.
 	if scan.NonBillableUpstreamError && !errors.Is(scan.Err, errOpenAIUpstreamWaitLimit) && !isBalanceHoldTopUpError(scan.Err) {
+		directOutcome.MarkFailed()
 		upstreamErr = writeCompatUpstreamStreamError(c, "messages", originalModel, scan.UpstreamError)
 	}
 	if gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()); upstreamErr != nil || scan.Err != nil || (gone && !scan.SawDone) {
@@ -418,6 +424,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 			}
 			sealingTerminal := aEvt.Type == "message_stop" && !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
 			writeStreamHeaders()
+			directOutcome.Enable()
+			directOutcome.MarkOutputCommitted()
+			directOutcome.ObserveAnthropicEvent(&aEvt)
 			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 				clientDisconnected = true
 				if sealingTerminal {

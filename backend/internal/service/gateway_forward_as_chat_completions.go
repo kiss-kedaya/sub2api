@@ -575,6 +575,11 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.WriteHeader(http.StatusOK)
 
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	directOutcome.Enable()
+	directOutcome.MarkOutputCommitted()
+	defer directOutcome.Finish()
+
 	// Use Anthropic→Responses state machine, then convert Responses→CC
 	anthState := apicompat.NewAnthropicEventToResponsesState()
 	anthState.Model = originalModel
@@ -643,6 +648,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		if clientDisconnected {
 			return false
 		}
+		directOutcome.ObserveChatChunk(chunk)
 		sse, err := apicompat.ChatChunkToSSE(chunk)
 		if err != nil {
 			return false
@@ -755,6 +761,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 
 		if upstreamFinancialFailureEnvelope([]byte(payload)) && (clientDisconnected || WriteUpstreamFinancialError(c, 0, []byte(payload))) {
 			sawError = true
+			directOutcome.MarkFailed()
 			return resultWithUsage(), fmt.Errorf("anthropic upstream financial error")
 		}
 
@@ -816,6 +823,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 
 	// Write [DONE] marker
 	if !clientDisconnected {
+		directOutcome.MarkCompleted()
 		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
 			markClientGone("client write failed")
 		}

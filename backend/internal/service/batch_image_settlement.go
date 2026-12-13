@@ -206,6 +206,13 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		if captured && actualCost > 0 && job.APIKeyID != nil && *job.APIKeyID > 0 {
 			s.recordSettledAPIKeyQuotaAndRateLimit(ctx, job.UserID, *job.APIKeyID, actualCost)
 		}
+		if actualCost > 0 && job.SubsiteID != nil && *job.SubsiteID > 0 {
+			if bc := resolveBatchImageBillingCache(s.BillingCache, s.AuthCache); bc != nil {
+				_ = bc.InvalidateSubsiteBonusBalance(ctx, *job.SubsiteID, job.UserID)
+			} else if s.SubsiteService != nil {
+				s.SubsiteService.InvalidateBonusBalanceCache(ctx, *job.SubsiteID, job.UserID)
+			}
+		}
 		releaseBatchImageBonusHold(ctx, resolveBatchImageBillingCache(s.BillingCache, s.AuthCache), nil, nil, job)
 		invalidateBatchImageBalanceAndAuthCache(ctx, nil, s.AuthCache, job.UserID, job.TeamID)
 	} else {

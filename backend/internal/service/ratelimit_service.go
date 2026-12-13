@@ -267,6 +267,83 @@ func (s *RateLimitService) ApplyAccountSchedulingThreshold(ctx context.Context, 
 	return true
 }
 
+// ApplyAccountSchedulingThresholdReadOnly evaluates scheduling thresholds without
+// mutating a shared read-only snapshot *Account in place. When a threshold
+// triggers, it isolates a single copy for notification/model-limit annotation so
+// concurrent readers sharing the decoded snapshot never race.
+func (s *RateLimitService) ApplyAccountSchedulingThresholdReadOnly(ctx context.Context, account *Account) (blocked bool, replacement *Account) {
+	if s == nil || s.settingService == nil || s.accountRepo == nil || account == nil || account.ID <= 0 {
+		return false, account
+	}
+	if !account.IsActive() || !account.Schedulable {
+		return false, account
+	}
+
+	now := time.Now().UTC()
+	thresholds := s.settingService.GetAccountSchedulingThresholds(ctx)
+	decision := EvaluateAccountSchedulingThreshold(account, thresholds, now)
+	if !decision.ShouldPause || decision.Until == nil || !decision.Until.After(now) {
+		fableDecision := evaluateAnthropicFableSchedulingThreshold(account, thresholds, now)
+		if !fableDecision.ShouldPause || fableDecision.Until == nil || !fableDecision.Until.After(now) ||
+			account.isRateLimitActiveForKey(anthropicFableRateLimitKey) {
+			return false, account
+		}
+		cloned := cloneSnapshotAccount(account)
+		s.applyAnthropicFableSchedulingThreshold(ctx, &cloned, thresholds, now)
+		return false, &cloned
+	}
+
+	reason := BuildDetailedAccountSchedulingThresholdReason(AccountSchedulingThresholdReasonInput{
+		Platform:         decision.Platform,
+		Window:           decision.Window,
+		Scope:            decision.Scope,
+		ThresholdPercent: decision.ThresholdPercent,
+		UsedPercent:      decision.UsedPercent,
+		Until:            *decision.Until,
+		Now:              now,
+	})
+
+	if accountHasSameSchedulingThresholdPause(account, *decision.Until, reason) {
+		return true, nil
+	}
+	if !account.IsSchedulable() {
+		return false, account
+	}
+
+	cloned := cloneSnapshotAccount(account)
+	cloned.TempUnschedulableUntil = cloneTimePtr(decision.Until)
+	cloned.TempUnschedulableReason = reason
+	s.notifyAccountSchedulingBlocked(&cloned, *decision.Until, "account_scheduling_threshold")
+
+	if err := s.accountRepo.SetTempUnschedulable(ctx, cloned.ID, *decision.Until, reason); err != nil {
+		slog.Warn("account_scheduling_threshold_set_temp_unsched_failed",
+			"account_id", cloned.ID,
+			"platform", decision.Platform,
+			"window", decision.Window,
+			"scope", decision.Scope,
+			"threshold_percent", decision.ThresholdPercent,
+			"used_percent", decision.UsedPercent,
+			"until", decision.Until.UTC(),
+			"error", err)
+	} else if s.tempUnschedCache != nil {
+		if state := tempUnschedStateFromStoredReason(reason, decision.Until.Unix()); state != nil {
+			if err := s.tempUnschedCache.SetTempUnsched(ctx, cloned.ID, state); err != nil {
+				slog.Warn("account_scheduling_threshold_cache_set_failed", "account_id", cloned.ID, "error", err)
+			}
+		}
+	}
+
+	slog.Info("account_scheduling_threshold_temp_unschedulable",
+		"account_id", cloned.ID,
+		"platform", decision.Platform,
+		"window", decision.Window,
+		"scope", decision.Scope,
+		"threshold_percent", decision.ThresholdPercent,
+		"used_percent", decision.UsedPercent,
+		"until", decision.Until.UTC())
+	return true, nil
+}
+
 func (s *RateLimitService) applyAnthropicFableSchedulingThreshold(ctx context.Context, account *Account, thresholds map[string]int, now time.Time) {
 	decision := evaluateAnthropicFableSchedulingThreshold(account, thresholds, now)
 	if !decision.ShouldPause || decision.Until == nil || !decision.Until.After(now) {

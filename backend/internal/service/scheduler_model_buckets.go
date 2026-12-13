@@ -20,12 +20,13 @@ func accountsSupportingRequestedModel(accounts []Account, requestedModel string)
 		return accounts
 	}
 	matched := make([]Account, 0, len(accounts))
-	unmapped := make([]Account, 0)
-	for _, account := range accounts {
+	var unmapped []Account
+	for i := range accounts {
+		account := &accounts[i]
 		mapping := account.GetModelMapping()
 		supported := account.IsModelSupported(requestedModel)
 		if !supported {
-			normalized := normalizeRequestedModelForAccountLookup(account, requestedModel)
+			normalized := normalizeRequestedModelForAccountLookupPtr(account, requestedModel)
 			if normalized != requestedModel {
 				supported = account.IsModelSupported(normalized)
 			}
@@ -37,15 +38,15 @@ func accountsSupportingRequestedModel(accounts []Account, requestedModel string)
 				// OpenAI keeps the fallback rule so an unrestricted OpenAI
 				// account cannot steal traffic from a mapped sibling.
 				if account.Platform == PlatformOpenAI {
-					unmapped = append(unmapped, account)
+					unmapped = append(unmapped, *account)
 				} else {
-					matched = append(matched, account)
+					matched = append(matched, *account)
 				}
 			}
 			continue
 		}
 		if supported {
-			matched = append(matched, account)
+			matched = append(matched, *account)
 		}
 	}
 	if len(matched) > 0 {
@@ -54,8 +55,8 @@ func accountsSupportingRequestedModel(accounts []Account, requestedModel string)
 	return unmapped
 }
 
-func normalizeRequestedModelForAccountLookup(account Account, requestedModel string) string {
-	if account.Platform != PlatformAnthropic || account.Type == AccountTypeAPIKey {
+func normalizeRequestedModelForAccountLookupPtr(account *Account, requestedModel string) string {
+	if account == nil || account.Platform != PlatformAnthropic || account.Type == AccountTypeAPIKey {
 		return requestedModel
 	}
 	normalized := claude.NormalizeModelID(requestedModel)
@@ -70,20 +71,62 @@ func normalizeRequestedModelForAccountLookup(account Account, requestedModel str
 // to emit model_not_supported=N instead of pool=0, so handlers can return 404
 // instead of a retryable 503.
 func filterAccountsSupportingRequestedModel(accounts []Account, requestedModel string) (filtered []Account, unsupported int) {
-	filtered = accountsSupportingRequestedModel(accounts, requestedModel)
 	if len(accounts) == 0 || strings.TrimSpace(requestedModel) == "" {
-		return filtered, 0
+		return accounts, 0
 	}
-	supported := make(map[int64]struct{}, len(filtered))
-	for i := range filtered {
-		supported[filtered[i].ID] = struct{}{}
-	}
-	for i := range accounts {
-		if _, ok := supported[accounts[i].ID]; !ok {
-			unsupported++
-		}
+	filtered = accountsSupportingRequestedModel(accounts, requestedModel)
+	unsupported = len(accounts) - len(filtered)
+	if unsupported < 0 {
+		unsupported = 0
 	}
 	return filtered, unsupported
+}
+
+// filterAccountPtrsSupportingRequestedModel performs the same model-support
+// filtering directly on a caller-owned []*Account slice in place with zero
+// Account struct value copies and zero supported-ID map allocations.
+func filterAccountPtrsSupportingRequestedModel(accounts []*Account, requestedModel string) (filtered []*Account, unsupported int) {
+	requestedModel = strings.TrimSpace(requestedModel)
+	if len(accounts) == 0 || requestedModel == "" {
+		return accounts, 0
+	}
+	origLen := len(accounts)
+	matchedLen := 0
+	var unmapped []*Account
+	for i := 0; i < origLen; i++ {
+		account := accounts[i]
+		if account == nil {
+			continue
+		}
+		mapping := account.GetModelMapping()
+		supported := account.IsModelSupported(requestedModel)
+		if !supported {
+			normalized := normalizeRequestedModelForAccountLookupPtr(account, requestedModel)
+			if normalized != requestedModel {
+				supported = account.IsModelSupported(normalized)
+			}
+		}
+		if len(mapping) == 0 {
+			if supported {
+				if account.Platform == PlatformOpenAI {
+					unmapped = append(unmapped, account)
+				} else {
+					accounts[matchedLen] = account
+					matchedLen++
+				}
+			}
+			continue
+		}
+		if supported {
+			accounts[matchedLen] = account
+			matchedLen++
+		}
+	}
+	if matchedLen > 0 {
+		clear(accounts[matchedLen:])
+		return accounts[:matchedLen], origLen - matchedLen
+	}
+	return unmapped, origLen - len(unmapped)
 }
 
 func noAvailableAccountsDueToModelSupport(requestedModel string, unsupportedCount int) error {

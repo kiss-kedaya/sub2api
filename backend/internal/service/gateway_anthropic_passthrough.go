@@ -576,6 +576,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	if !ok {
 		return nil, errors.New("streaming not supported")
 	}
+	directOutcome := newDirectStreamOutcome(ctx, c, resp)
+	directOutcome.Enable()
+	defer directOutcome.Finish()
 	TriggerRequestBodyRelease(ctx, c, account)
 
 	usage := &ClaudeUsage{}
@@ -624,6 +627,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 	errorEventTooLarge := func() (*streamingResult, error) {
 		flushUnflushed()
+		directOutcome.MarkFailed()
 		const message = "upstream error event exceeds size limit"
 		setOpsUpstreamError(c, http.StatusBadGateway, message, "")
 		MarkOpsStreamFailure(c, "upstream_error", "", message, http.StatusBadGateway)
@@ -637,6 +641,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		if len(wire) > anthropicPassthroughMaxErrorEventBytes {
 			return errorEventTooLarge()
 		}
+		directOutcome.MarkFailed()
 		status, errorType, message := anthropicStreamErrorSemantics(payload)
 		setOpsUpstreamError(c, status, message, "")
 		MarkOpsStreamFailure(c, errorType, "", message, status)
@@ -834,6 +839,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					discardOrClosePartialEvent()
 					setOpsUpstreamError(c, http.StatusBadGateway, extractUpstreamErrorMessage(dataCopy), "")
 					if !clientDisconnected {
+						directOutcome.MarkFailed()
 						WriteUpstreamFinancialError(c, 0, dataCopy)
 					}
 					return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: clientDisconnected, nonBillableUpstreamError: true}, nil
@@ -884,12 +890,16 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						sawTerminalEvent = true
 						pendingTerminalHeader = false
 						pendingTerminalHasData = false
+						directOutcome.MarkCompleted()
 					}
 					switch fast.eventType {
 					case "content_block_delta":
 						observedBytes, sseUnescapeBuf = observeAnthropicFastDeltaProgress(progress, fast.deltaType, fast.deltaPayloadRaw, sseUnescapeBuf)
 						if cap(sseUnescapeBuf) > passthroughUnescapeScratchRetainCap {
 							sseUnescapeBuf = nil
+						}
+						if observedBytes > 0 && fast.deltaType == "text_delta" {
+							directOutcome.MarkTextDelta()
 						}
 						if !ttft.Recorded() && observedBytes > 0 && anthropicFastDeltaStartsTTFT(fast.deltaType, fast.deltaPayloadRaw) {
 							ttft.Mark()
@@ -929,9 +939,15 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						sawTerminalEvent = true
 						pendingTerminalHeader = false
 						pendingTerminalHasData = false
+						directOutcome.MarkCompleted()
+					} else if strings.Contains(trimmed, "message_start") || strings.Contains(trimmed, "message_delta") {
+						directOutcome.MarkExpectsTerminal()
 					}
 					parseSSEUsagePassthrough(data, usage)
 					observedBytes = progress.observeData(trimmed)
+					if observedBytes > 0 && strings.Contains(trimmed, `"text_delta"`) {
+						directOutcome.MarkTextDelta()
+					}
 					if !ttft.Recorded() && observedBytes > 0 && anthropicSlowFrameStartsTTFT(trimmed) {
 						ttft.Mark()
 					}
@@ -964,13 +980,18 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			} else if line == "" {
 				if pendingTerminalHeader && !pendingTerminalHasData {
 					sawTerminalEvent = true
+					directOutcome.MarkCompleted()
 				}
 				pendingTerminalHeader = false
 				pendingTerminalHasData = false
 			} else {
 				trimmed := strings.TrimSpace(line)
 				if strings.HasPrefix(trimmed, "event:") {
-					pendingTerminalHeader = anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "")
+					evName := strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
+					if evName == "message_start" || evName == "message_delta" {
+						directOutcome.MarkExpectsTerminal()
+					}
+					pendingTerminalHeader = anthropicStreamEventIsTerminal(evName, "")
 					pendingTerminalHasData = false
 				} else if payload, ok := anthropicStreamErrorPayload(trimmed); ok {
 					payloadCopy := strings.Clone(payload)
@@ -1009,6 +1030,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						markClientGone("client write failed")
 					} else {
 						if wrote {
+							directOutcome.MarkOutputCommitted()
 							unflushedOutput = true
 						}
 						if unflushedOutput && !clientDisconnected && pump.QueueDrained() {

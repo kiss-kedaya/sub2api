@@ -776,6 +776,11 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.WriteHeader(http.StatusOK)
 
+	directOutcome := newDirectStreamOutcome(context.Background(), c, resp)
+	directOutcome.Enable()
+	directOutcome.MarkOutputCommitted()
+	defer directOutcome.Finish()
+
 	state := apicompat.NewAnthropicEventToResponsesState()
 	state.Model = originalModel
 	clientToolRestorer := apicompat.NewResponsesClientToolStreamRestorer(clientToolMapping)
@@ -893,6 +898,10 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			}
 			for _, restored := range payloads {
 				eventType := gjson.GetBytes(restored, "type").String()
+				directOutcome.ObserveEvent(eventType)
+				if eventType == "response.output_text.delta" && gjson.GetBytes(restored, "delta").String() != "" {
+					directOutcome.MarkTextDelta()
+				}
 				if _, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", eventType, restored); err != nil {
 					// Close the upstream at once; frames already read are still processed.
 					markClientGone("client write failed")
@@ -916,6 +925,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	finalizeStream := func() (*ForwardResult, error) {
 		if finalEvents := apicompat.FinalizeAnthropicResponsesStream(state); len(finalEvents) > 0 && !clientDisconnected {
 			for _, evt := range finalEvents {
+				directOutcome.ObserveResponsesEvent(&evt)
 				sse, err := apicompat.ResponsesEventToSSE(evt)
 				if err != nil {
 					continue
@@ -963,6 +973,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 		if upstreamFinancialFailureEnvelope([]byte(payload)) && (clientDisconnected || WriteUpstreamFinancialError(c, 0, []byte(payload))) {
 			sawError = true
+			directOutcome.MarkFailed()
 			return resultWithUsage(), fmt.Errorf("anthropic upstream financial error")
 		}
 

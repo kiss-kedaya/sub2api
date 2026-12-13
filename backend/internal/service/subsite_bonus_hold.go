@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 const defaultSubsiteBonusHoldTTL = 15 * time.Minute
@@ -357,12 +359,19 @@ func (s *BalancePreauthorizationService) preauthorizeSubsiteBonusFixed(
 	return &BalancePreauthorizationGuard{core: core, ownerToken: 1}, nil
 }
 
-func (s *BalancePreauthorizationService) reserveSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, attemptID string, holdAmount float64) error {
+func (s *BalancePreauthorizationService) getSubsiteBonusBalance(ctx context.Context, subsiteID, userID int64) (decimal.Decimal, error) {
 	bonusRepo := s.resolveBonusRepo()
 	if bonusRepo == nil {
-		return balancePreauthorizationUnavailable(errors.New("subsite bonus repository is unavailable"))
+		return decimal.Zero, errors.New("subsite bonus repository is unavailable")
 	}
-	balDec, err := bonusRepo.GetBalance(ctx, subsiteID, userID)
+	if s.switchSource != nil {
+		return s.switchSource.getSubsiteBonusBalanceWithRepo(ctx, bonusRepo, subsiteID, userID, false)
+	}
+	return bonusRepo.GetBalance(ctx, subsiteID, userID)
+}
+
+func (s *BalancePreauthorizationService) reserveSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, attemptID string, holdAmount float64) error {
+	balDec, err := s.getSubsiteBonusBalance(ctx, subsiteID, userID)
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
@@ -392,11 +401,7 @@ func (s *BalancePreauthorizationService) reserveSubsiteBonusHold(ctx context.Con
 }
 
 func (s *BalancePreauthorizationService) topUpSubsiteBonusHold(ctx context.Context, subsiteID, userID int64, attemptID string, target float64) error {
-	bonusRepo := s.resolveBonusRepo()
-	if bonusRepo == nil {
-		return balancePreauthorizationUnavailable(errors.New("subsite bonus repository is unavailable"))
-	}
-	balDec, err := bonusRepo.GetBalance(ctx, subsiteID, userID)
+	balDec, err := s.getSubsiteBonusBalance(ctx, subsiteID, userID)
 	if err != nil {
 		return balancePreauthorizationUnavailable(err)
 	}
