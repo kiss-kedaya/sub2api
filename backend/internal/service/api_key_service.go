@@ -764,6 +764,7 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 				if !subscribedIDs[pg.ID] || (pg.SubsiteID != nil && *pg.SubsiteID > 0) {
 					continue
 				}
+				pg.SortOrder = 0
 				out = append(out, pg)
 				continue
 			}
@@ -812,6 +813,11 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 						continue
 					}
 				}
+				if proj.HasSortOrder {
+					pg.SortOrder = proj.SortOrder
+				} else {
+					pg.SortOrder = 0
+				}
 				if proj.Applied {
 					pg.Name = proj.DisplayName
 					pg.Description = proj.Description
@@ -826,17 +832,15 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 				} else if r, ok := userRates[pg.ID]; ok {
 					overlaidUserRates[pg.ID] = r
 				}
-			} else if r, ok := userRates[pg.ID]; ok {
-				overlaidUserRates[pg.ID] = r
+			} else {
+				pg.SortOrder = 0
+				if r, ok := userRates[pg.ID]; ok {
+					overlaidUserRates[pg.ID] = r
+				}
 			}
 			out = append(out, pg)
 		}
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].RateMultiplier != out[j].RateMultiplier {
-				return out[i].RateMultiplier < out[j].RateMultiplier
-			}
-			return out[i].Name < out[j].Name
-		})
+		applySubsitePlazaSort(out)
 		return out, overlaidUserRates
 	}
 
@@ -866,6 +870,7 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 				ImageRateMultiplier:     pg.ImageRateMultiplier,
 				SubsiteID:               pg.SubsiteID,
 				SelfOperatedFundingMode: pg.SelfOperatedFundingMode,
+				SortOrder:               pg.SortOrder,
 			})
 			if !allowed {
 				continue
@@ -881,19 +886,42 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 			pg.RateMultiplier = overlaid.RateMultiplier
 			pg.ImageRateIndependent = overlaid.ImageRateIndependent
 			pg.ImageRateMultiplier = overlaid.ImageRateMultiplier
+			pg.SortOrder = overlaid.SortOrder
 			out = append(out, pg)
 		}
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].RateMultiplier != out[j].RateMultiplier {
-				return out[i].RateMultiplier < out[j].RateMultiplier
-			}
-			return out[i].Name < out[j].Name
-		})
+		applySubsitePlazaSort(out)
 		return out, nil
 	}
 
 	_ = allowedGroups
 	return filterOutMainSiteHiddenPlazaGroups(groups), userRates
+}
+
+func applySubsitePlazaSort(out []PlazaGroup) {
+	if len(out) == 0 {
+		return
+	}
+	hasCustomSort := false
+	for i := range out {
+		if out[i].SortOrder != 0 {
+			hasCustomSort = true
+			break
+		}
+	}
+	if hasCustomSort {
+		for i := range out {
+			out[i].HasCustomSortOrder = true
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if hasCustomSort && out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		if out[i].RateMultiplier != out[j].RateMultiplier {
+			return out[i].RateMultiplier < out[j].RateMultiplier
+		}
+		return out[i].Name < out[j].Name
+	})
 }
 
 // ResolveSubsitePlazaDescription returns the active subsite's custom Model Plaza
@@ -2162,6 +2190,14 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 			}
 			availableGroups = append(availableGroups, group)
 		}
+	}
+	if user.SubsiteID != nil && *user.SubsiteID > 0 && len(availableGroups) > 1 {
+		sort.SliceStable(availableGroups, func(i, j int) bool {
+			if availableGroups[i].SortOrder != availableGroups[j].SortOrder {
+				return availableGroups[i].SortOrder < availableGroups[j].SortOrder
+			}
+			return availableGroups[i].ID < availableGroups[j].ID
+		})
 	}
 
 	return availableGroups, nil

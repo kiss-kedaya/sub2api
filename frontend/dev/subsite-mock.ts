@@ -2505,8 +2505,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return { message: 'deleted' }
       }
       if (method === 'GET' && path === '/api/v1/subsite-admin/groups') {
+        const sorted = [...subsiteGroups].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.group_id - b.group_id)
         return {
-          items: clone(subsiteGroups),
+          items: clone(sorted),
           max_markup_ratio: s.max_markup_ratio,
           auto_sync_rule: clone(autoSyncRule),
         }
@@ -2555,6 +2556,39 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           synced_count: syncedCount,
         })
         return { rule: clone(autoSyncRule), synced_count: syncedCount }
+      }
+      if (method === 'PUT' && path === '/api/v1/subsite-admin/groups/sort-order') {
+        const updates = Array.isArray(body.updates) ? (body.updates as Array<Record<string, unknown>>) : []
+        if (!updates.length) throw new PreviewError(400, '排序更新列表不能为空')
+        const seen = new Set<number>()
+        for (const row of updates) {
+          const gid = Number(row.group_id)
+          const so = Number(row.sort_order)
+          if (!Number.isInteger(gid) || gid <= 0) throw new PreviewError(400, '分组 ID 无效')
+          if (!Number.isInteger(so) || so < 0 || so > 1000000) throw new PreviewError(400, '排序权重无效')
+          if (seen.has(gid)) throw new PreviewError(400, '存在重复分组 ID')
+          seen.add(gid)
+          const hosted = subsiteGroups.find((g) => g.group_id === gid)
+          const selfOp = selfOperatedGroups.find((g) => g.id === gid)
+          if (!hosted && !selfOp) throw new PreviewError(403, '分组无权排序')
+        }
+        const now = new Date().toISOString()
+        for (const row of updates) {
+          const gid = Number(row.group_id)
+          const so = Number(row.sort_order)
+          const hosted = subsiteGroups.find((g) => g.group_id === gid)
+          if (hosted) {
+            hosted.sort_order = so
+            hosted.updated_at = now
+          }
+          const selfOp = selfOperatedGroups.find((g) => g.id === gid)
+          if (selfOp) {
+            selfOp.sort_order = so
+            selfOp.updated_at = now
+          }
+        }
+        recordAudit(s.id, 'subsite.group.sort_order.update', 'group', 'sort_order', { updated_count: updates.length })
+        return { updated_count: updates.length }
       }
       if (method === 'PUT' && path === '/api/v1/subsite-admin/groups/batch') {
         const items = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : []
@@ -4287,7 +4321,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           const filtered = filterList(selfOperatedGroups, query, {
             exact: { platform: (g) => g.platform.toLowerCase(), status: (g) => g.status.toLowerCase() },
             searchFields: (g) => [g.name],
-          })
+          }).sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.id - b.id)
           return clone(paginate(filtered, query))
         }
         if (method === 'POST') {
@@ -4300,7 +4334,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           const createdAt = new Date().toISOString()
           const grp: SubsiteSelfOperatedGroup = {
             id: nextId++, name, description: typeof body.description === 'string' ? body.description : null,
-            platform, rate_multiplier: Number(body.rate_multiplier || 1), is_exclusive: Boolean(body.is_exclusive),
+            platform, rate_multiplier: Number(body.rate_multiplier || 1),
+            sort_order: typeof body.sort_order === 'number' && Number.isInteger(body.sort_order) && body.sort_order >= 0 ? body.sort_order : 0,
+            is_exclusive: Boolean(body.is_exclusive),
             status: 'active', self_operated_funding_mode: fundingMode,
             daily_limit_usd: numOrNull('daily_limit_usd'), weekly_limit_usd: numOrNull('weekly_limit_usd'), monthly_limit_usd: numOrNull('monthly_limit_usd'),
             allow_image_generation: typeof body.allow_image_generation === 'boolean' ? body.allow_image_generation : platform === 'grok',
@@ -4412,6 +4448,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           if (bodyTrim(body, 'name')) grp.name = bodyTrim(body, 'name')
           if (typeof body.description === 'string' || body.description === null) grp.description = body.description
           if (typeof body.rate_multiplier === 'number' && body.rate_multiplier > 0) grp.rate_multiplier = body.rate_multiplier
+          if (typeof body.sort_order === 'number' && Number.isInteger(body.sort_order) && body.sort_order >= 0) grp.sort_order = body.sort_order
           if (typeof body.is_exclusive === 'boolean') grp.is_exclusive = body.is_exclusive
           if (body.self_operated_funding_mode === 'bonus_only' || body.self_operated_funding_mode === 'balance_only') grp.self_operated_funding_mode = body.self_operated_funding_mode
           for (const k of ['daily_limit_usd', 'weekly_limit_usd', 'monthly_limit_usd', 'image_price_1k', 'image_price_2k', 'image_price_4k', 'video_price_480p', 'video_price_720p', 'video_price_1080p'] as const) {

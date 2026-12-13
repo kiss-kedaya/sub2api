@@ -270,6 +270,7 @@ type modelPlazaGroup struct {
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
 	WalletMode                string            `json:"wallet_mode,omitempty"`
+	SortOrder                 *int              `json:"sort_order,omitempty"`
 	Models                    []modelPlazaModel `json:"models"`
 	// QualityStatus 分组降智检测状态：healthy（近 1h 探测正常）/ suspect（降智占比≥50%）/
 	// unknown（未开启检测或无数据）；未开启检测的分组省略。
@@ -708,6 +709,10 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
 		WalletMode:                walletMode,
 		Models:                    models,
+	}
+	if g.HasCustomSortOrder {
+		so := g.SortOrder
+		dto.SortOrder = &so
 	}
 	if rate, ok := userRates[g.ID]; ok {
 		dto.UserRateMultiplier = &rate

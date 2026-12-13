@@ -1266,6 +1266,45 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	})
 }
 
+// UpdateGroupSortOrders PUT /api/v1/subsite-admin/groups/sort-order
+func (h *SubsiteAdminHandler) UpdateGroupSortOrders(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Updates []struct {
+			GroupID   int64 `json:"group_id" binding:"required"`
+			SortOrder int   `json:"sort_order"`
+		} `json:"updates" binding:"required,min=1"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	updates := make([]service.SubsiteGroupSortOrderUpdate, 0, len(req.Updates))
+	groupIDs := make([]int64, 0, len(req.Updates))
+	for _, u := range req.Updates {
+		updates = append(updates, service.SubsiteGroupSortOrderUpdate{
+			GroupID:   u.GroupID,
+			SortOrder: u.SortOrder,
+		})
+		groupIDs = append(groupIDs, u.GroupID)
+	}
+	updatedCount, err := h.consoleSvc.UpdateOwnerGroupSortOrders(c.Request.Context(), subsite, updates)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.sort_order.update", "group", "sort_order", map[string]any{
+		"updated_count": updatedCount,
+		"group_ids":     groupIDs,
+	}, ip.GetClientIP(c))
+	response.Success(c, gin.H{
+		"updated_count": updatedCount,
+	})
+}
+
 // --- 4. Announcements ---
 
 // ListAnnouncements GET /api/v1/subsite-admin/announcements

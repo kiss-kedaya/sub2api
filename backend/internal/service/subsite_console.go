@@ -24,6 +24,7 @@ import (
 const (
 	subsiteMaxRedeemBatchCount    = 100
 	subsiteMaxGroupBatchSize      = 500
+	subsiteMaxGroupSortOrder      = 1_000_000
 	subsiteRedeemCodeAlphabet     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	subsiteClosePolicyFallback    = "fallback_main_standard"
 	subsiteClosePolicyKeepDisable = "keep_disabled"
@@ -681,6 +682,7 @@ type subsiteOwnerAssignableGroup struct {
 	SubsiteMinRateMultiplier *float64
 	IsExclusive              bool
 	IsSelfOperated           bool
+	SortOrder                int
 }
 
 // SubsiteAssignableGroupView describes a group a subsite owner may assign to
@@ -697,6 +699,7 @@ type SubsiteAssignableGroupView struct {
 	RateMultiplier              float64  `json:"rate_multiplier"`
 	Enabled                     bool     `json:"enabled"`
 	IsSelfOperated              bool     `json:"is_self_operated"`
+	SortOrder                   int      `json:"sort_order"`
 }
 
 // listOwnerAssignableGroups returns the union of authorized platform distributable
@@ -756,6 +759,7 @@ func (s *SubsiteConsoleService) listOwnerAssignableGroups(ctx context.Context, s
 				RateMultiplier: g.RateMultiplier,
 				IsExclusive:    g.IsExclusive,
 				IsSelfOperated: true,
+				SortOrder:      g.SortOrder,
 			})
 		}
 	}
@@ -798,6 +802,7 @@ func (s *SubsiteConsoleService) ListOwnerAssignableGroups(ctx context.Context, s
 				RateMultiplier:      ag.RateMultiplier,
 				Enabled:             true,
 				IsSelfOperated:      true,
+				SortOrder:           ag.SortOrder,
 			})
 			continue
 		}
@@ -815,6 +820,7 @@ func (s *SubsiteConsoleService) ListOwnerAssignableGroups(ctx context.Context, s
 			RateMultiplier:              floor,
 			Enabled:                     false,
 			IsSelfOperated:              false,
+			SortOrder:                   0,
 		}
 		if cfg, ok := cfgByGroup[ag.ID]; ok {
 			item.Enabled = cfg.Enabled
@@ -822,9 +828,16 @@ func (s *SubsiteConsoleService) ListOwnerAssignableGroups(ctx context.Context, s
 				item.DisplayName = cfg.DisplayName
 			}
 			item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
+			item.SortOrder = cfg.SortOrder
 		}
 		out = append(out, item)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].GroupID < out[j].GroupID
+	})
 	return out, nil
 }
 
@@ -907,6 +920,12 @@ func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Su
 		}
 		out = append(out, buildSubsiteOwnerGroupView(dg, cfgPtr, ownerPersonalRatePtr(ownerRates, dg.ID)))
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].GroupID < out[j].GroupID
+	})
 	return out, nil
 }
 
@@ -958,6 +977,32 @@ type SubsiteDistributableGroupBatchUpdateItem struct {
 type subsiteBatchGroupRepository interface {
 	BatchUpsertGroupConfigs(ctx context.Context, cfgs []*SubsiteGroupConfig) error
 	BatchUpdateGroupSubsiteDistribution(ctx context.Context, items []SubsiteDistributableGroupBatchUpdateItem) error
+}
+
+// SubsiteGroupSortOrderUpdate represents a single owner sort-order mutation for either
+// an authorized hosted distributable group or an owned self-operated group.
+type SubsiteGroupSortOrderUpdate struct {
+	GroupID   int64
+	SortOrder int
+}
+
+// SubsiteGroupSortOrderUpsertItem carries a validated hosted-group sort-order write
+// plus its floor fallback rate when inserting a hidden default row for an unconfigured group.
+type SubsiteGroupSortOrderUpsertItem struct {
+	GroupID               int64
+	SortOrder             int
+	DefaultRateMultiplier float64
+}
+
+type subsiteGroupSortOrderRepository interface {
+	BatchUpsertGroupSortOrders(ctx context.Context, subsiteID int64, items []SubsiteGroupSortOrderUpsertItem) error
+}
+
+func validateSubsiteGroupSortOrder(sortOrder int) error {
+	if sortOrder < 0 || sortOrder > subsiteMaxGroupSortOrder {
+		return infraerrors.BadRequest("INVALID_SORT_ORDER", fmt.Sprintf("sort_order must be between 0 and %d", subsiteMaxGroupSortOrder))
+	}
+	return nil
 }
 
 func resolveOwnerGroupDescriptionFields(descPatch *string, legacyDesc string, hidePatch *bool, existing *SubsiteGroupConfig) (string, bool) {
@@ -1268,6 +1313,9 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		input.RateMultiplier > subsiteMaxDBRateMultiplier {
 		return nil, ErrSubsiteRateOutOfBounds
 	}
+	if err := validateSubsiteGroupSortOrder(input.SortOrder); err != nil {
+		return nil, err
+	}
 
 	needsPreserve := (input.DescriptionPatch == nil && input.Description == "") ||
 		input.HideDescription == nil ||
@@ -1531,6 +1579,9 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Cont
 			item.RateMultiplier > subsiteMaxDBRateMultiplier {
 			return nil, ErrSubsiteRateOutOfBounds
 		}
+		if err := validateSubsiteGroupSortOrder(item.SortOrder); err != nil {
+			return nil, err
+		}
 		var existingPtr *SubsiteGroupConfig
 		if ec, exists := existingByGroup[item.GroupID]; exists {
 			copied := ec
@@ -1631,7 +1682,203 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Cont
 		}
 		out = append(out, buildSubsiteOwnerGroupView(dg, cfgPtr, ownerPersonalRatePtr(ownerRates, dg.ID)))
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].GroupID < out[j].GroupID
+	})
 	return out, nil
+}
+
+// UpdateOwnerGroupSortOrders atomically updates sort_order across both authorized hosted
+// distributable groups (subsite_group_configs.sort_order) and owned self-operated groups
+// (groups.sort_order). Fails closed before writing if any group_id is unauthorized or invalid.
+func (s *SubsiteConsoleService) UpdateOwnerGroupSortOrders(
+	ctx context.Context,
+	subsite *Subsite,
+	updates []SubsiteGroupSortOrderUpdate,
+) (int, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return 0, ErrServiceUnavailable
+	}
+	if len(updates) == 0 {
+		return 0, infraerrors.BadRequest("INVALID_REQUEST", "updates must not be empty")
+	}
+	if len(updates) > subsiteMaxGroupBatchSize {
+		return 0, infraerrors.BadRequest("INVALID_REQUEST", fmt.Sprintf("updates cannot exceed %d entries", subsiteMaxGroupBatchSize))
+	}
+
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	if err != nil {
+		return 0, err
+	}
+	distByID := make(map[int64]SubsiteDistributableGroup, len(distGroups))
+	for _, dg := range distGroups {
+		distByID[dg.ID] = dg
+	}
+
+	// Lazily load owner's self-operated groups only when an update references a non-hosted group ID.
+	var (
+		selfGroupsLoaded bool
+		selfGroupByID    map[int64]Group
+	)
+	loadSelfGroups := func() error {
+		if selfGroupsLoaded {
+			return nil
+		}
+		selfGroupsLoaded = true
+		selfGroupByID = make(map[int64]Group)
+		scoped := s.scopedGroupRepo()
+		if scoped == nil {
+			return nil
+		}
+		for page := 1; page <= 20; page++ {
+			pageItems, pageRes, listErr := scoped.ListBySubsiteID(
+				ctx,
+				subsite.ID,
+				pagination.PaginationParams{Page: page, PageSize: 100},
+				"", "", "",
+			)
+			if listErr != nil {
+				return listErr
+			}
+			for _, g := range pageItems {
+				if g.ID > 0 && g.SubsiteID != nil && *g.SubsiteID == subsite.ID {
+					selfGroupByID[g.ID] = g
+				}
+			}
+			if len(pageItems) == 0 || pageRes == nil || page >= pageRes.Pages {
+				break
+			}
+		}
+		return nil
+	}
+
+	seen := make(map[int64]struct{}, len(updates))
+	hostedPlan := make([]SubsiteGroupSortOrderUpdate, 0, len(updates))
+	selfOpPlan := make([]GroupSortOrderUpdate, 0)
+	for _, u := range updates {
+		if u.GroupID <= 0 {
+			return 0, ErrSubsiteGroupNotDistributable
+		}
+		if err := validateSubsiteGroupSortOrder(u.SortOrder); err != nil {
+			return 0, err
+		}
+		if _, dup := seen[u.GroupID]; dup {
+			return 0, infraerrors.BadRequest("DUPLICATE_GROUP_ID", fmt.Sprintf("duplicate group_id %d in sort order updates", u.GroupID))
+		}
+		seen[u.GroupID] = struct{}{}
+
+		if _, isHosted := distByID[u.GroupID]; isHosted {
+			hostedPlan = append(hostedPlan, u)
+			continue
+		}
+		if err := loadSelfGroups(); err != nil {
+			return 0, err
+		}
+		if _, isSelfOp := selfGroupByID[u.GroupID]; isSelfOp {
+			selfOpPlan = append(selfOpPlan, GroupSortOrderUpdate{
+				ID:        u.GroupID,
+				SortOrder: u.SortOrder,
+			})
+			continue
+		}
+		return 0, ErrSubsiteGroupNotDistributable
+	}
+
+	if len(hostedPlan) > 0 {
+		ownerRates, rateErr := s.loadOwnerPersonalGroupRates(ctx, subsite)
+		if rateErr != nil {
+			return 0, rateErr
+		}
+		if sortRepo, ok := repo.(subsiteGroupSortOrderRepository); ok {
+			upsertItems := make([]SubsiteGroupSortOrderUpsertItem, 0, len(hostedPlan))
+			for _, u := range hostedPlan {
+				target := distByID[u.GroupID]
+				floor := ComputeSubsiteFloorRateWithOwnerDiscount(
+					target.RateMultiplier,
+					target.SubsiteMinRateMultiplier,
+					ownerPersonalRatePtr(ownerRates, target.ID),
+				)
+				upsertItems = append(upsertItems, SubsiteGroupSortOrderUpsertItem{
+					GroupID:               u.GroupID,
+					SortOrder:             u.SortOrder,
+					DefaultRateMultiplier: floor,
+				})
+			}
+			if err := sortRepo.BatchUpsertGroupSortOrders(ctx, subsite.ID, upsertItems); err != nil {
+				return 0, err
+			}
+		} else {
+			existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID)
+			if cfgErr != nil {
+				return 0, cfgErr
+			}
+			existingByGroup := make(map[int64]SubsiteGroupConfig, len(existingCfgs))
+			for _, ec := range existingCfgs {
+				existingByGroup[ec.GroupID] = ec
+			}
+			for _, u := range hostedPlan {
+				var cfg SubsiteGroupConfig
+				if ec, ok := existingByGroup[u.GroupID]; ok {
+					cfg = ec
+					cfg.SortOrder = u.SortOrder
+				} else {
+					target := distByID[u.GroupID]
+					floor := ComputeSubsiteFloorRateWithOwnerDiscount(
+						target.RateMultiplier,
+						target.SubsiteMinRateMultiplier,
+						ownerPersonalRatePtr(ownerRates, target.ID),
+					)
+					cfg = SubsiteGroupConfig{
+						SubsiteID:      subsite.ID,
+						GroupID:        u.GroupID,
+						Enabled:        false,
+						RateMultiplier: floor,
+						SortOrder:      u.SortOrder,
+					}
+				}
+				if err := repo.UpsertGroupConfig(ctx, &cfg); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+
+	if len(selfOpPlan) > 0 {
+		if s.groupRepo == nil {
+			return 0, ErrServiceUnavailable
+		}
+		if scopedSortRepo, ok := s.groupRepo.(SubsiteSelfOperatedSortOrderGroupRepository); ok && scopedSortRepo != nil {
+			if err := scopedSortRepo.UpdateSortOrdersForSubsite(ctx, subsite.ID, selfOpPlan); err != nil {
+				return 0, err
+			}
+		} else {
+			for _, u := range selfOpPlan {
+				grp, gErr := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, u.ID)
+				if gErr != nil {
+					return 0, gErr
+				}
+				grp.SortOrder = u.SortOrder
+				if err := s.groupRepo.Update(ctx, grp); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+
+	s.subsiteService.InvalidateCaches(ctx)
+	for _, u := range selfOpPlan {
+		if s.authCache != nil && u.ID > 0 {
+			s.authCache.InvalidateAuthCacheByGroupID(ctx, u.ID)
+		}
+		if s.schedulerSnapshot != nil && u.ID > 0 {
+			s.schedulerSnapshot.InvalidateGroup(ctx, u.ID)
+		}
+	}
+	return len(hostedPlan) + len(selfOpPlan), nil
 }
 
 // --- Owner Announcements (strictly scoped to subsite_id) ---

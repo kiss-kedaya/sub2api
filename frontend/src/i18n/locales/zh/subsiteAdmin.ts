@@ -533,7 +533,7 @@ export default {
       sortUnconfiguredFirst: '待配置优先',
       sortRateDesc: '分站标价从高到低',
       sortSpreadDesc: '加价差额从高到低',
-      sortDefault: '默认顺序',
+      sortDefault: '自定义排序',
       reset: '重置筛选',
       emptyFiltered: '当前筛选条件下没有匹配的分组',
       filteredScopeHint: '当前仅作用于筛选出的 {filtered} / {total} 个分组'
@@ -598,6 +598,23 @@ export default {
       savedEnabled: '自动同步规则已保存并开启',
       savedDisabled: '已关闭上新自动同步',
       savedWithSynced: '自动同步规则已保存，并已同步 {count} 个未配置分组'
+    },
+    sortOrder: {
+      button: '分组排序',
+      modalTitle: '自定义分组排序',
+      modalHint: '拖拽或使用上下箭头调整分站分组的展示顺序，将同步生效于用户端密钥分组选择与模型广场。',
+      fieldLabel: '排序权重',
+      fieldHint: '数字越小越靠前（0 – 1000000，默认 0）',
+      invalidInput: '排序权重须为 0 至 1000000 之间的整数',
+      selfOperatedBadge: '自营',
+      platformFilteredHint: '当前仅调整所选平台内的相对顺序，不影响其他平台分组的位置。',
+      totalCount: '共 {count} 个可排序分组',
+      emptyTitle: '暂无可排序的分组',
+      emptyDescription: '请先在分组定价中配置并上架至少一个分组，或创建自营分组后再进行排序。',
+      dragAria: '拖动调整 {name} 的顺序',
+      moveUpAria: '上移 {name}',
+      moveDownAria: '下移 {name}',
+      saveSuccess: '分组排序已保存'
     }
   },
   users: {

@@ -309,6 +309,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetSortOrder(groupIn.SortOrder).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).
@@ -1750,6 +1751,103 @@ func (r *groupRepository) UpdateSortOrders(ctx context.Context, updates []servic
 	for _, id := range groupIDs {
 		if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
 			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group sort update failed: group=%d err=%v", id, err)
+		}
+	}
+	return nil
+}
+
+// UpdateSortOrdersForSubsite atomically updates sort_order only on non-deleted
+// self-operated groups strictly owned by subsiteID.
+func (r *groupRepository) UpdateSortOrdersForSubsite(ctx context.Context, subsiteID int64, updates []service.GroupSortOrderUpdate) error {
+	if subsiteID <= 0 {
+		return service.ErrSubsiteSelfOperatedIsolation
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+
+	sortOrderByID := make(map[int64]int, len(updates))
+	groupIDs := make([]int64, 0, len(updates))
+	for _, u := range updates {
+		if u.ID <= 0 {
+			return service.ErrSubsiteSelfOperatedIsolation
+		}
+		if _, exists := sortOrderByID[u.ID]; !exists {
+			groupIDs = append(groupIDs, u.ID)
+		}
+		sortOrderByID[u.ID] = u.SortOrder
+	}
+	if len(groupIDs) == 0 {
+		return nil
+	}
+
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	exec := r.sql
+	if tx != nil {
+		defer func() { _ = tx.Rollback() }()
+		exec = tx.Client()
+	}
+
+	var ownedCount int
+	if err := scanSingleRow(
+		ctx,
+		exec,
+		`SELECT COUNT(*) FROM groups WHERE deleted_at IS NULL AND subsite_id = $1 AND id = ANY($2)`,
+		[]any{subsiteID, pq.Array(groupIDs)},
+		&ownedCount,
+	); err != nil {
+		return err
+	}
+	if ownedCount != len(groupIDs) {
+		return service.ErrSubsiteSelfOperatedIsolation
+	}
+
+	args := make([]any, 0, len(groupIDs)*2+2)
+	caseClauses := make([]string, 0, len(groupIDs))
+	placeholder := 1
+	for _, id := range groupIDs {
+		caseClauses = append(caseClauses, fmt.Sprintf("WHEN $%d THEN $%d", placeholder, placeholder+1))
+		args = append(args, id, sortOrderByID[id])
+		placeholder += 2
+	}
+	subsitePlaceholder := placeholder
+	idsPlaceholder := placeholder + 1
+	args = append(args, subsiteID, pq.Array(groupIDs))
+
+	query := fmt.Sprintf(`
+		UPDATE groups
+		SET sort_order = CASE id
+			%s
+			ELSE sort_order
+		END,
+		updated_at = NOW()
+		WHERE deleted_at IS NULL AND subsite_id = $%d AND id = ANY($%d)
+	`, strings.Join(caseClauses, "\n\t\t\t"), subsitePlaceholder, idsPlaceholder)
+
+	result, err := exec.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != int64(len(groupIDs)) {
+		return service.ErrSubsiteSelfOperatedIsolation
+	}
+
+	for _, id := range groupIDs {
+		gid := id
+		if err := enqueueSchedulerOutbox(ctx, exec, service.SchedulerOutboxEventGroupChanged, nil, &gid, nil); err != nil {
+			logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue subsite group sort update failed: subsite=%d group=%d err=%v", subsiteID, gid, err)
+		}
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
 		}
 	}
 	return nil

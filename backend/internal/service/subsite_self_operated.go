@@ -293,6 +293,12 @@ type SubsiteSelfOperatedDeleteGroupRepository interface {
 	DeleteForSubsite(ctx context.Context, id, subsiteID int64) error
 }
 
+// SubsiteSelfOperatedSortOrderGroupRepository atomically updates sort_order only on
+// non-deleted groups strictly owned by subsiteID.
+type SubsiteSelfOperatedSortOrderGroupRepository interface {
+	UpdateSortOrdersForSubsite(ctx context.Context, subsiteID int64, updates []GroupSortOrderUpdate) error
+}
+
 // GroupTombstoneOwnerLookup inspects group tenant ownership including soft-deleted rows
 // so callers can prune confirmed same-tenant tombstones without bypassing cross-tenant isolation.
 type GroupTombstoneOwnerLookup interface {

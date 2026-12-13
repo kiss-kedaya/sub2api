@@ -2509,6 +2509,7 @@ func (s *SubsiteService) OverlaySubsiteGroupForUser(ctx context.Context, user *U
 				group.Name = gCfg.DisplayName
 			}
 			group.Description = resolveSubsiteGroupDescription(group.Description, gCfg)
+			group.SortOrder = gCfg.SortOrder
 		}
 	}
 	return group
@@ -2583,6 +2584,7 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 			group.Name = gCfg.DisplayName
 		}
 		group.Description = resolveSubsiteGroupDescription(group.Description, gCfg)
+		group.SortOrder = gCfg.SortOrder
 	}
 	return group, true
 }
@@ -2591,6 +2593,8 @@ func (s *SubsiteService) OverlaySubsiteGroupForTenant(ctx context.Context, tenan
 type SubsiteGroupProjection struct {
 	DisplayName          string
 	Description          string
+	SortOrder            int
+	HasSortOrder         bool
 	L1Rate               float64
 	EffectiveRate        float64
 	AllowImageGeneration *bool
@@ -2692,6 +2696,8 @@ func (s *SubsiteService) ProjectSubsiteGroupForUser(
 				proj.DisplayName = gCfg.DisplayName
 			}
 			proj.Description = resolveSubsiteGroupDescription(proj.Description, gCfg)
+			proj.SortOrder = gCfg.SortOrder
+			proj.HasSortOrder = true
 		}
 	}
 	return proj

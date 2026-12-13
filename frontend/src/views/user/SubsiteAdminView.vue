@@ -2180,6 +2180,19 @@
                 </div>
 
                 <UButton
+                  type="button"
+                  size="sm"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-arrow-up-down"
+                  class="w-full justify-center sm:w-auto"
+                  :disabled="isSubsiteReadOnly"
+                  :label="t('subsiteAdmin.pricing.sortOrder.button')"
+                  data-testid="open-subsite-group-sort-btn"
+                  @click="openGroupSortModal"
+                />
+
+                <UButton
                   v-if="hasActiveOwnerPricingFilter"
                   type="button"
                   size="sm"
@@ -3632,6 +3645,21 @@
           </p>
         </UFormField>
 
+        <UFormField
+          :label="t('subsiteAdmin.pricing.sortOrder.fieldLabel')"
+          :description="t('subsiteAdmin.pricing.sortOrder.fieldHint')"
+        >
+          <UInput
+            v-model.number="groupForm.sort_order"
+            type="number"
+            min="0"
+            max="1000000"
+            step="1"
+            class="w-full"
+            data-testid="edit-group-sort-order-input"
+          />
+        </UFormField>
+
         <div
           v-if="showGroupImageConfigSection"
           class="space-y-3 rounded-xl border border-default bg-elevated/40 p-3.5"
@@ -3921,6 +3949,13 @@
         </div>
       </template>
     </BaseDialog>
+
+    <SubsiteGroupSortModal
+      :show="groupSortModalOpen"
+      :initial-platform="ownerPricingPlatformFilter"
+      @close="groupSortModalOpen = false"
+      @saved="handleGroupSortSaved"
+    />
 
     <!-- Manage Downstream User Dialog (Status, Groups, Per-User Discounts, 2FA Password Reset & API Keys) -->
     <BaseDialog
@@ -4488,6 +4523,7 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
+import SubsiteGroupSortModal from '@/components/user/subsite/SubsiteGroupSortModal.vue'
 import type { SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
 import type SubsiteAffiliatePanelType from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
 import type SubsiteAnnouncementsPanelType from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
@@ -5851,6 +5887,7 @@ const groups = ref<SubsiteGroupConfig[]>([])
 const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
+const groupSortModalOpen = ref(false)
 const savingGroup = ref(false)
 const togglingGroupId = ref<number | null>(null)
 const inlineRenameGroupId = ref<number | null>(null)
@@ -6074,7 +6111,13 @@ const filteredGroups = computed(() => {
     return true
   })
 
-  if (ownerPricingSort.value === 'default') return list
+  if (ownerPricingSort.value === 'default') {
+    return [...list].sort((a, b) => {
+      const sortDiff = (a.sort_order ?? 0) - (b.sort_order ?? 0)
+      if (sortDiff !== 0) return sortDiff
+      return a.group_id - b.group_id
+    })
+  }
 
   const sorted = [...list]
   sorted.sort((a, b) => {
@@ -6384,6 +6427,7 @@ const effectiveAssignableGroups = computed<SubsiteAssignableGroup[]>(() => {
     rate_multiplier: g.rate_multiplier,
     enabled: g.enabled,
     is_self_operated: false,
+    sort_order: g.sort_order ?? 0,
   }))
 })
 
@@ -6805,6 +6849,16 @@ async function confirmQuickApplyGroups() {
   }
 }
 
+function openGroupSortModal() {
+  if (isSubsiteReadOnly.value) return
+  groupSortModalOpen.value = true
+}
+
+async function handleGroupSortSaved() {
+  await loadGroups()
+  selfOperatedPanelRef.value?.refresh?.()
+}
+
 async function handleSaveGroup() {
   const g = editingGroup.value
   if (!g || groupRateError.value || groupImageRateError.value || batchSavingGroups.value) return
@@ -6815,13 +6869,18 @@ async function handleSaveGroup() {
   }
   const parsedRate = parsedGroupRateMultiplier.value
   if (parsedRate === null) return
+  const rawSortOrder = Number(groupForm.sort_order)
+  if (!Number.isInteger(rawSortOrder) || rawSortOrder < 0 || rawSortOrder > 1000000) {
+    appStore.showError(t('subsiteAdmin.pricing.sortOrder.invalidInput'))
+    return
+  }
   const payload: UpdateSubsiteGroupRequest = {
     enabled: groupForm.enabled,
     display_name: displayName,
     description: groupForm.description.trim(),
     hide_description: groupForm.hide_description,
     rate_multiplier: parsedRate,
-    sort_order: groupForm.sort_order,
+    sort_order: rawSortOrder,
   }
   if (g.group_allow_image_generation) {
     if (groupForm.allow_image_generation !== initialGroupAllowImageGeneration.value) {

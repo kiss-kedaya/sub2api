@@ -149,4 +149,72 @@ describe('ModelPlazaContent', () => {
     await wrapper.find('[data-testid="search"]').setValue('nonexistent-xyz')
     expect(wrapper.find('[data-testid="group"]').exists()).toBe(false)
   })
+
+  it('orders groups by custom sort_order when provided and falls back to effective rate ascending when omitted', () => {
+    const baseGroup = {
+      description: '',
+      platform: 'openai',
+      subscription_type: 'standard',
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1,
+      is_exclusive: false,
+      image_rate_independent: false,
+      image_rate_multiplier: 1,
+      long_context_pricing_enabled: false,
+      models: [{ name: 'gpt-5', platform: 'openai', pricing: null, official_pricing: null }],
+    }
+
+    const customWrapper = mount(ModelPlazaContent, {
+      props: {
+        loading: false,
+        response: {
+          description: '',
+          groups: [
+            { ...baseGroup, id: 1, name: '3', rate_multiplier: 1.1, sort_order: 20 },
+            { ...baseGroup, id: 2, name: '1', rate_multiplier: 1.9, sort_order: 0 },
+            { ...baseGroup, id: 3, name: '2', rate_multiplier: 1.5, sort_order: 10 },
+          ],
+        },
+      },
+      global: {
+        stubs: {
+          UserPageHeader: true,
+          Icon: true,
+          PlazaFilterBar: true,
+          PlazaGroupSection: {
+            props: ['group'],
+            template: '<div data-testid="group-name">{{ group.name }}</div>',
+          },
+        },
+      },
+    })
+    expect(customWrapper.findAll('[data-testid="group-name"]').map((n) => n.text())).toEqual(['1', '2', '3'])
+
+    const defaultWrapper = mount(ModelPlazaContent, {
+      props: {
+        loading: false,
+        response: {
+          description: '',
+          groups: [
+            { ...baseGroup, id: 1, name: 'Expensive', rate_multiplier: 2.0 },
+            { ...baseGroup, id: 2, name: 'Cheap', rate_multiplier: 1.0 },
+          ],
+        },
+      },
+      global: {
+        stubs: {
+          UserPageHeader: true,
+          Icon: true,
+          PlazaFilterBar: true,
+          PlazaGroupSection: {
+            props: ['group'],
+            template: '<div data-testid="group-name">{{ group.name }}</div>',
+          },
+        },
+      },
+    })
+    expect(defaultWrapper.findAll('[data-testid="group-name"]').map((n) => n.text())).toEqual(['Cheap', 'Expensive'])
+  })
 })

@@ -159,10 +159,16 @@ const filteredGroups = computed(() => {
       }))
       .filter((g) => g.models.length > 0)
   }
-  // 专属倍率会改变生效值,不能只依赖后端按默认倍率的排序。
-  return [...groups].sort(
-    (a, b) => effectiveRate(a) - effectiveRate(b) || a.name.localeCompare(b.name)
-  )
+  // 若服务端下发了显式 sort_order（自定义分组排序），优先按 sort_order 升序；
+  // 否则按生效倍率升序（专属倍率会改变生效值，不能只依赖后端默认倍率排序）。
+  return [...groups].sort((a, b) => {
+    const sortA = typeof a.sort_order === 'number' && Number.isFinite(a.sort_order) ? a.sort_order : null
+    const sortB = typeof b.sort_order === 'number' && Number.isFinite(b.sort_order) ? b.sort_order : null
+    if (sortA !== null && sortB !== null && sortA !== sortB) {
+      return sortA - sortB
+    }
+    return effectiveRate(a) - effectiveRate(b) || a.name.localeCompare(b.name)
+  })
 })
 </script>
 
