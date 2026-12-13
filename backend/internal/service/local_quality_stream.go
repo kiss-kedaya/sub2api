@@ -2,8 +2,12 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -11,6 +15,52 @@ import (
 
 const localQualityStrictKey = "sub2api.local_quality_strict_completion"
 const localQualityTerminalKey = "sub2api.local_quality_protocol_terminal"
+
+type localQualityRecorder struct {
+	*httptest.ResponseRecorder
+	cancel   context.CancelFunc
+	overflow bool
+}
+
+func (w *localQualityRecorder) Write(data []byte) (int, error) {
+	if w.overflow || w.Body.Len()+len(data) > 1<<20 {
+		w.overflow = true
+		w.cancel()
+		return 0, errors.New("quality sample exceeded limit")
+	}
+	return w.ResponseRecorder.Write(data)
+}
+
+func (w *localQualityRecorder) WriteString(data string) (int, error) { return w.Write([]byte(data)) }
+
+// A partial answer without an explicit successful terminal test event cannot
+// admit an OAuth account. Keep all prompt/response data in bounded memory only.
+func runLocalQualitySample(ctx context.Context, tester *AccountTestService, id int64, model, prompt string) (*ScheduledTestResult, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w := &localQualityRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+	c, _ := gin.CreateTestContext(w)
+	c.Set(localQualityStrictKey, true)
+	c.Request = (&http.Request{Header: make(http.Header)}).WithContext(ctx)
+	if e := tester.TestAccountConnection(c, id, model, prompt, AccountTestModeDefault); e != nil || w.overflow || ctx.Err() != nil {
+		return nil, errors.New("quality sample incomplete")
+	}
+	text, message := parseTestSSEOutput(w.Body.String())
+	complete := false
+	for _, line := range strings.Split(w.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var event TestEvent
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event) == nil && event.Type == "test_complete" && event.Success {
+			complete = true
+		}
+	}
+	if !complete || !c.GetBool(localQualityTerminalKey) || message != "" || strings.TrimSpace(text) == "" {
+		return nil, errors.New("quality sample incomplete")
+	}
+	return &ScheduledTestResult{Status: "success", ResponseText: text}, nil
+}
 
 // This strict parser is exclusive to optional quality samples and their judges.
 // Ordinary connectivity tests retain their existing compatibility behavior.

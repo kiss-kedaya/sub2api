@@ -1,20 +1,15 @@
 package service
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestScopedQualityDoesNotStopOtherModelsOrGroups(t *testing.T) {
-	a := &Account{Status: StatusActive, Schedulable: true, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Extra: map[string]any{LocalQualityModelPausesKey: map[string]any{"7": map[string]any{"model": "model-a", "group_id": float64(9), "token": "fixture"}}}}
-	g9, g10 := int64(9), int64(10)
+func TestOAuthAdmissionPauseBlocksScheduling(t *testing.T) {
+	a := &Account{Status: StatusActive, Schedulable: true, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Extra: map[string]any{}}
 	require.True(t, a.IsSchedulable())
-	require.False(t, a.IsSchedulableForModelWithContext(WithLocalQualityGroup(context.Background(), &g9), "model-a"))
-	require.True(t, a.IsSchedulableForModelWithContext(WithLocalQualityGroup(context.Background(), &g10), "model-a"))
-	require.True(t, a.IsSchedulableForModelWithContext(WithLocalQualityGroup(context.Background(), &g9), "model-b"))
 	a.Extra[OAuthAdmissionPauseKey] = map[string]any{"token": "pending"}
 	require.False(t, a.IsSchedulable())
 }

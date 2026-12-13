@@ -153,25 +153,7 @@ func (r *opsAutomationRepository) RankingSignals(ctx context.Context, q service.
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	quality, err := r.db.QueryContext(ctx, `SELECT account_id,count(*) FILTER(WHERE outcome='passed')::float8/NULLIF(count(*) FILTER(WHERE outcome IN ('passed','failed')),0),count(*) FILTER(WHERE outcome IN ('passed','failed')) FROM local_reasoning_results WHERE account_id=ANY($1) AND model=$2 AND created_at>=$3 GROUP BY account_id`, pq.Array(q.AccountIDs), q.Model, q.Since)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = quality.Close() }()
-	for quality.Next() {
-		var id int64
-		var value sql.NullFloat64
-		var samples int
-		if err = quality.Scan(&id, &value, &samples); err != nil {
-			return nil, err
-		}
-		if v, ok := out[id]; ok && value.Valid {
-			v.Quality = &value.Float64
-			v.QualitySamples = samples
-			out[id] = v
-		}
-	}
-	return out, quality.Err()
+	return out, nil
 }
 
 func (r *opsAutomationRepository) PruneAutomationHistory(ctx context.Context) error {
@@ -180,9 +162,5 @@ func (r *opsAutomationRepository) PruneAutomationHistory(ctx context.Context) er
 		return err
 	}
 	_, err = r.db.ExecContext(ctx, `DELETE FROM ops_automation_events WHERE id IN (SELECT id FROM ops_automation_events WHERE created_at<NOW()-INTERVAL '90 days' ORDER BY created_at LIMIT 1000)`)
-	if err != nil {
-		return err
-	}
-	_, err = r.db.ExecContext(ctx, `DELETE FROM local_reasoning_results WHERE id IN (SELECT id FROM local_reasoning_results WHERE created_at<NOW()-INTERVAL '90 days' ORDER BY created_at LIMIT 1000)`)
 	return err
 }

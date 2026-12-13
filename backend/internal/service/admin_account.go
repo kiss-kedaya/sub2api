@@ -100,7 +100,7 @@ func cloneAccountJSONMap(value map[string]any) (map[string]any, error) {
 }
 
 var duplicateAccountDiscardedExtraKeys = map[string]struct{}{
-	LocalQualityModelPausesKey: {}, OAuthAdmissionPauseKey: {}, "local_reasoning_quality_pauses": {}, "ops_automation_ramp": {},
+	"local_reasoning_model_pauses": {}, OAuthAdmissionPauseKey: {}, "local_reasoning_quality_pauses": {}, "ops_automation_ramp": {},
 	// The operator-owned pause marker describes the source's switch history only.
 	accounttimer.ManualOffExtraKey: {},
 	// Rate-guard and low-balance pause state belong to live observations on the source account.

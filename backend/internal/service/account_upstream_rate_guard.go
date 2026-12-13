@@ -452,9 +452,6 @@ func hasAutomatedPauseOwnershipForRateGuard(extra map[string]any) bool {
 	if m, ok := extra["chanshui_quality_pauses"].(map[string]any); ok && len(m) > 0 {
 		return true
 	}
-	if m, ok := extra["local_reasoning_quality_pauses"].(map[string]any); ok && len(m) > 0 {
-		return true
-	}
 	if m, ok := extra["oauth_admission_pause"].(map[string]any); ok {
 		if token, ok := m["token"].(string); ok && strings.TrimSpace(token) != "" {
 			return true

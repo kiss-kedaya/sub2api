@@ -22,8 +22,7 @@ import (
 //     extra.upstream_balance_alert.auto_pause_enabled = true.
 //   - Respects accounttimer.ManualOffSQL and refuses to attach onto an already
 //     unschedulable account that has no automated pause ownership.
-//   - Advances account_updated_at on matching local_reasoning_owners,
-//     local_quality_group_owners, and oauth_admission_leases.
+//   - Advances account_updated_at on matching oauth_admission_leases.
 func (r *accountRepository) ApplyUpstreamBalancePause(
 	ctx context.Context,
 	account *service.Account,
@@ -73,7 +72,6 @@ func (r *accountRepository) ApplyUpstreamBalancePause(
 				OR ` + accountBalancePauseSQL + `
 				OR ` + accountRateGuardPauseSQL + `
 				OR (jsonb_typeof(extra->'chanshui_quality_pauses') = 'object' AND extra->'chanshui_quality_pauses' <> '{}'::jsonb)
-				OR (jsonb_typeof(extra->'local_reasoning_quality_pauses') = 'object' AND extra->'local_reasoning_quality_pauses' <> '{}'::jsonb)
 				OR COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token', '') IS NOT NULL, FALSE)
 			)
 			AND (
@@ -81,16 +79,6 @@ func (r *accountRepository) ApplyUpstreamBalancePause(
 				OR COALESCE(extra -> '` + accounttimer.BalancePauseExtraKey + `', 'null'::jsonb) IS DISTINCT FROM $2::jsonb
 			)
 		RETURNING accounts.id, accounts.updated_at
-	), local_owners AS (
-		UPDATE local_reasoning_owners o
-		SET account_updated_at = c.updated_at
-		FROM changed c, prior_stamp stamp
-		WHERE o.account_id = c.id AND stamp.id = c.id AND o.account_updated_at = stamp.previous_updated_at
-	), group_owners AS (
-		UPDATE local_quality_group_owners o
-		SET account_updated_at = c.updated_at
-		FROM changed c, prior_stamp stamp
-		WHERE o.account_id = c.id AND stamp.id = c.id AND o.account_updated_at = stamp.previous_updated_at
 	), admission_owners AS (
 		UPDATE oauth_admission_leases o
 		SET account_updated_at = c.updated_at
@@ -165,7 +153,6 @@ func (r *accountRepository) ClearUpstreamBalancePause(
 					AND NOT ` + accountManualOffSQL + `
 					AND NOT ` + accountRateGuardPauseSQL + `
 					AND (extra->'chanshui_quality_pauses' IS NULL OR extra->'chanshui_quality_pauses' = '{}'::jsonb)
-					AND (extra->'local_reasoning_quality_pauses' IS NULL OR extra->'local_reasoning_quality_pauses' = '{}'::jsonb)
 					AND COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token', '') IS NULL, TRUE)
 					AND NOT (COALESCE(temp_unschedulable_reason, '') LIKE 'scheduled_quality_check:%' AND temp_unschedulable_until IS NULL)
 					AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at > NOW())
@@ -179,16 +166,6 @@ func (r *accountRepository) ClearUpstreamBalancePause(
 			AND (NOT $4::boolean OR accounts.updated_at = $5)
 			AND ` + accountBalancePauseSQL + `
 		RETURNING accounts.id, accounts.updated_at
-	), local_owners AS (
-		UPDATE local_reasoning_owners o
-		SET account_updated_at = c.updated_at
-		FROM changed c, prior_stamp stamp
-		WHERE o.account_id = c.id AND stamp.id = c.id AND o.account_updated_at = stamp.previous_updated_at
-	), group_owners AS (
-		UPDATE local_quality_group_owners o
-		SET account_updated_at = c.updated_at
-		FROM changed c, prior_stamp stamp
-		WHERE o.account_id = c.id AND stamp.id = c.id AND o.account_updated_at = stamp.previous_updated_at
 	), admission_owners AS (
 		UPDATE oauth_admission_leases o
 		SET account_updated_at = c.updated_at

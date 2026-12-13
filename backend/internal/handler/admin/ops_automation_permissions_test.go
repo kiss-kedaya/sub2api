@@ -13,7 +13,7 @@ import (
 func TestAutomationHandlersDenyObserverBeforeAnyDependency(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := &OpsAutomationHandler{}
-	for _, fn := range []gin.HandlerFunc{h.Get, h.Save, h.Plans, h.SavePlan, h.RunPlan, h.Ownership} {
+	for _, fn := range []gin.HandlerFunc{h.Get, h.Save} {
 		r := gin.New()
 		r.POST("/test", func(c *gin.Context) {
 			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9})

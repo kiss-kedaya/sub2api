@@ -11,6 +11,17 @@ import (
 	"github.com/google/uuid"
 )
 
+const OAuthAdmissionPauseKey = "oauth_admission_pause"
+
+func HasOAuthAdmissionPause(a *Account) bool {
+	if a == nil {
+		return false
+	}
+	v, _ := a.Extra[OAuthAdmissionPauseKey].(map[string]any)
+	token, _ := v["token"].(string)
+	return token != ""
+}
+
 type OAuthFallbackConfig struct {
 	Enabled             bool    `json:"enabled"`
 	GroupIDs            []int64 `json:"group_ids"`
@@ -52,7 +63,7 @@ func (s *adminServiceImpl) PrepareOAuthAdmission(ctx context.Context, a *Account
 		a.Extra = map[string]any{}
 	}
 	delete(a.Extra, OAuthAdmissionPauseKey)
-	delete(a.Extra, LocalQualityModelPausesKey)
+	delete(a.Extra, "local_reasoning_model_pauses")
 	delete(a.Extra, "local_reasoning_quality_pauses")
 	if a.Type != AccountTypeOAuth || !a.Schedulable || s.settingService == nil {
 		return nil

@@ -1020,7 +1020,6 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 	if err := CheckSecurityPenaltySchedulingGroup(ctx, groupID); err != nil {
 		return nil, err
 	}
-	ctx = WithLocalQualityGroup(ctx, groupID)
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
@@ -1299,7 +1298,6 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	if err := CheckSecurityPenaltySchedulingGroup(ctx, groupID); err != nil {
 		return nil, err
 	}
-	ctx = WithLocalQualityGroup(ctx, groupID)
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	// Claude 模型跨平台准入闸门（与 Anthropic 网关同源，见
 	// claude_model_admission_gate.go）：claude-* 落到 grok/CN 供应商上游、

@@ -356,11 +356,9 @@ func (s *Store) execute(ctx context.Context, candidate Task) error {
 		// operator-owned pause automatic recovery must respect, and an executed
 		// "open" ends it. When an "open" is skipped by the quality guard, the
 		// account row is intentionally left untouched (preserving operator
-		// ownership and local_reasoning_owners.account_updated_at) until an open
-		// actually executes or an administrator resumes scheduling.
+		// ownership) until an open actually executes or an administrator resumes scheduling.
 		changed, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=$1, updated_at=$2, extra=`+timerManualOffExtraSQL+` WHERE id=$3 AND deleted_at IS NULL
- AND NOT ($1 AND (COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb, FALSE)
- OR COALESCE(jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb,FALSE)))`, t.Action == "open", now, t.AccountID)
+ AND NOT ($1 AND COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb, FALSE))`, t.Action == "open", now, t.AccountID)
 		if err == nil {
 			var affected int64
 			affected, err = changed.RowsAffected()
