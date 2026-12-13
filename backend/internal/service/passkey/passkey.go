@@ -1,4 +1,4 @@
-package service
+package passkey
 
 import (
 	"bytes"
@@ -21,8 +21,8 @@ const (
 	passkeySessionRegistration = "registration"
 	passkeySessionLogin        = "login"
 	passkeySessionTTL          = 5 * time.Minute
-	defaultPasskeyName         = "Passkey"
-	maxPasskeyNameLength       = 100
+	DefaultPasskeyName         = "Passkey"
+	MaxPasskeyNameLength       = 100
 )
 
 // Passkey 因子编排使用的 ceremony 类型（与 passwordless 登录区分）：
@@ -133,7 +133,7 @@ type PasskeyCredentialSummary struct {
 }
 
 type passkeyUser struct {
-	account     *User
+	account     *UserAccount
 	handle      []byte
 	credentials []webauthn.Credential
 }
@@ -162,16 +162,16 @@ type PasskeyService struct {
 	webAuthn *webauthn.WebAuthn
 	repo     PasskeyRepository
 	sessions PasskeySessionStore
-	userRepo UserRepository
+	userRepo UserReader
 	// passwordLimiter 限制 Passkey 注册/删除时的账号密码校验尝试频率（按用户 ID），
 	// 与 API Key 登录密码校验共用失败预算，避免持会话者把 Passkey 入口当成无限密码 oracle。
-	passwordLimiter APIKeyPasswordAttemptLimiter
-	// idSpace 缓存「现网最大用户 ID 的 2 的幂上界」，只给登录首步伪装 token 估算用户 ID 段（见 passkey_login_disguise.go）。
+	passwordLimiter PasswordAttemptLimiter
+	// idSpace 缓存「现网最大用户 ID 的 2 的幂上界」，只给登录首步伪装 token 估算用户 ID 段（见 login_disguise.go）。
 	idSpace disguiseIDSpaceCache
 }
 
 // SetPasswordAttemptLimiter 注入按用户维度的密码校验失败预算（由 router 装配）。
-func (s *PasskeyService) SetPasswordAttemptLimiter(limiter APIKeyPasswordAttemptLimiter) {
+func (s *PasskeyService) SetPasswordAttemptLimiter(limiter PasswordAttemptLimiter) {
 	if s == nil {
 		return
 	}
@@ -182,7 +182,7 @@ func NewPasskeyService(
 	cfg *config.Config,
 	repo PasskeyRepository,
 	sessions PasskeySessionStore,
-	userRepo UserRepository,
+	userRepo UserReader,
 ) (*PasskeyService, error) {
 	s := &PasskeyService{
 		repo:     repo,
@@ -229,7 +229,7 @@ func (s *PasskeyService) requireEnabled() error {
 // When a per-user password attempt limiter is configured, the attempt budget is
 // checked before bcrypt (fail-closed on limiter errors) and reset on success so
 // Passkey enrollment/deletion cannot be abused as an unlimited password oracle.
-func (s *PasskeyService) verifyPasskeyPassword(ctx context.Context, user *User, password string) error {
+func (s *PasskeyService) verifyPasskeyPassword(ctx context.Context, user *UserAccount, password string) error {
 	if password == "" {
 		return ErrPasswordRequired
 	}
@@ -243,10 +243,10 @@ func (s *PasskeyService) verifyPasskeyPassword(ctx context.Context, user *User, 
 			return ErrAPIKeyVerificationUnavailable
 		}
 		if !allowed {
-			return apiKeyPasswordRateLimited(retryAfter)
+			return passwordRateLimitedError(retryAfter)
 		}
 	}
-	if !user.CheckPassword(password) {
+	if !user.VerifyPassword(password) {
 		return ErrPasswordIncorrect
 	}
 	if limiter != nil {
@@ -255,11 +255,11 @@ func (s *PasskeyService) verifyPasskeyPassword(ctx context.Context, user *User, 
 	return nil
 }
 
-// classifyPasskeyVerificationError 把 go-webauthn 的协议错误映射成可区分的机器码，
+// ClassifyVerificationError 把 go-webauthn 的协议错误映射成可区分的机器码，
 // 让前端能提示「challenge 过期 / 站点域名不匹配 / 校验失败」，也让运维仅凭 400 响应
 // 里的 reason 就能判断是部署配置问题（origin/RP ID）还是认证器响应问题。
 // 原始错误只写 warn 日志：里面只有 challenge/RP 哈希等一次性材料，不含凭据。
-func classifyPasskeyVerificationError(flow string, userID int64, err error) error {
+func ClassifyVerificationError(flow string, userID int64, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -364,19 +364,19 @@ func (s *PasskeyService) FinishRegistration(
 	}
 	credential, err := s.webAuthn.FinishRegistration(waUser, session.WebAuthn, request)
 	if err != nil {
-		return nil, classifyPasskeyVerificationError(passkeySessionRegistration, userID, err)
+		return nil, ClassifyVerificationError(passkeySessionRegistration, userID, err)
 	}
 
 	record, err := s.repo.Create(ctx, &PasskeyCredentialRecord{
 		UserID:     userID,
 		UserHandle: handle,
-		Name:       normalizePasskeyName(name),
+		Name:       NormalizePasskeyName(name),
 		Credential: *credential,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return passkeySummary(record), nil
+	return Summary(record), nil
 }
 
 func (s *PasskeyService) BeginLogin(
@@ -405,7 +405,7 @@ func (s *PasskeyService) FinishLogin(
 	ctx context.Context,
 	sessionToken string,
 	request *http.Request,
-) (*User, error) {
+) (*UserAccount, error) {
 	if err := s.requireEnabled(); err != nil {
 		return nil, err
 	}
@@ -431,7 +431,7 @@ func (s *PasskeyService) FinishLogin(
 
 	validatedUser, credential, err := s.webAuthn.FinishPasskeyLogin(handler, session.WebAuthn, request)
 	if err != nil {
-		return nil, classifyPasskeyVerificationError(passkeySessionLogin, 0, err)
+		return nil, ClassifyVerificationError(passkeySessionLogin, 0, err)
 	}
 	waUser, ok := validatedUser.(*passkeyUser)
 	if !ok || waUser.account == nil {
@@ -500,14 +500,14 @@ func (s *PasskeyService) BeginLoginForUser(
 // FinishLoginForUser 校验「已知用户」的 Passkey assertion。
 // 成功返回账号并更新凭据的 last_used/counter；kind/userID 与会话不符返回
 // ErrPasskeySession（fail-closed），签名/challenge/origin 失败沿用 #558 的
-// classifyPasskeyVerificationError，返回可区分的 PASSKEY_* 错误码。
+// ClassifyVerificationError，返回可区分的 PASSKEY_* 错误码。
 func (s *PasskeyService) FinishLoginForUser(
 	ctx context.Context,
 	userID int64,
 	kind string,
 	sessionToken string,
 	request *http.Request,
-) (*User, error) {
+) (*UserAccount, error) {
 	if err := s.requireEnabled(); err != nil {
 		return nil, err
 	}
@@ -538,7 +538,7 @@ func (s *PasskeyService) FinishLoginForUser(
 	}
 	credential, err := s.webAuthn.FinishLogin(waUser, session.WebAuthn, request)
 	if err != nil {
-		return nil, classifyPasskeyVerificationError(kind, userID, err)
+		return nil, ClassifyVerificationError(kind, userID, err)
 	}
 	if err := s.repo.UpdateCredential(ctx, userID, credential, time.Now().UTC()); err != nil {
 		return nil, err
@@ -556,7 +556,7 @@ func (s *PasskeyService) List(ctx context.Context, userID int64) ([]PasskeyCrede
 	}
 	result := make([]PasskeyCredentialSummary, 0, len(records))
 	for i := range records {
-		result = append(result, *passkeySummary(&records[i]))
+		result = append(result, *Summary(&records[i]))
 	}
 	return result, nil
 }
@@ -565,7 +565,7 @@ func (s *PasskeyService) Rename(ctx context.Context, userID, credentialID int64,
 	if err := s.requireEnabled(); err != nil {
 		return err
 	}
-	return s.repo.Rename(ctx, userID, credentialID, normalizePasskeyName(name))
+	return s.repo.Rename(ctx, userID, credentialID, NormalizePasskeyName(name))
 }
 
 func (s *PasskeyService) Delete(ctx context.Context, userID, credentialID int64, password string) error {
@@ -584,7 +584,7 @@ func (s *PasskeyService) Delete(ctx context.Context, userID, credentialID int64,
 
 func (s *PasskeyService) loadWebAuthnUser(
 	ctx context.Context,
-	user *User,
+	user *UserAccount,
 	handle []byte,
 ) (*passkeyUser, error) {
 	records, err := s.repo.ListByUserID(ctx, user.ID)
@@ -598,19 +598,21 @@ func (s *PasskeyService) loadWebAuthnUser(
 	return &passkeyUser{account: user, handle: handle, credentials: credentials}, nil
 }
 
-func normalizePasskeyName(name string) string {
+// NormalizePasskeyName trims whitespace and truncates passkey names to MaxPasskeyNameLength runes.
+func NormalizePasskeyName(name string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return defaultPasskeyName
+		return DefaultPasskeyName
 	}
 	runes := []rune(name)
-	if len(runes) > maxPasskeyNameLength {
-		name = string(runes[:maxPasskeyNameLength])
+	if len(runes) > MaxPasskeyNameLength {
+		name = string(runes[:MaxPasskeyNameLength])
 	}
 	return name
 }
 
-func passkeySummary(record *PasskeyCredentialRecord) *PasskeyCredentialSummary {
+// Summary converts a persisted PasskeyCredentialRecord to its API summary.
+func Summary(record *PasskeyCredentialRecord) *PasskeyCredentialSummary {
 	return &PasskeyCredentialSummary{
 		ID:         record.ID,
 		Name:       record.Name,

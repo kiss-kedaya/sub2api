@@ -1,4 +1,4 @@
-package service_test
+package passkey_test
 
 import (
 	"bytes"
@@ -16,7 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/repository" //nolint:depguard // cross-instance Redis test needs the concrete store
-	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/passkey"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9" //nolint:depguard // cross-instance Redis test needs the concrete store
 	"github.com/stretchr/testify/require"
@@ -30,19 +30,18 @@ const (
 )
 
 type crossInstanceUserRepo struct {
-	service.UserRepository
-	user *service.User
+	user *passkey.UserAccount
 }
 
-func (r *crossInstanceUserRepo) GetByID(context.Context, int64) (*service.User, error) {
+func (r *crossInstanceUserRepo) GetByID(context.Context, int64) (*passkey.UserAccount, error) {
 	return r.user, nil
 }
 
 type crossInstancePasskeyRepo struct {
-	service.PasskeyRepository
+	passkey.PasskeyRepository
 	handles map[int64][]byte
-	records []service.PasskeyCredentialRecord
-	created []*service.PasskeyCredentialRecord
+	records []passkey.PasskeyCredentialRecord
+	created []*passkey.PasskeyCredentialRecord
 	nextID  int64
 }
 
@@ -61,13 +60,13 @@ func (r *crossInstancePasskeyRepo) EnsureUserHandle(_ context.Context, userID in
 func (r *crossInstancePasskeyRepo) GetUserHandle(_ context.Context, userID int64) ([]byte, error) {
 	handle, ok := r.handles[userID]
 	if !ok {
-		return nil, service.ErrPasskeyNotFound
+		return nil, passkey.ErrPasskeyNotFound
 	}
 	return handle, nil
 }
 
-func (r *crossInstancePasskeyRepo) ListByUserID(_ context.Context, userID int64) ([]service.PasskeyCredentialRecord, error) {
-	result := make([]service.PasskeyCredentialRecord, 0, len(r.records))
+func (r *crossInstancePasskeyRepo) ListByUserID(_ context.Context, userID int64) ([]passkey.PasskeyCredentialRecord, error) {
+	result := make([]passkey.PasskeyCredentialRecord, 0, len(r.records))
 	for _, record := range r.records {
 		if record.UserID == userID {
 			result = append(result, record)
@@ -76,7 +75,7 @@ func (r *crossInstancePasskeyRepo) ListByUserID(_ context.Context, userID int64)
 	return result, nil
 }
 
-func (r *crossInstancePasskeyRepo) Create(_ context.Context, record *service.PasskeyCredentialRecord) (*service.PasskeyCredentialRecord, error) {
+func (r *crossInstancePasskeyRepo) Create(_ context.Context, record *passkey.PasskeyCredentialRecord) (*passkey.PasskeyCredentialRecord, error) {
 	r.nextID++
 	created := *record
 	created.ID = r.nextID
@@ -87,9 +86,9 @@ func (r *crossInstancePasskeyRepo) Create(_ context.Context, record *service.Pas
 	return &created, nil
 }
 
-func newCrossInstancePasskeyService(t *testing.T, repo service.PasskeyRepository, sessions service.PasskeySessionStore, users service.UserRepository) *service.PasskeyService {
+func newCrossInstancePasskeyService(t *testing.T, repo passkey.PasskeyRepository, sessions passkey.PasskeySessionStore, users passkey.UserReader) *passkey.PasskeyService {
 	t.Helper()
-	svc, err := service.NewPasskeyService(&config.Config{WebAuthn: config.WebAuthnConfig{
+	svc, err := passkey.NewPasskeyService(&config.Config{WebAuthn: config.WebAuthnConfig{
 		Enabled:       true,
 		RPDisplayName: "Sub2API",
 		RPID:          crossInstanceRPID,
@@ -99,20 +98,20 @@ func newCrossInstancePasskeyService(t *testing.T, repo service.PasskeyRepository
 	return svc
 }
 
-func newCrossInstancePasskeyFixture(t *testing.T) (*miniredis.Miniredis, *service.PasskeyService, *service.PasskeyService, *crossInstancePasskeyRepo, *service.User) {
+func newCrossInstancePasskeyFixture(t *testing.T) (*miniredis.Miniredis, *passkey.PasskeyService, *passkey.PasskeyService, *crossInstancePasskeyRepo, *passkey.UserAccount) {
 	t.Helper()
 	mini := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mini.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
 
 	repo := newCrossInstancePasskeyRepo()
-	user := &service.User{
-		ID:       crossInstanceUserID,
-		Email:    "boss@example.com",
-		Username: "boss",
-		Status:   service.StatusActive,
+	user := &passkey.UserAccount{
+		ID:            crossInstanceUserID,
+		Email:         "boss@example.com",
+		Username:      "boss",
+		Active:        true,
+		CheckPassword: func(pw string) bool { return pw == "correct-password" },
 	}
-	require.NoError(t, user.SetPassword("correct-password"))
 	userRepo := &crossInstanceUserRepo{user: user}
 
 	// 两个 service 实例共享同一套 Redis / DB 依赖，模拟负载均衡后的两台承载实例。
@@ -163,7 +162,7 @@ func TestPasskeyChallengeCannotBeReplayed(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = instanceA.FinishRegistration(ctx, user.ID, token, "ios", passkeyCredentialRequest(t, payload))
-	require.ErrorIs(t, err, service.ErrPasskeySessionExpired)
+	require.ErrorIs(t, err, passkey.ErrPasskeySessionExpired)
 	require.Len(t, repo.created, 1)
 }
 
@@ -180,7 +179,7 @@ func TestPasskeyChallengeExpiresWhileTrying(t *testing.T) {
 	mini.FastForward(crossInstanceSession + time.Second)
 
 	_, err = instanceB.FinishRegistration(ctx, user.ID, token, "ios", passkeyCredentialRequest(t, payload))
-	require.ErrorIs(t, err, service.ErrPasskeySessionExpired)
+	require.ErrorIs(t, err, passkey.ErrPasskeySessionExpired)
 	require.Empty(t, repo.created)
 }
 
@@ -199,22 +198,22 @@ func TestPasskeyRegistrationClassifiesWebAuthnFailures(t *testing.T) {
 	challenge, token := begin()
 	payload := buildPasskeyRegistrationCredential(t, challenge, "https://evil.example", crossInstanceRPID)
 	_, err := instanceB.FinishRegistration(ctx, user.ID, token, "ios", passkeyCredentialRequest(t, payload))
-	require.ErrorIs(t, err, service.ErrPasskeyOriginMismatch)
+	require.ErrorIs(t, err, passkey.ErrPasskeyOriginMismatch)
 
 	challenge, token = begin()
 	payload = buildPasskeyRegistrationCredential(t, challenge, crossInstanceOrigin, "other.example.com")
 	_, err = instanceB.FinishRegistration(ctx, user.ID, token, "ios", passkeyCredentialRequest(t, payload))
-	require.ErrorIs(t, err, service.ErrPasskeyRPIDMismatch)
+	require.ErrorIs(t, err, passkey.ErrPasskeyRPIDMismatch)
 
 	challenge, token = begin()
 	wrongChallenge := "AAAA" + challenge
 	payload = buildPasskeyRegistrationCredential(t, wrongChallenge, crossInstanceOrigin, crossInstanceRPID)
 	_, err = instanceB.FinishRegistration(ctx, user.ID, token, "ios", passkeyCredentialRequest(t, payload))
-	require.ErrorIs(t, err, service.ErrPasskeyChallengeMismatch)
+	require.ErrorIs(t, err, passkey.ErrPasskeyChallengeMismatch)
 
 	_, token = begin()
 	_, err = instanceB.FinishRegistration(ctx, user.ID, token, "ios", passkeyCredentialRequest(t, []byte(`{"id":"AAAA","type":"public-key"}`)))
-	require.ErrorIs(t, err, service.ErrPasskeyVerify)
+	require.ErrorIs(t, err, passkey.ErrPasskeyVerify)
 
 	require.Empty(t, repo.created)
 }

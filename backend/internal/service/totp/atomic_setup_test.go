@@ -1,6 +1,6 @@
 //go:build unit
 
-package service
+package totp
 
 import (
 	"context"
@@ -10,19 +10,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pquerna/otp/totp"
+	otptotp "github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/require"
 )
 
 type atomicTotpSetupRepo struct {
-	UserRepository
 	mu        sync.Mutex
-	user      User
+	user      UserAccount
 	bindErr   error
 	bindCalls int
 }
 
-func (r *atomicTotpSetupRepo) GetByID(context.Context, int64) (*User, error) {
+func (r *atomicTotpSetupRepo) GetByID(context.Context, int64) (*UserAccount, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	user := r.user
@@ -36,7 +35,7 @@ func (r *atomicTotpSetupRepo) BindTotpIfDisabled(_ context.Context, _ int64, sec
 	if r.bindErr != nil {
 		return r.bindErr
 	}
-	if r.user.TotpEnabled || r.user.Status != StatusActive {
+	if r.user.TotpEnabled || !r.user.Active {
 		return ErrUserSecurityStateChanged
 	}
 	r.user.TotpEnabled = true
@@ -47,7 +46,7 @@ func (r *atomicTotpSetupRepo) BindTotpIfDisabled(_ context.Context, _ int64, sec
 }
 
 type atomicTotpSetupCache struct {
-	TotpCache
+	Cache
 	session  *TotpSetupSession
 	deleted  atomic.Int64
 	attempts atomic.Int64
@@ -93,19 +92,19 @@ func (atomicTotpSetupEncryptor) Decrypt(string) (string, error) {
 	panic("setup must not decrypt or log the new secret")
 }
 
-func newAtomicTotpSetupService(repo UserRepository, encryptor SecretEncryptor) (*TotpService, *atomicTotpSetupCache, string) {
+func newAtomicTotpSetupService(repo UserReader, encryptor SecretEncryptor) (*TotpService, *atomicTotpSetupCache, string) {
 	const secret = "JBSWY3DPEHPK3PXP"
 	cache := &atomicTotpSetupCache{session: &TotpSetupSession{Secret: secret, SetupToken: "setup-token", CreatedAt: time.Now()}}
-	settings := NewSettingService(&totpVMSettingRepoStub{values: map[string]string{SettingKeyTotpEnabled: "true"}}, nil)
+	settings := &totpTestSettingsStub{totpEnabled: true}
 	return NewTotpService(repo, encryptor, cache, settings, nil, nil), cache, secret
 }
 
 func TestTotpCompleteSetupConcurrentRequestsOnlyBindOnce(t *testing.T) {
-	repo := &atomicTotpSetupRepo{user: User{ID: 42, Role: RoleAdmin, Status: StatusActive}}
+	repo := &atomicTotpSetupRepo{user: UserAccount{ID: 42, Role: RoleAdmin, Admin: true, Active: true}}
 	arrived := make(chan struct{}, 2)
 	resume := make(chan struct{})
 	svc, cache, secret := newAtomicTotpSetupService(repo, atomicTotpSetupEncryptor{arrived: arrived, resume: resume})
-	code, err := totp.GenerateCode(secret, time.Now())
+	code, err := otptotp.GenerateCode(secret, time.Now())
 	require.NoError(t, err)
 	results := make(chan error, 2)
 	for range 2 {
@@ -133,9 +132,9 @@ func TestTotpCompleteSetupConcurrentRequestsOnlyBindOnce(t *testing.T) {
 
 func TestTotpCompleteSetupStaleSessionCannotReplaceEnabledAuthenticator(t *testing.T) {
 	original := "current-authenticator-secret"
-	repo := &atomicTotpSetupRepo{user: User{ID: 42, Role: RoleAdmin, Status: StatusActive, TotpEnabled: true, TotpSecretEncrypted: &original}}
+	repo := &atomicTotpSetupRepo{user: UserAccount{ID: 42, Role: RoleAdmin, Admin: true, Active: true, TotpEnabled: true, TotpSecretEncrypted: &original}}
 	svc, cache, secret := newAtomicTotpSetupService(repo, atomicTotpSetupEncryptor{})
-	code, err := totp.GenerateCode(secret, time.Now())
+	code, err := otptotp.GenerateCode(secret, time.Now())
 	require.NoError(t, err)
 	require.ErrorIs(t, svc.CompleteSetup(context.Background(), 42, code, "setup-token"), ErrTotpAlreadyEnabled)
 	require.True(t, repo.user.TotpEnabled)
@@ -144,8 +143,8 @@ func TestTotpCompleteSetupStaleSessionCannotReplaceEnabledAuthenticator(t *testi
 }
 
 func TestTotpCompleteSetupFailsClosedWithoutAtomicBinder(t *testing.T) {
-	svc, cache, secret := newAtomicTotpSetupService(&totpVMUserRepoStub{user: &User{ID: 42, Role: RoleAdmin, Status: StatusActive}}, atomicTotpSetupEncryptor{})
-	code, err := totp.GenerateCode(secret, time.Now())
+	svc, cache, secret := newAtomicTotpSetupService(&totpVMUserRepoStub{user: &UserAccount{ID: 42, Role: RoleAdmin, Admin: true, Active: true}}, atomicTotpSetupEncryptor{})
+	code, err := otptotp.GenerateCode(secret, time.Now())
 	require.NoError(t, err)
 	require.ErrorIs(t, svc.CompleteSetup(context.Background(), 42, code, "setup-token"), ErrUserSecurityStateChanged)
 	require.Zero(t, cache.deleted.Load())
@@ -153,9 +152,9 @@ func TestTotpCompleteSetupFailsClosedWithoutAtomicBinder(t *testing.T) {
 
 func TestTotpCompleteSetupDatabaseErrorDoesNotMarkBoundAndConsumesSetup(t *testing.T) {
 	writeError := errors.New("database write failed")
-	repo := &atomicTotpSetupRepo{user: User{ID: 42, Role: RoleAdmin, Status: StatusActive}, bindErr: writeError}
+	repo := &atomicTotpSetupRepo{user: UserAccount{ID: 42, Role: RoleAdmin, Admin: true, Active: true}, bindErr: writeError}
 	svc, cache, secret := newAtomicTotpSetupService(repo, atomicTotpSetupEncryptor{})
-	code, err := totp.GenerateCode(secret, time.Now())
+	code, err := otptotp.GenerateCode(secret, time.Now())
 	require.NoError(t, err)
 	require.ErrorIs(t, svc.CompleteSetup(context.Background(), 42, code, "setup-token"), writeError)
 	require.False(t, repo.user.TotpEnabled)
