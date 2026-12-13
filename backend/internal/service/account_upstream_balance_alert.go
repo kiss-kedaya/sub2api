@@ -875,6 +875,93 @@ func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertSubsiteRepo() S
 	return nil
 }
 
+// resolveOwnerAlertEmailRecipients returns deduplicated, routable alert email
+// recipients for a platform admin or subsite owner: primary account email (unless
+// explicitly disabled in profile notification settings or synthetic/unroutable)
+// plus OTP-verified, non-disabled, routable BalanceNotifyExtraEmails.
+func resolveOwnerAlertEmailRecipients(owner *User) []string {
+	if owner == nil || !owner.IsActive() || owner.DeletedAt != nil {
+		return nil
+	}
+	recipients := make([]string, 0, 1+len(owner.BalanceNotifyExtraEmails))
+	seen := make(map[string]struct{}, 1+len(owner.BalanceNotifyExtraEmails))
+	addRoutable := func(raw string) {
+		if len(recipients) >= upstreamBalanceAlertMaxCustomEmails {
+			return
+		}
+		parsed, err := parseUpstreamBalanceAlertEmail(raw)
+		if err != nil || isUnroutableSyntheticEmailDomain(parsed) {
+			return
+		}
+		if _, dup := seen[parsed]; dup {
+			return
+		}
+		seen[parsed] = struct{}{}
+		recipients = append(recipients, parsed)
+	}
+	if !owner.BalanceNotifyPrimaryEmailDisabled {
+		addRoutable(owner.Email)
+	}
+	for _, entry := range owner.BalanceNotifyExtraEmails {
+		if !entry.Verified || entry.Disabled {
+			continue
+		}
+		addRoutable(entry.Email)
+	}
+	if len(recipients) == 0 && !owner.BalanceNotifyPrimaryEmailDisabled {
+		if parsed, err := parseUpstreamBalanceAlertEmail(owner.Email); err == nil {
+			recipients = append(recipients, parsed)
+		}
+	}
+	return recipients
+}
+
+func (s *UpstreamBillingProbeService) sendSubsiteOwnerAlertEmail(
+	sendCtx context.Context,
+	emailSvc *EmailService,
+	subsiteID int64,
+	to, subject, htmlBody string,
+) error {
+	reader := s.resolveSubsiteSecurityReader()
+	if reader != nil && subsiteID > 0 {
+		mode, subCfg, adminDisabled, cfgErr := reader.GetSMTPConfig(sendCtx, subsiteID)
+		if cfgErr == nil && !adminDisabled {
+			switch mode {
+			case SubsiteSMTPModeCustom:
+				if subCfg != nil && subCfg.IsConfigured() {
+					err := emailSvc.SendEmailWithConfigContext(sendCtx, applySubsiteSMTPFromName(sendCtx, subCfg, false), to, subject, htmlBody)
+					if err == nil || sendCtx.Err() != nil || isAmbiguousSMTPSubmissionError(err) {
+						return err
+					}
+					slog.Warn("upstream_balance_alert_subsite_owner_custom_smtp_fallback",
+						"subsite_id", subsiteID,
+						"recipient_hash", notificationEmailHash(to),
+						"error", err,
+					)
+					if fallbackErr := emailSvc.sendViaPlatformPool(sendCtx, to, subject, htmlBody); fallbackErr != nil {
+						if errors.Is(fallbackErr, ErrEmailNotConfigured) {
+							return err
+						}
+						return fallbackErr
+					}
+					return nil
+				}
+			case SubsiteSMTPModeDisabled:
+				// End-user SMTP is disabled on this subsite, but operational alerts
+				// to the subsite owner's own verified email still route via the
+				// platform relay pool (preserving subsite FromName via sendCtx).
+				return emailSvc.sendViaPlatformPool(sendCtx, to, subject, htmlBody)
+			}
+		} else if cfgErr != nil {
+			slog.Warn("upstream_balance_alert_subsite_owner_smtp_read_fallback",
+				"subsite_id", subsiteID,
+				"error", cfgErr,
+			)
+		}
+	}
+	return emailSvc.sendViaPlatformPool(sendCtx, to, subject, htmlBody)
+}
+
 func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertAudience(
 	ctx context.Context,
 	account *Account,
@@ -944,10 +1031,8 @@ func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertAudience(
 				}
 				if s.userRepo != nil {
 					owner, uErr := s.userRepo.GetByID(ctx, sub.OwnerUserID)
-					if uErr == nil && owner != nil && owner.IsActive() && owner.DeletedAt == nil {
-						if parsed, pErr := parseUpstreamBalanceAlertEmail(owner.Email); pErr == nil {
-							recipients = []string{parsed}
-						}
+					if uErr == nil && owner != nil {
+						recipients = resolveOwnerAlertEmailRecipients(owner)
 					}
 				} else if parsed, pErr := parseUpstreamBalanceAlertEmail(sub.OwnerEmail); pErr == nil {
 					recipients = []string{parsed}
@@ -979,10 +1064,8 @@ func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertAudience(
 			recipients = append([]string(nil), cfg.CustomEmails...)
 		} else if s.userRepo != nil {
 			admin, uErr := s.userRepo.GetByID(ctx, 1)
-			if uErr == nil && admin != nil && admin.ID == 1 && admin.IsAdmin() && admin.IsActive() && admin.DeletedAt == nil {
-				if parsed, pErr := parseUpstreamBalanceAlertEmail(admin.Email); pErr == nil {
-					recipients = []string{parsed}
-				}
+			if uErr == nil && admin != nil && admin.ID == 1 && admin.IsAdmin() {
+				recipients = resolveOwnerAlertEmailRecipients(admin)
 			}
 		}
 	}
@@ -1753,6 +1836,8 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 						}
 						sendErr = sender.SendEmail(sendCtx, normalizedTo, subject, htmlBody)
 					}
+				} else if audience.isSubsite && isEmailService && emailSvc != nil {
+					sendErr = s.sendSubsiteOwnerAlertEmail(sendCtx, emailSvc, audience.subsiteID, normalizedTo, subject, htmlBody)
 				} else {
 					sendErr = sender.SendEmail(sendCtx, normalizedTo, subject, htmlBody)
 				}
@@ -1760,7 +1845,7 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 				if sendErr != nil {
 					s.releaseUpstreamBalanceAlertSubsiteRecipientLease(ctx, subRcptLeaseKey, account.ID)
 					errs = append(errs, "email: "+sendErr.Error())
-					slog.Warn("upstream_balance_alert_email_failed",
+					slog.Error("upstream_balance_alert_email_failed",
 						"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(normalizedTo), "recovered", recovered, "error", sendErr)
 				} else {
 					deliveredAny = true

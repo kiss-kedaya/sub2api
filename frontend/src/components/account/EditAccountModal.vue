@@ -1071,10 +1071,11 @@
 
               <UpstreamBalanceAlertCard
                 v-if="account?.type === 'apikey'"
-                v-model:config="upstreamBalanceAlertConfig"
+                :config="upstreamBalanceAlertConfig"
                 :state="upstreamBalanceAlertState"
                 :pause="upstreamBalancePause"
                 :unit="upstreamBalanceAlertUnit"
+                @update:config="handleUpstreamBalanceAlertConfigChange"
               />
 
               <OllamaCloudUsageSettings
@@ -1971,6 +1972,7 @@ const autoResetCreditSummary = computed(() => {
   return parts.join(' · ')
 })
 const upstreamBillingAutoProbeEnabled = ref(false)
+const upstreamBillingAutoProbeDirty = ref(false)
 const upstreamBillingRateSyncEnabled = ref(false)
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
@@ -2379,13 +2381,26 @@ const handleUpstreamBillingRateSyncChange = (enabled: boolean) => {
   upstreamBillingRateSyncEnabled.value = enabled
   if (enabled) {
     upstreamBillingAutoProbeEnabled.value = true
+    upstreamBillingAutoProbeDirty.value = true
   }
 }
 
 const handleUpstreamBillingAutoProbeChange = (enabled: boolean) => {
   upstreamBillingAutoProbeEnabled.value = enabled
+  upstreamBillingAutoProbeDirty.value = true
   if (!enabled) {
     upstreamBillingRateSyncEnabled.value = false
+  }
+}
+
+const handleUpstreamBalanceAlertConfigChange = (next: UpstreamBalanceAlertConfig) => {
+  const turningOn =
+    (!upstreamBalanceAlertConfig.value.enabled && next.enabled) ||
+    (!upstreamBalanceAlertConfig.value.auto_pause_enabled && next.auto_pause_enabled)
+  upstreamBalanceAlertConfig.value = next
+  if (turningOn && !upstreamBillingAutoProbeEnabled.value) {
+    upstreamBillingAutoProbeEnabled.value = true
+    upstreamBillingAutoProbeDirty.value = true
   }
 }
 
@@ -2519,6 +2534,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	autoResetCredit7dThreshold.value =
 		typeof extra?.auto_reset_credit_7d_threshold === 'number' ? extra.auto_reset_credit_7d_threshold * 100 : 100
 	upstreamBillingAutoProbeEnabled.value = extra?.upstream_billing_probe_enabled === true
+	upstreamBillingAutoProbeDirty.value = false
   upstreamBillingRateSyncEnabled.value =
     upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_rate_sync_enabled === true
   const rawRateGuard = extra?.upstream_rate_guard as Record<string, unknown> | undefined
@@ -3259,7 +3275,10 @@ const handleSubmit = async () => {
     }
     updatePayload.auto_pause_on_expired = autoPauseOnExpired.value
     if (props.account.type === 'apikey') {
-      updatePayload.upstream_billing_probe_enabled = upstreamBillingAutoProbeEnabled.value
+      const hadExplicitProbeSetting = typeof props.account.extra?.upstream_billing_probe_enabled === 'boolean'
+      if (upstreamBillingAutoProbeDirty.value || hadExplicitProbeSetting || upstreamBillingAutoProbeEnabled.value) {
+        updatePayload.upstream_billing_probe_enabled = upstreamBillingAutoProbeEnabled.value
+      }
       updatePayload.upstream_billing_rate_sync_enabled = upstreamBillingRateSyncEnabled.value
       if (upstreamBillingRateSyncEnabled.value) {
         delete updatePayload.rate_multiplier

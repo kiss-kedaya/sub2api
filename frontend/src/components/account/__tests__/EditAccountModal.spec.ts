@@ -2427,4 +2427,47 @@ describe('EditAccountModal section nav', () => {
     wrapper.unmount()
   })
 
+  it('auto-enables upstream billing probe when enabling upstream_balance_alert and does not disable unset probe on unrelated edits (#1068)', async () => {
+    // 1. Legacy account with unset upstream_billing_probe_enabled: unrelated submit must NOT send false.
+    const legacyAcc = buildAccount()
+    legacyAcc.extra = {}
+    updateAccountMock.mockReset().mockResolvedValue(legacyAcc)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper1 = mountModal(legacyAcc)
+    await flushPromises()
+    await wrapper1.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]).not.toHaveProperty('upstream_billing_probe_enabled')
+    wrapper1.unmount()
+
+    // 2. Enabling upstream_balance_alert automatically turns on upstream_billing_probe_enabled.
+    const alertAcc = buildAccount()
+    alertAcc.extra = {}
+    updateAccountMock.mockReset().mockResolvedValue(alertAcc)
+    const wrapper2 = mountModal(alertAcc)
+    await flushPromises()
+    const probeToggle = wrapper2.get('[data-testid="upstream-billing-auto-probe"]')
+    expect(probeToggle.attributes('aria-checked')).toBe('false')
+
+    await wrapper2.get('[data-testid="upstream-balance-alert-enabled"]').trigger('click')
+    await flushPromises()
+    expect(probeToggle.attributes('aria-checked')).toBe('true')
+
+    await wrapper2.get<HTMLInputElement>('[data-testid="upstream-balance-alert-threshold"]').setValue('15')
+    await flushPromises()
+    await wrapper2.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.upstream_billing_probe_enabled).toBe(true)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.upstream_balance_alert).toMatchObject({
+      enabled: true,
+      threshold: 15,
+      notify_email: true
+    })
+    wrapper2.unmount()
+  })
+
 })

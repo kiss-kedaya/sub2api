@@ -162,10 +162,14 @@ func emailRatePolicyForEvent(event string) emailRatePolicy {
 			ApplyGlobalCap: false,
 		}
 	case NotificationEmailEventUpstreamBalanceAlert:
+		// Per-account cooldown, per-(subsite, recipient) cooldown, per-subsite
+		// hourly/daily quotas, and the 6/hr per-recipient cap already throttle
+		// upstream balance alerts; keep them out of the 10/day global cap so
+		// unrelated non-transactional emails never silently silence alerts.
 		return emailRatePolicy{
 			EventCap:       emailGuardUpstreamBalanceAlertHourlyCap,
 			EventCapWindow: time.Hour,
-			ApplyGlobalCap: true,
+			ApplyGlobalCap: false,
 		}
 	default:
 		return emailRatePolicy{
