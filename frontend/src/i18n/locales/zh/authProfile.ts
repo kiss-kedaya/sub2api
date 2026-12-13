@@ -9,16 +9,11 @@ export const authTotpMessages = {
 
 export const authBindingsCoreMessages = {
   bindSuccess: '账号绑定成功',
-  subsiteBindUnsupported: '当前站点暂不支持直接发起该第三方账号绑定，请使用邮箱绑定或联系站点管理员。',
+  bindUnsupported: '当前站点暂不支持直接发起该第三方账号绑定，请使用邮箱绑定或联系站点管理员。',
 }
 
 export const errorMessages = {
-  somethingWentWrong: '出错了',
   pageNotFound: '页面未找到',
-  unauthorized: '未授权',
-  forbidden: '禁止访问',
-  serverError: '服务器错误',
   networkError: '网络错误',
   timeout: '请求超时',
-  tryAgain: '请重试',
 }

@@ -286,7 +286,6 @@ describe('usage reasoning effort page display', () => {
         stubs: {
           ...sharedPageStubs,
           UsageFilters: adminFiltersStub,
-          UsageExportProgress: true,
           UsageCleanupDialog: true,
           UserBalanceHistoryModal: true,
           UserTokenRanking: true,
@@ -320,7 +319,6 @@ describe('usage reasoning effort page display', () => {
         stubs: {
           ...sharedPageStubs,
           UsageFilters: adminFiltersStub,
-          UsageExportProgress: true,
           UsageCleanupDialog: true,
           UserBalanceHistoryModal: true,
           UserTokenRanking: true,

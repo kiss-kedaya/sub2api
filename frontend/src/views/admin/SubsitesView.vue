@@ -3885,7 +3885,7 @@ watch(activeTab, (tab) => {
 })
 
 watch(
-  () => [route.query.tab, route.query.subtab, route.query.search],
+  [() => route.query.tab, () => route.query.subtab, () => route.query.search],
   () => {
     void applyRouteQuery()
   },

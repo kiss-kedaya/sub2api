@@ -592,9 +592,9 @@ describe('RedeemView balance history and negative balance', () => {
     })
     const wrapper = await submitCode()
 
-    expect(wrapper.text()).toContain('redeem.errors.REDEEM_CODE_SUBSITE_MISMATCH')
+    expect(wrapper.text()).toContain('redeem.errors.REDEEM_CODE_SITE_MISMATCH')
     expect(wrapper.text()).not.toContain('Redeem code belongs to another subsite')
-    expect(showError).toHaveBeenCalledWith('redeem.errors.REDEEM_CODE_SUBSITE_MISMATCH')
+    expect(showError).toHaveBeenCalledWith('redeem.errors.REDEEM_CODE_SITE_MISMATCH')
     wrapper.unmount()
   })
 

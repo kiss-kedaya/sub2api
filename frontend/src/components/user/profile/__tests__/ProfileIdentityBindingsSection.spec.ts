@@ -814,7 +814,7 @@ describe('ProfileIdentityBindingsSection', () => {
     })
 
     await wrapper.get('[data-testid="profile-binding-github-action"]').trigger('click')
-    expect(warnSpy).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+    expect(warnSpy).toHaveBeenCalledWith('profile.authBindings.bindUnsupported')
     expect(locationState.current.href).toBe('http://localhost/profile')
   })
 
@@ -844,7 +844,7 @@ describe('ProfileIdentityBindingsSection', () => {
     expect(locationState.current.href).toContain('intent=bind_current_user')
 
     await wrapper.get('[data-testid="profile-binding-google-action"]').trigger('click')
-    expect(warnSpy).toHaveBeenCalledWith('profile.authBindings.subsiteBindUnsupported')
+    expect(warnSpy).toHaveBeenCalledWith('profile.authBindings.bindUnsupported')
   })
 
   it('silently ignores STEP_UP_CANCELLED on unbind and reports non-cancelled unbind errors', async () => {

@@ -72,7 +72,6 @@
     <ChannelMonitorV3Timeline
       class="channel-signal-card__timeline mt-4"
       :buckets="row.buckets"
-      :countdown-seconds="countdownSeconds"
       :length="timelineLength"
       :anchor-bucket-start="anchorBucketStart"
       :bucket-seconds="bucketSeconds"
@@ -142,7 +141,6 @@ import ChannelMonitorV3QualityHistory from './ChannelMonitorV3QualityHistory.vue
 
 const props = withDefaults(defineProps<{
   row: MonitorMatrixRow
-  countdownSeconds?: number
   timelineLength: number
   anchorBucketStart?: string
   bucketSeconds?: number

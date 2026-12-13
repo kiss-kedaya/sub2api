@@ -1,8 +1,4 @@
 export default {
-  tabs: {
-    rechargeOrders: '充值记录',
-    myInvoices: '我的发票',
-  },
   ordersSelectionHint: '可勾选多笔符合条件的已完成人民币订单或余额兑换码充值记录合并开票',
   selectAllOrders: '全选当前页可开票记录',
   selectOrderAria: '选择订单 #{id}',
@@ -22,7 +18,6 @@ export default {
   actions: {
     details: '详情',
     applySingle: '开票',
-    viewInvoice: '查看发票',
     sync: '刷新状态',
     downloadPdf: '下载 PDF',
     downloadOriginal: '下载原件',

@@ -161,7 +161,11 @@ describe('useSiteTheme', () => {
     }
     expect(fonts).not.toMatch(/https?:|\/\//)
     expect(fonts).toContain("font-family: 'Inter';")
-    expect(fonts).toContain('@fontsource/public-sans/latin-400.css')
+    expect(fonts).toContain("font-family: 'Public Sans';")
+    for (const weight of [400, 500, 600, 700]) {
+      expect(fonts).toContain(`@fontsource/public-sans/files/public-sans-latin-${weight}-normal.woff2`)
+    }
+    expect(fonts).not.toMatch(/\.woff['")]/)
     expect(THEME_FONT_STACKS.inter?.startsWith("'Inter', ")).toBe(true)
     expect(THEME_FONT_STACKS['public-sans']?.startsWith("'Public Sans', ")).toBe(true)
     for (const stack of [THEME_FONT_STACKS.inter, THEME_FONT_STACKS['public-sans']]) {

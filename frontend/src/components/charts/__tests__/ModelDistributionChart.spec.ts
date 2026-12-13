@@ -199,4 +199,23 @@ describe('ModelDistributionChart', () => {
     expect(rows[3].text()).toContain('400')
     expect(rows[3].text()).toContain('$10.00')
   })
+
+  it('ignores breakdown toggling when enableBreakdown is false', async () => {
+    const wrapper = mount(ModelDistributionChart, {
+      props: {
+        modelStats,
+        enableBreakdown: false,
+      },
+      global: {
+        stubs: {
+          LoadingSpinner: true,
+        },
+      },
+    })
+
+    const setupState = (wrapper.vm as any).$?.setupState
+    await setupState.toggleBreakdown('model', 'model-a')
+    expect(setupState.expandedKey).toBeNull()
+    expect(setupState.breakdownLoading).toBe(false)
+  })
 })

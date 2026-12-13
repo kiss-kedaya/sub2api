@@ -118,7 +118,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getUserBreakdown, type UserBreakdownParams } from '@/api/admin/dashboard'
+import type { UserBreakdownParams } from '@/api/admin/dashboard'
 import { formatCompactNumber, formatCostFixed } from '@/utils/format'
 import type { UserBreakdownItem } from '@/types'
 import Select from '@/components/common/Select.vue'
@@ -223,7 +223,9 @@ const load = async () => {
       limit: limit.value,
     }
     if (props.model) params.model = props.model
-    const res = props.fetchFn ? await props.fetchFn(params) : await getUserBreakdown(params)
+    const res = props.fetchFn
+      ? await props.fetchFn(params)
+      : await (await import('@/api/admin/dashboard')).getUserBreakdown(params)
     if (seq !== reqSeq) return
     items.value = (res.users || []) as RankingRowItem[]
     selfRank.value = 'self_rank' in res ? (res.self_rank ?? null) : null

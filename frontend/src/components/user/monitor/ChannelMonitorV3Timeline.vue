@@ -41,26 +41,26 @@
             />
           </span>
         </button>
-
-        <Teleport to="body">
-          <Transition name="v3-timeline-tooltip">
-            <div
-              v-if="hoveredBarIndex === index && bar.title"
-              class="v3-timeline-tooltip rounded-lg"
-              :class="{
-                'is-clamped': tooltipPosition.x !== '-50%',
-                'is-bottom': tooltipPosition.placement === 'bottom',
-              }"
-              :data-placement="tooltipPosition.placement"
-              role="tooltip"
-              :style="tooltipStyle"
-            >
-              {{ bar.title }}
-            </div>
-          </Transition>
-        </Teleport>
       </div>
     </div>
+
+    <Teleport to="body">
+      <Transition name="v3-timeline-tooltip">
+        <div
+          v-if="activeTooltipBar && activeTooltipBar.title"
+          class="v3-timeline-tooltip rounded-lg"
+          :class="{
+            'is-clamped': tooltipPosition.x !== '-50%',
+            'is-bottom': tooltipPosition.placement === 'bottom',
+          }"
+          :data-placement="tooltipPosition.placement"
+          role="tooltip"
+          :style="tooltipStyle"
+        >
+          {{ activeTooltipBar.title }}
+        </div>
+      </Transition>
+    </Teleport>
 
     <div class="channel-signal-timeline__axis mt-1.5 flex justify-between text-[10px] font-medium uppercase tracking-wider text-dimmed">
       <span>{{ t('monitorCommon.past') }}</span>
@@ -70,7 +70,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MonitorMatrixBucket } from '@/api/channelMonitorV2'
 import { formatMonitorMs, formatMonitorPercent, monitorBarClass } from '@/features/channel-monitor-v2/monitorFormat'
@@ -160,16 +160,42 @@ function handleWindowScroll() {
   if (hoveredBarIndex.value !== null) clearHoveredBar()
 }
 
-onMounted(() => {
+let listenersAttached = false
+
+function attachGlobalListeners() {
+  if (listenersAttached || typeof document === 'undefined' || typeof window === 'undefined') return
+  listenersAttached = true
   document.addEventListener('keydown', handleDocumentKeydown)
   document.addEventListener('pointerdown', handleDocumentPointerDown)
   window.addEventListener('scroll', handleWindowScroll, true)
-})
+}
 
-onBeforeUnmount(() => {
+function detachGlobalListeners() {
+  if (!listenersAttached || typeof document === 'undefined' || typeof window === 'undefined') return
+  listenersAttached = false
   document.removeEventListener('keydown', handleDocumentKeydown)
   document.removeEventListener('pointerdown', handleDocumentPointerDown)
   window.removeEventListener('scroll', handleWindowScroll, true)
+}
+
+watch(
+  hoveredBarIndex,
+  (next) => {
+    if (next !== null) attachGlobalListeners()
+    else detachGlobalListeners()
+  },
+  { flush: 'sync' },
+)
+
+onBeforeUnmount(() => {
+  detachGlobalListeners()
+})
+
+const IDLE_BAR_MOTION_STYLE = Object.freeze({
+  '--bar-scale-x': '1',
+  '--bar-scale-y': '1',
+  '--bar-opacity': '1',
+  '--bar-lift': '0px',
 })
 
 function barDistance(index: number) {
@@ -179,12 +205,7 @@ function barDistance(index: number) {
 function barMotionStyle(index: number) {
   const distance = barDistance(index)
   if (hoveredBarIndex.value === null) {
-    return {
-      '--bar-scale-x': '1',
-      '--bar-scale-y': '1',
-      '--bar-opacity': '1',
-      '--bar-lift': '0px',
-    }
+    return IDLE_BAR_MOTION_STYLE
   }
 
   // Keep the hit target fixed. Only the visual layer responds, so its
@@ -272,6 +293,10 @@ const displayBars = computed<TimelineBar[]>(() => {
   // bucket with insufficient samples, never missing history.
   return bars
 })
+
+const activeTooltipBar = computed(() =>
+  hoveredBarIndex.value !== null ? (displayBars.value[hoveredBarIndex.value] ?? null) : null,
+)
 
 const tooltipStyle = computed(() => ({
   '--tooltip-left': `${tooltipPosition.value.left}px`,

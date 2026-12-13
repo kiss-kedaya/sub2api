@@ -8,9 +8,19 @@ import { nuxtUiOptions } from './nuxt-ui.config'
 export default defineConfig({
   plugins: [
     vue(),
-    // Same Nuxt UI options as vite.config.ts (shared module), so specs can mount U*
-    // components and assert the real theme instead of a test-only copy.
-    ui(nuxtUiOptions)
+    // Same Nuxt UI theme options as vite.config.ts (shared module), so specs can mount U*
+    // components and assert the real theme instead of a test-only copy. Disable icon
+    // scanning during Vitest runs so each test invocation avoids scanning the whole repo.
+    ui({
+      ...nuxtUiOptions,
+      icon: {
+        ...nuxtUiOptions.icon,
+        clientBundle: {
+          ...nuxtUiOptions.icon.clientBundle,
+          scan: false
+        }
+      }
+    })
   ],
   resolve: {
     alias: {

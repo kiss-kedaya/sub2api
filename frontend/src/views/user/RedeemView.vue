@@ -651,10 +651,14 @@ const handleRedeem = async () => {
     if (isKeyRotationRequiredError(error)) return
     const errorCode = extractApiErrorCode(error)
     const stepUpMsg = localizeStepUpErrorCode(errorCode)
-    const codeKey = errorCode ? `redeem.errors.${errorCode}` : ''
+    const normalizedCode =
+      errorCode && errorCode.startsWith('REDEEM_CODE_') && errorCode.endsWith('SITE_MISMATCH')
+        ? 'REDEEM_CODE_SITE_MISMATCH'
+        : errorCode
+    const codeKey = normalizedCode ? `redeem.errors.${normalizedCode}` : ''
     let localizedCodeMessage = stepUpMsg || ''
-    if (!localizedCodeMessage && errorCode) {
-      if (te?.(codeKey) || errorCode === 'REDEEM_CODE_SITE_MISMATCH' || errorCode === 'REDEEM_CODE_SUBSITE_MISMATCH') {
+    if (!localizedCodeMessage && normalizedCode) {
+      if (te?.(codeKey) || normalizedCode === 'REDEEM_CODE_SITE_MISMATCH') {
         localizedCodeMessage = t(codeKey)
       } else {
         const candidate = t(codeKey)

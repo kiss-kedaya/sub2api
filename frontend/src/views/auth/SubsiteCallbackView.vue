@@ -62,7 +62,7 @@
 import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { AuthLayout } from '@/components/layout'
+import AuthLayout from '@/components/layout/AuthLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { exchangeSubsiteTicket, persistOAuthTokenContext } from '@/api/auth'
 import { useAppStore, useAuthStore } from '@/stores'

@@ -27,6 +27,8 @@ const ZH_FORBIDDEN =
   /分站|主站|站长|自营|可达鸭|kedaya|平台管理员|sub2api|chanshui|掺水|kiss-kedaya|Wei-Shaw|mitnpkwxvfr|bsmkweb/i
 const EN_FORBIDDEN =
   /\bsubsite\b|\bmain[- ]site\b|\bself[- ]operated\b|owner transfers?|kedaya|platform administrator|sub2api|chanshui|kiss-kedaya|Wei-Shaw|mitnpkwxvfr|bsmkweb/i
+const KEY_PATH_FORBIDDEN =
+  /subsite|main[-_]?site|self[-_]?operated|kedaya|sub2api|chanshui/i
 const LEGAL_DOC_FORBIDDEN = /kedaya(?:\.ai)?|sub2api|kiss-kedaya|Wei-Shaw|chanshui/i
 const STORAGE_WRITE_FORBIDDEN =
   /(?:localStorage|sessionStorage)\.setItem\s*\(\s*['"`][^'"`]*sub2api|storage-key\s*=\s*['"`][^'"`]*sub2api/i
@@ -102,6 +104,7 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
     ]
     for (const [bundleName, messages] of bundles) {
       for (const [path, text] of flattenStrings(messages, bundleName)) {
+        expect(path, `zh key path "${path}" leaked forbidden term`).not.toMatch(KEY_PATH_FORBIDDEN)
         expect(text, `zh key "${path}" leaked forbidden term`).not.toMatch(ZH_FORBIDDEN)
       }
     }
@@ -116,6 +119,7 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
     ]
     for (const [bundleName, messages] of bundles) {
       for (const [path, text] of flattenStrings(messages, bundleName)) {
+        expect(path, `en key path "${path}" leaked forbidden term`).not.toMatch(KEY_PATH_FORBIDDEN)
         expect(text, `en key "${path}" leaked forbidden term`).not.toMatch(EN_FORBIDDEN)
       }
     }
@@ -163,6 +167,7 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
       'views/KeyUsageView.vue',
       'views/public/LegalDocumentView.vue',
       'views/user/PaymentView.vue',
+      'views/user/UsageView.vue',
       'views/user/ChannelStatusV3View.vue',
     ]
 
@@ -171,6 +176,7 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
       { label: 'subsiteAdminAPI', pattern: /api\/subsiteAdmin(?:\.ts)?$/ },
       { label: 'subsiteApplicationAPI', pattern: /api\/subsiteApplication(?:\.ts)?$/ },
       { label: 'subsiteMonitorV2Scope', pattern: /api\/subsiteMonitorV2Scope(?:\.ts)?$/ },
+      { label: 'subsiteSecurityErrors', pattern: /utils\/subsiteSecurityErrors(?:\.ts)?$/ },
       { label: 'adminComplianceStore', pattern: /stores\/adminCompliance(?:\.ts)?$/ },
       { label: 'VersionBadge', pattern: /components\/common\/VersionBadge\.vue$/ },
       { label: 'PROJECT_GITHUB_URL', pattern: /constants\/project(?:\.ts)?$/ },
@@ -213,6 +219,29 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
 
     expect(visited.size).toBeGreaterThan(20)
     expect(violations).toEqual([])
+  })
+
+  it('keeps public boot entry (main.ts & router/records.ts) statically isolated from opsNavigationData', () => {
+    const srcDir = resolve(__dirname, '../..')
+    const visited = new Set<string>()
+    const queue = [join(srcDir, 'main.ts'), join(srcDir, 'router/records.ts')]
+    for (const file of queue) visited.add(file)
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      if (!existsSync(current)) continue
+      for (const specifier of extractStaticImports(current)) {
+        const resolved = resolveStaticImport(srcDir, current, specifier)
+        if (!resolved) continue
+        const normalized = resolved.replace(/\\/g, '/')
+        expect(normalized).not.toMatch(/components\/admin\/operations\/opsNavigationData(?:\.ts)?$/)
+        expect(normalized).not.toMatch(/utils\/subsiteSecurityErrors(?:\.ts)?$/)
+        if (!visited.has(resolved) && resolved.startsWith(srcDir)) {
+          visited.add(resolved)
+          queue.push(resolved)
+        }
+      }
+    }
+    expect(visited.size).toBeGreaterThan(10)
   })
 
   it('never writes sub2api* browser storage keys anywhere in frontend/src', () => {

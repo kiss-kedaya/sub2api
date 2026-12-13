@@ -128,6 +128,22 @@ describe('agentSetupGuides data', () => {
     expect(highlights).toHaveLength(6)
     expect(highlights[0].id).toBe('claude-code')
     expect(highlights[1].id).toBe('codex')
+
+    // Keep lightweight homeAgentHighlights metadata strictly aligned with the full catalog
+    for (const loc of ['zh', 'en'] as const) {
+      const fullCatalog = getAgentSetupCatalog(loc, 'https://gateway.example.test')
+      const byId = new Map(fullCatalog.agents.map((a) => [a.id, a]))
+      for (const item of getHomeAgentHighlights(loc, 'https://gateway.example.test')) {
+        const full = byId.get(item.id)!
+        expect(full, `${loc}:${item.id}`).toBeDefined()
+        expect(item.vendor).toBe(full.vendor)
+        expect(item.iconKey).toBe(full.iconKey)
+        expect(item.platform).toBe(full.platform)
+        expect(item.summary).toBe(full.summary)
+        expect(item.siteGroupAdvice).toBe(full.siteGroupAdvice)
+        expect(item.supportsCcSwitch).toBe(full.ccSwitch.supported)
+      }
+    }
   })
 
   it('derives OpenClaw provider ID, Codex env_key note, and neutral self-check paths dynamically on subsites without leaking sub2api', () => {

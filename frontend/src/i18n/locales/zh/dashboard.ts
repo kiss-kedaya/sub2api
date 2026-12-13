@@ -12,10 +12,9 @@ export default {
     loadFailed: '账户概览暂时加载失败',
     welcomeMessage: '欢迎回来！这是您账户的概览。',
     balance: '余额',
-    subsiteBonus: {
+    bonusWallet: {
       title: '赠金钱包',
       subtitle: '仅限用于标记「仅使用赠金」的分组消费',
-      balance: '当前赠金余额',
       totalRedeemed: '累计兑换入账',
       totalConsumed: '累计消费消耗',
       isolationHint: '赠金余额不可划转、不可提现，也不可用于购买订阅套餐。',
@@ -43,12 +42,9 @@ export default {
     todayRequests: '今日请求',
     todayCost: '今日消费',
     todayTokens: '今日 Token',
-    totalTokens: '近 30 天 Token',
     last30Days: '近 30 天',
-    cacheToday: '今日缓存',
     performance: '性能指标',
     avgResponse: '平均响应',
-    averageTime: '平均时间',
     timeRange: '时间范围',
     granularity: '粒度',
     day: '按天',
@@ -58,7 +54,6 @@ export default {
     platformBreakdown: '按平台拆分',
     platformBreakdownEmpty: '暂无平台用量',
     platformCount: '{count} 个平台',
-    platformOther: '其他',
     platformQuota: {
       title: '配额用量',
       daily: '日',
@@ -82,21 +77,15 @@ export default {
     output: '输出',
     cache: '缓存',
     recentUsage: '最近使用',
-    last7Days: '近 7 天',
     noUsageRecords: '暂无使用记录',
     startUsingApi: '开始使用 API 后，您的使用历史将显示在这里。',
     viewAllUsage: '查看全部',
     quickActions: '快捷操作',
     createApiKey: '创建 API 密钥',
-    generateNewKey: '生成新的 API 密钥',
     batchImageAgent: '批量生图助手',
-    batchImageAgentDesc: '复制给 Agent 的任务说明',
     infiniteCanvas: '无限画布',
-    infiniteCanvasDesc: '侧边栏内直接作图、视频和对话',
     viewUsage: '查看使用记录',
-    checkDetailedLogs: '查看详细的使用日志',
     redeemCode: '兑换码',
-    addBalanceWithCode: '使用兑换码充值',
     adminWorkbench: {
       quickHint: '高频管理与运维入口',
       accountPoolHealthy: '全部正常',
@@ -195,7 +184,6 @@ export default {
     providerCN: '国产模型',
     providerOther: '其他',
     selectGroup: '选择分组',
-    selfOperatedBadge: '专属渠道',
     fundingModeBonusOnly: '仅使用赠金',
     fundingModeBalanceOnly: '仅使用余额',
     smartRouting: '智能路由',
@@ -1023,47 +1011,6 @@ export default {
   },
 
   // Channel Status (user-facing read-only view)
-  channelStatus: {
-    title: '渠道状态',
-    description: '查看渠道可用性、延迟和近期状态',
-    searchPlaceholder: '搜索渠道...',
-    allProviders: '全部供应商',
-    loadError: '加载渠道状态失败',
-    detailLoadError: '加载渠道详情失败',
-    detailTitle: '渠道详情',
-    closeDetail: '关闭',
-    windowTab: {
-      '7d': '7 天',
-      '15d': '15 天',
-      '30d': '30 天'
-    },
-    overall: {
-      operational: 'OPERATIONAL',
-      degraded: 'DEGRADED',
-      unavailable: 'UNAVAILABLE'
-    },
-    columns: {
-      name: '名称',
-      provider: '供应商',
-      groupName: '分组',
-      primaryModel: '主模型',
-      availability7d: '7 天可用率',
-      latency: '延迟 (ms)'
-    },
-    detailColumns: {
-      model: '模型',
-      latestStatus: '最新状态',
-      latestLatency: '最新延迟 (ms)',
-      availability7d: '7 天可用率',
-      availability15d: '15 天可用率',
-      availability30d: '30 天可用率',
-      avgLatency7d: '7 天平均延迟 (ms)'
-    },
-    empty: {
-      title: '暂无可显示的渠道',
-      description: '管理员尚未配置可监控的渠道。'
-    }
-  },
 
   // Available Channels (user-facing)
   availableChannels: {
@@ -1077,12 +1024,9 @@ export default {
     public: '公开',
     exclusiveTooltip: '管理员授权给你的专属分组',
     publicTooltip: '对所有用户公开的分组',
-    selfOperated: '专属渠道',
-    selfOperatedTooltip: '由当前站点独立配置的专属渠道分组',
     fundingModeBonusOnly: '仅使用赠金',
     fundingModeBalanceOnly: '仅使用余额',
     fundingModeBonusOnlyTooltip: '仅扣减赠金余额，不扣常规余额',
-    fundingModeBalanceOnlyTooltip: '仅扣减账户常规余额，不扣赠金余额',
     columns: {
       name: '渠道名',
       description: '描述',
@@ -1115,7 +1059,6 @@ export default {
   modelPlaza: {
     title: '模型广场',
     description: '按分组浏览可用模型与价格',
-    loading: '加载中...',
     empty: '暂无可展示的分组',
     loadFailed: '加载模型广场失败',
     noSearchResult: '没有匹配的模型',
@@ -1366,8 +1309,7 @@ export default {
     subscriptionRefreshFailed: '兑换成功，但订阅状态刷新失败。',
     pleaseEnterCode: '请输入兑换码',
     errors: {
-      REDEEM_CODE_SITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请确认兑换码来源后重试。',
-      REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请确认兑换码来源后重试。'
+      REDEEM_CODE_SITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请确认兑换码来源后重试。'
     }
   },
 
@@ -1383,23 +1325,14 @@ export default {
     },
     accountBalance: '账户余额',
     concurrencyLimit: '并发限制',
-    rpmLimit: 'RPM 限制',
-    rpmUnlimited: '不限制',
     memberSince: '注册时间',
-    overviewTitle: '账户总览',
-    overviewDescription: '快速查看账号状态、资料来源与常用设置。',
     basicsTitle: '资料与头像',
     basicsDescription: '维护公开展示信息，并保持头像与昵称风格一致。',
     linkedProfileSources: '资料来源',
     linkedProfileSourcesDescription: '部分头像和昵称可能同步自第三方登录方式。',
-    securityTitle: '安全设置',
-    securityDescription: '密码、双因素认证和通知提醒集中放在右侧。',
     administrator: '管理员',
     user: '用户',
     username: '用户名',
-    email: '邮箱',
-    status: '状态',
-    role: '角色',
     enterUsername: '输入用户名',
     editProfile: '编辑个人资料',
     updateProfile: '更新资料',
@@ -1537,10 +1470,7 @@ export default {
       deviceKeyHint: 'Key 会加密存储，保存后不再显示明文',
       keepKeyHint: '已保存的 Key 不会回显。留空保存仅更新推送开关；填写新 Key 才会替换，清除请使用“清除”按钮。',
       loadFailed: 'Bark 配置读取失败，刷新成功后才能修改。',
-      totpRequired: '修改 Bark 配置后，原设备会先收到一条变更通知；Key 会加密存储，保存后不再显示明文。',
-      configureTotp: '前往个人资料设置 2FA',
       changeVerificationHint: '保存、更换 Key、切换推送或清除配置均需当次 2FA；已有 Key 会先收到变更通知，通知失败时不会修改。',
-      verifyChangeHint: '验证本次 Bark 配置变更。请输入当前账号的 6 位 2FA 验证码；已有 Key 会先收到通知，通过后才保存。',
       configured: '已配置',
       notConfigured: '未配置',
       enabled: '启用推送',
@@ -1548,9 +1478,6 @@ export default {
       clear: '清除',
       saved: '已保存',
       cleared: '已清除',
-      test: '发送测试推送',
-      testSent: '测试推送已发送，请查看手机',
-      testFailed: '测试推送失败，请检查 Key 是否正确',
     },
     webhookChannels: {
       loadFailed: '机器人通知配置读取失败，刷新成功后才能修改。',
@@ -1764,10 +1691,6 @@ export default {
   },
 
   // Table
-  table: {
-    expandActions: '展开更多操作',
-    collapseActions: '收起操作'
-  },
 
   // Pagination
   pagination: {

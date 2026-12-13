@@ -17,7 +17,6 @@ import { prefetchViewCache } from '@/utils/viewCache'
 import { fetchUserDashboardStats } from '@/composables/useTodaySpendSummary'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { useSubscriptionStore } from '@/stores/subscriptions'
 import { paymentAPI } from '@/api/payment'
 import {
   getDepositHistory,
@@ -167,21 +166,17 @@ export function registerUserRoutePrefetchers(): void {
   if (registered) return
   registered = true
 
-  // /purchase — PaymentView
+  // /purchase — PaymentView (read-only into scoped viewCache; never mutate Pinia stores on hover)
   registerRouteDataPrefetcher('/purchase', async () => {
     const stores = getStores()
     if (!stores) return
     const { authStore } = stores
     if (authStore.isSimpleMode || !isFeatureFlagEnabled(FeatureFlags.payment)) return
 
-    const subscriptionStore = useSubscriptionStore()
-    await Promise.allSettled([
-      prefetchViewCache('user:purchase:init', async () => {
-        const res = await paymentAPI.getCheckoutInfo()
-        return res.data
-      }),
-      subscriptionStore.fetchActiveSubscriptions().catch(() => undefined),
-    ])
+    await prefetchViewCache('user:purchase:init', async () => {
+      const res = await paymentAPI.getCheckoutInfo()
+      return res.data
+    })
   })
 
   // /deposit — DepositView
@@ -341,17 +336,8 @@ export function registerUserRoutePrefetchers(): void {
     await prefetchViewCache('user:affiliate:detail', () => userAPI.getAffiliateDetail())
   })
 
-  // /profile — ProfileView
-  registerRouteDataPrefetcher('/profile', async () => {
-    const stores = getStores()
-    if (!stores) return
-    const { appStore, authStore } = stores
-
-    await Promise.allSettled([
-      appStore.fetchPublicSettings().catch(() => undefined),
-      authStore.refreshUser().catch(() => undefined),
-    ])
-  })
+  // /profile — ProfileView hydrates synchronously from already-loaded authStore/appStore;
+  // do not mutate Pinia stores or trigger hot /auth/me reads on hover.
 
   // /tickets — TicketsView (user inbox)
   registerRouteDataPrefetcher('/tickets', async () => {

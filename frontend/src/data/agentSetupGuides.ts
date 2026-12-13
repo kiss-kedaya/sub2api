@@ -1,4 +1,5 @@
-import { resolveDocsOrigin } from '@/data/apiDocs'
+import { resolveDocsOrigin } from '@/utils/docsOrigin'
+export { getHomeAgentHighlights, type HomeAgentHighlight } from './homeAgentHighlights'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
 import { CC_SWITCH_APPS, type CcSwitchApp } from '@/utils/ccswitchImport'
 import { resolveSiteEnvKeyName, resolveSiteProviderSlug } from '@/utils/siteBrand'
@@ -207,18 +208,6 @@ export interface AgentSetupCatalog {
   mobileProtocolMatrix: MobileProtocolMatrixRow[]
   mobileAgents: MobileAppGuide[]
   mobileGlobalFaq: AgentAccordionItem[]
-}
-
-export interface HomeAgentHighlight {
-  id: string
-  name: string
-  vendor: string
-  iconKey: string
-  platform?: GroupPlatform
-  summary: string
-  siteGroupAdvice: string
-  badge: string
-  supportsCcSwitch: boolean
 }
 
 export const CC_SWITCH_HOME_ZH = 'https://ccswitch.io/zh/'
@@ -2679,31 +2668,4 @@ export function resolveAgentDeviceForId(
   if (resolveMobileAgentGuide(catalog.mobileAgents, agentId)) return 'mobile'
   if (resolveAgentGuide(catalog.agents, agentId)) return 'desktop'
   return null
-}
-
-const HOME_AGENT_ORDER = ['claude-code', 'codex', 'gemini-cli', 'grok-build', 'opencode', 'ccswitch-ecosystem'] as const
-
-export function getHomeAgentHighlights(locale: string, originValue: string): HomeAgentHighlight[] {
-  const catalog = getAgentSetupCatalog(locale, originValue)
-  const zh = locale.toLowerCase().startsWith('zh')
-  const byId = new Map(catalog.agents.map((agent) => [agent.id, agent]))
-  return HOME_AGENT_ORDER.flatMap((id) => {
-    const agent = byId.get(id)
-    if (!agent) return []
-    return [
-      {
-        id: agent.id,
-        name: agent.id === 'ccswitch-ecosystem' ? (zh ? 'Hermes / Pi / DSH 等 7 款' : 'Hermes / Pi / DSH & 7 more') : agent.name,
-        vendor: agent.vendor,
-        iconKey: agent.iconKey,
-        platform: agent.platform,
-        summary: agent.summary,
-        siteGroupAdvice: agent.siteGroupAdvice,
-        badge: agent.ccSwitch.supported
-          ? zh ? 'CCS 一键装+导' : 'CCS 1-click'
-          : zh ? 'IDE 直连' : 'IDE built-in',
-        supportsCcSwitch: agent.ccSwitch.supported,
-      },
-    ]
-  })
 }

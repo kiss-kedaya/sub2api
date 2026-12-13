@@ -23,6 +23,23 @@ import {
   type PendingTicketImage
 } from '@/components/tickets/ticketImages'
 
+import {
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+} from '@/utils/viewCache'
+
+export interface TicketListLoadedMeta {
+  admin: boolean
+  page: number
+  page_size: number
+  search: string
+  status: string
+  category: string
+  priority: string
+  cacheGen: number
+  seq: number
+}
+
 export function useTicketWorkspace(admin: Ref<boolean>) {
   const route = useRoute()
   const router = useRouter()
@@ -46,6 +63,7 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
   const refreshing = ref(false)
   const mutating = ref(false)
   const listError = ref('')
+  const lastLoadedListMeta = ref<TicketListLoadedMeta | null>(null)
   const detailError = ref('')
   const syncFailed = ref(false)
   const revision = ref(0)
@@ -99,25 +117,46 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
 
   async function loadList(quiet = false) {
     const sequence = ++listSequence
+    const requestAdmin = admin.value
+    const requestCacheGen = getViewCacheGeneration()
+    const requestFilters: TicketFilters = {
+      ...filters,
+      assigned_to: requestAdmin ? filters.assigned_to : undefined,
+    }
     listController?.abort()
     const controller = new AbortController()
     listController = controller
     if (!quiet) loading.value = true
     try {
       const [list, counts] = await Promise.all([
-        api.value.list({ ...filters, assigned_to: admin.value ? filters.assigned_to : undefined }, controller.signal),
+        api.value.list(requestFilters, controller.signal),
         api.value.stats(controller.signal)
       ])
-      if (!active || sequence !== listSequence) return
+      if (!active || sequence !== listSequence || !isViewCacheGenerationCurrent(requestCacheGen)) return
+      const effectivePageSize = list.page_size > 0 ? list.page_size : requestFilters.page_size
       items.value = list.items
       total.value = list.total
       if (list.page_size > 0 && list.page_size !== filters.page_size) filters.page_size = list.page_size
       stats.value = counts
       statsVersion++
       listError.value = ''
+      lastLoadedListMeta.value = {
+        admin: requestAdmin,
+        page: requestFilters.page,
+        page_size: effectivePageSize,
+        search: requestFilters.search ?? '',
+        status: requestFilters.status ?? '',
+        category: requestFilters.category ?? '',
+        priority: requestFilters.priority ?? '',
+        cacheGen: requestCacheGen,
+        seq: sequence,
+      }
       if (filters.page > pages.value) { filters.page = pages.value; void loadList(quiet) }
     } catch (error) {
-      if (active && !controller.signal.aborted && sequence === listSequence) { listError.value = errorMessage(error); throw error }
+      if (active && !controller.signal.aborted && sequence === listSequence && isViewCacheGenerationCurrent(requestCacheGen)) {
+        listError.value = errorMessage(error)
+        throw error
+      }
     } finally {
       if (sequence === listSequence) loading.value = false
     }
@@ -424,7 +463,7 @@ export function useTicketWorkspace(admin: Ref<boolean>) {
   })
 
   return { filters, items, total, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
-    listError, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, hasFailedImages, canSend,
+    listError, lastLoadedListMeta, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, hasFailedImages, canSend,
     refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
     syncBalanceGateFromError }
 }

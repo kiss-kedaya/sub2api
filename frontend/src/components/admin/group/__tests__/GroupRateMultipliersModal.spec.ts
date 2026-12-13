@@ -150,4 +150,20 @@ describe('GroupRateMultipliersModal batch tools', () => {
       { user_id: 2, rate_multiplier: 6 }
     ])
   })
+
+  it('removes its document click listener on unmount to avoid leaks', () => {
+    const addSpy = vi.spyOn(document, 'addEventListener')
+    const removeSpy = vi.spyOn(document, 'removeEventListener')
+
+    const wrapper = mountModal()
+    const clickAdded = addSpy.mock.calls.filter(([ev]) => ev === 'click')
+    expect(clickAdded).toHaveLength(1)
+
+    const handler = clickAdded[0][1]
+    wrapper.unmount()
+    expect(removeSpy).toHaveBeenCalledWith('click', handler)
+
+    addSpy.mockRestore()
+    removeSpy.mockRestore()
+  })
 })

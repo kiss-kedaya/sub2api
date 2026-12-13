@@ -55,24 +55,24 @@
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <p class="text-sm font-semibold text-highlighted">
-                  {{ t('dashboard.subsiteBonus.title') }}
+                  {{ t('dashboard.bonusWallet.title') }}
                 </p>
                 <UBadge color="success" variant="subtle" size="sm" class="tabular-nums font-semibold" data-testid="dashboard-subsite-bonus-balance">
                   ${{ effectiveSubsiteBonusBalance.toFixed(2) }}
                 </UBadge>
               </div>
-              <p class="mt-0.5 text-xs text-muted">{{ t('dashboard.subsiteBonus.subtitle') }}</p>
-              <p class="mt-0.5 text-xs text-emerald-700 dark:text-emerald-300">{{ t('dashboard.subsiteBonus.isolationHint') }}</p>
+              <p class="mt-0.5 text-xs text-muted">{{ t('dashboard.bonusWallet.subtitle') }}</p>
+              <p class="mt-0.5 text-xs text-emerald-700 dark:text-emerald-300">{{ t('dashboard.bonusWallet.isolationHint') }}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-4">
             <div v-if="subsiteBonusSummary" class="flex items-center gap-4 text-xs">
               <div>
-                <span class="text-muted">{{ t('dashboard.subsiteBonus.totalRedeemed') }}: </span>
+                <span class="text-muted">{{ t('dashboard.bonusWallet.totalRedeemed') }}: </span>
                 <span class="font-medium tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_redeemed || 0).toFixed(2) }}</span>
               </div>
               <div>
-                <span class="text-muted">{{ t('dashboard.subsiteBonus.totalConsumed') }}: </span>
+                <span class="text-muted">{{ t('dashboard.bonusWallet.totalConsumed') }}: </span>
                 <span class="font-medium tabular-nums text-highlighted">${{ Number(subsiteBonusSummary.total_consumed || 0).toFixed(2) }}</span>
               </div>
             </div>
@@ -84,7 +84,7 @@
               data-testid="dashboard-subsite-bonus-ledger-btn"
               @click="openSubsiteBonusLedger"
             >
-              {{ t('dashboard.subsiteBonus.viewLedger') }}
+              {{ t('dashboard.bonusWallet.viewLedger') }}
             </UButton>
           </div>
         </div>
@@ -219,7 +219,7 @@
 
     <BaseDialog
       :show="showSubsiteBonusDialog"
-      :title="t('dashboard.subsiteBonus.ledgerTitle')"
+      :title="t('dashboard.bonusWallet.ledgerTitle')"
       width="wide"
       @close="showSubsiteBonusDialog = false"
     >
@@ -228,23 +228,23 @@
           color="info"
           variant="subtle"
           icon="i-lucide-shield-check"
-          :description="t('dashboard.subsiteBonus.isolationHint')"
+          :description="t('dashboard.bonusWallet.isolationHint')"
         />
         <div v-if="loadingBonusLedger" class="flex justify-center py-8">
           <LoadingSpinner />
         </div>
         <div v-else-if="bonusLedgerItems.length === 0" class="py-8 text-center text-sm text-muted">
-          {{ t('dashboard.subsiteBonus.ledgerEmpty') }}
+          {{ t('dashboard.bonusWallet.ledgerEmpty') }}
         </div>
         <div v-else class="overflow-x-auto rounded-lg ring ring-default">
           <table class="min-w-full divide-y divide-default text-sm">
             <thead class="bg-elevated/50 text-left text-xs font-medium text-muted">
               <tr>
-                <th class="px-3 py-2">{{ t('dashboard.subsiteBonus.columns.time') }}</th>
-                <th class="px-3 py-2">{{ t('dashboard.subsiteBonus.columns.action') }}</th>
-                <th class="px-3 py-2 text-right">{{ t('dashboard.subsiteBonus.columns.amount') }}</th>
-                <th class="px-3 py-2 text-right">{{ t('dashboard.subsiteBonus.columns.balanceAfter') }}</th>
-                <th class="px-3 py-2">{{ t('dashboard.subsiteBonus.columns.remark') }}</th>
+                <th class="px-3 py-2">{{ t('dashboard.bonusWallet.columns.time') }}</th>
+                <th class="px-3 py-2">{{ t('dashboard.bonusWallet.columns.action') }}</th>
+                <th class="px-3 py-2 text-right">{{ t('dashboard.bonusWallet.columns.amount') }}</th>
+                <th class="px-3 py-2 text-right">{{ t('dashboard.bonusWallet.columns.balanceAfter') }}</th>
+                <th class="px-3 py-2">{{ t('dashboard.bonusWallet.columns.remark') }}</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-default">
@@ -627,7 +627,7 @@ function openSubsiteBonusLedger() {
 }
 
 function formatBonusAction(action: string): string {
-  const key = `dashboard.subsiteBonus.ledgerActions.${action}`
+  const key = `dashboard.bonusWallet.ledgerActions.${action}`
   const translated = t(key)
   return translated === key ? action : translated
 }

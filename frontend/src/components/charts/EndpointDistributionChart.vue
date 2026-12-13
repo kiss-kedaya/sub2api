@@ -76,7 +76,6 @@ import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
 import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, useChartTheme } from './chartTheme'
 import type { EndpointStat, UserBreakdownItem } from '@/types'
-import { getUserBreakdown } from '@/api/admin/dashboard'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
 
@@ -127,6 +126,7 @@ const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
 
 const toggleBreakdown = async (endpoint: string) => {
+  if (!props.enableBreakdown) return
   if (expandedKey.value === endpoint) {
     expandedKey.value = null
     return
@@ -135,6 +135,7 @@ const toggleBreakdown = async (endpoint: string) => {
   breakdownLoading.value = true
   breakdownItems.value = []
   try {
+    const { getUserBreakdown } = await import('@/api/admin/dashboard')
     const res = await getUserBreakdown({
       ...props.filters,
       start_date: props.startDate,
@@ -142,11 +143,12 @@ const toggleBreakdown = async (endpoint: string) => {
       endpoint,
       endpoint_type: props.source,
     })
+    if (expandedKey.value !== endpoint) return
     breakdownItems.value = res.users || []
   } catch {
-    breakdownItems.value = []
+    if (expandedKey.value === endpoint) breakdownItems.value = []
   } finally {
-    breakdownLoading.value = false
+    if (expandedKey.value === endpoint) breakdownLoading.value = false
   }
 }
 

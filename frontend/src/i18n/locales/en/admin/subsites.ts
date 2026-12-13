@@ -31,7 +31,6 @@ export default {
       unconfigured: 'Unconfigured',
       placeholder: 'e.g. edge.example.com (empty clears DB override)',
       unsetWarning: 'CNAME target is unset. Subsite owners cannot complete CNAME setup until configured.',
-      currentHint: 'Active: {target}',
       envFallbackHint: 'Env default: {target}',
       save: 'Save',
       saveSuccess: 'CNAME target updated',
@@ -55,7 +54,6 @@ export default {
       pendingSubsites: 'Pending (Page)',
       activeDomains: 'Active Domains (Page)',
       awaitingDomains: 'Awaiting Activation',
-      pageScopeHint: 'Current page'
     },
     actions: {
       create: 'Create Subsite',
@@ -237,7 +235,6 @@ export default {
         subsite: 'Subsite',
         ref: 'Ref',
         user: 'User',
-        group: 'Group',
         billed: 'Billed',
         platformCost: 'Floor',
         spread: 'Spread',
@@ -581,11 +578,7 @@ export default {
         subsiteRate: 'Subsite L1',
         floorRate: 'Floor Rate',
         affectedKeys: 'Affected Keys / Users',
-        batch: 'Batch',
-        counts: 'Counts',
-        actor: 'Actor / Note',
         snapshot: 'Pre-Migration Snapshot',
-        appliedRates: 'Applied Rates'
       },
       badges: {
         eligible: 'Eligible',
@@ -593,7 +586,6 @@ export default {
         softSkipped: 'Skipped',
         enabled: 'Enabled',
         disabled: 'Disabled',
-        idempotentReplay: 'Idempotent Replay'
       },
       execute: {
         button: 'Execute Migration (Up to {count})',

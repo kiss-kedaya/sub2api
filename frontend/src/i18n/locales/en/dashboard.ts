@@ -12,10 +12,9 @@ export default {
     chartsFailed: 'Usage data could not be loaded',
     welcomeMessage: "Welcome back! Here's an overview of your account.",
     balance: 'Balance',
-    subsiteBonus: {
+    bonusWallet: {
       title: 'Bonus Wallet',
       subtitle: 'Usable only on groups marked Bonus Only',
-      balance: 'Available Bonus',
       totalRedeemed: 'Total Redeemed',
       totalConsumed: 'Total Consumed',
       isolationHint: 'Bonus balance cannot be transferred, withdrawn, or used to purchase subscriptions.',
@@ -43,12 +42,9 @@ export default {
     todayRequests: 'Today Requests',
     todayCost: 'Today Cost',
     todayTokens: 'Today Tokens',
-    totalTokens: 'Tokens (30 days)',
     last30Days: '30 days',
-    cacheToday: 'Cache (Today)',
     performance: 'Performance',
     avgResponse: 'Avg Response',
-    averageTime: 'Average time',
     timeRange: 'Time Range',
     granularity: 'Granularity',
     day: 'Day',
@@ -58,7 +54,6 @@ export default {
     platformBreakdown: 'Per-platform Breakdown',
     platformBreakdownEmpty: 'No platform usage yet',
     platformCount: '{count} platforms',
-    platformOther: 'Other',
     platformQuota: {
       title: 'Quota Usage',
       daily: 'Daily',
@@ -82,21 +77,15 @@ export default {
     output: 'Output',
     cache: 'Cache',
     recentUsage: 'Recent Usage',
-    last7Days: 'Last 7 days',
     noUsageRecords: 'No usage records',
     startUsingApi: 'Start using the API to see your usage history here.',
     viewAllUsage: 'View all usage',
     quickActions: 'Quick Actions',
     createApiKey: 'Create API Key',
-    generateNewKey: 'Generate a new API key',
     batchImageAgent: 'Batch Image Assistant',
-    batchImageAgentDesc: 'Copy instructions for an agent',
     infiniteCanvas: 'Infinite Canvas',
-    infiniteCanvasDesc: 'Draw, video, and chat inside the sidebar',
     viewUsage: 'View Usage',
-    checkDetailedLogs: 'Check detailed usage logs',
     redeemCode: 'Redeem Code',
-    addBalanceWithCode: 'Add balance with a code',
     adminWorkbench: {
       quickHint: 'Direct access to core management workspaces',
       accountPoolHealthy: 'All healthy',
@@ -195,7 +184,6 @@ export default {
     providerCN: 'Chinese models',
     providerOther: 'Other',
     selectGroup: 'Select a group',
-    selfOperatedBadge: 'Dedicated',
     fundingModeBonusOnly: 'Bonus Only',
     fundingModeBalanceOnly: 'Balance Only',
     smartRouting: 'Smart routing',
@@ -1019,47 +1007,6 @@ export default {
   },
 
   // Channel Status (user-facing read-only view)
-  channelStatus: {
-    title: 'Channel Status',
-    description: 'Inspect channel availability, latency and recent status',
-    searchPlaceholder: 'Search channels...',
-    allProviders: 'All Providers',
-    loadError: 'Failed to load channel status',
-    detailLoadError: 'Failed to load channel detail',
-    detailTitle: 'Channel Detail',
-    closeDetail: 'Close',
-    windowTab: {
-      '7d': '7 days',
-      '15d': '15 days',
-      '30d': '30 days'
-    },
-    overall: {
-      operational: 'OPERATIONAL',
-      degraded: 'DEGRADED',
-      unavailable: 'UNAVAILABLE'
-    },
-    columns: {
-      name: 'Name',
-      provider: 'Provider',
-      groupName: 'Group',
-      primaryModel: 'Primary Model',
-      availability7d: '7d Availability',
-      latency: 'Latency (ms)'
-    },
-    detailColumns: {
-      model: 'Model',
-      latestStatus: 'Latest Status',
-      latestLatency: 'Latest Latency (ms)',
-      availability7d: '7d Availability',
-      availability15d: '15d Availability',
-      availability30d: '30d Availability',
-      avgLatency7d: '7d Avg Latency (ms)'
-    },
-    empty: {
-      title: 'No channels available',
-      description: 'No monitored channels have been configured yet.'
-    }
-  },
 
   // Available Channels (user-facing)
   availableChannels: {
@@ -1073,12 +1020,9 @@ export default {
     public: 'Public',
     exclusiveTooltip: 'Exclusive groups granted to you by an admin',
     publicTooltip: 'Groups open to all users',
-    selfOperated: 'Dedicated',
-    selfOperatedTooltip: 'Dedicated group provided by this site',
     fundingModeBonusOnly: 'Bonus Only',
     fundingModeBalanceOnly: 'Balance Only',
     fundingModeBonusOnlyTooltip: 'Consumes bonus balance only',
-    fundingModeBalanceOnlyTooltip: 'Consumes standard account balance only',
     columns: {
       name: 'Channel',
       description: 'Description',
@@ -1111,7 +1055,6 @@ export default {
   modelPlaza: {
     title: 'Model Plaza',
     description: 'Browse available models and pricing by group',
-    loading: 'Loading...',
     empty: 'No groups to display',
     loadFailed: 'Failed to load model plaza',
     noSearchResult: 'No matching models',
@@ -1364,8 +1307,7 @@ export default {
     subscriptionRefreshFailed: 'Redeemed successfully, but failed to refresh subscription status.',
     pleaseEnterCode: 'Please enter a redeem code',
     errors: {
-      REDEEM_CODE_SITE_MISMATCH: 'This redeem code cannot be used on this site or account. Please verify the code and try again.',
-      REDEEM_CODE_SUBSITE_MISMATCH: 'This redeem code cannot be used on this site or account. Please verify the code and try again.'
+      REDEEM_CODE_SITE_MISMATCH: 'This redeem code cannot be used on this site or account. Please verify the code and try again.'
     }
   },
 
@@ -1381,23 +1323,14 @@ export default {
     },
     accountBalance: 'Account Balance',
     concurrencyLimit: 'Concurrency Limit',
-    rpmLimit: 'RPM Limit',
-    rpmUnlimited: 'Unlimited',
     memberSince: 'Member Since',
-    overviewTitle: 'Account Overview',
-    overviewDescription: 'Check account status, profile sources, and common actions at a glance.',
     basicsTitle: 'Profile & Avatar',
     basicsDescription: 'Keep your public profile details and avatar aligned.',
     linkedProfileSources: 'Profile Sources',
     linkedProfileSourcesDescription: 'Some profile details may stay synced from third-party sign-in methods.',
-    securityTitle: 'Security Settings',
-    securityDescription: 'Password, two-factor authentication, and alerts live in the right rail.',
     administrator: 'Administrator',
     user: 'User',
     username: 'Username',
-    email: 'Email',
-    status: 'Status',
-    role: 'Role',
     enterUsername: 'Enter username',
     editProfile: 'Edit Profile',
     updateProfile: 'Update Profile',
@@ -1535,10 +1468,7 @@ export default {
       deviceKeyHint: 'The key is stored encrypted and never shown again after saving',
       keepKeyHint: 'The saved key is never shown. Leave this field blank to update only the toggle, or enter a new key to replace it. Use Clear to remove it.',
       loadFailed: 'Bark settings could not be loaded. Refresh successfully before making changes.',
-      totpRequired: 'Enable two-factor authentication (2FA) for this account in Profile before changing Bark settings.',
-      configureTotp: 'Set up 2FA in Profile',
       changeVerificationHint: 'Saving, replacing a key, changing the toggle and clearing settings each require fresh 2FA. The existing key receives a change notification first; failed delivery prevents the update.',
-      verifyChangeHint: 'Verify this Bark settings change with your account’s current six-digit 2FA code. The existing key is notified before the update is saved.',
       configured: 'Configured',
       notConfigured: 'Not configured',
       enabled: 'Enable push',
@@ -1546,9 +1476,6 @@ export default {
       clear: 'Clear',
       saved: 'Saved',
       cleared: 'Cleared',
-      test: 'Send test push',
-      testSent: 'Test push sent — check your phone',
-      testFailed: 'Test push failed — verify the key',
     },
     webhookChannels: {
       loadFailed: 'Notification channel settings could not be loaded. Refresh successfully before making changes.',
@@ -1762,10 +1689,6 @@ export default {
   },
 
   // Table
-  table: {
-    expandActions: 'Expand More Actions',
-    collapseActions: 'Collapse Actions'
-  },
 
   // Pagination
   pagination: {

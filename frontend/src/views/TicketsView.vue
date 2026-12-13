@@ -330,7 +330,6 @@ import { useTicketWorkspace } from '@/composables/useTicketWorkspace'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import {
   getViewCache,
-  getViewCacheGeneration,
   invalidateViewCache,
   isViewCacheGenerationCurrent,
   setViewCache,
@@ -362,7 +361,7 @@ function tryUseAuthStore() {
 }
 const auth = tryUseAuthStore()
 const { filters, items, total, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
-  listError, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, canSend,
+  listError, lastLoadedListMeta, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, canSend,
   refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
   syncBalanceGateFromError } = useTicketWorkspace(toRef(props, 'admin'))
 
@@ -391,32 +390,27 @@ const showDetailLoading = useDelayedLoading(detailLoading, {
   hasData: () => detail.value !== null && detail.value.ticket.id === selectedID.value,
 })
 
-let listCacheGen = getViewCacheGeneration()
-watch(loading, (next) => {
-  if (next) {
-    listCacheGen = getViewCacheGeneration()
-    return
-  }
-  if (!listError.value && isViewCacheGenerationCurrent(listCacheGen)) {
-    hasLoadedTicketsOnce.value = true
-    if (
-      !props.admin &&
-      filters.page === 1 &&
-      !filters.search &&
-      !filters.status &&
-      !filters.category
-    ) {
-      setViewCache(
-        USER_TICKETS_CACHE_KEY,
-        {
-          items: items.value,
-          total: total.value,
-          page_size: filters.page_size,
-          stats: stats.value,
-        },
-        { generation: listCacheGen },
-      )
-    }
+watch(lastLoadedListMeta, (meta) => {
+  if (!meta || listError.value || !isViewCacheGenerationCurrent(meta.cacheGen)) return
+  hasLoadedTicketsOnce.value = true
+  if (
+    !meta.admin &&
+    meta.page === 1 &&
+    !meta.search &&
+    !meta.status &&
+    !meta.category &&
+    !meta.priority
+  ) {
+    setViewCache(
+      USER_TICKETS_CACHE_KEY,
+      {
+        items: items.value,
+        total: total.value,
+        page_size: meta.page_size,
+        stats: stats.value,
+      },
+      { generation: meta.cacheGen },
+    )
   }
 }, { flush: 'sync' })
 
