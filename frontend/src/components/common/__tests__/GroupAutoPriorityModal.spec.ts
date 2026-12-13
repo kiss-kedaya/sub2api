@@ -149,4 +149,30 @@ describe('GroupAutoPriorityModal', () => {
     expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(true)
     wrapper.unmount()
   })
+
+  it('localizes non-active account statuses instead of echoing raw backend enum strings', async () => {
+    const previewFn = vi.fn().mockResolvedValue(samplePlan({
+      total_accounts: 2,
+      changed_count: 1,
+      items: [
+        { ...samplePlan().items[0], status: 'disabled', schedulable: false },
+        { ...samplePlan().items[1], status: 'error', schedulable: true },
+      ],
+    }))
+
+    const wrapper = mount(GroupAutoPriorityModal, {
+      props: {
+        show: true,
+        groupId: 10,
+        previewFn,
+        applyFn: vi.fn(),
+      },
+      global: { stubs },
+    })
+
+    await flushPromises()
+    expect(wrapper.get('[data-testid="auto-priority-row-202"]').text()).toContain('admin.accounts.status.inactive')
+    expect(wrapper.get('[data-testid="auto-priority-row-201"]').text()).toContain('admin.accounts.status.error')
+    wrapper.unmount()
+  })
 })

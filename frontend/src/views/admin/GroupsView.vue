@@ -1209,7 +1209,7 @@ const rowMenuItems = (row: AdminGroup): DropdownMenuItem[][] => {
         },
         ...(row.platform !== "composite"
           ? [{
-              label: t("admin.groups.autoPriority.action"),
+              label: t("admin.accounts.groupAutoPriority.action"),
               icon: "i-lucide-list-ordered",
               class: "groups-row-auto-priority",
               onSelect: () => handleAutoPriority(row),

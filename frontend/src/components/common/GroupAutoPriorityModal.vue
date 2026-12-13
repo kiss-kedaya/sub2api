@@ -10,7 +10,7 @@
         color="info"
         variant="subtle"
         icon="i-lucide-list-ordered"
-        :description="t('admin.groups.autoPriority.description')"
+        :description="t('admin.accounts.groupAutoPriority.description')"
       />
 
       <div v-if="loading" class="flex items-center justify-center gap-2 py-10 text-sm text-muted">
@@ -32,7 +32,7 @@
           class="rounded-xl border border-default bg-elevated/40 px-4 py-8 text-center text-sm text-muted"
           data-testid="auto-priority-empty"
         >
-          {{ t('admin.groups.autoPriority.empty') }}
+          {{ t('admin.accounts.groupAutoPriority.empty') }}
         </div>
 
         <template v-else>
@@ -40,11 +40,11 @@
             <span class="font-medium text-highlighted tabular-nums" data-testid="auto-priority-summary">
               {{
                 plan.changed_count > 0
-                  ? t('admin.groups.autoPriority.summaryWillChange', {
+                  ? t('admin.accounts.groupAutoPriority.summaryWillChange', {
                       total: plan.total_accounts,
                       changed: plan.changed_count,
                     })
-                  : t('admin.groups.autoPriority.summaryUpToDate', {
+                  : t('admin.accounts.groupAutoPriority.summaryUpToDate', {
                       total: plan.total_accounts,
                     })
               }}
@@ -56,8 +56,8 @@
             >
               {{
                 plan.changed_count > 0
-                  ? t('admin.groups.autoPriority.badgePending', { count: plan.changed_count })
-                  : t('admin.groups.autoPriority.badgeOptimal')
+                  ? t('admin.accounts.groupAutoPriority.badgePending', { count: plan.changed_count })
+                  : t('admin.accounts.groupAutoPriority.badgeOptimal')
               }}
             </UBadge>
           </div>
@@ -68,17 +68,17 @@
             variant="subtle"
             icon="i-lucide-triangle-alert"
             data-testid="auto-priority-shared-warning"
-            :description="t('admin.groups.autoPriority.sharedGroupWarning', { count: sharedAccountCount })"
+            :description="t('admin.accounts.groupAutoPriority.sharedGroupWarning', { count: sharedAccountCount })"
           />
 
           <div class="max-h-80 overflow-x-auto overflow-y-auto rounded-xl border border-default">
             <table class="min-w-full divide-y divide-default text-xs">
               <thead class="sticky top-0 z-10 bg-elevated/95 text-left text-[11px] font-medium uppercase tracking-wide text-muted backdrop-blur-sm">
                 <tr>
-                  <th class="px-3 py-2">{{ t('admin.groups.autoPriority.columns.order') }}</th>
-                  <th class="px-3 py-2">{{ t('admin.groups.autoPriority.columns.account') }}</th>
-                  <th class="px-3 py-2 text-right">{{ t('admin.groups.autoPriority.columns.rate') }}</th>
-                  <th class="px-3 py-2 text-right">{{ t('admin.groups.autoPriority.columns.priorityChange') }}</th>
+                  <th class="px-3 py-2">{{ t('admin.accounts.groupAutoPriority.columns.order') }}</th>
+                  <th class="px-3 py-2">{{ t('admin.accounts.groupAutoPriority.columns.account') }}</th>
+                  <th class="px-3 py-2 text-right">{{ t('admin.accounts.groupAutoPriority.columns.rate') }}</th>
+                  <th class="px-3 py-2 text-right">{{ t('admin.accounts.groupAutoPriority.columns.priorityChange') }}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-default bg-default">
@@ -103,7 +103,7 @@
                         variant="subtle"
                         size="xs"
                       >
-                        {{ t('admin.groups.autoPriority.sharedGroupsBadge', { count: item.shared_group_count }) }}
+                        {{ t('admin.accounts.groupAutoPriority.sharedGroupsBadge', { count: item.shared_group_count }) }}
                       </UBadge>
                       <UBadge
                         v-if="item.status !== 'active' || !item.schedulable"
@@ -111,7 +111,7 @@
                         variant="subtle"
                         size="xs"
                       >
-                        {{ item.status !== 'active' ? item.status : t('admin.accounts.status.unschedulable') }}
+                        {{ formatAccountStatus(item.status, item.schedulable) }}
                       </UBadge>
                     </div>
                   </td>
@@ -125,7 +125,7 @@
                       <span class="font-semibold text-primary">{{ item.new_priority }}</span>
                     </span>
                     <span v-else class="text-muted">
-                      {{ item.new_priority }} ({{ t('admin.groups.autoPriority.unchanged') }})
+                      {{ item.new_priority }} ({{ t('admin.accounts.groupAutoPriority.unchanged') }})
                     </span>
                   </td>
                 </tr>
@@ -150,7 +150,7 @@
           icon="i-lucide-list-ordered"
           :loading="applying"
           :disabled="loading || applying || !plan || plan.total_accounts === 0 || plan.changed_count === 0"
-          :label="t('admin.groups.autoPriority.applyButton')"
+          :label="t('admin.accounts.groupAutoPriority.applyButton')"
           data-testid="auto-priority-confirm-btn"
           @click="handleApply"
         />
@@ -192,10 +192,34 @@ const plan = ref<GroupAutoPriorityResult | null>(null)
 let previewToken = 0
 
 const modalTitle = computed(() =>
-  t('admin.groups.autoPriority.modalTitle', {
+  t('admin.accounts.groupAutoPriority.modalTitle', {
     name: plan.value?.group_name || props.groupName || (props.groupId ? `#${props.groupId}` : ''),
   }),
 )
+
+const ACCOUNT_STATUS_I18N_MAP: Record<string, string> = {
+  active: 'admin.accounts.status.active',
+  inactive: 'admin.accounts.status.inactive',
+  disabled: 'admin.accounts.status.inactive',
+  error: 'admin.accounts.status.error',
+  expired: 'admin.accounts.status.expired',
+  cooldown: 'admin.accounts.status.cooldown',
+  paused: 'admin.accounts.status.paused',
+  limited: 'admin.accounts.status.limited',
+  rate_limited: 'admin.accounts.status.rateLimited',
+  overloaded: 'admin.accounts.status.overloaded',
+  temp_unschedulable: 'admin.accounts.status.tempUnschedulable',
+  unschedulable: 'admin.accounts.status.unschedulable',
+}
+
+function formatAccountStatus(status: string, schedulable: boolean): string {
+  const normalized = (status || '').trim().toLowerCase()
+  if (normalized && normalized !== 'active') {
+    const key = ACCOUNT_STATUS_I18N_MAP[normalized]
+    return key ? t(key) : status
+  }
+  return !schedulable ? t('admin.accounts.status.unschedulable') : t('admin.accounts.status.active')
+}
 
 const sharedAccountCount = computed(() =>
   (plan.value?.items ?? []).filter((item) => item.shared_group_count > 1).length,
@@ -220,7 +244,7 @@ async function loadPreview() {
     plan.value = res
   } catch (error) {
     if (token !== previewToken) return
-    loadError.value = formatError(error, t('admin.groups.autoPriority.previewFailed'))
+    loadError.value = formatError(error, t('admin.accounts.groupAutoPriority.previewFailed'))
   } finally {
     if (token === previewToken) {
       loading.value = false
@@ -229,7 +253,7 @@ async function loadPreview() {
 }
 
 watch(
-  () => [props.show, props.groupId] as const,
+  [() => props.show, () => props.groupId],
   ([show, groupId]) => {
     if (show && groupId) {
       void loadPreview()
@@ -255,7 +279,7 @@ async function handleApply() {
   try {
     const res = await props.applyFn(props.groupId)
     appStore.showSuccess(
-      t('admin.groups.autoPriority.applySuccess', {
+      t('admin.accounts.groupAutoPriority.applySuccess', {
         updated: res.updated_count,
         total: res.total_accounts,
       }),
@@ -264,7 +288,7 @@ async function handleApply() {
     emit('close')
   } catch (error) {
     if (isStepUpCancelled(error)) return
-    appStore.showError(formatError(error, t('admin.groups.autoPriority.applyFailed')))
+    appStore.showError(formatError(error, t('admin.accounts.groupAutoPriority.applyFailed')))
   } finally {
     applying.value = false
   }

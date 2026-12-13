@@ -280,7 +280,7 @@ describe('GroupsView duplicate action', () => {
     expect(await openRowMenu(wrapper)).toEqual([
       'admin.groups.rateMultipliers',
       'admin.groups.rpmOverrides',
-      'admin.groups.autoPriority.action',
+      'admin.accounts.groupAutoPriority.action',
       'common.delete',
     ])
     wrapper.unmount()

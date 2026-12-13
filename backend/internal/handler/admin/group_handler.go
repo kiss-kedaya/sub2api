@@ -1402,6 +1402,7 @@ func (h *GroupHandler) AutoConfigurePriority(c *gin.Context) {
 	ctx := h.autoPriorityContext(c)
 	var result *service.GroupAutoPriorityResult
 	if req.DryRun {
+		middleware2.SkipAudit(c)
 		result, err = svc.PreviewGroupAutoPriorityByRate(ctx, groupID)
 	} else {
 		result, err = svc.AutoConfigureGroupPriorityByRate(ctx, groupID)
