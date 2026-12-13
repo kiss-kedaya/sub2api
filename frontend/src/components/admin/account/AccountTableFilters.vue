@@ -1,5 +1,12 @@
 <template>
-  <div ref="rootEl" class="account-table-filters">
+  <div
+    ref="rootEl"
+    class="account-table-filters"
+    :class="{
+      'account-table-filters--embedded': embedded,
+      'account-table-filters--idle': isVisuallyIdle
+    }"
+  >
     <!-- In the console frame this row goes to the toolbar under the navbar (left: search and
          filters, right: actions); when embedded inside a sub-panel, render inline without teleporting. -->
     <div v-if="embedded" class="account-filter-toolbar">
@@ -30,7 +37,7 @@
           />
         </div>
         <UButton
-          color="neutral"
+          :color="hiddenFilterCount > 0 ? 'primary' : 'neutral'"
           :variant="filtersExpanded || hiddenFilterCount > 0 ? 'soft' : 'outline'"
           icon="i-lucide-list-filter"
           :trailing-icon="filtersExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
@@ -41,7 +48,13 @@
           @click="filtersExpanded = !filtersExpanded"
         >
           <span class="hidden sm:inline">{{ t('common.filter') }}</span>
-          <UBadge v-if="hiddenFilterCount" color="neutral" variant="outline" size="sm" class="tabular-nums">
+          <UBadge
+            v-if="hiddenFilterCount"
+            color="primary"
+            variant="subtle"
+            size="sm"
+            class="tabular-nums"
+          >
             {{ hiddenFilterCount }}
           </UBadge>
         </UButton>
@@ -80,7 +93,7 @@
           />
         </div>
         <UButton
-          color="neutral"
+          :color="hiddenFilterCount > 0 ? 'primary' : 'neutral'"
           :variant="filtersExpanded || hiddenFilterCount > 0 ? 'soft' : 'outline'"
           icon="i-lucide-list-filter"
           :trailing-icon="filtersExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
@@ -91,7 +104,13 @@
           @click="filtersExpanded = !filtersExpanded"
         >
           <span class="hidden sm:inline">{{ t('common.filter') }}</span>
-          <UBadge v-if="hiddenFilterCount" color="neutral" variant="outline" size="sm" class="tabular-nums">
+          <UBadge
+            v-if="hiddenFilterCount"
+            color="primary"
+            variant="subtle"
+            size="sm"
+            class="tabular-nums"
+          >
             {{ hiddenFilterCount }}
           </UBadge>
         </UButton>
@@ -105,77 +124,104 @@
     </PageToolbar>
 
     <div
-      v-show="filtersExpanded"
-      id="account-advanced-filters"
-      class="account-filter-panel"
-      role="group"
-      :aria-label="t('common.filter')"
+      v-show="filtersExpanded || activeFilters.length > 0"
+      class="account-filter-tray"
+      :class="{
+        'account-filter-tray--expanded': filtersExpanded,
+        'account-filter-tray--summary-only': !filtersExpanded && activeFilters.length > 0,
+        'account-filter-tray--inline-toolbar': isToolbarInline,
+        'account-filter-tray--embedded': embedded
+      }"
+      data-test="account-filter-tray"
     >
-      <Select
-        :model-value="filters.type"
-        :options="tOpts"
-        :aria-label="t('admin.accounts.columns.type')"
-        @update:model-value="updateType"
-        @change="$emit('change')"
-      />
-      <Select
-        v-if="!hidePrivacyMode"
-        :model-value="filters.privacy_mode"
-        :options="privacyOpts"
-        :aria-label="t('admin.accounts.setPrivacy')"
-        @update:model-value="updatePrivacyMode"
-        @change="$emit('change')"
-      />
-      <Select
-        :model-value="filters.group"
-        :options="gOpts"
-        :aria-label="t('admin.accounts.columns.groups')"
-        @update:model-value="updateGroup"
-        @change="$emit('change')"
-      />
-      <UButton
-        :color="Boolean(filters.has_upstream_balance) ? 'primary' : 'neutral'"
-        :variant="Boolean(filters.has_upstream_balance) ? 'soft' : 'outline'"
-        icon="i-lucide-wallet"
-        class="justify-start"
-        :title="t('admin.accounts.hasUpstreamBalanceOnlyHint')"
-        :aria-pressed="Boolean(filters.has_upstream_balance)"
-        data-test="account-has-upstream-balance-toggle"
-        @click="toggleHasUpstreamBalance"
+      <div
+        v-show="filtersExpanded"
+        id="account-advanced-filters"
+        class="account-filter-panel"
+        :class="{ 'account-filter-panel--no-privacy': hidePrivacyMode }"
+        role="group"
+        :aria-label="t('common.filter')"
       >
-        <span class="truncate">{{ t('admin.accounts.hasUpstreamBalanceOnly') }}</span>
-      </UButton>
-    </div>
-
-    <div v-if="activeFilters.length" class="account-filter-summary" aria-live="polite">
-      <div ref="filterTags" class="account-filter-tags">
+        <div class="account-filter-field account-filter-field--type">
+          <Select
+            :model-value="filters.type"
+            :options="tOpts"
+            :aria-label="t('admin.accounts.columns.type')"
+            @update:model-value="updateType"
+            @change="$emit('change')"
+          />
+        </div>
+        <div v-if="!hidePrivacyMode" class="account-filter-field account-filter-field--privacy">
+          <Select
+            :model-value="filters.privacy_mode"
+            :options="privacyOpts"
+            :aria-label="t('admin.accounts.setPrivacy')"
+            @update:model-value="updatePrivacyMode"
+            @change="$emit('change')"
+          />
+        </div>
+        <div class="account-filter-field account-filter-field--group">
+          <Select
+            :model-value="filters.group"
+            :options="gOpts"
+            :aria-label="t('admin.accounts.columns.groups')"
+            @update:model-value="updateGroup"
+            @change="$emit('change')"
+          />
+        </div>
         <UButton
-          v-for="filter in activeFilters"
-          :key="filter.key"
-          color="neutral"
-          variant="subtle"
-          size="xs"
-          trailing-icon="i-lucide-x"
-          class="account-filter-tag"
-          :data-filter-key="filter.key"
-          :title="`${filter.label}: ${filter.valueLabel}`"
-          :aria-label="`${t('common.remove')} ${filter.label}: ${filter.valueLabel}`"
-          @click="clearFilter(filter.key)"
+          :color="Boolean(filters.has_upstream_balance) ? 'primary' : 'neutral'"
+          :variant="Boolean(filters.has_upstream_balance) ? 'soft' : 'outline'"
+          icon="i-lucide-wallet"
+          :class="[
+            'account-filter-balance-toggle',
+            Boolean(filters.has_upstream_balance) && 'account-filter-balance-toggle--active'
+          ]"
+          :title="t('admin.accounts.hasUpstreamBalanceOnlyHint')"
+          :aria-pressed="Boolean(filters.has_upstream_balance)"
+          data-test="account-has-upstream-balance-toggle"
+          @click="toggleHasUpstreamBalance"
         >
-          <span class="text-muted">{{ filter.label }}</span>
-          <span class="account-filter-tag-value">{{ filter.valueLabel }}</span>
+          <span class="truncate">{{ t('admin.accounts.hasUpstreamBalanceOnly') }}</span>
         </UButton>
       </div>
-      <UButton
-        color="neutral"
-        variant="link"
-        size="xs"
-        class="account-filter-reset"
-        data-test="reset-account-filters"
-        :label="t('common.reset')"
-        :aria-label="`${t('common.reset')} ${t('common.all')} ${t('common.filter')}`"
-        @click="resetFilters"
-      />
+
+      <div
+        v-if="activeFilters.length"
+        class="account-filter-summary"
+        :class="{ 'account-filter-summary--attached': filtersExpanded }"
+        aria-live="polite"
+      >
+        <div ref="filterTags" class="account-filter-tags">
+          <UButton
+            v-for="filter in activeFilters"
+            :key="filter.key"
+            color="neutral"
+            variant="subtle"
+            size="xs"
+            trailing-icon="i-lucide-x"
+            class="account-filter-tag"
+            :data-filter-key="filter.key"
+            :title="`${filter.label}: ${filter.valueLabel}`"
+            :aria-label="`${t('common.remove')} ${filter.label}: ${filter.valueLabel}`"
+            @click="clearFilter(filter.key)"
+          >
+            <span class="account-filter-tag-label">{{ filter.label }}</span>
+            <span class="account-filter-tag-value">{{ filter.valueLabel }}</span>
+          </UButton>
+        </div>
+        <UButton
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          icon="i-lucide-rotate-ccw"
+          class="account-filter-reset"
+          data-test="reset-account-filters"
+          :label="t('common.reset')"
+          :aria-label="`${t('common.reset')} ${t('common.all')} ${t('common.filter')}`"
+          @click="resetFilters"
+        />
+      </div>
     </div>
   </div>
 </template>
@@ -186,6 +232,7 @@ import { useI18n } from 'vue-i18n'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
+import { useDashboardFrame } from '@/components/layout/dashboardFrame'
 import type { AdminGroup, Group } from '@/types'
 import type { SelectOption } from '@/components/common/Select.vue'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
@@ -215,6 +262,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits(['update:searchQuery', 'update:filters', 'change', 'search'])
 const { t } = useI18n()
+const frame = useDashboardFrame()
 const filtersExpanded = ref(false)
 const rootEl = ref<HTMLElement | null>(null)
 const filterTags = ref<HTMLElement | null>(null)
@@ -290,6 +338,8 @@ const activeFilters = computed<Array<{ key: FilterKey; label: string; valueLabel
 
 // The toggle counts the conditions hidden in its row; the toolbar selects show their own value.
 const hiddenFilterCount = computed(() => activeFilters.value.filter(filter => PANEL_FILTER_KEYS.includes(filter.key)).length)
+const isToolbarInline = computed(() => props.embedded || !frame)
+const isVisuallyIdle = computed(() => !isToolbarInline.value && !filtersExpanded.value && activeFilters.value.length === 0)
 
 const updateFilter = (key: FilterKey, value: string | number | boolean | null) => {
   emit('update:filters', { ...props.filters, [key]: value })
@@ -384,40 +434,146 @@ const resetFilters = () => {
   gap: 6px;
 }
 
-.account-filter-panel {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(140px, 200px));
-  gap: 6px;
+.account-filter-tray {
+  min-width: 0;
+  margin-top: 0;
+}
+
+.account-filter-tray--inline-toolbar {
   margin-top: 8px;
 }
 
-.account-filter-panel > * {
+.account-filter-tray--expanded {
+  border-radius: 0.75rem;
+  border: 1px solid var(--ui-border);
+  background: color-mix(in oklab, var(--ui-bg) 76%, var(--ui-bg-elevated));
+  padding: 10px 12px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.025);
+}
+
+.account-filter-tray--expanded.account-filter-tray--embedded {
+  background: color-mix(in oklab, var(--ui-bg-elevated) 55%, transparent);
+  box-shadow: none;
+}
+
+:global(.dark) .account-filter-tray--expanded {
+  border-color: var(--ui-border);
+  background: rgb(255 255 255 / 0.025);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.035);
+}
+
+.account-filter-panel {
+  --account-filter-control-h: 36px;
+  display: flex;
   min-width: 0;
-  width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-filter-field {
+  min-width: 0;
+}
+
+.account-filter-field--type {
+  flex: 0 1 164px;
+  min-width: 148px;
+}
+
+.account-filter-field--privacy {
+  flex: 0 1 188px;
+  min-width: 164px;
+}
+
+.account-filter-field--group {
+  flex: 0 1 224px;
+  min-width: 168px;
+}
+
+.account-filter-panel :deep(.select-menu-trigger) {
+  min-height: var(--account-filter-control-h);
+  height: var(--account-filter-control-h);
+  border-radius: 10px;
+}
+
+.account-filter-balance-toggle {
+  flex: 0 0 auto;
+  min-height: var(--account-filter-control-h);
+  height: var(--account-filter-control-h);
+  border-radius: 10px;
+  padding-inline: 12px;
+  white-space: nowrap;
+  justify-content: center;
+  background: var(--ui-bg);
+}
+
+.account-filter-balance-toggle--active {
+  background: color-mix(in oklab, var(--ui-primary) 11%, var(--ui-bg));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ui-primary) 42%, transparent);
+  font-weight: 500;
+}
+
+:global(.dark) .account-filter-balance-toggle--active {
+  background: color-mix(in oklab, var(--ui-primary) 16%, var(--ui-bg));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ui-primary) 48%, transparent);
 }
 
 .account-filter-summary {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 6px 8px;
+  margin-top: 0;
+}
+
+.account-filter-summary--attached {
   margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in oklab, var(--ui-border) 68%, transparent);
 }
 
 .account-filter-tags {
-  display: flex;
-  min-width: 0;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: contents;
+}
+
+.account-filter-tag {
+  border-radius: 8px;
+  gap: 5px;
+  padding-inline: 8px;
+  background: var(--ui-bg);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
+}
+
+:global(.dark) .account-filter-tag {
+  background: rgb(255 255 255 / 0.045);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 78%, transparent);
+}
+
+.account-filter-tag-label {
+  color: var(--ui-text-muted);
+  font-weight: 400;
 }
 
 .account-filter-tag-value {
   max-width: 160px;
   overflow: hidden;
+  color: var(--ui-text-highlighted);
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.account-filter-reset {
+  flex: 0 0 auto;
+  border-radius: 8px;
+  color: var(--ui-text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .account-filter-reset:hover {
+    color: var(--ui-text-highlighted);
+  }
 }
 
 @media (max-width: 767px) {
@@ -446,12 +602,36 @@ const resetFilters = () => {
     justify-content: flex-end;
   }
 
+  .account-filter-tray--expanded {
+    padding: 10px;
+  }
+
   .account-filter-panel {
+    --account-filter-control-h: 40px;
+    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .account-filter-field {
+    flex: initial;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .account-filter-balance-toggle {
+    width: 100%;
+    min-width: 0;
+    padding-inline: 10px;
+    justify-content: flex-start;
+  }
+
+  .account-filter-panel--no-privacy .account-filter-balance-toggle {
+    grid-column: 1 / -1;
   }
 
   .account-filter-summary {
-    align-items: flex-start;
+    align-items: center;
     flex-wrap: wrap;
   }
 }
@@ -459,6 +639,10 @@ const resetFilters = () => {
 @media (max-width: 359px) {
   .account-filter-panel {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-filter-panel--no-privacy .account-filter-balance-toggle {
+    grid-column: auto;
   }
 }
 </style>
