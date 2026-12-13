@@ -54,7 +54,7 @@ func perf18StringEndDoc(unit string, n int) ([]byte, []int) {
 	var starts []int
 	for doc.Len() < 1<<20 {
 		starts = append(starts, doc.Len())
-		doc.WriteString(`"` + content + `",`)
+		_, _ = doc.WriteString(`"` + content + `",`)
 	}
 	return doc.Bytes(), starts
 }
@@ -100,12 +100,12 @@ func perf18Quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 // many small text blocks), of about the given size.
 func perf18ReviewShapeBody(shape string, size int) []byte {
 	var sb strings.Builder
-	sb.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":8192,"stream":true,"output_config":{"effort":"high"},`)
-	sb.WriteString(`"system":[{"type":"text","text":"You are Claude Code, a helpful coding agent.","cache_control":{"type":"ephemeral"}}],`)
-	sb.WriteString(`"tools":[{"name":"bash","description":"run","input_schema":{"type":"object","properties":{"cmd":{"type":"string"}}}}],"messages":[`)
+	_, _ = sb.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":8192,"stream":true,"output_config":{"effort":"high"},`)
+	_, _ = sb.WriteString(`"system":[{"type":"text","text":"You are Claude Code, a helpful coding agent.","cache_control":{"type":"ephemeral"}}],`)
+	_, _ = sb.WriteString(`"tools":[{"name":"bash","description":"run","input_schema":{"type":"object","properties":{"cmd":{"type":"string"}}}}],"messages":[`)
 	for n := 0; sb.Len() < size; n++ {
 		if n > 0 {
-			sb.WriteByte(',')
+			_ = sb.WriteByte(',')
 		}
 		var content string
 		switch shape {
@@ -126,7 +126,7 @@ func perf18ReviewShapeBody(shape string, size int) []byte {
 		}
 		fmt.Fprintf(&sb, `{"role":%q,"content":%s}`, role, content)
 	}
-	sb.WriteString(`]}`)
+	_, _ = sb.WriteString(`]}`)
 	return []byte(sb.String())
 }
 
@@ -135,17 +135,17 @@ func perf18ReviewShapeBody(shape string, size int) []byte {
 // every jsonEvery-th turn (0: never), JSON text.
 func perf18ReviewAgentBody(turns, jsonEvery int) []byte {
 	var sb strings.Builder
-	sb.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":32000,"stream":true,"thinking":{"type":"enabled","budget_tokens":16000},"output_config":{"effort":"high"},"metadata":{"user_id":"user_abc_account_def_session_123"},"system":[`)
+	_, _ = sb.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":32000,"stream":true,"thinking":{"type":"enabled","budget_tokens":16000},"output_config":{"effort":"high"},"metadata":{"user_id":"user_abc_account_def_session_123"},"system":[`)
 	for i := 0; i < 3; i++ {
 		if i > 0 {
-			sb.WriteByte(',')
+			_ = sb.WriteByte(',')
 		}
-		sb.WriteString(`{"type":"text","text":` + perf18Quote(strings.Repeat("You are an interactive CLI tool that helps users with software engineering tasks. ", 60)) + `,"cache_control":{"type":"ephemeral"}}`)
+		_, _ = sb.WriteString(`{"type":"text","text":` + perf18Quote(strings.Repeat("You are an interactive CLI tool that helps users with software engineering tasks. ", 60)) + `,"cache_control":{"type":"ephemeral"}}`)
 	}
-	sb.WriteString(`],"tools":[`)
+	_, _ = sb.WriteString(`],"tools":[`)
 	for i := 0; i < 25; i++ {
 		if i > 0 {
-			sb.WriteByte(',')
+			_ = sb.WriteByte(',')
 		}
 		var props []string
 		for p := 0; p < 8; p++ {
@@ -153,10 +153,10 @@ func perf18ReviewAgentBody(turns, jsonEvery int) []byte {
 		}
 		fmt.Fprintf(&sb, `{"name":"tool_%d","description":%s,"input_schema":{"type":"object","properties":{%s},"required":["param_0","param_1"]}}`, i, perf18Quote(strings.Repeat("Does something useful for the agent. ", 8)), strings.Join(props, ","))
 	}
-	sb.WriteString(`],"messages":[`)
+	_, _ = sb.WriteString(`],"messages":[`)
 	for t := 0; t < turns; t++ {
 		if t > 0 {
-			sb.WriteByte(',')
+			_ = sb.WriteByte(',')
 		}
 		fmt.Fprintf(&sb, `{"role":"user","content":[{"type":"text","text":%s}]},`, perf18Quote(strings.Repeat("Please look at the file and fix the failing test. ", 6)))
 		fmt.Fprintf(&sb, `{"role":"assistant","content":[{"type":"text","text":"Let me look."},{"type":"tool_use","id":"toolu_%04d","name":"tool_3","input":{"param_0":"src/main.go","param_1":"1","param_2":"true"}}]},`, t)
@@ -166,7 +166,7 @@ func perf18ReviewAgentBody(turns, jsonEvery int) []byte {
 		}
 		fmt.Fprintf(&sb, `{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%04d","content":%s}]}`, t, res)
 	}
-	sb.WriteString(`]}`)
+	_, _ = sb.WriteString(`]}`)
 	return []byte(sb.String())
 }
 

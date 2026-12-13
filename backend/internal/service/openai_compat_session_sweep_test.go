@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestOpenAICompatSessionWritesTriggerTheSweep(t *testing.T) {
 	}
 	account := &Account{ID: 7}
 
-	s.bindOpenAICompatSessionResponseID(nil, nil, account, "session-1", "resp_1")
+	s.bindOpenAICompatSessionResponseID(context.Background(), nil, account, "session-1", "resp_1")
 
 	require.Equal(t, 1, countSyncMap(&s.openaiCompatSessionResponses), "expired bindings are swept when a new binding is written")
 	require.Equal(t, 0, countSyncMap(&s.openaiCompatAnthropicDigestSessions))

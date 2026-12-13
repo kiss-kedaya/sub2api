@@ -382,14 +382,14 @@ func TestStreamRawChatCompletions_ZeroCopyObserverStringsAndMSHBuckets(t *testin
 	gin.SetMode(gin.TestMode)
 
 	var sse strings.Builder
-	sse.WriteString("data: {\"id\":\"c1\",\"model\":\"gpt-4o-mini\",\"service_tier\":\"default\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"start\"}}]}\n\n")
+	_, _ = sse.WriteString("data: {\"id\":\"c1\",\"model\":\"gpt-4o-mini\",\"service_tier\":\"default\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"start\"}}]}\n\n")
 	// Emit >128 KiB of follow-up deltas so the pooled 64 KiB scanner buffer is overwritten many times.
 	padding := strings.Repeat("Z", 1024)
 	for i := 0; i < 160; i++ {
 		fmt.Fprintf(&sse, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", padding)
 	}
-	sse.WriteString("data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"total_tokens\":120}}\n\n")
-	sse.WriteString("data: [DONE]\n\n")
+	_, _ = sse.WriteString("data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"total_tokens\":120}}\n\n")
+	_, _ = sse.WriteString("data: [DONE]\n\n")
 
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -535,7 +535,7 @@ func TestBodyMayContainThinkingPattern_MatchesLegacy(t *testing.T) {
 		var sb strings.Builder
 		n := rng.Intn(20)
 		for j := 0; j < n; j++ {
-			sb.WriteString(tokens[rng.Intn(len(tokens))])
+			_, _ = sb.WriteString(tokens[rng.Intn(len(tokens))])
 		}
 		b := []byte(sb.String())
 		require.Equal(t, legacyBodyMayContainThinkingPattern(b), bodyMayContainThinkingPattern(b), "random input %d: %q", i, sb.String())

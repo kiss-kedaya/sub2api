@@ -79,7 +79,7 @@ func TestGenerateTokenPairIssuesSixtyMinuteAccessToken(t *testing.T) {
 
 	claims, err := svc.ValidateToken(pair.AccessToken)
 	require.NoError(t, err)
-	require.Equal(t, 60*time.Minute, claims.ExpiresAt.Time.Sub(claims.IssuedAt.Time))
+	require.Equal(t, 60*time.Minute, claims.ExpiresAt.Sub(claims.IssuedAt.Time))
 
 	expired := &service.JWTClaims{
 		UserID: user.ID,

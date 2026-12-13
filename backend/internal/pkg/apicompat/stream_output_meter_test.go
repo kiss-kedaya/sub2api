@@ -55,10 +55,6 @@ func TestTextAndTrimmedMeters_ExactParityAcrossBoundariesAndEscapes(t *testing.T
 		// Chunked TrimmedTextTokenMeter across odd splits (1, 3, 7 bytes) must match whole string.
 		var trimmed TrimmedTextTokenMeter
 		for i := 0; i < len(s); {
-			step := (i % 7) + 1
-			if i+step > len(s) {
-				step = len(s) - i
-			}
 			// Keep valid UTF-8 chunk boundaries when splitting strings.
 			if s[i] < 0x80 {
 				trimmed.AddString(s[i : i+1])

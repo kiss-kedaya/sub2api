@@ -88,9 +88,9 @@ type failAfterWritePrefs struct {
 func (p failAfterWritePrefs) CompareAndSetAPIKeyCreateVerificationMode(ctx context.Context, userID int64, expected, next string) (bool, error) {
 	ok, err := p.cvPrefs.CompareAndSetAPIKeyCreateVerificationMode(ctx, userID, expected, next)
 	if ok && err == nil {
-		p.cvPrefs.mu.Lock()
-		p.cvPrefs.getErr = fmt.Errorf("db hiccup after the write")
-		p.cvPrefs.mu.Unlock()
+		p.mu.Lock()
+		p.getErr = fmt.Errorf("db hiccup after the write")
+		p.mu.Unlock()
 	}
 	return ok, err
 }

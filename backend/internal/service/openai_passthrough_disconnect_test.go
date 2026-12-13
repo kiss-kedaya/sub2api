@@ -39,7 +39,7 @@ type disconnectOutcome struct {
 
 // asIncomplete adapts the outcome to the shared billing assertions.
 func (o disconnectOutcome) asIncomplete() incompleteStreamOutcome {
-	return incompleteStreamOutcome{result: o.result, err: o.err}
+	return incompleteStreamOutcome(o)
 }
 
 type disconnectPipeHarness struct {

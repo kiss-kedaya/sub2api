@@ -293,7 +293,9 @@ func TestAnthropicDisconnect_RealTransportClientLeavesMidStreamClosesTheConnecti
 				w.WriteHeader(http.StatusOK)
 				_, _ = io.WriteString(w, anthropicDisconnectRealStartFrame()+anthropicDisconnectBlockStartFrame()+
 					anthropicDisconnectDeltaFrame(anthropicDisconnectTextOne))
-				w.(http.Flusher).Flush()
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
 				close(sent)
 				<-r.Context().Done()
 				close(serverSawDisconnect)

@@ -39,9 +39,9 @@ func TestHasReplayMarkerMatchesThreeSearches(t *testing.T) {
 		var sb strings.Builder
 		for i, n := 0, rng.Intn(14); i < n; i++ {
 			if rng.Intn(4) == 0 {
-				sb.WriteString(replayMarkerFragments[rng.Intn(len(replayMarkerFragments))])
+				_, _ = sb.WriteString(replayMarkerFragments[rng.Intn(len(replayMarkerFragments))])
 			} else {
-				sb.WriteString(filler[rng.Intn(len(filler))])
+				_, _ = sb.WriteString(filler[rng.Intn(len(filler))])
 			}
 		}
 		body := []byte(sb.String())

@@ -117,7 +117,7 @@ func TestAPIKeyServiceUpdateResponseCarriesBoundGroup(t *testing.T) {
 	svc, _, groupRepo := newCreateGroupService()
 	group := Group{ID: 5, Name: "Grok", Platform: "grok", Status: StatusActive}
 	groupRepo.byID[5] = &group
-	svc.apiKeyRepo.(*createLimitAPIKeyRepoStub).apiKey = &APIKey{
+	mustType[*createLimitAPIKeyRepoStub](t, svc.apiKeyRepo).apiKey = &APIKey{
 		ID: 1, UserID: 7, Key: "rotate-me", Status: StatusActive,
 	}
 

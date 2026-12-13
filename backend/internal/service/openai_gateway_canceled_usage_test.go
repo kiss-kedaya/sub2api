@@ -98,11 +98,15 @@ func TestOpenAIStreamingResponse_GrokWrappedBodyClosesOnTerminalOrCancel(t *test
 				defer close(upstreamClosed)
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n")
-				w.(http.Flusher).Flush()
+				if flusher, ok := w.(http.Flusher); ok {
+					flusher.Flush()
+				}
 				select {
 				case <-allowTerminal:
 					_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_review\",\"usage\":{\"input_tokens\":13,\"output_tokens\":4,\"input_tokens_details\":{\"cached_tokens\":2}}}}\n\n")
-					w.(http.Flusher).Flush()
+					if flusher, ok := w.(http.Flusher); ok {
+						flusher.Flush()
+					}
 				case <-r.Context().Done():
 					return
 				}

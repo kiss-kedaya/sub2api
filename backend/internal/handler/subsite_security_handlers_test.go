@@ -474,7 +474,7 @@ func TestSubsiteSecurity_N7_WeChatPaymentOAuthSubsiteOriginValidation(t *testing
 		service.SettingKeyWeChatConnectMode:        "mp",
 		service.SettingKeyWeChatConnectRedirectURL: "https://main.example.com/api/v1/auth/oauth/wechat/callback",
 	})
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	repo := &stubHandlerSubsiteRepo{
 		subsites: map[int64]*service.Subsite{

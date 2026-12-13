@@ -94,16 +94,15 @@ func TestRedeemService_BidirectionalSubsiteIsolationAndZeroStatusOracle(t *testi
 
 type exclusiveSubsiteRepoStub struct {
 	advSubsiteRepo
-	ownerAllowedGroups       map[int64][]int64
-	ownerAllowedErr          error
-	usersBySubsite           map[int64][]SubsiteUserSummary
-	revokeForSubsiteCalls    [][2]any
-	revokeGroupOnSubsiteIDs  []int64
-	revokedUserIDsToReturn   []int64
-	upsertedGroupConfigs     []*SubsiteGroupConfig
-	setAllowedGroupsCalls    [][]int64
-	upsertedUserGroupRates   []*SubsiteUserGroupRate
-	invalidateBroadcastCount int
+	ownerAllowedGroups      map[int64][]int64
+	ownerAllowedErr         error
+	usersBySubsite          map[int64][]SubsiteUserSummary
+	revokeForSubsiteCalls   [][2]any
+	revokeGroupOnSubsiteIDs []int64
+	revokedUserIDsToReturn  []int64
+	upsertedGroupConfigs    []*SubsiteGroupConfig
+	setAllowedGroupsCalls   [][]int64
+	upsertedUserGroupRates  []*SubsiteUserGroupRate
 }
 
 func (r *exclusiveSubsiteRepoStub) GetUserAllowedGroupIDs(_ context.Context, userID int64) ([]int64, error) {

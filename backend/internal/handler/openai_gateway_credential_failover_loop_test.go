@@ -848,8 +848,12 @@ func TestResponsesWebSocketCredentialFailoverLoop(t *testing.T) {
 var handlerRefresherStarted sync.Map
 
 func findHandlerRefresherStarted(router *gin.Engine) <-chan struct{} {
-	value, _ := handlerRefresherStarted.Load(router)
-	return value.(chan struct{})
+	value, ok := handlerRefresherStarted.Load(router)
+	if !ok {
+		return nil
+	}
+	ch, _ := value.(chan struct{})
+	return ch
 }
 
 func newGrokCredentialFailoverHandler(t *testing.T, mode string) (*OpenAIGatewayHandler, *grokCredentialHandlerRepo, *grokCredentialHandlerUpstream, *gin.Engine, func()) {

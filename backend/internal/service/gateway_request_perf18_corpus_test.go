@@ -30,35 +30,35 @@ func perf18AnthropicBody(size int, shape perf18Shape, extraTop string) []byte {
 	var b strings.Builder
 	b.Grow(size + 4096)
 
-	b.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":8192,"stream":true,`)
-	b.WriteString(`"metadata":{"user_id":"user_0123456789abcdef_account__session_00000000-0000-4000-8000-000000000000"},`)
-	b.WriteString(`"thinking":{"type":"enabled","budget_tokens":4096},`)
-	b.WriteString(`"output_config":{"effort":"high"},`)
+	_, _ = b.WriteString(`{"model":"claude-sonnet-4-5","max_tokens":8192,"stream":true,`)
+	_, _ = b.WriteString(`"metadata":{"user_id":"user_0123456789abcdef_account__session_00000000-0000-4000-8000-000000000000"},`)
+	_, _ = b.WriteString(`"thinking":{"type":"enabled","budget_tokens":4096},`)
+	_, _ = b.WriteString(`"output_config":{"effort":"high"},`)
 	if extraTop != "" {
-		b.WriteString(extraTop)
-		b.WriteByte(',')
+		_, _ = b.WriteString(extraTop)
+		_ = b.WriteByte(',')
 	}
-	b.WriteString(`"system":[{"type":"text","text":`)
-	b.WriteString(perf18JSONString(perf18Text(rng, perf18Clamp(size/10, 200, 6000), perf18Code)))
-	b.WriteString(`,"cache_control":{"type":"ephemeral"}}],`)
+	_, _ = b.WriteString(`"system":[{"type":"text","text":`)
+	_, _ = b.WriteString(perf18JSONString(perf18Text(rng, perf18Clamp(size/10, 200, 6000), perf18Code)))
+	_, _ = b.WriteString(`,"cache_control":{"type":"ephemeral"}}],`)
 
-	b.WriteString(`"tools":[`)
+	_, _ = b.WriteString(`"tools":[`)
 	for i := 0; i < perf18Clamp(size/2500, 2, 24); i++ {
 		if i > 0 {
-			b.WriteByte(',')
+			_ = b.WriteByte(',')
 		}
 		fmt.Fprintf(&b, `{"name":"tool_%d","description":%s,"input_schema":{"type":"object","properties":{"path":{"type":"string","description":"File path"},"limit":{"type":"integer"},"pattern":{"type":"string"}},"required":["path"]}}`,
 			i, perf18JSONString(perf18Text(rng, perf18Clamp(size/80, 60, 300), perf18Prose)))
 	}
-	b.WriteString(`],`)
+	_, _ = b.WriteString(`],`)
 
-	b.WriteString(`"messages":[`)
+	_, _ = b.WriteString(`"messages":[`)
 	body := b.String()
 	var m strings.Builder
 	n := 0
 	for len(body)+m.Len() < size-200 {
 		if n > 0 {
-			m.WriteByte(',')
+			_ = m.WriteByte(',')
 		}
 		remaining := size - 200 - len(body) - m.Len()
 		chunk := 3000 + rng.Intn(5000)
@@ -96,23 +96,23 @@ func perf18Text(rng *rand.Rand, n int, shape perf18Shape) string {
 	lineLen := 0
 	for sb.Len() < n {
 		w := words[rng.Intn(len(words))]
-		sb.WriteString(w)
+		_, _ = sb.WriteString(w)
 		lineLen += len(w) + 1
 		switch {
 		case shape == perf18Code && lineLen > 40+rng.Intn(40):
-			sb.WriteByte('\n')
+			_ = sb.WriteByte('\n')
 			if rng.Intn(3) == 0 {
-				sb.WriteByte('\t')
+				_ = sb.WriteByte('\t')
 			}
 			lineLen = 0
 		case shape == perf18Code && rng.Intn(23) == 0:
-			sb.WriteString(` "` + w + `" `)
+			_, _ = sb.WriteString(` "` + w + `" `)
 		case shape == perf18Code && rng.Intn(97) == 0:
-			sb.WriteString(` C:\dir\file `)
+			_, _ = sb.WriteString(` C:\dir\file `)
 		case rng.Intn(61) == 0:
-			sb.WriteString(" caf\u00e9 \u2014 ")
+			_, _ = sb.WriteString(" caf\u00e9 \u2014 ")
 		default:
-			sb.WriteByte(' ')
+			_ = sb.WriteByte(' ')
 		}
 	}
 	return sb.String()
@@ -146,28 +146,28 @@ func perf18Base64(rng *rand.Rand, n int) string {
 func perf18JSONString(s string) string {
 	var sb strings.Builder
 	sb.Grow(len(s) + 16)
-	sb.WriteByte('"')
+	_ = sb.WriteByte('"')
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; c {
 		case '"':
-			sb.WriteString(`\"`)
+			_, _ = sb.WriteString(`\"`)
 		case '\\':
-			sb.WriteString(`\\`)
+			_, _ = sb.WriteString(`\\`)
 		case '\n':
-			sb.WriteString(`\n`)
+			_, _ = sb.WriteString(`\n`)
 		case '\t':
-			sb.WriteString(`\t`)
+			_, _ = sb.WriteString(`\t`)
 		case '\r':
-			sb.WriteString(`\r`)
+			_, _ = sb.WriteString(`\r`)
 		default:
 			if c < 0x20 {
 				fmt.Fprintf(&sb, `\u%04x`, c)
 			} else {
-				sb.WriteByte(c)
+				_ = sb.WriteByte(c)
 			}
 		}
 	}
-	sb.WriteByte('"')
+	_ = sb.WriteByte('"')
 	return sb.String()
 }
 

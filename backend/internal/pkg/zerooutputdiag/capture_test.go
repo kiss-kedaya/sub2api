@@ -19,7 +19,7 @@ func TestCaptureHeadTailBoundingAndUTF8Sanitization(t *testing.T) {
 	cap := NewCapture()
 	req, err := http.NewRequestWithContext(WithCapture(context.Background(), cap), http.MethodPost, "https://upstream.example/v1/responses", nil)
 	require.NoError(t, err)
-	req, attempt := StartAttempt(req)
+	_, attempt := StartAttempt(req)
 
 	// Build a 24KB body containing NUL bytes, invalid UTF-8, and sensitive tokens.
 	skToken := "sk-" + strings.Repeat("a", 24)

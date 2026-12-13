@@ -79,7 +79,7 @@ func TestSubsiteRepoClawback_PreMigrationBalanceProtection(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectQuery(`SELECT email, COALESCE\(username, ''\), role, status, balance_disabled, subsite_id, balance::text, COALESCE\(subsite_pre_migration_balance, 0\)::text`).
 			WithArgs(int64(101)).
@@ -117,7 +117,7 @@ func TestSubsiteRepoClawback_PreMigrationBalanceProtection(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
@@ -159,7 +159,7 @@ func TestSubsiteRepoClawback_PreMigrationBalanceProtection(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		// bal=260, pre_migration=200, ownerNetFunded=20 -> maxRefundable=20, maxForfeitable=40, deduct=60, afterBal=200!
 		mock.ExpectBegin()

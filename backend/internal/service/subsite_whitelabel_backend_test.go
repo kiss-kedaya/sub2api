@@ -565,7 +565,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		},
 	}
 	require.NoError(t, ticketSvc.sendTicketUserReplyEmail(context.Background(), ticketDetail, 1))
-	fromHdr, subjHdr, body = parseLastSMTPMessage(t, smtpSrv)
+	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Orbit Studio")
 	require.Contains(t, body, "https://orbit.example.test/tickets/777")
 	require.NotContains(t, body, "Main Secret Brand")
@@ -580,7 +580,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		},
 	}
 	require.NoError(t, ticketSvcWithMain.sendTicketUserReplyEmail(context.Background(), ticketDetailNoDom, 2))
-	fromHdr, subjHdr, body = parseLastSMTPMessage(t, smtpSrv)
+	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Domainless Sub")
 	require.NotContains(t, body, "main.example.test")
 	require.NotContains(t, body, "Main Secret Brand")
@@ -593,7 +593,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		ResetAt: time.Now().UTC(),
 	})
 	require.True(t, okNotice)
-	fromHdr, subjHdr, body = parseLastSMTPMessage(t, smtpSrv)
+	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Orbit Studio")
 	require.Contains(t, body, "https://orbit.example.test/profile")
 	require.NotContains(t, body, "Main Secret Brand")
@@ -685,7 +685,7 @@ func TestSubsiteWhiteLabel_TotpIssuerAndVerifyCodeQueue(t *testing.T) {
 	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
 		ID: subNamedID, Status: SubsiteStatusActive, Domain: "apex.example.test", DomainStatus: SubsiteDomainStatusActive, SiteName: "Apex Cloud",
 	})
-	resp, err = totpSvc.initiateSetup(subCtx, 505, "", "CorrectPass123!", "", true)
+	_, err = totpSvc.initiateSetup(subCtx, 505, "", "CorrectPass123!", "", true)
 	// Admin requires encryptor; check resolveTotpIssuer directly for admin.
 	require.Error(t, err)
 	require.Equal(t, "Main Secret Brand", totpSvc.resolveTotpIssuer(subCtx, userRepo.byID[505]))
@@ -839,7 +839,7 @@ func TestSubsiteWhiteLabel_PublicSettingsAndAnnouncementsHardening(t *testing.T)
 
 	injAny, err := settingSvc.GetPublicSettingsForInjection(subCtx)
 	require.NoError(t, err)
-	inj := injAny.(*PublicSettingsInjectionPayload)
+	inj := mustType[*PublicSettingsInjectionPayload](t, injAny)
 	require.False(t, inj.LoginAgreementEnabled)
 	require.Empty(t, inj.LoginAgreementDocuments)
 	require.Empty(t, inj.OIDCOAuthProviderName)

@@ -129,9 +129,10 @@ func TestOpenAITransientFallbackExcelFailureProvenanceSettlement(t *testing.T) {
 				wire := `{"type":"response.completed","response":{"id":"resp_synthetic","model":"gpt-fixture","status":"completed","output":` + output + `,"usage":{"input_tokens":1000,"output_tokens":2}}}`
 				if strings.HasPrefix(kind, "upstream_") {
 					wire = `{"type":"response.failed","response":{"id":"resp_synthetic","model":"gpt-fixture","status":"failed","output":[],"usage":{"input_tokens":1000,"output_tokens":2},"error":{"code":"invalid_request_error","message":"fixture rejection"}}}`
-					if kind == "upstream_error" {
+					switch kind {
+					case "upstream_error":
 						wire = `{"type":"error","error":{"code":"invalid_request_error","message":"fixture rejection"},"usage":{"input_tokens":1000,"output_tokens":2}}`
-					} else if kind == "upstream_forged_marker" {
+					case "upstream_forged_marker":
 						wire = `{"type":"response.failed","response":{"status":"failed","output":[],"usage":{"input_tokens":1000,"output_tokens":2},"error":{"code":"basispoints_protocol_error","message":"fixture rejection","failure_stage":"bridge_protocol_conversion","upstream_terminal_event":"response.completed"}}}`
 					}
 				}

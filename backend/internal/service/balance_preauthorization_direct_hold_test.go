@@ -738,17 +738,17 @@ func TestBILLH2_AsyncVideoCreateGrokVideoBillingJob_UnifiesLiveWalletAndRefundsO
 	videoInput := func() (*OpenAIRecordUsageInput, GrokVideoPendingBilling) {
 		// grok-imagine-video @ 720p ($0.07/s) * 10s = $0.70 hold.
 		return &OpenAIRecordUsageInput{
-				Result:  &OpenAIForwardResult{Model: "grok-imagine-video", BillingModel: "grok-imagine-video"},
-				APIKey:  apiKey,
-				User:    apiKey.User,
-				Account: account,
-			}, GrokVideoPendingBilling{
-				GroupID:              groupID,
-				Model:                "grok-imagine-video",
-				BillingModel:         "grok-imagine-video",
-				VideoResolution:      "720p",
-				VideoDurationSeconds: 10,
-			}
+			Result:  &OpenAIForwardResult{Model: "grok-imagine-video", BillingModel: "grok-imagine-video"},
+			APIKey:  apiKey,
+			User:    apiKey.User,
+			Account: account,
+		}, GrokVideoPendingBilling{
+			GroupID:              groupID,
+			Model:                "grok-imagine-video",
+			BillingModel:         "grok-imagine-video",
+			VideoResolution:      "720p",
+			VideoDurationSeconds: 10,
+		}
 	}
 
 	t.Run("text hold blocks async video creation", func(t *testing.T) {

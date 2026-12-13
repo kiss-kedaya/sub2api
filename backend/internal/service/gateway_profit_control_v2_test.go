@@ -177,7 +177,7 @@ func TestGatewayProfitControlCachesDisabledGroupResolution(t *testing.T) {
 	groupID := group.ID
 	ctx, _ := WithGatewayTokenRequestPricing(context.Background())
 	ctx = svc.withGatewayProfitControlGate(ctx, &groupID)
-	ctx = svc.withGatewayProfitControlGate(ctx, &groupID)
+	_ = svc.withGatewayProfitControlGate(ctx, &groupID)
 	require.Equal(t, 1, repo.calls, "disabled group policy should be resolved once per request")
 }
 

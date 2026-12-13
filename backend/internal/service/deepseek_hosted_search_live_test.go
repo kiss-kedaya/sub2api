@@ -221,7 +221,7 @@ func TestDeepSeekHostedSearchLive(t *testing.T) {
 		}
 		modes = []bool{stream}
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := mustType[*http.Transport](t, http.DefaultTransport).Clone()
 	transport.Proxy = nil
 	t.Cleanup(transport.CloseIdleConnections)
 	client := &http.Client{Transport: transport, Timeout: 120 * time.Second}

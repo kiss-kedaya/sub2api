@@ -12,11 +12,11 @@ import (
 
 func buildLargeGrokBody(targetSize int) []byte {
 	var sb strings.Builder
-	sb.WriteString(`{"model":"grok-4","input":[`)
+	_, _ = sb.WriteString(`{"model":"grok-4","input":[`)
 	for sb.Len() < targetSize {
-		sb.WriteString(`{"role":"user","content":"` + strings.Repeat("x", 400) + `"},`)
+		_, _ = sb.WriteString(`{"role":"user","content":"` + strings.Repeat("x", 400) + `"},`)
 	}
-	sb.WriteString(`{"role":"user","content":"done"}]}`)
+	_, _ = sb.WriteString(`{"role":"user","content":"done"}]}`)
 	return []byte(sb.String())
 }
 

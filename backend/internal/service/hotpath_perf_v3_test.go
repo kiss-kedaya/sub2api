@@ -359,14 +359,14 @@ func TestHotpathV3_GetByKeySingleflightCoalescesL2Redis(t *testing.T) {
 func TestHotpathV3_AnthropicPassthroughFastPathAndRingRace(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	var sse strings.Builder
-	sse.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":42}}}\n\n")
-	sse.WriteString("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+	_, _ = sse.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":42}}}\n\n")
+	_, _ = sse.WriteString("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
 	for i := 0; i < 64; i++ {
 		fmt.Fprintf(&sse, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"chunk_%d_cc_sess_run \"}}\n\n", i)
 	}
-	sse.WriteString("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-	sse.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":128}}\n\n")
-	sse.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	_, _ = sse.WriteString("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+	_, _ = sse.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":128}}\n\n")
+	_, _ = sse.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 
 	svc := &GatewayService{
 		cfg: &config.Config{
@@ -639,14 +639,14 @@ func BenchmarkHotpathV3_AccountLoadBatchCacheKey(b *testing.B) {
 
 func BenchmarkHotpathV3_NormalizeStrictChatDeveloperRoles(b *testing.B) {
 	var sb strings.Builder
-	sb.WriteString(`{"model":"deepseek-chat","messages":[{"role":"developer","content":"system rules"}`)
+	_, _ = sb.WriteString(`{"model":"deepseek-chat","messages":[{"role":"developer","content":"system rules"}`)
 	for i := 0; i < 60; i++ {
 		fmt.Fprintf(&sb, `,{"role":"user","content":%q},{"role":"assistant","content":%q}`,
 			strings.Repeat("user turn prompt text ", 30),
 			strings.Repeat("assistant response text ", 30),
 		)
 	}
-	sb.WriteString(`],"stream":true}`)
+	_, _ = sb.WriteString(`],"stream":true}`)
 	body := []byte(sb.String())
 	acct := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
 	b.ReportAllocs()
@@ -662,14 +662,14 @@ func BenchmarkHotpathV3_NormalizeStrictChatDeveloperRoles(b *testing.B) {
 
 func BenchmarkHotpathV3_StripAnthropicMessageOutputConfig(b *testing.B) {
 	var sb strings.Builder
-	sb.WriteString(`{"model":"claude-opus-5","output_config":{"effort":"high"},"messages":[{"role":"system","content":"","output_config":{"effort":"low"}}`)
+	_, _ = sb.WriteString(`{"model":"claude-opus-5","output_config":{"effort":"high"},"messages":[{"role":"system","content":"","output_config":{"effort":"low"}}`)
 	for i := 0; i < 60; i++ {
 		fmt.Fprintf(&sb, `,{"role":"user","content":%q},{"role":"assistant","content":%q}`,
 			strings.Repeat("user turn prompt text ", 30),
 			strings.Repeat("assistant response text ", 30),
 		)
 	}
-	sb.WriteString(`]}`)
+	_, _ = sb.WriteString(`]}`)
 	body := []byte(sb.String())
 	b.ReportAllocs()
 	b.SetBytes(int64(len(body)))
@@ -685,14 +685,14 @@ func BenchmarkHotpathV3_StripAnthropicMessageOutputConfig(b *testing.B) {
 func BenchmarkHotpathV3_AnthropicPassthroughSSEStream(b *testing.B) {
 	gin.SetMode(gin.TestMode)
 	var sb strings.Builder
-	sb.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_bench\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":500}}}\n\n")
-	sb.WriteString("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+	_, _ = sb.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_bench\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":500}}}\n\n")
+	_, _ = sb.WriteString("event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
 	for i := 0; i < 400; i++ {
 		fmt.Fprintf(&sb, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Token %d streaming content for passthrough benchmark.\"}}\n\n", i)
 	}
-	sb.WriteString("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-	sb.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":400}}\n\n")
-	sb.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	_, _ = sb.WriteString("event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+	_, _ = sb.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":400}}\n\n")
+	_, _ = sb.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	streamPayload := []byte(sb.String())
 
 	svc := &GatewayService{
@@ -728,8 +728,8 @@ func BenchmarkHotpathV3_StreamRawChatCompletionsAsync(b *testing.B) {
 	for i := 0; i < 500; i++ {
 		fmt.Fprintf(&sb, "data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"chunk %d payload text \"},\"finish_reason\":null}]}\n\n", i)
 	}
-	sb.WriteString("data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":500,\"total_tokens\":600}}\n\n")
-	sb.WriteString("data: [DONE]\n\n")
+	_, _ = sb.WriteString("data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":500,\"total_tokens\":600}}\n\n")
+	_, _ = sb.WriteString("data: [DONE]\n\n")
 	streamPayload := []byte(sb.String())
 
 	svc := &OpenAIGatewayService{

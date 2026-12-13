@@ -94,17 +94,17 @@ func perf18DenseContent(rng *rand.Rand) string {
 	for n := rng.Intn(40); n > 0; n-- {
 		switch rng.Intn(9) {
 		case 0, 1:
-			sb.WriteString(strings.Repeat("a", rng.Intn(70)))
+			_, _ = sb.WriteString(strings.Repeat("a", rng.Intn(70)))
 		case 2, 3:
-			sb.WriteString(`\"`)
+			_, _ = sb.WriteString(`\"`)
 		case 4:
-			sb.WriteString(`\\`)
+			_, _ = sb.WriteString(`\\`)
 		case 5:
-			sb.WriteString(`\n`)
+			_, _ = sb.WriteString(`\n`)
 		case 6, 7:
-			sb.WriteString(strings.Repeat(`\`, rng.Intn(stringEndMaxRun+4)) + `"`)
+			_, _ = sb.WriteString(strings.Repeat(`\`, rng.Intn(stringEndMaxRun+4)) + `"`)
 		default:
-			sb.WriteString(`"`)
+			_, _ = sb.WriteString(`"`)
 		}
 	}
 	return sb.String()

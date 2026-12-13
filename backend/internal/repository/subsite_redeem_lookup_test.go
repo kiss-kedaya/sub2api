@@ -37,7 +37,7 @@ func TestSubsiteRepo_LookupSubsiteRedeemCodeByPlaintext_HashAndLegacyFallback(t 
 	// 1. Hash hit on indexed code_hash column (scoped to subsite_id = 11).
 	plainUsed := "SUB-USED-HASH-1234"
 	hashUsed := service.HashRedeemCode(plainUsed)
-	mock.ExpectQuery(regexp.QuoteMeta(`WHERE rc.subsite_id = $1`) + `.*` + regexp.QuoteMeta(`AND rc.code_hash = $2 LIMIT 1`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`WHERE rc.subsite_id = $1`)+`.*`+regexp.QuoteMeta(`AND rc.code_hash = $2 LIMIT 1`)).
 		WithArgs(int64(11), hashUsed).
 		WillReturnRows(sqlmock.NewRows(cols).AddRow(
 			int64(501), "SUB-USED", service.RedeemTypeBalance, 25.5, service.StatusUsed,

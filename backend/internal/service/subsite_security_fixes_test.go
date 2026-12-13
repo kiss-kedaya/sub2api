@@ -581,9 +581,10 @@ func TestSubsiteSecurity_H4_M4_GroupWatchSuppressesWholesaleAndOverlaysSubsiteNa
 
 	var user10Notifs, user20Notifs []UserGroupWatchNotification
 	for _, n := range gwRepo.notifications {
-		if n.UserID == 10 {
+		switch n.UserID {
+		case 10:
 			user10Notifs = append(user10Notifs, n)
-		} else if n.UserID == 20 {
+		case 20:
 			user20Notifs = append(user20Notifs, n)
 		}
 	}

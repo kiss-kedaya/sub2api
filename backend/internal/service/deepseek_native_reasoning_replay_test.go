@@ -417,8 +417,8 @@ func TestDeepSeekNativeReasoningReplayKeepsEveryTurnByteForByte(t *testing.T) {
 	require.NoError(t, json.Unmarshal(replay, &before))
 	require.NoError(t, json.Unmarshal(out, &after))
 	strip := func(doc map[string]any) {
-		for _, item := range doc["input"].([]any) {
-			entry := item.(map[string]any)
+		for _, item := range mustType[[]any](t, doc["input"]) {
+			entry := mustType[map[string]any](t, item)
 			if entry["type"] == "reasoning" {
 				delete(entry, "content")
 			}
@@ -428,7 +428,7 @@ func TestDeepSeekNativeReasoningReplayKeepsEveryTurnByteForByte(t *testing.T) {
 	strip(after)
 	require.Equal(t, before, after, "only the missing reasoning content may change; every other byte must survive")
 
-	require.Len(t, after["input"].([]any), 7)
+	require.Len(t, mustType[[]any](t, after["input"]), 7)
 	require.Equal(t, "第一问：😀 用户输入必须原样", gjson.GetBytes(out, "input.0.content.0.text").String())
 	require.Equal(t, "工具结果：原样保留 ✅", gjson.GetBytes(out, "input.3.output").String())
 	require.Equal(t, "模型输出：保留\n换行与 emoji 🧠", gjson.GetBytes(out, "input.4.content.0.text").String())

@@ -88,9 +88,7 @@ func (r *autoSyncTestRepo) ListDistributableGroups(_ context.Context) ([]Subsite
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]SubsiteDistributableGroup, 0, len(r.distGroups))
-	for _, g := range r.distGroups {
-		out = append(out, g)
-	}
+	out = append(out, r.distGroups...)
 	return out, nil
 }
 
@@ -98,9 +96,7 @@ func (r *autoSyncTestRepo) ListAllGroupsForSubsiteAdmin(_ context.Context) ([]Su
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]SubsiteDistributableGroup, 0, len(r.allAdminGroups))
-	for _, g := range r.allAdminGroups {
-		out = append(out, g)
-	}
+	out = append(out, r.allAdminGroups...)
 	return out, nil
 }
 

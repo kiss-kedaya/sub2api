@@ -313,7 +313,7 @@ func TestSubsiteWaveA_TestSMTPConfigSanitizesRawDialErrors(t *testing.T) {
 	// Bind an ephemeral loopback port and close it immediately so dial fails with raw TCP error.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	closedPort := ln.Addr().(*net.TCPAddr).Port
+	closedPort := mustType[*net.TCPAddr](t, ln.Addr()).Port
 	require.NoError(t, ln.Close())
 
 	subID := int64(52)

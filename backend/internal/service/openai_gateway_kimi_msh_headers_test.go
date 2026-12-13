@@ -24,13 +24,14 @@ func newKimiTestAccount(protocol string) *Account {
 		"base_url":     "https://api.moonshot.cn/v1",
 		"api_protocol": protocol,
 	}
-	if protocol == APIProtocolAdaptive {
+	switch protocol {
+	case APIProtocolAdaptive:
 		creds["api_base_urls"] = map[string]any{
 			APIProtocolAnthropic:       "https://api.moonshot.cn/anthropic",
 			APIProtocolResponses:       "https://api.moonshot.cn/v1",
 			APIProtocolChatCompletions: "https://api.moonshot.cn/v1",
 		}
-	} else if protocol == APIProtocolAnthropic {
+	case APIProtocolAnthropic:
 		creds["base_url"] = "https://api.moonshot.cn/anthropic"
 	}
 	return &Account{

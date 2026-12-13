@@ -273,7 +273,7 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 		ctx := context.Background()
 
 		mock.ExpectBegin()
@@ -346,7 +346,7 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 		ctx := context.Background()
 
 		// User has balance=100, unsettled=0, ownerNetFunded=20, owner debt=5.
@@ -417,7 +417,7 @@ func TestSubsiteRepoClawback_BalanceAtomic_TwoTierSovereignty(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 		ctx := context.Background()
 
 		mock.ExpectBegin()
@@ -538,7 +538,7 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 		ctx := context.Background()
 
 		mock.ExpectBegin()
@@ -631,7 +631,7 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 		ctx := context.Background()
 
 		mock.ExpectBegin()
@@ -682,7 +682,7 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 		ctx := context.Background()
 
 		mock.ExpectBegin()
@@ -745,7 +745,7 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 		ctx := context.Background()
 
 		mock.ExpectExec(`UPDATE users SET balance_disabled = \$1, updated_at = NOW\(\)\s+WHERE id = \$2 AND subsite_id = \$3 AND deleted_at IS NULL AND role <> 'admin'`).

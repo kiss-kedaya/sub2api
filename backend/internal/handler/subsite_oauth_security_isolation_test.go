@@ -1612,7 +1612,9 @@ func startHandlerFakeSMTPServer(t *testing.T) (port int, conns *atomic.Int32) {
 			}(conn)
 		}
 	}()
-	return ln.Addr().(*net.TCPAddr).Port, &counter
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	return tcpAddr.Port, &counter
 }
 
 func TestSubsiteOAuth_SendPendingOAuthVerifyCodeUsesSubsiteSMTP(t *testing.T) {
@@ -1748,12 +1750,6 @@ type failingSubsiteTicketStore struct {
 
 func (f *failingSubsiteTicketStore) StoreSubsiteOAuthTicket(_ context.Context, _ string, _ *service.SubsiteOAuthTicket, _ time.Duration) error {
 	return f.err
-}
-
-type handlerStubTurnstileVerifier struct{}
-
-func (v *handlerStubTurnstileVerifier) VerifyToken(_ context.Context, _, token, _ string) (*service.TurnstileVerifyResponse, error) {
-	return &service.TurnstileVerifyResponse{Success: strings.TrimSpace(token) == "ok"}, nil
 }
 
 func TestSubsiteOAuth_TicketFailureWithholdsTokensAndRevokesRefreshToken(t *testing.T) {

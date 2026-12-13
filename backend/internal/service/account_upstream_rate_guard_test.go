@@ -241,13 +241,13 @@ func TestEvaluateUpstreamRateGuardModesAndSources(t *testing.T) {
 }
 
 type stubRateGuardRepo struct {
-	pausedCalls  []map[string]any
-	pauseStamps  []time.Time
-	pauseResult  func(expectedUpdatedAt time.Time) bool
-	clearCalls   []bool
-	clearStamps  []time.Time
-	clearGroups  []map[int64]time.Time
-	clearResult  func(expectedUpdatedAt time.Time, groupStamps map[int64]time.Time) bool
+	pausedCalls []map[string]any
+	pauseStamps []time.Time
+	pauseResult func(expectedUpdatedAt time.Time) bool
+	clearCalls  []bool
+	clearStamps []time.Time
+	clearGroups []map[int64]time.Time
+	clearResult func(expectedUpdatedAt time.Time, groupStamps map[int64]time.Time) bool
 }
 
 func (s *stubRateGuardRepo) ApplyUpstreamRateGuardPause(_ context.Context, _ int64, pause map[string]any, expectedUpdatedAt time.Time) (bool, error) {

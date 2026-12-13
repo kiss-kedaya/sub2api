@@ -292,12 +292,10 @@ func TestSchedulerCacheChunkedMGetUsesOnePipeline(t *testing.T) {
 	bucket := service.SchedulerBucket{GroupID: 133, Platform: service.PlatformAnthropic, Mode: service.SchedulerModeSingle}
 	accounts := make([]service.Account, 0, 5)
 	metaKeys := make([]string, 0, 5)
-	lastUsedKeys := make([]string, 0, 5)
 	for id := int64(161); id <= 165; id++ {
 		accounts = append(accounts, writeTestAccount(id, strconv.FormatInt(id, 10)))
 		idText := strconv.FormatInt(id, 10)
 		metaKeys = append(metaKeys, schedulerAccountMetaKey(idText))
-		lastUsedKeys = append(lastUsedKeys, schedulerLastUsedKey(idText))
 	}
 	token, err := cache.CaptureBucketWriteToken(ctx, bucket)
 	require.NoError(t, err)

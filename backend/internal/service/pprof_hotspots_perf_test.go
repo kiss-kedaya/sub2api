@@ -157,12 +157,12 @@ func TestCloneSnapshotAccountIsolationAndProfitControlZeroClone(t *testing.T) {
 	cloned := cloneSnapshotAccount(orig)
 	cloned.Credentials["plan_type"] = "pro"
 	cloned.Extra["privacy_mode"] = "on"
-	clonedLimits := cloned.Extra["model_rate_limits"].(map[string]any)
+	clonedLimits := mustType[map[string]any](t, cloned.Extra["model_rate_limits"])
 	clonedLimits["new_model"] = "limited"
 
 	require.NotContains(t, orig.Credentials, "plan_type")
 	require.Equal(t, "off", orig.Extra["privacy_mode"])
-	require.NotContains(t, orig.Extra["model_rate_limits"].(map[string]any), "new_model")
+	require.NotContains(t, mustType[map[string]any](t, orig.Extra["model_rate_limits"]), "new_model")
 
 	req, _ := http.NewRequest(http.MethodPost, "https://example.invalid/v1/messages", nil)
 	snap := claudeMimicDebugSnapshot{req: req, body: []byte(`{}`), account: orig, tokenType: "oauth", mimicClaudeCode: true}

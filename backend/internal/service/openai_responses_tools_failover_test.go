@@ -56,7 +56,7 @@ func TestResponsesSolToolsCapabilityFailover(t *testing.T) {
 				require.False(t, c.Writer.Written(), "another account must still be able to answer")
 				require.Empty(t, rec.Body.String())
 				require.Empty(t, upstream.requests, "the incompatible account must never be called")
-				require.Equal(t, "gpt-6.1-sol", account.Credentials["model_mapping"].(map[string]any)["public-alias"])
+				require.Equal(t, "gpt-6.1-sol", mustType[map[string]any](t, account.Credentials["model_mapping"])["public-alias"])
 			})
 		}
 	}

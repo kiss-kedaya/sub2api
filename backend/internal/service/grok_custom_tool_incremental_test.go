@@ -162,7 +162,7 @@ func TestGrokCustomToolIncrementalStreamFlushesBeforeTerminal(t *testing.T) {
 		switch event.event {
 		case "response.custom_tool_call_input.delta":
 			require.Zero(t, inputDone, "input deltas must precede input.done")
-			input.WriteString(gjson.GetBytes(event.data, "delta").String())
+			_, _ = input.WriteString(gjson.GetBytes(event.data, "delta").String())
 			deltas++
 		case "response.custom_tool_call_input.done":
 			inputDone++

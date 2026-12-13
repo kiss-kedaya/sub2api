@@ -169,7 +169,7 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 
 	injAny, err := settingSvc.GetPublicSettingsForInjection(subCtx)
 	require.NoError(t, err)
-	inj := injAny.(*PublicSettingsInjectionPayload)
+	inj := mustType[*PublicSettingsInjectionPayload](t, injAny)
 	require.ElementsMatch(t, []string{"github", "oidc", "wechat"}, inj.OAuthProviders)
 	require.Nil(t, inj.OAuthCustomProviders)
 	require.Equal(t, "SubTen Okta", inj.OIDCOAuthProviderName)
@@ -210,7 +210,7 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 
 	injAny, err = settingSvc.GetPublicSettingsForInjection(subCtx)
 	require.NoError(t, err)
-	inj = injAny.(*PublicSettingsInjectionPayload)
+	inj = mustType[*PublicSettingsInjectionPayload](t, injAny)
 	require.False(t, inj.GitHubOAuthEnabled)
 	require.Empty(t, inj.OAuthBrokerOrigin)
 	require.Nil(t, inj.OAuthProviders)

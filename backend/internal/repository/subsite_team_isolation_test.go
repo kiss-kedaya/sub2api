@@ -177,7 +177,7 @@ func TestSubsiteRepo_ClearUserSubsiteID_BlocksOwnedSubsiteTeamAndDetachesMember(
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		mock.MatchExpectationsInOrder(true)
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
 		mock.ExpectQuery(`(?s)SELECT t\.id\s+FROM teams t.*ORDER BY t\.id ASC\s+FOR UPDATE`).
@@ -204,7 +204,7 @@ func TestSubsiteRepo_ClearUserSubsiteID_BlocksOwnedSubsiteTeamAndDetachesMember(
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		mock.MatchExpectationsInOrder(true)
-		repo := NewSubsiteRepository(db).(*subsiteRepository)
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
 
 		mock.ExpectBegin()
 		mock.ExpectQuery(`(?s)SELECT t\.id\s+FROM teams t.*ORDER BY t\.id ASC\s+FOR UPDATE`).

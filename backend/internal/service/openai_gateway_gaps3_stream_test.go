@@ -79,19 +79,20 @@ func TestOpenAIGaps3ResponsesSuccessfulTerminalClearsError(t *testing.T) {
 				account := &Account{ID: 42, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 				var result *OpenAIForwardResult
 				var err error
-				if route == "responses" {
+				switch route {
+				case "responses":
 					var v *openaiStreamingResult
 					v, err = svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5.1", "gpt-5.1")
 					require.NotNil(t, v)
 					result = &OpenAIForwardResult{Usage: *v.usage, NonBillableUpstreamError: v.nonBillableUpstreamError}
-				} else if route == "passthrough" {
+				case "passthrough":
 					var v *openaiStreamingResultPassthrough
 					v, err = svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-5.1", "gpt-5.1")
 					require.NotNil(t, v)
 					result = &OpenAIForwardResult{Usage: *v.usage, NonBillableUpstreamError: v.nonBillableUpstreamError}
-				} else if route == "messages" {
+				case "messages":
 					result, err = svc.handleAnthropicStreamingResponse(resp, c, account, "gpt-5.1", "gpt-5.1", "gpt-5.1", time.Now())
-				} else {
+				default:
 					result, err = svc.handleChatStreamingResponse(resp, c, account, "gpt-5.1", "gpt-5.1", "gpt-5.1", time.Now(), 0)
 				}
 				require.NoError(t, err)

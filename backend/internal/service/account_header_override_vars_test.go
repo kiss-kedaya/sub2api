@@ -44,10 +44,10 @@ func TestApplyHeaderOverridesExpandsVariables(t *testing.T) {
 
 	acc.ApplyHeaderOverrides(ctx, h)
 
-	require.Equal(t, []string{"7"}, h["x-end-user"])
-	require.Equal(t, []string{"u=7;k=31;g=9;r=req-abc"}, h["x-trace"])
-	require.Equal(t, []string{"plain"}, h["x-static"])
-	require.Equal(t, []string{`{"team":"a"}`}, h["x-json-value"])
+	require.Equal(t, []string{"7"}, map[string][]string(h)["x-end-user"])
+	require.Equal(t, []string{"u=7;k=31;g=9;r=req-abc"}, map[string][]string(h)["x-trace"])
+	require.Equal(t, []string{"plain"}, map[string][]string(h)["x-static"])
+	require.Equal(t, []string{`{"team":"a"}`}, map[string][]string(h)["x-json-value"])
 	require.Empty(t, h.Values("X-End-User"), "client-supplied casing must be replaced, not kept alongside")
 
 	// 只记录变量生成的请求头，静态覆写值（可能是中转密钥）不进记录
@@ -71,7 +71,7 @@ func TestApplyHeaderOverridesNeverExpandsForOAuth(t *testing.T) {
 	acc.ApplyHeaderOverrides(ctx, h)
 
 	require.Empty(t, headerValuesFold(h, "x-end-user"))
-	require.Equal(t, []string{"plain"}, h["x-static"])
+	require.Equal(t, []string{"plain"}, map[string][]string(h)["x-static"])
 	require.Nil(t, headerOverrideReportedHeaders(ctx, acc.ID))
 	require.Empty(t, acc.headerOverrideReportedIdentity(h))
 
@@ -105,7 +105,7 @@ func TestApplyHeaderOverridesOmitsUnresolvedVariables(t *testing.T) {
 		ctx := WithHeaderOverrideRequestScope(context.Background(), 7, 31, nil)
 		h := http.Header{}
 		acc.ApplyHeaderOverrides(ctx, h)
-		require.Equal(t, []string{"7"}, h["x-end-user"])
+		require.Equal(t, []string{"7"}, map[string][]string(h)["x-end-user"])
 		require.Empty(t, headerValuesFold(h, "x-group"))
 		require.Empty(t, headerValuesFold(h, "x-request"))
 	})
@@ -114,8 +114,8 @@ func TestApplyHeaderOverridesOmitsUnresolvedVariables(t *testing.T) {
 		ctx := withHeaderOverrideConnectionScope(headerOverrideUserContext())
 		h := http.Header{}
 		acc.ApplyHeaderOverrides(ctx, h)
-		require.Equal(t, []string{"7"}, h["x-end-user"])
-		require.Equal(t, []string{"9"}, h["x-group"])
+		require.Equal(t, []string{"7"}, map[string][]string(h)["x-end-user"])
+		require.Equal(t, []string{"9"}, map[string][]string(h)["x-group"])
 		require.Empty(t, headerValuesFold(h, "x-request"))
 	})
 
@@ -160,7 +160,7 @@ func TestHeaderOverrideReportedHeadersRedactLiterals(t *testing.T) {
 	h := http.Header{}
 	acc.ApplyHeaderOverrides(ctx, h)
 
-	require.Equal(t, []string{"relay-token-secret-7"}, h["x-relay-auth"], "upstream still gets the full value")
+	require.Equal(t, []string{"relay-token-secret-7"}, map[string][]string(h)["x-relay-auth"], "upstream still gets the full value")
 	require.Equal(t, map[string]string{
 		"x-relay-auth": "…user_id=7",
 		"x-trace":      "…api_key_id=31…request_id=req-abc",
@@ -187,7 +187,7 @@ func TestHeaderOverrideRequestIDIsClientControlledAndSanitized(t *testing.T) {
 			ctx = WithHeaderOverrideRequestScope(ctx, 7, 31, nil)
 			h := http.Header{}
 			acc.ApplyHeaderOverrides(ctx, h)
-			require.Equal(t, []string{tc.want}, h["x-trace"])
+			require.Equal(t, []string{tc.want}, map[string][]string(h)["x-trace"])
 		})
 	}
 

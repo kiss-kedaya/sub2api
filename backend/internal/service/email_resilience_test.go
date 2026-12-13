@@ -125,13 +125,13 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 			return
 		}
 		upper := strings.ToUpper(strings.TrimSpace(line))
-		authResp, mailResp, rcptResp, dataResp, closeOnData, dataDelay, onRcpt, onData := s.responses()
+		authResp, mailResp, _, dataResp, closeOnData, dataDelay, onRcpt, onData := s.responses()
 		if mailResp == "" {
 			mailResp = "250 ok"
 		}
 		switch {
 		case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
-			if !(writeLine("250-test.smtp") && writeLine("250-AUTH PLAIN LOGIN") && writeLine("250 8BITMIME")) {
+			if !writeLine("250-test.smtp") || !writeLine("250-AUTH PLAIN LOGIN") || !writeLine("250 8BITMIME") {
 				return
 			}
 		case strings.HasPrefix(upper, "AUTH"):
@@ -146,7 +146,7 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 			if onRcpt != nil {
 				onRcpt()
 			}
-			_, _, rcptResp, _, _, _, _, _ = s.responses()
+			_, _, rcptResp, _, _, _, _, _ := s.responses()
 			if !writeLine(rcptResp) {
 				return
 			}

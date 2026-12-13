@@ -1084,7 +1084,7 @@ func TestGPT63RelayManifestTemplate(t *testing.T) {
 			require.Len(t, decoded.Models, 1)
 			entry := decoded.Models[0]
 			require.Equal(t, tc.slug, entry["slug"])
-			got := entry["model_messages"].(map[string]any)
+			got := mustType[map[string]any](t, entry["model_messages"])
 			require.Equal(t, true, got["custom"])
 			require.Equal(t, tc.want, got["instructions_template"], "清单模板不符")
 			require.Equal(t, CodexModelsManifestETag(response.Body), response.ETag)

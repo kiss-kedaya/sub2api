@@ -94,7 +94,7 @@ func TestCryptoRetryGuardRecognizesLegacyAndCurrentOrderMarkers(t *testing.T) {
 				ProviderSnapshot: test.providerData,
 			}
 			if test.name == "legacy chain deposit payload" {
-				order.PaymentTradeNo = legacyDepositPayload["tx"].(string)
+				order.PaymentTradeNo = mustType[string](t, legacyDepositPayload["tx"])
 			}
 			if test.providerKey == "" {
 				order.ProviderKey = nil

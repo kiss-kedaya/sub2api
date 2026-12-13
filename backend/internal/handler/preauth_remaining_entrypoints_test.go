@@ -75,17 +75,6 @@ func (l *preauthEntrypointsLedger) activeHoldCount() int {
 	return len(l.holds)
 }
 
-func (l *preauthEntrypointsLedger) settlementSnapshot(requestID string, apiKeyID int64) *service.BalancePreauthorizationRecord {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	rec, ok := l.settlements[preauthEntrypointsKey(requestID, apiKeyID)]
-	if !ok || rec == nil {
-		return nil
-	}
-	cp := *rec
-	return &cp
-}
-
 func (l *preauthEntrypointsLedger) finalizedSnapshot() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()

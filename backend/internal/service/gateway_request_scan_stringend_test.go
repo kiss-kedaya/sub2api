@@ -118,16 +118,16 @@ func TestScanJSONStringEndRandomMatchesLegacy(t *testing.T) {
 		escapeEvery := 1 + rng.Intn(60)
 		quoteEvery := 1 + rng.Intn(200)
 		var b bytes.Buffer
-		b.WriteByte('"')
+		_ = b.WriteByte('"')
 		for b.Len() < n {
 			switch {
 			case rng.Intn(escapeEvery) == 0:
-				b.WriteByte('\\')
-				b.WriteByte("\"\\/bfnrtu0é"[rng.Intn(10)])
+				_ = b.WriteByte('\\')
+				_ = b.WriteByte("\"\\/bfnrtu0é"[rng.Intn(10)])
 			case rng.Intn(quoteEvery) == 0:
-				b.WriteByte('"')
+				_ = b.WriteByte('"')
 			default:
-				b.WriteByte(byte('a' + rng.Intn(26)))
+				_ = b.WriteByte(byte('a' + rng.Intn(26)))
 			}
 		}
 		raw := b.Bytes()
@@ -175,27 +175,27 @@ func perf18RandJSON(rng *rand.Rand, depth int) string {
 	switch k := rng.Intn(10); {
 	case depth < 5 && k < 3:
 		var sb strings.Builder
-		sb.WriteString("{" + perf18RandWS(rng))
+		_, _ = sb.WriteString("{" + perf18RandWS(rng))
 		n := rng.Intn(5)
 		for i := 0; i < n; i++ {
 			if i > 0 {
-				sb.WriteString("," + perf18RandWS(rng))
+				_, _ = sb.WriteString("," + perf18RandWS(rng))
 			}
-			sb.WriteString(perf18RandKey(rng) + perf18RandWS(rng) + ":" + perf18RandWS(rng) + perf18RandJSON(rng, depth+1) + perf18RandWS(rng))
+			_, _ = sb.WriteString(perf18RandKey(rng) + perf18RandWS(rng) + ":" + perf18RandWS(rng) + perf18RandJSON(rng, depth+1) + perf18RandWS(rng))
 		}
-		sb.WriteString("}")
+		_, _ = sb.WriteString("}")
 		return sb.String()
 	case depth < 5 && k < 5:
 		var sb strings.Builder
-		sb.WriteString("[" + perf18RandWS(rng))
+		_, _ = sb.WriteString("[" + perf18RandWS(rng))
 		n := rng.Intn(5)
 		for i := 0; i < n; i++ {
 			if i > 0 {
-				sb.WriteString("," + perf18RandWS(rng))
+				_, _ = sb.WriteString("," + perf18RandWS(rng))
 			}
-			sb.WriteString(perf18RandJSON(rng, depth+1) + perf18RandWS(rng))
+			_, _ = sb.WriteString(perf18RandJSON(rng, depth+1) + perf18RandWS(rng))
 		}
-		sb.WriteString("]")
+		_, _ = sb.WriteString("]")
 		return sb.String()
 	case k < 8:
 		return perf18RandString(rng)
@@ -217,7 +217,7 @@ var perf18Escapes = []string{`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `A`
 
 func perf18RandString(rng *rand.Rand) string {
 	var sb strings.Builder
-	sb.WriteByte('"')
+	_ = sb.WriteByte('"')
 	n := rng.Intn(40)
 	if rng.Intn(25) == 0 {
 		n = 300 + rng.Intn(3000)
@@ -225,14 +225,14 @@ func perf18RandString(rng *rand.Rand) string {
 	for i := 0; i < n; i++ {
 		switch r := rng.Intn(10); {
 		case r < 2:
-			sb.WriteString(perf18Escapes[rng.Intn(len(perf18Escapes))])
+			_, _ = sb.WriteString(perf18Escapes[rng.Intn(len(perf18Escapes))])
 		case r == 2:
-			sb.WriteString([]string{"é", "—", "😀", "中文", "\xe2\x81\xa3", " "}[rng.Intn(6)])
+			_, _ = sb.WriteString([]string{"é", "—", "😀", "中文", "\xe2\x81\xa3", " "}[rng.Intn(6)])
 		default:
-			sb.WriteByte(byte('a' + rng.Intn(26)))
+			_ = sb.WriteByte(byte('a' + rng.Intn(26)))
 		}
 	}
-	sb.WriteByte('"')
+	_ = sb.WriteByte('"')
 	return sb.String()
 }
 
@@ -246,7 +246,7 @@ func perf18RandKey(rng *rand.Rand) string {
 // errors (model not a string, stream not a bool), duplicates and escaped keys all occur.
 func perf18RandTopLevel(rng *rand.Rand) string {
 	var sb strings.Builder
-	sb.WriteString("{" + perf18RandWS(rng))
+	_, _ = sb.WriteString("{" + perf18RandWS(rng))
 	n := rng.Intn(9)
 	// metadata / thinking / output_config are read through a nested path, messages / contents only
 	// count when they are arrays. With a duplicated key gjson takes the first member (messages /
@@ -265,7 +265,7 @@ func perf18RandTopLevel(rng *rand.Rand) string {
 			nested[key] = true
 		}
 		if i > 0 {
-			sb.WriteString("," + perf18RandWS(rng))
+			_, _ = sb.WriteString("," + perf18RandWS(rng))
 		}
 		var val string
 		switch key {
@@ -286,9 +286,9 @@ func perf18RandTopLevel(rng *rand.Rand) string {
 		default:
 			val = perf18RandJSON(rng, 1+rng.Intn(3))
 		}
-		sb.WriteString(key + perf18RandWS(rng) + ":" + perf18RandWS(rng) + val + perf18RandWS(rng))
+		_, _ = sb.WriteString(key + perf18RandWS(rng) + ":" + perf18RandWS(rng) + val + perf18RandWS(rng))
 	}
-	sb.WriteString("}")
+	_, _ = sb.WriteString("}")
 	return sb.String()
 }
 

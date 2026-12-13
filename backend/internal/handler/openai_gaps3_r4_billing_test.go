@@ -21,7 +21,7 @@ import (
 // Keep the real handler and settlement path; only provider I/O and storage are stubs.
 func r4RunHandler(t *testing.T, protocol, route, wire, marker string, stream, free, failed bool) {
 	t.Helper()
-	logger.Init(logger.InitOptions{Level: "error", Output: logger.OutputOptions{ToStdout: true}})
+	_ = logger.Init(logger.InitOptions{Level: "error", Output: logger.OutputOptions{ToStdout: true}})
 	gin.SetMode(gin.TestMode)
 	groupID := int64(4001)
 	account := service.Account{ID: 9910, Name: "synthetic-stream", Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey,

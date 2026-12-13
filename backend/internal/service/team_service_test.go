@@ -30,7 +30,6 @@ type memTeamRepo struct {
 	nextMemberID int64
 	nextInviteID int64
 	nextLedgerID int64
-	maxOwnedCap  int
 }
 
 func newMemTeamRepo() *memTeamRepo {

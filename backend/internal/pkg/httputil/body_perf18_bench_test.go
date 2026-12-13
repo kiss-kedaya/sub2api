@@ -19,11 +19,11 @@ func BenchmarkPerf18ReadLenientJSONRequestBody(b *testing.B) {
 		n    int
 	}{{"10KB", 10 << 10}, {"200KB", 200 << 10}, {"2MB", 2 << 20}} {
 		var sb strings.Builder
-		sb.WriteString(`{"model":"claude-sonnet-4-5","stream":true,"messages":[{"role":"user","content":"`)
+		_, _ = sb.WriteString(`{"model":"claude-sonnet-4-5","stream":true,"messages":[{"role":"user","content":"`)
 		for sb.Len() < size.n {
-			sb.WriteString(`func handler_name(ctx context.Context) error {\n\treturn fmt.Errorf(\"value: %d\", 42) // café\n}\n`)
+			_, _ = sb.WriteString(`func handler_name(ctx context.Context) error {\n\treturn fmt.Errorf(\"value: %d\", 42) // café\n}\n`)
 		}
-		sb.WriteString(`"}]}`)
+		_, _ = sb.WriteString(`"}]}`)
 		body := []byte(sb.String())
 		b.Run(size.name, func(b *testing.B) {
 			b.SetBytes(int64(len(body)))
