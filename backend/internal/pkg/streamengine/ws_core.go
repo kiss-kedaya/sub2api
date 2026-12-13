@@ -476,11 +476,15 @@ func ReadWSClientMessage(
 		return 0, nil, cause
 	}
 
+	timeoutStartCh := opts.TimeoutStart
 	for {
 		select {
 		case result := <-readDone:
 			return result.messageType, result.payload, result.err
-		case <-opts.TimeoutStart:
+		case _, ok := <-timeoutStartCh:
+			if !ok {
+				timeoutStartCh = nil
+			}
 			startTimeout()
 		case <-timeoutCh:
 			return closeAndJoin(opts.TimeoutStatus, opts.TimeoutReason, context.DeadlineExceeded)

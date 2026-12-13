@@ -256,7 +256,15 @@ func (p *LinePump) Stop() {
 		select {
 		case <-p.scanDone:
 			PutLineRing(p.ring)
-		case <-time.After(p.shutdownTimeout):
+			return
+		default:
+		}
+		timer := time.NewTimer(p.shutdownTimeout)
+		defer StopAndDrainTimer(timer)
+		select {
+		case <-p.scanDone:
+			PutLineRing(p.ring)
+		case <-timer.C:
 			if p.onShutdownTimeout != nil {
 				p.onShutdownTimeout()
 			}
@@ -400,12 +408,39 @@ func (w *IntervalWatchdog) Expired(sinceLastRead time.Duration) bool {
 	}
 	remaining := w.interval - sinceLastRead
 	if remaining > 0 {
-		if w.timer != nil {
+		if w.timer != nil && w.ch != nil {
+			StopAndDrainTimer(w.timer)
 			w.timer.Reset(remaining)
 		}
 		return false
 	}
 	return true
+}
+
+// Rearm resets a timer-backed watchdog after a tick that did not terminate the
+// stream. If remaining := interval - sinceLastRead is positive, it schedules
+// the timer for remaining; otherwise it rearms for the full configured interval.
+// For ticker-backed or stopped watchdogs, Rearm is a no-op.
+func (w *IntervalWatchdog) Rearm(sinceLastRead time.Duration) {
+	if w == nil || w.timer == nil || w.ch == nil || w.interval <= 0 {
+		return
+	}
+	d := w.interval - sinceLastRead
+	if d <= 0 {
+		d = w.interval
+	}
+	StopAndDrainTimer(w.timer)
+	w.timer.Reset(d)
+}
+
+// ResetInterval rearms a timer-backed watchdog to its full configured interval.
+// For ticker-backed or stopped watchdogs, ResetInterval is a no-op.
+func (w *IntervalWatchdog) ResetInterval() {
+	if w == nil || w.timer == nil || w.ch == nil || w.interval <= 0 {
+		return
+	}
+	StopAndDrainTimer(w.timer)
+	w.timer.Reset(w.interval)
 }
 
 // Stop halts the underlying ticker or timer.
@@ -576,6 +611,7 @@ func RunLoop(cfg LoopConfig) {
 				return
 			}
 			if ev.Err != nil {
+				cfg.Pump.Release(ev)
 				if cfg.OnError != nil {
 					cfg.OnError(ev.Err)
 				}
@@ -598,6 +634,7 @@ func RunLoop(cfg LoopConfig) {
 
 		case <-cfg.Interval.C():
 			if cfg.CheckQueueBeforeTimeout && !cfg.Pump.QueueDrained() {
+				cfg.Interval.Rearm(cfg.Pump.SinceLastRead())
 				continue
 			}
 			if !cfg.Interval.Expired(cfg.Pump.SinceLastRead()) {
@@ -606,6 +643,7 @@ func RunLoop(cfg LoopConfig) {
 			if cfg.OnTimeout != nil && cfg.OnTimeout() {
 				return
 			}
+			cfg.Interval.ResetInterval()
 
 		case <-cfg.Keepalive.C():
 			if cfg.OnKeepalive != nil {

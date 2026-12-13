@@ -756,10 +756,13 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		eventBufOutcome = rawCCLineOutcome{}
 		if hadBuffered {
 			lineBuf := append(fb.PrepareWriteBuf(line), '\n')
-			_, werr = fb.WriteOrBufferLineWithNewline(c.Writer, lineBuf, false)
+			var bufferedCommitted bool
+			_, bufferedCommitted, werr = fb.WriteOrBufferLineWithNewlineDetail(c.Writer, lineBuf, false)
 			fb.RetainWriteBuf(lineBuf)
 			if werr == nil {
 				commitDirectOutcome(mergeRawCCLineOutcome(pendingOutcome, outcome))
+			} else if bufferedCommitted {
+				commitDirectOutcome(pendingOutcome)
 			}
 		} else {
 			werr = writeSingleLine(line)

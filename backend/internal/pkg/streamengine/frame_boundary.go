@@ -230,35 +230,48 @@ func (f *FrameBoundary) BufferLine(line string) bool {
 //     yet, and eventBuf has room (including 1 byte for a closing '\n'), it
 //     stages lineWithNewline in eventBuf and returns (false, nil).
 //   - Otherwise, it writes any staged eventBuf + lineWithNewline to w (combined
-//     into a single Write when within MaxBufCap), marks inPartialEvent = true on
-//     success, and returns (true, err).
+//     into a single Write when within MaxBufCap), marks inPartialEvent = true as
+//     soon as any byte of the event commits to w, and returns (true, err).
 func (f *FrameBoundary) WriteOrBufferLineWithNewline(w io.Writer, lineWithNewline []byte, bufferIfPossible bool) (bool, error) {
+	wrote, _, err := f.WriteOrBufferLineWithNewlineDetail(w, lineWithNewline, bufferIfPossible)
+	return wrote, err
+}
+
+// WriteOrBufferLineWithNewlineDetail behaves like WriteOrBufferLineWithNewline
+// and additionally reports bufferedCommitted=true whenever previously buffered
+// eventBuf bytes were written to w without error (including when a subsequent
+// split write of lineWithNewline fails).
+func (f *FrameBoundary) WriteOrBufferLineWithNewlineDetail(w io.Writer, lineWithNewline []byte, bufferIfPossible bool) (wrote bool, bufferedCommitted bool, err error) {
 	maxCap := f.effectiveBufCap()
 	if !f.inPartialEvent && bufferIfPossible && len(f.eventBuf)+len(lineWithNewline)+1 <= maxCap {
 		f.eventBuf = append(f.eventBuf, lineWithNewline...)
-		return false, nil
+		return false, false, nil
 	}
 	if len(f.eventBuf) > 0 && len(f.eventBuf)+len(lineWithNewline) <= maxCap {
 		f.eventBuf = append(f.eventBuf, lineWithNewline...)
-		_, err := w.Write(f.eventBuf)
+		_, err = w.Write(f.eventBuf)
 		f.ResetEventBuf()
 		if err == nil {
 			f.inPartialEvent = true
+			return true, true, nil
 		}
-		return true, err
+		return true, false, err
 	}
-	var err error
 	if len(f.eventBuf) > 0 {
 		_, err = w.Write(f.eventBuf)
 		f.ResetEventBuf()
+		if err == nil {
+			f.inPartialEvent = true
+			bufferedCommitted = true
+		}
 	}
 	if err == nil {
 		_, err = w.Write(lineWithNewline)
+		if err == nil {
+			f.inPartialEvent = true
+		}
 	}
-	if err == nil {
-		f.inPartialEvent = true
-	}
-	return true, err
+	return true, bufferedCommitted, err
 }
 
 // FlushBufferedAndClose writes any staged eventBuf followed by a closing '\n'

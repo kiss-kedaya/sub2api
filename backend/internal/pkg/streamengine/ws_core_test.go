@@ -185,6 +185,43 @@ func TestReadWSClientMessageTimeoutAndCancel(t *testing.T) {
 		require.Equal(t, coderws.StatusNormalClosure, sock.closeStatus)
 	})
 
+	t.Run("closed TimeoutStart channel arms timeout once without spinning", func(t *testing.T) {
+		sock := newFakeWSClientSocket()
+		startCh := make(chan struct{})
+		active := atomic.Bool{}
+		var activeChecks atomic.Int32
+
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			active.Store(true)
+			close(startCh)
+		}()
+
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := ReadWSClientMessage(context.Background(), sock, WSClientReadOptions{
+				Timeout:       20 * time.Millisecond,
+				TimeoutStatus: coderws.StatusNormalClosure,
+				TimeoutReason: "idle after closed start",
+				TimeoutStart:  startCh,
+				TimeoutActive: func() bool {
+					activeChecks.Add(1)
+					return active.Load()
+				},
+			})
+			done <- err
+		}()
+
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		case <-time.After(2 * time.Second):
+			t.Fatal("ReadWSClientMessage spun instead of firing timeout on closed TimeoutStart")
+		}
+		require.Equal(t, coderws.StatusNormalClosure, sock.closeStatus)
+		require.LessOrEqual(t, activeChecks.Load(), int32(4), "closed TimeoutStart must not busy-spin")
+	})
+
 	t.Run("control cancel maps cause and joins reader", func(t *testing.T) {
 		sock := newFakeWSClientSocket()
 		leaseLost := errors.New("lease lost")

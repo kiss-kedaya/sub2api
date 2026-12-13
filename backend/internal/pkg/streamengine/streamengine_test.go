@@ -43,6 +43,33 @@ func (b *blockingReader) Close() error {
 	return nil
 }
 
+type errAfterReader struct {
+	prefix *strings.Reader
+	err    error
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if r.prefix != nil && r.prefix.Len() > 0 {
+		return r.prefix.Read(p)
+	}
+	return 0, r.err
+}
+
+type failOnWriteWriter struct {
+	buf      bytes.Buffer
+	writes   int
+	failCall int
+	failErr  error
+}
+
+func (w *failOnWriteWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes == w.failCall {
+		return 0, w.failErr
+	}
+	return w.buf.Write(p)
+}
+
 func TestResolveTimeoutsAndPersistentExemption(t *testing.T) {
 	require.Equal(t, 180*time.Second, ResolveDataIntervalTimeout(180, false))
 	require.Equal(t, time.Duration(0), ResolveDataIntervalTimeout(180, true), "persistent mode must exempt StreamDataIntervalTimeout")
@@ -277,6 +304,103 @@ func TestRunLoopWatchdogKeepaliveAndClientCancel(t *testing.T) {
 		})
 		require.True(t, canceled)
 	})
+
+	t.Run("one-shot interval timer rearms across queued skip and non-stopping timeout", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		defer func() { _ = pr.Close() }()
+
+		scanner := bufio.NewScanner(pr)
+		pump := StartLinePump(LinePumpConfig{Source: scanner, Closer: pr, QueueSize: 32})
+		defer pump.Stop()
+
+		const totalLines = 12
+		go func() {
+			for i := 0; i < totalLines; i++ {
+				if _, err := io.WriteString(pw, "data: chunk\n"); err != nil {
+					return
+				}
+			}
+			// Keep pw open so the stream stalls after queued lines drain.
+		}()
+
+		require.Eventually(t, func() bool {
+			return pump.QueueLen() >= totalLines
+		}, time.Second, 2*time.Millisecond)
+
+		watchdog := NewIntervalTimer(15 * time.Millisecond)
+		defer watchdog.Stop()
+
+		linesSeen := 0
+		timeoutCalls := 0
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			RunLoop(LoopConfig{
+				Pump:                    pump,
+				Interval:                watchdog,
+				CheckQueueBeforeTimeout: true,
+				OnLine: func(ev LineEvent, _ bool) bool {
+					linesSeen++
+					pump.Release(ev)
+					// Pace line consumption so the one-shot timer fires while lines remain queued.
+					time.Sleep(4 * time.Millisecond)
+					return false
+				},
+				OnTimeout: func() bool {
+					timeoutCalls++
+					// First timeout continues (must rearm timer); second timeout stops loop.
+					return timeoutCalls >= 2
+				},
+			})
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("RunLoop stalled: one-shot IntervalWatchdog was not rearmed")
+		}
+		require.Equal(t, totalLines, linesSeen)
+		require.Equal(t, 2, timeoutCalls)
+	})
+
+	t.Run("AckErrors releases scanner goroutine before OnError", func(t *testing.T) {
+		readErr := errors.New("upstream stream reset")
+		scanner := bufio.NewScanner(&errAfterReader{
+			prefix: strings.NewReader("data: first\n"),
+			err:    readErr,
+		})
+		pump := StartLinePump(LinePumpConfig{
+			Source:    scanner,
+			AckErrors: true,
+		})
+		defer pump.Stop()
+
+		var gotErr error
+		scanExitedDuringOnError := false
+		linesSeen := 0
+		RunLoop(LoopConfig{
+			Pump: pump,
+			OnLine: func(ev LineEvent, _ bool) bool {
+				linesSeen++
+				pump.Release(ev)
+				return false
+			},
+			OnError: func(err error) {
+				gotErr = err
+				// Because RunLoop releases ev before invoking OnError, the scanner
+				// goroutine must finish without waiting for pump.Stop().
+				select {
+				case <-pump.scanDone:
+					scanExitedDuringOnError = true
+				case <-time.After(500 * time.Millisecond):
+				}
+			},
+		})
+		require.Equal(t, 1, linesSeen)
+		require.ErrorIs(t, gotErr, readErr)
+		require.True(t, scanExitedDuringOnError, "scanner goroutine should not remain parked on ack during OnError")
+	})
 }
 
 func TestFrameBoundaryAndTTFTTracker(t *testing.T) {
@@ -313,6 +437,47 @@ func TestFrameBoundaryAndTTFTTracker(t *testing.T) {
 
 		body := rec.Body.String()
 		require.True(t, strings.Contains(body, `data: {"type":"message_start"}`+"\n\nevent: error\ndata: "), "error frame must land on a clean \\n\\n boundary: %q", body)
+	})
+
+	t.Run("split-write overflow preserves inPartialEvent and bufferedCommitted on write 2 failure", func(t *testing.T) {
+		write2Err := errors.New("downstream broken pipe on line 2")
+		w := &failOnWriteWriter{failCall: 2, failErr: write2Err}
+		fb := NewFrameBoundary(32)
+
+		wrote, bufferedCommitted, err := fb.WriteOrBufferLineWithNewlineDetail(w, []byte("event: delta\n"), true)
+		require.NoError(t, err)
+		require.False(t, wrote)
+		require.False(t, bufferedCommitted)
+		require.True(t, fb.HasBuffered())
+
+		// 13 + 25 = 38 > 32 forces the two-write overflow path: write #1 flushes
+		// eventBuf cleanly, write #2 fails.
+		wrote, bufferedCommitted, err = fb.WriteOrBufferLineWithNewlineDetail(w, []byte("data: 0123456789abcdef01\n"), false)
+		require.ErrorIs(t, err, write2Err)
+		require.True(t, wrote)
+		require.True(t, bufferedCommitted)
+		require.False(t, fb.HasBuffered())
+		require.True(t, fb.InPartialEvent(), "successful write #1 must mark inPartialEvent even if write #2 fails")
+		require.Equal(t, "event: delta\n", w.buf.String())
+
+		// Subsequent error frame or DiscardOrClose must still terminate the open event with '\n'.
+		var closeBuf bytes.Buffer
+		err = fb.WriteErrorFrame(&closeBuf, nil, "event: error\ndata: {}\n\n")
+		require.NoError(t, err)
+		require.Equal(t, "\nevent: error\ndata: {}\n\n", closeBuf.String())
+		require.False(t, fb.InPartialEvent())
+
+		// Write #1 failure must NOT claim bufferedCommitted or inPartialEvent.
+		write1Err := errors.New("downstream broken pipe on line 1")
+		wFail1 := &failOnWriteWriter{failCall: 1, failErr: write1Err}
+		fb2 := NewFrameBoundary(32)
+		_, _, err = fb2.WriteOrBufferLineWithNewlineDetail(wFail1, []byte("event: delta\n"), true)
+		require.NoError(t, err)
+		wrote, bufferedCommitted, err = fb2.WriteOrBufferLineWithNewlineDetail(wFail1, []byte("data: 0123456789abcdef01\n"), false)
+		require.ErrorIs(t, err, write1Err)
+		require.True(t, wrote)
+		require.False(t, bufferedCommitted)
+		require.False(t, fb2.InPartialEvent())
 	})
 
 	t.Run("ttft tracker marks only once", func(t *testing.T) {
