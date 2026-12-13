@@ -533,7 +533,7 @@ export default {
       sortUnconfiguredFirst: 'Unconfigured first',
       sortRateDesc: 'Rate high to low',
       sortSpreadDesc: 'Spread high to low',
-      sortDefault: 'Default order',
+      sortDefault: 'Custom sort order',
       reset: 'Reset',
       emptyFiltered: 'No groups match the current filters',
       filteredScopeHint: 'Applies only to {filtered} / {total} filtered groups'
@@ -598,6 +598,23 @@ export default {
       savedEnabled: 'Auto-sync rule saved and enabled',
       savedDisabled: 'Auto-sync disabled',
       savedWithSynced: 'Auto-sync rule saved and synced {count} unconfigured group(s)'
+    },
+    sortOrder: {
+      button: 'Sort Groups',
+      modalTitle: 'Sort Subsite Groups',
+      modalHint: 'Drag rows or use the arrows to customize group display order across API Key selectors and Model Plaza.',
+      fieldLabel: 'Sort Order',
+      fieldHint: 'Lower numbers appear first (0 – 1,000,000; default 0)',
+      invalidInput: 'Sort order must be an integer between 0 and 1,000,000',
+      selfOperatedBadge: 'Self-Operated',
+      platformFilteredHint: 'Reordering within a platform keeps other platforms in their original positions.',
+      totalCount: '{count} sortable group(s)',
+      emptyTitle: 'No sortable groups yet',
+      emptyDescription: 'Configure at least one distributable group or create a self-operated group before sorting.',
+      dragAria: 'Drag to reorder {name}',
+      moveUpAria: 'Move {name} up',
+      moveDownAria: 'Move {name} down',
+      saveSuccess: 'Group sort order saved'
     }
   },
   users: {

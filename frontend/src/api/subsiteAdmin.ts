@@ -251,6 +251,7 @@ export interface SubsiteAssignableGroup {
   rate_multiplier: number
   enabled: boolean
   is_self_operated: boolean
+  sort_order?: number
 }
 
 export interface UpdateSubsiteGroupRequest {
@@ -281,6 +282,15 @@ export interface BatchUpdateSubsiteGroupsResponse {
   items: SubsiteGroupConfig[]
   updated_count: number
   max_markup_ratio?: number
+}
+
+export interface SubsiteGroupSortOrderUpdateItem {
+  group_id: number
+  sort_order: number
+}
+
+export interface UpdateSubsiteGroupSortOrdersResponse {
+  updated_count: number
 }
 
 export interface SubsiteAnnouncement {
@@ -795,6 +805,18 @@ export async function batchUpdateGroups(
     items: Array.isArray(data?.items) ? data.items : [],
     updated_count: Number(data?.updated_count ?? items.length),
     max_markup_ratio: data?.max_markup_ratio,
+  }
+}
+
+export async function updateGroupSortOrders(
+  updates: SubsiteGroupSortOrderUpdateItem[],
+): Promise<UpdateSubsiteGroupSortOrdersResponse> {
+  const { data } = await apiClient.put<UpdateSubsiteGroupSortOrdersResponse>(
+    '/subsite-admin/groups/sort-order',
+    { updates },
+  )
+  return {
+    updated_count: Number(data?.updated_count ?? updates.length),
   }
 }
 
@@ -1531,6 +1553,7 @@ export interface SubsiteSelfOperatedGroup {
   description?: string | null
   platform: string
   rate_multiplier: number
+  sort_order?: number
   is_exclusive: boolean
   status: 'active' | 'disabled' | string
   subscription_type?: string
@@ -1591,6 +1614,7 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   video_price_1080p?: number | null
   video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
+  sort_order?: number
   account_ids?: number[]
 }
 
@@ -1618,6 +1642,7 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   video_price_1080p?: number | null
   video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
+  sort_order?: number
 }
 
 export async function listSelfOperatedAccounts(
@@ -2706,6 +2731,7 @@ export const subsiteAdminAPI = {
   listGroupModels,
   updateGroup,
   batchUpdateGroups,
+  updateGroupSortOrders,
   listAnnouncements,
   createAnnouncement,
   updateAnnouncement,

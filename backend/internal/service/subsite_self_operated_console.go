@@ -91,6 +91,7 @@ type SubsiteSelfOperatedGroupCreateInput struct {
 	VideoModelPrices          map[string]map[string]float64
 	SupportedModelScopes      []string
 	LongContextPricingEnabled *bool
+	SortOrder                 *int
 	AccountIDs                []int64
 }
 
@@ -124,6 +125,7 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	VideoModelPrices          map[string]map[string]float64
 	SupportedModelScopes      *[]string
 	LongContextPricingEnabled *bool
+	SortOrder                 *int
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
 	FallbackGroupIDOnInvalidReq *int64
@@ -2094,6 +2096,13 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 	if input.LongContextPricingEnabled != nil {
 		longContextPricingEnabled = *input.LongContextPricingEnabled
 	}
+	sortOrder := 0
+	if input.SortOrder != nil {
+		if err := validateSubsiteGroupSortOrder(*input.SortOrder); err != nil {
+			return nil, err
+		}
+		sortOrder = *input.SortOrder
+	}
 	group := &Group{
 		Name:                         name,
 		Description:                  SanitizeSubsitePlainText(input.Description, 500),
@@ -2121,6 +2130,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		VideoModelPrices:             videoModelPrices,
 		SupportedModelScopes:         input.SupportedModelScopes,
 		LongContextPricingEnabled:    longContextPricingEnabled,
+		SortOrder:                    sortOrder,
 		SubsiteDistributable:         false,
 		SubsiteID:                    &subID,
 		SelfOperatedFundingMode:      &fundingMode,
@@ -2290,6 +2300,12 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	if input.LongContextPricingEnabled != nil {
 		group.LongContextPricingEnabled = *input.LongContextPricingEnabled
+	}
+	if input.SortOrder != nil {
+		if err := validateSubsiteGroupSortOrder(*input.SortOrder); err != nil {
+			return nil, err
+		}
+		group.SortOrder = *input.SortOrder
 	}
 
 	subID := subsite.ID

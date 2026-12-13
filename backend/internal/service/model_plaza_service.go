@@ -91,6 +91,8 @@ type PlazaGroup struct {
 	IsSelfOperated            bool
 	SelfOperatedFundingMode   *string
 	SubsiteOnly               bool
+	SortOrder                 int
+	HasCustomSortOrder        bool
 	Models                    []PlazaModel
 }
 
@@ -467,6 +469,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 			IsSelfOperated:            g.SubsiteID != nil && *g.SubsiteID > 0,
 			SelfOperatedFundingMode:   g.SelfOperatedFundingMode,
 			SubsiteOnly:               g.SubsiteOnly,
+			SortOrder:                 g.SortOrder,
 		}
 		groupEnt[g.ID] = g
 		order = append(order, g.ID)

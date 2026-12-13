@@ -54,7 +54,7 @@
               {{ t('subsiteAdmin.selfOperated.groups.description') }}
             </p>
           </div>
-          <div class="flex shrink-0 items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
             <UButton
               color="neutral"
               variant="outline"
@@ -68,9 +68,19 @@
               @click="() => loadGroups()"
             />
             <UButton
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-arrow-up-down"
+              class="shrink-0 justify-center"
+              :disabled="readOnly"
+              :label="t('subsiteAdmin.pricing.sortOrder.button')"
+              data-testid="open-self-operated-group-sort-btn"
+              @click="openSortModal"
+            />
+            <UButton
               color="primary"
               icon="i-lucide-plus"
-              class="w-full shrink-0 justify-center sm:w-auto"
+              class="flex-1 justify-center sm:flex-none sm:shrink-0"
               :disabled="readOnly"
               :label="t('subsiteAdmin.selfOperated.groups.createButton')"
               data-testid="open-create-self-operated-group-btn"
@@ -495,21 +505,38 @@
           </UFormField>
         </div>
 
-        <UFormField :label="t('subsiteAdmin.selfOperated.groups.fundingModeLabel')" required>
-          <Select
-            v-model="groupForm.self_operated_funding_mode"
-            :options="fundingModeSelectOptions"
-            :searchable="false"
-            data-testid="self-operated-group-mode-select"
-          />
-          <p class="mt-1.5 text-xs text-muted">
-            {{
-              groupForm.self_operated_funding_mode === 'bonus_only'
-                ? t('subsiteAdmin.selfOperated.groups.fundingModeHints.bonus_only')
-                : t('subsiteAdmin.selfOperated.groups.fundingModeHints.balance_only')
-            }}
-          </p>
-        </UFormField>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <UFormField :label="t('subsiteAdmin.selfOperated.groups.fundingModeLabel')" required>
+            <Select
+              v-model="groupForm.self_operated_funding_mode"
+              :options="fundingModeSelectOptions"
+              :searchable="false"
+              data-testid="self-operated-group-mode-select"
+            />
+            <p class="mt-1.5 text-xs text-muted">
+              {{
+                groupForm.self_operated_funding_mode === 'bonus_only'
+                  ? t('subsiteAdmin.selfOperated.groups.fundingModeHints.bonus_only')
+                  : t('subsiteAdmin.selfOperated.groups.fundingModeHints.balance_only')
+              }}
+            </p>
+          </UFormField>
+          <UFormField
+            :label="t('subsiteAdmin.pricing.sortOrder.fieldLabel')"
+            :description="t('subsiteAdmin.pricing.sortOrder.fieldHint')"
+          >
+            <UInput
+              v-model="groupForm.sort_order_input"
+              type="number"
+              min="0"
+              max="1000000"
+              step="1"
+              class="w-full"
+              placeholder="0"
+              data-testid="self-operated-group-sort-order-input"
+            />
+          </UFormField>
+        </div>
 
         <UFormField :label="t('subsiteAdmin.selfOperated.groups.descriptionLabel')">
           <UTextarea
@@ -798,6 +825,12 @@
       @cancel="pendingBatchConfirm = null"
       @confirm="confirmBatchOperation"
     />
+    <SubsiteGroupSortModal
+      :show="sortModalOpen"
+      :initial-platform="groupsQuery.platform"
+      @close="sortModalOpen = false"
+      @saved="() => loadGroups()"
+    />
   </div>
 </template>
 
@@ -824,6 +857,7 @@ import SubsiteBatchBar from './SubsiteBatchBar.vue'
 import SubsiteGroupMediaPricingSection, {
   type SubsiteGroupMediaPricingForm,
 } from './SubsiteGroupMediaPricingSection.vue'
+import SubsiteGroupSortModal from './SubsiteGroupSortModal.vue'
 import SubsiteSelfOperatedAccountsTab from './SubsiteSelfOperatedAccountsTab.vue'
 import type { Column } from '@/components/common/types'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
@@ -1010,12 +1044,14 @@ function serializeGroupVideoModelPrices(
 }
 
 const groupDialogOpen = ref(false)
+const sortModalOpen = ref(false)
 const editingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
 const groupForm = reactive({
   name: '',
   description: '',
   platform: 'anthropic',
   rate_multiplier_input: '1',
+  sort_order_input: '0',
   is_exclusive: false,
   self_operated_funding_mode: 'bonus_only' as SubsiteSelfOperatedFundingMode,
   daily_limit_usd: '',
@@ -1343,12 +1379,18 @@ function goToChannelsFromGroupModal() {
   void switchSubtab('channels')
 }
 
+function openSortModal() {
+  if (props.readOnly) return
+  sortModalOpen.value = true
+}
+
 function openCreateGroupDialog() {
   editingGroup.value = null
   groupForm.name = ''
   groupForm.description = ''
   groupForm.platform = 'anthropic'
   groupForm.rate_multiplier_input = '1'
+  groupForm.sort_order_input = '0'
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = 'bonus_only'
   groupForm.daily_limit_usd = ''
@@ -1365,6 +1407,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.description = group.description || ''
   groupForm.platform = group.platform
   groupForm.rate_multiplier_input = String(group.rate_multiplier)
+  groupForm.sort_order_input = String(group.sort_order ?? 0)
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = group.self_operated_funding_mode || 'bonus_only'
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
@@ -1422,6 +1465,13 @@ async function handleSaveGroup() {
     video_model_prices: vidModels.value,
   }
 
+  const rawSortStr = String(groupForm.sort_order_input ?? '').trim()
+  const parsedSortOrder = rawSortStr === '' ? 0 : Number(rawSortStr)
+  if (!Number.isInteger(parsedSortOrder) || parsedSortOrder < 0 || parsedSortOrder > 1000000) {
+    appStore.showError(t('subsiteAdmin.pricing.sortOrder.invalidInput'))
+    return
+  }
+
   savingGroup.value = true
   try {
     if (editingGroup.value) {
@@ -1429,6 +1479,7 @@ async function handleSaveGroup() {
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
         rate_multiplier: rateMultiplier,
+        sort_order: parsedSortOrder,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
@@ -1444,6 +1495,7 @@ async function handleSaveGroup() {
         description: groupForm.description.trim(),
         platform: groupForm.platform,
         rate_multiplier: rateMultiplier,
+        sort_order: parsedSortOrder,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),

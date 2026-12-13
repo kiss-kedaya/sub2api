@@ -94,6 +94,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.PUT("/groups/auto-sync-rule", stepUp, h.SubsiteAdmin.UpdateGroupAutoSyncRule)
 	group.GET("/assignable-groups", h.SubsiteAdmin.ListAssignableGroups)
 	group.PUT("/groups/batch", h.SubsiteAdmin.BatchUpdateGroups)
+	group.PUT("/groups/sort-order", h.SubsiteAdmin.UpdateGroupSortOrders)
 	group.GET("/groups/:group_id/models", h.SubsiteAdmin.ListGroupModels)
 	group.PUT("/groups/:group_id", h.SubsiteAdmin.UpdateGroup)
 
